@@ -48,30 +48,33 @@ abstract class Protocol {
   private val dataClassToOpcode: MutableMap<KClass<*>, Opcode> = mutableMapOf()
 
   abstract val async: Boolean
+  abstract val compressed: Boolean
 
-  fun getOpcode(dataClass: KClass<*>): Opcode? {
-    return dataClassToOpcode[dataClass]
-  }
+  fun getOpcode(dataClass: KClass<*>): Opcode? = dataClassToOpcode[dataClass]
 
   fun <T : Any> registerIncoming(opcode: Opcode, deserializer: PacketDeserializer<T>) {
     log.debug {
       "Registering incoming packet: opcode=$opcode, deserializer=${deserializer::class.simpleName}"
     }
 
-    incomingPacketRegistry.put(opcode, deserializer)
+    incomingPacketRegistry[opcode] = deserializer
   }
 
   fun <T : Any> registerOutgoing(
       opcode: Opcode,
-      dataClass: KClass<T>,
       serializer: PacketSerializer<T>,
+      dataClass: KClass<T>,
   ) {
     log.debug {
       "Registering outgoing packet: opcode=$opcode, serializer=${serializer::class.simpleName}"
     }
 
+    if (dataClassToOpcode.containsKey(dataClass)) {
+      // Better to fail fast here than to have hard to debug issues later
+      error("Data class ${dataClass.simpleName} is already registered with an opcode!")
+    }
     dataClassToOpcode[dataClass] = opcode
-    outgoingPacketRegistry.put(opcode, serializer)
+    outgoingPacketRegistry[opcode] = serializer
   }
 
   fun getSerializer(opcode: Opcode): PacketSerializer<*>? {
@@ -91,10 +94,9 @@ fun <T : Any> Protocol.incomingPacket(opcode: UByte, deserializer: PacketDeseria
   this.registerIncoming(Opcode(opcode), deserializer)
 }
 
-fun <T : Any> Protocol.outgoingPacket(
+inline fun <reified T : Any> Protocol.outgoingPacket(
     opcode: UByte,
-    dataClass: KClass<T>,
     serializer: PacketSerializer<T>
 ) {
-  this.registerOutgoing(Opcode(opcode), dataClass, serializer)
+  this.registerOutgoing(Opcode(opcode), serializer, T::class)
 }

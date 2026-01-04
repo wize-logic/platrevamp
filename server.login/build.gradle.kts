@@ -38,11 +38,6 @@ dependencies {
 
 application { mainClass.set("de.fiereu.platrevamp.server.login.LoginServerKt") }
 
-tasks.classes.get().apply {
-  dependsOn("copyKeysGame")
-  tasks.processResources.get().mustRunAfter("copyKeysGame")
-}
-
 fun env(key: String): Any {
   val value =
       property(key)
@@ -128,9 +123,9 @@ tasks.register("cleanMigrateAndGenerate") {
 spotless { kotlin { targetExclude("src/main/jooq/**") } }
 
 // If someone knows a better way then this please please please help me :(
-listOf("spotlessKotlinGradle", "spotlessMisc").forEach { taskName ->
-  tasks.named(taskName) {
-    dependsOn("copyPublicKeyGame")
-    dependsOn("copyPrivateKeyGame")
-  }
-}
+listOf("classes", "processResources", "spotlessKotlin", "spotlessKotlinGradle", "spotlessMisc")
+    .forEach { taskName ->
+      tasks.named(taskName) {
+        listOf("copyPublicKeyGame", "copyPrivateKeyGame").forEach { dependsOn(it) }
+      }
+    }

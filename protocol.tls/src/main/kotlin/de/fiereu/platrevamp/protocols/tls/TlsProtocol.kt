@@ -22,23 +22,22 @@ import java.security.interfaces.ECPublicKey
  *    (e.g. LoginProtocol) after the handshake is complete.
  */
 abstract class TlsProtocol() : Protocol() {
-  override val async: Boolean
-    get() = false
+  override val async: Boolean = false
+  override val compressed: Boolean = false
 }
 
 class TlsServerProtocol(serverKeyPair: Pair<ECPrivateKey, ECPublicKey>) : TlsProtocol() {
   init {
     incomingPacket(0x00u, ClientHelloPacketDeserializer())
-    outgoingPacket(
-        0x01u, ServerHelloPacket::class, ServerHelloPacketSerializer(serverKeyPair.first))
+    outgoingPacket(0x01u, ServerHelloPacketSerializer(serverKeyPair.first))
     incomingPacket(0x02u, ClientReadyPacketDeserializer())
   }
 }
 
 class TlsClientProtocol() : TlsProtocol() {
   init {
-    outgoingPacket(0x00u, ClientHelloPacket::class, ClientHelloPacketSerializer())
+    outgoingPacket(0x00u, ClientHelloPacketSerializer())
     incomingPacket(0x01u, ServerHelloPacketDeserializer())
-    outgoingPacket(0x02u, ClientReadyPacket::class, ClientReadyPacketSerializer())
+    outgoingPacket(0x02u, ClientReadyPacketSerializer())
   }
 }

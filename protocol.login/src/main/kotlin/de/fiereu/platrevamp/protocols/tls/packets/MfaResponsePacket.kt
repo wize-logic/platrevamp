@@ -6,9 +6,7 @@ import de.fiereu.platrevamp.protocols.readUtf16LE
 import de.fiereu.platrevamp.protocols.writeUtf16LE
 import io.netty.buffer.ByteBuf
 
-data class MfaResponsePacket(
-  val mfaCode: String
-)
+data class MfaResponsePacket(val mfaCode: String)
 
 class MfaResponsePacketSerializer : PacketSerializer<MfaResponsePacket> {
   override fun serialize(packet: MfaResponsePacket, buffer: ByteBuf) {

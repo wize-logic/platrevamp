@@ -1,6 +1,6 @@
 allprojects {
   beforeEvaluate {
-    loadEnvFile("${rootDir.absolutePath}/gradle.env")
+    loadEnvFile("${rootDir.absolutePath}/.env")
   }
 }
 
@@ -20,4 +20,14 @@ fun loadEnvFile(fileName: String) {
   } else {
     throw IllegalArgumentException("Env file '$fileName' does not exist.")
   }
+}
+
+tasks.register("runAll") {
+  group = "application"
+  description = "Runs all servers and the patcher"
+  listOf(
+    ":server.login:run",
+    ":server.game:run",
+    ":patcher:run"
+  ).forEach { dependsOn(it) }
 }
