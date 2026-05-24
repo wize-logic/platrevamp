@@ -1,8 +1,16 @@
 package de.fiereu.platrevamp.common.enums
 
 enum class Direction {
-  NORTH,
-  SOUTH,
-  EAST,
-  WEST
+  DOWN,
+  UP,
+  LEFT,
+  RIGHT;
+
+  fun opposite(): Direction =
+      when (this) {
+        DOWN -> UP
+        UP -> DOWN
+        LEFT -> RIGHT
+        RIGHT -> LEFT
+      }
 }
