@@ -1,0 +1,193 @@
+package de.fiereu.platrevamp.server.game.handler
+
+import de.fiereu.network.PacketEvent
+import de.fiereu.network.Side
+import de.fiereu.network.coroutines.CoroutineProtocolHandler
+import de.fiereu.platrevamp.common.enums.ChatType
+import de.fiereu.platrevamp.common.enums.Language
+import de.fiereu.platrevamp.net.game.GameProtocol
+import de.fiereu.platrevamp.net.game.packets.AddFriendPacket
+import de.fiereu.platrevamp.net.game.packets.BlockPlayerPacket
+import de.fiereu.platrevamp.net.game.packets.CancelSocialInteractionPacket
+import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
+import de.fiereu.platrevamp.net.game.packets.ChatMessageSendPacket
+import de.fiereu.platrevamp.net.game.packets.CreateCharacterPacket
+import de.fiereu.platrevamp.net.game.packets.DialogChoicePacket
+import de.fiereu.platrevamp.net.game.packets.EntityInteractPacket
+import de.fiereu.platrevamp.net.game.packets.EntityLeavePacket
+import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
+import de.fiereu.platrevamp.net.game.packets.FriendProfileRequestPacket
+import de.fiereu.platrevamp.net.game.packets.InteractiveResponsePacket
+import de.fiereu.platrevamp.net.game.packets.JoinPacket
+import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
+import de.fiereu.platrevamp.net.game.packets.MovementPacket
+import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
+import de.fiereu.platrevamp.net.game.packets.RequestCharactersPacket
+import de.fiereu.platrevamp.net.game.packets.RequestPlayerPacket
+import de.fiereu.platrevamp.net.game.packets.RequestSocialProfilePacket
+import de.fiereu.platrevamp.net.game.packets.SelectCharacterPacket
+import de.fiereu.platrevamp.net.game.packets.UnblockPlayerPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleActionPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSubmitPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleAppearancePacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleCancelRequestPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleChallengeRequestPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleChatMessagePacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleLeavePacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleMoveUsePacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattlePartySlotSelectPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattlePartySwitchPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleReadyPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleRewardSelectPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleSequencePacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleSimulationRequestPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleSlotActionPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleSwitchSelectionsPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleTargetPickPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleTeamPreviewConfirmPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleTierSelectPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleTransitionReadyPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleUseItemPacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPageRequestPacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildCreatePacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildDisbandPacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildInvitePacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildLeavePacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildMemberKickPacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildMemberRankAssignPacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildMotdUpdatePacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildRankLabelUpdatePacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildRankPermissionUpdatePacket
+import de.fiereu.platrevamp.server.game.services.BattleService
+import de.fiereu.platrevamp.server.game.services.DialogService
+import de.fiereu.platrevamp.server.game.services.GuildService
+import de.fiereu.platrevamp.server.game.services.InteractionService
+import de.fiereu.platrevamp.server.game.services.LoginService
+import de.fiereu.platrevamp.server.game.services.MovementService
+import de.fiereu.platrevamp.server.game.services.MultiplayerService
+import de.fiereu.platrevamp.server.game.services.SocialService
+import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.SessionRegistry
+import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import io.github.oshai.kotlinlogging.KotlinLogging
+import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+
+private val log = KotlinLogging.logger {}
+
+class GameAppHandler
+@Inject
+constructor(
+    private val loginService: LoginService,
+    private val movementService: MovementService,
+    private val dialogService: DialogService,
+    private val interactionService: InteractionService,
+    private val multiplayerService: MultiplayerService,
+    private val socialService: SocialService,
+    private val guildService: GuildService,
+    private val battleService: BattleService,
+    private val sessionRegistry: SessionRegistry,
+    private val characterStore: CharacterStore,
+    scope: CoroutineScope,
+) : CoroutineProtocolHandler<GameProtocol>(GameProtocol, Side.SERVER, scope) {
+
+  init {
+    onSuspend<JoinPacket> { event -> loginService.onJoinGame(event) }
+    onSuspend<CreateCharacterPacket> { event -> loginService.onCreateCharacter(event) }
+    onSuspend<RequestCharactersPacket> { event -> loginService.onCharacterRequest(event) }
+    onSuspend<SelectCharacterPacket> { event -> loginService.onCharacterSelected(event) }
+    onSuspend<RequestPlayerPacket> { event -> loginService.onRequestPlayer(event) }
+
+    onSuspend<MovementPacket> { event -> movementService.onMovement(event) }
+    onSuspend<FaceDirectionPacket> { event -> movementService.onFaceDirection(event) }
+
+    onSuspend<EntityInteractPacket> { event -> interactionService.onEntityInteract(event) }
+    onSuspend<InteractiveResponsePacket> { event -> dialogService.onInteractive(event) }
+    onSuspend<DialogChoicePacket> { event -> dialogService.onDialogChoice(event) }
+
+    on<AddFriendPacket> { event -> socialService.onAddFriend(event) }
+    on<RemoveFriendPacket> { event -> socialService.onRemoveFriend(event) }
+    on<BlockPlayerPacket> { event -> socialService.onBlockPlayer(event) }
+    on<UnblockPlayerPacket> { event -> socialService.onUnblockPlayer(event) }
+    on<FriendProfileRequestPacket> { event -> socialService.onFriendProfileRequest(event) }
+    on<RequestSocialProfilePacket> { event -> socialService.onRequestSocialProfile(event) }
+    on<CancelSocialInteractionPacket> { event -> socialService.onCancelSocialInteraction(event) }
+
+    on<GuildCreatePacket> { event -> guildService.onCreateGuild(event) }
+    on<GuildInvitePacket> { event -> guildService.onGuildInvite(event) }
+    on<GuildRankPermissionUpdatePacket> { event -> guildService.onRankPermissionUpdate(event) }
+    on<GuildMemberRankAssignPacket> { event -> guildService.onRankAssign(event) }
+    on<GuildMemberKickPacket> { event -> guildService.onKick(event) }
+    on<GuildLeavePacket> { event -> guildService.onLeave(event) }
+    on<GuildDisbandPacket> { event -> guildService.onDisband(event) }
+    on<GuildMotdUpdatePacket> { event -> guildService.onMotdUpdate(event) }
+    on<GuildRankLabelUpdatePacket> { event -> guildService.onRankLabelUpdate(event) }
+    on<GuildActivityLogPageRequestPacket> { event -> guildService.onActivityLogPageRequest(event) }
+
+    on<BattleMoveUsePacket> { event -> battleService.onBattlePacket(event) }
+    on<BattlePartySwitchPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleActionPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleActionSelectPacket> { event -> battleService.onBattleAction(event) }
+    on<BattleLeavePacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleSequencePacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleSlotActionPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleSwitchSelectionsPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleUseItemPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleAppearancePacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleCancelRequestPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleSimulationRequestPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleReadyPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleActionSubmitPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleTierSelectPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleChatMessagePacket> { event -> battleService.onBattlePacket(event) }
+    on<BattlePartySlotSelectPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleTargetPickPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleTransitionReadyPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleTeamPreviewConfirmPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleRewardSelectPacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleChallengeRequestPacket> { event -> battleService.onBattlePacket(event) }
+
+    on<KeepAlivePacket> { event -> event.session.send(event.packet) }
+    on<ChatMessagePacket> { event -> onChatMessage(event) }
+    on<ChatMessageSendPacket> { event -> battleService.onChatSend(event) }
+  }
+
+  override fun onInactive() {
+    val state = session.attributes[PLAYER_STATE] ?: return
+    log.info { "Player ${state.characterId} disconnected." }
+    val charId = state.characterId
+    if (charId != null) {
+      multiplayerService.broadcastExcept(session, EntityLeavePacket(charId))
+      sessionRegistry.unbindCharacter(charId)
+    }
+    multiplayerService.broadcastMessage(
+        ChatMessagePacket(
+            type = ChatType.GAME_NOTIFICATIONS,
+            language = Language.EN,
+            message = "A player left the game.",
+            sender = "",
+        ),
+    )
+  }
+
+  private fun onChatMessage(event: PacketEvent<ChatMessagePacket>) {
+    val state = event.session.attributes[PLAYER_STATE]
+    if (state == null) {
+      log.warn { "Chat message from session without PlayerState" }
+      return
+    }
+    val charId = state.characterId ?: return
+    val sender = characterStore.getCharacter(charId)?.info?.name ?: "Unknown"
+    val msg = event.packet
+    log.info { "Chat [${msg.type}] $sender: ${msg.message}" }
+    multiplayerService.broadcastMessage(
+        ChatMessagePacket(
+            type = msg.type,
+            language = msg.language,
+            message = msg.message,
+            sender = sender,
+        ),
+    )
+  }
+}

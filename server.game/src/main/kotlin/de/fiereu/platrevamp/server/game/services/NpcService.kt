@@ -1,14 +1,22 @@
 package de.fiereu.platrevamp.server.game.services
 
-import de.fiereu.platrevamp.protocols.game.packets.NpcSpawnPacket
-import de.fiereu.platrevamp.server.game.world.MapManager
+import de.fiereu.network.SessionContext
+import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.net.game.packets.NpcSpawnPacket
 import io.github.oshai.kotlinlogging.KotlinLogging
-import io.netty.channel.ChannelHandlerContext
 import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
 
-class NpcService {
+@Singleton
+class NpcService
+@Inject
+constructor(
+    private val mapManager: MapManager,
+) {
 
   private val npcEntityIdCounter = AtomicLong(0x1A69000000000000L)
   private val npcEntityIds = mutableMapOf<String, Long>()
@@ -17,13 +25,9 @@ class NpcService {
     return npcEntityIds["$bankId:$mapId:$entityIdx"]
   }
 
-  fun spawnNpcsForMap(ctx: ChannelHandlerContext, bankId: Int, mapId: Int) {
-    val map = MapManager.getMap(1, bankId.toByte(), mapId.toByte())
-    if (map == null) return
-    val entityIds = mutableListOf<Long>()
+  fun spawnNpcsForMap(ctx: SessionContext, bankId: Int, mapId: Int) {
+    val map = mapManager.getMap(1, bankId, mapId) ?: return
 
-    // Petalburg Woods (bank=74, map=11) — send all 16 NPCs (0-15),
-    // using exact values from real server packets.db rows 3895-3910
     if (bankId == 74 && mapId == 11) {
       data class NpcEntry(
           val entityIdx: Int,
@@ -34,7 +38,7 @@ class NpcService {
           val unk3: Int,
           val unk4: Int,
           val facing: Int,
-          val unk6: Int
+          val unk6: Int,
       )
       val all16 =
           listOf(
@@ -55,11 +59,11 @@ class NpcService {
               NpcEntry(9, 4, 14, 36, 1, 5121, 0, 1, 9),
               NpcEntry(8, 7, 32, 36, 1, 5632, 0, 0, 8),
           )
-      val baseEntityId = 0x1A6BFE24CC88E000L
+      val baseEntityId = 0x000000000001E000L
       for (npc in all16) {
         val entityId = baseEntityId or npc.entityIdx.toLong()
         log.info {
-          ">> Petalburg NpcSpawn[${npc.entityIdx}] entId=0x${entityId.toString(16)} pos=(${npc.x},${npc.y}) gfx=${npc.gfx} unk3=${npc.unk3} unk4=${npc.unk4}"
+          ">> Petalburg NpcSpawn[${npc.entityIdx}] entId=0x${entityId.toString(16)} pos=(${npc.x},${npc.y}) gfx=${npc.gfx}"
         }
         val spawnPacket =
             NpcSpawnPacket(
@@ -77,19 +81,18 @@ class NpcService {
                 unk5 = 2,
                 unk6 = npc.unk6,
             )
-        ctx.channel().write(spawnPacket)
-        entityIds.add(entityId)
+        ctx.send(spawnPacket)
       }
       return
     }
 
-    // All other maps: send visible NPCs from MapDef
     for (npc in map.npcs) {
       val key = "$bankId:$mapId:${npc.entityIdx}"
       val entityId = npcEntityIds.getOrPut(key) { npcEntityIdCounter.incrementAndGet() }
-      val unk3 = ((npc.movementType and 0xFF) shl 8) or 0x02
+      val movementId = npc.movementType.forRegion(Region.HOENN).id
+      val unk3 = ((movementId and 0xFF) shl 8) or 0x02
       val unk4 =
-          if (npc.movementType in 1..6 || (npc.movementType in 25..52)) {
+          if (movementId in 1..6 || (movementId in 25..52)) {
             ((npc.movementRangeX and 0xFF) shl 8) or (npc.movementRangeY and 0xFF)
           } else {
             0
@@ -106,12 +109,11 @@ class NpcService {
               mapId = mapId,
               x = npc.x,
               y = npc.y,
-              facing = npc.facing,
+              facing = npc.facing.ordinal,
               unk5 = 2,
               unk6 = 8,
           )
-      ctx.channel().write(spawnPacket)
-      entityIds.add(entityId)
+      ctx.send(spawnPacket)
     }
   }
 }

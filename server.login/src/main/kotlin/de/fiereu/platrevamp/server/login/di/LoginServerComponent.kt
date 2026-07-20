@@ -1,0 +1,23 @@
+package de.fiereu.platrevamp.server.login.di
+
+import dagger.BindsInstance
+import dagger.Component
+import de.fiereu.platrevamp.server.login.LoginServer
+import de.fiereu.platrevamp.server.login.config.LoginServerConfig
+import de.fiereu.platrevamp.server.login.handler.LoginAppHandler
+import javax.inject.Provider
+import javax.inject.Singleton
+
+@Singleton
+@Component(modules = [LoginServerModule::class])
+interface LoginServerComponent {
+
+  fun server(): LoginServer
+
+  fun handlerProvider(): Provider<LoginAppHandler>
+
+  @Component.Factory
+  fun interface Factory {
+    fun create(@BindsInstance config: LoginServerConfig): LoginServerComponent
+  }
+}
