@@ -4,6 +4,7 @@ import dagger.BindsInstance
 import dagger.Component
 import de.fiereu.platrevamp.server.login.LoginServer
 import de.fiereu.platrevamp.server.login.config.LoginServerConfig
+import de.fiereu.platrevamp.server.login.db.DatabaseBootstrap
 import de.fiereu.platrevamp.server.login.handler.LoginAppHandler
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -15,6 +16,8 @@ interface LoginServerComponent {
   fun server(): LoginServer
 
   fun handlerProvider(): Provider<LoginAppHandler>
+
+  fun databaseBootstrap(): DatabaseBootstrap
 
   @Component.Factory
   fun interface Factory {

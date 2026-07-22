@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.CharacterInfo
+import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.EntityStatus
 import de.fiereu.platrevamp.maps.MapDef
@@ -23,6 +24,7 @@ constructor(
       info: CharacterInfo,
       facing: Direction = Direction.DOWN,
       z: Int = 0,
+      party: List<Pokemon> = emptyList(),
   ): LoadEntityPacket {
     return LoadEntityPacket(
         entityId = info.id,
@@ -36,8 +38,8 @@ constructor(
         z = z,
         facing = facing,
         status = EntityStatus.NONE,
-        hasFollower = false,
-        followerDexId = 0,
+        hasFollower = party.isNotEmpty(),
+        followerDexId = (party.firstOrNull()?.dexId ?: 0).toShort(),
     )
   }
 

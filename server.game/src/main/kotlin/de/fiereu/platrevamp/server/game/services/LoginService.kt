@@ -3,9 +3,7 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.CharacterInfo
-import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.enums.ChatType
-import de.fiereu.platrevamp.common.enums.EntityStatus
 import de.fiereu.platrevamp.common.enums.Language
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.maps.MapManager
@@ -16,7 +14,6 @@ import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.CreateCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
 import de.fiereu.platrevamp.net.game.packets.JoinResponsePacket
-import de.fiereu.platrevamp.net.game.packets.LoadEntityPacket
 import de.fiereu.platrevamp.net.game.packets.LocalPlayerStatePacket
 import de.fiereu.platrevamp.net.game.packets.MenuPagePayloadPacket
 import de.fiereu.platrevamp.net.game.packets.NewAuthData
@@ -77,6 +74,7 @@ constructor(
     private val sessionRegistry: SessionRegistry,
     private val mapManager: MapManager,
     private val characterStore: CharacterStore,
+    private val presenceService: PresenceService,
 ) {
 
   fun onJoinGame(event: PacketEvent<JoinPacket>) {
@@ -100,20 +98,25 @@ constructor(
     ctx.send(JoinResponsePacket.acceptNow(playtime = 1337, rewardPoints = 420, balance = 187))
   }
 
-  fun onCreateCharacter(event: PacketEvent<CreateCharacterPacket>) {
+  suspend fun onCreateCharacter(event: PacketEvent<CreateCharacterPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE]
     if (state == null) {
       log.warn { "Create character from unknown session" }
       return
     }
-    val name = event.packet.name
+    val name = event.packet.name.trim()
+    if (name.isEmpty() || name.length > 32) {
+      log.warn { "Rejected character name '${event.packet.name}' for userId=${state.userId}" }
+      ctx.send(buildCharacterList(state.userId))
+      return
+    }
     log.info { "Creating character '$name' for userId=${state.userId}" }
     characterStore.createCharacter(state.userId, name)
     ctx.send(buildCharacterList(state.userId))
   }
 
-  fun onCharacterRequest(event: PacketEvent<RequestCharactersPacket>) {
+  suspend fun onCharacterRequest(event: PacketEvent<RequestCharactersPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE]
     if (state != null) {
@@ -124,7 +127,7 @@ constructor(
     }
   }
 
-  private fun buildCharacterList(userId: Int): CharactersListPacket {
+  private suspend fun buildCharacterList(userId: Int): CharactersListPacket {
     val characters = characterStore.getCharactersByUser(userId)
     val entries =
         characters.map { stored ->
@@ -138,10 +141,10 @@ constructor(
     return CharactersListPacket(entries)
   }
 
-  fun onCharacterSelected(event: PacketEvent<SelectCharacterPacket>) {
+  suspend fun onCharacterSelected(event: PacketEvent<SelectCharacterPacket>) {
     val ctx = event.session
     val charId = event.packet.characterId
-    val stored = characterStore.getCharacter(charId)
+    val stored = characterStore.getOrLoadCharacter(charId)
     if (stored == null) {
       log.warn { "Character $charId not found" }
       return
@@ -301,7 +304,7 @@ constructor(
 
     log.info { "Sending LoadEntity for character '${info.name}'" }
     val facing = state.facingDirection
-    val loadEntity = mapLoadService.createLoadEntity(info, facing)
+    val loadEntity = mapLoadService.createLoadEntity(info, facing, party = stored.pokemon)
     ctx.send(loadEntity)
 
     npcService.spawnNpcsForMap(ctx, info.positionBankId.toInt(), info.positionMapId.toInt())
@@ -315,58 +318,12 @@ constructor(
     state.x = info.positionX
     state.y = info.positionY
 
-    val currentParty = characterStore.getCharacter(charId)?.pokemon ?: emptyList()
-    val hasFollower = currentParty.isNotEmpty()
-    val followerDexId = (currentParty.firstOrNull()?.dexId ?: 0).toShort()
-
-    val others = sessionRegistry.getOthersInMap(charId, regionId, bankId, mapId)
-    for (other in others) {
-      val otherState = other.attributes[PLAYER_STATE] ?: continue
-      val otherCharId = otherState.characterId ?: continue
-      val otherStored = characterStore.getCharacter(otherCharId) ?: continue
-      val otherParty: List<Pokemon> = otherStored.pokemon
-      ctx.send(
-          LoadEntityPacket(
-              entityId = otherCharId,
-              skin = SkinSet(),
-              name = otherStored.info.name,
-              regionId = otherState.regionId,
-              bankId = otherState.bankId,
-              mapId = otherState.mapId,
-              x = otherState.x.toInt(),
-              y = otherState.y.toInt(),
-              z = 0,
-              facing = otherState.facingDirection,
-              status = EntityStatus.NONE,
-              hasFollower = otherParty.isNotEmpty(),
-              followerDexId = (otherParty.firstOrNull()?.dexId ?: 0).toShort(),
-          ))
-    }
-
-    val selfEntity =
-        LoadEntityPacket(
-            entityId = charId,
-            skin = SkinSet(),
-            name = info.name,
-            regionId = regionId,
-            bankId = bankId,
-            mapId = mapId,
-            x = info.positionX.toInt(),
-            y = info.positionY.toInt(),
-            z = 0,
-            facing = facing,
-            status = EntityStatus.NONE,
-            hasFollower = hasFollower,
-            followerDexId = followerDexId,
-        )
-    for (other in others) {
-      other.send(selfEntity)
-    }
+    presenceService.enter(ctx)
 
     ctx.send(RenderScreenPacket(true))
 
     socialService.sendFriendList(ctx)
 
-    log.info { "Player $charId spawned in bank=$bankId map=$mapId; ${others.size} others present" }
+    log.info { "Player $charId spawned in bank=$bankId map=$mapId" }
   }
 }

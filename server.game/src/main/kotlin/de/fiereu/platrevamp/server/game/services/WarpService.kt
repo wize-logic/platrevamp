@@ -4,12 +4,10 @@ import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.maps.WarpTile
-import de.fiereu.platrevamp.net.game.packets.EntityLeavePacket
 import de.fiereu.platrevamp.net.game.packets.MapTransitionAckPacket
 import de.fiereu.platrevamp.net.game.packets.MapTransitionPacket
 import de.fiereu.platrevamp.net.game.packets.RenderScreenPacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
-import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.world.WarpExitRules
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -25,7 +23,7 @@ constructor(
     private val mapLoadService: MapLoadService,
     private val mapManager: MapManager,
     private val characterStore: CharacterStore,
-    private val sessionRegistry: SessionRegistry,
+    private val presenceService: PresenceService,
 ) {
 
   fun executeWarp(ctx: SessionContext, charId: Long, warp: WarpTile) {
@@ -96,17 +94,7 @@ constructor(
             positionY = offsetY.toShort(),
         )
     characterStore.updateCharacter(newInfo)
-
-    val oldRegionId = state?.regionId
-    val oldBankId = state?.bankId
-    val oldMapId = state?.mapId
-    if (oldBankId != null && oldMapId != null) {
-      val oldMapPlayers =
-          sessionRegistry.getOthersInMap(charId, oldRegionId ?: 1, oldBankId, oldMapId)
-      for (other in oldMapPlayers) {
-        other.send(EntityLeavePacket(charId))
-      }
-    }
+    characterStore.flushCharacterAsync(charId)
 
     if (state != null) {
       state.regionId = warp.targetRegionId.toInt()
@@ -129,6 +117,8 @@ constructor(
         "Map not found for warp target ${warp.targetRegionId}:${warp.targetBankId}:${warp.targetMapId}"
       }
     }
+
+    presenceService.refresh(ctx)
 
     log.info { "Player $charId warped to bank=${warp.targetBankId} map=${warp.targetMapId}" }
   }
