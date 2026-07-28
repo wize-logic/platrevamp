@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.codegen.maps
 
+import de.fiereu.platrevamp.codegen.pokemon.NationalDex
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -18,6 +19,7 @@ class PretGbaParser(
     private val rootDir: File,
     private val region: RegionConstants,
     private val movementTypes: MovementTypes,
+    private val metatileBehaviors: MetatileBehaviors,
 ) {
 
   private val json = Json { ignoreUnknownKeys = true }
@@ -25,6 +27,12 @@ class PretGbaParser(
   private data class Address(val groupIndex: Int, val mapIndex: Int, val mapName: String)
 
   private class MapGroups(val order: List<String>, val entries: Map<String, List<String>>)
+
+  // The wild tables keyed by map constant, plus the shared per-slot weights for each method.
+  private class EncounterData(
+      val weightsByType: Map<String, List<Int>>,
+      val byMap: Map<String, JsonObject>,
+  )
 
   private class Context(
       val layouts: Map<String, JsonObject>,
@@ -34,6 +42,9 @@ class PretGbaParser(
       val tilesetPaletteIds: Map<String, Int>,
       val addresses: Map<String, Address>,
       val mapJsons: Map<String, JsonObject>,
+      val speciesIds: Map<String, Int>,
+      val nationalDex: Map<Int, Int>,
+      val encounters: EncounterData,
   )
 
   fun parseAll(): List<ParsedMap> {
@@ -103,7 +114,37 @@ class PretGbaParser(
         tilesetPaletteIds = readTilesetPaletteIds(),
         addresses = addresses,
         mapJsons = mapJsons,
+        speciesIds = readDefineTable(File(rootDir, "include/constants/species.h"), "SPECIES_"),
+        nationalDex = NationalDex.read(rootDir),
+        encounters = readEncounters(),
     )
+  }
+
+  private fun readEncounters(): EncounterData {
+    val file = File(rootDir, "src/data/wild_encounters.json")
+    if (!file.exists()) return EncounterData(emptyMap(), emptyMap())
+    val group =
+        readJson(file)
+            .jsonObject["wild_encounter_groups"]
+            ?.jsonArrayOrNull()
+            ?.firstOrNull()
+            ?.jsonObject ?: return EncounterData(emptyMap(), emptyMap())
+    val weights =
+        group["fields"]?.jsonArrayOrNull().orEmpty().mapNotNull { field ->
+          val obj = field.jsonObject
+          val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+          val rates =
+              obj["encounter_rates"]?.jsonArrayOrNull()?.mapNotNull { it.jsonPrimitive.intOrNull }
+                  ?: return@mapNotNull null
+          type to rates
+        }
+    val byMap =
+        group["encounters"]?.jsonArrayOrNull().orEmpty().mapNotNull { entry ->
+          val obj = entry.jsonObject
+          val mapId = obj["map"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+          mapId to obj
+        }
+    return EncounterData(weights.toMap(), byMap.toMap())
   }
 
   private fun parseMap(
@@ -139,6 +180,8 @@ class PretGbaParser(
         mapsecId = ctx.mapsecIds[mapsecName] ?: 0,
         borderTiles = parseBorderTiles(layout),
         blockData = parseBlockData(layout),
+        behaviorData = parseBehaviorData(layout),
+        encounters = parseEncounters(mapJson, ctx),
         lighting = "Lighting.REGULAR",
         weather =
             region.weatherMap[mapJson["weather"]?.jsonPrimitive?.contentOrNull]
@@ -149,7 +192,19 @@ class PretGbaParser(
         warps = parseWarps(mapJson, ctx),
         visibleNpcs = parseNpcs(mapJson, mapDirName, ctx),
         bgEvents = parseBgEvents(mapJson),
+        onTransitionScript = parseOnTransitionScript(mapDirName),
+        onFrameScripts = parseOnFrameScripts(mapDirName),
     )
+  }
+
+  // The map's ON_TRANSITION script runs whenever the player enters the map. It sits in the map's
+  // scripts.inc _MapScripts table as a direct label, unlike the ON_FRAME/ON_WARP conditional
+  // tables.
+  private fun parseOnTransitionScript(mapDirName: String): String {
+    val file = File(rootDir, "data/maps/$mapDirName/scripts.inc")
+    if (!file.exists()) return ""
+    val re = Regex("""map_script\s+MAP_SCRIPT_ON_TRANSITION\s*,\s*(\w+)""")
+    return re.find(file.readText())?.groupValues?.get(1) ?: ""
   }
 
   private fun parseConnections(mapJson: JsonObject, ctx: Context): List<ParsedConnection> =
@@ -171,9 +226,25 @@ class PretGbaParser(
       mapJson["warp_events"]?.jsonArrayOrNull()?.mapNotNull { warp ->
         val obj = warp.jsonObject
         val destName = obj["dest_map"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-        val destAddr = ctx.addresses[destName] ?: return@mapNotNull null
         val x = obj["x"]?.jsonPrimitive?.intOrNull ?: 0
         val y = obj["y"]?.jsonPrimitive?.intOrNull ?: 0
+        // A MAP_DYNAMIC warp has no static destination, the runtime resolves it from the player's
+        // dynamic warp (setdynamicwarp). Emit the tile so it still triggers, with dynamic = true.
+        if (destName == "MAP_DYNAMIC") {
+          return@mapNotNull ParsedWarp(
+              x = x,
+              y = y,
+              elevation = ((obj["elevation"]?.jsonPrimitive?.intOrNull ?: 0) - 1).coerceAtLeast(0),
+              targetRegion = 0,
+              targetBank = 0,
+              targetMap = 0,
+              targetX = 0,
+              targetY = 0,
+              targetElevation = 0,
+              dynamic = true,
+          )
+        }
+        val destAddr = ctx.addresses[destName] ?: return@mapNotNull null
         val srcElevation = (obj["elevation"]?.jsonPrimitive?.intOrNull ?: 0)
         val destWarpId =
             obj["dest_warp_id"]?.jsonPrimitive?.let { it.intOrNull ?: it.content.toIntOrNull() }
@@ -195,15 +266,14 @@ class PretGbaParser(
         )
       } ?: emptyList()
 
+  // Every object event is emitted. A npc hidden by a story flag keeps the flag in hideFlag so the
+  // server can skip it at spawn and a script can show it later, the always-visible ones get "".
   private fun parseNpcs(mapJson: JsonObject, mapDirName: String, ctx: Context): List<ParsedNpc> {
     val visibleOverride = region.defaultVisibleNpcs[mapDirName]
-    return mapJson["object_events"]?.jsonArrayOrNull().orEmpty().mapIndexedNotNull { idx, npcElement
-      ->
+    return mapJson["object_events"]?.jsonArrayOrNull().orEmpty().mapIndexed { idx, npcElement ->
       val npc = npcElement.jsonObject
-      val isVisible =
-          if (visibleOverride != null) idx in visibleOverride
-          else npc["flag"]?.jsonPrimitive?.contentOrNull == "0"
-      if (!isVisible) return@mapIndexedNotNull null
+      val flag = npc["flag"]?.jsonPrimitive?.contentOrNull ?: "0"
+      val shownByDefault = if (visibleOverride != null) idx in visibleOverride else flag == "0"
       val gfxName = npc["graphics_id"]?.jsonPrimitive?.contentOrNull ?: "OBJ_EVENT_GFX_BOY_1"
       val movementName = npc["movement_type"]?.jsonPrimitive?.contentOrNull ?: "MOVEMENT_TYPE_NONE"
       ParsedNpc(
@@ -220,8 +290,39 @@ class PretGbaParser(
               else 1,
           facing = movementTypes.facingRef(movementName),
           script = npc["script"]?.jsonPrimitive?.contentOrNull ?: "0x0",
+          hideFlag = if (shownByDefault) "" else "${region.name}/$flag",
       )
     }
+  }
+
+  // Parses the map's ON_FRAME table: each map_script_2 runs its script once the var equals the
+  // value
+  // when the player enters the map. Values that are not plain integers (rare) are skipped.
+  private fun parseOnFrameScripts(mapDirName: String): List<ParsedFrameScript> {
+    val file = File(rootDir, "data/maps/$mapDirName/scripts.inc")
+    if (!file.exists()) return emptyList()
+    val text = file.readText()
+    val tableLabel =
+        Regex("""map_script\s+MAP_SCRIPT_ON_FRAME_TABLE\s*,\s*(\w+)""")
+            .find(text)
+            ?.groupValues
+            ?.get(1) ?: return emptyList()
+    val block =
+        Regex("""(?m)^$tableLabel:\s*\n(.*?)(?=\n\s*\.2byte)""", RegexOption.DOT_MATCHES_ALL)
+            .find(text)
+            ?.groupValues
+            ?.get(1) ?: return emptyList()
+    val entry = Regex("""map_script_2\s+(\w+)\s*,\s*(\d+)\s*,\s*(\w+)""")
+    return entry
+        .findAll(block)
+        .map {
+          ParsedFrameScript(
+              varKey = "${region.name}/${it.groupValues[1]}",
+              value = it.groupValues[2].toInt(),
+              script = it.groupValues[3],
+          )
+        }
+        .toList()
   }
 
   private fun parseBgEvents(mapJson: JsonObject): List<ParsedBgEvent> =
@@ -247,6 +348,43 @@ class PretGbaParser(
     val file = File(rootDir, path)
     if (!file.exists()) return ""
     return Base64.getEncoder().encodeToString(file.readBytes())
+  }
+
+  // One behavior byte per tile, resolved from the layout's tilesets. Empty when there is no block
+  // data to align with.
+  private fun parseBehaviorData(layout: JsonObject): String {
+    val path = layout["blockdata_filepath"]?.jsonPrimitive?.contentOrNull ?: return ""
+    val file = File(rootDir, path)
+    if (!file.exists()) return ""
+    val primary = layout["primary_tileset"]?.jsonPrimitive?.contentOrNull
+    val secondary = layout["secondary_tileset"]?.jsonPrimitive?.contentOrNull
+    return metatileBehaviors.behaviorData(primary, secondary, file.readBytes())
+  }
+
+  private fun parseEncounters(mapJson: JsonObject, ctx: Context): List<ParsedEncounterTable> {
+    val mapId = mapJson["id"]?.jsonPrimitive?.contentOrNull ?: return emptyList()
+    val entry = ctx.encounters.byMap[mapId] ?: return emptyList()
+    return ENCOUNTER_METHODS.mapNotNull { (jsonKey, methodRef) ->
+      val table = (entry[jsonKey] as? JsonObject) ?: return@mapNotNull null
+      val rate = table["encounter_rate"]?.jsonPrimitive?.intOrNull ?: 0
+      val weights = ctx.encounters.weightsByType[jsonKey].orEmpty()
+      val slots =
+          table["mons"]?.jsonArrayOrNull().orEmpty().mapIndexedNotNull { i, mon ->
+            val obj = mon.jsonObject
+            val speciesName =
+                obj["species"]?.jsonPrimitive?.contentOrNull ?: return@mapIndexedNotNull null
+            val internalId = ctx.speciesIds[speciesName] ?: return@mapIndexedNotNull null
+            val speciesId = ctx.nationalDex[internalId] ?: return@mapIndexedNotNull null
+            ParsedEncounterSlot(
+                speciesId = speciesId,
+                minLevel = obj["min_level"]?.jsonPrimitive?.intOrNull ?: 1,
+                maxLevel = obj["max_level"]?.jsonPrimitive?.intOrNull ?: 1,
+                weight = weights.getOrElse(i) { 1 },
+            )
+          }
+      if (slots.isEmpty()) null
+      else ParsedEncounterTable(method = methodRef, encounterRate = rate, slots = slots)
+    }
   }
 
   private fun readJson(file: File): JsonElement = json.parseToJsonElement(file.readText())

@@ -6,6 +6,7 @@ import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.enums.ChatType
 import de.fiereu.platrevamp.common.enums.Language
 import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.utils.hexToBytes
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.codecs.SkinSet
 import de.fiereu.platrevamp.net.game.packets.CharacterEntry
@@ -42,9 +43,6 @@ import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
 
-private fun hexToBytes(hex: String): ByteArray =
-    ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
-
 // The world-flag table the client loads on join. Groups one to three are zlib streams that each
 // decompress to a 67-byte flag block, the fourth is empty. The client reads real flag state while
 // building the follower and party, so empty groups leave a lookup null and crash it.
@@ -55,7 +53,7 @@ private val WORLD_FLAG_GROUPS =
             "789c637060a00434303032000012c500c2",
             "",
         )
-        .map(::hexToBytes)
+        .map(String::hexToBytes)
 
 private const val POKE_BALL_ITEM_ID: Short = 5004
 private const val POKE_BALL_OBJECT_ID = 0x0000000000015000L
@@ -75,6 +73,7 @@ constructor(
     private val mapManager: MapManager,
     private val characterStore: CharacterStore,
     private val presenceService: PresenceService,
+    private val mapScriptService: MapScriptService,
 ) {
 
   fun onJoinGame(event: PacketEvent<JoinPacket>) {
@@ -135,7 +134,8 @@ constructor(
               characterInfo = stored.info,
               skinSet = SkinSet(),
               guildId = null,
-              pokemon = stored.pokemon.take(1),
+              // Show the whole party. A party over 6 is an illegal state and CharacterEntry rejects it.
+              pokemon = stored.pokemon,
           )
         }
     return CharactersListPacket(entries)
@@ -214,6 +214,15 @@ constructor(
     preloadMapAndJoin(ctx, state, info)
   }
 
+  // TODO Sync persisted story flags and vars to the client
+  //  The server now owns per character story flags and vars (see StoryService), but the client
+  // still
+  //  gets the hardcoded WORLD_FLAG_GROUPS blob and empty badges/variables below. Map the stored
+  //  flags into the world-flag table and the stored vars into LocalPlayerStatePacket.variables so
+  // the
+  //  overworld (hidden or shown npcs, map states, badges) reflects real progress. This needs the
+  // GBA
+  //  numeric flag/var ids, so extend the story codegen to also emit the name to id map per region.
   // The full local-player state snapshot the client loads on login. Missing it leaves player state
   // uninitialised and the client crashes reading it (for example when opening the battle bag).
   private fun buildLocalPlayerState(
@@ -321,6 +330,10 @@ constructor(
     presenceService.enter(ctx)
 
     ctx.send(RenderScreenPacket(true))
+
+    mapManager.getMap(info.positionRegionId, info.positionBankId, info.positionMapId)?.let { map ->
+      mapScriptService.onMapEnter(ctx, state, map)
+    }
 
     socialService.sendFriendList(ctx)
 

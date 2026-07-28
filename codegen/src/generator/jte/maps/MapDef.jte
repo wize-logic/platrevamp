@@ -8,6 +8,7 @@ package ${packageName}
 
 import de.fiereu.platrevamp.common.Tile2D
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.EncounterMethod
 import de.fiereu.platrevamp.common.enums.EncounterType
 import de.fiereu.platrevamp.common.enums.Lighting
 import de.fiereu.platrevamp.common.enums.MapType
@@ -15,8 +16,11 @@ import de.fiereu.platrevamp.common.enums.MovementType
 import de.fiereu.platrevamp.common.enums.Weather
 import de.fiereu.platrevamp.maps.BgEventDef
 import de.fiereu.platrevamp.maps.MapDef
+import de.fiereu.platrevamp.maps.MapFrameScript
 import de.fiereu.platrevamp.maps.NpcDef
 import de.fiereu.platrevamp.maps.WarpTile
+import de.fiereu.platrevamp.maps.WildEncounterSlot
+import de.fiereu.platrevamp.maps.WildEncounterTable
 import de.fiereu.platrevamp.net.game.packets.MapData
 
 internal val ${objectName}: MapDef =
@@ -32,6 +36,8 @@ internal val ${objectName}: MapDef =
         unknownByte = ${map.getMapsecId()},
         borderTiles = ${RenderUtil.INSTANCE.borderTiles(map.getBorderTiles())},
         blockData = "${map.getBlockData()}",
+        behaviorData = "${map.getBehaviorData()}",
+        wildEncounters = ${RenderUtil.INSTANCE.encounters(map.getEncounters())},
         lighting = ${map.getLighting()},
         weather = ${map.getWeather()},
         mapType = ${map.getMapType()},
@@ -40,4 +46,6 @@ internal val ${objectName}: MapDef =
         warps = ${RenderUtil.INSTANCE.warps(map.getWarps())},
         npcs = ${RenderUtil.INSTANCE.npcs(map.getVisibleNpcs())},
         bgEvents = ${RenderUtil.INSTANCE.bgEvents(map.getBgEvents())},
+        onTransitionScript = "${map.getOnTransitionScript()}",
+        onFrameScripts = ${RenderUtil.INSTANCE.frameScripts(map.getOnFrameScripts())},
     )

@@ -5,6 +5,7 @@ import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.maps.WarpTile
 import de.fiereu.platrevamp.net.game.packets.EntityFaceTurnPacket
 import de.fiereu.platrevamp.net.game.packets.EntityMovePacket
 import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
@@ -12,6 +13,7 @@ import de.fiereu.platrevamp.net.game.packets.MapData
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -28,6 +30,8 @@ constructor(
     private val presenceService: PresenceService,
     private val mapManager: MapManager,
     private val characterStore: CharacterStore,
+    private val encounterService: EncounterService,
+    private val mapScriptService: MapScriptService,
 ) {
 
   /** One step. The client sends the tile it left and the direction, the server derives the rest. */
@@ -101,7 +105,9 @@ constructor(
         }
     if (warp != null) {
       log.info { "WARP at ($toX, $toY) facing ${msg.direction}" }
-      warpService.executeWarp(ctx, charId, warp)
+      // A MAP_DYNAMIC warp (the truck exit) resolves to the destination a script set on the player.
+      val resolved = if (warp.dynamic) resolveDynamicWarp(stored) else warp
+      if (resolved != null) warpService.executeWarp(ctx, charId, resolved)
       return
     }
 
@@ -119,6 +125,29 @@ constructor(
     presenceService.broadcastToObservers(
         ctx,
         EntityMovePacket(entityId = charId, x = toX, y = toY, direction = msg.direction),
+    )
+
+    encounterService.onStep(ctx, charId, currentMap, toX, toY)
+  }
+
+  /**
+   * Builds the real warp for a MAP_DYNAMIC tile from the destination a script set on the player.
+   */
+  private fun resolveDynamicWarp(stored: StoredCharacter): WarpTile? {
+    val d = stored.info.dynamicWarp
+    if (d == null) {
+      log.warn { "Dynamic warp tile stepped on but no dynamic warp is set for ${stored.info.id}" }
+      return null
+    }
+    return WarpTile(
+        x = 0,
+        y = 0,
+        targetRegionId = d.regionId,
+        targetBankId = d.bankId,
+        targetMapId = d.mapId,
+        targetX = d.x.toInt(),
+        targetY = d.y.toInt(),
+        exitFacing = d.facing,
     )
   }
 
@@ -192,6 +221,9 @@ constructor(
             y = targetY.toInt(),
             direction = direction,
         ))
+
+    if (state != null) mapScriptService.onMapEnter(ctx, state, map)
+
     log.info { "Player $charId edge-transitioned to bank=$targetBank map=$targetMap" }
   }
 }

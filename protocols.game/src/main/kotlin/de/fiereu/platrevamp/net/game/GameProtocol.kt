@@ -6,6 +6,7 @@ import de.fiereu.network.c2s
 import de.fiereu.network.s2c
 import de.fiereu.platrevamp.net.game.packets.*
 import de.fiereu.platrevamp.net.game.packets.battle.*
+import de.fiereu.platrevamp.net.game.packets.dialog.*
 import de.fiereu.platrevamp.net.game.packets.guild.*
 
 object GameProtocol : Protocol() {
@@ -97,7 +98,7 @@ object GameProtocol : Protocol() {
     c2s<NullPacket>(0x20u, NullPacketCodec)
     s2c<TokenPayloadPacket>(0x20u, TokenPayloadPacketCodec)
 
-    c2s<WarpTileInteractPacket>(0x21u, WarpTileInteractPacketCodec)
+    c2s<DialogActionResponsePacket>(0x21u, DialogActionResponsePacketCodec)
     s2c<DialogActionPacket>(0x21u, DialogActionPacketCodec)
 
     bidi<EntityInteractPacket>(0x22u, EntityInteractPacketCodec)
@@ -112,8 +113,8 @@ object GameProtocol : Protocol() {
 
     bidi<DialogOptionPacket>(0x26u, DialogOptionPacketCodec)
 
-    c2s<PlayerStopMovingPacket>(0x27u, PlayerStopMovingPacketCodec)
-    s2c<BattlePromptSwitchPacket>(0x27u, BattlePromptSwitchPacketCodec)
+    c2s<TileInteractPacket>(0x27u, TileInteractPacketCodec)
+    s2c<PcTogglePacket>(0x27u, PcTogglePacketCodec)
 
     c2s<TypedBinaryDataPacket>(0x28u, TypedBinaryDataPacketCodec)
     s2c<EntityInteractionFlagPacket>(0x28u, EntityInteractionFlagPacketCodec)
@@ -407,7 +408,7 @@ object GameProtocol : Protocol() {
     s2c<EntityAppearanceSyncPacket>(0x94u, EntityAppearanceSyncPacketCodec)
 
     c2s<MailComposeSendPacket>(0x95u, MailComposeSendPacketCodec)
-    s2c<BattleSwitchPromptTogglePacket>(0x95u, BattleSwitchPromptTogglePacketCodec)
+    s2c<MailTogglePacket>(0x95u, MailTogglePacketCodec)
 
     c2s<TeamPreviewRevealPickPacket>(0x96u, TeamPreviewRevealPickPacketCodec)
     s2c<BattleEndDisconnectPacket>(0x96u, BattleEndDisconnectPacketCodec)

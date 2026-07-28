@@ -1,6 +1,12 @@
 package de.fiereu.platrevamp.common
 
-data class Tile2D(val material: Short, val collision: Byte) {
+import de.fiereu.platrevamp.common.enums.TileBehavior
+
+data class Tile2D(
+    val material: Short,
+    val collision: Byte,
+    val behavior: TileBehavior = TileBehavior.NORMAL,
+) {
 
   val movementCollision: Int
     get() = collision.toInt() and 0x03

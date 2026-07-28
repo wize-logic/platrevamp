@@ -16,7 +16,6 @@ import de.fiereu.platrevamp.net.game.packets.DialogChoicePacket
 import de.fiereu.platrevamp.net.game.packets.EntityInteractPacket
 import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
 import de.fiereu.platrevamp.net.game.packets.FriendProfileRequestPacket
-import de.fiereu.platrevamp.net.game.packets.InteractiveResponsePacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
 import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
@@ -25,6 +24,7 @@ import de.fiereu.platrevamp.net.game.packets.RequestCharactersPacket
 import de.fiereu.platrevamp.net.game.packets.RequestPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.RequestSocialProfilePacket
 import de.fiereu.platrevamp.net.game.packets.SelectCharacterPacket
+import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
 import de.fiereu.platrevamp.net.game.packets.UnblockPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
@@ -48,6 +48,7 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleTeamPreviewConfirmPack
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTierSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTransitionReadyPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleUseItemPacket
+import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionResponsePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildCreatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildDisbandPacket
@@ -68,11 +69,13 @@ import de.fiereu.platrevamp.server.game.services.MultiplayerService
 import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.SocialService
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 
 private val log = KotlinLogging.logger {}
 
@@ -104,7 +107,8 @@ constructor(
     onSuspend<FaceDirectionPacket> { event -> movementService.onFaceDirection(event) }
 
     onSuspend<EntityInteractPacket> { event -> interactionService.onEntityInteract(event) }
-    onSuspend<InteractiveResponsePacket> { event -> dialogService.onInteractive(event) }
+    onSuspend<TileInteractPacket> { event -> interactionService.onTileInteract(event) }
+    onSuspend<DialogActionResponsePacket> { event -> dialogService.onInteractive(event) }
     onSuspend<DialogChoicePacket> { event -> dialogService.onDialogChoice(event) }
 
     on<AddFriendPacket> { event -> socialService.onAddFriend(event) }
@@ -155,10 +159,14 @@ constructor(
   }
 
   override fun onInactive() {
+    // Cancel any script coroutine still waiting on a dialog reply from this connection.
+    session.attributes[SCRIPT_SCOPE]?.cancel()
     val state = session.attributes[PLAYER_STATE] ?: return
     log.info { "Player ${state.characterId} disconnected." }
     val charId = state.characterId
     if (charId != null) {
+      // The battle flush must land before the unload evicts the character from the cache.
+      battleService.onDisconnect(session)
       presenceService.leave(session)
       sessionRegistry.unbindCharacter(charId)
       characterStore.unloadCharacterAsync(charId)

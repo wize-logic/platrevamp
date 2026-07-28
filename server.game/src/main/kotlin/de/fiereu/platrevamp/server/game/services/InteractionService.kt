@@ -1,12 +1,18 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
+import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.maps.MapManager
-import de.fiereu.platrevamp.net.game.packets.DialogStatePacket
 import de.fiereu.platrevamp.net.game.packets.EntityInteractPacket
+import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
+import de.fiereu.platrevamp.server.game.script.Script
+import de.fiereu.platrevamp.server.game.script.ScriptRegistry
+import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -18,58 +24,56 @@ class InteractionService
 @Inject
 constructor(
     private val npcService: NpcService,
-    private val dialogService: DialogService,
     private val mapManager: MapManager,
     private val characterStore: CharacterStore,
+    private val scriptRegistry: ScriptRegistry,
+    private val scriptRunner: ScriptRunner,
 ) {
 
+  /** The player pressed the action button on a specific entity, that is an npc. */
   fun onEntityInteract(event: PacketEvent<EntityInteractPacket>) {
-    val ctx = event.session
-    val state = ctx.attributes[PLAYER_STATE] ?: return
-    val charId = state.characterId ?: return
-
+    val session = event.session
+    val state = session.attributes[PLAYER_STATE] ?: return
+    if (state.inDialog) return
+    val stored = currentCharacter(state) ?: return
     val npcEntityId = event.packet.entityId
-    val stored = characterStore.getCharacter(charId) ?: return
+
     val currentMap =
         mapManager.getMap(
             stored.info.positionRegionId,
             stored.info.positionBankId,
             stored.info.positionMapId,
         ) ?: return
-
     val bankId = stored.info.positionBankId.toInt()
     val mapId = stored.info.positionMapId.toInt()
-    for (npc in currentMap.npcs) {
-      val expectedId = npcService.getNpcEntityId(bankId, mapId, npc.entityIdx)
-      if (expectedId == npcEntityId) {
-        log.info {
-          "Entity interaction: NPC entityIdx=${npc.entityIdx} entityId=$npcEntityId script=${npc.script}"
-        }
 
-        if (npc.script != "0x0") {
-          val params = dialogService.scriptParams(npc.script)
-          if (params != null) {
-            state.inDialog = true
-            state.dialogNpcEntityId = npcEntityId
-            state.dialogPages = params
-            state.dialogPageIndex = 0
-            val seqId = state.dialogSeqId++
-            val page = params[0]
-            ctx.send(DialogStatePacket(true))
-            dialogService.sendInteractive(
-                ctx,
-                seqId,
-                npcEntityId,
-                page.type,
-                page.unk1,
-                page.unk2,
-                page.unk3,
-            )
-          }
+    for (npc in currentMap.npcs) {
+      if (npcService.getNpcEntityId(bankId, mapId, npc.entityIdx) == npcEntityId) {
+        val script = scriptRegistry.forLabel(npc.script)
+        if (script != null) {
+          runScript(session, state, script, npcEntityId)
+        } else {
+          log.info { "NPC entityIdx=${npc.entityIdx} script=${npc.script} has no wired dialog" }
         }
         return
       }
     }
+    log.info { "Entity interaction for entity $npcEntityId not found on current map" }
+  }
+
+  /** The player pressed the action button on the tile they face, a sign or a piece of furniture. */
+  fun onTileInteract(event: PacketEvent<TileInteractPacket>) {
+    val session = event.session
+    val state = session.attributes[PLAYER_STATE] ?: return
+    if (state.inDialog) return
+    val stored = currentCharacter(state) ?: return
+
+    val currentMap =
+        mapManager.getMap(
+            stored.info.positionRegionId,
+            stored.info.positionBankId,
+            stored.info.positionMapId,
+        ) ?: return
 
     val facingX =
         when (state.facingDirection) {
@@ -83,38 +87,38 @@ constructor(
           Direction.DOWN -> stored.info.positionY.toInt() + 1
           else -> stored.info.positionY.toInt()
         }
-    val facingDirOk: (String) -> Boolean = { dir ->
-      dir == "BG_EVENT_PLAYER_FACING_ANY" ||
-          (dir == "BG_EVENT_PLAYER_FACING_NORTH" && state.facingDirection == Direction.UP) ||
-          (dir == "BG_EVENT_PLAYER_FACING_SOUTH" && state.facingDirection == Direction.DOWN) ||
-          (dir == "BG_EVENT_PLAYER_FACING_WEST" && state.facingDirection == Direction.LEFT) ||
-          (dir == "BG_EVENT_PLAYER_FACING_EAST" && state.facingDirection == Direction.RIGHT)
-    }
     val bgEvent =
-        currentMap.bgEvents.find { it.x == facingX && it.y == facingY && facingDirOk(it.facingDir) }
-    if (bgEvent != null) {
-      val params = dialogService.scriptParams(bgEvent.script)
-      if (params != null) {
-        state.inDialog = true
-        state.dialogNpcEntityId = npcEntityId
-        state.dialogPages = params
-        state.dialogPageIndex = 0
-        val seqId = state.dialogSeqId++
-        val page = params[0]
-        ctx.send(DialogStatePacket(true))
-        dialogService.sendInteractive(
-            ctx,
-            seqId,
-            npcEntityId,
-            page.type,
-            page.unk1,
-            page.unk2,
-            page.unk3,
-        )
-      }
+        currentMap.bgEvents.find {
+          it.x == facingX && it.y == facingY && facingDirOk(it.facingDir, state.facingDirection)
+        }
+    if (bgEvent == null) {
+      log.debug { "Tile interaction at ($facingX, $facingY) has no bg event" }
       return
     }
-
-    log.info { "Entity interaction for entity $npcEntityId not found on current map" }
+    val script = scriptRegistry.forLabel(bgEvent.script)
+    if (script != null) {
+      runScript(session, state, script, entityId = -1)
+    } else {
+      log.info { "Bg event at ($facingX, $facingY) script=${bgEvent.script} has no wired dialog" }
+    }
   }
+
+  private fun currentCharacter(state: PlayerState): StoredCharacter? {
+    val charId = state.characterId ?: return null
+    return characterStore.getCharacter(charId)
+  }
+
+  private fun facingDirOk(eventDir: String, facing: Direction): Boolean =
+      eventDir == "BG_EVENT_PLAYER_FACING_ANY" ||
+          (eventDir == "BG_EVENT_PLAYER_FACING_NORTH" && facing == Direction.UP) ||
+          (eventDir == "BG_EVENT_PLAYER_FACING_SOUTH" && facing == Direction.DOWN) ||
+          (eventDir == "BG_EVENT_PLAYER_FACING_WEST" && facing == Direction.LEFT) ||
+          (eventDir == "BG_EVENT_PLAYER_FACING_EAST" && facing == Direction.RIGHT)
+
+  private fun runScript(
+      session: SessionContext,
+      state: PlayerState,
+      script: Script,
+      entityId: Long,
+  ) = scriptRunner.run(session, state, script, entityId)
 }

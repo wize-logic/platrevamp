@@ -8,6 +8,7 @@ import de.fiereu.platrevamp.common.auth.SessionTokenVerifier
 import de.fiereu.platrevamp.common.io.PemKeyLoader
 import de.fiereu.platrevamp.common.io.resource
 import de.fiereu.platrevamp.server.game.config.GameServerConfig
+import de.fiereu.platrevamp.server.game.script.ScriptRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterRepository
 import de.fiereu.platrevamp.server.game.storage.JooqCharacterRepository
 import de.fiereu.platrevamp.server.game.world.interest.InterestPolicy
@@ -55,6 +56,8 @@ object GameServerModule {
   fun coroutineScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
   @Provides @Singleton fun interestPolicy(impl: PassThroughInterestPolicy): InterestPolicy = impl
+
+  @Provides @Singleton fun scriptRegistry(): ScriptRegistry = ScriptRegistry.generated()
 
   @Provides
   @Singleton

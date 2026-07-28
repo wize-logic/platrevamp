@@ -1,16 +1,19 @@
 package de.fiereu.platrevamp.server.game.storage
 
 import de.fiereu.platrevamp.common.CharacterInfo
+import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
+import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
-import de.fiereu.platrevamp.common.enums.PokemonStats
 import de.fiereu.platrevamp.db.game.tables.records.CharactersRecord
 import de.fiereu.platrevamp.db.game.tables.records.PokemonRecord
 import de.fiereu.platrevamp.db.game.tables.references.CHARACTERS
+import de.fiereu.platrevamp.db.game.tables.references.CHARACTER_FLAGS
 import de.fiereu.platrevamp.db.game.tables.references.CHARACTER_ITEMS
+import de.fiereu.platrevamp.db.game.tables.references.CHARACTER_VARS
 import de.fiereu.platrevamp.db.game.tables.references.POKEMON
 import javax.inject.Inject
 import javax.inject.Named
@@ -76,6 +79,19 @@ constructor(
           .set(CHARACTER_ITEMS.QUANTITY, quantity)
           .execute()
     }
+    for (flag in stored.storyFlags) {
+      tx.insertInto(CHARACTER_FLAGS)
+          .set(CHARACTER_FLAGS.CHARACTER_ID, stored.info.id)
+          .set(CHARACTER_FLAGS.FLAG_KEY, flag)
+          .execute()
+    }
+    for ((key, value) in stored.storyVars) {
+      tx.insertInto(CHARACTER_VARS)
+          .set(CHARACTER_VARS.CHARACTER_ID, stored.info.id)
+          .set(CHARACTER_VARS.VAR_KEY, key)
+          .set(CHARACTER_VARS.VAR_VALUE, value)
+          .execute()
+    }
   }
 
   /** Loads pokemon and items for all rows in one query each instead of per character. */
@@ -95,6 +111,18 @@ constructor(
             .fetch()
             .groupBy({ it.characterId }, { it.itemId to it.quantity })
             .mapValues { (_, pairs) -> pairs.toMap() }
+    val flagsByOwner: Map<Long, Set<String>> =
+        dsl.selectFrom(CHARACTER_FLAGS)
+            .where(CHARACTER_FLAGS.CHARACTER_ID.`in`(ids))
+            .fetch()
+            .groupBy({ it.characterId }, { it.flagKey })
+            .mapValues { (_, keys) -> keys.toSet() }
+    val varsByOwner: Map<Long, Map<String, Int>> =
+        dsl.selectFrom(CHARACTER_VARS)
+            .where(CHARACTER_VARS.CHARACTER_ID.`in`(ids))
+            .fetch()
+            .groupBy({ it.characterId }, { it.varKey to it.varValue })
+            .mapValues { (_, pairs) -> pairs.toMap() }
     return rows.map { row ->
       val monsters = monstersByOwner[row.id].orEmpty()
       val (party, pc) = monsters.partition { it.container == PokemonContainer.PARTY }
@@ -103,6 +131,8 @@ constructor(
           pokemon = party.toMutableList(),
           pcStorage = pc.toMutableList(),
           items = itemsByOwner[row.id].orEmpty().toMutableMap(),
+          storyFlags = flagsByOwner[row.id].orEmpty().toMutableSet(),
+          storyVars = varsByOwner[row.id].orEmpty().toMutableMap(),
       )
     }
   }
@@ -132,6 +162,12 @@ constructor(
           repelItemId = repelItemId,
           lureLeft = lureLeft,
           lureItemId = lureItemId,
+          dynamicWarpRegion = dynamicWarp?.regionId?.toShort(),
+          dynamicWarpBank = dynamicWarp?.bankId?.toShort(),
+          dynamicWarpMap = dynamicWarp?.mapId?.toShort(),
+          dynamicWarpX = dynamicWarp?.x,
+          dynamicWarpY = dynamicWarp?.y,
+          dynamicWarpFacing = dynamicWarp?.facing?.ordinal?.toShort(),
       )
 
   private fun CharactersRecord.toInfo(): CharacterInfo =
@@ -159,7 +195,25 @@ constructor(
           repelItemId = repelItemId,
           lureLeft = lureLeft,
           lureItemId = lureItemId,
+          dynamicWarp = toDynamicWarp(),
       )
+
+  private fun CharactersRecord.toDynamicWarp(): DynamicWarp? {
+    val region = dynamicWarpRegion ?: return null
+    val bank = dynamicWarpBank ?: return null
+    val map = dynamicWarpMap ?: return null
+    val x = dynamicWarpX ?: return null
+    val y = dynamicWarpY ?: return null
+    val facing = dynamicWarpFacing ?: return null
+    return DynamicWarp(
+        regionId = region.toByte(),
+        bankId = bank.toByte(),
+        mapId = map.toByte(),
+        x = x,
+        y = y,
+        facing = Direction.entries[facing.toInt()],
+    )
+  }
 
   private fun Pokemon.toRecord(): PokemonRecord =
       PokemonRecord(
@@ -236,26 +290,23 @@ constructor(
           caughtAt = caughtAt,
       )
 
-  // The stat setters reject zero, so only set stats that are above it.
-  private fun PokemonStats.setPositive(
-      hp: Short?,
-      atk: Short?,
-      def: Short?,
-      spAtk: Short?,
-      spDef: Short?,
-      spd: Short?,
-  ) {
-    hp?.toInt()?.let { if (it > 0) this.hp = it }
-    atk?.toInt()?.let { if (it > 0) this.atk = it }
-    def?.toInt()?.let { if (it > 0) this.def = it }
-    spAtk?.toInt()?.let { if (it > 0) this.spAtk = it }
-    spDef?.toInt()?.let { if (it > 0) this.spDef = it }
-    spd?.toInt()?.let { if (it > 0) this.spd = it }
-  }
-
   private fun PokemonRecord.hydrateEvs(): EVs =
-      EVs().also { it.setPositive(evHp, evAtk, evDef, evSpAtk, evSpDef, evSpd) }
+      EVs().also {
+        it.hp = (evHp ?: 0).toInt()
+        it.atk = (evAtk ?: 0).toInt()
+        it.def = (evDef ?: 0).toInt()
+        it.spAtk = (evSpAtk ?: 0).toInt()
+        it.spDef = (evSpDef ?: 0).toInt()
+        it.spd = (evSpd ?: 0).toInt()
+      }
 
   private fun PokemonRecord.hydrateIvs(): IVs =
-      IVs().also { it.setPositive(ivHp, ivAtk, ivDef, ivSpAtk, ivSpDef, ivSpd) }
+      IVs().also {
+        it.hp = (ivHp ?: 0).toInt()
+        it.atk = (ivAtk ?: 0).toInt()
+        it.def = (ivDef ?: 0).toInt()
+        it.spAtk = (ivSpAtk ?: 0).toInt()
+        it.spDef = (ivSpDef ?: 0).toInt()
+        it.spd = (ivSpd ?: 0).toInt()
+      }
 }

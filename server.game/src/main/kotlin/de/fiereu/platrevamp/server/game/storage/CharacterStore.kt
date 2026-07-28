@@ -1,11 +1,10 @@
 package de.fiereu.platrevamp.server.game.storage
 
 import de.fiereu.platrevamp.common.CharacterInfo
+import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.Pokemon
-import de.fiereu.platrevamp.common.PokemonMove
-import de.fiereu.platrevamp.common.enums.EVs
-import de.fiereu.platrevamp.common.enums.IVs
-import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.story.generated.hoenn.HoennVars
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
@@ -23,10 +22,6 @@ import kotlinx.coroutines.launch
 
 private val log = KotlinLogging.logger {}
 
-// The starter party every new character gets.
-const val SNIVY_DEX_ID = 495
-const val PATRAT_DEX_ID = 504
-
 private val FLUSH_TICK = 5.seconds
 private val FLUSH_DEBOUNCE = 10.seconds
 
@@ -35,6 +30,10 @@ data class StoredCharacter(
     val pokemon: MutableList<Pokemon>,
     val pcStorage: MutableList<Pokemon>,
     val items: MutableMap<Int, Int>,
+    // Story progression. Flags are set/unset booleans, vars are named integers that default to 0.
+    // Keys are opaque strings supplied by the content layer, so the store stays game agnostic.
+    val storyFlags: MutableSet<String> = mutableSetOf(),
+    val storyVars: MutableMap<String, Int> = mutableMapOf(),
 )
 
 /**
@@ -61,7 +60,7 @@ constructor(
   private val dirtySince = ConcurrentHashMap<Long, Long>()
   private val pendingUnload = ConcurrentHashMap.newKeySet<Long>()
 
-  /** Create a character with its own entity id and a starter party with its own monster uids. */
+  /** Create a character with its own entity id and an empty party. */
   suspend fun createCharacter(
       userId: Int,
       name: String,
@@ -84,19 +83,30 @@ constructor(
             pcExtraSlots = 0,
             battleBoxExtraSlots = 0,
             templateAmount = 0,
+            // New characters start inside the moving truck (InsideOfTruck, bank 75 map 40). Walking
+            // out warps to Littleroot, where the intro var below drives the mom cutscene.
             positionRegionId = 1,
-            positionBankId = 51,
-            positionMapId = 3,
-            positionX = 4,
-            positionY = 4,
+            positionBankId = 75,
+            positionMapId = 40,
+            positionX = 2,
+            positionY = 2,
             repelLeft = 0,
             repelItemId = 0,
             lureLeft = 0,
             lureItemId = 0,
+            // The truck's exit is a MAP_DYNAMIC warp. Point it at Littleroot Town for the intro,
+            // the
+            // same thing the decomp setdynamicwarp does at new game. Facing right off the truck.
+            dynamicWarp = DynamicWarp(1, 50, 9, 3, 10, Direction.RIGHT),
         )
-    val stored = StoredCharacter(info, mutableListOf(), mutableListOf(), mutableMapOf())
-    stored.pokemon.add(starterSnivy(id, name))
-    stored.pokemon.add(starterPatrat(id, name))
+    // Male intro path. Gender selection is not implemented yet, so everyone takes the male branch.
+    // TODO Support the female intro path
+    //  Add character gender (checkplayergender) so new characters can take the female Littleroot
+    //  intro (VAR_LITTLEROOT_INTRO_STATE = 2, May's house at 12,10) instead of always the male one.
+    val storyVars = mutableMapOf(HoennVars.VAR_LITTLEROOT_INTRO_STATE to 1)
+    val stored =
+        StoredCharacter(
+            info, mutableListOf(), mutableListOf(), mutableMapOf(), storyVars = storyVars)
     repository.insertAggregate(stored)
     characters[id] = stored
     charactersByUser.computeIfAbsent(userId) { CopyOnWriteArrayList() }.add(id)
@@ -160,10 +170,50 @@ constructor(
     markDirty(characterId)
   }
 
+  /** Replace one party monster by id, for example after a battle changed hp, xp, or level. */
+  fun updatePokemon(characterId: Long, updated: Pokemon) {
+    val stored = characters[characterId] ?: return
+    val party = stored.pokemon.map { if (it.id == updated.id) updated else it }
+    characters[characterId] = stored.copy(pokemon = party.toMutableList())
+    markDirty(characterId)
+  }
+
   fun addMoney(characterId: Long, amount: Int) {
     val stored = characters[characterId] ?: return
     val newInfo = stored.info.copy(money = stored.info.money + amount)
     characters[characterId] = stored.copy(info = newInfo)
+    markDirty(characterId)
+  }
+
+  /** Set (or clear with null) the runtime destination for MAP_DYNAMIC warps (setdynamicwarp). */
+  fun setDynamicWarp(characterId: Long, warp: DynamicWarp?) {
+    val stored = characters[characterId] ?: return
+    characters[characterId] = stored.copy(info = stored.info.copy(dynamicWarp = warp))
+    markDirty(characterId)
+  }
+
+  /** Set a story flag. Copies the set so flusher snapshots never see a half-updated collection. */
+  fun setStoryFlag(characterId: Long, flag: String) {
+    val stored = characters[characterId] ?: return
+    if (flag in stored.storyFlags) return
+    characters[characterId] = stored.copy(storyFlags = (stored.storyFlags + flag).toMutableSet())
+    markDirty(characterId)
+  }
+
+  fun clearStoryFlag(characterId: Long, flag: String) {
+    val stored = characters[characterId] ?: return
+    if (flag !in stored.storyFlags) return
+    characters[characterId] = stored.copy(storyFlags = (stored.storyFlags - flag).toMutableSet())
+    markDirty(characterId)
+  }
+
+  /** Set a story var. A value of 0 is the default, so it drops the row instead of storing it. */
+  fun setStoryVar(characterId: Long, key: String, value: Int) {
+    val stored = characters[characterId] ?: return
+    val newVars = stored.storyVars.toMutableMap()
+    if (value == 0) newVars.remove(key) else newVars[key] = value
+    if (newVars == stored.storyVars) return
+    characters[characterId] = stored.copy(storyVars = newVars)
     markDirty(characterId)
   }
 
@@ -243,66 +293,4 @@ constructor(
     val stored = characters.remove(id) ?: return
     charactersByUser.remove(stored.info.userId)
   }
-
-  private fun starterSnivy(ownerId: Long, ot: String): Pokemon =
-      Pokemon(
-          id = entityIds.newMonsterId(),
-          ownerId = ownerId,
-          container = PokemonContainer.PARTY,
-          containerSlot = 0,
-          dexId = SNIVY_DEX_ID,
-          seed = 0,
-          ot = ot,
-          nickname = "",
-          level = 5,
-          hp = 20,
-          xp = 165,
-          eVs = EVs(),
-          iVs = IVs(),
-          moves =
-              listOf(
-                  PokemonMove(33, 35),
-                  PokemonMove(43, 30),
-                  PokemonMove(0, 0),
-                  PokemonMove(0, 0),
-              ),
-          isShiny = false,
-          hasHiddenAbility = false,
-          isAlpha = false,
-          isSecret = false,
-          isFatefulEncounter = false,
-          isRaidEncounter = false,
-          caughtAt = LocalDateTime.now(),
-      )
-
-  private fun starterPatrat(ownerId: Long, ot: String): Pokemon =
-      Pokemon(
-          id = entityIds.newMonsterId(),
-          ownerId = ownerId,
-          container = PokemonContainer.PARTY,
-          containerSlot = 1,
-          dexId = PATRAT_DEX_ID,
-          seed = 0,
-          ot = ot,
-          nickname = "",
-          level = 3,
-          hp = 12,
-          xp = 27,
-          eVs = EVs(),
-          iVs = IVs(),
-          moves =
-              listOf(
-                  PokemonMove(33, 35),
-                  PokemonMove(0, 0),
-                  PokemonMove(0, 0),
-                  PokemonMove(0, 0),
-              ),
-          isShiny = false,
-          hasHiddenAbility = false,
-          isAlpha = false,
-          isSecret = false,
-          isFatefulEncounter = false,
-          isRaidEncounter = false,
-          caughtAt = LocalDateTime.now(),
-      )
 }

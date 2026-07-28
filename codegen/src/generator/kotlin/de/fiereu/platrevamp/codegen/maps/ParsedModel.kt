@@ -16,6 +16,8 @@ data class ParsedMap(
     val mapsecId: Int,
     val borderTiles: List<Int>,
     val blockData: String,
+    val behaviorData: String,
+    val encounters: List<ParsedEncounterTable>,
     val lighting: String,
     val weather: String,
     val mapType: String,
@@ -24,6 +26,16 @@ data class ParsedMap(
     val warps: List<ParsedWarp>,
     val visibleNpcs: List<ParsedNpc>,
     val bgEvents: List<ParsedBgEvent>,
+    // Decomp label of the map's ON_TRANSITION script, or "" when the map has none.
+    val onTransitionScript: String,
+    // The map's ON_FRAME table: run the script once its var equals the value, on map entry.
+    val onFrameScripts: List<ParsedFrameScript>,
+)
+
+data class ParsedFrameScript(
+    val varKey: String,
+    val value: Int,
+    val script: String,
 )
 
 data class ParsedConnection(
@@ -43,6 +55,7 @@ data class ParsedWarp(
     val targetX: Int,
     val targetY: Int,
     val targetElevation: Int,
+    val dynamic: Boolean = false,
 )
 
 data class ParsedNpc(
@@ -57,6 +70,8 @@ data class ParsedNpc(
     val trainerType: Int,
     val facing: String,
     val script: String,
+    // Namespaced story flag that hides this npc by default, or "" when it is always shown.
+    val hideFlag: String,
 )
 
 data class ParsedBgEvent(
@@ -64,4 +79,17 @@ data class ParsedBgEvent(
     val y: Int,
     val facingDir: String,
     val script: String,
+)
+
+data class ParsedEncounterTable(
+    val method: String,
+    val encounterRate: Int,
+    val slots: List<ParsedEncounterSlot>,
+)
+
+data class ParsedEncounterSlot(
+    val speciesId: Int,
+    val minLevel: Int,
+    val maxLevel: Int,
+    val weight: Int,
 )
