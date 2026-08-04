@@ -3,7 +3,10 @@ package de.fiereu.platrevamp.server.game.storage
 import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.Pokemon
+import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.story.generated.hoenn.HoennFlags
 import de.fiereu.platrevamp.story.generated.hoenn.HoennVars
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.LocalDateTime
@@ -24,6 +27,19 @@ private val log = KotlinLogging.logger {}
 
 private val FLUSH_TICK = 5.seconds
 private val FLUSH_DEBOUNCE = 10.seconds
+
+private data class StartingPosition(
+    val bankId: Byte,
+    val mapId: Byte,
+    val x: Short,
+    val y: Short,
+)
+
+private val SHOWCASE_STARTS =
+    mapOf(
+        Region.KANTO to StartingPosition(4, 1, 6, 6),
+        Region.HOENN to StartingPosition(75, 40, 2, 2),
+    )
 
 data class StoredCharacter(
     val info: CharacterInfo,
@@ -57,6 +73,8 @@ constructor(
 
   private val characters = ConcurrentHashMap<Long, StoredCharacter>()
   private val charactersByUser = ConcurrentHashMap<Int, CopyOnWriteArrayList<Long>>()
+  // The last aggregate a write succeeded for. A flush sends the difference to it.
+  private val persisted = ConcurrentHashMap<Long, StoredCharacter>()
   private val dirtySince = ConcurrentHashMap<Long, Long>()
   private val pendingUnload = ConcurrentHashMap.newKeySet<Long>()
 
@@ -64,7 +82,12 @@ constructor(
   suspend fun createCharacter(
       userId: Int,
       name: String,
+      gender: CharacterGender,
+      startingRegion: Region,
   ): StoredCharacter {
+    val female = gender == CharacterGender.FEMALE
+    val startingPosition = SHOWCASE_STARTS.getValue(startingRegion)
+    val isHoenn = startingRegion == Region.HOENN
     val id = entityIds.newCharacterId()
     val now = LocalDateTime.now()
     val info =
@@ -73,7 +96,8 @@ constructor(
             name = name,
             namePrefix = "",
             userId = userId,
-            rivalSex = 0,
+            // This historical field stores the player's gender.
+            rivalSex = gender.wireValue,
             lastLogin = now,
             createdAt = now,
             money = 30000,
@@ -83,32 +107,58 @@ constructor(
             pcExtraSlots = 0,
             battleBoxExtraSlots = 0,
             templateAmount = 0,
-            // New characters start inside the moving truck (InsideOfTruck, bank 75 map 40). Walking
-            // out warps to Littleroot, where the intro var below drives the mom cutscene.
-            positionRegionId = 1,
-            positionBankId = 75,
-            positionMapId = 40,
-            positionX = 2,
-            positionY = 2,
+            // Hoenn starts inside the moving truck.
+            positionRegionId = startingRegion.wireValue,
+            positionBankId = startingPosition.bankId,
+            positionMapId = startingPosition.mapId,
+            positionX = startingPosition.x,
+            positionY = startingPosition.y,
             repelLeft = 0,
             repelItemId = 0,
             lureLeft = 0,
             lureItemId = 0,
-            // The truck's exit is a MAP_DYNAMIC warp. Point it at Littleroot Town for the intro,
-            // the
-            // same thing the decomp setdynamicwarp does at new game. Facing right off the truck.
-            dynamicWarp = DynamicWarp(1, 50, 9, 3, 10, Direction.RIGHT),
+            // The truck exit uses the player's dynamic warp.
+            dynamicWarp =
+                if (!isHoenn) null
+                else
+                    DynamicWarp(
+                        1,
+                        50,
+                        9,
+                        if (female) 12 else 3,
+                        10,
+                        Direction.RIGHT,
+                    ),
         )
-    // Male intro path. Gender selection is not implemented yet, so everyone takes the male branch.
-    // TODO Support the female intro path
-    //  Add character gender (checkplayergender) so new characters can take the female Littleroot
-    //  intro (VAR_LITTLEROOT_INTRO_STATE = 2, May's house at 12,10) instead of always the male one.
-    val storyVars = mutableMapOf(HoennVars.VAR_LITTLEROOT_INTRO_STATE to 1)
+    val storyFlags =
+        if (!isHoenn) mutableSetOf<String>()
+        else
+            (HoennFlags.initiallySet +
+                    (if (female) HoennFlags.femaleIntro else HoennFlags.maleIntro) +
+                    HoennFlags.FLAG_HIDE_MAP_NAME_POPUP)
+                .toMutableSet()
+    val housesState =
+        if (female) HoennVars.VAR_LITTLEROOT_HOUSES_STATE_MAY
+        else HoennVars.VAR_LITTLEROOT_HOUSES_STATE_BRENDAN
+    val storyVars =
+        if (!isHoenn) mutableMapOf<String, Int>()
+        else
+            mutableMapOf(
+                HoennVars.VAR_LITTLEROOT_INTRO_STATE to if (female) 2 else 1,
+                housesState to 1,
+            )
     val stored =
         StoredCharacter(
-            info, mutableListOf(), mutableListOf(), mutableMapOf(), storyVars = storyVars)
+            info,
+            mutableListOf(),
+            mutableListOf(),
+            mutableMapOf(),
+            storyFlags = storyFlags,
+            storyVars = storyVars,
+        )
     repository.insertAggregate(stored)
     characters[id] = stored
+    persisted[id] = stored
     charactersByUser.computeIfAbsent(userId) { CopyOnWriteArrayList() }.add(id)
     return stored
   }
@@ -135,6 +185,17 @@ constructor(
     loaded.forEach { pendingUnload.remove(it.info.id) }
     charactersByUser.putIfAbsent(userId, CopyOnWriteArrayList(loaded.map { it.info.id }))
     return loaded
+  }
+
+  /** Permanently delete an owned character and evict every cached reference to it. */
+  suspend fun deleteCharacter(userId: Int, characterId: Long): Boolean {
+    if (!repository.deleteById(userId, characterId)) return false
+    characters.remove(characterId)
+    persisted.remove(characterId)
+    charactersByUser[userId]?.remove(characterId)
+    dirtySince.remove(characterId)
+    pendingUnload.remove(characterId)
+    return true
   }
 
   fun updateCharacter(info: CharacterInfo) {
@@ -183,6 +244,19 @@ constructor(
     val newInfo = stored.info.copy(money = stored.info.money + amount)
     characters[characterId] = stored.copy(info = newInfo)
     markDirty(characterId)
+  }
+
+  /** Add (or remove with a negative amount) one persisted bag stack. */
+  fun addItem(characterId: Long, itemId: Int, amount: Int): Boolean {
+    val stored = characters[characterId] ?: return false
+    val oldQuantity = stored.items[itemId] ?: 0
+    val newQuantity = oldQuantity + amount
+    if (newQuantity < 0) return false
+    val items = stored.items.toMutableMap()
+    if (newQuantity == 0) items.remove(itemId) else items[itemId] = newQuantity
+    characters[characterId] = stored.copy(items = items)
+    markDirty(characterId)
+    return true
   }
 
   /** Set (or clear with null) the runtime destination for MAP_DYNAMIC warps (setdynamicwarp). */
@@ -255,6 +329,7 @@ constructor(
 
   private fun cache(stored: StoredCharacter): StoredCharacter {
     val existing = characters.putIfAbsent(stored.info.id, stored)
+    if (existing == null) persisted[stored.info.id] = stored
     return existing ?: stored
   }
 
@@ -274,7 +349,9 @@ constructor(
     val stored = characters[id]
     if (since != null && stored != null) {
       try {
-        repository.saveAggregate(stored)
+        repository.saveChanges(persisted[id], stored)
+        // The written instance, not the current one, so a racing mutation stays dirty.
+        persisted[id] = stored
       } catch (e: Exception) {
         log.warn(e) { "Failed to persist character $id, will retry" }
         dirtySince.putIfAbsent(id, since)
@@ -291,6 +368,7 @@ constructor(
       return
     }
     val stored = characters.remove(id) ?: return
+    persisted.remove(id)
     charactersByUser.remove(stored.info.userId)
   }
 }

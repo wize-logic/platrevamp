@@ -8,10 +8,6 @@ plugins {
   alias(libs.plugins.ksp)
 }
 
-group = "de.fiereu.platrevamp"
-
-version = "0.1.0"
-
 application { mainClass.set("de.fiereu.platrevamp.server.game.MainKt") }
 
 jooqDb { packageName = "de.fiereu.platrevamp.db.game" }
@@ -29,6 +25,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines)
   implementation(libs.kotlin.logging)
   implementation(libs.logback)
+  implementation(libs.kotlinx.serialization.json)
 
   testImplementation(libs.bundles.kotest)
   testImplementation(libs.kotlinx.coroutines.test)

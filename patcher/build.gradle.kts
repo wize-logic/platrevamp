@@ -5,55 +5,30 @@ plugins {
   id("buildsrc.common.keys")
 }
 
-group = "de.fiereu.platrevamp"
-
-version = "1.0.0"
-
 dependencies {
-  implementation(libs.bundles.bytebuddy)
   implementation(libs.bundles.crypto)
+  testImplementation(libs.bundles.kotest)
 }
 
 fun String.evalEnvVars(): String =
     replace(Regex("\\$\\{([^}]+)\\}")) { System.getenv(it.groupValues[1]) ?: it.value }
 
-tasks.register("setLocalServer") {
-  description = "Creates a configuration file for PokeMMO that sets the login server to 127.0.0.1."
-
-  val pokemmoWorkingDir = (project.findProperty("pokemmo.workingDir") as String).evalEnvVars()
-  val configFile = File("$pokemmoWorkingDir/config/platrevamp.properties")
-
-  doFirst {
-    if (!configFile.exists()) {
-      configFile.parentFile.mkdirs()
-      configFile.createNewFile()
-    }
-  }
-
-  doLast {
-    var content = configFile.readText()
-    fun createOrReplace(key: String, value: String): String =
-        if (content.contains(key)) content.replace("$key=.*", "$key=$value")
-        else "$content\n$key=$value"
-    content = createOrReplace("client.misc.ignore_feed", "true")
-    content = createOrReplace("loginserver.network.client.host", "127.0.0.1")
-    configFile.writeText(content)
-  }
-}
-
 tasks.register<JavaExec>("run") {
   group = "application"
-  description = "Runs the PokeMMO client with the ByteBuddy patcher attached"
-  dependsOn("setLocalServer", "copyPublicKeys")
-  tasks.processResources.get().mustRunAfter("copyPublicKeys")
+  description = "Patches the PokeMMO client and runs the patched copy"
 
-  val pokemmoMainClass = project.findProperty("pokemmo.mainClass") as String
   val pokemmoExecutable = (project.findProperty("pokemmo.executable") as String).evalEnvVars()
   val pokemmoWorkingDir = (project.findProperty("pokemmo.workingDir") as String).evalEnvVars()
+  val patchedExecutable = layout.buildDirectory.file("PokeMMO-platrevamp.exe")
 
   mainClass.set("de.fiereu.platrevamp.patcher.Launcher")
-  classpath(sourceSets.main.get().runtimeClasspath, files(pokemmoExecutable))
-  systemProperty("platrevamp.targetMain", pokemmoMainClass)
-  jvmArgs("-XX:+EnableDynamicAgentLoading")
-  workingDir = File(pokemmoWorkingDir)
+  classpath(sourceSets.main.get().runtimeClasspath)
+  systemProperty("platrevamp.executable", pokemmoExecutable)
+  systemProperty("platrevamp.workingDir", pokemmoWorkingDir)
+  systemProperty("platrevamp.output", patchedExecutable.get().asFile.path)
+  maxHeapSize = "1g"
+}
+
+listOf("classes", "processResources").forEach { taskName ->
+  tasks.named(taskName) { dependsOn("copyPublicKeys", "copyPrivateKeyFeed") }
 }

@@ -8,10 +8,6 @@ plugins {
   alias(libs.plugins.ksp)
 }
 
-group = "de.fiereu.platrevamp"
-
-version = "0.1.0"
-
 application { mainClass.set("de.fiereu.platrevamp.server.login.MainKt") }
 
 jooqDb { packageName = "de.fiereu.platrevamp.db.login" }

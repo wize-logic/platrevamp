@@ -6,7 +6,7 @@ import dagger.Module
 import dagger.Provides
 import de.fiereu.platrevamp.common.auth.SessionTokenVerifier
 import de.fiereu.platrevamp.common.io.PemKeyLoader
-import de.fiereu.platrevamp.common.io.resource
+import de.fiereu.platrevamp.common.io.pemStream
 import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterRepository
@@ -34,7 +34,8 @@ object GameServerModule {
   @Provides
   @Singleton
   fun rootKey(config: GameServerConfig): ECPrivateKey =
-      PemKeyLoader.loadEcPrivate(resource(config.rootKeyResource))
+      PemKeyLoader.loadEcPrivate(
+          pemStream(config.rootKey, config.rootKeyFile, config.rootKeyResource))
 
   @Provides
   @Singleton

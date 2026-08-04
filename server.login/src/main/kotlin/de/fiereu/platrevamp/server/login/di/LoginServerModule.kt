@@ -7,7 +7,7 @@ import dagger.Module
 import dagger.Provides
 import de.fiereu.platrevamp.common.auth.SessionTokenIssuer
 import de.fiereu.platrevamp.common.io.PemKeyLoader
-import de.fiereu.platrevamp.common.io.resource
+import de.fiereu.platrevamp.common.io.pemStream
 import de.fiereu.platrevamp.server.login.auth.JooqUserStore
 import de.fiereu.platrevamp.server.login.auth.UserService
 import de.fiereu.platrevamp.server.login.config.LoginServerConfig
@@ -35,7 +35,8 @@ abstract class LoginServerModule {
     @Provides
     @Singleton
     fun rootKey(config: LoginServerConfig): ECPrivateKey =
-        PemKeyLoader.loadEcPrivate(resource(config.rootKeyResource))
+        PemKeyLoader.loadEcPrivate(
+            pemStream(config.rootKey, config.rootKeyFile, config.rootKeyResource))
 
     @Provides
     @Singleton

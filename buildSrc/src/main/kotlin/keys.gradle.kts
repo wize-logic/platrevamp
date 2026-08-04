@@ -50,20 +50,50 @@ tasks.register("copyKeysGame") {
   dependsOn("copyPublicKeyGame", "copyPrivateKeyGame")
 }
 
+tasks.register<Copy>("copyPublicKeyFeed") {
+  group = "platrevamp"
+  description = "Copy feed keys from \":keys\" to the current projects resources directory"
+  from(project(":keys").tasks.getByName("generateFeed").outputs.files) { include("*.public.pem") }
+  into(project.layout.projectDirectory.dir(KEYS_RESOURCE_LOCATION))
+}
+
+tasks.register<Copy>("copyPrivateKeyFeed") {
+  group = "platrevamp"
+  description = "Copy feed keys from \":keys\" to the current projects resources directory"
+  from(project(":keys").tasks.getByName("generateFeed").outputs.files) { include("*.private.pem") }
+  into(project.layout.projectDirectory.dir(KEYS_RESOURCE_LOCATION))
+}
+
+tasks.register("copyKeysFeed") {
+  group = "platrevamp"
+  description = "Copies all feed keys from \":keys\" to the current projects resources directory"
+  dependsOn("copyPublicKeyFeed", "copyPrivateKeyFeed")
+}
+
 tasks.register("copyPublicKeys") {
   group = "platrevamp"
   description = "Copies all public keys from \":keys\" to the current projects resources directory"
-  dependsOn("copyPublicKeyChat", "copyPublicKeyGame")
+  dependsOn("copyPublicKeyChat", "copyPublicKeyGame", "copyPublicKeyFeed")
 }
 
 tasks.register("copyKeys") {
   group = "platrevamp"
   description = "Copies all keys from \":keys\" to the current projects resources directory"
-  dependsOn("copyKeysChat", "copyKeysGame")
+  dependsOn("copyKeysChat", "copyKeysGame", "copyKeysFeed")
 }
 
+// Generated keys are for local runs. Published archives ship none.
+tasks.withType<Jar>().configureEach { exclude("*.pem") }
+
 val keyCopyTasks =
-    listOf("copyPublicKeyChat", "copyPrivateKeyChat", "copyPublicKeyGame", "copyPrivateKeyGame")
+    listOf(
+        "copyPublicKeyChat",
+        "copyPrivateKeyChat",
+        "copyPublicKeyGame",
+        "copyPrivateKeyGame",
+        "copyPublicKeyFeed",
+        "copyPrivateKeyFeed",
+    )
 
 tasks.matching {
       it.name.startsWith("spotless") || it.name.startsWith("sonarlint") || it.name == "jooqCodegen"
