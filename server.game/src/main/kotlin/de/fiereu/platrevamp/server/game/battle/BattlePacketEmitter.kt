@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.battle
 
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.enums.ChatType
+import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.Language
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
@@ -19,8 +20,11 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleQueuedEventPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSidePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSlotEventEnumPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSlotFlagEventPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleStatCountersPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSwitchInPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTileMapPacket
+import de.fiereu.platrevamp.net.game.packets.battle.Experience
+import de.fiereu.platrevamp.net.game.packets.battle.MoveSlots
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.typechart.TypeChart
 import javax.inject.Inject
@@ -182,20 +186,39 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
   }
 
   fun sendVictoryDelta(battle: BattleInstance, entityId: Long, reward: RewardResult) {
-    var mask = 0x1
-    if (reward.leveled) mask = mask or 0x2 or 0x8
     broadcast(
         battle,
-        delta(
+        BattleEntityDeltaPacket(
             entityId = entityId,
-            mask = mask,
-            experienceLevel = reward.newLevel.toByte(),
-            experiencePoints = reward.newXp,
-            statValues = if (reward.leveled) reward.newStats.asWireList() else null,
-            currentHp = if (reward.leveled) reward.newCurrentHp.toShort() else null,
+            experience = Experience(reward.newLevel.toByte(), reward.newXp),
+        ),
+    )
+    // The delta above moves the bar, the reward text reads its number from here.
+    broadcast(battle, experienceReward(entityId, reward.xpGained))
+    if (!reward.leveled) return
+    broadcast(
+        battle,
+        BattleEntityDeltaPacket(
+            entityId = entityId,
+            statValues = reward.newStats.asWireList(),
+            currentHp = reward.newCurrentHp.toShort(),
+            evValues = reward.newEvs.asWireList(),
         ),
     )
   }
+
+  // The other six counters are rewards we do not award yet.
+  private fun experienceReward(entityId: Long, gained: Int): BattleStatCountersPacket =
+      BattleStatCountersPacket(
+          entityId = entityId,
+          baseCounter = gained,
+          counter1 = null,
+          counter2 = null,
+          counter3 = null,
+          counter4 = null,
+          counter5 = null,
+          counter6 = null,
+      )
 
   fun sendNotice(battle: BattleInstance, message: String) {
     battle.session.send(notice(message))
@@ -220,55 +243,13 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
     interestManager.broadcast(battle.key, packet)
   }
 
-  fun delta(
+  /** The delta that tells the client a monster's moveset changed. */
+  fun moveSlotsDelta(
       entityId: Long,
-      mask: Int,
-      experienceLevel: Byte? = null,
-      experiencePoints: Int? = null,
-      statValues: List<Short>? = null,
-      currentHp: Short? = null,
-      faintFlag: Byte? = null,
+      moveSlots: List<Pair<Short, Byte>>,
+      ppUps: Byte,
   ): BattleEntityDeltaPacket =
-      BattleEntityDeltaPacket(
-          entityId = entityId,
-          fieldMask = mask,
-          experienceLevel = experienceLevel,
-          experiencePoints = experiencePoints,
-          statValues = statValues,
-          moveSlots = null,
-          ppUps = null,
-          currentHp = currentHp,
-          faintFlag = faintFlag,
-          speciesId = null,
-          forme = null,
-          listType = null,
-          sortKey = null,
-          evValues = null,
-          level = null,
-          happiness = null,
-          shininessSeed = null,
-          experience = null,
-          flagA = null,
-          flagB = null,
-          encounterType = null,
-          statusFlagsValue = null,
-          warnA = null,
-          warnB = null,
-          natureId = null,
-          ribbons = null,
-          packedIvs = null,
-          effortValues = null,
-          originalSpecies = null,
-          originalTrainerName = null,
-          originalTrainerId = null,
-          shininessType = null,
-          gender = null,
-          ivs = null,
-          caughtBall = null,
-          statusFlags2 = null,
-          statusList = null,
-          status = null,
-      )
+      BattleEntityDeltaPacket(entityId = entityId, moves = MoveSlots(moveSlots, ppUps))
 
   // The decomp battle stat order. Not verified against the live client yet.
   private fun statIndex(stat: BattleStat): Byte =
@@ -284,9 +265,13 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
 }
 
 // The decomp in-game stat order. Not verified against the live client yet.
-private fun ComputedStats.asWireList(): List<Short> =
+private fun statOrder(hp: Int, atk: Int, def: Int, spd: Int, spAtk: Int, spDef: Int): List<Short> =
     listOf(
         hp.toShort(), atk.toShort(), def.toShort(), spd.toShort(), spAtk.toShort(), spDef.toShort())
+
+internal fun ComputedStats.asWireList(): List<Short> = statOrder(hp, atk, def, spd, spAtk, spDef)
+
+private fun EVs.asWireList(): List<Short> = statOrder(hp, atk, def, spd, spAtk, spDef)
 
 fun notice(message: String): ChatMessagePacket =
     ChatMessagePacket(

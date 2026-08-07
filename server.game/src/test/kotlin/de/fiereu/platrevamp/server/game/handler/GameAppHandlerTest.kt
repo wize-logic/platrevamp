@@ -9,7 +9,6 @@ import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionPacket
-import de.fiereu.platrevamp.net.game.packets.battle.BattleChallengeRequestPacket
 import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.server.game.di.DaggerGameServerComponent
 import io.kotest.core.spec.style.FunSpec
@@ -37,6 +36,5 @@ class GameAppHandlerTest :
         handler.isRegistered(BlockPlayerPacket::class) shouldBe true
         handler.isRegistered(DeleteCharacterPacket::class) shouldBe true
         handler.isRegistered(BattleActionPacket::class) shouldBe true
-        handler.isRegistered(BattleChallengeRequestPacket::class) shouldBe true
       }
     })

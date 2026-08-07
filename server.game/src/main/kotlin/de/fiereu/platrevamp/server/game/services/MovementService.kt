@@ -6,7 +6,6 @@ import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.TileBehavior
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
-import de.fiereu.platrevamp.maps.WarpTile
 import de.fiereu.platrevamp.net.game.packets.EntityFaceTurnPacket
 import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
 import de.fiereu.platrevamp.net.game.packets.GbaEntityMovePacket
@@ -14,7 +13,6 @@ import de.fiereu.platrevamp.net.game.packets.MapData
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
-import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -68,7 +66,6 @@ constructor(
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
     val msg = event.packet
-    state.facingDirection = msg.direction
     log.debug { "Movement: char=$charId from (${msg.x}, ${msg.y}) dir=${msg.direction}" }
 
     val stored = characterStore.getCharacter(charId) ?: return
@@ -94,17 +91,26 @@ constructor(
 
     val atServerTile = msg.x == fromX && msg.y == fromY
 
-    if (state.justWarped) {
-      // Drop movement packets sent before the warp completed.
-      if (!atServerTile) return
-      state.justWarped = false
-    } else if (!atServerTile) {
-      log.debug {
-        "DESYNC: char=$charId claims (${msg.x}, ${msg.y}), server has ($fromX, $fromY), resetting"
+    when {
+      // Drop every step until the client asks for its player, else one left over from the old map
+      // can fire a second warp.
+      state.justWarped -> return
+      // A script owns the player, like the decomp's lockall.
+      state.inDialog -> {
+        sendPositionReset(ctx, charId, currentMap, fromX, fromY, state.facingDirection)
+        return
       }
-      sendPositionReset(ctx, charId, currentMap, fromX, fromY, state.facingDirection)
-      return
+      !atServerTile -> {
+        log.debug {
+          "DESYNC: char=$charId claims (${msg.x}, ${msg.y}), server has ($fromX, $fromY), resetting"
+        }
+        sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
+        return
+      }
     }
+
+    // Only once the step is accepted, so a locked player keeps the facing its script left.
+    state.facingDirection = msg.direction
 
     var toX = fromX + msg.direction.dx
     var toY = fromY + msg.direction.dy
@@ -115,21 +121,24 @@ constructor(
       toY = landing.second
     }
 
-    // Some warps trigger from their current tile.
-    val onTileWarp =
-        currentMap.warps.find { w ->
-          w.x == fromX && w.y == fromY && w.facingDirection == msg.direction
-        }
-    if (onTileWarp != null) {
-      warpService.executeWarp(ctx, charId, onTileWarp)
-      return
+    // Stairs and arrow warps fire from the tile the player stands on.
+    val standingBehavior = currentMap.tileAt(fromX, fromY)?.behavior
+    if (standingBehavior?.warpsWhenWalking == msg.direction) {
+      val onTileWarp = currentMap.warps.find { it.x == fromX && it.y == fromY }
+      if (onTileWarp != null) {
+        warpService.executeWarp(ctx, charId, onTileWarp)
+        return
+      }
     }
 
     // Walking off the edge of a map hands the player to the neighbouring map, if there is one.
     if (toX !in 0 until currentMap.width || toY !in 0 until currentMap.height) {
       val connection = currentMap.connections.find { it.direction == msg.direction }
+      // Connections stay inside one region.
       val targetMap =
-          connection?.let { mapManager.getMap(1, it.targetBank.toByte(), it.targetMap.toByte()) }
+          connection?.let {
+            mapManager.getMap(currentMap.regionId, it.targetBank.toByte(), it.targetMap.toByte())
+          }
       if (connection == null || targetMap == null) {
         sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
         return
@@ -146,24 +155,21 @@ constructor(
             Direction.DOWN -> 0
             else -> (fromY - connection.unknown).coerceIn(0, targetMap.height - 1)
           }
-      edgeTransition(ctx, charId, connection, entryX.toByte(), entryY.toByte(), msg.direction)
+      edgeTransition(ctx, charId, currentMap.regionId, connection, entryX.toByte(), entryY.toByte())
       return
     }
 
-    // Warps fire on the destination tile.
-    val warp =
-        currentMap.warps.find { w ->
-          w.x == toX &&
-              w.y == toY &&
-              (w.facingDirection == null || w.facingDirection == msg.direction)
+    // A door only warps when walked into from below, a ladder warps on the step itself.
+    val targetBehavior = currentMap.tileAt(toX, toY)?.behavior
+    val stepsIntoWarp =
+        when (targetBehavior) {
+          TileBehavior.DOOR -> msg.direction == Direction.UP
+          else -> targetBehavior?.warpsOnStep == true
         }
+    val warp = if (!stepsIntoWarp) null else currentMap.warps.find { w -> w.x == toX && w.y == toY }
     if (warp != null) {
       log.info { "WARP at ($toX, $toY) facing ${msg.direction}" }
-      // A MAP_DYNAMIC warp (the truck exit) resolves to the destination a script set on the player.
-      val resolved =
-          if (warp.dynamic) resolveDynamicWarp(characterStore.getCharacter(charId) ?: stored)
-          else warp
-      if (resolved != null) warpService.executeWarp(ctx, charId, resolved)
+      warpService.executeWarp(ctx, charId, warp)
       return
     }
 
@@ -187,27 +193,6 @@ constructor(
     if (!mapScriptService.onStep(ctx, state, currentMap, toX, toY)) {
       encounterService.onStep(ctx, charId, currentMap, toX, toY)
     }
-  }
-
-  /**
-   * Builds the real warp for a MAP_DYNAMIC tile from the destination a script set on the player.
-   */
-  private fun resolveDynamicWarp(stored: StoredCharacter): WarpTile? {
-    val d = stored.info.dynamicWarp
-    if (d == null) {
-      log.warn { "Dynamic warp tile stepped on but no dynamic warp is set for ${stored.info.id}" }
-      return null
-    }
-    return WarpTile(
-        x = 0,
-        y = 0,
-        targetRegionId = d.regionId,
-        targetBankId = d.bankId,
-        targetMapId = d.mapId,
-        targetX = d.x.toInt(),
-        targetY = d.y.toInt(),
-        exitFacing = d.facing,
-    )
   }
 
   /** Snap the client back to the position the server considers authoritative. */
@@ -244,6 +229,26 @@ constructor(
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
+    if (state.inDialog) {
+      // The client already turned itself, so put it back. A face turn is only ever sent about
+      // other entities, so the correction rides on the same packet a blocked step uses.
+      val stored = characterStore.getCharacter(charId) ?: return
+      val map =
+          mapManager.getMap(
+              stored.info.positionRegionId,
+              stored.info.positionBankId,
+              stored.info.positionMapId,
+          ) ?: return
+      sendPositionReset(
+          ctx,
+          charId,
+          map,
+          stored.info.positionX.toInt(),
+          stored.info.positionY.toInt(),
+          state.facingDirection,
+      )
+      return
+    }
     val msg = event.packet
     state.facingDirection = msg.direction
 
@@ -262,14 +267,14 @@ constructor(
   private fun edgeTransition(
       ctx: SessionContext,
       charId: Long,
+      regionId: Byte,
       connection: MapData.GbaConnection,
       targetX: Byte,
       targetY: Byte,
-      direction: Direction,
   ) {
     val targetBank = connection.targetBank.toByte()
     val targetMap = connection.targetMap.toByte()
-    val map = mapManager.getMap(1, targetBank, targetMap) ?: return
+    val map = mapManager.getMap(regionId, targetBank, targetMap) ?: return
 
     val state = ctx.attributes[PLAYER_STATE]
     if (state != null) {
@@ -289,9 +294,7 @@ constructor(
     presenceService.refresh(ctx)
 
     mapLoadService.preloadConnectedMaps(ctx, map, depth = 1)
-    npcService.spawnNpcsForMap(ctx, targetBank.toInt(), targetMap.toInt(), state?.regionId ?: 1)
-
-    ctx.send(gbaMovePacket(charId, map, targetX.toInt(), targetY.toInt(), direction))
+    npcService.spawnNpcsForMap(ctx, targetBank.toInt(), targetMap.toInt(), regionId.toInt())
 
     if (state != null) mapScriptService.onMapEnter(ctx, state, map)
 

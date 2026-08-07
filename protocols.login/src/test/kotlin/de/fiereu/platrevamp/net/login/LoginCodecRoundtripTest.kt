@@ -1,7 +1,7 @@
 package de.fiereu.platrevamp.net.login
 
-import de.fiereu.bytecodec.test.decodeBytes
-import de.fiereu.bytecodec.test.encodeToBytes
+import de.fiereu.platrevamp.common.test.decodeBytes
+import de.fiereu.platrevamp.common.test.encodeToBytes
 import de.fiereu.platrevamp.net.login.packets.JoinGameServerPacket
 import de.fiereu.platrevamp.net.login.packets.JoinGameServerPacketCodec
 import de.fiereu.platrevamp.net.login.packets.MfaResponsePacket

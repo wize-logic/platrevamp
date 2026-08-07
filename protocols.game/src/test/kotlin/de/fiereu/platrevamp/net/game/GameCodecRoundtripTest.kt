@@ -1,8 +1,8 @@
 package de.fiereu.platrevamp.net.game
 
-import de.fiereu.bytecodec.test.decodeBytes
-import de.fiereu.bytecodec.test.encodeToBytes
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.test.decodeBytes
+import de.fiereu.platrevamp.common.test.encodeToBytes
 import de.fiereu.platrevamp.net.game.packets.DialogStatePacket
 import de.fiereu.platrevamp.net.game.packets.DialogStatePacketCodec
 import de.fiereu.platrevamp.net.game.packets.EntityLeavePacket

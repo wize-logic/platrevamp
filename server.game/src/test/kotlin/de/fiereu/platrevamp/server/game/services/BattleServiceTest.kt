@@ -21,10 +21,12 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleFieldStatePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleQueuedEventPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSidePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTileMapPacket
+import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattlePacketEmitter
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleRewards
+import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
@@ -84,9 +86,12 @@ private class Fixture(scope: CoroutineScope) {
           characterStore = store,
           battles = registry,
           engine = TurnEngine(MoveRegistry(), TypeChart()),
-          wildMons = WildMonFactory(SpeciesRegistry(), MoveRegistry(), EntityIdService()),
+          wildMons =
+              WildMonFactory(
+                  SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService()),
           emitter = BattlePacketEmitter(interestManager),
           rewards = BattleRewards(),
+          moveLearner = MoveLearner(LearnsetRegistry(), MoveRegistry()),
           interestManager = interestManager,
           speciesRegistry = SpeciesRegistry(),
           moveRegistry = MoveRegistry(),
@@ -220,7 +225,7 @@ class BattleServiceTest :
           // The level 2 Rattata yields its base experience scaled by level over seven.
           session.sent
               .filterIsInstance<BattleEntityDeltaPacket>()
-              .any { it.fieldMask and 0x1 != 0 }
+              .any { it.experience != null }
               .shouldBeTrue()
           val saved = fx.repo.saved[charId].shouldNotBeNull()
           saved.pokemon.single().moves[0].pp shouldBe (35 - rounds).toByte()

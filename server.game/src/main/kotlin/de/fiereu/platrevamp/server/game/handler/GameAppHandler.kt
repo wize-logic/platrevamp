@@ -33,10 +33,8 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSubmitPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleAppearancePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleCancelRequestPacket
-import de.fiereu.platrevamp.net.game.packets.battle.BattleChallengeRequestPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleLeavePacket
-import de.fiereu.platrevamp.net.game.packets.battle.BattleMoveUsePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattlePartySlotSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattlePartySwitchPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleReadyPacket
@@ -50,6 +48,7 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleTeamPreviewConfirmPack
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTierSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTransitionReadyPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleUseItemPacket
+import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnReplyPacket
 import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionResponsePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildCreatePacket
@@ -132,7 +131,7 @@ constructor(
     on<GuildRankLabelUpdatePacket> { event -> guildService.onRankLabelUpdate(event) }
     on<GuildActivityLogPageRequestPacket> { event -> guildService.onActivityLogPageRequest(event) }
 
-    on<BattleMoveUsePacket> { event -> battleService.onBattlePacket(event) }
+    on<MoveLearnReplyPacket> { event -> battleService.onMoveLearnReply(event) }
     on<BattlePartySwitchPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleActionPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleActionSelectPacket> { event -> battleService.onBattleAction(event) }
@@ -153,7 +152,6 @@ constructor(
     on<BattleTransitionReadyPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleTeamPreviewConfirmPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleRewardSelectPacket> { event -> battleService.onBattlePacket(event) }
-    on<BattleChallengeRequestPacket> { event -> battleService.onBattlePacket(event) }
     on<MapLoadedAckPacket> { event -> battleService.onClientReady(event) }
 
     // The client sends an empty heartbeat packet.

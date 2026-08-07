@@ -1,7 +1,7 @@
 package de.fiereu.platrevamp.server.login.auth
 
 import de.fiereu.platrevamp.common.enums.LoginState
-import de.fiereu.platrevamp.server.login.testsupport.DockerAvailable
+import de.fiereu.platrevamp.common.test.DockerAvailable
 import io.kotest.core.annotation.EnabledIf
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe

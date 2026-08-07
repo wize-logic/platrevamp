@@ -1,7 +1,7 @@
 package de.fiereu.platrevamp.net.game
 
-import de.fiereu.bytecodec.test.decodeBytes
-import de.fiereu.bytecodec.test.encodeToBytes
+import de.fiereu.platrevamp.common.test.decodeBytes
+import de.fiereu.platrevamp.common.test.encodeToBytes
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionEvent
 import de.fiereu.platrevamp.net.game.packets.battle.BattleEffectTarget
 import de.fiereu.platrevamp.net.game.packets.battle.BattleEntityMoveEventPacket

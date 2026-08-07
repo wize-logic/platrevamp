@@ -1,8 +1,8 @@
 package de.fiereu.platrevamp.net.game.codecs
 
-import de.fiereu.bytecodec.test.decodeBytes
-import de.fiereu.bytecodec.test.encodeToBytes
 import de.fiereu.platrevamp.common.CharacterInfo
+import de.fiereu.platrevamp.common.test.decodeBytes
+import de.fiereu.platrevamp.common.test.encodeToBytes
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import java.time.LocalDateTime

@@ -6,7 +6,9 @@ import de.fiereu.network.c2s
 import de.fiereu.network.s2c
 import de.fiereu.platrevamp.net.game.packets.*
 import de.fiereu.platrevamp.net.game.packets.battle.*
+import de.fiereu.platrevamp.net.game.packets.battle.moves.*
 import de.fiereu.platrevamp.net.game.packets.dialog.*
+import de.fiereu.platrevamp.net.game.packets.gtl.*
 import de.fiereu.platrevamp.net.game.packets.guild.*
 
 object GameProtocol : Protocol() {
@@ -38,7 +40,7 @@ object GameProtocol : Protocol() {
 
     bidi<ChatMessagePacket>(0x09u, ChatMessagePacketCodec)
 
-    c2s<BattleMoveUsePacket>(0x0Au, BattleMoveUsePacketCodec)
+    c2s<MoveLearnReplyPacket>(0x0Au, MoveLearnReplyPacketCodec)
     s2c<WorldFlagTableResetPacket>(0x0Au, WorldFlagTableResetPacketCodec)
 
     c2s<EvolutionPromptResponsePacket>(0x0Bu, EvolutionPromptResponsePacketCodec)
@@ -73,7 +75,7 @@ object GameProtocol : Protocol() {
     s2c<BattleEntityDeltaPacket>(0x16u, BattleEntityDeltaPacketCodec)
 
     c2s<StorageBoxClosePacket>(0x17u, StorageBoxClosePacketCodec)
-    s2c<SocialEntryFlagSetPacket>(0x17u, SocialEntryFlagSetPacketCodec)
+    s2c<MoveLearnPromptPacket>(0x17u, MoveLearnPromptPacketCodec)
 
     c2s<MonsterStatusConditionPacket>(0x18u, MonsterStatusConditionPacketCodec)
     s2c<SocialEntryPresencePacket>(0x18u, SocialEntryPresencePacketCodec)
@@ -308,7 +310,7 @@ object GameProtocol : Protocol() {
 
     s2c<NamedCategoryEntriesPacket>(0x6Fu, NamedCategoryEntriesPacketCodec)
 
-    c2s<StorageBoxRequestPacket>(0x70u, StorageBoxRequestPacketCodec)
+    c2s<GtlMarketListingsRequestPacket>(0x70u, GtlMarketListingsRequestPacketCodec)
     s2c<GtlMarketListingsPacket>(0x70u, GtlMarketListingsPacketCodec)
 
     c2s<GtlPurchaseListingPacket>(0x71u, GtlPurchaseListingPacketCodec)
@@ -425,8 +427,8 @@ object GameProtocol : Protocol() {
     c2s<CreateMarketListingPacket>(0x9Au, CreateMarketListingPacketCodec)
     s2c<BattleSlotAnimationResetPacket>(0x9Au, BattleSlotAnimationResetPacketCodec)
 
-    c2s<GtlSellPokemonListingPacket>(0x9Bu, GtlSellPokemonListingPacketCodec)
-    s2c<BattleActionOutcomePacket>(0x9Bu, BattleActionOutcomePacketCodec)
+    c2s<GtlSearchPageRequestPacket>(0x9Bu, GtlSearchPageRequestPacketCodec)
+    s2c<GtlSearchPagePacket>(0x9Bu, GtlSearchPagePacketCodec)
 
     c2s<GtlConfirmPurchasePacket>(0x9Cu, GtlConfirmPurchasePacketCodec)
     s2c<BattleDisconnectMessagePacket>(0x9Cu, BattleDisconnectMessagePacketCodec)
@@ -564,7 +566,7 @@ object GameProtocol : Protocol() {
 
     c2s<BattleRewardSelectPacket>(0xE3u, BattleRewardSelectPacketCodec)
 
-    c2s<BattleChallengeRequestPacket>(0xE4u, BattleChallengeRequestPacketCodec)
+    c2s<GtlListingsPageRequestPacket>(0xE4u, GtlListingsPageRequestPacketCodec)
     s2c<EntityMovePacket>(0xE4u, EntityMovePacketCodec)
 
     s2c<GbaEntityMovePacket>(0xEAu, GbaEntityMovePacketCodec)

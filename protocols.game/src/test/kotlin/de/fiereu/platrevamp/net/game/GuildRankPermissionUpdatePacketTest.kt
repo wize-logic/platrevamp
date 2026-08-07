@@ -1,9 +1,9 @@
 package de.fiereu.platrevamp.net.game
 
-import de.fiereu.bytecodec.test.decodeBytes
-import de.fiereu.bytecodec.test.encodeToBytes
 import de.fiereu.platrevamp.common.enums.GuildPermission
 import de.fiereu.platrevamp.common.enums.GuildRank
+import de.fiereu.platrevamp.common.test.decodeBytes
+import de.fiereu.platrevamp.common.test.encodeToBytes
 import de.fiereu.platrevamp.net.game.packets.guild.GuildRankPermissionUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildRankPermissionUpdatePacketCodec
 import io.kotest.core.spec.style.FunSpec

@@ -8,9 +8,9 @@ import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.test.DockerAvailable
 import de.fiereu.platrevamp.db.game.tables.references.CHARACTER_ITEMS
 import de.fiereu.platrevamp.db.game.tables.references.POKEMON
-import de.fiereu.platrevamp.server.game.testsupport.DockerAvailable
 import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.core.annotation.EnabledIf
 import io.kotest.core.spec.style.FunSpec

@@ -1,19 +1,19 @@
 package de.fiereu.platrevamp.net.game
 
-import de.fiereu.bytecodec.test.decodeBytes
-import de.fiereu.bytecodec.test.encodeToBytes
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.test.decodeBytes
+import de.fiereu.platrevamp.common.test.encodeToBytes
+import de.fiereu.platrevamp.common.test.fixture
 import de.fiereu.platrevamp.net.game.codecs.PokemonCodec
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacketCodec
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import java.time.LocalDateTime
-import java.util.Base64
 
 private fun testMon(id: Long, dex: Int, slot: Short) =
     Pokemon(
@@ -40,13 +40,10 @@ private fun testMon(id: Long, dex: Int, slot: Short) =
         caughtAt = LocalDateTime.of(2026, 1, 1, 0, 0, 0),
     )
 
-private const val CAPTURED_PARTY =
-    "AQEBAMABAAAAAAAAAACQAQAAAAAAAJABAAAAAAABAADvAbpwfdsAkAEAAAAAAFQAZQBzAHQAAAAAAAAABRQAAAClAAAAADIAIQArAAAAAAAjHgAAAAAAAAAAAAAAAAAAAQAAAAAAAAAEBQL/////AwDvvfceAAAAIAAAAAAAAACGhlNqAAD//wA="
-
 class PokemonContainerPacketTest :
     FunSpec({
       test("round-trips a captured party container and exposes the monster fields") {
-        val bytes = Base64.getDecoder().decode(CAPTURED_PARTY)
+        val bytes = bytes()
         val decoded = PokemonContainerPacketCodec.decodeBytes(bytes)
         val mon = decoded.pokemon.single()
         mon.dexId shouldBe 495
@@ -125,4 +122,4 @@ class PokemonContainerPacketTest :
       }
     })
 
-private fun bytes(): ByteArray = Base64.getDecoder().decode(CAPTURED_PARTY)
+private fun bytes(): ByteArray = fixture("game/s2c/13/party_scrubbed.bin")

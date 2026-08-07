@@ -12,6 +12,8 @@ import de.fiereu.platrevamp.net.game.packets.SocialListEntryAddPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleListEventDetail
 import de.fiereu.platrevamp.net.game.packets.battle.BattleListEventPacket
+import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnPromptPacket
+import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnReplyPacket
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleInstance
 import de.fiereu.platrevamp.server.game.battle.BattleMonState
@@ -20,15 +22,18 @@ import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleResult
 import de.fiereu.platrevamp.server.game.battle.BattleRewards
 import de.fiereu.platrevamp.server.game.battle.BattleRng
+import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
+import de.fiereu.platrevamp.server.game.battle.acquiredMonsterDelta
 import de.fiereu.platrevamp.server.game.battle.notice
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.LocalDateTime
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -46,6 +51,9 @@ private const val MAX_WILD_LEVEL = 100
 
 private const val POKE_BALL_ITEM: Short = 5004
 
+/** A prompt waiting for its answer, kept after the battle ends. */
+private data class PendingMoveLearn(val entityId: Long, val offered: List<Short>)
+
 /**
  * Orchestrates wild battles: builds the battle state from the party and a rolled wild monster,
  * routes client actions through the [TurnEngine], and persists the outcome. Packets go out through
@@ -61,10 +69,13 @@ constructor(
     private val wildMons: WildMonFactory,
     private val emitter: BattlePacketEmitter,
     private val rewards: BattleRewards,
+    private val moveLearner: MoveLearner,
     private val interestManager: InterestManager,
     private val speciesRegistry: SpeciesRegistry,
     private val moveRegistry: MoveRegistry,
 ) {
+
+  private val pendingLearns = ConcurrentHashMap<Long, PendingMoveLearn>()
 
   fun onBattlePacket(event: PacketEvent<*>) {
     log.info { "Battle packet ${event.packet::class.simpleName} received: ${event.packet}" }
@@ -84,6 +95,27 @@ constructor(
       BattleAction.SWITCH -> switchMon(battle, action.moveOrItemId)
       BattleAction.RUN -> flee(battle)
     }
+  }
+
+  /** Applies the moveset the player picked after a level up. */
+  fun onMoveLearnReply(event: PacketEvent<MoveLearnReplyPacket>) {
+    val charId = event.session.attributes[PLAYER_STATE]?.characterId ?: return
+    val reply = event.packet
+    val pending = pendingLearns[charId] ?: return
+    if (pending.entityId != reply.entityId) return
+    pendingLearns.remove(charId)
+    val stored =
+        characterStore.getCharacter(charId)?.pokemon?.firstOrNull { it.id == reply.entityId }
+            ?: return
+    val moves = stored.moves.toMutableList()
+    if (!moveLearner.apply(moves, reply.moveIds, pending.offered)) {
+      log.warn { "char=$charId picked an invalid moveset for ${reply.entityId}: ${reply.moveIds}" }
+      return
+    }
+    if (moves == stored.moves) return
+    characterStore.updatePokemon(charId, stored.copy(moves = moves))
+    characterStore.flushCharacterAsync(charId)
+    event.session.send(emitter.moveSlotsDelta(reply.entityId, moves.map { it.id to it.pp }, 0))
   }
 
   fun onChatSend(event: PacketEvent<ChatMessageSendPacket>) {
@@ -108,6 +140,7 @@ constructor(
   /** Ends a running battle when the player disconnects, keeping the last hp and pp state. */
   fun onDisconnect(session: SessionContext) {
     val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
+    pendingLearns.remove(charId)
     val battle = battles.byChar(charId) ?: return
     persistParty(battle)
     finishBattle(battle, BattleResult.DISCONNECTED)
@@ -306,6 +339,7 @@ constructor(
     // The caught monster is sent as a full 148-byte record on opcode 0x14 before the ball-throw
     // event, so the client can resolve the monster when the throw lands.
     battle.session.send(SocialListEntryAddPacket(caught))
+    battle.session.send(acquiredMonsterDelta(caught, battle.wild.species))
     // "Player threw a Poke Ball" event.
     battle.session.send(
         BattleListEventPacket(
@@ -326,7 +360,17 @@ constructor(
       "char=${battle.charId} won: +${reward.xpGained} xp, level ${winner.level} -> ${reward.newLevel}"
     }
     winner.currentHp = reward.newCurrentHp
+    val outcome =
+        moveLearner.learn(winner.moves, winner.source.dexId, winner.level, reward.newLevel)
     emitter.sendVictoryDelta(battle, winner.entityId, reward)
+    for (move in outcome.learned) {
+      emitter.sendNotice(battle, "${winner.species.name} learned ${move.name}!")
+    }
+    if (outcome.offered.isNotEmpty()) {
+      val offered = outcome.offered.map { it.moveId.toShort() }
+      pendingLearns[battle.charId] = PendingMoveLearn(winner.entityId, offered)
+      battle.session.send(MoveLearnPromptPacket(winner.entityId, offered))
+    }
     characterStore.updatePokemon(
         battle.charId,
         winner.source.copy(

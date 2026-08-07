@@ -1,9 +1,9 @@
 package de.fiereu.bytecodec
 
-import de.fiereu.bytecodec.test.assertBytesRoundtrip
-import de.fiereu.bytecodec.test.assertValueRoundtrip
-import de.fiereu.bytecodec.test.decodeBytes
-import de.fiereu.bytecodec.test.encodeToBytes
+import de.fiereu.platrevamp.common.test.assertBytesRoundtrip
+import de.fiereu.platrevamp.common.test.assertValueRoundtrip
+import de.fiereu.platrevamp.common.test.decodeBytes
+import de.fiereu.platrevamp.common.test.encodeToBytes
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
