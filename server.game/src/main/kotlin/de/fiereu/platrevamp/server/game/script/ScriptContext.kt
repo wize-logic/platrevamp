@@ -4,11 +4,14 @@ import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.dialog.DialogLine
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.dialog.TextPokemonSpeciesArg
 import de.fiereu.platrevamp.server.game.battle.BattleResult
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.DialogPresentation
 import de.fiereu.platrevamp.server.game.services.DialogService
+import de.fiereu.platrevamp.server.game.services.MapEntryScripts
 import de.fiereu.platrevamp.server.game.services.ScriptMovementService
 import de.fiereu.platrevamp.server.game.services.ScriptWarpService
 import de.fiereu.platrevamp.server.game.services.StoryClientState
@@ -31,6 +34,8 @@ internal constructor(
     internal val player: StoryPlayerService? = null,
     private val battles: BattleService? = null,
     internal val characters: CharacterStore? = null,
+    private val maps: MapManager? = null,
+    private val entryScripts: MapEntryScripts? = null,
 ) {
   private val characterId: Long?
     get() = state.characterId
@@ -124,19 +129,32 @@ internal constructor(
     characterId?.let { story.setVar(it, key, value) }
   }
 
-  fun givePokemon(dexId: Int, level: Int, vararg moveIds: Int) =
+  suspend fun givePokemon(dexId: Int, level: Int, vararg moveIds: Int) =
       checkNotNull(player) { STORY_PLAYER_UNAVAILABLE }
           .givePokemon(session, state, dexId, level, moveIds.toList())
 
   fun healParty() = checkNotNull(player) { STORY_PLAYER_UNAVAILABLE }.healParty(session, state)
 
-  fun giveItem(itemId: Int, quantity: Int = 1): Boolean =
+  suspend fun giveItem(itemId: Int, quantity: Int = 1): Boolean =
       checkNotNull(player) { STORY_PLAYER_UNAVAILABLE }.giveItem(session, state, itemId, quantity)
+
+  /** Take an item back out of the bag, the decomp removeitem. False when the bag lacks it. */
+  suspend fun takeItem(itemId: Int, quantity: Int = 1): Boolean = giveItem(itemId, -quantity)
 
   /** Run a non-catchable, non-escapable story battle and wait for its result. */
   suspend fun battle(dexId: Int, level: Int, vararg moveIds: Int): BattleResult =
       checkNotNull(battles) { "Battle service is unavailable" }
           .startScriptedBattle(session, dexId, level, moveIds.toList())
+
+  /** Fight the decomp trainer with this id, using the region the player is standing in. */
+  suspend fun trainerBattle(trainerId: Int): BattleResult {
+    val region =
+        checkNotNull(Region.byWireValue(state.regionId.toByte())) {
+          "Scene ran in unknown region ${state.regionId}"
+        }
+    return checkNotNull(battles) { "Battle service is unavailable" }
+        .startTrainerBattle(session, region, trainerId)
+  }
 
   /**
    * Walk the map npc with decomp local id [localId] (its entityIdx) through [steps] and wait for
@@ -183,21 +201,35 @@ internal constructor(
           DynamicWarp(
               regionId.toByte(), bankId.toByte(), mapId.toByte(), x.toShort(), y.toShort(), facing))
 
-  /** Warps the player without door movement. */
+  /**
+   * Warps the player without door movement, then runs the destination map's entry scripts on this
+   * same coroutine, the way the decomp's warp continues into the new map's scripts.
+   */
   suspend fun warp(regionId: Int, bankId: Int, mapId: Int, x: Int, y: Int, facing: Direction) {
-    checkNotNull(warp) { "Script warp service is unavailable" }
-        .warp(
-            session,
-            state,
-            DynamicWarp(
-                regionId.toByte(),
-                bankId.toByte(),
-                mapId.toByte(),
-                x.toShort(),
-                y.toShort(),
-                facing,
-            ),
-        )
+    val warpService = checkNotNull(warp) { "Script warp service is unavailable" }
+    state.scriptOwnsMapEntry = true
+    try {
+      warpService.warp(
+          session,
+          state,
+          DynamicWarp(
+              regionId.toByte(),
+              bankId.toByte(),
+              mapId.toByte(),
+              x.toShort(),
+              y.toShort(),
+              facing,
+          ),
+      )
+      val destination = maps?.getMap(regionId, bankId, mapId) ?: return
+      val scripts = entryScripts ?: return
+      scripts.onEntry(state, destination).forEach { it.run(this) }
+      state.characterId?.let { charId ->
+        scripts.atCoordinate(charId, destination, state.x.toInt(), state.y.toInt())?.run(this)
+      }
+    } finally {
+      state.scriptOwnsMapEntry = false
+    }
   }
 
   private companion object {

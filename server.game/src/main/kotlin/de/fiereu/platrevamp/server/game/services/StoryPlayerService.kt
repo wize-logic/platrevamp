@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.SessionContext
+import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.PokemonContainer
@@ -31,7 +32,7 @@ constructor(
 ) {
 
   /** Gives a story Pokemon and syncs it. */
-  fun givePokemon(
+  suspend fun givePokemon(
       session: SessionContext,
       state: PlayerState,
       dexId: Int,
@@ -50,7 +51,8 @@ constructor(
             ot = stored.info.name,
             moves = paddedMoves(moveIds),
         )
-    characters.addPokemon(characterId, pokemon)
+    // Only tell the client about it once the database has it.
+    if (!characters.addPokemon(characterId, pokemon)) return null
     // Send the granted Pokemon's full record.
     session.send(SocialListEntryAddPacket(pokemon))
     species.get(dexId)?.let { session.send(acquiredMonsterDelta(pokemon, it)) }
@@ -89,7 +91,12 @@ constructor(
         ))
   }
 
-  fun giveItem(session: SessionContext, state: PlayerState, itemId: Int, quantity: Int): Boolean {
+  suspend fun giveItem(
+      session: SessionContext,
+      state: PlayerState,
+      itemId: Int,
+      quantity: Int
+  ): Boolean {
     val characterId = state.characterId ?: return false
     if (!characters.addItem(characterId, itemId, quantity)) return false
     val items = characters.getCharacter(characterId)?.items ?: return false
@@ -103,7 +110,6 @@ constructor(
       } + List((MAX_MOVES - moveIds.size).coerceAtLeast(0)) { PokemonMove(0, 0) }
 
   private companion object {
-    const val MAX_PARTY_SIZE = 6
     const val MAX_MOVES = 4
   }
 }

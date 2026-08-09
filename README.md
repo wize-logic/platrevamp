@@ -90,7 +90,7 @@ the release and attaches the server archives. The version lives in
 
 ## Wiki
 
-The documentation wiki can be found [here](https://platrevamp.readthedocs.io/en/latest/).
+The documentation wiki can be found [here](https://github.com/wize-logic/platrevamp/tree/main/docs).
 Or you can navigate to it via the `docs` folder in this repository.
 
 ## Disclaimer

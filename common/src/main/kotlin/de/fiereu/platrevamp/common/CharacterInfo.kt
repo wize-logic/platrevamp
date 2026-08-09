@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.common
 
+import de.fiereu.platrevamp.common.enums.Direction
 import java.time.LocalDateTime
 
 data class CharacterInfo(
@@ -8,6 +9,8 @@ data class CharacterInfo(
     val namePrefix: String = "",
     val userId: Int,
     val rivalSex: Byte,
+    /** Leading byte of the skin set on the wire. */
+    val skinRegionSelectionIndex: Int = 0,
     val lastLogin: LocalDateTime,
     val createdAt: LocalDateTime,
     val money: Int,
@@ -22,6 +25,8 @@ data class CharacterInfo(
     val positionMapId: Byte,
     val positionX: Short,
     val positionY: Short,
+    /** Not on the wire. LoadEntity carries the facing the client draws. */
+    val positionFacing: Direction = Direction.DOWN,
     val repelLeft: Short,
     val repelItemId: Short,
     val lureLeft: Short,

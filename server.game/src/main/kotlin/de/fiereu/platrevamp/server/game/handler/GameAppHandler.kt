@@ -60,6 +60,7 @@ import de.fiereu.platrevamp.net.game.packets.guild.GuildMemberRankAssignPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildMotdUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildRankLabelUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildRankPermissionUpdatePacket
+import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.GuildService
@@ -69,6 +70,7 @@ import de.fiereu.platrevamp.server.game.services.MovementService
 import de.fiereu.platrevamp.server.game.services.MultiplayerService
 import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.SocialService
+import de.fiereu.platrevamp.server.game.services.command.ChatCommandService
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
@@ -92,6 +94,8 @@ constructor(
     private val socialService: SocialService,
     private val guildService: GuildService,
     private val battleService: BattleService,
+    private val chatCommandService: ChatCommandService,
+    private val scriptRunner: ScriptRunner,
     private val sessionRegistry: SessionRegistry,
     private val characterStore: CharacterStore,
     scope: CoroutineScope,
@@ -120,21 +124,25 @@ constructor(
     on<RequestSocialProfilePacket> { event -> socialService.onRequestSocialProfile(event) }
     on<CancelSocialInteractionPacket> { event -> socialService.onCancelSocialInteraction(event) }
 
-    on<GuildCreatePacket> { event -> guildService.onCreateGuild(event) }
-    on<GuildInvitePacket> { event -> guildService.onGuildInvite(event) }
-    on<GuildRankPermissionUpdatePacket> { event -> guildService.onRankPermissionUpdate(event) }
-    on<GuildMemberRankAssignPacket> { event -> guildService.onRankAssign(event) }
-    on<GuildMemberKickPacket> { event -> guildService.onKick(event) }
-    on<GuildLeavePacket> { event -> guildService.onLeave(event) }
-    on<GuildDisbandPacket> { event -> guildService.onDisband(event) }
-    on<GuildMotdUpdatePacket> { event -> guildService.onMotdUpdate(event) }
-    on<GuildRankLabelUpdatePacket> { event -> guildService.onRankLabelUpdate(event) }
-    on<GuildActivityLogPageRequestPacket> { event -> guildService.onActivityLogPageRequest(event) }
+    onSuspend<GuildCreatePacket> { event -> guildService.onCreateGuild(event) }
+    onSuspend<GuildInvitePacket> { event -> guildService.onGuildInvite(event) }
+    onSuspend<GuildRankPermissionUpdatePacket> { event ->
+      guildService.onRankPermissionUpdate(event)
+    }
+    onSuspend<GuildMemberRankAssignPacket> { event -> guildService.onRankAssign(event) }
+    onSuspend<GuildMemberKickPacket> { event -> guildService.onKick(event) }
+    onSuspend<GuildLeavePacket> { event -> guildService.onLeave(event) }
+    onSuspend<GuildDisbandPacket> { event -> guildService.onDisband(event) }
+    onSuspend<GuildMotdUpdatePacket> { event -> guildService.onMotdUpdate(event) }
+    onSuspend<GuildRankLabelUpdatePacket> { event -> guildService.onRankLabelUpdate(event) }
+    onSuspend<GuildActivityLogPageRequestPacket> { event ->
+      guildService.onActivityLogPageRequest(event)
+    }
 
-    on<MoveLearnReplyPacket> { event -> battleService.onMoveLearnReply(event) }
+    onSuspend<MoveLearnReplyPacket> { event -> battleService.onMoveLearnReply(event) }
     on<BattlePartySwitchPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleActionPacket> { event -> battleService.onBattlePacket(event) }
-    on<BattleActionSelectPacket> { event -> battleService.onBattleAction(event) }
+    onSuspend<BattleActionSelectPacket> { event -> battleService.onBattleAction(event) }
     on<BattleLeavePacket> { event -> battleService.onBattlePacket(event) }
     on<BattleSequencePacket> { event -> battleService.onBattlePacket(event) }
     on<BattleSlotActionPacket> { event -> battleService.onBattlePacket(event) }
@@ -152,24 +160,33 @@ constructor(
     on<BattleTransitionReadyPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleTeamPreviewConfirmPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleRewardSelectPacket> { event -> battleService.onBattlePacket(event) }
-    on<MapLoadedAckPacket> { event -> battleService.onClientReady(event) }
+    onSuspend<MapLoadedAckPacket> { event -> battleService.onClientReady(event) }
 
     // The client sends an empty heartbeat packet.
     on<NullPacket> {}
     on<KeepAlivePacket> { event -> event.session.send(event.packet) }
-    on<ChatMessagePacket> { event -> onChatMessage(event) }
-    on<ChatMessageSendPacket> { event -> battleService.onChatSend(event) }
+    onSuspend<ChatMessagePacket> { event -> onChatMessage(event) }
+    // What the client sends when the player types. The text rides in target unless the mode
+    // carries a message of its own.
+    onSuspend<ChatMessageSendPacket> { event ->
+      chatCommandService.tryHandle(event.session, event.packet.message ?: event.packet.target)
+    }
   }
 
   override fun onInactive() {
-    // Cancel any script coroutine still waiting on a dialog reply from this connection.
-    session.attributes[SCRIPT_SCOPE]?.cancel()
+    // A cancelled scope left behind would make every later launch a silent no-op.
+    session.attributes.remove(SCRIPT_SCOPE)?.cancel()
     val state = session.attributes[PLAYER_STATE] ?: return
     log.info { "Player ${state.characterId} disconnected." }
     val charId = state.characterId
     if (charId != null) {
-      // The battle flush must land before the unload evicts the character from the cache.
+      // The battle flush must land before the unload evicts the character from the cache, and
+      // before the rollback, which would otherwise be overwritten by the party it persists.
       battleService.onDisconnect(session)
+      // Undo the interrupted script here rather than leaving it to the coroutine's own cleanup,
+      // which runs on another thread and would race the flush below.
+      scriptRunner.rollBack(session, state, entityId = -1)
+      state.inDialog = false
       presenceService.leave(session)
       sessionRegistry.unbindCharacter(charId)
       characterStore.unloadCharacterAsync(charId)
@@ -184,15 +201,15 @@ constructor(
     )
   }
 
-  private fun onChatMessage(event: PacketEvent<ChatMessagePacket>) {
+  private suspend fun onChatMessage(event: PacketEvent<ChatMessagePacket>) {
     val state = event.session.attributes[PLAYER_STATE]
     if (state == null) {
       log.warn { "Chat message from session without PlayerState" }
       return
     }
     val charId = state.characterId ?: return
-    val sender = characterStore.getCharacter(charId)?.info?.name ?: "Unknown"
     val msg = event.packet
+    val sender = characterStore.getCharacter(charId)?.info?.name ?: "Unknown"
     log.info { "Chat [${msg.type}] $sender: ${msg.message}" }
     multiplayerService.broadcastMessage(
         ChatMessagePacket(

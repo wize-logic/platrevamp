@@ -3,11 +3,11 @@ package de.fiereu.platrevamp.server.game.storage
 import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.Pokemon
+import de.fiereu.platrevamp.common.Skin
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
-import de.fiereu.platrevamp.story.generated.hoenn.HoennFlags
-import de.fiereu.platrevamp.story.generated.hoenn.HoennVars
+import de.fiereu.platrevamp.common.enums.SkinSlot
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
@@ -15,6 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -22,24 +23,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private val log = KotlinLogging.logger {}
 
 private val FLUSH_TICK = 5.seconds
 private val FLUSH_DEBOUNCE = 10.seconds
-
-private data class StartingPosition(
-    val bankId: Byte,
-    val mapId: Byte,
-    val x: Short,
-    val y: Short,
-)
-
-private val SHOWCASE_STARTS =
-    mapOf(
-        Region.KANTO to StartingPosition(4, 1, 6, 6),
-        Region.HOENN to StartingPosition(75, 40, 2, 2),
-    )
 
 data class StoredCharacter(
     val info: CharacterInfo,
@@ -50,6 +40,7 @@ data class StoredCharacter(
     // Keys are opaque strings supplied by the content layer, so the store stays game agnostic.
     val storyFlags: MutableSet<String> = mutableSetOf(),
     val storyVars: MutableMap<String, Int> = mutableMapOf(),
+    val skins: Map<SkinSlot, Skin> = emptyMap(),
 )
 
 /**
@@ -77,6 +68,7 @@ constructor(
   private val persisted = ConcurrentHashMap<Long, StoredCharacter>()
   private val dirtySince = ConcurrentHashMap<Long, Long>()
   private val pendingUnload = ConcurrentHashMap.newKeySet<Long>()
+  private val flushLocks = ConcurrentHashMap<Long, Mutex>()
 
   /** Create a character with its own entity id and an empty party. */
   suspend fun createCharacter(
@@ -84,10 +76,11 @@ constructor(
       name: String,
       gender: CharacterGender,
       startingRegion: Region,
+      skins: Map<SkinSlot, Skin> = emptyMap(),
+      skinRegionSelectionIndex: Int = 0,
   ): StoredCharacter {
     val female = gender == CharacterGender.FEMALE
-    val startingPosition = SHOWCASE_STARTS.getValue(startingRegion)
-    val isHoenn = startingRegion == Region.HOENN
+    val start = NewGameStarts.forRegion(startingRegion, female)
     val id = entityIds.newCharacterId()
     val now = LocalDateTime.now()
     val info =
@@ -98,6 +91,7 @@ constructor(
             userId = userId,
             // This historical field stores the player's gender.
             rivalSex = gender.wireValue,
+            skinRegionSelectionIndex = skinRegionSelectionIndex,
             lastLogin = now,
             createdAt = now,
             money = 30000,
@@ -107,54 +101,26 @@ constructor(
             pcExtraSlots = 0,
             battleBoxExtraSlots = 0,
             templateAmount = 0,
-            // Hoenn starts inside the moving truck.
             positionRegionId = startingRegion.wireValue,
-            positionBankId = startingPosition.bankId,
-            positionMapId = startingPosition.mapId,
-            positionX = startingPosition.x,
-            positionY = startingPosition.y,
+            positionBankId = start.bankId,
+            positionMapId = start.mapId,
+            positionX = start.x,
+            positionY = start.y,
             repelLeft = 0,
             repelItemId = 0,
             lureLeft = 0,
             lureItemId = 0,
-            // The truck exit uses the player's dynamic warp.
-            dynamicWarp =
-                if (!isHoenn) null
-                else
-                    DynamicWarp(
-                        1,
-                        50,
-                        9,
-                        if (female) 12 else 3,
-                        10,
-                        Direction.RIGHT,
-                    ),
+            dynamicWarp = start.dynamicWarp,
         )
-    val storyFlags =
-        if (!isHoenn) mutableSetOf<String>()
-        else
-            (HoennFlags.initiallySet +
-                    (if (female) HoennFlags.femaleIntro else HoennFlags.maleIntro) +
-                    HoennFlags.FLAG_HIDE_MAP_NAME_POPUP)
-                .toMutableSet()
-    val housesState =
-        if (female) HoennVars.VAR_LITTLEROOT_HOUSES_STATE_MAY
-        else HoennVars.VAR_LITTLEROOT_HOUSES_STATE_BRENDAN
-    val storyVars =
-        if (!isHoenn) mutableMapOf<String, Int>()
-        else
-            mutableMapOf(
-                HoennVars.VAR_LITTLEROOT_INTRO_STATE to if (female) 2 else 1,
-                housesState to 1,
-            )
     val stored =
         StoredCharacter(
             info,
             mutableListOf(),
             mutableListOf(),
             mutableMapOf(),
-            storyFlags = storyFlags,
-            storyVars = storyVars,
+            storyFlags = start.storyFlags.toMutableSet(),
+            storyVars = start.storyVars.toMutableMap(),
+            skins = skins.toMap(),
         )
     repository.insertAggregate(stored)
     characters[id] = stored
@@ -198,10 +164,34 @@ constructor(
     return true
   }
 
+  /**
+   * Applies [change] to the cached character under the map's own lock. Scripts run on their own
+   * coroutine while packets are answered on the mailbox coroutine, so a plain read, copy and write
+   * would let one thread drop the other's field.
+   */
+  private fun mutate(characterId: Long, change: (StoredCharacter) -> StoredCharacter?): Boolean {
+    var applied = false
+    val present =
+        characters.computeIfPresent(characterId) { _, stored ->
+          val updated = change(stored)
+          if (updated == null) {
+            stored
+          } else {
+            applied = true
+            updated
+          }
+        }
+    if (present == null) {
+      // A disconnect evicts the character, so a script finishing its last statements reaches this.
+      log.warn { "Dropped a write for character $characterId, it is no longer cached" }
+      return false
+    }
+    if (applied) markDirty(characterId)
+    return applied
+  }
+
   fun updateCharacter(info: CharacterInfo) {
-    val stored = characters[info.id] ?: return
-    characters[info.id] = stored.copy(info = info)
-    markDirty(info.id)
+    mutate(info.id) { it.copy(info = info) }
   }
 
   fun updatePosition(
@@ -210,85 +200,123 @@ constructor(
       y: Short,
       bankId: Byte? = null,
       mapId: Byte? = null,
+      facing: Direction? = null,
   ) {
-    val stored = characters[characterId] ?: return
-    val oldInfo = stored.info
-    val newInfo =
-        oldInfo.copy(
-            positionX = x,
-            positionY = y,
-            positionBankId = bankId ?: oldInfo.positionBankId,
-            positionMapId = mapId ?: oldInfo.positionMapId,
-        )
-    characters[characterId] = stored.copy(info = newInfo)
-    markDirty(characterId)
+    mutate(characterId) { stored ->
+      stored.copy(
+          info =
+              stored.info.copy(
+                  positionX = x,
+                  positionY = y,
+                  positionBankId = bankId ?: stored.info.positionBankId,
+                  positionMapId = mapId ?: stored.info.positionMapId,
+                  positionFacing = facing ?: stored.info.positionFacing,
+              ),
+      )
+    }
   }
 
-  fun addPokemon(characterId: Long, pokemon: Pokemon) {
-    val stored = characters[characterId] ?: return
-    // Copy instead of mutating in place, so flusher snapshots never see a half-updated list.
-    characters[characterId] = stored.copy(pokemon = (stored.pokemon + pokemon).toMutableList())
-    markDirty(characterId)
-  }
+  /** False when the monster could not be written, in which case the party is left as it was. */
+  suspend fun addPokemon(characterId: Long, pokemon: Pokemon): Boolean =
+      mutateDurably(
+          characterId,
+          // Copy instead of mutating in place, so flusher snapshots never see a half-updated list.
+          apply = { it.copy(pokemon = (it.pokemon + pokemon).toMutableList()) },
+          rollback = {
+            it.copy(pokemon = it.pokemon.filter { m -> m.id != pokemon.id }.toMutableList())
+          },
+      )
 
   /** Replace one party monster by id, for example after a battle changed hp, xp, or level. */
   fun updatePokemon(characterId: Long, updated: Pokemon) {
-    val stored = characters[characterId] ?: return
-    val party = stored.pokemon.map { if (it.id == updated.id) updated else it }
-    characters[characterId] = stored.copy(pokemon = party.toMutableList())
-    markDirty(characterId)
+    mutate(characterId) { stored ->
+      stored.copy(
+          pokemon = stored.pokemon.map { if (it.id == updated.id) updated else it }.toMutableList())
+    }
   }
 
-  fun addMoney(characterId: Long, amount: Int) {
-    val stored = characters[characterId] ?: return
-    val newInfo = stored.info.copy(money = stored.info.money + amount)
-    characters[characterId] = stored.copy(info = newInfo)
-    markDirty(characterId)
-  }
+  /** False when the change could not be written, in which case the balance is left as it was. */
+  suspend fun addMoney(characterId: Long, amount: Int): Boolean =
+      mutateDurably(
+          characterId,
+          apply = { it.copy(info = it.info.copy(money = it.info.money + amount)) },
+          // Undo the delta rather than restoring a snapshot, so a concurrent edit to another field
+          // of the same character survives.
+          rollback = { it.copy(info = it.info.copy(money = it.info.money - amount)) },
+      )
 
   /** Add (or remove with a negative amount) one persisted bag stack. */
-  fun addItem(characterId: Long, itemId: Int, amount: Int): Boolean {
-    val stored = characters[characterId] ?: return false
-    val oldQuantity = stored.items[itemId] ?: 0
-    val newQuantity = oldQuantity + amount
-    if (newQuantity < 0) return false
-    val items = stored.items.toMutableMap()
-    if (newQuantity == 0) items.remove(itemId) else items[itemId] = newQuantity
-    characters[characterId] = stored.copy(items = items)
-    markDirty(characterId)
-    return true
-  }
+  /** False when the bag would go negative, or when the change could not be written. */
+  suspend fun addItem(characterId: Long, itemId: Int, amount: Int): Boolean =
+      mutateDurably(
+          characterId,
+          apply = { stored ->
+            val newQuantity = (stored.items[itemId] ?: 0) + amount
+            if (newQuantity < 0) return@mutateDurably null
+            val items = stored.items.toMutableMap()
+            if (newQuantity == 0) items.remove(itemId) else items[itemId] = newQuantity
+            stored.copy(items = items)
+          },
+          rollback = { stored ->
+            val reverted = (stored.items[itemId] ?: 0) - amount
+            val items = stored.items.toMutableMap()
+            if (reverted <= 0) items.remove(itemId) else items[itemId] = reverted
+            stored.copy(items = items)
+          },
+      )
 
   /** Set (or clear with null) the runtime destination for MAP_DYNAMIC warps (setdynamicwarp). */
   fun setDynamicWarp(characterId: Long, warp: DynamicWarp?) {
-    val stored = characters[characterId] ?: return
-    characters[characterId] = stored.copy(info = stored.info.copy(dynamicWarp = warp))
-    markDirty(characterId)
+    mutate(characterId) { it.copy(info = it.info.copy(dynamicWarp = warp)) }
   }
 
   /** Set a story flag. Copies the set so flusher snapshots never see a half-updated collection. */
   fun setStoryFlag(characterId: Long, flag: String) {
-    val stored = characters[characterId] ?: return
-    if (flag in stored.storyFlags) return
-    characters[characterId] = stored.copy(storyFlags = (stored.storyFlags + flag).toMutableSet())
-    markDirty(characterId)
+    mutate(characterId) { stored ->
+      if (flag in stored.storyFlags) null
+      else stored.copy(storyFlags = (stored.storyFlags + flag).toMutableSet())
+    }
   }
 
   fun clearStoryFlag(characterId: Long, flag: String) {
-    val stored = characters[characterId] ?: return
-    if (flag !in stored.storyFlags) return
-    characters[characterId] = stored.copy(storyFlags = (stored.storyFlags - flag).toMutableSet())
-    markDirty(characterId)
+    mutate(characterId) { stored ->
+      if (flag !in stored.storyFlags) null
+      else stored.copy(storyFlags = (stored.storyFlags - flag).toMutableSet())
+    }
   }
 
   /** Set a story var. A value of 0 is the default, so it drops the row instead of storing it. */
   fun setStoryVar(characterId: Long, key: String, value: Int) {
-    val stored = characters[characterId] ?: return
-    val newVars = stored.storyVars.toMutableMap()
-    if (value == 0) newVars.remove(key) else newVars[key] = value
-    if (newVars == stored.storyVars) return
-    characters[characterId] = stored.copy(storyVars = newVars)
-    markDirty(characterId)
+    mutate(characterId) { stored ->
+      val newVars = stored.storyVars.toMutableMap()
+      if (value == 0) newVars.remove(key) else newVars[key] = value
+      if (newVars == stored.storyVars) null else stored.copy(storyVars = newVars)
+    }
+  }
+
+  /** Replaces every monster, the party and the pc alike, along with the bag and story state. */
+  fun replaceProgress(
+      characterId: Long,
+      party: List<Pokemon>,
+      items: Map<Int, Int>,
+      storyFlags: Set<String>,
+      storyVars: Map<String, Int>,
+  ) {
+    mutate(characterId) { stored ->
+      stored.copy(
+          pokemon = party.toMutableList(),
+          pcStorage = mutableListOf(),
+          items = items.toMutableMap(),
+          storyFlags = storyFlags.toMutableSet(),
+          // A var of 0 is the default, so it is stored as absent everywhere else too.
+          storyVars = storyVars.filterValues { it != 0 }.toMutableMap(),
+      )
+    }
+  }
+
+  /** Puts a character back to a [snapshot] taken earlier. */
+  fun restoreProgress(characterId: Long, snapshot: StoredCharacter) {
+    mutate(characterId) { snapshot }
   }
 
   fun startPeriodicFlush() {
@@ -305,6 +333,31 @@ constructor(
   fun flushCharacterAsync(characterId: Long) {
     flushScope.launch { flush(characterId) }
   }
+
+  /**
+   * Marks the character dirty and writes it before returning. Anything a player can trade or spend
+   * goes through here, so a crash cannot lose an item that the client was already told it has.
+   * Position, hp and story progress do not, since replaying a few seconds of those costs nothing.
+   */
+  /**
+   * Applies a change to something a player can trade or spend and writes it before returning. A
+   * failed write is undone by [rollback] and reported, so a caller never tells a player about an
+   * item, a coin or a monster the database did not accept.
+   */
+  private suspend fun mutateDurably(
+      characterId: Long,
+      apply: (StoredCharacter) -> StoredCharacter?,
+      rollback: (StoredCharacter) -> StoredCharacter,
+  ): Boolean =
+      lockFor(characterId).withLock {
+        // Through [mutate] rather than a read and a write, so a script writing another field
+        // between the two is not clobbered by the one this puts back.
+        if (!mutate(characterId, apply)) return@withLock false
+        if (flushLocked(characterId, allowEvict = false)) return@withLock true
+        mutate(characterId, rollback)
+        dirtySince.remove(characterId)
+        false
+      }
 
   /**
    * Persist the character and drop it from the cache once the write succeeded. While the save keeps
@@ -344,7 +397,17 @@ constructor(
     }
   }
 
+  // Serialised per character. Without this a second flush takes the dirty marker, skips its own
+  // write and returns while the first is still inside saveChanges, so persistNow would promise a
+  // write it did not make.
   private suspend fun flush(id: Long) {
+    lockFor(id).withLock { flushLocked(id, allowEvict = true) }
+  }
+
+  private fun lockFor(id: Long): Mutex = flushLocks.computeIfAbsent(id) { Mutex() }
+
+  /** True when the character is in the database, either because it was written or was not dirty. */
+  private suspend fun flushLocked(id: Long, allowEvict: Boolean): Boolean {
     val since = dirtySince.remove(id)
     val stored = characters[id]
     if (since != null && stored != null) {
@@ -352,13 +415,19 @@ constructor(
         repository.saveChanges(persisted[id], stored)
         // The written instance, not the current one, so a racing mutation stays dirty.
         persisted[id] = stored
+      } catch (e: CancellationException) {
+        // A disconnect cancelling the caller must not read as a failed write.
+        dirtySince.putIfAbsent(id, since)
+        throw e
       } catch (e: Exception) {
         log.warn(e) { "Failed to persist character $id, will retry" }
         dirtySince.putIfAbsent(id, since)
-        return
+        return false
       }
     }
-    maybeEvict(id)
+    // A durable mutation must not evict the character its own caller is still working with.
+    if (allowEvict) maybeEvict(id)
+    return true
   }
 
   private fun maybeEvict(id: Long) {
@@ -369,6 +438,7 @@ constructor(
     }
     val stored = characters.remove(id) ?: return
     persisted.remove(id)
+    flushLocks.remove(id)
     charactersByUser.remove(stored.info.userId)
   }
 }

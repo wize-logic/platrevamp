@@ -85,8 +85,8 @@ Scripts triggered this way get `entityId = -1`.
 ### Entering a map
 
 `MapScriptService.onMapEnter` runs on every entry, however the player got there:
-login, a warp, or walking across a map connection. It builds a list of up to two
-scripts and runs them in order:
+login, a warp, or walking across a map connection. `MapEntryScripts.onEntry`
+builds the list and `MapScriptService` runs it in order:
 
 1. `map.onTransitionScript`, unconditionally.
 2. The **first** entry in `map.onFrameScripts` whose story var currently equals
@@ -94,6 +94,10 @@ scripts and runs them in order:
 
 Both go through `ScriptRunner.runAll` on one coroutine, so an on-transition
 script and the cutscene it enables share a single dialog lock instead of racing.
+
+A script that warps is the exception: `ctx.warp` runs the destination map's
+entry scripts inline on the coroutine it is already on, the way the decomp's
+warp continues into the destination's scripts, rather than starting a new one.
 The conditional `ON_WARP` table is not wired up yet.
 
 ## Why scripts are coroutines
@@ -133,12 +137,17 @@ lock is released even when a script throws.
 
 | Outcome | What happens |
 | --- | --- |
-| `CancellationException` | Rethrown. Cancellation must not be swallowed. |
-| `NotImplementedError` | Logged at info as "Script not ported yet". This is the `TODO("port ...")` stub firing, and it is expected, not a bug. |
-| Any other `Exception` | Logged at error with the stack trace. |
+| `CancellationException` | Rethrown, and the character is rolled back. Cancellation must not be swallowed. |
+| `NotImplementedError` | Logged at info as "Script not ported yet". This is the `TODO("port ...")` stub firing, and it is expected, not a bug. A stub wrote nothing, so nothing is rolled back. |
+| Any other `Exception` | Logged at error with the stack trace, and the character is rolled back. |
 
 In all three cases the `finally` closes the dialog, so a broken script leaves the
 player able to move rather than stuck in a box.
+
+A rollback puts the character back to the snapshot taken when the script
+started. A scene writes its story state as it goes but only advances its scene
+var at the end, so a script that never finishes would otherwise leave half its
+effects behind and replay the scene on the next login.
 
 ## Scripts are per player
 

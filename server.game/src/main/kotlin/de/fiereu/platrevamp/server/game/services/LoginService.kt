@@ -3,12 +3,11 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.CharacterInfo
+import de.fiereu.platrevamp.common.auth.SessionTokenVerifier
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.ChatType
 import de.fiereu.platrevamp.common.enums.Language
-import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
-import de.fiereu.platrevamp.common.utils.hexToBytes
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.codecs.SkinSet
 import de.fiereu.platrevamp.net.game.packets.CharacterEntry
@@ -19,19 +18,16 @@ import de.fiereu.platrevamp.net.game.packets.DeleteCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.DeleteCharacterResultPacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
 import de.fiereu.platrevamp.net.game.packets.JoinResponsePacket
-import de.fiereu.platrevamp.net.game.packets.LocalPlayerStatePacket
 import de.fiereu.platrevamp.net.game.packets.MenuPagePayloadPacket
 import de.fiereu.platrevamp.net.game.packets.NewAuthData
 import de.fiereu.platrevamp.net.game.packets.ObjectiveProgressBulkPacket
 import de.fiereu.platrevamp.net.game.packets.PokedexSpeciesResetPacket
-import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.RenderScreenPacket
 import de.fiereu.platrevamp.net.game.packets.RequestCharactersPacket
 import de.fiereu.platrevamp.net.game.packets.RequestPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.SelectCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.SelectedCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.ViewScalePacket
-import de.fiereu.platrevamp.net.game.packets.WorldFlagTableResetPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleRatingBulkPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleStateBytePacket
 import de.fiereu.platrevamp.server.game.session.PENDING_MAP_LOAD
@@ -39,25 +35,12 @@ import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
-import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.LocalDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
-
-// The world-flag table the client loads on join. Groups one to three are zlib streams that each
-// decompress to a 67-byte flag block, the fourth is empty. The client reads real flag state while
-// building the follower and party, so empty groups leave a lookup null and crash it.
-private val WORLD_FLAG_GROUPS =
-    listOf(
-            "789c637060a00434a8b0320000133900ea",
-            "789c637060a00434303032000012c500c2",
-            "789c637060a00434303032000012c500c2",
-            "",
-        )
-        .map(String::hexToBytes)
 
 private const val DELETE_SUCCESS = 0
 private const val DELETE_REJECTED = 1
@@ -75,27 +58,50 @@ constructor(
     private val characterStore: CharacterStore,
     private val presenceService: PresenceService,
     private val mapScriptService: MapScriptService,
+    private val tokenVerifier: SessionTokenVerifier,
+    private val worldStateService: WorldStateService,
 ) {
 
   fun onJoinGame(event: PacketEvent<JoinPacket>) {
     val ctx = event.session
-    val join = event.packet
-    log.info { "Player joined the game." }
+    val authData = event.packet.authData
 
-    val authData = join.authData
-    var userId = 0
-    if (authData is NewAuthData) {
-      userId = authData.userId
-      log.info { "User $userId joined with session key (${authData.sessionKey.size} bytes)" }
+    if (authData !is NewAuthData) {
+      log.warn { "Rejected join with unsupported auth data ${authData::class.simpleName}" }
+      rejectJoin(ctx)
+      return
     }
 
-    if (userId > 0) {
-      ctx.attributes[PLAYER_STATE] = PlayerState(userId = userId)
-      sessionRegistry.register(ctx)
-      log.info { "Session created for user $userId" }
+    val token = tokenVerifier.verify(authData.sessionKey)
+    if (token == null) {
+      log.warn {
+        "Rejected join for claimed userId=${authData.userId}, " +
+            "session token invalid or expired (${authData.sessionKey.size} bytes)"
+      }
+      rejectJoin(ctx)
+      return
     }
+
+    // The claim in the packet is the client's, the token is the login server's. Compare before
+    // narrowing, so a value that does not fit an Int cannot match by truncation.
+    if (token.userId != authData.userId.toLong() || token.userId <= 0) {
+      log.warn { "Join claimed userId=${authData.userId} but its token says ${token.userId}" }
+      rejectJoin(ctx)
+      return
+    }
+    val userId = token.userId.toInt()
+
+    ctx.attributes[PLAYER_STATE] = PlayerState(userId = userId)
+    sessionRegistry.register(ctx)
+    log.info { "Session created for user $userId" }
 
     ctx.send(JoinResponsePacket.acceptNow(playtime = 1337, rewardPoints = 420, balance = 187))
+  }
+
+  // Closing is what keeps a refused peer from going on to send packets the handlers would
+  // otherwise answer without a PlayerState. Close only once the refusal itself has been written.
+  private fun rejectJoin(ctx: SessionContext) {
+    ctx.send(JoinResponsePacket.reject()).addListener { ctx.close { "join rejected" } }
   }
 
   suspend fun onCreateCharacter(event: PacketEvent<CreateCharacterPacket>) {
@@ -122,7 +128,15 @@ constructor(
       ctx.send(buildCharacterList(state.userId))
       return
     }
-    characterStore.createCharacter(state.userId, name, gender, startingRegion)
+    val appearance = event.packet.appearance
+    characterStore.createCharacter(
+        state.userId,
+        name,
+        gender,
+        startingRegion,
+        skins = appearance.toMap(),
+        skinRegionSelectionIndex = appearance.regionSelectionIndex,
+    )
     ctx.send(buildCharacterList(state.userId))
   }
 
@@ -161,7 +175,7 @@ constructor(
         characters.map { stored ->
           CharacterEntry(
               characterInfo = stored.info,
-              skinSet = SkinSet(),
+              skinSet = SkinSet(stored.info.skinRegionSelectionIndex, stored.skins),
               guildId = null,
               // Character selection shows the complete party.
               pokemon = stored.pokemon,
@@ -173,14 +187,18 @@ constructor(
   suspend fun onCharacterSelected(event: PacketEvent<SelectCharacterPacket>) {
     val ctx = event.session
     val charId = event.packet.characterId
+    val state = ctx.attributes[PLAYER_STATE]
+    if (state == null) {
+      log.warn { "No session for channel" }
+      return
+    }
     val stored = characterStore.getOrLoadCharacter(charId)
     if (stored == null) {
       log.warn { "Character $charId not found" }
       return
     }
-    val state = ctx.attributes[PLAYER_STATE]
-    if (state == null) {
-      log.warn { "No session for channel" }
+    if (stored.info.userId != state.userId) {
+      log.warn { "User ${state.userId} tried to select character $charId owned by another account" }
       return
     }
 
@@ -188,49 +206,12 @@ constructor(
     sessionRegistry.bindCharacter(ctx, charId)
     log.info { "Player selected character '${stored.info.name}' (id=$charId)" }
 
-    // Initialise the client world-flag table before any monster or follower is built. Without it
-    // the table stays null and the client crashes constructing a party monster that reads a flag.
-    // Restore persisted story state after resetting client flags.
-    ctx.send(WorldFlagTableResetPacket(WORLD_FLAG_GROUPS))
-    ctx.send(buildLocalPlayerState(stored))
-    StoryClientState.flags(stored.info.positionRegionId, stored.storyFlags).forEach { ctx.send(it) }
+    worldStateService.send(ctx, stored)
 
     val info = stored.info
     val now = LocalDateTime.now()
     val updatedInfo = info.copy(lastLogin = now)
     characterStore.updateCharacter(updatedInfo)
-
-    val containers =
-        mapOf(
-            PokemonContainer.PARTY to stored.pokemon,
-            PokemonContainer.PC to stored.pcStorage,
-            PokemonContainer.BATTLE_BOX_1 to emptyList(),
-            PokemonContainer.BATTLE_BOX_2 to emptyList(),
-            PokemonContainer.DAYCARE to emptyList(),
-        )
-    for ((container, pokemon) in containers) {
-      ctx.send(
-          PokemonContainerPacket(
-              container = container,
-              hasChange = true,
-              delete = false,
-              pokemon = pokemon,
-          ))
-    }
-
-    listOf(PokemonContainer.UNKNOWN_13, PokemonContainer.UNKNOWN_14).forEach { container ->
-      ctx.send(
-          PokemonContainerPacket(
-              container = container,
-              hasChange = true,
-              delete = false,
-              pokemon = emptyList(),
-          ))
-    }
-
-    // The bag item stacks (opcode 0x40). The real server sends these during join, interleaved with
-    // the container packets, so the client has the items before entering the world.
-    ctx.send(storyItemStacksPacket(stored.items))
 
     ctx.send(SelectedCharacterPacket(info))
     sendJoinState(ctx)
@@ -243,33 +224,6 @@ constructor(
         ))
 
     preloadMapAndJoin(ctx, state, info)
-  }
-
-  // The full local-player state snapshot the client loads on login. Missing it leaves player state
-  // uninitialised and the client crashes reading it (for example when opening the battle bag).
-  private fun buildLocalPlayerState(stored: StoredCharacter): LocalPlayerStatePacket {
-    val info = stored.info
-    val partyDex = stored.pokemon.map { it.dexId.toShort() }
-    return LocalPlayerStatePacket(
-        region = info.positionRegionId,
-        mapId = info.positionMapId.toShort(),
-        moveSpeed = 0.05f,
-        x = info.positionX,
-        y = info.positionY,
-        z = 0,
-        money = info.money,
-        gender = info.rivalSex,
-        skinTone = 0,
-        hairColor = 0,
-        playtime = 0.0,
-        flags = 0,
-        partyDex = partyDex,
-        partyForms = partyDex.map { 0.toByte() },
-        pokedexSeen = emptyList(),
-        pokedexCaught = emptyList(),
-        badges = emptyList(),
-        variables = StoryClientState.variables(info.positionRegionId, stored.storyVars),
-    )
   }
 
   // Small state packets the real server sends in the join flow. The battle-state byte and menu
@@ -309,6 +263,9 @@ constructor(
     state.mapId = info.positionMapId.toInt()
     state.x = info.positionX
     state.y = info.positionY
+    state.facingDirection = info.positionFacing
+    // Elevation is left alone on purpose. Spawning the player on the tile's own elevation makes
+    // the client refuse every step, and a warp has already set the one value that works.
 
     multiplayerService.broadcastMessage(
         ChatMessagePacket(
@@ -346,7 +303,8 @@ constructor(
     log.info { "Sending LoadEntity for character '${info.name}'" }
     val facing = state.facingDirection
     val loadEntity =
-        mapLoadService.createLoadEntity(info, facing, state.elevation, party = stored.pokemon)
+        mapLoadService.createLoadEntity(
+            info, facing, state.elevation, party = stored.pokemon, skins = stored.skins)
     ctx.send(loadEntity)
 
     npcService.spawnNpcsForMap(

@@ -15,6 +15,7 @@ import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.EncounterService
+import de.fiereu.platrevamp.server.game.services.MapEntryScripts
 import de.fiereu.platrevamp.server.game.services.MapLoadService
 import de.fiereu.platrevamp.server.game.services.MapScriptService
 import de.fiereu.platrevamp.server.game.services.MovementService
@@ -29,6 +30,7 @@ import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
+import de.fiereu.platrevamp.trainer.TrainerRegistry
 import de.fiereu.platrevamp.typechart.TypeChart
 
 /**
@@ -44,33 +46,8 @@ fun movementService(
   val presence = PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
   val npcs = NpcService(mapManager, store)
   val story = StoryService(store)
-  val species = SpeciesRegistry()
-  val moves = MoveRegistry()
-  val wildMons = WildMonFactory(species, moves, LearnsetRegistry(), EntityIdService())
-  val battles =
-      BattleService(
-          characterStore = store,
-          battles = BattleRegistry(),
-          engine = TurnEngine(moves, TypeChart()),
-          wildMons = wildMons,
-          emitter = BattlePacketEmitter(interest),
-          rewards = BattleRewards(),
-          moveLearner = MoveLearner(LearnsetRegistry(), moves),
-          interestManager = interest,
-          speciesRegistry = species,
-          moveRegistry = moves,
-      )
-  val registry = ScriptRegistry(emptyMap())
-  val runner =
-      ScriptRunner(
-          DialogService(),
-          story,
-          ScriptMovementService(mapManager, npcs, store),
-          ScriptWarpService(mapManager, mapLoad, store, presence),
-          StoryPlayerService(store, wildMons, species, moves),
-          battles,
-          store,
-      )
+  val battles = battleService(store, interest)
+  val entryScripts = MapEntryScripts(ScriptRegistry(emptyMap()), story)
   return MovementService(
       WarpService(mapLoad, mapManager, store, presence),
       mapLoad,
@@ -79,6 +56,54 @@ fun movementService(
       mapManager,
       store,
       EncounterService(store, battles),
-      MapScriptService(registry, runner, story),
+      MapScriptService(entryScripts, scriptRunner(store, mapManager, interest, battles)),
+  )
+}
+
+/**
+ * A real [ScriptRunner]. It launches on whatever scope the session carries under SCRIPT_SCOPE, so
+ * put the test's own scope there to be able to step a script.
+ */
+fun scriptRunner(
+    store: CharacterStore,
+    mapManager: MapManager = MapManager(),
+    interest: InterestManager = InterestManager(),
+    battles: BattleService = battleService(store, interest),
+): ScriptRunner {
+  val mapLoad = MapLoadService(mapManager)
+  val presence = PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
+  val npcs = NpcService(mapManager, store)
+  val story = StoryService(store)
+  val species = SpeciesRegistry()
+  val moves = MoveRegistry()
+  val wildMons = WildMonFactory(species, moves, LearnsetRegistry(), EntityIdService())
+  return ScriptRunner(
+      DialogService(),
+      story,
+      ScriptMovementService(mapManager, npcs, store),
+      ScriptWarpService(mapManager, mapLoad, store, presence),
+      StoryPlayerService(store, wildMons, species, moves),
+      battles,
+      store,
+      mapManager,
+      MapEntryScripts(ScriptRegistry(emptyMap()), story),
+  )
+}
+
+private fun battleService(store: CharacterStore, interest: InterestManager): BattleService {
+  val species = SpeciesRegistry()
+  val moves = MoveRegistry()
+  return BattleService(
+      characterStore = store,
+      battles = BattleRegistry(),
+      engine = TurnEngine(moves, TypeChart()),
+      wildMons = WildMonFactory(species, moves, LearnsetRegistry(), EntityIdService()),
+      emitter = BattlePacketEmitter(interest),
+      rewards = BattleRewards(),
+      moveLearner = MoveLearner(LearnsetRegistry(), moves),
+      interestManager = interest,
+      speciesRegistry = species,
+      moveRegistry = moves,
+      trainers = TrainerRegistry(),
   )
 }

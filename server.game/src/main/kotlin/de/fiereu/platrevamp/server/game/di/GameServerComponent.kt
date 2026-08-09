@@ -8,11 +8,12 @@ import de.fiereu.platrevamp.server.game.db.DatabaseBootstrap
 import de.fiereu.platrevamp.server.game.handler.GameAppHandler
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.DevCharacterSeeder
 import javax.inject.Provider
 import javax.inject.Singleton
 
 @Singleton
-@Component(modules = [GameServerModule::class])
+@Component(modules = [GameServerModule::class, ChatCommandModule::class])
 interface GameServerComponent {
 
   fun server(): GameServer
@@ -24,6 +25,8 @@ interface GameServerComponent {
   fun databaseBootstrap(): DatabaseBootstrap
 
   fun characterStore(): CharacterStore
+
+  fun devCharacterSeeder(): DevCharacterSeeder
 
   @Component.Factory
   fun interface Factory {

@@ -4,10 +4,12 @@ import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
+import de.fiereu.platrevamp.common.Skin
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.enums.SkinSlot
 import de.fiereu.platrevamp.common.test.DockerAvailable
 import de.fiereu.platrevamp.db.game.tables.references.CHARACTER_ITEMS
 import de.fiereu.platrevamp.db.game.tables.references.POKEMON
@@ -154,7 +156,8 @@ class CharacterRepositoryIT :
         val added = monster(stored.info.id, PokemonContainer.PARTY, 1)
         val current =
             stored.copy(
-                info = stored.info.copy(money = 999, positionX = 12),
+                info =
+                    stored.info.copy(money = 999, positionX = 12, positionFacing = Direction.RIGHT),
                 pokemon = mutableListOf(kept.copy(hp = 3), added),
                 pcStorage = mutableListOf(),
                 items = mutableMapOf(4 to 9, 13 to 1),
@@ -164,6 +167,7 @@ class CharacterRepositoryIT :
         val loaded = repository.loadById(stored.info.id).shouldNotBeNull()
         loaded.info.money shouldBe 999
         loaded.info.positionX shouldBe 12
+        loaded.info.positionFacing shouldBe Direction.RIGHT
         loaded.pokemon.map { it.id } shouldBe listOf(kept.id, added.id)
         loaded.pokemon.first().hp shouldBe 3
         loaded.pcStorage.shouldBeEmpty()
@@ -238,6 +242,44 @@ class CharacterRepositoryIT :
         loaded.items shouldBe stored.items
       }
 
+      test("insert and load round-trips the appearance") {
+        val stored =
+            aggregate(userId = 97).let {
+              it.copy(
+                  info = it.info.copy(skinRegionSelectionIndex = 3),
+                  skins =
+                      mapOf(
+                          SkinSlot.HAIR to Skin(SkinSlot.HAIR, 4u, 24u),
+                          SkinSlot.EYES to Skin(SkinSlot.EYES, 15u, 0u),
+                      ),
+              )
+            }
+        repository.insertAggregate(stored)
+
+        val loaded = repository.loadById(stored.info.id).shouldNotBeNull()
+        loaded.info.skinRegionSelectionIndex shouldBe 3
+        loaded.skins shouldBe stored.skins
+      }
+
+      test("saveChanges rewrites a changed slot and drops a removed one") {
+        val stored =
+            aggregate(userId = 98).let {
+              it.copy(
+                  skins =
+                      mapOf(
+                          SkinSlot.HAIR to Skin(SkinSlot.HAIR, 4u, 24u),
+                          SkinSlot.HAT to Skin(SkinSlot.HAT, 2u, 7u),
+                      ))
+            }
+        repository.insertAggregate(stored)
+
+        val current = stored.copy(skins = mapOf(SkinSlot.HAIR to Skin(SkinSlot.HAIR, 9u, 24u)))
+        repository.saveChanges(stored, current)
+
+        val loaded = repository.loadById(stored.info.id).shouldNotBeNull()
+        loaded.skins shouldBe mapOf(SkinSlot.HAIR to Skin(SkinSlot.HAIR, 9u, 24u))
+      }
+
       test("loadById returns null for an unknown id") {
         repository.loadById(entityIds.newCharacterId()).shouldBeNull()
       }
@@ -248,9 +290,7 @@ class CharacterRepositoryIT :
         shouldThrowAny { repository.insertAggregate(stored) }
       }
 
-      test("the seed migration provides the dev characters with their starters") {
-        val seeded = repository.loadByUser(1)
-        seeded.map { it.info.name } shouldBe listOf("Test")
-        seeded.single().pokemon.map { it.dexId } shouldBe listOf(1, 19)
+      test("the seed migration leaves the dev user without characters for the seeder to make") {
+        repository.loadByUser(1).shouldBeEmpty()
       }
     })

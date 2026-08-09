@@ -3,8 +3,10 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.Pokemon
+import de.fiereu.platrevamp.common.Skin
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.EntityStatus
+import de.fiereu.platrevamp.common.enums.SkinSlot
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.codecs.SkinSet
@@ -27,10 +29,11 @@ constructor(
       facing: Direction = Direction.DOWN,
       z: Int = 0,
       party: List<Pokemon> = emptyList(),
+      skins: Map<SkinSlot, Skin> = emptyMap(),
   ): LoadEntityPacket {
     return LoadEntityPacket(
         entityId = info.id,
-        skin = SkinSet(),
+        skin = SkinSet(info.skinRegionSelectionIndex, skins),
         name = info.name,
         regionId = info.positionRegionId.toInt(),
         bankId = info.positionBankId.toInt(),

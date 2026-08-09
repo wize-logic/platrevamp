@@ -171,7 +171,7 @@ data class BattleBulkStatePacket(
     val phase: Byte,
     val firstGroup: List<BattleSerializedEntry>,
     val secondGroup: List<BattleSerializedEntry>,
-    val valueA: Int,
+    val prizeMoney: Int,
     val valueB: Int,
     val flag: Byte,
     val thirdGroup: List<BattleSerializedEntry>,
@@ -180,12 +180,12 @@ data class BattleBulkStatePacket(
     /**
      * Terminal marker sent when a wild encounter resolves, telling the client to leave the scene.
      */
-    fun battleEnd(): BattleBulkStatePacket =
+    fun battleEnd(prizeMoney: Int = 0): BattleBulkStatePacket =
         BattleBulkStatePacket(
             phase = 0,
             firstGroup = listOf(NullSerializedEntry),
             secondGroup = listOf(NullSerializedEntry),
-            valueA = 0,
+            prizeMoney = prizeMoney,
             valueB = 0,
             flag = 2,
             thirdGroup = emptyList(),
@@ -197,7 +197,7 @@ data class BattleBulkStatePacket(
             phase = -1,
             firstGroup = emptyList(),
             secondGroup = emptyList(),
-            valueA = 0,
+            prizeMoney = 0,
             valueB = 0,
             flag = 2,
             thirdGroup = emptyList(),
@@ -210,10 +210,11 @@ object BattleBulkStatePacketCodec : PacketCodec<BattleBulkStatePacket>() {
     val phase = field(S8) { it.phase }
     val firstGroup = field(BattleSerializedEntryCodec.listPrefixed(U8)) { it.firstGroup }
     val secondGroup = field(BattleSerializedEntryCodec.listPrefixed(U8)) { it.secondGroup }
-    val valueA = field(S32LE) { it.valueA }
+    val prizeMoney = field(S32LE) { it.prizeMoney }
     val valueB = field(S32LE) { it.valueB }
     val flag = field(S8) { it.flag }
     val thirdGroup = field(BattleSerializedEntryCodec.listPrefixed(U8)) { it.thirdGroup }
-    return BattleBulkStatePacket(phase, firstGroup, secondGroup, valueA, valueB, flag, thirdGroup)
+    return BattleBulkStatePacket(
+        phase, firstGroup, secondGroup, prizeMoney, valueB, flag, thirdGroup)
   }
 }
