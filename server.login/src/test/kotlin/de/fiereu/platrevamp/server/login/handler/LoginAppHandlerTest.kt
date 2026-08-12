@@ -21,6 +21,7 @@ import de.fiereu.platrevamp.net.login.packets.TokenLogin
 import de.fiereu.platrevamp.server.login.auth.InMemoryUserStore
 import de.fiereu.platrevamp.server.login.auth.sha1Hex
 import de.fiereu.platrevamp.server.login.catalog.GameServerCatalog
+import de.fiereu.platrevamp.server.login.config.GameServerEndpointConfig
 import de.fiereu.platrevamp.server.login.config.LoginServerConfig
 import de.fiereu.platrevamp.server.login.di.DaggerLoginServerComponent
 import de.fiereu.platrevamp.server.login.session.AUTHED_USER_ID
@@ -112,7 +113,7 @@ class LoginAppHandlerTest :
       ): LoginAppHandler =
           LoginAppHandler(
               users = users,
-              catalog = GameServerCatalog(),
+              catalog = GameServerCatalog(GameServerEndpointConfig()),
               tokenIssuer = SessionTokenIssuer(secret, clock),
               rememberMeIssuer = RememberMeTokenIssuer(secret, clock),
               rememberMeVerifier = RememberMeTokenVerifier(secret, maxAge, clock),

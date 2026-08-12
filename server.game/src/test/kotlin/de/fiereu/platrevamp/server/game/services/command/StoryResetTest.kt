@@ -4,6 +4,7 @@ import de.fiereu.platrevamp.common.CharacterPermissions
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
@@ -49,6 +50,7 @@ class StoryResetTest :
         val interest = InterestManager()
         val species = SpeciesRegistry()
         val moves = MoveRegistry()
+        val items = ItemRegistry()
         return StoryCommand(
             characterStore = store,
             worldStateService = WorldStateService(),
@@ -58,6 +60,7 @@ class StoryResetTest :
                     WildMonFactory(species, moves, LearnsetRegistry(), EntityIdService()),
                     species,
                     moves,
+                    items,
                 ),
             warpService =
                 WarpService(
@@ -80,7 +83,9 @@ class StoryResetTest :
                     speciesRegistry = species,
                     moveRegistry = moves,
                     trainers = TrainerRegistry(),
+                    items = items,
                 ),
+            items = items,
         )
       }
 
