@@ -1,0 +1,34 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -55,6 +55,8 @@
+ static void CheckHeapCanary(void);
+ 
+ int pc_lab_boot(void *saveData); /* pc/src/pc_lab.c */
++void platrevamp_mod_frame(void);           /* mmo/mods/platrevamp/src/platrevamp_boot.c */
++int platrevamp_boot_into_world(void *saveData); /* mmo/mods/platrevamp/src/platrevamp_boot.c */
+ 
+ static Application sApplication;
+ // This variable doesn't really makes sense. If it's set to off, the game will
+@@ -106,6 +108,13 @@
+         EnqueueApplication(FS_OVERLAY_ID(game_start),
+                            labMode == 2 ? &gGameStartLoadSaveAppTemplate
+                                         : &gGameStartNewSaveAppTemplate);
++    } else if (platrevamp_boot_into_world(sApplication.args.saveData)) {
++        /* client: boot straight into the overworld (PLATREVAMP_BOOT_WORLD) in
++         * place of the title flow -- the seat the join FSM plugs into. The
++         * mod has already run the game's new-save init; enqueue the field
++         * new-save application, the same one the lab's new-game mode uses. */
++        sApplication.args.error = FALSE;
++        EnqueueApplication(FS_OVERLAY_ID(game_start), &gGameStartNewSaveAppTemplate);
+     } else {
+         switch (OS_GetResetParameter()) {
+         case RESET_CLEAN:
+@@ -143,6 +152,8 @@
+             SoftReset(RESET_CLEAN);
+         }
+ 
++        platrevamp_mod_frame(); /* client net pump: one non-blocking poll per frame */
++
+         if (CommSys_Update()) {
+             CheckHeapCanary();
+             RunApplication();

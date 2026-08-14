@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+#
+# mmo/play.sh — start the fused PlatRevamp client in a window.
+#
+# The fused binary (mmo/build/fused/pokeplatinum) is the engine and this
+# client's netcode in one process; the viewer (mmo/build/fused/pcview) is a
+# separate 64-bit SDL2 program, so the two meet in a /dev/shm page rather than
+# in a link, exactly as pc/play.sh does for the vanilla port. This script picks
+# a per-run channel name, gives the session its own save, starts both, and
+# takes the port down when the window closes.
+#
+#   ./mmo/play.sh                       # boot to the title, no session
+#   ./mmo/play.sh --server HOST[:PORT]  # boot and open a login session
+#   ./mmo/play.sh --server HOST --world # boot straight into a connected map
+#   ./mmo/play.sh --user U --pass P     # log that session in as U/P (dev: test/test, admin/admin)
+#   ./mmo/play.sh --save FILE           # play a particular save
+#   ./mmo/play.sh --new                 # erase the default save first
+#   ./mmo/play.sh --rom FILE            # the ROM to memory-map ($PC_ROM otherwise)
+#
+# Two windows, one machine (the multiplayer setup):
+#
+#   ./mmo/play.sh --pair                # two full clients side by side, one
+#                                       # command: distinct channels, saves and
+#                                       # sessions (admin and test). --server
+#                                       # points both at one login server.
+#
+# Or run it twice from two terminals — the channel name is per-PID, so two
+# invocations never publish into one page. --pair just does that for you and
+# cleans up both halves on exit.
+#
+# Headless (a shell that cannot reach a display — CI, an automated run):
+#
+#   ./mmo/play.sh --frames N --dump-frames DIR   # no viewer; the port renders N
+#                                                # frames to PNGs in DIR and exits
+#
+# Viewer options pass straight through: --scale N, --wide, --render-scale N,
+# --filter nearest|linear|scale2x, --integer, --stretch, --fullscreen. In the
+# window F11/Alt+Enter is fullscreen, F12 a screenshot, Esc quits.
+#
+# IT MUST BE RUN FROM A SHELL THAT CAN REACH YOUR DISPLAY unless you pass
+# --dump-frames. Under WSL that means your own terminal (WSLg), not a sandboxed
+# one: there the viewer starts, takes the audio device, and puts a window
+# nowhere.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENGINE="${ENGINE_DIR:-$HOME/decomp/pokeplatinum}"
+FUSED="$ROOT/build/fused"
+TARGET="$FUSED/pokeplatinum"
+VIEWER="$FUSED/pcview"
+
+SAVE=""
+ROM="${PC_ROM:-}"
+SERVER=""
+USER_NAME=""
+PASS=""
+WORLD=0
+FRESH=0
+PACE=1
+FRAMES=""
+DUMP=""
+PAIR=0
+WANT_WAYLAND=0
+VIEWER_ARGS=()
+
+usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --server)  SERVER="$2"; shift 2;;
+        --user)    USER_NAME="$2"; shift 2;;
+        --pass)    PASS="$2"; shift 2;;
+        --world)   WORLD=1; shift;;
+        --save)    SAVE="$2"; shift 2;;
+        --new)     FRESH=1; shift;;
+        --rom)     ROM="$2"; shift 2;;
+        --unpaced) PACE=0; shift;;
+        --frames)  FRAMES="$2"; shift 2;;
+        --dump-frames) DUMP="$2"; shift 2;;
+        --pair)    PAIR=1; shift;;
+        --wayland) WANT_WAYLAND=1; shift;;
+        --software) export SDL_RENDER_DRIVER=software; shift;;
+        --wide)    VIEWER_ARGS+=(--layout wide); shift;;
+        --scale|--render-scale|--filter)
+                   VIEWER_ARGS+=("$1" "$2"); shift 2;;
+        --integer|--stretch|--fullscreen)
+                   VIEWER_ARGS+=("$1"); shift;;
+        -h|--help) usage; exit 0;;
+        *) printf 'play: unknown option %s (try --help)\n' "$1" >&2; exit 2;;
+    esac
+done
+
+[[ -x "$TARGET" ]] || { printf 'play: no %s -- run `make -C mmo fused`\n' "$TARGET" >&2; exit 1; }
+
+if [[ -z "$ROM" ]]; then
+    if [[ -f "$ENGINE/build/rom/pokeplatinum.us.nds" ]]; then
+        ROM="$ENGINE/build/rom/pokeplatinum.us.nds"
+    else
+        printf 'play: no ROM. Pass --rom FILE or set $PC_ROM (the fused binary\n' >&2
+        printf '      cannot guess it; see mmo/mods/platrevamp/README.md).\n' >&2
+        exit 1
+    fi
+fi
+
+# One client, in its own process, with its own channel, save and session. Every
+# argument it needs is passed in, so --pair can call it twice with different
+# identities and nothing is shared but the read-only ROM.
+#
+#   run_client CHANNEL SAVE_FILE SERVER USER PASS
+#
+# When DUMP is set it runs headless (no viewer, no display) and blocks until the
+# port exits; otherwise it backgrounds the port, waits for the channel, and
+# echoes the port PID so the caller can attach a viewer and reap it.
+run_client() {
+    local chan="$1" save="$2" server="$3" user="$4" pass="$5"
+    [[ "$FRESH" -eq 1 ]] && rm -f "$save"
+
+    local envv=(PC_VIEW="$chan" PC_ROM="$ROM" PC_SAVE="$save")
+    [[ "$PACE" -eq 0 ]] && envv+=(PC_PACE=0)
+    [[ -n "$FRAMES" ]] && envv+=(PC_FRAMES="$FRAMES")
+    [[ -n "$DUMP" ]]   && envv+=(PC_DUMP_FRAMES="$DUMP")
+    [[ -n "$server" ]] && envv+=(PLATREVAMP_SERVER="$server")
+    [[ -n "$user" ]]   && envv+=(PLATREVAMP_USER="$user")
+    [[ -n "$pass" ]]   && envv+=(PLATREVAMP_PASS="$pass")
+    [[ "$WORLD" -eq 1 ]] && envv+=(PLATREVAMP_BOOT_WORLD=1)
+
+    if [[ -n "$DUMP" ]]; then
+        mkdir -p "$DUMP"
+        env "${envv[@]}" "$TARGET"
+        return $?
+    fi
+
+    env "${envv[@]}" "$TARGET" &
+    local pid=$!
+    local i
+    for i in $(seq 1 100); do
+        [[ -e "/dev/shm/$chan" ]] && break
+        kill -0 "$pid" 2>/dev/null || { printf 'play: the port exited before publishing a frame\n' >&2; return 1; }
+        sleep 0.1
+    done
+    [[ -e "/dev/shm/$chan" ]] || { printf 'play: the port never published a channel\n' >&2; kill "$pid" 2>/dev/null; return 1; }
+    echo "$pid"
+}
+
+# Take down only what we launched, by the pid we launched it with, and unlink
+# only the channels we created (named for this pid). Ports we did not start and
+# other sessions' channels are never touched.
+PIDS=()
+CHANS=()
+cleanup() {
+    local p c
+    for p in "${PIDS[@]:-}"; do
+        [[ -n "$p" ]] && kill "$p" 2>/dev/null
+    done
+    for c in "${CHANS[@]:-}"; do
+        [[ -n "$c" ]] && rm -f "/dev/shm/$c"
+    done
+}
+trap cleanup EXIT INT TERM
+
+# Headless: no viewer, no display, no pairing (a dump is one client's frames).
+if [[ -n "$DUMP" ]]; then
+    CHAN="platrevamp-$$"
+    SAVE="${SAVE:-$FUSED/live.sav}"
+    CHANS+=("$CHAN")
+    printf 'play: headless, %s frames -> %s (channel %s)\n' "${FRAMES:-all}" "$DUMP" "$CHAN"
+    run_client "$CHAN" "$SAVE" "$SERVER" "$USER_NAME" "$PASS"
+    exit $?
+fi
+
+# A window needs a display. Fail loudly and early rather than nowhere.
+if [[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    printf 'play: no $DISPLAY and no $WAYLAND_DISPLAY -- this shell cannot open a\n' >&2
+    printf '      window. Run it from your own terminal, or pass --dump-frames.\n' >&2
+    exit 1
+fi
+# Prefer x11 under WSLg (measured in pc/play.sh: forced wayland makes Mesa fall
+# over here). SDL_VIDEODRIVER in the environment always wins; --wayland opts out.
+if [[ -z "${SDL_VIDEODRIVER:-}" && "$WANT_WAYLAND" -eq 0 ]] \
+   && [[ -n "${DISPLAY:-}" ]] && [[ -e /mnt/wslg || -n "${WSL_DISTRO_NAME:-}" ]]; then
+    export SDL_VIDEODRIVER=x11
+fi
+
+if [[ ! -x "$VIEWER" ]]; then
+    printf 'play: no viewer at %s -- run `make -C mmo fused`\n' "$VIEWER" >&2
+    exit 1
+fi
+
+if [[ "$PAIR" -eq 1 ]]; then
+    # Two full clients, side by side. Distinct channels, saves and accounts, one
+    # shared login server. The two viewers run in the foreground; closing one
+    # ends the session (cleanup kills both ports).
+    CHAN_A="platrevamp-a-$$"; CHAN_B="platrevamp-b-$$"
+    CHANS+=("$CHAN_A" "$CHAN_B")
+    SAVE_A="$FUSED/live-a.sav"; SAVE_B="$FUSED/live-b.sav"
+    USER_A="${USER_NAME:-admin}"; PASS_A="${PASS:-admin}"
+    USER_B="test"; PASS_B="test"
+
+    printf 'play: pair -- window A (%s, %s) + window B (%s, %s)\n' \
+        "$CHAN_A" "$USER_A" "$CHAN_B" "$USER_B"
+    [[ -n "$SERVER" ]] && printf 'play: both on login server %s\n' "$SERVER"
+
+    PID_A="$(run_client "$CHAN_A" "$SAVE_A" "$SERVER" "$USER_A" "$PASS_A")" || exit 1
+    PIDS+=("$PID_A")
+    PID_B="$(run_client "$CHAN_B" "$SAVE_B" "$SERVER" "$USER_B" "$PASS_B")" || exit 1
+    PIDS+=("$PID_B")
+
+    "$VIEWER" "$CHAN_A" ${VIEWER_ARGS[@]+"${VIEWER_ARGS[@]}"} &
+    V_A=$!
+    "$VIEWER" "$CHAN_B" ${VIEWER_ARGS[@]+"${VIEWER_ARGS[@]}"} &
+    V_B=$!
+    wait "$V_A" "$V_B"
+    exit 0
+fi
+
+# One window.
+CHAN="platrevamp-$$"
+CHANS+=("$CHAN")
+SAVE="${SAVE:-$FUSED/live.sav}"
+printf 'play: %s\n' "$ROM"
+printf 'play: save %s%s\n' "$SAVE" "$([[ -f "$SAVE" ]] && echo '' || echo ' (new)')"
+[[ -n "$SERVER" ]] && printf 'play: session -> %s as %s\n' "$SERVER" "${USER_NAME:-test}"
+
+PID="$(run_client "$CHAN" "$SAVE" "$SERVER" "$USER_NAME" "$PASS")" || exit 1
+PIDS+=("$PID")
+"$VIEWER" "$CHAN" ${VIEWER_ARGS[@]+"${VIEWER_ARGS[@]}"}

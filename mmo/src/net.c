@@ -6,6 +6,7 @@
 #include "net.h"
 #include "codec.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -22,6 +23,53 @@
 
 /* Read chunk pulled per recv() call; pump loops until the socket drains. */
 #define NET_READ_CHUNK 4096
+
+/* Real glibc socket-family entry points, resolved by name from libc.so.6.
+ *
+ * When this file is linked into the fused engine+client binary, the engine's DS
+ * wireless stack (NitroDWC/NitroWiFi) contributes *weak* definitions of the
+ * POSIX socket family — socket/connect/recv/send/getsockopt/setsockopt — which
+ * satisfy the single-namespace link so glibc's strong versions are never pulled
+ * in. A plain socket() then dispatches into the uninitialised DS stack
+ * (SOCLi_Alloc on a null config) and faults. poll/close/fcntl/getaddrinfo carry
+ * no such shadow and already bind to glibc. Reaching the real functions through
+ * libc's own handle sidesteps the shadow; in the standalone client (no engine in
+ * the link) these are the very functions the linker would have bound directly. */
+static int     (*libc_socket)(int, int, int);
+static int     (*libc_connect)(int, const struct sockaddr *, socklen_t);
+static ssize_t (*libc_recv)(int, void *, size_t, int);
+static ssize_t (*libc_send)(int, const void *, size_t, int);
+static int     (*libc_getsockopt)(int, int, int, void *, socklen_t *);
+static int     (*libc_setsockopt)(int, int, int, const void *, socklen_t);
+
+/* Resolve the pointers once. Returns 0 on success, -1 if libc's socket layer
+ * cannot be reached — in which case the caller fails loudly rather than call
+ * through a null pointer or fall back into the engine's dead DS stack. */
+static int net_libc_ready(void)
+{
+    if (libc_socket != NULL)
+        return 0;
+
+    void *libc = dlopen("libc.so.6", RTLD_LAZY | RTLD_NOLOAD);
+    if (libc == NULL)
+        libc = dlopen("libc.so.6", RTLD_LAZY);
+    if (libc == NULL)
+        return -1;
+
+    libc_socket     = dlsym(libc, "socket");
+    libc_connect    = dlsym(libc, "connect");
+    libc_recv       = dlsym(libc, "recv");
+    libc_send       = dlsym(libc, "send");
+    libc_getsockopt = dlsym(libc, "getsockopt");
+    libc_setsockopt = dlsym(libc, "setsockopt");
+
+    if (libc_socket == NULL || libc_connect == NULL || libc_recv == NULL ||
+        libc_send == NULL || libc_getsockopt == NULL || libc_setsockopt == NULL) {
+        libc_socket = NULL; /* all-or-nothing: force a clean retry next time */
+        return -1;
+    }
+    return 0;
+}
 
 static void set_error(mmo_net *n, const char *what)
 {
@@ -102,6 +150,13 @@ int mmo_net_connect(mmo_net *n, const char *host, u16 port)
 {
     mmo_net_init(n);
 
+    if (net_libc_ready() != 0) {
+        snprintf(n->errmsg, sizeof n->errmsg,
+                 "socket layer unavailable: could not resolve libc");
+        n->state = MMO_NET_ERROR;
+        return -1;
+    }
+
     char portstr[16];
     snprintf(portstr, sizeof portstr, "%u", (unsigned)port);
 
@@ -121,15 +176,15 @@ int mmo_net_connect(mmo_net *n, const char *host, u16 port)
     /* Try each resolved address; keep the first whose non-blocking connect
      * either completes or is safely in flight. */
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-        int fd = socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK,
-                        ai->ai_protocol);
+        int fd = libc_socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK,
+                             ai->ai_protocol);
         if (fd < 0)
             continue;
 
         int one = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        libc_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 
-        int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        int rc = libc_connect(fd, ai->ai_addr, ai->ai_addrlen);
         if (rc == 0) {
             n->fd = fd;
             n->state = MMO_NET_CONNECTED;
@@ -157,7 +212,7 @@ static int finish_connect(mmo_net *n)
 {
     int err = 0;
     socklen_t elen = sizeof err;
-    if (getsockopt(n->fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0) {
+    if (libc_getsockopt(n->fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0) {
         set_error(n, "getsockopt(SO_ERROR)");
         return -1;
     }
@@ -174,8 +229,8 @@ static int finish_connect(mmo_net *n)
 static int flush_tx(mmo_net *n)
 {
     while (n->tx.head < n->tx.len) {
-        ssize_t w = send(n->fd, n->tx.data + n->tx.head,
-                         n->tx.len - n->tx.head, MSG_NOSIGNAL);
+        ssize_t w = libc_send(n->fd, n->tx.data + n->tx.head,
+                              n->tx.len - n->tx.head, MSG_NOSIGNAL);
         if (w > 0) {
             n->tx.head += (size_t)w;
             continue;
@@ -200,7 +255,7 @@ static int fill_rx(mmo_net *n)
             set_error(n, "recv");
             return -1;
         }
-        ssize_t r = recv(n->fd, n->rx.data + n->rx.len, NET_READ_CHUNK, 0);
+        ssize_t r = libc_recv(n->fd, n->rx.data + n->rx.len, NET_READ_CHUNK, 0);
         if (r > 0) {
             n->rx.len += (size_t)r;
             continue;
@@ -248,7 +303,7 @@ int mmo_net_pump(mmo_net *n)
         /* Surface the real error via SO_ERROR rather than a bare flag. */
         int err = 0;
         socklen_t elen = sizeof err;
-        if (getsockopt(n->fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err == 0)
+        if (libc_getsockopt(n->fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err == 0)
             err = ECONNRESET;
         errno = err;
         set_error(n, n->state == MMO_NET_CONNECTING ? "connect" : "poll");
@@ -323,6 +378,12 @@ const char *mmo_net_state_name(mmo_net_state s)
 void mmo_net_attach(mmo_net *n, int fd)
 {
     mmo_net_init(n);
+    if (net_libc_ready() != 0) {
+        snprintf(n->errmsg, sizeof n->errmsg,
+                 "socket layer unavailable: could not resolve libc");
+        n->state = MMO_NET_ERROR;
+        return;
+    }
     int fl = fcntl(fd, F_GETFL, 0);
     if (fl >= 0)
         fcntl(fd, F_SETFL, fl | O_NONBLOCK);

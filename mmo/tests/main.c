@@ -16,6 +16,10 @@ int login_tests_run(void);
 int deflate_tests_run(void);
 int handoff_tests_run(void);
 int game_tests_run(void);
+int client_tests_run(void);
+int charcode_tests_run(void);
+int osk_tests_run(void);
+int save_policy_tests_run(void);
 
 int main(void)
 {
@@ -30,6 +34,10 @@ int main(void)
     failures += deflate_tests_run();
     failures += handoff_tests_run();
     failures += game_tests_run();
+    failures += client_tests_run();
+    failures += charcode_tests_run();
+    failures += osk_tests_run();
+    failures += save_policy_tests_run();
 
     if (failures) {
         printf("suite: %d check(s) FAILED\n", failures);

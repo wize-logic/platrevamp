@@ -1,0 +1,65 @@
+#ifndef PLATREVAMP_CHARCODE_H
+#define PLATREVAMP_CHARCODE_H
+/* charcode.h — the name/text bridge between the server's UTF-16 and the
+ * engine's private glyph encoding.
+ *
+ * The engine renders text as charcode_t (a u16): engine-private glyph indices,
+ * neither Unicode nor ASCII, terminated by CHAR_EOS = 0xFFFF. Names are fixed
+ * charcode_t buffers — a trainer name is 7 glyphs, a Pokemon nickname 10 — each
+ * declared charcode_t[LEN + 1], the +1 being the EOS slot.
+ *
+ * The MonMMO server speaks UTF-16LE names of its own length: character names
+ * and Pokemon nicknames are VARCHAR(32) and account usernames up to 32
+ * characters, so up to 32 code points. None of that fits a 7-glyph field, so
+ * anything that must show a full server name needs its own charcode_t[33]-or-
+ * wider storage (or the client's own HUD font, which the engine name fields do
+ * not bound) — the engine's TrainerInfo.name buffer is only for seating a name
+ * into an engine trainer slot, not for holding a remote player's display name.
+ *
+ * Conversion is never silent. A code point the engine has no glyph for becomes
+ * a visible '?' (CHAR_QUESTION) and is counted in result.unmapped; a source
+ * longer than the destination is truncated and flagged in result.truncated. The
+ * engine's own glyph loader maps an unknown charcode to '?' with no signal at
+ * all; this bridge refuses to lose the information the way the engine does, so a
+ * caller can choose to refuse or annotate a degraded name rather than ship it. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Mirrors the engine's charcode_t (u16). A caller in the fused binary that
+ * bridges to a real charcode_t buffer should assert, with the engine header in
+ * scope, that sizeof(charcode_t) == sizeof(mmo_charcode). */
+typedef uint16_t mmo_charcode;
+
+#define MMO_CHAR_EOS      0xFFFFu /* engine CHAR_EOS: the string terminator */
+#define MMO_CHAR_QUESTION 0x01ACu /* engine CHAR_QUESTION: the visible fallback glyph */
+#define MMO_CHAR_SPACE    0x01DEu /* engine CHAR_SPACE: the half-width ASCII space */
+
+#define MMO_TRAINER_NAME_LEN 7  /* engine TRAINER_NAME_LEN */
+#define MMO_MON_NAME_LEN     10 /* engine MON_NAME_LEN */
+
+typedef struct {
+    size_t written;   /* glyphs (or code points) written, not counting any terminator */
+    size_t unmapped;  /* source units with no glyph, rendered as the fallback */
+    int    truncated; /* nonzero if the source did not fit and was cut short */
+} mmo_charcode_result;
+
+/* Decode a server UTF-16LE name (src_bytes bytes; a U+0000 code unit or the end
+ * of the buffer ends it) into an EOS-terminated engine charcode string. dst_cap
+ * counts charcode slots including the EOS slot, so at most dst_cap-1 glyphs are
+ * written. A surrogate pair decodes to one code point; a lone or malformed
+ * surrogate is one unmapped code point. dst is EOS-terminated whenever
+ * dst_cap > 0. */
+mmo_charcode_result mmo_utf16le_to_charcode(const uint8_t *src, size_t src_bytes,
+                                            mmo_charcode *dst, size_t dst_cap);
+
+/* Encode an EOS-terminated engine charcode string back to UTF-16LE bytes (no
+ * terminator written). dst_cap_bytes bounds the output. A charcode with no known
+ * reverse mapping becomes U+FFFD and bumps result.unmapped. */
+mmo_charcode_result mmo_charcode_to_utf16le(const mmo_charcode *src,
+                                            uint8_t *dst, size_t dst_cap_bytes);
+
+/* True if a name of `glyphs` glyphs fits an engine trainer-name field. */
+int mmo_name_fits_trainer(size_t glyphs);
+
+#endif /* PLATREVAMP_CHARCODE_H */

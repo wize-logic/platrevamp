@@ -1,0 +1,18 @@
+# The pokeplatinum pc/ engine commit this client's fused build is known to
+# build against. The client fuses with the engine as a mod (mmo/mods/platrevamp),
+# so it is authored against engine sources that advance in the engine repo next
+# door. `make -C mmo enginecheck` compares $ENGINE_DIR's HEAD to the commit
+# below and warns loudly on drift; `make -C mmo fused` runs that check first, so
+# a fused build that breaks after an engine bump reports "the engine moved"
+# instead of a confusing compile error deep in engine sources.
+#
+# To bump: verify `make -C mmo fused` still builds and boots against the newer
+# engine commit, re-check that any authority patches under mods/platrevamp/patches/
+# still apply, then replace the sha below. Full procedure: mmo/mods/platrevamp/
+# README.md, "Pinning the engine, and knowing when it moves".
+#
+# The guard compares committed HEAD only; the engine's uncommitted working-tree
+# changes are not captured here.
+#
+# Verified 2026-08-14: `make -C mmo fused` links and boots against this commit.
+9a63d32b702cfeb2570a584303fd82d8db5354ab

@@ -10,8 +10,10 @@ ENGINE ?= $(HOME)/decomp/pokeplatinum
 BUILD  ?= $(ROOT)/build
 TARGET := $(BUILD)/platrevamp-client
 TESTBIN:= $(BUILD)/mmo-tests
+LIB    := $(BUILD)/libplatrevamp.a
 
 CC     ?= gcc
+AR     ?= ar
 
 # The base engine's 32-bit ABI. `make abicheck` confirms these still match what
 # the engine compiles with, so the layout can never silently drift.
@@ -27,9 +29,14 @@ OBJS   := $(LIBOBJS) $(BUILD)/obj/main.o
 TESTSRC:= $(wildcard $(ROOT)/tests/*.c)
 TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC))
 
-.PHONY: all status clean test abicheck
+.PHONY: all lib status clean test abicheck fused enginecheck
 .DEFAULT_GOAL := all
 all: $(TARGET)
+
+# The netcode built as a standalone archive with an explicit C API (client.h),
+# so a program that already owns main() — the engine — can link it in. The CLI
+# and the test binary are two front ends over this same archive.
+lib: $(LIB)
 
 $(BUILD)/obj/%.o: $(ROOT)/src/%.c
 	@mkdir -p $(dir $@)
@@ -39,13 +46,17 @@ $(BUILD)/obj/tests/%.o: $(ROOT)/tests/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(TARGET): $(OBJS)
+$(LIB): $(LIBOBJS)
 	@mkdir -p $(BUILD)
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+	$(AR) rcs $@ $(LIBOBJS)
 
-$(TESTBIN): $(LIBOBJS) $(TESTOBJ)
+$(TARGET): $(BUILD)/obj/main.o $(LIB)
 	@mkdir -p $(BUILD)
-	$(CC) $(LDFLAGS) -o $@ $(LIBOBJS) $(TESTOBJ) $(LDLIBS)
+	$(CC) $(LDFLAGS) -o $@ $(BUILD)/obj/main.o $(LIB) $(LDLIBS)
+
+$(TESTBIN): $(TESTOBJ) $(LIB)
+	@mkdir -p $(BUILD)
+	$(CC) $(LDFLAGS) -o $@ $(TESTOBJ) $(LIB) $(LDLIBS)
 
 # Build and print a machine-readable verdict. Never exits non-zero on a link
 # failure — it records the failure in a marker and reports it as text — so a
@@ -65,6 +76,53 @@ status:
 # Deterministic self-tests (codec round-trips, frame/crypto known answers).
 test: $(TESTBIN)
 	@$(TESTBIN)
+
+# The fused engine+client binary: the ENGINE's own build, driven from here.
+# MODS_DIR points its mod mechanism at mods/ in this repo, so the client
+# compiles with the game's flags, headers and ABI without the engine tree
+# being written to; EXTRA_OBJS puts the netcode archive on the same link.
+# Everything the build produces — objects, the binary, the viewer — lands in
+# $(FUSED), under this repo. The viewer is the engine's, unmodded, and is
+# built here only so the window can be opened from one build directory.
+FUSED := $(BUILD)/fused
+fused: $(LIB)
+	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) enginecheck
+	$(MAKE) -f $(ENGINE)/pc/Makefile -j$$(nproc) \
+	    BUILD=$(FUSED) MODS_DIR=$(ROOT)/mods MODS=platrevamp EXTRA_OBJS=$(LIB)
+	@$(MAKE) -s -f $(ENGINE)/pc/Makefile BUILD=$(FUSED) pcview
+	@echo "fused: ok ($(FUSED)/pokeplatinum)"
+
+# Engine drift guard: the fused build stacks this client onto engine sources
+# that advance in the engine repo next door, so it is authored against one known
+# commit (ENGINE_COMMIT). Compare the engine's HEAD to that pin and warn loudly
+# on drift, so a fused build that breaks after an engine bump reports "the engine
+# moved" rather than a confusing compile error deep in engine sources. Never
+# fatal: the engine legitimately advances under us and most moves don't break
+# fused — this is context, not a gate. `fused` runs it first; it also stands
+# alone. SKIPs cleanly when the engine has no reachable git HEAD.
+ENGINE_COMMIT_FILE := $(ROOT)/ENGINE_COMMIT
+enginecheck:
+	@pin=`grep -vE '^[[:space:]]*(#|$$)' $(ENGINE_COMMIT_FILE) | head -1 | tr -d '[:space:]'`; \
+	 head=`git -C $(ENGINE) rev-parse HEAD 2>/dev/null`; \
+	 if [ -z "$$head" ]; then \
+	   echo "enginecheck: SKIP (no engine git HEAD at $(ENGINE))"; \
+	 elif [ -z "$$pin" ]; then \
+	   echo "enginecheck: SKIP (no pinned commit in $(ENGINE_COMMIT_FILE))"; \
+	 elif [ "$$pin" = "$$head" ]; then \
+	   echo "enginecheck: ok (engine at pinned `echo $$pin | cut -c1-10`)"; \
+	 else \
+	   echo "======================================================================"; \
+	   echo " enginecheck: DRIFT -- the engine moved under the fused build."; \
+	   echo "   pinned : $$pin"; \
+	   echo "   engine : $$head"; \
+	   echo " The fused build is known to work against the pinned commit. If it now"; \
+	   echo " fails to build, this drift is the reason, not your client change. To"; \
+	   echo " adopt the newer engine: verify 'make -C mmo fused' still builds and"; \
+	   echo " boots, re-check any patches under mods/platrevamp/patches/ still apply,"; \
+	   echo " then update mmo/ENGINE_COMMIT. See mmo/mods/platrevamp/README.md,"; \
+	   echo " 'Pinning the engine, and knowing when it moves'."; \
+	   echo "======================================================================"; \
+	 fi
 
 # Drift guard: every ABI flag we pin must still be what the engine compiles with.
 abicheck:
