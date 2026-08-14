@@ -1,0 +1,40 @@
+/* main.c — the self-test driver.
+ *
+ * `make test` links every suite in this directory into one binary; each suite
+ * exposes a `*_tests_run` returning its failure count, and this driver runs them
+ * all and fails the process if any check failed. New suites add one line here. */
+#include <stdio.h>
+#include <stdlib.h>
+
+int codec_tests_run(void);
+int net_tests_run(void);
+int crypto_tests_run(void);
+int checksum_tests_run(void);
+int p256_tests_run(void);
+int session_tests_run(void);
+int login_tests_run(void);
+int deflate_tests_run(void);
+int handoff_tests_run(void);
+int game_tests_run(void);
+
+int main(void)
+{
+    int failures = 0;
+    failures += codec_tests_run();
+    failures += net_tests_run();
+    failures += crypto_tests_run();
+    failures += checksum_tests_run();
+    failures += p256_tests_run();
+    failures += session_tests_run();
+    failures += login_tests_run();
+    failures += deflate_tests_run();
+    failures += handoff_tests_run();
+    failures += game_tests_run();
+
+    if (failures) {
+        printf("suite: %d check(s) FAILED\n", failures);
+        return EXIT_FAILURE;
+    }
+    printf("suite: all checks passed\n");
+    return EXIT_SUCCESS;
+}

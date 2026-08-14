@@ -47,3 +47,6 @@ bin/
 .env.*
 !.env.example
 docker-compose.override.yml
+
+### Internal working notes (never committed)
+/internal/

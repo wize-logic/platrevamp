@@ -1,0 +1,68 @@
+/* handoff.h — the login-stream packets that hand a client to a game server.
+ *
+ * After AUTHED (2.8), the same 2106 session asks the login server which game
+ * servers exist and requests a ticket onto one. Two round trips, both over the
+ * post-handshake login envelope (send_app/recv_app):
+ *
+ *   C->S  0x02 RequestGameServerList  (empty body)
+ *   S->C  0x22 GameServerList         (the servers and whether each is joinable)
+ *   C->S  0x03 JoinGameServer         (one U8: the chosen server id)
+ *   S->C  0x03 GameServerNodes        (on AUTHED: userId, a 32-byte session
+ *                                      token, the game server address and port)
+ *
+ * The session token is opaque to the client: it is the login server's HMAC over
+ * (userId, issuedAt), which the game server verifies on JoinPacket. The client
+ * carries the token and userId straight from GameServerNodes into the game
+ * server's JoinPacket. Field order mirrors the server codecs; see
+ * GameServerListPacket.kt and GameServerNodesPacket.kt. */
+#ifndef MMO_HANDOFF_H
+#define MMO_HANDOFF_H
+
+#include <stddef.h>
+
+#include "mmo.h"
+#include "codec.h"
+
+/* Login-protocol opcodes for the handoff (LoginProtocol.kt). */
+#define MMO_LOGIN_OP_REQ_GS_LIST 0x02  /* c2s */
+#define MMO_LOGIN_OP_JOIN_GS     0x03  /* c2s */
+#define MMO_LOGIN_OP_GS_NODES    0x03  /* s2c */
+#define MMO_LOGIN_OP_GS_LIST     0x22  /* s2c */
+
+/* The session token is a fixed 16-byte prefix + 16-byte HMAC (SessionToken.kt). */
+#define MMO_SESSION_TOKEN_LEN 32
+
+/* Write the RequestGameServerList body: empty (the codec emits zero bytes). */
+void mmo_handoff_write_reqlist(mmo_wbuf *body);
+
+/* Write the JoinGameServer body: a single U8 game-server id. */
+void mmo_handoff_write_join(mmo_wbuf *body, u8 gs_id);
+
+/* The first joinable server pulled from a GameServerList. */
+typedef struct {
+    int  found;       /* a joinable server was present */
+    u8   id;
+    char name[64];
+} mmo_gameserver;
+
+/* Parse a GameServerList body (opcode already stripped) and report the first
+ * joinable server in `out`. Returns 0 on a well-formed list (out->found says
+ * whether any server was joinable), -1 if the body is malformed. */
+int mmo_handoff_read_serverlist(const u8 *body, size_t n, mmo_gameserver *out);
+
+/* The parsed result of a JoinGameServer request. */
+typedef struct {
+    u8     login_state;                   /* LoginState id; 0 == AUTHED */
+    s32    user_id;                       /* valid only when AUTHED */
+    u8     token[MMO_SESSION_TOKEN_LEN];  /* the game session token */
+    size_t token_len;
+    u16    port;                          /* the game server's TCP port */
+} mmo_gs_nodes;
+
+/* Parse a GameServerNodes body (opcode already stripped). On a non-AUTHED state
+ * only login_state is filled. On AUTHED, userId, the session token and the port
+ * are read (the node list that follows is not needed to connect and is skipped).
+ * Returns 0 on success, -1 on a malformed body or a token that is not 32 bytes. */
+int mmo_handoff_read_nodes(const u8 *body, size_t n, mmo_gs_nodes *out);
+
+#endif /* MMO_HANDOFF_H */
