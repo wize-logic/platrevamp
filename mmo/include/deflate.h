@@ -61,4 +61,14 @@ void mmo_deflate_init(mmo_deflate *s);
 size_t mmo_deflate_segment(mmo_deflate *s, const u8 *in, size_t n,
                            u8 *out, size_t cap);
 
+/* Inflate one complete, self-contained zlib stream (RFC 1950: a 2-byte header,
+ * a raw-DEFLATE payload ending in a BFINAL block, then a 4-byte big-endian
+ * Adler-32 of the output). Unlike mmo_inflate_segment this keeps no persistent
+ * window and re-appends no sync marker — it is for one-shot blobs like the game's
+ * world-flag groups, not the game stream. Writes the decoded bytes to out
+ * (capacity cap) and returns the decoded length, or (size_t)-1 on a bad header,
+ * a malformed stream, an Adler-32 mismatch, or an output that would overflow
+ * cap. */
+size_t mmo_inflate_zlib(const u8 *in, size_t inlen, u8 *out, size_t cap);
+
 #endif /* MMO_DEFLATE_H */

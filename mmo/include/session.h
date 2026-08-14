@@ -93,6 +93,15 @@ void mmo_session_derive(mmo_session_crypto *c,
                         const u8 secret[MMO_P256_SCALAR],
                         u8 checksum_size);
 
+/* Derive the SERVER-role session crypto from the same shared secret. Identical
+ * to mmo_session_derive but with the two directions swapped: outgoing (S->C)
+ * uses the server seed, incoming (C->S) the client seed. This is the mirror a
+ * server-role peer (the mock double) uses so its enciphered frames decipher
+ * under a client's mmo_session_recv_app and vice versa. */
+void mmo_session_derive_server(mmo_session_crypto *c,
+                               const u8 secret[MMO_P256_SCALAR],
+                               u8 checksum_size);
+
 /* --- frame checksums, selected by the negotiated session profile ------- */
 
 /* Compute the outbound (C->S) frame checksum tag for the ciphertext `data`
@@ -149,6 +158,13 @@ typedef struct {
     u8                 eph_pub[MMO_P256_POINT];
     mmo_session_crypto crypto;             /* valid once ESTABLISHED */
     char               errmsg[128];
+    /* Optional root key the ServerHello signature is verified against. NULL (the
+     * default after mmo_session_start) means the pinned mmo_root_pubkey — the
+     * only value production ever uses. A caller may point this at an alternate
+     * root AFTER mmo_session_start (which memsets it back to NULL) to trust a
+     * different signer; the mock server double sets it so an offline handshake
+     * completes without the real server's private key. */
+    const u8          *root_pub;
 } mmo_session;
 
 /* Begin a handshake: generate the ephemeral keypair and a fresh ClientHello, and
@@ -157,6 +173,18 @@ typedef struct {
  * -1 (phase FAILED, errmsg set) if entropy is unavailable — it never ships a
  * predictable key. */
 int mmo_session_start(mmo_session *s, mmo_wbuf *out);
+
+/* Begin a handshake with a CALLER-SUPPLIED ephemeral scalar and hello nonce,
+ * instead of OS entropy — the seam that makes a whole session byte-reproducible
+ * for record/replay (trace.h). `eph_priv` is the 32-byte P-256 scalar, `random`
+ * the ClientHello nonce and `timestamp` its Unix-ms time; every other effect
+ * matches mmo_session_start (memsets `s`, so set `root_pub` after). Returns 0
+ * and moves to HELLO_SENT, or -1 (FAILED, errmsg set) if the scalar yields no
+ * public point. Reads no entropy, so a fixed seed reproduces the wire exactly.
+ * NOT for production sessions: a pinned key is a predictable key. */
+int mmo_session_start_seeded(mmo_session *s, mmo_wbuf *out,
+                             const u8 eph_priv[MMO_P256_SCALAR],
+                             s64 random, s64 timestamp);
 
 /* Feed the ServerHello frame body (opcode included). Verifies the signature
  * against the pinned root key, runs ECDH, derives the session crypto, and

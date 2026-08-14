@@ -238,6 +238,25 @@ static void test_valid_hello_advances_to_auth(void)
     platrevamp_client_free(c);
 }
 
+/* The self-tile getter reports the local player's authoritative spawn tile, which
+ * only exists once the join burst has placed the player. Its positive path needs a
+ * live game session (the CLI's pair command is that integration oracle); here the
+ * offline contract is the negative one — before a join it says "unknown" and does
+ * not invent a tile. */
+static void test_self_tile_unknown_before_join(void)
+{
+    printf("self tile is unknown before joining a map:\n");
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { CHECK(0, "alloc"); return; }
+    int x = 4242, z = 2424;
+    CHECK(platrevamp_client_self_tile(c, &x, &z) == -1,
+          "a fresh client has no self tile");
+    CHECK(x == 4242 && z == 2424, "the out-params are left untouched when unknown");
+    CHECK(platrevamp_client_self_tile(c, NULL, NULL) == -1,
+          "NULL out-params are accepted");
+    platrevamp_client_free(c);
+}
+
 int client_tests_run(void)
 {
     failures = 0;
@@ -245,5 +264,6 @@ int client_tests_run(void)
     test_reassembly_and_bad_signature();
     test_drop_not_hang();
     test_valid_hello_advances_to_auth();
+    test_self_tile_unknown_before_join();
     return failures;
 }

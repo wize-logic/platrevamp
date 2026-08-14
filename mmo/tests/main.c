@@ -20,6 +20,13 @@ int client_tests_run(void);
 int charcode_tests_run(void);
 int osk_tests_run(void);
 int save_policy_tests_run(void);
+int entity_tests_run(void);
+int idmap_tests_run(void);
+int story_tests_run(void);
+int script_tests_run(void);
+int selftest_tests_run(void);
+int mockserver_tests_run(void);
+int trace_tests_run(void);
 
 int main(void)
 {
@@ -38,6 +45,13 @@ int main(void)
     failures += charcode_tests_run();
     failures += osk_tests_run();
     failures += save_policy_tests_run();
+    failures += entity_tests_run();
+    failures += idmap_tests_run();
+    failures += story_tests_run();
+    failures += script_tests_run();
+    failures += selftest_tests_run();
+    failures += mockserver_tests_run();
+    failures += trace_tests_run();
 
     if (failures) {
         printf("suite: %d check(s) FAILED\n", failures);

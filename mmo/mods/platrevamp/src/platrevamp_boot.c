@@ -25,8 +25,23 @@
 #include "savedata.h"
 #include "system.h"  /* gSystem: the engine's already-sampled pad and pen */
 
+/* The field-avatar API used to draw remote players. All read-only engine headers;
+ * the mod compiles against them with the game's own include path and ABI. */
+#include "field/field_system.h" /* FieldSystem: mapObjMan, playerAvatar, task */
+#include "field_task.h"         /* FieldSystem_IsRunningFieldMap */
+#include "player_avatar.h"      /* PlayerAvatar_New/Delete/TryFace/GetMapObject/GetXPos */
+#include "player_move.h"        /* PlayerAvatar_SetMapObjMovement/GetMovementActionAnimCode */
+#include "map_object.h"         /* MapObject_SetLocalID, MapObjMan_LocalMapObjByIndex, _Delete */
+#include "generated/movement_actions.h" /* enum MovementAction */
+#include "constants/map_object.h"       /* DIR_* */
+
 #include "../../../include/client.h"
+#include "../../../include/entity.h"
 #include "../../../include/osk.h"
+
+/* The port's one supported accessor for the live field system (added by
+ * pc/patches/src/field_system.c.patch); NULL when no map is loaded. */
+extern FieldSystem *pc_lab_field_system(void);
 
 /* pc/patches/src/game_start.c.patch: the game's own new-game save init
  * (StartNewSave) behind a non-static wrapper. Reused rather than restated so
@@ -70,6 +85,10 @@ static char g_message[128];
  * Default off, so a plain boot never touches it and stays byte-identical. */
 static osk_state g_osk;
 static int       g_osk_on;
+
+/* PLATREVAMP_FAKE_ENTITY: inject a synthetic remote entity through the real render
+ * glue so the avatar path can be seen without a second live player. Default off. */
+static int g_fake_entity;
 
 /* -------------------------------------------------------------------------- *
  * A 5x7 uppercase bitmap font and a direct-to-surface text overlay.
@@ -335,6 +354,20 @@ int platrevamp_boot_into_world(void *saveDataVoid)
     return 1;
 }
 
+/* Whether the overworld may start a wild encounter on its own. It may not: the
+ * server owns whether and when a wild encounter happens, so the field's per-step
+ * random roll is cut and a battle begins only when the server sends one. The
+ * engine's Field_CheckWildEncounter consults this (a mod patch), so with local
+ * encounters off the RNG roll is never even reached.
+ *
+ * PLATREVAMP_LOCAL_ENCOUNTERS=1 restores the engine's own roll — a measurement seam
+ * for comparing the two behaviours, not a mode the client runs in. Default off. */
+int platrevamp_local_encounters_enabled(void)
+{
+    const char *s = getenv("PLATREVAMP_LOCAL_ENCOUNTERS");
+    return s != NULL && s[0] != '\0' && s[0] != '0';
+}
+
 /* Kick off a session if PLATREVAMP_SERVER names one ("host" or "host:port").
  * Unset or empty is the default: no session starts and the per-frame pump is a
  * no-op on the idle client, so the game boots exactly as the vanilla port does.
@@ -489,6 +522,229 @@ static void drive_osk(void)
     }
 }
 
+/* -------------------------------------------------------------------------- *
+ * Remote-avatar glue: turn the client's SPAWN/STEP/TURN/DESPAWN render events
+ * into real field avatars.
+ *
+ * The client owns the reconcile model (entity.c): it already quantises the sparse
+ * server stream into one-tile, cadence-paced steps and hands them up as events.
+ * This glue is the thin half the model's header describes — it applies each event
+ * to a PlayerAvatar the same way the engine's own Underground remote-player code
+ * does (PlayerAvatar_New + the 0x100+slot local-id band + a directional walk
+ * action), but driven by our socket instead of the dead DS radio. It touches the
+ * engine only through the read-only field API, and only while a map is live.
+ * -------------------------------------------------------------------------- */
+
+/* One PlayerAvatar per render slot (the model caps slots at the engine's 8-wide
+ * remote band). Indexed by event.entity.slot. These pointers live in the field's
+ * object table, which a map change tears down and rebuilds (field_map_change.c:
+ * MapObjectMan_DeleteAll + _Delete, then MapObjectMan_New) — so after the local
+ * player crosses to a new map they are dangling. They are never dereferenced
+ * without avatar_live() first confirming the object is still registered in the
+ * *current* table, and forgotten (not deleted) when it is not. */
+static PlayerAvatar *g_avatars[PLATREVAMP_ENTITY_NETID_CEIL];
+
+/* The map the tracked remote entities belong to. When the local player crosses to
+ * a different map the interest set changes wholesale: the server stops sending the
+ * old map's players and re-streams the new map's from scratch, so the model must
+ * be cleared or a re-sent id collides with a stale one (platrevamp_entity_spawn
+ * rejects a duplicate id). mapHeaderID is the interest identity and, being an id
+ * rather than a pointer, is immune to the address reuse that makes the object-table
+ * pointer an unreliable rebuild signal. A same-map object-table rebuild keeps the
+ * same interest set, so the model is deliberately left intact there and the
+ * per-event avatar_live() check alone keeps the stale avatar pointers safe. */
+static struct {
+    FieldSystem *fs;
+    int          mapId;
+    int          valid;
+} g_field_epoch;
+
+/* Drop every cached avatar pointer without deleting through it. Used when the
+ * object table they lived in has already been freed by the engine — deleting a
+ * dangling PlayerAvatar would be a use-after-free, so the table's own teardown is
+ * left to reclaim them and we simply forget the pointers. */
+static void forget_avatars(void)
+{
+    memset(g_avatars, 0, sizeof g_avatars);
+}
+
+/* True if slot's cached avatar is still registered in the current object table.
+ * Safe across a table rebuild: it queries the live table by the avatar's local id
+ * and never dereferences the cached PlayerAvatar (which a map change may have
+ * freed). A rebuilt table holds no object in the 0x100+ remote band until we
+ * respawn one, so a stale pointer reads as not-live and is forgotten here,
+ * before any caller can dereference it. fs must be non-NULL and settled. */
+static int avatar_live(FieldSystem *fs, int slot)
+{
+    if (g_avatars[slot] == NULL)
+        return 0;
+    if (MapObjMan_LocalMapObjByIndex(fs->mapObjMan,
+                                     PLATREVAMP_ENTITY_LOCALID_BASE + slot) == NULL) {
+        g_avatars[slot] = NULL;
+        return 0;
+    }
+    return 1;
+}
+
+/* The engine's own "the field is safe to touch this frame" test, copied from
+ * pc/src/pc_lab.c's lab_field_settled: a live running map with no map-change task
+ * in flight and no child process (a battle or menu) stacked on top. False during
+ * the title, a transition or a battle, so a stale/again-NULL field is never
+ * dereferenced. */
+static int field_settled(FieldSystem *fs)
+{
+    return fs != NULL
+        && fs->task == NULL
+        && FieldSystem_IsRunningFieldMap(fs)
+        && !FieldSystem_HasChildProcess(fs);
+}
+
+/* Map an engine facing DIR_* to the D-pad key the engine's movement-action lookup
+ * expects, so a step reuses PlayerAvatar_GetMovementActionAnimCode exactly as
+ * CommPlayer_MoveClient does. */
+static u16 pad_from_dir(int dir)
+{
+    switch (dir) {
+    case DIR_NORTH: return PAD_KEY_UP;
+    case DIR_SOUTH: return PAD_KEY_DOWN;
+    case DIR_WEST:  return PAD_KEY_LEFT;
+    case DIR_EAST:  return PAD_KEY_RIGHT;
+    default:        return 0;
+    }
+}
+
+/* Apply one render event to the avatar in its slot. fs must already be settled. */
+static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
+{
+    int slot = ev->entity.slot;
+    if (slot < 0 || slot >= PLATREVAMP_ENTITY_NETID_CEIL)
+        return;
+
+    switch (ev->kind) {
+    case PLATREVAMP_EV_ENTITY_SPAWN: {
+        MapObject *stale;
+        PlayerAvatar *av;
+
+        /* Replace any avatar or leftover object already in this slot's band —
+         * the engine does the same reclaim before adding a remote player.
+         * avatar_live() forgets a pointer left dangling by a table rebuild
+         * without deleting through it, so only a genuinely live avatar is deleted. */
+        if (avatar_live(fs, slot)) {
+            PlayerAvatar_Delete(g_avatars[slot]);
+            g_avatars[slot] = NULL;
+        }
+        stale = MapObjMan_LocalMapObjByIndex(fs->mapObjMan, ev->entity.localid);
+        if (stale != NULL)
+            MapObject_Delete(stale);
+
+        av = PlayerAvatar_New(fs->mapObjMan, ev->entity.x, ev->entity.z,
+                              ev->entity.dir, 0x0, ev->entity.gender,
+                              ev->entity.version, NULL);
+        if (av == NULL)
+            break;
+        MapObject_SetLocalID(PlayerAvatar_GetMapObject(av), (u32)ev->entity.localid);
+        g_avatars[slot] = av;
+        break;
+    }
+    case PLATREVAMP_EV_ENTITY_STEP: {
+        PlayerAvatar *av;
+        u16 pad;
+        u32 anim;
+
+        if (!avatar_live(fs, slot))
+            break;
+        av = g_avatars[slot];
+        pad = pad_from_dir(ev->entity.dir);
+        /* actionSpeed 2 = walk, isRunning 1, collision 0 — the normal-step call
+         * from CommPlayer_MoveClient. The action both animates and advances the
+         * MapObject one tile, keeping the drawn avatar on the model's tile. */
+        anim = PlayerAvatar_GetMovementActionAnimCode(av, pad, pad, 2, 1, 0);
+        if (anim != 0xff)
+            PlayerAvatar_SetMapObjMovement(av, (enum MovementAction)anim, 1);
+        break;
+    }
+    case PLATREVAMP_EV_ENTITY_TURN: {
+        if (avatar_live(fs, slot))
+            PlayerAvatar_TryFace(g_avatars[slot], ev->entity.dir);
+        break;
+    }
+    case PLATREVAMP_EV_ENTITY_DESPAWN: {
+        /* A leave that arrives after a table rebuild has nothing live to delete;
+         * avatar_live() forgets the dangling pointer rather than freeing it. */
+        if (avatar_live(fs, slot)) {
+            PlayerAvatar_Delete(g_avatars[slot]);
+            g_avatars[slot] = NULL;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* A synthetic remote entity, so the render path can be seen without a second live
+ * player (whose real mutual-sighting is Phase 3.7's two-window oracle). Gated on
+ * PLATREVAMP_FAKE_ENTITY; default off, so a plain boot is untouched. It drives the
+ * *same* apply_entity_event the socket does: a spawn two tiles north of the local
+ * player, then a slow square walk, so a frame dump shows a second avatar moving
+ * under the glue. */
+static void drive_fake_entity(FieldSystem *fs)
+{
+    static int active;
+    static int phase;      /* 0 = need spawn, then 1.. = walking */
+    static int step_timer;
+    /* A four-side square: north, east, south, west, each a few tiles. */
+    static const int kDirs[4] = { DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST };
+
+    /* The demo runs during the bedroom intro, which holds a script FieldTask, so
+     * it uses a looser "map is up" gate than the socket path's full settled test —
+     * enough to prove the avatar draws and steps. */
+    if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs) || fs->playerAvatar == NULL)
+        return;
+
+    platrevamp_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.entity.slot = 0;
+    ev.entity.localid = PLATREVAMP_ENTITY_LOCALID_BASE + 0;
+
+    if (!active) {
+        int px = PlayerAvatar_GetXPos(fs->playerAvatar);
+        int pz = PlayerAvatar_GetZPos(fs->playerAvatar);
+        active = 1;
+        ev.kind = PLATREVAMP_EV_ENTITY_SPAWN;
+        ev.entity.x = px + 2;    /* two tiles east of the player: open, in view */
+        ev.entity.z = pz;
+        ev.entity.dir = DIR_WEST; /* facing the player */
+        apply_entity_event(fs, &ev);
+        printf("platrevamp: fake entity spawned at (%d,%d), player at (%d,%d)\n",
+               ev.entity.x, ev.entity.z, px, pz);
+        return;
+    }
+
+    /* One walk step every 12 frames, cycling the square. After two full loops,
+     * despawn once to exercise the delete path, then respawn — so the demo covers
+     * SPAWN, STEP and DESPAWN, not just the two that draw. */
+    if (step_timer > 0) {
+        step_timer--;
+        return;
+    }
+    step_timer = 12;
+
+    if (phase == 24) {
+        ev.kind = PLATREVAMP_EV_ENTITY_DESPAWN;
+        apply_entity_event(fs, &ev);
+        printf("platrevamp: fake entity despawned\n");
+        active = 0; /* respawn next frame */
+        phase = 0;
+        return;
+    }
+
+    ev.kind = PLATREVAMP_EV_ENTITY_STEP;
+    ev.entity.dir = kDirs[(phase / 3) % 4];
+    apply_entity_event(fs, &ev);
+    phase++;
+}
+
 /* Called once per frame from the engine's main loop, beside CommSys_Update.
  * platrevamp_client_pump does exactly one poll(timeout=0) and a bounded frame
  * decode: a dead or silent server costs this frame a single non-blocking system
@@ -513,6 +769,13 @@ void platrevamp_mod_frame(void)
                 printf("platrevamp: on-screen keyboard demo enabled (PLATREVAMP_OSK)\n");
             }
         }
+
+        {
+            const char *f = getenv("PLATREVAMP_FAKE_ENTITY");
+            g_fake_entity = (f != NULL && f[0] != '\0' && f[0] != '0');
+            if (g_fake_entity)
+                printf("platrevamp: synthetic remote entity enabled (PLATREVAMP_FAKE_ENTITY)\n");
+        }
     }
 
     if (g_osk_on)
@@ -527,7 +790,27 @@ void platrevamp_mod_frame(void)
             pc_video_set_renderer(platrevamp_render, PLATREVAMP_RENDERER_NAME);
     }
 
+    /* Before pumping, notice whether the local player has crossed to a new map.
+     * The engine rebuilds the field's object table on a map change, so the old
+     * map's remote avatars are gone; forget them and clear the model so the new
+     * map's re-streamed entities spawn into the fresh table without colliding
+     * with stale ids. Done ahead of the pump so this frame's server messages land
+     * in an already-cleared model. */
+    FieldSystem *fs = pc_lab_field_system();
+    if (fs != NULL) {
+        int mid = fs->location != NULL ? (int)fs->location->mapHeaderID : -1;
+        if (g_field_epoch.valid && (g_field_epoch.fs != fs || g_field_epoch.mapId != mid)) {
+            forget_avatars();
+            platrevamp_client_reset_entities(g_client);
+        }
+        g_field_epoch.fs = fs;
+        g_field_epoch.mapId = mid;
+        g_field_epoch.valid = 1;
+    }
+
     platrevamp_client_pump(g_client);
+
+    int settled = field_settled(fs);
 
     platrevamp_event ev;
     while (platrevamp_client_poll_event(g_client, &ev)) {
@@ -546,6 +829,47 @@ void platrevamp_mod_frame(void)
             printf("platrevamp: disconnected: %s\n", ev.message);
             snprintf(g_message, sizeof g_message, "%s", ev.message);
             break;
+        case PLATREVAMP_EV_ENTITY_SPAWN:
+        case PLATREVAMP_EV_ENTITY_STEP:
+        case PLATREVAMP_EV_ENTITY_TURN:
+        case PLATREVAMP_EV_ENTITY_DESPAWN:
+            /* Only touch the field while it is safe to; a render event that
+             * arrives mid-transition is dropped rather than dereferencing a
+             * teardown-time object table. Once settled, apply_entity_event still
+             * revalidates each cached avatar against the current table, so a
+             * table rebuilt under us is caught even after the field settles. */
+            if (settled)
+                apply_entity_event(fs, &ev);
+            break;
+        case PLATREVAMP_EV_SELF_CORRECT:
+            /* The server snapped the local player back to its authoritative tile.
+             * The client owns the reconcile (it has already re-anchored the tile it
+             * validates the next step against); the fused build has nothing to snap
+             * yet because the local avatar is not driven from server state — the
+             * player's own steps are not sent up here and its position is not seated
+             * from the world-state block. Both land when server position seats into
+             * the engine avatar; snapping the avatar to ev.entity.{x,z} belongs
+             * with that wiring, not before it. Dropped, deliberately, until then. */
+            break;
+        case PLATREVAMP_EV_WARP:
+            /* The server warped the local player to a new map and placed it. The
+             * client has already reset its remote-entity model for the new map's
+             * interest set; forget the host's cached avatar pointers too, since the
+             * object table they name is gone. Loading ev.warp.{region,bank,map} into
+             * the engine and seating the avatar at ev.warp.{x,z,dir} is the same
+             * server-position-into-the-engine-avatar wiring the self-correct case
+             * waits on (4.5): until the local avatar is driven from server state its
+             * own steps are not sent up, so the server never warps it here, and this
+             * event does not fire in the fused build. Handled at the model level;
+             * the engine map load rides on that wiring, not before it. */
+            printf("platrevamp: warped to region %d bank %d map %d at (%d,%d) dir %d\n",
+                   ev.warp.region, ev.warp.bank, ev.warp.map,
+                   ev.warp.x, ev.warp.z, ev.warp.dir);
+            forget_avatars();
+            break;
         }
     }
+
+    if (g_fake_entity)
+        drive_fake_entity(fs);
 }

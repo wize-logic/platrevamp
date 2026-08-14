@@ -1,0 +1,205 @@
+/* entity_test.c — the remote-entity reconcile model.
+ *
+ * The oracle is the engine's own CommPlayer_MoveClient walk, hand-computed tile
+ * by tile: given a rendered tile and a server-target tile, the model steps the
+ * rendered one along the dominant-delta axis (ties to z), one tile per cadence
+ * period, facing the step direction, and turns in place once it arrives. These
+ * checks pin that walk, the {2,4,8,16,2}-frame cadence gating, the slot
+ * allocator and its loud cull at the 8-slot cap, the 0x100+slot local-id band
+ * that keeps a remote avatar distinct from map NPCs, and the spawn/despawn
+ * lifecycle with slot reuse. Nothing here needs the engine or a server. */
+#include <stdio.h>
+
+#include "entity.h"
+
+static int failures;
+
+#define CHECK(cond, msg)                                                        \
+    do {                                                                        \
+        if (cond) {                                                             \
+            printf("  ok   %s\n", msg);                                         \
+        } else {                                                                \
+            printf("  FAIL %s\n", msg);                                         \
+            failures++;                                                         \
+        }                                                                       \
+    } while (0)
+
+static const platrevamp_entity_appearance kAp = { 0, 0 };
+
+/* Run one tick; return the number of events and copy them into out. */
+static int step(platrevamp_entity_mgr *m, platrevamp_entity_event *out)
+{
+    return platrevamp_entity_tick(m, out, PLATREVAMP_ENTITY_NETID_CEIL);
+}
+
+/* Tick until the next STEP/TURN event on a single-entity manager, or give up
+ * after `limit` ticks. Returns the gap in ticks (0 = event on the first tick),
+ * or -1 if none arrived. Fills *ev with the event. */
+static int next_event(platrevamp_entity_mgr *m, platrevamp_entity_event *ev, int limit)
+{
+    platrevamp_entity_event out[PLATREVAMP_ENTITY_NETID_CEIL];
+    for (int t = 0; t < limit; t++) {
+        int n = step(m, out);
+        if (n > 0) {
+            *ev = out[0];
+            return t;
+        }
+    }
+    return -1;
+}
+
+int entity_tests_run(void)
+{
+    platrevamp_entity_mgr m;
+    platrevamp_entity_event out[PLATREVAMP_ENTITY_NETID_CEIL];
+    platrevamp_entity_event ev;
+    int n;
+
+    failures = 0;
+    printf("remote-entity model:\n");
+
+    printf("the slot allocator packs, rejects duplicates and culls at the cap:\n");
+    platrevamp_entity_mgr_init(&m, 4);
+    CHECK(platrevamp_entity_count(&m) == 0, "an empty manager holds nobody");
+    CHECK(platrevamp_entity_spawn(&m, 100, 5, 5, PLATREVAMP_DIR_SOUTH, kAp) == 0, "first id lands in slot 0");
+    CHECK(platrevamp_entity_spawn(&m, 200, 1, 1, PLATREVAMP_DIR_SOUTH, kAp) == 1, "second id lands in slot 1");
+    CHECK(platrevamp_entity_spawn(&m, 300, 2, 2, PLATREVAMP_DIR_SOUTH, kAp) == 2, "third id lands in slot 2");
+    CHECK(platrevamp_entity_spawn(&m, 100, 9, 9, PLATREVAMP_DIR_SOUTH, kAp) == -1, "a duplicate id is rejected");
+    CHECK(platrevamp_entity_slot_of(&m, 200) == 1, "slot_of finds a live id");
+    CHECK(platrevamp_entity_slot_of(&m, 999) == -1, "slot_of returns -1 for an absent id");
+    CHECK(platrevamp_entity_count(&m) == 3, "three ids are live");
+    CHECK(platrevamp_entity_spawn(&m, 400, 3, 3, PLATREVAMP_DIR_SOUTH, kAp) == 3, "the cap-th id fills the table");
+    CHECK(platrevamp_entity_spawn(&m, 500, 4, 4, PLATREVAMP_DIR_SOUTH, kAp) == -1, "a spawn past the cap is culled");
+    CHECK(platrevamp_entity_count(&m) == 4, "the cull did not grow the table");
+
+    printf("max_visible is clamped to the engine's 8-slot ceiling:\n");
+    platrevamp_entity_mgr_init(&m, 100);
+    CHECK(m.cap == PLATREVAMP_ENTITY_NETID_CEIL, "an over-budget request clamps to 8");
+    platrevamp_entity_mgr_init(&m, 0);
+    CHECK(m.cap == 1, "a zero request clamps up to 1");
+
+    printf("spawn emits one SPAWN event in the 0x100+slot local-id band:\n");
+    platrevamp_entity_mgr_init(&m, 2);
+    platrevamp_entity_appearance ap = { 1, 0 };
+    platrevamp_entity_spawn(&m, 7, 5, 5, PLATREVAMP_DIR_EAST, ap);
+    n = step(&m, out);
+    CHECK(n == 1 && out[0].kind == PLATREVAMP_ENTITY_EV_SPAWN, "the first tick spawns the avatar");
+    CHECK(out[0].x == 5 && out[0].z == 5 && out[0].dir == PLATREVAMP_DIR_EAST, "it spawns at the given tile and heading");
+    CHECK(out[0].localid == PLATREVAMP_ENTITY_LOCALID_BASE + out[0].slot, "its local id is 0x100 + slot");
+    CHECK(out[0].localid >= PLATREVAMP_ENTITY_LOCALID_BASE, "its local id sits above the map-object band");
+    CHECK(out[0].appearance.gender == 1, "the spawn carries the appearance");
+    CHECK(step(&m, out) == 0, "a settled entity emits nothing further");
+
+    printf("a straight walk steps one tile at a time toward the target, facing it:\n");
+    platrevamp_entity_mgr_init(&m, 1);
+    platrevamp_entity_spawn(&m, 1, 5, 5, PLATREVAMP_DIR_EAST, kAp);
+    step(&m, out); /* consume SPAWN */
+    /* speed 0 -> 2-frame cadence: a step, then one idle tick, then a step. */
+    platrevamp_entity_set_target(&m, 1, 8, 5, PLATREVAMP_DIR_EAST, 0);
+    int walk_x[3];
+    int gaps_ok = 1;
+    for (int i = 0; i < 3; i++) {
+        int gap = next_event(&m, &ev, 8);
+        walk_x[i] = (gap >= 0) ? ev.x : -1;
+        if (ev.kind != PLATREVAMP_ENTITY_EV_STEP || ev.dir != PLATREVAMP_DIR_EAST) {
+            gaps_ok = 0;
+        }
+        if (i > 0 && gap != 1) {
+            gaps_ok = 0; /* one idle tick between steps at speed 0 */
+        }
+    }
+    CHECK(walk_x[0] == 6 && walk_x[1] == 7 && walk_x[2] == 8, "the rendered tile walks 6,7,8 toward x=8");
+    CHECK(gaps_ok, "each step heads east and honours the cadence gap");
+    CHECK(next_event(&m, &ev, 4) == -1, "no further events once the target is reached");
+
+    printf("the cadence table gates by move speed (speed 2 -> 8 frames per tile):\n");
+    platrevamp_entity_mgr_init(&m, 1);
+    platrevamp_entity_spawn(&m, 1, 0, 0, PLATREVAMP_DIR_EAST, kAp);
+    step(&m, out); /* consume SPAWN */
+    platrevamp_entity_set_target(&m, 1, 3, 0, PLATREVAMP_DIR_EAST, 2);
+    next_event(&m, &ev, 16); /* first step */
+    int gap = next_event(&m, &ev, 16); /* second step */
+    CHECK(gap == 7, "speed 2 leaves 7 idle ticks between steps (period 8)");
+
+    printf("the dominant axis wins, ties go to z, and it turns on arrival:\n");
+    platrevamp_entity_mgr_init(&m, 1);
+    platrevamp_entity_spawn(&m, 1, 0, 0, PLATREVAMP_DIR_SOUTH, kAp);
+    step(&m, out); /* consume SPAWN */
+    platrevamp_entity_set_target(&m, 1, 2, 2, PLATREVAMP_DIR_NORTH, 0);
+    int dirs[4];
+    int last_x = -1, last_z = -1;
+    for (int i = 0; i < 4; i++) {
+        next_event(&m, &ev, 8);
+        dirs[i] = ev.dir;
+        last_x = ev.x;
+        last_z = ev.z;
+    }
+    CHECK(dirs[0] == PLATREVAMP_DIR_SOUTH, "a tie steps the z axis first (south)");
+    CHECK(dirs[1] == PLATREVAMP_DIR_EAST, "then the larger x delta (east)");
+    CHECK(dirs[2] == PLATREVAMP_DIR_SOUTH, "then the tie again (south)");
+    CHECK(dirs[3] == PLATREVAMP_DIR_EAST, "then the last x step (east)");
+    CHECK(last_x == 2 && last_z == 2, "it arrives at the target tile");
+    int gap2 = next_event(&m, &ev, 8);
+    CHECK(gap2 >= 0 && ev.kind == PLATREVAMP_ENTITY_EV_TURN && ev.dir == PLATREVAMP_DIR_NORTH,
+        "on arrival it turns to the server's facing");
+
+    printf("a same-tile target turns in place without moving:\n");
+    platrevamp_entity_mgr_init(&m, 1);
+    platrevamp_entity_spawn(&m, 1, 5, 5, PLATREVAMP_DIR_NORTH, kAp);
+    step(&m, out); /* consume SPAWN */
+    platrevamp_entity_set_target(&m, 1, 5, 5, PLATREVAMP_DIR_WEST, 0);
+    n = step(&m, out);
+    CHECK(n == 1 && out[0].kind == PLATREVAMP_ENTITY_EV_TURN, "the settled entity turns");
+    CHECK(out[0].x == 5 && out[0].z == 5 && out[0].dir == PLATREVAMP_DIR_WEST, "it stays put and faces west");
+
+    printf("despawn frees the slot and a later spawn reuses it:\n");
+    platrevamp_entity_mgr_init(&m, 2);
+    platrevamp_entity_spawn(&m, 1, 0, 0, PLATREVAMP_DIR_SOUTH, kAp);
+    platrevamp_entity_spawn(&m, 2, 1, 1, PLATREVAMP_DIR_SOUTH, kAp);
+    step(&m, out); /* consume the two SPAWNs */
+    CHECK(platrevamp_entity_despawn(&m, 1) == 0, "despawn of a live id succeeds");
+    n = step(&m, out);
+    int saw_despawn = 0;
+    for (int i = 0; i < n; i++) {
+        if (out[i].kind == PLATREVAMP_ENTITY_EV_DESPAWN && out[i].slot == 0) {
+            saw_despawn = 1;
+        }
+    }
+    CHECK(saw_despawn, "the next tick emits a DESPAWN for the freed slot");
+    CHECK(platrevamp_entity_count(&m) == 1, "the manager drops to one live entity");
+    CHECK(platrevamp_entity_slot_of(&m, 1) == -1, "the despawned id is gone");
+    CHECK(platrevamp_entity_spawn(&m, 3, 4, 4, PLATREVAMP_DIR_SOUTH, kAp) == 0, "a new id reuses slot 0");
+
+    printf("moves and despawns for unknown ids fail rather than inventing state:\n");
+    CHECK(platrevamp_entity_set_target(&m, 999, 1, 1, PLATREVAMP_DIR_SOUTH, 0) == -1, "a move for an absent id is rejected");
+    CHECK(platrevamp_entity_despawn(&m, 999) == -1, "a despawn of an absent id is rejected");
+
+    printf("a map crossing resets the model so the new map's ids spawn clean:\n");
+    platrevamp_entity_mgr_init(&m, 4);
+    platrevamp_entity_spawn(&m, 10, 0, 0, PLATREVAMP_DIR_SOUTH, kAp);
+    platrevamp_entity_spawn(&m, 11, 1, 1, PLATREVAMP_DIR_SOUTH, kAp);
+    step(&m, out); /* consume the two SPAWNs */
+    CHECK(platrevamp_entity_count(&m) == 2, "two entities are live before the crossing");
+    /* Without a reset the server's re-send of an id already in the model is
+     * rejected as a duplicate — the very collision the map-change reset avoids. */
+    CHECK(platrevamp_entity_spawn(&m, 10, 5, 5, PLATREVAMP_DIR_NORTH, kAp) == -1,
+        "re-spawning a still-tracked id is rejected");
+    platrevamp_entity_reset(&m);
+    CHECK(platrevamp_entity_count(&m) == 0, "reset drops every entity at once");
+    n = step(&m, out);
+    CHECK(n == 0, "reset emits no events — the avatars left with the old table");
+    CHECK(platrevamp_entity_slot_of(&m, 10) == -1 && platrevamp_entity_slot_of(&m, 11) == -1,
+        "both old-map ids are gone after the reset");
+    CHECK(platrevamp_entity_spawn(&m, 10, 5, 5, PLATREVAMP_DIR_NORTH, kAp) == 0,
+        "the same id re-spawns cleanly on the new map");
+    n = step(&m, out);
+    CHECK(n == 1 && out[0].kind == PLATREVAMP_ENTITY_EV_SPAWN && out[0].x == 5 && out[0].z == 5,
+        "and it spawns fresh at the new-map tile");
+
+    if (failures) {
+        printf("entity: %d check(s) FAILED\n", failures);
+    } else {
+        printf("entity: all checks passed\n");
+    }
+    return failures;
+}

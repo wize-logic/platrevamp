@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Generate the server-item -> engine-item translation table.
+
+The MonMMO server sends items as wire ids of the form ``region*1000 + index``,
+always in the region-5 (Gen-3) block, where ``index`` is the item's position in
+the FireRed item table (``pokefirered/src/data/items.json`` -- position 0 is
+ITEM_NONE, position 1 is ITEM_MASTER_BALL, so the array index equals the
+FireRed ``ITEM_`` constant value). The pokeplatinum engine numbers the same
+items differently (FireRed POTION=13 vs platinum POTION=17).
+
+The only correspondence we can assert without guessing is an exact ``ITEM_``
+constant-name match between the two independent decompilations: if both projects
+named an id ``ITEM_POTION``, it is the same real-world item. That is the oracle.
+FireRed ids with no exact platinum name-match -- Gen-3-only key items that have
+no platinum item at all (OAKS_PARCEL, RED_ORB, ...), unused hex placeholders,
+and items whose constant is spelled differently across the two trees
+(PARALYZE_HEAL vs PARLYZ_HEAL) -- are intentionally left out of the table so the
+runtime traps on them rather than shipping a guess.
+
+TMs and HMs are a trap inside that oracle: they are named by *slot number*, not
+by the move they teach, and the slot->move assignment drifted between the
+generations. TM01..TM50 teach the same move in both trees, but Gen-4 renumbered
+the HMs (Gen-3 HM05 Flash became Gen-4 HM05 Defog; HM08 Dive became Rock Climb).
+So a bare name-match on ``HM05`` would map the wrong move. For any TM/HM item we
+therefore cross-check the move each side actually teaches (from both trees'
+``sTMHMMoves`` tables) and keep the pair only when the moves agree.
+
+Run from the repo root; commit the emitted header. The build never runs this --
+it consumes the committed output.
+
+  python3 mmo/tools/gen_idmap_items.py \
+      [firered_items_json] [platinum_items_h] [out_header]
+"""
+import json
+import os
+import re
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ENGINE = os.environ.get(
+    "ENGINE_DIR", os.path.expanduser("~/decomp/pokeplatinum")
+)
+
+FIRERED = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    REPO, "decomp/pokefirered/src/data/items.json"
+)
+PLATINUM = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
+    ENGINE, "build/rom/generated/items.h"
+)
+OUT = sys.argv[3] if len(sys.argv) > 3 else os.path.join(
+    REPO, "mmo/src/idmap_items.gen.h"
+)
+
+FIRERED_TMHM = os.path.join(REPO, "decomp/pokefirered/src/data/party_menu.h")
+PLATINUM_TMHM = os.path.join(ENGINE, "build/rom/res/items/item_tm_move_map.h")
+
+
+def firered_index_to_name(path):
+    """FireRed item id (array position) -> ITEM_ constant suffix."""
+    data = json.load(open(path))["items"]
+    out = {}
+    for i, entry in enumerate(data):
+        name = entry.get("itemId", "")
+        if name.startswith("ITEM_"):
+            out[i] = name[len("ITEM_"):]
+    return out
+
+
+def platinum_name_to_id(path):
+    """ITEM_ constant suffix -> platinum item id (from the #define block)."""
+    out = {}
+    for line in open(path):
+        m = re.match(r"#define\s+ITEM_([A-Z0-9_]+)\s+(\d+)\b", line)
+        if m:
+            out.setdefault(m.group(1), int(m.group(2)))
+    return out
+
+
+def tmhm_moves(path):
+    """The [all TMs][all HMs] move list from a tree's sTMHMMoves table."""
+    txt = open(path).read()
+    m = re.search(r"sTMHMMoves\[[^\]]*\]\s*=\s*\{(.*?)\};", txt, re.S)
+    return re.findall(r"MOVE_[A-Z0-9_]+", m.group(1)) if m else []
+
+
+def tmhm_slot(name, n_tms):
+    """Slot of ITEM_TMnn / ITEM_HMnn in a [TMs then HMs] move table, or None."""
+    m = re.match(r"^(TM|HM)0*(\d+)$", name)
+    if not m:
+        return None
+    num = int(m.group(2))
+    return (num - 1) if m.group(1) == "TM" else (n_tms + num - 1)
+
+
+def main():
+    fr = firered_index_to_name(FIRERED)
+    plat = platinum_name_to_id(PLATINUM)
+
+    fr_moves = tmhm_moves(FIRERED_TMHM)
+    plat_moves = tmhm_moves(PLATINUM_TMHM)
+    fr_ntm = sum(1 for n in fr.values() if re.match(r"^TM\d+$", n))
+    plat_ntm = sum(1 for n in plat if re.match(r"^TM\d+$", n))
+
+    pairs = []          # (firered_index, platinum_id, name)
+    skipped_tmhm = []
+    for idx in sorted(fr):
+        if idx == 0:
+            continue    # ITEM_NONE
+        name = fr[idx]
+        if name not in plat:
+            continue
+        fs = tmhm_slot(name, fr_ntm)
+        if fs is not None:
+            # A TM/HM: keep only if both trees teach the same move at that slot.
+            ps = tmhm_slot(name, plat_ntm)
+            fm = fr_moves[fs] if fs < len(fr_moves) else None
+            pm = plat_moves[ps] if ps is not None and ps < len(plat_moves) else None
+            if fm is None or fm != pm:
+                skipped_tmhm.append((name, fm, pm))
+                continue
+        pairs.append((idx, plat[name], name))
+
+    lines = [
+        "/* idmap_items.gen.h -- GENERATED by tools/gen_idmap_items.py; DO NOT EDIT.",
+        " *",
+        " * Server region-5 item wire ids (FireRed item index, from",
+        " * pokefirered/src/data/items.json) matched by exact ITEM_ constant name to",
+        " * the pokeplatinum engine (build/rom/generated/items.h). Each row is",
+        " * (gba_index, ds_id): a FireRed item id whose name is spelled identically in",
+        " * both decompilations. FireRed ids absent here (Gen-3-only key items with no",
+        " * platinum equivalent, unused placeholders, divergent constant spellings)",
+        " * have no verified mapping and MUST trap -- see idmap.c. */",
+        "",
+        "static const struct { u16 gba; u16 ds; } MMO_ITEM_MAP[] = {",
+    ]
+    for idx, dsid, name in pairs:
+        lines.append("    { %4d, %4d }, /* %s */" % (idx, dsid, name))
+    lines.append("};")
+    lines.append("")
+    lines.append("#define MMO_ITEM_MAP_COUNT %d" % len(pairs))
+    lines.append("")
+
+    open(OUT, "w").write("\n".join(lines))
+    sys.stderr.write(
+        "wrote %s: %d verified item pairs (of %d firered items)\n"
+        % (OUT, len(pairs), len(fr) - 1)
+    )
+    for name, fm, pm in skipped_tmhm:
+        sys.stderr.write(
+            "  skipped %s: firered %s vs platinum %s (slot move mismatch)\n"
+            % (name, fm, pm)
+        )
+
+
+if __name__ == "__main__":
+    main()

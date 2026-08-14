@@ -1,0 +1,14 @@
+--- a/src/overlay005/field_control.c
++++ b/src/overlay005/field_control.c
+@@ -555,5 +555,11 @@
+         }
+     }
+
++    /* The server owns whether a wild encounter happens; the client no longer rolls one, so with local encounters off this returns before the engine's own random roll is reached. */
++    extern int platrevamp_local_encounters_enabled(void);
++    if (!platrevamp_local_encounters_enabled()) {
++        return FALSE;
++    }
++
+     return MapHeader_HasWildEncounters(fieldSystem->location->mapHeaderID) && WildEncounters_TryWildEncounter(fieldSystem) == TRUE;
+ }

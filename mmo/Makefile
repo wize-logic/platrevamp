@@ -74,8 +74,14 @@ status:
 	 fi
 
 # Deterministic self-tests (codec round-trips, frame/crypto known answers).
-test: $(TESTBIN)
+# Two front ends run here: the in-process suite that links libplatrevamp.a, and
+# realbin_test.sh, which drives the actual product binary ($(TARGET)) as a
+# subprocess — a test that links its own copy of nothing.
+TRACE  := $(ROOT)/traces/login-admin.trace
+test: $(TESTBIN) $(TARGET)
 	@$(TESTBIN)
+	@$(ROOT)/tests/realbin_test.sh $(TARGET) $(TRACE)
+	@$(ROOT)/tests/ci_test.sh $(ROOT)/ci.sh $(ROOT)/../.github/workflows/client.yml
 
 # The fused engine+client binary: the ENGINE's own build, driven from here.
 # MODS_DIR points its mod mechanism at mods/ in this repo, so the client

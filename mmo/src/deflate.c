@@ -274,6 +274,69 @@ static int read_dynamic(bitreader *b, huff *lc, huff *dc)
     return 0;
 }
 
+/* Decode DEFLATE blocks from b into sk until the stream ends. With
+ * stop_on_empty_stored set (the game stream's Z_SYNC_FLUSH framing) an empty
+ * stored block terminates the run; otherwise (a self-contained zlib payload)
+ * only the BFINAL bit does. Returns 0, or -1 on a malformed stream. */
+static int decode_blocks(bitreader *b, sink *sk, int stop_on_empty_stored)
+{
+    for (;;) {
+        int bfinal = getbit(b);
+        int btype = getbits(b, 2);
+        if (b->err)
+            return -1;
+
+        if (btype == 0) {
+            align_byte(b);
+            if (b->byte + 4 > b->len)
+                return -1;
+            u16 len = (u16)(b->data[b->byte] | (b->data[b->byte + 1] << 8));
+            u16 nlen = (u16)(b->data[b->byte + 2] | (b->data[b->byte + 3] << 8));
+            b->byte += 4;
+            if ((u16)~len != nlen)
+                return -1;
+            if (len == 0) {
+                if (stop_on_empty_stored)
+                    return 0;       /* the SYNC_FLUSH terminator */
+            } else {
+                if (b->byte + len > b->len)
+                    return -1;
+                for (u16 i = 0; i < len; i++) {
+                    emit(sk, b->data[b->byte++]);
+                    if (sk->overflow)
+                        return -1;
+                }
+            }
+        } else if (btype == 1) {
+            if (inflate_block(b, sk, fixed_lit(), fixed_dist()) != 0)
+                return -1;
+        } else if (btype == 2) {
+            huff lc, dc;
+            if (read_dynamic(b, &lc, &dc) != 0)
+                return -1;
+            if (inflate_block(b, sk, &lc, &dc) != 0)
+                return -1;
+        } else {
+            return -1;              /* reserved block type */
+        }
+
+        if (bfinal)
+            return 0;
+        if (b->byte >= b->len && b->bitcnt == 0)
+            return 0;               /* consumed everything */
+    }
+}
+
+static u32 adler32(const u8 *d, size_t n)
+{
+    u32 a = 1, b = 0;
+    for (size_t i = 0; i < n; i++) {
+        a = (a + d[i]) % 65521;
+        b = (b + a) % 65521;
+    }
+    return (b << 16) | a;
+}
+
 void mmo_inflate_init(mmo_inflate *s)
 {
     memset(s, 0, sizeof *s);
@@ -298,46 +361,37 @@ size_t mmo_inflate_segment(mmo_inflate *s, const u8 *seg, size_t seglen,
 
     bitreader b = { in, inlen, 0, 0, 0, 0 };
     sink sk = { s, out, cap, 0, 0 };
-
-    int rc = 0;
-    for (;;) {
-        int bfinal = getbit(&b);
-        int btype = getbits(&b, 2);
-        if (b.err) { rc = -1; break; }
-
-        if (btype == 0) {
-            align_byte(&b);
-            if (b.byte + 4 > b.len) { rc = -1; break; }
-            u16 len = (u16)(b.data[b.byte] | (b.data[b.byte + 1] << 8));
-            u16 nlen = (u16)(b.data[b.byte + 2] | (b.data[b.byte + 3] << 8));
-            b.byte += 4;
-            if ((u16)~len != nlen) { rc = -1; break; }
-            if (len == 0)
-                break;              /* the SYNC_FLUSH terminator */
-            if (b.byte + len > b.len) { rc = -1; break; }
-            for (u16 i = 0; i < len; i++) {
-                emit(&sk, b.data[b.byte++]);
-                if (sk.overflow) { rc = -1; break; }
-            }
-            if (rc) break;
-        } else if (btype == 1) {
-            if (inflate_block(&b, &sk, fixed_lit(), fixed_dist()) != 0) { rc = -1; break; }
-        } else if (btype == 2) {
-            huff lc, dc;
-            if (read_dynamic(&b, &lc, &dc) != 0) { rc = -1; break; }
-            if (inflate_block(&b, &sk, &lc, &dc) != 0) { rc = -1; break; }
-        } else {
-            rc = -1; break;         /* reserved block type */
-        }
-
-        if (bfinal)
-            break;
-        if (b.byte >= b.len && b.bitcnt == 0)
-            break;                  /* consumed everything */
-    }
+    int rc = decode_blocks(&b, &sk, 1);
 
     free(in);
     if (rc != 0 || sk.overflow)
+        return (size_t)-1;
+    return sk.len;
+}
+
+size_t mmo_inflate_zlib(const u8 *in, size_t inlen, u8 *out, size_t cap)
+{
+    /* 2-byte header + at least a one-byte block + 4-byte Adler-32. */
+    if (inlen < 7)
+        return (size_t)-1;
+    u8 cmf = in[0], flg = in[1];
+    if ((cmf & 0x0f) != 8)                       /* CM: 8 = DEFLATE */
+        return (size_t)-1;
+    if (((cmf << 8) | flg) % 31 != 0)            /* header checksum (RFC 1950) */
+        return (size_t)-1;
+    if (flg & 0x20)                              /* FDICT: preset dict unsupported */
+        return (size_t)-1;
+
+    mmo_inflate w;
+    mmo_inflate_init(&w);
+    bitreader b = { in + 2, inlen - 2, 0, 0, 0, 0 };
+    sink sk = { &w, out, cap, 0, 0 };
+    if (decode_blocks(&b, &sk, 0) != 0 || sk.overflow)
+        return (size_t)-1;
+
+    u32 want = (u32)in[inlen - 4] << 24 | (u32)in[inlen - 3] << 16 |
+               (u32)in[inlen - 2] << 8 | (u32)in[inlen - 1];
+    if (adler32(out, sk.len) != want)
         return (size_t)-1;
     return sk.len;
 }

@@ -10,9 +10,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/time.h>
 
 #include "mmo.h"
 #include "client.h"
+#include "script.h"
+#include "selftest.h"
+#include "net.h"
+#include "session.h"
+#include "login.h"
+#include "crypto.h"
+#include "trace.h"
+#include "mockserver.h"
 
 /* Hold this many idle frames after AUTHED before declaring the login session
  * held — the login stream has no keepalive, so a held session is just the idle
@@ -32,7 +41,42 @@ static int usage(const char *argv0)
         "  login --host H --port P --user U --pass W\n"
         "                    open an authenticated session and hold it\n"
         "  join  --host H --port P --user U --pass W --gameport G\n"
-        "                    authenticate, take a game-server ticket, and join it\n",
+        "                    authenticate, take a game-server ticket, and join it\n"
+        "  pair  --host H --port P --gameport G \\\n"
+        "        --user U --pass W --user2 U2 --pass2 W2\n"
+        "                    join two sessions at once and watch them see each\n"
+        "                    other: report each spawn, then walk one player a tile\n"
+        "                    and confirm the other observes the step\n"
+        "  warp  --host H --port P --gameport G --user U --pass W \\\n"
+        "        [--tx X --tz Z]\n"
+        "                    join, walk to a warp tile (default 10,2 — the Pallet\n"
+        "                    player's-house staircase) and report the server-driven\n"
+        "                    map transition it triggers\n"
+        "  map   --host H --port P --gameport G --user U --pass W\n"
+        "                    join, report the server's scene (weather/lighting/type)\n"
+        "                    for the map, and probe each edge for a seamless\n"
+        "                    LoadMap-less connection crossing\n"
+        "  encounter --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer character and ask the server for a\n"
+        "                    wild encounter (/testbattle), reporting the server-driven\n"
+        "                    battle the client no longer rolls locally\n"
+        "  flags --host H --port P --gameport G --user U --pass W\n"
+        "                    join and report the server-owned progression store (the\n"
+        "                    world-flag table, set story flags and story variables)\n"
+        "                    the client reads but never writes\n"
+        "  script --script FILE [--mode login|join] [--host H --port P \\\n"
+        "         --gameport G --user U --pass W]\n"
+        "                    drive a headless, reproducible session from an action\n"
+        "                    script (connect/await/frames/move/chat/disconnect);\n"
+        "                    '-' reads the script from stdin\n"
+        "  record --out FILE [--host H --port P --user U --pass W]\n"
+        "                    capture a live login session (pinned client key) to a\n"
+        "                    replayable trace of both the wire and cleartext layers\n"
+        "  replay --trace FILE [--root pinned|mock]\n"
+        "                    replay a recorded trace offline and check it still\n"
+        "                    reproduces byte- and render-clean; exit 0/1, no server\n"
+        "  selftest          run the built-in codec/crypto known-answer checks\n"
+        "                    (frame, CRC, HMAC, AES-CTR, ECDH) and exit; no server\n",
         MMO_CLIENT_NAME, MMO_CLIENT_VERSION, argv0);
     return 2;
 }
@@ -60,12 +104,24 @@ static int drive(const platrevamp_config *cfg)
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
                 break;
-            case PLATREVAMP_EV_JOINED:
+            case PLATREVAMP_EV_JOINED: {
                 printf("joined the game (playtime %d, reward points %d, "
                        "balance %d)\n", ev.join.playtime, ev.join.reward_points,
                        ev.join.balance);
+                const platrevamp_world_state *ws = platrevamp_client_world_state(c);
+                if (ws) {
+                    printf("world state: region %d map %d at (%d,%d,%d), money %d, "
+                           "gender %d\n", ws->region, ws->map_id, ws->x, ws->y,
+                           ws->z, ws->money, ws->gender);
+                    printf("world state: party %d (%d unmapped), bag %d stacks "
+                           "(%d unmapped), %d flags, %d vars\n",
+                           ws->party_count, ws->party_untranslatable,
+                           ws->item_count, ws->item_untranslatable,
+                           ws->flag_count, ws->var_count);
+                }
                 rc = 0;
                 goto done;
+            }
             case PLATREVAMP_EV_FAILED:
                 fprintf(stderr, "error: %s\n", ev.message);
                 goto done;
@@ -138,6 +194,1238 @@ static int cmd_join(int argc, char **argv)
     return drive(&cfg);
 }
 
+/* --- pair: two sessions, one map, mutual sight ------------------------------
+ *
+ * The Phase-3 oracle made runnable. Two clients join one game server, and the
+ * harness watches the presence stream on each: when the second joins, the server
+ * exchanges LoadEntity both ways, so each reports the other spawning. Then it
+ * walks one player a single tile from the tile the server spawned it on (the only
+ * from-tile the server will accept until the world-state block seats a live one)
+ * and confirms the other observes the step. That is "two clients see each other
+ * walk", checked against the live server rather than reasoned about. */
+
+/* Per-client observation state. */
+typedef struct {
+    const char    *tag;         /* "A" / "B", for the log */
+    platrevamp_client *c;
+    int            joined;       /* reached IN_GAME */
+    int            spawns_seen;  /* remote SPAWN events observed */
+    int            steps_seen;   /* remote STEP events observed */
+    int            corrections_seen; /* self-correction (snap-back) events observed */
+} pair_side;
+
+/* The engine facings, tried in turn until the server accepts one (a blocked step
+ * is snapped back silently, so an unwalkable direction simply yields no peer
+ * step). NORTH=0 SOUTH=1 WEST=2 EAST=3. */
+static const int WALK_DIRS[4] = { 1, 0, 2, 3 };
+static const char *DIR_NAME[4] = { "north", "south", "west", "east" };
+
+/* Drain and narrate one side's event queue, updating its counters. */
+static void pair_drain(pair_side *s)
+{
+    platrevamp_event ev;
+    while (platrevamp_client_poll_event(s->c, &ev)) {
+        switch (ev.kind) {
+        case PLATREVAMP_EV_STATUS:
+            printf("%s: -> %s\n", s->tag, platrevamp_status_name(ev.status));
+            break;
+        case PLATREVAMP_EV_JOINED: {
+            int x = -1, z = -1;
+            platrevamp_client_self_tile(s->c, &x, &z);
+            printf("%s: in the map at (%d, %d)\n", s->tag, x, z);
+            s->joined = 1;
+            break;
+        }
+        case PLATREVAMP_EV_FAILED:
+            printf("%s: error: %s\n", s->tag, ev.message);
+            break;
+        case PLATREVAMP_EV_DISCONNECTED:
+            printf("%s: session ended: %s\n", s->tag, ev.message);
+            break;
+        case PLATREVAMP_EV_ENTITY_SPAWN:
+            s->spawns_seen++;
+            printf("%s: sees a player appear at (%d, %d) [slot %d]\n",
+                   s->tag, ev.entity.x, ev.entity.z, ev.entity.slot);
+            break;
+        case PLATREVAMP_EV_ENTITY_STEP:
+            s->steps_seen++;
+            printf("%s: sees that player step to (%d, %d)\n",
+                   s->tag, ev.entity.x, ev.entity.z);
+            break;
+        case PLATREVAMP_EV_ENTITY_TURN:
+            printf("%s: sees that player turn (dir %d)\n", s->tag, ev.entity.dir);
+            break;
+        case PLATREVAMP_EV_ENTITY_DESPAWN:
+            printf("%s: sees that player leave [slot %d]\n", s->tag, ev.entity.slot);
+            break;
+        case PLATREVAMP_EV_SELF_CORRECT:
+            s->corrections_seen++;
+            printf("%s: server corrected us to (%d, %d) facing %d\n",
+                   s->tag, ev.entity.x, ev.entity.z, ev.entity.dir);
+            break;
+        }
+    }
+}
+
+/* Send one tile step for `mover` from the tile the server spawned it on. Returns
+ * 0 on a queued send, -1 if the self tile is not yet known. */
+static int pair_walk(pair_side *mover, int dir)
+{
+    int x, z;
+    if (platrevamp_client_self_tile(mover->c, &x, &z) != 0)
+        return -1;
+    printf("%s: walk %s from (%d, %d)\n", mover->tag, DIR_NAME[dir & 3], x, z);
+    platrevamp_client_send_move(mover->c, x, z, dir, 0);
+    return 0;
+}
+
+/* Drive two clients to IN_GAME, watch them see each other, then walk each once
+ * and confirm the peer observes it. Returns 0 if both saw the other spawn and
+ * each peer observed a step, 1 otherwise. */
+static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
+{
+    enum { PH_JOIN, PH_SETTLE, PH_WALK_A, PH_WALK_B, PH_DONE } ph = PH_JOIN;
+    pair_side a = { "A", platrevamp_client_new(), 0, 0, 0, 0 };
+    pair_side b = { "B", platrevamp_client_new(), 0, 0, 0, 0 };
+    if (!a.c || !b.c) {
+        fprintf(stderr, "error: out of memory\n");
+        platrevamp_client_free(a.c);
+        platrevamp_client_free(b.c);
+        return 1;
+    }
+    platrevamp_client_start(a.c, ca);
+    platrevamp_client_start(b.c, cb);
+
+    int phase_frames = 0;   /* frames spent in the current phase */
+    int dir_idx = 0;        /* which WALK_DIRS entry the mover is trying */
+    const int SETTLE = 120;      /* let the spawn exchange arrive */
+    const int WALK_WAIT = 120;   /* frames to wait for the peer to report a step */
+    const int JOIN_WAIT = 8000;  /* ~16s at the 2ms pacing below */
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(a.c);
+        platrevamp_client_pump(b.c);
+        pair_drain(&a);
+        pair_drain(&b);
+        phase_frames++;
+
+        switch (ph) {
+        case PH_JOIN:
+            if (a.joined && b.joined) { ph = PH_SETTLE; phase_frames = 0; }
+            else if (phase_frames > JOIN_WAIT) {
+                fprintf(stderr, "error: both sessions did not reach the map "
+                        "(A joined=%d, B joined=%d)\n", a.joined, b.joined);
+                goto report;
+            }
+            break;
+        case PH_SETTLE:
+            if (phase_frames >= SETTLE) { ph = PH_WALK_A; phase_frames = 0; dir_idx = 0; }
+            break;
+        case PH_WALK_A:
+            /* B observing a step confirms A's move crossed the server. */
+            if (b.steps_seen > 0) { ph = PH_WALK_B; phase_frames = 0; dir_idx = 0; break; }
+            if (phase_frames % WALK_WAIT == 0) {
+                if (dir_idx >= 4) { ph = PH_WALK_B; phase_frames = 0; dir_idx = 0; break; }
+                pair_walk(&a, WALK_DIRS[dir_idx++]);
+            }
+            break;
+        case PH_WALK_B:
+            if (a.steps_seen > 0) { ph = PH_DONE; break; }
+            if (phase_frames % WALK_WAIT == 0) {
+                if (dir_idx >= 4) { ph = PH_DONE; break; }
+                pair_walk(&b, WALK_DIRS[dir_idx++]);
+            }
+            break;
+        case PH_DONE:
+            goto report;
+        }
+        usleep(2000);
+    }
+
+report: {
+    printf("\nresult: A saw %d spawn(s)/%d step(s), B saw %d spawn(s)/%d step(s)\n",
+           a.spawns_seen, a.steps_seen, b.spawns_seen, b.steps_seen);
+    int mutual_sight = a.spawns_seen > 0 && b.spawns_seen > 0;
+    int mutual_walk = a.steps_seen > 0 && b.steps_seen > 0;
+    if (mutual_sight && mutual_walk)
+        printf("ok: two clients on one map saw each other spawn and walk\n");
+    else if (mutual_sight)
+        printf("partial: mutual sight confirmed, walk not observed both ways\n");
+    else
+        printf("fail: the two clients did not see each other\n");
+    platrevamp_client_disconnect(a.c);
+    platrevamp_client_disconnect(b.c);
+    platrevamp_client_free(a.c);
+    platrevamp_client_free(b.c);
+    return (mutual_sight && mutual_walk) ? 0 : 1;
+}
+}
+
+static int cmd_pair(int argc, char **argv)
+{
+    platrevamp_config a, b;
+    memset(&a, 0, sizeof a);
+    memset(&b, 0, sizeof b);
+    a.host = b.host = "127.0.0.1";
+    a.login_port = b.login_port = 2106;
+    a.mode = b.mode = PLATREVAMP_MODE_GAME_JOIN;
+    a.user = "admin"; a.pass = "admin";
+    b.user = "test";  b.pass = "test";
+
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--host") == 0 && has_next)
+            a.host = b.host = argv[++i];
+        else if (strcmp(argv[i], "--port") == 0 && has_next)
+            a.login_port = b.login_port = (u16)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--gameport") == 0 && has_next)
+            a.game_port = b.game_port = (u16)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--user") == 0 && has_next)
+            a.user = argv[++i];
+        else if (strcmp(argv[i], "--pass") == 0 && has_next)
+            a.pass = argv[++i];
+        else if (strcmp(argv[i], "--user2") == 0 && has_next)
+            b.user = argv[++i];
+        else if (strcmp(argv[i], "--pass2") == 0 && has_next)
+            b.pass = argv[++i];
+    }
+    return drive_pair(&a, &b);
+}
+
+/* --- warp: a server-driven map transition, watched live ---------------------
+ *
+ * The server-driven-warp oracle. A single client joins and walks onto a warp
+ * tile; the server owns the transition, so stepping there makes it run the
+ * warp, place the player on the destination map and stream the arrival back. The
+ * client obeys and surfaces an PLATREVAMP_EV_WARP with the server's placement. The
+ * default target (10,2) is the Pallet player's-house staircase, which pairs both
+ * ways — 2F's stairs land on 1F's, whose stairs land back on 2F — so this walks
+ * to it twice, riding the warp down and back up, and ends where it began. The
+ * step is server-validated one tile at a time, so the walker keeps a predicted
+ * tile, re-anchors it from a snap-back (a wall it did not know about) and flips
+ * the axis it tries first so it steers around furniture rather than pushing into
+ * it. Each WARP re-anchors the predicted tile from the server's own placement. */
+
+/* Engine facings, matching client.h's DIR_* (NORTH=0/SOUTH=1/WEST=2/EAST=3). */
+enum { WDIR_NORTH = 0, WDIR_SOUTH = 1, WDIR_WEST = 2, WDIR_EAST = 3 };
+
+static int drive_warp(const platrevamp_config *cfg, int tx, int tz)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+
+    /* Line-buffer so progress is visible while this long-running walk is in flight,
+     * not only once it returns. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int joined = 0;
+    int px = 0, pz = 0;      /* predicted tile */
+    int axis_x_first = 1;    /* which axis the walker reduces first */
+    int nudge_idx = 0;       /* rotates the step-off direction when on the warp tile */
+    int warps_seen = 0;
+    const int WANT_WARPS = 2;
+    const int STEP_INTERVAL = 60; /* frames between steps (~120ms), room for a snap-back */
+    int since_step = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_JOINED:
+                if (platrevamp_client_self_tile(c, &px, &pz) == 0) {
+                    joined = 1;
+                    since_step = 0;
+                    printf("in the map at (%d, %d); walking to the warp at (%d, %d)\n",
+                           px, pz, tx, tz);
+                }
+                break;
+            case PLATREVAMP_EV_SELF_CORRECT:
+                /* The last step hit something the server knew about; take its tile
+                 * as truth and try the other axis first next time. */
+                px = ev.entity.x; pz = ev.entity.z;
+                axis_x_first = !axis_x_first;
+                printf("snapped back to (%d, %d)\n", px, pz);
+                break;
+            case PLATREVAMP_EV_WARP:
+                warps_seen++;
+                printf("WARP #%d -> region %d bank %d map %d at (%d, %d) dir %d\n",
+                       warps_seen, ev.warp.region, ev.warp.bank, ev.warp.map,
+                       ev.warp.x, ev.warp.z, ev.warp.dir);
+                px = ev.warp.x; pz = ev.warp.z; /* re-anchor from the placement */
+                since_step = 0;
+                if (warps_seen >= WANT_WARPS) { rc = 0; goto done; }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+
+        if (joined && ++since_step >= STEP_INTERVAL) {
+            since_step = 0;
+            int dx = tx - px, dz = tz - pz;
+            int dir = -1;
+            if (dx == 0 && dz == 0) {
+                /* Already on the warp tile — a warp fires on stepping ONTO it, not
+                 * on standing there. Step off; the greedy walk re-enters next tick
+                 * and triggers the transition. Rotate the direction so a blocked
+                 * side (a snap-back keeps us here) is not retried forever. */
+                static const int NUDGE[4] =
+                    { WDIR_SOUTH, WDIR_NORTH, WDIR_EAST, WDIR_WEST };
+                dir = NUDGE[nudge_idx++ & 3];
+            } else if (axis_x_first) {
+                if (dx) dir = dx > 0 ? WDIR_EAST : WDIR_WEST;
+                else if (dz) dir = dz > 0 ? WDIR_SOUTH : WDIR_NORTH;
+            } else {
+                if (dz) dir = dz > 0 ? WDIR_SOUTH : WDIR_NORTH;
+                else if (dx) dir = dx > 0 ? WDIR_EAST : WDIR_WEST;
+            }
+            if (dir >= 0) {
+                platrevamp_client_send_move(c, px, pz, dir, 0);
+                switch (dir) {
+                case WDIR_EAST:  px++; break;
+                case WDIR_WEST:  px--; break;
+                case WDIR_SOUTH: pz++; break;
+                case WDIR_NORTH: pz--; break;
+                }
+            }
+        }
+
+        usleep(2000);
+    }
+    fprintf(stderr, "error: only saw %d of %d warps\n", warps_seen, WANT_WARPS);
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_warp(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    int tx = 10, tz = 2;
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--tx") == 0 && has_next) tx = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--tz") == 0 && has_next) tz = atoi(argv[++i]);
+    }
+    parse_opts(argc, argv, &cfg); /* host/port/user/pass/gameport */
+    return drive_warp(&cfg, tx, tz);
+}
+
+/* --- map: the server's scene and a seamless map-edge crossing, watched live ----
+ *
+ * The map/scene/weather oracle. A single client joins; the server's LoadMap for
+ * the spawn map carries the lighting, weather and map type, reported here from the
+ * MAP event so the parse is checked against the running server rather than assumed.
+ * Then, to exercise the LoadMap-less edge crossing, the walker heads for each map
+ * edge in turn (south, north, east, west): a step off an edge that has a connection
+ * makes the server hand the player to the neighbour without a LoadMap, which the
+ * client predicts and surfaces as a seamless WARP. A wall (a snap-back that keeps
+ * it in place) rotates it to the next edge; after all four it stops. */
+
+static const char *weather_name(int w)
+{
+    /* A few of the common Weather ordinals (common/enums/Weather.kt); others print
+     * as their number, which is enough to see the server drive it. */
+    switch (w) {
+    case 0:  return "IN_HOUSE";
+    case 2:  return "REGULAR";
+    case 3:  return "RAINY";
+    case 11: return "CLOUDY";
+    default: return NULL;
+    }
+}
+
+static int drive_map(const platrevamp_config *cfg)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    /* Probe the edges in this order; each is an engine DIR_*. */
+    static const int DIR_ORDER[4] =
+        { WDIR_SOUTH, WDIR_NORTH, WDIR_EAST, WDIR_WEST };
+    static const char *DIR_NAME[4] = { "south", "north", "east", "west" };
+
+    int rc = 1, joined = 0;
+    int px = 0, pz = 0;
+    int di = 0;                  /* which edge we are walking toward */
+    int walls = 0;              /* consecutive snap-backs in this direction */
+    int steps = 0;              /* steps taken in this direction */
+    const int WALL_LIMIT = 2, MAX_STEPS = 40;
+    const int STEP_INTERVAL = 60;
+    int since_step = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_MAP: {
+                const char *wn = weather_name(ev.map.weather);
+                printf("map region %d bank %d map %d: %s, weather %d%s%s, "
+                       "lighting %d, type %d",
+                       ev.map.region, ev.map.bank, ev.map.map,
+                       ev.map.is_nds ? "NDS" : "GBA",
+                       ev.map.weather, wn ? " " : "", wn ? wn : "",
+                       ev.map.lighting, ev.map.map_type);
+                if (!ev.map.is_nds)
+                    printf(", %dx%d, encounter %d",
+                           ev.map.width, ev.map.height, ev.map.encounter_type);
+                printf("\n");
+                break;
+            }
+            case PLATREVAMP_EV_WEATHER:
+                if (ev.weather.source == 0)
+                    printf("weather mode %d %s\n", ev.weather.mode,
+                           ev.weather.enabled ? "on" : "off");
+                else
+                    printf("weather control effect %d\n", ev.weather.effect);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                if (platrevamp_client_self_tile(c, &px, &pz) == 0) {
+                    joined = 1;
+                    since_step = 0;
+                    printf("in the map at (%d, %d); probing the %s edge\n",
+                           px, pz, DIR_NAME[di]);
+                }
+                break;
+            case PLATREVAMP_EV_SELF_CORRECT:
+                px = ev.entity.x; pz = ev.entity.z;
+                if (++walls >= WALL_LIMIT) {
+                    printf("%s edge is walled at (%d, %d)\n", DIR_NAME[di], px, pz);
+                    walls = 0; steps = 0;
+                    if (++di >= 4) { printf("all four edges probed\n"); rc = 0; goto done; }
+                    printf("probing the %s edge\n", DIR_NAME[di]);
+                }
+                break;
+            case PLATREVAMP_EV_WARP:
+                printf("%s edge crossed -> region %d bank %d map %d at (%d, %d) "
+                       "dir %d (%s)\n",
+                       DIR_NAME[di], ev.warp.region, ev.warp.bank, ev.warp.map,
+                       ev.warp.x, ev.warp.z, ev.warp.dir,
+                       ev.warp.seamless ? "seamless" : "warp");
+                rc = 0; goto done;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+
+        if (joined && ++since_step >= STEP_INTERVAL) {
+            since_step = 0;
+            int dir = DIR_ORDER[di];
+            platrevamp_client_send_move(c, px, pz, dir, 0);
+            switch (dir) {
+            case WDIR_EAST:  px++; break;
+            case WDIR_WEST:  px--; break;
+            case WDIR_SOUTH: pz++; break;
+            case WDIR_NORTH: pz--; break;
+            }
+            if (++steps >= MAX_STEPS) {
+                printf("%s edge not reached in %d steps\n", DIR_NAME[di], MAX_STEPS);
+                walls = 0; steps = 0;
+                if (++di >= 4) { printf("all four edges probed\n"); rc = 0; goto done; }
+                printf("probing the %s edge\n", DIR_NAME[di]);
+            }
+        }
+
+        usleep(2000);
+    }
+    fprintf(stderr, "error: gave up before probing every edge\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_map(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_map(&cfg);
+}
+
+/* --- encounter: a server-driven wild encounter, the client no longer rolls -----
+ *
+ * The overworld is server-authoritative: a wild encounter begins because the
+ * server decided one did, not because a local grass-step RNG roll passed. This
+ * joins as a developer character and asks the server to start one with the
+ * /testbattle chat command; the server answers with the battle-open packet, which
+ * the client surfaces as an ENCOUNTER event, reported here from the running server
+ * rather than assumed. */
+static int drive_encounter(const platrevamp_config *cfg)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1, asked = 0, since_join = 0;
+    const int ASK_DELAY = 60;   /* let the arrival burst settle before asking */
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_JOINED:
+                printf("in the world; will ask the server for a wild encounter\n");
+                since_join = 1;
+                break;
+            case PLATREVAMP_EV_ENCOUNTER:
+                printf("encounter: the server started a %s battle (background %d)\n",
+                       ev.encounter.wild ? "wild" : "trainer", ev.encounter.background);
+                rc = 0; goto done;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+
+        if (since_join && !asked && ++since_join >= ASK_DELAY) {
+            asked = 1;
+            printf("sending /testbattle\n");
+            platrevamp_client_send_chat(c, "/testbattle");
+        }
+
+        usleep(2000);
+    }
+    fprintf(stderr, "error: no encounter arrived before the frame budget ran out\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_encounter(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_encounter(&cfg);
+}
+
+/* Join and report the server-owned progression store the world-state block seats
+ * — the world-flag table, the set story flags and the story variables. Story
+ * progression is the server's: the client reads this and never writes it (the
+ * whole world-state/flags packet group is s2c-only). The store is complete by the
+ * time JOINED fires, so it is dumped there. */
+static int drive_flags(const platrevamp_config *cfg)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_JOINED: {
+                const platrevamp_story_store *s = platrevamp_client_story_store(c);
+                printf("in the world; progression store (region %d):\n", s->region);
+                printf("  world-flag groups: %d\n", s->flag_group_count);
+                for (int g = 0; g < s->flag_group_count; g++)
+                    printf("    group %d: %d-byte block\n", g, s->flag_block_len[g]);
+                printf("  story flags set: %d%s\n", s->set_flag_count,
+                       s->flag_overflow ? " (+overflow)" : "");
+                for (int i = 0; i < s->set_flag_count && i < 12; i++)
+                    printf("    flag 0x%04x set\n", s->set_flag[i]);
+                printf("  story vars present: %d\n", s->var_count);
+                for (int k = 0, shown = 0; k < PLATREVAMP_STORY_VARS && shown < 12; k++)
+                    if (s->var_present[k]) {
+                        printf("    var 0x%04x = %d\n", 0x4000 + k, s->var[k]);
+                        shown++;
+                    }
+                rc = 0; goto done;
+            }
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    fprintf(stderr, "error: never reached the world before the frame budget ran out\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_flags(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_flags(&cfg);
+}
+
+/* --- script: a headless session driven by an external action script ----------
+ *
+ * Every command above bakes a fixed sequence of connects, waits and moves into
+ * C. This one reads that sequence from a file (script.h's grammar) and runs it
+ * against a live client, so a session is reproducible: the same script is the
+ * same input every run, the client-level analog of the base port's PC_INPUT.
+ * No window, no compiled-in choreography — connect, drive, exit. */
+
+static const char *ev_kind_name(platrevamp_event_kind k)
+{
+    switch (k) {
+    case PLATREVAMP_EV_STATUS:         return "status";
+    case PLATREVAMP_EV_JOINED:         return "joined";
+    case PLATREVAMP_EV_FAILED:         return "failed";
+    case PLATREVAMP_EV_DISCONNECTED:   return "disconnected";
+    case PLATREVAMP_EV_ENTITY_SPAWN:   return "entity_spawn";
+    case PLATREVAMP_EV_ENTITY_STEP:    return "entity_step";
+    case PLATREVAMP_EV_ENTITY_TURN:    return "entity_turn";
+    case PLATREVAMP_EV_ENTITY_DESPAWN: return "entity_despawn";
+    case PLATREVAMP_EV_SELF_CORRECT:   return "self_correct";
+    case PLATREVAMP_EV_WARP:           return "warp";
+    case PLATREVAMP_EV_MAP:            return "map";
+    case PLATREVAMP_EV_WEATHER:        return "weather";
+    case PLATREVAMP_EV_ENCOUNTER:      return "encounter";
+    case PLATREVAMP_EV_STORY_FLAG:     return "story_flag";
+    }
+    return "?";
+}
+
+static const char *SDIR_NAME[4] = { "north", "south", "west", "east" };
+
+/* Running state a script drives. The predicted tile is seeded from the server's
+ * own placement on JOINED and re-anchored by every snap-back and warp, the same
+ * way the warp/map commands track it, so a scripted `move` steps from server
+ * truth rather than a guess. */
+typedef struct {
+    platrevamp_client *c;
+    int px, pz;              /* predicted local-player tile */
+    int have_tile;           /* the self tile is known (post-JOINED) */
+    int terminal;            /* a FAILED/DISCONNECTED event was seen */
+    char msg[128];           /* its message */
+    unsigned seen;           /* bitmask of event kinds drained since last reset */
+    unsigned status_seen;    /* bitmask of coarse statuses reached this session */
+} script_run;
+
+/* Drain the event queue once, narrating each event and folding it into st: the
+ * tile tracker, the terminal flag and the seen-kinds mask. */
+static void script_drain(script_run *st)
+{
+    platrevamp_event ev;
+    while (platrevamp_client_poll_event(st->c, &ev)) {
+        st->seen |= (1u << ev.kind);
+        switch (ev.kind) {
+        case PLATREVAMP_EV_STATUS:
+            st->status_seen |= (1u << ev.status);
+            printf("   -> %s\n", platrevamp_status_name(ev.status));
+            break;
+        case PLATREVAMP_EV_JOINED:
+            if (platrevamp_client_self_tile(st->c, &st->px, &st->pz) == 0) {
+                st->have_tile = 1;
+                printf("   joined at (%d, %d)\n", st->px, st->pz);
+            } else {
+                printf("   joined\n");
+            }
+            break;
+        case PLATREVAMP_EV_FAILED:
+            st->terminal = 1;
+            snprintf(st->msg, sizeof st->msg, "%s", ev.message);
+            printf("   failed: %s\n", ev.message);
+            break;
+        case PLATREVAMP_EV_DISCONNECTED:
+            st->terminal = 1;
+            snprintf(st->msg, sizeof st->msg, "%s", ev.message);
+            printf("   disconnected: %s\n", ev.message);
+            break;
+        case PLATREVAMP_EV_ENTITY_SPAWN:
+            printf("   entity spawn at (%d, %d) [slot %d]\n",
+                   ev.entity.x, ev.entity.z, ev.entity.slot);
+            break;
+        case PLATREVAMP_EV_ENTITY_STEP:
+            printf("   entity step to (%d, %d) [slot %d]\n",
+                   ev.entity.x, ev.entity.z, ev.entity.slot);
+            break;
+        case PLATREVAMP_EV_ENTITY_TURN:
+            printf("   entity turn (dir %d) [slot %d]\n", ev.entity.dir, ev.entity.slot);
+            break;
+        case PLATREVAMP_EV_ENTITY_DESPAWN:
+            printf("   entity leave [slot %d]\n", ev.entity.slot);
+            break;
+        case PLATREVAMP_EV_SELF_CORRECT:
+            st->px = ev.entity.x; st->pz = ev.entity.z; st->have_tile = 1;
+            printf("   corrected to (%d, %d) facing %d\n",
+                   ev.entity.x, ev.entity.z, ev.entity.dir);
+            break;
+        case PLATREVAMP_EV_WARP:
+            st->px = ev.warp.x; st->pz = ev.warp.z; st->have_tile = 1;
+            printf("   warp -> region %d bank %d map %d at (%d, %d) dir %d (%s)\n",
+                   ev.warp.region, ev.warp.bank, ev.warp.map, ev.warp.x, ev.warp.z,
+                   ev.warp.dir, ev.warp.seamless ? "seamless" : "warp");
+            break;
+        case PLATREVAMP_EV_MAP:
+            printf("   map region %d bank %d map %d: %s, weather %d, lighting %d, type %d\n",
+                   ev.map.region, ev.map.bank, ev.map.map, ev.map.is_nds ? "NDS" : "GBA",
+                   ev.map.weather, ev.map.lighting, ev.map.map_type);
+            break;
+        case PLATREVAMP_EV_WEATHER:
+            printf("   weather %s\n", ev.weather.source == 0 ? "mode" : "control");
+            break;
+        case PLATREVAMP_EV_ENCOUNTER:
+            printf("   encounter: %s battle (background %d)\n",
+                   ev.encounter.wild ? "wild" : "trainer", ev.encounter.background);
+            break;
+        case PLATREVAMP_EV_STORY_FLAG:
+            printf("   story flag 0x%04x %s\n", ev.story.flag_id,
+                   ev.story.enabled ? "set" : "cleared");
+            break;
+        }
+    }
+}
+
+/* Advance the predicted tile one step in engine facing `dir` (N=0/S=1/W=2/E=3). */
+static void script_step_tile(script_run *st, int dir)
+{
+    switch (dir) {
+    case 0: st->pz--; break; /* north */
+    case 1: st->pz++; break; /* south */
+    case 2: st->px--; break; /* west  */
+    case 3: st->px++; break; /* east  */
+    }
+}
+
+static int drive_script(const platrevamp_config *cfg, const platrevamp_script *scr)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    /* Per-await frame budget (~30s at the 2ms pacing below); the library's own
+     * per-step deadlines fail a wedged session sooner. */
+    const int AWAIT_FRAMES = 15000;
+
+    script_run st;
+    memset(&st, 0, sizeof st);
+    st.c = c;
+
+    int rc = 0;
+    for (int i = 0; i < scr->count && rc == 0; i++) {
+        const platrevamp_script_action *a = &scr->act[i];
+
+        switch (a->op) {
+        case PLATREVAMP_SCRIPT_CONNECT:
+            printf("[%d] connect %s@%s\n", a->line, cfg->user, cfg->host);
+            /* Fresh session: forget the previous one's progress and tile. */
+            st.status_seen = 0; st.terminal = 0; st.have_tile = 0; st.msg[0] = '\0';
+            platrevamp_client_start(c, cfg);
+            break;
+
+        case PLATREVAMP_SCRIPT_DISCONNECT:
+            printf("[%d] disconnect\n", a->line);
+            platrevamp_client_disconnect(c);
+            break;
+
+        case PLATREVAMP_SCRIPT_CHAT:
+            printf("[%d] chat %s\n", a->line, a->text);
+            if (platrevamp_client_send_chat(c, a->text) != 0) {
+                fprintf(stderr, "error: chat send failed (not in game?)\n");
+                rc = 1;
+            }
+            break;
+
+        case PLATREVAMP_SCRIPT_MOVE:
+            printf("[%d] move %s from (%d, %d)\n", a->line, SDIR_NAME[a->arg & 3],
+                   st.px, st.pz);
+            if (!st.have_tile) {
+                fprintf(stderr, "error: move before the player tile is known "
+                        "(await in_game first)\n");
+                rc = 1;
+            } else if (platrevamp_client_send_move(c, st.px, st.pz, a->arg, 0) != 0) {
+                fprintf(stderr, "error: move send failed (not in game?)\n");
+                rc = 1;
+            } else {
+                script_step_tile(&st, a->arg);
+            }
+            break;
+
+        case PLATREVAMP_SCRIPT_FRAMES:
+            printf("[%d] frames %d\n", a->line, a->arg);
+            for (int f = 0; f < a->arg; f++) {
+                platrevamp_client_pump(c);
+                st.seen = 0;
+                script_drain(&st);
+                if (st.terminal) { rc = 1; break; }
+                usleep(2000);
+            }
+            break;
+
+        case PLATREVAMP_SCRIPT_AWAIT_STATUS: {
+            printf("[%d] await %s\n", a->line,
+                   platrevamp_status_name((platrevamp_status)a->arg));
+            int done = 0;
+            for (int f = 0; f < AWAIT_FRAMES && !done && rc == 0; f++) {
+                platrevamp_client_pump(c);
+                st.seen = 0;
+                script_drain(&st);
+                /* "reached at least this status": the FSM can pass through
+                 * several statuses in one pump, so a transient like AUTHED is
+                 * only reliably caught from the queued STATUS events. */
+                if ((st.status_seen & (1u << a->arg)) ||
+                    platrevamp_client_status(c) == (platrevamp_status)a->arg) {
+                    done = 1;
+                } else if (st.terminal) {
+                    fprintf(stderr, "error: session ended before reaching %s: %s\n",
+                            platrevamp_status_name((platrevamp_status)a->arg), st.msg);
+                    rc = 1;
+                }
+                if (!done && rc == 0) usleep(2000);
+            }
+            if (!done && rc == 0) {
+                fprintf(stderr, "error: timed out waiting for status %s\n",
+                        platrevamp_status_name((platrevamp_status)a->arg));
+                rc = 1;
+            }
+            break;
+        }
+
+        case PLATREVAMP_SCRIPT_AWAIT_EVENT: {
+            printf("[%d] await-event %s\n", a->line,
+                   ev_kind_name((platrevamp_event_kind)a->arg));
+            unsigned want = 1u << a->arg;
+            int done = 0;
+            for (int f = 0; f < AWAIT_FRAMES && !done && rc == 0; f++) {
+                platrevamp_client_pump(c);
+                st.seen = 0;
+                script_drain(&st);
+                if (st.seen & want) {
+                    done = 1;
+                } else if (st.terminal) {
+                    fprintf(stderr, "error: session ended before event %s: %s\n",
+                            ev_kind_name((platrevamp_event_kind)a->arg), st.msg);
+                    rc = 1;
+                }
+                if (!done && rc == 0) usleep(2000);
+            }
+            if (!done && rc == 0) {
+                fprintf(stderr, "error: timed out waiting for event %s\n",
+                        ev_kind_name((platrevamp_event_kind)a->arg));
+                rc = 1;
+            }
+            break;
+        }
+        }
+    }
+
+    printf(rc == 0 ? "script: ok\n" : "script: FAILED\n");
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_script(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+
+    const char *path = NULL;
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--script") == 0 && has_next)
+            path = argv[++i];
+        else if (strcmp(argv[i], "--mode") == 0 && has_next) {
+            const char *m = argv[++i];
+            if (strcmp(m, "login") == 0) cfg.mode = PLATREVAMP_MODE_LOGIN_HOLD;
+            else if (strcmp(m, "join") == 0) cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+        }
+    }
+    parse_opts(argc, argv, &cfg); /* host/port/user/pass/gameport */
+
+    if (!path) {
+        fprintf(stderr, "error: script needs --script FILE (or '-' for stdin)\n");
+        return usage("platrevamp-client");
+    }
+
+    /* Slurp the whole script (a file, or stdin for '-'). */
+    FILE *f = (strcmp(path, "-") == 0) ? stdin : fopen(path, "rb");
+    if (!f) { fprintf(stderr, "error: cannot open script %s\n", path); return 1; }
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    if (!buf) { if (f != stdin) fclose(f); fprintf(stderr, "error: out of memory\n"); return 1; }
+    for (;;) {
+        if (len == cap) {
+            char *nb = realloc(buf, cap * 2);
+            if (!nb) { free(buf); if (f != stdin) fclose(f);
+                       fprintf(stderr, "error: out of memory\n"); return 1; }
+            buf = nb; cap *= 2;
+        }
+        size_t r = fread(buf + len, 1, cap - len, f);
+        if (r == 0) break;
+        len += r;
+    }
+    if (f != stdin) fclose(f);
+
+    platrevamp_script scr;
+    char err[128];
+    int prc = platrevamp_script_parse(buf, len, &scr, err, sizeof err);
+    free(buf);
+    if (prc != 0) {
+        fprintf(stderr, "error: %s: %s\n", path, err);
+        return 1;
+    }
+    if (scr.count == 0) {
+        fprintf(stderr, "error: %s has no directives\n", path);
+        return 1;
+    }
+
+    return drive_script(&cfg, &scr);
+}
+
+/* --- record: capture a live login session as a replayable trace ------------
+ *
+ * A byte-reproducible session needs its two entropy draws pinned, so this drives
+ * the login handshake at the raw session level (not the FSM, which reads OS
+ * entropy) with a FIXED ephemeral scalar and hello nonce, and a REAL timestamp
+ * (the server skew-checks the hello, so it must be near-now; the trace freezes
+ * whatever was used). Every frame is tapped at both layers and written to a trace
+ * the replay test pins the client against offline. */
+
+/* A fixed, valid P-256 scalar for the recorder's ephemeral key. Any nonzero
+ * value below the curve order works; start_seeded fails loudly if this one does
+ * not derive a public point. Recording is a developer tool, never production —
+ * a pinned key is a predictable key, which is the whole point here. */
+static const u8 RECORD_EPH_PRIV[MMO_P256_SCALAR] = {
+    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+    0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01,
+    0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+    0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x21,
+};
+#define RECORD_HELLO_RANDOM ((s64)0x0123456789abcdefLL)
+
+/* Pump the connection until it is CONNECTED, or fail after a bounded wait. */
+static int pump_until_connected(mmo_net *n)
+{
+    for (int i = 0; i < 2000; i++) { /* ~2s at 1ms */
+        if (mmo_net_pump(n) != 0)
+            return -1;
+        if (n->state == MMO_NET_CONNECTED)
+            return 0;
+        usleep(1000);
+    }
+    return -1;
+}
+
+/* Read one whole frame with a short live budget; body/blen point into acc. */
+static int record_read_frame(mmo_net *n, mmo_buf *acc,
+                             const u8 **body, size_t *blen)
+{
+    mmo_read_result rr = mmo_net_read_frame(n, acc, body, blen, 3000, 1000);
+    if (rr != MMO_READ_OK) {
+        fprintf(stderr, "record: no frame (%s)\n",
+                rr == MMO_READ_TIMEOUT ? "timeout" :
+                rr == MMO_READ_DROPPED ? "link dropped" : "bad frame");
+        return -1;
+    }
+    return 0;
+}
+
+static int cmd_record(int argc, char **argv)
+{
+    const char *host = "127.0.0.1", *user = "admin", *pass = "admin";
+    const char *out = NULL;
+    u16 port = 2106;
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--host") == 0 && has_next) host = argv[++i];
+        else if (strcmp(argv[i], "--port") == 0 && has_next) port = (u16)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--user") == 0 && has_next) user = argv[++i];
+        else if (strcmp(argv[i], "--pass") == 0 && has_next) pass = argv[++i];
+        else if (strcmp(argv[i], "--out") == 0 && has_next) out = argv[++i];
+    }
+    if (!out) {
+        fprintf(stderr, "record: --out FILE is required\n");
+        return 2;
+    }
+
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    s64 timestamp = (s64)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+
+    mmo_trace tr;
+    char label[64];
+    snprintf(label, sizeof label, "login %s@%s:%u", user, host, (unsigned)port);
+
+    mmo_net net;
+    mmo_net_init(&net);
+    if (mmo_net_connect(&net, host, port) != 0 || pump_until_connected(&net) != 0) {
+        fprintf(stderr, "record: could not connect to %s:%u: %s\n",
+                host, (unsigned)port, net.errmsg);
+        mmo_net_close(&net);
+        return 1;
+    }
+
+    int rc = 1;
+    mmo_buf acc = {0};
+    mmo_session s;
+    mmo_wbuf hello;
+    mmo_wbuf_init(&hello);
+
+    if (mmo_session_start_seeded(&s, &hello, RECORD_EPH_PRIV,
+                                 RECORD_HELLO_RANDOM, timestamp) != 0) {
+        fprintf(stderr, "record: seeded start failed: %s\n", s.errmsg);
+        goto cleanup;
+    }
+    /* checksum_size is not known until ServerHello; seed the trace after it. */
+
+    /* ClientHello: send and tap. */
+    if (mmo_net_send(&net, hello.data, hello.len) != 0) {
+        fprintf(stderr, "record: send ClientHello failed\n");
+        goto cleanup;
+    }
+    mmo_net_pump(&net);
+
+    /* ServerHello: read, feed, capture. */
+    const u8 *body;
+    size_t blen;
+    if (record_read_frame(&net, &acc, &body, &blen) != 0)
+        goto cleanup;
+    mmo_wbuf shello_wire;
+    mmo_wbuf_init(&shello_wire);
+    mmo_frame_put(&shello_wire, body, blen); /* reconstruct the framed bytes */
+
+    mmo_wbuf ready;
+    mmo_wbuf_init(&ready);
+    int hs_ok = mmo_session_on_server_hello(&s, body, blen, &ready) == 0;
+    if (!hs_ok)
+        fprintf(stderr, "record: ServerHello rejected: %s\n", s.errmsg);
+    else {
+        /* Now the profile is known: seed the trace and record the handshake. */
+        mmo_trace_init(&tr, RECORD_EPH_PRIV, RECORD_HELLO_RANDOM, timestamp,
+                       s.crypto.checksum_size, label);
+        mmo_trace_add(&tr, MMO_TRACE_C2S, MMO_TRACE_HS,
+                      hello.data, hello.len, NULL, 0);
+        mmo_trace_add(&tr, MMO_TRACE_S2C, MMO_TRACE_HS,
+                      shello_wire.data, shello_wire.len, NULL, 0);
+        mmo_trace_add(&tr, MMO_TRACE_C2S, MMO_TRACE_HS,
+                      ready.data, ready.len, NULL, 0);
+
+        /* ClientReady: send. */
+        if (mmo_net_send(&net, ready.data, ready.len) != 0) {
+            fprintf(stderr, "record: send ClientReady failed\n");
+            hs_ok = 0;
+        }
+        mmo_net_pump(&net);
+    }
+    mmo_wbuf_free(&shello_wire);
+    mmo_wbuf_free(&ready);
+    if (!hs_ok)
+        goto cleanup;
+
+    /* LoginRequest: build the plaintext, encipher, send, tap both layers. */
+    char pwhex[41];
+    mmo_sha1_hex(pass, strlen(pass), pwhex);
+    mmo_wbuf reqbody;
+    mmo_wbuf_init(&reqbody);
+    mmo_login_write_request(&reqbody, user, pwhex);
+
+    u8 reqclear[MMO_TRACE_MAX_FRAME];
+    reqclear[0] = MMO_LOGIN_OP_REQUEST;
+    size_t reqclearlen = 1 + reqbody.len;
+    if (reqclearlen > sizeof reqclear) {
+        fprintf(stderr, "record: LoginRequest too large to trace\n");
+        mmo_wbuf_free(&reqbody);
+        goto cleanup;
+    }
+    memcpy(reqclear + 1, reqbody.data, reqbody.len);
+
+    mmo_wbuf reqframe;
+    mmo_wbuf_init(&reqframe);
+    mmo_session_send_app(&s.crypto, MMO_LOGIN_OP_REQUEST,
+                         reqbody.data, reqbody.len, &reqframe);
+    mmo_wbuf_free(&reqbody);
+    int sent = !reqframe.err && mmo_net_send(&net, reqframe.data, reqframe.len) == 0;
+    if (sent)
+        mmo_trace_add(&tr, MMO_TRACE_C2S, MMO_TRACE_APP,
+                      reqframe.data, reqframe.len, reqclear, reqclearlen);
+    mmo_wbuf_free(&reqframe);
+    if (!sent) {
+        fprintf(stderr, "record: send LoginRequest failed\n");
+        goto cleanup;
+    }
+    mmo_net_pump(&net);
+
+    /* LoginResponse: read the ciphertext, decipher, tap both layers. */
+    if (record_read_frame(&net, &acc, &body, &blen) != 0)
+        goto cleanup;
+    mmo_wbuf resp_wire;
+    mmo_wbuf_init(&resp_wire);
+    mmo_frame_put(&resp_wire, body, blen);
+    u8 respclear[MMO_TRACE_MAX_FRAME];
+    size_t rplen = mmo_session_recv_app(&s.crypto, body, blen,
+                                        respclear, sizeof respclear);
+    if (rplen == (size_t)-1) {
+        fprintf(stderr, "record: LoginResponse failed to decipher\n");
+        mmo_wbuf_free(&resp_wire);
+        goto cleanup;
+    }
+    mmo_trace_add(&tr, MMO_TRACE_S2C, MMO_TRACE_APP,
+                  resp_wire.data, resp_wire.len, respclear, rplen);
+    mmo_wbuf_free(&resp_wire);
+
+    int state = (rplen >= 2) ? respclear[1] : -1;
+    printf("record: login reached response state %d\n", state);
+
+    /* Pin the rendered state: what the client draws from each server frame, not
+     * just the bytes. Replay checks these back. */
+    mmo_trace_derive_renders(&tr);
+    for (int i = 0; i < tr.nrenders; i++)
+        printf("record: rendered %s\n", tr.renders[i]);
+
+    /* Write the trace out. */
+    mmo_wbuf text;
+    mmo_wbuf_init(&text);
+    if (mmo_trace_serialize(&tr, &text) != 0) {
+        fprintf(stderr, "record: serialize failed\n");
+        mmo_wbuf_free(&text);
+        goto cleanup;
+    }
+    FILE *f = fopen(out, "wb");
+    if (!f) {
+        fprintf(stderr, "record: cannot open %s for writing\n", out);
+        mmo_wbuf_free(&text);
+        goto cleanup;
+    }
+    fwrite(text.data, 1, text.len, f);
+    fclose(f);
+    mmo_wbuf_free(&text);
+
+    /* Self-check: the trace we just wrote replays byte-clean before we trust it. */
+    char err[256];
+    if (mmo_trace_replay(&tr, NULL, err, sizeof err) != 0) {
+        fprintf(stderr, "record: WARNING the capture does not replay: %s\n", err);
+        goto cleanup;
+    }
+    printf("record: wrote %d frames to %s (replays clean)\n", tr.nrecs, out);
+    rc = 0;
+
+cleanup:
+    mmo_wbuf_free(&hello);
+    mmo_net_read_reset(&acc);
+    mmo_net_close(&net);
+    return rc;
+}
+
+/* replay a recorded session trace offline and report whether it still
+ * reproduces byte-for-byte (and render-for-render). This is the shipped binary
+ * verifying a capture with no socket: parse the trace, drive a fresh seeded
+ * session through it, and exit 0 only if every produced byte and rendered-state
+ * pin matches. The root the ServerHello signature is checked against is the
+ * pinned production key by default; --root mock picks the mock double's test
+ * root for a trace captured against it. */
+static int cmd_replay(int argc, char **argv)
+{
+    const char *path = NULL;
+    const u8 *root = NULL; /* NULL = pinned production root */
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--trace") == 0 && has_next) path = argv[++i];
+        else if (strcmp(argv[i], "--root") == 0 && has_next) {
+            const char *r = argv[++i];
+            if (strcmp(r, "pinned") == 0) root = NULL;
+            else if (strcmp(r, "mock") == 0) root = mmo_mock_root_pub;
+            else { fprintf(stderr, "replay: --root must be pinned or mock\n"); return 2; }
+        }
+        else if (argv[i][0] != '-' && !path) path = argv[i];
+    }
+    if (!path) {
+        fprintf(stderr, "replay: a trace file is required (--trace FILE)\n");
+        return 2;
+    }
+
+    /* Held on the stack like the capture path in cmd_record; large but bounded. */
+    static mmo_trace tr;
+    char err[256];
+    if (mmo_trace_parse_file(path, &tr, err, sizeof err) != 0) {
+        fprintf(stderr, "replay: %s: %s\n", path, err);
+        return 1;
+    }
+    if (mmo_trace_replay(&tr, root, err, sizeof err) != 0) {
+        fprintf(stderr, "replay: %s does not reproduce: %s\n", path, err);
+        return 1;
+    }
+    printf("replay: %s replays clean (%d frames, %d render pins)\n",
+           path, tr.nrecs, tr.nrenders);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -151,6 +1439,24 @@ int main(int argc, char **argv)
         return cmd_login(argc - 2, argv + 2);
     if (strcmp(argv[1], "join") == 0)
         return cmd_join(argc - 2, argv + 2);
+    if (strcmp(argv[1], "pair") == 0)
+        return cmd_pair(argc - 2, argv + 2);
+    if (strcmp(argv[1], "warp") == 0)
+        return cmd_warp(argc - 2, argv + 2);
+    if (strcmp(argv[1], "map") == 0)
+        return cmd_map(argc - 2, argv + 2);
+    if (strcmp(argv[1], "encounter") == 0)
+        return cmd_encounter(argc - 2, argv + 2);
+    if (strcmp(argv[1], "flags") == 0)
+        return cmd_flags(argc - 2, argv + 2);
+    if (strcmp(argv[1], "script") == 0)
+        return cmd_script(argc - 2, argv + 2);
+    if (strcmp(argv[1], "record") == 0)
+        return cmd_record(argc - 2, argv + 2);
+    if (strcmp(argv[1], "replay") == 0)
+        return cmd_replay(argc - 2, argv + 2);
+    if (strcmp(argv[1], "selftest") == 0)
+        return platrevamp_selftest_run(stdout) == 0 ? 0 : 1;
 
     fprintf(stderr, "%s: command '%s' is not implemented yet\n", argv[0], argv[1]);
     return usage(argv[0]);

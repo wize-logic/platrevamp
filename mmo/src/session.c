@@ -79,9 +79,13 @@ static void triple_hash(const u8 *secret, size_t secret_len,
     memcpy(out, digest, MMO_HS_SEED);
 }
 
-void mmo_session_derive(mmo_session_crypto *c,
+/* Shared derivation for both roles. The client and server agree the same two
+ * seeds; they differ only in which one enciphers their outbound stream. `server`
+ * selects the role: outbound uses the server seed for a server peer, the client
+ * seed for a client peer, and inbound is the mirror. */
+static void derive_role(mmo_session_crypto *c,
                         const u8 secret[MMO_P256_SCALAR],
-                        u8 checksum_size)
+                        u8 checksum_size, int server)
 {
     static const u8 client_salt[8] = {'K', 'e', 'y', 'S', 'a', 'l', 't', 0x01};
     static const u8 server_salt[8] = {'K', 'e', 'y', 'S', 'a', 'l', 't', 0x02};
@@ -91,19 +95,36 @@ void mmo_session_derive(mmo_session_crypto *c,
     triple_hash(secret, MMO_P256_SCALAR, client_salt, sizeof client_salt, client_seed);
     triple_hash(secret, MMO_P256_SCALAR, server_salt, sizeof server_salt, server_seed);
 
-    /* CLIENT role: outgoing (C->S) uses the client seed, incoming (S->C) the
-     * server seed. The AES key IS the seed; the IV is tripleHash(seed,"IVDERIV"). */
-    u8 out_iv[MMO_AES_BLOCK], in_iv[MMO_AES_BLOCK];
-    triple_hash(client_seed, MMO_HS_SEED, iv_salt, sizeof iv_salt, out_iv);
-    triple_hash(server_seed, MMO_HS_SEED, iv_salt, sizeof iv_salt, in_iv);
+    /* The outbound seed is this peer's own; the inbound seed is the other's. The
+     * AES key IS the seed; the IV is tripleHash(seed, "IVDERIV"). */
+    const u8 *out_seed = server ? server_seed : client_seed;
+    const u8 *in_seed  = server ? client_seed : server_seed;
 
-    mmo_aes128ctr_init(&c->enc, client_seed, out_iv);
-    mmo_aes128ctr_init(&c->dec, server_seed, in_iv);
-    memcpy(c->out_seed, client_seed, MMO_HS_SEED);
-    memcpy(c->in_seed, server_seed, MMO_HS_SEED);
+    u8 out_iv[MMO_AES_BLOCK], in_iv[MMO_AES_BLOCK];
+    triple_hash(out_seed, MMO_HS_SEED, iv_salt, sizeof iv_salt, out_iv);
+    triple_hash(in_seed, MMO_HS_SEED, iv_salt, sizeof iv_salt, in_iv);
+
+    mmo_aes128ctr_init(&c->enc, out_seed, out_iv);
+    mmo_aes128ctr_init(&c->dec, in_seed, in_iv);
+    memcpy(c->out_seed, out_seed, MMO_HS_SEED);
+    memcpy(c->in_seed, in_seed, MMO_HS_SEED);
     c->out_round = 0;
     c->in_round = 0;
     c->checksum_size = checksum_size;
+}
+
+void mmo_session_derive(mmo_session_crypto *c,
+                        const u8 secret[MMO_P256_SCALAR],
+                        u8 checksum_size)
+{
+    derive_role(c, secret, checksum_size, 0);
+}
+
+void mmo_session_derive_server(mmo_session_crypto *c,
+                               const u8 secret[MMO_P256_SCALAR],
+                               u8 checksum_size)
+{
+    derive_role(c, secret, checksum_size, 1);
 }
 
 /* --- frame checksums ---------------------------------------------------- */
@@ -184,6 +205,33 @@ static void fail(mmo_session *s, const char *msg)
     snprintf(s->errmsg, sizeof s->errmsg, "%s", msg);
 }
 
+/* Shared tail of both start paths: the ephemeral private key is already in
+ * s->eph_priv; derive its public point, obfuscate (random, timestamp) into a
+ * ClientHello and append the framed plaintext to `out`. Returns 0 / HELLO_SENT,
+ * or -1 / FAILED if the scalar yields no public point or the frame won't build. */
+static int start_from_priv(mmo_session *s, mmo_wbuf *out,
+                           s64 random, s64 timestamp)
+{
+    if (mmo_p256_derive_pub(s->eph_priv, s->eph_pub) != 0) {
+        fail(s, "could not derive an ephemeral keypair");
+        return -1;
+    }
+
+    mmo_wbuf pkt;
+    mmo_wbuf_init(&pkt);
+    mmo_hs_write_client_hello(&pkt, timestamp, random);
+    mmo_frame_put(out, pkt.data, pkt.len);
+    int err = pkt.err || out->err;
+    mmo_wbuf_free(&pkt);
+    if (err) {
+        fail(s, "failed to build ClientHello");
+        return -1;
+    }
+
+    s->phase = MMO_SESS_HELLO_SENT;
+    return 0;
+}
+
 int mmo_session_start(mmo_session *s, mmo_wbuf *out)
 {
     memset(s, 0, sizeof *s);
@@ -220,19 +268,16 @@ int mmo_session_start(mmo_session *s, mmo_wbuf *out)
     gettimeofday(&tv, NULL);
     s64 timestamp = (s64)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 
-    mmo_wbuf pkt;
-    mmo_wbuf_init(&pkt);
-    mmo_hs_write_client_hello(&pkt, timestamp, random);
-    mmo_frame_put(out, pkt.data, pkt.len);
-    int err = pkt.err || out->err;
-    mmo_wbuf_free(&pkt);
-    if (err) {
-        fail(s, "failed to build ClientHello");
-        return -1;
-    }
+    return start_from_priv(s, out, random, timestamp);
+}
 
-    s->phase = MMO_SESS_HELLO_SENT;
-    return 0;
+int mmo_session_start_seeded(mmo_session *s, mmo_wbuf *out,
+                             const u8 eph_priv[MMO_P256_SCALAR],
+                             s64 random, s64 timestamp)
+{
+    memset(s, 0, sizeof *s);
+    memcpy(s->eph_priv, eph_priv, MMO_P256_SCALAR);
+    return start_from_priv(s, out, random, timestamp);
 }
 
 int mmo_session_on_server_hello(mmo_session *s,
@@ -253,8 +298,9 @@ int mmo_session_on_server_hello(mmo_session *s,
     }
 
     /* The signature covers the 65-byte ephemeral point; verify it under the
-     * pinned root before trusting the point. */
-    if (!mmo_p256_ecdsa_verify(mmo_root_pubkey,
+     * pinned root (or the caller's override) before trusting the point. */
+    const u8 *root = s->root_pub ? s->root_pub : mmo_root_pubkey;
+    if (!mmo_p256_ecdsa_verify(root,
                                sh.ephemeral_pub, MMO_P256_POINT,
                                sh.signature, sh.siglen)) {
         fail(s, "ServerHello signature does not verify under the pinned root key");
