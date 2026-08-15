@@ -9,6 +9,7 @@
  * that keeps a remote avatar distinct from map NPCs, and the spawn/despawn
  * lifecycle with slot reuse. Nothing here needs the engine or a server. */
 #include <stdio.h>
+#include <string.h>
 
 #include "entity.h"
 
@@ -80,7 +81,7 @@ int entity_tests_run(void)
 
     printf("spawn emits one SPAWN event in the 0x100+slot local-id band:\n");
     platrevamp_entity_mgr_init(&m, 2);
-    platrevamp_entity_appearance ap = { 1, 0 };
+    platrevamp_entity_appearance ap = { 1, 0, "Wanderer" };
     platrevamp_entity_spawn(&m, 7, 5, 5, PLATREVAMP_DIR_EAST, ap);
     n = step(&m, out);
     CHECK(n == 1 && out[0].kind == PLATREVAMP_ENTITY_EV_SPAWN, "the first tick spawns the avatar");
@@ -88,6 +89,10 @@ int entity_tests_run(void)
     CHECK(out[0].localid == PLATREVAMP_ENTITY_LOCALID_BASE + out[0].slot, "its local id is 0x100 + slot");
     CHECK(out[0].localid >= PLATREVAMP_ENTITY_LOCALID_BASE, "its local id sits above the map-object band");
     CHECK(out[0].appearance.gender == 1, "the spawn carries the appearance");
+    /* The name is what the host draws over the avatar's head, so it has to
+     * survive the slot the model packs the entity into. */
+    CHECK(strcmp(out[0].appearance.name, "Wanderer") == 0,
+          "the spawn carries the peer's name");
     CHECK(step(&m, out) == 0, "a settled entity emits nothing further");
 
     printf("a straight walk steps one tile at a time toward the target, facing it:\n");

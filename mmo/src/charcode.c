@@ -1,12 +1,16 @@
-/* charcode.c — UTF-16LE <-> engine charcode conversion.
+/* charcode.c — UTF-16LE and UTF-8 <-> engine charcode conversion.
  *
  * The mapping is pinned to the engine's build-time character map
- * (tools/msgenc/charmap.txt): letters and digits are contiguous ranges, the
- * rest is a small table of punctuation and the handful of extended glyphs a
- * name can plausibly carry (typographic quotes, gender signs, inverted marks).
- * Every value here was read out of that file, not guessed. Anything outside it
- * has no engine glyph and is surfaced as a visible '?' with a count, never
- * dropped. */
+ * (tools/msgenc/charmap.txt): letters and digits are contiguous ranges and the
+ * rest is the generated table below, which is every other half-width character
+ * the ROM font has a glyph for. Every value comes out of that file, not from a
+ * guess. A code point outside it has no engine glyph and is surfaced as a
+ * visible '?' with a count, never dropped.
+ *
+ * "No engine glyph" is a much smaller set than it used to be. The font carries
+ * 509 glyphs (measured in the running port) and the half-width band runs to
+ * charcode 0x01EA, so every character in the table is drawable; what was
+ * missing was rows, not glyphs. */
 #include "charcode.h"
 
 /* Contiguous charcode ranges, from charmap.txt. */
@@ -15,41 +19,17 @@
 #define CC_LOWER 0x0145u /* 'a'..'z' -> 0x0145..0x015E */
 
 /* Everything that is not a letter, a digit or the space: Unicode code point to
- * engine charcode, one row per glyph, both directions read from this one table. */
+ * engine charcode, one row per glyph, both directions read from this one table.
+ * The rows are generated from the engine's own tools/msgenc/charmap.txt -- the
+ * file the game's text is encoded with -- because a hand-copied version of it
+ * reached 31 of the 166 characters the ROM font can draw, and the 135 it missed
+ * were the ones a name needs: the whole accented Latin set, A-grave through
+ * y-diaeresis, plus the ligatures. tests/charmap_test.sh re-derives the table. */
 static const struct {
     uint32_t cp;
     uint16_t cc;
 } kGlyphs[] = {
-    { 0x0021, 0x01AB }, /* ! */
-    { 0x0023, 0x01C0 }, /* # */
-    { 0x0024, 0x01A8 }, /* $ */
-    { 0x0025, 0x01D2 }, /* % */
-    { 0x0026, 0x01C2 }, /* & */
-    { 0x0028, 0x01B9 }, /* ( */
-    { 0x0029, 0x01BA }, /* ) */
-    { 0x002A, 0x01BF }, /* * */
-    { 0x002B, 0x01BD }, /* + */
-    { 0x002C, 0x01AD }, /* , */
-    { 0x002D, 0x01BE }, /* - */
-    { 0x002E, 0x01AE }, /* . */
-    { 0x002F, 0x01B1 }, /* / */
-    { 0x003A, 0x01C4 }, /* : */
-    { 0x003B, 0x01C5 }, /* ; */
-    { 0x003D, 0x01C1 }, /* = */
-    { 0x003F, 0x01AC }, /* ? (also the fallback glyph, CHAR_QUESTION) */
-    { 0x0040, 0x01D0 }, /* @ */
-    { 0x005F, 0x01E9 }, /* _ */
-    { 0x007E, 0x01C3 }, /* ~ */
-    { 0x00A1, 0x01A9 }, /* inverted exclamation */
-    { 0x00B7, 0x01B0 }, /* middle dot */
-    { 0x00BF, 0x01AA }, /* inverted question */
-    { 0x2018, 0x01B2 }, /* left single quote */
-    { 0x2019, 0x01B3 }, /* right single quote */
-    { 0x201C, 0x01B4 }, /* left double quote */
-    { 0x201D, 0x01B5 }, /* right double quote */
-    { 0x2026, 0x01AF }, /* ellipsis */
-    { 0x2640, 0x01BC }, /* female sign */
-    { 0x2642, 0x01BB }, /* male sign */
+#include "charcode_glyphs.gen.h"
 };
 #define NGLYPHS (sizeof(kGlyphs) / sizeof(kGlyphs[0]))
 
@@ -183,6 +163,64 @@ mmo_charcode_result mmo_charcode_to_utf16le(const mmo_charcode *src,
         off += n;
         r.written++;
     }
+    return r;
+}
+
+mmo_charcode_result mmo_utf8_to_charcode(const char *src, mmo_charcode *dst,
+                                         size_t dst_cap)
+{
+    mmo_charcode_result r = { 0, 0, 0 };
+    const uint8_t *p = (const uint8_t *)src;
+    size_t i = 0;
+
+    while (*p != '\0') {
+        uint32_t cp;
+        int extra;
+
+        if (*p < 0x80) {
+            cp = *p++;
+            extra = 0;
+        } else if ((*p & 0xE0) == 0xC0) {
+            cp = (uint32_t)(*p++ & 0x1F);
+            extra = 1;
+        } else if ((*p & 0xF0) == 0xE0) {
+            cp = (uint32_t)(*p++ & 0x0F);
+            extra = 2;
+        } else if ((*p & 0xF8) == 0xF0) {
+            cp = (uint32_t)(*p++ & 0x07);
+            extra = 3;
+        } else {
+            /* A continuation byte or an out-of-range lead: one bad code point,
+             * one byte consumed, so a malformed string still terminates. */
+            p++;
+            cp = 0;
+            extra = -1;
+        }
+
+        for (; extra > 0; extra--) {
+            if ((*p & 0xC0) != 0x80) {
+                extra = -1; /* truncated sequence; stop where it broke */
+                break;
+            }
+            cp = (cp << 6) | (uint32_t)(*p++ & 0x3F);
+        }
+
+        if (dst_cap == 0 || i >= dst_cap - 1) {
+            r.truncated = 1;
+            break;
+        }
+
+        uint16_t cc = (extra < 0) ? 0 : cp_to_charcode(cp);
+        if (cc == 0) {
+            cc = MMO_CHAR_QUESTION;
+            r.unmapped++;
+        }
+        dst[i++] = cc;
+    }
+
+    if (dst_cap > 0)
+        dst[i] = MMO_CHAR_EOS;
+    r.written = i;
     return r;
 }
 

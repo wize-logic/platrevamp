@@ -14,9 +14,20 @@ class DialogOptionPacketTest :
       // — reading only the first four of them is what dropped the connection.
       val captured =
           byteArrayOf(
-              0x99.toByte(), 0x13, // itemId U16LE = 0x1399 = 5017 (POTION)
-              0x00, 0xc0.toByte(), 0x0a, 0x0f, 0xef.toByte(), 0x29, 0x01, 0x20, // target S64LE
-              0x01, 0x00, 0xff.toByte(), 0x00, // trailer, meaning not yet known
+              0x99.toByte(),
+              0x13, // itemId U16LE = 0x1399 = 5017 (POTION)
+              0x00,
+              0xc0.toByte(),
+              0x0a,
+              0x0f,
+              0xef.toByte(),
+              0x29,
+              0x01,
+              0x20, // target S64LE
+              0x01,
+              0x00,
+              0xff.toByte(),
+              0x00, // trailer, meaning not yet known
           )
 
       test("decodes the captured overworld item-use target") {

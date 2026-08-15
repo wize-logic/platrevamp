@@ -1,0 +1,28 @@
+--- a/src/field_system.c
++++ b/src/field_system.c
+@@ -146,8 +146,11 @@
+ 
+ static FieldSystem *InitFieldSystem(ApplicationManager *appMan)
+ {
+-    Heap_Create(HEAP_ID_APPLICATION, HEAP_ID_FIELD2, HEAP_SIZE_FIELD2);
+-    Heap_Create(HEAP_ID_APPLICATION, HEAP_ID_FIELD3, HEAP_SIZE_FIELD3);
++    /* The map-object table is FIELD2's, at 296 bytes a slot; both sizes were
++     * carved for a 4 MB console and are spent from APPLICATION's spare here. */
++    extern u32 platrevamp_heap_size(int heapID, u32 engineSize);
++    Heap_Create(HEAP_ID_APPLICATION, HEAP_ID_FIELD2, platrevamp_heap_size(HEAP_ID_FIELD2, HEAP_SIZE_FIELD2));
++    Heap_Create(HEAP_ID_APPLICATION, HEAP_ID_FIELD3, platrevamp_heap_size(HEAP_ID_FIELD3, HEAP_SIZE_FIELD3));
+     Heap_Create(HEAP_ID_SYSTEM, HEAP_ID_NETWORK_ICON, HEAP_SIZE_NETWORK_ICON);
+ 
+     FieldSystem *fieldSystem = ApplicationManager_NewData(appMan, sizeof(FieldSystem), HEAP_ID_FIELD2);
+@@ -190,6 +193,11 @@
+     Heap_Free(fieldSystem->processManager);
+     ApplicationManager_FreeData(appMan);
+     Heap_Destroy(HEAP_ID_NETWORK_ICON);
++
++    /* Every remote avatar allocation goes with this heap; drop the pointers to
++     * them here rather than freeing into a heap that is about to cease. */
++    extern void platrevamp_field_heap_destroyed(void);
++    platrevamp_field_heap_destroyed();
+     Heap_Destroy(HEAP_ID_FIELD2);
+     Heap_Destroy(HEAP_ID_FIELD3);
+ }

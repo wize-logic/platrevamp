@@ -194,6 +194,101 @@ static void test_zero_cap(void)
     CHECK(r.written == 0 && r.truncated, "no room reported as truncation");
 }
 
+/* The accented Latin set. Every one of these is a row generated straight out of
+ * the engine's charmap, and every one of them used to convert to '?', which is
+ * the defect this range is the regression for: an accented username was not
+ * unrenderable, it was unmapped. The charcodes are read from charmap.txt. */
+static void test_accented_latin(void)
+{
+    printf("the accented Latin a European name needs has real glyphs:\n");
+    struct {
+        uint32_t cp;
+        mmo_charcode cc;
+        const char *what;
+    } cases[] = {
+        { 0x00C0, 0x015F, "'A-grave' -> 0x015F" },
+        { 0x00C9, 0x0168, "'E-acute' -> 0x0168" },
+        { 0x00D1, 0x0170, "'N-tilde' -> 0x0170" },
+        { 0x00DF, 0x017E, "'sharp s' -> 0x017E" },
+        { 0x00E9, 0x0188, "'e-acute' -> 0x0188" },
+        { 0x00F1, 0x0190, "'n-tilde' -> 0x0190" },
+        { 0x00FC, 0x019B, "'u-diaeresis' -> 0x019B" },
+        { 0x00FF, 0x019E, "'y-diaeresis' -> 0x019E" },
+        { 0x0152, 0x019F, "'OE ligature' -> 0x019F" },
+        { 0x015F, 0x01A2, "'s-cedilla' -> 0x01A2" },
+        { 0x00B0, 0x01E8, "'degree' -> 0x01E8" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint8_t in[4];
+        size_t nb = utf16le(&cases[i].cp, 1, in);
+        mmo_charcode out[4];
+        mmo_charcode_result r = mmo_utf16le_to_charcode(in, nb, out, 4);
+        CHECK(r.written == 1 && r.unmapped == 0 && out[0] == cases[i].cc,
+              cases[i].what);
+
+        /* And back, because the reverse direction reads the same table and a
+         * row that only works one way is a row that will strand a name. */
+        uint8_t back[8];
+        mmo_charcode src[2] = { cases[i].cc, MMO_CHAR_EOS };
+        mmo_charcode_result rr = mmo_charcode_to_utf16le(src, back, sizeof back);
+        uint32_t cp = (uint32_t)back[0] | ((uint32_t)back[1] << 8);
+        CHECK(rr.written == 1 && rr.unmapped == 0 && cp == cases[i].cp,
+              "and the same glyph converts back to the same code point");
+    }
+}
+
+/* The UTF-8 entry point. Names that reach the client as host bytes rather than
+ * off the wire come in through this one, so it has to agree with the UTF-16
+ * path glyph for glyph and it has to survive malformed input. */
+static void test_utf8(void)
+{
+    printf("UTF-8 names convert to the same glyphs as UTF-16 ones:\n");
+
+    mmo_charcode out[40];
+    mmo_charcode_result r = mmo_utf8_to_charcode("\xC3\x9C" "n\xC3\xAF" "c\xC3\xB6" "d\xC3\xA9", out, 40);
+    CHECK(r.written == 7 && r.unmapped == 0 && !r.truncated,
+          "a seven-glyph accented name is seven glyphs, none unmapped");
+    CHECK(out[0] == 0x017B && out[2] == 0x018E && out[4] == 0x0195 &&
+              out[6] == 0x0188 && out[7] == MMO_CHAR_EOS,
+          "and every accented glyph is the charmap's charcode");
+
+    /* Three bytes, one code point, and the same answer as the UTF-16 path. */
+    uint32_t cp = 0x2642; /* male sign */
+    uint8_t u16[4];
+    size_t nb = utf16le(&cp, 1, u16);
+    mmo_charcode via16[4];
+    mmo_utf16le_to_charcode(u16, nb, via16, 4);
+    mmo_charcode via8[4];
+    mmo_utf8_to_charcode("\xE2\x99\x82", via8, 4);
+    CHECK(via8[0] == via16[0] && via8[0] == 0x01BB,
+          "a three-byte sequence and its UTF-16 form agree");
+
+    /* Four bytes: outside the BMP, so outside the font. Unmapped, not dropped,
+     * and not consumed as four separate characters. */
+    mmo_charcode astral[4];
+    mmo_charcode_result ra = mmo_utf8_to_charcode("\xF0\x9F\x92\xA9", astral, 4);
+    CHECK(ra.written == 1 && ra.unmapped == 1 && astral[0] == MMO_CHAR_QUESTION,
+          "an astral code point is one unmapped glyph, not four");
+
+    /* A lone continuation byte and a truncated sequence: one bad code point
+     * each, and the loop still terminates. */
+    mmo_charcode bad[8];
+    mmo_charcode_result rb = mmo_utf8_to_charcode("A\x80" "B", bad, 8);
+    CHECK(rb.written == 3 && rb.unmapped == 1 && bad[1] == MMO_CHAR_QUESTION,
+          "a stray continuation byte is one '?' between two real letters");
+
+    mmo_charcode cut[8];
+    mmo_charcode_result rc = mmo_utf8_to_charcode("A\xC3", cut, 8);
+    CHECK(rc.written == 2 && rc.unmapped == 1 && cut[2] == MMO_CHAR_EOS,
+          "a sequence cut off at the end of the string terminates");
+
+    /* Truncation is flagged, exactly as it is on the UTF-16 path. */
+    mmo_charcode small[4];
+    mmo_charcode_result rt = mmo_utf8_to_charcode("ABCDEF", small, 4);
+    CHECK(rt.written == 3 && rt.truncated && small[3] == MMO_CHAR_EOS,
+          "a name longer than the destination is cut short and says so");
+}
+
 int charcode_tests_run(void)
 {
     failures = 0;
@@ -205,6 +300,8 @@ int charcode_tests_run(void)
     test_surrogates();
     test_reverse_unmapped();
     test_zero_cap();
+    test_accented_latin();
+    test_utf8();
 
     if (failures)
         printf("charcode: %d check(s) FAILED\n", failures);

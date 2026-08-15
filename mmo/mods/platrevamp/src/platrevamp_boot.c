@@ -12,10 +12,14 @@
  * with the game's include path); the engine's video headers are on that path.
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include <nitro.h>  /* OS_GetInitArena* — the bounds of the emulated DS main RAM */
 
@@ -38,10 +42,18 @@
 #include "../../../include/client.h"
 #include "../../../include/entity.h"
 #include "../../../include/osk.h"
+#include "../../../include/status_channel.h"
 
 /* The port's one supported accessor for the live field system (added by
  * pc/patches/src/field_system.c.patch); NULL when no map is loaded. */
 extern FieldSystem *pc_lab_field_system(void);
+
+/* platrevamp_label.c: a peer's name projected onto the world and painted over it. */
+extern void platrevamp_label_set(int slot, const char *latin1);
+extern void platrevamp_label_clear(int slot);
+extern void platrevamp_label_clear_all(void);
+extern void platrevamp_label_draw_for(int slot, const MapObject *obj);
+extern void platrevamp_label_frame(uint64_t frame);
 
 /* pc/patches/src/game_start.c.patch: the game's own new-game save init
  * (StartNewSave) behind a non-static wrapper. Reused rather than restated so
@@ -77,6 +89,23 @@ static int g_started;
  * FAILED or DISCONNECTED (2.10's typed teardown paths land here). */
 static char g_message[128];
 
+/* The page the window and the launcher read this session's state off
+ * (status_channel.h). Created only when a session is actually configured, so a
+ * boot with no server leaves no page behind and looks exactly like the vanilla
+ * port from the outside as well as on screen. NULL whenever there is nowhere to
+ * publish — no channel named, or the page would not open — and every use is
+ * guarded, because a session that cannot be reported is still a session worth
+ * playing. */
+static struct platrevamp_status_shm *g_status;
+static uint32_t g_status_flags;
+
+/* Whether the connection state is also painted into the guest frame. It is the
+ * answer for a run nobody is watching — a frame dump, a scripted boot — where
+ * the published page has no reader; a run with a window has a better surface
+ * for it, so the launcher sets PLATREVAMP_HUD=0 and the game's pixels stay the
+ * game's. Default on, so nothing that relied on it loses it silently. */
+static int g_hud_on = 1;
+
 /* The on-screen keyboard — the client's free-text entry path (osk.c), drawn on
  * the lower (touch) screen and driven by the pad and pen the engine already
  * samples into gSystem. It has no consumer wired into a real UI yet (chat and
@@ -89,6 +118,15 @@ static int       g_osk_on;
 /* PLATREVAMP_FAKE_ENTITY: inject a synthetic remote entity through the real render
  * glue so the avatar path can be seen without a second live player. Default off. */
 static int g_fake_entity;
+
+/* PLATREVAMP_FAKE_CROWD=N: the same injection, N at once, so the overworld's crowd
+ * ceilings can be measured without N players. Default 0 = off. */
+static int g_fake_crowd;
+
+/* PLATREVAMP_FAKE_NAME: the name a synthetic peer is labelled with, numbered per
+ * slot. NULL leaves the default. Only reaches the fake paths — a real peer's
+ * name comes off its spawn packet. */
+static const char *g_fake_name;
 
 /* -------------------------------------------------------------------------- *
  * A 5x7 uppercase bitmap font and a direct-to-surface text overlay.
@@ -278,14 +316,23 @@ static void draw_osk(void)
     draw_line(surf, 4, 8, tn ? typed : "TYPE...", 0x0040FF60u, 2);
 }
 
+/* Defined below, beside the avatar cache it walks. */
+static void draw_labels(uint64_t frame);
+
 static void platrevamp_render(uint64_t frame)
 {
     pc_gpu2d_render(frame);
 
+    /* Before the HUD, so a status line drawn at the top of the screen is never
+     * covered by a nameplate that happens to project under it, and after the
+     * engine's renderer, so the 3D transform the labels are projected with is
+     * the one this frame was drawn by. */
+    draw_labels(frame);
+
     if (g_osk_on)
         draw_osk();
 
-    if (g_client != NULL && g_started) {
+    if (g_client != NULL && g_started && g_hud_on) {
         platrevamp_status st = platrevamp_client_status(g_client);
         uint32_t *surf = pc_video_surface(pc_video_upper_engine());
         char line[40];
@@ -395,6 +442,99 @@ static const char *env_or(const char *name, const char *fallback,
     return buf;
 }
 
+/*
+ * Open the page this session's state is published on, beside the frame page and
+ * named after it. The game creates it because the game is the only party that
+ * knows: the window may not exist yet and the launcher never sees the wire.
+ *
+ * No PC_VIEW is a run nobody is watching — a dump, a script, a headless boot —
+ * so there is no page and no cost, exactly as the port treats the frame page.
+ * Every failure here is reported and then ignored: a session whose state cannot
+ * be published is still a session, and refusing to play because the shell
+ * cannot be told about it would be the worse answer.
+ */
+static void status_page_open(void)
+{
+    const char *chan = getenv("PC_VIEW");
+    char name[128];
+    struct platrevamp_status_shm *s;
+    void *p;
+    int fd;
+
+    if (chan == NULL || chan[0] == '\0')
+        return;
+    snprintf(name, sizeof name, "%s%s", chan, PLATREVAMP_STATUS_SUFFIX);
+
+    fd = shm_open(name, O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        fprintf(stderr, "platrevamp: no status page '%s' (%s); the game still "
+                        "runs, the shell just cannot say how it is doing\n",
+                name, strerror(errno));
+        return;
+    }
+    if (ftruncate(fd, (off_t)sizeof *s) != 0) {
+        fprintf(stderr, "platrevamp: cannot size the status page: %s\n",
+                strerror(errno));
+        close(fd);
+        return;
+    }
+    p = mmap(NULL, sizeof *s, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        fprintf(stderr, "platrevamp: cannot map the status page: %s\n",
+                strerror(errno));
+        return;
+    }
+
+    /* Zeroed first, then the magic LAST: a reader that finds the page mid-setup
+     * sees no magic and waits, rather than reading a previous session's words
+     * out of a page this one has not filled in yet. */
+    s = (struct platrevamp_status_shm *)p;
+    memset(s, 0, sizeof *s);
+    s->version = PLATREVAMP_STATUS_VERSION;
+    s->writer = (uint32_t)getpid();
+    __atomic_store_n(&s->magic, PLATREVAMP_STATUS_MAGIC, __ATOMIC_RELEASE);
+    g_status = s;
+}
+
+/*
+ * Publish the client's state when it has moved. Called every frame; a frame in
+ * which nothing changed writes nothing, so a reader's `gen` counts transitions
+ * and not frames.
+ *
+ * WAS_LIVE is sticky once the session authenticates, because it is what turns
+ * one state into two sentences: FAILED before it means the server declined,
+ * FAILED after it means the link broke, and DISCONNECTED only ends a session at
+ * all once there was one to end.
+ */
+static void status_page_publish(void)
+{
+    static uint32_t last_state = 0xFFFFFFFFu;
+    static char last_reason[PLATREVAMP_STATUS_REASON];
+    uint32_t st;
+    const char *reason;
+
+    if (g_status == NULL || g_client == NULL || !g_started)
+        return;
+
+    st = (uint32_t)platrevamp_client_status(g_client);
+    if (st == PLATREVAMP_ST_AUTHED || st == PLATREVAMP_ST_REQUESTING_GAME ||
+        st == PLATREVAMP_ST_JOINING_GAME || st == PLATREVAMP_ST_IN_GAME)
+        g_status_flags |= PLATREVAMP_STATUS_F_WAS_LIVE;
+
+    /* The message only means anything where it is shown: carrying the last
+     * failure's words into a fresh CONNECTING would caption a working connect
+     * with the reason the previous one broke. */
+    reason = (st == PLATREVAMP_ST_FAILED || st == PLATREVAMP_ST_DISCONNECTED)
+                 ? g_message : "";
+
+    if (st == last_state && strncmp(reason, last_reason, sizeof last_reason) == 0)
+        return;
+    last_state = st;
+    snprintf(last_reason, sizeof last_reason, "%s", reason);
+    platrevamp_status_publish(g_status, st, g_status_flags, reason);
+}
+
 static void maybe_start_from_env(void)
 {
     static char host[256];
@@ -437,6 +577,9 @@ static void maybe_start_from_env(void)
     /* The connect is under way (or already FAILED); either is a state worth
      * showing, so the HUD is live from here on. */
     g_started = 1;
+    g_status_flags |= PLATREVAMP_STATUS_F_SESSION;
+    status_page_open();
+    status_page_publish();
 }
 
 /* True if p lies inside the emulated DS main RAM — the region every engine named
@@ -563,9 +706,76 @@ static struct {
  * object table they lived in has already been freed by the engine — deleting a
  * dangling PlayerAvatar would be a use-after-free, so the table's own teardown is
  * left to reclaim them and we simply forget the pointers. */
+static long g_avatar_deletes; /* remote-band MapObject_Delete calls seen */
+static long g_avatar_frees;   /* of those, ones that matched a cached avatar */
+
 static void forget_avatars(void)
 {
     memset(g_avatars, 0, sizeof g_avatars);
+    platrevamp_label_clear_all();
+}
+
+/* A remote player is TWO allocations and only one of them is the map's.
+ *
+ * `PlayerAvatar_New` puts a MapObject in the map's object table -- which the map
+ * change throws away wholesale -- and takes a separate 192 bytes of
+ * HEAP_ID_FIELD2 for the PlayerAvatar itself, which it does not, because FIELD2
+ * outlives every map change. Dropping the pointer, which is what forgetting an
+ * avatar used to mean, left those 192 bytes behind for good. Measured over a
+ * map sweep with twelve remote players: FIELD2's free space fell by exactly 2304
+ * bytes at every map change and never came back, which is about twenty-seven map
+ * changes short of a field that will not load. With no crowd it did not move at
+ * all, and that is what named it as ours rather than the engine's.
+ *
+ * The hook is on MapObject_Delete because that is the only point every path goes
+ * through. An ordinary map change does NOT rebuild the object table: it walks it
+ * and deletes the objects the new map has no use for, one at a time. A table
+ * that IS rebuilt (FieldMapChange_DeleteObjects) reaches the same function via
+ * MapObjectMan_DeleteAll, and so does a single remote player leaving.
+ *
+ * Freeing only the PlayerAvatar here and letting MapObject_Delete carry on with
+ * the object half keeps one owner for each allocation. `Heap_FreeExplicit` names
+ * the heap it expects, so a pointer that is somehow not a live FIELD2 block trips
+ * the engine's own assertion -- which this build now reports -- rather than
+ * quietly corrupting a heap. */
+void platrevamp_map_object_deleting(void *mapObjVoid)
+{
+    MapObject *mapObj = mapObjVoid;
+    PlayerAvatar *av;
+    u32 localid;
+    int slot;
+
+    if (mapObj == NULL)
+        return;
+
+    localid = MapObject_GetLocalID(mapObj);
+    if (localid < PLATREVAMP_ENTITY_LOCALID_BASE)
+        return;
+
+    slot = (int)(localid - PLATREVAMP_ENTITY_LOCALID_BASE);
+    if (slot >= PLATREVAMP_ENTITY_NETID_CEIL)
+        return;
+
+    g_avatar_deletes++;
+    av = g_avatars[slot];
+    if (av == NULL || PlayerAvatar_GetMapObject(av) != mapObj)
+        return;
+
+    g_avatar_frees++;
+    g_avatars[slot] = NULL;
+    platrevamp_label_clear(slot);
+    Heap_FreeExplicit(HEAP_ID_FIELD2, av);
+}
+
+/* HEAP_ID_FIELD2 itself is about to be destroyed -- called from the field
+ * system's own teardown. Every avatar allocation goes with the heap, so this
+ * drops the pointers and frees nothing: freeing into a heap that is being
+ * destroyed, or into the different FIELD2 the next field system creates, is how
+ * a cache like this corrupts one. It is also what lets the hook above assume the
+ * avatar it found is a block of the FIELD2 that is up now. */
+void platrevamp_field_heap_destroyed(void)
+{
+    forget_avatars();
 }
 
 /* True if slot's cached avatar is still registered in the current object table.
@@ -599,6 +809,98 @@ static int field_settled(FieldSystem *fs)
         && !FieldSystem_HasChildProcess(fs);
 }
 
+/* What a real map load left free, under PLATREVAMP_HEAP_REPORT=1.
+ *
+ * A measurement instrument and nothing else: the field heaps are sized against
+ * APPLICATION's spare (platrevamp_heap.c), and that number is only knowable with a
+ * map actually up. Twice per map -- once the frame the field settles, and again
+ * once a crowd on it has had time to spawn, because the second number is the one
+ * a raised capacity is spent from. */
+/* Every labelled remote player, projected and painted, at the moment the frame
+ * is otherwise finished. Walks the avatar cache rather than the object table so
+ * a label is drawn for exactly the avatars this client put on the map, and takes
+ * the same settled test the event path does, because an object table being torn
+ * down has nothing worth a position. */
+static void draw_labels(uint64_t frame)
+{
+    FieldSystem *fs = pc_lab_field_system();
+    int slot;
+
+    if (!field_settled(fs))
+        return;
+
+    platrevamp_label_frame(frame);
+
+    for (slot = 0; slot < PLATREVAMP_ENTITY_NETID_CEIL; slot++) {
+        if (!avatar_live(fs, slot))
+            continue;
+        platrevamp_label_draw_for(slot, PlayerAvatar_GetMapObject(g_avatars[slot]));
+    }
+}
+
+static int cached_avatars(void)
+{
+    int slot, n = 0;
+
+    for (slot = 0; slot < PLATREVAMP_ENTITY_NETID_CEIL; slot++) {
+        if (g_avatars[slot] != NULL)
+            n++;
+    }
+
+    return n;
+}
+
+/* What the field was actually built with, read back where it can be read back.
+ * The object table is the engine's own accessor over the table it built, so this
+ * says 64 rather than 80 if the patch that carries our number stopped applying.
+ * The other two pools have no getter -- FieldEffectManager keeps its list count
+ * private and the texture pool's is inside ov5_021ECC20 -- so those two are what
+ * the field asked for at the engine's call site, and are labelled as such. */
+static void pool_report(const FieldSystem *fs)
+{
+    extern int platrevamp_overworld_anim_capacity(void);
+    extern int platrevamp_texture_slot_capacity(void);
+
+    fprintf(stderr,
+            "platrevamp: pools -- map objects %d built, anims %d asked,"
+            " textures %d asked\n",
+            MapObjectMan_GetMaxObjects(fs->mapObjMan),
+            platrevamp_overworld_anim_capacity(),
+            platrevamp_texture_slot_capacity());
+    fflush(stderr);
+}
+
+static void heap_report_tick(const FieldSystem *fs, int settled, int mapId)
+{
+    extern void platrevamp_heap_report(const char *when);
+    extern int platrevamp_heap_report_enabled(void);
+    static int reported_map = -2;
+    static long since;
+
+    if (!platrevamp_heap_report_enabled())
+        return;
+
+    /* Deliberately not reset when the field stops being settled: the settle test
+     * flaps around a transition, and a report per flap buries the one line per
+     * map that says anything. */
+    if (!settled) {
+        return;
+    }
+
+    if (reported_map != mapId) {
+        reported_map = mapId;
+        since = 0;
+        platrevamp_heap_report("map settled");
+        if (fs != NULL) {
+            pool_report(fs);
+        }
+        fprintf(stderr, "platrevamp: avatars -- %ld remote deletes, %ld freed,"
+                " %d cached\n", g_avatar_deletes, g_avatar_frees, cached_avatars());
+    } else if (++since == 300) {
+        platrevamp_heap_report("300 frames on");
+    }
+}
+
 /* Map an engine facing DIR_* to the D-pad key the engine's movement-action lookup
  * expects, so a step reuses PlayerAvatar_GetMovementActionAnimCode exactly as
  * CommPlayer_MoveClient does. */
@@ -612,6 +914,35 @@ static u16 pad_from_dir(int dir)
     default:        return 0;
     }
 }
+
+/* How many slots of the map's object table nobody is using. The table holds the
+ * local player, every scripted NPC the map file lists and every remote player
+ * drawn on it, and the engine's answer to a full one is a NULL that
+ * PlayerAvatar_AddMapObject asserts on and then writes through -- so a spawn
+ * that would fill it is refused here instead, while there is still something to
+ * return. MapObjectMan_FindObjectWithStatus is the engine's own walk of the
+ * table; MAP_OBJ_STATUS_0 is its in-use bit. */
+static int map_objects_free(FieldSystem *fs)
+{
+    MapObject *obj = NULL;
+    int idx = 0;
+    int used = 0;
+
+    while (MapObjectMan_FindObjectWithStatus(fs->mapObjMan, &obj, &idx,
+                                             MAP_OBJ_STATUS_0)) {
+        used++;
+    }
+
+    return MapObjectMan_GetMaxObjects(fs->mapObjMan) - used;
+}
+
+/* Slots kept back from remote players for the map's own use: a script that
+ * spawns an NPC, a follower, a field effect. They are added without asking, and
+ * a crowd that has taken the last slot turns one of those into the NULL write
+ * above. Four is a reserve rather than a measurement -- how many objects one
+ * script may add at once was not measured -- and the trap in platrevamp_crowd.c is
+ * what says so if four turns out to be too few. */
+#define PLATREVAMP_MAP_OBJECT_RESERVE 4
 
 /* Apply one render event to the avatar in its slot. fs must already be settled. */
 static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
@@ -630,12 +961,35 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
          * avatar_live() forgets a pointer left dangling by a table rebuild
          * without deleting through it, so only a genuinely live avatar is deleted. */
         if (avatar_live(fs, slot)) {
-            PlayerAvatar_Delete(g_avatars[slot]);
+            PlayerAvatar *old = g_avatars[slot];
+
+            /* Uncache before deleting: PlayerAvatar_Delete goes through
+             * MapObject_Delete, whose hook frees a still-cached avatar's struct,
+             * and PlayerAvatar_Free would then free it a second time. */
             g_avatars[slot] = NULL;
+            PlayerAvatar_Delete(old);
         }
         stale = MapObjMan_LocalMapObjByIndex(fs->mapObjMan, ev->entity.localid);
         if (stale != NULL)
             MapObject_Delete(stale);
+
+        /* The cull. Refusing to draw one player is a missing sprite; letting the
+         * engine run out of objects is a write through NULL. PLATREVAMP_CROWD_NO_CULL
+         * takes it off, which is how tests/crowd_test.sh reaches the engine's own
+         * trap on purpose -- a guard nothing ever gets past is a guard nobody has
+         * seen work. */
+        if (getenv("PLATREVAMP_CROWD_NO_CULL") == NULL
+            && map_objects_free(fs) <= PLATREVAMP_MAP_OBJECT_RESERVE) {
+            static int said;
+            if (!said) {
+                said = 1;
+                printf("platrevamp: the map's object table is full (%d slots) --"
+                       " remote players past this one are not drawn\n",
+                       MapObjectMan_GetMaxObjects(fs->mapObjMan));
+                fflush(stdout);
+            }
+            break;
+        }
 
         av = PlayerAvatar_New(fs->mapObjMan, ev->entity.x, ev->entity.z,
                               ev->entity.dir, 0x0, ev->entity.gender,
@@ -644,6 +998,7 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
             break;
         MapObject_SetLocalID(PlayerAvatar_GetMapObject(av), (u32)ev->entity.localid);
         g_avatars[slot] = av;
+        platrevamp_label_set(slot, ev->entity.name);
         break;
     }
     case PLATREVAMP_EV_ENTITY_STEP: {
@@ -672,9 +1027,12 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         /* A leave that arrives after a table rebuild has nothing live to delete;
          * avatar_live() forgets the dangling pointer rather than freeing it. */
         if (avatar_live(fs, slot)) {
-            PlayerAvatar_Delete(g_avatars[slot]);
-            g_avatars[slot] = NULL;
+            PlayerAvatar *going = g_avatars[slot];
+
+            g_avatars[slot] = NULL; /* uncached first; see the spawn path above */
+            PlayerAvatar_Delete(going);
         }
+        platrevamp_label_clear(slot);
         break;
     }
     default:
@@ -715,6 +1073,8 @@ static void drive_fake_entity(FieldSystem *fs)
         ev.entity.x = px + 2;    /* two tiles east of the player: open, in view */
         ev.entity.z = pz;
         ev.entity.dir = DIR_WEST; /* facing the player */
+        snprintf(ev.entity.name, sizeof ev.entity.name, "%s",
+                 g_fake_name != NULL ? g_fake_name : "Player");
         apply_entity_event(fs, &ev);
         printf("platrevamp: fake entity spawned at (%d,%d), player at (%d,%d)\n",
                ev.entity.x, ev.entity.z, px, pz);
@@ -745,6 +1105,98 @@ static void drive_fake_entity(FieldSystem *fs)
     phase++;
 }
 
+/* A crowd of synthetic remote players, for measuring what the overworld's pools
+ * will actually hold (6.7.2). It drives the same apply_entity_event the socket
+ * does, so what it fills is what a real crowd fills: one map object and one
+ * billboard per body, and one texture slot per distinct appearance however many
+ * bodies wear it.
+ *
+ * Every body stands on the player's own tile, and their genders and version
+ * sprites alternate so a crowd exercises more than one graphics id. Stacking is
+ * not a cheat -- a crowd on one tile is the case this ceiling exists for -- and
+ * it is also the only placement that is certainly legal: a map object whose
+ * neighbouring tile is outside the loaded map matrix makes the engine's own
+ * tile-behaviour lookup assert (land_data.c:1829, reached every frame from
+ * MapObject_SetTileBehaviors), and a warp tile one tile from the map edge is
+ * a common place to arrive. Every 12 frames the crowd steps north and south in
+ * turn, which puts it through the billboard queues rather than leaving it in the
+ * object table, without walking it off the map.
+ *
+ * It reports, once per map, how many of the requested bodies came back live: a
+ * spawn the
+ * engine refused leaves a NULL in the slot, and that count IS the measurement. */
+static void drive_fake_crowd(FieldSystem *fs)
+{
+    static int spawned;
+    static int step_timer;
+    static int phase;
+    static const int kDirs[4] = { DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST };
+    int i;
+
+    if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs) || fs->playerAvatar == NULL)
+        return;
+
+    /* A map change rebuilds the object table and takes the crowd with it, so the
+     * demo re-arms when its first body is no longer registered: one crowd per
+     * map, which is what walking a list of maps needs. */
+    if (spawned && !avatar_live(fs, 0))
+        spawned = 0;
+
+    if (!spawned) {
+        int px = PlayerAvatar_GetXPos(fs->playerAvatar);
+        int pz = PlayerAvatar_GetZPos(fs->playerAvatar);
+        int live = 0;
+
+        spawned = 1;
+
+        for (i = 0; i < g_fake_crowd && i < PLATREVAMP_ENTITY_NETID_CEIL; i++) {
+            platrevamp_event ev;
+
+            memset(&ev, 0, sizeof ev);
+            ev.kind = PLATREVAMP_EV_ENTITY_SPAWN;
+            ev.entity.slot = i;
+            ev.entity.localid = PLATREVAMP_ENTITY_LOCALID_BASE + i;
+            ev.entity.x = px;
+            ev.entity.z = pz;
+            ev.entity.dir = kDirs[i & 3];
+            ev.entity.gender = (i >> 0) & 1;
+            ev.entity.version = (i >> 1) & 1;
+            /* A name each, so the label path has something to draw without a
+             * server. PLATREVAMP_FAKE_NAME supplies one (the whole crowd shares it,
+             * numbered), which is how a name wider than the engine's own field
+             * or outside ASCII gets driven onto a nameplate headlessly. */
+            snprintf(ev.entity.name, sizeof ev.entity.name, "%s%d",
+                     g_fake_name != NULL ? g_fake_name : "Player", i);
+            apply_entity_event(fs, &ev);
+            if (avatar_live(fs, i))
+                live++;
+        }
+
+        printf("platrevamp: crowd of %d requested at (%d,%d), %d live\n",
+               g_fake_crowd, px, pz, live);
+        fflush(stdout);
+        return;
+    }
+
+    if (step_timer > 0) {
+        step_timer--;
+        return;
+    }
+    step_timer = 12;
+
+    for (i = 0; i < g_fake_crowd && i < PLATREVAMP_ENTITY_NETID_CEIL; i++) {
+        platrevamp_event ev;
+
+        memset(&ev, 0, sizeof ev);
+        ev.kind = PLATREVAMP_EV_ENTITY_STEP;
+        ev.entity.slot = i;
+        ev.entity.localid = PLATREVAMP_ENTITY_LOCALID_BASE + i;
+        ev.entity.dir = (phase & 1) ? DIR_SOUTH : DIR_NORTH;
+        apply_entity_event(fs, &ev);
+    }
+    phase++;
+}
+
 /* Called once per frame from the engine's main loop, beside CommSys_Update.
  * platrevamp_client_pump does exactly one poll(timeout=0) and a bounded frame
  * decode: a dead or silent server costs this frame a single non-blocking system
@@ -762,6 +1214,12 @@ void platrevamp_mod_frame(void)
         maybe_start_from_env();
 
         {
+            const char *h = getenv("PLATREVAMP_HUD");
+
+            g_hud_on = !(h != NULL && h[0] == '0' && h[1] == '\0');
+        }
+
+        {
             const char *o = getenv("PLATREVAMP_OSK");
             g_osk_on = (o != NULL && o[0] != '\0' && o[0] != '0');
             if (g_osk_on) {
@@ -775,6 +1233,29 @@ void platrevamp_mod_frame(void)
             g_fake_entity = (f != NULL && f[0] != '\0' && f[0] != '0');
             if (g_fake_entity)
                 printf("platrevamp: synthetic remote entity enabled (PLATREVAMP_FAKE_ENTITY)\n");
+        }
+
+        {
+            const char *n = getenv("PLATREVAMP_FAKE_NAME");
+
+            g_fake_name = (n != NULL && n[0] != '\0') ? n : NULL;
+        }
+
+        {
+            const char *c = getenv("PLATREVAMP_FAKE_CROWD");
+
+            g_fake_crowd = (c != NULL && c[0] != '\0') ? atoi(c) : 0;
+            if (g_fake_crowd > PLATREVAMP_ENTITY_NETID_CEIL) {
+                printf("platrevamp: crowd of %d asked for, %d is this client's slot"
+                       " ceiling (entity.h)\n",
+                       g_fake_crowd, PLATREVAMP_ENTITY_NETID_CEIL);
+                g_fake_crowd = PLATREVAMP_ENTITY_NETID_CEIL;
+            }
+            if (g_fake_crowd > 0) {
+                g_fake_entity = 0; /* the crowd owns slot 0 */
+                printf("platrevamp: synthetic crowd of %d enabled (PLATREVAMP_FAKE_CROWD)\n",
+                       g_fake_crowd);
+            }
         }
     }
 
@@ -792,15 +1273,22 @@ void platrevamp_mod_frame(void)
 
     /* Before pumping, notice whether the local player has crossed to a new map.
      * The engine rebuilds the field's object table on a map change, so the old
-     * map's remote avatars are gone; forget them and clear the model so the new
-     * map's re-streamed entities spawn into the fresh table without colliding
-     * with stale ids. Done ahead of the pump so this frame's server messages land
-     * in an already-cleared model. */
+     * map's remote avatars are gone, so the model is cleared and the new map's
+     * re-streamed entities spawn into the fresh table without colliding with
+     * stale ids. Done ahead of the pump so this frame's server messages land in
+     * an already-cleared model.
+     *
+     * The avatar cache is deliberately NOT cleared here, and that is a fix rather
+     * than an omission: clearing it dropped 192 bytes of HEAP_ID_FIELD2 per
+     * remote player per map change, because the engine deletes those map objects
+     * some frames LATER and by then there was nothing cached to recognise them
+     * by. Measured: 24 remote-band deletions per map change, none of them
+     * matched. platrevamp_map_object_deleting() is the owner now, and it clears each
+     * entry at the moment the object it names actually goes. */
     FieldSystem *fs = pc_lab_field_system();
     if (fs != NULL) {
         int mid = fs->location != NULL ? (int)fs->location->mapHeaderID : -1;
         if (g_field_epoch.valid && (g_field_epoch.fs != fs || g_field_epoch.mapId != mid)) {
-            forget_avatars();
             platrevamp_client_reset_entities(g_client);
         }
         g_field_epoch.fs = fs;
@@ -811,6 +1299,8 @@ void platrevamp_mod_frame(void)
     platrevamp_client_pump(g_client);
 
     int settled = field_settled(fs);
+
+    heap_report_tick(fs, settled, g_field_epoch.valid ? g_field_epoch.mapId : -1);
 
     platrevamp_event ev;
     while (platrevamp_client_poll_event(g_client, &ev)) {
@@ -865,11 +1355,20 @@ void platrevamp_mod_frame(void)
             printf("platrevamp: warped to region %d bank %d map %d at (%d,%d) dir %d\n",
                    ev.warp.region, ev.warp.bank, ev.warp.map,
                    ev.warp.x, ev.warp.z, ev.warp.dir);
-            forget_avatars();
+            /* The avatars go the same way they do on a local map change: the
+             * engine deletes their map objects and the delete hook frees each
+             * one. Clearing the cache here would only lose the names it needs to
+             * recognise them by. */
             break;
         }
     }
 
+    /* After the events, so a failure's words are already in g_message when the
+     * state that explains them is published. */
+    status_page_publish();
+
     if (g_fake_entity)
         drive_fake_entity(fs);
+    if (g_fake_crowd > 0)
+        drive_fake_crowd(fs);
 }

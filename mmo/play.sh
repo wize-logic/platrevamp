@@ -3,9 +3,9 @@
 # mmo/play.sh — start the fused PlatRevamp client in a window.
 #
 # The fused binary (mmo/build/fused/pokeplatinum) is the engine and this
-# client's netcode in one process; the viewer (mmo/build/fused/pcview) is a
-# separate 64-bit SDL2 program, so the two meet in a /dev/shm page rather than
-# in a link, exactly as pc/play.sh does for the vanilla port. This script picks
+# client's netcode in one process; the window (mmo/build/platrevamp-view) is a
+# separate 64-bit SDL2 program built from this repo's own sources, so the two
+# meet in a /dev/shm page rather than in a link. This script picks
 # a per-run channel name, gives the session its own save, starts both, and
 # takes the port down when the window closes.
 #
@@ -47,7 +47,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE="${ENGINE_DIR:-$HOME/decomp/pokeplatinum}"
 FUSED="$ROOT/build/fused"
 TARGET="$FUSED/pokeplatinum"
-VIEWER="$FUSED/pcview"
+VIEWER="$ROOT/build/platrevamp-view"
 
 SAVE=""
 ROM="${PC_ROM:-}"
@@ -152,8 +152,11 @@ cleanup() {
     for p in "${PIDS[@]:-}"; do
         [[ -n "$p" ]] && kill "$p" 2>/dev/null
     done
+    # A session has three pages, not one: the frames, the characters typed into
+    # them, and where the session stands. Removing only the first leaves the
+    # other two behind for every run ever played.
     for c in "${CHANS[@]:-}"; do
-        [[ -n "$c" ]] && rm -f "/dev/shm/$c"
+        [[ -n "$c" ]] && rm -f "/dev/shm/$c" "/dev/shm/$c.text" "/dev/shm/$c.status"
     done
 }
 trap cleanup EXIT INT TERM
@@ -182,7 +185,7 @@ if [[ -z "${SDL_VIDEODRIVER:-}" && "$WANT_WAYLAND" -eq 0 ]] \
 fi
 
 if [[ ! -x "$VIEWER" ]]; then
-    printf 'play: no viewer at %s -- run `make -C mmo fused`\n' "$VIEWER" >&2
+    printf 'play: no viewer at %s -- run `make -C mmo viewer`\n' "$VIEWER" >&2
     exit 1
 fi
 

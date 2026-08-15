@@ -1,0 +1,607 @@
+/* launch_plan.c — settings, the file they live in, and the two command lines
+ * they become. See launch_plan.h for why this is SDL-free. */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "launch_plan.h"
+
+static const char *const layout_names[MMO_LAYOUT_N] = { "smart", "stacked", "wide" };
+static const char *const filter_names[MMO_FILTER_N] = { "nearest", "linear", "scale2x" };
+static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "stretch" };
+
+const char *mmo_launch_layout_name(int layout)
+{
+    return (layout >= 0 && layout < MMO_LAYOUT_N) ? layout_names[layout] : NULL;
+}
+
+const char *mmo_launch_filter_name(int filter)
+{
+    return (filter >= 0 && filter < MMO_FILTER_N) ? filter_names[filter] : NULL;
+}
+
+const char *mmo_launch_fit_name(int fit)
+{
+    return (fit >= 0 && fit < MMO_FIT_N) ? fit_names[fit] : NULL;
+}
+
+static int name_index(const char *const *names, int n, const char *v)
+{
+    int i;
+
+    for (i = 0; i < n; i++) {
+        if (strcmp(names[i], v) == 0)
+            return i;
+    }
+    return -1;
+}
+
+void mmo_launch_defaults(mmo_launch_settings *s)
+{
+    memset(s, 0, sizeof *s);
+    /* The window's own defaults, so a config file that says nothing and no
+     * config file at all start the same game. */
+    s->scale        = 2;
+    s->render_scale = 1;
+    s->layout       = MMO_LAYOUT_SMART;
+    s->filter       = MMO_FILTER_NEAREST;
+    s->fit          = MMO_FIT_ASPECT;
+    s->audio        = 1;
+}
+
+int mmo_launch_config_path(char *out, size_t cap)
+{
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    int n;
+
+    if (xdg != NULL && xdg[0] != '\0')
+        n = snprintf(out, cap, "%s/platrevamp/launcher.cfg", xdg);
+    else if (home != NULL && home[0] != '\0')
+        n = snprintf(out, cap, "%s/.config/platrevamp/launcher.cfg", home);
+    else
+        return -1;
+
+    return (n < 0 || (size_t)n >= cap) ? -1 : n;
+}
+
+/* ------------------------------------------------------------------ */
+/* The config file                                                     */
+/* ------------------------------------------------------------------ */
+
+static void fail(char *err, size_t cap, int line, const char *what,
+                 const char *detail)
+{
+    if (err == NULL || cap == 0)
+        return;
+    if (line > 0)
+        snprintf(err, cap, "line %d: %s%s%s", line, what,
+                 detail != NULL ? " " : "", detail != NULL ? detail : "");
+    else
+        snprintf(err, cap, "%s%s%s", what, detail != NULL ? " " : "",
+                 detail != NULL ? detail : "");
+}
+
+static int copy_field(char *dst, size_t cap, const char *v, int line,
+                      const char *key, char *err, size_t errcap)
+{
+    if (strlen(v) >= cap) {
+        fail(err, errcap, line, key, "is too long");
+        return -1;
+    }
+    memcpy(dst, v, strlen(v) + 1);
+    return 0;
+}
+
+static int int_field(int *dst, const char *v, int lo, int hi, int line,
+                     const char *key, char *err, size_t errcap)
+{
+    char *end;
+    long n = strtol(v, &end, 10);
+
+    if (end == v || *end != '\0' || n < lo || n > hi) {
+        fail(err, errcap, line, key, "wants a number in range");
+        return -1;
+    }
+    *dst = (int)n;
+    return 0;
+}
+
+static int enum_field(int *dst, const char *const *names, int n, const char *v,
+                      int line, const char *key, char *err, size_t errcap)
+{
+    int i = name_index(names, n, v);
+
+    if (i < 0) {
+        fail(err, errcap, line, key, "does not name one of the choices");
+        return -1;
+    }
+    *dst = i;
+    return 0;
+}
+
+int mmo_launch_parse(const char *text, mmo_launch_settings *s,
+                     char *err, size_t errcap)
+{
+    const char *p = text;
+    int line = 0;
+
+    while (*p != '\0') {
+        char buf[MMO_LAUNCH_PATH + MMO_LAUNCH_BIND];
+        char key[64];
+        const char *nl = strchr(p, '\n');
+        size_t len = (nl != NULL) ? (size_t)(nl - p) : strlen(p);
+        const char *v;
+        size_t klen;
+        int rc = 0;
+
+        line++;
+        if (len >= sizeof buf) {
+            fail(err, errcap, line, "is longer than this file allows", NULL);
+            return -1;
+        }
+        memcpy(buf, p, len);
+        buf[len] = '\0';
+        p += len + (nl != NULL ? 1 : 0);
+
+        /* Trailing whitespace only: a value may hold spaces (a path does), so
+         * the split is at the first space and nothing else is trimmed. */
+        while (len > 0 && (buf[len - 1] == ' ' || buf[len - 1] == '\t' ||
+                           buf[len - 1] == '\r'))
+            buf[--len] = '\0';
+        if (buf[0] == '\0' || buf[0] == '#')
+            continue;
+
+        klen = strcspn(buf, " \t");
+        if (klen >= sizeof key) {
+            fail(err, errcap, line, "has an implausibly long key", NULL);
+            return -1;
+        }
+        memcpy(key, buf, klen);
+        key[klen] = '\0';
+        v = buf + klen;
+        while (*v == ' ' || *v == '\t')
+            v++;
+
+        /* A key with no value clears that setting, which is how a config says
+         * "the port's own default" for a path it once held. */
+        if (strcmp(key, "server") == 0)
+            rc = copy_field(s->server, sizeof s->server, v, line, key, err, errcap);
+        else if (strcmp(key, "user") == 0)
+            rc = copy_field(s->user, sizeof s->user, v, line, key, err, errcap);
+        else if (strcmp(key, "pass") == 0)
+            rc = copy_field(s->pass, sizeof s->pass, v, line, key, err, errcap);
+        else if (strcmp(key, "rom") == 0)
+            rc = copy_field(s->rom, sizeof s->rom, v, line, key, err, errcap);
+        else if (strcmp(key, "save") == 0)
+            rc = copy_field(s->save, sizeof s->save, v, line, key, err, errcap);
+        else if (strcmp(key, "bind") == 0)
+            rc = copy_field(s->bind, sizeof s->bind, v, line, key, err, errcap);
+        else if (strcmp(key, "audio-device") == 0)
+            rc = copy_field(s->audio_device, sizeof s->audio_device, v, line,
+                            key, err, errcap);
+        else if (strcmp(key, "scale") == 0)
+            rc = int_field(&s->scale, v, 1, MMO_LAUNCH_SCALE_MAX, line, key, err, errcap);
+        else if (strcmp(key, "render-scale") == 0)
+            rc = int_field(&s->render_scale, v, 1, MMO_LAUNCH_RS_MAX, line, key, err, errcap);
+        else if (strcmp(key, "fullscreen") == 0)
+            rc = int_field(&s->fullscreen, v, 0, 1, line, key, err, errcap);
+        else if (strcmp(key, "audio") == 0)
+            rc = int_field(&s->audio, v, 0, 1, line, key, err, errcap);
+        else if (strcmp(key, "world") == 0)
+            rc = int_field(&s->world, v, 0, 1, line, key, err, errcap);
+        else if (strcmp(key, "layout") == 0)
+            rc = enum_field(&s->layout, layout_names, MMO_LAYOUT_N, v, line, key, err, errcap);
+        else if (strcmp(key, "filter") == 0)
+            rc = enum_field(&s->filter, filter_names, MMO_FILTER_N, v, line, key, err, errcap);
+        else if (strcmp(key, "fit") == 0)
+            rc = enum_field(&s->fit, fit_names, MMO_FIT_N, v, line, key, err, errcap);
+        else {
+            fail(err, errcap, line, "unknown setting", key);
+            return -1;
+        }
+        if (rc != 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* Append `fmt` to a bounded buffer, tracking overflow in one place. */
+static int addf(char *out, size_t cap, int *at, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    if (*at < 0)
+        return -1;
+    va_start(ap, fmt);
+    n = vsnprintf(out + *at, cap - (size_t)*at, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= cap - (size_t)*at) {
+        *at = -1;
+        return -1;
+    }
+    *at += n;
+    return 0;
+}
+
+int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
+{
+    int at = 0;
+
+    if (cap == 0)
+        return -1;
+    out[0] = '\0';
+    addf(out, cap, &at, "# platrevamp launcher settings; delete this file for defaults\n");
+    addf(out, cap, &at, "# bind PAD=KEY[,PAD=KEY...] rebinds the keyboard --\n");
+    addf(out, cap, &at, "#   PAD is a, b, x, y, l, r, start, select or a direction,\n");
+    addf(out, cap, &at, "#   KEY is one of SDL's key names (z, Return, Left Shift).\n");
+    if (s->server[0] != '\0')       addf(out, cap, &at, "server %s\n", s->server);
+    if (s->user[0] != '\0')         addf(out, cap, &at, "user %s\n", s->user);
+    if (s->pass[0] != '\0')         addf(out, cap, &at, "pass %s\n", s->pass);
+    if (s->rom[0] != '\0')          addf(out, cap, &at, "rom %s\n", s->rom);
+    if (s->save[0] != '\0')         addf(out, cap, &at, "save %s\n", s->save);
+    if (s->bind[0] != '\0')         addf(out, cap, &at, "bind %s\n", s->bind);
+    if (s->audio_device[0] != '\0') addf(out, cap, &at, "audio-device %s\n", s->audio_device);
+    addf(out, cap, &at, "scale %d\n", s->scale);
+    addf(out, cap, &at, "render-scale %d\n", s->render_scale);
+    addf(out, cap, &at, "layout %s\n", layout_names[s->layout]);
+    addf(out, cap, &at, "filter %s\n", filter_names[s->filter]);
+    addf(out, cap, &at, "fit %s\n", fit_names[s->fit]);
+    addf(out, cap, &at, "fullscreen %d\n", s->fullscreen);
+    addf(out, cap, &at, "audio %d\n", s->audio);
+    addf(out, cap, &at, "world %d\n", s->world);
+    return at;
+}
+
+int mmo_launch_load(const char *path, mmo_launch_settings *s,
+                    char *err, size_t errcap)
+{
+    static char text[16384];
+    FILE *f = fopen(path, "r");
+    size_t n;
+
+    if (f == NULL)
+        return 1;
+    n = fread(text, 1, sizeof text - 1, f);
+    if (!feof(f)) {
+        fclose(f);
+        fail(err, errcap, 0, "the settings file is implausibly large", NULL);
+        return -1;
+    }
+    fclose(f);
+    text[n] = '\0';
+    return mmo_launch_parse(text, s, err, errcap);
+}
+
+/* Written to a sibling temp file and renamed, so a launcher killed mid-save
+ * leaves the previous settings rather than half of the new ones. */
+int mmo_launch_save(const char *path, const mmo_launch_settings *s)
+{
+    static char text[16384];
+    char tmp[MMO_LAUNCH_PATH + 8];
+    FILE *f;
+    int n = mmo_launch_format(s, text, sizeof text);
+
+    if (n < 0)
+        return -1;
+    if ((size_t)snprintf(tmp, sizeof tmp, "%s.new", path) >= sizeof tmp)
+        return -1;
+    f = fopen(tmp, "w");
+    if (f == NULL)
+        return -1;
+    if (fwrite(text, 1, (size_t)n, f) != (size_t)n || fclose(f) != 0) {
+        remove(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Whether it can start                                                */
+/* ------------------------------------------------------------------ */
+
+/* The port takes HOST or HOST:PORT and splits on the last colon, so this
+ * accepts exactly what it accepts and refuses a port it would read as zero. */
+static int server_ok(const char *server, char *err, size_t errcap)
+{
+    const char *colon = strrchr(server, ':');
+    char *end;
+    long port;
+
+    if (server[0] == ':' || (colon != NULL && colon == server)) {
+        fail(err, errcap, 0, "the server address has no host before its port", NULL);
+        return -1;
+    }
+    if (colon == NULL)
+        return 0;
+    port = strtol(colon + 1, &end, 10);
+    if (end == colon + 1 || *end != '\0' || port < 1 || port > 65535) {
+        fail(err, errcap, 0, "the server's port is not a port number", NULL);
+        return -1;
+    }
+    return 0;
+}
+
+int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
+{
+    if (s->rom[0] == '\0') {
+        fail(err, errcap, 0, "no ROM chosen -- this build supplies none", NULL);
+        return -1;
+    }
+    if (access(s->rom, R_OK) != 0) {
+        fail(err, errcap, 0, "the ROM cannot be read:", s->rom);
+        return -1;
+    }
+    if (s->server[0] != '\0' && server_ok(s->server, err, errcap) != 0)
+        return -1;
+    if (s->pass[0] != '\0' && s->user[0] == '\0') {
+        fail(err, errcap, 0, "a password with no account name", NULL);
+        return -1;
+    }
+    if (s->user[0] != '\0' && s->server[0] == '\0') {
+        fail(err, errcap, 0, "an account with no server to log it in to", NULL);
+        return -1;
+    }
+    if (s->world && s->server[0] == '\0') {
+        fail(err, errcap, 0, "booting into the world needs a server to host it", NULL);
+        return -1;
+    }
+    if (s->scale < 1 || s->scale > MMO_LAUNCH_SCALE_MAX ||
+        s->render_scale < 1 || s->render_scale > MMO_LAUNCH_RS_MAX ||
+        mmo_launch_layout_name(s->layout) == NULL ||
+        mmo_launch_filter_name(s->filter) == NULL ||
+        mmo_launch_fit_name(s->fit) == NULL) {
+        fail(err, errcap, 0, "a display setting is out of range", NULL);
+        return -1;
+    }
+    /* The window refuses this pair on sight; refusing it here says so where the
+     * player can still change it. */
+    if (s->filter == MMO_FILTER_SCALE2X && s->render_scale < 2) {
+        fail(err, errcap, 0, "scale2x wants a render scale of 2 or more", NULL);
+        return -1;
+    }
+    return 0;
+}
+
+void mmo_launch_chan(char *out, size_t cap, long pid)
+{
+    snprintf(out, cap, "platrevamp-%ld", pid);
+}
+
+/* ------------------------------------------------------------------ */
+/* Where the three files are                                           */
+/* ------------------------------------------------------------------ */
+
+/* argv[0] up to its last slash — "." for a bare name, which is what a program
+ * started off $PATH gives us and the one case none of this can resolve. */
+static void exe_dir(const char *argv0, char *out, size_t cap)
+{
+    const char *slash = strrchr(argv0, '/');
+
+    if (slash == NULL)
+        snprintf(out, cap, ".");
+    else
+        snprintf(out, cap, "%.*s", (int)(slash - argv0), argv0);
+}
+
+/* `dir/rest`, and whether it is there in the way `mode` asks. */
+static int probe(char *out, size_t cap, const char *dir, const char *rest,
+                 int mode)
+{
+    snprintf(out, cap, "%s/%s", dir, rest);
+    return access(out, mode) == 0;
+}
+
+void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
+                      char *view, size_t vcap, char *rom, size_t rcap)
+{
+    /* Short of a whole path on purpose: the directory plus the longest name
+     * appended below still fits what the caller gave us. */
+    char dir[MMO_LAUNCH_PATH - 32];
+    const char *e;
+
+    exe_dir(argv0, dir, sizeof dir);
+
+    e = getenv("PLATREVAMP_PORT");
+    if (e != NULL && e[0] != '\0') {
+        snprintf(port, pcap, "%s", e);
+    } else if (!probe(port, pcap, dir, "fused/pokeplatinum", X_OK) &&
+               !probe(port, pcap, dir, "pokeplatinum", X_OK)) {
+        /* Neither layout has a game in it. That is an unbuilt tree far more
+         * often than a broken release, so leave the built tree's path in
+         * place: it is the one whose absence has a `make` to fix it. */
+        probe(port, pcap, dir, "fused/pokeplatinum", X_OK);
+    }
+
+    e = getenv("PLATREVAMP_VIEWER");
+    if (e != NULL && e[0] != '\0')
+        snprintf(view, vcap, "%s", e);
+    else
+        probe(view, vcap, dir, "platrevamp-view", X_OK);
+
+    if (!probe(rom, rcap, dir, "../rom/" MMO_LAUNCH_ROM_NAME, R_OK))
+        rom[0] = '\0';
+}
+
+/* ------------------------------------------------------------------ */
+/* The two command lines                                               */
+/* ------------------------------------------------------------------ */
+
+/* Copy `s` into the plan's arena and return the copy, or NULL if it is full. */
+static char *arena_str(mmo_launch_plan *p, const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *at;
+
+    if (p->used + n > sizeof p->arena)
+        return NULL;
+    at = p->arena + p->used;
+    memcpy(at, s, n);
+    p->used += n;
+    return at;
+}
+
+static char *arena_fmt(mmo_launch_plan *p, const char *fmt, ...)
+{
+    char buf[MMO_LAUNCH_PATH + MMO_LAUNCH_BIND];
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= sizeof buf)
+        return NULL;
+    return arena_str(p, buf);
+}
+
+/* Each of these appends one entry and reports whether the plan is still whole;
+ * the caller ORs the results and checks once, so a full arena or a full vector
+ * is one error rather than fifteen branches. */
+static int push_arg(char **vec, int *n, mmo_launch_plan *p, const char *s)
+{
+    char *copy;
+
+    if (*n >= MMO_LAUNCH_MAX_ARGV - 1)
+        return -1;
+    copy = arena_str(p, s);
+    if (copy == NULL)
+        return -1;
+    vec[(*n)++] = copy;
+    return 0;
+}
+
+static int push_argf(char **vec, int *n, mmo_launch_plan *p, const char *fmt, int v)
+{
+    char buf[32];
+
+    snprintf(buf, sizeof buf, fmt, v);
+    return push_arg(vec, n, p, buf);
+}
+
+static int push_env(mmo_launch_plan *p, const char *name, const char *value)
+{
+    char *entry;
+
+    if (p->envc >= MMO_LAUNCH_MAX_ENV - 1)
+        return -1;
+    entry = arena_fmt(p, "%s=%s", name, value);
+    if (entry == NULL)
+        return -1;
+    p->env[p->envc++] = entry;
+    return 0;
+}
+
+int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
+                          const char *view_exe, const char *chan, long pid,
+                          mmo_launch_plan *p, char *err, size_t errcap)
+{
+    int bad = 0;
+
+    memset(p, 0, sizeof *p);
+    if (mmo_launch_check(s, err, errcap) != 0)
+        return -1;
+    if (port_exe == NULL || port_exe[0] == '\0' ||
+        view_exe == NULL || view_exe[0] == '\0') {
+        fail(err, errcap, 0, "the plan needs both programs' paths", NULL);
+        return -1;
+    }
+    if (chan != NULL && chan[0] != '\0') {
+        if (strlen(chan) >= sizeof p->chan) {
+            fail(err, errcap, 0, "the channel name is too long", NULL);
+            return -1;
+        }
+        snprintf(p->chan, sizeof p->chan, "%s", chan);
+    } else {
+        mmo_launch_chan(p->chan, sizeof p->chan, pid);
+    }
+
+    /* The port: no arguments at all, everything through the environment. */
+    bad |= push_arg(p->port_argv, &p->port_argc, p, port_exe);
+    bad |= push_env(p, "PC_VIEW", p->chan);
+    bad |= push_env(p, "PC_ROM", s->rom);
+    if (s->save[0] != '\0')
+        bad |= push_env(p, "PC_SAVE", s->save);
+    if (s->server[0] != '\0') {
+        bad |= push_env(p, "PLATREVAMP_SERVER", s->server);
+        if (s->user[0] != '\0')
+            bad |= push_env(p, "PLATREVAMP_USER", s->user);
+        if (s->pass[0] != '\0')
+            bad |= push_env(p, "PLATREVAMP_PASS", s->pass);
+        if (s->world)
+            bad |= push_env(p, "PLATREVAMP_BOOT_WORLD", "1");
+        /* A plan always starts a window, and the window draws the session's
+         * state itself, at its own resolution and outside the game's pixels.
+         * The port's in-frame overlay is the answer for a run with nobody
+         * watching — a frame dump, a scripted boot — so it stays on by default
+         * and is turned off exactly here, where a better surface is known to
+         * exist. Two captions saying the same thing is one too many. */
+        bad |= push_env(p, "PLATREVAMP_HUD", "0");
+    }
+
+    /* The window: the channel first, then the display settings. */
+    bad |= push_arg(p->view_argv, &p->view_argc, p, view_exe);
+    bad |= push_arg(p->view_argv, &p->view_argc, p, p->chan);
+    bad |= push_arg(p->view_argv, &p->view_argc, p, "--scale");
+    bad |= push_argf(p->view_argv, &p->view_argc, p, "%d", s->scale);
+    bad |= push_arg(p->view_argv, &p->view_argc, p, "--layout");
+    bad |= push_arg(p->view_argv, &p->view_argc, p, layout_names[s->layout]);
+    bad |= push_arg(p->view_argv, &p->view_argc, p, "--render-scale");
+    bad |= push_argf(p->view_argv, &p->view_argc, p, "%d", s->render_scale);
+    bad |= push_arg(p->view_argv, &p->view_argc, p, "--filter");
+    bad |= push_arg(p->view_argv, &p->view_argc, p, filter_names[s->filter]);
+    if (s->fit == MMO_FIT_INTEGER)
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "--integer");
+    else if (s->fit == MMO_FIT_STRETCH)
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "--stretch");
+    if (s->fullscreen)
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "--fullscreen");
+    if (!s->audio) {
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "--no-audio");
+    } else if (s->audio_device[0] != '\0') {
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "--audio-device");
+        bad |= push_arg(p->view_argv, &p->view_argc, p, s->audio_device);
+    }
+    if (s->bind[0] != '\0') {
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "--bind");
+        bad |= push_arg(p->view_argv, &p->view_argc, p, s->bind);
+    }
+
+    if (bad != 0) {
+        fail(err, errcap, 0, "the launch plan does not fit its own buffers", NULL);
+        memset(p, 0, sizeof *p);
+        return -1;
+    }
+    p->port_argv[p->port_argc] = NULL;
+    p->view_argv[p->view_argc] = NULL;
+    p->env[p->envc] = NULL;
+    return 0;
+}
+
+void mmo_launch_plan_print(const mmo_launch_plan *p, FILE *out)
+{
+    int i;
+
+    fprintf(out, "chan %s\n", p->chan);
+    for (i = 0; i < p->envc; i++) {
+        if (strncmp(p->env[i], "PLATREVAMP_PASS=", 16) == 0)
+            fprintf(out, "env PLATREVAMP_PASS=<hidden>\n");
+        else
+            fprintf(out, "env %s\n", p->env[i]);
+    }
+    fprintf(out, "port");
+    for (i = 0; i < p->port_argc; i++)
+        fprintf(out, " %s", p->port_argv[i]);
+    fprintf(out, "\nview");
+    for (i = 0; i < p->view_argc; i++)
+        fprintf(out, " %s", p->view_argv[i]);
+    fprintf(out, "\n");
+}

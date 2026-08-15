@@ -63,14 +63,15 @@ class PokemonStatsTest :
       }
 
       test("an IV word round-trips through every stat") {
-        val ivs = IVs().apply {
-          hp = 22
-          atk = 28
-          def = 9
-          spd = 11
-          spAtk = 14
-          spDef = 9
-        }
+        val ivs =
+            IVs().apply {
+              hp = 22
+              atk = 28
+              def = 9
+              spd = 11
+              spAtk = 14
+              spDef = 9
+            }
         val back = decompressIVs(ivs.compress())
         back.hp shouldBe 22
         back.atk shouldBe 28

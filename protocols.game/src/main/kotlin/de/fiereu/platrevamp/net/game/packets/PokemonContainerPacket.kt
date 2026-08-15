@@ -9,9 +9,9 @@ import de.fiereu.platrevamp.net.game.codecs.PokemonCodec
  * One monster container and what is in it.
  *
  * [unknown] rides a third flag bit. The game client reads the halfword it gates and never uses it,
- * so it is carried verbatim rather than given a meaning; nothing this server sends sets the bit, but
- * a packet that does has to be crossed at the right width or every record after it lands two bytes
- * early.
+ * so it is carried verbatim rather than given a meaning; nothing this server sends sets the bit,
+ * but a packet that does has to be crossed at the right width or every record after it lands two
+ * bytes early.
  */
 data class PokemonContainerPacket(
     val container: PokemonContainer,

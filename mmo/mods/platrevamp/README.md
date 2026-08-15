@@ -23,6 +23,53 @@ base `pc/patches` diff), which is precisely the shape the authority inversions
 need — e.g. the movement-commit override lands as
 `patches/src/player_move.c.patch`.
 
+## Which shape an engine change takes
+
+There are four ways to change how the engine behaves, and the choice is made on
+how each one *fails*, because all four work when nothing has moved. The engine
+is 803k lines under active development next door — 288 commits and 13,169
+changed files in the last 90 days — so the base under any of them moves weekly.
+
+**New behaviour is a mod source.** `src/*.c` compiles as game code, and when a
+symbol it calls is renamed or deleted upstream, the link fails naming the file
+and the line. That is the loudest failure available here and it is why this is
+the default: everything that can be a function in `src/` should be.
+
+**A patch is the smallest possible call into that function, and nothing more.**
+Every patch in this tree is that shape — a declaration and a call, listed below —
+and they should stay that shape. A patch has two failure modes and only one is loud:
+
+* it stops applying: the compile rule prints one `SKIP` line, drops the object,
+  and the link fails on that file's symbols. Loud, and measured.
+* its context rots but the default fuzz absorbs it: it lands *somewhere*, the
+  build succeeds, and nothing is printed. Silent — and it is not theoretical.
+  The encounter patch had been landing on fuzz 1 since it was written, because
+  its blank context line had lost its leading space. `make -C mmo patchcheck`
+  is what catches that now, and `make -C mmo fused` runs it.
+
+There is one place the loud mode goes quiet: `pc/stubs.list` gives 144 symbols
+a weak trap stub, so a dropped object whose symbols are on that list still
+*links* and traps at run time instead. **Check that list before patching a new
+file**; if it is on there, the change belongs in a mod source or a derived file
+where its absence cannot be papered over.
+
+**Derive a file into `mmo/` and own it outright** for host-layer programs we
+ship rather than game code — the viewer and the launcher, which came out of
+`pc/src/pc_view.c` this way. The cost is real and one-directional: that file
+churned 13 commits in 90 days and no check tells us about any of them. Pay it
+for programs whose behaviour we are diverging on purpose, not to avoid writing
+a patch.
+
+**Do not vendor the engine tree.** 13,169 files changed in 90 days is the merge
+this would sign up for, and it buys nothing the three shapes above do not.
+
+**A patch may also make the engine speak.** Two of the ones below add nothing to
+what the game does and only make an existing failure audible — `GF_ASSERT` and
+`Heap_Alloc`'s `AllocFail` are both written to act only when the DS comm stack is
+initialised, so on a host every failed assertion and every exhausted heap in
+803k lines was being discarded. That is the cheapest patch there is and the one
+with the best return: it found a crowd ceiling nobody had written down.
+
 ## Layout
 
 ```
@@ -33,8 +80,58 @@ mmo/mods/platrevamp/
 ```
 
 `src/` holds the fusion glue: the net pump on the comms hook, connection state
-drawn in the guest frame, boot-into-session. `patches/` holds the authority
-inversions as they land, phase by phase.
+drawn in the guest frame, boot-into-session, and the overworld's crowd
+capacities. `patches/` holds the authority inversions as they land, phase by
+phase.
+
+## What is patched today, and why each one is a patch
+
+Every one of these is the same shape — a declaration and a call into `src/`,
+nothing more — because that is the only shape whose failure is loud (above).
+
+| file | the call | what it moves |
+|---|---|---|
+| `src/main.c` | `platrevamp_mod_frame()` | the per-frame client pump, beside the engine's own comms update |
+| `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()` | who decides a wild encounter |
+| `src/field_map_change.c` | `platrevamp_map_object_capacity()` | how many people one map may hold |
+| `src/overlay005/fieldmap.c` | `platrevamp_texture_slot_capacity()`, `platrevamp_overworld_anim_capacity()`, `platrevamp_heap_size()` | how many appearances, how many animating objects, and how big the field's own heap is |
+| `src/field_system.c` | `platrevamp_heap_size()`, `platrevamp_field_heap_destroyed()` | the other two field heaps, and the moment their heap ceases |
+| `src/system.c` | `platrevamp_heap_resize_templates()` | how much of the main arena the game's screens may have |
+| `src/map_object.c` | `platrevamp_map_object_deleting()` | a remote player's avatar, freed with the object it belongs to |
+| `src/resource_collection.c` | `platrevamp_texture_pool_full()` | a trap where the texture allocator's NULL was written through |
+| `src/error_handling.c` | `platrevamp_engine_assert_failed()` | the engine's own assertions, which this port was discarding |
+| `src/heap.c` | `platrevamp_engine_heap_full()` | the same silence one level down, in `AllocFail` |
+| `src/trainer_info.c` | `platrevamp_trainer_name_set()`, `..._set_from_string()`, `..._copied()`, `..._new_string()` | how wide a trainer name may be, and a copy into an 8-slot field that had no bound |
+| `src/font_manager.c` | `platrevamp_glyph_index()` | which glyph stands in for a code point the ROM font cannot draw, and whether anyone is told |
+| `src/font.c` | `Font_HasManager()` | whether a font can be drawn from at all, for a caller that is not part of a screen |
+
+`src/resource_collection.c`, `src/error_handling.c` and `src/heap.c` are worth
+the patch on their own terms: `ErrorHandling_AssertFail` and `AllocFail` are both
+written to speak only when the DS comm stack is initialised, which on a host it
+never is, so **every** failed `GF_ASSERT` and every exhausted heap in an
+803k-line engine was returning in silence. Making those two loud is what found
+the overworld animation-manager ceiling.
+
+`src/trainer_info.c`, `src/font_manager.c` and `src/font.c` are the text ones.
+`TRAINER_NAME_LEN` is 7 and the field is `charcode_t name[8]` inside a save block
+whose sections are fixed size, so the constant cannot move; what moves is which
+of the engine's two name accessors is authoritative. The fixed field keeps its
+seven glyphs and every screen, comparison and save write behaves as before, while
+`TrainerInfo_NameNewString` — whose type is the engine's own heap-allocated
+`String` — carries the whole name. `TrainerInfo_SetName`'s `CharCode_Copy` ran to
+`CHAR_EOS` with no bound into that eight-slot array, which is fine for a naming
+screen that caps at seven and is a buffer overrun for the first name that comes
+off a wire. `FontManager_TryLoadGlyph` is the other half: it substituted '?' in
+silence for anything past the font's 509 glyphs, and underflowed to glyph index
+0xFFFF for charcode 0. `mmo/tests/name_test.sh` is the check for both.
+
+`src/map_object.c` is the odd one out in that it moves no policy: it gives a
+remote player's `PlayerAvatar` an owner. The avatar is a separate 192-byte
+allocation from the map object it drives, out of a heap that outlives the map, so
+dropping the pointer on a map change lost it for good — 2304 bytes per map change
+with twelve players on screen. `MapObject_Delete` is the one point every deletion
+path reaches, because an ordinary map change *prunes* the object table rather than
+rebuilding it. `mmo/tests/heap_test.sh` is the check.
 
 ## What you must supply
 
@@ -74,6 +171,14 @@ ROM image at <path>` / `(build it: ninja -C build/rom; or set PC_ROM)`.
 `mmo/build/fused/` — step 2 resolves to `mmo/build/rom/`, which does not exist —
 so only an explicit path or a working directory holding `build/rom/` finds it.
 That is why the run example below passes `--rom` outright.
+
+**A release is laid out so step 2 is the one that answers.** `mmo/package.sh`
+(also `make -C mmo package`) copies the game, the window, the front door and the
+netcode into one directory with the game at `bin/pokeplatinum` and an empty
+`rom/` beside it — which is exactly the path step 2 resolves — so a player drops
+their ROM in `rom/`, runs `./platrevamp`, and nothing has to be named. The launcher
+looks in the same place for the same reason. The release carries no game data and
+the packaging refuses to build one that does.
 
 The **save file** is optional and auto-created: `$PC_SAVE` names it, defaulting
 to `<rom>.sav` beside the ROM, with a rolling `.sav.bak`; `PC_SAVE=none` runs
@@ -125,44 +230,88 @@ nothing says the base changed rather than the client.
 
 So the commit the fused build is *known* to build against is recorded in
 `mmo/ENGINE_COMMIT` (the sha on its last line; the rest is comment). `make -C
-mmo enginecheck` compares `$ENGINE_DIR`'s `git HEAD` to that pin and, on a
-mismatch, prints a loud banner naming both commits and what to do. `make -C mmo
+mmo enginecheck` compares `$ENGINE_DIR`'s `git HEAD` to that pin. `make -C mmo
 fused` runs that check first, so the drift is the first thing you read, ahead of
 any error the changed engine then produces.
 
-**The check is a warning, never a gate.** The engine is expected to move — most
-moves don't break the fused build — and blocking on every one would make `make
-fused` unusable while the base is under active development. The banner is
-context for when a build *does* break; it never stops a build that would
-otherwise succeed. (It also SKIPs cleanly if the engine has no reachable git
-`HEAD`, and compares committed `HEAD` only — the engine's uncommitted
-working-tree changes are not captured.)
+**A sha on its own turned out to be a poor question, and this is the measurement
+that showed it.** The bump on 2026-08-15 crossed **43 engine commits touching
+6,080 files**, of which **three** touched anything this build depends on:
+`src/field_map_change.c` and `src/overlay005/field_control.c` (a sound-effect
+constant renamed to `SEQ_SE_*_sseq`), and `include/constants/heap.h`
+(`HEAP_ID_55` given the name `HEAP_ID_POFFIN_BERRY_SELECTION`, values unmoved).
+A banner that fires on the sha is a banner nobody can act on, so after a while
+nobody reads it — and the same banner is then there when the drift *does* matter.
 
-**Bumping the pin — what gets re-measured, re-patched, and who decides.** When
-the engine has moved and you want this client to adopt the newer base:
+`mmo/ENGINE_SURFACE` is the half that can be acted on: every engine path this
+build depends on by **content**, with the hash it had when the pin was last
+verified. `make -C mmo pincheck` re-computes them. A file we patch is hashed as
+what the compile hands our patch — after `strip_asm.py` and the engine's own
+`pc/patches` diff (`tools/engine_pipeline.sh`, the one copy of that pipeline);
+everything else is hashed as its bytes. `enginecheck` now leads with that answer:
+a drift whose surface is clean gets one line, and a drift that reached a file we
+patch or a header we include gets the banner.
 
-1. **Re-measure the build.** `make -C mmo fused` must link *and* boot against the
-   new commit — the guard verifies neither, only that a pin exists, so this is
-   the real check. Boot far enough to draw (the `--frames N --dump-frames DIR`
-   oracle, no display needed) rather than trusting a clean link alone.
-2. **Re-check the patches.** Every `patches/<path>.patch` here stacks onto an
-   engine source by line context; an engine edit to a patched file can make a
-   hunk apply to the wrong place or fail outright. If a patched file moved,
-   confirm the patch still lands where the authority cut intends. (Today there
-   are no authority patches yet — the first lands in Phase 4 — so this step is a
-   no-op until one exists, but it is why the pin matters more as the client
-   grows.)
-3. **Re-measure the ceilings the engine set.** Anything the client caps itself
-   against because the engine does — the comm-player and texture-slot limits, the
-   name lengths, the save-block layout, the `main.c` pump hook — was read out of
-   engine sources at a point in time. A bump that touches those files is a
-   prompt to re-read them, not to assume.
-4. **Update `mmo/ENGINE_COMMIT`** to the new sha once the above holds.
+**This is not the same question as `patchcheck`,** which asks whether our hunks
+still land on exact context and fails when they do not. `pincheck` asks whether
+anything we depend on changed *at all*, including well away from a hunk — an
+early return added above our hook, a heap id renumbered. Those keep every hunk
+exact and can still change what the client does.
 
-**Who decides:** whoever bumps it, on the evidence of step 1 — a bump is adopting
-a base that demonstrably still builds and boots, not a routine sync. A commit
-that fails step 1 is not pinned; the client stays on the last good one and the
+**Neither check is a gate on an ordinary build,** and `pincheck` is deliberately
+not in `make test`. The engine is expected to move; blocking every unrelated run
+the moment a stranger's editor touched one of our headers is exactly the
+wallpaper this was built to end. They gate a *bump*. (`enginecheck` also SKIPs
+cleanly if the engine has no reachable git `HEAD`, and compares committed `HEAD`
+only — the engine's uncommitted working-tree changes are `enginewip`'s job.)
+
+### When the pin moves
+
+**Following upstream is deliberate and evidence-driven; there is no schedule and
+no commit-count trigger.** The pin moves when one of these is true, and not
+otherwise:
+
+* a run needs something upstream — a fix, a symbol, an interface the client is
+  about to build on;
+* `pincheck` names a surface change that is *not* benign, so the client is
+  running against a base it can no longer reason about;
+* the surface is clean and a run has the budget: adopting a base that costs
+  nothing to adopt is how the next bump stays small.
+
+Rejected: tracking `HEAD` every run (the pin stops meaning "verified" and every
+run pays a fused rebuild for churn that never reaches us), and never bumping (the
+drift banner becomes wallpaper, and the eventual bump is a diff nobody can read —
+which is where this project was at 43 commits).
+
+### What a bump has to prove
+
+1. **`make -C mmo pincheck`, and read the diff of every path it names.** Not the
+   6,080-file diff — the two or three that reached this build. `git -C $ENGINE_DIR
+   log --oneline <pin>..HEAD -- <path>` is printed for each.
+2. **`make -C mmo patchcheck`** — every hunk still on exact context. Fatal, and
+   the one that catches a patch landing in the wrong place with the build silent.
+3. **`make -C mmo fused` builds, and the five fused checks in `make test` boot
+   it** — `crowd`, `heap`, `name`, `label`, `ceiling`. A clean link is not a boot.
+4. **`make -C mmo abicheck`** — the flags the client compiles `-m32` with are
+   still the flags the engine compiles with.
+5. **Re-read the ceilings a moved file sets.** Anything the client caps itself
+   against because the engine does — pool capacities, name lengths, the `main.c`
+   pump hook — was read out of engine sources at a point in time. A bump that
+   touched those files is a prompt to re-read them, not to assume.
+6. **Replace the sha in `mmo/ENGINE_COMMIT`, then run
+   `mmo/tools/engine_surface.sh --update`, and commit the two together.**
+   `pincheck` fails on a manifest written for a different sha, so half a bump
+   cannot pass unnoticed — which is the likeliest way this goes wrong.
+
+**Who decides:** whoever bumps it, on the evidence of steps 1–4. A commit that
+fails any of them is not pinned; the client stays on the last good one and the
 break is investigated first.
+
+**What the manifest cannot cover.** `generated/movement_actions.h` is included by
+a mod source and is built into `$ENGINE_DIR/build/pc/geninclude` from `res/` —
+there is no committed path to hash, so `pincheck` reports it as unresolved every
+run rather than pretending. If a mod source starts including another generated
+header, expect the same line.
 
 ## How the engine reaches a mod that is not in its tree
 
@@ -261,13 +410,22 @@ The field-object subsystem is built once per map, in
   (`MapObjectMan_New(fieldSystem, 64, 5)`, `field_map_change.c`), matching the
   object cap.
 
-**So the binder is the 32 texture slots, effectively `32 − preloadCount − 3`.**
-Distinct-*looking* players are the cost: thirty players sharing one skin need one
-texture slot and fit easily; thirty players with thirty distinct skins, mounts or
-outfits overrun the budget on a busy map. Textures must be shared across
-identical-looking players, and the count of distinct on-screen appearances capped
-under the free budget, on the client side before the field-object system is asked
-to load them.
+**The texture slots are not the binder, and this section said they were.**
+That was read out of the source and never put on a map. Measured — synthetic
+crowds spawned through the real glue on real maps, 6.7.2 — a crowd costs the
+texture pool *nothing*: it is keyed by graphics id (`ov5_021ED334` returns early
+when the id is resident) and every remote player wears one of the engine's two
+trainer models, so a crowd of sixty costs two slots. The paragraph above is still
+right about *distinct appearances*, which is a cosmetics question (15.5) and not
+a crowd question.
+
+**Two pools do bind, and one of them was not on this list at all.** The map
+object table (64) is shared with the map's own NPCs, and the busiest map in the
+game authors 51 of them. The **80 overworld animation managers**
+(`FieldEffectManager_InitAnimManagerList`, `fieldmap.c:806`) are one per
+*animating* object, shared with field effects — nobody had written that down, and
+it was found by making the engine's assertions loud and walking maps with a crowd
+of 32 on them.
 
 **Overrunning it is not graceful.** When every slot is taken,
 `TextureResourceManager_AllocTexture` returns `NULL` (`src/resource_collection.c`)
@@ -282,12 +440,33 @@ client must not hand the engine more distinct appearances than the free budget,
 and the presence code that spawns remote players needs its own loud cap-and-cull
 in front of the field-object loader before it can safely oversubscribe.
 
-Raising the ceiling in the engine is not the lever available here. The `32` is a
-single constructor argument, but it draws on finite 3D texture VRAM; bumping the
-slot count without more VRAM just moves the wall to the silent byte-pool failure,
-and the engine tree is read-only to this client in any case. The lever is the
-client-side cap plus texture sharing across look-alike players — which is also
-what keeps a crowded city cheap.
+**Raising the ceiling is a lever now, and the field heaps no longer hold it
+down.** The three capacities are constructor arguments and this build owns them
+(`src/platrevamp_crowd.c`): the object table is **80** and the animation list
+**88**. Both had to move together: 88 objects with the animation list left at 80
+killed the busiest maps, and 108 animation managers with the table left at 64 let
+a crowd push the map's own NPCs out of it.
+
+These pools are carved from `HEAP_ID_FIELD1` and `HEAP_ID_FIELD2`, at 236 and 232
+bytes an entry, and the heaps are `src/platrevamp_heap.c`'s now. Two things that
+were written down about them were wrong: the field's FIELD1 is **0xC4000** from
+`sMapLoadMode[]`, not the 0x20000 of `HEAP_SIZE_FIELD1` (which only
+`clear_game.c` uses), and its free space on a settled map is **69–209 KB** across
+nine outdoor maps, not 7 KB — what a raise runs into is the map load's transient
+peak, not the steady state. FIELD1 is **+0x14000** and FIELD2 **+0x4000** here,
+out of a **+0x1A000** APPLICATION taken from the main arena's unused tail so that
+nothing already allocated loses room. At those sizes 160 objects with 200
+animation managers load every probe map, where before the raise the second map
+aborted on an exhausted heap. **The twelve below is therefore no longer a heap
+number**; what it costs the map's own objects is measured, and re-deriving it is
+its own sweep.
+
+**Twelve remote players walk a map with nothing running out; sixteen start
+costing the map its own objects.** Twelve is what this client caps at
+(`PLATREVAMP_ENTITY_NETID_CEIL`), and the client culls before the engine can run
+short: a spawn is refused when the object table has fewer than four slots free,
+in `platrevamp_boot.c`, named on the way out. `tests/crowd_test.sh` is the check,
+and `tests/heap_test.sh` is the one for the memory they are drawn from.
 
 ## The engine already has a presence system — half of it is the client's
 
@@ -359,3 +538,9 @@ over the engine's live avatar API, feeds it from server packets, leaves its
 host-authority half and the whole DS comm/radio subsystem dark, and keeps its own
 `platrevamp_*` shim as the only bridge — the reconciliation *design* is inherited,
 its wireless-bound *code* is not.
+
+`src/font.c` is the smallest patch in the table and the one whose absence is the
+sharpest: `Font_TryLoadGlyph` reads `sFontWork->fontManagers[font]` with no
+guard, `sFontWork` is static, and a nameplate drawn over the world is by
+definition not part of a screen that loaded a font. There is no other way to
+ask.

@@ -115,8 +115,25 @@ each of them to be listed here explicitly rather than silently unclassified.
 - exempt: tests/save_policy_test.c — the save-block policy table
 - exempt: tests/selftest_test.c — drives the in-binary KATs already classified above
 - exempt: tests/view_channel_test.c — the local frame-channel page, no wire bytes; its oracle is a native compile of the game's own header (`make viewcheck`)
+- exempt: tests/view_geom_test.c — the window's own geometry, no wire bytes; its oracle is the base engine viewer's selftest of the same properties
+- exempt: tests/text_channel_test.c — the local typing page, no wire bytes; its oracle is the Unicode standard's own UTF-8 boundary and malformed-sequence values
+- exempt: tests/status_channel_test.c — the local session-state page, no wire bytes; its oracle is `client.h`'s own status enum, which the page repeats and this compiles beside it
+- exempt: tests/launcher_test.c — the front door's settings and launch plan, no wire bytes; its oracle is the two programs' own argument parsers (`viewer.c`'s options and the port's PLATREVAMP_* environment)
 - exempt: tests/realbin_test.sh — drives the shipped binary over the trace asset
 - exempt: tests/ci_test.sh — checks the CI gate's own consistency
 - exempt: tests/provenance_test.sh — this checker
+- exempt: tests/package_test.sh — what a release contains, over stub binaries; no wire bytes, and its oracle is the game's and the launcher's own path lookups
+- exempt: tests/view_drive.c — the other end of the window: a synthetic frame page and a headless player, no wire bytes; its oracle is the picture the real window composes and the page the game's own publisher writes
+- exempt: tests/crowd_test.sh — drives the fused engine+client build over the port's own save lab; no wire bytes, and its oracles are the engine's own pool capacities and the exit status of a run that overruns one
+- exempt: tests/heap_test.sh — drives the fused engine+client build over the port's own save lab; no wire bytes, and its oracle is the engine's own free-space accounting read back across three map changes
+- exempt: tests/name_test.sh — drives the fused engine+client build over the port's own save lab; no wire bytes, and its oracles are the engine's own two name accessors read back after a name is seated, and the glyph count the port's own font manager reports
+- exempt: tests/label_test.sh — drives the fused engine+client build over the port's own save lab; no wire bytes, and its oracle is the port's per-frame polygon dump, i.e. the screen-space vertices the rasterizer drew the avatar's billboard with
+- exempt: tests/ceiling_test.sh — drives the fused engine+client build over the port's own save lab; no wire bytes, and its oracles are the size each field heap was created at as reported from inside the engine's own Heap_Create site, the engine's own MapObjectMan_GetMaxObjects read back over the table it built, and the exit status of a run whose field heap cannot pay for a map load
+- exempt: tests/charmap_test.sh — re-derives the generated charcode table from the engine's own tools/msgenc/charmap.txt; no wire bytes, and the character map IS the oracle
+- exempt: tests/viewer_test.sh — drives the built window and launcher with no display; no wire bytes, and its oracles are the two programs' own exit statuses and the pixels they produced
+- exempt: tests/pincheck_test.sh — mints an engine-surface manifest from the engine checkout into a temp file and breaks it seven ways; no wire bytes, and its oracle is the engine's own file contents, hashed a second way (raw sha256) to prove the manifest hashes the post-pipeline bytes rather than the raw ones
+- exempt: tests/limits_test.sh — compares ENGINE_LIMITS.md with the mod sources it describes; no wire bytes, and the oracle is the code's own #defines read back out of the tree
+- exempt: tests/world_test.sh — surveys the platinum field data and the pret map data and compares WORLD.md with both; no wire bytes, and its oracles are the engine's own terrain-plane constants read out of include/constants/field/map.h and the two decomps' own data, cross-checked against itself (every chunk header accounting for its file, every warp resolving to a slot that exists, every event inside its matrix)
 - exempt: src/mock_keys.gen.h — a generated test keypair, not a protocol claim
 - exempt: src/idmap_items.gen.h — the generated table classified at tests/idmap_test.c
+- exempt: src/charcode_glyphs.gen.h — generated from the engine's own tools/msgenc/charmap.txt and re-derived by tests/charmap_test.sh; the character map is the oracle, not a capture

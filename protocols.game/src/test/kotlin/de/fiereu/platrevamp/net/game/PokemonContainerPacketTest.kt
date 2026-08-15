@@ -149,8 +149,7 @@ class PokemonContainerPacketTest :
       // the PC said "party" there until the codec wrote what it was given.
       test("a record names the container it is in") {
         val stored =
-            testMon(0x000000000003C000L, dex = 25, slot = 3)
-                .copy(container = PokemonContainer.PC)
+            testMon(0x000000000003C000L, dex = 25, slot = 3).copy(container = PokemonContainer.PC)
         val packet =
             PokemonContainerPacket(
                 container = PokemonContainer.PC,
@@ -180,8 +179,9 @@ class PokemonContainerPacketTest :
                 pokemon = listOf(twoMoves),
             )
 
-        val decoded = PokemonContainerPacketCodec.decodeBytes(
-            PokemonContainerPacketCodec.encodeToBytes(packet))
+        val decoded =
+            PokemonContainerPacketCodec.decodeBytes(
+                PokemonContainerPacketCodec.encodeToBytes(packet))
 
         val mon = decoded.pokemon.single()
         mon.moves.map { it.id } shouldBe listOf<Short>(33, 45, 0, 0)

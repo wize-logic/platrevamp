@@ -27,14 +27,13 @@ private val BreedingPartyEntityIds: Codec<List<Long>> =
     }
 
 /**
- * Commits the pairing a [BreedingForecastPacket] described. The parent list has no
- * count in front of it — the game client's breeding screen has exactly two parent
- * tiles and writes both straight out, which is why the codec above takes the count
- * from what is left after the trailing two bytes.
+ * Commits the pairing a [BreedingForecastPacket] described. The parent list has no count in front
+ * of it — the game client's breeding screen has exactly two parent tiles and writes both straight
+ * out, which is why the codec above takes the count from what is left after the trailing two bytes.
  *
- * [genderChoice] is the same -1/0/1 the gender buttons send. [itemKey] is a byte
- * taken off the breeding item the player selected, or -1 when none was; nothing
- * establishes what it keys, so it is carried as sent.
+ * [genderChoice] is the same -1/0/1 the gender buttons send. [itemKey] is a byte taken off the
+ * breeding item the player selected, or -1 when none was; nothing establishes what it keys, so it
+ * is carried as sent.
  */
 data class SubmitBreedingPartyPacket(
     val sessionId: Byte,

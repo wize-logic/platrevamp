@@ -1,0 +1,23 @@
+--- a/src/field_map_change.c
++++ b/src/field_map_change.c
+@@ -340,7 +340,9 @@
+ 
+ static void FieldMapChange_CreateObjects(FieldSystem *fieldSystem)
+ {
+-    fieldSystem->mapObjMan = MapObjectMan_New(fieldSystem, 64, 5);
++    /* How many people one map may hold; 64 was a cartridge's number. */
++    extern int platrevamp_map_object_capacity(void);
++    fieldSystem->mapObjMan = MapObjectMan_New(fieldSystem, platrevamp_map_object_capacity(), 5);
+ 
+     int gender = TrainerInfo_Gender(SaveData_GetTrainerInfo(fieldSystem->saveData));
+     FieldOverworldState *fieldState = SaveData_GetFieldOverworldState(fieldSystem->saveData);
+@@ -361,7 +363,8 @@
+ 
+ static void FieldMapChange_LoadObjects(FieldSystem *fieldSystem)
+ {
+-    fieldSystem->mapObjMan = MapObjectMan_New(fieldSystem, 64, 5);
++    extern int platrevamp_map_object_capacity(void);
++    fieldSystem->mapObjMan = MapObjectMan_New(fieldSystem, platrevamp_map_object_capacity(), 5);
+     FieldSystem_LoadObjects(fieldSystem);
+ 
+     FieldOverworldState *fieldState = SaveData_GetFieldOverworldState(fieldSystem->saveData);

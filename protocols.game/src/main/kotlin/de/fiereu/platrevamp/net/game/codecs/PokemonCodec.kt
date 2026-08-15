@@ -97,7 +97,8 @@ object PokemonCodec : PacketCodec<Pokemon>() {
     field(U8) { 2 }
     field(S32LE) { -1 }
     field(U8) { 3 }
-    // The alternate forme; the client pairs it with the dex id to pick a sprite, and reads it on its
+    // The alternate forme; the client pairs it with the dex id to pick a sprite, and reads it on
+    // its
     // own for Shaymin. Not modelled, so every monster goes out in its ordinary forme.
     field(U8) { 0 }
     val ivBits = field(S32LE) { it.iVs.compress() }

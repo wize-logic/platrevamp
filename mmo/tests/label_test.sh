@@ -1,0 +1,227 @@
+#!/bin/sh
+# label_test.sh — a name drawn over a player standing in the world, checked
+# against the picture the rasterizer actually drew.
+#
+# A nameplate is the one thing in this client whose correctness is a pixel
+# coordinate, and "it looked right in a screenshot" is not a check. The port
+# dumps its polygon list per frame after the viewport transform (PC_DUMP_POLYS),
+# which is the same list the software rasterizer draws from — so where the
+# engine put the avatar's billboard is a number, and where we projected its world
+# position is another number, and the two are comparable without a person.
+#
+# What it checks:
+#
+#   1. THE PROJECTION AGREES WITH THE PICTURE. Boot twice at the same frame, once
+#      with a remote avatar and once without, and diff the two polygon lists. The
+#      avatar adds exactly one large axis-aligned quad — its billboard — and its
+#      bottom centre is where a nameplate's anchor belongs. With the label's lift
+#      turned off, the projection must answer that same pixel. This is what says
+#      NNS_G3dWorldPosToScrPos is reading the transform the frame was drawn with,
+#      including that the field's own projection-matrix bias around the billboard
+#      pass (fieldmap.c:704) moves depth and not position.
+#
+#   2. THE LABEL IS PAINTED, AND ITS ANCHOR IS ON SCREEN. The default lift must
+#      put the anchor above the avatar's head rather than off the top of the
+#      screen, and the label must actually reach the surface.
+#
+#   3. THE GLYPHS ARE THE ROM FONT'S, FOR A NAME THAT IS NOT ASCII. A label is
+#      drawn from engine charcodes through the engine's own font, so a name with
+#      accents must draw with no substituted glyph at all — PLATREVAMP_FONT=fatal
+#      stops the run on the first one, which is what makes that checkable.
+#
+# SKIPs when there is no fused build or no ROM to boot, which is every machine
+# that has not run `make fused`.
+#
+# Usage: label_test.sh <mmo-root> <build-dir> <engine-dir>
+set -eu
+
+ROOT=${1:?usage: label_test.sh <mmo-root> <build-dir> <engine-dir>}
+BUILD=${2:?usage: label_test.sh <mmo-root> <build-dir> <engine-dir>}
+ENGINE=${3:?usage: label_test.sh <mmo-root> <build-dir> <engine-dir>}
+
+FUSED="$BUILD/fused/pokeplatinum"
+ROM="${PC_ROM:-$ENGINE/build/rom/pokeplatinum.us.nds}"
+SETTLE="$ENGINE/pc/replays/lab-settle.txt"
+
+if [ ! -x "$FUSED" ]; then
+    echo "label: SKIP (no fused build: run \`make -C mmo fused\`)"
+    exit 0
+fi
+if [ ! -f "$ROM" ] || [ ! -f "$SETTLE" ]; then
+    echo "label: SKIP (no ROM or input script under $ENGINE)"
+    exit 0
+fi
+
+fail=0
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+ok()  { echo "  ok   $1"; }
+bad() { echo "  FAIL $1"; fail=1; }
+
+printf 'name SHORT\n' > "$tmp/min.lab"
+
+# The frame the comparison is made on. The lab mints its save at 1800 and the
+# run ends there, so the last frame the field is up for is 1799.
+FRAME=1799
+
+# A save per boot, never a shared one: a second boot onto an existing save
+# reaches the game by the continue path and leaves by a route that runs none of
+# the port's exit reports.
+boot() {
+    which=$1
+    shift
+    env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 "$@" \
+        PC_ROM="$ROM" PC_SAVE="$tmp/$which.sav" PC_LAB="$tmp/min.lab" \
+        PC_LAB_AT=1800 PC_FRAMES=1800 PC_PACE=0 PC_INPUT="$SETTLE" \
+        "$FUSED"
+}
+
+echo "a name drawn over a player standing in the world:"
+
+# --- 1. the projection against the rasterizer's own polygon list -------------
+
+rc=0
+boot alone PLATREVAMP_LABELS=0 \
+    PC_DUMP_POLYS="$FRAME-$FRAME" PC_DUMP_POLYS_FILE="$tmp/alone.polys" \
+    > "$tmp/alone.log" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+    bad "the game boots with nobody else on the map (exit $rc)"
+    tail -3 "$tmp/alone.log"
+    exit 1
+fi
+
+rc=0
+boot peer PLATREVAMP_FAKE_ENTITY=1 PLATREVAMP_FAKE_NAME=Wanderer \
+    PLATREVAMP_LABEL_REPORT=2 PLATREVAMP_LABEL_LIFT=0 \
+    PC_DUMP_POLYS="$FRAME-$FRAME" PC_DUMP_POLYS_FILE="$tmp/peer.polys" \
+    > "$tmp/peer.log" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+    bad "the game boots with a remote player on the map (exit $rc)"
+    tail -3 "$tmp/peer.log"
+    exit 1
+fi
+
+# The quad the avatar added, as the rasterizer drew it: the largest axis-aligned
+# rectangle in the peer's polygon list that is not in the empty map's.
+quad=$(python3 - "$tmp/alone.polys" "$tmp/peer.polys" <<'PY'
+import re, sys
+
+def rects(path):
+    out = []
+    for line in open(path):
+        if not line.startswith('   '):
+            continue
+        vs = [t for t in line.split() if re.fullmatch(r'-?\d+,-?\d+', t)]
+        if len(vs) != 4:
+            continue
+        pts = [tuple(map(int, v.split(','))) for v in vs]
+        xs = sorted(set(p[0] for p in pts))
+        ys = sorted(set(p[1] for p in pts))
+        if len(xs) == 2 and len(ys) == 2:
+            out.append((xs[0], xs[1], ys[0], ys[1]))
+    return out
+
+alone = set(rects(sys.argv[1]))
+extra = [r for r in rects(sys.argv[2]) if r not in alone]
+if not extra:
+    sys.exit(0)
+x0, x1, y0, y1 = max(extra, key=lambda r: (r[1] - r[0]) * (r[3] - r[2]))
+print(x0, x1, y0, y1, (x0 + x1) // 2, y1)
+PY
+)
+
+if [ -z "$quad" ]; then
+    bad "the remote avatar puts a quad on screen the empty map does not"
+else
+    set -- $quad
+    qw=$(( $2 - $1 ))
+    qh=$(( $4 - $3 ))
+    cx=$5
+    cy=$6
+    if [ "$qw" -ne 32 ]; then
+        bad "the added quad is an overworld sprite cell (32 wide, got $qw)"
+    else
+        ok "the avatar the client spawned is a ${qw}x${qh} billboard at ($cx,$cy)"
+    fi
+
+    # The projection, with the label's lift off, so the reported point is the
+    # sprite's own world position and nothing else.
+    proj=$(grep "frame $FRAME label slot 0" "$tmp/peer.log" | tail -1 \
+           | sed 's/.*screen (\([0-9-]*\),\([0-9-]*\)).*/\1 \2/')
+    if [ -z "$proj" ]; then
+        bad "the label path projected the avatar on frame $FRAME"
+    else
+        set -- $proj
+        dx=$(( $1 - cx )); [ "$dx" -lt 0 ] && dx=$(( -dx ))
+        dy=$(( $2 - cy )); [ "$dy" -lt 0 ] && dy=$(( -dy ))
+        if [ "$dx" -le 2 ] && [ "$dy" -le 2 ]; then
+            ok "the projected anchor ($1,$2) is where the avatar was drawn (off by $dx,$dy)"
+        else
+            bad "the projected anchor ($1,$2) is where the avatar was drawn (off by $dx,$dy)"
+        fi
+    fi
+fi
+
+# --- 2. the label is painted, above the head, on screen ---------------------
+
+rc=0
+boot lift PLATREVAMP_FAKE_ENTITY=1 PLATREVAMP_FAKE_NAME=Wanderer \
+    PLATREVAMP_LABEL_REPORT=2 > "$tmp/lift.log" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+    bad "the game boots with the label at its own lift (exit $rc)"
+    tail -3 "$tmp/lift.log"
+    exit 1
+fi
+
+lifted=$(grep "frame $FRAME label slot 0" "$tmp/lift.log" | tail -1 \
+         | sed 's/.*screen (\([0-9-]*\),\([0-9-]*\)).*/\2/')
+if [ -n "$lifted" ] && [ -n "${cy:-}" ] && [ -n "${qh:-}" ]; then
+    clear=$(( cy - qh - lifted ))
+    if [ "$lifted" -ge 0 ] && [ "$clear" -ge 0 ] && [ "$clear" -le 12 ]; then
+        ok "the default lift puts the anchor $clear pixels above the avatar's head"
+    else
+        bad "the default lift puts the anchor above the avatar's head (y=$lifted, head=$(( cy - qh )))"
+    fi
+else
+    bad "the default lift puts the anchor above the avatar's head (no projection)"
+fi
+
+drawn=$(grep 'platrevamp: labels ' "$tmp/lift.log" | tail -1 \
+        | sed 's/platrevamp: labels \([0-9]*\) drawn.*/\1/')
+off=$(grep 'platrevamp: labels ' "$tmp/lift.log" | tail -1 \
+      | sed 's/.*drawn, \([0-9]*\) projected.*/\1/')
+if [ "${drawn:-0}" -gt 0 ] && [ "${off:-1}" -eq 0 ]; then
+    ok "the label reached the frame $drawn times, never off screen"
+else
+    bad "the label reached the frame (drawn ${drawn:-none}, off screen ${off:-none})"
+fi
+
+# --- 3. an accented name, through the engine's own font ---------------------
+
+# Sixteen glyphs, eleven of them outside ASCII — the same name the trainer-name
+# check uses, so a label and a save field are held to one standard.
+rc=0
+boot wide PLATREVAMP_FAKE_ENTITY=1 PLATREVAMP_FAKE_NAME='Ünïcödé Wandérer' \
+    PLATREVAMP_LABEL_REPORT=1 PLATREVAMP_FONT_REPORT=1 PLATREVAMP_FONT=fatal \
+    > "$tmp/wide.log" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+    bad "an accented name draws with no substituted glyph (exit $rc)"
+    tail -3 "$tmp/wide.log"
+else
+    subs=$(grep 'platrevamp: font .* glyphs drawn' "$tmp/wide.log" | tail -1 \
+           | sed 's/.*drawn, \([0-9]*\) substitution.*/\1/')
+    wdrawn=$(grep 'platrevamp: labels ' "$tmp/wide.log" | tail -1 \
+             | sed 's/platrevamp: labels \([0-9]*\) drawn.*/\1/')
+    if [ "${subs:-1}" -eq 0 ] && [ "${wdrawn:-0}" -gt 0 ]; then
+        ok "an accented name draws over a player with no substituted glyph"
+    else
+        bad "an accented name draws over a player with no substituted glyph (${subs:-?} substituted, ${wdrawn:-0} labels)"
+    fi
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo "label: FAILED"
+    exit 1
+fi
+echo "label: all checks passed"

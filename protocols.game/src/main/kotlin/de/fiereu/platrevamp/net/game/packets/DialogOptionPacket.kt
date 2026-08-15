@@ -10,13 +10,12 @@ import de.fiereu.bytecodec.U16LE
  * Sent when the player picks a target for an item chosen from the bag outside battle -- the party
  * member the item is being used on.
  *
- * Decoded from a capture of "use a Potion on the starter":
- * `26 | 9913 | 00c00a0fef290120 | 01 00 ff 00` -- item 0x1399 (5017, POTION) and the target's
- * stored monster id, fourteen body bytes in all.
+ * Decoded from a capture of "use a Potion on the starter": `26 | 9913 | 00c00a0fef290120 | 01 00 ff
+ * 00` -- item 0x1399 (5017, POTION) and the target's stored monster id, fourteen body bytes in all.
  *
  * The trailing word is not understood yet -- one sample, holding 0x00ff0001 -- so it is carried
- * verbatim rather than guessed at, which keeps the packet round-tripping byte-for-byte until
- * more samples (other item kinds, other targets) say what it means.
+ * verbatim rather than guessed at, which keeps the packet round-tripping byte-for-byte until more
+ * samples (other item kinds, other targets) say what it means.
  */
 data class DialogOptionPacket(
     val itemId: Int,

@@ -20,6 +20,9 @@
 #include <stddef.h>
 
 #include "mmo.h"
+/* For PLATREVAMP_ENTITY_NAME_MAX: the render events below carry a peer's name at
+ * the width the model holds it, rather than repeating the number here. */
+#include "entity.h"
 
 /* Coarse session status, ordered by progress and suitable to show on screen. */
 typedef enum {
@@ -184,6 +187,11 @@ typedef struct {
         int gender;    /* which trainer model to build the avatar from, as the
                         * spawn packet gave it: 0 male, 1 female */
         int version;   /* dp-sprite selector; no packet carries one yet */
+        /* The peer's display name as the spawn packet carried it, Latin-1 and
+         * NUL-terminated (see platrevamp_entity_appearance). It rides the slot's
+         * appearance, so every ENTITY_* event for a live slot carries it, not
+         * only the spawn; empty when the packet carried no name. */
+        char name[PLATREVAMP_ENTITY_NAME_MAX];
     } entity;                         /* valid for PLATREVAMP_EV_ENTITY_* */
     struct {
         int region;    /* server region id */

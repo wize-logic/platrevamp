@@ -1,0 +1,540 @@
+/*
+ * launcher_test.c — the front door's arithmetic, without a front door.
+ *
+ * The launcher's whole job is to turn remembered settings into two command
+ * lines, and every flag it emits is one the receiving program documents. That
+ * is exactly the kind of claim a screen cannot check: a wrong flag opens a
+ * window that looks fine and is scaled wrong, and a dropped PLATREVAMP_USER starts
+ * a session as the wrong account with no error anywhere. So the plan is built
+ * here and read as data.
+ *
+ * The oracles are the two programs' own argument parsers: `--filter scale2x`
+ * below a render scale of 2 is refused by viewer.c with exit 2, and the port
+ * reads its session out of PLATREVAMP_SERVER / _USER / _PASS in
+ * mods/platrevamp/src/platrevamp_boot.c. The checks that matter here are that the
+ * plan never composes what those two refuse, and never quietly drops what they
+ * need.
+ *
+ * SDL-free by construction, like view_geom_test.c, which is why the front
+ * door's core can be -m32 alongside the netcode while the window is native.
+ */
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "launch_plan.h"
+
+static int failures;
+
+#define CHECK(cond, msg)                                                        \
+    do {                                                                        \
+        if (cond) {                                                             \
+            printf("  ok   %s\n", msg);                                         \
+        } else {                                                                \
+            printf("  FAIL %s\n", msg);                                         \
+            failures++;                                                         \
+        }                                                                       \
+    } while (0)
+
+/* Whether `argv` holds `flag` followed by `value` (or just `flag`, if value is
+ * NULL) — the question every check below is really asking. */
+static int has_flag(char *const *argv, int argc, const char *flag,
+                    const char *value)
+{
+    int i;
+
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], flag) != 0)
+            continue;
+        if (value == NULL)
+            return 1;
+        return i + 1 < argc && strcmp(argv[i + 1], value) == 0;
+    }
+    return 0;
+}
+
+static const char *env_of(const mmo_launch_plan *p, const char *name)
+{
+    size_t n = strlen(name);
+    int i;
+
+    for (i = 0; i < p->envc; i++) {
+        if (strncmp(p->env[i], name, n) == 0 && p->env[i][n] == '=')
+            return p->env[i] + n + 1;
+    }
+    return NULL;
+}
+
+/* A settings block that passes mmo_launch_check: the ROM has to be a file that
+ * exists, so the suite names one it knows does — its own source. */
+static const char *readable_file(void)
+{
+    static const char *const candidates[] = {
+        MMO_REPO_ROOT "/mmo/tests/launcher_test.c",
+        MMO_REPO_ROOT "/mmo/Makefile",
+        "/dev/null",
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof candidates / sizeof candidates[0]; i++) {
+        if (access(candidates[i], R_OK) == 0)
+            return candidates[i];
+    }
+    return "/dev/null";
+}
+
+static void good_settings(mmo_launch_settings *s)
+{
+    mmo_launch_defaults(s);
+    snprintf(s->rom, sizeof s->rom, "%s", readable_file());
+    snprintf(s->server, sizeof s->server, "127.0.0.1:2106");
+    snprintf(s->user, sizeof s->user, "test");
+    snprintf(s->pass, sizeof s->pass, "test");
+}
+
+/* ------------------------------------------------------------------ */
+
+static void check_defaults(void)
+{
+    mmo_launch_settings s;
+
+    printf("the defaults are the window's own, so no config file and an empty one agree:\n");
+    mmo_launch_defaults(&s);
+    CHECK(s.scale == 2 && s.render_scale == 1, "scale 2 and render scale 1, as viewer.c starts");
+    CHECK(s.layout == MMO_LAYOUT_SMART, "the smart layout");
+    CHECK(s.filter == MMO_FILTER_NEAREST, "nearest filtering");
+    CHECK(s.audio == 1, "sound on");
+    CHECK(s.rom[0] == '\0' && s.server[0] == '\0' && s.save[0] == '\0',
+          "nothing is chosen for the player: no ROM, no server, no save");
+    CHECK(strcmp(mmo_launch_layout_name(MMO_LAYOUT_WIDE), "wide") == 0 &&
+          strcmp(mmo_launch_filter_name(MMO_FILTER_SCALE2X), "scale2x") == 0 &&
+          strcmp(mmo_launch_fit_name(MMO_FIT_STRETCH), "stretch") == 0,
+          "the choice names are the window's own spelling");
+    CHECK(mmo_launch_layout_name(MMO_LAYOUT_N) == NULL &&
+          mmo_launch_filter_name(-1) == NULL,
+          "an out-of-range choice has no name rather than a wrong one");
+}
+
+static void check_config(void)
+{
+    mmo_launch_settings a, b;
+    char text[4096];
+    char err[192];
+    int n;
+
+    printf("settings survive the file they are kept in:\n");
+    good_settings(&a);
+    snprintf(a.save, sizeof a.save, "/tmp/a save with spaces.sav");
+    snprintf(a.bind, sizeof a.bind, "a=Return,b=Left Shift");
+    a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
+    a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
+    a.fullscreen = 1; a.audio = 0; a.world = 1;
+    snprintf(a.audio_device, sizeof a.audio_device, "Speakers");
+
+    n = mmo_launch_format(&a, text, sizeof text);
+    CHECK(n > 0, "the settings format to something");
+    mmo_launch_defaults(&b);
+    CHECK(mmo_launch_parse(text, &b, err, sizeof err) == 0, "and parse back");
+    CHECK(memcmp(&a, &b, sizeof a) == 0, "byte for byte, every field round-trips");
+
+    mmo_launch_defaults(&b);
+    CHECK(mmo_launch_parse("# nothing but a comment\n\n   \n", &b, err, sizeof err) == 0,
+          "comments and blank lines are skipped");
+    CHECK(b.scale == 2, "and leave the defaults alone");
+
+    /* The whole reason the format refuses unknown keys: a typo that reads as a
+     * default is a setting the player believes they changed. */
+    CHECK(mmo_launch_parse("scal 3\n", &b, err, sizeof err) == -1,
+          "a misspelt key is refused rather than ignored");
+    CHECK(strstr(err, "scal") != NULL, "and the message names it");
+    CHECK(mmo_launch_parse("scale 99\n", &b, err, sizeof err) == -1,
+          "a scale out of range is refused");
+    CHECK(mmo_launch_parse("scale two\n", &b, err, sizeof err) == -1,
+          "so is one that is not a number");
+    CHECK(mmo_launch_parse("filter bilinear\n", &b, err, sizeof err) == -1,
+          "so is a filter the window does not have");
+    CHECK(mmo_launch_parse("layout wide", &b, err, sizeof err) == 0 &&
+          b.layout == MMO_LAYOUT_WIDE,
+          "a last line with no newline is still a setting");
+
+    mmo_launch_defaults(&b);
+    CHECK(mmo_launch_parse("save /a/b c/d.sav\n", &b, err, sizeof err) == 0 &&
+          strcmp(b.save, "/a/b c/d.sav") == 0,
+          "a value keeps its spaces: paths have them");
+    CHECK(mmo_launch_parse("save\n", &b, err, sizeof err) == 0 && b.save[0] == '\0',
+          "a key with no value clears it back to the port's own default");
+}
+
+static void check_config_file(void)
+{
+    mmo_launch_settings a, b;
+    char path[512];
+    char err[192];
+
+    printf("the settings file is written whole or not at all:\n");
+    snprintf(path, sizeof path, "/tmp/platrevamp-launcher-test-%ld.cfg", (long)getpid());
+    remove(path);
+
+    mmo_launch_defaults(&b);
+    CHECK(mmo_launch_load(path, &b, err, sizeof err) == 1,
+          "a first run reports there is no file yet rather than failing");
+
+    good_settings(&a);
+    a.scale = 5;
+    CHECK(mmo_launch_save(path, &a) == 0, "the settings are written");
+    mmo_launch_defaults(&b);
+    CHECK(mmo_launch_load(path, &b, err, sizeof err) == 0 && b.scale == 5 &&
+          strcmp(b.server, a.server) == 0,
+          "and read back from the file");
+    {
+        char tmp[600];
+        FILE *f;
+
+        snprintf(tmp, sizeof tmp, "%s.new", path);
+        f = fopen(tmp, "r");
+        CHECK(f == NULL, "no half-written temp file is left behind");
+        if (f != NULL) fclose(f);
+    }
+
+    {
+        FILE *f = fopen(path, "w");
+
+        if (f != NULL) {
+            fputs("colour purple\n", f);
+            fclose(f);
+        }
+        mmo_launch_defaults(&b);
+        CHECK(mmo_launch_load(path, &b, err, sizeof err) == -1,
+              "a corrupt file is refused, not half applied");
+    }
+    remove(path);
+}
+
+static void check_refusals(void)
+{
+    mmo_launch_settings s;
+    char err[192];
+
+    printf("what the front door refuses to launch, and says why:\n");
+    good_settings(&s);
+    CHECK(mmo_launch_check(&s, err, sizeof err) == 0, "a complete set of settings is fine");
+
+    good_settings(&s);
+    s.rom[0] = '\0';
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1 && strstr(err, "ROM") != NULL,
+          "no ROM: this build supplies none, and says so");
+
+    good_settings(&s);
+    snprintf(s.rom, sizeof s.rom, "/no/such/rom-%ld.nds", (long)getpid());
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1 && strstr(err, "cannot be read") != NULL,
+          "a ROM that is not there is caught before the fork, not after it");
+
+    good_settings(&s);
+    snprintf(s.server, sizeof s.server, "127.0.0.1:notaport");
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1, "a port that is not a number");
+    snprintf(s.server, sizeof s.server, "127.0.0.1:70000");
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1, "a port past 65535");
+    snprintf(s.server, sizeof s.server, ":2106");
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1, "a port with no host");
+    snprintf(s.server, sizeof s.server, "login.example.com");
+    CHECK(mmo_launch_check(&s, err, sizeof err) == 0,
+          "a bare host is fine -- the client's own default port applies");
+
+    good_settings(&s);
+    s.user[0] = '\0';
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
+          "a password with no account name");
+
+    good_settings(&s);
+    s.server[0] = '\0';
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
+          "an account with no server to log it in to");
+
+    good_settings(&s);
+    s.server[0] = '\0'; s.user[0] = '\0'; s.pass[0] = '\0'; s.world = 1;
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
+          "booting into the world with no server to host it");
+
+    /* viewer.c:1133 exits 2 on this pair. Catching it here is the difference
+     * between a message in the launcher and a window that never appears. */
+    good_settings(&s);
+    s.filter = MMO_FILTER_SCALE2X;
+    s.render_scale = 1;
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1 && strstr(err, "scale2x") != NULL,
+          "scale2x under render scale 2, which the window refuses on sight");
+    s.render_scale = 2;
+    CHECK(mmo_launch_check(&s, err, sizeof err) == 0, "and is fine at 2");
+}
+
+static void check_plan(void)
+{
+    mmo_launch_settings s;
+    mmo_launch_plan p;
+    char err[192];
+    const char *v;
+
+    printf("the launch plan is two command lines the two programs accept:\n");
+    good_settings(&s);
+    snprintf(s.save, sizeof s.save, "/tmp/live.sav");
+    s.scale = 3; s.render_scale = 2; s.layout = MMO_LAYOUT_WIDE;
+    s.filter = MMO_FILTER_LINEAR; s.fit = MMO_FIT_INTEGER;
+    s.fullscreen = 1; s.world = 1;
+    snprintf(s.bind, sizeof s.bind, "a=Return");
+
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-1", 0, &p, err, sizeof err) == 0,
+          "a plan is built");
+    CHECK(strcmp(p.chan, "chan-1") == 0, "the channel is the one asked for");
+    CHECK(p.port_argc == 1 && strcmp(p.port_argv[0], "/b/pokeplatinum") == 0 &&
+          p.port_argv[1] == NULL,
+          "the game takes no arguments at all -- it is all environment");
+
+    v = env_of(&p, "PC_VIEW");
+    CHECK(v != NULL && strcmp(v, "chan-1") == 0,
+          "PC_VIEW names the page, so both halves meet on one channel");
+    v = env_of(&p, "PC_ROM");
+    CHECK(v != NULL && strcmp(v, s.rom) == 0, "PC_ROM is the chosen ROM");
+    v = env_of(&p, "PC_SAVE");
+    CHECK(v != NULL && strcmp(v, "/tmp/live.sav") == 0, "PC_SAVE is the chosen save");
+    v = env_of(&p, "PLATREVAMP_SERVER");
+    CHECK(v != NULL && strcmp(v, "127.0.0.1:2106") == 0,
+          "PLATREVAMP_SERVER carries host and port together, as the port splits it");
+    v = env_of(&p, "PLATREVAMP_USER");
+    CHECK(v != NULL && strcmp(v, "test") == 0, "PLATREVAMP_USER is the account");
+    v = env_of(&p, "PLATREVAMP_PASS");
+    CHECK(v != NULL && strcmp(v, "test") == 0, "PLATREVAMP_PASS is its password");
+    CHECK(env_of(&p, "PLATREVAMP_BOOT_WORLD") != NULL, "PLATREVAMP_BOOT_WORLD when asked for");
+    CHECK(p.env[p.envc] == NULL, "the environment is NULL-terminated for exec");
+
+    CHECK(strcmp(p.view_argv[0], "/b/platrevamp-view") == 0 &&
+          strcmp(p.view_argv[1], "chan-1") == 0,
+          "the window is given the channel as its first argument");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--scale", "3"), "--scale");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--layout", "wide"), "--layout");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "2"), "--render-scale");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--filter", "linear"), "--filter");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--integer", NULL), "--integer");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--fullscreen", NULL), "--fullscreen");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--bind", "a=Return"), "--bind, verbatim");
+    CHECK(!has_flag(p.view_argv, p.view_argc, "--stretch", NULL),
+          "and not --stretch: the fit is one choice, not two flags");
+    CHECK(p.view_argv[p.view_argc] == NULL, "the window's argv is NULL-terminated too");
+
+    printf("what is not chosen is left out, not filled in:\n");
+    good_settings(&s);
+    s.server[0] = '\0'; s.user[0] = '\0'; s.pass[0] = '\0';
+    CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0,
+          "a plan with no session at all");
+    CHECK(env_of(&p, "PLATREVAMP_SERVER") == NULL && env_of(&p, "PLATREVAMP_USER") == NULL &&
+          env_of(&p, "PLATREVAMP_PASS") == NULL,
+          "no session variables, so the game boots as the plain port does");
+    CHECK(env_of(&p, "PC_SAVE") == NULL,
+          "no PC_SAVE either: an unchosen save is the port's own, not one we invent");
+
+    good_settings(&s);
+    s.audio = 0;
+    snprintf(s.audio_device, sizeof s.audio_device, "Speakers");
+    CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0 &&
+          has_flag(p.view_argv, p.view_argc, "--no-audio", NULL) &&
+          !has_flag(p.view_argv, p.view_argc, "--audio-device", NULL),
+          "sound off opens no device, and does not also name one");
+    s.audio = 1;
+    CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0 &&
+          has_flag(p.view_argv, p.view_argc, "--audio-device", "Speakers") &&
+          !has_flag(p.view_argv, p.view_argc, "--no-audio", NULL),
+          "sound on plays it on the named device");
+
+    printf("a plan is never built out of settings that cannot start:\n");
+    good_settings(&s);
+    s.rom[0] = '\0';
+    CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == -1,
+          "no ROM: refused at the plan, not only at the menu");
+    good_settings(&s);
+    CHECK(mmo_launch_plan_build(&s, "", "/b/view", "c", 0, &p, err, sizeof err) == -1,
+          "and a plan needs both programs' paths");
+
+    printf("the channel keeps two sessions on one machine apart:\n");
+    {
+        char a[64], b[64];
+
+        mmo_launch_chan(a, sizeof a, 4321);
+        mmo_launch_chan(b, sizeof b, 4322);
+        CHECK(strcmp(a, b) != 0 && strstr(a, "4321") != NULL,
+              "it is named for the process that made it");
+        good_settings(&s);
+        CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", NULL, 4321, &p,
+                                    err, sizeof err) == 0 &&
+              strcmp(p.chan, a) == 0 &&
+              strcmp(p.view_argv[1], a) == 0,
+              "and a plan with no channel named uses it on both halves");
+    }
+}
+
+static void check_print(void)
+{
+    mmo_launch_settings s;
+    mmo_launch_plan p;
+    char err[192];
+    char path[512];
+    char text[2048];
+    FILE *f;
+    size_t n = 0;
+
+    printf("the printed plan is readable without printing the password:\n");
+    good_settings(&s);
+    snprintf(s.pass, sizeof s.pass, "hunter2");
+    if (mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) != 0) {
+        printf("  FAIL the plan could not be built (%s)\n", err);
+        failures++;
+        return;
+    }
+    snprintf(path, sizeof path, "/tmp/platrevamp-launch-plan-%ld.txt", (long)getpid());
+    f = fopen(path, "w");
+    if (f == NULL) {
+        printf("  FAIL no temp file to print into\n");
+        failures++;
+        return;
+    }
+    mmo_launch_plan_print(&p, f);
+    fclose(f);
+    f = fopen(path, "r");
+    if (f != NULL) {
+        n = fread(text, 1, sizeof text - 1, f);
+        fclose(f);
+    }
+    text[n] = '\0';
+    remove(path);
+
+    CHECK(strstr(text, "chan c\n") != NULL, "it names the channel");
+    CHECK(strstr(text, "env PC_ROM=") != NULL, "and the environment");
+    CHECK(strstr(text, "port /b/port") != NULL && strstr(text, "view /b/view") != NULL,
+          "and both command lines");
+    CHECK(strstr(text, "hunter2") == NULL, "and never the password itself");
+    CHECK(strstr(text, "PLATREVAMP_PASS=<hidden>") != NULL,
+          "which is shown as hidden rather than dropped, so the plan is still whole");
+}
+
+/*
+ * Where the three files are, in the two layouts that have to work: a built
+ * tree, where the game is in `fused/` beside the launcher, and an unpacked
+ * release, where the two programs are flat in `bin/` and the ROM is the
+ * directory beside it. The oracle for the release side is the GAME's own
+ * lookup — `<its own dir>/../rom/pokeplatinum.us.nds` when $PC_ROM is unset,
+ * pc_card_rom.c's rom_path() — which is why the launcher has to arrive at the
+ * same path from its own argv[0] rather than at a second convention.
+ */
+static void mkfile(const char *path, int mode)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+
+    if (fd >= 0)
+        close(fd);
+}
+
+static void check_paths(void)
+{
+    char tmp[] = "/tmp/platrevamp-paths-XXXXXX";
+    char p[MMO_LAUNCH_PATH], v[MMO_LAUNCH_PATH], r[MMO_LAUNCH_PATH];
+    char argv0[MMO_LAUNCH_PATH], path[MMO_LAUNCH_PATH], want[MMO_LAUNCH_PATH];
+    char *dir = mkdtemp(tmp);
+
+    if (dir == NULL) {
+        printf("  FAIL no temp directory to lay a release out in\n");
+        failures++;
+        return;
+    }
+    /* The environment overrides below are the launcher's own, and this suite
+     * must not inherit a developer's. */
+    unsetenv("PLATREVAMP_PORT");
+    unsetenv("PLATREVAMP_VIEWER");
+
+    /* The release: platrevamp-<v>/{bin,rom}. */
+    snprintf(path, sizeof path, "%s/bin", dir);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/rom", dir);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
+    mkfile(path, 0755);
+    snprintf(path, sizeof path, "%s/bin/platrevamp-view", dir);
+    mkfile(path, 0755);
+    snprintf(path, sizeof path, "%s/rom/%s", dir, MMO_LAUNCH_ROM_NAME);
+    mkfile(path, 0644);
+
+    snprintf(argv0, sizeof argv0, "%s/bin/platrevamp-launch", dir);
+    mmo_launch_paths(argv0, p, sizeof p, v, sizeof v, r, sizeof r);
+    snprintf(want, sizeof want, "%s/bin/pokeplatinum", dir);
+    CHECK(strcmp(p, want) == 0, "a release finds the game flat beside the launcher");
+    snprintf(want, sizeof want, "%s/bin/platrevamp-view", dir);
+    CHECK(strcmp(v, want) == 0, "and the window beside it too");
+    CHECK(r[0] != '\0' && access(r, R_OK) == 0,
+          "and the ROM in the directory it told the player to use");
+
+    /* The built tree: tree/build/{fused/pokeplatinum,platrevamp-view}, and its own
+     * root, because `rom/` is resolved from the LAUNCHER's directory and a tree
+     * sharing the release's would be the release's ROM found by accident. */
+    snprintf(path, sizeof path, "%s/tree", dir);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/tree/build", dir);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/tree/build/fused", dir);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/tree/build/fused/pokeplatinum", dir);
+    mkfile(path, 0755);
+    snprintf(path, sizeof path, "%s/tree/build/platrevamp-view", dir);
+    mkfile(path, 0755);
+
+    snprintf(argv0, sizeof argv0, "%s/tree/build/platrevamp-launch", dir);
+    mmo_launch_paths(argv0, p, sizeof p, v, sizeof v, r, sizeof r);
+    snprintf(want, sizeof want, "%s/tree/build/fused/pokeplatinum", dir);
+    CHECK(strcmp(p, want) == 0, "a built tree still finds the game under fused/");
+    CHECK(r[0] == '\0',
+          "and reports no ROM rather than a path with nothing at it");
+
+    /* Neither layout has a game: the built tree's path is what gets named,
+     * because that is the one an unbuilt tree fixes with a make. */
+    snprintf(path, sizeof path, "%s/empty", dir);
+    mkdir(path, 0755);
+    snprintf(argv0, sizeof argv0, "%s/empty/platrevamp-launch", dir);
+    mmo_launch_paths(argv0, p, sizeof p, v, sizeof v, r, sizeof r);
+    snprintf(want, sizeof want, "%s/empty/fused/pokeplatinum", dir);
+    CHECK(strcmp(p, want) == 0, "with neither, the game it names has a make to fix it");
+
+    setenv("PLATREVAMP_PORT", "/elsewhere/game", 1);
+    setenv("PLATREVAMP_VIEWER", "/elsewhere/window", 1);
+    snprintf(argv0, sizeof argv0, "%s/bin/platrevamp-launch", dir);
+    mmo_launch_paths(argv0, p, sizeof p, v, sizeof v, r, sizeof r);
+    CHECK(strcmp(p, "/elsewhere/game") == 0 && strcmp(v, "/elsewhere/window") == 0,
+          "and the environment overrides both, whatever is on disk");
+    unsetenv("PLATREVAMP_PORT");
+    unsetenv("PLATREVAMP_VIEWER");
+
+    snprintf(path, sizeof path, "%s/rom/%s", dir, MMO_LAUNCH_ROM_NAME); remove(path);
+    snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);   remove(path);
+    snprintf(path, sizeof path, "%s/bin/platrevamp-view", dir);   remove(path);
+    snprintf(path, sizeof path, "%s/tree/build/fused/pokeplatinum", dir); remove(path);
+    snprintf(path, sizeof path, "%s/tree/build/platrevamp-view", dir); remove(path);
+    snprintf(path, sizeof path, "%s/tree/build/fused", dir); rmdir(path);
+    snprintf(path, sizeof path, "%s/tree/build", dir);  rmdir(path);
+    snprintf(path, sizeof path, "%s/tree", dir);        rmdir(path);
+    snprintf(path, sizeof path, "%s/empty", dir);       rmdir(path);
+    snprintf(path, sizeof path, "%s/rom", dir);         rmdir(path);
+    snprintf(path, sizeof path, "%s/bin", dir);         rmdir(path);
+    rmdir(dir);
+}
+
+int launcher_tests_run(void)
+{
+    failures = 0;
+    check_defaults();
+    check_config();
+    check_config_file();
+    check_refusals();
+    check_plan();
+    check_print();
+    check_paths();
+    return failures;
+}

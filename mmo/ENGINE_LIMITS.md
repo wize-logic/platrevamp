@@ -14,8 +14,23 @@ networked multi-player client needs something the engine cannot give, and what
 this client does about it: **handled** (already built), **planned** (a known,
 priced piece of client work), **server-gated** (waiting on a server feature),
 **open** (measured but undecided), or **not planned** (deliberately out of
-scope). Every engine fact below cites the source it was measured from, in the
-read-only engine tree this project builds against but never edits.
+scope). Every engine fact below cites the source it was measured from. The
+engine tree this project builds against is never written into; where a wall here
+has been moved, it was moved from this repository, by a mod source and a patch
+stacked onto the engine's own build (`mods/platrevamp/`).
+
+**A limits page that lags the tree is worse than none, so the numbers here are
+held by checks where they can be.** Every engine number this build *changes* is
+quoted from a line that is context in one of our patches, and `make patchcheck`
+applies each patch exactly — reword that line upstream and the patch stops
+applying, loudly. The headers those numbers are defined in are among the paths
+`ENGINE_SURFACE` hashes, so `make pincheck` names one that moves. The numbers
+this build itself chose — pool capacities, heap deltas, the cull's reserve, the
+charmap's row count — are read back out of the mod sources by
+`tests/limits_test.sh` in `make test`, which fails when this page and the code
+disagree about one of them. Everything else here is an observation of a
+read-only tree at the commit `ENGINE_COMMIT` pins (`020d5ca5f9`): dated,
+re-checkable by grep, and not automatically true tomorrow.
 
 Three of these are large enough to have their own write-up already; this page
 summarizes them and points at
@@ -23,27 +38,126 @@ summarizes them and points at
 
 ---
 
-## 1. Many players standing in one place — **handled, capped**
+## 1. Many players standing in one place — **raised where it could be, measured, and trapped**
 
-The engine's overworld people are 3D textured billboards bound by a small pool
-of resources, not the 128 hardware sprites the numbers first suggest. The field
-object system is built with **32 texture slots**
-(`TextureResourceManager_New(32, …)`, `src/overlay005/ov5_021ECE40.c`), of which
-only `32 − preloadCount − 3` are free for on-demand appearances — as few as **5**
-on a map that preloads heavily, at most **29**. Its own multiplayer avatar layer
-caps connected players at **8** (`MAX_CONNECTED_PLAYERS`,
-`include/communication_system.h:6`), and the map object table holds **64**
-objects (`MapObjectMan_New(fieldSystem, 64, 5)`, `src/field_map_change.c:343`).
-Overrunning the texture pool is a NULL-write **segfault**, not a dropped sprite:
-`TextureResourceManager_AllocTexture` returns NULL and the caller writes straight
-through it (`src/resource_collection.c`).
+The engine's overworld people are 3D textured billboards bound by pools sized at
+map load, not the 128 hardware sprites the numbers first suggest. There are
+four, and this project's earlier inventory of them was wrong twice over.
 
-An MMO puts arbitrary crowds on one tile. This client cannot, and cannot raise
-the ceiling from outside the read-only engine. It caps visible remote players at
-the smaller of the 8-player and free-texture limits, shares one texture across
-identical-looking players, and culls loudly before handing the loader more than
-it can hold. Eight distinct visible players is the honest first-cut number.
-Full detail: README, *How many other players the overworld can draw at once*.
+**What was wrong.** It named `MAX_CONNECTED_PLAYERS` (**8**,
+`include/communication_system.h:6`) as the ceiling on visible players. That
+constant is not on this path at all: it is referenced only by
+`src/comm_player_manager.c`, `src/communication_*` and the underground, and this
+client's remote avatars are built through `PlayerAvatar_New` and the map object
+table, which never consult it. It also named the texture pool as the pool a
+crowd exhausts; the pool is keyed by **graphics id**
+(`ov5_021ED334` returns early when the id is already resident), so a crowd of any
+size in one of the engine's two trainer models costs it two slots. It missed the
+pool that actually binds.
+
+**What the pools are, measured by putting synthetic crowds on real maps:**
+
+| pool | engine's number | where | what a crowd costs it |
+|---|---|---|---|
+| map object table | 64 | `MapObjectMan_New(fieldSystem, 64, 5)` — **two sites**, `src/field_map_change.c:343` and `:364`, a fresh map and a reloaded one | one slot per body, shared with the map's own NPCs — the busiest map authors **51** (`res/field/events/events_union_room.json`, of 534 event files) |
+| overworld animation managers | 80 | `int v0 = 80`, `src/overlay005/fieldmap.c:806`, passed to `FieldEffectManager_InitAnimManagerList` at `:812` | one per *animating* object, shared with field effects |
+| texture pool | 32 | `ov5_021ECC20(…, 32, preload + 3, …)`, `src/overlay005/fieldmap.c:844` | one per distinct appearance, so ~2 for any crowd |
+| billboard queues | follow the object table | `ov5_021EDDAC`/`ov5_021EE320`, `src/overlay005/ov5_021ECE40.c` | 236 bytes of `HEAP_ID_FIELD1` per object-table slot |
+
+**80 is not the engine's own ceiling on animation managers.** The same block
+raises it to **112** when the map is the Distortion World
+(`FieldMap_InDistortionWorld`, `fieldmap.c:808`), so a field that asks for more
+than 80 is something the base game already does on one of its own maps.
+
+**What this build does about it.** `mmo/mods/platrevamp/src/platrevamp_crowd.c` holds
+all three capacities, each overridable per run: **object table 80, animation
+managers 88, texture pool 32** — the last left at the engine's own number,
+because a crowd costs it two slots however large it is. **Twelve remote players
+walk a map with no pool running out**, where the old entry published eight for a
+reason that was not true. Both
+pools had to move together: at 88 objects with the animation list left alone the
+busiest maps died outright, and at 108 animation managers with the table left
+alone a crowd pushed the map's own NPCs out of it.
+
+**The field heaps were the ceiling, and they have been raised — with two
+corrections to how this entry used to describe them.**
+
+`HEAP_SIZE_FIELD1` is **not** the field's FIELD1. That constant (0x20000) is used
+at exactly one site, `src/clear_game.c`, the hall-of-fame sequence. The field
+creates its own at `src/overlay005/fieldmap.c:185` from
+`fieldSystem->mapLoadMode->unk_04`, which is **0xC4000** for four of the five load
+modes in `src/field_map_change.c`'s `sMapLoadMode[]` and 0xA0000 for the fifth.
+
+And FIELD1's free space is not 7 KB. Read back with the engine's own
+`HeapExp_FndGetTotalFreeSize` on nine outdoor maps at the engine's own pool sizes,
+it ranges from **69,424 bytes** (Canalave, the tightest measured) to 209 KB.
+The earlier claim that "the strictest map load leaves ~7 KB of FIELD1" is
+**withdrawn as unobserved**: no map this project can drive reproduces it, and the
+explanation offered for it — that a transient load peak binds where the steady
+state does not — was never measured either.
+
+This build gives FIELD1 **+0x14000** and FIELD2 **+0x4000**
+(`mmo/mods/platrevamp/src/platrevamp_heap.c`, each overridable per run), and takes the
+room for both from a **+0x1A000 APPLICATION**, which is carved from the main
+arena's unused tail rather than from APPLICATION's own spare — so no allocation
+that fitted before may stop fitting. The arena had 178,360 bytes untouched and
+keeps 71,864. Canalave's FIELD1 free goes from 69,424 to 151,344, and 160 map
+objects with 200 animation managers loaded all nine probe maps in the run that
+made the change, where at the engine's own sizes the second probe aborted on an
+exhausted heap. **The twelve above is no longer a heap number; re-deriving it
+against the raised pools is a measurement nobody has made.**
+
+**Nothing this build raised has been shown to be load-bearing, and that is a
+measurement, not an omission.** Revert all four ceilings at once — object table
+back to 64, animation list to 80, both field heaps to the engine's sizes — and a
+crowd of twelve still stands on the new-game map and still walks Jubilife,
+Canalave and Oreburgh with nothing reported. So the raises buy headroom that no
+map this suite can drive needs; whether a real session needs it is a question
+only a played session answers, and it is open. What *is* checked every run
+(`tests/ceiling_test.sh`) is that the ceilings are the sizes the engine was
+actually **built** with — said from inside its own `Heap_Create` and read back
+through its own `MapObjectMan_GetMaxObjects` — and that starving a field heap
+stops the run on the heap trap rather than corrupting. Between "fits" and
+"`Heap_Alloc` gives up" there is a band that segfaults (FIELD1 at −0x40000): the
+heap trap is the outer wall and the engine's own assertion the inner one.
+
+**The busiest maps are short of object slots before anyone else arrives.** On the
+five with the most authored objects, the base game at the engine's own capacities
+fails to add its own streamed objects — 35 reports over one sweep, with no crowd
+on them at all — and this build's 80 slots cut that to 21 rather than removing
+it. A crowd on those maps costs the map its own NPCs, and no client-side cull can
+fix it, because the table is filled after the crowd is placed.
+
+**Nothing here fails silently any more.** The texture pool's NULL is trapped
+where the engine used to write through it; a full object table, a full animation
+list and an exhausted heap all report through the engine's own `GF_ASSERT` and
+`AllocFail`, which on a host were doing nothing at all — both speak only with the
+DS comm stack up, and it never comes up. This build prints them with the address
+of the check that failed (`PLATREVAMP_ASSERT=fatal` stops on the first), and the
+animation-manager ceiling above is a thing that trap found rather than a thing
+anyone knew. A heap with no room and the texture pool's NULL stop the process
+regardless, because neither is survivable. The client also culls before the
+engine can run out: a spawn is refused in `platrevamp_boot.c` and named once when
+the map's object table has **4** free slots or fewer
+(`PLATREVAMP_MAP_OBJECT_RESERVE`), counted through the engine's own
+`MapObjectMan_FindObjectWithStatus` walk. `PLATREVAMP_CROWD_NO_CULL` takes the cull
+off, which is how the tests reach the engine's trap on purpose.
+**A remote player was leaking 192 bytes of `HEAP_ID_FIELD2` per map change**, and
+no heap size makes that survivable. A `PlayerAvatar` is two allocations — a
+MapObject in the map's table, which the map change discards, and 192 bytes of
+FIELD2 for the avatar itself, which outlives it. Forgetting an avatar meant
+dropping the pointer, so with twelve remote players FIELD2 fell 2304 bytes at
+every map change and never recovered: about twenty-seven changes from a field
+that will not load. `MapObject_Delete` now frees the avatar its object belongs
+to — the one point every deletion path reaches, since an ordinary map change
+prunes the table rather than rebuilding it.
+
+Checked by `mmo/tests/crowd_test.sh` (twelve drawn, no pool exhausted, and both
+traps reached with the cull off), `mmo/tests/heap_test.sh` (three map changes
+with twelve on the map leave FIELD2 free space unchanged, and APPLICATION is
+raised by the full amount out of the arena's spare) and
+`mmo/tests/ceiling_test.sh` (the built sizes, and the starvation traps). Full
+detail: README, *How many other players the overworld can draw at once*.
 
 ## 2. Free text — names and chat — **handled**
 
@@ -55,15 +169,52 @@ viewer's input channel carries the twelve keys and the pen, no characters
 (`pc/include/pc_view.h`). MMO usernames and chat lines are neither 7 characters
 nor charcode, and a player must be able to type them.
 
-Handled in two built pieces: a UTF-16 ↔ `charcode_t` bridge (`src/charcode.c`)
-that maps both ways against the engine charmap and flags anything unmapped or
-over-length rather than silently mangling it, giving long names their own
-storage instead of the 7-glyph field; and an on-screen keyboard widget
-(`src/osk.c`) drawn in the guest frame and driven by the pad and pen, since that
-is how the DS takes text in the first place. One residual limit stands: a code
-point with no glyph in the ROM font cannot be drawn, so names outside the font's
-coverage render with a substitution marker, never a wrong glyph. Full detail:
-README, *Text input*.
+Handled in four built pieces. A UTF-16 and UTF-8 ↔ `charcode_t` bridge
+(`src/charcode.c`) maps both ways against the engine charmap and flags anything
+unmapped or over-length rather than silently mangling it; its table is generated
+from the engine's own `tools/msgenc/charmap.txt` (`src/charcode_glyphs.gen.h`,
+166 rows), which matters because the hand-written version of it reached 31 of
+those rows and turned the entire accented Latin set into question marks. An
+on-screen keyboard widget (`src/osk.c`) is drawn in the guest frame and driven by
+the pad and pen, since that is how the DS takes text in the first place.
+
+Engine-side, the 7 does not move — it is the width of a field inside a fixed-size
+save block, repeated in the journal, the mail, the rankings and every boxed
+Pokemon's original-trainer name — so what moved is which accessor is
+authoritative (`mods/platrevamp/src/platrevamp_name.c`). `TrainerInfo_Name()` still
+returns the 7-glyph field and every screen, comparison and save write is
+unchanged; `TrainerInfo_NameNewString()` returns the engine's own heap-allocated
+`String`, which now carries the whole name — measured at 16 glyphs out and 7 in
+the field in a running boot. The same change bounds a copy that was unbounded:
+`TrainerInfo_SetName` wrote to `CHAR_EOS` into an 8-slot array behind an
+assertion this port discarded.
+
+Finally the glyph path itself (`mods/platrevamp/src/platrevamp_font.c`): the ROM font
+has **509 glyphs**, measured, and the half-width band ends at charcode 0x01EA, so
+every character the bridge can produce is drawable. A code point outside the font
+still cannot be drawn, but the substitution is now counted and reportable rather
+than silent, and charcode 0 no longer underflows to glyph index 0xFFFF.
+`tests/name_test.sh` and `tests/charmap_test.sh` are the checks.
+
+**Drawing a name where the engine never drew text is part of the same wall, and
+it is down.** The engine has no label over an overworld body — a nameplate is not
+a thing a single-player field has. This build projects the avatar's world point
+with the engine's own `NNS_G3dWorldPosToScrPos` and paints ROM-font charcodes
+into the **host** surface (`mods/platrevamp/src/platrevamp_label.c`), so no engine heap
+and no BG layer is spent on it, and the projection lands within **one pixel** of
+the billboard the rasterizer actually drew — the polygon list is the oracle, not
+the maths. `tests/label_test.sh` is the check, including an accented name drawn
+with no substituted glyph.
+
+**What is still standing here.** Nothing on the wire sets a name yet: the join
+reply's character name is unplumbed and `PLATREVAMP_PLAYER_NAME` stands in for it,
+so the wide-name path is exercised only from the environment. A label at the
+screen edge is clipped rather than pushed inward, and overlapping plates are not
+deduped, so a stacked crowd draws twelve on one column. No *screen* has been
+driven with a wide name on it, so line breaking and window width for one are
+unmeasured. And the store behind `TrainerInfo_NameNewString` is keyed on the
+`TrainerInfo` pointer, so a `memcpy` that is not `TrainerInfo_Copy` silently
+degrades a name back to seven glyphs. Full detail: README, *Text input*.
 
 ## 3. Server-driven UI the engine has no widget for — **planned / partly server-gated**
 
@@ -83,9 +234,11 @@ server-gated and does not begin until the server implements them.
 ## 4. Post-DS content has no assets — **planned (display only) / partly not planned**
 
 The engine's mechanics data is Gen-4 and static. Its type table holds seventeen
-real types plus a `TYPE_MYSTERY` placeholder and **no Fairy** type
-(`generated/pokemon_types.txt` in the engine build); species typings, move and
-ability data, and move animations are all frozen at what the DS era shipped.
+real types plus a `TYPE_MYSTERY` placeholder and **no Fairy** type — eighteen
+names and a `NUM_POKEMON_TYPES` terminator in the engine's committed
+`generated/pokemon_types.txt`, with `TYPE_MYSTERY` sitting tenth where a
+type-chart row has to be. Species typings, move and ability data, and move
+animations are all frozen at what the DS era shipped.
 Modern play adds an 18th type, retypes species, and introduces moves and
 abilities — and animations for them — that the engine has never seen.
 
@@ -112,6 +265,16 @@ client handle ever lands inside the arena. Server-owned game state is not
 persisted through these lifetimes at all — it is re-seated from the server each
 session rather than kept across a map change (see the next entry).
 
+**The heaps are sized from here now, and the lifetimes are unchanged.** Every
+`Heap_Create` the field makes goes through `mods/platrevamp/src/platrevamp_heap.c`
+(entry 1), and `PLATREVAMP_HEAP_REPORT=1` prints arena, APPLICATION and FIELD1-3
+free per map with asked-versus-built sizes. That moves the *size* of a heap into
+this repository; it does not move a lifetime, and anything the client leaves in
+one is still freed under it at the next door. The 192 bytes of `HEAP_ID_FIELD2`
+a remote avatar was leaking per map change is what that costs when it is got
+wrong — no heap size makes it survivable, and the fix was a lifetime
+(`MapObject_Delete` frees the avatar its object belongs to), not a number.
+
 ## 6. The save file the engine believes it owns — **handled**
 
 The engine reads and writes its whole game state through raw pointers into one
@@ -133,10 +296,17 @@ document; the server is the authority for everything else.
 ## 7. The engine's own network stack is dead here — **handled**
 
 The engine ships a full DS wireless stack — the NitroWiFi TCP/IP surface and the
-DWC account layer — and all of it is stubbed out in this build: **154** symbols
-are trapped (`pc/stubs.list`). Anything reused from the engine's `comm_*` code
-therefore cannot reach real hardware; it has to be fed by this client's socket
-instead of by the radio.
+DWC account layer — and all of it is stubbed out in this build. `pc/stubs.list`
+holds **144** entries, not the 154 lines a `wc` of it reports: **126** become
+weak functions that trap loudly when called and **18** become zeroed storage, so
+"trapped" is true of the functions and not of the data. **96** of the 144 name
+wifi or DWC in their own reason field; the rest are other dead single-player
+paths. Anything reused from the engine's `comm_*` code therefore cannot reach
+real hardware; it has to be fed by this client's socket instead of by the radio.
+The list is checked in deliberately — the generator never reads the link log, so
+a genuinely missing symbol still breaks the link — and it is one of the paths
+`ENGINE_SURFACE` hashes, so `make pincheck` is what notices when the engine
+changes it under this page.
 
 Handled for presence: rather than call the radio-bound comm code, this client
 reimplements the reconciliation algorithm from `src/comm_player_manager.c` over
@@ -149,11 +319,21 @@ names the shim rather than an unrecognized wireless symbol. Full detail: README,
 ## 8. Regions are data for a different interpreter — **open / partly not planned**
 
 Sinnoh is this engine's own region and needs no cross-decomp data. Kanto and
-Johto, however, come from a *later* engine generation (`pokeheartgold`) whose
-maps are not data this engine can read: it has a different map header, a different
-map matrix, and a different field-script command table — `scrcmd_9.h` exists in
-that tree and does **not** exist in platinum. Its maps are data for a different
-interpreter, not content that simply crosses over.
+Johto, however, come from a *later* engine generation (`pokeheartgold`, a
+populated submodule of this repository at `decomp/pokeheartgold`) whose maps are
+not data this engine can read: it has a different map header, a different map
+matrix, and a different field-script command table — `include/scrcmd_9.h` exists
+in that tree and there is no file of that name anywhere in platinum. Its maps are
+data for a different interpreter, not content that simply crosses over.
+
+**And the region the client draws is not one the server hosts.** The server
+generates its world from `codegen/build.gradle.kts`, whose `regionSources` is
+`hoenn → pokeemerald` and `kanto → pokefirered` — two GBA decomps, no Sinnoh —
+while `decomp/pokeplatinum` is a submodule that has never been initialized. So
+today this engine renders a region the server does not have, and the server hosts
+two regions this engine has no map format for. That is a data problem before it
+is an engine one, and it is the first thing between here and a walkable shared
+world.
 
 This is the largest remaining unknown and it is deliberately unresolved: the
 honest outcomes include writing a format converter, running a second engine
@@ -161,7 +341,9 @@ binary, or Kanto and Johto being out of reach for a long time — and which one 
 true has to be **measured** before anything is promised. Unova is gated on a
 Gen-5 decomp mature enough to source it. **Hoenn is not planned** — there is no
 DS-native official source for it, so it would be original content creation, out
-of scope here.
+of scope here. That is the sharp end of the paragraph above: one of the two
+regions the server hosts today is the one region this engine has no way to be
+given.
 
 ## 9. Battle mechanics are Gen-4 and hardcoded — **handled by design**
 
@@ -183,4 +365,7 @@ display-data gaps are entry 4's concern.
 client has already committed to and can be checked. The *planned* entries are
 known work with a known shape. The *open* and *not planned* entries — the region
 format question above all — are where a promise would be a guess, and are the
-ones to read before committing this client to a scope.
+ones to read before committing this client to a scope. Where an entry has moved
+because a wall fell, it names the check that keeps it down; where a number this
+page used to publish turned out not to be reproducible, it says so and stays
+withdrawn rather than quietly disappearing.

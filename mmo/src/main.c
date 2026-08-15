@@ -327,9 +327,9 @@ static void pair_drain(pair_side *s)
             break;
         case PLATREVAMP_EV_ENTITY_SPAWN:
             s->spawns_seen++;
-            printf("%s: sees a %s player appear at (%d, %d) [slot %d]\n",
+            printf("%s: sees a %s player appear at (%d, %d) [slot %d] named \"%s\"\n",
                    s->tag, ev.entity.gender ? "female" : "male",
-                   ev.entity.x, ev.entity.z, ev.entity.slot);
+                   ev.entity.x, ev.entity.z, ev.entity.slot, ev.entity.name);
             break;
         case PLATREVAMP_EV_ENTITY_STEP:
             s->steps_seen++;
@@ -1565,9 +1565,9 @@ static void script_drain(script_run *st)
             printf("   disconnected: %s\n", ev.message);
             break;
         case PLATREVAMP_EV_ENTITY_SPAWN:
-            printf("   entity spawn at (%d, %d) [slot %d, %s]\n",
+            printf("   entity spawn at (%d, %d) [slot %d, %s] named \"%s\"\n",
                    ev.entity.x, ev.entity.z, ev.entity.slot,
-                   ev.entity.gender ? "female" : "male");
+                   ev.entity.gender ? "female" : "male", ev.entity.name);
             break;
         case PLATREVAMP_EV_ENTITY_STEP:
             printf("   entity step to (%d, %d) [slot %d]\n",

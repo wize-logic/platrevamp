@@ -1,0 +1,58 @@
+--- a/src/trainer_info.c
++++ b/src/trainer_info.c
+@@ -26,7 +26,12 @@
+ 
+ void TrainerInfo_Copy(const TrainerInfo *src, TrainerInfo *dst)
+ {
++    /* A name wider than the field is held beside it, so the memcpy misses it. */
++    extern void platrevamp_trainer_name_copied(const TrainerInfo *src, TrainerInfo *dst);
++
+     MI_CpuCopy8(src, dst, sizeof(TrainerInfo));
++
++    platrevamp_trainer_name_copied(src, dst);
+ }
+ 
+ void TrainerInfo_Init(TrainerInfo *info)
+@@ -50,15 +55,18 @@
+ 
+ void TrainerInfo_SetName(TrainerInfo *info, const charcode_t *name)
+ {
+-    int len = CharCode_Length(name);
+-    GF_ASSERT(len < TRAINER_NAME_LEN + 1);
++    /* CharCode_Copy runs to CHAR_EOS with no bound, and info->name is eight
++     * slots. Anything longer is kept beside the field instead of past it. */
++    extern void platrevamp_trainer_name_set(TrainerInfo *info, const charcode_t *name);
+ 
+-    CharCode_Copy(info->name, name);
++    platrevamp_trainer_name_set(info, name);
+ }
+ 
+ void TrainerInfo_SetNameFromString(TrainerInfo *info, const String *name)
+ {
+-    String_ToChars(name, info->name, TRAINER_NAME_LEN + 1);
++    extern void platrevamp_trainer_name_set_from_string(TrainerInfo *info, const String *name);
++
++    platrevamp_trainer_name_set_from_string(info, name);
+ }
+ 
+ const charcode_t *TrainerInfo_Name(const TrainerInfo *info)
+@@ -73,7 +81,18 @@
+ 
+ String *TrainerInfo_NameNewString(const TrainerInfo *info, enum HeapID heapID)
+ {
+-    String *name = String_Init(TRAINER_NAME_LEN + 1, heapID);
++    /* The one accessor whose type is not a fixed field, so the one that can
++     * carry a whole name. NULL means this trainer has no name wider than the
++     * field and the engine's own path answers. */
++    extern String *platrevamp_trainer_name_new_string(const TrainerInfo *info, u32 heapID);
++
++    String *name = platrevamp_trainer_name_new_string(info, heapID);
++
++    if (name != NULL) {
++        return name;
++    }
++
++    name = String_Init(TRAINER_NAME_LEN + 1, heapID);
+ 
+     TrainerInfo_NameString(info, name);
+     return name;

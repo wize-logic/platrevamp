@@ -1,0 +1,203 @@
+#!/bin/sh
+# viewer_test.sh — the window and the front door, driven with nobody at the
+# machine.
+#
+# These two programs were the only ones in the client whose checks were
+# descriptions: the suite pinned the page layout and the geometry arithmetic,
+# and everything above them — does a published frame reach the screen, is a page
+# it cannot read refused, does a keypress reach the game — was verified by a
+# person looking at a window. This drives all of it: a synthetic publisher
+# (view_drive.c) fills the page, the real `platrevamp-view` presents it into a PPM
+# with SDL's dummy video driver, and the picture is counted rather than looked
+# at.
+#
+# NOT A KEYBOARD. XTEST injection into a live window is unreliable here (only
+# the first event after the window is mapped arrives), so the input half is
+# driven through the channel itself — SDL's own key state, a virtual game
+# controller SDL reports and maps, and a warped pointer — into unmodified
+# view_input.c. `view-drive input` is that half.
+#
+# SKIPs when the window was not built: SDL2's development package is not a
+# requirement for building or testing the client itself, and making `make test`
+# need it would put the whole suite behind it.
+#
+# Usage: viewer_test.sh <mmo-root> <build-dir>
+set -u
+
+ROOT="${1:?usage: viewer_test.sh <mmo-root> <build-dir>}"
+BUILD="${2:?usage: viewer_test.sh <mmo-root> <build-dir>}"
+
+VIEW="$BUILD/platrevamp-view"
+LAUNCH="$BUILD/platrevamp-launch"
+DRIVE="$BUILD/platrevamp-viewdrive"
+
+for f in "$VIEW" "$LAUNCH" "$DRIVE"; do
+    if [ ! -x "$f" ]; then
+        echo "viewer: SKIP (no $(basename "$f") — build it with 'make viewer launcher')"
+        exit 0
+    fi
+done
+
+fails=0
+ok()  { printf '  ok   %s\n' "$1"; }
+bad() { printf '  FAIL %s\n' "$1"; fails=$((fails + 1)); }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/platrevamp-viewer-XXXXXX")
+CHAN="/platrevamp-viewtest-$$"
+cleanup() { "$DRIVE" unlink "$CHAN" >/dev/null 2>&1; rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+SDL_VIDEODRIVER=dummy
+export SDL_VIDEODRIVER
+
+# One window, headless, over whatever the page currently holds. Prints the
+# viewer's own exit status; its stderr is kept for the checks that read it.
+present() {
+    shot="$1"
+    shift
+    timeout 60 "$VIEW" "$CHAN" --no-audio --shot "$shot" "$@" \
+        >"$TMP/out" 2>"$TMP/err"
+    echo $?
+}
+
+echo "the window presents what the game published, with nobody watching:"
+
+"$DRIVE" publish "$CHAN" || bad "the synthetic publisher could not create a page"
+rc=$(present "$TMP/live.ppm" --wait 10000)
+if [ "$rc" = 0 ] && [ -f "$TMP/live.ppm" ]; then
+    ok "a published frame is presented and written out"
+    "$DRIVE" shotcheck "$TMP/live.ppm" live || fails=$((fails + 1))
+else
+    bad "the window did not present a live page (exit $rc)"
+    sed 's/^/       /' "$TMP/err"
+fi
+
+# The one failure the frame protocol names by name. Asserted three ways: the
+# window says it, exits differently for it, and does not draw the frame.
+"$DRIVE" publish --version 999 "$CHAN"
+rc=$(present "$TMP/bad.ppm" --wait 10000)
+if [ "$rc" = 3 ]; then
+    ok "a page of the wrong version is refused, and says so in its exit status"
+else
+    bad "a version mismatch exited $rc, not 3"
+fi
+if grep -q 'VERSION MISMATCH' "$TMP/err"; then
+    ok "the refusal names the mismatch and both version numbers"
+else
+    bad "the refusal did not name the version mismatch: $(cat "$TMP/err")"
+fi
+[ -f "$TMP/bad.ppm" ] && "$DRIVE" shotcheck "$TMP/bad.ppm" refused \
+    || bad "no picture was drawn for the refusal"
+
+# The publisher stores the magic LAST, so there is a moment when the page exists
+# and is not yet one of ours. A window that looks in that moment must wait, not
+# refuse: refusing there kills the window of a session whose game is starting
+# normally.
+"$DRIVE" publish --no-magic "$CHAN"
+( sleep 2; "$DRIVE" stamp "$CHAN" ) &
+stamper=$!
+rc=$(present "$TMP/late.ppm" --wait 20000)
+wait "$stamper" 2>/dev/null
+if [ "$rc" = 0 ]; then
+    ok "a page created but not yet stamped is waited for, not refused"
+    "$DRIVE" shotcheck "$TMP/late.ppm" live || fails=$((fails + 1))
+else
+    bad "a page stamped a moment late was not waited for (exit $rc)"
+    sed 's/^/       /' "$TMP/err"
+fi
+
+# And the same page when nothing ever fills it in: a failure on the wait, told
+# apart from an empty name by its exit status.
+"$DRIVE" publish --no-magic "$CHAN"
+rc=$(present "$TMP/never.ppm" --wait 1000)
+[ "$rc" = 3 ] && ok "a page nobody fills in fails once the wait runs out" \
+               || bad "an unstamped page exited $rc, not 3"
+
+"$DRIVE" unlink "$CHAN"
+rc=$(present "$TMP/none.ppm" --wait 1000)
+[ "$rc" = 2 ] && ok "no channel at all is a different failure from a bad one" \
+               || bad "a missing channel exited $rc, not 2"
+
+# The player's half, through the same page.
+"$DRIVE" input "$CHAN" || fails=$((fails + 1))
+
+echo "the front door decides a launch without a screen:"
+
+CFG="$TMP/config"
+mkdir -p "$CFG/platrevamp"
+XDG_CONFIG_HOME="$CFG"
+export XDG_CONFIG_HOME
+
+if out=$("$LAUNCH" --print-plan 2>&1); then
+    bad "a launcher with no ROM printed a plan anyway: $out"
+elif printf '%s' "$out" | grep -q 'ROM'; then
+    ok "with nothing set up, the plan is refused and names what is missing"
+else
+    bad "the refusal did not name the ROM: $out"
+fi
+
+: > "$TMP/game.nds"
+{
+    echo "rom $TMP/game.nds"
+    echo "server 127.0.0.1:2106"
+    echo "user test"
+    echo "scale 3"
+} > "$CFG/platrevamp/launcher.cfg"
+
+if out=$("$LAUNCH" --print-plan 2>&1); then
+    miss=""
+    for want in "chan " "env PC_VIEW=" "env PC_ROM=$TMP/game.nds" \
+                "env PLATREVAMP_SERVER=127.0.0.1:2106" "port " "view "; do
+        printf '%s\n' "$out" | grep -qF "$want" || miss="$miss [$want]"
+    done
+    [ -z "$miss" ] && ok "the plan names the channel, the game's environment and both command lines" \
+                   || bad "the plan is missing:$miss"
+    printf '%s\n' "$out" | grep -q 'view .*--scale 3' \
+        && ok "a setting the player changed reaches the window's own arguments" \
+        || bad "the plan did not carry --scale 3 to the window"
+    chan=$(printf '%s\n' "$out" | sed -n 's/^chan //p')
+    printf '%s\n' "$out" | grep -qF "env PC_VIEW=$chan" \
+        && printf '%s\n' "$out" | grep -qF "view " \
+        && ok "the game and the window are given the same channel name" \
+        || bad "the two halves of the plan do not name one channel"
+else
+    bad "a configured launcher would not print a plan: $out"
+fi
+
+if timeout 60 "$LAUNCH" --shot "$TMP/menu.ppm" >"$TMP/lout" 2>&1 \
+   && [ -s "$TMP/menu.ppm" ]; then
+    ok "the menu draws headless, with no display and no keypress"
+else
+    bad "the launcher drew no menu: $(cat "$TMP/lout")"
+fi
+
+# The menu is a picture OF THE SETTINGS, not a template drawn beside them: the
+# same window with a different account in it is a different picture. This is as
+# far as the menu can be checked from outside — what a key does to it needs the
+# process's own event loop, which is 14.1's.
+sed 's/^user test$/user someone-else/' "$CFG/platrevamp/launcher.cfg" \
+    > "$TMP/other.cfg"
+cp "$TMP/other.cfg" "$CFG/platrevamp/launcher.cfg"
+if timeout 60 "$LAUNCH" --shot "$TMP/menu2.ppm" >"$TMP/lout" 2>&1 \
+   && [ -s "$TMP/menu2.ppm" ] && ! cmp -s "$TMP/menu.ppm" "$TMP/menu2.ppm"; then
+    ok "the menu draws the settings it holds, not a fixed picture"
+else
+    bad "the menu did not change when the account did"
+fi
+
+# An unknown setting is refused rather than dropped: a config the launcher
+# silently ignored is a player whose settings did nothing.
+echo "wobble 1" >> "$CFG/platrevamp/launcher.cfg"
+if out=$("$LAUNCH" --print-plan 2>&1); then
+    bad "an unknown setting was accepted: $out"
+else
+    printf '%s' "$out" | grep -q 'wobble' \
+        && ok "an unknown setting is refused by name and line" \
+        || bad "the refusal did not name the setting: $out"
+fi
+
+if [ "$fails" -gt 0 ]; then
+    echo "viewer: $fails check(s) FAILED"
+    exit 1
+fi
+echo "viewer: all checks passed"

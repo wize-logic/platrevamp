@@ -48,9 +48,13 @@ CLIENT="mmo/build/platrevamp-client"
 # 32-bit libc are for the ABI; make and python3 drive the build and generators;
 # git is the checkout. Checked from the test suite, which asserts every program
 # the tools stage names comes from a package this stage lists.
+#
+# libsdl2-dev is not needed to build or test the client itself — the suite skips
+# the window and the launcher when it is absent — but a runner that has it is
+# the only place those two get checked at all, so a CI machine installs it.
 PACKAGES=(
     build-essential gcc-multilib libc6-dev-i386
-    make python3 git
+    make python3 git libsdl2-dev
 )
 
 # Program -> package, for the one CI failure worth catching offline: a stage

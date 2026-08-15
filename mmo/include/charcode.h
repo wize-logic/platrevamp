@@ -10,18 +10,23 @@
  *
  * The MonMMO server speaks UTF-16LE names of its own length: character names
  * and Pokemon nicknames are VARCHAR(32) and account usernames up to 32
- * characters, so up to 32 code points. None of that fits a 7-glyph field, so
- * anything that must show a full server name needs its own charcode_t[33]-or-
- * wider storage (or the client's own HUD font, which the engine name fields do
- * not bound) — the engine's TrainerInfo.name buffer is only for seating a name
- * into an engine trainer slot, not for holding a remote player's display name.
+ * characters, so up to 32 code points. None of that fits a 7-glyph field, and
+ * the engine's TrainerInfo.name buffer still holds only the first seven — but
+ * the whole name is kept beside it and comes back out of the engine's own
+ * String type (mods/platrevamp/src/platrevamp_name.c), so a caller that wants a full
+ * name asks for the String and not the field.
  *
  * Conversion is never silent. A code point the engine has no glyph for becomes
  * a visible '?' (CHAR_QUESTION) and is counted in result.unmapped; a source
  * longer than the destination is truncated and flagged in result.truncated. The
  * engine's own glyph loader maps an unknown charcode to '?' with no signal at
  * all; this bridge refuses to lose the information the way the engine does, so a
- * caller can choose to refuse or annotate a degraded name rather than ship it. */
+ * caller can choose to refuse or annotate a degraded name rather than ship it.
+ *
+ * "No glyph" is rarer than it looks. The ROM font carries 509 glyphs (measured)
+ * and the half-width band ends at charcode 0x01EA, so every row in the generated
+ * table is drawable — including the whole accented Latin set. What used to
+ * render as '?' was a missing table row, not a missing glyph. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -58,6 +63,13 @@ mmo_charcode_result mmo_utf16le_to_charcode(const uint8_t *src, size_t src_bytes
  * reverse mapping becomes U+FFFD and bumps result.unmapped. */
 mmo_charcode_result mmo_charcode_to_utf16le(const mmo_charcode *src,
                                             uint8_t *dst, size_t dst_cap_bytes);
+
+/* As above, from a NUL-terminated UTF-8 string. This is the entry point for
+ * text that reaches the client as host bytes rather than off the wire — a
+ * configured player name, a command line. A malformed sequence is one unmapped
+ * code point and never runs off the end of the string. */
+mmo_charcode_result mmo_utf8_to_charcode(const char *src, mmo_charcode *dst,
+                                         size_t dst_cap);
 
 /* True if a name of `glyphs` glyphs fits an engine trainer-name field. */
 int mmo_name_fits_trainer(size_t glyphs);

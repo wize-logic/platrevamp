@@ -1,0 +1,229 @@
+/* text_channel_test.c — the page typed characters travel on.
+ *
+ * Nothing else in this suite observes it: the window writes it, a client will
+ * read it, and the two are different programs built for different ABIs, so the
+ * first time a mistake here shows up is as a wrong letter in somebody's name.
+ *
+ * Two things are checked, and only one of them is ours. The ring and the page
+ * layout are our own contract, asserted from the -m32 side because that is the
+ * side that reads them while the window that writes them is 64-bit. The UTF-8
+ * decoder is NOT ours: its cases are the boundary values the Unicode standard
+ * names — the first and last code point of each sequence length — plus the
+ * malformed forms every decoder is expected to refuse (overlong encodings, the
+ * surrogate range, truncation, a stray continuation byte). Those have an answer
+ * that does not depend on anything in this repository, which is what makes them
+ * worth asserting. */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "text_channel.h"
+
+static int failures;
+
+#define CHECK(cond, msg)                                                        \
+    do {                                                                        \
+        if (cond) {                                                             \
+            printf("  ok   %s\n", msg);                                         \
+        } else {                                                                \
+            printf("  FAIL %s\n", msg);                                         \
+            failures++;                                                         \
+        }                                                                       \
+    } while (0)
+
+/* A page as the window creates one. */
+static void page_init(struct platrevamp_text_shm *t)
+{
+    memset(t, 0, sizeof *t);
+    t->magic = PLATREVAMP_TEXT_MAGIC;
+    t->version = PLATREVAMP_TEXT_VERSION;
+}
+
+static void test_layout(void)
+{
+    struct platrevamp_text_shm t;
+
+    CHECK(sizeof t == 6u * 4u + PLATREVAMP_TEXT_SLOTS * 4u,
+          "the page is words all the way down");
+    CHECK((PLATREVAMP_TEXT_SLOTS & (PLATREVAMP_TEXT_SLOTS - 1u)) == 0,
+          "the ring is a power of two");
+    CHECK(sizeof t.ev[0] == 4 && sizeof t.head == 4 && sizeof t.want == 4,
+          "every field is 32 bits, so both ABIs see one layout");
+
+    page_init(&t);
+    CHECK(platrevamp_text_kind(platrevamp_text_ev(PLATREVAMP_TEXT_UNIT, 0xFFFFu))
+              == PLATREVAMP_TEXT_UNIT &&
+          platrevamp_text_unit(platrevamp_text_ev(PLATREVAMP_TEXT_UNIT, 0xFFFFu))
+              == 0xFFFFu,
+          "an event carries a kind and a code unit in one word");
+}
+
+static void test_ring(void)
+{
+    struct platrevamp_text_shm t;
+    uint32_t out[PLATREVAMP_TEXT_SLOTS + 8], tail = 0, dropped = 0;
+    unsigned i, n;
+
+    page_init(&t);
+    n = platrevamp_text_read(&t, &tail, out, 8, &dropped);
+    CHECK(n == 0 && dropped == 0, "an untouched page reads as nothing typed");
+
+    platrevamp_text_push(&t, PLATREVAMP_TEXT_UNIT, 'h');
+    platrevamp_text_push(&t, PLATREVAMP_TEXT_UNIT, 'i');
+    platrevamp_text_push(&t, PLATREVAMP_TEXT_COMMIT, 0);
+    n = platrevamp_text_read(&t, &tail, out, 8, &dropped);
+    CHECK(n == 3 && platrevamp_text_unit(out[0]) == 'h' &&
+          platrevamp_text_unit(out[1]) == 'i' &&
+          platrevamp_text_kind(out[2]) == PLATREVAMP_TEXT_COMMIT,
+          "what was typed comes back in the order it was typed");
+    n = platrevamp_text_read(&t, &tail, out, 8, &dropped);
+    CHECK(n == 0, "a drained ring stays drained");
+
+    /* A reader that stops draining loses the OLDEST events and is told how
+     * many: a chat line silently missing its first half is worse than one that
+     * says so. */
+    page_init(&t);
+    tail = 0;
+    for (i = 0; i < PLATREVAMP_TEXT_SLOTS + 5u; i++)
+        platrevamp_text_push(&t, PLATREVAMP_TEXT_UNIT, (uint32_t)('a' + i % 26));
+    n = platrevamp_text_read(&t, &tail, out, PLATREVAMP_TEXT_SLOTS + 8u, &dropped);
+    CHECK(dropped == 5u && n == PLATREVAMP_TEXT_SLOTS,
+          "an overrun ring drops the oldest five and says so");
+    CHECK(platrevamp_text_unit(out[0]) == (uint32_t)('a' + 5 % 26),
+          "and what survives starts where the loss ended");
+
+    /* The counters are unsigned and wrap; a session long enough to reach 2^32
+     * events must not start reading the ring backwards. */
+    page_init(&t);
+    t.head = 0xFFFFFFFEu;
+    tail = 0xFFFFFFFEu;
+    platrevamp_text_push(&t, PLATREVAMP_TEXT_UNIT, 'A');
+    platrevamp_text_push(&t, PLATREVAMP_TEXT_UNIT, 'B');
+    platrevamp_text_push(&t, PLATREVAMP_TEXT_UNIT, 'C');
+    n = platrevamp_text_read(&t, &tail, out, 8, &dropped);
+    CHECK(n == 3 && dropped == 0 && platrevamp_text_unit(out[0]) == 'A' &&
+          platrevamp_text_unit(out[2]) == 'C',
+          "the head wrapping past 2^32 loses nothing");
+}
+
+static void test_guards(void)
+{
+    struct platrevamp_text_shm t;
+    uint32_t out[4], tail = 0, dropped = 0;
+
+    /* A page of another version is refused rather than read at the wrong
+     * offsets — the same rule the frame channel enforces, and the reason this
+     * page carries a version of its own at all. */
+    page_init(&t);
+    platrevamp_text_push(&t, PLATREVAMP_TEXT_UNIT, 'x');
+    t.version = PLATREVAMP_TEXT_VERSION + 1u;
+    CHECK(platrevamp_text_read(&t, &tail, out, 4, &dropped) == 0,
+          "a page of the wrong version reads as nothing");
+    t.version = PLATREVAMP_TEXT_VERSION;
+    t.magic = 0;
+    CHECK(platrevamp_text_read(&t, &tail, out, 4, &dropped) == 0,
+          "and so does one that is not this page at all");
+
+    /* Pushing into a page that is not ready is a no-op, not a write: the window
+     * creates the page before it stamps it, and a keystroke that lands in that
+     * window must not be written into somebody else's memory. */
+    memset(&t, 0, sizeof t);
+    platrevamp_text_push(&t, PLATREVAMP_TEXT_UNIT, 'x');
+    CHECK(t.head == 0, "a page with no magic takes no keystrokes");
+}
+
+/* The standard's own boundaries, and the malformed forms a decoder must refuse.
+ * Each row is bytes in, the UTF-16 units expected out; zero units means "this
+ * is not text and must be rejected". */
+static void test_utf8(void)
+{
+    static const struct {
+        const char *name;
+        unsigned char in[6];
+        unsigned len;
+        unsigned units;
+        uint16_t out[2];
+    } V[] = {
+        { "U+0041 'A'",        { 0x41 },                   1, 1, { 0x0041, 0 } },
+        { "U+007F, one byte",  { 0x7F },                   1, 1, { 0x007F, 0 } },
+        { "U+0080, two",       { 0xC2, 0x80 },             2, 1, { 0x0080, 0 } },
+        { "U+07FF, two",       { 0xDF, 0xBF },             2, 1, { 0x07FF, 0 } },
+        { "U+0800, three",     { 0xE0, 0xA0, 0x80 },       3, 1, { 0x0800, 0 } },
+        { "U+FFFF, three",     { 0xEF, 0xBF, 0xBF },       3, 1, { 0xFFFF, 0 } },
+        { "U+00E9 e-acute",    { 0xC3, 0xA9 },             2, 1, { 0x00E9, 0 } },
+        { "U+20AC euro",       { 0xE2, 0x82, 0xAC },       3, 1, { 0x20AC, 0 } },
+        { "U+10000, a pair",   { 0xF0, 0x90, 0x80, 0x80 }, 4, 2,
+                                                          { 0xD800, 0xDC00 } },
+        { "U+10FFFF, the last",{ 0xF4, 0x8F, 0xBF, 0xBF }, 4, 2,
+                                                          { 0xDBFF, 0xDFFF } },
+        { "U+1F600, an emoji", { 0xF0, 0x9F, 0x98, 0x80 }, 4, 2,
+                                                          { 0xD83D, 0xDE00 } },
+        /* Refused. */
+        { "overlong NUL",      { 0xC0, 0x80 },             2, 0, { 0, 0 } },
+        { "overlong slash",    { 0xE0, 0x80, 0xAF },       3, 0, { 0, 0 } },
+        { "a lone surrogate",  { 0xED, 0xA0, 0x80 },       3, 0, { 0, 0 } },
+        { "past U+10FFFF",     { 0xF4, 0x90, 0x80, 0x80 }, 4, 0, { 0, 0 } },
+        { "five-byte nonsense",{ 0xF8, 0x88, 0x80, 0x80 }, 4, 0, { 0, 0 } },
+        { "a stray continuation", { 0x80 },                1, 0, { 0, 0 } },
+        { "a truncated pair",  { 0xE2, 0x82 },             2, 0, { 0, 0 } },
+    };
+    unsigned i, bad = 0, badadv = 0;
+
+    for (i = 0; i < sizeof V / sizeof V[0]; i++) {
+        uint16_t out[2] = { 0, 0 };
+        unsigned used = 0, n;
+
+        n = platrevamp_text_utf8_to_utf16(V[i].in, V[i].len, out, &used);
+        if (n != V[i].units || (n >= 1 && out[0] != V[i].out[0]) ||
+            (n == 2 && out[1] != V[i].out[1])) {
+            printf("  FAIL %s: %u unit(s) %04X %04X\n", V[i].name, n,
+                   out[0], out[1]);
+            bad++;
+        }
+        /* However it went, the caller must be able to move on: a decoder that
+         * reports zero bytes consumed on a bad byte is an infinite loop. */
+        if (used < 1 || used > V[i].len) badadv++;
+    }
+    CHECK(bad == 0, "the standard's boundary values decode as the standard says");
+    CHECK(badadv == 0, "every sequence, good or bad, advances the caller");
+
+    {
+        /* A whole string, the way the window hands one over. */
+        const unsigned char s[] = { 'h', 0xC3, 0xA9, 0xF0, 0x9F, 0x98, 0x80, '!' };
+        struct platrevamp_text_shm t;
+        uint32_t out[8], tail = 0;
+        unsigned i2 = 0, n;
+
+        page_init(&t);
+        while (i2 < sizeof s) {
+            uint16_t u[2];
+            unsigned used = 1, k, got;
+
+            got = platrevamp_text_utf8_to_utf16(s + i2, (unsigned)sizeof s - i2, u,
+                                             &used);
+            for (k = 0; k < got; k++)
+                platrevamp_text_push(&t, PLATREVAMP_TEXT_UNIT, u[k]);
+            i2 += used;
+        }
+        n = platrevamp_text_read(&t, &tail, out, 8, NULL);
+        CHECK(n == 5 && platrevamp_text_unit(out[0]) == 'h' &&
+              platrevamp_text_unit(out[1]) == 0x00E9 &&
+              platrevamp_text_unit(out[2]) == 0xD83D &&
+              platrevamp_text_unit(out[3]) == 0xDE00 &&
+              platrevamp_text_unit(out[4]) == '!',
+              "a typed line arrives as UTF-16 code units, surrogates in order");
+    }
+}
+
+int text_channel_tests_run(void)
+{
+    failures = 0;
+    printf("text channel:\n");
+    test_layout();
+    test_ring();
+    test_guards();
+    test_utf8();
+    if (failures == 0) printf("text channel: all checks passed\n");
+    else printf("text channel: %d check(s) FAILED\n", failures);
+    return failures;
+}

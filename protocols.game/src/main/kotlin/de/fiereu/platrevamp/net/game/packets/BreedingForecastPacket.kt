@@ -3,10 +3,10 @@ package de.fiereu.platrevamp.net.game.packets
 import de.fiereu.bytecodec.*
 
 /**
- * One IV the egg might get in a stat, and how likely it is. The game client sorts
- * these, prints the lowest and highest [value] as the stat's range, and lists each
- * as "{value}: {chance}%" — or under [label], a string id in its own text table
- * naming the pass ("High pass", "Low pass", "Average"), when it is above zero.
+ * One IV the egg might get in a stat, and how likely it is. The game client sorts these, prints the
+ * lowest and highest [value] as the stat's range, and lists each as "{value}: {chance}%" — or under
+ * [label], a string id in its own text table naming the pass ("High pass", "Low pass", "Average"),
+ * when it is above zero.
  */
 data class BreedingStatContribution(
     val value: Byte,
@@ -15,11 +15,10 @@ data class BreedingStatContribution(
 )
 
 /**
- * One stat's forecast. Entries come in the stat order hp, atk, def, speed, spAtk,
- * spDef — the order a monster record's IVs are already in — so the position in the
- * list is the stat and there is no stat id on the wire. [guaranteed] draws the
- * value green, and [itemId] is the held item that fixed it ("Guaranteed inheritance
- * due to {item}"), 0 when nothing did.
+ * One stat's forecast. Entries come in the stat order hp, atk, def, speed, spAtk, spDef — the order
+ * a monster record's IVs are already in — so the position in the list is the stat and there is no
+ * stat id on the wire. [guaranteed] draws the value green, and [itemId] is the held item that fixed
+ * it ("Guaranteed inheritance due to {item}"), 0 when nothing did.
  */
 data class BreedingStatEntry(
     val guaranteed: Boolean,
@@ -30,18 +29,16 @@ data class BreedingStatEntry(
 /**
  * What a pairing would produce, in answer to an [AssignBreedingSlotPacket].
  *
- * [moveIds] and [moveSources] are two runs of the same length rather than pairs:
- * every move id first, then every source. A source is how the move would come to
- * be known — 0 learned normally, 1 taught early by a parent, 2 known by a parent,
- * 3 an egg move, 4 from an item a parent holds — which is the order the game
- * client's own text for them is in.
+ * [moveIds] and [moveSources] are two runs of the same length rather than pairs: every move id
+ * first, then every source. A source is how the move would come to be known — 0 learned normally, 1
+ * taught early by a parent, 2 known by a parent, 3 an egg move, 4 from an item a parent holds —
+ * which is the order the game client's own text for them is in.
  *
- * [otStatus] is who the egg's original trainer would be: 0 the player, 1 the player
- * but not for an "own OT" count, 2 someone else, with anything else read as 2.
- * [genderSelectable] is whether the player may pick the gender at all: when it is
- * clear the game client hides its three gender buttons and the cost line and drops
- * any choice already made. [genderCostFirst] and [genderCostSecond] are what those
- * two buttons charge; leaving the gender open is free.
+ * [otStatus] is who the egg's original trainer would be: 0 the player, 1 the player but not for an
+ * "own OT" count, 2 someone else, with anything else read as 2. [genderSelectable] is whether the
+ * player may pick the gender at all: when it is clear the game client hides its three gender
+ * buttons and the cost line and drops any choice already made. [genderCostFirst] and
+ * [genderCostSecond] are what those two buttons charge; leaving the gender open is free.
  */
 data class BreedingForecastPacket(
     val parentA: Long,

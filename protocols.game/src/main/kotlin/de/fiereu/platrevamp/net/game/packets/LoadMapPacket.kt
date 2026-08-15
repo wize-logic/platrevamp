@@ -22,7 +22,9 @@ sealed interface MapData {
       val lighting: Lighting,
       val weather: Weather,
       val mapType: MapType,
-      /** The halfword ahead of the pair list. Unnamed; the client keeps it and defaults it to -1. */
+      /**
+       * The halfword ahead of the pair list. Unnamed; the client keeps it and defaults it to -1.
+       */
       val unknown: Short = 0,
       val unknownPairs: List<NdsUnknownPair> = emptyList(),
   ) : MapData

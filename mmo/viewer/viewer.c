@@ -1,0 +1,1289 @@
+/*
+ * viewer.c — platrevamp-view, the window this project owns.
+ *
+ * The game process is 32-bit (its struct layouts are the console's) and the
+ * host's SDL2 is a 64-bit ELF, so the two cannot meet in a link: the game
+ * publishes frames into a shared page and this program presents them.
+ * include/view_channel.h is that page and is the only thing the two sides agree
+ * on — `make viewcheck` compares it to the publisher's own header, so nothing
+ * here needs the engine checkout to build or to run.
+ *
+ *   $ PC_VIEW=platrevamp ./build/fused/pokeplatinum &
+ *   $ ./build/platrevamp-view platrevamp
+ *
+ * Derived from the base engine's pc/sdl/pcview.c (GPLv3): its seqlock read, its
+ * audio cushion, its layouts and its scalers are carried as code rather than
+ * re-derived, because they have an oracle we can run. What is ours is the shape
+ * around them — this window is PlatRevamp's, it opens before the channel exists
+ * rather than after, and it says what is wrong ON SCREEN, where a player is
+ * looking, instead of on a stderr nobody sees.
+ *
+ * Presentation, sound and the guard live here; what the player does with a
+ * keyboard, a mouse or a gamepad lives in view_input.c, and typed characters
+ * travel on a page of their own (text_channel.h says why).
+ */
+
+#include <SDL.h>
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+#include "view_channel.h"
+#include "view_font.h"
+#include "view_geom.h"
+#include "view_input.h"
+#include "view_status.h"
+
+#define VIEW_NAME    "PlatRevamp"
+#define VIEW_DEFAULT_CHANNEL "platrevamp"
+
+/* ------------------------------------------------------------------ */
+/* Options                                                             */
+/* ------------------------------------------------------------------ */
+
+struct view_opts {
+    const char *name;         /* the shm channel the game's PC_VIEW= names */
+    int scale;                /* initial window size, in source pixels */
+    int layout;
+    int rs;                   /* render scale, 1..4 */
+    int filter;
+    int integer;              /* scale by whole source pixels only */
+    int aspect;
+    int fullscreen;
+    int no_audio;
+    const char *audio_device;
+    const char *shot;         /* write one composed frame here and exit */
+    const char *shots;        /* where F12 writes; NULL means here */
+    const char *bind;         /* --bind PAD=KEY[,...], applied once SDL is up */
+    int wait_ms;              /* how long to wait for the game before giving up */
+};
+
+/* ------------------------------------------------------------------ */
+/* The channel                                                         */
+/* ------------------------------------------------------------------ */
+
+enum attach_result {
+    ATTACH_OK,
+    ATTACH_NO_CHANNEL,    /* nothing is published under that name yet */
+    ATTACH_NO_MAGIC,      /* a page is, but it is not stamped as one of ours —
+                           * not filled in yet, or not ours at all */
+    ATTACH_BAD_VERSION    /* it is, and it is not the one we can read */
+};
+
+struct viewer {
+    struct platrevamp_view_shm *shm;
+    int shm_fd;                  /* kept open: fstat sees the unlink */
+    uint32_t their_version;      /* what a rejected page said it was */
+    SDL_Window *win;
+    SDL_Renderer *ren;
+    SDL_Texture *tex[2];         /* [0] top screen, [1] touch screen */
+    SDL_Texture *msg;            /* the message screen, when there is one */
+    SDL_Texture *banner;         /* the session-state strip, when there is one */
+    struct view_status status;   /* where the game says its session stands */
+    uint64_t status_changed_ms;  /* when it last said something different */
+    int vsync;
+    int src_w, src_h;            /* the last frame's published size */
+    int sec;                     /* the smart layout's touch screen, per cent */
+    int sized;                   /* the window has been sized to a real frame */
+    uint64_t torn, presented;
+    uint32_t *scaled[2];
+    uint32_t *mid;               /* scale2x rs==4 scratch */
+};
+
+static void view_sleep_ms(int ms)
+{
+#if defined(_WIN32)
+    Sleep((DWORD)ms);
+#else
+    usleep((useconds_t)ms * 1000);
+#endif
+}
+
+/*
+ * One attempt, no waiting: the caller is a frame loop with a window already on
+ * screen, so waiting belongs to it and not to this.
+ */
+static enum attach_result viewer_attach(struct viewer *vw, const char *name)
+{
+    struct platrevamp_view_shm *shm;
+
+    if (vw->shm != NULL) return ATTACH_OK;
+#if defined(_WIN32)
+    {
+        HANDLE h;
+        char local[160];
+
+        snprintf(local, sizeof local, "Local\\%s", name);
+        h = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, local);
+        if (h == NULL) return ATTACH_NO_CHANNEL;
+        shm = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, sizeof *shm);
+        if (shm == NULL) {
+            CloseHandle(h);
+            return ATTACH_NO_CHANNEL;
+        }
+        vw->shm_fd = -1;
+    }
+#else
+    {
+        int fd = shm_open(name, O_RDWR, 0600);
+
+        if (fd < 0) return ATTACH_NO_CHANNEL;
+        shm = mmap(NULL, sizeof *shm, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (shm == MAP_FAILED) {
+            fprintf(stderr, "platrevamp-view: mmap %s: %s\n", name,
+                    strerror(errno));
+            close(fd);
+            return ATTACH_NO_CHANNEL;
+        }
+        vw->shm_fd = fd;
+    }
+#endif
+    /*
+     * The page exists before it is filled in — the game creates it and then
+     * writes the magic — so "no magic yet" is a wait and not a refusal. A
+     * version that disagrees is a refusal: every field below it has moved, and
+     * drawing anyway is the skewed picture the protocol names by name.
+     */
+    if (shm->magic != PLATREVAMP_VIEW_MAGIC) {
+        vw->shm = NULL;
+        return ATTACH_NO_MAGIC;
+    }
+    if (shm->version != PLATREVAMP_VIEW_VERSION) {
+        vw->their_version = shm->version;
+        vw->shm = NULL;
+        return ATTACH_BAD_VERSION;
+    }
+
+    vw->shm = shm;
+    /* WHO IS WATCHING. The game has no window; this process holds it, so the
+     * game ends its run when this one goes away. Published at attach rather
+     * than at the first frame, so a viewer that dies while still opening its
+     * window is noticed too. */
+#if defined(_WIN32)
+    shm->in_viewer_pid = (uint32_t)GetCurrentProcessId();
+#else
+    shm->in_viewer_pid = (uint32_t)getpid();
+#endif
+    shm->in_quit = 0;
+    return ATTACH_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* Sound                                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The game mixes into the shared ring; this end hands it to SDL. The callback
+ * must ALWAYS fill its buffer: a run momentarily behind gets silence, not a
+ * fragment of the last second. The tail is ours and the game never reads it, so
+ * a viewer stopped in a debugger costs the game nothing.
+ */
+struct view_audio {
+    const struct platrevamp_view_shm *v;
+    uint32_t tail;
+    uint64_t dropped;
+    uint64_t starved;
+};
+
+static void view_audio_cb(void *arg, Uint8 *stream, int len)
+{
+    struct view_audio *a = (struct view_audio *)arg;
+    unsigned want = (unsigned)len / (2 * sizeof(int16_t));
+    uint32_t lost = 0;
+    unsigned got;
+
+    got = platrevamp_view_audio_read(a->v, &a->tail, (int16_t *)stream, want,
+                                  &lost);
+    a->dropped += lost;
+    if (got < want) {
+        a->starved += want - got;
+        memset(stream + got * 2 * sizeof(int16_t), 0,
+               (size_t)(want - got) * 2 * sizeof(int16_t));
+    }
+}
+
+/*
+ * Opened at the game's own rate with no SDL resampling allowed; a device that
+ * cannot take 32,728 Hz fails and we retry letting SDL pick, the one case where
+ * it resamples. Failure is never fatal: a window with no sound beats no window.
+ * Returned paused — started once the ring holds a cushion.
+ */
+static SDL_AudioDeviceID view_audio_open(struct view_audio *a,
+                                         const char *device)
+{
+    SDL_AudioSpec want, have;
+    SDL_AudioDeviceID dev;
+
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "platrevamp-view: no audio here (%s); the picture still "
+                        "works.\n", SDL_GetError());
+        return 0;
+    }
+
+    SDL_memset(&want, 0, sizeof want);
+    want.freq     = (int)(a->v->audio_rate ? a->v->audio_rate
+                                           : PLATREVAMP_VIEW_AUDIO_RATE);
+    want.format   = AUDIO_S16SYS;
+    want.channels = 2;
+    /* 1024 frames is 31 ms at this rate: short enough to stay in step with the
+     * picture, long enough to ride a scheduling hiccup. */
+    want.samples  = 1024;
+    want.callback = view_audio_cb;
+    want.userdata = a;
+
+    dev = SDL_OpenAudioDevice(device, 0, &want, &have, 0);
+    if (dev == 0)
+        dev = SDL_OpenAudioDevice(device, 0, &want, &have,
+                                  SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+    if (dev == 0) {
+        fprintf(stderr, "platrevamp-view: cannot open an audio device (%s); the "
+                        "picture still works.\n", SDL_GetError());
+        return 0;
+    }
+    fprintf(stderr, "platrevamp-view: audio at %d Hz%s%s\n", have.freq,
+            device ? " on " : "", device ? device : "");
+    return dev;
+}
+
+static void view_list_audio_devices(void)
+{
+    int i, n;
+
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "platrevamp-view: SDL audio: %s\n", SDL_GetError());
+        return;
+    }
+    n = SDL_GetNumAudioDevices(0);
+    for (i = 0; i < n; i++) printf("%s\n", SDL_GetAudioDeviceName(i, 0));
+}
+
+/* ------------------------------------------------------------------ */
+/* Screenshots                                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The presented frame at the renderer's REAL output size, not the logical one:
+ * a screenshot at the window's resolution is the picture the player is looking
+ * at, upscaler and all. Binary PPM, which needs no encoder here and which the
+ * headless checks read with three lines and a memcmp.
+ */
+static int view_write_shot(SDL_Renderer *ren, const char *path)
+{
+    int ow = 0, oh = 0, y, x;
+    SDL_Surface *sf;
+    FILE *f;
+
+    SDL_GetRendererOutputSize(ren, &ow, &oh);
+    sf = SDL_CreateRGBSurfaceWithFormat(0, ow, oh, 32, SDL_PIXELFORMAT_XRGB8888);
+    if (sf == NULL ||
+        SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_XRGB8888,
+                             sf->pixels, sf->pitch) != 0) {
+        fprintf(stderr, "platrevamp-view: readback failed: %s\n", SDL_GetError());
+        if (sf != NULL) SDL_FreeSurface(sf);
+        return -1;
+    }
+    f = fopen(path, "wb");
+    if (f == NULL) {
+        fprintf(stderr, "platrevamp-view: %s: %s\n", path, strerror(errno));
+        SDL_FreeSurface(sf);
+        return -1;
+    }
+    fprintf(f, "P6\n%d %d\n255\n", ow, oh);
+    for (y = 0; y < oh; y++) {
+        const uint32_t *row = (const uint32_t *)((char *)sf->pixels
+                                                 + (size_t)y * sf->pitch);
+
+        for (x = 0; x < ow; x++) {
+            unsigned char rgb[3] = { (unsigned char)((row[x] >> 16) & 0xFF),
+                                     (unsigned char)((row[x] >> 8) & 0xFF),
+                                     (unsigned char)(row[x] & 0xFF) };
+
+            fwrite(rgb, 1, 3, f);
+        }
+    }
+    fclose(f);
+    SDL_FreeSurface(sf);
+    fprintf(stderr, "platrevamp-view: wrote %s\n", path);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* The window                                                          */
+/* ------------------------------------------------------------------ */
+
+static struct platrevamp_view_geom view_geom_of(const struct view_opts *o)
+{
+    struct platrevamp_view_geom g;
+
+    g.layout = o->layout;
+    g.aspect = o->aspect;
+    g.integer = o->integer;
+    return g;
+}
+
+static void view_sdl_rect(SDL_Rect *d, const struct platrevamp_rect *s)
+{
+    d->x = s->x; d->y = s->y; d->w = s->w; d->h = s->h;
+}
+
+static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
+{
+    int cw, ch, i;
+
+    /* The window opens at the console's own size for the chosen layout, before
+     * anything has been published: this program's first job is to be a window
+     * saying what is happening, and only then a picture. It resizes to the
+     * frame once one arrives. */
+    vw->sec = PLATREVAMP_VIEW_SEC_MIN;
+    vw->src_w = PLATREVAMP_VIEW_W;
+    vw->src_h = PLATREVAMP_VIEW_H;
+    platrevamp_view_composed_wh(o->layout, vw->src_w, vw->src_h, vw->sec, &cw, &ch);
+
+    vw->win = SDL_CreateWindow(VIEW_NAME,
+                               SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                               cw * o->scale, ch * o->scale,
+                               SDL_WINDOW_RESIZABLE);
+    if (vw->win == NULL) {
+        fprintf(stderr, "platrevamp-view: cannot open a window: %s\n",
+                SDL_GetError());
+        return -1;
+    }
+    if (o->fullscreen)
+        SDL_SetWindowFullscreen(vw->win, SDL_WINDOW_FULLSCREEN_DESKTOP);
+
+    /*
+     * Ask for accelerated+vsync, fall back to software, then CHECK what was
+     * granted: naming PRESENTVSYNC names a property and not a driver, and a
+     * backend is free to hand back a renderer that ignores it. A loop that
+     * believes an unpaced renderer runs flat out.
+     */
+    vw->ren = SDL_CreateRenderer(vw->win, -1, SDL_RENDERER_ACCELERATED |
+                                              SDL_RENDERER_PRESENTVSYNC);
+    if (vw->ren == NULL)
+        vw->ren = SDL_CreateRenderer(vw->win, -1, SDL_RENDERER_SOFTWARE);
+    if (vw->ren == NULL) {
+        fprintf(stderr, "platrevamp-view: cannot create a renderer: %s\n",
+                SDL_GetError());
+        return -1;
+    }
+    {
+        SDL_RendererInfo ri;
+
+        if (SDL_GetRendererInfo(vw->ren, &ri) == 0) {
+            vw->vsync = (ri.flags & SDL_RENDERER_PRESENTVSYNC) != 0;
+            /* The software renderer reports the flag and blocks on nothing. A
+             * claim of vsync from a renderer with no display link behind it is
+             * not pacing, so the clock paces there whatever the flag says. */
+            if (strcmp(ri.name, "software") == 0) vw->vsync = 0;
+            fprintf(stderr, "platrevamp-view: video %s, renderer %s%s\n",
+                    SDL_GetCurrentVideoDriver(), ri.name,
+                    vw->vsync ? ", vsync" : ", paced by the clock");
+        }
+    }
+
+    /* The hint is read at texture creation. Nearest keeps a source pixel a
+     * square; linear over a replicated texture is sharp-bilinear. */
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,
+                o->filter == PLATREVAMP_FILTER_LINEAR ? "linear" : "nearest");
+    /* Sized for the widest frame the protocol allows and used a frame at a
+     * time: the width can change between frames when the game follows the
+     * window, and reallocating a texture mid-drag would make a resize flicker. */
+    for (i = 0; i < 2; i++) {
+        vw->tex[i] = SDL_CreateTexture(vw->ren, SDL_PIXELFORMAT_XRGB8888,
+                                       SDL_TEXTUREACCESS_STREAMING,
+                                       (int)PLATREVAMP_VIEW_WIDE_MAX
+                                         * (int)PLATREVAMP_VIEW_HD_MAX * o->rs,
+                                       PLATREVAMP_VIEW_H * (int)PLATREVAMP_VIEW_HD_MAX
+                                         * o->rs);
+        vw->scaled[i] = malloc((size_t)PLATREVAMP_VIEW_FRAME_WORDS
+                               * o->rs * o->rs * 4);
+        if (vw->tex[i] == NULL || vw->scaled[i] == NULL) {
+            fprintf(stderr, "platrevamp-view: SDL setup: %s\n", SDL_GetError());
+            return -1;
+        }
+    }
+    vw->mid = NULL;
+    if (o->rs == 4 && o->filter == PLATREVAMP_FILTER_SCALE2X) {
+        vw->mid = malloc((size_t)PLATREVAMP_VIEW_FRAME_WORDS * 4 * 4);
+        if (vw->mid == NULL) return -1;
+    }
+    return 0;
+}
+
+static void viewer_close_video(struct viewer *vw)
+{
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        if (vw->tex[i] != NULL) SDL_DestroyTexture(vw->tex[i]);
+        free(vw->scaled[i]);
+        vw->tex[i] = NULL;
+        vw->scaled[i] = NULL;
+    }
+    free(vw->mid);
+    vw->mid = NULL;
+    if (vw->msg != NULL) SDL_DestroyTexture(vw->msg);
+    vw->msg = NULL;
+    if (vw->banner != NULL) SDL_DestroyTexture(vw->banner);
+    vw->banner = NULL;
+    view_status_close(&vw->status);
+    if (vw->ren != NULL) SDL_DestroyRenderer(vw->ren);
+    if (vw->win != NULL) SDL_DestroyWindow(vw->win);
+    vw->ren = NULL;
+    vw->win = NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* The message screen                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * What the window shows when there is no picture to show. The channel names one
+ * failure by name — a page of the wrong version, which must be refused rather
+ * than drawn — and this is where that refusal is stated. Composed as pixels and
+ * fitted through the same layout code as a frame, so a message is a picture the
+ * window already knows how to place.
+ */
+#define MSG_W 320
+#define MSG_H 180
+
+struct view_msg {
+    const char *line[5];
+    int n;
+    uint32_t accent;
+};
+
+static void view_msg_lines(struct view_msg *m, enum attach_result st,
+                           const struct viewer *vw, const struct view_opts *o,
+                           char scratch[3][96])
+{
+    memset(m, 0, sizeof *m);
+    switch (st) {
+    case ATTACH_BAD_VERSION:
+        snprintf(scratch[0], 96, "THE GAME PUBLISHES VERSION %u",
+                 (unsigned)vw->their_version);
+        snprintf(scratch[1], 96, "THIS WINDOW READS VERSION %u",
+                 (unsigned)PLATREVAMP_VIEW_VERSION);
+        m->line[0] = "FRAME CHANNEL VERSION MISMATCH";
+        m->line[1] = scratch[0];
+        m->line[2] = scratch[1];
+        m->line[3] = "REBUILD WHICHEVER SIDE IS STALE";
+        m->line[4] = "NOTHING IS DRAWN: THE PAGE MOVED";
+        m->n = 5;
+        m->accent = 0xE05050;
+        break;
+    /* Said as a wait, because that is what it usually is: the page exists and
+     * the game has not stamped it yet. The third line is the other reading,
+     * which is the one left standing if it never does. */
+    case ATTACH_NO_MAGIC:
+        snprintf(scratch[0], 96, "'%s' IS NOT FILLED IN", o->name);
+        m->line[0] = "WAITING FOR THE GAME";
+        m->line[1] = scratch[0];
+        m->line[2] = "IF IT STAYS, THE NAME IS TAKEN";
+        m->n = 3;
+        m->accent = 0xE0A030;
+        break;
+    case ATTACH_NO_CHANNEL:
+        snprintf(scratch[0], 96, "NO CHANNEL NAMED '%s'", o->name);
+        snprintf(scratch[1], 96, "START THE GAME WITH PC_VIEW=%s", o->name);
+        m->line[0] = "THE GAME IS NOT RUNNING";
+        m->line[1] = scratch[0];
+        m->line[2] = scratch[1];
+        m->n = 3;
+        m->accent = 0xE0A030;
+        break;
+    case ATTACH_OK:
+        snprintf(scratch[0], 96, "CHANNEL '%s'", o->name);
+        m->line[0] = "WAITING FOR THE FIRST FRAME";
+        m->line[1] = scratch[0];
+        m->n = 2;
+        m->accent = 0x50A0E0;
+        break;
+    }
+}
+
+static void viewer_present_message(struct viewer *vw, const struct view_opts *o,
+                                   const struct view_msg *m)
+{
+    static uint32_t px[MSG_W * MSG_H];
+    struct platrevamp_rect r;
+    SDL_Rect dst;
+    int win_w = 0, win_h = 0, i, y;
+
+    for (i = 0; i < MSG_W * MSG_H; i++) px[i] = 0x101418;
+    for (i = 0; i < MSG_W; i++) {
+        px[(size_t)44 * MSG_W + i] = m->accent;
+        px[(size_t)45 * MSG_W + i] = m->accent;
+    }
+    platrevamp_font_draw_centred(px, MSG_W, MSG_H, MSG_W / 2, 24,
+                              VIEW_NAME, 3, 0xF0F0F0);
+    y = 62;
+    for (i = 0; i < m->n; i++) {
+        platrevamp_font_draw_centred(px, MSG_W, MSG_H, MSG_W / 2, y, m->line[i],
+                                  1, i == 0 ? m->accent : 0xB8C0C8);
+        y += i == 0 ? 16 : 12;
+    }
+
+    if (vw->msg == NULL)
+        vw->msg = SDL_CreateTexture(vw->ren, SDL_PIXELFORMAT_XRGB8888,
+                                    SDL_TEXTUREACCESS_STREAMING, MSG_W, MSG_H);
+    if (vw->msg == NULL) return;
+    SDL_UpdateTexture(vw->msg, NULL, px, MSG_W * 4);
+
+    SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
+    /* Fitted, never stretched: the message keeps its proportions whatever the
+     * player has done to the window, including --stretch, which is about the
+     * game's picture and not about this. */
+    r = platrevamp_view_fit(MSG_W, MSG_H, win_w, win_h, o->integer,
+                         PLATREVAMP_ASPECT_NATIVE);
+    view_sdl_rect(&dst, &r);
+    SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
+    SDL_RenderClear(vw->ren);
+    SDL_RenderCopy(vw->ren, vw->msg, NULL, &dst);
+    SDL_RenderPresent(vw->ren);
+}
+
+/* ------------------------------------------------------------------ */
+/* The session, said over the picture                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * WHY THE WINDOW SAYS THIS AND NOT THE GAME. The connection state used to be
+ * painted into the guest frame by the game itself, which put it in the
+ * console's own pixels — inside every screenshot, inside every recording,
+ * sharing a 256x192 upper screen with whatever the player was actually looking
+ * at, and drawn with the game's debug font because that was all there was. It
+ * is a property of the SESSION, not of the picture, so it belongs to the
+ * program that owns the picture's frame instead: drawn over the composed
+ * window, at the window's own resolution, and gone from the game's pixels
+ * entirely.
+ *
+ * A strip rather than a dialog, because it appears while a player is trying to
+ * play and the picture underneath is the thing they came for.
+ */
+#define BANNER_W 240
+#define BANNER_H 26
+
+static void viewer_draw_status(struct viewer *vw)
+{
+    static uint32_t px[BANNER_W * BANNER_H];
+    char line[64], detail[PLATREVAMP_STATUS_REASON];
+    uint32_t colour = 0xFFFFFF;
+    SDL_Rect dst;
+    int win_w = 0, win_h = 0, s, i;
+    unsigned since;
+
+    since = (unsigned)(SDL_GetTicks64() - vw->status_changed_ms);
+    if (!view_status_banner(&vw->status, since, line, sizeof line,
+                            detail, sizeof detail, &colour))
+        return;
+
+    for (i = 0; i < BANNER_W * BANNER_H; i++) px[i] = 0x0C1014;
+    for (i = 0; i < BANNER_W; i++) {
+        px[i] = colour;
+        px[(size_t)(BANNER_H - 1) * BANNER_W + i] = colour;
+    }
+    platrevamp_font_draw_centred(px, BANNER_W, BANNER_H, BANNER_W / 2, 4, line, 2,
+                              colour);
+    if (detail[0] != '\0')
+        platrevamp_font_draw_centred(px, BANNER_W, BANNER_H, BANNER_W / 2, 17,
+                                  detail, 1, 0xB8C0C8);
+
+    if (vw->banner == NULL)
+        vw->banner = SDL_CreateTexture(vw->ren, SDL_PIXELFORMAT_XRGB8888,
+                                       SDL_TEXTUREACCESS_STREAMING,
+                                       BANNER_W, BANNER_H);
+    if (vw->banner == NULL) return;
+    SDL_UpdateTexture(vw->banner, NULL, px, BANNER_W * 4);
+
+    /* A whole number of source pixels, so the letters stay letters however the
+     * player has sized the window, and never wider than the window itself. */
+    SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
+    s = win_w / BANNER_W;
+    if (s < 1) s = 1;
+    if (s > 4) s = 4;
+    dst.w = BANNER_W * s;
+    dst.h = BANNER_H * s;
+    dst.x = (win_w - dst.w) / 2;
+    dst.y = 4 * s;
+    SDL_RenderCopy(vw->ren, vw->banner, NULL, &dst);
+}
+
+/* ------------------------------------------------------------------ */
+/* Presenting a frame                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The window's shape, reported back so a game asked for an adaptive aspect can
+ * render into it. Written every frame rather than on a resize event, because it
+ * is two words and that makes it correct after a fullscreen toggle, a layout
+ * change and a viewer that attached late, without any of them remembering to
+ * say so.
+ */
+static void viewer_report_aspect(struct viewer *vw, const struct view_opts *o,
+                                 int win_w, int win_h)
+{
+    unsigned n, d;
+
+    if (o->layout == PLATREVAMP_LAYOUT_WIDE) { n = (unsigned)win_w / 2u;
+                                            d = (unsigned)win_h; }
+    else if (o->layout == PLATREVAMP_LAYOUT_SMART) {
+        /* The main screen's own area, which is what the game renders into; the
+         * touch screen beside it is a passenger. */
+        n = (unsigned)((long)win_w * 100 / (100 + vw->sec));
+        d = (unsigned)win_h;
+    } else                                { n = (unsigned)win_w;
+                                            d = (unsigned)win_h / 2u; }
+    if (n == 0 || d == 0) return;
+    if (vw->shm->in_aspect_n == n && vw->shm->in_aspect_d == d) return;
+    vw->shm->in_aspect_n = n;
+    vw->shm->in_aspect_d = d;
+}
+
+/*
+ * Sizing the window to the picture, once. The window opens before the channel
+ * exists, so the first frame is the first time this program knows what shape
+ * the game is: a game rendering wide, or at a higher internal resolution, gets
+ * a window shaped for it instead of a letterbox inside a window shaped for the
+ * console. Only the first frame — an adaptive game changes its width as the
+ * player drags the window, and resizing back at it would be a fight.
+ *
+ * Never while fullscreen or maximized: there the player has said what size they
+ * want. Clamped to the display, proportions kept, because a window larger than
+ * the screen is one whose bottom edge cannot be reached.
+ */
+static void viewer_size_to_frame(struct viewer *vw, const struct view_opts *o,
+                                 int sw, int sh)
+{
+    Uint32 fl = SDL_GetWindowFlags(vw->win);
+    SDL_Rect usable;
+    int cw, ch, w, h;
+
+    if (fl & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP
+              | SDL_WINDOW_MAXIMIZED))
+        return;
+    platrevamp_view_composed_wh(o->layout, sw, sh, vw->sec, &cw, &ch);
+    w = cw * o->scale;
+    h = ch * o->scale;
+    if (SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(vw->win),
+                                   &usable) == 0) {
+        if (w > usable.w && w > 0) { h = (int)((long)h * usable.w / w);
+                                     w = usable.w; }
+        if (h > usable.h && h > 0) { w = (int)((long)w * usable.h / h);
+                                     h = usable.h; }
+    }
+    if (w > 0 && h > 0) SDL_SetWindowSize(vw->win, w, h);
+}
+
+/* One frame: seqlock-copy, upscale, place, present. `frame` is the caller's
+ * scratch so every path through this program shares the exact code. */
+static void viewer_present(struct viewer *vw, const struct view_opts *o,
+                           uint32_t frame[2][PLATREVAMP_VIEW_FRAME_WORDS])
+{
+    struct platrevamp_view_geom g = view_geom_of(o);
+    struct platrevamp_rect rects[2];
+    SDL_Rect dst[2], src;
+    int win_w = 0, win_h = 0, upper = 0, tries, got = 0;
+    int sw = PLATREVAMP_VIEW_W, sh = PLATREVAMP_VIEW_H;
+    uint32_t s0, s1;
+
+    /*
+     * Retries WITH A PAUSE, and none of them is worth anything without it:
+     * sixteen attempts with no delay all land inside the same write, because
+     * the odd-seq check costs nanoseconds and burns a try. The pause is what
+     * lets the writer finish; one millisecond is sixty times shorter than a
+     * frame and longer than the whole publish.
+     *
+     * The size is read INSIDE the lock with the pixels it describes. Reading it
+     * outside would eventually pair one frame's width with another's rows,
+     * which is not a stale picture but a sheared one.
+     */
+    for (tries = 0; tries < 16; tries++) {
+        s0 = vw->shm->seq;
+        if (s0 & 1) { if (tries >= 2) view_sleep_ms(1); continue; }
+        __sync_synchronize();
+        sw = (int)vw->shm->width;
+        sh = (int)vw->shm->height;
+        if (sw < PLATREVAMP_VIEW_W) sw = PLATREVAMP_VIEW_W;
+        if (sw > (int)(PLATREVAMP_VIEW_WIDE_MAX * PLATREVAMP_VIEW_HD_MAX))
+            sw = (int)(PLATREVAMP_VIEW_WIDE_MAX * PLATREVAMP_VIEW_HD_MAX);
+        if (sh < PLATREVAMP_VIEW_H) sh = PLATREVAMP_VIEW_H;
+        if (sh > (int)(PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_HD_MAX))
+            sh = (int)(PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_HD_MAX);
+        memcpy(frame[0], (const void *)vw->shm->pix[0], (size_t)sw * sh * 4);
+        memcpy(frame[1], (const void *)vw->shm->pix[1], (size_t)sw * sh * 4);
+        upper = (int)vw->shm->upper_engine;
+        __sync_synchronize();
+        s1 = vw->shm->seq;
+        if (s0 == s1) { got = 1; break; }
+        if (tries >= 2) view_sleep_ms(1);
+    }
+
+    /*
+     * A FRAME THAT COULD NOT BE READ IS NOT DRAWN. What is in the buffer after
+     * sixteen failures is half of one frame and half of another, and putting
+     * that on screen is a flash a person sees; keeping the last good picture
+     * for one more frame is invisible. The textures already hold it, so the
+     * window is still presented — skipping the present entirely leaves it to
+     * the backend whether anything is on screen at all.
+     */
+    if (!got) {
+        vw->torn++;
+        SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
+        viewer_report_aspect(vw, o, win_w, win_h);
+        src = (SDL_Rect){ 0, 0, vw->src_w * o->rs, vw->src_h * o->rs };
+        platrevamp_view_screen_rects(&g, vw->src_w, vw->src_h, vw->sec,
+                                  win_w, win_h, rects);
+        view_sdl_rect(&dst[0], &rects[0]);
+        view_sdl_rect(&dst[1], &rects[1]);
+        SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
+        SDL_RenderClear(vw->ren);
+        SDL_RenderCopy(vw->ren, vw->tex[0], &src, &dst[0]);
+        SDL_RenderCopy(vw->ren, vw->tex[1], &src, &dst[1]);
+        viewer_draw_status(vw);
+        SDL_RenderPresent(vw->ren);
+        return;
+    }
+    vw->presented++;
+
+    platrevamp_view_upscale(frame[upper ? 1 : 0], sw, sh,
+                         vw->scaled[0], vw->mid, o->rs, o->filter);
+    platrevamp_view_upscale(frame[upper ? 0 : 1], sw, sh,
+                         vw->scaled[1], vw->mid, o->rs, o->filter);
+    /* Into the corner of a texture sized for the widest frame; the rest of it
+     * is stale and never drawn, because every copy names this rect. */
+    src = (SDL_Rect){ 0, 0, sw * o->rs, sh * o->rs };
+    SDL_UpdateTexture(vw->tex[0], &src, vw->scaled[0], sw * o->rs * 4);
+    SDL_UpdateTexture(vw->tex[1], &src, vw->scaled[1], sw * o->rs * 4);
+
+    vw->src_w = sw;
+    vw->src_h = sh;
+    if (!vw->sized) {
+        vw->sized = 1;
+        viewer_size_to_frame(vw, o, sw, sh);
+    }
+
+    /*
+     * THE SMART LAYOUT MAKES ROOM RATHER THAN TAKING IT. Growing the touch
+     * screen inside a fixed window would shrink the game by a quarter at
+     * exactly the moment a battle starts, which is the wrong way round — so the
+     * window widens instead, keeping its height and keeping the main screen the
+     * size it already was. It narrows again when the pen stops being wanted.
+     *
+     * Not while fullscreen or maximized (the player has said what size they
+     * want), and not past the display's usable width — there the picture simply
+     * refits and letterboxes, which is merely less good rather than wrong.
+     */
+    if (o->layout == PLATREVAMP_LAYOUT_SMART) {
+        int want = vw->shm->touch_wanted ? PLATREVAMP_VIEW_SEC_MAX
+                                         : PLATREVAMP_VIEW_SEC_MIN;
+        int was = vw->sec;
+
+        if (vw->sec < want) vw->sec += PLATREVAMP_VIEW_SEC_STEP;
+        else if (vw->sec > want) vw->sec -= PLATREVAMP_VIEW_SEC_STEP;
+        if (vw->sec < PLATREVAMP_VIEW_SEC_MIN) vw->sec = PLATREVAMP_VIEW_SEC_MIN;
+        if (vw->sec > PLATREVAMP_VIEW_SEC_MAX) vw->sec = PLATREVAMP_VIEW_SEC_MAX;
+
+        if (vw->sec != was) {
+            Uint32 fl = SDL_GetWindowFlags(vw->win);
+
+            if (!(fl & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP
+                        | SDL_WINDOW_MAXIMIZED))) {
+                SDL_Rect usable;
+                int ww = 0, wh = 0, cw = 0, ch = 0, target;
+
+                SDL_GetWindowSize(vw->win, &ww, &wh);
+                platrevamp_view_composed_wh(o->layout, vw->src_w, vw->src_h,
+                                         vw->sec, &cw, &ch);
+                target = ch > 0 ? (int)(((long)wh * cw) / ch) : ww;
+                if (SDL_GetDisplayUsableBounds(
+                        SDL_GetWindowDisplayIndex(vw->win), &usable) != 0) {
+                    usable.w = target;      /* unknown: do not second-guess */
+                }
+                if (target > usable.w) target = usable.w;
+                if (target > 0 && target != ww)
+                    SDL_SetWindowSize(vw->win, target, wh);
+            }
+        }
+    }
+
+    SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
+    viewer_report_aspect(vw, o, win_w, win_h);
+    platrevamp_view_screen_rects(&g, sw, sh, vw->sec, win_w, win_h, rects);
+    view_sdl_rect(&dst[0], &rects[0]);
+    view_sdl_rect(&dst[1], &rects[1]);
+    SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
+    SDL_RenderClear(vw->ren);
+    SDL_RenderCopy(vw->ren, vw->tex[0], &src, &dst[0]);
+    SDL_RenderCopy(vw->ren, vw->tex[1], &src, &dst[1]);
+    viewer_draw_status(vw);
+    SDL_RenderPresent(vw->ren);
+}
+
+/* ------------------------------------------------------------------ */
+/* The loop                                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One loop for both halves of this program's life. A viewer that had to be
+ * started after the game could not say "the game is not running" — the thing a
+ * player most needs told — so the window comes up first and the channel is
+ * attached from inside the frame loop. Every state is a picture: waiting, the
+ * game, or the reason there is no game.
+ */
+enum view_state { VIEW_WAITING, VIEW_LIVE, VIEW_FAILED };
+
+static int viewer_run(struct viewer *vw, const struct view_opts *o,
+                      struct view_input *in)
+{
+    static uint32_t frame[2][PLATREVAMP_VIEW_FRAME_WORDS];
+    struct view_audio audio = { 0 };
+    struct view_msg msg;
+    char scratch[3][96];
+    SDL_AudioDeviceID adev = 0;
+    enum attach_result st = ATTACH_NO_CHANNEL;
+    enum view_state state = VIEW_WAITING;
+    int audio_started = 0, running = 1, stalled = 0, rc = 0;
+    uint64_t starved_seen = 0;
+    uint32_t last_seq = 0;
+    unsigned tick = 0, waited_ms = 0, shot_frames = 0;
+    Uint64 next_tick = 0;
+
+    view_msg_lines(&msg, ATTACH_NO_CHANNEL, vw, o, scratch);
+
+    while (running) {
+        SDL_Event ev;
+
+        while (SDL_PollEvent(&ev)) {
+            /* Input first, and it says whether it took the event: while a text
+             * field is open Escape cancels the field rather than ending the
+             * session, and a typed line is not a chord. */
+            if (view_input_event(in, &ev)) continue;
+            switch (ev.type) {
+            case SDL_QUIT:
+                running = 0;
+                break;
+            case SDL_KEYDOWN:
+                if (ev.key.keysym.sym == SDLK_ESCAPE) running = 0;
+                if (ev.key.keysym.sym == SDLK_F11 ||
+                    (ev.key.keysym.sym == SDLK_RETURN &&
+                     (ev.key.keysym.mod & KMOD_ALT) != 0)) {
+                    Uint32 fs = SDL_GetWindowFlags(vw->win) &
+                                SDL_WINDOW_FULLSCREEN_DESKTOP;
+
+                    SDL_SetWindowFullscreen(vw->win, fs ? 0 :
+                                            SDL_WINDOW_FULLSCREEN_DESKTOP);
+                }
+                if (ev.key.keysym.sym == SDLK_F12) {
+                    char stamp[64], path[1024];
+                    time_t t = time(NULL);
+                    struct tm *tm = localtime(&t);
+
+                    strftime(stamp, sizeof stamp, "platrevamp-%Y%m%d-%H%M%S.ppm",
+                             tm);
+                    snprintf(path, sizeof path, "%s%s%s",
+                             o->shots ? o->shots : "", o->shots ? "/" : "",
+                             stamp);
+                    view_write_shot(vw->ren, path);
+                }
+                break;
+            }
+        }
+
+        /* Attaching, from inside the loop: ten times a second is far more
+         * often than a game takes to start and far too rare to cost anything. */
+        if (state == VIEW_WAITING && tick % 6 == 0) {
+            st = viewer_attach(vw, o->name);
+            if (st == ATTACH_OK) {
+                fprintf(stderr, "platrevamp-view: attached to '%s'\n", o->name);
+                if (!o->no_audio) {
+                    audio.v = vw->shm;
+                    /* Play from now, not from a ring of stale samples
+                     * published before this window existed. */
+                    audio.tail = vw->shm->audio_head;
+                    adev = view_audio_open(&audio, o->audio_device);
+                }
+                /* The typing page is named after this one and exists for as
+                 * long as the window does, so a client that opens a text field
+                 * at any point in the session finds somewhere to be typed to. */
+                view_input_open_text(in, o->name);
+                state = VIEW_LIVE;
+                vw->status_changed_ms = SDL_GetTicks64();
+            } else if (st == ATTACH_BAD_VERSION) {
+                /* Not a wait: the page is there and we cannot read it. */
+                view_msg_lines(&msg, st, vw, o, scratch);
+                fprintf(stderr, "platrevamp-view: %s\n", msg.line[0]);
+                state = VIEW_FAILED;
+                rc = 3;
+            } else if (o->wait_ms > 0 && waited_ms >= (unsigned)o->wait_ms) {
+                view_msg_lines(&msg, st, vw, o, scratch);
+                fprintf(stderr, "platrevamp-view: %s\n", msg.line[0]);
+                state = VIEW_FAILED;
+                /* Told apart on the way out: nothing there at all is a game
+                 * that never started, a page without our magic is a name
+                 * somebody else is holding. */
+                rc = st == ATTACH_NO_MAGIC ? 3 : 2;
+            } else if (st == ATTACH_NO_MAGIC) {
+                /*
+                 * A PAGE WITHOUT THE MAGIC IS A WAIT, NOT A REFUSAL. The game
+                 * creates the page, fills the header in and stores the magic
+                 * last, so a window that looks in that gap sees a page that is
+                 * not one of ours yet — and refusing there kills the window of
+                 * a session whose game is starting normally. Only the wait
+                 * running out turns it into a failure.
+                 */
+                view_msg_lines(&msg, st, vw, o, scratch);
+            }
+        }
+
+        if (state == VIEW_LIVE) {
+            /*
+             * Start the sound only once there is a cushion, and re-establish it
+             * after a starve. Producer and device run at the same rate by
+             * construction, so the ring stays at whatever level playback starts
+             * at; starting at zero makes every slightly-early callback pad
+             * silence, which is a permanent crackle. 6,144 frames is 188 ms —
+             * deeper than the worst measured stall, inaudible against the
+             * game's own response time.
+             */
+            if (adev != 0 && audio_started) {
+                uint64_t starved_now;
+
+                SDL_LockAudioDevice(adev);
+                starved_now = audio.starved;
+                SDL_UnlockAudioDevice(adev);
+                if (starved_now != starved_seen) {
+                    starved_seen = starved_now;
+                    SDL_PauseAudioDevice(adev, 1);
+                    audio_started = 0;
+                }
+            }
+            if (adev != 0 && !audio_started) {
+                uint32_t head = __atomic_load_n(&vw->shm->audio_head,
+                                                __ATOMIC_ACQUIRE);
+
+                if (head - audio.tail >= 6144u) {
+                    SDL_PauseAudioDevice(adev, 0);
+                    audio_started = 1;
+                }
+            }
+
+            /* What the player is doing, every frame and published only when it
+             * changed. Before the picture, so a button pressed during this
+             * frame's wait reaches the game's next sample rather than the one
+             * after it. */
+            {
+                struct platrevamp_view_geom g = view_geom_of(o);
+                int in_w = 0, in_h = 0;
+
+                SDL_GetRendererOutputSize(vw->ren, &in_w, &in_h);
+                view_input_publish(in, vw->shm, &g, vw->src_w, vw->src_h,
+                                   vw->sec, in_w, in_h);
+            }
+
+            /*
+             * Where the session stands. Attached from inside the loop like the
+             * frame page and for the same reason: a game may start its session
+             * a minute after the window opened, or never — a run with no server
+             * publishes no page and simply goes uncaptioned.
+             */
+            if (vw->status.page == NULL && tick % 6 == 0)
+                view_status_attach(&vw->status, o->name);
+            if (view_status_poll(&vw->status)) {
+                vw->status_changed_ms = SDL_GetTicks64();
+                fprintf(stderr, "platrevamp-view: session %s%s%s\n",
+                        platrevamp_status_caption(vw->status.state,
+                                               vw->status.flags),
+                        vw->status.reason[0] ? ": " : "", vw->status.reason);
+            }
+
+            if (vw->shm->seq >= 2) viewer_present(vw, o, frame);
+            else {
+                view_msg_lines(&msg, ATTACH_OK, vw, o, scratch);
+                viewer_present_message(vw, o, &msg);
+            }
+        } else {
+            viewer_present_message(vw, o, &msg);
+        }
+
+        /*
+         * --shot: one picture and out, whichever picture this is. A shot of the
+         * refusal screen is as much a thing worth checking as a shot of a
+         * frame, and it is how the version guard is asserted rather than
+         * described. A few frames first, so the smart layout has finished
+         * making room and the backend has actually composited.
+         */
+        if (o->shot != NULL) {
+            int settled = state != VIEW_LIVE ||
+                          o->layout != PLATREVAMP_LAYOUT_SMART ||
+                          vw->sec == (vw->shm->touch_wanted
+                                        ? PLATREVAMP_VIEW_SEC_MAX
+                                        : PLATREVAMP_VIEW_SEC_MIN);
+
+            if (state != VIEW_WAITING && ++shot_frames >= 3 && settled) {
+                if (view_write_shot(vw->ren, o->shot) != 0) rc = 1;
+                break;
+            }
+        }
+
+        /*
+         * The window closes on its own when the game ends. Nothing here unlinks
+         * the channel, so st_nlink going to zero is "the session is over"; a
+         * seq that stops moving with the file still linked is a game that died
+         * hard, said in the title rather than guessed at.
+         */
+        if (state == VIEW_LIVE && ++tick % 120 == 0) {
+#if !defined(_WIN32)
+            struct stat sb;
+
+            if (vw->shm_fd >= 0 && fstat(vw->shm_fd, &sb) == 0 &&
+                sb.st_nlink == 0) {
+                fprintf(stderr, "platrevamp-view: the game ended; closing\n");
+                running = 0;
+            }
+#endif
+            if (vw->shm->seq == last_seq && !stalled) {
+                stalled = 1;
+                SDL_SetWindowTitle(vw->win, VIEW_NAME " (stalled)");
+            } else if (vw->shm->seq != last_seq && stalled) {
+                stalled = 0;
+                SDL_SetWindowTitle(vw->win, VIEW_NAME);
+            }
+            last_seq = vw->shm->seq;
+        } else {
+            tick++;
+        }
+
+        /*
+         * Nothing blocks when the renderer is not vsynced, and a fixed
+         * SDL_Delay(1) is not pacing either — it is a 400 KB copy and a full
+         * present several hundred times a second. Pace to the console's own
+         * 59.83 Hz by the clock: delay whatever remains of this frame's
+         * 16.7 ms, and resynchronise rather than sprint after a stall.
+         */
+        if (!vw->vsync) {
+            Uint64 now = SDL_GetTicks64();
+
+            if (next_tick == 0 || now > next_tick + 100) next_tick = now;
+            if (next_tick > now) SDL_Delay((Uint32)(next_tick - now));
+            next_tick += 16;
+            /* 16 ms x 60 undershoots a second by 40 ms; every third frame
+             * carries the extra millisecond so a minute stays a minute. */
+            if (tick % 3 == 0) next_tick += 1;
+        }
+        waited_ms += 17;
+    }
+
+    if (adev != 0) {
+        SDL_CloseAudioDevice(adev);
+        if (audio.dropped || audio.starved)
+            fprintf(stderr, "platrevamp-view: audio dropped %llu, starved %llu "
+                            "frames over the session\n",
+                    (unsigned long long)audio.dropped,
+                    (unsigned long long)audio.starved);
+    }
+    if (vw->torn != 0)
+        fprintf(stderr, "platrevamp-view: %llu of %llu frames could not be read "
+                        "whole and were skipped\n",
+                (unsigned long long)vw->torn,
+                (unsigned long long)(vw->torn + vw->presented));
+    if (in->units != 0)
+        fprintf(stderr, "platrevamp-view: %lu character(s) typed this session\n",
+                in->units);
+    /* Closing the window is a person ending the session, and the game cannot
+     * see the window. Saying so lets it finish tidily rather than be noticed
+     * missing a second later by the pid check. */
+    if (vw->shm != NULL) vw->shm->in_quit = 1;
+    view_input_close_text(in);
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* main                                                                */
+/* ------------------------------------------------------------------ */
+
+static void usage(const char *argv0)
+{
+    printf("usage: %s [CHANNEL] [options]\n"
+           "\n"
+           "  CHANNEL        the page the game's PC_VIEW=NAME names\n"
+           "                 (default: " VIEW_DEFAULT_CHANNEL ")\n"
+           "  --scale N      initial window scale, default 2\n"
+           "  --layout MODE  smart (the default: the game large, the touch\n"
+           "                 screen beside it and growing to match when the\n"
+           "                 game asks for the pen), stacked (the console's\n"
+           "                 own) or wide (side by side)\n"
+           "  --render-scale N  draw from an N-times-larger texture, 1..4\n"
+           "  --filter NAME  nearest (crisp, the default), linear (with\n"
+           "                 --render-scale 2+ it is sharp-bilinear), or\n"
+           "                 scale2x (EPX edge smoothing, render scale 2-4)\n"
+           "  --integer      scale by whole source pixels only\n"
+           "  --stretch      fill the window, ignoring proportions\n"
+           "  --fullscreen   start fullscreen (F11 / Alt+Enter toggles)\n"
+           "  --audio-device NAME  play the sound on this device\n"
+           "  --list-audio-devices  print this machine's devices, exit\n"
+           "  --no-audio     open no audio device (also PLATREVAMP_VIEW_NO_AUDIO=1)\n"
+           "  --shots DIR    where F12 screenshots go (default: here)\n"
+           "  --shot PATH    write one composed frame as a binary PPM and\n"
+           "                 exit; works under SDL_VIDEODRIVER=dummy, which\n"
+           "                 is how a test reads this program's output\n"
+           "  --wait MS      how long to wait for the game before the window\n"
+           "                 says it is not running; 0 waits forever\n"
+           "                 (default 5000)\n"
+           "  --bind PAD=KEY[,...]  rebind the keyboard; PAD is a, b, x, y,\n"
+           "                 l, r, start, select, up, down, left or right and\n"
+           "                 KEY is one of SDL's key names\n"
+           "  --help         this message\n"
+           "\n"
+           "The game takes the arrow keys, X and Z (A and B), S and A (X and\n"
+           "Y), Q and W (L and R), Enter (Start) and Backspace (Select); the\n"
+           "left mouse button is the stylus on the touch screen and Tab holds\n"
+           "fast-forward. A gamepad works if one is plugged in, positionally,\n"
+           "so confirm is where a thumb expects it rather than where the\n"
+           "letters match.\n"
+           "\n"
+           "Esc closes the window, F11 or Alt+Enter toggles fullscreen, F12\n"
+           "writes a screenshot. While the game has a text field open the\n"
+           "keyboard types into it instead — real characters, from your own\n"
+           "layout — and Esc leaves the field rather than closing the window.\n"
+           "\n"
+           "The window opens whether or not the game is running and says which:\n"
+           "waiting, playing, or why there is no picture. A page whose version\n"
+           "is not this build's is refused on screen rather than drawn, because\n"
+           "every field in it has moved and the picture would be skewed.\n",
+           argv0);
+}
+
+int main(int argc, char **argv)
+{
+    struct view_opts o = { 0 };
+    struct view_input in;
+    struct viewer vw;
+    int i, want_list = 0, rc;
+
+    o.name = VIEW_DEFAULT_CHANNEL;
+    o.scale = 2;
+    o.rs = 1;
+    o.wait_ms = 5000;
+
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+
+        if (a[0] != '-') { o.name = a; continue; }
+        if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            usage(argv[0]);
+            return 0;
+        } else if (strcmp(a, "--list-audio-devices") == 0) {
+            want_list = 1;
+        } else if (strcmp(a, "--no-audio") == 0) {
+            o.no_audio = 1;
+        } else if (strcmp(a, "--integer") == 0) {
+            o.integer = 1;
+        } else if (strcmp(a, "--stretch") == 0) {
+            o.aspect = PLATREVAMP_ASPECT_STRETCH;
+        } else if (strcmp(a, "--fullscreen") == 0) {
+            o.fullscreen = 1;
+        } else if (strcmp(a, "--scale") == 0 && i + 1 < argc) {
+            o.scale = atoi(argv[++i]);
+            if (o.scale < 1 || o.scale > 8) {
+                fprintf(stderr, "platrevamp-view: --scale wants 1..8\n");
+                return 2;
+            }
+        } else if (strcmp(a, "--render-scale") == 0 && i + 1 < argc) {
+            o.rs = atoi(argv[++i]);
+            if (o.rs < 1 || o.rs > 4) {
+                fprintf(stderr, "platrevamp-view: --render-scale wants 1..4\n");
+                return 2;
+            }
+        } else if (strcmp(a, "--layout") == 0 && i + 1 < argc) {
+            const char *m = argv[++i];
+
+            if (strcmp(m, "smart") == 0)        o.layout = PLATREVAMP_LAYOUT_SMART;
+            else if (strcmp(m, "stacked") == 0) o.layout = PLATREVAMP_LAYOUT_STACKED;
+            else if (strcmp(m, "wide") == 0)    o.layout = PLATREVAMP_LAYOUT_WIDE;
+            else {
+                fprintf(stderr,
+                        "platrevamp-view: --layout wants smart, stacked or wide\n");
+                return 2;
+            }
+        } else if (strcmp(a, "--filter") == 0 && i + 1 < argc) {
+            const char *m = argv[++i];
+
+            if (strcmp(m, "nearest") == 0)      o.filter = PLATREVAMP_FILTER_NEAREST;
+            else if (strcmp(m, "linear") == 0)  o.filter = PLATREVAMP_FILTER_LINEAR;
+            else if (strcmp(m, "scale2x") == 0) o.filter = PLATREVAMP_FILTER_SCALE2X;
+            else {
+                fprintf(stderr, "platrevamp-view: --filter wants nearest, linear "
+                                "or scale2x\n");
+                return 2;
+            }
+        } else if (strcmp(a, "--audio-device") == 0 && i + 1 < argc) {
+            o.audio_device = argv[++i];
+        } else if (strcmp(a, "--bind") == 0 && i + 1 < argc) {
+            o.bind = argv[++i];
+        } else if (strcmp(a, "--shots") == 0 && i + 1 < argc) {
+            o.shots = argv[++i];
+        } else if (strcmp(a, "--shot") == 0 && i + 1 < argc) {
+            o.shot = argv[++i];
+        } else if (strcmp(a, "--wait") == 0 && i + 1 < argc) {
+            o.wait_ms = atoi(argv[++i]);
+        } else {
+            fprintf(stderr, "platrevamp-view: unknown option %s (try --help)\n", a);
+            return 2;
+        }
+    }
+    if (o.filter == PLATREVAMP_FILTER_SCALE2X && o.rs < 2) {
+        fprintf(stderr, "platrevamp-view: scale2x wants --render-scale 2, 3 or 4\n");
+        return 2;
+    }
+    if (getenv("PLATREVAMP_VIEW_NO_AUDIO") != NULL) o.no_audio = 1;
+
+    /* The gamepad subsystem is asked for here rather than opened on demand,
+     * because a pad plugged in before the window opened arrives as a device
+     * event only if something is listening. Not fatal — a machine with no
+     * joystick support still has a keyboard. */
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        fprintf(stderr, "platrevamp-view: SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0)
+        fprintf(stderr, "platrevamp-view: no gamepad support here (%s)\n",
+                SDL_GetError());
+    view_input_init(&in);
+    /* After SDL is up: --bind's key names are SDL's own. */
+    if (o.bind != NULL && view_input_bind(&in, o.bind) != 0) {
+        SDL_Quit();
+        return 2;
+    }
+    if (want_list) {
+        view_list_audio_devices();
+        SDL_Quit();
+        return 0;
+    }
+
+    memset(&vw, 0, sizeof vw);
+    vw.shm_fd = -1;
+    view_status_init(&vw.status);
+    if (viewer_open_video(&vw, &o) != 0) {
+        viewer_close_video(&vw);
+        SDL_Quit();
+        return 1;
+    }
+    rc = viewer_run(&vw, &o, &in);
+    viewer_close_video(&vw);
+    SDL_Quit();
+    return rc;
+}

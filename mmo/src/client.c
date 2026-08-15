@@ -1335,10 +1335,19 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
         if (c->have_self && le.entity_id == c->self_entity_id)
             break; /* our own avatar, not a remote one */
         /* The peer's gender picks which of the engine's two trainer models the
-         * avatar is built from, so it is seated. The rest of the appearance is
-         * not: the cosmetic skin slots have no DS equivalent, and there is no
-         * in-world label path to hang the name on. */
-        platrevamp_entity_appearance ap = { (uint8_t)(le.gender & 1), 0 };
+         * avatar is built from, and the name is what the host draws over its
+         * head. The rest of the appearance is still not seated: the cosmetic
+         * skin slots have no DS equivalent, and the mount, nameplate type and
+         * follower need a server that populates them. A prefix, when the packet
+         * carries one, is drawn ahead of the name in brackets and with no space
+         * — the shape the game client itself composes, where an empty prefix
+         * falls through to the bare name rather than leaving an empty pair of
+         * brackets behind. */
+        platrevamp_entity_appearance ap = { (uint8_t)(le.gender & 1), 0, { 0 } };
+        if (le.name_prefix[0] != '\0')
+            snprintf(ap.name, sizeof ap.name, "[%s]%s", le.name_prefix, le.name);
+        else
+            snprintf(ap.name, sizeof ap.name, "%s", le.name);
         platrevamp_entity_spawn(&c->ent, le.entity_id, le.x, le.y,
                              mmo_game_dir_to_ds((u8)le.facing), ap);
         break;
@@ -1690,6 +1699,7 @@ static void tick_entities(platrevamp_client *c)
         e->entity.dir = me->dir;
         e->entity.gender = me->appearance.gender;
         e->entity.version = me->appearance.version;
+        memcpy(e->entity.name, me->appearance.name, sizeof e->entity.name);
     }
 }
 

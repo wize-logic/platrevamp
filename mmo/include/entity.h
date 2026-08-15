@@ -41,9 +41,10 @@
  * band (`0xff + netId + 1`, comm_player_manager.c:409): it sits above every
  * map-authored object-event local id, which is how a remote avatar stays distinct
  * from the scripted NPCs and from the local player's own avatar. The slot count is
- * capped at min(the caller's texture budget, PLATREVAMP_ENTITY_NETID_CEIL); a spawn
- * past the cap is culled loudly (2.5.9: an over-budget avatar is a NULL-write
- * segfault in the engine, so the cull happens here, before the glue). */
+ * capped at PLATREVAMP_ENTITY_NETID_CEIL below; a spawn past the cap is culled
+ * loudly here, and the glue culls again against the live free-slot count of the
+ * map's object table, because the engine's answer to a full one is a NULL that
+ * PlayerAvatar_AddMapObject writes straight through. */
 
 #include <stdint.h>
 
@@ -56,9 +57,27 @@ enum {
     PLATREVAMP_DIR_NONE = -1,
 };
 
-/* Ceilings measured in the engine tree (SETTLED §8/§9). */
-#define PLATREVAMP_ENTITY_NETID_CEIL 8       /* MAX_CONNECTED_PLAYERS, communication_system.h:6 */
+/* Ceilings measured in the engine tree (SETTLED §8/§9).
+ *
+ * The slot ceiling used to cite MAX_CONNECTED_PLAYERS (communication_system.h:6)
+ * and that was wrong: nothing on this path goes near the DS comm layer -- the
+ * glue draws through PlayerAvatar_New and the map object table, and
+ * MAX_CONNECTED_PLAYERS is referenced only by comm_player_manager.c, the
+ * underground and the communication_* files.
+ *
+ * Twelve is measured, not inherited. It is the largest crowd that walks a map
+ * with none of the overworld's pools running out, with those pools at the sizes
+ * this build gives them (mods/platrevamp/src/platrevamp_crowd.c: 80 map objects, 88
+ * animation managers, the most the field heaps will pay for). At sixteen the
+ * map's own streamed objects start losing their places in the table. The five
+ * busiest maps in the game are worse than that at any crowd size -- they are
+ * short of object slots with nobody else on them at all -- and fixing that needs
+ * the field heaps raised, which is Phase 6.7.3's. */
+#define PLATREVAMP_ENTITY_NETID_CEIL 12
 #define PLATREVAMP_ENTITY_LOCALID_BASE 0x100 /* 0xff + slot + 1, the remote-avatar local-id band */
+
+/* Bytes kept for a peer's display name, terminator included. */
+#define PLATREVAMP_ENTITY_NAME_MAX 48
 
 /* Per-entity appearance the glue draws from. Placeholder until Phase 3.6 seats
  * these from the server's per-entity appearance state; today only what the engine
@@ -66,6 +85,12 @@ enum {
 typedef struct {
     uint8_t gender;  /* passed to PlayerAvatar_New as TrainerInfo_Gender would be */
     uint8_t version; /* 0 or 1, the game-version split CommPlayer_Add derives */
+    /* The peer's display name, exactly as LoadEntity carried it: the codec keeps
+     * the server's UTF-16 name as the low byte of each code unit (codec.c,
+     * mmo_get_utf16_nt), so this is Latin-1 and NUL-terminated. A name that does
+     * not fit is cut rather than dropped; the wire's own field is 64 bytes and
+     * no name observed on it comes near that. Empty when the server sent none. */
+    char name[PLATREVAMP_ENTITY_NAME_MAX];
 } platrevamp_entity_appearance;
 
 /* What the model asks the glue to do to a real avatar this frame. */

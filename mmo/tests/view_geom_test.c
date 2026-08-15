@@ -1,0 +1,321 @@
+/* view_geom_test.c — the properties a picture must not quietly lose.
+ *
+ * The window's geometry is the one part of it with an oracle that exists today:
+ * the base engine's viewer carries the same rules and a selftest of them
+ * (`pcview --selftest`, 46 checks in 7 groups) which passes on this machine. The
+ * groups below are those properties, ported to our own geometry — a rectangle a
+ * pixel out of place is invisible until somebody notices the picture is not
+ * square, and no amount of looking at a screen catches it reliably.
+ *
+ * These run over a range of window shapes and source widths rather than one, so
+ * each check is a property over hundreds of cases and reports as one line: the
+ * interesting failure is "some window size breaks this", not "this exact one
+ * did". The aspect-width group lives in view_channel_test.c, where the rest of
+ * the shared page's arithmetic is.
+ *
+ * SDL-free by construction, which is why this suite can be -m32 alongside the
+ * netcode while the window itself is a native 64-bit program. */
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "view_geom.h"
+
+static int failures;
+
+#define CHECK(cond, msg)                                                        \
+    do {                                                                        \
+        if (cond) {                                                             \
+            printf("  ok   %s\n", msg);                                         \
+        } else {                                                                \
+            printf("  FAIL %s\n", msg);                                         \
+            failures++;                                                         \
+        }                                                                       \
+    } while (0)
+
+static uint32_t xs32(uint32_t *s)          /* xorshift; determinism, not art */
+{
+    uint32_t x = *s;
+
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return *s = x;
+}
+
+/* The fit: inside the window, centred, proportions kept, and whole multiples
+ * when integer scaling was asked for and the window can hold one. */
+static void test_fit(void)
+{
+    static const int wins[][2] = {
+        { 512, 768 }, { 511, 767 }, { 1920, 1080 }, { 100, 900 },
+        { 900, 100 }, { 256, 384 }, { 3, 5 }, { 4096, 4096 },
+    };
+    static const int widths[] = { PLATREVAMP_VIEW_W, 300,
+                                  (int)PLATREVAMP_VIEW_WIDE_MAX };
+    int inside = 0, centred = 0, proportions = 0, whole = 0;
+    int layout, integer, i, wi;
+
+    for (layout = 0; layout < 2; layout++)
+    for (wi = 0; wi < (int)(sizeof widths / sizeof *widths); wi++) {
+        int cw, ch;
+
+        platrevamp_view_composed_wh(layout, widths[wi], PLATREVAMP_VIEW_H,
+                                 PLATREVAMP_VIEW_SEC_MIN, &cw, &ch);
+        for (integer = 0; integer < 2; integer++) {
+            for (i = 0; i < (int)(sizeof wins / sizeof *wins); i++) {
+                int ww = wins[i][0], wh = wins[i][1];
+                struct platrevamp_rect r = platrevamp_view_fit(cw, ch, ww, wh,
+                                                         integer,
+                                                         PLATREVAMP_ASPECT_NATIVE);
+
+                if (!(r.x >= 0 && r.y >= 0 &&
+                      r.x + r.w <= ww && r.y + r.h <= wh)) inside++;
+                if (!(abs((ww - r.w) - 2 * r.x) <= 1 &&
+                      abs((wh - r.h) - 2 * r.y) <= 1)) centred++;
+                /* r.w/r.h == cw/ch, within a pixel's worth of rounding. */
+                if (!(labs((long)r.w * ch - (long)r.h * cw) <= cw ||
+                      labs((long)r.w * ch - (long)r.h * cw) <= ch)) proportions++;
+                if (integer && ww >= cw && wh >= ch &&
+                    !(r.w % cw == 0 && r.h % ch == 0)) whole++;
+            }
+        }
+    }
+    CHECK(inside == 0, "the picture stays inside the window");
+    CHECK(centred == 0, "the picture is centred");
+    CHECK(proportions == 0, "proportions survive the fit");
+    CHECK(whole == 0, "integer mode scales by whole source pixels");
+
+    {
+        struct platrevamp_rect r = platrevamp_view_fit(256, 384, 777, 333, 0,
+                                                 PLATREVAMP_ASPECT_STRETCH);
+
+        CHECK(r.x == 0 && r.y == 0 && r.w == 777 && r.h == 333,
+              "stretch fills the window");
+    }
+}
+
+/* The two screens against each other, at every layout and every published
+ * width: glued, sized as asked, never stretched. */
+static void test_screen_rects(void)
+{
+    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0 };
+    struct platrevamp_rect d[2];
+    int smart_abut = 0, smart_frac = 0, smart_centre = 0, smart_prop = 0;
+    int wide_row = 0, wide_abut = 0, stack_col = 0, stack_abut = 0;
+    int layout, sw;
+
+    for (layout = 0; layout < 3; layout++)
+    for (sw = PLATREVAMP_VIEW_W; sw <= (int)PLATREVAMP_VIEW_WIDE_MAX; sw += 43) {
+        g.layout = layout;
+        platrevamp_view_screen_rects(&g, sw, PLATREVAMP_VIEW_H,
+                                  PLATREVAMP_VIEW_SEC_MIN, 1000, 700, d);
+        /* The two screens tile the fitted rectangle exactly: no gap, no
+         * overlap, whichever way the remainder pixel fell. Smart is the
+         * exception — its touch screen is deliberately smaller and centred, so
+         * what it owes is proportions rather than tiling. */
+        if (layout == PLATREVAMP_LAYOUT_SMART) {
+            if (d[0].x + d[0].w != d[1].x) smart_abut++;
+            if (!(d[1].w * 100 <= d[0].w * PLATREVAMP_VIEW_SEC_MIN + 100 &&
+                  d[1].w * 100 >= d[0].w * PLATREVAMP_VIEW_SEC_MIN - 100))
+                smart_frac++;
+            if (!(d[1].y + d[1].h / 2 >= d[0].y + d[0].h / 2 - 1 &&
+                  d[1].y + d[1].h / 2 <= d[0].y + d[0].h / 2 + 1))
+                smart_centre++;
+            if (!(d[0].w * d[1].h <= d[1].w * d[0].h + d[0].w &&
+                  d[0].w * d[1].h >= d[1].w * d[0].h - d[0].w))
+                smart_prop++;
+        } else if (layout == PLATREVAMP_LAYOUT_WIDE) {
+            if (!(d[0].y == d[1].y && d[0].h == d[1].h)) wide_row++;
+            if (d[0].x + d[0].w != d[1].x) wide_abut++;
+        } else {
+            if (!(d[0].x == d[1].x && d[0].w == d[1].w)) stack_col++;
+            if (d[0].y + d[0].h != d[1].y) stack_abut++;
+        }
+    }
+    CHECK(smart_abut == 0, "smart: the screens abut");
+    CHECK(smart_frac == 0, "smart: the touch screen is the asked-for fraction");
+    CHECK(smart_centre == 0, "smart: the touch screen is centred beside the game");
+    CHECK(smart_prop == 0, "smart: both screens keep the same proportions");
+    CHECK(wide_row == 0, "wide: the screens share a row");
+    CHECK(wide_abut == 0, "wide: the screens abut");
+    CHECK(stack_col == 0, "stacked: the screens share a column");
+    CHECK(stack_abut == 0, "stacked: the screens abut");
+}
+
+/* The pen, inverted back through the layout it was drawn with. */
+static void test_window_to_touch(void)
+{
+    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0 };
+    int lands = 0, centre = 0, top = 0, letterbox = 0, tl = 0, br = 0;
+    int layout, integer, tx, ty;
+
+    for (layout = 0; layout < 3; layout++)
+    for (integer = 0; integer < 2; integer++) {
+        struct platrevamp_rect d[2];
+        int px, py;
+
+        g.layout = layout;
+        g.integer = integer;
+        platrevamp_view_screen_rects(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                  PLATREVAMP_VIEW_SEC_MIN, 1024, 768, d);
+
+        /* The touch screen's centre is its own middle pixel. */
+        px = d[1].x + d[1].w / 2;
+        py = d[1].y + d[1].h / 2;
+        if (platrevamp_view_window_to_touch(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         px, py, &tx, &ty) != 0) lands++;
+        else if (!(abs(tx - PLATREVAMP_VIEW_W / 2) <= 1 &&
+                   abs(ty - PLATREVAMP_VIEW_H / 2) <= 1)) centre++;
+
+        /* A click on the TOP screen is not a touch, and nor is the letterbox. */
+        px = d[0].x + d[0].w / 2;
+        py = d[0].y + d[0].h / 2;
+        if (platrevamp_view_window_to_touch(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         px, py, &tx, &ty) == 0) top++;
+        if (platrevamp_view_window_to_touch(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         0, 0, &tx, &ty) == 0) letterbox++;
+
+        /* Both far corners invert inside range. */
+        if (!(platrevamp_view_window_to_touch(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                           PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                           d[1].x, d[1].y, &tx, &ty) == 0 &&
+              tx == 0 && ty == 0)) tl++;
+        if (!(platrevamp_view_window_to_touch(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                           PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                           d[1].x + d[1].w - 1,
+                                           d[1].y + d[1].h - 1,
+                                           &tx, &ty) == 0 &&
+              tx == PLATREVAMP_VIEW_W - 1 && ty == PLATREVAMP_VIEW_H - 1)) br++;
+    }
+    CHECK(lands == 0, "a click on the touch screen lands");
+    CHECK(centre == 0, "the touch screen's centre is its centre");
+    CHECK(top == 0, "the top screen has no panel on it");
+    CHECK(letterbox == 0, "the letterbox has no panel on it");
+    CHECK(tl == 0, "the touch screen's top-left corner is (0,0)");
+    CHECK(br == 0, "the touch screen's bottom-right corner is (255,191)");
+}
+
+/*
+ * The pen against a wide frame. The panel is still 256 columns and still where
+ * the game thinks it is; what changed is that the rectangle on screen is wider
+ * than the panel, and a stylus cannot reach past it — the hardware's touch
+ * coordinates are 8 bits over a 256-pixel screen, so a margin is off the
+ * digitizer in the same way the letterbox is.
+ */
+static void test_window_to_touch_wide(void)
+{
+    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0 };
+    int centre = 0, left = 0, right = 0, outside = 0, spans = 0, margins = 0;
+    int layout, sw, tx, ty;
+
+    for (layout = 0; layout < 2; layout++)
+    for (sw = 258; sw <= (int)PLATREVAMP_VIEW_WIDE_MAX; sw += 42) {
+        struct platrevamp_rect d[2];
+        int margin = (sw - PLATREVAMP_VIEW_W) / 2;
+        int px, py, seen_lo = 0, seen_hi = 0, i;
+
+        g.layout = layout;
+        platrevamp_view_screen_rects(&g, sw, PLATREVAMP_VIEW_H,
+                                  PLATREVAMP_VIEW_SEC_MIN, 1024, 768, d);
+
+        px = d[1].x + d[1].w / 2;
+        py = d[1].y + d[1].h / 2;
+        if (platrevamp_view_window_to_touch(&g, sw, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         px, py, &tx, &ty) != 0 ||
+            !(abs(tx - PLATREVAMP_VIEW_W / 2) <= 1 &&
+              abs(ty - PLATREVAMP_VIEW_H / 2) <= 1)) centre++;
+
+        if (platrevamp_view_window_to_touch(&g, sw, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         d[1].x, py, &tx, &ty) == 0) left++;
+        if (platrevamp_view_window_to_touch(&g, sw, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         d[1].x + d[1].w - 1, py,
+                                         &tx, &ty) == 0) right++;
+
+        /* Walking the row finds column 0 and column 255 somewhere inside the
+         * panel, and never a column outside it. */
+        for (i = 0; i < d[1].w; i++) {
+            if (platrevamp_view_window_to_touch(&g, sw, PLATREVAMP_VIEW_H,
+                                             PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                             d[1].x + i, py, &tx, &ty) != 0)
+                continue;
+            if (tx == 0) seen_lo = 1;
+            if (tx == PLATREVAMP_VIEW_W - 1) seen_hi = 1;
+            if (tx < 0 || tx >= PLATREVAMP_VIEW_W) outside++;
+        }
+        if (!(seen_lo && seen_hi)) spans++;
+        if (margin <= 0) margins++;
+    }
+    CHECK(centre == 0, "wide: the panel's centre is still (128,96)");
+    CHECK(left == 0, "wide: the left margin has no panel on it");
+    CHECK(right == 0, "wide: the right margin has no panel on it");
+    CHECK(outside == 0, "wide: every touch is inside the panel");
+    CHECK(spans == 0, "wide: the panel still spans column 0 to column 255");
+    CHECK(margins == 0, "wide: a wide frame has margins");
+}
+
+/*
+ * The scalers are enhancements with no console pixel to compare against, so
+ * what is pinned is what the algorithms themselves claim: sizes, block
+ * equality, identity on flat colour, and never a colour the source does not
+ * already hold.
+ */
+static void test_scalers(void)
+{
+    enum { W = 16, H = 12 };
+    static uint32_t src[W * H], d2[W * 2 * H * 2], d3[W * 3 * H * 3];
+    static uint32_t rep[W * 3 * H * 3];
+    uint32_t seed = 0x12345u;
+    int i, x, y, blocks = 0;
+
+    for (i = 0; i < W * H; i++) src[i] = 0x336699;
+    platrevamp_view_scale2x(src, W, H, d2);
+    for (i = 0; i < W * 2 * H * 2; i++) if (d2[i] != 0x336699) break;
+    CHECK(i == W * 2 * H * 2, "scale2x is the identity on flat colour");
+    platrevamp_view_scale3x(src, W, H, d3);
+    for (i = 0; i < W * 3 * H * 3; i++) if (d3[i] != 0x336699) break;
+    CHECK(i == W * 3 * H * 3, "scale3x is the identity on flat colour");
+
+    for (i = 0; i < W * H; i++) src[i] = xs32(&seed) & 0xFFFFFF;
+    platrevamp_view_scale2x(src, W, H, d2);
+    for (i = 0; i < W * 2 * H * 2; i++) {
+        int sx = (i % (W * 2)) / 2, sy = (i / (W * 2)) / 2, ok = 0, dx, dy;
+
+        for (dy = -1; dy <= 1 && !ok; dy++)
+            for (dx = -1; dx <= 1 && !ok; dx++) {
+                int nx = sx + dx, ny = sy + dy;
+
+                if (nx >= 0 && nx < W && ny >= 0 && ny < H &&
+                    src[ny * W + nx] == d2[i]) ok = 1;
+            }
+        if (!ok) break;
+    }
+    CHECK(i == W * 2 * H * 2, "scale2x never invents a colour");
+
+    platrevamp_view_replicate(src, W, H, rep, 3);
+    for (y = 0; y < H * 3; y++)
+        for (x = 0; x < W * 3; x++)
+            if (rep[y * (W * 3) + x] != src[(y / 3) * W + (x / 3)]) blocks++;
+    CHECK(blocks == 0, "replicate makes NxN blocks");
+
+    /* Render scale 1 is a copy, so the window has one path and not two. */
+    platrevamp_view_upscale(src, W, H, d2, NULL, 1, PLATREVAMP_FILTER_NEAREST);
+    for (i = 0; i < W * H; i++) if (d2[i] != src[i]) break;
+    CHECK(i == W * H, "render scale 1 is the source, copied");
+}
+
+int view_geom_tests_run(void)
+{
+    failures = 0;
+    printf("view geometry:\n");
+    test_fit();
+    test_screen_rects();
+    test_window_to_touch();
+    test_window_to_touch_wide();
+    test_scalers();
+    return failures;
+}

@@ -1,0 +1,37 @@
+--- a/src/overlay005/fieldmap.c
++++ b/src/overlay005/fieldmap.c
+@@ -182,7 +182,11 @@
+             }
+         }
+ 
+-        Heap_Create(HEAP_ID_APPLICATION, HEAP_ID_FIELD1, fieldSystem->mapLoadMode->unk_04);
++        /* The billboard queues and the overworld animation managers are spent
++         * from here. Not HEAP_SIZE_FIELD1: the field's own size is per map load
++         * mode (field_map_change.c's sMapLoadMode[]), and stays relative. */
++        extern u32 platrevamp_heap_size(int heapID, u32 engineSize);
++        Heap_Create(HEAP_ID_APPLICATION, HEAP_ID_FIELD1, platrevamp_heap_size(HEAP_ID_FIELD1, fieldSystem->mapLoadMode->unk_04));
+         GF_ASSERT(fieldSystem->unk_04 == NULL);
+ 
+         fieldSystem->unk_04 = Heap_Alloc(HEAP_ID_FIELD1, sizeof(FieldSystem_sub2));
+@@ -803,7 +807,9 @@
+     fieldSystem->fieldEffMan = FieldEffectManager_New(fieldSystem, FIELD_EFFECT_RENDERER_COUNT, HEAP_ID_FIELD1);
+ 
+     {
+-        int v0 = 80;
++        /* One per animating map object, so a crowd of walkers spends them. */
++        extern int platrevamp_overworld_anim_capacity(void);
++        int v0 = platrevamp_overworld_anim_capacity();
+ 
+         if (FieldMap_InDistortionWorld(fieldSystem) == TRUE) {
+             v0 = 112;
+@@ -841,7 +843,9 @@
+             v2 = 5;
+         }
+ 
+-        ov5_021ECC20(fieldSystem->mapObjMan, 32, MapObjectsToPreload_GetCount(fieldSystem->mapObjectsToPreload) + 3, MapObjectsToPreload_GetIDs(fieldSystem->mapObjectsToPreload), v2);
++        /* How many distinct overworld appearances may be resident at once. */
++        extern int platrevamp_texture_slot_capacity(void);
++        ov5_021ECC20(fieldSystem->mapObjMan, platrevamp_texture_slot_capacity(), MapObjectsToPreload_GetCount(fieldSystem->mapObjectsToPreload) + 3, MapObjectsToPreload_GetIDs(fieldSystem->mapObjectsToPreload), v2);
+     }
+ 
+     FieldEffect_InitRenderObject(fieldSystem->fieldEffMan);

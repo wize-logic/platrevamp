@@ -312,8 +312,9 @@ class BattleServiceTest :
               PacketEvent(MoveLearnReplyPacket(monId, 2, LEECH_SEED), session))
           advanceUntilIdle()
 
-          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map { it.id } shouldBe
-              listOf(TACKLE, GROWL, LEECH_SEED, WATER_GUN)
+          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map {
+            it.id
+          } shouldBe listOf(TACKLE, GROWL, LEECH_SEED, WATER_GUN)
           // The party is how the client holds a moveset once the battle screen is gone.
           session.sent
               .filterIsInstance<PokemonContainerPacket>()
@@ -346,14 +347,16 @@ class BattleServiceTest :
               PacketEvent(MoveLearnReplyPacket(monId, MOVE_LEARN_NO_SLOT, LEECH_SEED), session))
           advanceUntilIdle()
 
-          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map { it.id } shouldBe
-              listOf(TACKLE, GROWL, EMBER, WATER_GUN)
+          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map {
+            it.id
+          } shouldBe listOf(TACKLE, GROWL, EMBER, WATER_GUN)
           // A second answer has nothing left to answer and must not move anything.
           fx.service.onMoveLearnReply(
               PacketEvent(MoveLearnReplyPacket(monId, 0, LEECH_SEED), session))
           advanceUntilIdle()
-          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map { it.id } shouldBe
-              listOf(TACKLE, GROWL, EMBER, WATER_GUN)
+          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map {
+            it.id
+          } shouldBe listOf(TACKLE, GROWL, EMBER, WATER_GUN)
         }
       }
 
@@ -377,8 +380,9 @@ class BattleServiceTest :
           val learned = session.sent.filterIsInstance<MoveLearnPromptPacket>().single()
           learned.moveId shouldBe LEECH_SEED
           learned.slot shouldBe 2.toByte()
-          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map { it.id } shouldBe
-              listOf(TACKLE, GROWL, LEECH_SEED, 0)
+          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map {
+            it.id
+          } shouldBe listOf(TACKLE, GROWL, LEECH_SEED, 0)
         }
       }
 
