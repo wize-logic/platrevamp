@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.storage
 
 import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
+import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.Skin
@@ -240,6 +241,11 @@ constructor(
           dynamicWarpX = dynamicWarp?.x,
           dynamicWarpY = dynamicWarp?.y,
           dynamicWarpFacing = dynamicWarp?.facing?.ordinal?.toShort(),
+          lastHealRegion = lastHealLocation?.regionId?.toShort(),
+          lastHealBank = lastHealLocation?.bankId?.toShort(),
+          lastHealMap = lastHealLocation?.mapId?.toShort(),
+          lastHealX = lastHealLocation?.x,
+          lastHealY = lastHealLocation?.y,
       )
 
   private fun CharactersRecord.toInfo(): CharacterInfo =
@@ -271,6 +277,7 @@ constructor(
           lureLeft = lureLeft,
           lureItemId = lureItemId,
           dynamicWarp = toDynamicWarp(),
+          lastHealLocation = toHealLocation(),
       )
 
   private fun CharactersRecord.toDynamicWarp(): DynamicWarp? {
@@ -287,6 +294,21 @@ constructor(
         x = x,
         y = y,
         facing = Direction.entries[facing.toInt()],
+    )
+  }
+
+  private fun CharactersRecord.toHealLocation(): HealLocation? {
+    val region = lastHealRegion ?: return null
+    val bank = lastHealBank ?: return null
+    val map = lastHealMap ?: return null
+    val x = lastHealX ?: return null
+    val y = lastHealY ?: return null
+    return HealLocation(
+        regionId = region.toByte(),
+        bankId = bank.toByte(),
+        mapId = map.toByte(),
+        x = x,
+        y = y,
     )
   }
 

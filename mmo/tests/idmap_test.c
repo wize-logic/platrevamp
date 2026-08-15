@@ -44,6 +44,7 @@ static int failures;
         CHECK(got_ == MMO_ID_NONE && why_ != 0, msg);                          \
     } while (0)
 
+/* provenance: provisional | idmap_tests_run — the tables are generated from the server's item names */
 int idmap_tests_run(void)
 {
     failures = 0;

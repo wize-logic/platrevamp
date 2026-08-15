@@ -1,5 +1,7 @@
 package de.fiereu.platrevamp.net.game
 
+import de.fiereu.bytecodec.ByteArrayReadBuffer
+import de.fiereu.platrevamp.common.test.fixture
 import de.fiereu.platrevamp.common.test.fixtureBuffer
 import de.fiereu.platrevamp.net.game.packets.gtl.GtlItemListing
 import de.fiereu.platrevamp.net.game.packets.gtl.GtlListKind
@@ -7,6 +9,42 @@ import de.fiereu.platrevamp.net.game.packets.gtl.GtlPokemonListing
 import de.fiereu.platrevamp.net.game.packets.gtl.GtlSearchPagePacketCodec
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import java.io.ByteArrayOutputStream
+
+/**
+ * A captured page from client 32710, rewritten so its monster records are the length the client
+ * this server speaks to reads. That client stops one byte earlier in every record; nothing else
+ * about a page differs between the two, so the rest is copied through untouched. Without this the
+ * page still parses — the loss shows up as every field after the first record being one byte out.
+ */
+private fun withRecordsThisClientReads(bytes: ByteArray): ByteArray {
+  val out = ByteArrayOutputStream()
+  var at = 0
+  fun take(n: Int) {
+    out.write(bytes, at, n)
+    at += n
+  }
+  take(8) // requestId, list kind, page, total matches
+  val rows = bytes[at].toInt() and 0xFF
+  take(1)
+  repeat(rows) {
+    val rowIsItem = bytes[at + 8].toInt() == GtlListKind.ITEM.id
+    take(23) // listing id, row kind, price, listed at, expires at, quantity
+    if (rowIsItem) {
+      take(3)
+    } else {
+      val hasRecord = bytes[at].toInt() != 0
+      take(1)
+      if (hasRecord) {
+        take(RetailMonsterRecord.read(bytes, at) - at)
+        at++ // the byte 32710 added to the record
+        take(12) // the six board stats
+      }
+    }
+  }
+  take(bytes.size - at) // the item quote strip, when the page has one
+  return out.toByteArray()
+}
 
 class GtlSearchPagePacketTest :
     FunSpec({
@@ -31,7 +69,8 @@ class GtlSearchPagePacketTest :
       }
 
       test("a captured monster page is consumed to the last byte") {
-        val buf = fixtureBuffer("game/s2c/9b/monster_page_32710.bin")
+        val bytes = withRecordsThisClientReads(fixture("game/s2c/9b/monster_page_32710.bin"))
+        val buf = ByteArrayReadBuffer(bytes)
         val page = GtlSearchPagePacketCodec.read(buf)
 
         page.requestId shouldBe 1.toByte()

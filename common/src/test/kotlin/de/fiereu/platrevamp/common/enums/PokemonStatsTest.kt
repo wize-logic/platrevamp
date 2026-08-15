@@ -46,4 +46,37 @@ class PokemonStatsTest :
         ivs.total shouldBe 0
         ivs.compress() shouldBe 0
       }
+
+      // Each stat's bit position is the game client's own stat index, which is what it shifts by
+      // when it reads an IV back out of the word. A permutation here is invisible to a round-trip
+      // through our own codec and shows up only as the wrong six numbers on the client's summary,
+      // so the positions are pinned one at a time.
+      test("each IV sits at the bit position the game client reads it from") {
+        fun wordFor(set: IVs.() -> Unit) = IVs().apply(set).compress()
+
+        wordFor { hp = 1 } shouldBe (1 shl 0)
+        wordFor { atk = 1 } shouldBe (1 shl 5)
+        wordFor { def = 1 } shouldBe (1 shl 10)
+        wordFor { spd = 1 } shouldBe (1 shl 15)
+        wordFor { spAtk = 1 } shouldBe (1 shl 20)
+        wordFor { spDef = 1 } shouldBe (1 shl 25)
+      }
+
+      test("an IV word round-trips through every stat") {
+        val ivs = IVs().apply {
+          hp = 22
+          atk = 28
+          def = 9
+          spd = 11
+          spAtk = 14
+          spDef = 9
+        }
+        val back = decompressIVs(ivs.compress())
+        back.hp shouldBe 22
+        back.atk shouldBe 28
+        back.def shouldBe 9
+        back.spd shouldBe 11
+        back.spAtk shouldBe 14
+        back.spDef shouldBe 9
+      }
     })

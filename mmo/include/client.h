@@ -115,7 +115,56 @@ typedef enum {
      * host can re-evaluate what an NPC/object/branch shows. Flags in the join
      * world-state block seed the store silently (no per-flag event); this is only
      * for a live delta after the player is in the world. */
-    PLATREVAMP_EV_STORY_FLAG
+    PLATREVAMP_EV_STORY_FLAG,
+
+    /* The server changed the party (PokemonContainerPacket 0x13, container
+     * PARTY): a heal, a catch, a level, a swap. The party the client holds has
+     * already been updated when this fires — read it with platrevamp_client_party()
+     * — so a host redraws whatever shows it. The container in the join
+     * world-state block seats the party silently; this is only for a live change
+     * after the player is in the world. */
+    PLATREVAMP_EV_PARTY,
+
+    /* The server changed the PC (PokemonContainerPacket 0x13, container PC): a
+     * deposit, a withdrawal, a monster moved between boxes. The storage the
+     * client holds has already been updated when this fires — read it with
+     * platrevamp_client_storage(). The container in the join world-state block seats
+     * the PC silently; this is only for a live change. */
+    PLATREVAMP_EV_STORAGE,
+
+    /* A party monster gained a move (MoveLearnPromptPacket 0x17). When
+     * .move_learn.slot is a slot the move is already in it and nothing is owed —
+     * the server has decided. When it is PLATREVAMP_MOVE_LEARN_NO_SLOT the moveset
+     * was full and the server is waiting: the host draws the four moves the
+     * monster holds beside the new one and answers with
+     * platrevamp_client_reply_move_learn(). Until it does,
+     * platrevamp_client_move_learn_pending() returns the offer. */
+    PLATREVAMP_EV_MOVE_LEARN,
+
+    /* The server answered a breeding pairing (BreedingForecastPacket 0x73). The
+     * forecast the client holds has already been updated when this fires — read
+     * it with platrevamp_client_breeding_forecast(). .breeding says whether the
+     * pairing produces anything at all. */
+    PLATREVAMP_EV_BREEDING_FORECAST,
+
+    /* The server sent the incubator slots (EggIncubatorSlotsPacket 0x7E): how
+     * many there are and how much wear each has left. Read them with
+     * platrevamp_client_incubators(). */
+    PLATREVAMP_EV_EGG_INCUBATORS,
+
+    /* An egg in the party hatched. The server owns this: the client holds a party
+     * member with its egg flag set, and this fires when a container arrives with
+     * the flag cleared on that same monster id. The party has already been
+     * updated, so .hatch.party_index names what to draw. */
+    PLATREVAMP_EV_EGG_HATCH,
+
+    /* The server has decided a monster evolves (EvolutionPromptPacket 0x18) and
+     * named the species it becomes. Nothing is applied to the party here: the
+     * event carries what to draw, and the monster the client holds keeps the
+     * species it had until the server sends the container back. The host plays
+     * the evolution and answers with platrevamp_client_reply_evolution(); until it
+     * does, platrevamp_client_evolution_pending() returns the prompt. */
+    PLATREVAMP_EV_EVOLUTION
 } platrevamp_event_kind;
 
 typedef struct {
@@ -132,8 +181,9 @@ typedef struct {
         int localid;   /* map-object local id: 0x100 + slot (the remote-avatar band) */
         int x, z;      /* tile the event refers to (field x, field z) */
         int dir;       /* engine facing DIR_* (NORTH=0/SOUTH=1/WEST=2/EAST=3) */
-        int gender;    /* appearance seat (placeholder until Phase 3.6) */
-        int version;   /* dp-sprite selector (placeholder until Phase 3.6) */
+        int gender;    /* which trainer model to build the avatar from, as the
+                        * spawn packet gave it: 0 male, 1 female */
+        int version;   /* dp-sprite selector; no packet carries one yet */
     } entity;                         /* valid for PLATREVAMP_EV_ENTITY_* */
     struct {
         int region;    /* server region id */
@@ -168,6 +218,54 @@ typedef struct {
         int flag_id;                  /* region-scoped GBA story-flag id */
         int enabled;                  /* 1 = set, 0 = cleared */
     } story;                          /* valid for PLATREVAMP_EV_STORY_FLAG */
+    struct {
+        int count;                    /* members the party now holds */
+        int total;                    /* members the server sent */
+    } party;                          /* valid for PLATREVAMP_EV_PARTY */
+    struct {
+        int count;                    /* monsters the PC now holds */
+        int total;                    /* records the last container packet declared */
+    } storage;                        /* valid for PLATREVAMP_EV_STORAGE */
+    struct {
+        s64 monster_id;               /* the monster that gained the move */
+        int slot;                     /* the move slot it went into, or
+                                       * PLATREVAMP_MOVE_LEARN_NO_SLOT: an offer */
+        int move_id;                  /* server move id, untranslated */
+        int engine_move_id;           /* the same move through the 4.1 id map,
+                                       * or -1 when it has no engine id */
+        int party_index;              /* the party member holding the monster, or
+                                       * -1 when it is not in the party the client
+                                       * holds */
+    } move_learn;                     /* valid for PLATREVAMP_EV_MOVE_LEARN */
+    struct {
+        int has_preview;              /* 0 = the server will not breed the pair */
+        int species;                  /* server National Dex id of the egg */
+        int gender_selectable;        /* the gender buttons apply to this pairing */
+    } breeding;                       /* valid for PLATREVAMP_EV_BREEDING_FORECAST */
+    struct {
+        int count;                    /* slots the client now holds */
+        int total;                    /* slots the server sent */
+    } incubators;                     /* valid for PLATREVAMP_EV_EGG_INCUBATORS */
+    struct {
+        s64 monster_id;               /* the egg that hatched */
+        int party_index;              /* where it sits in the party now */
+        int species;                  /* server National Dex id it hatched into */
+        u16 engine_species;           /* the same through the id map; 0 = none */
+    } hatch;                          /* valid for PLATREVAMP_EV_EGG_HATCH */
+    struct {
+        s64 monster_id;               /* the monster that is evolving */
+        int species;                  /* server National Dex id it becomes */
+        u16 engine_species;           /* the same through the id map; 0 = none */
+        int cancelable;               /* the server permits the player to stop it */
+        int party_index;              /* the party member holding the monster, or
+                                       * -1 when it is not one */
+        int storage_index;            /* the PC entry holding it, or -1. The game
+                                       * client looks a prompt's monster up across
+                                       * every container, so a boxed one evolves
+                                       * the same way a party one does */
+        int from_species;             /* the server id it is evolving from, or 0
+                                       * when the client holds no record of it */
+    } evolution;                      /* valid for PLATREVAMP_EV_EVOLUTION */
 } platrevamp_event;
 
 /* The server's authoritative overworld state, consumed from the select/resync
@@ -200,6 +298,9 @@ typedef struct {
     int party_count;          /* party members present (<= 6) */
     u16 party_species[6];     /* engine species ids; 0 = untranslatable */
     int party_untranslatable; /* party species with no engine id */
+    /* party_* above is a summary of platrevamp_client_party(), which is the party
+     * itself. Both come from the server; the party container is the one that
+     * carries the monsters, and it seats these once it has arrived. */
     int item_count;           /* bag stacks on the wire */
     int item_untranslatable;  /* stacks whose item id had no engine id */
     int flag_count;           /* story flags set (enabled) — summary of the store */
@@ -217,7 +318,7 @@ typedef struct {
  * the store exposes reads alone. A host renders story-conditional content
  * (which NPCs, objects and branches appear) by consulting this, not by deciding
  * locally. */
-#define PLATREVAMP_WORLD_FLAG_GROUPS 8    /* the server sends 4; headroom for more */
+#define PLATREVAMP_WORLD_FLAG_GROUPS 8    /* the game client has 4 slots; headroom */
 #define PLATREVAMP_WORLD_FLAG_BLOCK  256  /* max bytes per inflated flag block (server: 67) */
 #define PLATREVAMP_STORY_FLAG_MAX    512  /* set story flags held; overflow is flagged */
 #define PLATREVAMP_STORY_VARS        256  /* GBA var range 0x4000..0x40ff */
@@ -237,6 +338,101 @@ typedef struct {
     u8  var_present[PLATREVAMP_STORY_VARS];
     int var_count;                     /* variables present */
 } platrevamp_story_store;
+
+/* --- the server-owned party ---------------------------------------------- *
+ *
+ * The party belongs to the server. It arrives as a monster container
+ * (PokemonContainerPacket 0x13, container PARTY) in the world-state block and
+ * again on every change the server makes — a heal, a catch, a level — and the
+ * client holds what it was sent. Nothing here is computed or persisted: the
+ * engine's own party save block is server-seated (MMO_SAVE_SERVER), so a local
+ * save file is not where the party comes from.
+ *
+ * The engine's party cap is 6 and so is the game client's own party table, so a
+ * container above that is truncated with the on-wire count kept in `total`. Only
+ * `species` crosses the id map here; the rest are raw server values that the
+ * display layer translates as it needs them. */
+#define PLATREVAMP_PARTY_MAX 6
+
+typedef struct {
+    s64 id;                   /* the monster's server id; updates key on it */
+    u16 species;              /* engine species id; 0 = untranslatable */
+    u16 dex_id;               /* server National Dex id, as sent */
+    int slot;                 /* the server's slot within the container */
+    int level;
+    int hp;                   /* current HP */
+    s32 xp;
+    int egg;
+    char nickname[32];        /* empty when the species name is shown */
+    char ot[32];              /* original trainer */
+    u16 move_id[4];           /* server move ids; 0 = empty slot */
+    u16 move[4];              /* engine move ids; 0 = empty slot or untranslatable */
+    u8  move_pp[4];
+    u8  move_pp_up[4];        /* PP Ups on each slot, 0..3 */
+    /* What a detail screen draws. None of it is computed here and none of it is
+     * the engine's: every value is the server's record, in the order the engine's
+     * own `enum PokemonStat` uses (hp, atk, def, speed, spAtk, spDef), so the six
+     * index an engine stat array directly. The displayed stat totals are not on
+     * the wire at all — the server sends level, nature, IVs and EVs, and the
+     * six numbers come from the engine's own `Pokemon_CalcStats`, which holds the
+     * only base-stat table on this side and computes them with arithmetic
+     * identical to the server's — same expression, same truncation, same nature
+     * modifier — so nothing here recomputes them and the two cannot drift. */
+    u8  ev[6];
+    u8  iv[6];
+    int nature;               /* 0..24, engine nature ids (identical numbering) */
+    int friendship;           /* 0..255 */
+    int form;                 /* alternate forme id, 0 for the ordinary one */
+    int shiny;
+    /* 0 or 1 index the species' two engine abilities. 2 means the hidden ability,
+     * which Gen 4 has no concept of and the engine cannot name: a caller MUST NOT
+     * draw an ability for it. `ability_unrenderable` says so without the caller
+     * having to know why 2 is special. */
+    int ability_slot;
+    int ability_unrenderable;
+    int move_unmapped;        /* move slots with no engine id (see idmap.h) */
+} platrevamp_party_mon;
+
+typedef struct {
+    int valid;                /* 1 once a party container has been received */
+    int count;                /* members held (<= PLATREVAMP_PARTY_MAX) */
+    int total;                /* members the server sent */
+    int untranslatable;       /* members whose species has no engine id */
+    int unmapped_moves;       /* move slots across the party with no engine id */
+    int hidden_abilities;     /* members on a hidden ability the engine cannot draw */
+    int malformed;            /* party containers the client could not read */
+    int trailing;             /* bytes past the last record of the last container:
+                               * non-zero means the server wrote a record at a
+                               * length the game client does not read */
+    platrevamp_party_mon mon[PLATREVAMP_PARTY_MAX];
+} platrevamp_party;
+
+/* --- the PC ---------------------------------------------------------------- *
+ *
+ * The same monster records, in the container the game client sizes at 660. Boxes
+ * are a view over that one flat list rather than containers of their own, so a
+ * box is `slot / box_size` and nothing here holds one.
+ *
+ * A record's `slot` is where it sits, and the PC is sparse: a deposit picks the
+ * slot and leaves the ones before it empty, so `count` is how many monsters are
+ * stored and says nothing about which slots they occupy. Entries are held in
+ * slot order.
+ *
+ * One packet carries at most 255 records, so a full PC arrives in several: the
+ * first replaces the container and the rest merge into it, keyed by monster id,
+ * which is how the game client applies one. */
+#define PLATREVAMP_STORAGE_MAX 660
+
+typedef struct {
+    int valid;      /* 1 once a PC container has been received */
+    int count;      /* monsters held */
+    int total;      /* records the last container packet declared */
+    int dropped;    /* records past PLATREVAMP_STORAGE_MAX the client could not hold */
+    int malformed;  /* PC containers the client could not read */
+    int trailing;   /* bytes past the last record the game client reads */
+    platrevamp_party_mon *mon; /* `count` entries in slot order, or NULL until one
+                             * arrives; owned by the client */
+} platrevamp_storage;
 
 typedef struct platrevamp_client platrevamp_client;
 
@@ -310,6 +506,202 @@ const platrevamp_world_state *platrevamp_client_world_state(const platrevamp_cli
  * zeroed until the world-state block seeds it. The pointer is owned by the client
  * and stays live until the next start(). */
 const platrevamp_story_store *platrevamp_client_story_store(const platrevamp_client *c);
+
+/* The server-owned party (see platrevamp_party). Never NULL; `valid` is 0 until the
+ * first party container arrives. The pointer is owned by the client and stays
+ * live until the next start(). */
+const platrevamp_party *platrevamp_client_party(const platrevamp_client *c);
+
+/* The server-owned PC (see platrevamp_storage). Never NULL; `valid` is 0 until the
+ * first PC container arrives. The pointer is owned by the client and stays live
+ * until the next start(). */
+const platrevamp_storage *platrevamp_client_storage(const platrevamp_client *c);
+
+/* The two containers a move can name. They are the wire's own container bytes. */
+#define PLATREVAMP_CONTAINER_PC    0
+#define PLATREVAMP_CONTAINER_PARTY 1
+
+/* Move one monster from a container slot onto another: a deposit, a withdrawal,
+ * or a reorder, which are one gesture on the wire. A destination that is already
+ * occupied swaps with the source rather than overwriting it.
+ *
+ * Slots address the container, not the list: a party slot is 0..5 and a PC slot
+ * is 0..659. The server decides — nothing is applied locally, and the containers
+ * it sends back are what the client then holds, so a refused move simply leaves
+ * the PC and party as they were. Frames a PokemonMovePacket and queues it.
+ *
+ * No-op returning -1 unless IN_GAME, on a slot outside its container, or on a
+ * pair that names one slot twice (the game client refuses to send one). Returns 0
+ * on success, or -1 (tearing the session down) if the send failed. */
+int platrevamp_client_move_pokemon(platrevamp_client *c, int from_container,
+                                int from_slot, int to_container, int to_slot);
+
+/* --- move learn ------------------------------------------------------------ */
+
+/* The slot an offer carries when the moveset was full, and the slot an answer
+ * carries to keep the moveset as it is. */
+#define PLATREVAMP_MOVE_LEARN_NO_SLOT (-1)
+
+/* Move slots a monster has. */
+#define PLATREVAMP_MOVE_SLOTS 4
+
+/* The offer the server is waiting on, or NULL when it is waiting on nothing. The
+ * fields are the PLATREVAMP_EV_MOVE_LEARN ones. Only one offer is ever open: the
+ * server sends the next move a level up taught only once this one is answered.
+ * The pointer is owned by the client and stays live until the next start(). */
+const platrevamp_event *platrevamp_client_move_learn_pending(const platrevamp_client *c);
+
+/* Answer the open offer. `slot` is 0..PLATREVAMP_MOVE_SLOTS-1 — the move slot the
+ * new move takes over — or PLATREVAMP_MOVE_LEARN_NO_SLOT to turn it down and keep
+ * the moves the monster has.
+ *
+ * The server decides: nothing is applied locally, and the party it sends back is
+ * what the client then holds. Frames a MoveLearnReplyPacket and queues it.
+ *
+ * No-op returning -1 unless IN_GAME, with no offer open, or on a slot outside
+ * the range above. Returns 0 on success, or -1 (tearing the session down) if the
+ * send failed. */
+int platrevamp_client_reply_move_learn(platrevamp_client *c, int slot);
+
+/* --- evolution ------------------------------------------------------------- */
+
+/* The evolution the server is waiting on, or NULL when it is waiting on nothing.
+ * The fields are the PLATREVAMP_EV_EVOLUTION ones. Only one is ever open — a second
+ * prompt replaces it, the way the game client's screen does. The pointer is owned
+ * by the client and stays live until the next start(). */
+const platrevamp_event *platrevamp_client_evolution_pending(const platrevamp_client *c);
+
+/* Answer the open evolution: `accept` non-zero once the evolution has played
+ * through, or 0 to stop it. Stopping one the server marked as not cancelable is
+ * refused here rather than sent.
+ *
+ * The species is the server's: nothing is applied locally, and the container it
+ * sends back is what the client then holds. Frames an
+ * EvolutionPromptResponsePacket and queues it.
+ *
+ * No-op returning -1 unless IN_GAME, with nothing open, or on a decline the
+ * prompt does not permit. Returns 0 on success, or -1 (tearing the session down)
+ * if the send failed. */
+int platrevamp_client_reply_evolution(platrevamp_client *c, int accept);
+
+/* --- breeding and eggs ----------------------------------------------------- *
+ *
+ * None of this is decided here. The client names two parents and the server
+ * answers with what their egg would be; the egg itself arrives as an ordinary
+ * party or PC monster with `egg` set, and it hatches when the server clears that
+ * flag — which is why a hatch is an event and not a computation. */
+
+/* Incubator slots the client holds at once (the game client's own cap: a
+ * permanent one plus seven temporary). */
+#define PLATREVAMP_INCUBATOR_SLOTS_MAX 8
+
+/* Uses a temporary incubator has before it breaks — the denominator its wear bar
+ * is drawn against. */
+#define PLATREVAMP_INCUBATOR_USES_FULL 500
+
+typedef struct {
+    s64 id;         /* carried verbatim: the game client reads and drops it */
+    int uses_left;  /* out of PLATREVAMP_INCUBATOR_USES_FULL */
+} platrevamp_incubator_slot;
+
+typedef struct {
+    int valid;      /* 1 once the server has sent the slots */
+    int count;      /* slots held (<= PLATREVAMP_INCUBATOR_SLOTS_MAX) */
+    int total;      /* slots the server sent */
+    platrevamp_incubator_slot slot[PLATREVAMP_INCUBATOR_SLOTS_MAX];
+} platrevamp_incubators;
+
+/* The incubator slots the server last sent, never NULL. `valid` is 0 until one
+ * has arrived. Owned by the client; live until the next start(). */
+const platrevamp_incubators *platrevamp_client_incubators(const platrevamp_client *c);
+
+/* The gender a pairing is asked for. ANY is what it starts at and what it falls
+ * back to when the server says the gender is not selectable. */
+#define PLATREVAMP_BREED_GENDER_ANY    (-1)
+#define PLATREVAMP_BREED_GENDER_FIRST  0
+#define PLATREVAMP_BREED_GENDER_SECOND 1
+
+/* How a forecast move would come to be known. */
+#define PLATREVAMP_BREED_MOVE_LEVEL_UP 0
+#define PLATREVAMP_BREED_MOVE_EARLY    1
+#define PLATREVAMP_BREED_MOVE_PARENT   2
+#define PLATREVAMP_BREED_MOVE_EGG      3
+#define PLATREVAMP_BREED_MOVE_ITEM     4
+
+/* Who the egg's original trainer would be: the player, the player but not for
+ * the purposes of an "own OT" count, or someone else. */
+#define PLATREVAMP_BREED_OT_SELF          0
+#define PLATREVAMP_BREED_OT_SELF_UNMARKED 1
+#define PLATREVAMP_BREED_OT_UNKNOWN       2
+
+#define PLATREVAMP_BREED_STATS      6
+#define PLATREVAMP_BREED_OUTCOMES   8
+#define PLATREVAMP_BREED_MOVES      4
+#define PLATREVAMP_BREED_SHININESS  8
+
+typedef struct {
+    int value;    /* the IV this outcome gives, 0..31 */
+    float chance; /* its share, as a percentage */
+    s32 label;    /* a game-client string id naming the pass, or <= 0 for none */
+} platrevamp_breed_outcome;
+
+typedef struct {
+    int guaranteed;  /* the IV is fixed, not rolled */
+    int item_id;     /* the held item that fixed it, 0 for none */
+    int outcome_count;
+    platrevamp_breed_outcome outcome[PLATREVAMP_BREED_OUTCOMES];
+} platrevamp_breed_stat;
+
+/* What the server says a pairing would produce. Species and moves are the
+ * server's ids with the engine's beside them, the way the party carries both;
+ * `stat` is indexed hp, atk, def, speed, spAtk, spDef, the same order as a party
+ * member's IVs. Everything past `has_preview` is only meaningful when it is set —
+ * the server answers a pairing it will not breed with the parents alone. */
+typedef struct {
+    int valid;                  /* 1 once a forecast has arrived */
+    s64 parent[2];
+    int has_preview;
+    int species;                /* server National Dex id, as sent */
+    u16 engine_species;         /* the same through the id map; 0 = untranslatable */
+    int form;
+    int stat_count;
+    platrevamp_breed_stat stat[PLATREVAMP_BREED_STATS];
+    int shininess_count;
+    int shininess[PLATREVAMP_BREED_SHININESS]; /* rarity kinds, each equally likely */
+    int move_count;
+    int move_id[PLATREVAMP_BREED_MOVES];       /* server move ids */
+    u16 move[PLATREVAMP_BREED_MOVES];          /* engine move ids; 0 = untranslatable */
+    int move_source[PLATREVAMP_BREED_MOVES];   /* PLATREVAMP_BREED_MOVE_* */
+    int ot;                     /* PLATREVAMP_BREED_OT_* */
+    int nature;                 /* 0..24, engine nature ids (identical numbering) */
+    int gender_selectable;      /* the gender buttons apply to this pairing */
+    s32 gender_cost[2];         /* what FIRST and SECOND cost; ANY is free */
+} platrevamp_breeding_forecast;
+
+/* The last forecast the server sent, never NULL. `valid` is 0 until one has
+ * arrived. Owned by the client; live until the next start(). */
+const platrevamp_breeding_forecast *
+platrevamp_client_breeding_forecast(const platrevamp_client *c);
+
+/* Ask what two parents would produce, for `gender` (one of the three above). The
+ * game client sends this when the second parent is put down and again on every
+ * gender button. The answer is an PLATREVAMP_EV_BREEDING_FORECAST.
+ *
+ * No-op returning -1 unless IN_GAME, or on a gender outside the three. Returns 0
+ * on success, or -1 (tearing the session down) if the send failed. */
+int platrevamp_client_breeding_preview(platrevamp_client *c, s64 own_id,
+                                    s64 partner_id, int gender);
+
+/* Commit the pairing the forecast describes. `session` is the breeding session's
+ * own byte, and `item_key` is the key of the breeding item selected, or
+ * PLATREVAMP_BREED_NO_ITEM for none.
+ *
+ * The egg is the server's to make: nothing is applied here, and what comes back
+ * is a monster container carrying an egg. No-op returning -1 unless IN_GAME, or
+ * on a gender outside the three. */
+#define PLATREVAMP_BREED_NO_ITEM (-1)
+int platrevamp_client_breeding_submit(platrevamp_client *c, int session, s64 own_id,
+                                   s64 partner_id, int gender, int item_key);
 
 /* 1 if the story flag `flag_id` (a region-scoped GBA id) is set, else 0. */
 int platrevamp_story_flag_is_set(const platrevamp_story_store *s, int flag_id);

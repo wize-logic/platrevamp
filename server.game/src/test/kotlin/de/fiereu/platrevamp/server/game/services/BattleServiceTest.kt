@@ -6,14 +6,17 @@ import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.BattleAction
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.EVs
+import de.fiereu.platrevamp.common.enums.GrowthRate
 import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.items.ItemRegistry
+import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.EntityMovePpPacket
 import de.fiereu.platrevamp.net.game.packets.EntityPresencePacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleBulkStatePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleEntityDeltaPacket
@@ -23,18 +26,25 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleQueuedEventPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSidePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSwitchInPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTileMapPacket
+import de.fiereu.platrevamp.net.game.packets.battle.moves.MOVE_LEARN_NO_SLOT
+import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnPromptPacket
+import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnReplyPacket
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattlePacketEmitter
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleRewards
+import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
+import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
+import de.fiereu.platrevamp.server.game.testsupport.blackoutService
+import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.trainer.TrainerDef
 import de.fiereu.platrevamp.trainer.TrainerMon
@@ -56,9 +66,19 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 private const val TACKLE: Short = 33
+private const val GROWL: Short = 45
+private const val EMBER: Short = 52
+private const val WATER_GUN: Short = 55
+private const val LEECH_SEED: Short = 73
 private const val RATTATA = 19
 
-private fun bulbasaur(ownerId: Long, level: Byte, hp: Short): Pokemon =
+private fun bulbasaur(
+    ownerId: Long,
+    level: Byte,
+    hp: Short,
+    xp: Int = 0,
+    moveIds: List<Short> = listOf(TACKLE, 0, 0, 0),
+): Pokemon =
     Pokemon(
         id = EntityIdService().newMonsterId(),
         ownerId = ownerId,
@@ -70,12 +90,10 @@ private fun bulbasaur(ownerId: Long, level: Byte, hp: Short): Pokemon =
         nickname = "",
         level = level,
         hp = hp,
-        xp = 0,
+        xp = xp,
         eVs = EVs(),
         iVs = IVs(),
-        moves =
-            listOf(
-                PokemonMove(TACKLE, 35), PokemonMove(0, 0), PokemonMove(0, 0), PokemonMove(0, 0)),
+        moves = moveIds.map { PokemonMove(it, if (it == 0.toShort()) 0 else 35) },
         isShiny = false,
         hasHiddenAbility = false,
         isAlpha = false,
@@ -90,7 +108,10 @@ private class Fixture(scope: CoroutineScope) {
   val store = CharacterStore(repo, EntityIdService(), scope)
   val interestManager = InterestManager()
   val registry = BattleRegistry()
-  val service =
+  val mapManager = MapManager()
+  val blackout =
+      blackoutService(store) { scriptRunner(store, mapManager, interestManager, service) }
+  val service: BattleService =
       BattleService(
           characterStore = store,
           battles = registry,
@@ -106,11 +127,17 @@ private class Fixture(scope: CoroutineScope) {
           moveRegistry = MoveRegistry(),
           trainers = TrainerRegistry(),
           items = ItemRegistry(),
+          blackout = blackout,
       )
 
-  suspend fun playerWithParty(level: Byte = 50, hp: Short = 999): Pair<FakeSession, Long> {
+  suspend fun playerWithParty(
+      level: Byte = 50,
+      hp: Short = 999,
+      xp: Int = 0,
+      moveIds: List<Short> = listOf(TACKLE, 0, 0, 0),
+  ): Pair<FakeSession, Long> {
     val created = store.createCharacter(1, "Ash", CharacterGender.MALE, Region.HOENN)
-    store.addPokemon(created.info.id, bulbasaur(created.info.id, level, hp))
+    store.addPokemon(created.info.id, bulbasaur(created.info.id, level, hp, xp, moveIds))
     return FakeSession(created.info.id) to created.info.id
   }
 }
@@ -118,6 +145,13 @@ private class Fixture(scope: CoroutineScope) {
 private fun FakeSession.startBattle(service: BattleService, dexId: Int = 19, level: Int = 2) {
   service.startWildBattle(this, dexId, level)
 }
+
+// LittlerootTown_BrendansHouse_2F, the respawn a new male Hoenn character starts with, and
+// Route101, somewhere else to lose the battle.
+private const val RESPAWN_BANK: Byte = 51
+private const val RESPAWN_MAP: Byte = 3
+private const val ELSEWHERE_BANK: Byte = 50
+private const val ELSEWHERE_MAP: Byte = 16
 
 private suspend fun FakeSession.act(
     service: BattleService,
@@ -248,6 +282,106 @@ class BattleServiceTest :
         }
       }
 
+      // A level up with four moves already is the one case that needs the player: the server holds
+      // the move until it is told which one to drop, and the client's chooser is what tells it.
+      test("a full moveset is offered the move it cannot fit and takes the slot picked for it") {
+        runTest {
+          val fx = Fixture(this)
+          // One level short of Leech Seed, with nothing free to put it in.
+          val (session, charId) =
+              fx.playerWithParty(
+                  level = 6,
+                  xp = ExpCurves.totalXpFor(GrowthRate.MEDIUM_SLOW, 7) - 1,
+                  moveIds = listOf(TACKLE, GROWL, EMBER, WATER_GUN),
+              )
+          session.startBattle(fx.service)
+
+          var rounds = 0
+          while (fx.registry.byChar(charId)?.pendingResult == null && rounds < 10) {
+            session.act(fx.service, BattleAction.MOVE, TACKLE)
+            rounds += 1
+          }
+
+          val offer = session.sent.filterIsInstance<MoveLearnPromptPacket>().single()
+          offer.moveId shouldBe LEECH_SEED
+          offer.slot shouldBe MOVE_LEARN_NO_SLOT
+          val monId = fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().id
+          offer.entityId shouldBe monId
+
+          fx.service.onMoveLearnReply(
+              PacketEvent(MoveLearnReplyPacket(monId, 2, LEECH_SEED), session))
+          advanceUntilIdle()
+
+          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map { it.id } shouldBe
+              listOf(TACKLE, GROWL, LEECH_SEED, WATER_GUN)
+          // The party is how the client holds a moveset once the battle screen is gone.
+          session.sent
+              .filterIsInstance<PokemonContainerPacket>()
+              .last()
+              .pokemon
+              .single()
+              .moves
+              .map { it.id } shouldBe listOf(TACKLE, GROWL, LEECH_SEED, WATER_GUN)
+        }
+      }
+
+      test("keeping the moveset leaves it alone and closes the offer") {
+        runTest {
+          val fx = Fixture(this)
+          val (session, charId) =
+              fx.playerWithParty(
+                  level = 6,
+                  xp = ExpCurves.totalXpFor(GrowthRate.MEDIUM_SLOW, 7) - 1,
+                  moveIds = listOf(TACKLE, GROWL, EMBER, WATER_GUN),
+              )
+          session.startBattle(fx.service)
+          var rounds = 0
+          while (fx.registry.byChar(charId)?.pendingResult == null && rounds < 10) {
+            session.act(fx.service, BattleAction.MOVE, TACKLE)
+            rounds += 1
+          }
+          val monId = fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().id
+
+          fx.service.onMoveLearnReply(
+              PacketEvent(MoveLearnReplyPacket(monId, MOVE_LEARN_NO_SLOT, LEECH_SEED), session))
+          advanceUntilIdle()
+
+          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map { it.id } shouldBe
+              listOf(TACKLE, GROWL, EMBER, WATER_GUN)
+          // A second answer has nothing left to answer and must not move anything.
+          fx.service.onMoveLearnReply(
+              PacketEvent(MoveLearnReplyPacket(monId, 0, LEECH_SEED), session))
+          advanceUntilIdle()
+          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map { it.id } shouldBe
+              listOf(TACKLE, GROWL, EMBER, WATER_GUN)
+        }
+      }
+
+      // A move that fits needs no answer, and the client writes its "learned" line from the slot.
+      test("a move that fits is announced with the slot it went into") {
+        runTest {
+          val fx = Fixture(this)
+          val (session, charId) =
+              fx.playerWithParty(
+                  level = 6,
+                  xp = ExpCurves.totalXpFor(GrowthRate.MEDIUM_SLOW, 7) - 1,
+                  moveIds = listOf(TACKLE, GROWL, 0, 0),
+              )
+          session.startBattle(fx.service)
+          var rounds = 0
+          while (fx.registry.byChar(charId)?.pendingResult == null && rounds < 10) {
+            session.act(fx.service, BattleAction.MOVE, TACKLE)
+            rounds += 1
+          }
+
+          val learned = session.sent.filterIsInstance<MoveLearnPromptPacket>().single()
+          learned.moveId shouldBe LEECH_SEED
+          learned.slot shouldBe 2.toByte()
+          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().moves.map { it.id } shouldBe
+              listOf(TACKLE, GROWL, LEECH_SEED, 0)
+        }
+      }
+
       test("a trainer sends out its next monster instead of losing when one faints") {
         runTest {
           val fx = Fixture(backgroundScope)
@@ -318,6 +452,42 @@ class BattleServiceTest :
               .filterIsInstance<BattleListEventPacket>()
               .single { it.subKind == 4.toByte() }
               .value shouldBe 5004.toShort()
+        }
+      }
+
+      // The recovery path for a wiped party: without it a defeat is terminal, since fainted
+      // monsters can neither win the next battle nor walk to a Pokemon Center.
+      test("losing the last party member heals it and warps back to the last respawn") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (session, charId) = fx.playerWithParty(level = 2, hp = 1)
+          session.attributes[SCRIPT_SCOPE] = backgroundScope
+          fx.store.updatePosition(charId, 9, 9, ELSEWHERE_BANK, ELSEWHERE_MAP)
+          val moneyBefore = fx.store.getCharacter(charId).shouldNotBeNull().info.money
+
+          session.startBattle(fx.service, dexId = RATTATA, level = 50)
+          // The Rattata picks its move at random and some of them do no damage, so a single turn
+          // does not always finish a monster on one hp. Fight until the battle is decided.
+          var rounds = 0
+          while (fx.registry.byChar(charId)?.pendingResult == null && rounds < 10) {
+            session.act(fx.service, BattleAction.MOVE, TACKLE)
+            rounds += 1
+          }
+          fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().hp shouldBe 0.toShort()
+
+          session.finishBattleTransition(fx.service)
+          runCurrent()
+          advanceUntilIdle()
+
+          val after = fx.store.getCharacter(charId).shouldNotBeNull()
+          // Bulbasaur base hp 45 at level 2 with empty IVs and EVs.
+          after.pokemon.single().hp shouldBe 13.toShort()
+          // The respawn a new Hoenn character starts with, from the decomp intro setrespawn.
+          after.info.positionBankId shouldBe RESPAWN_BANK
+          after.info.positionMapId shouldBe RESPAWN_MAP
+          after.info.positionX shouldBe 4.toShort()
+          after.info.positionY shouldBe 2.toShort()
+          after.info.money shouldBe moneyBefore / 2
         }
       }
 

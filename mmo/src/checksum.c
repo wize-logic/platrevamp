@@ -8,6 +8,11 @@
 /* CRC-16/ARC, computed bit-serially. This is the same reflected poly-0xA001,
  * init-0 CRC the server's table-driven Crc16Checksum uses; the bitwise form
  * needs no 256-entry table and pins to the identical answer. */
+int mmo_checksum_supported(u8 size)
+{
+    return size == 0 || size == 2 || (size >= 4 && size <= MMO_CHECKSUM_MAX);
+}
+
 u16 mmo_crc16(const u8 *data, size_t n)
 {
     u16 crc = 0;

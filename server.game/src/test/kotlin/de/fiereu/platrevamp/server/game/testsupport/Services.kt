@@ -14,6 +14,7 @@ import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
 import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.services.BattleService
+import de.fiereu.platrevamp.server.game.services.BlackoutService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.EncounterService
 import de.fiereu.platrevamp.server.game.services.MapEntryScripts
@@ -34,6 +35,7 @@ import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
 import de.fiereu.platrevamp.trainer.TrainerRegistry
 import de.fiereu.platrevamp.typechart.TypeChart
+import javax.inject.Provider
 
 /**
  * A real [MovementService] with every collaborator built for real, since none of them are worth
@@ -48,7 +50,7 @@ fun movementService(
   val presence = PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
   val npcs = NpcService(mapManager, store)
   val story = StoryService(store)
-  val battles = battleService(store, interest)
+  val battles = battleService(store, interest, mapManager)
   val entryScripts = MapEntryScripts(ScriptRegistry(emptyMap()), story)
   return MovementService(
       WarpService(mapLoad, mapManager, store, presence),
@@ -58,9 +60,20 @@ fun movementService(
       mapManager,
       store,
       EncounterService(store, battles),
-      MapScriptService(entryScripts, scriptRunner(store, mapManager, interest, battles)),
+      MapScriptService(
+          entryScripts,
+          scriptRunner(store, mapManager, interest, battles),
+          blackoutService(store) { scriptRunner(store, mapManager, interest, battles) },
+      ),
   )
 }
+
+/**
+ * A real [BlackoutService]. The runner is passed as a factory because the script it launches can
+ * start a battle, and the battle service that ends one holds this.
+ */
+fun blackoutService(store: CharacterStore, runner: () -> ScriptRunner): BlackoutService =
+    BlackoutService(store, Provider { runner() })
 
 /**
  * A real [ScriptRunner]. It launches on whatever scope the session carries under SCRIPT_SCOPE, so
@@ -94,21 +107,30 @@ fun scriptRunner(
   )
 }
 
-private fun battleService(store: CharacterStore, interest: InterestManager): BattleService {
+private fun battleService(
+    store: CharacterStore,
+    interest: InterestManager,
+    mapManager: MapManager = MapManager(),
+): BattleService {
   val species = SpeciesRegistry()
   val moves = MoveRegistry()
-  return BattleService(
-      characterStore = store,
-      battles = BattleRegistry(),
-      engine = TurnEngine(moves, TypeChart()),
-      wildMons = WildMonFactory(species, moves, LearnsetRegistry(), EntityIdService()),
-      emitter = BattlePacketEmitter(interest),
-      rewards = BattleRewards(),
-      moveLearner = MoveLearner(LearnsetRegistry(), moves),
-      interestManager = interest,
-      speciesRegistry = species,
-      moveRegistry = moves,
-      trainers = TrainerRegistry(),
-      items = ItemRegistry(),
-  )
+  lateinit var battles: BattleService
+  val blackout = blackoutService(store) { scriptRunner(store, mapManager, interest, battles) }
+  battles =
+      BattleService(
+          characterStore = store,
+          battles = BattleRegistry(),
+          engine = TurnEngine(moves, TypeChart()),
+          wildMons = WildMonFactory(species, moves, LearnsetRegistry(), EntityIdService()),
+          emitter = BattlePacketEmitter(interest),
+          rewards = BattleRewards(),
+          moveLearner = MoveLearner(LearnsetRegistry(), moves),
+          interestManager = interest,
+          speciesRegistry = species,
+          moveRegistry = moves,
+          trainers = TrainerRegistry(),
+          items = ItemRegistry(),
+          blackout = blackout,
+      )
+  return battles
 }

@@ -118,9 +118,9 @@ constructor(
             mapId = mapId,
             x = x,
             y = y,
-            // Captures use 0xF6 followed by the direction for this update packet.
-            facing = 0xF6,
-            unk = npc.facing.ordinal,
+            // Captures use 0xF6 as the move-speed byte for this update packet.
+            movementMode = 0xF6,
+            heading = npc.facing.ordinal,
         ))
   }
 

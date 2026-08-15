@@ -65,6 +65,13 @@ object RenderUtil {
     }
   }
 
+  fun healLocation(location: ParsedHealLocation?): String {
+    if (location == null) return "null"
+    return "HealLocation(regionId = ${location.region}.toByte()," +
+        " bankId = ${location.bank}.toByte(), mapId = ${location.map}.toByte()," +
+        " x = ${location.x}.toShort(), y = ${location.y}.toShort())"
+  }
+
   fun bgEvents(events: List<ParsedBgEvent>): String {
     if (events.isEmpty()) return EMPTY_LIST
     return events.joinToString(LIST_SEP, LIST_OPEN, LIST_CLOSE) {

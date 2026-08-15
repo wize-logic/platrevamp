@@ -4,30 +4,6 @@ import de.fiereu.bytecodec.*
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.*
-import de.fiereu.platrevamp.common.utils.hexToBytes
-
-private fun reserved(hex: String): Codec<Unit> =
-    object : Codec<Unit> {
-      private val bytes = hex.hexToBytes()
-
-      override fun read(buf: ReadBuffer) {
-        if (bytes.isNotEmpty()) buf.readBytes(ByteArray(bytes.size))
-      }
-
-      override fun write(buf: WriteBuffer, value: Unit) {
-        buf.writeBytes(bytes)
-      }
-    }
-
-// Fixed 4-byte U8 list at the start of trailer A, purpose unknown, always zero here.
-private const val LIST4 = "00000000"
-// Trailer A bytes between the EVs and the IV word, purpose unknown (includes the ff/03 markers).
-private const val TAIL_A_REST = "00000100000000000000040502ffffffff0300"
-// Trailer B long that follows the unknown byte, purpose unknown. Species-dependent, so the captured
-// value is written back for now.
-private const val TRAILER_B_LONG = 0x200000L
-// Record end: unknown bytes closed by a U8 list count, which is zero (empty list) in every capture.
-private const val TRAILER = "00ffff0000"
 
 private fun packRarity(p: Pokemon): Int =
     (if (p.isShiny) PokemonRarityFlag.SHINY.mask else 0) or
@@ -37,7 +13,8 @@ private fun packRarity(p: Pokemon): Int =
         (if (p.isFatefulEncounter) PokemonRarityFlag.FATEFUL_ENCOUNTER.mask else 0) or
         (if (p.isRaidEncounter) PokemonRarityFlag.RAID_ENCOUNTER.mask else 0)
 
-// EVs are six raw bytes in wire order hp, atk, def, spd, spAtk, spDef.
+// EVs are six raw bytes in wire order hp, atk, def, spd, spAtk, spDef. The offset is fixed by the
+// client's reader; the order within the six is this project's, and no capture distinguishes it.
 private fun evsFromWire(hp: Int, atk: Int, def: Int, spd: Int, spAtk: Int, spDef: Int): EVs =
     EVs().apply {
       this.hp = hp
@@ -48,55 +25,99 @@ private fun evsFromWire(hp: Int, atk: Int, def: Int, spd: Int, spAtk: Int, spDef
       this.spDef = spDef
     }
 
-// IVs are a packed 30-bit word (six 5-bit stats). The top two bits carry unidentified flags and are
-// dropped on write, so they stay zero for constructed monsters.
+// IVs are a packed 30-bit word (six 5-bit stats), each at the bit position of the client's own stat
+// index — see IVs.compress. The top two bits carry unidentified flags and are dropped on write, so
+// they stay zero for constructed monsters.
 private fun ivsFromBits(bits: Int): IVs = decompressIVs(bits)
 
 /**
- * The monster record. The named fields are decoded from real captures. The reserved segments hold
- * species metadata and still-unlabelled structure kept as reference bytes, so the layout
- * round-trips exactly.
+ * The monster record.
+ *
+ * The layout is the one the game client's own reader accepts, field for field and width for width.
+ * That matters more than it looks: the record appears in the middle of a list (a character list
+ * carries one per party member), so a record one byte too long desyncs every record after it. The
+ * client then reads a list length from the wrong offset, and a negative one leaves it stuck on the
+ * loading screen with that character unusable. A single-monster party hides the whole problem,
+ * because a trailing byte at the end of a packet is simply never read.
+ *
+ * Fields this project does not model are still read and written one at a time at their true width,
+ * carrying the value every capture shows, rather than being merged into opaque byte runs — a run
+ * cannot be checked against the reader and hides exactly the kind of length error described above.
  */
 object PokemonCodec : PacketCodec<Pokemon>() {
   override fun CodecScope<Pokemon>.body(): Pokemon {
     val id = field(S64LE, Pokemon::id)
-    field(reserved("0000")) {}
+    // A flagged second id. No capture has ever set the flag, so nothing is written after it.
+    val hasSecondId = field(U8) { 0 } == 1
+    optionalField(hasSecondId, S64LE) { null }
+    field(U8) { 0 } // a four-valued enum, zero everywhere
     val ownerId = field(S64LE, Pokemon::ownerId)
-    field(S64LE, Pokemon::ownerId)
-    field(reserved("01")) {}
+    field(S64LE, Pokemon::ownerId) // read and discarded by the client
+    // The record names its own container, through the same byte→container table the container
+    // packet's own first byte goes through. A monster in the PC said "party" here until this read
+    // what it was given.
+    val containerByte = field(U8) { it.container.ordinal }
+    val container =
+        PokemonContainer.entries.getOrNull(containerByte)
+            ?: error("unknown monster container $containerByte")
     val containerSlot = field(S16LE, Pokemon::containerSlot)
     val dexId = field(U16LE, Pokemon::dexId)
     val seed = field(S32LE, Pokemon::seed)
     field(S64LE, Pokemon::ownerId)
     val ot = field(Utf16LeNullTerminated, Pokemon::ot)
     val nickname = field(Utf16LeNullTerminated, Pokemon::nickname)
-    field(reserved("0000")) {}
+    field(U8) { 0 }
+    field(U8) { 0 }
     val level = field(S8, Pokemon::level)
     val hp = field(S16LE, Pokemon::hp)
-    field(reserved("0000")) {}
+    field(S16LE) { 0 }
     val xp = field(S32LE, Pokemon::xp)
-    field(reserved("003200")) {}
-    val moveIds = List(4) { i -> field(S16LE) { it.moves[i].id } }
-    val movePps = List(4) { i -> field(S8) { it.moves[i].pp } }
-    field(reserved(LIST4)) {}
+    // Two bits per move slot: the PP Ups applied to it. The client's max PP for a move is
+    // base + floor(base * 0.2 * ups), so a monster with PP Ups shows short PP without this.
+    field(U8) { 0 }
+    // Friendship. The client's summary draws it as a percentage of 255; not modelled here, so every
+    // monster goes out at the value the captures carry.
+    field(S16LE) { 50 }
+    // Four slots always go on the wire, so a monster holding fewer writes empty ones. Only the
+    // starter is padded when it is built; one caught from the wild keeps the one or two moves
+    // it had, and indexing blind here threw mid-encode and shipped a malformed character list.
+    val moveIds = List(4) { i -> field(S16LE) { it.moves.getOrNull(i)?.id ?: 0 } }
+    val movePps = List(4) { i -> field(S8) { it.moves.getOrNull(i)?.pp ?: 0 } }
+    repeat(4) { field(S16LE) { 0 } } // a second per-move word, zero in every capture
     val evHp = field(U8) { it.eVs.hp and 0xFF }
     val evAtk = field(U8) { it.eVs.atk and 0xFF }
     val evDef = field(U8) { it.eVs.def and 0xFF }
     val evSpd = field(U8) { it.eVs.spd and 0xFF }
     val evSpAtk = field(U8) { it.eVs.spAtk and 0xFF }
     val evSpDef = field(U8) { it.eVs.spDef and 0xFF }
-    field(reserved(TAIL_A_REST)) {}
-    val ivBits = field(S32LE) { it.iVs.compress() }
+    repeat(5) { field(U8) { 0 } }
+    field(U8) { 0 } // read and discarded by the client
+    field(U8) { 4 }
+    field(U8) { 5 }
+    field(U8) { 2 }
+    field(S32LE) { -1 }
+    field(U8) { 3 }
+    // The alternate forme; the client pairs it with the dex id to pick a sprite, and reads it on its
+    // own for Shaymin. Not modelled, so every monster goes out in its ordinary forme.
     field(U8) { 0 }
-    field(S64LE) { TRAILER_B_LONG }
-    val rarityBits = field(U16LE) { packRarity(it) }
+    val ivBits = field(S32LE) { it.iVs.compress() }
+    // The ability slot: 0 and 1 are the species' two abilities, 2 the hidden one. The client only
+    // keeps a 2 when the hidden-ability rarity bit is set, so writing 0 here and the bit separately
+    // would show the ordinary ability. Nothing on this side picks slot 1 yet — battles read
+    // ability1 — so it is written as slot 0.
+    field(U8) { 0 }
+    field(S64LE) { 0x200000L } // species-dependent in captures; the observed value is written back
+    val rarityBits = field(U16LE, ::packRarity)
     val caughtAt = field(TimestampLE, Pokemon::caughtAt)
-    val isEgg = field(Bool, Pokemon::isEgg)
-    field(reserved(TRAILER)) {}
+    // A 16-bit word whose low byte is the egg flag; nothing else in it has ever been non-zero.
+    val eggBits = field(U16LE) { if (it.isEgg) 1 else 0 }
+    field(U8) { 0xFF } // an optional id, absent when negative
+    field(U8) { 0xFF }
+    field(U8) { 0 } // a trailing U8-counted list, empty in every capture
     return Pokemon(
         id = id,
         ownerId = ownerId,
-        container = PokemonContainer.PARTY,
+        container = container,
         containerSlot = containerSlot,
         dexId = dexId,
         seed = seed,
@@ -115,7 +136,7 @@ object PokemonCodec : PacketCodec<Pokemon>() {
         isFatefulEncounter = PokemonRarityFlag.FATEFUL_ENCOUNTER.isSet(rarityBits),
         isRaidEncounter = PokemonRarityFlag.RAID_ENCOUNTER.isSet(rarityBits),
         caughtAt = caughtAt,
-        isEgg = isEgg,
+        isEgg = (eggBits and 1) != 0,
     )
   }
 }

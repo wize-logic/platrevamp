@@ -73,6 +73,42 @@
  * the way to invoke a server command such as /testbattle. */
 #define MMO_GAME_OP_CHAT_SEND 0x08
 
+/* c2s PokemonMovePacket: a monster picked up from one container slot and put
+ * down on another. Deposits, withdrawals and reorders are all this one gesture,
+ * and a batch may carry several at once (the game client pairs the slots it
+ * dragged and sends them together). Chat only ever goes up on 0x08; the game
+ * client keeps chat off this opcode entirely. */
+#define MMO_GAME_OP_POKEMON_MOVE 0x09
+
+/* The move-learn pair. A monster that levels past a move it can learn gets one
+ * of these per move: the slot the move went into, or MMO_MOVE_LEARN_NO_SLOT when
+ * every slot was taken. Only the slotless one is a question, and the answer goes
+ * back on 0x0A naming the slot to drop — or MMO_MOVE_LEARN_NO_SLOT to keep the
+ * moveset as it is. Both directions carry exactly one move; the game client
+ * neither sends nor reads a list. (0x0A s2c is WorldFlagTableReset — the two
+ * directions have their own opcode tables and this is not the same packet.) */
+#define MMO_GAME_OP_MOVE_LEARN_PROMPT 0x17 /* s2c MoveLearnPrompt */
+#define MMO_GAME_OP_MOVE_LEARN_REPLY  0x0A /* c2s MoveLearnReply */
+
+/* The evolution pair. The server decides a monster evolves and names the species
+ * it becomes; the client only plays it. The answer says whether the evolution
+ * went through — the game client sends `true` the moment its animation reaches
+ * the species swap, and `false` only when the player stopped it, which the prompt
+ * has to permit. A prompt that does not permit it still gets an answer: closing
+ * the screen on a prompt that cannot be cancelled counts as accepting. */
+#define MMO_GAME_OP_EVOLUTION_PROMPT 0x18 /* s2c EvolutionPrompt */
+#define MMO_GAME_OP_EVOLUTION_REPLY  0x0B /* c2s EvolutionPromptResponse */
+
+/* The breeding group. The player picks two parents, the server answers with what
+ * the egg would be, and a submit commits it. 0x73 is a different packet in each
+ * direction — the request going up, the forecast coming down — the way 0x0A is.
+ * An egg itself is not a packet: it is a monster record with its egg flag set,
+ * and it hatches when the server clears that flag and re-sends the container. */
+#define MMO_GAME_OP_BREEDING_ASSIGN   0x73 /* c2s AssignBreedingSlot */
+#define MMO_GAME_OP_BREEDING_FORECAST 0x73 /* s2c BreedingForecast */
+#define MMO_GAME_OP_BREEDING_SUBMIT   0x40 /* c2s SubmitBreedingParty */
+#define MMO_GAME_OP_EGG_INCUBATORS    0x7E /* s2c EggIncubatorSlots */
+
 /* s2c BattleFieldStatePacket: the field state that opens a battle scene. Carries
  * whether the opponent is wild or a trainer; the server decides an encounter has
  * begun and sends this, the client no longer rolls one locally. */
@@ -85,6 +121,7 @@
  * 0x08 EntityLeave (left view) and 0xB7 EntityDespawn (removed). */
 #define MMO_GAME_OP_LOAD_ENTITY   0x05  /* s2c LoadEntity: another entity spawned */
 #define MMO_GAME_OP_ENTITY_TURN   0x07  /* s2c EntityFaceTurn */
+#define MMO_GAME_OP_ENTITY_SNAP   0x11  /* s2c NpcUpdate: seat a pose, no walk */
 #define MMO_GAME_OP_ENTITY_LEAVE  0x08  /* s2c EntityLeave */
 #define MMO_GAME_OP_ENTITY_DESPAWN 0xB7 /* s2c EntityDespawn */
 #define MMO_GAME_OP_ENTITY_MOVE   0xE4  /* s2c EntityMove (NDS map) */
@@ -192,60 +229,91 @@ int mmo_game_read_first_character_id(const u8 *body, size_t n, s64 *out_id);
  * Direction ordinals; map them with mmo_game_dir_to_ds before handing them to the
  * engine. Each reader returns 0 on success, -1 on a truncated/malformed body. */
 
-/* A LoadEntityPacket (0x05): a full spawn, decoded field-for-field against the
- * server's LoadEntityPacketCodec. `name` is the low-byte (Latin-1) rendering of
- * the packet's UTF-16LE name (truncated to cap). `facing` is the raw server
- * Direction ordinal.
+/* A LoadEntityPacket (0x05): a full spawn. `name` is the low-byte (Latin-1)
+ * rendering of the packet's UTF-16LE name (truncated to cap).
  *
- * The appearance the wire actually carries is thin, and this is measured against
- * the running server, not assumed: the SkinSet holds cosmetic slots only (hat /
- * hair / clothes / bike — no body or gender slot), `transportation` (the mount)
- * is always 0 because the server's createLoadEntity never sets it, and there is
- * no gender field at all — a peer's gender lives in CharacterInfo.rivalSex and is
- * never placed in LoadEntity. The richer appearance packets (EntityAppearanceSync
- * 0x94, EntitySpriteChange 0x90, EntityAppearancePatch 0xB5) are registered but no
- * server service sends them. So `skin_region`, `skin_count`, `transportation` and
- * the follower fields are decoded faithfully but are, on this server, defaults;
- * they exist so the reader is correct and ready when the server populates them.
- * See SETTLED §15. */
+ * The layout below is the one the 31914 client reads, taken from its own reader
+ * rather than from our encoder, and it differs from ours in four places:
+ *
+ *   - the byte after the entity id is the peer's **gender**, which selects the
+ *     body its sprite is drawn from. Our server left it a reserved zero, so every
+ *     peer used to render male;
+ *   - the heading is the low **two bits** of one packed byte, whose 0x08 bit is a
+ *     separate boolean. Reading the whole byte as a heading turns a set 0x08 into
+ *     a nonsense direction;
+ *   - the SkinSet's slot mask carries a flag in its top bit: when set, every
+ *     populated slot's 16-bit word is followed by one more byte. Missing them
+ *     desynchronises the rest of the packet, name included;
+ *   - the flags 0x10 tail is a bare UTF-16 string — a prefix shown in brackets
+ *     before the name — with no leading 32-bit field.
+ *
+ * `status_flags` and `entity_state` are the two bytes after the heading. Their
+ * meaning is not established by a capture: the retail client tests the first
+ * bitwise and keeps the second as a small enum, so they are carried verbatim
+ * under descriptive names rather than given invented ones. */
 typedef struct {
     u32  entity_id;
+    int  gender;         /* body the sprite is drawn from (0 male, 1 female) */
     int  region_id, bank_id, map_id;
     int  x, y, z;
-    int  facing;         /* server Direction ordinal */
+    int  facing;         /* heading: the low 2 bits of the packed heading byte */
+    int  facing_flag;    /* that byte's 0x08 bit; retail matches it against a
+                          * tile's own flag when binding an entity to a tile */
     int  skin_region;    /* SkinSet.regionSelectionIndex (U8 leading byte) */
     int  skin_count;     /* number of populated cosmetic skin slots */
-    int  transportation; /* mount ordinal; 0 on this server (always) */
-    int  nameplate_type; /* entityNameplateType */
+    int  status_flags;   /* per-entity bit set; per-bit meaning unestablished */
+    int  entity_state;   /* small enum, 0 = none; meaning unestablished */
     int  has_follower;   /* flags & 0x04 */
     int  follower_dex;   /* followerDexId when has_follower, else 0 */
     char name[64];
+    char name_prefix[32]; /* flags & 0x10; drawn as "[prefix]name" */
 } mmo_load_entity;
 int mmo_game_read_load_entity(const u8 *body, size_t n, mmo_load_entity *out);
 
 /* A GbaEntityMovePacket (0xEA): one entity's new tile after a step on a GBA map.
- * Tile x/y are U8; `movement_mode` doubles as the model's move-speed index
- * (default 2 = walk). `direction` is the raw server Direction ordinal. */
+ * Tile x/y are U8 (the game client sign-extends them, so a GBA grid never
+ * exceeds 127 tiles); `movement_mode` doubles as the model's move-speed index
+ * (default 2 = walk). The step ends in one packed byte: the low two bits are the
+ * heading, bit 3 a boolean the game client carries in the position record, and
+ * the rest is unread. `dir_flags` keeps that byte whole. */
 typedef struct {
     u32 entity_id;
     int bank_id, map_id;
     int x, y;
     int movement_mode;
-    int direction;       /* server Direction ordinal */
+    int direction;       /* heading, the packed byte's low two bits */
+    int dir_flags;       /* the packed byte verbatim */
 } mmo_gba_move;
 int mmo_game_read_gba_move(const u8 *body, size_t n, mmo_gba_move *out);
 
 /* An EntityMovePacket (0xE4): one entity's new tile after a step on an NDS map.
- * Tile x/y are S16. `direction` is the raw server Direction ordinal. */
+ * Tile x/y are S16; the trailing byte is packed as in mmo_gba_move. */
 typedef struct {
     u32 entity_id;
     int x, y;
-    int direction;       /* server Direction ordinal */
+    int direction;       /* heading, the packed byte's low two bits */
+    int dir_flags;       /* the packed byte verbatim */
 } mmo_entity_move;
 int mmo_game_read_entity_move(const u8 *body, size_t n, mmo_entity_move *out);
 
-/* An EntityFaceTurnPacket (0x07): one entity turned in place. `facing` is the raw
- * server Direction ordinal (an S8 on the wire, always 0..3). */
+/* An NpcUpdatePacket (0x11): a whole pose seated on one entity at once, which the
+ * game client applies by dropping the entity's queued walk and placing it — the
+ * scripted-cutscene reposition, and the only packet that moves the local player
+ * without a step. Same field order as a full-mask step: id, region, bank, map,
+ * S16 tile, movement mode, then the packed heading byte. */
+typedef struct {
+    u32 entity_id;
+    int region_id, bank_id, map_id;
+    int x, y;
+    int movement_mode;
+    int direction;       /* heading, the packed byte's low two bits */
+    int dir_flags;       /* the packed byte verbatim */
+} mmo_entity_snap;
+int mmo_game_read_entity_snap(const u8 *body, size_t n, mmo_entity_snap *out);
+
+/* An EntityFaceTurnPacket (0x07): one entity turned in place. `facing` is an S8:
+ * 0..3 is a heading, -1 asks for the heading that points at the local player,
+ * and anything else the game client drops on the floor. */
 int mmo_game_read_face_turn(const u8 *body, size_t n, u32 *out_id, int *out_facing);
 
 /* One entry of a GBA map's connection list (GbaConnectionCodec): the edge a
@@ -268,9 +336,10 @@ typedef struct {
 /* A LoadMapPacket (0x10), decoded whole (LoadMapPacketCodec). It opens with a
  * fixed five-byte prefix — a packed flags byte (deleteCache=1, reloadPlayer=2),
  * the region/bank/map triple and a reserved byte — then a region-dependent body:
- * an NDS map carries just lighting/weather/mapType, a GBA map the full tile block
- * (dimensions, border tiles, an optional gzip inner blob, the connection list and
- * an optional trailer). This reader consumes the whole body so the inbound stream
+ * an NDS map carries an unknown halfword, a U8-prefixed list of halfword pairs
+ * and lighting/weather/mapType, a GBA map the full tile block (dimensions, border
+ * tiles, an optional gzip inner blob, the connection list and an optional
+ * trailer). This reader consumes the whole body so the inbound stream
  * stays framed, and surfaces the scene the client renders from server state:
  * `weather`/`lighting`/`map_type` on both branches, and on a GBA map the grid
  * `width`/`height`, `encounter_type` and the `connections` that drive a seamless
@@ -287,6 +356,11 @@ typedef struct {
     int weather;      /* Weather ordinal */
     int lighting;     /* Lighting ordinal */
     int map_type;     /* MapType ordinal */
+    /* NDS-only (0 on a GBA map). Both are carried, not interpreted: `nds_unknown`
+     * is the leading halfword and `nds_pair_count` how many halfword pairs the
+     * list held — the meaning of neither is established. */
+    int nds_unknown;
+    int nds_pair_count;
     /* GBA-only (0 on an NDS map): */
     int width, height;
     int encounter_type;               /* EncounterType ordinal */
@@ -328,11 +402,15 @@ typedef struct {
 } mmo_battle_field_state;
 
 /* A BattleFieldStatePacket (0x30, BattleFieldStatePacketCodec): the field state
- * that opens a battle. Only the fixed header is decoded — the constant lead-in,
- * the backdrop byte and the OpposingSide byte — which is enough to know a battle
- * has begun and whether it is wild or a trainer. The variable party and opponent
- * blocks that follow are consumed by a later phase. Returns 0, or -1 if the
- * header constants do not match or the body is short. */
+ * that opens a battle. Only the head is decoded — the backdrop byte and the
+ * OpposingSide byte — which is enough to know a battle has begun and whether it
+ * is wild or a trainer. The side byte is not at a fixed offset: it follows a
+ * descriptor list, a monster-block list and a presence word, and is present only
+ * when the presence word's low-order side bit is set. Reaching it is a walk, and
+ * a shape the walk cannot cross — a non-empty monster-block list, or a presence
+ * word without the side bit — returns -1 rather than reading a byte off a guessed
+ * offset. The party and opponent blocks that follow are a later phase's. Returns
+ * 0, or -1 on a body this reader cannot walk. */
 int mmo_game_read_battle_field_state(const u8 *body, size_t n,
                                      mmo_battle_field_state *out);
 
@@ -340,6 +418,233 @@ int mmo_game_read_battle_field_state(const u8 *body, size_t n,
  * (mode 0, no separate message field), the form the server routes to its
  * chat-command dispatcher. */
 void mmo_game_write_chat(mmo_wbuf *w, const char *text);
+
+/* One monster moved from one container slot to another. Both slots are signed on
+ * the wire; the game client refuses to send a negative one, and so does the
+ * writer below. */
+typedef struct {
+    u8  from_container;
+    s16 from_slot;
+    u8  to_container;
+    s16 to_slot;
+} mmo_pokemon_move;
+
+/* The most pairs one PokemonMovePacket carries. The count is a byte and the game
+ * client refuses a batch longer than this, so a longer one would be a packet no
+ * real client sends. */
+#define MMO_POKEMON_MOVE_MAX 127
+
+/* Frame a PokemonMovePacket (0x09) body: a byte pair count, then per pair the
+ * source container byte, the source slot little-endian, and the same two for the
+ * destination. Returns 0, or -1 on a batch the game client would not send — none,
+ * more than MMO_POKEMON_MOVE_MAX, a negative slot, or a pair that lands where it
+ * started. */
+int mmo_game_write_pokemon_move(mmo_wbuf *w, const mmo_pokemon_move *moves,
+                                int count);
+
+/* --- move learn (0x17 / 0x0A) -------------------------------------------- */
+
+/* The slot a move learn carries when the moveset was full, and the slot an
+ * answer carries when the player kept the moves it had. */
+#define MMO_MOVE_LEARN_NO_SLOT (-1)
+
+/* Move slots a monster has. The chooser the game client opens draws exactly this
+ * many buttons plus the new move. */
+#define MMO_MOVE_SLOTS 4
+
+/* One move a monster gained. `slot` is the move slot it went into, or
+ * MMO_MOVE_LEARN_NO_SLOT when it needs an answer first. */
+typedef struct {
+    s64 monster_id;
+    int slot;
+    int move_id;
+} mmo_move_learn;
+
+/* Read a MoveLearnPromptPacket (0x17) body: the monster id, a signed slot byte
+ * and the move id. Returns 0, or -1 on a short body. */
+int mmo_game_read_move_learn(const u8 *body, size_t n, mmo_move_learn *out);
+
+/* Frame a MoveLearnReplyPacket (0x0A) body: the same three fields back. `slot`
+ * is 0..MMO_MOVE_SLOTS-1 to drop that move, or MMO_MOVE_LEARN_NO_SLOT to keep
+ * the moveset. Returns 0, or -1 on a slot outside that range. */
+int mmo_game_write_move_learn_reply(mmo_wbuf *w, s64 monster_id, int slot,
+                                    int move_id);
+
+/* --- evolution (0x18 / 0x0B) --------------------------------------------- */
+
+/* One monster the server has decided is evolving. `species` is what it becomes,
+ * as a server National Dex id; `cancelable` is whether the player is allowed to
+ * stop it, which is the server's call and not a client preference. */
+typedef struct {
+    s64 monster_id;
+    int species;
+    int cancelable;
+} mmo_evolution;
+
+/* Read an EvolutionPromptPacket (0x18) body: the monster id, the species it
+ * becomes and the cancelable byte. Returns 0, or -1 on a short body. */
+int mmo_game_read_evolution(const u8 *body, size_t n, mmo_evolution *out);
+
+/* Frame an EvolutionPromptResponsePacket (0x0B) body: the monster id and whether
+ * the evolution went through. Returns 0. */
+int mmo_game_write_evolution_reply(mmo_wbuf *w, s64 monster_id, int accepted);
+
+/* --- breeding and eggs (0x73, 0x40, 0x7E) -------------------------------- *
+ *
+ * Nothing here is decided on this side. The client names two parents and the
+ * server answers with the egg it would produce; the numbers in that answer are
+ * the server's arithmetic and are only drawn.
+ *
+ * Field meanings below are the 31914 client's own reader and the screen it feeds
+ * — string ids from its `data/strings` are quoted where they establish one.
+ * Anything they do not establish is carried at its own width under a name that
+ * says so. */
+
+/* Incubator slots the client is shown at once: a permanent one plus the seven
+ * temporary ones the game client's own text caps them at ("Up to 7 temporary
+ * Incubator can be used at the same time"). The wire count is a byte, so a
+ * longer list is truncated with the on-wire count kept, the way a container is. */
+#define MMO_INCUBATOR_SLOTS_MAX 8
+
+/* A temporary incubator breaks after this many uses — the denominator the game
+ * client fills its wear bar with (`uses / 500`), and the number its item text
+ * quotes ("It can be used up to 500 times before it breaks"). */
+#define MMO_INCUBATOR_USES_FULL 500
+
+/* One incubator slot. The id is read at full width and dropped by the game
+ * client's own reader, so it is carried here verbatim and unnamed rather than
+ * guessed at; `uses_left` is what the wear bar and the "{00} uses left" line
+ * draw. */
+typedef struct {
+    s64 id;
+    int uses_left;
+} mmo_incubator_slot;
+
+typedef struct {
+    int total;                 /* slots on the wire */
+    int count;                 /* slots stored (<= MMO_INCUBATOR_SLOTS_MAX) */
+    int trailing;              /* bytes past the last slot the game client reads */
+    mmo_incubator_slot slot[MMO_INCUBATOR_SLOTS_MAX];
+} mmo_incubators;
+
+/* Read an EggIncubatorSlotsPacket (0x7E) body: a byte count, then per slot an
+ * id and a halfword of uses. Returns 0, or -1 on a body that runs short. */
+int mmo_game_read_incubators(const u8 *body, size_t n, mmo_incubators *out);
+
+/* Forecast caps. The stat entries are one per stat the game client draws (its IV
+ * grid is the engine's six) and the move list is one per move slot, but every
+ * count on the wire is a byte: a longer list is truncated with the on-wire count
+ * kept, and the reader still crosses the whole body so `trailing` stays honest. */
+#define MMO_BREED_STATS_MAX      6
+#define MMO_BREED_CONTRIB_MAX    8
+#define MMO_BREED_MOVES_MAX      4  /* the four rows its move grid has */
+#define MMO_BREED_SHININESS_MAX  8
+
+/* One IV the egg might get in a stat, and how likely it is. The game client
+ * sorts these, prints the lowest and highest `value` as the stat's range, and
+ * lists each as "{value}: {chance}%" — or under `label`, a string id in its own
+ * text table naming the pass ("High pass", "Low pass", "Average"), when the
+ * server sends one above zero. */
+typedef struct {
+    int value;                 /* the IV this outcome would give, 0..31 */
+    float chance;              /* its share, drawn as a percentage */
+    s32 label;                 /* a game-client string id, or <= 0 for none */
+} mmo_breed_outcome;
+
+/* One stat's forecast. Entries are indexed by stat in the order the game client's
+ * own stat enum uses — hp, atk, def, speed, spAtk, spDef — which is the order a
+ * monster record's IVs are already in, so a stat indexes both the same way.
+ * `guaranteed` draws the value green, and `item_id` is the held item that fixed
+ * it ("Guaranteed inheritance due to {item}"), 0 when nothing did. */
+typedef struct {
+    int guaranteed;
+    int item_id;
+    int outcome_total;
+    int outcome_count;
+    mmo_breed_outcome outcome[MMO_BREED_CONTRIB_MAX];
+} mmo_breed_stat;
+
+/* How a forecast move would be known. The game client draws string 2533 + this
+ * byte beside the move, which is what names them. */
+#define MMO_BREED_MOVE_LEVEL_UP  0 /* "Normally learned move." */
+#define MMO_BREED_MOVE_EARLY     1 /* "…taught early by parents." */
+#define MMO_BREED_MOVE_PARENT    2 /* "<type> move known by a parent." */
+#define MMO_BREED_MOVE_EGG       3 /* "EGG move known by a parent." */
+#define MMO_BREED_MOVE_ITEM      4 /* "…due to an item held by a parent." */
+
+/* Who the egg's original trainer would be. The game client draws the player's own
+ * OT for 0 and 1, marks 1 with an asterisk ("doesn't count for the 'Caught OT'")
+ * and draws "Unknown OT" for 2; a byte outside 0..2 reads as 2, as its own reader
+ * does. */
+#define MMO_BREED_OT_SELF         0
+#define MMO_BREED_OT_SELF_UNMARKED 1
+#define MMO_BREED_OT_UNKNOWN      2
+
+/* A BreedingForecastPacket (0x73 s2c). Everything past `has_preview` is only
+ * present when it is set — the server answers a pairing it will not breed with
+ * the two parents and a zero byte. */
+typedef struct {
+    s64 parent[2];
+    int has_preview;
+    int species;               /* server National Dex (cross via the id map) */
+    int form;
+    int stat_total, stat_count;
+    mmo_breed_stat stat[MMO_BREED_STATS_MAX];
+    int shininess_total, shininess_count;
+    int shininess[MMO_BREED_SHININESS_MAX]; /* rarity kinds, each equally likely */
+    int move_total, move_count;
+    int move_id[MMO_BREED_MOVES_MAX];       /* server move ids */
+    int move_source[MMO_BREED_MOVES_MAX];   /* MMO_BREED_MOVE_* */
+    int ot;                    /* MMO_BREED_OT_* */
+    int nature;                /* 0..24, the same numbering the engine uses */
+    /* Whether the player may pick the egg's gender for this pairing. The game
+     * client hides the three gender buttons and the cost line when it is clear,
+     * drops any choice already made back to MMO_BREED_GENDER_ANY, and draws the
+     * gender the forecast itself came out with instead. */
+    int gender_selectable;
+    /* What the two gender buttons cost. The game client labels both with
+     * "Gender Cost: ${00}" and charges gender_cost[0] for MMO_BREED_GENDER_FIRST
+     * and gender_cost[1] for MMO_BREED_GENDER_SECOND; leaving it open is free. */
+    s32 gender_cost[2];
+    int trailing;              /* bytes past the last field the game client reads */
+} mmo_breeding_forecast;
+
+/* Read a BreedingForecastPacket (0x73) body. Returns 0, or -1 on a body that runs
+ * short. */
+int mmo_game_read_breeding_forecast(const u8 *body, size_t n,
+                                    mmo_breeding_forecast *out);
+
+/* The gender the player asked the egg to be. The game client's three buttons send
+ * exactly these three values and nothing else; ANY is what a pairing starts at
+ * and what it drops back to when the server says the gender is not selectable. */
+#define MMO_BREED_GENDER_ANY    (-1)
+#define MMO_BREED_GENDER_FIRST  0
+#define MMO_BREED_GENDER_SECOND 1
+
+/* Ask the server what a pairing would produce (0x73 c2s): the player's own
+ * monster, the partner's, and the gender being asked for. Sent when the second
+ * parent is put down and again on every gender button; the forecast above is the
+ * answer. Returns 0, or -1 on a gender outside the three the buttons send. */
+int mmo_game_write_breeding_assign(mmo_wbuf *w, s64 own_id, s64 partner_id,
+                                   int gender);
+
+/* Parents a submit carries. The game client's breeding screen has exactly two
+ * parent tiles and its packet's array is unprefixed, so the count is not on the
+ * wire — the server takes it from the body length. */
+#define MMO_BREED_PARENTS 2
+
+/* The byte a submit carries when no breeding item was selected. */
+#define MMO_BREED_NO_ITEM (-1)
+
+/* Frame a SubmitBreedingPartyPacket (0x40) body: the breeding session's own byte,
+ * the two parents at full width and unprefixed, the gender choice, and the
+ * selected item's key. `item_key` is the byte the game client takes off the item
+ * it has selected — one field of its item table, whose meaning nothing here
+ * establishes — or MMO_BREED_NO_ITEM for none. Returns 0, or -1 on a gender
+ * choice outside the three buttons. */
+int mmo_game_write_breeding_submit(mmo_wbuf *w, int session,
+                                   const s64 parent[MMO_BREED_PARENTS],
+                                   int gender, int item_key);
 
 /* --- world state: the select/resync block (opcode already stripped) ------- *
  *
@@ -353,8 +658,10 @@ void mmo_game_write_chat(mmo_wbuf *w, const char *text);
 #define MMO_WS_PARTY_MAX 6
 
 /* The GBA story-variable range 0x4000..0x40ff: 256 entries, keyed on the wire by
- * (gbaVar - 0x4000) so the key is a single byte. LocalPlayerState carries the
- * whole set the character has, so this is the most it is read for. */
+ * (gbaVar - 0x4000). The wire key is a halfword, so it can name more than this
+ * range holds; a key past the end is kept here but dropped by the store.
+ * LocalPlayerState carries the whole set the character has, so this is the most
+ * it is read for. */
 #define MMO_WS_VAR_MAX 256
 
 /* A LocalPlayerStatePacket (0xF3, LocalPlayerStatePacketCodec): the character's
@@ -377,8 +684,8 @@ typedef struct {
     int party_total;                 /* on-wire count */
     int badge_count;
     int var_count;                   /* on-wire var count */
-    u8  var_key[MMO_WS_VAR_MAX];     /* gbaVar - 0x4000 */
-    s16 var_val[MMO_WS_VAR_MAX];
+    u16 var_key[MMO_WS_VAR_MAX];     /* gbaVar - 0x4000 */
+    s8  var_val[MMO_WS_VAR_MAX];
     int var_stored;                  /* stored (<= MMO_WS_VAR_MAX) */
 } mmo_local_player_state;
 int mmo_game_read_local_player_state(const u8 *body, size_t n,
@@ -391,12 +698,16 @@ int mmo_game_read_story_flag(const u8 *body, size_t n,
 
 /* A WorldFlagTableResetPacket (0x0A, WorldFlagTableResetPacketCodec): a U8-count
  * list of U16LE-length-prefixed byte groups. Each non-empty group is a zlib
- * stream that inflates to a world-flag block (the server's are 67 bytes); an
- * empty group is a zero-length block. Inflates each group into `blocks` — a flat
- * array of `group_cap` slots, `block_cap` bytes each, slot i at
- * blocks + i*block_cap — writing each block's decoded length to `lens[i]` and the
- * group count to *count. Returns 0, or -1 on a malformed frame, more groups than
- * group_cap, a block larger than block_cap, or a group that fails to inflate. */
+ * stream holding a big-endian U16 bit-array length, that many bytes of flag
+ * bits, and a U8-counted list of keyed 32-bit flag words (big-endian S16 key,
+ * S32 value); an empty group is an empty bit array. Inflates each group into
+ * `blocks` — a flat array of `group_cap` slots, `block_cap` bytes each, slot i at
+ * blocks + i*block_cap — leaving just the bit array there, its length in
+ * `lens[i]`, and the group count in *count. The keyed words are walked but not
+ * kept: nothing reads them yet, and walking them is what proves the block was
+ * crossed to its exact end. Returns 0, or -1 on a malformed frame, more groups
+ * than group_cap, a block larger than block_cap, a group that fails to inflate,
+ * or a block whose parts do not add up to its inflated length. */
 int mmo_game_read_world_flag_reset(const u8 *body, size_t n,
                                    u8 *blocks, int block_cap,
                                    int *lens, int group_cap, int *count);
@@ -415,5 +726,117 @@ typedef struct {
  * malformed body. */
 int mmo_game_read_item_stacks(const u8 *body, size_t n,
                               mmo_item_stack *out, int cap, int *total);
+
+/* --- monster containers (0x13) ------------------------------------------- *
+ *
+ * One container (party, PC, daycare, a battle box) and the monsters in it. The
+ * game client keeps one object per container kind and applies the packet to it;
+ * this reader is that packet, walked field for field the way the client's own
+ * reader walks it. The record inside is the same one the character list carries,
+ * so it must end exactly where the client stops — a record one byte out desyncs
+ * every record after it in the list. */
+
+/* Container kinds, as the wire byte names them. The client maps the byte through
+ * its own container table; only the two the client sizes explicitly are named
+ * here (its party table holds 6, its PC table 660). */
+#define MMO_CONTAINER_PC    0
+#define MMO_CONTAINER_PARTY 1
+
+/* Moves per record: four slots always go on the wire, empty ones included. */
+#define MMO_MON_MOVES 4
+
+/* Stats per record, in the order the record itself uses: HP, attack, defense,
+ * speed, special attack, special defense. That order is the game client's own
+ * stat enum (its EV array is indexed by it, and so is the IV word's bit
+ * position), and it is also the engine's `enum PokemonStat`, so an EV or IV read
+ * here indexes an engine stat array directly. */
+#define MMO_MON_STATS 6
+
+/* Natures are derived, not sent: the client computes `nature = seed % 25` and
+ * looks the result up in a 25-entry table whose order is the usual one (0 hardy,
+ * 1 lonely, … 24 quirky) — the same numbering the engine uses. */
+#define MMO_MON_NATURES 25
+
+/* Ability slots. 0 and 1 are the species' two ordinary abilities; 2 is the
+ * hidden ability, which is a post-Gen-4 concept the engine cannot draw. The
+ * client only trusts a hidden slot from a container that deals in battle
+ * monsters; anywhere else a 2 without the hidden-ability rarity bit is read back
+ * as slot 0. This is the bit set of container bytes it trusts. */
+#define MMO_ABILITY_SLOT_HIDDEN   2
+#define MMO_CONTAINER_HIDDEN_OK   0x9210u  /* containers 4, 9, 12 and 15 */
+/* Trainer and nickname buffers. The engine's own name cap is 7 characters; the
+ * wire is not bounded by that, so a longer name is truncated here rather than
+ * refused. */
+#define MMO_MON_NAME 32
+
+/* One monster record. Named fields are the ones with an established meaning; the
+ * rest are crossed at their own width and dropped (see PokemonCodec's notes on
+ * why a record is never walked as opaque runs). */
+typedef struct {
+    s64 id;                      /* the monster's own id; the client keys on it */
+    s64 owner_id;
+    int container;               /* the record's own container byte */
+    int slot;                    /* containerSlot */
+    u16 dex_id;                  /* server National Dex (cross via the id map) */
+    s32 seed;
+    char ot[MMO_MON_NAME];       /* original trainer */
+    char nickname[MMO_MON_NAME]; /* empty when the species name is shown */
+    int level;
+    int hp;                      /* current HP */
+    s32 xp;
+    u16 move_id[MMO_MON_MOVES];  /* server move ids; 0 = empty slot */
+    u8  move_pp[MMO_MON_MOVES];
+    u8  move_pp_up[MMO_MON_MOVES]; /* PP Ups applied, 0..3 (two bits per slot) */
+    u8  ev[MMO_MON_STATS];       /* effort, in the stat order above */
+    u8  iv[MMO_MON_STATS];       /* the word below, unpacked, same stat order */
+    s32 iv_bits;                 /* packed 30-bit word, six 5-bit stats */
+    int nature;                  /* 0..24, derived from `seed` (not on the wire) */
+    int ability_slot;            /* 0, 1, or MMO_ABILITY_SLOT_HIDDEN */
+    int friendship;              /* 0..255; the summary shows it as a percentage */
+    int form;                    /* alternate forme, 0 for the ordinary one */
+    u16 rarity;                  /* shiny/hidden-ability/alpha/... bit set */
+    s32 caught_at;               /* unix seconds */
+    int egg;
+} mmo_monster;
+
+/* Rarity bits, checked against the game client's own accessors. Bit 0 and bit 3
+ * are both shiny (the client treats either as shiny and bit 3 as the rarer of
+ * the two); the client also reads bit 7, a bit 8 it only honours on species 492,
+ * and a bit 10 about who may hold the monster, none of which are named here
+ * because nothing establishes what they mean. */
+#define MMO_RARITY_SHINY          0x0001
+#define MMO_RARITY_HIDDEN_ABILITY 0x0002
+#define MMO_RARITY_ALPHA          0x0004
+#define MMO_RARITY_SECRET_SHINY   0x0008
+#define MMO_RARITY_FATEFUL        0x0010
+
+/* A PokemonContainerPacket (0x13). `has_change` asks the client to replace the
+ * container before applying the records; without it the records are merged into
+ * what is already there, keyed by monster id. `deleted` drops the container
+ * entirely and carries no records. `unknown_word` rides a third flag bit; the
+ * client reads it and never uses it, so it is carried verbatim.
+ *
+ * `trailing` is how many bytes were left after the last record the client would
+ * read. It is zero for a well-formed packet and non-zero for an encoder that
+ * writes a record at the wrong length — the defect class that locked a character
+ * out of the game — so a caller reports it rather than ignoring it. */
+typedef struct {
+    int container;        /* the wire container byte (MMO_CONTAINER_*) */
+    int has_change;
+    int deleted;
+    int has_unknown_word; /* flags bit 2: the word below was present */
+    u16 unknown_word;
+    int total;            /* records on the wire */
+    int count;            /* records stored (<= cap) */
+    int trailing;         /* bytes past the last record the client reads */
+} mmo_pokemon_container;
+
+/* Read a monster-container packet, storing the first `cap` records into `mons`.
+ * Returns 0, or -1 on a body that runs short, or on a record count or trailing
+ * list length above 127: the client sizes both arrays from a *signed* byte, so
+ * either one throws there and the character never finishes loading. */
+int mmo_game_read_pokemon_container(const u8 *body, size_t n,
+                                    mmo_pokemon_container *out,
+                                    mmo_monster *mons, int cap);
 
 #endif /* MMO_GAME_H */

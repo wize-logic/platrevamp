@@ -33,6 +33,7 @@ static int failures;
 
 /* Captured live from the login server; signature verifies under the pinned root
  * (see session_test.c). Body only — the frame prefix is added by the test. */
+/* provenance: provisional | SERVER_HELLO_BODY — the same live ServerHello as session_test.c */
 static const char *SERVER_HELLO_BODY =
     "014100040c38ac53e0f2f0a801f2303e40975ea1dc2a86527fd4e3593fc80d999"
     "e22e5a60557ae5afedb1d820fef8d2e06ec6db3dd1050b7a77057dee7b9829dd4"

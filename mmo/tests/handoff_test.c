@@ -106,6 +106,7 @@ static void test_nodes(void)
           "non-AUTHED reply reports only the state");
 }
 
+/* provenance: provisional | handoff_tests_run — built from the server's handoff codecs */
 int handoff_tests_run(void)
 {
     failures = 0;

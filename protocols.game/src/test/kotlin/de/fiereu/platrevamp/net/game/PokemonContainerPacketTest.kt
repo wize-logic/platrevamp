@@ -120,6 +120,73 @@ class PokemonContainerPacketTest :
         decoded.pokemon[1].containerSlot shouldBe 1.toShort()
         PokemonContainerPacketCodec.encodeToBytes(decoded) shouldBe bytes
       }
+
+      // The third flag bit gates a halfword the game client reads before the record list. Nothing
+      // here sets it, but a packet that does has to be crossed at its own width: two bytes read as
+      // the record count put every record after it at the wrong offset.
+      test("the flagged halfword sits between the flags and the record list") {
+        val packet =
+            PokemonContainerPacket(
+                container = PokemonContainer.PARTY,
+                hasChange = true,
+                delete = false,
+                pokemon = listOf(testMon(0x000000000001C000L, dex = 495, slot = 0)),
+                unknown = 0x1234,
+            )
+        val bytes = PokemonContainerPacketCodec.encodeToBytes(packet)
+        bytes[1] shouldBe 0x05.toByte() // hasChange | the halfword's own bit
+        bytes[2] shouldBe 0x34.toByte()
+        bytes[3] shouldBe 0x12.toByte()
+        bytes[4] shouldBe 0x01.toByte() // the record count, two bytes further on
+
+        val decoded = PokemonContainerPacketCodec.decodeBytes(bytes)
+        decoded.unknown shouldBe 0x1234
+        decoded.pokemon.single().dexId shouldBe 495
+        PokemonContainerPacketCodec.encodeToBytes(decoded) shouldBe bytes
+      }
+
+      // The record carries its own container byte, and it is not always the party: a monster in
+      // the PC said "party" there until the codec wrote what it was given.
+      test("a record names the container it is in") {
+        val stored =
+            testMon(0x000000000003C000L, dex = 25, slot = 3)
+                .copy(container = PokemonContainer.PC)
+        val packet =
+            PokemonContainerPacket(
+                container = PokemonContainer.PC,
+                hasChange = true,
+                delete = false,
+                pokemon = listOf(stored),
+            )
+        val bytes = PokemonContainerPacketCodec.encodeToBytes(packet)
+        val decoded = PokemonContainerPacketCodec.decodeBytes(bytes)
+        decoded.container shouldBe PokemonContainer.PC
+        decoded.pokemon.single().container shouldBe PokemonContainer.PC
+      }
+
+      // A monster caught from the wild keeps the moves it had, and a low-level one has fewer
+      // than four. The wire carries four slots regardless, so encoding used to index off the
+      // end and throw mid-packet: the malformed CharactersList that reached the retail client
+      // left it stuck on "Loading" with a negative array size, locking that character out.
+      test("encodes a monster holding fewer than four moves, padding the empty slots") {
+        val twoMoves =
+            testMon(0x000000000002B000L, dex = 16, slot = 0)
+                .copy(moves = listOf(PokemonMove(33, 35), PokemonMove(45, 40)))
+        val packet =
+            PokemonContainerPacket(
+                container = PokemonContainer.PARTY,
+                hasChange = true,
+                delete = false,
+                pokemon = listOf(twoMoves),
+            )
+
+        val decoded = PokemonContainerPacketCodec.decodeBytes(
+            PokemonContainerPacketCodec.encodeToBytes(packet))
+
+        val mon = decoded.pokemon.single()
+        mon.moves.map { it.id } shouldBe listOf<Short>(33, 45, 0, 0)
+        mon.moves.map { it.pp } shouldBe listOf<Byte>(35, 40, 0, 0)
+      }
     })
 
 private fun bytes(): ByteArray = fixture("game/s2c/13/party_scrubbed.bin")

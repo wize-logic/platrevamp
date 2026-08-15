@@ -20,8 +20,13 @@ class MapScriptService
 constructor(
     private val entryScripts: MapEntryScripts,
     private val scriptRunner: ScriptRunner,
+    private val blackoutService: BlackoutService,
 ) {
   fun onMapEnter(session: SessionContext, state: PlayerState, map: MapDef) {
+    // The map's setrespawn is data rather than a ported script, and it is the one part of an
+    // ON_TRANSITION that still has to happen when a cutscene owns the arrival.
+    blackoutService.onMapEnter(state, map)
+
     // A script is already running for this player, do not start a second one on top of it.
     if (state.scriptOwnsMapEntry || state.inDialog) return
     val charId = state.characterId

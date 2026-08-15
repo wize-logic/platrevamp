@@ -152,6 +152,28 @@ int entity_tests_run(void)
     CHECK(n == 1 && out[0].kind == PLATREVAMP_ENTITY_EV_TURN, "the settled entity turns");
     CHECK(out[0].x == 5 && out[0].z == 5 && out[0].dir == PLATREVAMP_DIR_WEST, "it stays put and faces west");
 
+    printf("face_toward resolves the -1 turn against the player's tile:\n");
+    platrevamp_entity_mgr_init(&m, 1);
+    platrevamp_entity_spawn(&m, 1, 5, 5, PLATREVAMP_DIR_NORTH, kAp);
+    step(&m, out); /* consume SPAWN */
+    CHECK(platrevamp_entity_face_toward(&m, 1, 9, 5) == 0
+              && step(&m, out) == 1 && out[0].dir == PLATREVAMP_DIR_EAST,
+          "a player to the east is faced east");
+    CHECK(platrevamp_entity_face_toward(&m, 1, 2, 5) == 0
+              && step(&m, out) == 1 && out[0].dir == PLATREVAMP_DIR_WEST,
+          "a player to the west is faced west");
+    CHECK(platrevamp_entity_face_toward(&m, 1, 5, 9) == 0
+              && step(&m, out) == 1 && out[0].dir == PLATREVAMP_DIR_SOUTH,
+          "a player below on the same column is faced south");
+    CHECK(platrevamp_entity_face_toward(&m, 1, 5, 1) == 0
+              && step(&m, out) == 1 && out[0].dir == PLATREVAMP_DIR_NORTH,
+          "a player above on the same column is faced north");
+    CHECK(platrevamp_entity_face_toward(&m, 1, 5, 5) == 0
+              && step(&m, out) == 1 && out[0].dir == PLATREVAMP_DIR_SOUTH,
+          "a player on the same tile is faced south");
+    CHECK(platrevamp_entity_face_toward(&m, 999, 0, 0) == -1,
+          "a turn for an absent id is rejected");
+
     printf("despawn frees the slot and a later spawn reuses it:\n");
     platrevamp_entity_mgr_init(&m, 2);
     platrevamp_entity_spawn(&m, 1, 0, 0, PLATREVAMP_DIR_SOUTH, kAp);

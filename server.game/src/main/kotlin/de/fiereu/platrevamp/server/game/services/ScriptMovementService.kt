@@ -179,8 +179,8 @@ constructor(
             mapId = info.positionMapId.toInt(),
             x = x,
             y = y,
-            facing = 0xF6,
-            unk = facing.ordinal,
+            movementMode = 0xF6,
+            heading = facing.ordinal,
         ))
   }
 

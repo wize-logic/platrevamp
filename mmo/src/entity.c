@@ -91,6 +91,25 @@ int platrevamp_entity_face(platrevamp_entity_mgr *m, uint32_t id, int dir)
     return 0;
 }
 
+int platrevamp_entity_face_toward(platrevamp_entity_mgr *m, uint32_t id, int px, int pz)
+{
+    platrevamp_entity_slot *s = find(m, id);
+    if (s == NULL) {
+        return -1;
+    }
+    /* The game client resolves this the same way: a column difference wins over
+     * a row difference, and an entity on the player's own column faces up only
+     * when the player is above it. */
+    if (s->tx < px) {
+        s->tdir = PLATREVAMP_DIR_EAST;
+    } else if (s->tx > px) {
+        s->tdir = PLATREVAMP_DIR_WEST;
+    } else {
+        s->tdir = (s->tz > pz) ? PLATREVAMP_DIR_NORTH : PLATREVAMP_DIR_SOUTH;
+    }
+    return 0;
+}
+
 int platrevamp_entity_despawn(platrevamp_entity_mgr *m, uint32_t id)
 {
     platrevamp_entity_slot *s = find(m, id);

@@ -64,6 +64,26 @@ static int usage(const char *argv0)
         "                    join and report the server-owned progression store (the\n"
         "                    world-flag table, set story flags and story variables)\n"
         "                    the client reads but never writes\n"
+        "  storage --host H --port P --gameport G --user U --pass W \\\n"
+        "          [--deposit PARTY_SLOT | --withdraw PC_SLOT]\n"
+        "                    join and report the server-owned party and PC; with a\n"
+        "                    move, send it and report both containers again once\n"
+        "                    the server has sent them back\n"
+        "  movelearn --host H --port P --gameport G --user U --pass W [--slot N]\n"
+        "                    join and answer the server's move offer: report the\n"
+        "                    four moves the monster is choosing between, drop slot\n"
+        "                    N for the new move (or keep the moveset if left off),\n"
+        "                    and report the party the server sends back\n"
+        "  breed --host H --port P --gameport G --user U --pass W \\\n"
+        "        [--own MONSTER --partner MONSTER [--gender -1|0|1]]\n"
+        "                    join and report the server-owned incubator slots and\n"
+        "                    any egg the party carries; with two parents, ask what\n"
+        "                    they would produce and report the server's forecast\n"
+        "  evolve --host H --port P --gameport G --user U --pass W [--decline]\n"
+        "                    join and answer the server's evolution: report the\n"
+        "                    monster and the species it becomes, let it through\n"
+        "                    (or stop it with --decline, where the server allowed\n"
+        "                    that), and report the party the server sends back\n"
         "  script --script FILE [--mode login|join] [--host H --port P \\\n"
         "         --gameport G --user U --pass W]\n"
         "                    drive a headless, reproducible session from an action\n"
@@ -79,6 +99,68 @@ static int usage(const char *argv0)
         "                    (frame, CRC, HMAC, AES-CTR, ECDH) and exit; no server\n",
         MMO_CLIENT_NAME, MMO_CLIENT_VERSION, argv0);
     return 2;
+}
+
+/* Nature names for the report, in the engine's own `enum Nature` order — which
+ * is the order the server's table and the game client's both use, so the id
+ * needs no translation. Diagnostics only: what a player reads comes from the
+ * engine's text bank, not from here. */
+static const char *nature_name(int nature)
+{
+    static const char *const names[] = {
+        "hardy", "lonely", "brave", "adamant", "naughty",
+        "bold", "docile", "relaxed", "impish", "lax",
+        "timid", "hasty", "serious", "jolly", "naive",
+        "modest", "mild", "quiet", "bashful", "rash",
+        "calm", "gentle", "sassy", "careful", "quirky",
+    };
+    if (nature < 0 || nature >= (int)(sizeof names / sizeof *names))
+        return "?";
+    return names[nature];
+}
+
+/* Report the party the server sent — the container the client holds, not a local
+ * save. Species are engine ids; a 0 is one the id map has no verified engine
+ * correspondence for, which is shown rather than hidden. */
+static void print_party(const platrevamp_party *p)
+{
+    if (!p || !p->valid) {
+        printf("party: no container received\n");
+        return;
+    }
+    printf("party: %d of %d member(s)%s%s\n", p->count, p->total,
+           p->untranslatable ? " (some species unmapped)" : "",
+           p->malformed ? " [a container failed to decode]" : "");
+    if (p->trailing)
+        printf("party: %d byte(s) past the last record the game client reads\n",
+               p->trailing);
+    if (p->unmapped_moves)
+        printf("party: %d move slot(s) have no engine id\n", p->unmapped_moves);
+    if (p->hidden_abilities)
+        printf("party: %d member(s) on a hidden ability the engine cannot name\n",
+               p->hidden_abilities);
+    for (int i = 0; i < p->count; i++) {
+        const platrevamp_party_mon *m = &p->mon[i];
+        printf("  slot %d: dex %d (engine species %d) level %d hp %d%s%s, OT %s%s%s\n",
+               m->slot, m->dex_id, m->species, m->level, m->hp,
+               m->egg ? " egg" : "", m->shiny ? " shiny" : "", m->ot,
+               m->nickname[0] ? ", nicknamed " : "", m->nickname);
+        printf("    nature %s, ability slot %d%s, friendship %d, form %d\n",
+               nature_name(m->nature), m->ability_slot,
+               m->ability_unrenderable ? " (hidden: no engine ability)" : "",
+               m->friendship, m->form);
+        printf("    IV %d/%d/%d/%d/%d/%d  EV %d/%d/%d/%d/%d/%d (hp/atk/def/spe/spa/spd)\n",
+               m->iv[0], m->iv[1], m->iv[2], m->iv[3], m->iv[4], m->iv[5],
+               m->ev[0], m->ev[1], m->ev[2], m->ev[3], m->ev[4], m->ev[5]);
+        for (int j = 0; j < 4; j++) {
+            if (!m->move_id[j])
+                continue;
+            printf("    move %d: server %d -> engine %d%s, pp %d%s\n", j,
+                   m->move_id[j], m->move[j],
+                   m->move[j] ? "" : " (no engine id)", m->move_pp[j],
+                   m->move_pp_up[j] ? " (pp up)" : "");
+        }
+    }
 }
 
 /* Drive a client to a terminal outcome, narrating the event stream. Returns 0 on
@@ -119,6 +201,7 @@ static int drive(const platrevamp_config *cfg)
                            ws->item_count, ws->item_untranslatable,
                            ws->flag_count, ws->var_count);
                 }
+                print_party(platrevamp_client_party(c));
                 rc = 0;
                 goto done;
             }
@@ -244,8 +327,9 @@ static void pair_drain(pair_side *s)
             break;
         case PLATREVAMP_EV_ENTITY_SPAWN:
             s->spawns_seen++;
-            printf("%s: sees a player appear at (%d, %d) [slot %d]\n",
-                   s->tag, ev.entity.x, ev.entity.z, ev.entity.slot);
+            printf("%s: sees a %s player appear at (%d, %d) [slot %d]\n",
+                   s->tag, ev.entity.gender ? "female" : "male",
+                   ev.entity.x, ev.entity.z, ev.entity.slot);
             break;
         case PLATREVAMP_EV_ENTITY_STEP:
             s->steps_seen++;
@@ -814,6 +898,577 @@ done:
     return rc;
 }
 
+/* --- storage: the party and the PC, and a monster moved between them ---------
+ *
+ * The PC belongs to the server exactly as the party does. This joins, prints
+ * both containers, and — when asked — sends one move and prints them again once
+ * the server has sent the containers back, so a deposit or a withdrawal is a
+ * round trip that can be watched without a window. */
+
+static void print_containers(const platrevamp_client *c, const char *when)
+{
+    const platrevamp_party *p = platrevamp_client_party(c);
+    const platrevamp_storage *s = platrevamp_client_storage(c);
+
+    printf("%s:\n", when);
+    printf("  party: %d of %d\n", p->count, p->total);
+    for (int i = 0; i < p->count; i++)
+        printf("    slot %d: #%d %s lv%d hp%d (id %lld)\n", p->mon[i].slot,
+               p->mon[i].dex_id, p->mon[i].nickname, p->mon[i].level,
+               p->mon[i].hp, (long long)p->mon[i].id);
+    if (!s->valid) {
+        printf("  pc: no container received\n");
+        return;
+    }
+    printf("  pc: %d held%s%s\n", s->count,
+           s->dropped ? " (+dropped)" : "",
+           s->malformed ? " (malformed container seen)" : "");
+    for (int i = 0; i < s->count; i++)
+        printf("    slot %d: #%d %s lv%d (id %lld)\n", s->mon[i].slot,
+               s->mon[i].dex_id, s->mon[i].nickname, s->mon[i].level,
+               (long long)s->mon[i].id);
+}
+
+/* The lowest slot in a container nothing sits on. -1 if it is full. */
+static int first_free_slot(const platrevamp_client *c, int container)
+{
+    if (container == PLATREVAMP_CONTAINER_PARTY) {
+        const platrevamp_party *p = platrevamp_client_party(c);
+        return p->count < PLATREVAMP_PARTY_MAX ? p->count : -1;
+    }
+    const platrevamp_storage *s = platrevamp_client_storage(c);
+    for (int slot = 0; slot < PLATREVAMP_STORAGE_MAX; slot++) {
+        int taken = 0;
+        for (int i = 0; i < s->count; i++)
+            if (s->mon[i].slot == slot) { taken = 1; break; }
+        if (!taken)
+            return slot;
+    }
+    return -1;
+}
+
+static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1, sent = 0, joined = 0;
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_JOINED:
+                joined = 1;
+                print_containers(c, "on join");
+                rc = 0;
+                break;
+            case PLATREVAMP_EV_PARTY:
+            case PLATREVAMP_EV_STORAGE:
+                /* Both containers come back together, so report once the second
+                 * of the pair has landed. */
+                if (sent && ev.kind == PLATREVAMP_EV_STORAGE) {
+                    print_containers(c, "after the move");
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+
+        if (joined && !sent) {
+            if (deposit < 0 && withdraw < 0)
+                goto done;                /* report only */
+            int from_c = deposit >= 0 ? PLATREVAMP_CONTAINER_PARTY
+                                      : PLATREVAMP_CONTAINER_PC;
+            int to_c = deposit >= 0 ? PLATREVAMP_CONTAINER_PC
+                                    : PLATREVAMP_CONTAINER_PARTY;
+            int from_s = deposit >= 0 ? deposit : withdraw;
+            int to_s = first_free_slot(c, to_c);
+            if (to_s < 0) {
+                fprintf(stderr, "error: the destination container is full\n");
+                goto done;
+            }
+            printf("moving container %d slot %d -> container %d slot %d\n",
+                   from_c, from_s, to_c, to_s);
+            if (platrevamp_client_move_pokemon(c, from_c, from_s, to_c, to_s) != 0) {
+                fprintf(stderr, "error: the client refused that move\n");
+                rc = 1;
+                goto done;
+            }
+            sent = 1;
+            rc = 1;                       /* the round trip has not closed yet */
+        }
+        usleep(2000);
+    }
+    if (sent)
+        fprintf(stderr, "error: the server never sent the containers back\n");
+    else
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_storage(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "test";
+    cfg.pass = "test";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+
+    int deposit = -1, withdraw = -1;
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--deposit") == 0 && has_next)
+            deposit = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--withdraw") == 0 && has_next)
+            withdraw = atoi(argv[++i]);
+    }
+    if (deposit >= 0 && withdraw >= 0) {
+        fprintf(stderr, "error: --deposit and --withdraw are one move each\n");
+        return 1;
+    }
+    return drive_storage(&cfg, deposit, withdraw);
+}
+
+/* --- movelearn: answer the server's move offer ------------------------------
+ *
+ * A monster that levels past a move it can learn with four moves already gets an
+ * offer, and the server holds the level up open until the client answers. This
+ * prints the party's movesets, waits for the offer, prints the four moves it is
+ * choosing between beside the new one, and answers — keeping the moveset by
+ * default, or dropping the slot `--slot` names. Nothing is applied here: the
+ * party the server sends back afterwards is what the client then holds.
+ *
+ * The offer itself is a battle reward, so provoking one needs a battle won,
+ * which is battle input the client does not send yet. Point this at a session
+ * that is about to receive one. */
+static void print_movesets(const platrevamp_client *c, const char *when)
+{
+    const platrevamp_party *p = platrevamp_client_party(c);
+    printf("%s:\n", when);
+    for (int i = 0; i < p->count; i++) {
+        printf("  slot %d: #%d %s lv%d moves", p->mon[i].slot, p->mon[i].dex_id,
+               p->mon[i].nickname, p->mon[i].level);
+        for (int m = 0; m < 4; m++)
+            printf(" %d", p->mon[i].move_id[m]);
+        printf("\n");
+    }
+}
+
+static int drive_move_learn(const platrevamp_config *cfg, int slot)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1, answered = 0;
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_movesets(c, "on join");
+                break;
+            case PLATREVAMP_EV_MOVE_LEARN:
+                if (ev.move_learn.slot != PLATREVAMP_MOVE_LEARN_NO_SLOT) {
+                    printf("monster %lld learned move %d into slot %d\n",
+                           (long long)ev.move_learn.monster_id,
+                           ev.move_learn.move_id, ev.move_learn.slot);
+                    break;
+                }
+                printf("monster %lld is offered move %d (engine %d) and has no "
+                       "room for it\n", (long long)ev.move_learn.monster_id,
+                       ev.move_learn.move_id, ev.move_learn.engine_move_id);
+                if (ev.move_learn.party_index >= 0) {
+                    const platrevamp_party *p = platrevamp_client_party(c);
+                    const platrevamp_party_mon *m = &p->mon[ev.move_learn.party_index];
+                    for (int i = 0; i < PLATREVAMP_MOVE_SLOTS; i++)
+                        printf("  slot %d: move %d\n", i, m->move_id[i]);
+                } else {
+                    printf("  (not a monster the party the client holds knows)\n");
+                }
+                if (slot == PLATREVAMP_MOVE_LEARN_NO_SLOT)
+                    printf("keeping the moveset\n");
+                else
+                    printf("dropping slot %d for it\n", slot);
+                if (platrevamp_client_reply_move_learn(c, slot) != 0) {
+                    fprintf(stderr, "error: the client refused that answer\n");
+                    goto done;
+                }
+                answered = 1;
+                break;
+            case PLATREVAMP_EV_PARTY:
+                if (answered) {
+                    print_movesets(c, "after the answer");
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (answered)
+        fprintf(stderr, "error: the server never sent the party back\n");
+    else
+        fprintf(stderr, "error: no move offer arrived before the frame budget "
+                        "ran out\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_move_learn(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "test";
+    cfg.pass = "test";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+
+    int slot = PLATREVAMP_MOVE_LEARN_NO_SLOT;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--slot") == 0 && i + 1 < argc)
+            slot = atoi(argv[++i]);
+    }
+    if (slot != PLATREVAMP_MOVE_LEARN_NO_SLOT &&
+        (slot < 0 || slot >= PLATREVAMP_MOVE_SLOTS)) {
+        fprintf(stderr, "error: --slot is 0..%d, or left off to keep the "
+                        "moveset\n", PLATREVAMP_MOVE_SLOTS - 1);
+        return 1;
+    }
+    return drive_move_learn(&cfg, slot);
+}
+
+/* --- breed: the daycare round-trip ------------------------------------------
+ *
+ * Reports the server-owned breeding surface: the incubator slots and what each
+ * has left, and any egg the party is carrying. With two parents named, it asks
+ * the server what they would produce and prints the answer — every number in it
+ * the server's, none of it computed here. A hatch is reported wherever it lands
+ * in the session, because the server decides when an egg stops being one. */
+static void print_incubators(const platrevamp_client *c)
+{
+    const platrevamp_incubators *in = platrevamp_client_incubators(c);
+    if (!in->valid) {
+        printf("incubators: the server has not sent any\n");
+        return;
+    }
+    printf("incubators: %d of %d\n", in->count, in->total);
+    for (int i = 0; i < in->count; i++)
+        printf("  slot %d: %d of %d uses left\n", i, in->slot[i].uses_left,
+               PLATREVAMP_INCUBATOR_USES_FULL);
+}
+
+static void print_eggs(const platrevamp_client *c)
+{
+    const platrevamp_party *p = platrevamp_client_party(c);
+    int eggs = 0;
+    for (int i = 0; i < p->count; i++) {
+        if (!p->mon[i].egg)
+            continue;
+        eggs++;
+        printf("  party slot %d: egg (monster %lld)\n", p->mon[i].slot,
+               (long long)p->mon[i].id);
+    }
+    printf("eggs in the party: %d\n", eggs);
+}
+
+static const char *breed_move_source_name(int source)
+{
+    switch (source) {
+    case PLATREVAMP_BREED_MOVE_LEVEL_UP: return "learned normally";
+    case PLATREVAMP_BREED_MOVE_EARLY:    return "taught early by a parent";
+    case PLATREVAMP_BREED_MOVE_PARENT:   return "known by a parent";
+    case PLATREVAMP_BREED_MOVE_EGG:      return "an egg move";
+    case PLATREVAMP_BREED_MOVE_ITEM:     return "from an item a parent holds";
+    }
+    return "unknown";
+}
+
+static void print_forecast(const platrevamp_client *c)
+{
+    static const char *stat_name[PLATREVAMP_BREED_STATS] = {
+        "hp", "atk", "def", "speed", "spAtk", "spDef"
+    };
+    const platrevamp_breeding_forecast *f = platrevamp_client_breeding_forecast(c);
+
+    if (!f->has_preview) {
+        printf("forecast: the server will not breed those two\n");
+        return;
+    }
+    printf("forecast: #%d (engine %u) form %d, nature %d, OT %d\n", f->species,
+           (unsigned)f->engine_species, f->form, f->nature, f->ot);
+    for (int i = 0; i < f->stat_count && i < PLATREVAMP_BREED_STATS; i++) {
+        printf("  %-5s %s", stat_name[i],
+               f->stat[i].guaranteed ? "guaranteed" : "rolled");
+        if (f->stat[i].item_id)
+            printf(" (item %d)", f->stat[i].item_id);
+        for (int j = 0; j < f->stat[i].outcome_count; j++)
+            printf(" %d:%.1f%%", f->stat[i].outcome[j].value,
+                   (double)f->stat[i].outcome[j].chance);
+        printf("\n");
+    }
+    for (int i = 0; i < f->move_count; i++)
+        printf("  move %d (engine %u), %s\n", f->move_id[i],
+               (unsigned)f->move[i], breed_move_source_name(f->move_source[i]));
+    if (f->gender_selectable)
+        printf("  gender is selectable: %d / %d\n", f->gender_cost[0],
+               f->gender_cost[1]);
+    else
+        printf("  gender is not selectable for this pairing\n");
+}
+
+static int drive_breed(const platrevamp_config *cfg, s64 own, s64 partner,
+                       int gender)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1, asked = 0;
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_incubators(c);
+                print_eggs(c);
+                if (!own || !partner) {
+                    rc = 0;
+                    goto done;
+                }
+                printf("asking what monster %lld and %lld would produce\n",
+                       (long long)own, (long long)partner);
+                if (platrevamp_client_breeding_preview(c, own, partner, gender) != 0) {
+                    fprintf(stderr, "error: the client refused that pairing\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_EGG_INCUBATORS:
+                print_incubators(c);
+                break;
+            case PLATREVAMP_EV_BREEDING_FORECAST:
+                print_forecast(c);
+                rc = 0;
+                goto done;
+            case PLATREVAMP_EV_EGG_HATCH:
+                printf("the egg in party slot %d hatched into #%d (engine %u)\n",
+                       ev.hatch.party_index, ev.hatch.species,
+                       (unsigned)ev.hatch.engine_species);
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (asked)
+        fprintf(stderr, "error: the server never answered the pairing\n");
+    else
+        fprintf(stderr, "error: the session never reached the world\n");
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_breed(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "test";
+    cfg.pass = "test";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+
+    s64 own = 0, partner = 0;
+    int gender = PLATREVAMP_BREED_GENDER_ANY;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--own") == 0 && i + 1 < argc)
+            own = strtoll(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "--partner") == 0 && i + 1 < argc)
+            partner = strtoll(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "--gender") == 0 && i + 1 < argc)
+            gender = atoi(argv[++i]);
+    }
+    if (gender < PLATREVAMP_BREED_GENDER_ANY || gender > PLATREVAMP_BREED_GENDER_SECOND) {
+        fprintf(stderr, "error: --gender is %d (leave it to the server), 0 or 1\n",
+                PLATREVAMP_BREED_GENDER_ANY);
+        return 1;
+    }
+    return drive_breed(&cfg, own, partner, gender);
+}
+
+/* --- evolve: answer the server's evolution --------------------------------
+ *
+ * The server decides a monster evolves and names what it becomes; this joins,
+ * waits for that prompt, reports it beside the party member it names, and
+ * answers — accepting by default, or declining with --decline when the server
+ * allowed the player to stop it. Nothing about the species is decided here: the
+ * party the server sends back afterwards is what the client then holds.
+ *
+ * No server-side evolution exists yet, so nothing sends the prompt on a live
+ * session; this is the vehicle for the one that does. */
+static void print_party_species(const platrevamp_client *c, const char *when)
+{
+    const platrevamp_party *p = platrevamp_client_party(c);
+    printf("%s:\n", when);
+    for (int i = 0; i < p->count; i++)
+        printf("  slot %d: #%d (engine %u) %s lv%d\n", p->mon[i].slot,
+               p->mon[i].dex_id, (unsigned)p->mon[i].species,
+               p->mon[i].nickname, p->mon[i].level);
+}
+
+static int drive_evolve(const platrevamp_config *cfg, int accept)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1, answered = 0;
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_party_species(c, "on join");
+                break;
+            case PLATREVAMP_EV_EVOLUTION:
+                printf("monster %lld is evolving into #%d (engine %u)%s\n",
+                       (long long)ev.evolution.monster_id, ev.evolution.species,
+                       (unsigned)ev.evolution.engine_species,
+                       ev.evolution.cancelable ? ", and may be stopped"
+                                               : ", and may not be stopped");
+                if (ev.evolution.party_index >= 0)
+                    printf("  party slot %d, #%d today\n",
+                           ev.evolution.party_index, ev.evolution.from_species);
+                else if (ev.evolution.storage_index >= 0)
+                    printf("  PC entry %d, #%d today\n",
+                           ev.evolution.storage_index, ev.evolution.from_species);
+                else
+                    printf("  (not a monster the containers the client holds "
+                           "know)\n");
+                if (!accept && !ev.evolution.cancelable) {
+                    fprintf(stderr, "error: the server did not allow this one to "
+                                    "be stopped\n");
+                    goto done;
+                }
+                printf("%s\n", accept ? "letting it through" : "stopping it");
+                if (platrevamp_client_reply_evolution(c, accept) != 0) {
+                    fprintf(stderr, "error: the client refused that answer\n");
+                    goto done;
+                }
+                answered = 1;
+                break;
+            case PLATREVAMP_EV_PARTY:
+                if (answered) {
+                    print_party_species(c, "after the answer");
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (answered)
+        fprintf(stderr, "error: the server never sent the party back\n");
+    else
+        fprintf(stderr, "error: no evolution arrived before the frame budget "
+                        "ran out\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_evolve(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "test";
+    cfg.pass = "test";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+
+    int accept = 1;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--decline") == 0)
+            accept = 0;
+    }
+    return drive_evolve(&cfg, accept);
+}
+
 static int cmd_flags(int argc, char **argv)
 {
     platrevamp_config cfg;
@@ -851,7 +1506,14 @@ static const char *ev_kind_name(platrevamp_event_kind k)
     case PLATREVAMP_EV_MAP:            return "map";
     case PLATREVAMP_EV_WEATHER:        return "weather";
     case PLATREVAMP_EV_ENCOUNTER:      return "encounter";
+    case PLATREVAMP_EV_STORAGE:        return "storage";
     case PLATREVAMP_EV_STORY_FLAG:     return "story_flag";
+    case PLATREVAMP_EV_PARTY:          return "party";
+    case PLATREVAMP_EV_MOVE_LEARN:     return "move_learn";
+    case PLATREVAMP_EV_BREEDING_FORECAST: return "breeding_forecast";
+    case PLATREVAMP_EV_EGG_INCUBATORS: return "egg_incubators";
+    case PLATREVAMP_EV_EGG_HATCH:      return "egg_hatch";
+    case PLATREVAMP_EV_EVOLUTION:      return "evolution";
     }
     return "?";
 }
@@ -903,8 +1565,9 @@ static void script_drain(script_run *st)
             printf("   disconnected: %s\n", ev.message);
             break;
         case PLATREVAMP_EV_ENTITY_SPAWN:
-            printf("   entity spawn at (%d, %d) [slot %d]\n",
-                   ev.entity.x, ev.entity.z, ev.entity.slot);
+            printf("   entity spawn at (%d, %d) [slot %d, %s]\n",
+                   ev.entity.x, ev.entity.z, ev.entity.slot,
+                   ev.entity.gender ? "female" : "male");
             break;
         case PLATREVAMP_EV_ENTITY_STEP:
             printf("   entity step to (%d, %d) [slot %d]\n",
@@ -942,6 +1605,10 @@ static void script_drain(script_run *st)
         case PLATREVAMP_EV_STORY_FLAG:
             printf("   story flag 0x%04x %s\n", ev.story.flag_id,
                    ev.story.enabled ? "set" : "cleared");
+            break;
+        case PLATREVAMP_EV_PARTY:
+            printf("   party now %d of %d member(s)\n", ev.party.count,
+                   ev.party.total);
             break;
         }
     }
@@ -1449,6 +2116,14 @@ int main(int argc, char **argv)
         return cmd_encounter(argc - 2, argv + 2);
     if (strcmp(argv[1], "flags") == 0)
         return cmd_flags(argc - 2, argv + 2);
+    if (strcmp(argv[1], "storage") == 0)
+        return cmd_storage(argc - 2, argv + 2);
+    if (strcmp(argv[1], "movelearn") == 0)
+        return cmd_move_learn(argc - 2, argv + 2);
+    if (strcmp(argv[1], "breed") == 0)
+        return cmd_breed(argc - 2, argv + 2);
+    if (strcmp(argv[1], "evolve") == 0)
+        return cmd_evolve(argc - 2, argv + 2);
     if (strcmp(argv[1], "script") == 0)
         return cmd_script(argc - 2, argv + 2);
     if (strcmp(argv[1], "record") == 0)

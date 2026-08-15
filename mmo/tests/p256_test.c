@@ -135,6 +135,7 @@ static void test_ecdsa(void)
           "signature rejected under wrong key");
 }
 
+/* provenance: standard | p256_tests_run — RFC 6979 A.2.5 and OpenSSL-minted vectors */
 int p256_tests_run(void)
 {
     failures = 0;

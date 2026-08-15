@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.storage
 
 import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
+import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.Skin
 import de.fiereu.platrevamp.common.enums.CharacterGender
@@ -111,6 +112,7 @@ constructor(
             lureLeft = 0,
             lureItemId = 0,
             dynamicWarp = start.dynamicWarp,
+            lastHealLocation = start.healLocation,
         )
     val stored =
         StoredCharacter(
@@ -235,6 +237,22 @@ constructor(
     }
   }
 
+  /**
+   * Rearrange a character's monsters between the party and the PC.
+   *
+   * [rearrange] is handed the two lists as they stand and returns the two it wants, or null to
+   * leave them alone. It runs inside the store's own update, so the lists it reads are the ones it
+   * writes back and a concurrent catch or heal cannot land between the two.
+   */
+  fun rearrangeMonsters(
+      characterId: Long,
+      rearrange: (party: List<Pokemon>, pc: List<Pokemon>) -> Pair<List<Pokemon>, List<Pokemon>>?,
+  ): Boolean =
+      mutate(characterId) { stored ->
+        val (party, pc) = rearrange(stored.pokemon, stored.pcStorage) ?: return@mutate null
+        stored.copy(pokemon = party.toMutableList(), pcStorage = pc.toMutableList())
+      }
+
   /** False when the change could not be written, in which case the balance is left as it was. */
   suspend fun addMoney(characterId: Long, amount: Int): Boolean =
       mutateDurably(
@@ -268,6 +286,14 @@ constructor(
   /** Set (or clear with null) the runtime destination for MAP_DYNAMIC warps (setdynamicwarp). */
   fun setDynamicWarp(characterId: Long, warp: DynamicWarp?) {
     mutate(characterId) { it.copy(info = it.info.copy(dynamicWarp = warp)) }
+  }
+
+  /** Move where a white out sends this character (the decomp setrespawn). */
+  fun setHealLocation(characterId: Long, location: HealLocation) {
+    mutate(characterId) { stored ->
+      if (stored.info.lastHealLocation == location) null
+      else stored.copy(info = stored.info.copy(lastHealLocation = location))
+    }
   }
 
   /** Set a story flag. Copies the set so flusher snapshots never see a half-updated collection. */

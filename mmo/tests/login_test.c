@@ -1,12 +1,12 @@
-/* login_test.c — the LoginRequest encoder against the server's own fixture.
+/* login_test.c — the LoginRequest encoder against the retail client's bytes.
  *
- * The oracle is the 112-byte LoginRequest body the server's Kotlin codec emits
- * for user "test", password "test" (see the login-flow byte notes). This suite
- * builds that body through mmo_login_write_request, deriving the password field
- * from mmo_sha1_hex rather than a pre-baked constant, so it pins the whole
- * client path — password hash, field order, string/int encodings — to bytes the
- * server produced. The transport envelope around it is proven live against the
- * running server, not here. */
+ * The oracle is the 144-byte LoginRequest the real 31914 client sent for user
+ * "test", password "test". Only one field of it is not fixed by the format: the
+ * hwid, which is a digest of the machine the client runs on. So the body is
+ * pinned in two halves either side of that field, and the client's own hwid is
+ * spliced between them — every other byte, including the password hash, the
+ * field order and both revisions, has to match retail exactly. The transport
+ * envelope around it is proven live against the running server, not here. */
 #include <stdio.h>
 #include <string.h>
 
@@ -36,20 +36,40 @@ static size_t unhex(const char *hex, u8 *out, size_t cap)
     return n;
 }
 
-/* The server's LoginRequest body for user "test" / password "test". */
-static const char *LOGIN_REQ_HEX =
-    "740065007300740000000100006100390034006100380066006500350063006300"
-    "620031003900620061003600310063003400630030003800370033006400330039"
-    "00310065003900380037003900380032006600620062006400330000000065006e"
-    "00000000000000000000000000";
+/* The retail LoginRequest for user "test" / password "test", up to the hwid:
+ * the username and manualLogin. The capture clears manualLogin where the client
+ * sets it, so that one byte is the client's own value, not retail's. */
+/* provenance: retail | LOGIN_REQ_HEAD_HEX — head of login/c2s/11/login_request_31914.bin, manualLogin aside */
+static const char *LOGIN_REQ_HEAD_HEX = "7400650073007400000001";
+
+/* The same capture from the method tag on: PasswordLogin(SHA-1 hex of "test"),
+ * stayLoggedIn clear, language "en", both revisions 31914, os LINUX and an
+ * empty hardwareInfoCache. */
+/* provenance: retail | LOGIN_REQ_TAIL_HEX — tail of login/c2s/11/login_request_31914.bin from the method tag */
+static const char *LOGIN_REQ_TAIL_HEX =
+    "0061003900340061003800660065003500630063006200310039006200610036"
+    "0031006300340063003000380037003300640033003900310065003900380037"
+    "003900380032006600620062006400330000000065006e000000aa7c0000aa7c"
+    "00000100";
 
 static void test_login_request(void)
 {
-    printf("login request (server fixture, user/pass \"test\"):\n");
+    printf("login request (retail capture, user/pass \"test\"):\n");
 
+    /* expect = head || u8 hwid length || hwid || tail. */
     u8 expect[256];
-    size_t elen = unhex(LOGIN_REQ_HEX, expect, sizeof expect);
-    CHECK(elen == 112, "fixture is 112 bytes");
+    size_t elen = unhex(LOGIN_REQ_HEAD_HEX, expect, sizeof expect);
+    CHECK(elen == 11, "the pinned head is the username and manualLogin");
+
+    u8 hwid[MMO_SHA256_DIGEST];
+    size_t hwidlen = mmo_login_hwid(hwid);
+    CHECK(hwidlen == 0 || hwidlen == MMO_SHA256_DIGEST,
+          "the hwid is a SHA-256 digest, or absent on a host with no machine id");
+    expect[elen++] = (u8)hwidlen;
+    memcpy(expect + elen, hwid, hwidlen);
+    elen += hwidlen;
+    elen += unhex(LOGIN_REQ_TAIL_HEX, expect + elen, sizeof expect - elen);
+    CHECK(hwidlen == 0 || elen == 144, "the expected body is retail's 144 bytes");
 
     char pwhex[41];
     mmo_sha1_hex("test", 4, pwhex);
@@ -59,9 +79,9 @@ static void test_login_request(void)
     mmo_login_write_request(&w, "test", pwhex);
 
     CHECK(!w.err, "encoder reported no error");
-    CHECK(w.len == elen, "encoded length matches the fixture");
+    CHECK(w.len == elen, "encoded length matches the expected body");
     CHECK(w.len == elen && memcmp(w.data, expect, elen) == 0,
-          "encoded LoginRequest matches the server fixture byte for byte");
+          "encoded LoginRequest matches retail byte for byte around the hwid");
     mmo_wbuf_free(&w);
 }
 

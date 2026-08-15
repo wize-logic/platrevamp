@@ -2,11 +2,11 @@ package de.fiereu.platrevamp.server.game.handler
 
 import de.fiereu.platrevamp.net.game.packets.AddFriendPacket
 import de.fiereu.platrevamp.net.game.packets.BlockPlayerPacket
-import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.DeleteCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
 import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionPacket
 import de.fiereu.platrevamp.server.game.config.GameServerConfig
@@ -29,7 +29,7 @@ class GameAppHandlerTest :
         val handler = component.handlerProvider().get()
         handler.isRegistered(JoinPacket::class) shouldBe true
         handler.isRegistered(MovementPacket::class) shouldBe true
-        handler.isRegistered(ChatMessagePacket::class) shouldBe true
+        handler.isRegistered(PokemonMovePacket::class) shouldBe true
         handler.isRegistered(KeepAlivePacket::class) shouldBe true
         handler.isRegistered(AddFriendPacket::class) shouldBe true
         handler.isRegistered(RemoveFriendPacket::class) shouldBe true

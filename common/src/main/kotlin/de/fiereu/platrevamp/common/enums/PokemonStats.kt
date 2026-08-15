@@ -56,20 +56,27 @@ const val MAX_IV = 31
 
 class IVs : PokemonStats(MAX_IV, 186)
 
+// Six 5-bit stats in one word. The bit position of each is the game client's own stat index — hp 0,
+// attack 1, defense 2, speed 3, special attack 4, special defense 5 — because that is the index it
+// shifts by when it reads one back (`(ivWord >> stat.index * 5) and 31`) and when it writes one. It
+// is the same order the EVs go on the wire in. Speed used to sit last here, which put three of the
+// six in the wrong slot for anything reading the word the way the client does.
+private const val IV_BITS = 5
+
 fun IVs.compress(): Int =
-    (((hp and 31) shl 0) or
-        ((atk and 31) shl 5) or
-        ((def and 31) shl 10) or
-        ((spAtk and 31) shl 15) or
-        ((spDef and 31) shl 20) or
-        ((spd and 31) shl 25))
+    (((hp and 31) shl (IV_BITS * 0)) or
+        ((atk and 31) shl (IV_BITS * 1)) or
+        ((def and 31) shl (IV_BITS * 2)) or
+        ((spd and 31) shl (IV_BITS * 3)) or
+        ((spAtk and 31) shl (IV_BITS * 4)) or
+        ((spDef and 31) shl (IV_BITS * 5)))
 
 fun decompressIVs(value: Int): IVs =
     IVs().apply {
-      hp = (value shr 0) and 31
-      atk = (value shr 5) and 31
-      def = (value shr 10) and 31
-      spAtk = (value shr 15) and 31
-      spDef = (value shr 20) and 31
-      spd = (value shr 25) and 31
+      hp = (value shr (IV_BITS * 0)) and 31
+      atk = (value shr (IV_BITS * 1)) and 31
+      def = (value shr (IV_BITS * 2)) and 31
+      spd = (value shr (IV_BITS * 3)) and 31
+      spAtk = (value shr (IV_BITS * 4)) and 31
+      spDef = (value shr (IV_BITS * 5)) and 31
     }

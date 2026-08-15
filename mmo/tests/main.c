@@ -27,6 +27,8 @@ int script_tests_run(void);
 int selftest_tests_run(void);
 int mockserver_tests_run(void);
 int trace_tests_run(void);
+int retail_tests_run(void);
+int view_channel_tests_run(void);
 
 int main(void)
 {
@@ -52,6 +54,8 @@ int main(void)
     failures += selftest_tests_run();
     failures += mockserver_tests_run();
     failures += trace_tests_run();
+    failures += retail_tests_run();
+    failures += view_channel_tests_run();
 
     if (failures) {
         printf("suite: %d check(s) FAILED\n", failures);

@@ -12,6 +12,7 @@ import de.fiereu.platrevamp.net.game.packets.JoinResponsePacket
 import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
 import de.fiereu.platrevamp.net.game.packets.LoadMapPacket
 import de.fiereu.platrevamp.net.game.packets.NullPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.net.game.packets.StoryFlagUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.TokenPayloadPacket
 import io.kotest.core.spec.style.FunSpec
@@ -90,10 +91,16 @@ class GameProtocolTest :
             ?.opcode shouldBe 0x62u
       }
 
+      test("0x09 split: PokemonMovePacket C2S, ChatMessagePacket S2C") {
+        GameProtocol.incomingRegistration(Side.SERVER, 0x09u)?.type shouldBe
+            PokemonMovePacket::class
+        GameProtocol.incomingRegistration(Side.CLIENT, 0x09u)?.type shouldBe
+            ChatMessagePacket::class
+      }
+
       test("bidi packets are registered both directions") {
         val bidi =
             listOf(
-                ChatMessagePacket::class,
                 LoadMapPacket::class,
                 KeepAlivePacket::class,
             )

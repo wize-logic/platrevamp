@@ -124,6 +124,10 @@ int platrevamp_entity_set_target(platrevamp_entity_mgr *m, uint32_t id, int x, i
  * Returns 0, or -1 if no slot holds id. */
 int platrevamp_entity_face(platrevamp_entity_mgr *m, uint32_t id, int dir);
 
+/* Turn an entity in place to look at the tile (px,pz) — what an EntityFaceTurn
+ * carrying -1 asks for. Same slot rules as platrevamp_entity_face. */
+int platrevamp_entity_face_toward(platrevamp_entity_mgr *m, uint32_t id, int px, int pz);
+
 /* Mark an entity for removal. Returns 0, or -1 if no slot holds id. A DESPAWN
  * event is emitted and the slot freed on the next _tick(). */
 int platrevamp_entity_despawn(platrevamp_entity_mgr *m, uint32_t id);

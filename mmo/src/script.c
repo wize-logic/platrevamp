@@ -51,6 +51,7 @@ static const name_val kEvent[] = {
     { "weather",        PLATREVAMP_EV_WEATHER },
     { "encounter",      PLATREVAMP_EV_ENCOUNTER },
     { "story_flag",     PLATREVAMP_EV_STORY_FLAG },
+    { "party",          PLATREVAMP_EV_PARTY },
 };
 
 /* engine facing DIR_* (NORTH=0/SOUTH=1/WEST=2/EAST=3) */

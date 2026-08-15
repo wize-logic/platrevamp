@@ -33,6 +33,7 @@ constructor(
   ): LoadEntityPacket {
     return LoadEntityPacket(
         entityId = info.id,
+        gender = info.rivalSex,
         skin = SkinSet(info.skinRegionSelectionIndex, skins),
         name = info.name,
         regionId = info.positionRegionId.toInt(),

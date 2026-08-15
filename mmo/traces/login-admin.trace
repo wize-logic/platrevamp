@@ -1,5 +1,6 @@
 # platrevamp session trace v1
 # label: login admin@127.0.0.1:2106
+# provenance: provisional | login-admin.trace — recorded from our login server; the envelope is transport-confirmed, the bodies are the server's
 seed-priv 112233445566778899aabbccddeeff0102030405060708090a0b0c0d0e0f1021
 seed-random 81985529216486895
 seed-timestamp 1786714651170

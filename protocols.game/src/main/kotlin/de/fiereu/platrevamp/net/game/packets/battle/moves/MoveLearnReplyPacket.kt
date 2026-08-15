@@ -2,18 +2,21 @@ package de.fiereu.platrevamp.net.game.packets.battle.moves
 
 import de.fiereu.bytecodec.*
 
-/** The moveset the player picked. A new move sits in the slot it takes over. */
+/**
+ * The answer to a [MoveLearnPromptPacket]. [slot] is the move slot [moveId] takes over, or
+ * [MOVE_LEARN_NO_SLOT] when the player kept the moveset it had.
+ */
 data class MoveLearnReplyPacket(
     val entityId: Long,
-    val moveIds: List<Short>,
-    val offered: List<Short>,
+    val slot: Byte,
+    val moveId: Short,
 )
 
 object MoveLearnReplyPacketCodec : PacketCodec<MoveLearnReplyPacket>() {
   override fun CodecScope<MoveLearnReplyPacket>.body(): MoveLearnReplyPacket {
     val entityId = field(S64LE) { it.entityId }
-    val moveIds = field(S16LE.listPrefixed(U8)) { it.moveIds }
-    val offered = field(S16LE.listPrefixed(U8)) { it.offered }
-    return MoveLearnReplyPacket(entityId, moveIds, offered)
+    val slot = field(S8) { it.slot }
+    val moveId = field(S16LE) { it.moveId }
+    return MoveLearnReplyPacket(entityId, slot, moveId)
   }
 }

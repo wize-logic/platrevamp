@@ -125,6 +125,34 @@ struct platrevamp_client {
      * world-state block and updated by live StoryFlagUpdate deltas. Read-only to a
      * host; the client never writes it back to the server. */
     platrevamp_story_store story;
+    /* The server-owned party (see platrevamp_party), seated from every party
+     * container the server sends and never written back. */
+    platrevamp_party party;
+    /* The server-owned PC (see platrevamp_storage), seated from every PC container.
+     * `mon` is allocated on the first one that carries a record and freed with
+     * the client; `ct_scratch` holds one packet's worth of decoded records, which
+     * is too large to stand on the stack. */
+    platrevamp_storage storage;
+    mmo_monster *ct_scratch;
+    /* The move offer the server is waiting on, held as the event a host reads it
+     * from. Only one is ever open — the server sends the next move a level up
+     * taught once this one is answered — so a single slot is the whole model.
+     * `have_move_learn` is 0 when nothing is owed. */
+    platrevamp_event move_learn;
+    int have_move_learn;
+    /* The evolution the server is waiting on, held the same way. A second prompt
+     * replaces the open one rather than queueing behind it: the game client's
+     * evolution screen disposes of the one it is showing when a new one arrives. */
+    platrevamp_event evolution;
+    int have_evolution;
+    /* The server-owned breeding surface: the incubator slots it last sent and the
+     * last forecast it answered a pairing with. Neither is ever computed here.
+     * `hatched` is filled by seat_party with the party slots whose egg flag the
+     * server has just cleared, for the live path to raise events from. */
+    platrevamp_incubators incubators;
+    platrevamp_breeding_forecast forecast;
+    int hatched[PLATREVAMP_PARTY_MAX];
+    int hatched_count;
     /* The preloaded-map registry (see mmo_map_grid): the current map and its
      * neighbours, refreshed from every LoadMap and reset on a warp. `region` is the
      * region all entries share (a connection stays inside one region). */
@@ -534,6 +562,300 @@ static void story_set_flag(platrevamp_story_store *s, int flag_id, int enabled)
     s->set_flag[s->set_flag_count++] = flag_id;
 }
 
+/* Fold one monster into `d`, crossing the id map on the way: the species is the
+ * only field a Gen-3 id makes unreadable, and an unmapped one is counted rather
+ * than guessed. The party and the PC hold the same record, so both seat one
+ * through here. */
+static void seat_mon(platrevamp_party_mon *d, const mmo_monster *m)
+{
+    const char *why = NULL;
+    memset(d, 0, sizeof *d);
+    d->id = m->id;
+    d->dex_id = m->dex_id;
+    d->species = mmo_id_species_from_server(m->dex_id, &why);
+    d->slot = m->slot;
+    d->level = m->level;
+    d->hp = m->hp;
+    d->xp = m->xp;
+    d->egg = m->egg;
+    snprintf(d->nickname, sizeof d->nickname, "%s", m->nickname);
+    snprintf(d->ot, sizeof d->ot, "%s", m->ot);
+    for (int i = 0; i < 4; i++) {
+        d->move_id[i] = m->move_id[i];
+        d->move_pp[i] = m->move_pp[i];
+        d->move_pp_up[i] = m->move_pp_up[i];
+        /* An empty slot is 0 on the wire and stays 0; a move the id map has no
+         * verified engine correspondence for is counted, not drawn as some other
+         * move. */
+        d->move[i] = 0;
+        if (m->move_id[i]) {
+            why = NULL;
+            d->move[i] = mmo_id_move_from_server(m->move_id[i], &why);
+            if (d->move[i] == MMO_ID_NONE)
+                d->move_unmapped++;
+        }
+    }
+    for (int i = 0; i < 6; i++) {
+        d->ev[i] = m->ev[i];
+        d->iv[i] = m->iv[i];
+    }
+    d->nature = m->nature;
+    d->friendship = m->friendship;
+    d->form = m->form;
+    d->shiny = (m->rarity & (MMO_RARITY_SHINY | MMO_RARITY_SECRET_SHINY)) != 0;
+    d->ability_slot = m->ability_slot;
+    d->ability_unrenderable = m->ability_slot == MMO_ABILITY_SLOT_HIDDEN;
+}
+
+/* Recount what the engine cannot draw, over the party as it now stands. Counted
+ * rather than tracked as members are seated: a merge rewrites one slot in place,
+ * and a count kept incrementally through that drifts. */
+static void party_count_unmapped(platrevamp_party *p)
+{
+    p->untranslatable = 0;
+    p->unmapped_moves = 0;
+    p->hidden_abilities = 0;
+    for (int i = 0; i < p->count; i++) {
+        if (p->mon[i].species == MMO_ID_NONE)
+            p->untranslatable++;
+        p->unmapped_moves += p->mon[i].move_unmapped;
+        p->hidden_abilities += p->mon[i].ability_unrenderable;
+    }
+}
+
+/* Apply a party container to the party the client holds, the way the game client
+ * applies one: a delete empties the container, `hasChange` replaces it before the
+ * records land, and without that flag each record is merged into what is already
+ * there, keyed by the monster's own id. Returns 1 if the party changed shape.
+ *
+ * The party is only ever the server's. Nothing is computed here and nothing is
+ * read back from the engine's save: this and the containers that follow it are
+ * where the party comes from, in the world-state block and on every later change
+ * the server makes. */
+static int seat_party(platrevamp_client *c, size_t n)
+{
+    mmo_pokemon_container ct;
+    mmo_monster mons[PLATREVAMP_PARTY_MAX];
+    platrevamp_party *p = &c->party;
+
+    if (mmo_game_read_pokemon_container(c->gbuf, n, &ct, mons,
+                                        PLATREVAMP_PARTY_MAX) != 0) {
+        p->malformed++;
+        p->valid = 1;
+        return 0;
+    }
+    if (ct.container != MMO_CONTAINER_PARTY)
+        return 0;                         /* a PC or box container: not the party */
+
+    /* Which members were eggs before this container was applied. A hatch is the
+     * server clearing that flag on a monster the client already held, and it
+     * usually arrives on a container that replaces the party outright, so the
+     * comparison has to be against a snapshot rather than against what is left. */
+    s64 was_egg[PLATREVAMP_PARTY_MAX];
+    int was_egg_count = 0;
+    for (int i = 0; i < p->count; i++)
+        if (p->mon[i].egg)
+            was_egg[was_egg_count++] = p->mon[i].id;
+    c->hatched_count = 0;
+
+    p->valid = 1;
+    p->trailing = ct.trailing;
+    if (ct.deleted) {
+        p->count = 0;
+        p->total = 0;
+        party_count_unmapped(p);
+        return 1;
+    }
+    if (ct.has_change)
+        p->count = 0;
+    p->total = ct.total;
+    for (int i = 0; i < ct.count; i++) {
+        int slot = -1;
+        for (int j = 0; j < p->count; j++) {
+            if (p->mon[j].id == mons[i].id) {
+                slot = j;
+                break;
+            }
+        }
+        if (slot < 0) {
+            if (p->count >= PLATREVAMP_PARTY_MAX)
+                continue;                 /* the engine's party cap; count kept above */
+            slot = p->count++;
+        }
+        seat_mon(&p->mon[slot], &mons[i]);
+    }
+    for (int i = 0; i < p->count; i++) {
+        if (p->mon[i].egg)
+            continue;
+        for (int j = 0; j < was_egg_count; j++) {
+            if (was_egg[j] == p->mon[i].id) {
+                c->hatched[c->hatched_count++] = i;
+                break;
+            }
+        }
+    }
+    party_count_unmapped(p);
+    /* The party summary in the world-state snapshot is this party, so a host that
+     * reads either sees the same thing. */
+    c->ws.party_count = p->count;
+    c->ws.party_untranslatable = p->untranslatable;
+    for (int i = 0; i < PLATREVAMP_PARTY_MAX; i++)
+        c->ws.party_species[i] = i < p->count ? p->mon[i].species : 0;
+    return 1;
+}
+
+/* The most records one container packet carries: the count is a byte. A PC of
+ * 660 therefore arrives in several, the first replacing the container and the
+ * rest merging into it. */
+#define STORAGE_RECORDS_PER_PACKET 255
+
+/* Apply a PC container to the storage the client holds, on the same terms the
+ * party is applied on: a delete empties it, `hasChange` replaces it before the
+ * records land, and without that flag each record is merged in, keyed by the
+ * monster's own id. Entries are kept in slot order, so a caller reading the list
+ * reads the boxes left to right. Returns 1 if the PC changed. */
+static int seat_storage(platrevamp_client *c, size_t n)
+{
+    mmo_pokemon_container ct;
+    platrevamp_storage *s = &c->storage;
+
+    if (!c->ct_scratch) {
+        c->ct_scratch = calloc(STORAGE_RECORDS_PER_PACKET, sizeof *c->ct_scratch);
+        if (!c->ct_scratch)
+            return 0;
+    }
+    if (mmo_game_read_pokemon_container(c->gbuf, n, &ct, c->ct_scratch,
+                                        STORAGE_RECORDS_PER_PACKET) != 0) {
+        s->malformed++;
+        s->valid = 1;
+        return 0;
+    }
+    if (ct.container != MMO_CONTAINER_PC)
+        return 0;                         /* the party or a box: not the PC */
+
+    s->valid = 1;
+    s->trailing = ct.trailing;
+    if (ct.deleted) {
+        s->count = 0;
+        s->total = 0;
+        return 1;
+    }
+    if (!s->mon) {
+        s->mon = calloc(PLATREVAMP_STORAGE_MAX, sizeof *s->mon);
+        if (!s->mon) {
+            s->malformed++;
+            return 0;
+        }
+    }
+    if (ct.has_change) {
+        s->count = 0;
+        s->dropped = 0;
+    }
+    s->total = ct.total;
+    for (int i = 0; i < ct.count; i++) {
+        int at = -1;
+        for (int j = 0; j < s->count; j++) {
+            if (s->mon[j].id == c->ct_scratch[i].id) {
+                at = j;
+                break;
+            }
+        }
+        if (at < 0) {
+            if (s->count >= PLATREVAMP_STORAGE_MAX) {
+                s->dropped++;
+                continue;
+            }
+            at = s->count++;
+        }
+        seat_mon(&s->mon[at], &c->ct_scratch[i]);
+    }
+    /* Slot order, so the list reads the way the boxes are drawn. Insertion sort:
+     * a merge touches a handful of entries in an already-ordered list. */
+    for (int i = 1; i < s->count; i++) {
+        platrevamp_party_mon held = s->mon[i];
+        int j = i - 1;
+        while (j >= 0 && s->mon[j].slot > held.slot) {
+            s->mon[j + 1] = s->mon[j];
+            j--;
+        }
+        s->mon[j + 1] = held;
+    }
+    return 1;
+}
+
+/* Apply the incubator slots the server sent. Wear is the server's count, not a
+ * local tally: the client holds what it was last told. */
+static int seat_incubators(platrevamp_client *c, size_t n)
+{
+    mmo_incubators in;
+
+    if (mmo_game_read_incubators(c->gbuf, n, &in) != 0)
+        return 0;
+    c->incubators.valid = 1;
+    c->incubators.total = in.total;
+    c->incubators.count = in.count;
+    for (int i = 0; i < in.count; i++) {
+        c->incubators.slot[i].id = in.slot[i].id;
+        c->incubators.slot[i].uses_left = in.slot[i].uses_left;
+    }
+    return 1;
+}
+
+/* Apply a breeding forecast. Every number in it is the server's arithmetic; the
+ * ids cross the 4.1 map so a host can draw them, and nothing else is touched. */
+static int seat_forecast(platrevamp_client *c, size_t n)
+{
+    mmo_breeding_forecast f;
+    platrevamp_breeding_forecast *out = &c->forecast;
+
+    if (mmo_game_read_breeding_forecast(c->gbuf, n, &f) != 0)
+        return 0;
+
+    memset(out, 0, sizeof *out);
+    out->valid = 1;
+    out->parent[0] = f.parent[0];
+    out->parent[1] = f.parent[1];
+    out->has_preview = f.has_preview;
+    if (!f.has_preview)
+        return 1;
+
+    const char *why = NULL;
+    out->species = f.species;
+    out->engine_species = mmo_id_species_from_server((u16)f.species, &why);
+    if (out->engine_species == MMO_ID_NONE)
+        out->engine_species = 0;
+    out->form = f.form;
+    out->stat_count = f.stat_count;
+    for (int i = 0; i < f.stat_count; i++) {
+        out->stat[i].guaranteed = f.stat[i].guaranteed;
+        out->stat[i].item_id = f.stat[i].item_id;
+        out->stat[i].outcome_count = f.stat[i].outcome_count;
+        for (int j = 0; j < f.stat[i].outcome_count; j++) {
+            out->stat[i].outcome[j].value = f.stat[i].outcome[j].value;
+            out->stat[i].outcome[j].chance = f.stat[i].outcome[j].chance;
+            out->stat[i].outcome[j].label = f.stat[i].outcome[j].label;
+        }
+    }
+    out->shininess_count = f.shininess_count;
+    for (int i = 0; i < f.shininess_count; i++)
+        out->shininess[i] = f.shininess[i];
+    out->move_count = f.move_count;
+    for (int i = 0; i < f.move_count; i++) {
+        out->move_id[i] = f.move_id[i];
+        out->move_source[i] = f.move_source[i];
+        u16 ds = f.move_id[i] > 0
+                     ? mmo_id_move_from_server((u16)f.move_id[i], &why)
+                     : MMO_ID_NONE;
+        out->move[i] = ds == MMO_ID_NONE ? 0 : ds;
+    }
+    out->ot = f.ot;
+    out->nature = f.nature;
+    out->gender_selectable = f.gender_selectable;
+    out->gender_cost[0] = f.gender_cost[0];
+    out->gender_cost[1] = f.gender_cost[1];
+    return 1;
+}
+
 /* Fold one already-decoded world-state frame (in c->gbuf, length n) into the
  * session's world-state snapshot. The block carries the server's authoritative
  * overworld state; the packets with state a host seats are read here, and Gen-3
@@ -560,6 +882,13 @@ static void seat_world_state(platrevamp_client *c, u8 opcode, size_t n)
             c->story.flag_group_count = count;
         break;
     }
+    case MMO_GAME_OP_POKEMON_CONTAINER:
+        seat_party(c, n);
+        seat_storage(c, n);
+        break;
+    case MMO_GAME_OP_EGG_INCUBATORS:
+        seat_incubators(c, n);
+        break;
     case MMO_GAME_OP_LOCAL_PLAYER_STATE: {
         mmo_local_player_state ps;
         if (mmo_game_read_local_player_state(c->gbuf, n, &ps) != 0)
@@ -572,14 +901,20 @@ static void seat_world_state(platrevamp_client *c, u8 opcode, size_t n)
         c->ws.money = ps.money;
         c->ws.gender = ps.gender;
         c->ws.var_count = ps.var_count;
-        c->ws.party_count = ps.party_count;
-        c->ws.party_untranslatable = 0;
-        for (int i = 0; i < ps.party_count; i++) {
-            const char *why = NULL;
-            u16 sp = mmo_id_species_from_server(ps.party_dex[i], &why);
-            c->ws.party_species[i] = sp;
-            if (sp == MMO_ID_NONE)
-                c->ws.party_untranslatable++;
+        /* The species list here is a summary of a party the client does not have
+         * yet. The party container carries the party itself and arrives later in
+         * the same block, so this only fills the summary until it does — once the
+         * party is held, the container is what the summary reflects. */
+        if (!c->party.valid) {
+            c->ws.party_count = ps.party_count;
+            c->ws.party_untranslatable = 0;
+            for (int i = 0; i < ps.party_count; i++) {
+                const char *why = NULL;
+                u16 sp = mmo_id_species_from_server(ps.party_dex[i], &why);
+                c->ws.party_species[i] = sp;
+                if (sp == MMO_ID_NONE)
+                    c->ws.party_untranslatable++;
+            }
         }
         /* Seat the story variables into the store (GBA 0x4000+key, keyed by the
          * wire offset). The store is the server's; the client only reads it. */
@@ -999,12 +1334,11 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
             break;
         if (c->have_self && le.entity_id == c->self_entity_id)
             break; /* our own avatar, not a remote one */
-        /* Appearance stays at the engine default: the server sends no gender, a
-         * constant-0 mount and only cosmetic skin slots that do not map to the DS
-         * models (le.skin_*, le.transportation are decoded but not renderable
-         * here). Seating a real appearance waits on the server populating it and
-         * on an in-world label path — see SETTLED §15. */
-        platrevamp_entity_appearance ap = { 0, 0 };
+        /* The peer's gender picks which of the engine's two trainer models the
+         * avatar is built from, so it is seated. The rest of the appearance is
+         * not: the cosmetic skin slots have no DS equivalent, and there is no
+         * in-world label path to hang the name on. */
+        platrevamp_entity_appearance ap = { (uint8_t)(le.gender & 1), 0 };
         platrevamp_entity_spawn(&c->ent, le.entity_id, le.x, le.y,
                              mmo_game_dir_to_ds((u8)le.facing), ap);
         break;
@@ -1033,11 +1367,33 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
                                   mmo_game_dir_to_ds((u8)em.direction), -1);
         break;
     }
+    case MMO_GAME_OP_ENTITY_SNAP: {
+        mmo_entity_snap sn;
+        if (mmo_game_read_entity_snap(c->gbuf, n, &sn) != 0)
+            break;
+        if (c->have_self && sn.entity_id == c->self_entity_id) {
+            self_correct(c, sn.bank_id, sn.map_id, sn.x, sn.y, sn.direction);
+            break;
+        }
+        /* The game client drops the entity's queued walk and places it. The
+         * model has no teleport, so a remote pose is seated as a target and
+         * walked to — right for the one-tile hops a cutscene uses, visibly
+         * wrong for a long reposition. */
+        platrevamp_entity_set_target(&c->ent, sn.entity_id, sn.x, sn.y,
+                                  mmo_game_dir_to_ds((u8)sn.direction),
+                                  sn.movement_mode);
+        break;
+    }
     case MMO_GAME_OP_ENTITY_TURN: {
         u32 id; int facing;
         if (mmo_game_read_face_turn(c->gbuf, n, &id, &facing) != 0)
             break;
-        platrevamp_entity_face(&c->ent, id, mmo_game_dir_to_ds((u8)facing));
+        if (facing == -1) {
+            if (c->have_self_tile)
+                platrevamp_entity_face_toward(&c->ent, id, c->self_x, c->self_z);
+        } else if (facing >= 0 && facing <= 3) {
+            platrevamp_entity_face(&c->ent, id, mmo_game_dir_to_ds((u8)facing));
+        }
         break;
     }
     case MMO_GAME_OP_ENTITY_LEAVE: {
@@ -1150,6 +1506,145 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
 
+    /* The server changed a monster container under the player — a heal at a
+     * Center, a caught monster, a level. The party is the server's, so the client
+     * takes what it is sent and tells the host to redraw. */
+    if (opcode == MMO_GAME_OP_POKEMON_CONTAINER) {
+        if (seat_party(c, n)) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_PARTY);
+            if (e) { e->party.count = c->party.count;
+                     e->party.total = c->party.total; }
+            /* An egg the server has stopped calling an egg has hatched. The
+             * client did not count a step or decide anything: the flag came off
+             * the record it was sent. */
+            for (int i = 0; i < c->hatched_count; i++) {
+                const platrevamp_party_mon *m = &c->party.mon[c->hatched[i]];
+                platrevamp_event *h = evq_push(c, PLATREVAMP_EV_EGG_HATCH);
+                if (!h)
+                    break;
+                h->hatch.monster_id = m->id;
+                h->hatch.party_index = c->hatched[i];
+                h->hatch.species = m->dex_id;
+                h->hatch.engine_species = m->species;
+            }
+        }
+        if (seat_storage(c, n)) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_STORAGE);
+            if (e) { e->storage.count = c->storage.count;
+                     e->storage.total = c->storage.total; }
+        }
+        return;
+    }
+
+    /* The server answered a pairing. Which egg two parents make is entirely the
+     * server's arithmetic — this holds the answer and tells the host to draw it. */
+    if (opcode == MMO_GAME_OP_BREEDING_FORECAST) {
+        if (seat_forecast(c, n)) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_BREEDING_FORECAST);
+            if (e) {
+                e->breeding.has_preview = c->forecast.has_preview;
+                e->breeding.species = c->forecast.species;
+                e->breeding.gender_selectable = c->forecast.gender_selectable;
+            }
+        }
+        return;
+    }
+
+    /* The incubator slots and what is left of each one's wear. */
+    if (opcode == MMO_GAME_OP_EGG_INCUBATORS) {
+        if (seat_incubators(c, n)) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_EGG_INCUBATORS);
+            if (e) { e->incubators.count = c->incubators.count;
+                     e->incubators.total = c->incubators.total; }
+        }
+        return;
+    }
+
+    /* A party monster gained a move. A slot means the server already put it
+     * there; no slot means the moveset was full and it is waiting for an answer,
+     * which is the one case the client has to hold on to. */
+    if (opcode == MMO_GAME_OP_MOVE_LEARN_PROMPT) {
+        mmo_move_learn ml;
+        if (mmo_game_read_move_learn(c->gbuf, n, &ml) == 0) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_MOVE_LEARN);
+            platrevamp_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.kind = PLATREVAMP_EV_MOVE_LEARN;
+            ev.move_learn.monster_id = ml.monster_id;
+            ev.move_learn.slot = ml.slot;
+            ev.move_learn.move_id = ml.move_id;
+            ev.move_learn.engine_move_id = -1;
+            if (ml.move_id > 0) {
+                const char *why = NULL;
+                u16 ds = mmo_id_move_from_server((u16)ml.move_id, &why);
+                if (ds != MMO_ID_NONE)
+                    ev.move_learn.engine_move_id = (int)ds;
+            }
+            ev.move_learn.party_index = -1;
+            for (int i = 0; i < c->party.count; i++) {
+                if (c->party.mon[i].id == ml.monster_id) {
+                    ev.move_learn.party_index = i;
+                    break;
+                }
+            }
+            if (ml.slot == MMO_MOVE_LEARN_NO_SLOT) {
+                c->move_learn = ev;
+                c->have_move_learn = 1;
+            }
+            if (e)
+                *e = ev;
+        }
+        return;
+    }
+
+    /* The server has decided a monster evolves. Nothing about the species is
+     * decided here and nothing is applied to the party: what the client holds
+     * keeps the species it had until the container comes back. The prompt is held
+     * because the server is waiting for an answer. */
+    if (opcode == MMO_GAME_OP_EVOLUTION_PROMPT) {
+        mmo_evolution ev0;
+        if (mmo_game_read_evolution(c->gbuf, n, &ev0) == 0) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_EVOLUTION);
+            platrevamp_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.kind = PLATREVAMP_EV_EVOLUTION;
+            ev.evolution.monster_id = ev0.monster_id;
+            ev.evolution.species = ev0.species;
+            ev.evolution.cancelable = ev0.cancelable;
+            if (ev0.species > 0) {
+                const char *why = NULL;
+                u16 ds = mmo_id_species_from_server((u16)ev0.species, &why);
+                if (ds != MMO_ID_NONE)
+                    ev.evolution.engine_species = ds;
+            }
+            /* The game client resolves the id against every container, so the PC
+             * is searched too rather than assuming a party monster. */
+            ev.evolution.party_index = -1;
+            ev.evolution.storage_index = -1;
+            for (int i = 0; i < c->party.count; i++) {
+                if (c->party.mon[i].id == ev0.monster_id) {
+                    ev.evolution.party_index = i;
+                    ev.evolution.from_species = c->party.mon[i].dex_id;
+                    break;
+                }
+            }
+            if (ev.evolution.party_index < 0 && c->storage.mon) {
+                for (int i = 0; i < c->storage.count; i++) {
+                    if (c->storage.mon[i].id == ev0.monster_id) {
+                        ev.evolution.storage_index = i;
+                        ev.evolution.from_species = c->storage.mon[i].dex_id;
+                        break;
+                    }
+                }
+            }
+            c->evolution = ev;
+            c->have_evolution = 1;
+            if (e)
+                *e = ev;
+        }
+        return;
+    }
+
     /* A story flag the server set or cleared under the player (a script advancing
      * progression). Progression is server-owned: update the store to match, then
      * surface the change so a host can re-evaluate story-conditional content. */
@@ -1243,6 +1738,8 @@ void platrevamp_client_free(platrevamp_client *c)
         return;
     mmo_net_close(&c->net);
     mmo_net_read_reset(&c->acc);
+    free(c->storage.mon);
+    free(c->ct_scratch);
     free(c);
 }
 
@@ -1268,6 +1765,19 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->warping = 0;
     memset(&c->ws, 0, sizeof c->ws);
     memset(&c->story, 0, sizeof c->story);
+    memset(&c->party, 0, sizeof c->party);
+    memset(&c->move_learn, 0, sizeof c->move_learn);
+    c->have_move_learn = 0;
+    memset(&c->evolution, 0, sizeof c->evolution);
+    c->have_evolution = 0;
+    memset(&c->incubators, 0, sizeof c->incubators);
+    memset(&c->forecast, 0, sizeof c->forecast);
+    c->hatched_count = 0;
+    /* Keep the PC's allocation across a restart and drop only what it held: the
+     * next session refills it from the world-state block. */
+    platrevamp_party_mon *held = c->storage.mon;
+    memset(&c->storage, 0, sizeof c->storage);
+    c->storage.mon = held;
 }
 
 int platrevamp_client_start(platrevamp_client *c, const platrevamp_config *cfg)
@@ -1349,6 +1859,169 @@ int platrevamp_client_send_chat(platrevamp_client *c, const char *text)
     return rc;
 }
 
+/* The slot range a container addresses. Both come from the game client: it sizes
+ * container 0 at 660 and container 1 at the party's six. */
+static int container_slots(int container)
+{
+    if (container == PLATREVAMP_CONTAINER_PC)
+        return PLATREVAMP_STORAGE_MAX;
+    if (container == PLATREVAMP_CONTAINER_PARTY)
+        return PLATREVAMP_PARTY_MAX;
+    return 0;
+}
+
+int platrevamp_client_move_pokemon(platrevamp_client *c, int from_container,
+                                int from_slot, int to_container, int to_slot)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    if (from_slot < 0 || from_slot >= container_slots(from_container))
+        return -1;
+    if (to_slot < 0 || to_slot >= container_slots(to_container))
+        return -1;
+
+    mmo_pokemon_move mv;
+    mv.from_container = (u8)from_container;
+    mv.from_slot = (s16)from_slot;
+    mv.to_container = (u8)to_container;
+    mv.to_slot = (s16)to_slot;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    int rc = mmo_game_write_pokemon_move(&body, &mv, 1);
+    if (rc == 0)
+        rc = body.err
+                 ? (fail(c, "storage: could not frame PokemonMovePacket"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_POKEMON_MOVE, body.data,
+                                    body.len,
+                                    "storage: could not send PokemonMovePacket");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+const platrevamp_event *platrevamp_client_move_learn_pending(const platrevamp_client *c)
+{
+    if (!c || !c->have_move_learn)
+        return NULL;
+    return &c->move_learn;
+}
+
+int platrevamp_client_reply_move_learn(platrevamp_client *c, int slot)
+{
+    if (!c || c->ph != P_IN_GAME || !c->have_move_learn)
+        return -1;
+    if (slot != PLATREVAMP_MOVE_LEARN_NO_SLOT &&
+        (slot < 0 || slot >= PLATREVAMP_MOVE_SLOTS))
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    int rc = mmo_game_write_move_learn_reply(&body, c->move_learn.move_learn.monster_id,
+                                             slot, c->move_learn.move_learn.move_id);
+    if (rc == 0)
+        rc = body.err
+                 ? (fail(c, "move learn: could not frame MoveLearnReplyPacket"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_MOVE_LEARN_REPLY, body.data,
+                                    body.len,
+                                    "move learn: could not send MoveLearnReplyPacket");
+    mmo_wbuf_free(&body);
+    /* The offer is spent either way: a refused send has torn the session down,
+     * and a sent one is the server's to answer. */
+    if (rc == 0)
+        c->have_move_learn = 0;
+    return rc;
+}
+
+const platrevamp_event *platrevamp_client_evolution_pending(const platrevamp_client *c)
+{
+    if (!c || !c->have_evolution)
+        return NULL;
+    return &c->evolution;
+}
+
+int platrevamp_client_reply_evolution(platrevamp_client *c, int accept)
+{
+    if (!c || c->ph != P_IN_GAME || !c->have_evolution)
+        return -1;
+    /* Whether the player may stop it is the server's call, carried on the prompt.
+     * The game client hides its own cancel button on a prompt without it, so a
+     * decline is one this side would never compose. */
+    if (!accept && !c->evolution.evolution.cancelable)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    int rc = mmo_game_write_evolution_reply(&body,
+                                            c->evolution.evolution.monster_id,
+                                            accept);
+    if (rc == 0)
+        rc = body.err
+                 ? (fail(c, "evolution: could not frame "
+                            "EvolutionPromptResponsePacket"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_EVOLUTION_REPLY, body.data,
+                                    body.len,
+                                    "evolution: could not send "
+                                    "EvolutionPromptResponsePacket");
+    mmo_wbuf_free(&body);
+    if (rc == 0)
+        c->have_evolution = 0;
+    return rc;
+}
+
+const platrevamp_incubators *platrevamp_client_incubators(const platrevamp_client *c)
+{
+    return c ? &c->incubators : NULL;
+}
+
+const platrevamp_breeding_forecast *
+platrevamp_client_breeding_forecast(const platrevamp_client *c)
+{
+    return c ? &c->forecast : NULL;
+}
+
+int platrevamp_client_breeding_preview(platrevamp_client *c, s64 own_id,
+                                    s64 partner_id, int gender)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    int rc = mmo_game_write_breeding_assign(&body, own_id, partner_id, gender);
+    if (rc == 0)
+        rc = body.err
+                 ? (fail(c, "breeding: could not frame AssignBreedingSlotPacket"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_BREEDING_ASSIGN, body.data,
+                                    body.len,
+                                    "breeding: could not send AssignBreedingSlotPacket");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_breeding_submit(platrevamp_client *c, int session, s64 own_id,
+                                   s64 partner_id, int gender, int item_key)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    s64 parents[MMO_BREED_PARENTS];
+    parents[0] = own_id;
+    parents[1] = partner_id;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    int rc = mmo_game_write_breeding_submit(&body, session, parents, gender,
+                                            item_key);
+    if (rc == 0)
+        rc = body.err
+                 ? (fail(c, "breeding: could not frame SubmitBreedingPartyPacket"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_BREEDING_SUBMIT, body.data,
+                                    body.len,
+                                    "breeding: could not send SubmitBreedingPartyPacket");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
 int platrevamp_client_self_tile(const platrevamp_client *c, int *x, int *z)
 {
     if (!c || !c->have_self_tile)
@@ -1368,6 +2041,16 @@ const platrevamp_world_state *platrevamp_client_world_state(const platrevamp_cli
 const platrevamp_story_store *platrevamp_client_story_store(const platrevamp_client *c)
 {
     return c ? &c->story : NULL;
+}
+
+const platrevamp_party *platrevamp_client_party(const platrevamp_client *c)
+{
+    return c ? &c->party : NULL;
+}
+
+const platrevamp_storage *platrevamp_client_storage(const platrevamp_client *c)
+{
+    return c ? &c->storage : NULL;
 }
 
 int platrevamp_story_flag_is_set(const platrevamp_story_store *s, int flag_id)

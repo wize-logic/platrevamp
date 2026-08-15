@@ -10,6 +10,7 @@
  * pinned to the accept body the server sends (playtime/rewardPoints/balance) and
  * to a reject body. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "game.h"
@@ -30,6 +31,7 @@ static int failures;
 
 /* JoinPacket body for userId 0x01020304 and token 00..1f, derived from the
  * server's JoinPacketCodec (choose/fixedBytes/listPrefixed field order). */
+/* provenance: provisional | join_vec — derived from the server's JoinPacketCodec field order */
 static const u8 join_vec[96] = {
     0,4,3,2,1,32,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,
     23,24,25,26,27,28,29,30,31,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
@@ -84,6 +86,7 @@ static int recv_one(mmo_session_crypto *rcv, mmo_game_stream *gr, mmo_wbuf *fram
     return 0;
 }
 
+/* provenance: transport | test_send_is_uncompressed — opcode||body with no compression flag c2s */
 static void test_send_is_uncompressed(void)
 {
     printf("game send is uncompressed (no flag byte):\n");
@@ -116,6 +119,7 @@ static void test_send_is_uncompressed(void)
 
 /* Emulate the server's outbound: encipher opcode||flag||segment over the CRC
  * envelope, so mmo_game_recv can unwrap it as an inbound game frame. */
+/* provenance: transport | test_recv_decompresses — the s2c opcode||flag||segment shape */
 static void test_recv_decompresses(void)
 {
     printf("game recv unwraps the S->C compression framing:\n");
@@ -162,6 +166,7 @@ static void test_recv_decompresses(void)
     mmo_wbuf_free(&f1);
 }
 
+/* provenance: provisional | test_join_response — server-built; the reader meets retail bytes in retail_test.c */
 static void test_join_response(void)
 {
     printf("JoinResponse decode (server accept/reject bodies):\n");
@@ -190,6 +195,7 @@ static void test_join_response(void)
     CHECK(rc == 0 && !jr.can_join, "reject body decodes to !canJoin");
 }
 
+/* provenance: provisional | test_select_character_encode — we send a zero hash where retail sends a real one */
 static void test_select_character_encode(void)
 {
     printf("SelectCharacter body (id then hash, both S64LE):\n");
@@ -206,6 +212,7 @@ static void test_select_character_encode(void)
     mmo_wbuf_free(&b);
 }
 
+/* provenance: provisional | test_first_character_id — server-built list; retail_test.c reads a real one */
 static void test_first_character_id(void)
 {
     printf("CharactersList first-character id extraction:\n");
@@ -235,6 +242,7 @@ static void test_first_character_id(void)
  * (GameCodecRoundtripTest): MovementPacket(x=100, y=250, UP, running=true)
  * encodes to 64 00 FA 00 81. The engine facing that maps to server UP is NORTH,
  * so feeding NORTH through mmo_game_dir_from_ds must reproduce that byte. */
+/* provenance: retail | test_movement_encode — byte-identical to the retail MovementPacket body */
 static void test_movement_encode(void)
 {
     printf("MovementPacket body (server MovementPacketCodec vector):\n");
@@ -273,90 +281,100 @@ static void test_movement_encode(void)
 }
 
 /* The inbound presence stream (LoadEntity / GbaEntityMove / EntityMove /
- * EntityFaceTurn / EntityLeave / EntityDespawn), decoded from bodies laid out
- * field-for-field against the server's codecs (LoadEntityPacketCodec et al.), and
- * the server-Direction -> engine-DIR_* mapping that every one of them feeds
- * through. The oracle is the Kotlin codec field order; the vectors are built by
- * hand from it. */
+ * EntityFaceTurn / EntityLeave / EntityDespawn), and the server-Direction ->
+ * engine-DIR_* mapping that every one of them feeds through.
+ *
+ * The LoadEntity bodies here are laid out to the 31914 client's own reader, and
+ * they exercise the parts of it a live server never reaches: a nonzero gender, a
+ * heading byte with its 0x08 bit set, a skin mask asking for per-slot overrides,
+ * and a flags trailer with every conditional bit set. Each of those shifts every
+ * byte after it, so a reader that gets one wrong reads the name, the tile or the
+ * follower out of the wrong place — which is what the assertions check. */
+/* provenance: spec | test_presence_decode — laid out to the 31914 client's own LoadEntity reader */
 static void test_presence_decode(void)
 {
-    /* LoadEntity, full LoadEntityPacketCodec: S64 id, reserved, SkinSet(regionU8,
-     * maskU16, per-bit U16), UTF-16LE name, region/bank/map U8, x/y S16, z U8,
-     * facing U8, transportation U8, nameplateType U8, flags U8, [conditional
-     * trailer], [followerDexId S16 when flags&0x04]. Here mask 0 (no skin words),
-     * name "Ash", flags 0 (no follower). */
+    /* LoadEntity: S64 id, gender U8, SkinSet(regionU8, maskU16, per-slot U16),
+     * UTF-16LE name, region/bank/map U8, x/y S16, z U8, heading U8, statusU8,
+     * stateU8, flags U8, conditional trailer. Here a female peer, mask 0 (no skin
+     * words), name "Ash", flags 0 (no follower). */
     static const u8 load1[] = {
         0x42,0x00,0x00,0x00,0x01,0x00,0x00,0x00, /* id = 0x100000042 -> low32 66 */
-        0x00,                                     /* reserved */
+        0x01,                                     /* gender = female */
         0x03, 0x00,0x00,                          /* skin: region 3, mask 0 */
         0x41,0x00, 0x73,0x00, 0x68,0x00, 0x00,0x00, /* name "Ash" */
         0x01, 0x03, 0x05,                         /* region 1, bank 3, map 5 */
         0x64,0x00,                                /* x = 100 */
         0xFA,0x00,                                /* y = 250 */
         0x07,                                     /* z = 7 */
-        0x01,                                     /* facing = UP */
-        0x00,                                     /* transportation = 0 */
-        0x00,                                     /* nameplateType = 0 */
+        0x01,                                     /* heading = UP, 0x08 clear */
+        0x00,                                     /* status flags */
+        0x00,                                     /* entity state */
         0x00,                                     /* flags = 0 (no follower) */
     };
     mmo_load_entity le;
     CHECK(mmo_game_read_load_entity(load1, sizeof load1, &le) == 0, "LoadEntity decodes");
     CHECK(le.entity_id == 66, "LoadEntity id is the low 32 bits");
+    CHECK(le.gender == 1, "the byte after the id is the peer's gender");
     CHECK(strcmp(le.name, "Ash") == 0, "LoadEntity name is the UTF-16 string");
     CHECK(le.region_id == 1 && le.bank_id == 3 && le.map_id == 5, "LoadEntity region/bank/map");
     CHECK(le.x == 100 && le.y == 250 && le.z == 7, "LoadEntity tile x/y/z");
-    CHECK(le.facing == 1, "LoadEntity facing is the raw server ordinal (UP)");
+    CHECK(le.facing == 1 && !le.facing_flag, "LoadEntity heading is the raw server ordinal (UP)");
     CHECK(le.skin_region == 3 && le.skin_count == 0, "LoadEntity skin region/count (empty skin)");
-    CHECK(le.transportation == 0 && le.nameplate_type == 0, "LoadEntity mount/nameplate defaults");
+    CHECK(le.status_flags == 0 && le.entity_state == 0, "LoadEntity status/state defaults");
     CHECK(!le.has_follower && le.follower_dex == 0, "LoadEntity no follower");
+    CHECK(le.name_prefix[0] == '\0', "no prefix without the 0x10 flag");
 
-    /* LoadEntity with a set skin bit (one U16 skin word), an empty name, a nonzero
-     * mount and nameplate, and a follower (flags 0x04) so the trailing dex is read.
-     * Pins that the skin decode consumes exactly region+mask+one word and that the
-     * trailer lands the follower id. */
+    /* Two populated skin slots whose mask asks for per-slot overrides (bit 15), a
+     * heading byte carrying the 0x08 flag beside a direction, and a follower. The
+     * override bytes are the part a reader that only knows the words loses: miss
+     * them and the name starts two bytes early. */
     static const u8 load2[] = {
         0x07,0x00,0x00,0x00,0x00,0x00,0x00,0x00, /* id 7 */
-        0x00,                                     /* reserved */
-        0x00, 0x01,0x00, 0xAA,0xBB,               /* skin: region 0, mask 0x0001, word */
+        0x00,                                     /* gender = male */
+        0x00, 0x03,0x80,                          /* skin: region 0, mask 0x8003 */
+        0xAA,0xBB, 0x11,                          /* slot 0: word + override */
+        0xCC,0xDD, 0x22,                          /* slot 1: word + override */
         0x00,0x00,                                /* name "" */
         0x02, 0x04, 0x06,                         /* region 2, bank 4, map 6 */
         0xFF,0xFF,                                /* x = -1 */
         0x2C,0x01,                                /* y = 300 */
         0x00,                                     /* z = 0 */
-        0x03,                                     /* facing = RIGHT */
-        0x05,                                     /* transportation = 5 */
-        0x02,                                     /* nameplateType = 2 */
+        0x0B,                                     /* heading = RIGHT with 0x08 set */
+        0x05,                                     /* status flags */
+        0x02,                                     /* entity state */
         0x04,                                     /* flags = 0x04 (follower) */
         0x97,0x00,                                /* followerDexId = 151 */
     };
-    CHECK(mmo_game_read_load_entity(load2, sizeof load2, &le) == 0, "LoadEntity with a skin word decodes");
+    CHECK(mmo_game_read_load_entity(load2, sizeof load2, &le) == 0, "LoadEntity with skin overrides decodes");
     CHECK(le.entity_id == 7 && le.name[0] == '\0', "the skin decode lands on the right fields");
-    CHECK(le.x == -1 && le.y == 300 && le.facing == 3, "LoadEntity after a skin word: x/y/facing");
-    CHECK(le.skin_region == 0 && le.skin_count == 1, "LoadEntity skin region/count (one slot)");
-    CHECK(le.transportation == 5 && le.nameplate_type == 2, "LoadEntity mount/nameplate");
+    CHECK(le.x == -1 && le.y == 300, "LoadEntity after the skin block: x/y");
+    CHECK(le.facing == 3 && le.facing_flag, "the heading byte splits into a direction and its flag");
+    CHECK(le.skin_region == 0 && le.skin_count == 2, "mask bit 15 is a flag, not a thirteenth slot");
+    CHECK(le.status_flags == 5 && le.entity_state == 2, "LoadEntity status/state");
     CHECK(le.has_follower && le.follower_dex == 151, "LoadEntity follower dex from the trailer");
 
     /* A flags byte with every conditional bit set (0x1F): the parser must consume
-     * the 0x01/0x02/0x08/0x10 padding fields and still land the follower id and a
-     * clean end. */
+     * the 0x01/0x02/0x08 padding fields, land the follower id, and read the 0x10
+     * tail as a bare string — there is no length or id in front of it. */
     static const u8 load3[] = {
         0x09,0x00,0x00,0x00,0x00,0x00,0x00,0x00, /* id 9 */
-        0x00,                                     /* reserved */
+        0x00,                                     /* gender */
         0x00, 0x00,0x00,                          /* skin: region 0, mask 0 */
         0x00,0x00,                                /* name "" */
         0x00, 0x00, 0x00,                         /* region/bank/map 0 */
         0x00,0x00, 0x00,0x00, 0x00,               /* x 0, y 0, z 0 */
-        0x00,                                     /* facing DOWN */
-        0x00, 0x00,                               /* transportation, nameplate */
+        0x00,                                     /* heading DOWN */
+        0x00, 0x00,                               /* status, state */
         0x1F,                                     /* flags: 0x01|0x02|0x04|0x08|0x10 */
         0x11,                                     /* 0x01: S8 pad */
         0x22, 0x33,0x44,                          /* 0x02: S8 + U16 pad */
         0x01,0x00,                                /* 0x04: followerDexId = 1 */
         0x55,                                     /* 0x08: S8 pad */
-        0x00,0x00,0x00,0x00, 0x00,0x00,           /* 0x10: S32 + UTF-16 "" */
+        0x4F,0x00, 0x4B,0x00, 0x00,0x00,          /* 0x10: name prefix "OK" */
     };
     CHECK(mmo_game_read_load_entity(load3, sizeof load3, &le) == 0, "LoadEntity full flags trailer decodes");
     CHECK(le.has_follower && le.follower_dex == 1, "the follower id survives the padded trailer");
+    CHECK(strcmp(le.name_prefix, "OK") == 0, "the 0x10 tail is a bare UTF-16 string");
 
     /* A truncated LoadEntity is rejected, not silently half-read. */
     CHECK(mmo_game_read_load_entity(load1, 6, &le) == -1, "a short LoadEntity is rejected");
@@ -372,6 +390,17 @@ static void test_presence_decode(void)
     CHECK(gm.x == 10 && gm.y == 20 && gm.movement_mode == 2 && gm.direction == 2,
           "GbaMove tile/mode/dir");
 
+    /* The step's last byte is packed: heading in the low two bits, a boolean at
+     * bit 3, the rest unread. The whole byte is kept beside the heading. */
+    static const u8 gba_packed[] = {
+        0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x03, 0x05, 0x0A, 0x14, 0x02, 0x0B,
+    };
+    CHECK(mmo_game_read_gba_move(gba_packed, sizeof gba_packed, &gm) == 0,
+          "GbaMove with a packed trailer decodes");
+    CHECK(gm.direction == 3 && gm.dir_flags == 0x0B,
+          "the heading is the low two bits and the byte is kept whole");
+
     /* EntityMove: S64 id, x S16, y S16, dir U8. */
     static const u8 mv[] = {
         0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
@@ -382,11 +411,33 @@ static void test_presence_decode(void)
     CHECK(em.entity_id == 66 && em.x == 300 && em.y == -5 && em.direction == 1,
           "EntityMove id/x/y/dir (S16 signed)");
 
+    /* NpcUpdate (0x11): a whole pose at once — S64 id, region/bank/map U8, x/y
+     * S16LE, movement mode U8, packed heading byte. */
+    /* provenance: spec | snap — the 31914 client's own 0x11 reader, field for field */
+    static const u8 snap[] = {
+        0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x01, 0x04, 0x03, 0x0C,0x00, 0x05,0x00, 0xF6, 0x02,
+    };
+    mmo_entity_snap sn;
+    CHECK(mmo_game_read_entity_snap(snap, sizeof snap, &sn) == 0, "NpcUpdate decodes");
+    CHECK(sn.entity_id == 66 && sn.region_id == 1 && sn.bank_id == 4 && sn.map_id == 3,
+          "NpcUpdate id and map triple");
+    CHECK(sn.x == 12 && sn.y == 5 && sn.movement_mode == 0xF6 && sn.direction == 2,
+          "NpcUpdate tile, movement mode and heading");
+    CHECK(mmo_game_read_entity_snap(snap, 8, &sn) == -1, "a short NpcUpdate is rejected");
+
     /* EntityFaceTurn: S64 id, facing S8. */
     static const u8 turn[] = { 0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x03 };
     u32 id = 0; int facing = -1;
     CHECK(mmo_game_read_face_turn(turn, sizeof turn, &id, &facing) == 0, "FaceTurn decodes");
     CHECK(id == 66 && facing == 3, "FaceTurn id and facing");
+
+    /* -1 is the "look at the local player" request, not a heading of 255. */
+    static const u8 turn_at_player[] = { 0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0xFF };
+    facing = 0;
+    CHECK(mmo_game_read_face_turn(turn_at_player, sizeof turn_at_player, &id, &facing) == 0
+              && facing == -1,
+          "FaceTurn 0xFF reads as the -1 look-at-the-player request");
 
     /* EntityLeave: S64 id only. */
     static const u8 leave[] = { 0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00 };
@@ -415,6 +466,7 @@ static void test_presence_decode(void)
  * (LocalPlayerStatePacketCodec, StoryFlagUpdatePacketCodec, and the
  * BattleSideParty shape itemStacksPacket rides). Vectors are laid out field for
  * field from those codecs. */
+/* provenance: spec | test_world_state_decode — the variable list follows the 31914 client's own LocalPlayerState reader; the rest is the server's field order */
 static void test_world_state_decode(void)
 {
     printf("world-state block decode (server codecs):\n");
@@ -444,7 +496,7 @@ static void test_world_state_decode(void)
         0x00,0x00,                          /* pokedexCaught count 0 */
         0x03, 0x00,0x00, 0x01,0x00, 0x02,0x00, /* badges count 3 */
         0x01,0x00,                          /* variables count 1 */
-        0x05, 0x2A,0x00,                    /* var key 5 = 42 */
+        0x05,0x00, 0x2A,                    /* var key 5 (S16LE) = 42 (S8) */
     };
     mmo_local_player_state ps;
     CHECK(mmo_game_read_local_player_state(lps, sizeof lps, &ps) == 0, "LocalPlayerState decodes");
@@ -492,6 +544,7 @@ static void test_world_state_decode(void)
     CHECK(mmo_game_read_item_stacks(items, 6, st, 8, &total) == -1, "a truncated ItemStacks is rejected");
 }
 
+/* provenance: spec | test_load_map_decode — both branches laid out to the 31914 client's own LoadMap reader; the GBA branch also meets retail bytes in retail_test.c */
 static void test_load_map_decode(void)
 {
     printf("LoadMap decode (server LoadMapPacketCodec, whole body):\n");
@@ -550,16 +603,19 @@ static void test_load_map_decode(void)
     CHECK(mmo_game_read_load_map(gba, sizeof gba - 3, &lm) == -1,
           "a truncated GBA LoadMap is rejected");
 
-    /* An NDS map (region 4 is an NDS region): after the header a reserved S16LE and
-     * U8, then the scene triple lighting/weather/mapType — no grid, no connections. */
+    /* An NDS map (region 4 is an NDS region): after the header an unnamed S16LE,
+     * a U8-prefixed list of halfword pairs and then the scene triple
+     * lighting/weather/mapType — no grid, no connections. The list is empty in
+     * every body sent so far, which is what made the count look like a second
+     * reserved byte. */
     static const u8 nds[] = {
         0x03,               /* flags: deleteCache | reloadPlayer */
         0x04,               /* region 4 (an NDS region) */
         0x01,               /* bank 1 */
         0x02,               /* map 2 */
         0x00,               /* reserved */
-        0x00,0x00,          /* reserved S16LE */
-        0x00,               /* reserved U8 */
+        0x00,0x00,          /* unnamed S16LE */
+        0x00,               /* pair count: none */
         0x01,               /* lighting 1 */
         0x10,               /* weather 16 */
         0x08,               /* mapType 8 (INSIDE) */
@@ -569,12 +625,35 @@ static void test_load_map_decode(void)
           "NDS LoadMap region/bank/map, NDS branch");
     CHECK(lm.lighting == 1 && lm.weather == 16 && lm.map_type == 8, "NDS scene triple");
     CHECK(lm.width == 0 && lm.connection_count == 0, "NDS map carries no grid or connections");
+    CHECK(lm.nds_pair_count == 0, "an empty pair list is counted as empty");
+
+    /* The same map with two pairs in the list: the scene triple has moved eight
+     * bytes down the body, and a reader that took the count for a reserved byte
+     * reads the first pair as the scene. */
+    static const u8 nds_pairs[] = {
+        0x03, 0x04, 0x01, 0x02, 0x00,
+        0x2c,0x01,          /* unnamed S16LE = 300 */
+        0x02,               /* pair count: two */
+        0x11,0x00, 0x22,0x00,
+        0x33,0x00, 0x44,0x00,
+        0x01,               /* lighting 1 */
+        0x10,               /* weather 16 */
+        0x08,               /* mapType 8 (INSIDE) */
+    };
+    CHECK(mmo_game_read_load_map(nds_pairs, sizeof nds_pairs, &lm) == 0,
+          "an NDS LoadMap carrying pairs decodes");
+    CHECK(lm.nds_unknown == 300 && lm.nds_pair_count == 2, "the halfword and the pair count");
+    CHECK(lm.lighting == 1 && lm.weather == 16 && lm.map_type == 8,
+          "the scene triple is found past the pair list, not inside it");
+    CHECK(mmo_game_read_load_map(nds_pairs, sizeof nds_pairs - 1, &lm) == -1,
+          "an NDS body that stops inside the pair list is rejected");
 
     CHECK(mmo_game_read_load_map(gba, 4, &lm) == -1, "a body shorter than the header is rejected");
 }
 
 /* The two weather-delta packets, pinned to their server codecs
  * (MapWeatherModeSetPacketCodec, OverworldWeatherControlPacketCodec). */
+/* provenance: spec | test_weather_decode — laid out to the 31914 client's own readers for both weather packets */
 static void test_weather_decode(void)
 {
     printf("weather deltas decode (server codecs):\n");
@@ -609,6 +688,7 @@ static void test_weather_decode(void)
  * the server's own BattleFieldStatePacketCodec golden fixtures (the same bytes the
  * server test round-trips). Only the header is decoded; wild vs trainer is the
  * OpposingSide byte at a fixed offset. */
+/* provenance: spec | test_battle_field_state_decode — the walk to the side byte follows the 31914 client's own reader; the bodies also meet retail bytes in retail_test.c */
 static void test_battle_field_state_decode(void)
 {
     printf("battle field state decodes wild vs trainer (server fixtures):\n");
@@ -676,14 +756,20 @@ static void test_battle_field_state_decode(void)
     CHECK(mmo_game_read_battle_field_state(wild, 20, &bf) == -1,
           "a truncated battle field state is rejected");
 
-    /* A body whose lead-in constant is wrong is not this packet: trap, don't guess
-     * a side. */
-    static const u8 bad[24] = {
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, 0xff,
-    };
-    CHECK(mmo_game_read_battle_field_state(bad, sizeof bad, &bf) == -1,
-          "a body with the wrong header constant is rejected");
+    /* The side byte is reached by walking, so a body the walk cannot cross must
+     * trap rather than read offset 23 and call it a side. Two such bodies: one
+     * whose monster-block list is not empty (offset 18), and one whose presence
+     * word (offsets 19..22) leaves the side bit clear. Both are byte-for-byte the
+     * wild body otherwise, so they fail only on the shape. */
+    u8 shape[sizeof wild];
+    memcpy(shape, wild, sizeof wild);
+    shape[18] = 0x01;
+    CHECK(mmo_game_read_battle_field_state(shape, sizeof shape, &bf) == -1,
+          "a non-empty monster-block list is refused, not walked past");
+    memcpy(shape, wild, sizeof wild);
+    shape[19] = 0x14;                       /* 0x16 without the side bit */
+    CHECK(mmo_game_read_battle_field_state(shape, sizeof shape, &bf) == -1,
+          "a presence word with no side bit is refused, not read at a guess");
 
     /* An unknown OpposingSide byte is rejected rather than silently called a
      * trainer. */
@@ -692,6 +778,544 @@ static void test_battle_field_state_decode(void)
     weird[23] = 0x07;
     CHECK(mmo_game_read_battle_field_state(weird, sizeof weird, &bf) == -1,
           "an unknown opposing-side byte is rejected");
+}
+
+/* provenance: spec | test_pokemon_container_decode — the container header follows the 31914 client's own reader (the three flag bits, the halfword the third gates, its unsigned record count and the signed length of the list inside a record); the two records inside are the server's, one of them the committed 0x13 capture */
+static void test_pokemon_container_decode(void)
+{
+    printf("the party container decodes the way the game client reads it:\n");
+
+    /* Two monster records the server sent, of different lengths — the trainer
+     * names differ — so a walk that ends one byte out reads the second as
+     * rubbish. That is the failure this pins: a record inside a list moves every
+     * record after it, and the client's own reader is what decides where one
+     * ends. */
+    static const u8 recA[] = {
+        0x00, 0xc0, 0x0a, 0x0f, 0xef, 0x29, 0x01, 0x20, 0x00, 0x00, 0x00, 0x90,
+        0x09, 0x52, 0x1a, 0x29, 0x01, 0x20, 0x00, 0x90, 0x09, 0x52, 0x1a, 0x29,
+        0x01, 0x20, 0x01, 0x00, 0x00, 0x01, 0x00, 0xb7, 0xd3, 0x3b, 0x82, 0x00,
+        0x90, 0x09, 0x52, 0x1a, 0x29, 0x01, 0x20, 0x50, 0x00, 0x6c, 0x00, 0x61,
+        0x00, 0x79, 0x00, 0x65, 0x00, 0x72, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x07, 0x18, 0x00, 0x00, 0x00, 0xfb, 0x00, 0x00, 0x00, 0x00, 0x32,
+        0x00, 0x21, 0x00, 0x2d, 0x00, 0x49, 0x00, 0x00, 0x00, 0x16, 0x28, 0x0a,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x05, 0x02,
+        0xff, 0xff, 0xff, 0xff, 0x03, 0x00, 0x96, 0xa7, 0xe5, 0x12, 0x00, 0x00,
+        0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x0d, 0x7f,
+        0x6a, 0x00, 0x00, 0xff, 0xff, 0x00,
+    };
+    static const u8 recB[] = {
+        0x00, 0xc0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x90,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x90, 0x01, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, 0xef, 0x01, 0xba, 0x70, 0x7d, 0xdb, 0x00,
+        0x90, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x54, 0x00, 0x65, 0x00, 0x73,
+        0x00, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x14, 0x00,
+        0x00, 0x00, 0xa5, 0x00, 0x00, 0x00, 0x00, 0x32, 0x00, 0x21, 0x00, 0x2b,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x23, 0x1e, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x05, 0x02, 0xff, 0xff, 0xff, 0xff,
+        0x03, 0x00, 0xef, 0xbd, 0xf7, 0x1e, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x86, 0x86, 0x53, 0x6a, 0x00, 0x00, 0xff,
+        0xff, 0x00,
+    };
+
+    u8 body[8 + sizeof recA + sizeof recB];
+    mmo_pokemon_container ct;
+    mmo_monster mons[6];
+
+    /* One party member: the shape every join carries. */
+    body[0] = MMO_CONTAINER_PARTY;
+    body[1] = 0x01;                         /* hasChange */
+    body[2] = 0x01;                         /* one record */
+    memcpy(body + 3, recA, sizeof recA);
+    size_t n = 3 + sizeof recA;
+    CHECK(mmo_game_read_pokemon_container(body, n, &ct, mons, 6) == 0,
+          "a one-member party container decodes");
+    CHECK(ct.container == MMO_CONTAINER_PARTY && ct.has_change && !ct.deleted,
+          "the container is the party, replacing what was there");
+    CHECK(ct.total == 1 && ct.count == 1, "one record, one stored");
+    CHECK(ct.trailing == 0, "the record ends exactly where the client stops");
+    CHECK(mons[0].dex_id == 1 && mons[0].level == 7 && mons[0].hp == 24,
+          "species, level and HP are the server's");
+    CHECK(strcmp(mons[0].ot, "Player") == 0 && mons[0].nickname[0] == '\0',
+          "the trainer name reads, and an unnicknamed monster is empty");
+    CHECK(mons[0].move_id[0] == 33 && mons[0].move_pp[0] == 22 &&
+          mons[0].move_id[3] == 0, "four move slots, empty ones included");
+    CHECK(mons[0].container == MMO_CONTAINER_PARTY && mons[0].slot == 0,
+          "the record names its own container and slot");
+
+    /* Two records back to back. The second is a different length, so it only
+     * decodes if the first ended where the client ends it. */
+    body[2] = 0x02;
+    memcpy(body + 3 + sizeof recA, recB, sizeof recB);
+    n = 3 + sizeof recA + sizeof recB;
+    CHECK(mmo_game_read_pokemon_container(body, n, &ct, mons, 6) == 0,
+          "a two-member party container decodes");
+    CHECK(ct.count == 2 && ct.trailing == 0, "both records, nothing left over");
+    CHECK(mons[1].dex_id == 495 && mons[1].level == 5 && mons[1].hp == 20 &&
+          strcmp(mons[1].ot, "Test") == 0,
+          "the second record starts where the first one ended");
+
+    /* One byte too many in the first record — the defect that locked a character
+     * out of the game — is visible as a second record read off the wrong offset,
+     * not as a clean decode. */
+    u8 shifted[sizeof body + 1];
+    memcpy(shifted, body, 3 + sizeof recA);
+    shifted[3 + sizeof recA] = 0x00;
+    memcpy(shifted + 4 + sizeof recA, recB, sizeof recB);
+    mmo_monster bad[6];
+    int rc = mmo_game_read_pokemon_container(shifted, sizeof shifted, &ct, bad, 6);
+    CHECK(rc == -1, "a record written one byte long is refused, not decoded "
+                    "into a party that looks right");
+
+    /* The third flag bit gates a halfword the client reads and never uses. No
+     * capture sets it; the reader still has to cross it, or every record after it
+     * lands two bytes early. */
+    u8 worded[3 + 2 + sizeof recA];
+    worded[0] = MMO_CONTAINER_PARTY;
+    worded[1] = 0x01 | 0x04;
+    worded[2] = 0x34;
+    worded[3] = 0x12;
+    worded[4] = 0x01;
+    memcpy(worded + 5, recA, sizeof recA);
+    CHECK(mmo_game_read_pokemon_container(worded, sizeof worded, &ct, mons, 6) == 0,
+          "the flagged halfword is crossed, not read as a record");
+    CHECK(ct.has_unknown_word && ct.unknown_word == 0x1234,
+          "the halfword is carried verbatim");
+    CHECK(ct.count == 1 && ct.trailing == 0 && mons[0].dex_id == 1,
+          "the record after it still lands");
+
+    /* A delete carries no count and no records: the client drops the container
+     * and stops reading there. */
+    u8 del[2] = { MMO_CONTAINER_PARTY, 0x01 | 0x02 };
+    CHECK(mmo_game_read_pokemon_container(del, sizeof del, &ct, mons, 6) == 0 &&
+          ct.deleted && ct.total == 0,
+          "a delete empties the container and reads nothing after the flags");
+
+    /* The record's own trailing list is sized from a signed byte on the client
+     * side, so 0x80 is a negative array size there — the exception that leaves a
+     * character stuck on the loading screen. A body that would do it is refused
+     * here. The container's record count is a different read (`get() & 255`) and
+     * 128 records are perfectly legal, which is how a PC of 660 arrives at all. */
+    body[2] = 0x01;
+    u8 tailed[3 + sizeof recA];
+    memcpy(tailed, body, sizeof tailed);
+    tailed[sizeof tailed - 1] = 0x80;       /* the record's trailing list length */
+    CHECK(mmo_game_read_pokemon_container(tailed, sizeof tailed, &ct, mons, 6) == -1,
+          "a trailing list length above 127 is refused");
+
+    /* A body that runs out mid-record is a failure, not a short party. */
+    CHECK(mmo_game_read_pokemon_container(body, 40, &ct, mons, 6) == -1,
+          "a truncated container is refused");
+
+    /* 128 records: above what a signed byte holds and well within what the
+     * client's own `new gT0[get() & 255]` sizes. */
+    size_t big_n = 3 + 128 * sizeof recA;
+    u8 *big = malloc(big_n);
+    CHECK(big != NULL, "the 128-record container allocates");
+    if (big) {
+        big[0] = MMO_CONTAINER_PARTY;
+        big[1] = 0x01;
+        big[2] = 128;
+        for (int i = 0; i < 128; i++)
+            memcpy(big + 3 + (size_t)i * sizeof recA, recA, sizeof recA);
+        CHECK(mmo_game_read_pokemon_container(big, big_n, &ct, mons, 6) == 0 &&
+              ct.total == 128 && ct.count == 6 && ct.trailing == 0,
+              "a container of 128 records decodes, storing what fits");
+        free(big);
+    }
+}
+
+/* provenance: spec | test_monster_detail_fields — the derived and previously
+ * unnamed fields of the same server-authored record, named from the 31914
+ * client's own reader and accessors (nature from the seed, the IV word's bit
+ * positions, the PP-Up pairs, the ability slot and its hidden-slot fix-up) */
+static void test_monster_detail_fields(void)
+{
+    printf("the record's detail fields are the ones the game client reads:\n");
+
+    /* The same one-member party the walk above decodes, so the offsets these
+     * assertions land on are the ones that test already pins. */
+    static const u8 recA[] = {
+        0x00, 0xc0, 0x0a, 0x0f, 0xef, 0x29, 0x01, 0x20, 0x00, 0x00, 0x00, 0x90,
+        0x09, 0x52, 0x1a, 0x29, 0x01, 0x20, 0x00, 0x90, 0x09, 0x52, 0x1a, 0x29,
+        0x01, 0x20, 0x01, 0x00, 0x00, 0x01, 0x00, 0xb7, 0xd3, 0x3b, 0x82, 0x00,
+        0x90, 0x09, 0x52, 0x1a, 0x29, 0x01, 0x20, 0x50, 0x00, 0x6c, 0x00, 0x61,
+        0x00, 0x79, 0x00, 0x65, 0x00, 0x72, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x07, 0x18, 0x00, 0x00, 0x00, 0xfb, 0x00, 0x00, 0x00, 0x00, 0x32,
+        0x00, 0x21, 0x00, 0x2d, 0x00, 0x49, 0x00, 0x00, 0x00, 0x16, 0x28, 0x0a,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x05, 0x02,
+        0xff, 0xff, 0xff, 0xff, 0x03, 0x00, 0x96, 0xa7, 0xe5, 0x12, 0x00, 0x00,
+        0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x0d, 0x7f,
+        0x6a, 0x00, 0x00, 0xff, 0xff, 0x00,
+    };
+
+    u8 body[3 + sizeof recA];
+    body[0] = MMO_CONTAINER_PARTY;
+    body[1] = 0x01;
+    body[2] = 0x01;
+    memcpy(body + 3, recA, sizeof recA);
+
+    mmo_pokemon_container ct;
+    mmo_monster m[1];
+    CHECK(mmo_game_read_pokemon_container(body, sizeof body, &ct, m, 1) == 0 &&
+          ct.count == 1, "the record decodes");
+
+    /* The seed's top bit is set, so a nature reduced as a signed value comes out
+     * negative and lands on a different nature entirely. The client reduces the
+     * seed as unsigned. */
+    CHECK(m[0].seed == (s32)0x823bd3b7, "the seed is the record's");
+    CHECK(m[0].nature == 3, "the nature is the seed reduced unsigned, mod 25");
+
+    /* Six 5-bit stats, indexed by the client's own stat order: the same order the
+     * EVs go on the wire in, and the engine's `enum PokemonStat`. */
+    CHECK(m[0].iv_bits == 0x12e5a796, "the IV word is carried whole");
+    CHECK(m[0].iv[0] == 22 && m[0].iv[1] == 28 && m[0].iv[2] == 9 &&
+          m[0].iv[3] == 11 && m[0].iv[4] == 14 && m[0].iv[5] == 9,
+          "the IVs unpack hp/atk/def/speed/spAtk/spDef");
+    CHECK(m[0].ev[3] == 4 && m[0].ev[0] == 0 && m[0].ev[4] == 0,
+          "the EVs are in that same order — this one has four speed");
+
+    CHECK(m[0].friendship == 50, "friendship reads where the summary reads it");
+    CHECK(m[0].form == 0, "the forme is the ordinary one");
+    CHECK(m[0].ability_slot == 0, "the ability slot is the record's");
+    CHECK(m[0].move_pp_up[0] == 0 && m[0].move_pp_up[3] == 0,
+          "no PP Ups on any slot");
+
+    /* Two bits per slot, low slot first. */
+    u8 upped[sizeof body];
+    memcpy(upped, body, sizeof body);
+    upped[3 + 70] = 0x39;                   /* 00 11 10 01 */
+    CHECK(mmo_game_read_pokemon_container(upped, sizeof upped, &ct, m, 1) == 0 &&
+          m[0].move_pp_up[0] == 1 && m[0].move_pp_up[1] == 2 &&
+          m[0].move_pp_up[2] == 3 && m[0].move_pp_up[3] == 0,
+          "PP Ups are two bits per move slot");
+
+    /* A hidden ability slot outside the containers that deal in battle monsters
+     * is only kept when the rarity word says the monster has one — the client
+     * reads it back as slot 0 otherwise, and a party that did not would draw an
+     * ability the engine has no name for. */
+    u8 hidden[sizeof body];
+    memcpy(hidden, body, sizeof body);
+    hidden[3 + 118] = 2;
+    CHECK(mmo_game_read_pokemon_container(hidden, sizeof hidden, &ct, m, 1) == 0 &&
+          m[0].ability_slot == 0,
+          "a hidden slot without the hidden-ability bit reads back as slot 0");
+    hidden[3 + 127] = MMO_RARITY_HIDDEN_ABILITY;
+    CHECK(mmo_game_read_pokemon_container(hidden, sizeof hidden, &ct, m, 1) == 0 &&
+          m[0].ability_slot == MMO_ABILITY_SLOT_HIDDEN &&
+          (m[0].rarity & MMO_RARITY_HIDDEN_ABILITY),
+          "with the bit set the hidden slot stands");
+}
+
+/* provenance: retail | test_pokemon_move_encode — byte-identical to the writer in
+ * the 31914 client's own move packet (a byte pair count, then per pair the
+ * container byte and the slot as a little-endian short, source then destination),
+ * and refusing the batches its caller refuses to send */
+static void test_pokemon_move_encode(void)
+{
+    printf("PokemonMovePacket body (the game client's own pair layout):\n");
+
+    /* A deposit: party slot 2 onto PC slot 517. 517 is 0x0205, so the slot's two
+     * bytes differ and a big-endian write would not match. */
+    static const u8 deposit[7] = { 0x01, 0x01, 0x02, 0x00, 0x00, 0x05, 0x02 };
+    mmo_pokemon_move mv = { MMO_CONTAINER_PARTY, 2, MMO_CONTAINER_PC, 517 };
+    mmo_wbuf b;
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_pokemon_move(&b, &mv, 1) == 0, "one pair encodes");
+    CHECK(b.len == sizeof deposit && memcmp(b.data, deposit, sizeof deposit) == 0,
+          "a deposit matches the pair the game client writes");
+    mmo_wbuf_free(&b);
+
+    /* A batch is the same pair repeated behind one count. */
+    mmo_pokemon_move batch[2] = {
+        { MMO_CONTAINER_PC, 0, MMO_CONTAINER_PARTY, 5 },
+        { MMO_CONTAINER_PARTY, 5, MMO_CONTAINER_PC, 0 },
+    };
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_pokemon_move(&b, batch, 2) == 0, "a two-pair batch encodes");
+    CHECK(b.len == 1 + 2 * 6, "the batch is one count byte and six bytes a pair");
+    CHECK(b.len > 0 && b.data[0] == 2, "the count is the pair count");
+    mmo_wbuf_free(&b);
+
+    /* The batches the game client will not send. */
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_pokemon_move(&b, batch, 0) == -1, "an empty batch is refused");
+    CHECK(mmo_game_write_pokemon_move(&b, batch, MMO_POKEMON_MOVE_MAX + 1) == -1,
+          "a batch past the count byte's own limit is refused");
+    mmo_pokemon_move noop = { MMO_CONTAINER_PC, 3, MMO_CONTAINER_PC, 3 };
+    CHECK(mmo_game_write_pokemon_move(&b, &noop, 1) == -1,
+          "a pair that lands where it started is refused");
+    mmo_pokemon_move negative = { MMO_CONTAINER_PARTY, 0, MMO_CONTAINER_PC, -1 };
+    CHECK(mmo_game_write_pokemon_move(&b, &negative, 1) == -1,
+          "a negative slot is refused");
+    CHECK(b.len == 0, "a refused batch writes nothing");
+    mmo_wbuf_free(&b);
+}
+
+/* provenance: spec | test_move_learn_codec — the move-learn pair laid out to the
+ * 31914 client's own reader and writer: `f/QX.qP1` takes a monster id, a signed
+ * slot byte and a move halfword and nothing else, and `f/com4.d02` writes the
+ * same three back. The slot is the one the chooser's buttons index, and its
+ * cancel button answers -1 */
+static void test_move_learn_codec(void)
+{
+    printf("MoveLearnPrompt/Reply (one move and a signed slot):\n");
+
+    /* Monster 0x1ACEADEF2AC8C000, move 154. The slot is signed: 0xFF is "there
+     * was no room for it", the case that asks the player a question. */
+    static const u8 offer[11] = { 0x00, 0xC0, 0xC8, 0x2A, 0xEF, 0xAD, 0xCE, 0x1A,
+                                  0xFF, 0x9A, 0x00 };
+    mmo_move_learn ml;
+    CHECK(mmo_game_read_move_learn(offer, sizeof offer, &ml) == 0, "an offer decodes");
+    CHECK(ml.monster_id == (s64)0x1ACEADEF2AC8C000LL, "the monster id is a little-endian s64");
+    CHECK(ml.slot == MMO_MOVE_LEARN_NO_SLOT, "0xFF is no slot, not slot 255");
+    CHECK(ml.move_id == 154, "the move id is a little-endian s16");
+
+    /* The same packet with a slot: the server already put the move there. */
+    static const u8 learned[11] = { 0x00, 0xC0, 0xC8, 0x2A, 0xEF, 0xAD, 0xCE, 0x1A,
+                                    0x02, 0x9A, 0x00 };
+    CHECK(mmo_game_read_move_learn(learned, sizeof learned, &ml) == 0, "a learn decodes");
+    CHECK(ml.slot == 2, "a slot byte reads as the slot the move went into");
+
+    CHECK(mmo_game_read_move_learn(offer, sizeof offer - 1, NULL) == -1,
+          "a body one byte short is refused");
+
+    /* The answer is the same three fields back. */
+    mmo_wbuf b;
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_move_learn_reply(&b, (s64)0x1ACEADEF2AC8C000LL, 1, 154) == 0,
+          "an answer encodes");
+    static const u8 reply[11] = { 0x00, 0xC0, 0xC8, 0x2A, 0xEF, 0xAD, 0xCE, 0x1A,
+                                  0x01, 0x9A, 0x00 };
+    CHECK(b.len == sizeof reply && memcmp(b.data, reply, sizeof reply) == 0,
+          "the answer matches the layout the game client writes");
+    mmo_wbuf_free(&b);
+
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_move_learn_reply(&b, 1, MMO_MOVE_LEARN_NO_SLOT, 154) == 0,
+          "keeping the moveset encodes");
+    CHECK(b.len == 11 && b.data[8] == 0xFF, "keeping it writes -1 in the slot byte");
+    mmo_wbuf_free(&b);
+
+    /* The chooser only ever offers the four slots a monster has. */
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_move_learn_reply(&b, 1, MMO_MOVE_SLOTS, 154) == -1,
+          "a slot past the moveset is refused");
+    CHECK(mmo_game_write_move_learn_reply(&b, 1, -2, 154) == -1,
+          "a slot below -1 is refused");
+    CHECK(b.len == 0, "a refused answer writes nothing");
+    mmo_wbuf_free(&b);
+}
+
+/* provenance: spec | test_incubator_decode — the incubator list laid out to the
+ * 31914 client's own reader: `f/DX1.qP1` sizes an array from an unsigned byte and
+ * then, per slot, reads an id at full width and throws it away before keeping a
+ * halfword. That halfword is what its slot widget draws as "{00} uses left" over
+ * a 500-use bar */
+static void test_incubator_decode(void)
+{
+    printf("EggIncubatorSlots (an id it drops and a wear count it keeps):\n");
+
+    static const u8 slots[21] = {
+        0x02,
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xF4, 0x01,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0D, 0x00
+    };
+    mmo_incubators in;
+    CHECK(mmo_game_read_incubators(slots, sizeof slots, &in) == 0,
+          "an incubator list decodes");
+    CHECK(in.total == 2 && in.count == 2, "the byte count is the slot count");
+    CHECK(in.slot[0].id == (s64)0x1122334455667788LL,
+          "the id the game client drops is carried at full width");
+    CHECK(in.slot[0].uses_left == MMO_INCUBATOR_USES_FULL,
+          "a fresh temporary incubator is 500 uses");
+    CHECK(in.slot[1].uses_left == 13, "a worn one is what the server says");
+    CHECK(in.trailing == 0, "the reader crosses the body exactly");
+
+    CHECK(mmo_game_read_incubators(slots, sizeof slots - 1, &in) == -1,
+          "a slot one byte short is refused");
+
+    static const u8 none[1] = { 0x00 };
+    CHECK(mmo_game_read_incubators(none, sizeof none, &in) == 0 && in.count == 0,
+          "an empty list decodes");
+}
+
+/* provenance: spec | test_breeding_codecs — the breeding group laid out to the
+ * 31914 client's own reader and writers: `f/sB1.qP1` walks the forecast field by
+ * field (and stops at the flag byte when the pair cannot be bred), `f/Pz0.d02`
+ * writes the two parents and the gender byte its three buttons send (-1, 0, 1),
+ * and `f/PR0.d02` writes the session byte, the parents with no count in front of
+ * them, that same gender byte and the selected item's key. The field meanings are
+ * that client's own screen: its IV grid, its "Guaranteed inheritance due to {0}"
+ * item line, its four move rows over strings 2533+, and its "Gender Cost" pair */
+static void test_breeding_codecs(void)
+{
+    printf("Breeding forecast and the two requests:\n");
+
+    static const u8 forecast[] = {
+        /* the two parents */
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+        0x01,                                     /* hasPreview */
+        0x19, 0x00,                               /* species 25 */
+        0x00,                                     /* form */
+        0x02,                                     /* two stat entries */
+        0x01, 0xFA, 0x00, 0x01,                   /* guaranteed, item 250, 1 outcome */
+        0x1F, 0x00, 0x00, 0x80, 0x3F, 0xED, 0x09, 0x00, 0x00, /* 31 @ 100%, "High pass" */
+        0x00, 0x00, 0x00, 0x02,                   /* rolled, no item, 2 outcomes */
+        0x05, 0x00, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x00, 0x00, /* 5 @ 50%, no label */
+        0x14, 0x00, 0x00, 0x00, 0x3F, 0xF0, 0x09, 0x00, 0x00, /* 20 @ 50%, "Average" */
+        0x01, 0x03,                               /* one shininess kind */
+        0x02, 0x21, 0x00, 0x2D, 0x00,             /* two move ids … */
+        0x03, 0x00,                               /* … then their two sources */
+        0x01,                                     /* OT: the player, unmarked */
+        0x07, 0x00,                               /* nature 7 */
+        0x01,                                     /* the gender may be chosen */
+        0x88, 0x13, 0x00, 0x00,                   /* 5000 for the first */
+        0x10, 0x27, 0x00, 0x00                    /* 10000 for the second */
+    };
+    mmo_breeding_forecast f;
+    CHECK(mmo_game_read_breeding_forecast(forecast, sizeof forecast, &f) == 0,
+          "a forecast decodes");
+    CHECK(f.trailing == 0, "the reader crosses the body exactly");
+    CHECK(f.parent[0] == (s64)0x0102030405060708LL &&
+          f.parent[1] == (s64)0x1122334455667788LL, "both parents come back");
+    CHECK(f.has_preview && f.species == 25 && f.form == 0, "the egg's species");
+    CHECK(f.stat_count == 2, "one entry per stat, in the record's own stat order");
+    CHECK(f.stat[0].guaranteed && f.stat[0].item_id == 250,
+          "a guaranteed IV names the item that guaranteed it");
+    CHECK(f.stat[0].outcome_count == 1 && f.stat[0].outcome[0].value == 31 &&
+          f.stat[0].outcome[0].chance == 1.0f && f.stat[0].outcome[0].label == 2541,
+          "its one outcome is a value, a float share and a text id");
+    CHECK(!f.stat[1].guaranteed && f.stat[1].item_id == 0 &&
+          f.stat[1].outcome_count == 2 && f.stat[1].outcome[1].value == 20 &&
+          f.stat[1].outcome[1].chance == 0.5f,
+          "a rolled IV lists every outcome it could take");
+    CHECK(f.shininess_count == 1 && f.shininess[0] == 3, "the rarity kinds");
+    CHECK(f.move_count == 2 && f.move_id[0] == 33 && f.move_id[1] == 45,
+          "the move ids come as one run …");
+    CHECK(f.move_source[0] == MMO_BREED_MOVE_EGG &&
+          f.move_source[1] == MMO_BREED_MOVE_LEVEL_UP,
+          "… and their sources as a second, not interleaved");
+    CHECK(f.ot == MMO_BREED_OT_SELF_UNMARKED, "the OT the egg would carry");
+    CHECK(f.nature == 7, "the nature");
+    CHECK(f.gender_selectable && f.gender_cost[0] == 5000 &&
+          f.gender_cost[1] == 10000, "what each gender button would cost");
+
+    /* A pairing the server will not breed stops at the flag byte. */
+    static const u8 refused[17] = {
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+        0x00
+    };
+    CHECK(mmo_game_read_breeding_forecast(refused, sizeof refused, &f) == 0,
+          "a refused pairing decodes");
+    CHECK(!f.has_preview && f.trailing == 0 && f.species == 0,
+          "and carries nothing past the flag");
+
+    CHECK(mmo_game_read_breeding_forecast(forecast, sizeof forecast - 1, &f) == -1,
+          "a forecast one byte short is refused");
+
+    /* The request: two parents and the gender byte, which is signed. */
+    mmo_wbuf b;
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_breeding_assign(&b, 0x0102030405060708LL,
+                                         0x1122334455667788LL,
+                                         MMO_BREED_GENDER_ANY) == 0,
+          "a pairing request encodes");
+    static const u8 assign[17] = {
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+        0xFF
+    };
+    CHECK(b.len == sizeof assign && memcmp(b.data, assign, sizeof assign) == 0,
+          "it matches the layout the game client writes");
+    mmo_wbuf_free(&b);
+
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_breeding_assign(&b, 1, 2, 2) == -1,
+          "a gender past the two buttons is refused");
+    CHECK(b.len == 0, "a refused request writes nothing");
+    mmo_wbuf_free(&b);
+
+    /* The submit: a session byte, both parents with no count in front of them,
+     * the gender and the selected item's key. */
+    static const s64 parents[MMO_BREED_PARENTS] = {
+        0x0102030405060708LL, 0x1122334455667788LL
+    };
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_breeding_submit(&b, 3, parents,
+                                         MMO_BREED_GENDER_SECOND,
+                                         MMO_BREED_NO_ITEM) == 0,
+          "a submit encodes");
+    static const u8 submit[19] = {
+        0x03,
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+        0x01, 0xFF
+    };
+    CHECK(b.len == sizeof submit && memcmp(b.data, submit, sizeof submit) == 0,
+          "the parents ride unprefixed between the session byte and the trailing two");
+    mmo_wbuf_free(&b);
+
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_breeding_submit(&b, 3, parents, -2,
+                                         MMO_BREED_NO_ITEM) == -1,
+          "a gender below the three the buttons send is refused");
+    mmo_wbuf_free(&b);
+}
+
+/* provenance: spec | test_evolution_codecs — the evolution pair laid out to the
+ * 31914 client's own reader and writer: `f/IK1.qP1` reads a monster id at full
+ * width, a species halfword and a byte it compares against 1, and `f/fI1.d02`
+ * writes an id and a byte back. The screen those feed is what names them: the
+ * halfword indexes the species table the animation swaps to, and the byte gates
+ * the cancel button, whose confirm is "Do you wish to cancel the evolution?" */
+static void test_evolution_codecs(void)
+{
+    printf("EvolutionPrompt/Response (a species and whether it can be stopped):\n");
+
+    /* Monster 0x1ACEADEF2AC8C000 evolving into #134, stoppable. */
+    static const u8 prompt[11] = { 0x00, 0xC0, 0xC8, 0x2A, 0xEF, 0xAD, 0xCE, 0x1A,
+                                   0x86, 0x00, 0x01 };
+    mmo_evolution e;
+    CHECK(mmo_game_read_evolution(prompt, sizeof prompt, &e) == 0, "a prompt decodes");
+    CHECK(e.monster_id == (s64)0x1ACEADEF2AC8C000LL, "the monster id is a little-endian s64");
+    CHECK(e.species == 134, "the species is a little-endian s16");
+    CHECK(e.cancelable == 1, "1 is a prompt the player may stop");
+
+    /* The game client tests the byte against 1 rather than for non-zero, so
+     * anything else hides its cancel button. */
+    static const u8 forced[11] = { 0x00, 0xC0, 0xC8, 0x2A, 0xEF, 0xAD, 0xCE, 0x1A,
+                                   0x86, 0x00, 0x00 };
+    CHECK(mmo_game_read_evolution(forced, sizeof forced, &e) == 0, "a forced one decodes");
+    CHECK(e.cancelable == 0, "0 is a prompt the player may not stop");
+    static const u8 odd[11] = { 0x00, 0xC0, 0xC8, 0x2A, 0xEF, 0xAD, 0xCE, 0x1A,
+                                0x86, 0x00, 0x02 };
+    CHECK(mmo_game_read_evolution(odd, sizeof odd, &e) == 0, "a byte that is neither decodes");
+    CHECK(e.cancelable == 0, "only 1 reads as cancelable, the way the game client compares it");
+
+    CHECK(mmo_game_read_evolution(prompt, sizeof prompt - 1, NULL) == -1,
+          "a body one byte short is refused");
+
+    /* The answer carries the monster and whether it went through. */
+    mmo_wbuf b;
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_evolution_reply(&b, (s64)0x1ACEADEF2AC8C000LL, 1) == 0,
+          "an answer encodes");
+    static const u8 accepted[9] = { 0x00, 0xC0, 0xC8, 0x2A, 0xEF, 0xAD, 0xCE, 0x1A,
+                                    0x01 };
+    CHECK(b.len == sizeof accepted && memcmp(b.data, accepted, sizeof accepted) == 0,
+          "the answer matches the layout the game client writes");
+    mmo_wbuf_free(&b);
+
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_evolution_reply(&b, (s64)0x1ACEADEF2AC8C000LL, 0) == 0,
+          "stopping it encodes");
+    CHECK(b.len == 9 && b.data[8] == 0x00, "a stopped evolution writes a zero byte");
+    mmo_wbuf_free(&b);
 }
 
 int game_tests_run(void)
@@ -709,6 +1333,13 @@ int game_tests_run(void)
     test_load_map_decode();
     test_weather_decode();
     test_battle_field_state_decode();
+    test_pokemon_container_decode();
+    test_monster_detail_fields();
+    test_pokemon_move_encode();
+    test_move_learn_codec();
+    test_incubator_decode();
+    test_breeding_codecs();
+    test_evolution_codecs();
 
     if (failures)
         printf("game: %d check(s) FAILED\n", failures);

@@ -34,6 +34,7 @@ static size_t unhex(const char *hex, u8 *out, size_t cap)
 
 /* --- ClientHello: a pinned 19-byte frame ------------------------------- */
 /* random=0, timestamp=1700000000000 ms, framed (len prefix includes itself). */
+/* provenance: transport | CLIENT_HELLO_FRAME — 19 bytes, opcode 0x00 — the shape retail sends */
 static const char *CLIENT_HELLO_FRAME =
     "130000c865db8936a19c2c797a75f8538d82c5";
 
@@ -56,6 +57,7 @@ static void test_client_hello(void)
 }
 
 /* --- ClientReady: opcode 02, u16 len 65, the point --------------------- */
+/* provenance: transport | test_client_ready — opcode 0x02 and the length-prefixed point */
 static void test_client_ready(void)
 {
     printf("client ready:\n");
@@ -95,6 +97,7 @@ static const char *CTR_CIPHERTEXT =
     "b9e5e2ad0b62e1779c625d3306dbf066b70a5c4319e2b3f895ad21077fe91b31"
     "d9e2c21bf90e35e903f974";
 
+/* provenance: provisional | test_derive — the KDF and its seeds, from the server's implementation */
 static void test_derive(void)
 {
     printf("session derive (CLIENT role):\n");
@@ -123,6 +126,7 @@ static void test_derive(void)
 /* --- a real ServerHello, decoded and driven through the handshake ------ */
 /* Captured live from the login server; its signature verifies under the pinned
  * root (confirmed with openssl before freezing). Body only (frame prefix removed). */
+/* provenance: provisional | SERVER_HELLO_BODY — a live ServerHello from our login server */
 static const char *SERVER_HELLO_BODY =
     "014100040c38ac53e0f2f0a801f2303e40975ea1dc2a86527fd4e3593fc80d999"
     "e22e5a60557ae5afedb1d820fef8d2e06ec6db3dd1050b7a77057dee7b9829dd4"
@@ -178,6 +182,27 @@ static void test_handshake_driver(void)
           "ClientReady carries the client ephemeral point");
     CHECK(s.crypto.checksum_size == 16, "session adopted the server's checksum size");
     mmo_wbuf_free(&out);
+
+    /* A checksum size that names no profile has to stop the handshake. The size
+     * is the last byte and sits outside the signed point, so only it changes:
+     * 3 falls between the keyless CRC and the shortest keyed tag, and a session
+     * that carried on would send every frame untagged. */
+    u8 nosize[256];
+    memcpy(nosize, body, blen);
+    nosize[blen - 1] = 3;
+    mmo_session s3;
+    memset(&s3, 0, sizeof s3);
+    unhex(EPH_PRIV, s3.eph_priv, MMO_P256_SCALAR);
+    mmo_p256_derive_pub(s3.eph_priv, s3.eph_pub);
+    s3.phase = MMO_SESS_HELLO_SENT;
+    mmo_wbuf out3;
+    mmo_wbuf_init(&out3);
+    rc = mmo_session_on_server_hello(&s3, nosize, blen, &out3);
+    CHECK(rc == -1 && s3.phase == MMO_SESS_FAILED && out3.len == 0,
+          "a checksum size of 3 is refused, no ClientReady sent");
+    CHECK(strstr(s3.errmsg, "checksum size 3") != NULL,
+          "the failure says which size it refused");
+    mmo_wbuf_free(&out3);
 
     /* A tampered signature must be rejected, not accepted. */
     body[blen - 20] ^= 0xff;         /* flip a byte inside the DER signature */

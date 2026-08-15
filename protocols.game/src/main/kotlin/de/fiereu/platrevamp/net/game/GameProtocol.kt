@@ -38,7 +38,9 @@ object GameProtocol : Protocol() {
     c2s<ChatMessageSendPacket>(0x08u, ChatMessageSendPacketCodec)
     s2c<EntityLeavePacket>(0x08u, EntityLeavePacketCodec)
 
-    bidi<ChatMessagePacket>(0x09u, ChatMessagePacketCodec)
+    // The client sends its container moves here, not chat: chat only ever goes up on 0x08.
+    c2s<PokemonMovePacket>(0x09u, PokemonMovePacketCodec)
+    s2c<ChatMessagePacket>(0x09u, ChatMessagePacketCodec)
 
     c2s<MoveLearnReplyPacket>(0x0Au, MoveLearnReplyPacketCodec)
     s2c<WorldFlagTableResetPacket>(0x0Au, WorldFlagTableResetPacketCodec)
@@ -78,7 +80,7 @@ object GameProtocol : Protocol() {
     s2c<MoveLearnPromptPacket>(0x17u, MoveLearnPromptPacketCodec)
 
     c2s<MonsterStatusConditionPacket>(0x18u, MonsterStatusConditionPacketCodec)
-    s2c<SocialEntryPresencePacket>(0x18u, SocialEntryPresencePacketCodec)
+    s2c<EvolutionPromptPacket>(0x18u, EvolutionPromptPacketCodec)
 
     c2s<MonsterFormActionPacket>(0x19u, MonsterFormActionPacketCodec)
     s2c<SocialEntryRenamePacket>(0x19u, SocialEntryRenamePacketCodec)

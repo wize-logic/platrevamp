@@ -168,6 +168,7 @@ static void test_malformed_frame(void)
     mmo_net_close(&n);
 }
 
+/* provenance: transport | net_tests_run — frame reads over the confirmed envelope */
 int net_tests_run(void)
 {
     failures = 0;

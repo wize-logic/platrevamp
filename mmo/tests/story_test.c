@@ -36,7 +36,10 @@ static const u8 grp12[17] = {
     0x78,0x9c,0x63,0x70,0x60,0xa0,0x04,0x34,0x30,0x30,0x32,0x00,0x00,0x12,0xc5,0x00,0xc2
 };
 
-/* The 67-byte flag blocks those streams decompress to (python zlib.decompress). */
+/* The 67-byte blocks those streams decompress to (python zlib.decompress): a
+ * big-endian U16 length of 64, 64 bytes of flag bits, and a zero count of keyed
+ * flag words. The reader hands back only the middle part. */
+/* provenance: provisional | block0 — built to the server's flag-table shape; retail_test.c decodes a real table */
 static const u8 block0[67] = {
     0x00,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
     0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
@@ -82,12 +85,29 @@ static void test_world_flag_table(void)
                  PLATREVAMP_WORLD_FLAG_BLOCK, lens, PLATREVAMP_WORLD_FLAG_GROUPS, &count);
     CHECK(rc == 0, "the table decodes");
     CHECK(count == 4, "four groups");
-    CHECK(lens[0] == 67 && lens[1] == 67 && lens[2] == 67,
-          "the three streams each inflate to 67 bytes");
+    CHECK(lens[0] == 64 && lens[1] == 64 && lens[2] == 64,
+          "each stream carries a 64-byte bit array");
     CHECK(lens[3] == 0, "the fourth group is empty");
-    CHECK(memcmp(blocks[0], block0, 67) == 0, "group 0 matches the oracle block");
-    CHECK(memcmp(blocks[1], block12, 67) == 0, "group 1 matches the oracle block");
-    CHECK(memcmp(blocks[2], block12, 67) == 0, "group 2 matches the oracle block");
+    CHECK(memcmp(blocks[0], block0 + 2, 64) == 0, "group 0 matches the oracle bits");
+    CHECK(memcmp(blocks[1], block12 + 2, 64) == 0, "group 1 matches the oracle bits");
+    CHECK(memcmp(blocks[2], block12 + 2, 64) == 0, "group 2 matches the oracle bits");
+
+    /* A block whose parts do not add up is refused rather than read at a stale
+     * offset: this stream claims 65 bytes of bit array in a 67-byte block. */
+    /* provenance: spec | short_block — python zlib.compress of a bit-array
+       length one byte past what the block holds */
+    static const u8 short_block[13] = {
+        0x78,0x9c,0x63,0x70,0x64,0xa0,0x14,0x00,0x00,0x11,0x05,0x00,0x42
+    };
+    mmo_wbuf w;
+    mmo_wbuf_init(&w);
+    mmo_put_u8(&w, 1);
+    mmo_put_u16le(&w, (int)sizeof short_block);
+    mmo_put_bytes(&w, short_block, sizeof short_block);
+    CHECK(mmo_game_read_world_flag_reset(w.data, w.len, (u8 *)blocks,
+              PLATREVAMP_WORLD_FLAG_BLOCK, lens, PLATREVAMP_WORLD_FLAG_GROUPS, &count) == -1,
+          "a block whose parts do not cross to its end is refused");
+    mmo_wbuf_free(&w);
 }
 
 static void test_zlib_traps(void)
@@ -152,9 +172,9 @@ static size_t build_local_player_state(u8 *out)
     mmo_put_u16le(&b, 0);         /* pokedexSeen: empty */
     mmo_put_u16le(&b, 0);         /* pokedexCaught: empty */
     mmo_put_u8(&b, 0);            /* badges: empty */
-    mmo_put_u16le(&b, 2);         /* variables: 2 entries */
-    mmo_put_u8(&b, 0x05); mmo_put_s16le(&b, 42);    /* var 0x4005 = 42 */
-    mmo_put_u8(&b, 0x10); mmo_put_s16le(&b, -7);    /* var 0x4010 = -7 */
+    mmo_put_u16le(&b, 2);         /* variables: 2 entries, (key S16LE, value S8) */
+    mmo_put_s16le(&b, 0x05); mmo_put_u8(&b, 42);    /* var 0x4005 = 42 */
+    mmo_put_s16le(&b, 0x10); mmo_put_u8(&b, (u8)-7); /* var 0x4010 = -7 */
     size_t n = b.len;
     memcpy(out, b.data, n);
     mmo_wbuf_free(&b);
@@ -180,15 +200,19 @@ static void test_store_queries(void)
     memset(&s, 0, sizeof s);
     s.region = 0;
 
-    /* Seat the world-flag table from the decoded oracle blocks. */
-    memcpy(s.flag_block[0], block0, 67);
-    s.flag_block_len[0] = 67;
+    /* Seat the world-flag table from the decoded oracle blocks' bit arrays. */
+    memcpy(s.flag_block[0], block0 + 2, 64);
+    s.flag_block_len[0] = 64;
     s.flag_group_count = 1;
-    /* block0 byte 1 is 0x40 -> bit 6 of byte 1 is set: flag bit 14. */
-    CHECK(platrevamp_world_flag_bit(&s, 0, 14) == 1, "world flag bit 14 is set");
-    CHECK(platrevamp_world_flag_bit(&s, 0, 13) == 0, "bit 13 is clear");
-    CHECK(platrevamp_world_flag_bit(&s, 0, 15) == 0, "bit 15 is clear");
-    CHECK(platrevamp_world_flag_bit(&s, 0, 67 * 8) == -1, "a bit past the block traps");
+    /* The bit array's last three bytes are 0x80,0x24,0x05, so the set bits are
+     * 495, 498, 501, 504 and 506 — nothing in the low bits at all. */
+    CHECK(platrevamp_world_flag_bit(&s, 0, 495) == 1, "world flag bit 495 is set");
+    CHECK(platrevamp_world_flag_bit(&s, 0, 498) == 1, "bit 498 is set");
+    CHECK(platrevamp_world_flag_bit(&s, 0, 506) == 1, "bit 506 is set");
+    CHECK(platrevamp_world_flag_bit(&s, 0, 14) == 0,
+          "bit 14 is clear — the old reader read the length prefix as flags");
+    CHECK(platrevamp_world_flag_bit(&s, 0, 496) == 0, "bit 496 is clear");
+    CHECK(platrevamp_world_flag_bit(&s, 0, 64 * 8) == -1, "a bit past the block traps");
     CHECK(platrevamp_world_flag_bit(&s, 3, 0) == -1, "a group past the table traps");
 
     /* Story flags: set two, then query. */

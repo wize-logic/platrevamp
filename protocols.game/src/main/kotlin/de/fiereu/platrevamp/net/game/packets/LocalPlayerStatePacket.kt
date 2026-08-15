@@ -2,9 +2,14 @@ package de.fiereu.platrevamp.net.game.packets
 
 import de.fiereu.bytecodec.*
 
+/**
+ * One story variable. The client keys these in a short-keyed map holding bytes, so the key is the
+ * wide half of the pair and the value the narrow one — not the other way round, which reads the
+ * same three bytes and hands the client the wrong variable.
+ */
 data class PlayerVariableEntry(
-    val key: Byte,
-    val value: Short,
+    val key: Short,
+    val value: Byte,
 )
 
 data class LocalPlayerStatePacket(
@@ -31,8 +36,8 @@ data class LocalPlayerStatePacket(
 private val PlayerVariableEntryCodec: Codec<PlayerVariableEntry> =
     object : PacketCodec<PlayerVariableEntry>() {
       override fun CodecScope<PlayerVariableEntry>.body(): PlayerVariableEntry {
-        val key = field(S8) { it.key }
-        val value = field(S16LE) { it.value }
+        val key = field(S16LE) { it.key }
+        val value = field(S8) { it.value }
         return PlayerVariableEntry(key, value)
       }
     }

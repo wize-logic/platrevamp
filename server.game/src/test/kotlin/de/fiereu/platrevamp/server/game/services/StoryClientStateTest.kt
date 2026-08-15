@@ -16,11 +16,18 @@ class StoryClientStateTest :
         ) shouldBe listOf(StoryFlagUpdatePacket(1, 0x086f, enabled = true))
       }
 
-      test("maps GBA variable ids to their one-byte client keys") {
+      test("maps GBA variable ids to their client keys, key wide and value narrow") {
         StoryClientState.variables(
             regionId = 1,
             vars = mapOf(HoennVars.VAR_LITTLEROOT_INTRO_STATE to 7),
-        ) shouldBe listOf(PlayerVariableEntry(0x92.toByte(), 7))
+        ) shouldBe listOf(PlayerVariableEntry(0x92.toShort(), 7))
+      }
+
+      test("a value too wide for the wire's byte is sent truncated, not dropped") {
+        StoryClientState.variables(
+            regionId = 1,
+            vars = mapOf(HoennVars.VAR_LITTLEROOT_INTRO_STATE to 300),
+        ) shouldBe listOf(PlayerVariableEntry(0x92.toShort(), 300.toByte()))
       }
 
       test("does not leak another region's story state") {

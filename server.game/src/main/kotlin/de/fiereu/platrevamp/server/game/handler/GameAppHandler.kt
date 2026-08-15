@@ -1,6 +1,5 @@
 package de.fiereu.platrevamp.server.game.handler
 
-import de.fiereu.network.PacketEvent
 import de.fiereu.network.Side
 import de.fiereu.network.coroutines.CoroutineProtocolHandler
 import de.fiereu.platrevamp.common.enums.ChatType
@@ -22,6 +21,7 @@ import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.NullPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
 import de.fiereu.platrevamp.net.game.packets.RequestCharactersPacket
 import de.fiereu.platrevamp.net.game.packets.RequestPlayerPacket
@@ -70,6 +70,7 @@ import de.fiereu.platrevamp.server.game.services.InteractionService
 import de.fiereu.platrevamp.server.game.services.LoginService
 import de.fiereu.platrevamp.server.game.services.MovementService
 import de.fiereu.platrevamp.server.game.services.MultiplayerService
+import de.fiereu.platrevamp.server.game.services.PokemonStorageService
 import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.SocialService
@@ -99,6 +100,7 @@ constructor(
     private val battleService: BattleService,
     private val chatCommandService: ChatCommandService,
     private val shopService: ShopService,
+    private val pokemonStorageService: PokemonStorageService,
     private val scriptRunner: ScriptRunner,
     private val sessionRegistry: SessionRegistry,
     private val characterStore: CharacterStore,
@@ -168,10 +170,11 @@ constructor(
     on<BattleRewardSelectPacket> { event -> battleService.onBattlePacket(event) }
     onSuspend<MapLoadedAckPacket> { event -> battleService.onClientReady(event) }
 
+    on<PokemonMovePacket> { event -> pokemonStorageService.onMove(event) }
+
     // The client sends an empty heartbeat packet.
     on<NullPacket> {}
     on<KeepAlivePacket> { event -> event.session.send(event.packet) }
-    onSuspend<ChatMessagePacket> { event -> onChatMessage(event) }
     // What the client sends when the player types. The text rides in target unless the mode
     // carries a message of its own.
     onSuspend<ChatMessageSendPacket> { event ->
@@ -203,26 +206,6 @@ constructor(
             language = Language.EN,
             message = "A player left the game.",
             sender = "",
-        ),
-    )
-  }
-
-  private suspend fun onChatMessage(event: PacketEvent<ChatMessagePacket>) {
-    val state = event.session.attributes[PLAYER_STATE]
-    if (state == null) {
-      log.warn { "Chat message from session without PlayerState" }
-      return
-    }
-    val charId = state.characterId ?: return
-    val msg = event.packet
-    val sender = characterStore.getCharacter(charId)?.info?.name ?: "Unknown"
-    log.info { "Chat [${msg.type}] $sender: ${msg.message}" }
-    multiplayerService.broadcastMessage(
-        ChatMessagePacket(
-            type = msg.type,
-            language = msg.language,
-            message = msg.message,
-            sender = sender,
         ),
     )
   }

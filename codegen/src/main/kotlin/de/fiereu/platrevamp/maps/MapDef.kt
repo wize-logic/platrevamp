@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.maps
 
+import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Tile2D
 import de.fiereu.platrevamp.common.enums.EncounterMethod
 import de.fiereu.platrevamp.common.enums.EncounterType
@@ -34,6 +35,11 @@ class MapDef(
     val bgEvents: List<BgEventDef> = emptyList(),
     /** Decomp label of the script that runs when a player enters this map, or "" if none. */
     val onTransitionScript: String = "",
+    /**
+     * Where entering this map sends the player back to after a white out (the decomp `setrespawn`),
+     * or null when the map sets no respawn.
+     */
+    val healLocation: HealLocation? = null,
     /** Conditional entry scripts: run [MapFrameScript.script] when its var equals its value. */
     val onFrameScripts: List<MapFrameScript> = emptyList(),
     /** Conditional tile scripts checked after the player completes a step. */

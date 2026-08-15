@@ -37,6 +37,7 @@ static size_t unhex(const char *hex, u8 *out, size_t cap)
 /* The server's LoginRequest body: username "test", manualLogin=true, empty
  * hwid, PasswordLogin(sha1Hex("test"), stayLoggedIn=false), language EN,
  * clientRevision=0, installationRevision=0, os=0, empty hardwareInfoCache. */
+/* provenance: provisional | LOGIN_REQ_HEX — the server's body; retail's is longer (see retail_test.c) */
 static const char *LOGIN_REQ_HEX =
     "740065007300740000000100006100390034006100380066006500350063006300"
     "620031003900620061003600310063003400630030003800370033006400330039"
@@ -71,6 +72,7 @@ static void test_login_request_body(void)
     mmo_wbuf_free(&w);
 }
 
+/* provenance: transport | test_framing — the u16-LE self-including frame, confirmed on every retail packet */
 static void test_framing(void)
 {
     printf("framing:\n");
@@ -109,6 +111,7 @@ static void test_framing(void)
     CHECK(fr == MMO_FRAME_BAD, "length < 2 is BAD");
 }
 
+/* provenance: provisional | test_primitive_roundtrip — our encoders read back by our decoders */
 static void test_primitive_roundtrip(void)
 {
     printf("primitive round-trips:\n");

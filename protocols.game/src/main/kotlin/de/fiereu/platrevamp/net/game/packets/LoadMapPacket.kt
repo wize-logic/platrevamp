@@ -12,8 +12,20 @@ import de.fiereu.platrevamp.common.utils.isNdsRegion
 import de.fiereu.platrevamp.net.game.codecs.Tile2DCodec
 
 sealed interface MapData {
-  data class NdsMapData(val lighting: Lighting, val weather: Weather, val mapType: MapType) :
-      MapData
+  /**
+   * A pair of halfwords from the list an NDS map carries ahead of its scene. The client keeps them
+   * in a short-keyed map; what they select is not established, so they are carried as they arrive.
+   */
+  data class NdsUnknownPair(val key: Short, val value: Short)
+
+  data class NdsMapData(
+      val lighting: Lighting,
+      val weather: Weather,
+      val mapType: MapType,
+      /** The halfword ahead of the pair list. Unnamed; the client keeps it and defaults it to -1. */
+      val unknown: Short = 0,
+      val unknownPairs: List<NdsUnknownPair> = emptyList(),
+  ) : MapData
 
   data class GbaConnection(
       val direction: Direction,
@@ -76,6 +88,17 @@ private object GbaConnectionCodec : PacketCodec<MapData.GbaConnection>() {
       )
 }
 
+private object NdsUnknownPairCodec : PacketCodec<MapData.NdsUnknownPair>() {
+  override fun CodecScope<MapData.NdsUnknownPair>.body() =
+      MapData.NdsUnknownPair(
+          key = field(S16LE, MapData.NdsUnknownPair::key),
+          value = field(S16LE, MapData.NdsUnknownPair::value),
+      )
+}
+
+private val NdsUnknownPairListPrefixedU8: Codec<List<MapData.NdsUnknownPair>> =
+    NdsUnknownPairCodec.listPrefixed(U8)
+
 private val GbaConnectionListPrefixedU8: Codec<List<MapData.GbaConnection>> =
     object : Codec<List<MapData.GbaConnection>> {
       override fun read(buf: ReadBuffer): List<MapData.GbaConnection> {
@@ -106,15 +129,16 @@ object LoadMapPacketCodec : PacketCodec<LoadMapPacket>() {
     field(S8) { 0 }
     val mapData: MapData =
         if (isNdsRegion(regionId)) {
-          field(S16LE) { 0 }
-          field(U8) { 0 }
-          val lighting =
-              Lighting.entries[field(U8) { (it.mapData as MapData.NdsMapData).lighting.ordinal }]
-          val weather =
-              Weather.entries[field(U8) { (it.mapData as MapData.NdsMapData).weather.ordinal }]
-          val mapType =
-              MapType.entries[field(U8) { (it.mapData as MapData.NdsMapData).mapType.ordinal }]
-          MapData.NdsMapData(lighting, weather, mapType)
+          val getNds: (LoadMapPacket) -> MapData.NdsMapData = {
+            it.mapData as? MapData.NdsMapData
+                ?: throw MalformedPacketException("expected NdsMapData for region $regionId")
+          }
+          val unknown = field(S16LE) { getNds(it).unknown }
+          val unknownPairs = field(NdsUnknownPairListPrefixedU8) { getNds(it).unknownPairs }
+          val lighting = Lighting.entries[field(U8) { getNds(it).lighting.ordinal }]
+          val weather = Weather.entries[field(U8) { getNds(it).weather.ordinal }]
+          val mapType = MapType.entries[field(U8) { getNds(it).mapType.ordinal }]
+          MapData.NdsMapData(lighting, weather, mapType, unknown, unknownPairs)
         } else {
           val getGba: (LoadMapPacket) -> MapData.GbaMapData = {
             it.mapData as? MapData.GbaMapData

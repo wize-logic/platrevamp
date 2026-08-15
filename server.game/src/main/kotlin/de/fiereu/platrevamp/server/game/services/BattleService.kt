@@ -11,10 +11,12 @@ import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.SocialListEntryAddPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleListEventDetail
 import de.fiereu.platrevamp.net.game.packets.battle.BattleListEventPacket
+import de.fiereu.platrevamp.net.game.packets.battle.moves.MOVE_LEARN_NO_SLOT
 import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnPromptPacket
 import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnReplyPacket
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
@@ -45,8 +47,10 @@ import javax.inject.Singleton
 private val log = KotlinLogging.logger {}
 
 /**
- * A prompt waiting for its answer, kept after the battle ends. A trainer battle can raise one
- * monster past a level more than once, so these are held per monster rather than per player.
+ * The moves one monster has been offered and not yet answered for, kept after the battle ends. Only
+ * the head has been prompted: the client answers one move at a time, so the rest wait their turn. A
+ * trainer battle can raise one monster past a level more than once, so these are held per monster
+ * rather than per player.
  */
 private data class PendingMoveLearn(
     val charId: Long,
@@ -75,6 +79,7 @@ constructor(
     private val moveRegistry: MoveRegistry,
     private val trainers: TrainerRegistry,
     private val items: ItemRegistry,
+    private val blackout: BlackoutService,
 ) {
 
   private val pokeBallItemId: Short by lazy { items.idOf(Items.POKE_BALL).toShort() }
@@ -101,22 +106,47 @@ constructor(
     }
   }
 
-  /** Applies the moveset the player picked after a level up. */
+  /** Drops the move the player picked and puts the offered one in its place. */
   fun onMoveLearnReply(event: PacketEvent<MoveLearnReplyPacket>) {
     val charId = event.session.attributes[PLAYER_STATE]?.characterId ?: return
     val reply = event.packet
     val pending = pendingLearns[reply.entityId] ?: return
     if (pending.charId != charId) return
-    pendingLearns.remove(reply.entityId)
-    val stored =
-        characterStore.getCharacter(charId)?.pokemon?.firstOrNull { it.id == reply.entityId }
-            ?: return
-    val moves = stored.moves.toMutableList()
-    if (!moveLearner.apply(moves, reply.moveIds, pending.offered)) {
-      log.warn { "char=$charId picked an invalid moveset for ${reply.entityId}: ${reply.moveIds}" }
+    // Only the head of the queue has been prompted, so it is the only move the answer may name.
+    val offered = pending.offered.first()
+    if (reply.moveId != offered) {
+      log.warn { "char=$charId answered ${reply.moveId} to an offer of $offered" }
       return
     }
-    if (moves == stored.moves) return
+    val rest = pending.offered.drop(1)
+    if (rest.isEmpty()) pendingLearns.remove(reply.entityId)
+    else pendingLearns[reply.entityId] = pending.copy(offered = rest)
+
+    if (reply.slot >= 0) {
+      learnOffered(charId, event.session, reply.entityId, reply.slot.toInt(), offered)
+    } else {
+      log.info { "char=$charId let ${reply.entityId} keep its moveset instead of $offered" }
+    }
+    // A level up can offer more than one move; the next offer only goes out once this one is done.
+    rest.firstOrNull()?.let {
+      event.session.send(MoveLearnPromptPacket(reply.entityId, MOVE_LEARN_NO_SLOT, it))
+    }
+  }
+
+  private fun learnOffered(
+      charId: Long,
+      session: SessionContext,
+      entityId: Long,
+      slot: Int,
+      moveId: Short,
+  ) {
+    val stored =
+        characterStore.getCharacter(charId)?.pokemon?.firstOrNull { it.id == entityId } ?: return
+    val moves = stored.moves.toMutableList()
+    if (!moveLearner.apply(moves, slot, moveId, moveId)) {
+      log.warn { "char=$charId picked slot $slot of ${moves.size} for $moveId on $entityId" }
+      return
+    }
     characterStore.updatePokemon(charId, stored.copy(moves = moves))
     characterStore.flushCharacterAsync(charId)
     // A battle still running holds its own copy, and the next reward writes that copy back over
@@ -124,13 +154,23 @@ constructor(
     battles
         .byChar(charId)
         ?.party
-        ?.firstOrNull { it.entityId == reply.entityId }
+        ?.firstOrNull { it.entityId == entityId }
         ?.let { live ->
           live.moves.clear()
           live.moves.addAll(moves.map { PokemonMove(it.id, it.pp) })
           live.source = live.source.copy(moves = moves)
         }
-    event.session.send(emitter.moveSlotsDelta(reply.entityId, moves.map { it.id to it.pp }, 0))
+    session.send(emitter.moveSlotsDelta(entityId, moves.map { it.id to it.pp }, 0))
+    // The party is how the client holds a monster's moves outside a battle, and a reply can arrive
+    // after the battle has already sent its own copy, so send the container the change landed in.
+    session.send(
+        PokemonContainerPacket(
+            container = PokemonContainer.PARTY,
+            hasChange = true,
+            delete = false,
+            pokemon = characterStore.getCharacter(charId)?.pokemon.orEmpty(),
+        ),
+    )
   }
 
   /** Throws a ball at the monster. False when the character is not in a battle. */
@@ -462,13 +502,24 @@ constructor(
     val outcome =
         moveLearner.learn(winner.moves, winner.source.dexId, winner.level, reward.newLevel)
     emitter.sendVictoryDelta(battle, winner.entityId, reward)
+    // A move that fitted is announced with the slot it went into; the client writes the "learned"
+    // line from that and asks nothing. Only a full moveset gets a slotless offer to answer.
     for (move in outcome.learned) {
-      emitter.sendNotice(battle, "${winner.species.name} learned ${move.name}!")
+      battle.session.send(
+          MoveLearnPromptPacket(winner.entityId, move.slot.toByte(), move.moveId.toShort()),
+      )
     }
     if (outcome.offered.isNotEmpty()) {
       val offered = outcome.offered.map { it.moveId.toShort() }
-      pendingLearns[winner.entityId] = PendingMoveLearn(battle.charId, winner.entityId, offered)
-      battle.session.send(MoveLearnPromptPacket(winner.entityId, offered))
+      val queued = pendingLearns[winner.entityId]
+      pendingLearns[winner.entityId] =
+          PendingMoveLearn(battle.charId, winner.entityId, queued?.offered.orEmpty() + offered)
+      // An unanswered offer is still on the client's screen; the queue holds the rest until it is.
+      if (queued == null) {
+        battle.session.send(
+            MoveLearnPromptPacket(winner.entityId, MOVE_LEARN_NO_SLOT, offered.first()),
+        )
+      }
     }
     val grown =
         winner.source.copy(
@@ -518,5 +569,10 @@ constructor(
     interestManager.leave(battle.session, battle.key)
     battles.remove(battle.charId)
     battle.completion.complete(result)
+    // A wiped party can neither fight nor walk into a Pokémon Center, so the way back has to start
+    // here rather than wait for the player to do something.
+    if (result == BattleResult.DEFEAT) {
+      battle.session.attributes[PLAYER_STATE]?.let { blackout.blackOut(battle.session, it) }
+    }
   }
 }

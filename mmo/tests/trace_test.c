@@ -222,6 +222,7 @@ static void test_recorded_login_replays(void)
     if (rc != 0) printf("       (%s: %s)\n", path, err);
 }
 
+/* provenance: provisional | trace_tests_run — replays a trace recorded from our login server */
 int trace_tests_run(void)
 {
     failures = 0;

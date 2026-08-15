@@ -28,10 +28,22 @@ data class ParsedMap(
     val bgEvents: List<ParsedBgEvent>,
     // Decomp label of the map's ON_TRANSITION script, or "" when the map has none.
     val onTransitionScript: String,
+    // Where entering this map sends the player back to after a white out (the decomp setrespawn),
+    // or null when the map sets no respawn.
+    val healLocation: ParsedHealLocation?,
     // The map's ON_FRAME table: run the script once its var equals the value, on map entry.
     val onFrameScripts: List<ParsedFrameScript>,
     // Tile triggers from map.json coord_events.
     val coordScripts: List<ParsedCoordScript>,
+)
+
+data class ParsedHealLocation(
+    val healLocationId: String,
+    val region: Int,
+    val bank: Int,
+    val map: Int,
+    val x: Int,
+    val y: Int,
 )
 
 data class ParsedFrameScript(

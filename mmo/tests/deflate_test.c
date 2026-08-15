@@ -116,6 +116,7 @@ static void test_deflate_roundtrip(void)
     CHECK(tight == (size_t)-1, "a too-small output buffer traps loudly");
 }
 
+/* provenance: standard | deflate_tests_run — streams produced by zlib itself */
 int deflate_tests_run(void)
 {
     failures = 0;

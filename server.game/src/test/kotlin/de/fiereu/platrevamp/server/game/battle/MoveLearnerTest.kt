@@ -84,57 +84,46 @@ class MoveLearnerTest :
         known.map { it.id } shouldBe listOf(TACKLE, GROWL)
       }
 
+      test("a move that fitted reports the slot it went into") {
+        val known = slots(TACKLE, 0, 0, 0)
+        val outcome = learner.learn(known, BULBASAUR, 3, 4)
+        outcome.learned.map { it.slot } shouldBe listOf(1)
+      }
+
+      test("a move that has to wait for an answer has no slot") {
+        val known = slots(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
+        learner.learn(known, BULBASAUR, 14, 15).offered.map { it.slot } shouldBe listOf(-1, -1)
+      }
+
       test("an offered move takes the slot the player picked") {
         val known = slots(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
-        learner.apply(
-            known,
-            listOf(POISON_POWDER, GROWL, LEECH_SEED, VINE_WHIP),
-            listOf(POISON_POWDER),
-        ) shouldBe true
+        learner.apply(known, 0, POISON_POWDER, POISON_POWDER) shouldBe true
         known.map { it.id } shouldBe listOf(POISON_POWDER, GROWL, LEECH_SEED, VINE_WHIP)
         known[0].pp shouldBe moves.get(POISON_POWDER.toInt())!!.pp.toByte()
       }
 
-      test("the kept moves hold on to their pp") {
+      test("the moves it did not take hold on to their pp") {
         val known = mutableListOf(PokemonMove(TACKLE, 7), PokemonMove(GROWL, 3))
-        learner.apply(known, listOf(POISON_POWDER, GROWL), listOf(POISON_POWDER)) shouldBe true
+        learner.apply(known, 0, POISON_POWDER, POISON_POWDER) shouldBe true
         known.map { it.id to it.pp } shouldBe listOf(POISON_POWDER to 35.toByte(), GROWL to 3)
       }
 
-      test("declining every offer keeps the moveset") {
+      test("a move that was not the one offered is refused") {
         val known = slots(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
-        learner.apply(
-            known,
-            listOf(TACKLE, GROWL, LEECH_SEED, VINE_WHIP),
-            listOf(POISON_POWDER),
-        ) shouldBe true
+        learner.apply(known, 0, SLEEP_POWDER, POISON_POWDER) shouldBe false
         known.map { it.id } shouldBe listOf(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
       }
 
-      test("a move that was never offered is refused") {
+      test("a move the monster already knows is refused") {
         val known = slots(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
-        learner.apply(
-            known,
-            listOf(SLEEP_POWDER, GROWL, LEECH_SEED, VINE_WHIP),
-            listOf(POISON_POWDER),
-        ) shouldBe false
+        learner.apply(known, 0, GROWL, GROWL) shouldBe false
         known.map { it.id } shouldBe listOf(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
       }
 
-      test("dropping a move without learning one is refused") {
-        val known = slots(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
-        learner.apply(known, listOf(TACKLE, GROWL, LEECH_SEED), listOf(POISON_POWDER)) shouldBe
-            false
-        known.map { it.id } shouldBe listOf(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
-      }
-
-      test("the same move twice is refused") {
-        val known = slots(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
-        learner.apply(
-            known,
-            listOf(POISON_POWDER, POISON_POWDER, LEECH_SEED, VINE_WHIP),
-            listOf(POISON_POWDER),
-        ) shouldBe false
-        known.map { it.id } shouldBe listOf(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
+      test("a slot the moveset does not have is refused") {
+        val known = slots(TACKLE, GROWL)
+        learner.apply(known, 2, POISON_POWDER, POISON_POWDER) shouldBe false
+        learner.apply(known, -1, POISON_POWDER, POISON_POWDER) shouldBe false
+        known.map { it.id } shouldBe listOf(TACKLE, GROWL)
       }
     })

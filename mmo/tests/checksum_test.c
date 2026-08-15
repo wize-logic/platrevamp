@@ -45,9 +45,18 @@ static int tag_eq(const u8 *got, size_t n, const char *hex)
     return wn == n && memcmp(got, want, n) == 0;
 }
 
+/* provenance: standard | test_crc16 — the CRC-16/ARC check value, plus the server's vector */
 static void test_crc16(void)
 {
-    printf("crc-16/arc (server Crc16Checksum vector):\n");
+    printf("crc-16/arc (the algorithm's check value, then the server's vector):\n");
+
+    /* CRC-16/ARC's published check value: the algorithm is named, so the
+     * strongest oracle for it is its own, not a byte the server happened to
+     * emit. */
+    static const u8 check[] = "123456789";
+    CHECK(mmo_crc16(check, sizeof check - 1) == 0xBB3D,
+          "CRC16(\"123456789\") == 0xBB3D, the CRC-16/ARC check value");
+
     static const u8 data[] = { 0x10, 0x20, 0x30, 0x40, 0x50 };
 
     CHECK(mmo_crc16(data, sizeof data) == 0xF0FB, "CRC16(10 20 30 40 50) == 0xF0FB");
@@ -67,6 +76,7 @@ static void test_crc16(void)
     CHECK(unused == 0, "CRC16 does not touch the round counter");
 }
 
+/* provenance: standard | test_hmac_profile — HMAC-SHA256 computed independently */
 static void test_hmac_profile(void)
 {
     printf("hmac-sha256 profile (independent python oracle):\n");

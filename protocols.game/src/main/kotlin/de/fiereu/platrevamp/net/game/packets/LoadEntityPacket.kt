@@ -8,6 +8,8 @@ import de.fiereu.platrevamp.net.game.codecs.SkinSet
 
 data class LoadEntityPacket(
     val entityId: Long,
+    /** Which body the client draws the entity's sprite from: 0 male, 1 female. */
+    val gender: Byte,
     val skin: SkinSet,
     val name: String,
     val regionId: Int,
@@ -27,7 +29,7 @@ data class LoadEntityPacket(
 object LoadEntityPacketCodec : PacketCodec<LoadEntityPacket>() {
   override fun CodecScope<LoadEntityPacket>.body(): LoadEntityPacket {
     val entityId = field(S64LE, LoadEntityPacket::entityId)
-    reserved(byte = 0)
+    val gender = field(S8, LoadEntityPacket::gender)
     val skin = field(DefaultSkinSetCodec, LoadEntityPacket::skin)
     val name = field(Utf16LeNullTerminated, LoadEntityPacket::name)
     val regionId = field(U8, LoadEntityPacket::regionId)
@@ -36,7 +38,13 @@ object LoadEntityPacketCodec : PacketCodec<LoadEntityPacket>() {
     val x = field(S16LE) { it.x.toShort() }.toInt()
     val y = field(S16LE) { it.y.toShort() }.toInt()
     val z = field(U8, LoadEntityPacket::z)
-    val facing = Direction.entries[field(U8) { it.facing.ordinal }]
+    // Only the low two bits of this byte are the heading; 0x08 is a separate flag
+    // the client matches against a tile's own when it binds the entity to a tile.
+    // Nothing here sets that flag, so the byte is masked both ways rather than
+    // widened into a field no caller could fill.
+    val facing = Direction.entries[field(U8) { it.facing.ordinal and 0x03 } and 0x03]
+    // The client reads the first of these bitwise and the second as a small enum;
+    // neither meaning is established, so both stay 0 until one is.
     val transportation = field(U8, LoadEntityPacket::transportation)
     val entityNameplateType = field(U8, LoadEntityPacket::entityNameplateType)
     val flags = field(U8) { if (it.hasFollower) 0x04 else 0 }
@@ -48,12 +56,12 @@ object LoadEntityPacketCodec : PacketCodec<LoadEntityPacket>() {
     val hasFollower = (flags and 0x04) != 0
     val followerDexId: Short = if (hasFollower) field(S16LE, LoadEntityPacket::followerDexId) else 0
     if (flags and 0x08 != 0) field(S8) { 0 }
-    if (flags and 0x10 != 0) {
-      field(S32LE) { 0 }
-      field(Utf16LeNullTerminated) { "" }
-    }
+    // A prefix the client draws in brackets before the name. It is a bare string:
+    // there is no length or id in front of it.
+    if (flags and 0x10 != 0) field(Utf16LeNullTerminated) { "" }
     return LoadEntityPacket(
         entityId = entityId,
+        gender = gender,
         skin = skin,
         name = name,
         regionId = regionId,

@@ -307,6 +307,17 @@ int mmo_session_on_server_hello(mmo_session *s,
         return -1;
     }
 
+    /* A size outside the negotiable profiles cannot be tagged at all, so stop
+     * here rather than opening a stream whose every frame is silently untagged. */
+    if (!mmo_checksum_supported(sh.checksum_size)) {
+        char msg[80];
+        snprintf(msg, sizeof msg,
+                 "ServerHello asks for checksum size %u, which is no profile",
+                 (unsigned)sh.checksum_size);
+        fail(s, msg);
+        return -1;
+    }
+
     u8 secret[MMO_P256_SCALAR];
     if (mmo_p256_ecdh(s->eph_priv, sh.ephemeral_pub, secret) != 0) {
         fail(s, "ECDH with the server ephemeral point failed");

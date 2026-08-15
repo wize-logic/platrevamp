@@ -19,7 +19,10 @@ AR     ?= ar
 # the engine compiles with, so the layout can never silently drift.
 ABI    := -m32 -fno-pie
 STD    := -std=gnu99 -fms-extensions -fno-strict-aliasing -fwrapv -fcommon
-CFLAGS := $(ABI) -O1 -g $(STD) -Wall -Wextra -Wno-unused-parameter -I$(ROOT)/include
+# -MMD -MP emits a .d beside every object listing the headers it read, so editing
+# a header rebuilds what included it. Without this an edited struct leaves stale
+# objects linked against the new one, and the tests report field-by-field garbage.
+CFLAGS := $(ABI) -O1 -g $(STD) -MMD -MP -Wall -Wextra -Wno-unused-parameter -I$(ROOT)/include
 LDFLAGS:= $(ABI) -no-pie
 LDLIBS := -lm
 
@@ -28,8 +31,9 @@ LIBOBJS:= $(patsubst $(ROOT)/src/%.c,$(BUILD)/obj/%.o,$(SRCS))
 OBJS   := $(LIBOBJS) $(BUILD)/obj/main.o
 TESTSRC:= $(wildcard $(ROOT)/tests/*.c)
 TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC))
+DEPS   := $(OBJS:.o=.d) $(TESTOBJ:.o=.d)
 
-.PHONY: all lib status clean test abicheck fused enginecheck
+.PHONY: all lib status clean test abicheck fused enginecheck viewcheck
 .DEFAULT_GOAL := all
 all: $(TARGET)
 
@@ -38,13 +42,19 @@ all: $(TARGET)
 # and the test binary are two front ends over this same archive.
 lib: $(LIB)
 
+-include $(DEPS)
+
 $(BUILD)/obj/%.o: $(ROOT)/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# The suites that read committed capture fixtures locate them from the repo
+# root, so a test binary built anywhere still finds them.
+TESTFLAGS := -DMMO_REPO_ROOT='"$(ROOT)/.."'
+
 $(BUILD)/obj/tests/%.o: $(ROOT)/tests/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) $(TESTFLAGS) -c -o $@ $<
 
 $(LIB): $(LIBOBJS)
 	@mkdir -p $(BUILD)
@@ -82,6 +92,33 @@ test: $(TESTBIN) $(TARGET)
 	@$(TESTBIN)
 	@$(ROOT)/tests/realbin_test.sh $(TARGET) $(TRACE)
 	@$(ROOT)/tests/ci_test.sh $(ROOT)/ci.sh $(ROOT)/../.github/workflows/client.yml
+	@$(ROOT)/tests/provenance_test.sh $(ROOT)
+
+# Frame-channel drift guard. include/view_channel.h is our copy of the layout of
+# the shared page the game publishes frames into, held here so the window can be
+# built without the engine checkout on the include path. viewer/channel_drift.c
+# compiles both copies into one program and compares every constant and every
+# field offset, so a page that moves in the engine tree is reported as drift
+# instead of turning into a viewer that reads each field one slot late.
+#
+# Native, not $(ABI): the viewer is a 64-bit program because the host's SDL2 is
+# one — that ABI split is the reason the two sides meet in a page and not a
+# link. The page itself is all uint32_t and so has the same layout either way,
+# which this check also happens to confirm.
+#
+# SKIPs cleanly when the engine is absent, like enginecheck: the mirror is what
+# lets this repo build a window without that tree, so needing it here would
+# defeat the point. Not part of `test` for the same reason.
+VIEWCHECK := $(BUILD)/viewcheck
+.PHONY: viewcheck
+viewcheck:
+	@if [ ! -f $(ENGINE)/pc/include/pc_view.h ]; then \
+	   echo "viewcheck: SKIP (no engine headers at $(ENGINE))"; \
+	 else \
+	   mkdir -p $(BUILD); \
+	   $(CC) -O1 -Wall -Wextra -I$(ROOT)/include -I$(ENGINE)/pc/include \
+	       -o $(VIEWCHECK) $(ROOT)/viewer/channel_drift.c && $(VIEWCHECK); \
+	 fi
 
 # The fused engine+client binary: the ENGINE's own build, driven from here.
 # MODS_DIR points its mod mechanism at mods/ in this repo, so the client

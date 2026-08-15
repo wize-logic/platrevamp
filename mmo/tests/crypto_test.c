@@ -171,6 +171,7 @@ static void test_aes128ctr(void)
 }
 
 /* Run the crypto suite; returns the number of failed checks. */
+/* provenance: standard | crypto_tests_run — FIPS 180-4, RFC 4231, NIST SP 800-38A */
 int crypto_tests_run(void)
 {
     failures = 0;

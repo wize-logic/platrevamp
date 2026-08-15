@@ -36,8 +36,12 @@ class PresenceServiceTest :
         return presence to store
       }
 
-      suspend fun CharacterStore.session(name: String, mapId: Int = 3): FakeSession {
-        val character = createCharacter(1, name, CharacterGender.MALE, Region.HOENN)
+      suspend fun CharacterStore.session(
+          name: String,
+          mapId: Int = 3,
+          gender: CharacterGender = CharacterGender.MALE,
+      ): FakeSession {
+        val character = createCharacter(1, name, gender, Region.HOENN)
         return FakeSession(characterId = character.info.id, mapId = mapId)
       }
 
@@ -45,6 +49,22 @@ class PresenceServiceTest :
           sent.filterIsInstance<LoadEntityPacket>().map { it.entityId }
 
       fun FakeSession.id(): Long = state().characterId!!
+
+      // The client picks the body it draws a peer from out of the spawn packet, so a
+      // spawn that leaves the field at its default renders every player male.
+      test("a spawn tells observers which body to draw the player with") {
+        val (presence, store) = freshPresence()
+        val a = store.session("A")
+        val b = store.session("B", gender = CharacterGender.FEMALE)
+
+        presence.enter(a)
+        presence.enter(b)
+
+        a.sent.filterIsInstance<LoadEntityPacket>().single().gender shouldBe
+            CharacterGender.FEMALE.wireValue
+        b.sent.filterIsInstance<LoadEntityPacket>().single().gender shouldBe
+            CharacterGender.MALE.wireValue
+      }
 
       test("entering exchanges entity snapshots with co-located observers") {
         val (presence, store) = freshPresence()

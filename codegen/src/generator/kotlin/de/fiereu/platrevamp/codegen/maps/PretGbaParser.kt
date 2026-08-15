@@ -45,6 +45,8 @@ class PretGbaParser(
       val speciesIds: Map<String, Int>,
       val nationalDex: Map<Int, Int>,
       val encounters: EncounterData,
+      // HEAL_LOCATION_* constant to the map and tile it names.
+      val healLocations: Map<String, ParsedHealLocation>,
   )
 
   fun parseAll(): List<ParsedMap> {
@@ -117,7 +119,50 @@ class PretGbaParser(
         speciesIds = readDefineTable(File(rootDir, "include/constants/species.h"), "SPECIES_"),
         nationalDex = NationalDex.read(rootDir),
         encounters = readEncounters(),
+        healLocations = readHealLocations(addresses),
     )
+  }
+
+  // The decomp's heal location table, one entry per HEAL_LOCATION_* constant. FireRed also carries
+  // respawn_map/respawn_npc, which puts the player in front of the nurse rather than on the town
+  // tile; that is not modelled, both regions use the town tile Emerald warps to.
+  private fun readHealLocations(addresses: Map<String, Address>): Map<String, ParsedHealLocation> {
+    val file = File(rootDir, "src/data/heal_locations.json")
+    if (!file.exists()) return emptyMap()
+    return readJson(file)
+        .jsonObject["heal_locations"]
+        ?.jsonArrayOrNull()
+        .orEmpty()
+        .mapNotNull { entry ->
+          val obj = entry.jsonObject
+          val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+          val mapName = obj["map"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+          val addr = addresses[mapName] ?: error("Heal location $id names unknown map $mapName")
+          id to
+              ParsedHealLocation(
+                  healLocationId = id,
+                  region = region.regionId,
+                  bank = wireBank(addr.groupIndex),
+                  map = addr.mapIndex,
+                  x = obj["x"]?.jsonPrimitive?.intOrNull ?: 0,
+                  y = obj["y"]?.jsonPrimitive?.intOrNull ?: 0,
+              )
+        }
+        .toMap()
+  }
+
+  // `setrespawn HEAL_LOCATION_X` in a map's scripts sets where a white out sends the player. It is
+  // read from the whole scripts.inc rather than only the ON_TRANSITION body because FireRed reaches
+  // it through a conditional call. A handful of maps set different respawns down different script
+  // branches (the intro by player gender, the S.S. Tidal by which port it sailed from); those are a
+  // script's decision rather than the map's, so the map carries none and the port owns them.
+  private fun parseHealLocation(mapDirName: String, ctx: Context): ParsedHealLocation? {
+    val file = File(rootDir, "data/maps/$mapDirName/scripts.inc")
+    if (!file.exists()) return null
+    val names =
+        Regex("""setrespawn\s+(\w+)""").findAll(file.readText()).map { it.groupValues[1] }.toSet()
+    val name = names.singleOrNull() ?: return null
+    return ctx.healLocations[name] ?: error("$mapDirName sets an unknown respawn $name")
   }
 
   private fun readEncounters(): EncounterData {
@@ -193,6 +238,7 @@ class PretGbaParser(
         visibleNpcs = parseNpcs(mapJson, mapDirName, ctx),
         bgEvents = parseBgEvents(mapJson),
         onTransitionScript = parseOnTransitionScript(mapDirName),
+        healLocation = parseHealLocation(mapDirName, ctx),
         onFrameScripts = parseOnFrameScripts(mapDirName),
         coordScripts = parseCoordScripts(mapJson),
     )

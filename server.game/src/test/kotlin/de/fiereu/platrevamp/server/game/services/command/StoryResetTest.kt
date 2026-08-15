@@ -28,6 +28,8 @@ import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.storage.NewGameStarts
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
+import de.fiereu.platrevamp.server.game.testsupport.blackoutService
+import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
 import de.fiereu.platrevamp.story.generated.kanto.KantoFlags
@@ -84,6 +86,7 @@ class StoryResetTest :
                     moveRegistry = moves,
                     trainers = TrainerRegistry(),
                     items = items,
+                    blackout = blackoutService(store) { scriptRunner(store, mapManager, interest) },
                 ),
             items = items,
         )

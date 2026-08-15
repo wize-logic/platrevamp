@@ -6,6 +6,7 @@
 @param ParsedMap map
 package ${packageName}
 
+import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Tile2D
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.EncounterMethod
@@ -48,6 +49,7 @@ internal val ${objectName}: MapDef =
         npcs = ${RenderUtil.INSTANCE.npcs(map.getVisibleNpcs())},
         bgEvents = ${RenderUtil.INSTANCE.bgEvents(map.getBgEvents())},
         onTransitionScript = "${map.getOnTransitionScript()}",
+        healLocation = ${RenderUtil.INSTANCE.healLocation(map.getHealLocation())},
         onFrameScripts = ${RenderUtil.INSTANCE.frameScripts(map.getOnFrameScripts())},
         coordScripts = ${RenderUtil.INSTANCE.coordScripts(map.getCoordScripts())},
     )

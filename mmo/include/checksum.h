@@ -29,6 +29,11 @@
 /* The directional session seed doubles as the HMAC key; it is 16 bytes. */
 #define MMO_CHECKSUM_KEY 16
 
+/* Whether `size` names one of the profiles above: 0, 2, or 4 through 32.
+ * Nothing else is a profile — 1, 3 and anything past 32 fall between the
+ * keyless and the keyed tag and there is no way to tag a frame under them. */
+int mmo_checksum_supported(u8 size);
+
 /* CRC-16/ARC (reflected poly 0xA001, init 0x0000, no final XOR) over data[0..n].
  * Returned as the raw 16-bit sum; the wire tag is its two bytes little-endian. */
 u16 mmo_crc16(const u8 *data, size_t n);

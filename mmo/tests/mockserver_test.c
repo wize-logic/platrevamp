@@ -200,6 +200,7 @@ static void test_default_root_rejects_mock(void)
     mmo_wbuf_free(&ready);
 }
 
+/* provenance: provisional | mockserver_tests_run — the double's replies are our server's shapes */
 int mockserver_tests_run(void)
 {
     failures = 0;

@@ -10,6 +10,13 @@ private const val TYPE_MASK = 0x3FF
 private const val COLOR_SHIFT = 10
 private const val COLOR_MASK = 0x3F
 
+// There are twelve slots, so the slot mask's top bit is free to carry a flag:
+// when it is set, every populated slot's word is followed by one more byte, an
+// override the client prefers to the word's own type. Nothing here writes those
+// bytes, but a stream that has them has to be read past or the rest of the
+// packet decodes out of the middle of the skin block.
+private const val PER_SLOT_OVERRIDE = 0x8000
+
 class SkinSet(var regionSelectionIndex: Int = 0, skins: Map<SkinSlot, Skin> = emptyMap()) :
     EnumMap<SkinSlot, Skin>(SkinSlot::class.java) {
 
@@ -49,6 +56,7 @@ class SkinSetCodec(
               require(color <= COLOR_MASK) { "Skin color too large: ${skin.color}" }
               type or (color shl COLOR_SHIFT)
             }
+        if (mask and PER_SLOT_OVERRIDE != 0) field(U8) { 0 }
         val type = (compressed and TYPE_MASK).toUShort()
         val color = ((compressed shr COLOR_SHIFT) and COLOR_MASK).toUByte()
         skins.put(Skin(slot, type, color))

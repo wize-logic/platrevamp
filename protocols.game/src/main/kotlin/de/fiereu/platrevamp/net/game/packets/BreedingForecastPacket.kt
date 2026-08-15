@@ -2,18 +2,47 @@ package de.fiereu.platrevamp.net.game.packets
 
 import de.fiereu.bytecodec.*
 
+/**
+ * One IV the egg might get in a stat, and how likely it is. The game client sorts
+ * these, prints the lowest and highest [value] as the stat's range, and lists each
+ * as "{value}: {chance}%" — or under [label], a string id in its own text table
+ * naming the pass ("High pass", "Low pass", "Average"), when it is above zero.
+ */
 data class BreedingStatContribution(
-    val source: Byte,
-    val weight: Float,
-    val amount: Int,
+    val value: Byte,
+    val chance: Float,
+    val label: Int,
 )
 
+/**
+ * One stat's forecast. Entries come in the stat order hp, atk, def, speed, spAtk,
+ * spDef — the order a monster record's IVs are already in — so the position in the
+ * list is the stat and there is no stat id on the wire. [guaranteed] draws the
+ * value green, and [itemId] is the held item that fixed it ("Guaranteed inheritance
+ * due to {item}"), 0 when nothing did.
+ */
 data class BreedingStatEntry(
     val guaranteed: Boolean,
-    val statId: Short,
+    val itemId: Short,
     val contributions: List<BreedingStatContribution>,
 )
 
+/**
+ * What a pairing would produce, in answer to an [AssignBreedingSlotPacket].
+ *
+ * [moveIds] and [moveSources] are two runs of the same length rather than pairs:
+ * every move id first, then every source. A source is how the move would come to
+ * be known — 0 learned normally, 1 taught early by a parent, 2 known by a parent,
+ * 3 an egg move, 4 from an item a parent holds — which is the order the game
+ * client's own text for them is in.
+ *
+ * [otStatus] is who the egg's original trainer would be: 0 the player, 1 the player
+ * but not for an "own OT" count, 2 someone else, with anything else read as 2.
+ * [genderSelectable] is whether the player may pick the gender at all: when it is
+ * clear the game client hides its three gender buttons and the cost line and drops
+ * any choice already made. [genderCostFirst] and [genderCostSecond] are what those
+ * two buttons charge; leaving the gender open is free.
+ */
 data class BreedingForecastPacket(
     val parentA: Long,
     val parentB: Long,
@@ -22,21 +51,21 @@ data class BreedingForecastPacket(
     val form: Byte,
     val statEntries: List<BreedingStatEntry>,
     val shininessTypes: List<Byte>,
-    val valueIds: List<Short>,
-    val valueSources: List<Byte>,
-    val gender: Byte,
+    val moveIds: List<Short>,
+    val moveSources: List<Byte>,
+    val otStatus: Byte,
     val nature: Short,
-    val shiny: Boolean,
-    val cost: Int,
-    val secondaryCost: Int,
+    val genderSelectable: Boolean,
+    val genderCostFirst: Int,
+    val genderCostSecond: Int,
 )
 
 private object BreedingStatContributionCodec : PacketCodec<BreedingStatContribution>() {
   override fun CodecScope<BreedingStatContribution>.body(): BreedingStatContribution {
-    val source = field(S8, BreedingStatContribution::source)
-    val weight = field(F32LE, BreedingStatContribution::weight)
-    val amount = field(S32LE, BreedingStatContribution::amount)
-    return BreedingStatContribution(source, weight, amount)
+    val value = field(S8, BreedingStatContribution::value)
+    val chance = field(F32LE, BreedingStatContribution::chance)
+    val label = field(S32LE, BreedingStatContribution::label)
+    return BreedingStatContribution(value, chance, label)
   }
 }
 
@@ -56,10 +85,10 @@ private val BreedingStatContributionListPrefixedU8: Codec<List<BreedingStatContr
 private object BreedingStatEntryCodec : PacketCodec<BreedingStatEntry>() {
   override fun CodecScope<BreedingStatEntry>.body(): BreedingStatEntry {
     val guaranteed = field(Bool, BreedingStatEntry::guaranteed)
-    val statId = field(S16LE, BreedingStatEntry::statId)
+    val itemId = field(S16LE, BreedingStatEntry::itemId)
     val contributions =
         field(BreedingStatContributionListPrefixedU8, BreedingStatEntry::contributions)
-    return BreedingStatEntry(guaranteed, statId, contributions)
+    return BreedingStatEntry(guaranteed, itemId, contributions)
   }
 }
 
@@ -92,14 +121,14 @@ object BreedingForecastPacketCodec : PacketCodec<BreedingForecastPacket>() {
     val statEntries = List(statCount) { i -> field(BreedingStatEntryCodec) { it.statEntries[i] } }
     val shininessCount = field(U8) { it.shininessTypes.size }
     val shininessTypes = List(shininessCount) { i -> field(S8) { it.shininessTypes[i] } }
-    val valueCount = field(U8) { it.valueIds.size }
-    val valueIds = List(valueCount) { i -> field(S16LE) { it.valueIds[i] } }
-    val valueSources = List(valueCount) { i -> field(S8) { it.valueSources[i] } }
-    val gender = field(S8, BreedingForecastPacket::gender)
+    val moveCount = field(U8) { it.moveIds.size }
+    val moveIds = List(moveCount) { i -> field(S16LE) { it.moveIds[i] } }
+    val moveSources = List(moveCount) { i -> field(S8) { it.moveSources[i] } }
+    val otStatus = field(S8, BreedingForecastPacket::otStatus)
     val nature = field(S16LE, BreedingForecastPacket::nature)
-    val shiny = field(Bool, BreedingForecastPacket::shiny)
-    val cost = field(S32LE, BreedingForecastPacket::cost)
-    val secondaryCost = field(S32LE, BreedingForecastPacket::secondaryCost)
+    val genderSelectable = field(Bool, BreedingForecastPacket::genderSelectable)
+    val genderCostFirst = field(S32LE, BreedingForecastPacket::genderCostFirst)
+    val genderCostSecond = field(S32LE, BreedingForecastPacket::genderCostSecond)
     return BreedingForecastPacket(
         parentA,
         parentB,
@@ -108,13 +137,13 @@ object BreedingForecastPacketCodec : PacketCodec<BreedingForecastPacket>() {
         form,
         statEntries,
         shininessTypes,
-        valueIds,
-        valueSources,
-        gender,
+        moveIds,
+        moveSources,
+        otStatus,
         nature,
-        shiny,
-        cost,
-        secondaryCost,
+        genderSelectable,
+        genderCostFirst,
+        genderCostSecond,
     )
   }
 }
