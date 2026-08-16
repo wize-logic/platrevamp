@@ -21,6 +21,9 @@ import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapFrameScript
 import de.fiereu.platrevamp.maps.NpcDef
 import de.fiereu.platrevamp.maps.WarpTile
+import de.fiereu.platrevamp.maps.EncounterVariant
+import de.fiereu.platrevamp.maps.WildEncounterForms
+import de.fiereu.platrevamp.maps.WildEncounterOverride
 import de.fiereu.platrevamp.maps.WildEncounterSlot
 import de.fiereu.platrevamp.maps.WildEncounterTable
 import de.fiereu.platrevamp.net.game.packets.MapData
@@ -40,6 +43,7 @@ internal val ${objectName}: MapDef =
         blockData = "${map.getBlockData()}",
         behaviorData = "${map.getBehaviorData()}",
         wildEncounters = ${RenderUtil.INSTANCE.encounters(map.getEncounters())},
+        wildEncounterForms = ${RenderUtil.INSTANCE.encounterForms(map.getEncounterForms())},
         lighting = ${map.getLighting()},
         weather = ${map.getWeather()},
         mapType = ${map.getMapType()},
@@ -52,4 +56,7 @@ internal val ${objectName}: MapDef =
         healLocation = ${RenderUtil.INSTANCE.healLocation(map.getHealLocation())},
         onFrameScripts = ${RenderUtil.INSTANCE.frameScripts(map.getOnFrameScripts())},
         coordScripts = ${RenderUtil.INSTANCE.coordScripts(map.getCoordScripts())},
+@if(!map.getTerrainRef().isEmpty())
+        terrain = ${map.getTerrainRef()},
+@endif
     )

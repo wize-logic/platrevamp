@@ -17,7 +17,7 @@ object RenderUtil {
           " eggGroup1 = ${s.eggGroup1}, eggGroup2 = ${s.eggGroup2}," +
           " ability1 = ${s.ability1}, ability2 = ${s.ability2}," +
           " safariZoneFleeRate = ${s.safariZoneFleeRate}, bodyColor = ${s.bodyColor}," +
-          " noFlip = ${s.noFlip})"
+          " flipSprite = ${s.flipSprite})"
 
   private fun escapeString(s: String): String =
       "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

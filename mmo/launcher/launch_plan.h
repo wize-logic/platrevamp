@@ -37,6 +37,16 @@ enum { MMO_LAYOUT_SMART = 0, MMO_LAYOUT_STACKED, MMO_LAYOUT_WIDE, MMO_LAYOUT_N }
 enum { MMO_FILTER_NEAREST = 0, MMO_FILTER_LINEAR, MMO_FILTER_SCALE2X, MMO_FILTER_N };
 enum { MMO_FIT_ASPECT = 0, MMO_FIT_INTEGER, MMO_FIT_STRETCH, MMO_FIT_N };
 
+/*
+ * What a pad button means, which on a DS was the only rebinding there was and
+ * here is the one control setting the game itself used to keep. It is stored
+ * beside the key map rather than in the save so that there is a single place a
+ * player changes the controls; the game's own options row reports it and no
+ * longer writes it. Only the gamepad still needs it — a keyboard rebinds.
+ */
+enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
+       MMO_BUTTON_N };
+
 #define MMO_LAUNCH_SCALE_MAX 8
 #define MMO_LAUNCH_RS_MAX    4
 
@@ -51,15 +61,23 @@ typedef struct {
     char server[MMO_LAUNCH_TEXT];       /* HOST or HOST:PORT of the login server */
     char user[MMO_LAUNCH_NAME];
     char pass[MMO_LAUNCH_NAME];
+    char character[MMO_LAUNCH_NAME];    /* which character to join as; empty = first */
     char rom[MMO_LAUNCH_PATH];
     char save[MMO_LAUNCH_PATH];
     char bind[MMO_LAUNCH_BIND];         /* --bind PAD=KEY[,...], passed through */
     char audio_device[MMO_LAUNCH_TEXT];
+    /* Where the signed inventory lives and which key signs it. Both empty is
+     * an install nobody publishes updates for, which is what a build tree is,
+     * and the check is skipped. One set without the other is refused: a feed
+     * read without a key is a feed nobody vouched for. */
+    char feed[MMO_LAUNCH_PATH];         /* directory holding the four feed files */
+    char feed_key[MMO_LAUNCH_PATH];     /* PEM public key the feeds are signed by */
     int  scale;                         /* 1..MMO_LAUNCH_SCALE_MAX */
     int  render_scale;                  /* 1..MMO_LAUNCH_RS_MAX */
     int  layout;
     int  filter;
     int  fit;
+    int  button_mode;
     int  fullscreen;
     int  audio;                         /* 0 emits --no-audio */
     int  world;                         /* boot straight into the connected map */
@@ -69,6 +87,7 @@ typedef struct {
 const char *mmo_launch_layout_name(int layout);
 const char *mmo_launch_filter_name(int filter);
 const char *mmo_launch_fit_name(int fit);
+const char *mmo_launch_button_mode_name(int mode);
 
 /* Everything unset, the window's own defaults for the rest. */
 void mmo_launch_defaults(mmo_launch_settings *s);

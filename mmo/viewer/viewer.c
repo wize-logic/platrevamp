@@ -18,6 +18,9 @@
  * rather than after, and it says what is wrong ON SCREEN, where a player is
  * looking, instead of on a stderr nobody sees.
  *
+ * origin: engine | viewer_size_to_frame — the seqlock read, the audio cushion,
+ * the layouts and the scalers from pc/sdl/pcview.c; see ORIGINS.md
+ *
  * Presentation, sound and the guard live here; what the player does with a
  * keyboard, a mouse or a gamepad lives in view_input.c, and typed characters
  * travel on a page of their own (text_channel.h says why).

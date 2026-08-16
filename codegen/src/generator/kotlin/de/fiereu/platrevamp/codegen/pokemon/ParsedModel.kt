@@ -31,5 +31,5 @@ data class ParsedSpecies(
     val ability2: String,
     val safariZoneFleeRate: Int,
     val bodyColor: String,
-    val noFlip: Boolean,
+    val flipSprite: Boolean,
 )

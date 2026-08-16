@@ -1,154 +1,145 @@
 #!/usr/bin/env python3
-"""Generate the server-item -> engine-item translation table.
+"""Generate the table of item ids the server and the engine both have.
 
-The MonMMO server sends items as wire ids of the form ``region*1000 + index``,
-always in the region-5 (Gen-3) block, where ``index`` is the item's position in
-the FireRed item table (``pokefirered/src/data/items.json`` -- position 0 is
-ITEM_NONE, position 1 is ITEM_MASTER_BALL, so the array index equals the
-FireRed ``ITEM_`` constant value). The pokeplatinum engine numbers the same
-items differently (FireRed POTION=13 vs platinum POTION=17).
+The server sends an item as a wire id ``region*1000 + index``, always in the
+region-5 block. ``index`` is the position of the item's name in the Gen-5 name
+table the server's own item catalogue is built from
+(``decomp/pokeblack/item_names.json``; ItemDataParser reads exactly that file and
+mints ``5000 + index``). The pokeplatinum engine numbers items the same way:
+name position 17 is Potion on both sides, 13 is a Dusk Ball on both sides. So the
+translation is the identity, and the only real question is which ids exist in
+both worlds.
 
-The only correspondence we can assert without guessing is an exact ``ITEM_``
-constant-name match between the two independent decompilations: if both projects
-named an id ``ITEM_POTION``, it is the same real-world item. That is the oracle.
-FireRed ids with no exact platinum name-match -- Gen-3-only key items that have
-no platinum item at all (OAKS_PARCEL, RED_ORB, ...), unused hex placeholders,
-and items whose constant is spelled differently across the two trees
-(PARALYZE_HEAL vs PARLYZ_HEAL) -- are intentionally left out of the table so the
-runtime traps on them rather than shipping a guess.
+That is what this emits. An id is shared when the engine has a real item there
+(``generated/items.txt`` names the constant and ``res/items/data/<name>.json``
+holds its data -- the ``ITEM_UNUSED_nnn`` block has no data file) and the server
+has a real item there (its name is not one of the placeholders ItemDataParser
+drops). Anything else -- an engine-only HM slot the Gen-5 table blanked out, a
+Gen-5 item past the last one the engine draws -- is left out so the runtime traps
+on it rather than rendering an unrelated item.
 
-TMs and HMs are a trap inside that oracle: they are named by *slot number*, not
-by the move they teach, and the slot->move assignment drifted between the
-generations. TM01..TM50 teach the same move in both trees, but Gen-4 renumbered
-the HMs (Gen-3 HM05 Flash became Gen-4 HM05 Defog; HM08 Dive became Rock Climb).
-So a bare name-match on ``HM05`` would map the wrong move. For any TM/HM item we
-therefore cross-check the move each side actually teaches (from both trees'
-``sTMHMMoves`` tables) and keep the pair only when the moves agree.
+The two name tables are compared as they are matched up, and a row whose two
+names differ is emitted with both spellings in its comment. Those are content
+divergences at a shared id, not numbering ones: the twelve mail slots hold
+different mail in Gen 5 than in Gen 4. The engine draws its own.
 
 Run from the repo root; commit the emitted header. The build never runs this --
 it consumes the committed output.
 
   python3 mmo/tools/gen_idmap_items.py \
-      [firered_items_json] [platinum_items_h] [out_header]
+      [engine_items_txt] [engine_item_data_dir] [server_item_names_json] [out]
 """
 import json
 import os
 import re
 import sys
+import unicodedata
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENGINE = os.environ.get(
     "ENGINE_DIR", os.path.expanduser("~/decomp/pokeplatinum")
 )
 
-FIRERED = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-    REPO, "decomp/pokefirered/src/data/items.json"
-)
-PLATINUM = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
-    ENGINE, "build/rom/generated/items.h"
-)
-OUT = sys.argv[3] if len(sys.argv) > 3 else os.path.join(
-    REPO, "mmo/src/idmap_items.gen.h"
-)
 
-FIRERED_TMHM = os.path.join(REPO, "decomp/pokefirered/src/data/party_menu.h")
-PLATINUM_TMHM = os.path.join(ENGINE, "build/rom/res/items/item_tm_move_map.h")
+def arg(n, default):
+    return sys.argv[n] if len(sys.argv) > n else default
 
 
-def firered_index_to_name(path):
-    """FireRed item id (array position) -> ITEM_ constant suffix."""
-    data = json.load(open(path))["items"]
+ITEMS_TXT = arg(1, os.path.join(ENGINE, "generated/items.txt"))
+ITEM_DATA = arg(2, os.path.join(ENGINE, "res/items/data"))
+SERVER_NAMES = arg(3, os.path.join(REPO, "decomp/pokeblack/item_names.json"))
+OUT = arg(4, os.path.join(REPO, "mmo/src/idmap_items.gen.h"))
+
+# The names ItemDataParser refuses to register, so the server can never send one.
+PLACEHOLDER_NAMES = {"None", "?????", "???", "-", "?", ""}
+
+
+def engine_items(items_txt, data_dir):
+    """Engine item id -> display name, for the ids that have item data."""
     out = {}
-    for i, entry in enumerate(data):
-        name = entry.get("itemId", "")
-        if name.startswith("ITEM_"):
-            out[i] = name[len("ITEM_"):]
+    with open(items_txt) as f:
+        constants = [line.strip() for line in f if line.strip()]
+    for item_id, constant in enumerate(constants):
+        if item_id == 0 or not constant.startswith("ITEM_"):
+            continue
+        path = os.path.join(data_dir, constant[len("ITEM_"):].lower() + ".json")
+        if not os.path.exists(path):
+            continue  # ITEM_UNUSED_nnn and friends: an id with no item behind it
+        with open(path) as f:
+            out[item_id] = json.load(f)["name"]
     return out
 
 
-def platinum_name_to_id(path):
-    """ITEM_ constant suffix -> platinum item id (from the #define block)."""
-    out = {}
-    for line in open(path):
-        m = re.match(r"#define\s+ITEM_([A-Z0-9_]+)\s+(\d+)\b", line)
-        if m:
-            out.setdefault(m.group(1), int(m.group(2)))
-    return out
+def server_items(names_json):
+    """Server item index -> display name, for the indices it registers."""
+    with open(names_json) as f:
+        names = json.load(f)
+    return {
+        i: name
+        for i, name in enumerate(names)
+        if i != 0 and name.strip() not in PLACEHOLDER_NAMES
+    }
 
 
-def tmhm_moves(path):
-    """The [all TMs][all HMs] move list from a tree's sTMHMMoves table."""
-    txt = open(path).read()
-    m = re.search(r"sTMHMMoves\[[^\]]*\]\s*=\s*\{(.*?)\};", txt, re.S)
-    return re.findall(r"MOVE_[A-Z0-9_]+", m.group(1)) if m else []
+def comparable(name):
+    """Fold the two trees' spellings far enough to compare them."""
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", name).lower())
 
 
-def tmhm_slot(name, n_tms):
-    """Slot of ITEM_TMnn / ITEM_HMnn in a [TMs then HMs] move table, or None."""
-    m = re.match(r"^(TM|HM)0*(\d+)$", name)
-    if not m:
-        return None
-    num = int(m.group(2))
-    return (num - 1) if m.group(1) == "TM" else (n_tms + num - 1)
+def ascii_only(name):
+    """The emitted header is a C source file, so keep its comments to ASCII."""
+    folded = unicodedata.normalize("NFKD", name)
+    return "".join(c for c in folded if ord(c) < 128)
 
 
 def main():
-    fr = firered_index_to_name(FIRERED)
-    plat = platinum_name_to_id(PLATINUM)
-
-    fr_moves = tmhm_moves(FIRERED_TMHM)
-    plat_moves = tmhm_moves(PLATINUM_TMHM)
-    fr_ntm = sum(1 for n in fr.values() if re.match(r"^TM\d+$", n))
-    plat_ntm = sum(1 for n in plat if re.match(r"^TM\d+$", n))
-
-    pairs = []          # (firered_index, platinum_id, name)
-    skipped_tmhm = []
-    for idx in sorted(fr):
-        if idx == 0:
-            continue    # ITEM_NONE
-        name = fr[idx]
-        if name not in plat:
-            continue
-        fs = tmhm_slot(name, fr_ntm)
-        if fs is not None:
-            # A TM/HM: keep only if both trees teach the same move at that slot.
-            ps = tmhm_slot(name, plat_ntm)
-            fm = fr_moves[fs] if fs < len(fr_moves) else None
-            pm = plat_moves[ps] if ps is not None and ps < len(plat_moves) else None
-            if fm is None or fm != pm:
-                skipped_tmhm.append((name, fm, pm))
-                continue
-        pairs.append((idx, plat[name], name))
+    engine = engine_items(ITEMS_TXT, ITEM_DATA)
+    server = server_items(SERVER_NAMES)
+    shared = sorted(set(engine) & set(server))
+    divergent = [i for i in shared if comparable(engine[i]) != comparable(server[i])]
 
     lines = [
         "/* idmap_items.gen.h -- GENERATED by tools/gen_idmap_items.py; DO NOT EDIT.",
         " *",
-        " * Server region-5 item wire ids (FireRed item index, from",
-        " * pokefirered/src/data/items.json) matched by exact ITEM_ constant name to",
-        " * the pokeplatinum engine (build/rom/generated/items.h). Each row is",
-        " * (gba_index, ds_id): a FireRed item id whose name is spelled identically in",
-        " * both decompilations. FireRed ids absent here (Gen-3-only key items with no",
-        " * platinum equivalent, unused placeholders, divergent constant spellings)",
-        " * have no verified mapping and MUST trap -- see idmap.c. */",
+        " * The item ids the MonMMO server and the pokeplatinum engine both have.",
+        " * Both number items by position in the same Gen-5 order (the server mints",
+        " * 5000 + the index of decomp/pokeblack/item_names.json, the engine numbers by",
+        " * generated/items.txt), so an id needs no translation -- only this check that",
+        " * the item is in both worlds. Ids absent here are an engine slot the Gen-5",
+        " * table blanked out, an engine id with no item data, or a Gen-5 item past the",
+        " * last one the engine draws; all of them MUST trap -- see idmap.c.",
+        " *",
+        " * %d of %d shared ids carry the same name in both trees. The %d that do not"
+        % (len(shared) - len(divergent), len(shared), len(divergent)),
+        " * are marked below: a shared id holding different content, not a renumbering,",
+        " * so the engine draws its own. */",
         "",
-        "static const struct { u16 gba; u16 ds; } MMO_ITEM_MAP[] = {",
+        "static const u16 MMO_ITEM_SHARED[] = {",
     ]
-    for idx, dsid, name in pairs:
-        lines.append("    { %4d, %4d }, /* %s */" % (idx, dsid, name))
+    for item_id in shared:
+        if item_id in divergent:
+            comment = "engine %s / server %s" % (
+                ascii_only(engine[item_id]),
+                ascii_only(server[item_id]),
+            )
+        else:
+            comment = ascii_only(engine[item_id])
+        lines.append("    %4d, /* %s */" % (item_id, comment))
     lines.append("};")
     lines.append("")
-    lines.append("#define MMO_ITEM_MAP_COUNT %d" % len(pairs))
+    lines.append("#define MMO_ITEM_SHARED_COUNT %d" % len(shared))
     lines.append("")
 
-    open(OUT, "w").write("\n".join(lines))
+    with open(OUT, "w") as f:
+        f.write("\n".join(lines))
     sys.stderr.write(
-        "wrote %s: %d verified item pairs (of %d firered items)\n"
-        % (OUT, len(pairs), len(fr) - 1)
+        "wrote %s: %d shared ids (engine has %d, server has %d), %d name divergences\n"
+        % (OUT, len(shared), len(engine), len(server), len(divergent))
     )
-    for name, fm, pm in skipped_tmhm:
+    for item_id in divergent:
         sys.stderr.write(
-            "  skipped %s: firered %s vs platinum %s (slot move mismatch)\n"
-            % (name, fm, pm)
+            "  %4d: engine %r vs server %r\n"
+            % (item_id, engine[item_id], server[item_id])
         )
 
 

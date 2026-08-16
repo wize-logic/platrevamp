@@ -1,0 +1,94 @@
+#!/bin/sh
+# idmap_gen_test.sh — the committed shared-item table against the two item
+# tables it is derived from.
+#
+# src/idmap_items.gen.h is the set of item ids the MonMMO server and the engine
+# both have. It is committed rather than generated at build time because
+# libplatrevamp.a builds and is tested with no engine checkout at all, and a
+# committed generated file is only trustworthy if something re-derives it.
+#
+# This is that something, and it exists because the table this replaced was
+# built on a premise nobody had checked: that a server item id was a FireRed
+# index. It is not — the server mints 5000 + the index of the same Gen-5 name
+# table the engine numbers items by, so a running server answers Potion as 5017
+# where the old table read 5017 as an Awakening. Both halves round-tripped their
+# own numbering happily, and the client's own test asserted the wrong answer.
+#
+# SKIPs when there is no engine checkout, like charmap.
+#
+# Usage: idmap_gen_test.sh <mmo-root> <engine-dir>
+set -eu
+
+ROOT=${1:?usage: idmap_gen_test.sh <mmo-root> <engine-dir>}
+ENGINE=${2:?usage: idmap_gen_test.sh <mmo-root> <engine-dir>}
+
+ITEMS_TXT="$ENGINE/generated/items.txt"
+ITEM_DATA="$ENGINE/res/items/data"
+SERVER_NAMES="$ROOT/../decomp/pokeblack/item_names.json"
+TABLE="$ROOT/src/idmap_items.gen.h"
+
+if [ ! -f "$ITEMS_TXT" ] || [ ! -d "$ITEM_DATA" ]; then
+    echo "idmap-gen: SKIP (no engine item data at $ITEM_DATA)"
+    exit 0
+fi
+if [ ! -f "$SERVER_NAMES" ]; then
+    echo "idmap-gen: SKIP (no server item names at $SERVER_NAMES)"
+    exit 0
+fi
+
+fail=0
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+echo "the shared item table is what the two item tables say it is:"
+
+python3 "$ROOT/tools/gen_idmap_items.py" \
+    "$ITEMS_TXT" "$ITEM_DATA" "$SERVER_NAMES" "$tmp/regen.h" 2> "$tmp/gen.log"
+
+if diff -u "$TABLE" "$tmp/regen.h" > "$tmp/diff.txt" 2>&1; then
+    rows=$(grep -c '^    ' "$TABLE")
+    echo "  ok   all $rows ids re-derive from the engine's and the server's own tables"
+else
+    echo "  FAIL the table and the two item tables have drifted apart"
+    head -30 "$tmp/diff.txt"
+    echo "       regenerate: python3 mmo/tools/gen_idmap_items.py"
+    fail=1
+fi
+
+# The ids the two worlds are known to disagree about, each for its own reason.
+# Naming them here means a regeneration that quietly starts translating one — or
+# stops translating an ordinary item — fails rather than passes with a different
+# row count.
+for id in 17 13 137 467; do
+    if grep -q "^ *$id, /\*" "$TABLE"; then
+        echo "  ok   item $id is shared, as the server's own catalogue has it"
+    else
+        echo "  FAIL item $id is shared, as the server's own catalogue has it"
+        fail=1
+    fi
+done
+for id in 113 426 427; do
+    if grep -q "^ *$id, /\*" "$TABLE"; then
+        echo "  FAIL item $id is in only one of the two worlds and must not be shared"
+        fail=1
+    else
+        echo "  ok   item $id is in only one of the two worlds and is not shared"
+    fi
+done
+
+# The twelve mail slots hold different mail in the two worlds. They are shared
+# ids all the same, and the generator has to keep saying so out loud.
+divergent=$(grep -c '/\* engine .* / server .* \*/' "$TABLE" || true)
+if [ "$divergent" -eq 12 ]; then
+    echo "  ok   the 12 slots the two worlds fill differently are marked as such"
+else
+    echo "  FAIL 12 slots should be marked as filled differently, found $divergent"
+    fail=1
+fi
+
+if [ "$fail" -eq 0 ]; then
+    echo "idmap-gen: all checks passed"
+else
+    echo "idmap-gen: FAILED"
+fi
+exit $fail

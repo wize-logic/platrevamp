@@ -15,4 +15,7 @@ open class RegionConstants(
 )
 
 val REGIONS: Map<String, RegionConstants> =
-    listOf(HoennConstants, KantoConstants).associateBy { it.name }
+    listOf(HoennConstants, KantoConstants, SinnohConstants).associateBy { it.name }
+
+/** The regions whose maps come out of a DS decomp rather than the pret GBA layout. */
+val NDS_REGIONS: Set<String> = setOf(SinnohConstants.name)

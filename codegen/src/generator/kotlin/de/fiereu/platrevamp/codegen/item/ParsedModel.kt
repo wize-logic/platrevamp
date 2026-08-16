@@ -5,5 +5,6 @@ data class ParsedItem(
     val identifier: String,
     val name: String,
     val price: Int,
+    val holdEffect: Int,
     val ids: List<Int>,
 )

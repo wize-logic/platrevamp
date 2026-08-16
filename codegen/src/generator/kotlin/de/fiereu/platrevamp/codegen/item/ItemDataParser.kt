@@ -9,8 +9,12 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-// A wire id is regionId * 1000 + index, and the client answers in the region 5 table.
-private const val ITEM_REGION_BLOCK = 5000
+/**
+ * A wire id is regionId * 1000 + index, and the client answers in the region 5 table. Any table
+ * keyed by a decomp's own item index has to be lifted into this block before the two can be
+ * compared.
+ */
+const val ITEM_REGION_BLOCK = 5000
 
 private val PLACEHOLDER_NAMES = setOf("None", "?????", "???", "-", "?", "")
 
@@ -28,10 +32,9 @@ class ItemDataParser(private val dataDir: File) {
 
     val names =
         json.parseToJsonElement(namesFile.readText()).jsonArray.map { it.jsonPrimitive.content }
-    val prices =
-        json.parseToJsonElement(itemsFile.readText()).jsonArray.associate { entry ->
-          val obj = entry.jsonObject
-          obj.getValue("index").jsonPrimitive.int to obj.getValue("price").jsonPrimitive.int
+    val entries =
+        json.parseToJsonElement(itemsFile.readText()).jsonArray.associateBy { entry ->
+          entry.jsonObject.getValue("index").jsonPrimitive.int
         }
 
     return names
@@ -47,10 +50,13 @@ class ItemDataParser(private val dataDir: File) {
           val grouped = group.map { it.second }.distinct()
           check(grouped.size == 1) { "Items $grouped all derive the identifier $identifier" }
           val lowest = group.minBy { it.third }
+          val entry = entries[lowest.third]?.jsonObject
           ParsedItem(
               identifier = identifier,
               name = lowest.second,
-              price = prices[lowest.third] ?: 0,
+              price = entry?.get("price")?.jsonPrimitive?.int ?: 0,
+              // The number the DS decomp gives the same effect a name; see ItemDef.
+              holdEffect = entry?.get("hold_effect")?.jsonPrimitive?.int ?: 0,
               ids = group.map { ITEM_REGION_BLOCK + it.third }.sorted(),
           )
         }

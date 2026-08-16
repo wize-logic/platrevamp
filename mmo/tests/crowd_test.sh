@@ -96,6 +96,19 @@ else
     ok "no engine pool runs out with twelve of them on the map"
 fi
 
+# A remote PlayerAvatar can wear an object-event body (hiker, gfx 20) and
+# still stand. Twelve distinct ids are the visibility cap; one swapped
+# sprite is enough to pin the seating path.
+rc=$(boot 2 "$tmp/body.log" PLATREVAMP_FAKE_GFX=20)
+if [ "$rc" -eq 0 ] && grep -q 'appearance slot 0 gfx .* -> 20 (live=1)' "$tmp/body.log" \
+    && grep -q 'crowd of 2 requested at ([0-9-]*,[0-9-]*), 2 live' "$tmp/body.log" \
+    && ! grep -qE 'engine assertion failed|texture pool is full' "$tmp/body.log"; then
+    ok "a remote wearing a hiker sprite stays live"
+else
+    bad "a remote wearing a hiker sprite stays live (exit $rc)"
+    grep -E 'appearance|crowd of|assertion|texture pool' "$tmp/body.log" | sed 's/^/       /'
+fi
+
 # 3: the crowd with the cull taken off, on an object table too small to hold it.
 # The engine's answer is a NULL from MapObjectMan_AddMapObject that
 # PlayerAvatar_AddMapObject asserts on and then writes through; before this build

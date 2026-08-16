@@ -48,6 +48,8 @@
 
 #include <stdint.h>
 
+#include "game.h"
+
 /* Facing directions — mirror the engine's DIR_* (constants/map_object.h:5). */
 enum {
     PLATREVAMP_DIR_NORTH = 0,
@@ -79,9 +81,10 @@ enum {
 /* Bytes kept for a peer's display name, terminator included. */
 #define PLATREVAMP_ENTITY_NAME_MAX 48
 
-/* Per-entity appearance the glue draws from. Placeholder until Phase 3.6 seats
- * these from the server's per-entity appearance state; today only what the engine
- * needs to build the avatar (CommPlayer_Add). */
+/* Per-entity appearance the glue draws from. Gender picks one of the two
+ * trainer models; has_body/gfx seat an object-event sprite on top when the
+ * kept SkinSet named one. The SkinSet itself is carried so a later screen
+ * can still read the cosmetics the body did not consume. */
 typedef struct {
     uint8_t gender;  /* passed to PlayerAvatar_New as TrainerInfo_Gender would be */
     uint8_t version; /* 0 or 1, the game-version split CommPlayer_Add derives */
@@ -91,6 +94,9 @@ typedef struct {
      * not fit is cut rather than dropped; the wire's own field is 64 bytes and
      * no name observed on it comes near that. Empty when the server sent none. */
     char name[PLATREVAMP_ENTITY_NAME_MAX];
+    uint8_t has_body; /* 1 when gfx is an explicit catalog body, not the gender default */
+    int     gfx;      /* object-event graphics id to seat; meaningful when has_body */
+    mmo_skin_set skins; /* kept verbatim from LoadEntity */
 } platrevamp_entity_appearance;
 
 /* What the model asks the glue to do to a real avatar this frame. */

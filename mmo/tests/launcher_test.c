@@ -10,7 +10,7 @@
  *
  * The oracles are the two programs' own argument parsers: `--filter scale2x`
  * below a render scale of 2 is refused by viewer.c with exit 2, and the port
- * reads its session out of PLATREVAMP_SERVER / _USER / _PASS in
+ * reads its session out of PLATREVAMP_SERVER / _USER / _PASS / _CHARACTER in
  * mods/platrevamp/src/platrevamp_boot.c. The checks that matter here are that the
  * plan never composes what those two refuse, and never quietly drops what they
  * need.
@@ -115,8 +115,14 @@ static void check_defaults(void)
           strcmp(mmo_launch_fit_name(MMO_FIT_STRETCH), "stretch") == 0,
           "the choice names are the window's own spelling");
     CHECK(mmo_launch_layout_name(MMO_LAYOUT_N) == NULL &&
-          mmo_launch_filter_name(-1) == NULL,
+          mmo_launch_filter_name(-1) == NULL &&
+          mmo_launch_button_mode_name(MMO_BUTTON_N) == NULL,
           "an out-of-range choice has no name rather than a wrong one");
+    /* The game's own default, and the one the save used to hold. Every other
+     * button mode is something a player asked for. */
+    CHECK(s.button_mode == MMO_BUTTON_NORMAL &&
+          strcmp(mmo_launch_button_mode_name(s.button_mode), "normal") == 0,
+          "buttons mean what they say");
 }
 
 static void check_config(void)
@@ -130,9 +136,11 @@ static void check_config(void)
     good_settings(&a);
     snprintf(a.save, sizeof a.save, "/tmp/a save with spaces.sav");
     snprintf(a.bind, sizeof a.bind, "a=Return,b=Left Shift");
+    snprintf(a.character, sizeof a.character, "Lucas");
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
     a.fullscreen = 1; a.audio = 0; a.world = 1;
+    a.button_mode = MMO_BUTTON_L_IS_A;
     snprintf(a.audio_device, sizeof a.audio_device, "Speakers");
 
     n = mmo_launch_format(&a, text, sizeof text);
@@ -157,6 +165,8 @@ static void check_config(void)
           "so is one that is not a number");
     CHECK(mmo_launch_parse("filter bilinear\n", &b, err, sizeof err) == -1,
           "so is a filter the window does not have");
+    CHECK(mmo_launch_parse("button-mode swap-xy\n", &b, err, sizeof err) == -1,
+          "so is a button mode the game does not have");
     CHECK(mmo_launch_parse("layout wide", &b, err, sizeof err) == 0 &&
           b.layout == MMO_LAYOUT_WIDE,
           "a last line with no newline is still a setting");
@@ -167,6 +177,12 @@ static void check_config(void)
           "a value keeps its spaces: paths have them");
     CHECK(mmo_launch_parse("save\n", &b, err, sizeof err) == 0 && b.save[0] == '\0',
           "a key with no value clears it back to the port's own default");
+    CHECK(mmo_launch_parse("character Dawn\n", &b, err, sizeof err) == 0 &&
+          strcmp(b.character, "Dawn") == 0,
+          "character names the one a join should pick");
+    CHECK(mmo_launch_parse("character\n", &b, err, sizeof err) == 0 &&
+          b.character[0] == '\0',
+          "and an empty value goes back to the first row");
 }
 
 static void check_config_file(void)
@@ -307,7 +323,36 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "test") == 0, "PLATREVAMP_USER is the account");
     v = env_of(&p, "PLATREVAMP_PASS");
     CHECK(v != NULL && strcmp(v, "test") == 0, "PLATREVAMP_PASS is its password");
+    CHECK(env_of(&p, "PLATREVAMP_CHARACTER") == NULL,
+          "no PLATREVAMP_CHARACTER when none was named: the game takes the first row");
+    snprintf(s.character, sizeof s.character, "Dawn");
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-1", 0, &p, err, sizeof err) == 0,
+          "a plan with a named character is built");
+    v = env_of(&p, "PLATREVAMP_CHARACTER");
+    CHECK(v != NULL && strcmp(v, "Dawn") == 0,
+          "PLATREVAMP_CHARACTER carries the name the join should pick");
+    s.character[0] = '\0';
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-1", 0, &p, err, sizeof err) == 0,
+          "the plan is rebuilt without a character for the checks below");
     CHECK(env_of(&p, "PLATREVAMP_BOOT_WORLD") != NULL, "PLATREVAMP_BOOT_WORLD when asked for");
+    /* The game reads its button mode from here and no longer from the save, so
+     * this variable is the whole of that setting: absent means normal, which is
+     * what the game does with nothing set. */
+    CHECK(env_of(&p, "PLATREVAMP_BUTTON_MODE") == NULL,
+          "no PLATREVAMP_BUTTON_MODE for the mode the game already defaults to");
+    s.button_mode = MMO_BUTTON_L_IS_A;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-1", 0, &p, err, sizeof err) == 0,
+          "a plan with a button mode is built");
+    v = env_of(&p, "PLATREVAMP_BUTTON_MODE");
+    CHECK(v != NULL && strcmp(v, "l-is-a") == 0,
+          "and one that is chosen travels to the game by name");
+    s.button_mode = MMO_BUTTON_NORMAL;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-1", 0, &p, err, sizeof err) == 0,
+          "the plan is rebuilt for the checks below");
     CHECK(p.env[p.envc] == NULL, "the environment is NULL-terminated for exec");
 
     CHECK(strcmp(p.view_argv[0], "/b/platrevamp-view") == 0 &&

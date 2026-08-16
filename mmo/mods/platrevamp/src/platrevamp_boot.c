@@ -38,6 +38,7 @@
 #include "map_object.h"         /* MapObject_SetLocalID, MapObjMan_LocalMapObjByIndex, _Delete */
 #include "generated/movement_actions.h" /* enum MovementAction */
 #include "constants/map_object.h"       /* DIR_* */
+#include "generated/object_events_gfx.h" /* OBJ_EVENT_GFX_* for the appearance probe */
 
 #include "../../../include/client.h"
 #include "../../../include/entity.h"
@@ -54,6 +55,35 @@ extern void platrevamp_label_clear(int slot);
 extern void platrevamp_label_clear_all(void);
 extern void platrevamp_label_draw_for(int slot, const MapObject *obj);
 extern void platrevamp_label_frame(uint64_t frame);
+
+/* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
+ * client's copy of that arithmetic to be checked against. Off unless asked for,
+ * and asked before the client exists because it needs no session. */
+extern void platrevamp_sprite_dump_once(void);
+
+static void appearance_dump_once(void)
+{
+    static int done;
+    const char *mode = getenv("PLATREVAMP_APPEARANCE_DUMP");
+    int state, gender;
+
+    if (done || mode == NULL || mode[0] == '\0' || mode[0] == '0')
+        return;
+    done = 1;
+
+    printf("appearance-dump: gender x state sprites\n");
+    for (gender = 0; gender < 2; gender++) {
+        for (state = 0; state <= 2; state++) {
+            printf("appearance-dump: gender %d state %d gfx %d\n",
+                   gender, state, Player_GetSpriteFromStateAndGender(state, gender));
+        }
+    }
+    printf("appearance-dump: PLAYER_M %d PLAYER_F %d DP_M %d DP_F %d HIKER %d LASS %d\n",
+           OBJ_EVENT_GFX_PLAYER_M, OBJ_EVENT_GFX_PLAYER_F,
+           OBJ_EVENT_GFX_DP_PLAYER_M, OBJ_EVENT_GFX_DP_PLAYER_F,
+           OBJ_EVENT_GFX_HIKER, OBJ_EVENT_GFX_LASS);
+    fflush(stdout);
+}
 
 /* pc/patches/src/game_start.c.patch: the game's own new-game save init
  * (StartNewSave) behind a non-static wrapper. Reused rather than restated so
@@ -419,12 +449,11 @@ int platrevamp_local_encounters_enabled(void)
  * Unset or empty is the default: no session starts and the per-frame pump is a
  * no-op on the idle client, so the game boots exactly as the vanilla port does.
  *
- * This is a measurement seam, not the real entry point. It is the smallest
- * switch that makes the frame pump observable — point it at a dead address and
- * watch the window keep drawing while the connect hangs, or at the local MonMMO
- * server and watch the login handshake advance a step per frame. Booting
- * straight into a real connected session, with proper config rather than an env
- * var, comes later. */
+ * The session goes all the way to IN_GAME — login, the game-server handoff,
+ * character select, JoinResponse and the world-state acks — one non-blocking
+ * step per frame. PLATREVAMP_CHARACTER names the row (empty / unset takes the
+ * first of the ordered list). PLATREVAMP_GAMEPORT overrides the port the login
+ * server advertised, the same override the CLI's --gameport is. */
 /* Copy an environment string into a static buffer, or fall back to a default.
  * The client keeps the pointer for the session's lifetime, so it cannot borrow
  * the volatile getenv() return. */
@@ -540,6 +569,7 @@ static void maybe_start_from_env(void)
     static char host[256];
     static char user[64];
     static char pass[64];
+    static char character[64];
     const char *s = getenv("PLATREVAMP_SERVER");
     if (s == NULL || s[0] == '\0')
         return;
@@ -566,7 +596,22 @@ static void maybe_start_from_env(void)
     cfg.login_port = port;
     cfg.user = env_or("PLATREVAMP_USER", "test", user, sizeof(user));
     cfg.pass = env_or("PLATREVAMP_PASS", "test", pass, sizeof(pass));
-    cfg.mode = PLATREVAMP_MODE_LOGIN_HOLD;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    {
+        const char *ch = getenv("PLATREVAMP_CHARACTER");
+
+        if (ch != NULL && ch[0] != '\0') {
+            cfg.select_name = env_or("PLATREVAMP_CHARACTER", "",
+                                     character, sizeof(character));
+            cfg.select_how = PLATREVAMP_SELECT_NAME;
+        }
+    }
+    {
+        const char *gp = getenv("PLATREVAMP_GAMEPORT");
+
+        if (gp != NULL && gp[0] != '\0')
+            cfg.game_port = (u16)strtoul(gp, NULL, 10);
+    }
 
     if (platrevamp_client_start(g_client, &cfg) != 0) {
         printf("platrevamp: could not start a session to %s\n", host);
@@ -999,6 +1044,66 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         MapObject_SetLocalID(PlayerAvatar_GetMapObject(av), (u32)ev->entity.localid);
         g_avatars[slot] = av;
         platrevamp_label_set(slot, ev->entity.name);
+        {
+            MapObject *obj = PlayerAvatar_GetMapObject(av);
+            u32 before = MapObject_GetGraphicsID(obj);
+            int want = ev->entity.has_body ? ev->entity.gfx : -1;
+            const char *fg = getenv("PLATREVAMP_FAKE_GFX");
+
+            /* PLATREVAMP_FAKE_GFX=N applies one id to the whole crowd; a
+             * comma-list cycles. A body on the event wins. */
+            if (want < 0 && fg != NULL && fg[0] != '\0') {
+                int n = 0, pick = slot;
+                const char *p = fg;
+
+                while (*p) {
+                    char *end;
+                    long v = strtol(p, &end, 0);
+
+                    if (end == p)
+                        break;
+                    if (n == pick) {
+                        want = (int)v;
+                        break;
+                    }
+                    n++;
+                    p = (*end == ',') ? end + 1 : end;
+                    if (*end != ',' && n > pick)
+                        want = (int)v;
+                }
+                if (want < 0 && n > 0) {
+                    /* wrap the list */
+                    int i = 0;
+
+                    p = fg;
+                    pick %= n;
+                    while (*p) {
+                        char *end;
+                        long v = strtol(p, &end, 0);
+
+                        if (end == p)
+                            break;
+                        if (i == pick) {
+                            want = (int)v;
+                            break;
+                        }
+                        i++;
+                        p = (*end == ',') ? end + 1 : end;
+                    }
+                }
+            }
+            if (want >= 0 && (u32)want != before) {
+                sub_02061AB4(obj, want);
+                printf("platrevamp: appearance slot %d gfx %u -> %u (live=%d)\n",
+                       slot, before, MapObject_GetGraphicsID(obj),
+                       avatar_live(fs, slot));
+                fflush(stdout);
+            } else {
+                printf("platrevamp: appearance slot %d gfx %u (gender %d version %d)\n",
+                       slot, before, ev->entity.gender, ev->entity.version);
+                fflush(stdout);
+            }
+        }
         break;
     }
     case PLATREVAMP_EV_ENTITY_STEP: {
@@ -1205,6 +1310,10 @@ static void drive_fake_crowd(FieldSystem *fs)
 void platrevamp_mod_frame(void)
 {
     static int primed;
+
+    platrevamp_sprite_dump_once();
+    appearance_dump_once();
+
     if (g_client == NULL)
         return;
 
@@ -1308,9 +1417,16 @@ void platrevamp_mod_frame(void)
         case PLATREVAMP_EV_STATUS:
             printf("platrevamp: status %s\n", platrevamp_status_name(ev.status));
             break;
-        case PLATREVAMP_EV_JOINED:
-            printf("platrevamp: joined the game\n");
+        case PLATREVAMP_EV_JOINED: {
+            const platrevamp_world_state *ws = platrevamp_client_world_state(g_client);
+
+            if (ws != NULL && ws->valid)
+                printf("platrevamp: joined the game — region %d bank %d map %d at (%d,%d)\n",
+                       ws->region, ws->bank_id, ws->map_id, ws->x, ws->y);
+            else
+                printf("platrevamp: joined the game\n");
             break;
+        }
         case PLATREVAMP_EV_FAILED:
             printf("platrevamp: session failed: %s\n", ev.message);
             snprintf(g_message, sizeof g_message, "%s", ev.message);

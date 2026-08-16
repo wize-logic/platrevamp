@@ -18,6 +18,8 @@ data class ParsedMap(
     val blockData: String,
     val behaviorData: String,
     val encounters: List<ParsedEncounterTable>,
+    // Form selectors from the map's encounter archive, or null where the region has none.
+    val encounterForms: ParsedEncounterForms?,
     val lighting: String,
     val weather: String,
     val mapType: String,
@@ -35,6 +37,39 @@ data class ParsedMap(
     val onFrameScripts: List<ParsedFrameScript>,
     // Tile triggers from map.json coord_events.
     val coordScripts: List<ParsedCoordScript>,
+    /**
+     * Fully qualified name of the generated [de.fiereu.platrevamp.maps.TerrainPlane] this map is
+     * placed on, for the DS regions whose geometry belongs to a shared matrix. Empty for the GBA
+     * regions, which carry their own block data.
+     */
+    val terrainRef: String = "",
+)
+
+/** One land data file's terrain attribute plane, as it is stored: little endian u16 a tile. */
+data class ParsedTerrainChunk(
+    val name: String,
+    val encoded: String,
+)
+
+/** A grid of [ParsedTerrainChunk] names, and the altitudes the matrix stores beside them. */
+data class ParsedTerrainMatrix(
+    val name: String,
+    val cols: Int,
+    val rows: Int,
+    val chunkSide: Int,
+    /** Row major, null where the matrix leaves a cell empty. */
+    val chunks: List<String?>,
+    val altitudes: List<Int>,
+)
+
+/** Everything one region's parse produced: its maps, and the terrain they are placed on. */
+data class ParsedRegion(
+    val maps: List<ParsedMap>,
+    val terrainChunks: List<ParsedTerrainChunk> = emptyList(),
+    val terrainMatrices: List<ParsedTerrainMatrix> = emptyList(),
+    /** Behaviour per source attribute byte, indexed by the byte. Empty for the GBA regions. */
+    val tileBehaviors: List<String> = emptyList(),
+    val terrainPackage: String = "",
 )
 
 data class ParsedHealLocation(
@@ -95,6 +130,8 @@ data class ParsedNpc(
     val script: String,
     // Namespaced story flag that hides this npc by default, or "" when it is always shown.
     val hideFlag: String,
+    // The source game's own movement id, for a region whose movement table is not the GBA one.
+    val rawMovementId: Int = -1,
 )
 
 data class ParsedBgEvent(
@@ -108,6 +145,23 @@ data class ParsedEncounterTable(
     val method: String,
     val encounterRate: Int,
     val slots: List<ParsedEncounterSlot>,
+    val overrides: List<ParsedEncounterOverride> = emptyList(),
+)
+
+// A conditional swap into a table's slots: the species replace the ones at those slot indices,
+// position for position, while the variant holds.
+data class ParsedEncounterOverride(
+    val variant: String,
+    val slots: List<Int>,
+    val speciesIds: List<Int>,
+)
+
+// The form selectors a map's encounter archive carries, rendered as a WildEncounterForms.
+data class ParsedEncounterForms(
+    val shellosForm: Int,
+    val gastrodonForm: Int,
+    val unownTableId: Int,
+    val unusedFormWords: List<Int>,
 )
 
 data class ParsedEncounterSlot(

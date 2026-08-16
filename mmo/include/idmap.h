@@ -2,11 +2,13 @@
 #define PLATREVAMP_IDMAP_H
 /* idmap.h — translate ids between the MonMMO server and the pokeplatinum engine.
  *
- * The server's world state is sourced from the Gen-3 (GBA) decompilations
- * (pokefirered / pokeemerald); the engine this client renders with is Gen-4 DS
- * (pokeplatinum). Their id spaces are not the same, so every server id that ends
- * up in a rendered value — a party member's species, its moves, a bag item — has
- * to pass through one translation. This module is that chokepoint.
+ * The server's world state is sourced from several decompilations — species,
+ * moves and maps from the GBA trees and pokeplatinum, its item catalogue from
+ * the Gen-5 name table — and the engine this client renders with is Gen-4 DS
+ * (pokeplatinum). Every server id that ends up in a rendered value — a party
+ * member's species, its moves, a bag item — has to pass through one bounds
+ * check, and where the id spaces really differ, one translation. This module is
+ * that chokepoint.
  *
  * What the divergence actually is, measured against the server's own data and
  * both decomp trees rather than assumed from generation names:
@@ -20,24 +22,42 @@
  *   - Moves: Gen-3 and Gen-4 share move ids over the whole Gen-3 range —
  *     pokefirered and pokeplatinum both have MOVE_POUND=1 … MOVE_PSYCHO_BOOST=354,
  *     and Gen-4 only appended ids after that (up to MOVE_SHADOW_FORCE=467). The
- *     server only knows Gen-3 moves, so server→engine is the identity over
- *     [1,354]; engine→server traps a Gen-4-only move (355+), which has no Gen-3
- *     equivalent to send back.
+ *     server's own move table is read from the DS decomp and covers all 467, so
+ *     the mapping is the identity in both directions, bounds-checked to the last
+ *     move the engine has.
  *
- *   - Items: the one genuine renumbering. The server sends an item as a wire id
- *     `region*1000 + index`, always in the region-5 (Gen-3) block, where `index`
- *     is the FireRed item id (POTION=13). pokeplatinum numbers the same item
- *     differently (POTION=17). The verified correspondence — exact ITEM_ constant
- *     name shared by both decomp trees, with TM/HM slots additionally checked to
- *     teach the same move — is the table in idmap_items.gen.h.
+ *   - Items: the server sends an item as a wire id `region*1000 + index`, always
+ *     in the region-5 block, where `index` is the item's position in the Gen-5
+ *     name table its own catalogue is minted from — read out of the server's
+ *     ItemDataParser and confirmed against a running one, which answers Potion
+ *     as 5017 and a Dusk Ball as 5013. The engine numbers items by the same
+ *     Gen-5 order (ITEM_DUSK_BALL=13, ITEM_POTION=17), and 431 of the 443 ids
+ *     both worlds have carry the same name in both trees, so the mapping is the
+ *     identity. What is not shared is: twelve mail slots, which hold different
+ *     mail in Gen 5 and are a content divergence rather than an id one (the
+ *     engine draws its own); the two HM slots the Gen-5 table blanked out; the
+ *     engine ids with no item data behind them; and every Gen-5 item past the
+ *     last one the engine draws. idmap_items.gen.h is that shared set.
+ *
+ *   - Text: a text id carries its region in the top nibble, and for the DS region
+ *     the remaining bits are the pair the engine's own message loader takes — the
+ *     bank's index in the text archive and the message's index inside that bank.
+ *     Neither is invented: the engine's build numbers TEXT_BANK_TWINLEAF_TOWN 554
+ *     from line 555 of generated/text_banks.txt, and that bank's own generated
+ *     header numbers TwinleafTown_Text_BigThud 0, which is the first message of
+ *     res/text/twinleaf_town.json. So the translation is a split and two bounds
+ *     checks; idmap_text.gen.h is how long each bank is, which is the only thing
+ *     the second one needs. The GBA regions spend the same 28 bits on a retail ROM
+ *     offset instead, which this does not resolve — those are not this engine's
+ *     strings.
  *
  * The trap contract: a value with no verified correspondence returns MMO_ID_NONE
  * and, when `why` is non-NULL, points `*why` at a static reason string. This is
  * never a legal rendered id — a caller MUST treat MMO_ID_NONE as a hard error
- * (log it, skip or refuse), never draw it. Shipping a guessed id for something
- * the trees do not agree on (a Gen-3-only key item, a divergent HM, an item
- * spelled differently in each tree) is exactly what this module refuses to do.
- * On success `*why` is set to NULL. */
+ * (log it, skip or refuse), never draw it.
+ * On success `*why` is set to NULL. Shipping a guessed id for something the two
+ * sides do not both have — an item slot only one of them fills, a species the
+ * engine cannot draw — is exactly what this module refuses to do. */
 #include "mmo.h"
 
 #define MMO_ID_NONE 0
@@ -45,10 +65,17 @@
 /* The bounds these functions enforce, each tagged to the engine constant it
  * mirrors so a later engine bump is a one-line change here. */
 #define MMO_SPECIES_MAX      493   /* SPECIES_ARCEUS: last species platinum draws */
-#define MMO_MOVE_GBA_MAX     354   /* MOVE_PSYCHO_BOOST: last Gen-3 (server) move */
-#define MMO_MOVE_DS_MAX      467   /* MOVE_SHADOW_FORCE: last platinum move */
+#define MMO_MOVE_MAX         467   /* MOVE_SHADOW_FORCE: last move either side has */
 #define MMO_ITEM_REGION      5     /* item wire ids arrive in the region-5 block */
-#define MMO_ITEM_REGION_MUL  1000  /* wire id = region*1000 + FireRed item index */
+#define MMO_ITEM_REGION_MUL  1000  /* wire id = region*1000 + Gen-5 item index */
+
+/* The text id layout, shared with the server's TextId. Sinnoh is the region the
+ * engine draws, so it is the only one whose strings this client can resolve. */
+#define MMO_TEXT_REGION        3   /* Region.SINNOH's wire value */
+#define MMO_TEXT_REGION_SHIFT  28
+#define MMO_TEXT_BANK_SHIFT    16
+#define MMO_TEXT_BANK_MASK     0xFFFu
+#define MMO_TEXT_ENTRY_MASK    0xFFFFu
 
 u16 mmo_id_species_from_server(u16 dex,  const char **why);
 u16 mmo_id_species_to_server(u16 ds,     const char **why);
@@ -56,5 +83,11 @@ u16 mmo_id_move_from_server(u16 move,    const char **why);
 u16 mmo_id_move_to_server(u16 ds,        const char **why);
 u16 mmo_id_item_from_server(u16 wire,    const char **why);
 u16 mmo_id_item_to_server(u16 ds,        const char **why);
+
+/* Text is a pair, not a scalar, so these report through out-params and return 0
+ * on success or -1 on a trap. The trap contract above is otherwise unchanged:
+ * *why points at a static reason and the out-params are left alone. */
+int mmo_id_text_from_server(u32 wire, u16 *bank, u16 *entry, const char **why);
+int mmo_id_text_to_server(u16 bank, u16 entry, u32 *wire,    const char **why);
 
 #endif /* PLATREVAMP_IDMAP_H */

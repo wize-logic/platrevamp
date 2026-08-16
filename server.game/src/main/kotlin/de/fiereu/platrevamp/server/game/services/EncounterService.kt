@@ -3,11 +3,14 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.EncounterMethod
 import de.fiereu.platrevamp.common.enums.TileBehavior
+import de.fiereu.platrevamp.common.enums.TimeOfDay
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.WildEncounterSlot
 import de.fiereu.platrevamp.maps.WildEncounterTable
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.time.Clock
+import java.time.LocalTime
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.random.Random
@@ -28,6 +31,7 @@ constructor(
 ) {
 
   private val random: Random = Random.Default
+  private val clock: Clock = Clock.systemDefaultZone()
 
   /** Called after a completed step. Starts a wild battle if the tile and roll call for one. */
   fun onStep(session: SessionContext, charId: Long, map: MapDef, x: Int, y: Int) {
@@ -41,7 +45,7 @@ constructor(
     val table = map.encounterTable(EncounterMethod.LAND) ?: return
     if (!hasUsablePartyMon(charId)) return
     if (!rollsEncounter(table)) return
-    val slot = pickSlot(table) ?: return
+    val slot = pickSlot(table.slotsAt(timeOfDay())) ?: return
     val level = random.nextInt(slot.minLevel, slot.maxLevel + 1)
     log.info {
       "Wild encounter for char=$charId at ($x, $y): species ${slot.speciesId} level $level"
@@ -60,15 +64,21 @@ constructor(
     return random.nextInt(ENCOUNTER_ROLL_MAX) < chance
   }
 
+  /**
+   * The world's time of day. A cartridge asks the console's clock, which makes every player's world
+   * a different time; here one clock answers for everyone on the map.
+   */
+  private fun timeOfDay(): TimeOfDay = TimeOfDay.forHour(LocalTime.now(clock).hour)
+
   /** Picks a slot weighted by its encounter rate. */
-  private fun pickSlot(table: WildEncounterTable): WildEncounterSlot? {
-    val total = table.slots.sumOf { it.weight }
+  private fun pickSlot(slots: List<WildEncounterSlot>): WildEncounterSlot? {
+    val total = slots.sumOf { it.weight }
     if (total <= 0) return null
     var roll = random.nextInt(total)
-    for (slot in table.slots) {
+    for (slot in slots) {
       roll -= slot.weight
       if (roll < 0) return slot
     }
-    return table.slots.lastOrNull()
+    return slots.lastOrNull()
   }
 }

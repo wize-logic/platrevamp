@@ -36,6 +36,7 @@
  * onCharacterSelected, onRequestPlayer). Each c2s/s2c pair shares an opcode. */
 #define MMO_GAME_OP_REQ_CHARS  0x02  /* c2s RequestCharacters (empty body) */
 #define MMO_GAME_OP_CHARS_LIST 0x02  /* s2c CharactersList */
+#define MMO_GAME_OP_CREATE_CHAR 0x03 /* c2s CreateCharacter */
 #define MMO_GAME_OP_SELECT_CHAR 0x04 /* c2s SelectCharacter */
 #define MMO_GAME_OP_REQ_PLAYER 0x05  /* c2s RequestPlayer (empty body) */
 #define MMO_GAME_OP_LOAD_MAP   0x10  /* s2c LoadMap; reloadPlayer=true -> ask for the player */
@@ -113,6 +114,15 @@
  * whether the opponent is wild or a trainer; the server decides an encounter has
  * begun and sends this, the client no longer rolls one locally. */
 #define MMO_GAME_OP_BATTLE_FIELD_STATE 0x30
+
+/* The battle scene's two ends. s2c EntityPresence says which scene the server
+ * holds an entity in; for the local player that is the only per-player frame
+ * that marks both the way in and the way out. c2s MapLoadedAck with an empty
+ * body is what the server waits on before it settles a finished battle, and c2s
+ * BattleActionSelect is the turn intent that ends one. */
+#define MMO_GAME_OP_ENTITY_PRESENCE      0x0F /* s2c EntityPresence */
+#define MMO_GAME_OP_MAP_LOADED_ACK       0x33 /* c2s MapLoadedAck (empty = ready) */
+#define MMO_GAME_OP_BATTLE_ACTION_SELECT 0x32 /* c2s BattleActionSelect */
 
 /* s2c presence opcodes: other entities appearing, stepping, turning and leaving
  * (GameProtocol.kt). LoadEntity shares 0x05 with the c2s RequestPlayer; a s2c
@@ -217,8 +227,113 @@ void mmo_game_write_movement(mmo_wbuf *body, s16 x, s16 y, u8 wire_dir, int runn
  * stripped): a U8 count, then that many CharacterEntry records, each led by a
  * CharacterInfo whose first field is the S64LE id (CharacterInfoCodec). Returns
  * the character count and, when it is >= 1, writes the first id to *out_id.
- * Returns -1 on a truncated body. */
+ * Returns -1 on a truncated body. A join that has to name a later row uses
+ * mmo_game_read_character_list instead. */
 int mmo_game_read_first_character_id(const u8 *body, size_t n, s64 *out_id);
+
+/* The name the server accepts on CreateCharacter, and the twelve cosmetic slots
+ * a SkinSet can populate. Type is 10 bits and colour is 6, packed into one
+ * little-endian word per present slot. */
+#define MMO_CHAR_NAME_MAX     32
+#define MMO_SKIN_SLOTS        12
+#define MMO_SKIN_TYPE_MASK    0x03FFu
+#define MMO_SKIN_COLOR_SHIFT  10
+#define MMO_SKIN_COLOR_MASK   0x3Fu
+#define MMO_SKIN_HAS_OVERRIDES 0x8000u
+
+/* Slot order is the wire's: bit 0 of the mask is the forehead, bit 11 the bike.
+ * The names are only for the CLI; the packet carries the bit, not the word. */
+enum {
+    MMO_SKIN_FOREHEAD = 0,
+    MMO_SKIN_HAT,
+    MMO_SKIN_HAIR,
+    MMO_SKIN_EYES,
+    MMO_SKIN_FACIAL_HAIR,
+    MMO_SKIN_BACK,
+    MMO_SKIN_TOP,
+    MMO_SKIN_GLOVES,
+    MMO_SKIN_FOOTWEAR,
+    MMO_SKIN_LEGGINGS,
+    MMO_SKIN_FISHING_ROD,
+    MMO_SKIN_BIKE
+};
+
+typedef struct {
+    u8  present;   /* 1 if this slot contributes a word to the mask */
+    u16 type;      /* 0..1023 */
+    u8  color;     /* 0..63 */
+} mmo_skin_slot;
+
+typedef struct {
+    int          region_selection_index; /* SkinSet leading byte */
+    mmo_skin_slot slot[MMO_SKIN_SLOTS];
+} mmo_skin_set;
+
+typedef struct {
+    const char  *name;             /* Latin-1, at most MMO_CHAR_NAME_MAX */
+    int          gender;           /* 0 male, 1 female */
+    int          starting_region;  /* wire region id */
+    mmo_skin_set appearance;
+} mmo_create_character;
+
+/* The leading fields of the first CharactersList entry, enough to name what
+ * came back after a create. `gender` is -1 when the body ended before rivalSex. */
+typedef struct {
+    int  count;
+    s64  id;
+    char name[MMO_CHAR_NAME_MAX + 1];
+    int  gender;
+} mmo_character_ref;
+
+/* Write a CreateCharacter body (no opcode): UTF-16LE name, S8 gender, S8
+ * starting region, then a SkinSet — regionSelectionIndex, U16LE slot mask,
+ * one U16LE packed word per set bit. Returns 0, or -1 if the name is empty
+ * or longer than 32, the gender is not 0/1, or a slot's type/colour does not
+ * fit the 10+6 packing. */
+int mmo_game_write_create_character(mmo_wbuf *w, const mmo_create_character *in);
+
+/* Like mmo_game_read_first_character_id, and when the body continues far enough
+ * it also takes the first CharacterInfo's UTF-16 name and rivalSex (the field
+ * that stores the character's own gender). Returns 0, or -1 on a truncated
+ * count/id. A list that stops after the id still succeeds: name is empty and
+ * gender is -1. */
+int mmo_game_read_first_character(const u8 *body, size_t n, mmo_character_ref *out);
+
+/* One CharactersList entry, after the count. `gender` and `region` are -1 when
+ * the CharacterInfo ended before those fields. */
+typedef struct {
+    s64  id;
+    char name[MMO_CHAR_NAME_MAX + 1];
+    int  gender; /* rivalSex */
+    int  region; /* positionRegionId */
+} mmo_character;
+
+/* How many entries a join will hold. The packet's U8 allows 255; nothing here
+ * has seen an account with more than a handful, and a later row is still
+ * walked so a name/region pick past this cap still works. */
+#define MMO_CHAR_LIST_MAX 16
+
+typedef struct {
+    int           count; /* the U8 on the wire */
+    int           held;  /* entries stored, min(count, MMO_CHAR_LIST_MAX) */
+    mmo_character entry[MMO_CHAR_LIST_MAX];
+} mmo_character_list;
+
+/* Walk every CharacterEntry: CharacterInfo (the short form the server writes
+ * and the 31914 list capture uses), both SkinSets, the optional guild, and
+ * the party. Returns 0, or -1 on a truncated body. A well-formed list is
+ * consumed to its last byte. */
+int mmo_game_read_character_list(const u8 *body, size_t n, mmo_character_list *out);
+
+/* Choose one row of a walked list. A non-empty `name` is a case-insensitive
+ * exact match; `index` >= 0 is that 0-based slot; `region` >= 0 is the unique
+ * character whose positionRegionId is that id. At most one of those may be
+ * set; none means slot 0. Returns the index, or -1 with a short reason in
+ * `err` (a missing name, an index past the list, a region with zero or two
+ * or more matches, or two selectors at once). */
+int mmo_game_pick_character(const mmo_character_list *list,
+                            const char *name, int index, int region,
+                            char *err, size_t errcap);
 
 /* --- presence: other entities (opcode already stripped) ------------------ *
  *
@@ -250,7 +365,10 @@ int mmo_game_read_first_character_id(const u8 *body, size_t n, s64 *out_id);
  * `status_flags` and `entity_state` are the two bytes after the heading. Their
  * meaning is not established by a capture: the retail client tests the first
  * bitwise and keeps the second as a small enum, so they are carried verbatim
- * under descriptive names rather than given invented ones. */
+ * under descriptive names rather than given invented ones.
+ *
+ * origin: retail | mmo_load_entity — the 0x05 layout, transcribed from the
+ * retail client's own reader rather than from our encoder */
 typedef struct {
     u32  entity_id;
     int  gender;         /* body the sprite is drawn from (0 male, 1 female) */
@@ -261,6 +379,7 @@ typedef struct {
                           * tile's own flag when binding an entity to a tile */
     int  skin_region;    /* SkinSet.regionSelectionIndex (U8 leading byte) */
     int  skin_count;     /* number of populated cosmetic skin slots */
+    mmo_skin_set appearance; /* kept slots; type/colour as the packet sent them */
     int  status_flags;   /* per-entity bit set; per-bit meaning unestablished */
     int  entity_state;   /* small enum, 0 = none; meaning unestablished */
     int  has_follower;   /* flags & 0x04 */
@@ -414,6 +533,37 @@ typedef struct {
 int mmo_game_read_battle_field_state(const u8 *body, size_t n,
                                      mmo_battle_field_state *out);
 
+/* The scene an EntityPresencePacket names. The retail client keeps the byte as a
+ * small enum and only two of its values are ever seen: the overworld, and a
+ * battle. Anything else is carried as its raw value and acted on by nobody. */
+#define MMO_PRESENCE_OVERWORLD 0
+#define MMO_PRESENCE_IN_BATTLE 1
+
+typedef struct {
+    u32 entity_id;
+    int status;      /* raw status byte (MMO_PRESENCE_*) */
+} mmo_entity_presence;
+
+/* An EntityPresencePacket (0x0F): an entity id at full width then one status
+ * byte, which is what the retail client's own reader takes (`f/Bz0.qP1` reads a
+ * long then a byte it looks up in an enum). Ids are truncated to 32 bits the way
+ * every other presence packet's is. Returns 0, or -1 on a short body. */
+int mmo_game_read_entity_presence(const u8 *body, size_t n,
+                                  mmo_entity_presence *out);
+
+/* The turn intents a battler may send (BattleAction.kt). Only the run-away kind
+ * is framed here; the rest of the surface — a move, an item, a switch, each with
+ * its own tail — is a later task's. */
+#define MMO_BATTLE_ACTION_MOVE   0
+#define MMO_BATTLE_ACTION_ITEM   1
+#define MMO_BATTLE_ACTION_SWITCH 2
+#define MMO_BATTLE_ACTION_RUN    3
+
+/* Frame a BattleActionSelectPacket (0x32) body carrying the run-away intent: the
+ * slot reference, then the action kind, and — for a run — nothing else. Fleeing
+ * is the server's decision; this only says the player asked. */
+void mmo_game_write_battle_run(mmo_wbuf *w);
+
 /* Frame a ChatMessageSendPacket (0x08) body carrying `text` as a plain chat line
  * (mode 0, no separate message field), the form the server routes to its
  * chat-command dispatcher. */
@@ -498,7 +648,11 @@ int mmo_game_write_evolution_reply(mmo_wbuf *w, s64 monster_id, int accepted);
  * Field meanings below are the 31914 client's own reader and the screen it feeds
  * — string ids from its `data/strings` are quoted where they establish one.
  * Anything they do not establish is carried at its own width under a name that
- * says so. */
+ * says so.
+ *
+ * origin: retail | mmo_incubators — the breeding and incubator field meanings,
+ * and the two constants below, from the retail client's own screen and item
+ * text */
 
 /* Incubator slots the client is shown at once: a permanent one plus the seven
  * temporary ones the game client's own text caps them at ("Up to 7 temporary

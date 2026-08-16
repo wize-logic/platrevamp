@@ -227,6 +227,8 @@ class PretGbaParser(
         blockData = parseBlockData(layout),
         behaviorData = parseBehaviorData(layout),
         encounters = parseEncounters(mapJson, ctx),
+        // A GBA table has no time of day, no swarm and no forms: only the DS archives carry them.
+        encounterForms = null,
         lighting = "Lighting.REGULAR",
         weather =
             region.weatherMap[mapJson["weather"]?.jsonPrimitive?.contentOrNull]

@@ -13,6 +13,7 @@ import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.moves.MoveRegistry
+import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.EntityMovePpPacket
 import de.fiereu.platrevamp.net.game.packets.EntityPresencePacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
@@ -201,6 +202,21 @@ class BattleServiceTest :
 
           fx.registry.byChar(charId).shouldBeNull()
           session.sent.none { it is BattleFieldStatePacket }.shouldBeTrue()
+        }
+      }
+
+      test("an empty party does not start a battle") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val created = fx.store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH)
+          val session = FakeSession(created.info.id)
+
+          session.startBattle(fx.service)
+
+          fx.registry.byChar(created.info.id).shouldBeNull()
+          session.sent.none { it is BattleFieldStatePacket }.shouldBeTrue()
+          session.sent.filterIsInstance<ChatMessagePacket>().single().message shouldBe
+              "You need a monster in your party to battle."
         }
       }
 

@@ -3,6 +3,7 @@ package de.fiereu.platrevamp.codegen.maps
 object RenderUtil {
 
   private const val EMPTY_LIST = "emptyList()"
+  private const val INLINE_OPEN = "listOf("
   private const val LIST_OPEN = "listOf(\n            "
   private const val LIST_SEP = ",\n            "
   private const val LIST_CLOSE = ",\n        )"
@@ -12,7 +13,7 @@ object RenderUtil {
     val filled =
         if (take.size < 4) take + List(4 - take.size) { if (take.isEmpty()) 8 else take.last() }
         else take
-    return filled.joinToString(", ", "listOf(", ")") {
+    return filled.joinToString(", ", INLINE_OPEN, ")") {
       "Tile2D(0x${it.toString(16).uppercase().padStart(4, '0')}, 0)"
     }
   }
@@ -44,7 +45,7 @@ object RenderUtil {
           " movementType = ${it.movementType}, movementRangeX = ${it.movementRangeX}," +
           " movementRangeY = ${it.movementRangeY}, trainerType = ${it.trainerType}," +
           " facing = ${it.facing}, script = ${escapeString(it.script)}," +
-          " hideFlag = ${escapeString(it.hideFlag)})"
+          " hideFlag = ${escapeString(it.hideFlag)}, rawMovementId = ${it.rawMovementId})"
     }
   }
 
@@ -84,14 +85,31 @@ object RenderUtil {
     if (tables.isEmpty()) return EMPTY_LIST
     return tables.joinToString(LIST_SEP, LIST_OPEN, LIST_CLOSE) { table ->
       val slots =
-          table.slots.joinToString(", ", "listOf(", ")") {
+          table.slots.joinToString(", ", INLINE_OPEN, ")") {
             "WildEncounterSlot(speciesId = ${it.speciesId}, minLevel = ${it.minLevel}," +
                 " maxLevel = ${it.maxLevel}, weight = ${it.weight})"
           }
+      val overrides =
+          if (table.overrides.isEmpty()) ""
+          else
+              table.overrides.joinToString(", ", ", overrides = listOf(", ")") {
+                "WildEncounterOverride(variant = ${it.variant}," +
+                    " slots = ${intList(it.slots)}, speciesIds = ${intList(it.speciesIds)})"
+              }
       "WildEncounterTable(method = ${table.method}," +
-          " encounterRate = ${table.encounterRate}, slots = $slots)"
+          " encounterRate = ${table.encounterRate}, slots = $slots$overrides)"
     }
   }
+
+  fun encounterForms(forms: ParsedEncounterForms?): String {
+    if (forms == null) return "null"
+    return "WildEncounterForms(shellosForm = ${forms.shellosForm}," +
+        " gastrodonForm = ${forms.gastrodonForm}, unownTableId = ${forms.unownTableId}," +
+        " unusedFormWords = ${intList(forms.unusedFormWords)})"
+  }
+
+  private fun intList(values: List<Int>): String =
+      if (values.isEmpty()) EMPTY_LIST else values.joinToString(", ", INLINE_OPEN, ")")
 
   private fun escapeString(s: String): String =
       "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

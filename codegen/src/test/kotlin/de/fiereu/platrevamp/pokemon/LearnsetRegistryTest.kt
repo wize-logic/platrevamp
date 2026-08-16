@@ -13,10 +13,10 @@ private const val LEECH_SEED = 73
 private const val VINE_WHIP = 22
 private const val POISON_POWDER = 77
 private const val SLEEP_POWDER = 79
-private const val SWEET_SCENT = 230
-private const val GROWTH = 74
+private const val DOUBLE_EDGE = 38
+private const val WORRY_SEED = 388
 private const val SYNTHESIS = 235
-private const val SOLAR_BEAM = 76
+private const val SEED_BOMB = 402
 
 class LearnsetRegistryTest :
     FunSpec({
@@ -37,14 +37,14 @@ class LearnsetRegistryTest :
         learnsets.get(1).take(4) shouldBe
             listOf(
                 LevelUpMove(1, TACKLE),
-                LevelUpMove(4, GROWL),
+                LevelUpMove(3, GROWL),
                 LevelUpMove(7, LEECH_SEED),
-                LevelUpMove(10, VINE_WHIP),
+                LevelUpMove(9, VINE_WHIP),
             )
       }
 
       test("two moves can share a level") {
-        learnsets.movesAt(1, 15) shouldBe listOf(POISON_POWDER, SLEEP_POWDER)
+        learnsets.movesAt(1, 13) shouldBe listOf(POISON_POWDER, SLEEP_POWDER)
       }
 
       test("a level with no move learns nothing") { learnsets.movesAt(1, 2).shouldBeEmpty() }
@@ -55,7 +55,8 @@ class LearnsetRegistryTest :
       }
 
       test("a fifth move pushes out the oldest one") {
-        learnsets.initialMoveset(1, 100) shouldBe listOf(SWEET_SCENT, GROWTH, SYNTHESIS, SOLAR_BEAM)
+        learnsets.initialMoveset(1, 100) shouldBe
+            listOf(DOUBLE_EDGE, WORRY_SEED, SYNTHESIS, SEED_BOMB)
       }
 
       test("no moveset is longer than four moves") {

@@ -13,7 +13,8 @@ class MapsRenderer(
     private val registryChunkSize: Int = 100,
 ) {
 
-  fun render(maps: List<ParsedMap>) {
+  fun render(regions: List<ParsedRegion>) {
+    val maps = regions.flatMap { it.maps }
     classCacheDir.mkdirs()
     val engine =
         TemplateEngine.create(
@@ -24,6 +25,8 @@ class MapsRenderer(
 
     val packageRoot = File(outputDir, BASE_PACKAGE.replace('.', '/'))
     if (packageRoot.exists()) packageRoot.deleteRecursively()
+
+    regions.filter { it.terrainPackage.isNotEmpty() }.forEach(::renderTerrain)
 
     val references = mutableListOf<String>()
     for (map in maps) {
@@ -47,6 +50,50 @@ class MapsRenderer(
     registry.parentFile.mkdirs()
     FileOutput(registry.toPath()).use { out ->
       engine.render("MapsRegistry.jte", mapOf("chunks" to chunks), out)
+    }
+  }
+
+  /**
+   * The DS terrain, which belongs to the matrix rather than to a map. One file per land data chunk
+   * so no single string constant approaches the 64 KiB the class file format allows one, and one
+   * per matrix pointing at them; both are plain data, so they are written rather than templated.
+   */
+  private fun renderTerrain(region: ParsedRegion) {
+    val dir = File(outputDir, region.terrainPackage.replace('.', '/'))
+    dir.mkdirs()
+    val header = "package ${region.terrainPackage}\n\n"
+
+    File(dir, "TileBehaviors.kt")
+        .writeText(
+            header +
+                "import de.fiereu.platrevamp.common.enums.TileBehavior\n\n" +
+                "internal val TILE_BEHAVIORS: Array<TileBehavior> =\n    arrayOf(\n" +
+                region.tileBehaviors.joinToString("") { "        $it,\n" } +
+                "    )\n")
+
+    for (chunk in region.terrainChunks) {
+      File(dir, "${chunk.name}.kt")
+          .writeText(header + "internal val ${chunk.name} = \"${chunk.encoded}\"\n")
+    }
+
+    for (matrix in region.terrainMatrices) {
+      val cells =
+          matrix.chunks.joinToString("") { if (it == null) "        null,\n" else "        $it,\n" }
+      File(dir, "${matrix.name.uppercase()}.kt")
+          .writeText(
+              header +
+                  "import de.fiereu.platrevamp.maps.TerrainPlane\n\n" +
+                  "internal val ${matrix.name.uppercase()}: TerrainPlane =\n" +
+                  "    TerrainPlane(\n" +
+                  "        cols = ${matrix.cols},\n" +
+                  "        rows = ${matrix.rows},\n" +
+                  "        chunkSide = ${matrix.chunkSide},\n" +
+                  "        chunks =\n            listOf(\n" +
+                  cells.prependIndent("    ") +
+                  "            ),\n" +
+                  "        altitudes = listOf(${matrix.altitudes.joinToString(", ")}),\n" +
+                  "        behaviors = TILE_BEHAVIORS,\n" +
+                  "    )\n")
     }
   }
 

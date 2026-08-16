@@ -6,4 +6,9 @@ enum class EncounterMethod {
   WATER,
   ROCK_SMASH,
   FISHING,
+  // Gen 4 gives each rod its own table and its own slot weights, so collapsing the three onto
+  // FISHING would throw two of them away.
+  OLD_ROD,
+  GOOD_ROD,
+  SUPER_ROD,
 }

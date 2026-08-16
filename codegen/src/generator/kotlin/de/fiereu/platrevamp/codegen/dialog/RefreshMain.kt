@@ -2,19 +2,16 @@
 
 package de.fiereu.platrevamp.codegen.dialog
 
+import de.fiereu.platrevamp.common.dialog.TextId
 import de.fiereu.platrevamp.common.enums.Region
 import java.io.File
 
 // A GBA dialog id is the retail ROM file offset with the region on top, which is how the client
-// knows the ROM to resolve it in. Captured Kanto ids carry 0 there and Hoenn ids carry 1.
-private const val REGION_SHIFT = 28
-
-private fun regionMode(region: String): Int {
-  val known =
-      Region.entries.find { it.name.equals(region, ignoreCase = true) }
-          ?: error("unknown region '$region', its dialog ids cannot be built")
-  return known.wireValue.toInt() shl REGION_SHIFT
-}
+// knows the ROM to resolve it in. Captured Kanto ids carry 0 there and Hoenn ids carry 1. TextId is
+// where that layout lives, shared with the DS ids that spend the same 28 bits differently.
+private fun regionOf(region: String): Region =
+    Region.entries.find { it.name.equals(region, ignoreCase = true) }
+        ?: error("unknown region '$region', its dialog ids cannot be built")
 
 fun main(args: Array<String>) {
   require(args.size >= 3) {
@@ -42,7 +39,7 @@ private fun refreshRegion(
 
   val texts = TextParser(decompDir).parseAll()
   val charmap = Charmap.load(File(decompDir, "charmap.txt"))
-  val mode = regionMode(region)
+  val known = regionOf(region)
 
   var unencodable = 0
   var notFound = 0
@@ -58,7 +55,7 @@ private fun refreshRegion(
           notFound++
           return@mapNotNull null
         }
-        DialogLine(t.label, mode or offset, t.content)
+        DialogLine(t.label, TextId.gba(known, offset), t.content)
       }
 
   val file = DialogTable.file(dataDir, region)

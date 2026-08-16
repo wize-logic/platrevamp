@@ -1,5 +1,13 @@
 package de.fiereu.platrevamp.common.enums
 
+/**
+ * A move's battle effect, by the number both decompilations give it. The GBA tree names an effect
+ * after the move that introduced it (ABSORB, SPLASH, ROAR) and the DS tree names it for what it
+ * does (RECOVER_HALF_DAMAGE_DEALT, DO_NOTHING, FORCE_SWITCH), but the numbering is one numbering:
+ * of the 351 moves both trees carry, 334 name the same effect number, and the 17 that do not are
+ * moves Gen 4 changed the effect of. The first 214 entries keep the GBA spelling they were written
+ * with; from 214 on they are the DS tree's own, since the GBA tree has no name for them.
+ */
 enum class MoveEffect {
   HIT,
   SLEEP,
@@ -215,4 +223,71 @@ enum class MoveEffect {
   CALM_MIND,
   DRAGON_DANCE,
   CAMOUFLAGE,
+
+  // Gen 4 only, from the DS tree's move_battle_effects.txt. One of these names is already taken
+  // by an unrelated Gen 3 effect, so it carries the tree it came from rather than a reading of
+  // what it does: DS_SPEED_DOWN_HIT is 218, which is Hammer Arm's.
+  HEAL_HALF_REMOVE_FLYING_TYPE,
+  GRAVITY,
+  IGNORE_EVATION_REMOVE_DARK_IMMUNE,
+  DOUBLE_POWER_HEAL_SLEEP,
+  DS_SPEED_DOWN_HIT,
+  POWER_BASED_ON_LOW_SPEED,
+  FAINT_AND_FULL_HEAL_NEXT_MON,
+  DOUBLE_POWER_WHEN_BELOW_HALF,
+  NATURAL_GIFT,
+  REMOVE_PROTECT,
+  EAT_BERRY,
+  DOUBLE_SPEED_3_TURNS,
+  RANDOM_STAT_UP_2,
+  METAL_BURST,
+  SWITCH_HIT,
+  DEF_SPD_DOWN_HIT,
+  DOUBLE_POWER_IF_MOVING_SECOND,
+  DOUBLE_POWER_IF_TARGET_HIT,
+  PREVENT_ITEM_USE,
+  FLING,
+  TRANSFER_STATUS,
+  HIGHER_POWER_WHEN_LOW_PP,
+  PREVENT_HEALING,
+  INCREASE_POWER_WITH_MORE_HP,
+  SWAP_ATK_DEF,
+  SUPRESS_ABILITY,
+  PREVENT_CRITS,
+  USE_MOVE_FIRST,
+  USE_LAST_USED_MOVE,
+  SWAP_ATK_SP_ATK_STAT_CHANGES,
+  SWAP_DEF_SP_DEF_STAT_CHANGES,
+  INCREASE_POWER_WITH_MORE_STAT_UP,
+  FAIL_IF_NOT_USED_ALL_OTHER_MOVES,
+  SET_ABILITY_TO_INSOMNIA,
+  HIT_FIRST_IF_TARGET_ATTACKING,
+  TOXIC_SPIKES,
+  SWAP_STAT_CHANGES,
+  RESTORE_HP_EVERY_TURN,
+  GIVE_GROUND_IMMUNITY,
+  RECOIL_BURN_HIT,
+  STRUGGLE,
+  DIVE,
+  DIG,
+  DOUBLE_DAMAGE_DIVE,
+  REMOVE_HAZARDS_SCREENS_EVA_DOWN,
+  TRICK_ROOM,
+  BLIZZARD,
+  WHIRLPOOL,
+  RECOIL_PARALYZE_HIT,
+  BOUNCE,
+  UNUSED_264,
+  SP_ATK_DOWN_2_OPPOSITE_GENDER,
+  STEALTH_ROCK,
+  CHATTER,
+  JUDGEMENT,
+  RECOIL_HALF,
+  FAINT_FULL_RESTORE_NEXT_MON,
+  LOWER_SP_DEF_2_HIT,
+  SHADOW_FORCE,
+  FLINCH_BURN_HIT,
+  FLINCH_FREEZE_HIT,
+  FLINCH_PARALYZE_HIT,
+  RAISE_SP_ATK_HIT,
 }

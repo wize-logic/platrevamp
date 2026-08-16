@@ -1,5 +1,8 @@
 /* login_test.c — the LoginRequest encoder against the retail client's bytes.
  *
+ * origin: retail | login_tests_run — the pinned head is bytes the real client
+ * composed; see ORIGINS.md
+ *
  * The oracle is the 144-byte LoginRequest the real 31914 client sent for user
  * "test", password "test". Only one field of it is not fixed by the format: the
  * hwid, which is a digest of the machine the client runs on. So the body is
@@ -10,8 +13,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "login.h"
+#include "client.h"
 #include "crypto.h"
+#include "login.h"
 
 static int failures;
 
@@ -103,11 +107,39 @@ static void test_response_state(void)
           "empty body is rejected");
 }
 
+/* How much room a failure message has when it reaches a player. */
+#define MESSAGE_ROOM ((int)sizeof(((platrevamp_event *)0)->message))
+
+static void test_refusal_sentence(void)
+{
+    char why[MESSAGE_ROOM];
+    int n;
+
+    printf("login refusal sentence:\n");
+
+    CHECK(mmo_login_explain_refusal(MMO_LOGIN_INVALID_PASSWORD, NULL, 16) == -1,
+          "a missing buffer is refused");
+
+    n = mmo_login_explain_refusal(MMO_LOGIN_INVALID_PASSWORD, why, sizeof why);
+    CHECK(n > 0 && n < MESSAGE_ROOM, "INVALID_PASSWORD fits in the session message");
+    CHECK(strstr(why, "not accepted") != NULL && strstr(why, "account") != NULL,
+          "INVALID_PASSWORD names the miss and how to get an account");
+
+    n = mmo_login_explain_refusal(MMO_LOGIN_ALREADY_LOGGED_IN, why, sizeof why);
+    CHECK(n > 0 && n < MESSAGE_ROOM && strstr(why, "already signed in") != NULL,
+          "ALREADY_LOGGED_IN is named");
+
+    n = mmo_login_explain_refusal(99, why, sizeof why);
+    CHECK(n > 0 && n < MESSAGE_ROOM && strstr(why, "99") != NULL,
+          "an unnamed state is reported by number rather than as 'rejected'");
+}
+
 int login_tests_run(void)
 {
     failures = 0;
     test_login_request();
     test_response_state();
+    test_refusal_sentence();
 
     if (failures)
         printf("login: %d check(s) FAILED\n", failures);

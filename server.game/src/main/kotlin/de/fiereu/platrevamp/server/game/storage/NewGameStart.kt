@@ -27,6 +27,13 @@ internal data class NewGameStart(
     val healLocation: HealLocation,
     val storyFlags: Set<String> = emptySet(),
     val storyVars: Map<String, Int> = emptyMap(),
+    /** PokeMMO's starting purse. The 31914 CharacterInfo captures carry this exact value. */
+    val money: Int = 30000,
+    /**
+     * Low eight bits of CharacterInfo.permissions as the list capture writes them. 0x100
+     * (DEVELOPER) is or-ed on afterwards by the seeder, not here.
+     */
+    val permissions: Int = 8,
 )
 
 internal object NewGameStarts {
@@ -35,7 +42,36 @@ internal object NewGameStarts {
       when (region) {
         Region.HOENN -> hoenn(female)
         Region.KANTO -> kanto()
+        Region.SINNOH -> sinnoh()
       }
+
+  /**
+   * Platinum keeps both of these in a table of its own rather than in an opening script:
+   * `location.c`'s sPlayerStartLocation is the player's bedroom in Twinleaf Town, and
+   * sPlayerFirstRespawnLocation is the tile outside the house it sends them back to. Neither
+   * depends on the player's gender. A DS map id is its map header id split across the two bytes the
+   * packet has room for, so Twinleaf Town is header 411 and the bedroom header 415.
+   *
+   * Party and bag stay empty. Platinum's INIT_NEW_GAME (`scripts_init_new_game.s`) sets hide flags
+   * and no starter — the starter is later, on Route 201 — and CreateCharacter carries none. No
+   * Sinnoh script exists to hand one over, so a new character stays empty-handed on purpose:
+   * grass will not roll and a battle will not open until something puts a monster in the party.
+   */
+  private fun sinnoh(): NewGameStart =
+      NewGameStart(
+          bankId = 1,
+          mapId = (415 and 0xFF).toByte(),
+          x = 4,
+          y = 6,
+          healLocation =
+              HealLocation(
+                  regionId = Region.SINNOH.wireValue,
+                  bankId = 1,
+                  mapId = (411 and 0xFF).toByte(),
+                  x = 116,
+                  y = 886,
+              ),
+      )
 
   /** Emerald opens in the moving truck, whose exit goes through the player's dynamic warp. */
   private fun hoenn(female: Boolean): NewGameStart =

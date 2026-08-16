@@ -61,3 +61,35 @@ int mmo_login_read_response_state(const u8 *body, size_t n)
         return -1;
     return body[0];
 }
+
+int mmo_login_explain_refusal(int state, char *buf, size_t n)
+{
+    const char *why;
+
+    if (!buf || n == 0)
+        return -1;
+    switch (state) {
+    case MMO_LOGIN_INVALID_PASSWORD:
+        why = "that name or password was not accepted. "
+              "Ask the person running this server for an account.";
+        break;
+    case MMO_LOGIN_ALREADY_LOGGED_IN:
+        why = "that account is already signed in.";
+        break;
+    case MMO_LOGIN_ACCOUNT_ISSUE:
+        why = "that account cannot sign in.";
+        break;
+    case MMO_LOGIN_SERVER_DOWN:
+        why = "the login server is not taking sign-ins.";
+        break;
+    case MMO_LOGIN_SYSTEM_ERROR:
+        why = "the login server reported a system error.";
+        break;
+    case MMO_LOGIN_INVALID_SAVED_CREDENTIALS:
+        why = "saved credentials were not accepted.";
+        break;
+    default:
+        return snprintf(buf, n, "the login server refused (%d).", state);
+    }
+    return snprintf(buf, n, "%s", why);
+}

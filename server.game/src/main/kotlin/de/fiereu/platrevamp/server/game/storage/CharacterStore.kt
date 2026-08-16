@@ -71,7 +71,7 @@ constructor(
   private val pendingUnload = ConcurrentHashMap.newKeySet<Long>()
   private val flushLocks = ConcurrentHashMap<Long, Mutex>()
 
-  /** Create a character with its own entity id and an empty party. */
+  /** Create a character at its region's new-game start. Party, PC and bag stay empty. */
   suspend fun createCharacter(
       userId: Int,
       name: String,
@@ -95,8 +95,8 @@ constructor(
             skinRegionSelectionIndex = skinRegionSelectionIndex,
             lastLogin = now,
             createdAt = now,
-            money = 30000,
-            permissions = 8,
+            money = start.money,
+            permissions = start.permissions,
             remainingSafariSteps = 0,
             remainingSafariBalls = 0,
             pcExtraSlots = 0,
@@ -147,9 +147,9 @@ constructor(
     val cachedIds: List<Long>? = charactersByUser[userId]
     if (cachedIds != null) {
       cachedIds.forEach { pendingUnload.remove(it) }
-      return cachedIds.mapNotNull { characters[it] }
+      return cachedIds.mapNotNull { characters[it] }.sortedBy { it.info.id }
     }
-    val loaded = repository.loadByUser(userId).map { cache(it) }
+    val loaded = repository.loadByUser(userId).map { cache(it) }.sortedBy { it.info.id }
     loaded.forEach { pendingUnload.remove(it.info.id) }
     charactersByUser.putIfAbsent(userId, CopyOnWriteArrayList(loaded.map { it.info.id }))
     return loaded

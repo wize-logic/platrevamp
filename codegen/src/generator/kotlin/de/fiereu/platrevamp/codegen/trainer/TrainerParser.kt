@@ -1,8 +1,8 @@
 package de.fiereu.platrevamp.codegen.trainer
 
 import de.fiereu.platrevamp.codegen.defineTable
+import de.fiereu.platrevamp.codegen.pokemon.GbaSpeciesIds
 import de.fiereu.platrevamp.codegen.pokemon.NationalDex
-import de.fiereu.platrevamp.codegen.pokemon.SpeciesParser
 import de.fiereu.platrevamp.common.enums.MAX_IV
 import java.io.File
 
@@ -14,7 +14,7 @@ class TrainerParser(private val rootDir: File) {
   private val moveIds = defines("include/constants/moves.h", "MOVE_")
   private val itemIds = defines("include/constants/items.h", "ITEM_")
   private val nationalDex = NationalDex.read(rootDir)
-  private val knownDexIds = SpeciesParser(rootDir).parseAll().mapTo(HashSet()) { it.id }
+  private val knownDexIds = GbaSpeciesIds.read(rootDir)
 
   fun parseAll(): List<ParsedTrainer> {
     val parties = readParties()

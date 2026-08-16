@@ -13,5 +13,6 @@ object Items {
 ${RenderUtil.INSTANCE.declaration(item)}
 @endfor
 
-  private fun item(name: String, price: Int) = ItemDef(name, price)
+  private fun item(name: String, price: Int, holdEffect: Int) =
+      ItemDef(name, price, holdEffect)
 }

@@ -43,6 +43,9 @@ object RenderUtil {
 
   fun className(location: String): String = ident(location)
 
+  /** Anything that has to appear as a Kotlin name in generated source goes through this. */
+  fun identifier(s: String): String = ident(s)
+
   private fun ident(s: String): String {
     val safe = if (s.isNotEmpty() && s[0].isDigit()) "_$s" else s
     return if (safe in KEYWORDS) "`$safe`" else safe
@@ -59,7 +62,11 @@ object RenderUtil {
             .replace("\\p", " ")
             .replace("$", "")
             .replace(Regex("\\s+"), " ")
+            // Both halves of a block comment, not just the closer: Kotlin nests them, so a stray
+            // `/*` in a preview swallows the rest of the generated file and blames a brace at the
+            // bottom of it.
             .replace("*/", "* /")
+            .replace("/*", "/ *")
             .trim()
     return if (text.length > 70) text.take(70) + "…" else text
   }

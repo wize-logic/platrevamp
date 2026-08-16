@@ -38,18 +38,22 @@ TESTSRC:= $(filter-out $(ROOT)/tests/view_drive.c,$(wildcard $(ROOT)/tests/*.c))
 # compiled twice — here for the tests, and natively for the window itself.
 # launcher/launch_plan.c is the same arrangement for the front door: settings,
 # their file, and the two command lines Play turns them into, with the SDL in
-# launcher.c beside it.
+# launcher.c beside it. launcher/feed.c and feed_verify.c are the other half of
+# what it decides without a screen — the signed inventory an install is held to
+# before a fork is spent — and are compiled here so the suite can point them at
+# the feeds the retail operator signed.
 # viewer/view_status.c is the third: the window's end of the session-state
 # page, SDL-free so the suite can hold what a player is told to the state that
 # was published, with no window and no server.
 TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC)) \
           $(BUILD)/obj/viewer/view_geom.o $(BUILD)/obj/viewer/view_status.o \
-          $(BUILD)/obj/launcher/launch_plan.o
+          $(BUILD)/obj/launcher/launch_plan.o $(BUILD)/obj/launcher/feed.o \
+          $(BUILD)/obj/launcher/feed_verify.o
 DEPS   := $(OBJS:.o=.d) $(TESTOBJ:.o=.d)
 
 .PHONY: all lib status clean test abicheck fused enginecheck patchcheck viewcheck \
         viewer launcher package porttest portbench portasan portubsan portmelon \
-        portroot portdiff portreach portscope enginewip pincheck
+        portroot portdiff portreach portscope enginewip pincheck datacheck tablediff
 .DEFAULT_GOAL := all
 all: $(TARGET)
 
@@ -66,7 +70,7 @@ $(BUILD)/obj/%.o: $(ROOT)/src/%.c
 
 # The suites that read committed capture fixtures locate them from the repo
 # root, so a test binary built anywhere still finds them.
-TESTFLAGS := -DMMO_REPO_ROOT='"$(ROOT)/.."'
+TESTFLAGS := -DMMO_REPO_ROOT='"$(ROOT)/.."' -I$(ROOT)/src
 
 $(BUILD)/obj/tests/%.o: $(ROOT)/tests/%.c
 	@mkdir -p $(dir $@)
@@ -155,6 +159,112 @@ status:
 # engine's own constants put it, every warp resolving, every event inside its
 # matrix — and then requires WORLD.md to publish what it measured. It reads the
 # engine checkout and the decomp submodules and writes nothing.
+#
+# idmap_gen_test.sh is the fifteenth and is charmap's shape again, over the item
+# tables: it re-derives the committed shared-item table from the engine's item
+# list and the server's own item names, and names the ids the two worlds are
+# known to disagree about. The table it replaced translated ids nobody had
+# compared, and both halves round-tripped their own numbering happily.
+#
+# text_gen_test.sh is the sixteenth and is the same shape once more, over the
+# text archive — but with the half the item check has no equivalent of. The
+# server mints text ids from the decomp submodule and the client resolves them
+# against the engine checkout, so there are two copies of one archive in play; as
+# well as re-deriving the committed bank-length table, this walks every id the
+# server's catalogue can emit and requires the client's table to resolve it.
+#
+# tablediff_test.sh is the eighteenth and is the same question one level in
+# again: the two checkouts holding the same bytes says nothing about the two
+# halves numbering the same things. It walks the id classes both hold -- species,
+# moves, items, maps, flags -- in the engine's constant lists and in the codegen
+# renders the server compiles, and fails on any disagreement mmo/TABLES has not
+# written down, or any it has written down that is no longer true. Neither half
+# can do this for itself: each round-trips its own numbering happily, which is
+# how the item map spent four phases translating ids that were already the same
+# number. It SKIPs when the server has not been built.
+#
+# datacheck_test.sh is the seventeenth and generalizes that last observation:
+# text is not the only archive held twice. Every tree mmo/DATA_SOURCES declares
+# -- field data, moves, species, text, the generated enum dumps -- must hold the
+# same bytes in the engine checkout and in the decomp submodule, or the client
+# renders one world while the server computes another with both sides' own checks
+# green. Unlike pincheck this runs live here rather than in a standalone target:
+# there is nothing about it that goes legitimately stale, so a divergence is
+# always a defect. It also reads codegen/build.gradle.kts, so a generator that
+# starts reading the DS decomp fails until the trees it reads are declared.
+#
+# surfaces_test.sh is the nineteenth and watches a page rather than the code:
+# SURFACES.md maps the retail client's screens onto the opcodes each one speaks,
+# and everything on it is frozen except the two lists of opcodes only one side
+# of the wire implements. Those move the moment somebody writes a codec, and a
+# closed gap the page still lists reads as work outstanding when it is done. It
+# reads the four declared lists back out of the page and requires
+# GameProtocol.kt to still disagree in exactly those places. Nothing outside
+# this repository, so it never SKIPs.
+#
+# origin_test.sh is the twentieth and watches the licence position rather than
+# the behaviour: two programs this project does not own have had code carried
+# out of them, and that is allowed only while the regions stay identifiable.
+# ORIGINS.md is the ledger, each region carries an `origin:` marker, and this
+# checks the two against each other and then sweeps the tree for anything
+# naming the retail client that nobody declared. It runs its own self-test —
+# eight ways of making the ledger untrue, each of which has to fail. Nothing
+# outside this repository, so it never SKIPs.
+#
+# display_gen_test.sh is the twenty-first and is idmap-gen's shape over the type
+# table. It is the weaker half of a pair on purpose: the in-process suite already
+# compares that table cell for cell with the 31914 client's own copy of the same
+# chart, which is a second program that derived it independently. What that
+# cannot see is the engine moving, so this re-derives the committed table from
+# the engine's type list, text bank and sparse chart, and then breaks that chart
+# five ways — the sparse form ends at a 0xFF row and splits at a 0xFE one, and a
+# generator that misreads either still emits a full and plausible table.
+#
+# sprite_gen_test.sh is the twenty-second and is that shape over the sprite
+# archives: the fourteen pl_otherpoke bases are read out of the engine's own
+# BuildPokemonSpriteTemplate, and nothing else in the tree states them, so a base
+# that drifts by two draws one species with another's palette and every other
+# check passes. It re-derives the committed table and then breaks the function
+# six ways, including an expression shape the generator does not know — which it
+# must refuse rather than approximate. It needs the built ROM as well as the
+# sources: the archives' member counts are a measurement, not a constant.
+#
+# sprite_oracle_test.sh is the twenty-third and is the strong half of that pair,
+# on the fused build. It has the engine answer for every drawable combination
+# (PLATREVAMP_SPRITE_DUMP=1) and diffs those 6,732 rows against what the client
+# computes with no engine present, so nothing in between is pinned. It also
+# measures the two behaviours the client refuses because of: past its last
+# species the engine's battle-sprite path indexes off the end of the archive, and
+# its icon path substitutes the placeholder and says nothing.
+# settings_test.sh is the twenty-fourth and watches SETTINGS.md, which says which
+# of the three programs that hold settings owns each one. Its static half reads
+# the front door's config keys and the window's default key map back out of the
+# code, so a setting added to either fails until the page knows; its measured
+# half is the one setting that used to be owned twice. BUTTON MODE decided what
+# a pad bit meant out of the save, underneath the window's map, and now reports
+# what the host chose -- so the same L press has to draw nothing under `normal`
+# and exactly what A draws under `l-is-a`. Four boots of the fused build from
+# one minted save; that half SKIPs without a build or a ROM.
+#
+# battle_seam_test.sh is the twenty-sixth and is the one check on the fused build
+# that measures who supplies a screen rather than what it draws. Every message
+# between the battle's computing half and its presenting half crosses one seam
+# this build owns, and the check is that the seam is complete (every message the
+# scene executed was handed to it there), that a recorded fight played back
+# through it presents the same bytes, that a word changed in the recording is the
+# word the scene executes -- without which the previous claim would pass on a
+# source that was read and discarded -- and that a source which stops mid-fight
+# stops the fight. Five boots from one minted save; SKIPs without a build or a
+# ROM.
+#
+# divergence_test.sh is the twenty-fifth and watches DIVERGENCE.md, the page that
+# says where the retail client's answer follows from a decision this project did
+# not make. Every row on it rests on a literal read out of one of two trees, and
+# the first rots quietly: a symbol renamed here leaves a measured claim reading
+# exactly as convincing over code that is gone. It re-reads the page's anchor
+# block against this repository and never SKIPs, and requires the retail column
+# to still be there without reading that tree, which the build may not do -- the
+# same call surfaces_test.sh made. Three mutations of the page have to fail.
 TRACE  := $(ROOT)/traces/login-admin.trace
 test: $(TESTBIN) $(TARGET)
 	@$(TESTBIN)
@@ -172,6 +282,18 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/pincheck_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/limits_test.sh $(ROOT)
 	@$(ROOT)/tests/world_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/idmap_gen_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/text_gen_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/display_gen_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/sprite_gen_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/sprite_oracle_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/settings_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/battle_seam_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/datacheck_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/tablediff_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/surfaces_test.sh $(ROOT)
+	@$(ROOT)/tests/divergence_test.sh $(ROOT) --self-test
+	@$(ROOT)/tests/origin_test.sh $(ROOT) --self-test
 
 # Frame-channel drift guard. include/view_channel.h is our copy of the layout of
 # the shared page the game publishes frames into, held here so the window can be
@@ -241,8 +363,11 @@ $(VIEWER): $(VIEWSRC) $(VIEWHDR)
 # everything it decides without a screen, is also compiled -m32 into `test`.
 LAUNCHER  := $(BUILD)/platrevamp-launch
 LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_plan.c \
+             $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
+             $(ROOT)/src/crypto.c \
              $(ROOT)/viewer/view_font.c $(ROOT)/viewer/view_geom.c
-LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/viewer/view_font.h \
+LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/feed.h \
+             $(ROOT)/viewer/view_font.h \
              $(ROOT)/viewer/view_geom.h $(ROOT)/include/status_channel.h \
              $(ROOT)/include/text_channel.h
 
@@ -359,6 +484,23 @@ enginecheck:
 # enginecheck. tools/engine_surface.sh carries the reasoning.
 pincheck:
 	@$(ROOT)/tools/engine_surface.sh --engine $(ENGINE) --root $(ROOT) --check
+
+# The same question one level out, and the opposite answer about where it runs:
+# pokeplatinum is checked out twice -- the engine the client renders from and the
+# submodule the server generates from -- and nothing compared them until this.
+# It IS in `make test` (as datacheck_test.sh, which also breaks the tool seven
+# ways), because unlike the engine surface there is nothing here that goes
+# legitimately stale: two checkouts of one upstream either hold the same data or
+# the two halves of the game have stopped describing the same world. This target
+# is the same check standalone, for when the answer is what you came for.
+datacheck:
+	@$(ROOT)/tools/data_surface.sh --engine $(ENGINE) --root $(ROOT) --check
+
+# The differential between the two halves' id tables, standalone. Same tool the
+# test above runs; this is for when the answer is what you came for -- it names
+# the first disagreement in each class rather than only saying that there is one.
+tablediff:
+	@python3 $(ROOT)/tools/table_diff.py --engine $(ENGINE) --root $(ROOT)
 
 # The other half of drift, and the one that cost this project an hour: the
 # engine checkout can be MID-EDIT. Its own work runs in that tree beside ours,

@@ -1,0 +1,165 @@
+/* sprite.c — the sprite-archive index, bounded, and the refusal where it ends.
+ *
+ * Every entry point here either answers out of sprite_index.gen.h or traps.
+ * There is no fallback that substitutes a placeholder species, because both of
+ * the engine's own fallbacks are worse than a refusal and one of them is silent
+ * (see sprite.h, and mmo/ASSETS.md for what was measured).
+ *
+ * origin: engine | mmo_sprite_locate — the sprite-archive arithmetic is
+ * pokeplatinum's BuildPokemonSpriteTemplate (src/pokemon.c): the default arm's
+ * two lines are transcribed below, and the fourteen pl_otherpoke cases are read
+ * out of that same function by tools/gen_sprite_index.py into the table this
+ * indexes. The bounds and the refusals are ours. */
+#include "sprite.h"
+
+#include "sprite_index.gen.h"
+
+/* The public constants a caller compiles against and the generated ones the
+ * engine actually uses are two spellings of one number. Keeping them apart lets
+ * a caller name a face without pulling in the whole table; keeping them equal is
+ * this. */
+typedef char sprite_face_ids_agree[
+    (MMO_SPRITE_FACE_BACK_ID == MMO_SPRITE_FACE_BACK
+     && MMO_SPRITE_FACE_FRONT_ID == MMO_SPRITE_FACE_FRONT) ? 1 : -1];
+typedef char sprite_gender_ids_agree[
+    (MMO_SPRITE_GENDER_FEMALE_ID == MMO_SPRITE_GENDER_FEMALE) ? 1 : -1];
+typedef char sprite_egg_ids_agree[
+    (MMO_SPRITE_EGG_ID == MMO_SPRITE_EGG
+     && MMO_SPRITE_BAD_EGG_ID == MMO_SPRITE_BAD_EGG) ? 1 : -1];
+
+static const char *const NO_SUCH_SPECIES =
+    "sprite: species id past the 494 this ROM draws — pl_pokegra holds six "
+    "members each for species 0..493 and the two egg slots after them, and "
+    "nothing in this tree (the engine's res/, the 31914 client, which reads its "
+    "own graphics out of GBA ROMs, or the server's decomps) has a picture for a "
+    "species from a later generation";
+
+static const char *const NO_SUCH_FORM =
+    "sprite: form past the ones this ROM draws for that species — the engine "
+    "clamps this to form 0 and says nothing, which for a form the SERVER chose "
+    "means drawing the wrong Pokemon silently";
+
+static const char *const BAD_FACE =
+    "sprite: face is neither MMO_SPRITE_FACE_BACK_ID nor _FRONT_ID — the engine "
+    "numbers them 0 and 2 and uses the value itself in the arithmetic, so a "
+    "boolean passed here indexes the wrong member";
+
+static const char *const BAD_GENDER =
+    "sprite: gender is not one of the engine's three ids";
+
+static const char *const BAD_SHINY =
+    "sprite: shiny is neither 0 nor 1";
+
+static const char *const NO_OUT =
+    "sprite: no output slot given";
+
+static const char *const PAST_ARCHIVE =
+    "sprite: the computed member is past the end of the archive it belongs to — "
+    "the generated table and the ROM's own archives disagree, which means the "
+    "engine moved under a committed sprite_index.gen.h";
+
+static int trap(const char **why, const char *msg)
+{
+    if (why)
+        *why = msg;
+    return -1;
+}
+
+static void ok(const char **why)
+{
+    if (why)
+        *why = 0;
+}
+
+static int drawable(int species)
+{
+    return species >= 0 && species <= MMO_SPRITE_BAD_EGG;
+}
+
+/* The engine's own clamp table, from Pokemon_SanitizeFormId. A species that is
+ * not in it has exactly one form. */
+static int form_count(int species)
+{
+    int i;
+
+    for (i = 0; i < MMO_SPRITE_FORMS_COUNT; i++) {
+        if (MMO_SPRITE_FORMS[i].species == species)
+            return MMO_SPRITE_FORMS[i].forms;
+    }
+    return 1;
+}
+
+static int otherpoke_case(int species)
+{
+    int i;
+
+    for (i = 0; i < MMO_SPRITE_OTHERPOKE_COUNT; i++) {
+        if (MMO_SPRITE_OTHERPOKE[i].species == species)
+            return i;
+    }
+    return -1;
+}
+
+int mmo_sprite_species_max(void)
+{
+    return MMO_SPRITE_SPECIES_MAX;
+}
+
+int mmo_sprite_form_count(int species, const char **why)
+{
+    if (!drawable(species))
+        return trap(why, NO_SUCH_SPECIES);
+    ok(why);
+    return form_count(species);
+}
+
+int mmo_sprite_locate(int species, int form, int gender, int shiny, int face,
+                      mmo_sprite_ref *out, const char **why)
+{
+    int members, i;
+
+    if (out == 0)
+        return trap(why, NO_OUT);
+    if (!drawable(species))
+        return trap(why, NO_SUCH_SPECIES);
+    if (form < 0 || form >= form_count(species))
+        return trap(why, NO_SUCH_FORM);
+    if (face != MMO_SPRITE_FACE_BACK && face != MMO_SPRITE_FACE_FRONT)
+        return trap(why, BAD_FACE);
+    if (gender < MMO_SPRITE_GENDER_MALE_ID || gender > MMO_SPRITE_GENDER_NONE_ID)
+        return trap(why, BAD_GENDER);
+    if (shiny != 0 && shiny != 1)
+        return trap(why, BAD_SHINY);
+
+    out->spinda_spots = 0;
+    i = otherpoke_case(species);
+    if (i >= 0) {
+        out->archive = MMO_SPRITE_ARCHIVE_OTHERPOKE;
+        out->character = MMO_SPRITE_OTHERPOKE[i].char_base
+            + MMO_SPRITE_OTHERPOKE[i].char_face * (face / MMO_SPRITE_OTHERPOKE[i].char_face_div)
+            + MMO_SPRITE_OTHERPOKE[i].char_form * form;
+        out->palette = MMO_SPRITE_OTHERPOKE[i].pal_base
+            + MMO_SPRITE_OTHERPOKE[i].pal_shiny * shiny
+            + MMO_SPRITE_OTHERPOKE[i].pal_form * form;
+        members = MMO_SPRITE_OTHERPOKE_MEMBERS;
+    } else {
+        /* BuildPokemonSpriteTemplate's default arm, transcribed. The gender
+         * term is the engine's own: male and genderless share the member after
+         * the female one, and every species has both whether or not the two
+         * pictures differ. */
+        out->archive = MMO_SPRITE_ARCHIVE_POKEGRA;
+        out->character = species * MMO_SPRITE_POKEGRA_STRIDE + face
+            + (gender != MMO_SPRITE_GENDER_FEMALE ? 1 : 0);
+        out->palette = species * MMO_SPRITE_POKEGRA_STRIDE + 4 + shiny;
+        if (species == MMO_SPRITE_SPINDA && face == MMO_SPRITE_FACE_FRONT)
+            out->spinda_spots = 1;
+        members = MMO_SPRITE_POKEGRA_MEMBERS;
+    }
+
+    if (out->character < 0 || out->character >= members
+        || out->palette < 0 || out->palette >= members)
+        return trap(why, PAST_ARCHIVE);
+
+    ok(why);
+    return 0;
+}

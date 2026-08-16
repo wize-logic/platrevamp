@@ -1,0 +1,218 @@
+#!/bin/sh
+# battle_seam_test.sh — the battle scene draws what it is handed, and it can be
+# handed something from outside this process.
+#
+# A single-player battle computes and presents in one program, but not in one
+# piece: the engine already puts a typed message between the two halves, and
+# this build owns the crossing (mods/platrevamp/src/platrevamp_battle.c). What that is
+# worth is exactly one claim, and this check is that claim measured on a real
+# fight rather than read off the sources:
+#
+#   1. NOTHING REACHES THE SCENE EXCEPT THROUGH THE SEAM. Every message the
+#      computing half addresses to the client is recorded, every command the
+#      scene executes is recorded, and the two streams pair one-for-one and in
+#      order. The seam's own bookkeeping stops the run if a command is ever
+#      executed that nothing delivered, so this is checked on every boot below
+#      and not only in the counting here.
+#   2. THE SAME FIGHT DRIVEN FROM A FILE PRESENTS THE SAME STREAM. A recorded
+#      trace fed back as the source produces a byte-identical presentation.
+#   3. THE BYTES REALLY COME FROM THE FILE. One payload word in the source is
+#      changed — the seed the scene is given in its SETUP_UI message, which the
+#      scene consumes and the sequence does not depend on — and the scene
+#      executes the changed bytes, with every other record unmoved. Without this
+#      run, 2 would pass just as well if the source were being read and thrown
+#      away, because the source is what the local math produced.
+#   4. THE SUPPLY IS THE FILE'S TO STOP. A truncated source aborts the run at
+#      the message it ran out on, rather than the fight carrying on locally.
+#
+# What it does NOT show, because it is not true yet: the local arithmetic is
+# still running and still paces the fight, one local message to one from the
+# source. Stopping it from running at all is a larger cut — the same code sets
+# the fight up — and until it is made, a source must supply one message per
+# local message.
+#
+# The fight is a wild Pikachu at level 5 against a level 100 lead, started by
+# the port's battle lab from a minted save, which is a fight that always ends
+# the same way in one turn. Five boots, about fifteen seconds each; SKIPs whole
+# when there is no fused build or no ROM, like every other fused check here.
+#
+# Usage: battle_seam_test.sh <mmo-root> <build-dir> <engine-dir>
+set -eu
+
+ROOT=${1:?usage: battle_seam_test.sh <mmo-root> <build-dir> <engine-dir>}
+BUILD=${2:?usage: battle_seam_test.sh <mmo-root> <build-dir> <engine-dir>}
+ENGINE=${3:?usage: battle_seam_test.sh <mmo-root> <build-dir> <engine-dir>}
+
+FUSED="$BUILD/fused/pokeplatinum"
+ROM="${PC_ROM:-$ENGINE/build/rom/pokeplatinum.us.nds}"
+SETTLE="$ENGINE/pc/replays/lab-settle.txt"
+REPLAY="$ENGINE/pc/replays/lab-battle.txt"
+
+# The fight, and the frames it needs. The lab starts it once the map is up and
+# it is over by frame 4,358 on this save; the cap is that plus room.
+BATTLE="wild 25 5"
+BATTLE_AT=2600
+FRAMES=4800
+
+if [ ! -x "$FUSED" ]; then
+    echo "battle seam: SKIP (no fused build: run \`make -C mmo fused\`)"
+    exit 0
+fi
+if [ ! -f "$ROM" ] || [ ! -f "$SETTLE" ] || [ ! -f "$REPLAY" ]; then
+    echo "battle seam: SKIP (no ROM or input script under $ENGINE)"
+    exit 0
+fi
+
+fail=0
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+ok()  { echo "  ok   $1"; }
+bad() { echo "  FAIL $1"; fail=1; }
+
+# A compiled recipe, which is the numeric form the lab reads: a Garchomp and a
+# Milotic at level 100 with one attacking move each, standing in Jubilife. The
+# lead only has to survive the turn it takes to end the fight; if these numbers
+# ever stop meaning that, the first check below finds no fight at all.
+cat > "$tmp/battle.lab" <<'EOF'
+name SEAM
+gender 0
+trainer-id 40001
+money 60000
+party 445 100 0
+party 350 100 0
+party-move 0 0 89
+party-move 1 0 57
+map 3 180 777 1
+EOF
+
+env PC_ROM="$ROM" PC_SAVE="$tmp/base.sav" PC_LAB="$tmp/battle.lab" \
+    PC_LAB_AT=1800 PC_PACE=0 PC_INPUT="$SETTLE" \
+    "$FUSED" > "$tmp/mint.log" 2>&1 || {
+    echo "  FAIL the save lab could not mint a party to fight with"
+    tail -3 "$tmp/mint.log" | sed 's/^/       /'
+    echo "battle seam: FAILED"
+    exit 1
+}
+
+# fight TAG [SOURCE] — one boot into one wild battle, tracing the seam. Each
+# gets its own copy of the save: the fight writes it, and a second boot onto a
+# written save is a different boot.
+fight() {
+    _tag=$1
+    _src=${2:-}
+    cp "$tmp/base.sav" "$tmp/$_tag.sav"
+    env PC_ROM="$ROM" PC_SAVE="$tmp/$_tag.sav" PC_PACE=0 PC_INPUT="$REPLAY" \
+        PC_FRAMES=$FRAMES PC_LAB_BATTLE="$BATTLE" PC_LAB_BATTLE_AT=$BATTLE_AT \
+        PLATREVAMP_BATTLE_TRACE="$tmp/$_tag.trace" \
+        PLATREVAMP_BATTLE_SOURCE="$_src" \
+        "$FUSED" > "$tmp/$_tag.log" 2>&1 && echo 0 || echo $?
+}
+
+echo "the battle scene is fed through one seam, and the seam can be fed:"
+
+# 1 — the fight as the engine computes it, which is also the source for the rest.
+rc=$(fight local)
+if [ "$rc" -ne 0 ]; then
+    bad "a wild fight runs to the end with the seam recorded (exit $rc)"
+    tail -3 "$tmp/local.log" | sed 's/^/       /'
+    echo "battle seam: FAILED"
+    exit 1
+fi
+
+# Every record is `<kind> <n> <recipient> <battler> <size> <hex>`; recipient 1 is
+# the client, which is the scene.
+sent=$(awk '$1 == "emit" && $3 == 1' "$tmp/local.trace" | wc -l)
+shown=$(grep -c '^present ' "$tmp/local.trace" || true)
+if [ "$sent" -gt 0 ] && [ "$sent" = "$shown" ]; then
+    ok "$sent message(s) crossed to the scene and the scene executed $shown"
+else
+    bad "every message to the scene is a command the scene executed ($sent sent, $shown executed)"
+fi
+
+# Pairing, not just counting: the opcode is the message's first byte, which is
+# what the engine's own dispatch table indexes on.
+awk '$1 == "emit" && $3 == 1 { print $4, substr($6, 1, 2) }' \
+    "$tmp/local.trace" > "$tmp/sent.pairs"
+awk '$1 == "present" { print $4, substr($6, 1, 2) }' \
+    "$tmp/local.trace" > "$tmp/shown.pairs"
+if cmp -s "$tmp/sent.pairs" "$tmp/shown.pairs"; then
+    ok "each one was executed in the order it was handed over"
+else
+    bad "each one was executed in the order it was handed over"
+    diff "$tmp/sent.pairs" "$tmp/shown.pairs" | head -6 | sed 's/^/       /'
+fi
+
+# 2 — the same fight, with every message to the scene coming from the file.
+rc=$(fight driven "$tmp/local.trace")
+if [ "$rc" -ne 0 ]; then
+    bad "the same fight runs with the scene driven from the recording (exit $rc)"
+    tail -3 "$tmp/driven.log" | sed 's/^/       /'
+    echo "battle seam: FAILED"
+    exit 1
+fi
+
+fed=$(grep -c '^feed ' "$tmp/driven.trace" || true)
+if [ "$fed" = "$sent" ]; then
+    ok "all $fed of them came from the file rather than from the fight"
+else
+    bad "all $sent of them came from the file rather than from the fight (it fed $fed)"
+fi
+
+grep '^present ' "$tmp/local.trace" > "$tmp/local.present"
+grep '^present ' "$tmp/driven.trace" > "$tmp/driven.present"
+if cmp -s "$tmp/local.present" "$tmp/driven.present"; then
+    ok "the driven fight presented the same bytes, record for record"
+else
+    bad "the driven fight presented the same bytes, record for record"
+    diff "$tmp/local.present" "$tmp/driven.present" | head -6 | sed 's/^/       /'
+fi
+
+# 3 — the seed word inside the scene's SETUP_UI message, changed in the source
+# only. Command 01 is SETUP_UI (constants/battle/battle_controller.h) and its
+# payload is a command byte, three of padding and the seed the scene is told to
+# draw from; nothing in the sequence below depends on its value.
+sed 's/^\(emit [0-9]* 1 [0-9]* 8 01000000\)[0-9a-f]*$/\1deadbeef/' \
+    "$tmp/local.trace" > "$tmp/mutated.source"
+if ! grep -q 'deadbeef' "$tmp/mutated.source"; then
+    bad "the source holds a SETUP_UI message to change (it does not)"
+    echo "battle seam: FAILED"
+    exit 1
+fi
+
+rc=$(fight mutated "$tmp/mutated.source")
+if [ "$rc" -ne 0 ]; then
+    bad "a fight driven from a changed source runs (exit $rc)"
+    tail -3 "$tmp/mutated.log" | sed 's/^/       /'
+    echo "battle seam: FAILED"
+    exit 1
+fi
+
+grep '^present ' "$tmp/mutated.trace" > "$tmp/mutated.present"
+moved=$(diff "$tmp/local.present" "$tmp/mutated.present" | grep -c '^>' || true)
+if [ "$moved" = "1" ] && grep -q '^present .* 8 01000000deadbeef$' "$tmp/mutated.present"; then
+    ok "a word changed in the file is the word the scene executed"
+else
+    bad "a word changed in the file is the word the scene executed ($moved record(s) moved)"
+    diff "$tmp/local.present" "$tmp/mutated.present" | head -6 | sed 's/^/       /'
+fi
+
+# 4 — and the file is what the scene depends on: take the supply away mid-fight
+# and the run stops there rather than carrying on with the local answer.
+{ head -1 "$tmp/local.trace"
+  awk '$1 == "emit" && $3 == 1' "$tmp/local.trace" | head -8
+} > "$tmp/short.source"
+
+rc=$(fight short "$tmp/short.source")
+if [ "$rc" -ne 0 ] && grep -q 'the source ran out with the fight still going' "$tmp/short.log"; then
+    ok "a source that runs out stops the fight where it ran out"
+else
+    bad "a source that runs out stops the fight where it ran out (exit $rc)"
+    tail -3 "$tmp/short.log" | sed 's/^/       /'
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo "battle seam: FAILED"
+    exit 1
+fi
+echo "battle seam: all checks passed"

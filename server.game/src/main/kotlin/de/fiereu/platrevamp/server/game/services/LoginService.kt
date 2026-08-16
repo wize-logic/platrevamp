@@ -128,6 +128,18 @@ constructor(
       ctx.send(buildCharacterList(state.userId))
       return
     }
+    // The client offers Sinnoh and greys out the rest, so a request for another region is either
+    // an old client or one that was made to send it. Refuse it here too: a character in a region
+    // nothing can draw is one its owner can never play. The reply is the unchanged character list,
+    // because the packet has no field for a reason and no observed message id says this one.
+    if (!startingRegion.creatable) {
+      log.warn {
+        "Rejected character creation in $startingRegion for userId=${state.userId}: " +
+            "no client can draw that region"
+      }
+      ctx.send(buildCharacterList(state.userId))
+      return
+    }
     val appearance = event.packet.appearance
     characterStore.createCharacter(
         state.userId,

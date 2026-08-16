@@ -36,9 +36,11 @@ constructor(
         gender = info.rivalSex,
         skin = SkinSet(info.skinRegionSelectionIndex, skins),
         name = info.name,
-        regionId = info.positionRegionId.toInt(),
-        bankId = info.positionBankId.toInt(),
-        mapId = info.positionMapId.toInt(),
+        // DS header ids such as Twinleaf bedroom (415) live in the low byte as 155-160.
+        // A signed Byte's toInt() is negative there, and U8 refuses to write it.
+        regionId = info.positionRegionId.toInt() and 0xFF,
+        bankId = info.positionBankId.toInt() and 0xFF,
+        mapId = info.positionMapId.toInt() and 0xFF,
         x = info.positionX.toInt(),
         y = info.positionY.toInt(),
         z = z,

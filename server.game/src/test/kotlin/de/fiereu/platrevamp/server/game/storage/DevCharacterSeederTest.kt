@@ -27,15 +27,17 @@ class DevCharacterSeederTest :
         }
       }
 
-      test("seeds one developer character per region on its new game start") {
+      val creatable = Region.entries.filter { it.creatable }
+
+      test("seeds one developer character per creatable region on its new game start") {
         runTest {
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
 
           DevCharacterSeeder(store, config).seed()
 
           val seeded = store.getCharactersByUser(1)
-          seeded.size shouldBe Region.entries.size
-          Region.entries.forEach { region ->
+          seeded.size shouldBe creatable.size
+          creatable.forEach { region ->
             val start = NewGameStarts.forRegion(region, female = false)
             val character = seeded.single { it.info.positionRegionId == region.wireValue }
             character.info.positionBankId shouldBe start.bankId
@@ -48,6 +50,17 @@ class DevCharacterSeederTest :
         }
       }
 
+      test("seeds nothing in a region no client can draw") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+
+          DevCharacterSeeder(store, config).seed()
+
+          val seeded = store.getCharactersByUser(1)
+          seeded.map { Region.byWireValue(it.info.positionRegionId) } shouldBe listOf(Region.SINNOH)
+        }
+      }
+
       test("running twice does not add a second set") {
         runTest {
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
@@ -56,7 +69,7 @@ class DevCharacterSeederTest :
           seeder.seed()
           seeder.seed()
 
-          store.getCharactersByUser(1).size shouldBe Region.entries.size
+          store.getCharactersByUser(1).size shouldBe creatable.size
         }
       }
     })

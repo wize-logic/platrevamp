@@ -13,8 +13,10 @@ private val log = KotlinLogging.logger {}
 private const val DEV_USER_ID = 1
 
 /**
- * One character per region for local testing, built through [CharacterStore.createCharacter] so
- * their start state cannot drift from what a real new character gets.
+ * A dev character in every region a character can be made in, built through
+ * [CharacterStore.createCharacter] so their start state cannot drift from what a real new character
+ * gets. That is one character today: seeding the regions no client can draw only made which
+ * character a session picked up a coin toss.
  */
 @Singleton
 class DevCharacterSeeder
@@ -27,7 +29,7 @@ constructor(
   suspend fun seed() {
     if (!config.db.seedDev) return
     val existing = characterStore.getCharactersByUser(DEV_USER_ID)
-    for (region in Region.entries) {
+    for (region in Region.entries.filter { it.creatable }) {
       val name = region.name.lowercase().replaceFirstChar { it.uppercase() }
       if (existing.any { it.info.name == name }) continue
       val created = characterStore.createCharacter(DEV_USER_ID, name, CharacterGender.MALE, region)

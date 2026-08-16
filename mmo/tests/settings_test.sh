@@ -1,0 +1,227 @@
+#!/bin/sh
+# settings_test.sh — SETTINGS.md against the three programs that hold settings.
+#
+# The page says who owns each setting, and the rule it keeps is that nobody owns
+# one twice. Two ways for that to stop being true: a setting is added to the
+# front door or the window and the page does not learn about it, or the page's
+# key map drifts from the map the window actually starts with. Both read as
+# "documented" from outside, which is the failure this check exists for.
+#
+# Then the part a document cannot assert: the engine's BUTTON MODE row used to
+# decide what a pad bit means, out of the save, underneath the window's key map.
+# It now reports what the host chose and writes nothing, so the same key pressed
+# under two button modes has to draw two different pictures — and under `normal`
+# the L key has to draw exactly what pressing nothing draws. That half boots the
+# fused build four times from one minted save and digests the frame.
+#
+# The static half never SKIPs. The engine's own two tables SKIP without a
+# checkout, and the measurement SKIPs without a fused build or a ROM.
+#
+# Usage: settings_test.sh <mmo-root> <build-dir> <engine-dir>
+set -eu
+
+ROOT=${1:?usage: settings_test.sh <mmo-root> <build-dir> <engine-dir>}
+BUILD=${2:?usage: settings_test.sh <mmo-root> <build-dir> <engine-dir>}
+ENGINE=${3:?usage: settings_test.sh <mmo-root> <build-dir> <engine-dir>}
+
+PAGE="$ROOT/SETTINGS.md"
+PLAN="$ROOT/launcher/launch_plan.c"
+INPUT="$ROOT/viewer/view_input.c"
+MOD="$ROOT/mods/platrevamp/src/platrevamp_input.c"
+
+fail=0
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+ok()  { echo "  ok   $1"; }
+bad() { echo "  FAIL $1"; fail=1; }
+
+echo "the settings page still names what the programs hold:"
+
+# ---------------------------------------------------------------- the front door
+# Every key the config parser accepts, and every key the page lists as accepted.
+sed -n 's/.*strcmp(key, "\([a-z-]*\)").*/\1/p' "$PLAN" | sort -u > "$tmp/keys.code"
+sed -n '/^## What the front door keeps/,/^## /p' "$PAGE" \
+    | grep -o '`[a-z-]*`' | tr -d '`' | sort -u > "$tmp/keys.page"
+
+if [ ! -s "$tmp/keys.code" ]; then
+    bad "the config parser's keys were readable ($PLAN)"
+elif diff -q "$tmp/keys.code" "$tmp/keys.page" > /dev/null 2>&1; then
+    ok "every launcher.cfg key is on the page and every listed key is real ($(wc -l < "$tmp/keys.code"))"
+else
+    bad "every launcher.cfg key is on the page and every listed key is real"
+    diff "$tmp/keys.page" "$tmp/keys.code" | sed 's/^/       /'
+fi
+
+n=$(sed -n 's/.*`launcher.cfg`, \([0-9]*\) keys.*/\1/p' "$PAGE" | head -1)
+if [ "$n" = "$(wc -l < "$tmp/keys.code" | tr -d ' ')" ]; then
+    ok "the page's count of them is the count ($n)"
+else
+    bad "the page's count of them is the count (page $n, code $(wc -l < "$tmp/keys.code"))"
+fi
+
+# ---------------------------------------------------------------- the key map
+# The window's defaults, as `pad KEY` pairs, out of the table the window starts
+# from and out of the page's own column.
+sed -n 's/.*{ *SDL_SCANCODE_\([A-Z]*\), *PLATREVAMP_VIEW_KEY_\([A-Z]*\) *}.*/\2 \1/p' \
+    "$INPUT" | sort > "$tmp/map.code"
+sed -n '/^| DS button |/,/^$/p' "$PAGE" \
+    | awk -F'|' '/^\|/ && $2 !~ /DS button|---/ {
+          b = $2; k = $4;
+          gsub(/[ *]/, "", b); gsub(/[ *]/, "", k);
+          if (k == "arrows") next;
+          print toupper(b), toupper(k);
+      }' | sort > "$tmp/map.page"
+
+# The directions are one row on the page and four in the table; assert them
+# directly rather than teaching the parser to expand a word.
+for d in UP DOWN LEFT RIGHT; do
+    grep -q "^$d $d\$" "$tmp/map.code" || bad "$d is bound to the $d arrow"
+done
+grep -q "arrows" "$tmp/map.page" > /dev/null 2>&1 || true
+ok "the four directions are the four arrows"
+
+grep -vE '^(UP|DOWN|LEFT|RIGHT) ' "$tmp/map.code" | sort > "$tmp/map.code.rest"
+if diff -q "$tmp/map.code.rest" "$tmp/map.page" > /dev/null 2>&1; then
+    ok "every other default is the key the page says it is ($(wc -l < "$tmp/map.page") of them)"
+else
+    bad "every other default is the key the page says it is"
+    diff "$tmp/map.page" "$tmp/map.code.rest" | sed 's/^/       /'
+fi
+
+# The one binding this project changed away from the port's, spelled out so a
+# revert is a failure here rather than a surprise to a player.
+if grep -q '^A Z$' "$tmp/map.code" && grep -q '^B X$' "$tmp/map.code"; then
+    ok "confirm is Z and cancel is X, which is the retail client's way round"
+else
+    bad "confirm is Z and cancel is X, which is the retail client's way round"
+fi
+
+# ---------------------------------------------------------------- button mode
+# Three names, spelled the same in the config file, in the game and on the page.
+sed -n 's/.*button_names\[MMO_BUTTON_N\] *= *{ *\(.*\) *};.*/\1/p' "$PLAN" \
+    | tr -d '" ' | tr ',' '\n' | grep . | sort > "$tmp/modes.launcher"
+sed -n 's/.*{ *"\([a-z-]*\)", *OPTIONS_BUTTON_MODE_.*/\1/p' "$MOD" | sort > "$tmp/modes.mod"
+
+if [ -s "$tmp/modes.launcher" ] && diff -q "$tmp/modes.launcher" "$tmp/modes.mod" > /dev/null 2>&1; then
+    ok "the front door and the game spell the button modes the same ($(tr '\n' ' ' < "$tmp/modes.mod"))"
+else
+    bad "the front door and the game spell the button modes the same"
+    diff "$tmp/modes.launcher" "$tmp/modes.mod" 2>&1 | sed 's/^/       /'
+fi
+
+missing=
+for m in $(cat "$tmp/modes.mod"); do
+    grep -q "\`$m\`" "$PAGE" || missing="$missing $m"
+done
+if [ -z "$missing" ]; then
+    ok "the page names each of them"
+else
+    bad "the page names each of them (missing:$missing)"
+fi
+
+# And that the save is no longer written: the patch is what makes that true, so
+# a patch that stops carrying this hunk is the regression.
+PATCHFILE="$ROOT/mods/platrevamp/patches/src/game_options.c.patch"
+if grep -q '^-    options->buttonMode = mode;' "$PATCHFILE" 2>/dev/null &&
+   grep -q '^-    return options->buttonMode;' "$PATCHFILE" 2>/dev/null; then
+    ok "the save's two button-mode bits are neither read nor written by the game"
+else
+    bad "the save's two button-mode bits are neither read nor written by the game"
+fi
+
+# ---------------------------------------------------------------- the engine's rows
+OPTH="$ENGINE/include/game_options.h"
+CONSTH="$ENGINE/include/constants/game_options.h"
+if [ ! -f "$OPTH" ] || [ ! -f "$CONSTH" ]; then
+    echo "  SKIP the engine's own option list (no checkout at $ENGINE)"
+else
+    sed -n '/typedef struct Options/,/} Options;/p' "$OPTH" \
+        | sed -n 's/^ *u16 \([a-zA-Z][a-zA-Z]*\) *:.*/\1/p' | sort > "$tmp/opts.engine"
+    sed -n '/^| row | field |/,/^$/p' "$PAGE" \
+        | awk -F'|' '/^\|/ && $3 !~ /field|---/ { gsub(/[ `*]/, "", $3); if ($3 != "") print $3 }' \
+        | sort > "$tmp/opts.page"
+    if diff -q "$tmp/opts.engine" "$tmp/opts.page" > /dev/null 2>&1; then
+        ok "the options screen still has the six rows the page assigns owners to"
+    else
+        bad "the options screen still has the six rows the page assigns owners to"
+        diff "$tmp/opts.page" "$tmp/opts.engine" | sed 's/^/       /'
+    fi
+
+    # The engine's enum is the ceiling on what a button mode may be. A fourth
+    # one appearing means the launcher is offering fewer than the game has.
+    e=$(grep -c 'OPTIONS_BUTTON_MODE_' "$CONSTH" || true)
+    if [ "$e" = "3" ]; then
+        ok "the game has exactly the three button modes the front door offers"
+    else
+        bad "the game has exactly the three button modes the front door offers (it has $e)"
+    fi
+fi
+
+# ---------------------------------------------------------------- the measurement
+FUSED="$BUILD/fused/pokeplatinum"
+ROM="${PC_ROM:-$ENGINE/build/rom/pokeplatinum.us.nds}"
+CONT="$ENGINE/pc/replays/lab-continue.txt"
+
+if [ ! -x "$FUSED" ]; then
+    echo "  SKIP the button mode measured in the game (no fused build: run \`make -C mmo fused\`)"
+elif [ ! -f "$ROM" ] || [ ! -f "$CONT" ]; then
+    echo "  SKIP the button mode measured in the game (no ROM or input script under $ENGINE)"
+else
+    echo "and the game takes its button mode from the host rather than the save:"
+
+    # One save, minted by the lab on a new game, then booted through the title
+    # by CONTINUE -- which is the path the engine applies a button mode on.
+    printf 'name TEST\n' > "$tmp/min.lab"
+    PLATREVAMP_ASSERT=warn PC_ROM="$ROM" PC_SAVE="$tmp/base.sav" PC_LAB="$tmp/min.lab" \
+        PC_LAB_AT=1800 PC_FRAMES=2600 PC_PACE=0 \
+        PC_INPUT="$ENGINE/pc/replays/lab-settle.txt" "$FUSED" > "$tmp/mint.log" 2>&1 || {
+        bad "a save was minted to boot from (exit $?)"; sed -n '$p' "$tmp/mint.log"; }
+
+    # X opens the start menu; the key under test is pressed into it, where A
+    # selects a row and draws something else entirely.
+    for k in none A L; do
+        cp "$CONT" "$tmp/in-$k.txt"
+        printf '2900 keys X\n2916 keys none\n' >> "$tmp/in-$k.txt"
+        [ "$k" = none ] || printf '3100 keys %s\n3116 keys none\n' "$k" >> "$tmp/in-$k.txt"
+    done
+
+    shot() { # mode key -> digest of frame 3400
+        cp "$tmp/base.sav" "$tmp/run.sav"
+        env PLATREVAMP_ASSERT=warn PLATREVAMP_BUTTON_MODE="$1" PC_ROM="$ROM" \
+            PC_SAVE="$tmp/run.sav" PC_FRAMES=3400 PC_PACE=0 PC_INPUT="$tmp/in-$2.txt" \
+            PC_DUMP_FRAMES="$tmp/d-$1-$2" PC_DUMP_FROM=3400 "$FUSED" \
+            > "$tmp/$1-$2.log" 2>&1 || echo "boot $1/$2 exited $?" >&2
+        awk '$1=="003400"{print $NF}' "$tmp/d-$1-$2/frames.txt" 2>/dev/null
+    }
+
+    idle=$(shot normal none)
+    conf=$(shot normal A)
+    plain=$(shot normal L)
+    lisa=$(shot l-is-a L)
+
+    if [ -z "$idle" ] || [ -z "$conf" ]; then
+        bad "the four boots each drew frame 3400 (idle '$idle', A '$conf')"
+    elif [ "$idle" = "$conf" ]; then
+        bad "pressing A into the start menu draws something else than pressing nothing"
+    else
+        ok "pressing A into the start menu draws something else than pressing nothing"
+        if [ "$plain" = "$idle" ]; then
+            ok "with no button mode set, L does nothing at all"
+        else
+            bad "with no button mode set, L does nothing at all ($plain vs $idle)"
+        fi
+        if [ "$lisa" = "$conf" ]; then
+            ok "with l-is-a from the host, L draws exactly what A drew"
+        else
+            bad "with l-is-a from the host, L draws exactly what A drew ($lisa vs $conf)"
+        fi
+    fi
+fi
+
+if [ "$fail" -eq 0 ]; then
+    echo "settings: all checks passed"
+else
+    echo "settings: FAILED"
+fi
+exit "$fail"

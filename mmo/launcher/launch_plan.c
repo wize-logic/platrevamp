@@ -12,6 +12,8 @@
 static const char *const layout_names[MMO_LAYOUT_N] = { "smart", "stacked", "wide" };
 static const char *const filter_names[MMO_FILTER_N] = { "nearest", "linear", "scale2x" };
 static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "stretch" };
+/* The game's own three, in its own order, spelled the way a config file is. */
+static const char *const button_names[MMO_BUTTON_N] = { "normal", "start-is-x", "l-is-a" };
 
 const char *mmo_launch_layout_name(int layout)
 {
@@ -26,6 +28,11 @@ const char *mmo_launch_filter_name(int filter)
 const char *mmo_launch_fit_name(int fit)
 {
     return (fit >= 0 && fit < MMO_FIT_N) ? fit_names[fit] : NULL;
+}
+
+const char *mmo_launch_button_mode_name(int mode)
+{
+    return (mode >= 0 && mode < MMO_BUTTON_N) ? button_names[mode] : NULL;
 }
 
 static int name_index(const char *const *names, int n, const char *v)
@@ -174,12 +181,20 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = copy_field(s->user, sizeof s->user, v, line, key, err, errcap);
         else if (strcmp(key, "pass") == 0)
             rc = copy_field(s->pass, sizeof s->pass, v, line, key, err, errcap);
+        else if (strcmp(key, "character") == 0)
+            rc = copy_field(s->character, sizeof s->character, v, line, key,
+                            err, errcap);
         else if (strcmp(key, "rom") == 0)
             rc = copy_field(s->rom, sizeof s->rom, v, line, key, err, errcap);
         else if (strcmp(key, "save") == 0)
             rc = copy_field(s->save, sizeof s->save, v, line, key, err, errcap);
         else if (strcmp(key, "bind") == 0)
             rc = copy_field(s->bind, sizeof s->bind, v, line, key, err, errcap);
+        else if (strcmp(key, "feed") == 0)
+            rc = copy_field(s->feed, sizeof s->feed, v, line, key, err, errcap);
+        else if (strcmp(key, "feed-key") == 0)
+            rc = copy_field(s->feed_key, sizeof s->feed_key, v, line, key,
+                            err, errcap);
         else if (strcmp(key, "audio-device") == 0)
             rc = copy_field(s->audio_device, sizeof s->audio_device, v, line,
                             key, err, errcap);
@@ -199,6 +214,9 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = enum_field(&s->filter, filter_names, MMO_FILTER_N, v, line, key, err, errcap);
         else if (strcmp(key, "fit") == 0)
             rc = enum_field(&s->fit, fit_names, MMO_FIT_N, v, line, key, err, errcap);
+        else if (strcmp(key, "button-mode") == 0)
+            rc = enum_field(&s->button_mode, button_names, MMO_BUTTON_N, v, line,
+                            key, err, errcap);
         else {
             fail(err, errcap, line, "unknown setting", key);
             return -1;
@@ -242,15 +260,19 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     if (s->server[0] != '\0')       addf(out, cap, &at, "server %s\n", s->server);
     if (s->user[0] != '\0')         addf(out, cap, &at, "user %s\n", s->user);
     if (s->pass[0] != '\0')         addf(out, cap, &at, "pass %s\n", s->pass);
+    if (s->character[0] != '\0')    addf(out, cap, &at, "character %s\n", s->character);
     if (s->rom[0] != '\0')          addf(out, cap, &at, "rom %s\n", s->rom);
     if (s->save[0] != '\0')         addf(out, cap, &at, "save %s\n", s->save);
     if (s->bind[0] != '\0')         addf(out, cap, &at, "bind %s\n", s->bind);
     if (s->audio_device[0] != '\0') addf(out, cap, &at, "audio-device %s\n", s->audio_device);
+    if (s->feed[0] != '\0')         addf(out, cap, &at, "feed %s\n", s->feed);
+    if (s->feed_key[0] != '\0')     addf(out, cap, &at, "feed-key %s\n", s->feed_key);
     addf(out, cap, &at, "scale %d\n", s->scale);
     addf(out, cap, &at, "render-scale %d\n", s->render_scale);
     addf(out, cap, &at, "layout %s\n", layout_names[s->layout]);
     addf(out, cap, &at, "filter %s\n", filter_names[s->filter]);
     addf(out, cap, &at, "fit %s\n", fit_names[s->fit]);
+    addf(out, cap, &at, "button-mode %s\n", button_names[s->button_mode]);
     addf(out, cap, &at, "fullscreen %d\n", s->fullscreen);
     addf(out, cap, &at, "audio %d\n", s->audio);
     addf(out, cap, &at, "world %d\n", s->world);
@@ -350,6 +372,17 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         fail(err, errcap, 0, "an account with no server to log it in to", NULL);
         return -1;
     }
+    /* A feed with no key is a feed nobody vouched for, and a key with no feed
+     * is a check that will never run. Either alone is a settings mistake that
+     * reads as protection, so neither is allowed to stand. */
+    if (s->feed[0] != '\0' && s->feed_key[0] == '\0') {
+        fail(err, errcap, 0, "an update feed with no key to verify it", NULL);
+        return -1;
+    }
+    if (s->feed_key[0] != '\0' && s->feed[0] == '\0') {
+        fail(err, errcap, 0, "a feed key with no feed to check", NULL);
+        return -1;
+    }
     if (s->world && s->server[0] == '\0') {
         fail(err, errcap, 0, "booting into the world needs a server to host it", NULL);
         return -1;
@@ -358,7 +391,8 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         s->render_scale < 1 || s->render_scale > MMO_LAUNCH_RS_MAX ||
         mmo_launch_layout_name(s->layout) == NULL ||
         mmo_launch_filter_name(s->filter) == NULL ||
-        mmo_launch_fit_name(s->fit) == NULL) {
+        mmo_launch_fit_name(s->fit) == NULL ||
+        mmo_launch_button_mode_name(s->button_mode) == NULL) {
         fail(err, errcap, 0, "a display setting is out of range", NULL);
         return -1;
     }
@@ -536,6 +570,8 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
             bad |= push_env(p, "PLATREVAMP_USER", s->user);
         if (s->pass[0] != '\0')
             bad |= push_env(p, "PLATREVAMP_PASS", s->pass);
+        if (s->character[0] != '\0')
+            bad |= push_env(p, "PLATREVAMP_CHARACTER", s->character);
         if (s->world)
             bad |= push_env(p, "PLATREVAMP_BOOT_WORLD", "1");
         /* A plan always starts a window, and the window draws the session's
@@ -546,6 +582,12 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
          * exist. Two captions saying the same thing is one too many. */
         bad |= push_env(p, "PLATREVAMP_HUD", "0");
     }
+
+    /* Normal is the game's own default and the value it holds with nothing set,
+     * so it is omitted rather than stated — the same rule every other unchosen
+     * setting follows. */
+    if (s->button_mode != MMO_BUTTON_NORMAL)
+        bad |= push_env(p, "PLATREVAMP_BUTTON_MODE", button_names[s->button_mode]);
 
     /* The window: the channel first, then the display settings. */
     bad |= push_arg(p->view_argv, &p->view_argc, p, view_exe);

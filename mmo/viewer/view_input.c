@@ -24,16 +24,24 @@
  * channel carries, so a missed release cannot leave a button stuck down the way
  * an event-tracked mask can when the window loses focus mid-press.
  *
- * The defaults are the base port's, unchanged, because a player who has used
- * that viewer should not have to relearn the keyboard to use this one.
+ * WHERE EACH DEFAULT COMES FROM. Confirm and cancel are the retail MMO
+ * client's, which is the keyboard a player arriving here already has in their
+ * fingers: 31914 binds A to Z and B to X, the opposite way round from the base
+ * port, and X and Y to S and A, which is the same. Its remaining twenty-two
+ * bindings are for buttons and screens a DS does not have — it never binds L,
+ * R, START or SELECT at all — so those four stay the port's. mmo/SETTINGS.md
+ * holds the whole table and where each half came from.
+ *
+ * origin: retail | VIEW_DEFAULT_MAP — the confirm/cancel keys are 31914's own
+ * KEY_A and KEY_B defaults, read out of its bindable-action table
  */
 static const struct { SDL_Scancode sc; uint32_t pad; } VIEW_DEFAULT_MAP[] = {
     { SDL_SCANCODE_UP,        PLATREVAMP_VIEW_KEY_UP     },
     { SDL_SCANCODE_DOWN,      PLATREVAMP_VIEW_KEY_DOWN   },
     { SDL_SCANCODE_LEFT,      PLATREVAMP_VIEW_KEY_LEFT   },
     { SDL_SCANCODE_RIGHT,     PLATREVAMP_VIEW_KEY_RIGHT  },
-    { SDL_SCANCODE_X,         PLATREVAMP_VIEW_KEY_A      },
-    { SDL_SCANCODE_Z,         PLATREVAMP_VIEW_KEY_B      },
+    { SDL_SCANCODE_Z,         PLATREVAMP_VIEW_KEY_A      },
+    { SDL_SCANCODE_X,         PLATREVAMP_VIEW_KEY_B      },
     { SDL_SCANCODE_S,         PLATREVAMP_VIEW_KEY_X      },
     { SDL_SCANCODE_A,         PLATREVAMP_VIEW_KEY_Y      },
     { SDL_SCANCODE_Q,         PLATREVAMP_VIEW_KEY_L      },

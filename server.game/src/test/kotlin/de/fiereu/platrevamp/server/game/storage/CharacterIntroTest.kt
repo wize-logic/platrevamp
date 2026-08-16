@@ -7,6 +7,9 @@ import de.fiereu.platrevamp.story.generated.hoenn.HoennFlags
 import de.fiereu.platrevamp.story.generated.hoenn.HoennVars
 import de.fiereu.platrevamp.story.generated.kanto.KantoFlags
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.maps.shouldBeEmpty
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -78,4 +81,55 @@ class CharacterIntroTest :
       }
 
       test("unsupported region wire values remain locked") { Region.byWireValue(2) shouldBe null }
+
+      test("every region starts with money, no party and no bag") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+
+          Region.entries.forEach { region ->
+            val character = store.createCharacter(1, region.name, CharacterGender.MALE, region)
+            val start = NewGameStarts.forRegion(region, female = false)
+
+            character.info.money shouldBe start.money
+            character.info.permissions shouldBe start.permissions
+            character.pokemon.shouldBeEmpty()
+            character.pcStorage.shouldBeEmpty()
+            character.items.shouldBeEmpty()
+          }
+        }
+      }
+
+      test("Sinnoh characters start empty-handed in the Twinleaf bedroom") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+
+          val character =
+              store.createCharacter(
+                  userId = 1,
+                  name = "Lucas",
+                  gender = CharacterGender.MALE,
+                  startingRegion = Region.SINNOH,
+              )
+
+          character.info.positionRegionId shouldBe 3
+          character.info.positionBankId shouldBe 1
+          character.info.positionMapId shouldBe (415 and 0xFF).toByte()
+          character.info.positionX shouldBe 4
+          character.info.positionY shouldBe 6
+          character.info.dynamicWarp shouldBe null
+          val heal = character.info.lastHealLocation.shouldNotBeNull()
+          heal.regionId shouldBe 3
+          heal.bankId shouldBe 1
+          heal.mapId shouldBe (411 and 0xFF).toByte()
+          heal.x shouldBe 116
+          heal.y shouldBe 886
+          character.info.money shouldBe 30000
+          character.info.permissions shouldBe 8
+          character.pokemon.shouldBeEmpty()
+          character.pcStorage.shouldBeEmpty()
+          character.items.shouldBeEmpty()
+          character.storyFlags.shouldBeEmpty()
+          character.storyVars.shouldBeEmpty()
+        }
+      }
     })

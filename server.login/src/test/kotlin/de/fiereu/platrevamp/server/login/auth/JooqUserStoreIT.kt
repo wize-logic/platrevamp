@@ -56,4 +56,17 @@ class JooqUserStoreIT :
         val id = store.addUser("Alice", "pw")
         store.getUserId("alice") shouldBe id
       }
+
+      test("CreateAccount inserts a user who can then authenticate") {
+        val outcome = CreateAccount.create(store, "Zoe", "secret")
+        val created = outcome as CreateAccount.Outcome.Created
+        created.username shouldBe "zoe"
+        store.authenticate("zoe", sha1Hex("secret")).state shouldBe LoginState.AUTHED
+        store.authenticate("zoe", sha1Hex("secret")).userId shouldBe created.userId
+      }
+
+      test("CreateAccount refuses a name the seed already holds") {
+        CreateAccount.create(store, "admin", "whatever") shouldBe
+            CreateAccount.Outcome.Rejected("account 'admin' already exists")
+      }
     })

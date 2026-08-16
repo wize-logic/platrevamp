@@ -113,9 +113,9 @@ constructor(
     ctx.send(
         NpcUpdatePacket(
             entityId = entityIdFor(regionId, bankId, mapId, localId),
-            regionId = regionId,
-            bankId = bankId,
-            mapId = mapId,
+            regionId = regionId and 0xFF,
+            bankId = bankId and 0xFF,
+            mapId = mapId and 0xFF,
             x = x,
             y = y,
             // Captures use 0xF6 as the move-speed byte for this update packet.
@@ -148,7 +148,10 @@ constructor(
       mapId: Int,
   ): NpcSpawnPacket {
     val region = requireNotNull(Region.byId(regionId)) { "Unknown region id $regionId" }
-    val movementId = npc.movementType.forRegion(region).id
+    // A DS map's movement ids are its own game's, and the def carries them verbatim rather than
+    // borrowing the GBA numbering the normalized type maps to.
+    val movementId =
+        if (npc.rawMovementId >= 0) npc.rawMovementId else npc.movementType.forRegion(region).id
     val unk3 = ((movementId and 0xFF) shl 8) or 0x02
     val unk4 =
         if (movementId in 1..6 || (movementId in 25..52)) {
@@ -158,13 +161,13 @@ constructor(
         }
     return NpcSpawnPacket(
         entityId = entityId,
-        spriteRegionId = regionId,
+        spriteRegionId = regionId and 0xFF,
         graphicsId = npc.graphicsId,
         unk3 = unk3,
         unk4 = unk4,
-        regionId = regionId,
-        bankId = bankId,
-        mapId = mapId,
+        regionId = regionId and 0xFF,
+        bankId = bankId and 0xFF,
+        mapId = mapId and 0xFF,
         x = npc.x,
         y = npc.y,
         facing = npc.facing.ordinal,

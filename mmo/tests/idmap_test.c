@@ -1,14 +1,15 @@
 /* idmap_test.c — the server<->engine id translation.
  *
- * The oracles are the two decompilations and the server's own id scheme: species
- * and moves share numbering with the engine over a known range (identity, bounds
- * enforced), while items are genuinely renumbered and pinned to specific pairs
- * that both decomp trees name identically. The divergent-but-mapped rows (Potion
- * 5013->17, not ->13) prove the table is a real renumbering and not a pass-through,
- * and the trapped rows pin the discipline: a Gen-3-only key item, a Gen-4-only
- * move, and the two HMs whose slot teaches a different move in each generation all
- * refuse to translate rather than guess. Nothing here needs the engine or a
- * server. */
+ * The oracles are the engine's own id tables and the server's, not either side's
+ * round trip through its own: species, moves and items all share numbering with
+ * the engine over a known range, so every mapping here is the identity and the
+ * work is in the bounds. The item ids are the ones a running server answers with
+ * — Potion 5017, Dusk Ball 5013 — which is what this file got wrong while both
+ * sides agreed with themselves: it asserted 5013 was a Potion, because the table
+ * behind it was built from FireRed's numbering and the server has never used it.
+ * The trapped rows pin the discipline: an item slot only one side fills and an
+ * id past what the engine draws refuse to translate rather than guess. Nothing
+ * here needs the engine or a server. */
 #include <stdio.h>
 
 #include "idmap.h"
@@ -58,31 +59,74 @@ int idmap_tests_run(void)
     CK_MAP(mmo_id_species_to_server(386, &why_), 386, "engine->server species is identity too");
     CK_TRAP(mmo_id_species_to_server(0, &why_), "engine species 0 traps back");
 
-    printf("moves share the Gen-3 range with the engine; Gen-4-only moves have no server id:\n");
+    printf("moves are one numbering across both worlds, up to the last one the engine has:\n");
     CK_MAP(mmo_id_move_from_server(1, &why_), 1, "Pound (#1) maps to itself");
     CK_MAP(mmo_id_move_from_server(354, &why_), 354, "Psycho Boost (#354, last Gen-3) maps");
+    CK_MAP(mmo_id_move_from_server(458, &why_), 458, "Double Hit (#458) maps, as the server has it");
+    CK_MAP(mmo_id_move_from_server(467, &why_), 467, "Shadow Force (#467, the last) maps");
     CK_TRAP(mmo_id_move_from_server(0, &why_), "move 0 traps");
-    CK_TRAP(mmo_id_move_from_server(355, &why_), "a server move past the Gen-3 range traps");
-    CK_MAP(mmo_id_move_to_server(354, &why_), 354, "engine Gen-3 move sends as itself");
-    CK_TRAP(mmo_id_move_to_server(459, &why_), "Roar of Time (Gen-4-only) has no server move");
+    CK_TRAP(mmo_id_move_from_server(468, &why_), "a server move past the last one traps");
+    CK_MAP(mmo_id_move_to_server(354, &why_), 354, "engine move sends as itself");
+    CK_MAP(mmo_id_move_to_server(459, &why_), 459, "Roar of Time sends too, now the server has it");
     CK_TRAP(mmo_id_move_to_server(468, &why_), "a move past the last platinum move traps");
 
-    printf("items are genuinely renumbered; the wire id is region*1000 + FireRed index:\n");
-    CK_MAP(mmo_id_item_from_server(5001, &why_), 1, "Master Ball (5001) -> platinum 1");
-    CK_MAP(mmo_id_item_from_server(5013, &why_), 17, "Potion (5013) -> platinum 17, not 13");
-    CK_MAP(mmo_id_item_from_server(5014, &why_), 18, "Antidote (5014) -> platinum 18");
-    CK_MAP(mmo_id_item_from_server(5344, &why_), 425, "HM06 (5344, same move both gens) maps");
-    CK_TRAP(mmo_id_item_from_server(5343, &why_), "HM05 (Flash/Defog slot mismatch) traps");
-    CK_TRAP(mmo_id_item_from_server(5349, &why_), "Oak's Parcel (Gen-3-only key item) traps");
+    printf("items share the Gen-5 numbering; the wire id is region*1000 + that index:\n");
+    CK_MAP(mmo_id_item_from_server(5001, &why_), 1, "Master Ball (5001) -> engine 1");
+    CK_MAP(mmo_id_item_from_server(5013, &why_), 13, "5013 is a Dusk Ball on both sides");
+    CK_MAP(mmo_id_item_from_server(5017, &why_), 17, "Potion is 5017, and engine 17");
+    CK_MAP(mmo_id_item_from_server(5018, &why_), 18, "Antidote (5018) -> engine 18");
+    CK_MAP(mmo_id_item_from_server(5137, &why_), 137,
+        "a mail slot maps though the two worlds fill it with different mail");
+    CK_MAP(mmo_id_item_from_server(5467, &why_), 467, "the last item the engine draws maps");
+    CK_TRAP(mmo_id_item_from_server(5426, &why_), "an HM slot the server's table blanked traps");
+    CK_TRAP(mmo_id_item_from_server(5113, &why_), "an engine id with no item behind it traps");
+    CK_TRAP(mmo_id_item_from_server(5468, &why_), "an item past what the engine draws traps");
     CK_TRAP(mmo_id_item_from_server(5000, &why_), "index 0 (no item) traps");
     CK_TRAP(mmo_id_item_from_server(13, &why_), "an item id with no region block traps");
     CK_TRAP(mmo_id_item_from_server(6013, &why_), "an item outside region 5 traps");
 
-    printf("engine->server items are the reverse of the same verified table:\n");
-    CK_MAP(mmo_id_item_to_server(17, &why_), 5013, "platinum Potion (17) -> wire 5013");
-    CK_MAP(mmo_id_item_to_server(1, &why_), 5001, "platinum Master Ball (1) -> wire 5001");
+    printf("engine->server items are the same shared set, read the other way:\n");
+    CK_MAP(mmo_id_item_to_server(17, &why_), 5017, "engine Potion (17) -> wire 5017");
+    CK_MAP(mmo_id_item_to_server(1, &why_), 5001, "engine Master Ball (1) -> wire 5001");
     CK_TRAP(mmo_id_item_to_server(0, &why_), "engine item 0 traps back");
+    CK_TRAP(mmo_id_item_to_server(426, &why_), "an engine HM the server has no item for traps");
     CK_TRAP(mmo_id_item_to_server(9999, &why_), "an engine item with no server id traps");
+
+    /* The oracle here is the engine's own build output, not this table: the
+     * generated enum gives TEXT_BANK_TWINLEAF_TOWN 554 and that bank's generated
+     * header gives TwinleafTown_Text_BigThud 0, so the pair (554, 0) has to come
+     * back out of the id the server mints for it. The trapped rows are the three
+     * ways the archives can disagree, each of which would otherwise be a read
+     * into some other bank's strings. */
+    printf("a text id splits into the bank and message the engine's loader takes:\n");
+    {
+        u16 bank_ = 0xFFFF, entry_ = 0xFFFF;
+        u32 wire_ = 0;
+        const char *why_ = "unset";
+
+        CHECK(mmo_id_text_from_server(0x322A0000u, &bank_, &entry_, &why_) == 0 && bank_ == 554
+                && entry_ == 0 && why_ == 0,
+            "Twinleaf Town's first line is bank 554, message 0");
+        CHECK(mmo_id_text_from_server(0x322A000Eu, &bank_, &entry_, &why_) == 0 && bank_ == 554
+                && entry_ == 14,
+            "its last line (of 15) resolves");
+        CHECK(mmo_id_text_from_server(0x322A000Fu, &bank_, &entry_, &why_) == -1 && why_ != 0,
+            "one message past the end of that bank traps");
+        CHECK(mmo_id_text_from_server(0x32D40000u, &bank_, &entry_, &why_) == -1 && why_ != 0,
+            "bank 724, one past the end of the archive, traps");
+        CHECK(mmo_id_text_from_server(0x30000000u, &bank_, &entry_, &why_) == -1 && why_ != 0,
+            "a bank the ROM build assembles traps rather than guessing its length");
+        CHECK(mmo_id_text_from_server(0x122A0000u, &bank_, &entry_, &why_) == -1 && why_ != 0,
+            "a Hoenn text id is not this engine's string and traps");
+
+        CHECK(mmo_id_text_to_server(554, 0, &wire_, &why_) == 0 && wire_ == 0x322A0000u
+                && why_ == 0,
+            "the same pair sends back as the id it came from");
+        CHECK(mmo_id_text_to_server(554, 15, &wire_, &why_) == -1 && why_ != 0,
+            "a message the bank does not have traps on the way out");
+        CHECK(mmo_id_text_to_server(0, 0, &wire_, &why_) == -1 && why_ != 0,
+            "so does a bank whose length the engine's source never states");
+    }
 
     if (failures)
         printf("idmap: %d check(s) FAILED\n", failures);

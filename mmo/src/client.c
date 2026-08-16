@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "net.h"
@@ -31,6 +32,8 @@
 #include "game.h"
 #include "entity.h"
 #include "idmap.h"
+#include "region.h"
+#include "appearance.h"
 
 /* Finer internal phases than the coarse status the API exposes. */
 typedef enum {
@@ -45,6 +48,8 @@ typedef enum {
     P_GAME_HELLO,       /* game ClientHello sent, awaiting ServerHello */
     P_GAME_JOIN,        /* JoinPacket sent, awaiting JoinResponse */
     P_GAME_CHARLIST,    /* RequestCharacters sent, awaiting CharactersList */
+    P_GAME_CREATE,      /* CreateCharacter sent, awaiting the refreshed list */
+    P_CREATED,          /* the server added the character; session held */
     P_GAME_SELECT,      /* SelectCharacter sent, awaiting the world-state block + LoadMap */
     P_GAME_ENTER,       /* RequestPlayer sent, awaiting RenderScreen -> in-world */
     P_IN_GAME,          /* standing in the map */
@@ -80,6 +85,19 @@ struct platrevamp_client {
     char         pass[128];
     platrevamp_mode mode;
     int          timeout_s;
+    int          allow_undrawable_region;
+    char         create_name[MMO_CHAR_NAME_MAX + 1];
+    int          create_gender;
+    int          create_region;
+    int          create_skin_region;
+    u16          create_skin_mask;
+    u16          create_skin_word[MMO_SKIN_SLOTS];
+    int          create_name_overflow;
+    int          char_count_before;
+    char         select_name[MMO_CHAR_NAME_MAX + 1];
+    int          select_index;
+    int          select_region;
+    int          select_how;
 
     phase              ph;
     platrevamp_status     status;
@@ -134,6 +152,10 @@ struct platrevamp_client {
      * is too large to stand on the stack. */
     platrevamp_storage storage;
     mmo_monster *ct_scratch;
+    /* Where the session stands between the overworld and a battle. The server
+     * drives every transition (see apply_self_presence); the client only owes it
+     * the one acknowledgement that says the overworld is back. */
+    platrevamp_battle_state battle;
     /* The move offer the server is waiting on, held as the event a host reads it
      * from. Only one is ever open — the server sends the next move a level up
      * taught once this one is answered — so a single slot is the whole model.
@@ -434,7 +456,12 @@ static void handle_login_response(platrevamp_client *c, const u8 *body, size_t b
         fail(c, "login: unexpected reply opcode"); return;
     }
     int state = mmo_login_read_response_state(plain + 1, n - 1);
-    if (state != MMO_LOGIN_AUTHED) { fail(c, "login: rejected"); return; }
+    if (state != MMO_LOGIN_AUTHED) {
+        char why[128];
+        mmo_login_explain_refusal(state, why, sizeof why);
+        fail(c, why);
+        return;
+    }
 
     if (c->mode == PLATREVAMP_MODE_LOGIN_HOLD) {
         c->ph = P_LOGIN_HELD;
@@ -516,8 +543,81 @@ static void handle_join_response(platrevamp_client *c, const u8 *body, size_t bl
     arm_deadline(c);
 }
 
-/* The character list: pick the first character and select it. Character creation
- * is a separate flow; with no character there is nothing to join, so trap. */
+/* Fill `out` from the session's create fields. Returns 0, or -1 after failing
+ * the session when a choice cannot go on the wire. */
+static int fill_create_request(platrevamp_client *c, mmo_create_character *out)
+{
+    memset(out, 0, sizeof *out);
+    out->name = c->create_name;
+    out->gender = c->create_gender;
+    out->starting_region = c->create_region < 0
+                               ? mmo_region_default()
+                               : c->create_region;
+    out->appearance.region_selection_index =
+        c->create_skin_region < 0 ? out->starting_region : c->create_skin_region;
+
+    if (c->create_name_overflow) {
+        fail(c, "create: a name is longer than 32 characters");
+        return -1;
+    }
+    if (c->create_name[0] == '\0') {
+        fail(c, "create: a name is required");
+        return -1;
+    }
+    if (c->create_gender != 0 && c->create_gender != 1) {
+        fail(c, "create: gender is 0 (male) or 1 (female)");
+        return -1;
+    }
+    if (!c->allow_undrawable_region &&
+        !mmo_region_is_selectable(out->starting_region)) {
+        char why[128];
+        if (mmo_region_explain_undrawable(out->starting_region, why, sizeof why) < 0)
+            snprintf(why, sizeof why, "a character cannot be made in %s.",
+                     mmo_region_name(out->starting_region));
+        fail(c, why);
+        return -1;
+    }
+
+    for (int i = 0; i < MMO_SKIN_SLOTS; i++) {
+        if ((c->create_skin_mask & (u16)(1u << i)) == 0)
+            continue;
+        out->appearance.slot[i].present = 1;
+        out->appearance.slot[i].type =
+            (u16)(c->create_skin_word[i] & MMO_SKIN_TYPE_MASK);
+        out->appearance.slot[i].color =
+            (u8)((c->create_skin_word[i] >> MMO_SKIN_COLOR_SHIFT) &
+                 MMO_SKIN_COLOR_MASK);
+    }
+    return 0;
+}
+
+static void send_create_character(platrevamp_client *c)
+{
+    mmo_create_character req;
+    if (fill_create_request(c, &req) != 0)
+        return;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    if (mmo_game_write_create_character(&body, &req) != 0) {
+        mmo_wbuf_free(&body);
+        fail(c, "create: could not encode the character");
+        return;
+    }
+    int rc = send_game_packet(c, MMO_GAME_OP_CREATE_CHAR, body.data, body.len,
+                              "create: could not send CreateCharacter");
+    mmo_wbuf_free(&body);
+    if (rc != 0)
+        return;
+    c->ph = P_GAME_CREATE;
+    arm_deadline(c);
+}
+
+/* The character list. Join walks every entry and picks by name, index, region
+ * or — with none of those — the first row of the now-ordered list. An empty
+ * list means this account has nothing to join as. Create treats empty as the
+ * normal first state, submits CreateCharacter, and waits for the list to come
+ * back longer than it was. */
 static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t blen)
 {
     u8 opcode;
@@ -525,14 +625,98 @@ static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t 
     if (n == (size_t)-1) { fail(c, "join: CharactersList failed checksum/decrypt"); return; }
     if (opcode != MMO_GAME_OP_CHARS_LIST) { fail(c, "join: expected the character list"); return; }
 
-    s64 char_id = 0;
-    int count = mmo_game_read_first_character_id(c->gbuf, n, &char_id);
-    if (count < 0) { fail(c, "join: malformed CharactersList"); return; }
-    if (count == 0) { fail(c, "join: this account has no character to select"); return; }
+    mmo_character_ref ref;
+    if (mmo_game_read_first_character(c->gbuf, n, &ref) != 0) {
+        fail(c, "join: malformed CharactersList");
+        return;
+    }
+
+    if (c->mode == PLATREVAMP_MODE_CREATE_CHAR) {
+        if (c->ph == P_GAME_CREATE) {
+            if (ref.count <= c->char_count_before) {
+                if (!mmo_region_is_selectable(c->create_region < 0
+                                                  ? mmo_region_default()
+                                                  : c->create_region))
+                    fail(c, "create: the server did not add a character in that region");
+                else
+                    fail(c, "create: the server did not add a character");
+                return;
+            }
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_CHARACTERS);
+            if (e) {
+                mmo_character_list list;
+                int i, newest;
+
+                e->character.count = ref.count;
+                e->character.id = ref.id;
+                snprintf(e->character.name, sizeof e->character.name, "%s",
+                         c->create_name);
+                e->character.gender = c->create_gender;
+                e->character.region = c->create_region < 0
+                                          ? mmo_region_default()
+                                          : c->create_region;
+                /* The list is now id-ordered, so the first row is the oldest.
+                 * Prefer the submitted name; fall back to the last (newest) id. */
+                if (mmo_game_read_character_list(c->gbuf, n, &list) == 0 &&
+                    list.held > 0) {
+                    newest = list.held - 1;
+                    e->character.id = list.entry[newest].id;
+                    for (i = 0; i < list.held; i++) {
+                        if (strcasecmp(list.entry[i].name, c->create_name) == 0) {
+                            e->character.id = list.entry[i].id;
+                            break;
+                        }
+                    }
+                }
+            }
+            c->ph = P_CREATED;
+            return;
+        }
+        c->char_count_before = ref.count;
+        send_create_character(c);
+        return;
+    }
+
+    if (ref.count == 0) {
+        fail(c, "join: this account has no character yet");
+        return;
+    }
+
+    if (c->select_how == PLATREVAMP_SELECT_MANY) {
+        fail(c, "join: say one of --character, --index or --region");
+        return;
+    }
+    if (c->select_how == PLATREVAMP_SELECT_BAD) {
+        fail(c, "join: unknown region");
+        return;
+    }
+
+    mmo_character_list list;
+    if (mmo_game_read_character_list(c->gbuf, n, &list) != 0) {
+        fail(c, "join: could not walk the character list");
+        return;
+    }
+
+    char pick_err[96];
+    const char *want_name =
+        c->select_how == PLATREVAMP_SELECT_NAME ? c->select_name : NULL;
+    int want_index =
+        c->select_how == PLATREVAMP_SELECT_INDEX ? c->select_index : -1;
+    int want_region =
+        c->select_how == PLATREVAMP_SELECT_REGION ? c->select_region : -1;
+    int pick = mmo_game_pick_character(&list, want_name, want_index,
+                                       want_region, pick_err, sizeof pick_err);
+    if (pick < 0) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "join: %s",
+                 pick_err[0] ? pick_err : "could not pick a character");
+        fail(c, msg);
+        return;
+    }
 
     mmo_wbuf sel;
     mmo_wbuf_init(&sel);
-    mmo_game_write_select_character(&sel, char_id, 0);
+    mmo_game_write_select_character(&sel, list.entry[pick].id, 0);
     int rc = send_game_packet(c, MMO_GAME_OP_SELECT_CHAR, sel.data, sel.len,
                               "join: could not select a character");
     mmo_wbuf_free(&sel);
@@ -1177,6 +1361,16 @@ static void handle_select_window(platrevamp_client *c, const u8 *body, size_t bl
      * server state. This is a fresh map set, so start the registry from it. */
     mmo_load_map lm;
     if (mmo_game_read_load_map(c->gbuf, n, &lm) == 0) {
+        /* The server may place a character in a world this build has no maps
+         * for — every account that predates one-world Sinnoh has such a
+         * character. There is nothing to draw, so say which region it is and
+         * what is missing rather than joining onto an empty screen. */
+        if (!mmo_region_is_drawable(lm.region_id) && !c->allow_undrawable_region) {
+            char why[128];
+            mmo_region_explain_undrawable(lm.region_id, why, sizeof why);
+            fail(c, why);
+            return;
+        }
         c->ws.region = lm.region_id;
         c->ws.bank_id = lm.bank_id;
         c->ws.map_id = lm.map_id;
@@ -1186,6 +1380,14 @@ static void handle_select_window(platrevamp_client *c, const u8 *body, size_t bl
         seat_current_scene(c, &lm);
     }
     c->ws.valid = 1;
+    /* LocalPlayerState already named the spawn tile. Use it as the from-tile
+     * until the self LoadEntity arrives — and still use it if that packet is
+     * dropped. Field z is the server's y. */
+    if (!c->have_self_tile) {
+        c->self_x = c->ws.x;
+        c->self_z = c->ws.y;
+        c->have_self_tile = 1;
+    }
 
     if (send_game_packet(c, MMO_GAME_OP_REQ_PLAYER, NULL, 0,
                          "join: could not request the player") != 0)
@@ -1334,16 +1536,22 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
             break;
         if (c->have_self && le.entity_id == c->self_entity_id)
             break; /* our own avatar, not a remote one */
-        /* The peer's gender picks which of the engine's two trainer models the
-         * avatar is built from, and the name is what the host draws over its
-         * head. The rest of the appearance is still not seated: the cosmetic
-         * skin slots have no DS equivalent, and the mount, nameplate type and
-         * follower need a server that populates them. A prefix, when the packet
-         * carries one, is drawn ahead of the name in brackets and with no space
-         * — the shape the game client itself composes, where an empty prefix
-         * falls through to the bare name rather than leaving an empty pair of
-         * brackets behind. */
-        platrevamp_entity_appearance ap = { (uint8_t)(le.gender & 1), 0, { 0 } };
+        /* Gender picks the trainer model. A kept SkinSet that names a catalog
+         * body (type >= 512) is seated as that object-event sprite; anything
+         * else in the SkinSet is recorded and not drawn. A prefix, when the
+         * packet carries one, is drawn ahead of the name in brackets and with
+         * no space — the shape the game client itself composes. */
+        platrevamp_entity_appearance ap;
+        int body_gfx;
+
+        memset(&ap, 0, sizeof ap);
+        ap.gender = (uint8_t)(le.gender & 1);
+        ap.skins = le.appearance;
+        body_gfx = mmo_appearance_resolve(ap.gender, &le.appearance);
+        if (body_gfx != mmo_appearance_gender_gfx(ap.gender)) {
+            ap.has_body = 1;
+            ap.gfx = body_gfx;
+        }
         if (le.name_prefix[0] != '\0')
             snprintf(ap.name, sizeof ap.name, "[%s]%s", le.name_prefix, le.name);
         else
@@ -1420,6 +1628,42 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
     default:
         break; /* not a presence packet — later phases own it */
     }
+}
+
+/* The battle scene's two doors, both of them the server's to open.
+ *
+ * The way in is the presence the server sends the player before it describes the
+ * fight, and the way out is the same packet with the overworld status on it. The
+ * retail client keys its own teardown on its battle scene draining rather than on
+ * one packet, so there is nothing to copy there; presence is the only frame the
+ * server sends this player alone on both paths out of a battle — a flee and a
+ * finish — and its layout is the retail client's own reader. The alternative was
+ * the bulk state (0x31), which is broadcast to the whole battle rather than to
+ * the player, and whose flag byte our server composes out of a constant blob, so
+ * keying on it would mean inventing a meaning for a byte nothing has established.
+ *
+ * The way out is also owed an acknowledgement: the server holds the finished
+ * battle open — its rewards unspent and the next encounter refused — until the
+ * client says it is back on the map, which it does with an empty MapLoadedAck.
+ * That is the retail client's own answer, taken from a session of it: five wild
+ * battles, five empty 0x33s, and none after a plain map load. It goes as soon as
+ * the presence lands, because this client's overworld is never torn down and so
+ * is never not ready; a host with a battle scene to unload wants the event. */
+static void apply_self_presence(platrevamp_client *c, int status)
+{
+    if (status == MMO_PRESENCE_IN_BATTLE) {
+        if (c->battle == PLATREVAMP_BATTLE_NONE)
+            c->battle = PLATREVAMP_BATTLE_ENTERING;
+        return;
+    }
+    if (status != MMO_PRESENCE_OVERWORLD || c->battle == PLATREVAMP_BATTLE_NONE)
+        return;
+
+    c->battle = PLATREVAMP_BATTLE_NONE;
+    if (send_game_packet(c, MMO_GAME_OP_MAP_LOADED_ACK, NULL, 0,
+                         "battle: could not acknowledge the overworld") != 0)
+        return;
+    evq_push(c, PLATREVAMP_EV_BATTLE_END);
 }
 
 /* In-world presence: decode one frame and feed it to the reconcile model, unless it
@@ -1500,14 +1744,26 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
 
+    /* Which scene the server holds an entity in. For the local player it is the
+     * battle scene's door, both ways; for anyone else it is a peer's state, which
+     * nothing here draws yet. */
+    if (opcode == MMO_GAME_OP_ENTITY_PRESENCE) {
+        mmo_entity_presence pr;
+        if (mmo_game_read_entity_presence(c->gbuf, n, &pr) == 0 &&
+            c->have_self && pr.entity_id == c->self_entity_id)
+            apply_self_presence(c, pr.status);
+        return;
+    }
+
     /* The server opened a battle. The overworld no longer decides encounters, so a
      * wild battle begins here — because the server sent it — rather than from a
-     * local grass-step RNG roll. The presence/side frames the server sends first
-     * (0x0F, 0x6B) fall through to apply_presence and are ignored; this 0x30 is the
-     * one the client acts on. */
+     * local grass-step RNG roll. The side frame the server sends alongside (0x6B)
+     * falls through to apply_presence and is ignored; this 0x30 is the one that
+     * describes the fight, and it is what puts the scene up. */
     if (opcode == MMO_GAME_OP_BATTLE_FIELD_STATE) {
         mmo_battle_field_state bf;
         if (mmo_game_read_battle_field_state(c->gbuf, n, &bf) == 0) {
+            c->battle = PLATREVAMP_BATTLE_ACTIVE;
             platrevamp_event *e = evq_push(c, PLATREVAMP_EV_ENCOUNTER);
             if (e) { e->encounter.wild = bf.wild;
                      e->encounter.background = bf.background; }
@@ -1699,6 +1955,8 @@ static void tick_entities(platrevamp_client *c)
         e->entity.dir = me->dir;
         e->entity.gender = me->appearance.gender;
         e->entity.version = me->appearance.version;
+        e->entity.has_body = me->appearance.has_body;
+        e->entity.gfx = me->appearance.gfx;
         memcpy(e->entity.name, me->appearance.name, sizeof e->entity.name);
     }
 }
@@ -1720,6 +1978,7 @@ static void dispatch_frame(platrevamp_client *c, const u8 *body, size_t blen)
         break;
     case P_GAME_JOIN:     handle_join_response(c, body, blen); break;
     case P_GAME_CHARLIST: handle_characters_list(c, body, blen); break;
+    case P_GAME_CREATE:   handle_characters_list(c, body, blen); break;
     case P_GAME_SELECT:   handle_select_window(c, body, blen); break;
     case P_GAME_ENTER:    handle_enter_window(c, body, blen); break;
     case P_IN_GAME:       handle_in_game(c, body, blen); break;
@@ -1763,6 +2022,22 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->game_port = cfg->game_port;
     c->mode = cfg->mode;
     c->timeout_s = cfg->phase_timeout_s > 0 ? cfg->phase_timeout_s : 10;
+    c->allow_undrawable_region = cfg->allow_undrawable_region;
+    snprintf(c->create_name, sizeof c->create_name,
+             "%s", cfg->create_name ? cfg->create_name : "");
+    c->create_name_overflow =
+        cfg->create_name && strlen(cfg->create_name) > MMO_CHAR_NAME_MAX;
+    c->create_gender = cfg->create_gender;
+    c->create_region = cfg->create_region;
+    c->create_skin_region = cfg->create_skin_region;
+    c->create_skin_mask = cfg->create_skin_mask;
+    memcpy(c->create_skin_word, cfg->create_skin_word, sizeof c->create_skin_word);
+    c->char_count_before = -1;
+    snprintf(c->select_name, sizeof c->select_name,
+             "%s", cfg->select_name ? cfg->select_name : "");
+    c->select_index = cfg->select_index;
+    c->select_region = cfg->select_region;
+    c->select_how = cfg->select_how;
     c->evq_head = c->evq_tail = 0;
     /* The library caps at the engine's 8-slot remote band; the fused build's glue
      * culls further against the current map's texture headroom (2.5.9). */
@@ -1905,6 +2180,28 @@ int platrevamp_client_move_pokemon(platrevamp_client *c, int from_container,
                  : send_game_packet(c, MMO_GAME_OP_POKEMON_MOVE, body.data,
                                     body.len,
                                     "storage: could not send PokemonMovePacket");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+platrevamp_battle_state platrevamp_client_battle_state(const platrevamp_client *c)
+{
+    return c ? c->battle : PLATREVAMP_BATTLE_NONE;
+}
+
+int platrevamp_client_battle_run(platrevamp_client *c)
+{
+    if (!c || c->ph != P_IN_GAME || c->battle != PLATREVAMP_BATTLE_ACTIVE)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_battle_run(&body);
+    int rc = body.err
+                 ? (fail(c, "battle: could not frame BattleActionSelectPacket"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_BATTLE_ACTION_SELECT, body.data,
+                                    body.len,
+                                    "battle: could not send BattleActionSelectPacket");
     mmo_wbuf_free(&body);
     return rc;
 }
@@ -2124,7 +2421,8 @@ static int is_wait_phase(phase p)
     case P_LOGIN_CONNECT: case P_LOGIN_HELLO: case P_LOGIN_AUTH:
     case P_HANDOFF_LIST:  case P_HANDOFF_NODES:
     case P_GAME_CONNECT:  case P_GAME_HELLO:  case P_GAME_JOIN:
-    case P_GAME_CHARLIST: case P_GAME_SELECT: case P_GAME_ENTER:
+    case P_GAME_CHARLIST: case P_GAME_CREATE:
+    case P_GAME_SELECT: case P_GAME_ENTER:
         return 1;
     default:
         return 0;
@@ -2158,7 +2456,7 @@ void platrevamp_client_pump(platrevamp_client *c)
         const char *why = c->net.errmsg[0] ? c->net.errmsg :
                           (c->net.state == MMO_NET_CLOSED ? "server closed the connection"
                                                           : "connection lost");
-        if (c->ph == P_LOGIN_HELD || c->ph == P_IN_GAME)
+        if (c->ph == P_LOGIN_HELD || c->ph == P_CREATED || c->ph == P_IN_GAME)
             disconnected(c, why);
         else if (c->ph != P_FAILED && c->ph != P_DEAD)
             fail(c, why);

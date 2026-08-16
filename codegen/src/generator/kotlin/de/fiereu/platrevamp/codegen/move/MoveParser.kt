@@ -1,63 +1,74 @@
 package de.fiereu.platrevamp.codegen.move
 
-import de.fiereu.platrevamp.codegen.defineTable
+import de.fiereu.platrevamp.codegen.generatedEnumTable
 import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
+/**
+ * Reads the move table out of the DS decomp, which is the only one of the trees that has all of it:
+ * the GBA table stops at Psycho Boost (354) and the game the client draws has 467 moves, so
+ * Ambipom's Double Hit and everything else Gen 4 added had no entry at all.
+ *
+ * Move ids are the same numbering in both trees over the range they share, so nothing is remapped.
+ * The stats are not the same — Gen 4 rebalanced Fly, Dig, Jump Kick and around thirty others — and
+ * these are the Gen 4 ones, because Sinnoh is the world the server hosts.
+ *
+ * The one field here with no [de.fiereu.platrevamp.moves.MoveDef] to go in is the physical/special
+ * class Gen 4 moved onto the move itself; the battle engine still splits by type, the Gen 3 way.
+ */
 class MoveParser(private val rootDir: File) {
 
-  fun parseAll(): List<ParsedMove> {
-    val ids = readMoveIds()
-    val names = readMoveNames()
-    val entries = readBattleMoves()
+  private val json = Json { ignoreUnknownKeys = true }
 
-    return ids.entries
+  fun parseAll(): List<ParsedMove> {
+    val effects = constantTable("move_battle_effects.txt")
+
+    return constantTable("moves.txt")
+        .entries
         .sortedBy { it.value }
-        .mapNotNull { (constant, id) ->
-          val fields = entries[constant] ?: return@mapNotNull null
-          ParsedMove(
-              id = id,
-              name = names[constant] ?: constant.removePrefix("MOVE_"),
-              effect = effectRef(fields.getValue("effect")),
-              power = fields.getValue("power").toInt(),
-              type = typeRef(fields.getValue("type")),
-              accuracy = fields.getValue("accuracy").toInt(),
-              pp = fields.getValue("pp").toInt(),
-              secondaryEffectChance = fields.getValue("secondaryEffectChance").toInt(),
-              target = targetRef(fields.getValue("target")),
-              priority = fields.getValue("priority").toInt(),
-              flags = flagRefs(fields.getValue("flags")),
-          )
-        }
+        .filterNot { (constant, id) -> id == 0 || constant in NOT_A_MOVE }
+        .map { (constant, id) -> parseMove(id, constant, effects) }
   }
 
-  private fun readMoveIds(): Map<String, Int> {
-    val file = File(rootDir, "include/constants/moves.h")
+  private fun parseMove(id: Int, constant: String, effects: Map<String, Int>): ParsedMove {
+    val name = constant.removePrefix("MOVE_").lowercase()
+    val file = File(rootDir, "res/moves/$name/data.json")
+    require(file.exists()) { "Missing move data for $constant at ${file.path}" }
+    val data = json.parseToJsonElement(file.readText()).jsonObject
+    val effect = data.getValue("effect").jsonObject
+
+    return ParsedMove(
+        id = id,
+        name = data.getValue("name").jsonPrimitive.content,
+        effect = effectRef(effects, effect.getValue("type").jsonPrimitive.content),
+        power = data.getValue("power").jsonPrimitive.int,
+        type = typeRef(data.getValue("type").jsonPrimitive.content),
+        // The DS tree writes a move that never misses as accuracy 0, as the GBA one does.
+        accuracy = data.getValue("accuracy").jsonPrimitive.int,
+        pp = data.getValue("pp").jsonPrimitive.int,
+        secondaryEffectChance = effect.getValue("chance").jsonPrimitive.int,
+        target = targetRef(data.getValue("range").jsonPrimitive.content),
+        priority = data.getValue("priority").jsonPrimitive.int,
+        flags = flagRefs(data.getValue("flags").jsonArray.map { it.jsonPrimitive.content }),
+    )
+  }
+
+  /** One of the decomp's constant lists, each name against the value it compiles to. */
+  private fun constantTable(table: String): Map<String, Int> {
+    val file = File(rootDir, "generated/$table")
     require(file.exists()) {
       "Decomp not initialized at $rootDir (missing ${file.path}). " +
           "Run: git submodule update --init --recursive"
     }
-    return defineTable(file, "MOVE_")
+    return generatedEnumTable(file)
   }
 
-  private fun readMoveNames(): Map<String, String> {
-    val file = File(rootDir, "src/data/text/move_names.h")
-    require(file.exists()) { "Missing move names table at ${file.path}" }
-    val regex = Regex("""\[(MOVE_\w+)\]\s*=\s*_\("([^"]*)"\)""")
-    return regex.findAll(file.readText()).associate { it.groupValues[1] to it.groupValues[2] }
-  }
-
-  private fun readBattleMoves(): Map<String, Map<String, String>> {
-    val file = File(rootDir, "src/data/battle_moves.h")
-    require(file.exists()) { "Missing battle move data at ${file.path}" }
-    val entry = Regex("""\[(MOVE_\w+)\]\s*=\s*\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-    val field = Regex("""\.(\w+)\s*=\s*([^,\n]+?)\s*,""")
-    return entry.findAll(file.readText()).associate { match ->
-      val constant = match.groupValues[1]
-      val fields =
-          field.findAll(match.groupValues[2]).associate {
-            it.groupValues[1] to it.groupValues[2].trim()
-          }
-      constant to fields
-    }
+  private companion object {
+    /** The table's own end marker, not a move. */
+    val NOT_A_MOVE = setOf("MAX_MOVES")
   }
 }

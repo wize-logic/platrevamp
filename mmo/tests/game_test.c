@@ -1,6 +1,10 @@
 /* game_test.c — the game transport layer: JoinPacket/JoinResponse codecs and
  * the compression framing over the session envelope.
  *
+ * origin: retail | game_tests_run — the spec fixture bodies are laid out to the
+ * retail client's own readers, and the comments name its classes and methods
+ * directly; see ORIGINS.md
+ *
  * The JoinPacket body is pinned to a vector derived independently from the
  * server's JoinPacketCodec field order. The compression path is exercised by
  * sending through mmo_game_send and reading back through mmo_game_recv over a
@@ -238,6 +242,112 @@ static void test_first_character_id(void)
     CHECK(count == -1, "a truncated body is rejected");
 }
 
+/* provenance: provisional | test_create_character_encode — empty SkinSet and the
+ * writer's own validation; retail_test.c pins the captured bodies */
+static void test_create_character_encode(void)
+{
+    printf("CreateCharacter body (name, gender, region, SkinSet):\n");
+
+    mmo_create_character in;
+    memset(&in, 0, sizeof in);
+    in.name = "Lucas";
+    in.gender = 0;
+    in.starting_region = 3;
+    in.appearance.region_selection_index = 3;
+
+    mmo_wbuf b;
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_create_character(&b, &in) == 0, "an empty wardrobe encodes");
+    /* "Lucas" UTF-16LE + NUL (12) + gender 0 + region 3 + skin region 3 + mask 0 */
+    CHECK(b.len == 12 + 1 + 1 + 1 + 2, "empty SkinSet is region + U16LE mask 0");
+    CHECK(b.data[12] == 0 && b.data[13] == 3 && b.data[14] == 3 &&
+              b.data[15] == 0 && b.data[16] == 0,
+          "gender, starting region, wardrobe region and empty mask follow the name");
+    mmo_wbuf_free(&b);
+
+    in.name = "";
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_create_character(&b, &in) == -1, "an empty name is refused");
+    mmo_wbuf_free(&b);
+
+    in.name = "Lucas";
+    in.gender = 2;
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_create_character(&b, &in) == -1, "a gender other than 0/1 is refused");
+    mmo_wbuf_free(&b);
+
+    in.gender = 0;
+    in.appearance.slot[0].present = 1;
+    in.appearance.slot[0].type = 0x400;
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_create_character(&b, &in) == -1, "a type past 10 bits is refused");
+    mmo_wbuf_free(&b);
+
+    mmo_character_ref ref;
+    u8 named[] = {
+        1,
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
+        'A', 0, 'b', 0, 'a', 0, 0, 0,
+        0, 0,
+        0, 0, 0, 0,
+        1,
+    };
+    CHECK(mmo_game_read_first_character(named, sizeof named, &ref) == 0,
+          "a one-entry list with a name and gender decodes");
+    CHECK(ref.count == 1 && ref.id == 0x0102030405060708LL, "count and id");
+    CHECK(strcmp(ref.name, "Aba") == 0 && ref.gender == 1, "name and rivalSex");
+}
+
+/* provenance: provisional | test_pick_character — selection over a walked list */
+static void test_pick_character(void)
+{
+    mmo_character_list list;
+    char err[80];
+
+    printf("character pick by name, index and region:\n");
+    memset(&list, 0, sizeof list);
+    list.count = 2;
+    list.held = 2;
+    list.entry[0].id = 1;
+    snprintf(list.entry[0].name, sizeof list.entry[0].name, "Lucas");
+    list.entry[0].gender = 0;
+    list.entry[0].region = 3;
+    list.entry[1].id = 2;
+    snprintf(list.entry[1].name, sizeof list.entry[1].name, "Dawn");
+    list.entry[1].gender = 1;
+    list.entry[1].region = 3;
+
+    CHECK(mmo_game_pick_character(&list, NULL, -1, -1, err, sizeof err) == 0,
+          "no selector takes the first row");
+    CHECK(mmo_game_pick_character(&list, "dawn", -1, -1, err, sizeof err) == 1,
+          "a name match is case-insensitive");
+    CHECK(mmo_game_pick_character(&list, NULL, 1, -1, err, sizeof err) == 1,
+          "index 1 is the second row");
+    CHECK(mmo_game_pick_character(&list, "Missing", -1, -1, err, sizeof err) == -1 &&
+              strstr(err, "Missing") != NULL,
+          "a missing name is refused by name");
+    CHECK(mmo_game_pick_character(&list, NULL, 4, -1, err, sizeof err) == -1 &&
+              strstr(err, "past") != NULL,
+          "an index past the list is refused");
+    CHECK(mmo_game_pick_character(&list, NULL, -1, 3, err, sizeof err) == -1 &&
+              strstr(err, "2 characters") != NULL,
+          "two characters in one region are refused rather than guessed");
+    CHECK(mmo_game_pick_character(&list, NULL, -1, 0, err, sizeof err) == -1 &&
+              strstr(err, "no character") != NULL,
+          "a region with nobody is refused");
+    CHECK(mmo_game_pick_character(&list, "Lucas", 0, -1, err, sizeof err) == -1 &&
+              strstr(err, "one of") != NULL,
+          "two selectors at once are refused");
+
+    list.entry[1].region = 0;
+    CHECK(mmo_game_pick_character(&list, NULL, -1, 0, err, sizeof err) == 1,
+          "a unique region match is that row");
+
+    memset(&list, 0, sizeof list);
+    CHECK(mmo_game_pick_character(&list, NULL, -1, -1, err, sizeof err) == -1,
+          "an empty list is refused");
+}
+
 /* MovementPacket body, pinned to the server's own MovementPacketCodec vector
  * (GameCodecRoundtripTest): MovementPacket(x=100, y=250, UP, running=true)
  * encodes to 64 00 FA 00 81. The engine facing that maps to server UP is NORTH,
@@ -320,6 +430,9 @@ static void test_presence_decode(void)
     CHECK(le.x == 100 && le.y == 250 && le.z == 7, "LoadEntity tile x/y/z");
     CHECK(le.facing == 1 && !le.facing_flag, "LoadEntity heading is the raw server ordinal (UP)");
     CHECK(le.skin_region == 3 && le.skin_count == 0, "LoadEntity skin region/count (empty skin)");
+    CHECK(le.appearance.region_selection_index == 3 &&
+              !le.appearance.slot[0].present,
+        "an empty SkinSet is kept, not discarded");
     CHECK(le.status_flags == 0 && le.entity_state == 0, "LoadEntity status/state defaults");
     CHECK(!le.has_follower && le.follower_dex == 0, "LoadEntity no follower");
     CHECK(le.name_prefix[0] == '\0', "no prefix without the 0x10 flag");
@@ -350,6 +463,11 @@ static void test_presence_decode(void)
     CHECK(le.x == -1 && le.y == 300, "LoadEntity after the skin block: x/y");
     CHECK(le.facing == 3 && le.facing_flag, "the heading byte splits into a direction and its flag");
     CHECK(le.skin_region == 0 && le.skin_count == 2, "mask bit 15 is a flag, not a thirteenth slot");
+    CHECK(le.appearance.slot[0].present && le.appearance.slot[1].present &&
+              !le.appearance.slot[2].present,
+        "the two populated slots are kept");
+    CHECK(le.appearance.slot[0].type == 0x11 && le.appearance.slot[1].type == 0x22,
+        "a nonzero override replaces the word's type, as the retail reader prefers");
     CHECK(le.status_flags == 5 && le.entity_state == 2, "LoadEntity status/state");
     CHECK(le.has_follower && le.follower_dex == 151, "LoadEntity follower dex from the trailer");
 
@@ -1328,6 +1446,8 @@ int game_tests_run(void)
     test_join_response();
     test_select_character_encode();
     test_first_character_id();
+    test_create_character_encode();
+    test_pick_character();
     test_presence_decode();
     test_world_state_decode();
     test_load_map_decode();

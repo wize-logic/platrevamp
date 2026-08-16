@@ -333,8 +333,9 @@ static int cmd_input(const char *name)
     CHECK(v->in_seq == 0 && v->in_keys == 0,
           "an untouched window has not spoken: in_seq is still 0");
 
-    /* A key becomes the button the console had. */
-    key_hold(SDL_SCANCODE_X, 1);
+    /* A key becomes the button the console had. Z is confirm, the retail
+     * client's default rather than the base port's. */
+    key_hold(SDL_SCANCODE_Z, 1);
     view_input_publish(&in, v, &g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H, sec,
                        DRIVE_WIN_W, DRIVE_WIN_H);
     CHECK(v->in_keys == PLATREVAMP_VIEW_KEY_A && v->in_seq == 1,
@@ -347,9 +348,9 @@ static int cmd_input(const char *name)
     CHECK(v->in_seq == seq, "an unchanged window bumps nothing");
 
     /* Two at once, and the release of the first. */
-    key_hold(SDL_SCANCODE_X, 0);
+    key_hold(SDL_SCANCODE_Z, 0);
     key_hold(SDL_SCANCODE_UP, 1);
-    key_hold(SDL_SCANCODE_Z, 1);
+    key_hold(SDL_SCANCODE_X, 1);
     view_input_publish(&in, v, &g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H, sec,
                        DRIVE_WIN_W, DRIVE_WIN_H);
     CHECK(v->in_keys == (PLATREVAMP_VIEW_KEY_UP | PLATREVAMP_VIEW_KEY_B)
@@ -383,11 +384,11 @@ static int cmd_input(const char *name)
 
     /* A rebound key, and the default it replaced. */
     CHECK(view_input_bind(&in, "a=k") == 0, "--bind a=k is understood");
-    key_hold(SDL_SCANCODE_X, 1);
+    key_hold(SDL_SCANCODE_Z, 1);
     view_input_publish(&in, v, &g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H, sec,
                        DRIVE_WIN_W, DRIVE_WIN_H);
     CHECK(v->in_keys == 0, "the key A used to be bound to no longer presses it");
-    key_hold(SDL_SCANCODE_X, 0);
+    key_hold(SDL_SCANCODE_Z, 0);
     key_hold(SDL_SCANCODE_K, 1);
     view_input_publish(&in, v, &g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H, sec,
                        DRIVE_WIN_W, DRIVE_WIN_H);

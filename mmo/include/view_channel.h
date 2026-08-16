@@ -17,6 +17,9 @@
  * rechecks. Derived from the publisher's pc/include/pc_view.h (GPLv3), whose
  * comments carry the full derivation of everything restated here.
  *
+ * origin: engine | PLATREVAMP_VIEW_VERSION — the frame-page layout, mirrored from
+ * the publisher's pc/include/pc_view.h; see ORIGINS.md
+ *
  * THE SEQLOCK. `seq` is even when the frame data is stable and odd while the
  * publisher is writing. A reader snapshots seq (retrying while odd), copies the
  * pixels, and rereads seq; a change means it read a torn frame and must retry.

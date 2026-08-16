@@ -16,6 +16,9 @@
  * defaults, its positional gamepad map, its level-not-event reading and its
  * publish-on-change are carried as code rather than re-derived, because they
  * have an oracle we can run. Text is ours; the engine has none.
+ *
+ * origin: engine | view_input_bind — scancode defaults, the positional gamepad
+ * map and the level-not-event reading from pc/sdl/pcview.c; see ORIGINS.md
  */
 
 #ifndef PLATREVAMP_VIEW_INPUT_H

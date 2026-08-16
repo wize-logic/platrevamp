@@ -12,6 +12,9 @@
  * the pen inversion and the EPX/AdvMAME scalers, carried as code rather than
  * re-derived, then made ours: our names, our types, and a rectangle of our own
  * so the geometry never has to know what a window is.
+ *
+ * origin: engine | platrevamp_view_upscale — layout rules, pen inversion and the
+ * EPX/AdvMAME scalers from pc/sdl/pcview.c; see ORIGINS.md
  */
 
 #ifndef PLATREVAMP_VIEW_GEOM_H

@@ -61,7 +61,7 @@ pool that actually binds.
 |---|---|---|---|
 | map object table | 64 | `MapObjectMan_New(fieldSystem, 64, 5)` — **two sites**, `src/field_map_change.c:343` and `:364`, a fresh map and a reloaded one | one slot per body, shared with the map's own NPCs — the busiest map authors **51** (`res/field/events/events_union_room.json`, of 534 event files) |
 | overworld animation managers | 80 | `int v0 = 80`, `src/overlay005/fieldmap.c:806`, passed to `FieldEffectManager_InitAnimManagerList` at `:812` | one per *animating* object, shared with field effects |
-| texture pool | 32 | `ov5_021ECC20(…, 32, preload + 3, …)`, `src/overlay005/fieldmap.c:844` | one per distinct appearance, so ~2 for any crowd |
+| texture pool | 32 | `ov5_021ECC20(…, 32, preload + 3, …)`, `src/overlay005/fieldmap.c:844` | one per distinct appearance: two trainer models if nobody picked a body, one more for each different catalog sprite |
 | billboard queues | follow the object table | `ov5_021EDDAC`/`ov5_021EE320`, `src/overlay005/ov5_021ECE40.c` | 236 bytes of `HEAP_ID_FIELD1` per object-table slot |
 
 **80 is not the engine's own ceiling on animation managers.** The same block

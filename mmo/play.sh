@@ -10,9 +10,11 @@
 # takes the port down when the window closes.
 #
 #   ./mmo/play.sh                       # boot to the title, no session
-#   ./mmo/play.sh --server HOST[:PORT]  # boot and open a login session
+#   ./mmo/play.sh --server HOST[:PORT]  # boot and join the game
 #   ./mmo/play.sh --server HOST --world # boot straight into a connected map
 #   ./mmo/play.sh --user U --pass P     # log that session in as U/P (dev: test/test, admin/admin)
+#   ./mmo/play.sh --character NAME      # pick that row; empty takes the first
+#   ./mmo/play.sh --gameport G          # override the advertised game port
 #   ./mmo/play.sh --save FILE           # play a particular save
 #   ./mmo/play.sh --new                 # erase the default save first
 #   ./mmo/play.sh --rom FILE            # the ROM to memory-map ($PC_ROM otherwise)
@@ -54,6 +56,8 @@ ROM="${PC_ROM:-}"
 SERVER=""
 USER_NAME=""
 PASS=""
+CHARACTER=""
+GAMEPORT=""
 WORLD=0
 FRESH=0
 PACE=1
@@ -70,6 +74,8 @@ while [[ $# -gt 0 ]]; do
         --server)  SERVER="$2"; shift 2;;
         --user)    USER_NAME="$2"; shift 2;;
         --pass)    PASS="$2"; shift 2;;
+        --character) CHARACTER="$2"; shift 2;;
+        --gameport) GAMEPORT="$2"; shift 2;;
         --world)   WORLD=1; shift;;
         --save)    SAVE="$2"; shift 2;;
         --new)     FRESH=1; shift;;
@@ -122,6 +128,8 @@ run_client() {
     [[ -n "$server" ]] && envv+=(PLATREVAMP_SERVER="$server")
     [[ -n "$user" ]]   && envv+=(PLATREVAMP_USER="$user")
     [[ -n "$pass" ]]   && envv+=(PLATREVAMP_PASS="$pass")
+    [[ -n "$CHARACTER" ]] && envv+=(PLATREVAMP_CHARACTER="$CHARACTER")
+    [[ -n "$GAMEPORT" ]] && envv+=(PLATREVAMP_GAMEPORT="$GAMEPORT")
     [[ "$WORLD" -eq 1 ]] && envv+=(PLATREVAMP_BOOT_WORLD=1)
 
     if [[ -n "$DUMP" ]]; then

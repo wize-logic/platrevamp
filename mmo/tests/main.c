@@ -33,6 +33,11 @@ int view_geom_tests_run(void);
 int text_channel_tests_run(void);
 int status_channel_tests_run(void);
 int launcher_tests_run(void);
+int feed_tests_run(void);
+int display_tests_run(void);
+int sprite_tests_run(void);
+int region_tests_run(void);
+int appearance_tests_run(void);
 
 int main(void)
 {
@@ -53,6 +58,10 @@ int main(void)
     failures += save_policy_tests_run();
     failures += entity_tests_run();
     failures += idmap_tests_run();
+    failures += display_tests_run();
+    failures += sprite_tests_run();
+    failures += region_tests_run();
+    failures += appearance_tests_run();
     failures += story_tests_run();
     failures += script_tests_run();
     failures += selftest_tests_run();
@@ -64,6 +73,7 @@ int main(void)
     failures += text_channel_tests_run();
     failures += status_channel_tests_run();
     failures += launcher_tests_run();
+    failures += feed_tests_run();
 
     if (failures) {
         printf("suite: %d check(s) FAILED\n", failures);

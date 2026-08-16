@@ -24,7 +24,7 @@ class MoveLearnerTest :
 
       test("a move learned at the new level goes into a free slot") {
         val known = slots(TACKLE, 0, 0, 0)
-        val outcome = learner.learn(known, BULBASAUR, 3, 4)
+        val outcome = learner.learn(known, BULBASAUR, 2, 3)
         outcome.learned.map { it.moveId } shouldBe listOf(GROWL.toInt())
         outcome.offered.shouldBeEmpty()
         known.map { it.id } shouldBe listOf(TACKLE, GROWL, 0, 0)
@@ -32,7 +32,7 @@ class MoveLearnerTest :
 
       test("the new move gets its registry pp") {
         val known = slots(TACKLE, 0, 0, 0)
-        learner.learn(known, BULBASAUR, 3, 4)
+        learner.learn(known, BULBASAUR, 2, 3)
         known[1].pp shouldBe moves.get(GROWL.toInt())!!.pp.toByte()
       }
 
@@ -45,16 +45,16 @@ class MoveLearnerTest :
 
       test("a full moveset offers what it cannot fit and keeps its moves") {
         val known = slots(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
-        val outcome = learner.learn(known, BULBASAUR, 14, 15)
+        val outcome = learner.learn(known, BULBASAUR, 12, 13)
         outcome.learned.shouldBeEmpty()
         outcome.offered.map { it.moveId.toShort() } shouldBe listOf(POISON_POWDER, SLEEP_POWDER)
         known.map { it.id } shouldBe listOf(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
       }
 
-      // Bulbasaur learns Poison Powder and Sleep Powder at 15, only the first one fits.
+      // Bulbasaur learns Poison Powder and Sleep Powder at 13, only the first one fits.
       test("a partly full moveset learns until it runs out of slots") {
         val known = slots(TACKLE, GROWL, LEECH_SEED, 0)
-        val outcome = learner.learn(known, BULBASAUR, 14, 15)
+        val outcome = learner.learn(known, BULBASAUR, 12, 13)
         outcome.learned.map { it.moveId.toShort() } shouldBe listOf(POISON_POWDER)
         outcome.offered.map { it.moveId.toShort() } shouldBe listOf(SLEEP_POWDER)
         known.map { it.id } shouldBe listOf(TACKLE, GROWL, LEECH_SEED, POISON_POWDER)
@@ -62,7 +62,7 @@ class MoveLearnerTest :
 
       test("a known move is not learned twice") {
         val known = slots(GROWL, 0, 0, 0)
-        val outcome = learner.learn(known, BULBASAUR, 3, 4)
+        val outcome = learner.learn(known, BULBASAUR, 2, 3)
         outcome.learned.shouldBeEmpty()
         outcome.offered.shouldBeEmpty()
         known.map { it.id } shouldBe listOf(GROWL, 0, 0, 0)
@@ -80,19 +80,19 @@ class MoveLearnerTest :
 
       test("a moveset shorter than four slots grows") {
         val known = slots(TACKLE)
-        learner.learn(known, BULBASAUR, 3, 4)
+        learner.learn(known, BULBASAUR, 2, 3)
         known.map { it.id } shouldBe listOf(TACKLE, GROWL)
       }
 
       test("a move that fitted reports the slot it went into") {
         val known = slots(TACKLE, 0, 0, 0)
-        val outcome = learner.learn(known, BULBASAUR, 3, 4)
+        val outcome = learner.learn(known, BULBASAUR, 2, 3)
         outcome.learned.map { it.slot } shouldBe listOf(1)
       }
 
       test("a move that has to wait for an answer has no slot") {
         val known = slots(TACKLE, GROWL, LEECH_SEED, VINE_WHIP)
-        learner.learn(known, BULBASAUR, 14, 15).offered.map { it.slot } shouldBe listOf(-1, -1)
+        learner.learn(known, BULBASAUR, 12, 13).offered.map { it.slot } shouldBe listOf(-1, -1)
       }
 
       test("an offered move takes the slot the player picked") {

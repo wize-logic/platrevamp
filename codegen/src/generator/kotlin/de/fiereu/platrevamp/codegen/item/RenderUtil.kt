@@ -4,7 +4,8 @@ object RenderUtil {
 
   fun declaration(item: ParsedItem): String =
       "  /** ${item.ids.joinToString(", ")} */\n" +
-          "  val ${item.identifier} = item(${escapeString(item.name)}, ${item.price})"
+          "  val ${item.identifier} = " +
+          "item(${escapeString(item.name)}, ${item.price}, ${item.holdEffect})"
 
   fun register(item: ParsedItem): String =
       "reg.register(Items.${item.identifier}, ${item.ids.joinToString(", ")})"

@@ -14,7 +14,7 @@ fun main(args: Array<String>) {
   val decompDir = File(args[3])
 
   println("[pokemon] parsing from $decompDir")
-  val species = SpeciesParser(decompDir).parseAll()
+  val species = NdsSpeciesParser(decompDir).parseAll()
   println("[pokemon] parsed ${species.size} species. writing to $outputDir")
   PokemonRenderer(templatesDir, outputDir, classCacheDir).render(species)
   println("[pokemon] done")

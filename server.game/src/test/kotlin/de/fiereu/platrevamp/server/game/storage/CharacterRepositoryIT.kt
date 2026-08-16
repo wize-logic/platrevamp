@@ -148,6 +148,16 @@ class CharacterRepositoryIT :
         repository.loadByUser(77).map { it.info.id } shouldBe listOf(mine.info.id)
       }
 
+      test("loadByUser returns characters in id order") {
+        val first = aggregate(userId = 80)
+        val second = aggregate(userId = 80)
+        repository.insertAggregate(second)
+        repository.insertAggregate(first)
+
+        repository.loadByUser(80).map { it.info.id } shouldBe
+            listOf(first.info.id, second.info.id)
+      }
+
       test("saveChanges writes the character, pokemon, and items that changed") {
         val stored = aggregate(userId = 90)
         repository.insertAggregate(stored)

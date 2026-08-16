@@ -6,13 +6,17 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import java.io.File
 
-private fun dataDir(names: List<String>, prices: Map<Int, Int>): File {
+private fun dataDir(
+    names: List<String>,
+    prices: Map<Int, Int>,
+    holdEffects: Map<Int, Int> = emptyMap(),
+): File {
   val dir = kotlin.io.path.createTempDirectory("item-data").toFile()
   dir.resolve("item_names.json").writeText(names.joinToString(",", "[", "]") { "\"$it\"" })
   dir.resolve("items.json")
       .writeText(
           prices.entries.joinToString(",", "[", "]") { (index, price) ->
-            """{"index":$index,"price":$price,"hold_effect":0}"""
+            """{"index":$index,"price":$price,"hold_effect":${holdEffects[index] ?: 0}}"""
           })
   return dir
 }
@@ -28,7 +32,20 @@ class ItemDataParserTest :
                 .parseAll()
 
         items.single { it.identifier == "POKE_BALL" } shouldBe
-            ParsedItem("POKE_BALL", "Poké Ball", 200, listOf(5003))
+            ParsedItem("POKE_BALL", "Poké Ball", 200, 0, listOf(5003))
+      }
+
+      test("carries the hold effect the item table gives a slot") {
+        val items =
+            ItemDataParser(
+                    dataDir(
+                        listOf("None", "Potion", "Everstone"),
+                        mapOf(1 to 300, 2 to 200),
+                        mapOf(2 to 64)))
+                .parseAll()
+
+        items.single { it.identifier == "EVERSTONE" }.holdEffect shouldBe 64
+        items.single { it.identifier == "POTION" }.holdEffect shouldBe 0
       }
 
       test("collects every slot sharing a name into one item with several ids") {

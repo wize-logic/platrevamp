@@ -65,13 +65,16 @@ constructor(
   }
 
   private fun spawnInto(ctx: SessionContext, key: MapInterestKey) {
-    val observers = observers(ctx, key)
+    // Join first. Reading the observer list before joining meant two sessions
+    // that entered the same map in the same instant each saw an empty bucket
+    // and exchanged nothing. observers() already excludes the subject, so
+    // joining first cannot spawn a player to themselves.
+    interestManager.join(ctx, key)
     val self = loadEntityFor(ctx)
-    for (other in observers) {
+    for (other in observers(ctx, key)) {
       if (self != null) other.send(self)
       loadEntityFor(other)?.let { ctx.send(it) }
     }
-    interestManager.join(ctx, key)
   }
 
   private fun observers(ctx: SessionContext, key: MapInterestKey): List<SessionContext> =

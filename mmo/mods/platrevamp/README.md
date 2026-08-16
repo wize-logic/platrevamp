@@ -104,6 +104,9 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/trainer_info.c` | `platrevamp_trainer_name_set()`, `..._set_from_string()`, `..._copied()`, `..._new_string()` | how wide a trainer name may be, and a copy into an 8-slot field that had no bound |
 | `src/font_manager.c` | `platrevamp_glyph_index()` | which glyph stands in for a code point the ROM font cannot draw, and whether anyone is told |
 | `src/font.c` | `Font_HasManager()` | whether a font can be drawn from at all, for a caller that is not part of a screen |
+| `src/game_options.c` | `platrevamp_button_mode()` | which of the three pad-level button modes is in force, and that the save no longer decides it |
+| `src/battle/battle_controller.c` | `platrevamp_battle_emit()` | who supplies the message the battle scene draws from |
+| `src/battle/battle_io_command.c` | `platrevamp_battle_present()` | what the scene actually executed, as it executes it |
 
 `src/resource_collection.c`, `src/error_handling.c` and `src/heap.c` are worth
 the patch on their own terms: `ErrorHandling_AssertFail` and `AllocFail` are both
@@ -124,6 +127,17 @@ screen that caps at seven and is a buffer overrun for the first name that comes
 off a wire. `FontManager_TryLoadGlyph` is the other half: it substituted '?' in
 silence for anything past the font's 509 glyphs, and underflowed to glyph index
 0xFFFF for charcode 0. `mmo/tests/name_test.sh` is the check for both.
+
+The two battle ones are the pair that owns a seam rather than a value. A
+single-player fight already puts a typed message between the half that computes
+and the half that draws, and `SendMessage` is the one funnel every one of them
+crosses; the hook there may hand the scene a message from somewhere else
+entirely, and the one in `BattleSystem_ExecuteBattlerCommand` says what the
+scene did with it. The emit hook is the only patch in this tree that can change
+what the engine is handed rather than only observe it, which is the point of it:
+`mods/platrevamp/src/platrevamp_battle.c` records the crossing and can supply it, and
+neither happens in a build nobody asked to measure. `mmo/tests/battle_seam_test.sh`
+is the check.
 
 `src/map_object.c` is the odd one out in that it moves no policy: it gives a
 remote player's `PlayerAvatar` an owner. The avatar is a separate 192-byte

@@ -1,5 +1,8 @@
 /* retail_test.c — the client's decoders against real retail-client bytes.
  *
+ * origin: retail | retail_tests_run — every payload is lifted verbatim from a
+ * real client session; see ORIGINS.md
+ *
  * Every other suite here pins a codec to bytes this project produced: a vector
  * built from the server's Kotlin codec, or a round-trip through our own
  * encoder. Both only prove the two halves of this project agree with each
@@ -234,6 +237,41 @@ static void test_battle_field_state(void)
           "the encounter reads as wild");
 }
 
+/* --- the battle door's other half: EntityPresence (0x0F) ----------------- */
+
+/* The two frames the battle scene is opened and closed by, taken either side of
+ * one wild fight in a retail session. This is an S2C capture, so the bytes are
+ * our server's encoding — what it pins is that the retail client consumed them
+ * without choking and that our reader splits them where its own reader does
+ * (`f/Bz0.qP1`: an entity id at full width, then one status byte). The id is the
+ * same character id the characters-list capture carries, which is what makes the
+ * split a cross-check rather than a restatement. */
+static void test_entity_presence(void)
+{
+    printf("EntityPresence (0x0F) either side of a retail battle:\n");
+
+    u8 b[64];
+    mmo_entity_presence in_battle, overworld;
+
+    size_t n = load(GAME_FX "game/s2c/0f/presence_in_battle_31914.bin", b, sizeof b);
+    CHECK(n == 9, "the presence body is an id and a status byte");
+    CHECK(n && mmo_game_read_entity_presence(b, n, &in_battle) == 0,
+          "the client decodes the presence that opens a battle");
+    CHECK(in_battle.status == MMO_PRESENCE_IN_BATTLE,
+          "the status reads as in-battle");
+
+    n = load(GAME_FX "game/s2c/0f/presence_overworld_31914.bin", b, sizeof b);
+    CHECK(n && mmo_game_read_entity_presence(b, n, &overworld) == 0,
+          "the client decodes the presence that closes it");
+    CHECK(overworld.status == MMO_PRESENCE_OVERWORLD,
+          "the status reads as the overworld");
+
+    CHECK(in_battle.entity_id == overworld.entity_id,
+          "both name the same entity, so the status is the only thing that moved");
+    CHECK(in_battle.entity_id == (u32)0x2001291A52099000LL,
+          "and that entity is the captured session's own character");
+}
+
 /* --- what the client SENDS: pinned to what retail sends ------------------ */
 
 static void test_client_to_server(void)
@@ -248,6 +286,16 @@ static void test_client_to_server(void)
     mmo_game_write_movement(&w, 13, 2, 0, 0);
     CHECK(n == 5 && w.len == n && memcmp(w.data, want, n) == 0,
           "MovementPacket matches the retail body byte for byte");
+    mmo_wbuf_free(&w);
+
+    /* The run-away intent, which is how a battle is left. Retail composed these
+     * two bytes, so they settle both the slot reference and the action kind, and
+     * they say the kind carries no tail. */
+    n = load(GAME_FX "game/c2s/32/run.bin", want, sizeof want);
+    mmo_wbuf_init(&w);
+    mmo_game_write_battle_run(&w);
+    CHECK(n == 2 && w.len == n && memcmp(w.data, want, n) == 0,
+          "BattleActionSelect's run matches the retail body byte for byte");
     mmo_wbuf_free(&w);
 
     n = load(GAME_FX "game/c2s/08/chat_31914.bin", want, sizeof want);
@@ -301,6 +349,90 @@ static void test_client_to_server(void)
     CHECK(n == 144 && w.data[10] != want[10],
           "DIVERGENCE: retail's capture clears manualLogin, the client sets it");
     mmo_wbuf_free(&w);
+
+    /* CreateCharacter: the three captured bodies, rebuilt from the same name,
+     * gender, region and five-slot wardrobe the captures carry. */
+    n = load(GAME_FX "game/c2s/03/female_hoenn.bin", want, sizeof want);
+    {
+        mmo_create_character in;
+        memset(&in, 0, sizeof in);
+        in.name = "LananaTestTwo";
+        in.gender = 1;
+        in.starting_region = 1;
+        in.appearance.region_selection_index = 1;
+        in.appearance.slot[MMO_SKIN_HAIR].present = 1;
+        in.appearance.slot[MMO_SKIN_HAIR].type = 4;
+        in.appearance.slot[MMO_SKIN_HAIR].color = 24;
+        in.appearance.slot[MMO_SKIN_EYES].present = 1;
+        in.appearance.slot[MMO_SKIN_EYES].type = 15;
+        in.appearance.slot[MMO_SKIN_TOP].present = 1;
+        in.appearance.slot[MMO_SKIN_TOP].type = 3;
+        in.appearance.slot[MMO_SKIN_TOP].color = 2;
+        in.appearance.slot[MMO_SKIN_FOOTWEAR].present = 1;
+        in.appearance.slot[MMO_SKIN_FOOTWEAR].color = 26;
+        in.appearance.slot[MMO_SKIN_LEGGINGS].present = 1;
+        in.appearance.slot[MMO_SKIN_LEGGINGS].color = 33;
+        mmo_wbuf_init(&w);
+        CHECK(mmo_game_write_create_character(&w, &in) == 0 &&
+                  n == 43 && w.len == n && memcmp(w.data, want, n) == 0,
+              "CreateCharacter matches the captured female Hoenn body");
+        mmo_wbuf_free(&w);
+    }
+
+    n = load(GAME_FX "game/c2s/03/male_hoenn_32710.bin", want, sizeof want);
+    {
+        mmo_create_character in;
+        memset(&in, 0, sizeof in);
+        in.name = "MacherDer";
+        in.gender = 0;
+        in.starting_region = 1;
+        in.appearance.region_selection_index = 3;
+        in.appearance.slot[MMO_SKIN_HAIR].present = 1;
+        in.appearance.slot[MMO_SKIN_HAIR].type = 30;
+        in.appearance.slot[MMO_SKIN_HAIR].color = 10;
+        in.appearance.slot[MMO_SKIN_EYES].present = 1;
+        in.appearance.slot[MMO_SKIN_EYES].type = 10;
+        in.appearance.slot[MMO_SKIN_TOP].present = 1;
+        in.appearance.slot[MMO_SKIN_TOP].type = 2;
+        in.appearance.slot[MMO_SKIN_TOP].color = 21;
+        in.appearance.slot[MMO_SKIN_FOOTWEAR].present = 1;
+        in.appearance.slot[MMO_SKIN_FOOTWEAR].color = 28;
+        in.appearance.slot[MMO_SKIN_LEGGINGS].present = 1;
+        in.appearance.slot[MMO_SKIN_LEGGINGS].color = 8;
+        mmo_wbuf_init(&w);
+        CHECK(mmo_game_write_create_character(&w, &in) == 0 &&
+                  n == 35 && w.len == n && memcmp(w.data, want, n) == 0,
+              "CreateCharacter matches the captured male Hoenn body");
+        mmo_wbuf_free(&w);
+    }
+
+    n = load(GAME_FX "game/c2s/03/female_kanto_32710.bin", want, sizeof want);
+    {
+        mmo_create_character in;
+        memset(&in, 0, sizeof in);
+        in.name = "MacherRin";
+        in.gender = 1;
+        in.starting_region = 0;
+        in.appearance.region_selection_index = 0;
+        in.appearance.slot[MMO_SKIN_HAIR].present = 1;
+        in.appearance.slot[MMO_SKIN_HAIR].type = 11;
+        in.appearance.slot[MMO_SKIN_HAIR].color = 46;
+        in.appearance.slot[MMO_SKIN_EYES].present = 1;
+        in.appearance.slot[MMO_SKIN_EYES].type = 14;
+        in.appearance.slot[MMO_SKIN_TOP].present = 1;
+        in.appearance.slot[MMO_SKIN_TOP].type = 3;
+        in.appearance.slot[MMO_SKIN_TOP].color = 6;
+        in.appearance.slot[MMO_SKIN_FOOTWEAR].present = 1;
+        in.appearance.slot[MMO_SKIN_FOOTWEAR].color = 12;
+        in.appearance.slot[MMO_SKIN_LEGGINGS].present = 1;
+        in.appearance.slot[MMO_SKIN_LEGGINGS].type = 2;
+        in.appearance.slot[MMO_SKIN_LEGGINGS].color = 39;
+        mmo_wbuf_init(&w);
+        CHECK(mmo_game_write_create_character(&w, &in) == 0 &&
+                  n == 35 && w.len == n && memcmp(w.data, want, n) == 0,
+              "CreateCharacter matches the captured female Kanto body");
+        mmo_wbuf_free(&w);
+    }
 }
 
 /* --- the monster record: the packet the retail client cannot read --------- */
@@ -317,6 +449,34 @@ static void test_characters_list(void)
     int count = mmo_game_read_first_character_id(b, n, &id);
     CHECK(count == 1, "one character in the list");
     CHECK(id == 0x2001291A52099000LL, "its id is read");
+
+    /* The 401-byte body is the lockout capture: each party record is one byte
+     * longer than 31914 reads. The CharacterInfo and both SkinSets still sit
+     * in front of that, so an empty-party slice of the same header is a list
+     * the 31914 reader finishes. */
+    u8 one[128];
+    CHECK(n > 123, "the header reaches the party count");
+    memcpy(one, b, 123);
+    one[122] = 0; /* party 0: drop the two over-long records */
+
+    mmo_character_list list;
+    CHECK(mmo_game_read_character_list(one, 123, &list) == 0,
+          "an empty-party slice of the capture walks to its last byte");
+    CHECK(list.count == 1 && list.held == 1, "one entry is held");
+    CHECK(list.entry[0].id == 0x2001291A52099000LL, "the id is the capture's");
+    CHECK(strcmp(list.entry[0].name, "Player") == 0, "the name is Player");
+    CHECK(list.entry[0].gender == 0, "rivalSex is male");
+    CHECK(list.entry[0].region == 0, "positionRegionId is Kanto");
+
+    u8 two[256];
+    two[0] = 2;
+    memcpy(two + 1, one + 1, 122);
+    memcpy(two + 123, one + 1, 122);
+    CHECK(mmo_game_read_character_list(two, 245, &list) == 0 &&
+              list.count == 2 && list.held == 2,
+          "two concatenated entries walk to the last byte");
+    CHECK(mmo_game_pick_character(&list, "Player", -1, -1, NULL, 0) == -1,
+          "the same name twice is refused rather than guessed");
 }
 
 int retail_tests_run(void)
@@ -329,6 +489,7 @@ int retail_tests_run(void)
     test_story();
     test_local_player_state();
     test_battle_field_state();
+    test_entity_presence();
     test_client_to_server();
     test_characters_list();
 

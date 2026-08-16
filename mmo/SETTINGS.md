@@ -1,0 +1,155 @@
+# Settings, and which program owns each one
+
+<!-- origin: retail | SETTINGS.md — the config-key groups and the thirty
+     bindable actions with their default keys are the 31914 client's own, read
+     out of its action table and its own keycode names; the ownership rule and
+     everything said about this project's three programs is ours -->
+
+Three programs in this project hold settings — the front door
+(`launcher/launch_plan.c`, `$XDG_CONFIG_HOME/platrevamp/launcher.cfg`), the window
+(`viewer/`, its argv) and the game itself (the engine's own OPTIONS screen,
+written into the save) — and a fourth, the MonMMO server, holds the ones that
+are account state rather than preferences. A returning PokeMMO player arrives
+expecting a fifth arrangement: 31914's, where one `config/main.properties`
+holds all 220 of them.
+
+**The rule this page is here to keep: one setting, one owner, and the owner is
+whichever program implements the behaviour.** Text speed is the engine's because
+the engine's text printer is what reads it. The key map is the window's because
+the window is what turns a key into a pad bit. Nothing is stored in two places
+and reconciled, because reconciling is what a settings bug looks like from
+inside.
+
+There was exactly one setting that broke the rule and it is fixed below.
+
+## The retail client's own surface, by group
+
+220 config keys, all plaintext literals in the decompiled tree, all reachable
+from `config/main.properties`. Grouped by prefix, with where the same question
+is answered here:
+
+| retail group | keys | who owns the same question here |
+|---|---|---|
+| `client.ui.*` | 40 | mostly the chat window, its tabs, languages and filters — **Phase 11**, and nothing here answers them yet. `client.ui.login.{username,password,auto}` is `launcher.cfg`'s `user`/`pass` |
+| `client.graphics.*` | 32 | the window: `scale`, `render-scale`, `layout`, `filter`, `fit`, `fullscreen`. `max_visible_players` is the engine ceiling instead (`PLATREVAMP_CROWD_*`, 12 by measurement) and retail's default for it is **-1**, no limit at all |
+| `client.controls.*` | 31 | the window's key map — the table below. `controller_input_maps_gdx` has no counterpart: our gamepad map is positional and not rebindable |
+| `client.gui.*` | 25 | the HUD's own geometry and the chat frame's — **Phase 11 and 12**. `scale.guiscale` is the window's `scale` |
+| `client.hotbar.*` | 21 | nothing: there is no hotbar. **Phase 8** when the bag has one |
+| `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio` and `audio-device`, and the engine's SOUND row (stereo/mono). Retail's are volumes (music and sfx, 0–100, both defaulting to 50) and a MIDI bank choice, neither of which the engine's mixer has |
+| `client.mobile.*`, `client.android.*` | 9 | nothing. There is no touch-only build |
+| `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports |
+| `client.gameplay.*` | 6 | `textspeed` is the engine's TEXT SPEED row (retail's scale is 0–4 with a default of 4; the engine's is three values); the rest are behaviours nothing here has |
+| `client.roms.*` | 5 | `launcher.cfg`'s `rom`. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
+| `client.misc.*`, `client.mods.*` | 6 | `ignore_feed` is `launcher.cfg`'s `feed`/`feed-key` pair left unset — `FEED.md` |
+| `client.saved_credentials.*` | 3 | see below |
+| `force.{ls,gs,cs}.*`, `loginserver.network.client.*` | 8 | `launcher.cfg`'s `server` |
+| everything else | 14 | notifications, Discord presence, error reporting, caches, GPU profile, accessibility workarounds — none of which exists here |
+
+## The key map
+
+`viewer/view_input.c` binds by SDL **scancode** — a physical key, so a binding
+survives a keyboard-layout change — and the window's `--bind PAD=KEY` (the front
+door's `bind` setting) replaces any of them.
+
+**The confirm and cancel keys are retail's, not the base port's.** 31914's own
+bindable-action table is 30 entries with a default libGDX keycode each, read out
+of its class and checked against the bytecode; the eight it shares with a DS pad
+are these, and A and B are the opposite way round from the port we build on:
+
+| DS button | retail 31914 | ours | the port's |
+|---|---|---|---|
+| A | Z | **Z** | X |
+| B | X | **X** | Z |
+| X | S | S | S |
+| Y | A | A | A |
+| Up / Down / Left / Right | arrows | arrows | arrows |
+| L | *unbound* | Q | Q |
+| R | *unbound* | W | W |
+| START | *unbound* | Return | Return |
+| SELECT | *unbound* | Backspace | Backspace |
+
+Retail binds no L, R, START or SELECT at all: its rewritten client has no need
+of them, so those four keep the port's keys, which are also the only prior art
+a player of this build has.
+
+The other 22 retail bindings are for screens a DS does not have, and each is
+listed here so a phase that builds one knows what key a returning player will
+reach for: hotbars 1–9 on `1`–`9`, friends list `V`, bag `B`, trainer `C`,
+monster dex `N`, game menu `D`, FAQ `H`, team `G`, trade link `P`, incubator
+`I`, next/previous `Page Down`/`Page Up`, screenshot `F11`, hide GUI `F12`.
+
+## The one setting that was owned twice
+
+The engine's OPTIONS screen has six rows. Five of them are the engine's own
+behaviour and stay there:
+
+| row | field | who implements it |
+|---|---|---|
+| TEXT SPEED | `textSpeed` | the engine's text printer |
+| SOUND | `soundMode` | the engine's mixer (stereo/mono) |
+| BATTLE SCENE | `battleScene` | the engine's battle |
+| BATTLE STYLE | `battleStyle` | the engine's battle |
+| MESSAGE BOX | `frame` | the engine's window frames |
+| BUTTON MODE | `buttonMode` | **input — which is the window's** |
+
+BUTTON MODE is the wall. Its three settings — `normal`, `start-is-x` (START
+behaves as X) and `l-is-a` (L behaves as A) — are applied by `src/system.c`'s
+`ApplyButtonModeToInput` to every frame's key words, *after* the window has
+already decided which key is which pad bit, and its value lived in the save
+file. Two stores, two screens, and they compose: rebinding confirm in the
+launcher and then choosing L IS A in-game leaves two keys confirming and neither
+L nor R reaching the game, because that mode clears them.
+
+The engine's `enum ButtonMode` in `include/system.h` has a fourth, `SWAP_XY`,
+which `enum OptionsButtonMode` does not expose and no screen can reach. It is
+left alone: three is what the game offers, so three is what the front door
+offers.
+
+**So the save stopped deciding it.** `PLATREVAMP_BUTTON_MODE` — written by the
+front door's `button-mode` setting, beside the key map — is the mode in force.
+`mods/platrevamp/src/platrevamp_input.c` holds it; `mods/platrevamp/patches/src/game_options.c.patch`
+points the engine's three accessors at it, so `Options_ButtonMode` reports the
+host's answer, `Options_SetButtonMode` no longer writes the save's two bits, and
+`Options_SetSystemButtonMode` ignores the `SaveData` it is handed. The row still
+draws and still shows the mode in force; a change made there does not survive
+leaving the screen.
+
+The mode is kept rather than pinned to normal because the gamepad map is
+positional and not rebindable, so on a pad the DS-level modes are the only remap
+there is. On a keyboard it is redundant: bind the key to `a`.
+
+**Measured, on the fused build, four scripted boots from one save** (start menu
+opened with X at frame 2900, one key at 3100, the frame at 3400 digested):
+
+| button mode | L pressed | A pressed | nothing |
+|---|---|---|---|
+| `normal` | `C9E62A3A14A67EC3` | `DB10E87B23C2B795` | `C9E62A3A14A67EC3` |
+| `l-is-a` | `DB10E87B23C2B795` | — | — |
+
+L draws what nothing draws until the host says otherwise, and then it draws what
+A draws. `tests/settings_test.sh` is that measurement.
+
+## What the front door keeps
+
+`launcher.cfg`, 19 keys, unknown key refused rather than dropped:
+`server`, `user`, `pass`, `character`, `rom`, `save`, `bind`, `audio-device`,
+`feed`, `feed-key`, `scale`, `render-scale`, `layout`, `filter`, `fit`,
+`fullscreen`, `audio`, `world`, `button-mode`. `character` is the name of
+the character a join should pick; empty (the default) takes the first row
+of the account's ordered list. The plan emits it as `PLATREVAMP_CHARACTER`
+when set, and the fused session reads that to pick the row.
+
+## Profiles, which retail does not have either
+
+Retail keeps no second settings set. What it keeps is a **saved-account list**,
+in its own `savedcredentials.properties`: `client.saved_credentials.usernames`
+and `.keys` are two comma-joined parallel lists, `.lastusername` names the one to
+offer first, and a row survives only while both halves are non-empty. The `keys`
+half is base64 of a byte array whose contents this reading does not establish —
+it is not the password in clear, and it is not established to be the password at
+all.
+
+We keep one account (`user`, `pass`) in `launcher.cfg`. Matching retail means a
+list, a last-used, and a decision about what the stored half of a credential is;
+that last part is the reason it is not done here, because inventing the answer
+would be shipping a secret format nothing can check.

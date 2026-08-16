@@ -40,7 +40,8 @@ typedef enum {
 /* How far a session should drive. */
 typedef enum {
     PLATREVAMP_MODE_LOGIN_HOLD = 0, /* reach AUTHED and hold the idle login session */
-    PLATREVAMP_MODE_GAME_JOIN       /* go all the way to IN_GAME */
+    PLATREVAMP_MODE_GAME_JOIN,      /* go all the way to IN_GAME */
+    PLATREVAMP_MODE_CREATE_CHAR     /* join the game server, submit a character, stop */
 } platrevamp_mode;
 
 /* A session target. Strings are copied on start(); the caller need not keep them. */
@@ -52,7 +53,39 @@ typedef struct {
     const char  *pass;            /* account password (ASCII, hashed before send) */
     platrevamp_mode mode;
     int          phase_timeout_s; /* per-step wall-clock budget; 0 -> 10s */
+    /* A join whose character lives in a region this build cannot draw ends the
+     * session with a readable explanation rather than a blank map (region.h
+     * holds the roster and the sentence). Set this to look at such a session
+     * anyway: the world state still decodes, there is simply nothing to render.
+     * A player never sets it; it is for driving a region under development. */
+    int          allow_undrawable_region;
+    /* CREATE_CHAR: the character to submit. `create_name` is copied on start().
+     * `create_region` < 0 means the one selectable row. `create_skin_region` < 0
+     * means the starting region. Each set bit of `create_skin_mask` (0..11)
+     * takes a packed word from `create_skin_word` — type in bits 0-9, colour
+     * in 10-15 — the same packing the SkinSet reader already walks. */
+    const char  *create_name;
+    int          create_gender;       /* 0 male, 1 female */
+    int          create_region;
+    int          create_skin_region;
+    u16          create_skin_mask;
+    u16          create_skin_word[12];
+    /* Which character a join selects. `select_how` is 0 (first row of the
+     * ordered list), 1 (`select_name`), 2 (`select_index`, 0-based) or 3
+     * (`select_region`, a wire region id). 4 means more than one was set
+     * and the join refuses rather than guessing. */
+    const char  *select_name;
+    int          select_index;
+    int          select_region;
+    int          select_how;
 } platrevamp_config;
+
+#define PLATREVAMP_SELECT_FIRST  0
+#define PLATREVAMP_SELECT_NAME   1
+#define PLATREVAMP_SELECT_INDEX  2
+#define PLATREVAMP_SELECT_REGION 3
+#define PLATREVAMP_SELECT_MANY   4
+#define PLATREVAMP_SELECT_BAD    5
 
 typedef enum {
     PLATREVAMP_EV_STATUS = 0,     /* the coarse status changed; .status is the new value */
@@ -112,6 +145,13 @@ typedef enum {
      * battle has begun. */
     PLATREVAMP_EV_ENCOUNTER,
 
+    /* The server put the player back in the overworld (EntityPresence 0x0F with
+     * the overworld status, for the local player's own entity). The battle is
+     * over — who won, and what it cost, is carried by the packets that came
+     * before it, not by this. The client has already told the server it is back
+     * on the map when this fires; a host tears its battle scene down. */
+    PLATREVAMP_EV_BATTLE_END,
+
     /* The server set or cleared one story-progress flag mid-world
      * (StoryFlagUpdatePacket 0x2A). Progression is the server's: the flag store
      * has already been updated when this fires, and .story carries the change so a
@@ -167,7 +207,13 @@ typedef enum {
      * species it had until the server sends the container back. The host plays
      * the evolution and answers with platrevamp_client_reply_evolution(); until it
      * does, platrevamp_client_evolution_pending() returns the prompt. */
-    PLATREVAMP_EV_EVOLUTION
+    PLATREVAMP_EV_EVOLUTION,
+
+    /* The server answered a CreateCharacter with a fresh CharactersList. An
+     * empty list is a new account's first state, not an error; this fires only
+     * after a create that made the count go up. .character carries the name
+     * that was sent and the list as it now stands. */
+    PLATREVAMP_EV_CHARACTERS
 } platrevamp_event_kind;
 
 typedef struct {
@@ -187,6 +233,8 @@ typedef struct {
         int gender;    /* which trainer model to build the avatar from, as the
                         * spawn packet gave it: 0 male, 1 female */
         int version;   /* dp-sprite selector; no packet carries one yet */
+        int has_body;  /* 1 when gfx is an explicit catalog body */
+        int gfx;       /* object-event graphics id; meaningful when has_body */
         /* The peer's display name as the spawn packet carried it, Latin-1 and
          * NUL-terminated (see platrevamp_entity_appearance). It rides the slot's
          * appearance, so every ENTITY_* event for a live slot carries it, not
@@ -274,6 +322,13 @@ typedef struct {
         int from_species;             /* the server id it is evolving from, or 0
                                        * when the client holds no record of it */
     } evolution;                      /* valid for PLATREVAMP_EV_EVOLUTION */
+    struct {
+        int count;                    /* characters the account now holds */
+        s64 id;                       /* the list's first id, 0 if still empty */
+        char name[33];                /* the name that was submitted */
+        int gender;                   /* 0 male, 1 female — as submitted */
+        int region;                   /* starting region as submitted */
+    } character;                      /* valid for PLATREVAMP_EV_CHARACTERS */
 } platrevamp_event;
 
 /* The server's authoritative overworld state, consumed from the select/resync
@@ -495,13 +550,12 @@ int platrevamp_client_send_move(platrevamp_client *c, int from_x, int from_z,
  * 0 on success, or -1 (tearing the session down) if the send failed. */
 int platrevamp_client_send_chat(platrevamp_client *c, const char *text);
 
-/* Report the local player's own spawn tile — the tile the server placed it on,
- * read from the self LoadEntity in the join burst. `x`/`z` are the field axes
- * (z is the server's y). This is the authoritative from-tile the server validates
- * a MovementPacket against; a caller with no other position source (the full
- * world-state block lands in Phase 4.2) can seed its first accepted step from it.
- * Returns 0 and writes *x/*z when known, or -1 before the join burst has placed
- * the player (either pointer may be NULL). */
+/* Report the local player's own spawn tile — the tile the server placed it on.
+ * Seeded from the join's LocalPlayerState and overwritten by the self LoadEntity
+ * when that packet arrives. `x`/`z` are the field axes (z is the server's y).
+ * This is the from-tile the server validates a MovementPacket against. Returns 0
+ * and writes *x/*z when known, or -1 before the world-state block has placed the
+ * player (either pointer may be NULL). */
 int platrevamp_client_self_tile(const platrevamp_client *c, int *x, int *z);
 
 /* The world-state snapshot consumed from the select/resync block, or NULL if the
@@ -543,6 +597,37 @@ const platrevamp_storage *platrevamp_client_storage(const platrevamp_client *c);
  * on success, or -1 (tearing the session down) if the send failed. */
 int platrevamp_client_move_pokemon(platrevamp_client *c, int from_container,
                                 int from_slot, int to_container, int to_slot);
+
+/* --- the battle scene ------------------------------------------------------ */
+
+/* Where the session stands between the overworld and a battle. The server owns
+ * every transition: the client never decides that a battle has begun, and never
+ * decides that one is over.
+ *
+ * ENTERING is the window between the server moving the player into a battle
+ * (EntityPresence 0x0F) and the field state that describes it (0x30). Nothing
+ * useful can be drawn in it, but it is the state a scene is loaded in, and a
+ * session that sits in it is a server that opened a battle and never described
+ * it — which is worth being able to see. */
+typedef enum {
+    PLATREVAMP_BATTLE_NONE = 0,  /* in the overworld */
+    PLATREVAMP_BATTLE_ENTERING,  /* moved into a battle; no field state yet */
+    PLATREVAMP_BATTLE_ACTIVE,    /* the field state has arrived */
+} platrevamp_battle_state;
+
+/* Where the session stands. Reads the state above; never NULL-checks a session
+ * into a battle it is not in. */
+platrevamp_battle_state platrevamp_client_battle_state(const platrevamp_client *c);
+
+/* Ask to run away from the battle. This is an intent, not an outcome: the server
+ * decides whether the escape succeeds, and the client learns the answer the same
+ * way it learns everything else about the fight — from what the server sends
+ * next, ending with the BATTLE_END that puts it back in the overworld.
+ *
+ * Frames a BattleActionSelectPacket and queues it. No-op returning -1 unless the
+ * session is IN_GAME with a battle ACTIVE; returns 0 on success, or -1 (tearing
+ * the session down) if the send failed. */
+int platrevamp_client_battle_run(platrevamp_client *c);
 
 /* --- move learn ------------------------------------------------------------ */
 

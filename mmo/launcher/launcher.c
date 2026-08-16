@@ -18,6 +18,11 @@
  * Drawing is the 5x7 glyphs the viewer already carries and a plain RGB buffer,
  * because a front door that needed an asset pack to say "no ROM chosen" would
  * be unable to say the one thing it exists to say.
+ *
+ * Before any of that it decides whether the game it is about to start is the
+ * game the operator published, by holding the install to a signed inventory
+ * (feed.c). That check is what makes this a front door rather than a shortcut,
+ * and it runs before the fork, never after.
  */
 
 #include <errno.h>
@@ -35,6 +40,7 @@
 
 #include <SDL.h>
 
+#include "feed.h"
 #include "launch_plan.h"
 #include "status_channel.h"
 #include "text_channel.h"
@@ -43,7 +49,7 @@
 
 #define LAUNCH_NAME "PlatRevamp"
 #define UI_W 384
-#define UI_H 304
+#define UI_H 320
 
 /* ------------------------------------------------------------------ */
 /* The menu's rows                                                     */
@@ -59,7 +65,7 @@ enum row_kind {
 enum {
     R_SERVER, R_USER, R_PASS, R_ROM, R_SAVE,
     R_START, R_SCALE, R_LAYOUT, R_RS, R_FILTER, R_FIT,
-    R_FULLSCREEN, R_AUDIO, R_BIND,
+    R_FULLSCREEN, R_AUDIO, R_BIND, R_BUTTONS,
     R_PLAY, R_QUIT, R_COUNT
 };
 
@@ -83,6 +89,7 @@ static const struct row rows[R_COUNT] = {
     { "FULLSCREEN",   ROW_CHOICE },
     { "SOUND",        ROW_CHOICE },
     { "KEY MAP",      ROW_TEXT   },
+    { "BUTTONS",      ROW_CHOICE },
     { "PLAY",         ROW_ACTION },
     { "QUIT",         ROW_ACTION },
 };
@@ -138,6 +145,7 @@ static const char *row_value(const struct ui *u, int r, char *scratch, size_t ca
     case R_RS:     snprintf(scratch, cap, "%dX", s->render_scale); return scratch;
     case R_FILTER: return mmo_launch_filter_name(s->filter);
     case R_FIT:    return mmo_launch_fit_name(s->fit);
+    case R_BUTTONS: return mmo_launch_button_mode_name(s->button_mode);
     case R_FULLSCREEN: return s->fullscreen ? "ON" : "OFF";
     case R_AUDIO:  return s->audio ? "ON" : "OFF";
     default:       return "";
@@ -163,6 +171,7 @@ static void row_cycle(struct ui *u, int r, int dir)
     case R_RS:         s->render_scale = 1 + wrap(s->render_scale - 1, MMO_LAUNCH_RS_MAX, dir); break;
     case R_FILTER:     s->filter = wrap(s->filter, MMO_FILTER_N, dir); break;
     case R_FIT:        s->fit = wrap(s->fit, MMO_FIT_N, dir); break;
+    case R_BUTTONS:    s->button_mode = wrap(s->button_mode, MMO_BUTTON_N, dir); break;
     case R_FULLSCREEN: s->fullscreen = !s->fullscreen; break;
     case R_AUDIO:      s->audio = !s->audio; break;
     default: break;
@@ -603,7 +612,115 @@ static int play(const mmo_launch_plan *p, struct ui *u)
     return dropped ? -1 : rc;
 }
 
+
 /* ------------------------------------------------------------------ */
+
+/*
+ * The install root, for an unpacked release: this program lives in `bin/` and
+ * the files the feed lists are relative to the directory above it. A built tree
+ * has no `bin/` and no feed, so the fallback is simply this program's own
+ * directory. $PLATREVAMP_ROOT overrides both, which is how the check is driven
+ * over a staged directory with no display and no release.
+ */
+static void install_root(const char *argv0, char *out, size_t cap)
+{
+    const char *e = getenv("PLATREVAMP_ROOT");
+    const char *slash;
+    size_t n;
+
+    if (e != NULL && e[0] != '\0') {
+        snprintf(out, cap, "%s", e);
+        return;
+    }
+    slash = strrchr(argv0, '/');
+    if (slash == NULL) {
+        snprintf(out, cap, ".");
+        return;
+    }
+    snprintf(out, cap, "%.*s", (int)(slash - argv0), argv0);
+    n = strlen(out);
+    if (n >= 4 && strcmp(out + n - 4, "/bin") == 0)
+        out[n - 4] = '\0';
+}
+
+/* `path` as the feed would name it: relative to the install root, or empty
+ * when it is somewhere else entirely, which the feed cannot vouch for anyway. */
+static void relative_to(const char *root, const char *path, char *out, size_t cap)
+{
+    size_t n = strlen(root);
+
+    out[0] = '\0';
+    if (n > 0 && strncmp(path, root, n) == 0 && path[n] == '/')
+        snprintf(out, cap, "%s", path + n + 1);
+}
+
+/*
+ * Verify the feed, hold the install to it, and say whether the game may start.
+ * Returns 0 to go ahead — including when no feed is configured, which is the
+ * build tree and any install nobody publishes updates for — and -1 to refuse,
+ * with the line a player is shown in `msg`.
+ *
+ * The report is deliberately one line either way. A player who is told "4 of
+ * 261 files are missing, starting with bin/pokeplatinum" can act; one shown a
+ * signature failure in hex cannot.
+ */
+static int feed_gate(const mmo_launch_settings *s, const char *argv0,
+                     const char *port_exe, char *msg, size_t cap)
+{
+    /* ~190 KB of inventory: static, never a stack frame. */
+    static mmo_feed_update upd;
+    static mmo_rsa_pubkey key;
+    mmo_feed_main main_feed;
+    mmo_feed_report report;
+    char root[MMO_LAUNCH_PATH], target[MMO_FEED_NAME], err[192];
+    char *pem;
+    long pemlen;
+    FILE *f;
+
+    msg[0] = '\0';
+    if (s->feed[0] == '\0')
+        return 0;
+
+    f = fopen(s->feed_key, "rb");
+    if (f == NULL) {
+        snprintf(msg, cap, "the feed key %.400s cannot be read", s->feed_key);
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_END) != 0 || (pemlen = ftell(f)) <= 0 ||
+        pemlen > 1 << 16 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        snprintf(msg, cap, "the feed key %.400s is not a key", s->feed_key);
+        return -1;
+    }
+    pem = malloc((size_t)pemlen);
+    if (pem == NULL || fread(pem, 1, (size_t)pemlen, f) != (size_t)pemlen) {
+        fclose(f);
+        free(pem);
+        snprintf(msg, cap, "the feed key %.400s cannot be read", s->feed_key);
+        return -1;
+    }
+    fclose(f);
+    if (mmo_rsa_pubkey_text(pem, (size_t)pemlen, &key, err, sizeof err) != 0) {
+        free(pem);
+        snprintf(msg, cap, "the feed key %.300s is unusable: %.100s", s->feed_key, err);
+        return -1;
+    }
+    free(pem);
+
+    if (mmo_feed_load(s->feed, &key, &main_feed, &upd, &report) != 0) {
+        snprintf(msg, cap, "%s", report.message);
+        return -1;
+    }
+    install_root(argv0, root, sizeof root);
+    relative_to(root, port_exe, target, sizeof target);
+    if (mmo_feed_check(root, &main_feed, &upd, mmo_feed_os(), mmo_feed_arch(),
+                       target, &report) != MMO_FEED_OK) {
+        snprintf(msg, cap, "%s", report.message);
+        return -1;
+    }
+    snprintf(msg, cap, "%s", report.message);
+    return 0;
+}
 
 static void usage(const char *argv0)
 {
@@ -612,6 +729,8 @@ static void usage(const char *argv0)
            "The front door: server, account, ROM, save, how the picture is\n"
            "drawn, and Play. Settings are remembered in a file (--config says\n"
            "which); the ROM is not supplied by this build and must be named.\n"
+           "An account is created on the login server (create-user), not from\n"
+           "this window.\n"
            "\n"
            "  --config PATH  the settings file (default:\n"
            "                 $XDG_CONFIG_HOME/platrevamp/launcher.cfg)\n"
@@ -619,6 +738,8 @@ static void usage(const char *argv0)
            "                 exit; the password is printed as <hidden>\n"
            "  --play         press Play on the saved settings without opening\n"
            "                 the menu, and exit when the session ends\n"
+           "  --check-feed   verify the configured update feed, hold the\n"
+           "                 install to it, print the verdict and exit\n"
            "  --shot PATH    write the menu as a binary PPM and exit, so a\n"
            "                 run with no display can read this program\n"
            "  --port PATH    the game binary (also $PLATREVAMP_PORT)\n"
@@ -646,7 +767,8 @@ int main(int argc, char **argv)
     SDL_Renderer *ren;
     SDL_Texture *tex;
     static uint32_t px[UI_W * UI_H];
-    int print_plan = 0, play_now = 0, running = 1, i, rc;
+    char feed_msg[MMO_FEED_MESSAGE];
+    int print_plan = 0, play_now = 0, check_feed = 0, running = 1, i, rc;
 
     memset(&u, 0, sizeof u);
     mmo_launch_defaults(&u.set);
@@ -663,6 +785,8 @@ int main(int argc, char **argv)
             print_plan = 1;
         } else if (strcmp(a, "--play") == 0) {
             play_now = 1;
+        } else if (strcmp(a, "--check-feed") == 0) {
+            check_feed = 1;
         } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
             snprintf(cfg_path, sizeof cfg_path, "%s", argv[++i]);
         } else if (strcmp(a, "--shot") == 0 && i + 1 < argc) {
@@ -702,6 +826,16 @@ int main(int argc, char **argv)
     say(&u, 0, u.set.rom[0] == '\0' ? "no settings yet -- name a ROM to begin"
                                     : "ready");
 
+    if (check_feed) {
+        rc = feed_gate(&u.set, argv[0], port_exe, feed_msg, sizeof feed_msg);
+
+        if (feed_msg[0] == '\0')
+            snprintf(feed_msg, sizeof feed_msg,
+                     "no update feed is configured, so nothing was checked");
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", feed_msg);
+        return rc == 0 ? 0 : 1;
+    }
+
     if (print_plan) {
         mmo_launch_plan plan;
 
@@ -723,6 +857,12 @@ int main(int argc, char **argv)
     if (play_now) {
         mmo_launch_plan plan;
 
+        /* Before the plan, not after: a game that should not start should not
+         * have a command line composed for it either. */
+        if (feed_gate(&u.set, argv[0], port_exe, feed_msg, sizeof feed_msg) != 0) {
+            fprintf(stderr, "platrevamp-launch: %s\n", feed_msg);
+            return 1;
+        }
         if (mmo_launch_plan_build(&u.set, port_exe, view_exe, NULL,
                                   (long)getpid(), &plan, err, sizeof err) != 0) {
             fprintf(stderr, "platrevamp-launch: %s\n", err);
@@ -821,6 +961,11 @@ int main(int argc, char **argv)
 
                         if (mmo_launch_save(cfg_path, &u.set) != 0)
                             say(&u, 1, "settings not saved to %s", cfg_path);
+                        if (feed_gate(&u.set, argv[0], port_exe, feed_msg,
+                                      sizeof feed_msg) != 0) {
+                            say(&u, 1, "%s", feed_msg);
+                            break;
+                        }
                         if (mmo_launch_plan_build(&u.set, port_exe, view_exe,
                                                   NULL, (long)getpid(), &plan,
                                                   err, sizeof err) != 0) {

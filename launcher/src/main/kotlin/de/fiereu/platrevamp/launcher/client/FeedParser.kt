@@ -21,6 +21,11 @@ object FeedParser {
       UpdateFeed(SecureXml.elements(parse(bytes, "update_feed"), "file").mapNotNull(::readFile))
 
   private fun readFile(element: Element): RemoteFile? {
+    // An entry carrying an option_name is an optional component, not part of the
+    // install. The client that these feeds are written for skips it before it
+    // reads anything else about the entry, so syncing it would put files in the
+    // runtime tree that client never expects to find there.
+    if (element.getAttribute("option_name").isNotEmpty()) return null
     val name = sanitize(element.getAttribute("name")) ?: return null
     val sha256 = element.getAttribute("sha256")
     if (sha256.length != 64 || !sha256.all { it.isDigit() || it in 'a'..'f' }) return null

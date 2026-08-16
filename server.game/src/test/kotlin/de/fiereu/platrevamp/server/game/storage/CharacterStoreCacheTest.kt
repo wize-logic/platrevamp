@@ -258,6 +258,20 @@ class CharacterStoreCacheTest :
         }
       }
 
+      test("getCharactersByUser returns characters in id order") {
+        runTest {
+          val repo = FakeCharacterRepository()
+          val seedStore = CharacterStore(repo, EntityIdService(), backgroundScope)
+          val older =
+              seedStore.createCharacter(7, "Lucas", CharacterGender.MALE, Region.HOENN).info.id
+          val newer =
+              seedStore.createCharacter(7, "Dawn", CharacterGender.FEMALE, Region.HOENN).info.id
+
+          val store = CharacterStore(repo, EntityIdService(), backgroundScope)
+          store.getCharactersByUser(7).map { it.info.id } shouldBe listOf(older, newer)
+        }
+      }
+
       test("deleting an owned character removes its persisted and cached aggregate") {
         runTest {
           val repo = FakeCharacterRepository()

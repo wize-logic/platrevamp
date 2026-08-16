@@ -14,6 +14,7 @@ import io.netty.channel.embedded.EmbeddedChannel
 import java.net.InetSocketAddress
 import java.net.SocketAddress
 import java.time.Instant
+import java.util.Collections
 
 /** In-memory [SessionAttributes] for tests. */
 class MapAttributes : SessionAttributes {
@@ -44,7 +45,7 @@ class FakeSession(
     mapId: Int = 3,
     facing: Direction = Direction.DOWN,
 ) : SessionContext {
-  val sent = mutableListOf<Any>()
+  val sent: MutableList<Any> = Collections.synchronizedList(mutableListOf())
   private val ch = EmbeddedChannel()
   override val attributes = MapAttributes()
 

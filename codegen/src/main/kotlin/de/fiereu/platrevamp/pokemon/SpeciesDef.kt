@@ -37,7 +37,8 @@ data class SpeciesDef(
     val ability2: Ability,
     val safariZoneFleeRate: Int,
     val bodyColor: BodyColor,
-    val noFlip: Boolean,
+    /** Whether the game draws this species' sprite mirrored. */
+    val flipSprite: Boolean,
 ) {
   val types: Set<PokemonType> = setOf(type1, type2)
 

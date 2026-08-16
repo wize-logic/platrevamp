@@ -2,8 +2,10 @@
  * game.h. */
 #include "game.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 void mmo_game_stream_init(mmo_game_stream *g)
 {
@@ -122,6 +124,16 @@ void mmo_game_write_chat(mmo_wbuf *w, const char *text)
      * whole line rides in the target. */
     mmo_put_u8(w, 0);
     mmo_put_utf16_nt(w, text);
+}
+
+void mmo_game_write_battle_run(mmo_wbuf *w)
+{
+    /* BattleActionSelectPacketCodec: a packed slot reference, then the action
+     * kind, then a tail whose shape the kind picks. RUN has no tail, so the whole
+     * body is two bytes — the same two the retail client composes for it. The
+     * slot reference is 0: one battler a side is all this engine draws. */
+    mmo_put_u8(w, 0);
+    mmo_put_u8(w, MMO_BATTLE_ACTION_RUN);
 }
 
 int mmo_game_write_pokemon_move(mmo_wbuf *w, const mmo_pokemon_move *moves,
@@ -366,18 +378,108 @@ int mmo_game_write_breeding_submit(mmo_wbuf *w, int session,
 
 int mmo_game_read_first_character_id(const u8 *body, size_t n, s64 *out_id)
 {
+    mmo_character_ref ref;
+    if (mmo_game_read_first_character(body, n, &ref) != 0)
+        return -1;
+    if (ref.count >= 1 && out_id)
+        *out_id = ref.id;
+    return ref.count;
+}
+
+int mmo_game_read_first_character(const u8 *body, size_t n, mmo_character_ref *out)
+{
+    mmo_character_ref sink;
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+    out->gender = -1;
+
     mmo_rbuf r;
     mmo_rbuf_init(&r, body, n);
     int count = mmo_get_u8(&r);
     if (r.err)
         return -1;
-    if (count >= 1) {
-        s64 id = mmo_get_s64le(&r);
-        if (r.err)
-            return -1;
-        *out_id = id;
+    out->count = count;
+    if (count < 1)
+        return 0;
+
+    out->id = mmo_get_s64le(&r);
+    if (r.err)
+        return -1;
+    if (mmo_rbuf_remaining(&r) == 0)
+        return 0;
+
+    mmo_get_utf16_nt(&r, out->name, sizeof out->name);
+    if (r.err)
+        return -1;
+
+    /* rivalSex sits after namePrefix (UTF-16) and userId (S32). A body that
+     * ends before those is still a valid count/id/name read. */
+    if (mmo_rbuf_remaining(&r) < 2 + 4 + 1)
+        return 0;
+    char prefix[8];
+    mmo_get_utf16_nt(&r, prefix, sizeof prefix);
+    (void)mmo_get_s32le(&r);
+    int gender = (int)(s8)mmo_get_u8(&r);
+    if (!r.err)
+        out->gender = gender;
+    return 0;
+}
+
+/* Pack one populated slot's type (bits 0-9) and colour (bits 10-15). */
+static u16 pack_skin_word(u16 type, u8 color)
+{
+    return (u16)((type & MMO_SKIN_TYPE_MASK) |
+                 (((u16)color & MMO_SKIN_COLOR_MASK) << MMO_SKIN_COLOR_SHIFT));
+}
+
+static void write_skin_set(mmo_wbuf *w, const mmo_skin_set *skin)
+{
+    u16 mask = 0;
+    for (int i = 0; i < MMO_SKIN_SLOTS; i++) {
+        if (skin->slot[i].present)
+            mask = (u16)(mask | (1u << i));
     }
-    return count;
+    mmo_put_u8(w, (u8)skin->region_selection_index);
+    mmo_put_u8(w, (u8)(mask & 0xff));
+    mmo_put_u8(w, (u8)(mask >> 8));
+    for (int i = 0; i < MMO_SKIN_SLOTS; i++) {
+        if (!skin->slot[i].present)
+            continue;
+        u16 word = pack_skin_word(skin->slot[i].type, skin->slot[i].color);
+        mmo_put_u8(w, (u8)(word & 0xff));
+        mmo_put_u8(w, (u8)(word >> 8));
+    }
+}
+
+int mmo_game_write_create_character(mmo_wbuf *w, const mmo_create_character *in)
+{
+    if (!w || !in || !in->name)
+        return -1;
+    size_t nlen = strlen(in->name);
+    if (nlen == 0 || nlen > MMO_CHAR_NAME_MAX)
+        return -1;
+    if (in->gender != 0 && in->gender != 1)
+        return -1;
+    if (in->starting_region < 0 || in->starting_region > 255)
+        return -1;
+    if (in->appearance.region_selection_index < 0 ||
+        in->appearance.region_selection_index > 255)
+        return -1;
+    for (int i = 0; i < MMO_SKIN_SLOTS; i++) {
+        if (!in->appearance.slot[i].present)
+            continue;
+        if (in->appearance.slot[i].type > MMO_SKIN_TYPE_MASK)
+            return -1;
+        if (in->appearance.slot[i].color > MMO_SKIN_COLOR_MASK)
+            return -1;
+    }
+
+    mmo_put_utf16_nt(w, in->name);
+    mmo_put_u8(w, (u8)in->gender);
+    mmo_put_u8(w, (u8)in->starting_region);
+    write_skin_set(w, &in->appearance);
+    return w->err ? -1 : 0;
 }
 
 /* Read a SkinSet: a U8 regionSelectionIndex, a U16LE slot mask, then one U16LE
@@ -389,24 +491,42 @@ int mmo_game_read_first_character_id(const u8 *body, size_t n, s64 *out_id)
  * it is nonzero. Consuming those bytes is not optional — a reader that skips
  * them finishes the skin block short and reads the name out of the middle of it.
  *
- * The cosmetic values themselves do not map to the DS engine's fixed trainer
- * models, so they are consumed but not kept; *region and the populated-slot
- * count are the only summary the client has a use for. Sets r->err on truncation. */
+ * Type and colour are kept. They do not name a DS sprite on their own — that
+ * mapping lives in appearance.c — but throwing them away is what left every
+ * remote looking like the gender default. A nonzero override byte replaces
+ * the word's type, which is what the retail reader prefers.
+ *
+ * origin: retail | read_skin_set — the walk is the retail client's own reader,
+ * transcribed */
 #define SKIN_SLOT_MASK 0x0FFFu            /* twelve cosmetic slots */
 #define SKIN_HAS_OVERRIDES 0x8000u        /* one extra byte per populated slot */
-static void read_skin_set(mmo_rbuf *r, int *region, int *count)
+static void read_skin_set(mmo_rbuf *r, mmo_skin_set *out, int *count, int leading)
 {
-    *region = mmo_get_u8(r);              /* regionSelectionIndex */
-    u16 mask = (u16)(mmo_get_u8(r) | (mmo_get_u8(r) << 8)); /* U16LE slot mask */
-    int overrides = (mask & SKIN_HAS_OVERRIDES) != 0;
-    u16 slots = (u16)(mask & SKIN_SLOT_MASK);
+    u16 mask;
+    int overrides;
+    int i;
     int c = 0;
-    while (slots) {
-        mmo_get_u8(r);                    /* U16LE compressed skin, low byte */
-        mmo_get_u8(r);                    /* ... high byte */
-        if (overrides)
-            mmo_get_u8(r);                /* per-slot override */
-        slots &= (u16)(slots - 1);        /* clear lowest set bit */
+
+    memset(out, 0, sizeof *out);
+    out->region_selection_index = leading ? (int)mmo_get_u8(r) : 0;
+    mask = (u16)(mmo_get_u8(r) | (mmo_get_u8(r) << 8));
+    overrides = (mask & SKIN_HAS_OVERRIDES) != 0;
+    for (i = 0; i < MMO_SKIN_SLOTS; i++) {
+        u16 word;
+        u8 ov;
+
+        if ((mask & (u16)(1u << i)) == 0)
+            continue;
+        word = (u16)(mmo_get_u8(r) | (mmo_get_u8(r) << 8));
+        out->slot[i].present = 1;
+        out->slot[i].type = (u16)(word & MMO_SKIN_TYPE_MASK);
+        out->slot[i].color = (u8)((word >> MMO_SKIN_COLOR_SHIFT) &
+                                  MMO_SKIN_COLOR_MASK);
+        if (overrides) {
+            ov = mmo_get_u8(r);
+            if (ov)
+                out->slot[i].type = ov;
+        }
         c++;
     }
     *count = c;
@@ -420,7 +540,8 @@ int mmo_game_read_load_entity(const u8 *body, size_t n, mmo_load_entity *out)
     memset(out, 0, sizeof *out);
     out->entity_id = (u32)mmo_get_s64le(&r);
     out->gender = mmo_get_u8(&r);
-    read_skin_set(&r, &out->skin_region, &out->skin_count);
+    read_skin_set(&r, &out->appearance, &out->skin_count, 1);
+    out->skin_region = out->appearance.region_selection_index;
     mmo_get_utf16_nt(&r, out->name, sizeof out->name);
     out->region_id = mmo_get_u8(&r);
     out->bank_id = mmo_get_u8(&r);
@@ -485,6 +606,18 @@ int mmo_game_read_entity_move(const u8 *body, size_t n, mmo_entity_move *out)
     out->y = mmo_get_s16le(&r);
     out->dir_flags = mmo_get_u8(&r);
     out->direction = out->dir_flags & 0x03;
+    return r.err ? -1 : 0;
+}
+
+int mmo_game_read_entity_presence(const u8 *body, size_t n,
+                                  mmo_entity_presence *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->entity_id = (u32)mmo_get_s64le(&r);
+    out->status = mmo_get_u8(&r);
     return r.err ? -1 : 0;
 }
 
@@ -930,7 +1063,10 @@ int mmo_game_read_item_stacks(const u8 *body, size_t n,
 /* Walk one monster record, the way the client's own reader walks it. Every field
  * is crossed at its own width — the ones without an established meaning too,
  * since the point of the walk is to end exactly where the client ends. Returns 0,
- * or -1 on a record the client could not read. */
+ * or -1 on a record the client could not read.
+ *
+ * origin: retail | read_monster — field for field from the retail client's own
+ * reader, transcribed */
 static int read_monster(mmo_rbuf *r, mmo_monster *out)
 {
     memset(out, 0, sizeof *out);
@@ -1003,6 +1139,232 @@ static int read_monster(mmo_rbuf *r, mmo_monster *out)
         (out->container < 0 || out->container > 15 ||
          !((MMO_CONTAINER_HIDDEN_OK >> out->container) & 1)))
         out->ability_slot = 0;
+    return 0;
+}
+
+/* CharacterInfoCodecShort: id, name, prefix, userId, rivalSex, lastLogin,
+ * createdAt, then the fixed pad/money/permissions/safari/slots/position/
+ * repel/lure block and a U16LE-prefixed trailer. The extra S64LE the Long
+ * form inserts after lastLogin is not on the 31914 list capture and is not
+ * what the server writes. */
+static int read_character_info(mmo_rbuf *r, mmo_character *out)
+{
+    char prefix[8];
+    u16 trailer;
+    int i;
+
+    memset(out, 0, sizeof *out);
+    out->gender = -1;
+    out->region = -1;
+
+    out->id = mmo_get_s64le(r);
+    mmo_get_utf16_nt(r, out->name, sizeof out->name);
+    mmo_get_utf16_nt(r, prefix, sizeof prefix);
+    (void)mmo_get_s32le(r);               /* userId */
+    out->gender = (int)(s8)mmo_get_u8(r); /* rivalSex */
+    (void)mmo_get_s32le(r);               /* lastLogin */
+    (void)mmo_get_s32le(r);               /* createdAt */
+    (void)mmo_get_s32le(r);
+    (void)mmo_get_u8(r);
+    (void)mmo_get_s32le(r);
+    (void)mmo_get_s32le(r);               /* money */
+    (void)mmo_get_s16le(r);
+    (void)mmo_get_s32le(r);
+    (void)mmo_get_u8(r);                  /* permissions */
+    (void)mmo_get_u8(r);
+    (void)mmo_get_u8(r);
+    (void)mmo_get_s32le(r);
+    for (i = 0; i < 8; i++)
+        (void)mmo_get_u8(r);
+    (void)mmo_get_s16le(r);               /* remainingSafariSteps */
+    (void)mmo_get_u8(r);                  /* remainingSafariBalls */
+    (void)mmo_get_s32le(r);
+    (void)mmo_get_u8(r);                  /* pcExtraSlots */
+    (void)mmo_get_u8(r);                  /* battleBoxExtraSlots */
+    (void)mmo_get_u8(r);                  /* templateAmount */
+    (void)mmo_get_u8(r);
+    (void)mmo_get_u8(r);                  /* captured region marker */
+    (void)mmo_get_u8(r);
+    (void)mmo_get_u8(r);
+    out->region = (int)(s8)mmo_get_u8(r); /* positionRegionId */
+    (void)mmo_get_u8(r);                  /* positionBankId */
+    (void)mmo_get_s16le(r);               /* positionMapId */
+    (void)mmo_get_s16le(r);               /* positionX */
+    (void)mmo_get_s16le(r);               /* positionY */
+    (void)mmo_get_u8(r);
+    (void)mmo_get_s16le(r);               /* repelLeft */
+    (void)mmo_get_s16le(r);               /* repelItemId */
+    (void)mmo_get_u8(r);
+    (void)mmo_get_s16le(r);               /* lureItemId */
+    (void)mmo_get_s16le(r);               /* lureLeft */
+    trailer = mmo_get_u16le(r);
+    for (i = 0; i < (int)trailer; i++)
+        (void)mmo_get_u8(r);
+    return r->err ? -1 : 0;
+}
+
+static int read_character_entry(mmo_rbuf *r, mmo_character *out)
+{
+    mmo_skin_set skins;
+    int skin_count;
+    char guild_name[8];
+    int party;
+    int i;
+
+    if (read_character_info(r, out) != 0)
+        return -1;
+    read_skin_set(r, &skins, &skin_count, 1);
+    read_skin_set(r, &skins, &skin_count, 0);
+    if (mmo_get_u8(r)) {
+        mmo_get_utf16_nt(r, guild_name, sizeof guild_name);
+        (void)mmo_get_s32le(r);
+    }
+    party = (int)mmo_get_u8(r);
+    if (r->err)
+        return -1;
+    for (i = 0; i < party; i++) {
+        mmo_monster mon;
+        if (read_monster(r, &mon) != 0)
+            return -1;
+    }
+    return r->err ? -1 : 0;
+}
+
+int mmo_game_read_character_list(const u8 *body, size_t n, mmo_character_list *out)
+{
+    mmo_character_list sink;
+    mmo_rbuf r;
+    int i;
+
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    mmo_rbuf_init(&r, body, n);
+    out->count = (int)mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+
+    for (i = 0; i < out->count; i++) {
+        mmo_character ch;
+        if (read_character_entry(&r, &ch) != 0)
+            return -1;
+        if (out->held < MMO_CHAR_LIST_MAX)
+            out->entry[out->held++] = ch;
+    }
+    return r.err ? -1 : 0;
+}
+
+static void list_names(const mmo_character_list *list, char *dst, size_t cap)
+{
+    size_t at = 0;
+    int i;
+
+    if (!dst || cap == 0)
+        return;
+    dst[0] = '\0';
+    for (i = 0; i < list->held; i++) {
+        const char *name = list->entry[i].name[0] ? list->entry[i].name : "?";
+        int n = snprintf(dst + at, cap - at, "%s%s", at ? ", " : "", name);
+        if (n < 0 || (size_t)n >= cap - at) {
+            dst[cap - 1] = '\0';
+            return;
+        }
+        at += (size_t)n;
+    }
+}
+
+int mmo_game_pick_character(const mmo_character_list *list,
+                            const char *name, int index, int region,
+                            char *err, size_t errcap)
+{
+    int have_name = name && name[0];
+    int have_index = index >= 0;
+    int have_region = region >= 0;
+    int selectors = have_name + have_index + have_region;
+    char names[96];
+    int i, match, found;
+
+    if (err && errcap)
+        err[0] = '\0';
+    if (!list)
+        return -1;
+
+    if (selectors > 1) {
+        if (err && errcap)
+            snprintf(err, errcap, "say one of --character, --index or --region");
+        return -1;
+    }
+    if (list->count < 1) {
+        if (err && errcap)
+            snprintf(err, errcap, "this account has no character yet");
+        return -1;
+    }
+
+    if (have_name) {
+        found = -1;
+        for (i = 0; i < list->held; i++) {
+            if (strcasecmp(list->entry[i].name, name) != 0)
+                continue;
+            if (found >= 0) {
+                if (err && errcap)
+                    snprintf(err, errcap,
+                             "more than one character is named %s", name);
+                return -1;
+            }
+            found = i;
+        }
+        if (found < 0) {
+            list_names(list, names, sizeof names);
+            if (err && errcap)
+                snprintf(err, errcap, "no character named %s (have %s)",
+                         name, names[0] ? names : "none");
+            return -1;
+        }
+        return found;
+    }
+
+    if (have_index) {
+        if (index >= list->count) {
+            if (err && errcap)
+                snprintf(err, errcap, "index %d is past the %d character(s)",
+                         index, list->count);
+            return -1;
+        }
+        if (index >= list->held) {
+            if (err && errcap)
+                snprintf(err, errcap, "index %d is past the %d held character(s)",
+                         index, list->held);
+            return -1;
+        }
+        return index;
+    }
+
+    if (have_region) {
+        found = -1;
+        match = 0;
+        for (i = 0; i < list->held; i++) {
+            if (list->entry[i].region != region)
+                continue;
+            match++;
+            if (found < 0)
+                found = i;
+        }
+        if (match == 0) {
+            if (err && errcap)
+                snprintf(err, errcap, "no character in that region");
+            return -1;
+        }
+        if (match > 1) {
+            if (err && errcap)
+                snprintf(err, errcap,
+                         "%d characters in that region; say which with --character or --index",
+                         match);
+            return -1;
+        }
+        return found;
+    }
+
     return 0;
 }
 

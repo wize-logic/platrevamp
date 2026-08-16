@@ -22,12 +22,19 @@ fun main(args: Array<String>) {
   val classCacheDir = File(args[2])
   val sources = args.drop(3).map(::parseRegionSource)
 
-  val maps =
-      sources.flatMap { (region, dir) ->
+  val parsed =
+      sources.map { (region, dir) ->
         println("[maps] parsing ${region.name} (region ${region.regionId}) from $dir")
-        PretGbaParser(dir, region, MovementTypes.read(dir), MetatileBehaviors.read(dir)).parseAll()
+        if (region.name in NDS_REGIONS) {
+          PlatinumNdsParser(dir, region).parseAll()
+        } else {
+          ParsedRegion(
+              PretGbaParser(dir, region, MovementTypes.read(dir), MetatileBehaviors.read(dir))
+                  .parseAll())
+        }
       }
+  val maps = parsed.flatMap { it.maps }
   println("[maps] parsed ${maps.size} maps. writing to $outputDir")
-  MapsRenderer(templatesDir, outputDir, classCacheDir).render(maps)
+  MapsRenderer(templatesDir, outputDir, classCacheDir).render(parsed)
   println("[maps] done")
 }

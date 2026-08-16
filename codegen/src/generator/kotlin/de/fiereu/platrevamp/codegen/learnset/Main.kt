@@ -14,7 +14,7 @@ fun main(args: Array<String>) {
   val decompDir = File(args[3])
 
   println("[learnset] parsing from $decompDir")
-  val learnsets = LearnsetParser(decompDir).parseAll()
+  val learnsets = NdsLearnsetParser(decompDir).parseAll()
   println("[learnset] parsed ${learnsets.size} learnsets. writing to $outputDir")
   LearnsetRenderer(templatesDir, outputDir, classCacheDir).render(learnsets)
   println("[learnset] done")

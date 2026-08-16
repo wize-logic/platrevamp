@@ -1,0 +1,35 @@
+# The data trees both halves of this game read, and which generator reads each.
+#
+# There are two checkouts of pokeplatinum in play and there always will be:
+#
+#   * $ENGINE_DIR, the port the client renders from, pinned by mmo/ENGINE_COMMIT.
+#     Its HEAD sits on a local branch that is on no remote, so nothing can fetch
+#     it -- a submodule cannot pin it even in principle.
+#   * decomp/pokeplatinum, what codegen reads, pinned by the submodule at a
+#     commit of pret/pokeplatinum.
+#
+# So the two pins are not one pin and cannot be made one. What matters is not
+# that they name the same commit -- the engine's is 168 commits of pc/ port work
+# past the submodule's and none of that reaches any tree below -- but that they
+# hold the SAME BYTES on the trees both halves read. A sha comparison would be
+# red every day for reasons that change nothing; a content comparison is red only
+# when the client is about to draw a world the server is not computing.
+#
+# That is what tools/data_surface.sh checks, and it runs in `make test`.
+#
+# Each row is a tree, then the generators that read it. The generator set is
+# checked against codegen/build.gradle.kts, so a new reader of the DS decomp
+# fails here until the trees it reads are listed -- an unguarded tree is the
+# failure this file exists to prevent.
+#
+# Provenance, not a gate: engine 020d5ca5f90fb169a1d8253bba7bc6ec54ae78f9,
+# decomp 21f93dee0d5f38ef1dd5560d42065561b0826599, verified identical on all
+# five trees (14,582 files) on 2026-08-15.
+
+readers: maps moves pokemon evolution learnset text
+
+res/field    maps
+res/moves    moves
+res/pokemon  pokemon evolution learnset
+res/text     text
+generated    maps moves pokemon evolution learnset text

@@ -45,7 +45,22 @@ enum class Weather(val battleWeather: BattleWeather = BattleWeather.NORMAL) {
   GEN4_UNK2,
   GEN4_HEAVY_SNOW2,
   GEN4_HEAVY_SNOW3,
-  GEN4_SNOW2
+  GEN4_SNOW2,
+  // Platinum's overworld weather ids continue past the block above, which stops at its value 26.
+  // The GEN4_ block starts at 0 and lines up name for name (CLEAR_8/GEN4_CLEAR, SLOW_ASHFALL/
+  // GEN4_ASHDUST, FOG/GEN4_HEAVY_FOG, DARK_FLASH/GEN4_CAVE_FLASH), so the rule is one offset for
+  // every id and these keep it true for the ones Sinnoh actually uses. 27 to 31 have no name in
+  // the decomp either; the last five are its per-route yearly weathers, ids 32 to 36.
+  GEN4_PLATINUM_27,
+  GEN4_PLATINUM_28,
+  GEN4_PLATINUM_29,
+  GEN4_PLATINUM_30,
+  GEN4_PLATINUM_31,
+  GEN4_YEARLY_ROUTE_212_SOUTH,
+  GEN4_YEARLY_ROUTE_213,
+  GEN4_YEARLY_ROUTE_216,
+  GEN4_YEARLY_ACUITY_LAKEFRONT,
+  GEN4_YEARLY_SNOWPOINT_CITY
 }
 
 enum class BattleWeather {

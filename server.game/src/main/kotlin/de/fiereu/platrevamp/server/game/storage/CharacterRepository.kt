@@ -54,7 +54,11 @@ constructor(
 
   override suspend fun loadByUser(userId: Int): List<StoredCharacter> =
       withContext(dispatcher) {
-        hydrate(dsl.selectFrom(CHARACTERS).where(CHARACTERS.USER_ID.eq(userId)).fetch())
+        hydrate(
+            dsl.selectFrom(CHARACTERS)
+                .where(CHARACTERS.USER_ID.eq(userId))
+                .orderBy(CHARACTERS.ID.asc())
+                .fetch())
       }
 
   override suspend fun loadById(id: Long): StoredCharacter? =

@@ -94,6 +94,22 @@ class FeedParserTest :
         feed.files.map { it.name } shouldBe listOf("good.bin")
       }
 
+      test("skips optional components, which are not part of the install") {
+        val xml =
+            """
+            <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+            <update_feed>
+              <file name="core.bin" sha256="${"a".repeat(64)}" size="10"/>
+              <file option_name="extra_music" name="extra.pak" sha256="${"b".repeat(64)}" size="10"/>
+            </update_feed>
+            """
+                .trimIndent()
+
+        val feed = FeedParser.parseUpdate(xml.toByteArray())
+
+        feed.files.map { it.name } shouldBe listOf("core.bin")
+      }
+
       test("refuses a document that declares an external entity") {
         val xml =
             """

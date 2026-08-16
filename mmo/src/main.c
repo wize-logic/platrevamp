@@ -9,11 +9,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <sys/time.h>
 
 #include "mmo.h"
 #include "client.h"
+#include "game.h"
 #include "script.h"
 #include "selftest.h"
 #include "net.h"
@@ -22,6 +24,9 @@
 #include "crypto.h"
 #include "trace.h"
 #include "mockserver.h"
+#include "sprite.h"
+#include "region.h"
+#include "appearance.h"
 
 /* Hold this many idle frames after AUTHED before declaring the login session
  * held — the login stream has no keepalive, so a held session is just the idle
@@ -40,13 +45,26 @@ static int usage(const char *argv0)
         "  version           print version and exit\n"
         "  login --host H --port P --user U --pass W\n"
         "                    open an authenticated session and hold it\n"
-        "  join  --host H --port P --user U --pass W --gameport G\n"
-        "                    authenticate, take a game-server ticket, and join it\n"
+        "  join  --host H --port P --user U --pass W --gameport G \\\n"
+        "        [--character NAME | --index N | --region NAME]\n"
+        "                    authenticate, take a game-server ticket, and join it.\n"
+        "                    With more than one character, --character names one,\n"
+        "                    --index takes that 0-based row of the ordered list,\n"
+        "                    --region takes the unique character in that world.\n"
+        "                    With none of those, join takes the first row.\n"
+        "  create --host H --port P --user U --pass W --gameport G \\\n"
+        "         --name NAME [--gender male|female] [--region sinnoh] \\\n"
+        "         [--body NAME] [--skin SLOT=TYPE:COLOR]...\n"
+        "                    authenticate, join the game server, and submit a new\n"
+        "                    character (name, gender, region, twelve-slot appearance).\n"
+        "                    An empty character list is the starting state, not an error\n"
         "  pair  --host H --port P --gameport G \\\n"
-        "        --user U --pass W --user2 U2 --pass2 W2\n"
+        "        --user U --pass W --user2 U2 --pass2 W2 \\\n"
+        "        [--character NAME] [--character2 NAME]\n"
         "                    join two sessions at once and watch them see each\n"
-        "                    other: report each spawn, then walk one player a tile\n"
-        "                    and confirm the other observes the step\n"
+        "                    other: refuse if they landed on different maps, then\n"
+        "                    report each spawn, walk one player a tile and confirm\n"
+        "                    the other observes the step\n"
         "  warp  --host H --port P --gameport G --user U --pass W \\\n"
         "        [--tx X --tz Z]\n"
         "                    join, walk to a warp tile (default 10,2 — the Pallet\n"
@@ -59,7 +77,8 @@ static int usage(const char *argv0)
         "  encounter --host H --port P --gameport G --user U --pass W\n"
         "                    join as a developer character and ask the server for a\n"
         "                    wild encounter (/testbattle), reporting the server-driven\n"
-        "                    battle the client no longer rolls locally\n"
+        "                    battle the client no longer rolls locally, then running\n"
+        "                    away and reporting the return to the overworld\n"
         "  flags --host H --port P --gameport G --user U --pass W\n"
         "                    join and report the server-owned progression store (the\n"
         "                    world-flag table, set story flags and story variables)\n"
@@ -95,6 +114,17 @@ static int usage(const char *argv0)
         "  replay --trace FILE [--root pinned|mock]\n"
         "                    replay a recorded trace offline and check it still\n"
         "                    reproduces byte- and render-clean; exit 0/1, no server\n"
+        "  sprite [--table] [--species N] [--form F] [--gender 0|1|2] \\\n"
+        "         [--shiny 0|1] [--face front|back]\n"
+        "                    which archive members hold a species' picture, or the\n"
+        "                    reason this client has none for it; --table prints the\n"
+        "                    whole space, which is what the engine's own answers\n"
+        "                    are diffed against. No server\n"
+        "  regions           print the worlds a character can be made in, in the\n"
+        "                    order a region list draws them, with the reason each\n"
+        "                    unavailable one is greyed out. No server\n"
+        "  appearances       print the bodies a character can look like, with the\n"
+        "                    reason each greyed row is not offered. No server\n"
         "  selftest          run the built-in codec/crypto known-answer checks\n"
         "                    (frame, CRC, HMAC, AES-CTR, ECDH) and exit; no server\n",
         MMO_CLIENT_NAME, MMO_CLIENT_VERSION, argv0);
@@ -186,6 +216,18 @@ static int drive(const platrevamp_config *cfg)
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
                 break;
+            case PLATREVAMP_EV_CHARACTERS: {
+                printf("created \"%s\" (%s, %s): the account now has %d character(s)",
+                       ev.character.name,
+                       ev.character.gender ? "female" : "male",
+                       mmo_region_name(ev.character.region),
+                       ev.character.count);
+                if (ev.character.id)
+                    printf(", first id %lld", (long long)ev.character.id);
+                printf("\n");
+                rc = 0;
+                goto done;
+            }
             case PLATREVAMP_EV_JOINED: {
                 printf("joined the game (playtime %d, reward points %d, "
                        "balance %d)\n", ev.join.playtime, ev.join.reward_points,
@@ -200,6 +242,9 @@ static int drive(const platrevamp_config *cfg)
                            ws->party_count, ws->party_untranslatable,
                            ws->item_count, ws->item_untranslatable,
                            ws->flag_count, ws->var_count);
+                    if (ws->party_count == 0 && ws->item_count == 0)
+                        printf("starter: none (a new character starts empty; "
+                               "grass will not start a battle)\n");
                 }
                 print_party(platrevamp_client_party(c));
                 rc = 0;
@@ -233,6 +278,17 @@ done:
     return rc;
 }
 
+static int region_from_arg(const char *s, int *out);
+
+/* Mark one select selector. A second one is a refusal, not a last-write-wins. */
+static void set_select_how(platrevamp_config *cfg, int how)
+{
+    if (cfg->select_how != PLATREVAMP_SELECT_FIRST && cfg->select_how != how)
+        cfg->select_how = PLATREVAMP_SELECT_MANY;
+    else
+        cfg->select_how = how;
+}
+
 /* Shared option parsing for the login/join commands. */
 static void parse_opts(int argc, char **argv, platrevamp_config *cfg)
 {
@@ -248,6 +304,23 @@ static void parse_opts(int argc, char **argv, platrevamp_config *cfg)
             cfg->pass = argv[++i];
         else if (strcmp(argv[i], "--gameport") == 0 && has_next)
             cfg->game_port = (u16)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--any-region") == 0)
+            cfg->allow_undrawable_region = 1;
+        else if (strcmp(argv[i], "--character") == 0 && has_next) {
+            cfg->select_name = argv[++i];
+            set_select_how(cfg, PLATREVAMP_SELECT_NAME);
+        } else if (strcmp(argv[i], "--index") == 0 && has_next) {
+            cfg->select_index = atoi(argv[++i]);
+            set_select_how(cfg, PLATREVAMP_SELECT_INDEX);
+        } else if (strcmp(argv[i], "--region") == 0 && has_next) {
+            int region;
+            if (region_from_arg(argv[++i], &region) == 0) {
+                cfg->select_region = region;
+                set_select_how(cfg, PLATREVAMP_SELECT_REGION);
+            } else {
+                cfg->select_how = PLATREVAMP_SELECT_BAD;
+            }
+        }
     }
 }
 
@@ -277,6 +350,138 @@ static int cmd_join(int argc, char **argv)
     return drive(&cfg);
 }
 
+/* Wire slot names, in mask-bit order. "facial" and "rod" are accepted as
+ * short forms of facial_hair and fishing_rod. */
+static int skin_slot_from_name(const char *s)
+{
+    static const char *const names[MMO_SKIN_SLOTS] = {
+        "forehead", "hat", "hair", "eyes", "facial_hair", "back",
+        "top", "gloves", "footwear", "leggings", "fishing_rod", "bike",
+    };
+    for (int i = 0; i < MMO_SKIN_SLOTS; i++) {
+        if (strcmp(s, names[i]) == 0)
+            return i;
+    }
+    if (strcmp(s, "facial") == 0) return MMO_SKIN_FACIAL_HAIR;
+    if (strcmp(s, "rod") == 0) return MMO_SKIN_FISHING_ROD;
+    return -1;
+}
+
+static int region_from_arg(const char *s, int *out)
+{
+    if (!s || !out)
+        return -1;
+    for (int i = 0; i < mmo_region_count(); i++) {
+        const mmo_region *r = mmo_region_at(i);
+        if (strcasecmp(s, r->name) == 0) {
+            *out = r->id;
+            return 0;
+        }
+    }
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end != s && *end == '\0' && v >= 0 && v <= 255) {
+        *out = (int)v;
+        return 0;
+    }
+    return -1;
+}
+
+static int parse_skin_arg(const char *s, platrevamp_config *cfg)
+{
+    /* SLOT=TYPE:COLOR */
+    char slot[24];
+    unsigned type = 0, color = 0;
+    if (sscanf(s, "%23[^=]=%u:%u", slot, &type, &color) != 3) {
+        fprintf(stderr, "create: --skin wants SLOT=TYPE:COLOR (got %s)\n", s);
+        return -1;
+    }
+    int i = skin_slot_from_name(slot);
+    if (i < 0) {
+        fprintf(stderr, "create: unknown skin slot '%s'\n", slot);
+        return -1;
+    }
+    if (type > MMO_SKIN_TYPE_MASK || color > MMO_SKIN_COLOR_MASK) {
+        fprintf(stderr, "create: skin %s type/colour out of range\n", slot);
+        return -1;
+    }
+    cfg->create_skin_mask = (u16)(cfg->create_skin_mask | (1u << i));
+    cfg->create_skin_word[i] = (u16)((type & MMO_SKIN_TYPE_MASK) |
+                                     ((color & MMO_SKIN_COLOR_MASK) << MMO_SKIN_COLOR_SHIFT));
+    return 0;
+}
+
+static int cmd_create(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "test";
+    cfg.pass = "test";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_CREATE_CHAR;
+    cfg.create_region = -1;
+    cfg.create_skin_region = -1;
+
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--name") == 0 && has_next)
+            cfg.create_name = argv[++i];
+        else if (strcmp(argv[i], "--gender") == 0 && has_next) {
+            const char *g = argv[++i];
+            if (strcmp(g, "male") == 0 || strcmp(g, "m") == 0 || strcmp(g, "0") == 0)
+                cfg.create_gender = 0;
+            else if (strcmp(g, "female") == 0 || strcmp(g, "f") == 0 || strcmp(g, "1") == 0)
+                cfg.create_gender = 1;
+            else {
+                fprintf(stderr, "create: --gender is male or female\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--region") == 0 && has_next) {
+            if (region_from_arg(argv[++i], &cfg.create_region) != 0) {
+                fprintf(stderr, "create: unknown region '%s'\n", argv[i]);
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--body") == 0 && has_next) {
+            const mmo_appearance *a = mmo_appearance_by_name(argv[++i]);
+            int idx = -1, type, j;
+            if (!a || !a->offered) {
+                fprintf(stderr, "create: unknown or unoffered body '%s'\n",
+                        argv[i]);
+                return 2;
+            }
+            for (j = 0; j < mmo_appearance_count(); j++) {
+                if (mmo_appearance_at(j) == a) {
+                    idx = j;
+                    break;
+                }
+            }
+            type = mmo_appearance_body_type(idx);
+            if (type < 0) {
+                fprintf(stderr, "create: body '%s' is not offered\n", a->name);
+                return 2;
+            }
+            cfg.create_skin_mask = (u16)(cfg.create_skin_mask | (1u << MMO_SKIN_FOREHEAD));
+            cfg.create_skin_word[MMO_SKIN_FOREHEAD] =
+                (u16)(type & MMO_SKIN_TYPE_MASK);
+        } else if (strcmp(argv[i], "--skin") == 0 && has_next) {
+            if (parse_skin_arg(argv[++i], &cfg) != 0)
+                return 2;
+        }
+    }
+    parse_opts(argc, argv, &cfg);
+
+    if (!cfg.create_name || cfg.create_name[0] == '\0') {
+        fprintf(stderr, "create: --name is required\n");
+        return 2;
+    }
+    if (strlen(cfg.create_name) > MMO_CHAR_NAME_MAX) {
+        fprintf(stderr, "create: a name is longer than 32 characters\n");
+        return 2;
+    }
+    return drive(&cfg);
+}
+
 /* --- pair: two sessions, one map, mutual sight ------------------------------
  *
  * The Phase-3 oracle made runnable. Two clients join one game server, and the
@@ -295,6 +500,8 @@ typedef struct {
     int            spawns_seen;  /* remote SPAWN events observed */
     int            steps_seen;   /* remote STEP events observed */
     int            corrections_seen; /* self-correction (snap-back) events observed */
+    int            have_map;     /* world-state map identity captured on JOINED */
+    int            region, bank, map;
 } pair_side;
 
 /* The engine facings, tried in turn until the server accepts one (a blocked step
@@ -314,8 +521,18 @@ static void pair_drain(pair_side *s)
             break;
         case PLATREVAMP_EV_JOINED: {
             int x = -1, z = -1;
+            const platrevamp_world_state *ws = platrevamp_client_world_state(s->c);
             platrevamp_client_self_tile(s->c, &x, &z);
-            printf("%s: in the map at (%d, %d)\n", s->tag, x, z);
+            if (ws && ws->valid) {
+                s->have_map = 1;
+                s->region = ws->region;
+                s->bank = ws->bank_id;
+                s->map = ws->map_id;
+                printf("%s: in region %d bank %d map %d at (%d, %d)\n",
+                       s->tag, s->region, s->bank, s->map, x, z);
+            } else {
+                printf("%s: in the map at (%d, %d)\n", s->tag, x, z);
+            }
             s->joined = 1;
             break;
         }
@@ -369,8 +586,8 @@ static int pair_walk(pair_side *mover, int dir)
 static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
 {
     enum { PH_JOIN, PH_SETTLE, PH_WALK_A, PH_WALK_B, PH_DONE } ph = PH_JOIN;
-    pair_side a = { "A", platrevamp_client_new(), 0, 0, 0, 0 };
-    pair_side b = { "B", platrevamp_client_new(), 0, 0, 0, 0 };
+    pair_side a = { "A", platrevamp_client_new(), 0, 0, 0, 0, 0, 0, 0, 0 };
+    pair_side b = { "B", platrevamp_client_new(), 0, 0, 0, 0, 0, 0, 0, 0 };
     if (!a.c || !b.c) {
         fprintf(stderr, "error: out of memory\n");
         platrevamp_client_free(a.c);
@@ -403,7 +620,18 @@ static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
             }
             break;
         case PH_SETTLE:
-            if (phase_frames >= SETTLE) { ph = PH_WALK_A; phase_frames = 0; dir_idx = 0; }
+            if (phase_frames >= SETTLE) {
+                if (a.have_map && b.have_map &&
+                    (a.region != b.region || a.bank != b.bank || a.map != b.map)) {
+                    fprintf(stderr,
+                            "error: A is on region %d bank %d map %d, "
+                            "B is on region %d bank %d map %d — "
+                            "they cannot see each other\n",
+                            a.region, a.bank, a.map, b.region, b.bank, b.map);
+                    goto report;
+                }
+                ph = PH_WALK_A; phase_frames = 0; dir_idx = 0;
+            }
             break;
         case PH_WALK_A:
             /* B observing a step confirms A's move crossed the server. */
@@ -429,12 +657,18 @@ static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
 report: {
     printf("\nresult: A saw %d spawn(s)/%d step(s), B saw %d spawn(s)/%d step(s)\n",
            a.spawns_seen, a.steps_seen, b.spawns_seen, b.steps_seen);
+    int same_map = a.have_map && b.have_map &&
+                   a.region == b.region && a.bank == b.bank && a.map == b.map;
     int mutual_sight = a.spawns_seen > 0 && b.spawns_seen > 0;
     int mutual_walk = a.steps_seen > 0 && b.steps_seen > 0;
     if (mutual_sight && mutual_walk)
         printf("ok: two clients on one map saw each other spawn and walk\n");
+    else if (!same_map && a.have_map && b.have_map)
+        printf("fail: different maps, so presence was never tested\n");
     else if (mutual_sight)
         printf("partial: mutual sight confirmed, walk not observed both ways\n");
+    else if (same_map)
+        printf("fail: same map, but the two clients did not see each other\n");
     else
         printf("fail: the two clients did not see each other\n");
     platrevamp_client_disconnect(a.c);
@@ -472,6 +706,19 @@ static int cmd_pair(int argc, char **argv)
             b.user = argv[++i];
         else if (strcmp(argv[i], "--pass2") == 0 && has_next)
             b.pass = argv[++i];
+        else if (strcmp(argv[i], "--character") == 0 && has_next) {
+            a.select_name = argv[++i];
+            set_select_how(&a, PLATREVAMP_SELECT_NAME);
+        } else if (strcmp(argv[i], "--character2") == 0 && has_next) {
+            b.select_name = argv[++i];
+            set_select_how(&b, PLATREVAMP_SELECT_NAME);
+        } else if (strcmp(argv[i], "--index") == 0 && has_next) {
+            a.select_index = atoi(argv[++i]);
+            set_select_how(&a, PLATREVAMP_SELECT_INDEX);
+        } else if (strcmp(argv[i], "--index2") == 0 && has_next) {
+            b.select_index = atoi(argv[++i]);
+            set_select_how(&b, PLATREVAMP_SELECT_INDEX);
+        }
     }
     return drive_pair(&a, &b);
 }
@@ -772,14 +1019,25 @@ static int cmd_map(int argc, char **argv)
  * joins as a developer character and asks the server to start one with the
  * /testbattle chat command; the server answers with the battle-open packet, which
  * the client surfaces as an ENCOUNTER event, reported here from the running server
- * rather than assumed. */
+ * rather than assumed.
+ *
+ * It then leaves the battle again, which is the other half of the door: the run
+ * is an intent the server answers, and the server holds the finished battle open
+ * — refusing the next encounter — until the client acknowledges the overworld.
+ * Both ends are reported, so a session that gets in and cannot get out says so.
+ *
+ * It does the whole thing twice on one session, because the second encounter is
+ * what proves the first one was settled rather than merely left: a server that
+ * still believes the player is fighting refuses to start another battle, and the
+ * second round would time out where the first one succeeded. */
 static int drive_encounter(const platrevamp_config *cfg)
 {
     platrevamp_client *c = platrevamp_client_new();
     if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
     setvbuf(stdout, NULL, _IOLBF, 0);
 
-    int rc = 1, asked = 0, since_join = 0;
+    int rc = 1, asked = 0, since_join = 0, ran = 0, round = 1;
+    const int ROUNDS = 2;
     const int ASK_DELAY = 60;   /* let the arrival burst settle before asking */
 
     platrevamp_client_start(c, cfg);
@@ -793,14 +1051,42 @@ static int drive_encounter(const platrevamp_config *cfg)
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
                 break;
-            case PLATREVAMP_EV_JOINED:
+            case PLATREVAMP_EV_JOINED: {
+                const platrevamp_world_state *ws = platrevamp_client_world_state(c);
+                const platrevamp_party *p = platrevamp_client_party(c);
+                int empty = (p && p->valid) ? p->count == 0
+                                            : (ws && ws->party_count == 0);
                 printf("in the world; will ask the server for a wild encounter\n");
+                if (empty) {
+                    fprintf(stderr,
+                            "encounter: party is empty; a new character starts "
+                            "with none and grass will not start a battle\n");
+                    rc = 1;
+                    goto done;
+                }
                 since_join = 1;
                 break;
+            }
             case PLATREVAMP_EV_ENCOUNTER:
-                printf("encounter: the server started a %s battle (background %d)\n",
-                       ev.encounter.wild ? "wild" : "trainer", ev.encounter.background);
-                rc = 0; goto done;
+                printf("encounter %d: the server started a %s battle (background %d)\n",
+                       round, ev.encounter.wild ? "wild" : "trainer",
+                       ev.encounter.background);
+                printf("asking to run away\n");
+                if (platrevamp_client_battle_run(c) != 0) {
+                    fprintf(stderr, "error: could not send the run-away intent\n");
+                    goto done;
+                }
+                ran = 1;
+                break;
+            case PLATREVAMP_EV_BATTLE_END:
+                printf("battle %d over: back in the overworld, acknowledged\n", round);
+                if (++round > ROUNDS) { rc = 0; goto done; }
+                /* Ask again on the same session: the server only answers if it
+                 * settled the last battle on the acknowledgement above. */
+                ran = 0;
+                asked = 0;
+                since_join = 1;
+                break;
             case PLATREVAMP_EV_FAILED:
                 fprintf(stderr, "error: %s\n", ev.message); goto done;
             case PLATREVAMP_EV_DISCONNECTED:
@@ -818,7 +1104,8 @@ static int drive_encounter(const platrevamp_config *cfg)
 
         usleep(2000);
     }
-    fprintf(stderr, "error: no encounter arrived before the frame budget ran out\n");
+    fprintf(stderr, "error: the %s did not arrive before the frame budget ran out\n",
+            ran ? "end of the battle" : "encounter");
 
 done:
     platrevamp_client_disconnect(c);
@@ -1506,6 +1793,7 @@ static const char *ev_kind_name(platrevamp_event_kind k)
     case PLATREVAMP_EV_MAP:            return "map";
     case PLATREVAMP_EV_WEATHER:        return "weather";
     case PLATREVAMP_EV_ENCOUNTER:      return "encounter";
+    case PLATREVAMP_EV_BATTLE_END:     return "battle_end";
     case PLATREVAMP_EV_STORAGE:        return "storage";
     case PLATREVAMP_EV_STORY_FLAG:     return "story_flag";
     case PLATREVAMP_EV_PARTY:          return "party";
@@ -1514,6 +1802,7 @@ static const char *ev_kind_name(platrevamp_event_kind k)
     case PLATREVAMP_EV_EGG_INCUBATORS: return "egg_incubators";
     case PLATREVAMP_EV_EGG_HATCH:      return "egg_hatch";
     case PLATREVAMP_EV_EVOLUTION:      return "evolution";
+    case PLATREVAMP_EV_CHARACTERS:     return "characters";
     }
     return "?";
 }
@@ -1553,6 +1842,10 @@ static void script_drain(script_run *st)
             } else {
                 printf("   joined\n");
             }
+            break;
+        case PLATREVAMP_EV_CHARACTERS:
+            printf("   created \"%s\" (%d character(s))\n",
+                   ev.character.name, ev.character.count);
             break;
         case PLATREVAMP_EV_FAILED:
             st->terminal = 1;
@@ -2093,6 +2386,132 @@ static int cmd_replay(int argc, char **argv)
     return 0;
 }
 
+/* --- sprite: which picture a species has, and where this client runs out ------
+ *
+ * A subsystem driver like `flags` or `map`, except that this one needs no
+ * server: the question "can this client draw species N" is answered from the
+ * engine's archives alone. `--table` prints every drawable combination in the
+ * order the fused build's own dump prints them, so tests/sprite_oracle_test.sh
+ * can diff the client's copy of the arithmetic against the engine's. */
+static const char *sprite_archive_name(int archive)
+{
+    return archive == MMO_SPRITE_ARCHIVE_OTHERPOKE ? "otherpoke" : "pokegra";
+}
+
+static int sprite_table(void)
+{
+    int species, form, gender, shiny, f;
+    static const int faces[2] = { MMO_SPRITE_FACE_BACK_ID, MMO_SPRITE_FACE_FRONT_ID };
+
+    for (species = 0; species <= MMO_SPRITE_BAD_EGG_ID; species++) {
+        int forms = mmo_sprite_form_count(species, NULL);
+
+        for (form = 0; form < forms; form++)
+            for (gender = 0; gender < 3; gender++)
+                for (shiny = 0; shiny < 2; shiny++)
+                    for (f = 0; f < 2; f++) {
+                        mmo_sprite_ref ref;
+                        const char *why = NULL;
+
+                        if (mmo_sprite_locate(species, form, gender, shiny,
+                                              faces[f], &ref, &why) != 0) {
+                            fprintf(stderr, "sprite: %d/%d refused: %s\n",
+                                    species, form, why ? why : "?");
+                            return 1;
+                        }
+                        printf("sprite %d %d %d %d %d %s %d %d %d\n",
+                               species, form, gender, shiny, faces[f],
+                               sprite_archive_name(ref.archive), ref.character,
+                               ref.palette, ref.spinda_spots);
+                    }
+    }
+    return 0;
+}
+
+static int cmd_sprite(int argc, char **argv)
+{
+    int species = -1, form = 0, gender = MMO_SPRITE_GENDER_MALE_ID, shiny = 0;
+    int face = MMO_SPRITE_FACE_FRONT_ID, i;
+    mmo_sprite_ref ref;
+    const char *why = NULL;
+
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--table") == 0)
+            return sprite_table();
+        if (i + 1 >= argc)
+            break;
+        if (strcmp(argv[i], "--species") == 0)
+            species = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--form") == 0)
+            form = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--gender") == 0)
+            gender = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--shiny") == 0)
+            shiny = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--face") == 0) {
+            i++;
+            face = strcmp(argv[i], "back") == 0 ? MMO_SPRITE_FACE_BACK_ID
+                                                : MMO_SPRITE_FACE_FRONT_ID;
+        }
+    }
+
+    if (species < 0) {
+        fprintf(stderr, "sprite: --species N (or --table) is required\n");
+        return 2;
+    }
+    if (mmo_sprite_locate(species, form, gender, shiny, face, &ref, &why) != 0) {
+        fprintf(stderr, "sprite: species %d form %d has no picture here: %s\n",
+                species, form, why ? why : "?");
+        return 1;
+    }
+    printf("species %d form %d of %d: %s character %d palette %d%s\n",
+           species, form, mmo_sprite_form_count(species, NULL),
+           sprite_archive_name(ref.archive), ref.character, ref.palette,
+           ref.spinda_spots ? " (spots drawn from the personality value)" : "");
+    return 0;
+}
+
+/* The region roster a create-a-character screen draws: every world in the order
+ * a player is shown them, the one that can be chosen, and for each of the rest
+ * the sentence that says what is missing. No server. */
+static int cmd_regions(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    for (int i = 0; i < mmo_region_count(); i++) {
+        const mmo_region *r = mmo_region_at(i);
+        printf("%-8s id %-2d %s%s\n", r->name, r->id,
+               r->selectable ? "playable" : (r->offered ? "unavailable" : "not offered"),
+               r->drawable ? "" : " (no map)");
+        if (r->reason)
+            printf("           %s\n", r->reason);
+    }
+    printf("a new character is made in %s\n", mmo_region_name(mmo_region_default()));
+    return 0;
+}
+
+/* Print the drawable-body catalog: what a player may pick, and for each of
+ * the rest the sentence that says why not. No server. */
+static int cmd_appearances(int argc, char **argv)
+{
+    int all = 0;
+    int i;
+
+    if (argc > 0 && strcmp(argv[0], "--all") == 0)
+        all = 1;
+    for (i = 0; i < mmo_appearance_count(); i++) {
+        const mmo_appearance *a = mmo_appearance_at(i);
+        if (!all && !a->offered)
+            continue;
+        printf("%-28s gfx %-3d %s\n", a->name, a->gfx,
+               a->offered ? "offered" : "not offered");
+        if (a->reason)
+            printf("           %s\n", a->reason);
+    }
+    printf("a new character with no --body is the gender's trainer model\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -2106,6 +2525,8 @@ int main(int argc, char **argv)
         return cmd_login(argc - 2, argv + 2);
     if (strcmp(argv[1], "join") == 0)
         return cmd_join(argc - 2, argv + 2);
+    if (strcmp(argv[1], "create") == 0)
+        return cmd_create(argc - 2, argv + 2);
     if (strcmp(argv[1], "pair") == 0)
         return cmd_pair(argc - 2, argv + 2);
     if (strcmp(argv[1], "warp") == 0)
@@ -2130,6 +2551,12 @@ int main(int argc, char **argv)
         return cmd_record(argc - 2, argv + 2);
     if (strcmp(argv[1], "replay") == 0)
         return cmd_replay(argc - 2, argv + 2);
+    if (strcmp(argv[1], "regions") == 0)
+        return cmd_regions(argc - 2, argv + 2);
+    if (strcmp(argv[1], "appearances") == 0)
+        return cmd_appearances(argc - 2, argv + 2);
+    if (strcmp(argv[1], "sprite") == 0)
+        return cmd_sprite(argc - 2, argv + 2);
     if (strcmp(argv[1], "selftest") == 0)
         return platrevamp_selftest_run(stdout) == 0 ? 0 : 1;
 

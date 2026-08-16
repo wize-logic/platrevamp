@@ -23,12 +23,18 @@
 #define MMO_LOGIN_OP_RESPONSE 0x01
 
 /* LoginState ids the client acts on; the full table lives server-side. */
-#define MMO_LOGIN_AUTHED           0x00
-#define MMO_LOGIN_INVALID_PASSWORD 0x02
+#define MMO_LOGIN_AUTHED                      0x00
+#define MMO_LOGIN_SYSTEM_ERROR                0x01
+#define MMO_LOGIN_INVALID_PASSWORD            0x02
+#define MMO_LOGIN_ALREADY_LOGGED_IN           0x07
+#define MMO_LOGIN_SERVER_DOWN                 0x08
+#define MMO_LOGIN_ACCOUNT_ISSUE               0x09
+#define MMO_LOGIN_INVALID_SAVED_CREDENTIALS   0x1e
 
 /* The protocol revision this client speaks, sent as both the client and the
  * installation revision. 31914 is the revision of the client the wire format
- * here is taken from. */
+ * here is taken from.
+ * origin: retail | MMO_CLIENT_REVISION — the retail client's own build revision */
 #define MMO_CLIENT_REVISION 31914
 
 /* Platform ids carried by the LoginRequest's `os` byte:
@@ -54,5 +60,12 @@ void mmo_login_write_request(mmo_wbuf *body,
 /* Read the state byte of a LoginResponse body (opcode already stripped).
  * Returns the LoginState id, or -1 if the body is empty. */
 int mmo_login_read_response_state(const u8 *body, size_t n);
+
+/* Write the sentence a player is told when LoginResponse is not AUTHED.
+ * Returns the number of characters written (not counting the NUL), or -1 if
+ * `buf` is unusable. The server sends INVALID_PASSWORD for both a missing
+ * account and a wrong password; that sentence covers both and says how an
+ * account is made, because that is the case a new person hits. */
+int mmo_login_explain_refusal(int state, char *buf, size_t n);
 
 #endif /* MMO_LOGIN_H */

@@ -4,6 +4,7 @@ import dagger.BindsInstance
 import dagger.Component
 import de.fiereu.platrevamp.server.login.LoginServer
 import de.fiereu.platrevamp.server.login.auth.AdminAccountBootstrap
+import de.fiereu.platrevamp.server.login.auth.UserService
 import de.fiereu.platrevamp.server.login.config.LoginServerConfig
 import de.fiereu.platrevamp.server.login.db.DatabaseBootstrap
 import de.fiereu.platrevamp.server.login.handler.LoginAppHandler
@@ -21,6 +22,8 @@ interface LoginServerComponent {
   fun databaseBootstrap(): DatabaseBootstrap
 
   fun adminAccountBootstrap(): AdminAccountBootstrap
+
+  fun users(): UserService
 
   @Component.Factory
   fun interface Factory {

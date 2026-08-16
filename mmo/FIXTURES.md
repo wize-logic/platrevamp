@@ -1,5 +1,9 @@
 # Fixture provenance
 
+<!-- origin: retail | FIXTURES.md — the retail and spec rows quote field meanings
+     read out of 31914's own readers; see ORIGINS.md, which asks whose content a
+     region is where this file asks what a fixture is worth as evidence -->
+
 Every fixture in the client's test suite pins bytes. What that pin is *worth*
 depends entirely on where the bytes came from, and until this file existed the
 suite did not say. A vector built from this project's own server codec proves
@@ -80,6 +84,8 @@ finds them.
 | tests/game_test.c | test_join_response | provisional | server-built; the same reader is pinned to retail bytes in retail_test.c |
 | tests/game_test.c | test_select_character_encode | provisional | the client sends a zero characterIdHash where retail sends a real one (divergence pinned in retail_test.c) |
 | tests/game_test.c | test_first_character_id | provisional | server-built list; the reader meets a real retail list in retail_test.c |
+| tests/game_test.c | test_create_character_encode | provisional | empty SkinSet and the writer's own validation; the captured bodies live in retail_test.c |
+| tests/game_test.c | test_pick_character | provisional | selection over a constructed list; the walk that feeds it meets a real capture in retail_test.c |
 | tests/game_test.c | test_movement_encode | retail | byte-identical to the retail MovementPacket body, re-pinned against the committed capture in retail_test.c |
 | tests/game_test.c | test_presence_decode | spec | the LoadEntity bodies are laid out to the 31914 client's own reader, including the gender byte, the packed heading, the skin-override flag and the string-only 0x10 tail that no live session produces |
 | tests/game_test.c | test_world_state_decode | spec | the variable list follows the 31914 client's own reader — a short key over a byte value, not the reverse; the rest is the server's field order |
@@ -97,7 +103,9 @@ finds them.
 | tests/story_test.c | block0 | provisional | flag-table blocks built to the server's WorldFlagTableReset shape; a retail table is decoded in retail_test.c |
 | tests/story_test.c | short_block | spec | a flag block whose bit-array length runs one byte past the block, to prove the reader refuses what the 31914 client's own reader could not cross |
 | tests/game_test.c | snap | spec | an NpcUpdate body built to the 31914 client's own 0x11 reader; no capture in the set holds one |
-| tests/idmap_test.c | idmap_tests_run | provisional | the id tables are generated from the server's own item names |
+| tests/feed_test.c | feed_tests_run | retail | the two update feeds and their detached signatures are the live PokeMMO ones at revision 32763, read out of `launcher/src/test/resources/fixtures/feeds/`; nothing here is ours, down to the signature, and the same four files verify under `openssl dgst -sha256 -verify` |
+| tests/feed_test.c | test_refusals | spec | the feeds built inline are laid out to the retail updater's own `FeedManager.parseUpdateFiles`, one per branch it drops an entry on — an optional component, an unsafe name, a missing hash, an unusable size — none of which any live feed in hand exercises |
+| tests/idmap_test.c | idmap_tests_run | provisional | the ids are the engine's own item, move and species tables against the server's own item names, and the item ids in it are the ones a running server answers with |
 | tests/mockserver_test.c | mockserver_tests_run | provisional | the double's scripted replies are our server's shapes; the ECDSA and ECDH checks inside it are real |
 | tests/trace_test.c | trace_tests_run | provisional | replays the committed login trace; byte-exact against our server, not against retail |
 | traces/login-admin.trace | login-admin.trace | provisional | a real session recorded from our login server: the envelope is transport-confirmed, the bodies are the server's |
@@ -113,6 +121,8 @@ each of them to be listed here explicitly rather than silently unclassified.
 - exempt: tests/charcode_test.c — the engine charmap bridge, pinned to the engine's own table
 - exempt: tests/script_test.c — the action-script parser
 - exempt: tests/save_policy_test.c — the save-block policy table
+- exempt: tests/region_test.c — the region roster, no wire bytes; its oracle is the retail client's own two id sequences, which are quoted rather than captured
+- exempt: tests/appearance_test.c — the drawable-body catalog, no wire bytes; its oracle is the engine's object-event table and the two trainer-model ids measured from Player_GetSpriteFromStateAndGender
 - exempt: tests/selftest_test.c — drives the in-binary KATs already classified above
 - exempt: tests/view_channel_test.c — the local frame-channel page, no wire bytes; its oracle is a native compile of the game's own header (`make viewcheck`)
 - exempt: tests/view_geom_test.c — the window's own geometry, no wire bytes; its oracle is the base engine viewer's selftest of the same properties
@@ -135,5 +145,22 @@ each of them to be listed here explicitly rather than silently unclassified.
 - exempt: tests/limits_test.sh — compares ENGINE_LIMITS.md with the mod sources it describes; no wire bytes, and the oracle is the code's own #defines read back out of the tree
 - exempt: tests/world_test.sh — surveys the platinum field data and the pret map data and compares WORLD.md with both; no wire bytes, and its oracles are the engine's own terrain-plane constants read out of include/constants/field/map.h and the two decomps' own data, cross-checked against itself (every chunk header accounting for its file, every warp resolving to a slot that exists, every event inside its matrix)
 - exempt: src/mock_keys.gen.h — a generated test keypair, not a protocol claim
+- exempt: tests/idmap_gen_test.sh — re-derives the committed shared-item table from the engine's own item list and the server's own item names; no wire bytes, and the two item tables ARE the oracle
 - exempt: src/idmap_items.gen.h — the generated table classified at tests/idmap_test.c
+- exempt: tests/text_gen_test.sh — re-derives the committed text-bank table from the engine's own text archive and walks every id the server's catalogue can emit against it; no wire bytes, and the two archives ARE the oracle
+- exempt: src/idmap_text.gen.h — the generated table classified at tests/idmap_test.c
 - exempt: src/charcode_glyphs.gen.h — generated from the engine's own tools/msgenc/charmap.txt and re-derived by tests/charmap_test.sh; the character map is the oracle, not a capture
+- exempt: tests/datacheck_test.sh — compares the data trees the engine checkout and the decomp submodule both hold, then breaks the comparison seven ways over synthetic checkouts; no wire bytes, and each checkout is the other's oracle
+- exempt: tests/tablediff_test.sh — walks the id classes the engine's constant lists and the server's codegen renders both hold, then breaks the walk eight ways over synthetic tables; no wire bytes, and each half's own table is the other's oracle
+- exempt: tests/origin_test.sh — checks ORIGINS.md's declared carried-in regions against the markers in the tree and sweeps for undeclared ones; no wire bytes at all, and its oracle is the tree itself
+- exempt: tests/display_test.c — the type tables, no wire bytes: nothing on the wire carries a Pokemon type id today. Its oracle is the decompiled 31914 client's own copy of the same effectiveness chart, which that program derived from retail ROMs rather than from the decompilation this one is flattened out of
+- exempt: src/display_types.gen.h — the generated type table, no wire bytes; re-derived from the engine by tests/display_gen_test.sh and compared cell for cell with the 31914 client's own chart by tests/display_test.c
+- exempt: tests/display_gen_test.sh — re-derives the committed type table from the engine's own type list, text bank and sparse matchup chart, then breaks that chart five ways; no wire bytes, and the engine's own data IS the oracle
+- exempt: tests/sprite_test.c — the sprite-archive index, no wire bytes: nothing on the wire carries an archive member. Its oracle is the engine's own BuildPokemonSpriteTemplate, asked in the fused build by tests/sprite_oracle_test.sh; the rows pinned here are that program's answers, kept so a drift shows up on a machine with no ROM
+- exempt: src/sprite_index.gen.h — the generated sprite index, no wire bytes; re-derived from the engine's own sprite code by tests/sprite_gen_test.sh and bounded by the member counts of the archives its ROM build produced
+- exempt: tests/sprite_gen_test.sh — re-derives the committed sprite index from src/pokemon.c and the two archives, then breaks that function six ways; no wire bytes, and the engine's own code IS the oracle
+- exempt: tests/sprite_oracle_test.sh — diffs the client's whole sprite table against the engine's own answers in the fused build, and re-measures what the engine does past the end of its data; no wire bytes, and the running engine IS the oracle
+- exempt: tests/settings_test.sh — reads SETTINGS.md's launcher keys and default key map back out of the code, and measures the button mode in the fused build; no wire bytes, and its oracles are the config parser's own key list, the window's own default table and the frames the running engine drew with one key held
+- exempt: tests/battle_seam_test.sh — records the messages between the battle's computing half and its presenting half in the fused build, then plays them back as the scene's supply; no wire bytes, and the oracle is the same fight run twice, once computed locally and once driven from the recording, compared record for record
+- exempt: tests/surfaces_test.sh — reads SURFACES.md's declared one-sided opcodes back out of GameProtocol.kt; no wire bytes, and the oracle is the server's own protocol table, which is the half of that page that can move
+- exempt: tests/divergence_test.sh — re-reads DIVERGENCE.md's anchors against this repository and against the decompiled 31914 client; no wire bytes, and the oracles are the two trees themselves, each asked whether the literal the page quotes is still in it

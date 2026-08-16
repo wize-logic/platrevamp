@@ -15,6 +15,9 @@ import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -77,6 +80,34 @@ class PresenceServiceTest :
         presence.enter(b)
         a.spawnedEntityIds() shouldBe listOf(b.id())
         b.spawnedEntityIds() shouldBe listOf(a.id())
+      }
+
+      // pair joins both sessions in the same instant. The sequential test above
+      // cannot see the old "read observers, then join" order: the second enter
+      // always found the first already in the bucket. A barrier makes both
+      // enter()s overlap the way the live check does.
+      test("simultaneous enters still exchange snapshots") {
+        repeat(32) { n ->
+          val (presence, store) = freshPresence()
+          val a = store.session("A$n")
+          val b = store.session("B$n")
+          val go = CyclicBarrier(2)
+          val done = CountDownLatch(2)
+          thread {
+            go.await()
+            presence.enter(a)
+            done.countDown()
+          }
+          thread {
+            go.await()
+            presence.enter(b)
+            done.countDown()
+          }
+          done.await()
+          // Concurrent enters each push and pull, so a peer can land twice.
+          a.spawnedEntityIds().toSet() shouldBe setOf(b.id())
+          b.spawnedEntityIds().toSet() shouldBe setOf(a.id())
+        }
       }
 
       test("movement propagates only to observers on the same map") {

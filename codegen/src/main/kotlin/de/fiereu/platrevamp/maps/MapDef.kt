@@ -29,6 +29,8 @@ class MapDef(
     val mapType: MapType = MapType.CITY,
     val encounterType: EncounterType = EncounterType.RANDOM,
     val wildEncounters: List<WildEncounterTable> = emptyList(),
+    /** Form selectors the map's encounter archive carries, or null where it carries none. */
+    val wildEncounterForms: WildEncounterForms? = null,
     val connections: List<MapData.GbaConnection> = emptyList(),
     val warps: List<WarpTile> = emptyList(),
     val npcs: List<NpcDef> = emptyList(),
@@ -46,12 +48,18 @@ class MapDef(
     val coordScripts: List<MapCoordScript> = emptyList(),
     private val blockData: String = "",
     private val behaviorData: String = "",
+    /**
+     * The matrix this map is placed on, for the DS regions, whose geometry belongs to the matrix
+     * rather than to the map. Null for the GBA regions, which carry their own [blockData].
+     */
+    val terrain: TerrainPlane? = null,
 ) {
 
   val tiles: List<Tile2D> by lazy { decodeBlockData(blockData, behaviorData) }
 
   fun tileAt(x: Int, y: Int): Tile2D? =
-      if (x in 0 until width && y in 0 until height) tiles.getOrNull(y * width + x) else null
+      terrain?.tileAt(x, y)
+          ?: if (x in 0 until width && y in 0 until height) tiles.getOrNull(y * width + x) else null
 
   /** The wild table for [method] on this map, or null when the map has no such encounters. */
   fun encounterTable(method: EncounterMethod): WildEncounterTable? =

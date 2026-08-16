@@ -43,7 +43,7 @@ class WildMonFactoryTest :
 
       test("a high level monster keeps only the last four moves") {
         val mon = factory.create(1, 100, BattleRng(seed = 7))!!
-        mon.moves.map { it.id.toInt() } shouldBe listOf(230, 74, 235, 76)
+        mon.moves.map { it.id.toInt() } shouldBe listOf(38, 388, 235, 402)
       }
 
       test("xp matches the species growth curve at the rolled level") {
