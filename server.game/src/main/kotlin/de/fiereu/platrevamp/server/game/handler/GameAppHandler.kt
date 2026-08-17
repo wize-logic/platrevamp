@@ -64,6 +64,7 @@ import de.fiereu.platrevamp.net.game.packets.guild.GuildRankLabelUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildRankPermissionUpdatePacket
 import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.services.BattleService
+import de.fiereu.platrevamp.server.game.services.ChatService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.GuildService
 import de.fiereu.platrevamp.server.game.services.InteractionService
@@ -74,7 +75,6 @@ import de.fiereu.platrevamp.server.game.services.PokemonStorageService
 import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.SocialService
-import de.fiereu.platrevamp.server.game.services.command.ChatCommandService
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
@@ -98,7 +98,7 @@ constructor(
     private val socialService: SocialService,
     private val guildService: GuildService,
     private val battleService: BattleService,
-    private val chatCommandService: ChatCommandService,
+    private val chatService: ChatService,
     private val shopService: ShopService,
     private val pokemonStorageService: PokemonStorageService,
     private val scriptRunner: ScriptRunner,
@@ -177,9 +177,7 @@ constructor(
     on<KeepAlivePacket> { event -> event.session.send(event.packet) }
     // What the client sends when the player types. The text rides in target unless the mode
     // carries a message of its own.
-    onSuspend<ChatMessageSendPacket> { event ->
-      chatCommandService.tryHandle(event.session, event.packet.message ?: event.packet.target)
-    }
+    onSuspend<ChatMessageSendPacket> { event -> chatService.onSend(event.session, event.packet) }
   }
 
   override fun onInactive() {

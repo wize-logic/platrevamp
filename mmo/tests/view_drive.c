@@ -397,6 +397,29 @@ static int cmd_input(const char *name)
     view_input_publish(&in, v, &g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H, sec,
                        DRIVE_WIN_W, DRIVE_WIN_H);
 
+    /* A pad that was already a device when the window started: attach it,
+     * throw away the ADDED event SDL queued, then scan. Waiting for an
+     * event that never comes is how a pad plugged in before the window
+     * stayed dark. */
+    {
+        int already = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+                                                6, 15, 1);
+        SDL_Event drop;
+
+        while (SDL_PollEvent(&drop))
+            ;
+        CHECK(in.gc == NULL, "discarding the plug event left no pad open");
+        view_input_attach_present(&in);
+        CHECK(already >= 0 && in.gc != NULL,
+              "a pad already plugged in is opened without an event");
+        if (in.gc != NULL) {
+            SDL_GameControllerClose(in.gc);
+            in.gc = NULL;
+        }
+        if (already >= 0)
+            SDL_JoystickDetachVirtual(already);
+    }
+
     /* The gamepad, positionally: SDL's B is where the console's A is. */
     js = pad_attach(&in);
     if (js == NULL) {
@@ -507,6 +530,39 @@ static int cmd_input(const char *name)
 
 /* ------------------------------------------------------------------ */
 
+/*
+ * Keep writing audio into an existing page so a window that attached with
+ * tail == head can grow a cushion and open a device. Square wave, not
+ * silence: a callback that only copies zeroes is indistinguishable from
+ * a device that never started.
+ */
+static int cmd_feed_audio(const char *name, int ms)
+{
+    struct platrevamp_view_shm *v;
+    uint32_t head;
+    int i, frames;
+
+    v = page_map(name, 0);
+    if (v == NULL) return 1;
+    v->audio_rate = PLATREVAMP_VIEW_AUDIO_RATE;
+    head = v->audio_head;
+    if (ms < 100) ms = 100;
+    frames = (int)(PLATREVAMP_VIEW_AUDIO_RATE * (unsigned)ms / 1000u);
+    for (i = 0; i < frames; i++) {
+        int16_t s = (int16_t)(((i / 16) & 1) ? 8000 : -8000);
+        v->audio[head % PLATREVAMP_VIEW_AUDIO_FRAMES] =
+            (uint32_t)(uint16_t)s | ((uint32_t)(uint16_t)s << 16);
+        head++;
+        if ((i & 255) == 0) {
+            __atomic_store_n(&v->audio_head, head, __ATOMIC_RELEASE);
+            usleep(2000);
+        }
+    }
+    __atomic_store_n(&v->audio_head, head, __ATOMIC_RELEASE);
+    munmap(v, sizeof *v);
+    return 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -515,7 +571,8 @@ static void usage(void)
         "                                      writes it last\n"
         "       view-drive unlink <channel>    the page and its text page\n"
         "       view-drive shotcheck <ppm> live|refused\n"
-        "       view-drive input <channel>\n");
+        "       view-drive input <channel>\n"
+        "       view-drive feed-audio <channel> [ms]\n");
 }
 
 int main(int argc, char **argv)
@@ -542,6 +599,11 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "input") == 0) {
         rc = cmd_input(argv[2]);
         return rc;
+    }
+    if (strcmp(argv[1], "feed-audio") == 0) {
+        int ms = (argc > 3) ? atoi(argv[3]) : 3000;
+
+        return cmd_feed_audio(argv[2], ms);
     }
     usage();
     return 2;

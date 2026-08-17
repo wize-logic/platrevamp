@@ -1,0 +1,17 @@
+--- a/src/battle/battle_controller_player.c
++++ b/src/battle/battle_controller_player.c
+@@ -194,6 +194,13 @@
+ BOOL BattleContext_Main(BattleSystem *battleSys, BattleContext *battleCtx)
+ {
++    /* The arithmetic is optional. When it is off, this still runs once a
++     * frame so a message with no local emit can be handed to the scene. */
++    extern int platrevamp_battle_compute(void *battleSys);
++    if (!platrevamp_battle_compute(battleSys)) {
++        return FALSE;
++    }
++
+     if (battleCtx->battleEndFlag == FALSE
+         && BattleSystem_GetResultMask(battleSys)
+         && (BattleSystem_GetResultMask(battleSys) & BATTLE_RESULT_TRY_FLEE_WAIT) == FALSE) {
+         battleCtx->command = BATTLE_CONTROL_RESULT;
+     }

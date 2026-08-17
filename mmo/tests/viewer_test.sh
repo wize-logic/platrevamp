@@ -172,9 +172,7 @@ else
 fi
 
 # The menu is a picture OF THE SETTINGS, not a template drawn beside them: the
-# same window with a different account in it is a different picture. This is as
-# far as the menu can be checked from outside — what a key does to it needs the
-# process's own event loop, which is 14.1's.
+# same window with a different account in it is a different picture.
 sed 's/^user test$/user someone-else/' "$CFG/platrevamp/launcher.cfg" \
     > "$TMP/other.cfg"
 cp "$TMP/other.cfg" "$CFG/platrevamp/launcher.cfg"
@@ -183,6 +181,55 @@ if timeout 60 "$LAUNCH" --shot "$TMP/menu2.ppm" >"$TMP/lout" 2>&1 \
     ok "the menu draws the settings it holds, not a fixed picture"
 else
     bad "the menu did not change when the account did"
+fi
+
+# The same keys a person presses, without a display: --script feeds the
+# handler the window's event loop calls. Reset to scale 2 so the right
+# arrow is a real change. SERVER..START IN is six downs, SCALE is the
+# seventh.
+{
+    echo "rom $TMP/game.nds"
+    echo "server 127.0.0.1:2106"
+    echo "user someone-else"
+    echo "scale 2"
+} > "$CFG/platrevamp/launcher.cfg"
+timeout 60 "$LAUNCH" --shot "$TMP/menu2b.ppm" >"$TMP/lout" 2>&1 || true
+printf 'down\ndown\ndown\ndown\ndown\ndown\ndown\nright\n' > "$TMP/keys.txt"
+if timeout 60 "$LAUNCH" --script "$TMP/keys.txt" --shot "$TMP/menu3.ppm" \
+        >"$TMP/lout" 2>&1 \
+   && [ -s "$TMP/menu3.ppm" ] && [ -s "$TMP/menu2b.ppm" ] \
+   && ! cmp -s "$TMP/menu2b.ppm" "$TMP/menu3.ppm"; then
+    ok "a script of menu keys changes the picture the way a keypress would"
+else
+    bad "menu keys did not change the picture: $(cat "$TMP/lout")"
+fi
+if grep -q '^scale 3$' "$CFG/platrevamp/launcher.cfg"; then
+    ok "those keys wrote the setting Play would launch with"
+else
+    bad "the scripted keys did not save scale 3"
+    sed -n '/^scale /p' "$CFG/platrevamp/launcher.cfg" | sed 's/^/       /'
+fi
+
+echo "the window opens a sound device when the front door leaves sound on:"
+# Dummy driver so a runner with no speakers still checks the path. A real
+# device is measured live, through the launcher, against Pulse. SKIP rather
+# than fail if this SDL cannot init audio at all.
+"$DRIVE" publish "$CHAN"
+"$DRIVE" feed-audio "$CHAN" 4000 >/dev/null 2>&1 &
+feed=$!
+SDL_AUDIODRIVER=dummy
+export SDL_AUDIODRIVER
+timeout 15 "$VIEW" "$CHAN" --shot "$TMP/audio.ppm" --wait 8000 \
+    >"$TMP/aout" 2>"$TMP/aerr" || true
+kill "$feed" 2>/dev/null
+wait "$feed" 2>/dev/null
+if grep -q 'audio at ' "$TMP/aerr"; then
+    ok "sound on opens a device and says so ($(sed -n 's/.*audio at /at /p' "$TMP/aerr" | head -1))"
+elif grep -q 'no audio here\|cannot open an audio device' "$TMP/aerr"; then
+    echo "  skip sound: this SDL has no audio device ($(tr '\n' ' ' < "$TMP/aerr"))"
+else
+    bad "sound on said nothing about a device"
+    sed 's/^/       /' "$TMP/aerr"
 fi
 
 # An unknown setting is refused rather than dropped: a config the launcher

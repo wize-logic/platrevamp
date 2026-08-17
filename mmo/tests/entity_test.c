@@ -223,6 +223,35 @@ int entity_tests_run(void)
     CHECK(n == 1 && out[0].kind == PLATREVAMP_ENTITY_EV_SPAWN && out[0].x == 5 && out[0].z == 5,
         "and it spawns fresh at the new-map tile");
 
+    printf("a snapshot names every live slot at its current tile:\n");
+    {
+        platrevamp_entity_appearance named = kAp;
+
+        snprintf(named.name, sizeof named.name, "Dawn");
+        named.has_body = 1;
+        named.gfx = 20;
+        platrevamp_entity_mgr_init(&m, 4);
+        CHECK(platrevamp_entity_spawn(&m, 10, 4, 6, PLATREVAMP_DIR_WEST, named) == 0,
+            "a named body lands in slot 0");
+        CHECK(platrevamp_entity_spawn(&m, 11, 5, 7, PLATREVAMP_DIR_SOUTH, kAp) == 1,
+            "a second id lands in slot 1");
+        step(&m, out); /* consume the two SPAWNs so pending_spawn is clear */
+        n = platrevamp_entity_snapshot(&m, out, PLATREVAMP_ENTITY_NETID_CEIL);
+        CHECK(n == 2, "two live slots snapshot");
+        CHECK(out[0].kind == PLATREVAMP_ENTITY_EV_SPAWN && out[0].x == 4 && out[0].z == 6
+              && out[0].dir == PLATREVAMP_DIR_WEST,
+            "slot 0 snapshots at the tile it was spawned on");
+        CHECK(strcmp(out[0].appearance.name, "Dawn") == 0
+              && out[0].appearance.has_body == 1 && out[0].appearance.gfx == 20,
+            "the snapshot carries the name and the catalog body");
+        CHECK(out[1].slot == 1 && out[1].x == 5 && out[1].z == 7,
+            "slot 1 snapshots at its own tile");
+        CHECK(platrevamp_entity_despawn(&m, 10) == 0, "mark slot 0 to leave");
+        n = platrevamp_entity_snapshot(&m, out, PLATREVAMP_ENTITY_NETID_CEIL);
+        CHECK(n == 1 && out[0].slot == 1,
+            "a slot marked to leave is not in the snapshot");
+    }
+
     if (failures) {
         printf("entity: %d check(s) FAILED\n", failures);
     } else {

@@ -61,13 +61,32 @@ typedef struct {
 typedef struct {
     uint16_t text[OSK_MAX_TEXT];
     size_t   len;          /* code units held */
+    size_t   caret;        /* insertion point, 0..len */
+    size_t   max;          /* cap; 0 means OSK_MAX_TEXT */
     int      cursor;       /* index into the internal key table */
     int      shift;        /* nonzero: emit upper case */
     int      committed;    /* set by OSK_KEY_ENTER, cleared by osk_reset */
+    int      cancelled;    /* set by a host Escape, cleared by osk_reset */
 } osk_state;
 
-/* Reset to an empty line, cursor home, shift off. Also the initializer. */
+/* Reset to an empty line, cursor home, shift off. Keeps the cap set by
+ * osk_set_max so a surface that reopens the field does not have to recap it.
+ * A zeroed struct (max == 0) becomes a full-size field. Also the initializer. */
 void osk_reset(osk_state *k);
+
+/* Cap the field at `n` code units (clamped to 1..OSK_MAX_TEXT). A surface
+ * whose wire is shorter than the widget (a 32-unit name) calls this so the
+ * grid and the host keyboard stop at the same place. */
+void osk_set_max(osk_state *k, size_t n);
+
+/* Insert `u` at the caret, shifting the tail right. A full field ignores it. */
+void osk_insert(osk_state *k, uint16_t u);
+
+/* Apply one host-keyboard event. `kind` is an PLATREVAMP_TEXT_* value from
+ * text_channel.h — UNIT / BACKSPACE / DELETE / LEFT / RIGHT / HOME / END /
+ * COMMIT / CANCEL — so the page and the pad write the same buffer. An
+ * unknown kind is ignored. */
+void osk_feed(osk_state *k, unsigned kind, unsigned unit);
 
 /* Move the cursor one cell. Rows wrap left/right and the grid wraps top/bottom;
  * a shorter row clamps the column so the cursor never lands off a key. */
@@ -78,9 +97,16 @@ void osk_move(osk_state *k, osk_dir dir);
  * ignores an inserting key (the caller can see len == OSK_MAX_TEXT). */
 void osk_activate(osk_state *k);
 
-/* Delete the last code unit, if any. The pad's B button maps here so backspace
- * needs no cursor trip to the delete key. */
+/* Delete the unit before the caret, if any. The pad's B button maps here so
+ * backspace needs no cursor trip to the delete key. */
 void osk_backspace(osk_state *k);
+
+/* The caret, 0..len. A host Left/Right/Home/End moves it; a grid insert
+ * writes here rather than always appending. */
+size_t osk_caret(const osk_state *k);
+
+/* Nonzero once a host Escape cancelled the field, until the next osk_reset. */
+int osk_cancelled(const osk_state *k);
 
 /* A pen tap at a lower-screen pixel. If it lands on a key, the cursor moves
  * there and the key activates; returns 1. A tap on no key returns 0 and does

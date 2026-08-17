@@ -211,6 +211,32 @@ int platrevamp_entity_tick(platrevamp_entity_mgr *m, platrevamp_entity_event *ou
     return n;
 }
 
+int platrevamp_entity_snapshot(const platrevamp_entity_mgr *m, platrevamp_entity_event *out,
+                            int max_out)
+{
+    int n = 0;
+
+    if (m == NULL || out == NULL || max_out <= 0) {
+        return 0;
+    }
+    for (int i = 0; i < m->cap && n < max_out; i++) {
+        const platrevamp_entity_slot *s = &m->slots[i];
+
+        if (!s->used || s->pending_despawn) {
+            continue;
+        }
+        out[n].kind = PLATREVAMP_ENTITY_EV_SPAWN;
+        out[n].slot = i;
+        out[n].localid = PLATREVAMP_ENTITY_LOCALID_BASE + i;
+        out[n].x = s->rx;
+        out[n].z = s->rz;
+        out[n].dir = s->rdir;
+        out[n].appearance = s->appearance;
+        n++;
+    }
+    return n;
+}
+
 int platrevamp_entity_count(const platrevamp_entity_mgr *m)
 {
     int c = 0;

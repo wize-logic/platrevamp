@@ -27,6 +27,8 @@
 #include "sprite.h"
 #include "region.h"
 #include "appearance.h"
+#include "battle_anim.h"
+#include "display.h"
 
 /* Hold this many idle frames after AUTHED before declaring the login session
  * held — the login stream has no keepalive, so a held session is just the idle
@@ -64,7 +66,8 @@ static int usage(const char *argv0)
         "                    join two sessions at once and watch them see each\n"
         "                    other: refuse if they landed on different maps, then\n"
         "                    report each spawn, walk one player a tile and confirm\n"
-        "                    the other observes the step\n"
+        "                    the other observes the step, then send a chat line\n"
+        "                    the other has to hear\n"
         "  warp  --host H --port P --gameport G --user U --pass W \\\n"
         "        [--tx X --tz Z]\n"
         "                    join, walk to a warp tile (default 10,2 — the Pallet\n"
@@ -74,15 +77,26 @@ static int usage(const char *argv0)
         "                    join, report the server's scene (weather/lighting/type)\n"
         "                    for the map, and probe each edge for a seamless\n"
         "                    LoadMap-less connection crossing\n"
-        "  encounter --host H --port P --gameport G --user U --pass W\n"
+        "  encounter --host H --port P --gameport G --user U --pass W \\\n"
+        "            [--action run|move|item|switch] [--move ID] [--item ID] \\\n"
+        "            [--slot N] [--target ID]\n"
         "                    join as a developer character and ask the server for a\n"
         "                    wild encounter (/testbattle), reporting the server-driven\n"
-        "                    battle the client no longer rolls locally, then running\n"
-        "                    away and reporting the return to the overworld\n"
+        "                    battle the client no longer rolls locally. Default is to\n"
+        "                    run away; --action move sends the lead's first move (or\n"
+        "                    --move) after the prompt, --action item throws on open,\n"
+        "                    --action switch waits for the prompt or a forced\n"
+        "                    replacement (--slot). --slot with --action move names\n"
+        "                    the replacement if the lead faints\n"
         "  flags --host H --port P --gameport G --user U --pass W\n"
         "                    join and report the server-owned progression store (the\n"
         "                    world-flag table, set story flags and story variables)\n"
         "                    the client reads but never writes\n"
+        "  shop  --host H --port P --gameport G --user U --pass W \\\n"
+        "        [--buy ITEM QTY | --sell ITEM QTY]\n"
+        "                    join as a developer, open a mart (/shop), and report\n"
+        "                    the shelf; with --buy or --sell, send that intent and\n"
+        "                    report the bag and cash the server sends back\n"
         "  storage --host H --port P --gameport G --user U --pass W \\\n"
         "          [--deposit PARTY_SLOT | --withdraw PC_SLOT]\n"
         "                    join and report the server-owned party and PC; with a\n"
@@ -149,6 +163,16 @@ static const char *nature_name(int nature)
     return names[nature];
 }
 
+static void print_chat_line(const char *tag, const platrevamp_event *ev)
+{
+    const char *who = ev->chat.sender[0] ? ev->chat.sender : "-";
+
+    if (tag && tag[0])
+        printf("%s: chat [%d] %s: %s\n", tag, ev->chat.type, who, ev->chat.text);
+    else
+        printf("chat [%d] %s: %s\n", ev->chat.type, who, ev->chat.text);
+}
+
 /* Report the party the server sent — the container the client holds, not a local
  * save. Species are engine ids; a 0 is one the id map has no verified engine
  * correspondence for, which is shown rather than hidden. */
@@ -193,6 +217,52 @@ static void print_party(const platrevamp_party *p)
     }
 }
 
+/* Report the bag the server sent — the stacks the client holds, not a local
+ * save. Engine ids are through the 4.1 map; a 0 is one the id map has no
+ * verified engine correspondence for, which is shown rather than hidden. */
+static void print_bag(const platrevamp_bag *b)
+{
+    if (!b || !b->valid) {
+        printf("bag: no snapshot received\n");
+        return;
+    }
+    printf("bag: %d of %d stack(s)%s%s%s\n", b->count, b->total,
+           b->untranslatable ? " (some items unmapped)" : "",
+           b->dropped ? " [stacks dropped for want of room]" : "",
+           b->malformed ? " [a packet failed to decode]" : "");
+    for (int i = 0; i < b->count; i++) {
+        const platrevamp_bag_stack *s = &b->stack[i];
+        printf("  stack %d: wire %d -> engine %d%s x%d\n", i,
+               s->item_id, s->engine_id,
+               s->engine_id ? "" : " (no engine id)", s->quantity);
+    }
+}
+
+static void print_shop(const platrevamp_shop *s)
+{
+    int i;
+
+    if (!s || !s->valid) {
+        printf("shop: no catalog received\n");
+        return;
+    }
+    if (!s->open) {
+        printf("shop: closed\n");
+        return;
+    }
+    printf("shop: %d of %d line(s)%s%s%s\n", s->count, s->total,
+           s->untranslatable ? " (some items unmapped)" : "",
+           s->dropped ? " [lines dropped for want of room]" : "",
+           s->malformed ? " [a packet failed to decode]" : "");
+    for (i = 0; i < s->count; i++) {
+        const platrevamp_shop_item *it = &s->item[i];
+        printf("  line %d: wire %d -> engine %d%s stock %d price %d\n", i,
+               it->item_id, it->engine_id,
+               it->engine_id ? "" : " (no engine id)",
+               it->stock, it->price);
+    }
+}
+
 /* Drive a client to a terminal outcome, narrating the event stream. Returns 0 on
  * success (session held for login, IN_GAME for join), 1 on any failure. */
 static int drive(const platrevamp_config *cfg)
@@ -216,6 +286,9 @@ static int drive(const platrevamp_config *cfg)
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
                 break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
             case PLATREVAMP_EV_CHARACTERS: {
                 printf("created \"%s\" (%s, %s): the account now has %d character(s)",
                        ev.character.name,
@@ -237,6 +310,9 @@ static int drive(const platrevamp_config *cfg)
                     printf("world state: region %d map %d at (%d,%d,%d), money %d, "
                            "gender %d\n", ws->region, ws->map_id, ws->x, ws->y,
                            ws->z, ws->money, ws->gender);
+                    printf("world state: character %s id %lld\n",
+                           ws->name[0] ? ws->name : "?",
+                           (long long)ws->character_id);
                     printf("world state: party %d (%d unmapped), bag %d stacks "
                            "(%d unmapped), %d flags, %d vars\n",
                            ws->party_count, ws->party_untranslatable,
@@ -247,6 +323,7 @@ static int drive(const platrevamp_config *cfg)
                                "grass will not start a battle)\n");
                 }
                 print_party(platrevamp_client_party(c));
+                print_bag(platrevamp_client_bag(c));
                 rc = 0;
                 goto done;
             }
@@ -489,20 +566,27 @@ static int cmd_create(int argc, char **argv)
  * exchanges LoadEntity both ways, so each reports the other spawning. Then it
  * walks one player a single tile from the tile the server spawned it on (the only
  * from-tile the server will accept until the world-state block seats a live one)
- * and confirms the other observes the step. That is "two clients see each other
- * walk", checked against the live server rather than reasoned about. */
+ * and confirms the other observes the step, then sends a chat line the other has
+ * to hear. That is the play path — two clients see each other walk and talk —
+ * checked against the live server rather than reasoned about. */
 
 /* Per-client observation state. */
 typedef struct {
     const char    *tag;         /* "A" / "B", for the log */
     platrevamp_client *c;
     int            joined;       /* reached IN_GAME */
+    int            ready;        /* past the login handshake (or failed it) */
     int            spawns_seen;  /* remote SPAWN events observed */
     int            steps_seen;   /* remote STEP events observed */
+    int            chats_seen;   /* the play-path chat line heard (type 0) */
     int            corrections_seen; /* self-correction (snap-back) events observed */
     int            have_map;     /* world-state map identity captured on JOINED */
     int            region, bank, map;
 } pair_side;
+
+/* A line no join-notice or welcome will collide with. A hears the echo, B the
+ * broadcast; the check is that B heard it. */
+static const char PAIR_CHAT[] = "play-path hello";
 
 /* The engine facings, tried in turn until the server accepts one (a blocked step
  * is snapped back silently, so an unwalkable direction simply yields no peer
@@ -518,6 +602,18 @@ static void pair_drain(pair_side *s)
         switch (ev.kind) {
         case PLATREVAMP_EV_STATUS:
             printf("%s: -> %s\n", s->tag, platrevamp_status_name(ev.status));
+            if (ev.status == PLATREVAMP_AUTHED
+                || ev.status == PLATREVAMP_REQUESTING_GAME
+                || ev.status == PLATREVAMP_JOINING_GAME
+                || ev.status == PLATREVAMP_IN_GAME
+                || ev.status == PLATREVAMP_FAILED)
+                s->ready = 1;
+            break;
+        case PLATREVAMP_EV_CHAT:
+            print_chat_line(s->tag, &ev);
+            if (ev.chat.type == MMO_CHAT_NORMAL
+                && strcmp(ev.chat.text, PAIR_CHAT) == 0)
+                s->chats_seen++;
             break;
         case PLATREVAMP_EV_JOINED: {
             int x = -1, z = -1;
@@ -580,34 +676,47 @@ static int pair_walk(pair_side *mover, int dir)
     return 0;
 }
 
-/* Drive two clients to IN_GAME, watch them see each other, then walk each once
- * and confirm the peer observes it. Returns 0 if both saw the other spawn and
- * each peer observed a step, 1 otherwise. */
+/* Drive two clients to IN_GAME, watch them see each other, walk each once
+ * and confirm the peer observes it, then send a chat line the other has to
+ * hear. Returns 0 if both saw the other spawn, each peer observed a step,
+ * and B heard A's line, 1 otherwise. */
 static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
 {
-    enum { PH_JOIN, PH_SETTLE, PH_WALK_A, PH_WALK_B, PH_DONE } ph = PH_JOIN;
-    pair_side a = { "A", platrevamp_client_new(), 0, 0, 0, 0, 0, 0, 0, 0 };
-    pair_side b = { "B", platrevamp_client_new(), 0, 0, 0, 0, 0, 0, 0, 0 };
+    enum { PH_JOIN, PH_SETTLE, PH_WALK_A, PH_WALK_B, PH_CHAT, PH_DONE } ph = PH_JOIN;
+    pair_side a = { "A", platrevamp_client_new(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    pair_side b = { "B", platrevamp_client_new(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     if (!a.c || !b.c) {
         fprintf(stderr, "error: out of memory\n");
         platrevamp_client_free(a.c);
         platrevamp_client_free(b.c);
         return 1;
     }
+    /* Two handshakes started in the same millisecond against one login
+     * process get INVALID_PASSWORD on one or both. Two OS processes at
+     * the same moment do not. Start B once A is through the login
+     * handshake (or has failed it). */
     platrevamp_client_start(a.c, ca);
-    platrevamp_client_start(b.c, cb);
+
+    int b_started = 0;
 
     int phase_frames = 0;   /* frames spent in the current phase */
     int dir_idx = 0;        /* which WALK_DIRS entry the mover is trying */
     const int SETTLE = 120;      /* let the spawn exchange arrive */
     const int WALK_WAIT = 120;   /* frames to wait for the peer to report a step */
+    const int CHAT_WAIT = 250;   /* frames to wait for B to hear A's line */
     const int JOIN_WAIT = 8000;  /* ~16s at the 2ms pacing below */
 
     for (int f = 0; f < MAX_FRAMES; f++) {
         platrevamp_client_pump(a.c);
-        platrevamp_client_pump(b.c);
+        if (b_started)
+            platrevamp_client_pump(b.c);
         pair_drain(&a);
-        pair_drain(&b);
+        if (b_started)
+            pair_drain(&b);
+        if (!b_started && a.ready) {
+            platrevamp_client_start(b.c, cb);
+            b_started = 1;
+        }
         phase_frames++;
 
         switch (ph) {
@@ -642,11 +751,23 @@ static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
             }
             break;
         case PH_WALK_B:
-            if (a.steps_seen > 0) { ph = PH_DONE; break; }
+            if (a.steps_seen > 0) { ph = PH_CHAT; phase_frames = 0; break; }
             if (phase_frames % WALK_WAIT == 0) {
-                if (dir_idx >= 4) { ph = PH_DONE; break; }
+                if (dir_idx >= 4) { ph = PH_CHAT; phase_frames = 0; break; }
                 pair_walk(&b, WALK_DIRS[dir_idx++]);
             }
+            break;
+        case PH_CHAT:
+            if (b.chats_seen > 0) { ph = PH_DONE; break; }
+            if (phase_frames == 1) {
+                printf("A: chat %s\n", PAIR_CHAT);
+                if (platrevamp_client_send_chat(a.c, PAIR_CHAT) != 0) {
+                    fprintf(stderr, "error: chat send failed (not in game?)\n");
+                    ph = PH_DONE;
+                    break;
+                }
+            }
+            if (phase_frames > CHAT_WAIT) { ph = PH_DONE; break; }
             break;
         case PH_DONE:
             goto report;
@@ -655,16 +776,19 @@ static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
     }
 
 report: {
-    printf("\nresult: A saw %d spawn(s)/%d step(s), B saw %d spawn(s)/%d step(s)\n",
-           a.spawns_seen, a.steps_seen, b.spawns_seen, b.steps_seen);
+    printf("\nresult: A saw %d spawn(s)/%d step(s), B saw %d spawn(s)/%d step(s)/%d chat(s)\n",
+           a.spawns_seen, a.steps_seen, b.spawns_seen, b.steps_seen, b.chats_seen);
     int same_map = a.have_map && b.have_map &&
                    a.region == b.region && a.bank == b.bank && a.map == b.map;
     int mutual_sight = a.spawns_seen > 0 && b.spawns_seen > 0;
     int mutual_walk = a.steps_seen > 0 && b.steps_seen > 0;
-    if (mutual_sight && mutual_walk)
-        printf("ok: two clients on one map saw each other spawn and walk\n");
+    int heard = b.chats_seen > 0;
+    if (mutual_sight && mutual_walk && heard)
+        printf("ok: two clients on one map saw each other spawn, walk and talk\n");
     else if (!same_map && a.have_map && b.have_map)
         printf("fail: different maps, so presence was never tested\n");
+    else if (mutual_sight && mutual_walk)
+        printf("partial: mutual sight and walk confirmed, chat not heard\n");
     else if (mutual_sight)
         printf("partial: mutual sight confirmed, walk not observed both ways\n");
     else if (same_map)
@@ -675,7 +799,7 @@ report: {
     platrevamp_client_disconnect(b.c);
     platrevamp_client_free(a.c);
     platrevamp_client_free(b.c);
-    return (mutual_sight && mutual_walk) ? 0 : 1;
+    return (mutual_sight && mutual_walk && heard) ? 0 : 1;
 }
 }
 
@@ -769,6 +893,9 @@ static int drive_warp(const platrevamp_config *cfg, int tx, int tz)
             switch (ev.kind) {
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
                 break;
             case PLATREVAMP_EV_JOINED:
                 if (platrevamp_client_self_tile(c, &px, &pz) == 0) {
@@ -917,6 +1044,9 @@ static int drive_map(const platrevamp_config *cfg)
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
                 break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
             case PLATREVAMP_EV_MAP: {
                 const char *wn = weather_name(ev.map.weather);
                 printf("map region %d bank %d map %d: %s, weather %d%s%s, "
@@ -1026,17 +1156,120 @@ static int cmd_map(int argc, char **argv)
  * — refusing the next encounter — until the client acknowledges the overworld.
  * Both ends are reported, so a session that gets in and cannot get out says so.
  *
+ * --action move / item / switch sends that intent instead of running. A move
+ * waits for the server's action prompt and then sends the lead's first move (or
+ * --move); an item sends as soon as the field opens. A switch waits for the
+ * action prompt or the forced-replacement flag. The server still decides the
+ * outcome, and the event stream is what this reports.
+ *
  * It does the whole thing twice on one session, because the second encounter is
  * what proves the first one was settled rather than merely left: a server that
  * still believes the player is fighting refuses to start another battle, and the
  * second round would time out where the first one succeeded. */
-static int drive_encounter(const platrevamp_config *cfg)
+static int send_encounter_intent(platrevamp_client *c, int action, s16 move_or_item,
+                                 s64 target, u8 extra)
+{
+    mmo_battle_select sel;
+    s16 id = move_or_item;
+
+    memset(&sel, 0, sizeof sel);
+    sel.action = action;
+    sel.target = target;
+    sel.extra = extra;
+    if (action == MMO_BATTLE_ACTION_MOVE && id == 0) {
+        const platrevamp_party *p = platrevamp_client_party(c);
+        if (p && p->valid && p->count > 0) {
+            for (int i = 0; i < 4; i++) {
+                if (p->mon[0].move_id[i]) {
+                    id = (s16)p->mon[0].move_id[i];
+                    break;
+                }
+            }
+        }
+        if (id == 0) {
+            fprintf(stderr, "error: the lead has no move to send\n");
+            return -1;
+        }
+        printf("sending move %d\n", (int)id);
+    } else if (action == MMO_BATTLE_ACTION_MOVE) {
+        printf("sending move %d\n", (int)id);
+    } else if (action == MMO_BATTLE_ACTION_ITEM) {
+        printf("sending item %d target %lld extra %u\n",
+               (int)id, (long long)target, (unsigned)extra);
+    } else if (action == MMO_BATTLE_ACTION_SWITCH) {
+        printf("sending switch to party index %d\n", (int)id);
+    } else {
+        printf("asking to run away\n");
+    }
+    sel.move_or_item = id;
+    if (platrevamp_client_battle_select(c, &sel) != 0) {
+        fprintf(stderr, "error: could not send the battle intent\n");
+        return -1;
+    }
+    return 0;
+}
+
+static void print_battle_anims(const platrevamp_client *c)
+{
+    const platrevamp_battle_anims *an = platrevamp_client_battle_anims(c);
+    int i;
+
+    for (i = 0; an && i < an->n; i++) {
+        const mmo_battle_anim *a = &an->cmd[i];
+        printf("  anim %s", mmo_battle_anim_name(a->command));
+        if (a->kind == MMO_ANIM_PRINT) {
+            const char *why = NULL;
+            const char *name = mmo_display_move_name((int)a->id, &why);
+
+            if (name)
+                printf(" %s", name);
+            else
+                printf(" id %u", a->id);
+        } else if (a->kind == MMO_ANIM_MOVE
+            || a->kind == MMO_ANIM_STATUS
+            || a->kind == MMO_ANIM_SHOW
+            || a->kind == MMO_ANIM_CATCH)
+            printf(" id %u", a->id);
+        if (a->kind == MMO_ANIM_HP || a->kind == MMO_ANIM_EXP)
+            printf(" hp %d", a->hp);
+        if (a->fallback && a->why)
+            printf(" (fallback: %s)", a->why);
+        printf("\n");
+    }
+}
+
+static void print_battle_field(const platrevamp_client *c)
+{
+    const platrevamp_battle_field *f = platrevamp_client_battle_field(c);
+    int i;
+
+    if (!f || !f->valid)
+        return;
+    if (f->caught)
+        printf("  caught species %d item %d entity %u\n",
+               f->caught_species, f->caught_item, f->caught_id);
+    if (f->switch_owed)
+        printf("  switch owed\n");
+    if (f->xp_gained)
+        printf("  xp +%d%s\n", f->xp_gained, f->leveled ? " (level up)" : "");
+    if (f->prize)
+        printf("  prize %d\n", f->prize);
+    for (i = 0; i < f->n_mons; i++) {
+        if (f->mon[i].faint == 1)
+            printf("  faint entity %u species %d\n",
+                   f->mon[i].entity_id, f->mon[i].species);
+    }
+}
+
+static int drive_encounter(const platrevamp_config *cfg, int action, s16 move_or_item,
+                           s64 target, u8 extra, int have_slot, s16 slot,
+                           int wild_dex, int wild_level)
 {
     platrevamp_client *c = platrevamp_client_new();
     if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
     setvbuf(stdout, NULL, _IOLBF, 0);
 
-    int rc = 1, asked = 0, since_join = 0, ran = 0, round = 1;
+    int rc = 1, asked = 0, since_join = 0, acted = 0, replaced = 0, round = 1;
     const int ROUNDS = 2;
     const int ASK_DELAY = 60;   /* let the arrival burst settle before asking */
 
@@ -1050,6 +1283,9 @@ static int drive_encounter(const platrevamp_config *cfg)
             switch (ev.kind) {
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
                 break;
             case PLATREVAMP_EV_JOINED: {
                 const platrevamp_world_state *ws = platrevamp_client_world_state(c);
@@ -1071,19 +1307,83 @@ static int drive_encounter(const platrevamp_config *cfg)
                 printf("encounter %d: the server started a %s battle (background %d)\n",
                        round, ev.encounter.wild ? "wild" : "trainer",
                        ev.encounter.background);
-                printf("asking to run away\n");
-                if (platrevamp_client_battle_run(c) != 0) {
-                    fprintf(stderr, "error: could not send the run-away intent\n");
-                    goto done;
+                /* A run / item goes up as soon as the field opens — that is how
+                 * the leave arm was measured. A move waits for the prompt; a
+                 * switch waits for the prompt or the forced-replacement flag. */
+                if (action == MMO_BATTLE_ACTION_RUN
+                    || action == MMO_BATTLE_ACTION_ITEM) {
+                    if (send_encounter_intent(c, action, move_or_item, target,
+                                              extra) != 0)
+                        goto done;
+                    acted = 1;
                 }
-                ran = 1;
+                break;
+            case PLATREVAMP_EV_BATTLE_EVENT:
+                printf("battle event 0x%02x", ev.battle.opcode);
+                if (ev.battle.entity_id)
+                    printf(" entity %u", ev.battle.entity_id);
+                if (ev.battle.move)
+                    printf(" move %d", ev.battle.move);
+                if (ev.battle.n_targets)
+                    printf(" targets %d", ev.battle.n_targets);
+                if (ev.battle.hp)
+                    printf(" hp %d", ev.battle.hp);
+                printf(" kind %d\n", ev.battle.kind);
+                if (ev.battle.opcode == MMO_GAME_OP_BATTLE_MOVE_EVENT
+                    || ev.battle.opcode == MMO_GAME_OP_BATTLE_SWITCH_IN
+                    || ev.battle.opcode == MMO_GAME_OP_BATTLE_SLOT_FLAG
+                    || ev.battle.opcode == MMO_GAME_OP_BATTLE_LIST_EVENT
+                    || ev.battle.opcode == MMO_GAME_OP_BATTLE_STAT_COUNTERS)
+                    print_battle_anims(c);
+                if (action == MMO_BATTLE_ACTION_MOVE &&
+                    ev.battle.opcode == MMO_GAME_OP_BATTLE_QUEUED_EVENT) {
+                    if (replaced) {
+                        if (send_encounter_intent(c, MMO_BATTLE_ACTION_RUN,
+                                                  0, 0, 0) != 0)
+                            goto done;
+                    } else if (send_encounter_intent(c, action, move_or_item,
+                                                     target, extra) != 0) {
+                        goto done;
+                    }
+                    acted = 1;
+                }
+                if (!acted && action == MMO_BATTLE_ACTION_SWITCH &&
+                    (ev.battle.opcode == MMO_GAME_OP_BATTLE_QUEUED_EVENT
+                     || ev.battle.opcode == MMO_GAME_OP_BATTLE_SLOT_FLAG)) {
+                    if (send_encounter_intent(c, action, move_or_item, target,
+                                              extra) != 0)
+                        goto done;
+                    acted = 1;
+                } else if (acted && action == MMO_BATTLE_ACTION_SWITCH &&
+                           ev.battle.opcode == MMO_GAME_OP_BATTLE_QUEUED_EVENT) {
+                    /* The switch spent the turn. Leave so the two-round
+                     * loop can settle the fight. */
+                    if (send_encounter_intent(c, MMO_BATTLE_ACTION_RUN,
+                                              0, 0, 0) != 0)
+                        goto done;
+                }
+                /* A move that faints the lead owes a replacement. --slot names it. */
+                if (acted && have_slot && !replaced &&
+                    action == MMO_BATTLE_ACTION_MOVE &&
+                    ev.battle.opcode == MMO_GAME_OP_BATTLE_SLOT_FLAG &&
+                    ev.battle.kind == 0) {
+                    if (send_encounter_intent(c, MMO_BATTLE_ACTION_SWITCH,
+                                              slot, 0, 0) != 0)
+                        goto done;
+                    replaced = 1;
+                }
+                break;
+            case PLATREVAMP_EV_PARTY:
+                printf("party now %d (of %d)\n", ev.party.count, ev.party.total);
                 break;
             case PLATREVAMP_EV_BATTLE_END:
+                print_battle_field(c);
                 printf("battle %d over: back in the overworld, acknowledged\n", round);
                 if (++round > ROUNDS) { rc = 0; goto done; }
                 /* Ask again on the same session: the server only answers if it
                  * settled the last battle on the acknowledgement above. */
-                ran = 0;
+                acted = 0;
+                replaced = 0;
                 asked = 0;
                 since_join = 1;
                 break;
@@ -1098,14 +1398,22 @@ static int drive_encounter(const platrevamp_config *cfg)
 
         if (since_join && !asked && ++since_join >= ASK_DELAY) {
             asked = 1;
-            printf("sending /testbattle\n");
-            platrevamp_client_send_chat(c, "/testbattle");
+            if (wild_dex > 0) {
+                char cmd[64];
+                snprintf(cmd, sizeof cmd, "/testbattle %d %d", wild_dex,
+                         wild_level > 0 ? wild_level : 3);
+                printf("sending %s\n", cmd);
+                platrevamp_client_send_chat(c, cmd);
+            } else {
+                printf("sending /testbattle\n");
+                platrevamp_client_send_chat(c, "/testbattle");
+            }
         }
 
         usleep(2000);
     }
     fprintf(stderr, "error: the %s did not arrive before the frame budget ran out\n",
-            ran ? "end of the battle" : "encounter");
+            acted ? "end of the battle" : "encounter");
 
 done:
     platrevamp_client_disconnect(c);
@@ -1123,7 +1431,62 @@ static int cmd_encounter(int argc, char **argv)
     cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
-    return drive_encounter(&cfg);
+
+    int action = MMO_BATTLE_ACTION_RUN;
+    s16 move_or_item = 0;
+    s16 slot = 0;
+    s64 target = 0;
+    u8 extra = 0;
+    int have_item = 0, have_slot = 0;
+    int wild_dex = 0, wild_level = 0;
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--action") == 0 && has_next) {
+            const char *a = argv[++i];
+            if (strcmp(a, "run") == 0)
+                action = MMO_BATTLE_ACTION_RUN;
+            else if (strcmp(a, "move") == 0)
+                action = MMO_BATTLE_ACTION_MOVE;
+            else if (strcmp(a, "item") == 0)
+                action = MMO_BATTLE_ACTION_ITEM;
+            else if (strcmp(a, "switch") == 0)
+                action = MMO_BATTLE_ACTION_SWITCH;
+            else {
+                fprintf(stderr, "error: --action is run, move, item or switch\n");
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--move") == 0 && has_next) {
+            move_or_item = (s16)atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--item") == 0 && has_next) {
+            move_or_item = (s16)atoi(argv[++i]);
+            have_item = 1;
+        } else if (strcmp(argv[i], "--slot") == 0 && has_next) {
+            slot = (s16)atoi(argv[++i]);
+            if (action == MMO_BATTLE_ACTION_SWITCH)
+                move_or_item = slot;
+            have_slot = 1;
+        } else if (strcmp(argv[i], "--target") == 0 && has_next) {
+            target = (s64)strtoll(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--wild") == 0 && has_next) {
+            wild_dex = atoi(argv[++i]);
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+                wild_level = atoi(argv[++i]);
+        }
+    }
+    if (action == MMO_BATTLE_ACTION_ITEM) {
+        if (!have_item) {
+            fprintf(stderr, "error: --action item needs --item ID\n");
+            return 1;
+        }
+        extra = 0xFF; /* every captured item throw and potion */
+    } else if (action == MMO_BATTLE_ACTION_SWITCH && !have_slot) {
+        fprintf(stderr, "error: --action switch needs --slot N\n");
+        return 1;
+    }
+    if (action == MMO_BATTLE_ACTION_SWITCH)
+        move_or_item = slot;
+    return drive_encounter(&cfg, action, move_or_item, target, extra,
+                           have_slot, slot, wild_dex, wild_level);
 }
 
 /* Join and report the server-owned progression store the world-state block seats
@@ -1148,6 +1511,9 @@ static int drive_flags(const platrevamp_config *cfg)
             switch (ev.kind) {
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
                 break;
             case PLATREVAMP_EV_JOINED: {
                 const platrevamp_story_store *s = platrevamp_client_story_store(c);
@@ -1252,6 +1618,9 @@ static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
                 break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
             case PLATREVAMP_EV_JOINED:
                 joined = 1;
                 print_containers(c, "on join");
@@ -1338,6 +1707,175 @@ static int cmd_storage(int argc, char **argv)
     return drive_storage(&cfg, deposit, withdraw);
 }
 
+/* Join as a developer, open a mart via /shop, and optionally buy or sell. */
+static int drive_shop(const platrevamp_config *cfg, int buy_id, int buy_qty,
+                      int sell_id, int sell_qty)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int sent = 0;
+    int saw_shop = 0;
+    int saw_bag = 0;
+    int saw_money = 0;
+    int want_trade = (buy_id >= 0) || (sell_id >= 0);
+    const platrevamp_world_state *ws;
+    const platrevamp_bag *bag;
+    int i;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                ws = platrevamp_client_world_state(c);
+                if (ws)
+                    printf("money %d\n", ws->money);
+                print_bag(platrevamp_client_bag(c));
+                printf("opening shop\n");
+                if (platrevamp_client_send_chat(c, "/shop") != 0) {
+                    fprintf(stderr, "error: could not send /shop\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_SHOP:
+                saw_shop = 1;
+                print_shop(platrevamp_client_shop(c));
+                if (!want_trade) {
+                    rc = ev.shop.open ? 0 : 1;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_BAG:
+                if (sent) {
+                    saw_bag = 1;
+                    print_bag(platrevamp_client_bag(c));
+                }
+                break;
+            case PLATREVAMP_EV_MONEY:
+                if (sent) {
+                    saw_money = 1;
+                    printf("money now %d\n", ev.money.money);
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+
+        if (asked && saw_shop && want_trade && !sent) {
+            if (buy_id >= 0) {
+                printf("buying wire %d x%d\n", buy_id, buy_qty);
+                if (platrevamp_client_shop_buy(c, (s16)buy_id, (s16)buy_qty) != 0) {
+                    fprintf(stderr, "error: the client refused that buy\n");
+                    goto done;
+                }
+            } else {
+                s64 entity = 0;
+                bag = platrevamp_client_bag(c);
+                for (i = 0; bag && i < bag->count; i++) {
+                    if (bag->stack[i].item_id == (u16)sell_id) {
+                        entity = bag->stack[i].object_id;
+                        break;
+                    }
+                }
+                if (!entity) {
+                    fprintf(stderr, "error: bag has no stack of wire %d\n",
+                            sell_id);
+                    goto done;
+                }
+                printf("selling wire %d x%d (stack %lld)\n", sell_id, sell_qty,
+                       (long long)entity);
+                if (platrevamp_client_shop_sell(c, entity, (s16)sell_qty) != 0) {
+                    fprintf(stderr, "error: the client refused that sell\n");
+                    goto done;
+                }
+            }
+            sent = 1;
+        }
+
+        if (sent && saw_bag && saw_money) {
+            rc = 0;
+            goto done;
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+    else if (!saw_shop)
+        fprintf(stderr, "error: the server never opened a shop\n");
+    else
+        fprintf(stderr, "error: the server never settled the trade\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_shop(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+
+    int buy_id = -1, buy_qty = 0;
+    int sell_id = -1, sell_qty = 0;
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--buy") == 0 && has_next) {
+            buy_id = atoi(argv[++i]);
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+                buy_qty = atoi(argv[++i]);
+            else
+                buy_qty = 1;
+        } else if (strcmp(argv[i], "--sell") == 0 && has_next) {
+            sell_id = atoi(argv[++i]);
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+                sell_qty = atoi(argv[++i]);
+            else
+                sell_qty = 1;
+        }
+    }
+    if (buy_id >= 0 && sell_id >= 0) {
+        fprintf(stderr, "error: --buy and --sell are one trade each\n");
+        return 1;
+    }
+    if (buy_id >= 0 && buy_qty <= 0) {
+        fprintf(stderr, "error: --buy needs a positive quantity\n");
+        return 1;
+    }
+    if (sell_id >= 0 && sell_qty <= 0) {
+        fprintf(stderr, "error: --sell needs a positive quantity\n");
+        return 1;
+    }
+    return drive_shop(&cfg, buy_id, buy_qty, sell_id, sell_qty);
+}
+
 /* --- movelearn: answer the server's move offer ------------------------------
  *
  * A monster that levels past a move it can learn with four moves already gets an
@@ -1347,9 +1885,9 @@ static int cmd_storage(int argc, char **argv)
  * default, or dropping the slot `--slot` names. Nothing is applied here: the
  * party the server sends back afterwards is what the client then holds.
  *
- * The offer itself is a battle reward, so provoking one needs a battle won,
- * which is battle input the client does not send yet. Point this at a session
- * that is about to receive one. */
+ * The offer itself is a battle reward, so provoking one needs a battle won —
+ * `encounter --action move` is how a fight is won from here. Point this at a
+ * session that is about to receive one. */
 static void print_movesets(const platrevamp_client *c, const char *when)
 {
     const platrevamp_party *p = platrevamp_client_party(c);
@@ -1380,6 +1918,9 @@ static int drive_move_learn(const platrevamp_config *cfg, int slot)
             switch (ev.kind) {
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
                 break;
             case PLATREVAMP_EV_JOINED:
                 print_movesets(c, "on join");
@@ -1564,6 +2105,9 @@ static int drive_breed(const platrevamp_config *cfg, s64 own, s64 partner,
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
                 break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
             case PLATREVAMP_EV_JOINED:
                 print_incubators(c);
                 print_eggs(c);
@@ -1677,6 +2221,9 @@ static int drive_evolve(const platrevamp_config *cfg, int accept)
             switch (ev.kind) {
             case PLATREVAMP_EV_STATUS:
                 printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
                 break;
             case PLATREVAMP_EV_JOINED:
                 print_party_species(c, "on join");
@@ -1793,8 +2340,12 @@ static const char *ev_kind_name(platrevamp_event_kind k)
     case PLATREVAMP_EV_MAP:            return "map";
     case PLATREVAMP_EV_WEATHER:        return "weather";
     case PLATREVAMP_EV_ENCOUNTER:      return "encounter";
+    case PLATREVAMP_EV_BATTLE_EVENT:   return "battle_event";
     case PLATREVAMP_EV_BATTLE_END:     return "battle_end";
     case PLATREVAMP_EV_STORAGE:        return "storage";
+    case PLATREVAMP_EV_BAG:            return "bag";
+    case PLATREVAMP_EV_MONEY:          return "money";
+    case PLATREVAMP_EV_SHOP:           return "shop";
     case PLATREVAMP_EV_STORY_FLAG:     return "story_flag";
     case PLATREVAMP_EV_PARTY:          return "party";
     case PLATREVAMP_EV_MOVE_LEARN:     return "move_learn";
@@ -1803,6 +2354,7 @@ static const char *ev_kind_name(platrevamp_event_kind k)
     case PLATREVAMP_EV_EGG_HATCH:      return "egg_hatch";
     case PLATREVAMP_EV_EVOLUTION:      return "evolution";
     case PLATREVAMP_EV_CHARACTERS:     return "characters";
+    case PLATREVAMP_EV_CHAT:           return "chat";
     }
     return "?";
 }
@@ -1846,6 +2398,10 @@ static void script_drain(script_run *st)
         case PLATREVAMP_EV_CHARACTERS:
             printf("   created \"%s\" (%d character(s))\n",
                    ev.character.name, ev.character.count);
+            break;
+        case PLATREVAMP_EV_CHAT:
+            printf("   ");
+            print_chat_line(NULL, &ev);
             break;
         case PLATREVAMP_EV_FAILED:
             st->terminal = 1;
@@ -1895,6 +2451,10 @@ static void script_drain(script_run *st)
             printf("   encounter: %s battle (background %d)\n",
                    ev.encounter.wild ? "wild" : "trainer", ev.encounter.background);
             break;
+        case PLATREVAMP_EV_BATTLE_EVENT:
+            printf("   battle event 0x%02x kind %d\n",
+                   ev.battle.opcode, ev.battle.kind);
+            break;
         case PLATREVAMP_EV_STORY_FLAG:
             printf("   story flag 0x%04x %s\n", ev.story.flag_id,
                    ev.story.enabled ? "set" : "cleared");
@@ -1902,6 +2462,18 @@ static void script_drain(script_run *st)
         case PLATREVAMP_EV_PARTY:
             printf("   party now %d of %d member(s)\n", ev.party.count,
                    ev.party.total);
+            break;
+        case PLATREVAMP_EV_BAG:
+            printf("   bag now %d of %d stack(s)\n", ev.bag.count,
+                   ev.bag.total);
+            break;
+        case PLATREVAMP_EV_MONEY:
+            printf("   money now %d\n", ev.money.money);
+            break;
+        case PLATREVAMP_EV_SHOP:
+            printf("   shop %s (%d of %d line(s))\n",
+                   ev.shop.open ? "open" : "closed",
+                   ev.shop.count, ev.shop.total);
             break;
         }
     }
@@ -2537,6 +3109,8 @@ int main(int argc, char **argv)
         return cmd_encounter(argc - 2, argv + 2);
     if (strcmp(argv[1], "flags") == 0)
         return cmd_flags(argc - 2, argv + 2);
+    if (strcmp(argv[1], "shop") == 0)
+        return cmd_shop(argc - 2, argv + 2);
     if (strcmp(argv[1], "storage") == 0)
         return cmd_storage(argc - 2, argv + 2);
     if (strcmp(argv[1], "movelearn") == 0)

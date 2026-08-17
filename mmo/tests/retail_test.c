@@ -221,6 +221,114 @@ static void test_local_player_state(void)
     }
 }
 
+/* --- cash delta: LocalCharacterDelta (0x0C) ------------------------------ */
+
+static void test_local_character_delta(void)
+{
+    printf("LocalCharacterDelta (0x0C) from a capture the retail client accepted:\n");
+
+    u8 b[32];
+    size_t n = load(GAME_FX "game/s2c/0c/money_32763.bin", b, sizeof b);
+    CHECK(n == 6, "the money-only body is 6 bytes");
+    mmo_local_character_delta d;
+    CHECK(n && mmo_game_read_local_character_delta(b, n, &d) == 0,
+          "the client decodes a retail LocalCharacterDelta");
+    CHECK(d.has_money && d.money == 1900,
+          "mask bit 0x1 reads as cash 1900");
+}
+
+/* --- the battle-event stream -------------------------------------------- */
+
+/* The first wild fight in the 31914 playthrough, from the 0x30 that opens it
+ * to the 0x31 that closes it. The bodies are what our server sent and the
+ * retail client accepted; the walk is that client's own readers (f/L80, f/Y9,
+ * f/qx0, f/Ln1, f/CO1). Entity ids match the presence pair below. */
+
+static const u32 RETAIL_SELF_MON  = (u32)0x200129EF0F0AC000LL;
+static const u32 RETAIL_WILD_MON  = (u32)0x20012A25E80BC000LL;
+
+static void test_battle_event_stream(void)
+{
+    printf("the battle-event stream from the retail client's own fight:\n");
+
+    u8 b[128];
+    size_t n;
+
+    n = load(GAME_FX "game/s2c/32/action_prompt_31914.bin", b, sizeof b);
+    mmo_battle_queued q;
+    CHECK(n == 1 && mmo_game_read_battle_queued(b, n, &q) == 0,
+          "the action prompt is one packed byte");
+    CHECK(q.value == 0 && q.flag == 1, "the high bit is the prompt flag");
+
+    n = load(GAME_FX "game/s2c/33/stat_change_growl_31914.bin", b, sizeof b);
+    mmo_battle_move_event mv;
+    CHECK(n == 29 && mmo_game_read_battle_move_event(b, n, &mv) == 0,
+          "a Growl walks as a move event");
+    CHECK(mv.source_entity == RETAIL_WILD_MON && mv.source_move == 45,
+          "the wild side used Growl");
+    CHECK(mv.n_targets == 1 && mv.target[0].n_subs == 1
+              && mv.target[0].sub[0].type == MMO_BATTLE_SUB_STAT
+              && mv.target[0].sub[0].stat == 1
+              && mv.target[0].sub[0].stages == -1,
+          "its only sub-event is attack down one");
+
+    n = load(GAME_FX "game/s2c/33/hp_update_tackle_31914.bin", b, sizeof b);
+    CHECK(n == 27 && mmo_game_read_battle_move_event(b, n, &mv) == 0,
+          "a Tackle walks as a move event");
+    CHECK(mv.source_entity == RETAIL_SELF_MON && mv.source_move == 33,
+          "the player's side used Tackle");
+    CHECK(mv.n_targets == 1 && mv.target[0].outcome == 0x0200
+              && mv.target[0].n_subs == 1
+              && mv.target[0].sub[0].type == MMO_BATTLE_SUB_HP
+              && mv.target[0].sub[0].hp == 16,
+          "its outcome word is a hit and the resulting hp is 16");
+
+    n = load(GAME_FX "game/s2c/33/growl_no_target_31914.bin", b, sizeof b);
+    CHECK(n == 12 && mmo_game_read_battle_move_event(b, n, &mv) == 0,
+          "a Growl with no targets still walks");
+    CHECK(mv.source_move == 45 && mv.n_targets == 0,
+          "the target list can be empty");
+
+    n = load(GAME_FX "game/s2c/16/experience_31914.bin", b, sizeof b);
+    mmo_battle_entity_delta d;
+    CHECK(n == 17 && mmo_game_read_battle_entity_delta(b, n, &d) == 0,
+          "an experience delta walks");
+    CHECK(d.entity_id == RETAIL_SELF_MON && (d.mask & MMO_BATTLE_DELTA_EXPERIENCE)
+              && d.xp_level == 6 && d.xp == 181 && d.hp == -1,
+          "it carries only the level and the running total");
+
+    n = load(GAME_FX "game/s2c/16/level_up_31914.bin", b, sizeof b);
+    CHECK(n == 38 && mmo_game_read_battle_entity_delta(b, n, &d) == 0,
+          "a level-up delta walks");
+    CHECK((d.mask & MMO_BATTLE_DELTA_STATS) && (d.mask & MMO_BATTLE_DELTA_HP)
+              && (d.mask & MMO_BATTLE_DELTA_EVS)
+              && d.hp == 13 && d.stats[0] == 22 && d.have_stats && d.have_evs,
+          "it carries stats, hp and EVs but no experience");
+
+    n = load(GAME_FX "game/s2c/79/xp_reward_31914.bin", b, sizeof b);
+    mmo_battle_stat_counters sc;
+    CHECK(n == 13 && mmo_game_read_battle_stat_counters(b, n, &sc) == 0,
+          "the reward counters walk");
+    CHECK(sc.entity_id == RETAIL_SELF_MON && sc.base == 46 && !sc.have[0],
+          "the base counter is the XP gained and no extra group is set");
+
+    n = load(GAME_FX "game/s2c/31/battle_end_31914.bin", b, sizeof b);
+    mmo_battle_bulk_state bs;
+    CHECK(n == 15 && mmo_game_read_battle_bulk_state(b, n, &bs) == 0,
+          "the closing bulk state walks");
+    CHECK(bs.phase == 0 && bs.prize == 0 && bs.flag == 2,
+          "phase 0 and flag 2 is a resolved fight");
+
+    /* source + move + kind + one target + one sub of type 99, no body. */
+    u8 bad[25] = { 0 };
+    bad[10] = 1;                          /* kind */
+    bad[11] = 1;                          /* one target */
+    bad[22] = 1;                          /* one sub */
+    bad[23] = 99;                         /* unknown type */
+    CHECK(mmo_game_read_battle_move_event(bad, sizeof bad, &mv) == -1,
+          "an unknown sub-event type is refused");
+}
+
 /* --- the battle door: BattleFieldState (0x30) ---------------------------- */
 
 static void test_battle_field_state(void)
@@ -298,11 +406,66 @@ static void test_client_to_server(void)
           "BattleActionSelect's run matches the retail body byte for byte");
     mmo_wbuf_free(&w);
 
+    /* MOVE: 31914's playthrough sent Tackle (id 33) nineteen times, always
+     * slot 0 and extra 0. ITEM: the ball throw and the potion-on-monster from
+     * the same client's item-use / top-up taps. SWITCH has no 31914 body in
+     * those taps; the committed switch.bin is the writer's SWITCH tail
+     * (short party index) and is pinned in game_test.c as spec. */
+    n = load(GAME_FX "game/c2s/32/move_tackle_31914.bin", want, sizeof want);
+    {
+        mmo_battle_select sel;
+        memset(&sel, 0, sizeof sel);
+        sel.action = MMO_BATTLE_ACTION_MOVE;
+        sel.move_or_item = 33;
+        mmo_wbuf_init(&w);
+        CHECK(mmo_game_write_battle_select(&w, &sel) == 0 &&
+                  n == 5 && w.len == n && memcmp(w.data, want, n) == 0,
+              "BattleActionSelect's move matches the retail Tackle body");
+        mmo_wbuf_free(&w);
+    }
+    n = load(GAME_FX "game/c2s/32/item_throw.bin", want, sizeof want);
+    {
+        mmo_battle_select sel;
+        memset(&sel, 0, sizeof sel);
+        sel.action = MMO_BATTLE_ACTION_ITEM;
+        sel.move_or_item = 5004;
+        sel.target = 0;
+        sel.extra = 0xFF;
+        mmo_wbuf_init(&w);
+        CHECK(mmo_game_write_battle_select(&w, &sel) == 0 &&
+                  n == 13 && w.len == n && memcmp(w.data, want, n) == 0,
+              "BattleActionSelect's item matches the retail ball-throw body");
+        mmo_wbuf_free(&w);
+    }
+    n = load(GAME_FX "game/c2s/32/item_potion_31914.bin", want, sizeof want);
+    {
+        mmo_battle_select sel;
+        memset(&sel, 0, sizeof sel);
+        sel.action = MMO_BATTLE_ACTION_ITEM;
+        sel.move_or_item = 5017;
+        sel.target = 0x200129EF0F0AC000LL;
+        sel.extra = 0xFF;
+        mmo_wbuf_init(&w);
+        CHECK(mmo_game_write_battle_select(&w, &sel) == 0 &&
+                  n == 13 && w.len == n && memcmp(w.data, want, n) == 0,
+              "BattleActionSelect's item matches the retail potion body");
+        mmo_wbuf_free(&w);
+    }
+
     n = load(GAME_FX "game/c2s/08/chat_31914.bin", want, sizeof want);
     mmo_wbuf_init(&w);
     mmo_game_write_chat(&w, "hi guys");
     CHECK(n == 17 && w.len == n && memcmp(w.data, want, n) == 0,
           "ChatMessageSend matches the retail body byte for byte");
+    mmo_wbuf_free(&w);
+
+    /* Buy: three Poké Balls. The body is what f/Z02.d02 writes (item, qty,
+     * type 0) and what the committed buy_poke_balls fixture holds. */
+    n = load(GAME_FX "game/c2s/23/buy_poke_balls.bin", want, sizeof want);
+    mmo_wbuf_init(&w);
+    mmo_game_write_shop_buy(&w, 5004, 3);
+    CHECK(n == 5 && w.len == n && memcmp(w.data, want, n) == 0,
+          "a buy matches the committed ExchangeItemRequest body");
     mmo_wbuf_free(&w);
 
     /* SelectCharacter: retail sends a real characterIdHash, the client sends 0.
@@ -488,7 +651,9 @@ int retail_tests_run(void)
     test_load_map();
     test_story();
     test_local_player_state();
+    test_local_character_delta();
     test_battle_field_state();
+    test_battle_event_stream();
     test_entity_presence();
     test_client_to_server();
     test_characters_list();

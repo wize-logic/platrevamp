@@ -91,8 +91,11 @@ nothing more — because that is the only shape whose failure is loud (above).
 
 | file | the call | what it moves |
 |---|---|---|
-| `src/main.c` | `platrevamp_mod_frame()` | the per-frame client pump, beside the engine's own comms update |
-| `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()` | who decides a wild encounter |
+| `src/main.c` | `platrevamp_mod_frame()`, `platrevamp_boot_kind()` | the per-frame client pump, and which application a session boot enqueues |
+| `src/applications/title_screen.c` | `platrevamp_title_name()`, `_hold()`, `_present()`, `_leave()`, `_exit()` | the name on the title, that Continue / New Game is not the play path, and that a joined session leaves the title for the server's map |
+| `src/player_move.c` | `platrevamp_player_set_movement()` | a committed tile step or turn goes up; the pad does not |
+| `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()`, `platrevamp_local_field_scripts_enabled()`, `platrevamp_allow_local_warp()` | who decides a wild encounter, a trainer lock, and a local warp |
+| `src/script_manager.c` | `platrevamp_allow_local_script()`, `platrevamp_allow_on_frame_script()` | who starts a FieldTask cutscene |
 | `src/field_map_change.c` | `platrevamp_map_object_capacity()` | how many people one map may hold |
 | `src/overlay005/fieldmap.c` | `platrevamp_texture_slot_capacity()`, `platrevamp_overworld_anim_capacity()`, `platrevamp_heap_size()` | how many appearances, how many animating objects, and how big the field's own heap is |
 | `src/field_system.c` | `platrevamp_heap_size()`, `platrevamp_field_heap_destroyed()` | the other two field heaps, and the moment their heap ceases |
@@ -101,11 +104,12 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/resource_collection.c` | `platrevamp_texture_pool_full()` | a trap where the texture allocator's NULL was written through |
 | `src/error_handling.c` | `platrevamp_engine_assert_failed()` | the engine's own assertions, which this port was discarding |
 | `src/heap.c` | `platrevamp_engine_heap_full()` | the same silence one level down, in `AllocFail` |
-| `src/trainer_info.c` | `platrevamp_trainer_name_set()`, `..._set_from_string()`, `..._copied()`, `..._new_string()` | how wide a trainer name may be, and a copy into an 8-slot field that had no bound |
+| `src/trainer_info.c` | `platrevamp_trainer_name_set()`, `..._set_from_string()`, `..._copied()`, `..._new_string()`, `platrevamp_trainer_money_may_write()` | how wide a trainer name may be, a copy into an 8-slot field that had no bound, and whether a live session owns the cash |
 | `src/font_manager.c` | `platrevamp_glyph_index()` | which glyph stands in for a code point the ROM font cannot draw, and whether anyone is told |
 | `src/font.c` | `Font_HasManager()` | whether a font can be drawn from at all, for a caller that is not part of a screen |
 | `src/game_options.c` | `platrevamp_button_mode()` | which of the three pad-level button modes is in force, and that the save no longer decides it |
-| `src/battle/battle_controller.c` | `platrevamp_battle_emit()` | who supplies the message the battle scene draws from |
+| `src/battle/battle_controller.c` | `platrevamp_battle_emit()`, `BattleController_SendMessage()` | who supplies the message the battle scene draws from, and the pump's way into the same funnel |
+| `src/battle/battle_controller_player.c` | `platrevamp_battle_compute()` | whether the local arithmetic runs at all |
 | `src/battle/battle_io_command.c` | `platrevamp_battle_present()` | what the scene actually executed, as it executes it |
 
 `src/resource_collection.c`, `src/error_handling.c` and `src/heap.c` are worth
@@ -128,16 +132,20 @@ off a wire. `FontManager_TryLoadGlyph` is the other half: it substituted '?' in
 silence for anything past the font's 509 glyphs, and underflowed to glyph index
 0xFFFF for charcode 0. `mmo/tests/name_test.sh` is the check for both.
 
-The two battle ones are the pair that owns a seam rather than a value. A
-single-player fight already puts a typed message between the half that computes
-and the half that draws, and `SendMessage` is the one funnel every one of them
-crosses; the hook there may hand the scene a message from somewhere else
-entirely, and the one in `BattleSystem_ExecuteBattlerCommand` says what the
-scene did with it. The emit hook is the only patch in this tree that can change
-what the engine is handed rather than only observe it, which is the point of it:
+The three battle ones are the pair that owns a seam rather than a value, and
+the cut that stops the other half. A single-player fight already puts a typed
+message between the half that computes and the half that draws, and
+`SendMessage` is the one funnel every one of them crosses; the hook there may
+hand the scene a message from somewhere else entirely, and the one in
+`BattleSystem_ExecuteBattlerCommand` says what the scene did with it. The
+compute hook sits at the top of `BattleContext_Main` and can skip the
+arithmetic for the frame; the next message then goes through
+`BattleController_SendMessage`, which is that same funnel, so the ring and the
+presenter's clear stay the engine's. The emit hook is the only patch in this
+tree that can change what the engine is handed rather than only observe it.
 `mods/platrevamp/src/platrevamp_battle.c` records the crossing and can supply it, and
-neither happens in a build nobody asked to measure. `mmo/tests/battle_seam_test.sh`
-is the check.
+none of that happens in a build nobody asked to measure.
+`mmo/tests/battle_seam_test.sh` is the check.
 
 `src/map_object.c` is the odd one out in that it moves no policy: it gives a
 remote player's `PlayerAvatar` an owner. The avatar is a separate 192-byte

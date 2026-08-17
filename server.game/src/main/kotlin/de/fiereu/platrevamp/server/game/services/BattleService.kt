@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.moves.MoveRegistry
+import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.SocialListEntryAddPacket
@@ -484,6 +485,12 @@ constructor(
     val paid = prize > 0 && characterStore.addMoney(battle.charId, prize)
     if (prize > 0 && !paid) {
       log.error { "Could not pay char=${battle.charId} the $prize prize" }
+    }
+    if (paid) {
+      val after = characterStore.getCharacter(battle.charId)?.info?.money
+      if (after != null) {
+        battle.session.send(LocalCharacterDeltaPacket(money = after))
+      }
     }
     endBattle(battle, BattleResult.VICTORY, battle.activeMon().entityId, if (paid) prize else 0)
   }

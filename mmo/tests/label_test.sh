@@ -29,6 +29,12 @@
 #      accents must draw with no substituted glyph at all — PLATREVAMP_FONT=fatal
 #      stops the run on the first one, which is what makes that checkable.
 #
+#   4. AN EMPTY NAME STILL DRAWS. A spawn with no name is still a person; the
+#      plate shows "?" rather than vanishing.
+#
+#   5. A CATALOG BODY STILL CARRIES THE PLATE. A hiker (gfx 20) is not the
+#      trainer model the projection was measured on; the name still lands.
+#
 # SKIPs when there is no fused build or no ROM to boot, which is every machine
 # that has not run `make fused`.
 #
@@ -217,6 +223,44 @@ else
         ok "an accented name draws over a player with no substituted glyph"
     else
         bad "an accented name draws over a player with no substituted glyph (${subs:-?} substituted, ${wdrawn:-0} labels)"
+    fi
+fi
+
+# --- 4. an empty name still draws, as a visible "?" --------------------------
+
+rc=0
+boot empty PLATREVAMP_FAKE_ENTITY=1 PLATREVAMP_FAKE_NAME= \
+    PLATREVAMP_LABEL_REPORT=1 > "$tmp/empty.log" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+    bad "an empty name still draws (exit $rc)"
+    tail -3 "$tmp/empty.log"
+else
+    edrawn=$(grep 'platrevamp: labels ' "$tmp/empty.log" | tail -1 \
+             | sed 's/platrevamp: labels \([0-9]*\) drawn.*/\1/')
+    if [ "${edrawn:-0}" -gt 0 ] && grep -q 'label slot 0 "?"' "$tmp/empty.log"; then
+        ok "an empty name draws as a visible ?"
+    else
+        bad "an empty name draws as a visible ? (drawn ${edrawn:-none})"
+    fi
+fi
+
+# --- 5. the name sits on a catalog body, not only the trainer model ---------
+
+rc=0
+boot body PLATREVAMP_FAKE_ENTITY=1 PLATREVAMP_FAKE_NAME=Wanderer PLATREVAMP_FAKE_GFX=20 \
+    PLATREVAMP_LABEL_REPORT=1 > "$tmp/body.log" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+    bad "a catalog body still carries a nameplate (exit $rc)"
+    tail -3 "$tmp/body.log"
+else
+    bdrawn=$(grep 'platrevamp: labels ' "$tmp/body.log" | tail -1 \
+             | sed 's/platrevamp: labels \([0-9]*\) drawn.*/\1/')
+    if [ "${bdrawn:-0}" -gt 0 ] \
+       && grep -q 'appearance slot 0 gfx .* -> 20' "$tmp/body.log" \
+       && grep -q 'label slot 0 "Wanderer"' "$tmp/body.log"; then
+        ok "a hiker body still has Wanderer over its head"
+    else
+        bad "a hiker body still has Wanderer over its head (drawn ${bdrawn:-none})"
     fi
 fi
 

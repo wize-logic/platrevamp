@@ -1,0 +1,97 @@
+--- a/src/applications/title_screen.c
++++ b/src/applications/title_screen.c
+@@ -212,6 +212,11 @@
+ extern const ApplicationManagerTemplate Unk_020F8A48;
+ extern const ApplicationManagerTemplate Unk_020F8AB4;
+ extern const ApplicationManagerTemplate gOpeningCutsceneAppTemplate;
++void platrevamp_title_name(void *string); /* mods/platrevamp/src/platrevamp_boot.c */
++int platrevamp_title_hold(void);
++int platrevamp_title_present(void);
++int platrevamp_title_leave(void);
++int platrevamp_title_exit(int nextApp, void *saveData);
+ 
+ static BOOL TitleScreen_Init(ApplicationManager *appMan, int *state);
+ static BOOL TitleScreen_Main(ApplicationManager *appMan, int *state);
+@@ -381,6 +386,15 @@
+         appData->titleScreenTimer++;
+ 
++        if (platrevamp_title_leave()) {
++            StartScreenFade(FADE_BOTH_SCREENS, FADE_TYPE_BRIGHTNESS_OUT, FADE_TYPE_BRIGHTNESS_OUT, COLOR_BLACK, 6, 1, appData->heapID);
++            *state = TITLE_SCREEN_APP_STATE_CLEANUP;
++            break;
++        }
++
+         if (JOY_NEW_ONLY(PAD_BUTTON_A) || JOY_NEW_ONLY(PAD_BUTTON_START)) {
++            if (platrevamp_title_hold()) {
++                break;
++            }
+             appData->nextApp = NEXT_APP_START_MENU;
+             Sound_FadeOutBGM(0, 60);
+             Sound_PlayPokemonCry(SPECIES_GIRATINA, 1);
+@@ -390,6 +408,9 @@
+         }
+ 
+         if (JOY_HELD_ONLY(PAD_BUTTON_B | PAD_KEY_UP | PAD_BUTTON_SELECT)) {
++            if (platrevamp_title_hold()) {
++                break;
++            }
+             appData->nextApp = NEXT_APP_CLEAR_SAVE_FILE;
+             StartScreenFade(FADE_BOTH_SCREENS, FADE_TYPE_BRIGHTNESS_OUT, FADE_TYPE_BRIGHTNESS_OUT, COLOR_BLACK, 6, 1, appData->heapID);
+             *state = TITLE_SCREEN_APP_STATE_CLEANUP;
+@@ -397,6 +418,9 @@
+         }
+ 
+         if (appData->titleScreenTimer > TITLE_SCREEN_REPLAY_OPENING_FRAMES) {
++            if (platrevamp_title_hold()) {
++                break;
++            }
+             appData->nextApp = NEXT_APP_REPLAY_OPENING;
+             gSystem.showTitleScreenIntro = TRUE;
+ 
+@@ -448,6 +472,7 @@
+     TitleScreenAppData *appData = ApplicationManager_Data(appMan);
+     enum HeapID heapID = appData->heapID;
+     enum TitleScreenNextApp nextApp = appData->nextApp;
++    void *saveData = ((ApplicationArgs *)ApplicationManager_Args(appMan))->saveData;
+ 
+     SetVBlankCallback(NULL, NULL);
+ 
+@@ -460,6 +485,9 @@
+     ApplicationManager_FreeData(appMan);
+     Heap_Destroy(heapID);
+ 
++    if (platrevamp_title_exit(nextApp, saveData)) {
++        return TRUE;
++    }
+     switch (nextApp) {
+     default:
+     case NEXT_APP_START_MENU:
+@@ -1234,6 +1262,11 @@
+         ToggleLogoBgLayer(TRUE);
+         ToggleLogoLayer(TRUE);
+         ToggleCopyrightLayer(TRUE);
++        if (platrevamp_title_present()) {
++            ToggleLogoLayer(FALSE);
++            ToggleLogoBg2Layer(FALSE);
++            ToggleCopyrightLayer(FALSE);
++        }
+ 
+         ResetScreenMasterBrightness(DS_SCREEN_MAIN);
+         ResetScreenMasterBrightness(DS_SCREEN_SUB);
+@@ -1257,6 +1290,9 @@
+ 
+         titleScreen->blinkCounter++;
+         titleScreen->blinkCounter &= 31;
++        if (platrevamp_title_present()) {
++            TogglePressStartLayer(TRUE);
++        }
+ 
+         result = TRUE;
+         break;
+@@ -1325,6 +1361,7 @@
+     Window_AddFromTemplate(bgConfig, &titleScreen->pressStartWindow, &sPressStartWindowTemplate);
+     Window_FillRectWithColor(&titleScreen->pressStartWindow, 0, 0, 0, TILES_TO_PIXELS(28), TILES_TO_PIXELS(2));
+     MessageLoader_GetString(msgLoader, TitleScreen_Text_PressStart, buffer);
++    platrevamp_title_name(buffer);
+ 
+     u32 xpos = Font_CalcCenterAlignment(FONT_SYSTEM, buffer, 1, titleScreen->pressStartWindow.width * TILE_HEIGHT_PIXELS);

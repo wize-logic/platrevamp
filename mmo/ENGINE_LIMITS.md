@@ -176,7 +176,16 @@ from the engine's own `tools/msgenc/charmap.txt` (`src/charcode_glyphs.gen.h`,
 166 rows), which matters because the hand-written version of it reached 31 of
 those rows and turned the entire accented Latin set into question marks. An
 on-screen keyboard widget (`src/osk.c`) is drawn in the guest frame and driven by
-the pad and pen, since that is how the DS takes text in the first place.
+the pad and pen, since that is how the DS takes text in the first place. A
+creator name, a chat line and a search box all use that field (`src/entry.c`);
+the engine naming screen is kept for engine-native charcode names (a nickname, a
+box) because its 20-slot buffer cannot hold CreateCharacter's 32 UTF-16 units.
+When a window is attached the same field also reads the `.text` page, so a real
+keyboard types into the guest without widening the frame channel. The chat
+window itself (`src/chatwin.c`) is that field plus the 16-line ring, painted
+with the ROM font onto the host surfaces so a map change does not tear it
+down: the log on the lower screen while walking, a strip on the upper screen
+while composing. START opens the field.
 
 Engine-side, the 7 does not move — it is the width of a field inside a fixed-size
 save block, repeated in the journal, the mail, the rankings and every boxed
@@ -206,9 +215,9 @@ the billboard the rasterizer actually drew — the polygon list is the oracle, n
 the maths. `tests/label_test.sh` is the check, including an accented name drawn
 with no substituted glyph.
 
-**What is still standing here.** Nothing on the wire sets a name yet: the join
-reply's character name is unplumbed and `PLATREVAMP_PLAYER_NAME` stands in for it,
-so the wide-name path is exercised only from the environment. A label at the
+**What is still standing here.** The join's selected character now seats the
+name, gender and id into `TrainerInfo`; `PLATREVAMP_PLAYER_NAME` remains the lab
+override that drives a wide name without a session. A label at the
 screen edge is clipped rather than pushed inward, and overlapping plates are not
 deduped, so a stacked crowd draws twelve on one column. No *screen* has been
 driven with a wide name on it, so line breaking and window width for one are
@@ -231,7 +240,7 @@ where they do not. Some of the surfaces that would drive it (social panels, guil
 screens, shop pricing) are **server-side stubs today**, so that portion is
 server-gated and does not begin until the server implements them.
 
-## 4. Post-DS content has no assets — **planned (display only) / partly not planned**
+## 4. Post-DS content has no assets — **planned (display only) / animations priced, not authored**
 
 The engine's mechanics data is Gen-4 and static. Its type table holds seventeen
 real types plus a `TYPE_MYSTERY` placeholder and **no Fairy** type — eighteen
@@ -243,13 +252,20 @@ Modern play adds an 18th type, retypes species, and introduces moves and
 abilities — and animations for them — that the engine has never seen.
 
 Because this client is server-authoritative, the *rules* for all of that belong
-to the server, not the client; the client owns only **display**. Planned as a
-display-data layer sourced from the server: the Fairy type in the type UI and
-its matchup colours, modern typings on retyped species, and the names,
-descriptions and types of post-DS moves and abilities. Authoring brand-new move
-**animations** for effects the engine never drew is **not planned** — where an
-animation does not exist the client falls back to a visible placeholder and
-traps loudly rather than inventing one.
+to the server, not the client; the client owns only **display**. The display
+layer is in (`mmo_display_string` and the tables behind it): a catalogue
+overlay on the engine fill — Hail draws as Snowscape, Protean has a name —
+and Fairy, official post-DS move types, and Gen-6 retypings still trap,
+because nothing in this tree is a source for them.
+
+Authoring brand-new move **animations** is **priced and not planned**. The
+engine can play **467** moves as themselves (StartMove's own bound); a built
+`anim_scripts.narc` has **501** members and the extra **33** are ROM-match
+debug stubs that clamp never reaches. The overlay names **91** custom moves
+and no official post-DS ones. There is no source for a new script and the
+retail client does not play these scripts at all, so an unknown id still
+falls back to Pound with `fallback` set rather than inventing one. The
+register, and the cost of reversing this, is [`ANIM.md`](ANIM.md).
 
 ## 5. Memory whose lifetime is tied to maps and overlays — **handled**
 

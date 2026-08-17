@@ -29,10 +29,18 @@ the whole of the trick.
 | `make -C mmo portmelon` | builds the differential's oracle into `mmo/build/melon` | ~4 min, once |
 | `make -C mmo portroot` | the view every instrument above is run through | instant |
 | `make -C mmo portscope` | which engine sources this client changes | instant |
+| `make -C mmo portbattle` | start a fight from a cold boot via the port's battle lab | six kinds start, ~14 s parallel; one fight ~8 s |
 
-`PORT_TESTS=`, `BENCH_FRAMES=`, `REACH_FRAMES=`, `DIFF_ARGS=` and
-`PORT_SAN_TESTS=` narrow or redirect a run. No default any of those scripts owns
-is repeated here; the Makefile forwards an override and nothing more.
+`PORT_TESTS=`, `BENCH_FRAMES=`, `REACH_FRAMES=`, `DIFF_ARGS=`,
+`PORT_SAN_TESTS=`, `BATTLE=`, `BATTLE_AT=`, `BATTLE_FRAMES=` and `USE_ITEM=`
+narrow or redirect a run. No default any of those scripts owns is repeated
+here; the Makefile forwards an override and nothing more.
+
+`portbattle` is the on-demand form of `tests/battle_lab_test.sh`. The lab
+itself is the port's (`--battle KIND ARGS`, `--battle-at N`, `--use-item
+SLOT ITEM`, `--lab`); this tree only drives it. The default fight is
+`wild 25 5` at frame 2600. `USE_ITEM=0\ 50` spends a rare candy on the
+lead instead of starting a fight. Artifacts land under `mmo/build/battle-lab/`.
 
 ## The view, and why there is one
 

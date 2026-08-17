@@ -96,11 +96,6 @@ static osk_keykind key_kind(int idx)
     return row < 4 ? OSK_KEY_CHAR : ACT[col].kind;
 }
 
-void osk_reset(osk_state *k)
-{
-    memset(k, 0, sizeof *k);
-}
-
 void osk_move(osk_state *k, osk_dir dir)
 {
     int col, row = row_of(k->cursor, &col);
@@ -129,16 +124,110 @@ void osk_move(osk_state *k, osk_dir dir)
     k->cursor = ROW_START[row] + col;
 }
 
+static size_t cap_of(const osk_state *k)
+{
+    if (k->max == 0 || k->max > OSK_MAX_TEXT)
+        return OSK_MAX_TEXT;
+    return k->max;
+}
+
+void osk_reset(osk_state *k)
+{
+    size_t max = k->max;
+
+    memset(k, 0, sizeof *k);
+    k->max = (max == 0 || max > OSK_MAX_TEXT) ? OSK_MAX_TEXT : max;
+}
+
+void osk_set_max(osk_state *k, size_t n)
+{
+    if (n == 0 || n > OSK_MAX_TEXT)
+        n = OSK_MAX_TEXT;
+    k->max = n;
+    if (k->len > n)
+        k->len = n;
+    if (k->caret > k->len)
+        k->caret = k->len;
+}
+
 static void insert_unit(osk_state *k, uint16_t u)
 {
-    if (k->len < OSK_MAX_TEXT)
-        k->text[k->len++] = u;
+    size_t cap = cap_of(k);
+
+    if (k->len >= cap)
+        return;
+    if (k->caret > k->len)
+        k->caret = k->len;
+    if (k->caret < k->len)
+        memmove(k->text + k->caret + 1, k->text + k->caret,
+                (k->len - k->caret) * sizeof k->text[0]);
+    k->text[k->caret++] = u;
+    k->len++;
+}
+
+void osk_insert(osk_state *k, uint16_t u)
+{
+    insert_unit(k, u);
 }
 
 void osk_backspace(osk_state *k)
 {
-    if (k->len > 0)
-        k->len--;
+    if (k->caret == 0)
+        return;
+    if (k->caret < k->len)
+        memmove(k->text + k->caret - 1, k->text + k->caret,
+                (k->len - k->caret) * sizeof k->text[0]);
+    k->caret--;
+    k->len--;
+}
+
+static void delete_at_caret(osk_state *k)
+{
+    if (k->caret >= k->len)
+        return;
+    if (k->caret + 1 < k->len)
+        memmove(k->text + k->caret, k->text + k->caret + 1,
+                (k->len - k->caret - 1) * sizeof k->text[0]);
+    k->len--;
+}
+
+void osk_feed(osk_state *k, unsigned kind, unsigned unit)
+{
+    /* Kinds match text_channel.h so a host event is applied as written.
+     * Numbers are repeated here so this unit stays free of that header. */
+    switch (kind) {
+    case 1u: /* UNIT */
+        insert_unit(k, (uint16_t)unit);
+        break;
+    case 2u: /* BACKSPACE */
+        osk_backspace(k);
+        break;
+    case 3u: /* DELETE */
+        delete_at_caret(k);
+        break;
+    case 4u: /* LEFT */
+        if (k->caret > 0)
+            k->caret--;
+        break;
+    case 5u: /* RIGHT */
+        if (k->caret < k->len)
+            k->caret++;
+        break;
+    case 6u: /* HOME */
+        k->caret = 0;
+        break;
+    case 7u: /* END */
+        k->caret = k->len;
+        break;
+    case 8u: /* COMMIT */
+        k->committed = 1;
+        break;
+    case 9u: /* CANCEL */
+        k->cancelled = 1;
+        break;
+    default:
+        break;
+    }
 }
 
 void osk_activate(osk_state *k)
@@ -185,6 +274,16 @@ int osk_pen(osk_state *k, int px, int py)
 int osk_committed(const osk_state *k)
 {
     return k->committed;
+}
+
+int osk_cancelled(const osk_state *k)
+{
+    return k->cancelled;
+}
+
+size_t osk_caret(const osk_state *k)
+{
+    return k->caret;
 }
 
 size_t osk_text_len(const osk_state *k)

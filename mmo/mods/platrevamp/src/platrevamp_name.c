@@ -42,13 +42,12 @@
  * have written past the field into whatever the save block holds next. The copy
  * is bounded here.
  *
- * WHO SETS THE NAME. Today, nothing on the wire does: the character name is in
- * the join reply but no phase has plumbed it into the field yet. `TrainerInfo_
- * SetName` is the seat it will land in when it is, so this file takes the same
- * seat now from `PLATREVAMP_PLAYER_NAME` (UTF-8, converted by the client's own
- * charcode bridge). That is what makes the wide path measurable in a boot --
- * the port's lab harness clamps its own `name` verb to seven characters before
- * the engine ever sees it, so it cannot drive this.
+ * WHO SETS THE NAME. The join's selected character lands here through
+ * `TrainerInfo_SetName` (name, gender and id are seated together from the
+ * world-state snapshot). `PLATREVAMP_PLAYER_NAME` (UTF-8, converted by the
+ * client's own charcode bridge) still overrides that call, so a boot with
+ * no session can drive a wide name -- the port's lab harness clamps its
+ * own `name` verb to seven characters before the engine ever sees it.
  */
 
 #include <nitro.h>

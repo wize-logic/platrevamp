@@ -34,6 +34,7 @@
 #include "idmap.h"
 #include "region.h"
 #include "appearance.h"
+#include "battle_anim.h"
 
 /* Finer internal phases than the coarse status the API exposes. */
 typedef enum {
@@ -49,6 +50,7 @@ typedef enum {
     P_GAME_JOIN,        /* JoinPacket sent, awaiting JoinResponse */
     P_GAME_CHARLIST,    /* RequestCharacters sent, awaiting CharactersList */
     P_GAME_CREATE,      /* CreateCharacter sent, awaiting the refreshed list */
+    P_GAME_PICK,        /* list in hand; the host picks or creates */
     P_CREATED,          /* the server added the character; session held */
     P_GAME_SELECT,      /* SelectCharacter sent, awaiting the world-state block + LoadMap */
     P_GAME_ENTER,       /* RequestPlayer sent, awaiting RenderScreen -> in-world */
@@ -98,6 +100,9 @@ struct platrevamp_client {
     int          select_index;
     int          select_region;
     int          select_how;
+    mmo_character_list chars;
+    int          have_chars;
+    char         create_error[128];
 
     phase              ph;
     platrevamp_status     status;
@@ -151,11 +156,21 @@ struct platrevamp_client {
      * the client; `ct_scratch` holds one packet's worth of decoded records, which
      * is too large to stand on the stack. */
     platrevamp_storage storage;
+    /* The server-owned bag (see platrevamp_bag), seated from every 0x40 snapshot
+     * and every 0x42 stack update, and never written back. */
+    platrevamp_bag bag;
+    /* The server-owned mart (see platrevamp_shop), seated from every 0x23
+     * catalog and never written back. */
+    platrevamp_shop shop;
     mmo_monster *ct_scratch;
     /* Where the session stands between the overworld and a battle. The server
      * drives every transition (see apply_self_presence); the client only owes it
-     * the one acknowledgement that says the overworld is back. */
+     * the one acknowledgement that says the overworld is back. The field is
+     * the live picture the event stream has built; it is reset when a new
+     * fight opens. */
     platrevamp_battle_state battle;
+    platrevamp_battle_field field;
+    platrevamp_battle_anims anims;
     /* The move offer the server is waiting on, held as the event a host reads it
      * from. Only one is ever open — the server sends the next move a level up
      * taught once this one is answered — so a single slot is the whole model.
@@ -188,6 +203,9 @@ struct platrevamp_client {
 
     platrevamp_event evq[EVQ_CAP];
     int           evq_head, evq_tail;
+
+    platrevamp_event chat_log[PLATREVAMP_CHAT_LOG];
+    int           chat_head, chat_count;
 };
 
 /* --- event queue ------------------------------------------------------- */
@@ -430,13 +448,25 @@ static int send_game_packet(platrevamp_client *c, u8 opcode,
     return 0;
 }
 
-/* Tear down the login socket and open the game socket for the handoff target. */
+/* Tear down the login socket and open the game socket for the advertised
+ * target. --gameport still overrides the port; the host is what login
+ * handed back, not the login host the caller typed. */
 static void connect_game_server(platrevamp_client *c)
 {
+    char game_host[64];
+    char why[128];
+
     mmo_net_close(&c->net);
     mmo_net_read_reset(&c->acc);
-    u16 port = c->game_port ? c->game_port : c->nodes.port;
-    if (mmo_net_connect(&c->net, c->host, port) != 0) {
+    if (mmo_handoff_pick_host(&c->nodes, c->host, game_host, sizeof game_host,
+                              why, sizeof why) != 0) {
+        fail(c, why[0] ? why : "handoff: no game-server address");
+        return;
+    }
+    u16 port = c->game_port ? c->game_port
+                            : (c->nodes.node_port ? c->nodes.node_port
+                                                  : c->nodes.port);
+    if (mmo_net_connect(&c->net, game_host, port) != 0) {
         fail(c, c->net.errmsg[0] ? c->net.errmsg : "join: could not connect the game server");
         return;
     }
@@ -613,11 +643,77 @@ static void send_create_character(platrevamp_client *c)
     arm_deadline(c);
 }
 
+static void fire_characters(platrevamp_client *c, const mmo_character_ref *ref)
+{
+    platrevamp_event *e = evq_push(c, PLATREVAMP_EV_CHARACTERS);
+
+    if (!e)
+        return;
+    e->character.count = ref->count;
+    e->character.id = ref->id;
+    snprintf(e->character.name, sizeof e->character.name, "%s",
+             c->create_name);
+    e->character.gender = c->create_gender;
+    e->character.region = c->create_region < 0
+                              ? mmo_region_default()
+                              : c->create_region;
+    if (c->have_chars && c->chars.held > 0) {
+        int i, newest = c->chars.held - 1;
+
+        e->character.id = c->chars.entry[newest].id;
+        for (i = 0; i < c->chars.held; i++) {
+            if (c->create_name[0] != '\0'
+                && strcasecmp(c->chars.entry[i].name, c->create_name) == 0) {
+                e->character.id = c->chars.entry[i].id;
+                break;
+            }
+        }
+    }
+}
+
+static int store_character_list(platrevamp_client *c, const u8 *plain, size_t n,
+                                int count)
+{
+    mmo_character_list list;
+
+    memset(&list, 0, sizeof list);
+    if (count > 0 && mmo_game_read_character_list(plain, n, &list) != 0)
+        return -1;
+    c->chars = list;
+    c->have_chars = 1;
+    return 0;
+}
+
+static int send_select_character(platrevamp_client *c, int pick)
+{
+    mmo_wbuf sel;
+
+    if (pick < 0 || pick >= c->chars.held)
+        return -1;
+    c->ws.character_id = c->chars.entry[pick].id;
+    snprintf(c->ws.name, sizeof c->ws.name, "%s", c->chars.entry[pick].name);
+    if (c->chars.entry[pick].gender == 0 || c->chars.entry[pick].gender == 1)
+        c->ws.gender = c->chars.entry[pick].gender;
+
+    mmo_wbuf_init(&sel);
+    mmo_game_write_select_character(&sel, c->chars.entry[pick].id, 0);
+    {
+        int rc = send_game_packet(c, MMO_GAME_OP_SELECT_CHAR, sel.data, sel.len,
+                                  "join: could not select a character");
+        mmo_wbuf_free(&sel);
+        if (rc != 0)
+            return -1;
+    }
+    c->ph = P_GAME_SELECT;
+    arm_deadline(c);
+    return 0;
+}
+
 /* The character list. Join walks every entry and picks by name, index, region
  * or — with none of those — the first row of the now-ordered list. An empty
  * list means this account has nothing to join as. Create treats empty as the
  * normal first state, submits CreateCharacter, and waits for the list to come
- * back longer than it was. */
+ * back longer than it was. A HOLD join seats the list and waits for the host. */
 static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t blen)
 {
     u8 opcode;
@@ -631,49 +727,46 @@ static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t 
         return;
     }
 
-    if (c->mode == PLATREVAMP_MODE_CREATE_CHAR) {
-        if (c->ph == P_GAME_CREATE) {
-            if (ref.count <= c->char_count_before) {
-                if (!mmo_region_is_selectable(c->create_region < 0
-                                                  ? mmo_region_default()
-                                                  : c->create_region))
-                    fail(c, "create: the server did not add a character in that region");
-                else
-                    fail(c, "create: the server did not add a character");
+    if (c->ph == P_GAME_CREATE) {
+        if (ref.count <= c->char_count_before) {
+            const char *why = !mmo_region_is_selectable(c->create_region < 0
+                                                            ? mmo_region_default()
+                                                            : c->create_region)
+                                  ? "create: the server did not add a character in that region"
+                                  : "create: the server did not add a character";
+            if (c->select_how == PLATREVAMP_SELECT_HOLD) {
+                snprintf(c->create_error, sizeof c->create_error, "%s", why);
+                c->ph = P_GAME_PICK;
+                fire_characters(c, &ref);
                 return;
             }
-            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_CHARACTERS);
-            if (e) {
-                mmo_character_list list;
-                int i, newest;
-
-                e->character.count = ref.count;
-                e->character.id = ref.id;
-                snprintf(e->character.name, sizeof e->character.name, "%s",
-                         c->create_name);
-                e->character.gender = c->create_gender;
-                e->character.region = c->create_region < 0
-                                          ? mmo_region_default()
-                                          : c->create_region;
-                /* The list is now id-ordered, so the first row is the oldest.
-                 * Prefer the submitted name; fall back to the last (newest) id. */
-                if (mmo_game_read_character_list(c->gbuf, n, &list) == 0 &&
-                    list.held > 0) {
-                    newest = list.held - 1;
-                    e->character.id = list.entry[newest].id;
-                    for (i = 0; i < list.held; i++) {
-                        if (strcasecmp(list.entry[i].name, c->create_name) == 0) {
-                            e->character.id = list.entry[i].id;
-                            break;
-                        }
-                    }
-                }
-            }
-            c->ph = P_CREATED;
+            fail(c, why);
             return;
         }
+        c->create_error[0] = '\0';
+        if (store_character_list(c, c->gbuf, n, ref.count) != 0) {
+            fail(c, "create: could not walk the new character list");
+            return;
+        }
+        fire_characters(c, &ref);
+        c->ph = (c->select_how == PLATREVAMP_SELECT_HOLD) ? P_GAME_PICK : P_CREATED;
+        return;
+    }
+
+    if (c->mode == PLATREVAMP_MODE_CREATE_CHAR) {
         c->char_count_before = ref.count;
         send_create_character(c);
+        return;
+    }
+
+    if (c->select_how == PLATREVAMP_SELECT_HOLD) {
+        if (store_character_list(c, c->gbuf, n, ref.count) != 0) {
+            fail(c, "join: could not walk the character list");
+            return;
+        }
+        c->create_error[0] = '\0';
+        fire_characters(c, &ref);
+        c->ph = P_GAME_PICK;
         return;
     }
 
@@ -691,8 +784,7 @@ static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t 
         return;
     }
 
-    mmo_character_list list;
-    if (mmo_game_read_character_list(c->gbuf, n, &list) != 0) {
+    if (store_character_list(c, c->gbuf, n, ref.count) != 0) {
         fail(c, "join: could not walk the character list");
         return;
     }
@@ -704,7 +796,7 @@ static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t 
         c->select_how == PLATREVAMP_SELECT_INDEX ? c->select_index : -1;
     int want_region =
         c->select_how == PLATREVAMP_SELECT_REGION ? c->select_region : -1;
-    int pick = mmo_game_pick_character(&list, want_name, want_index,
+    int pick = mmo_game_pick_character(&c->chars, want_name, want_index,
                                        want_region, pick_err, sizeof pick_err);
     if (pick < 0) {
         char msg[128];
@@ -714,15 +806,9 @@ static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t 
         return;
     }
 
-    mmo_wbuf sel;
-    mmo_wbuf_init(&sel);
-    mmo_game_write_select_character(&sel, list.entry[pick].id, 0);
-    int rc = send_game_packet(c, MMO_GAME_OP_SELECT_CHAR, sel.data, sel.len,
-                              "join: could not select a character");
-    mmo_wbuf_free(&sel);
-    if (rc != 0) return;
-    c->ph = P_GAME_SELECT;
-    arm_deadline(c);
+    /* The row we asked to be. SelectedCharacter (s2c 0x04) confirms the same
+     * CharacterInfo once the server accepts; until then this is who we are. */
+    send_select_character(c, pick);
 }
 
 /* Set or clear one story flag in the store's set-flag list. Only set flags are
@@ -888,6 +974,179 @@ static int seat_party(platrevamp_client *c, size_t n)
     return 1;
 }
 
+/* Fold one already-decoded stack into `d`, crossing the id map on the way: an
+ * unmapped item is counted rather than guessed. */
+static void seat_bag_stack(platrevamp_bag_stack *d, const mmo_item_stack *s)
+{
+    const char *why = NULL;
+    d->object_id = s->object_id;
+    d->item_id = s->item_id;
+    d->quantity = s->quantity;
+    d->engine_id = mmo_id_item_from_server(s->item_id, &why);
+}
+
+static void bag_count_unmapped(platrevamp_bag *b)
+{
+    b->untranslatable = 0;
+    for (int i = 0; i < b->count; i++)
+        if (b->stack[i].engine_id == MMO_ID_NONE)
+            b->untranslatable++;
+}
+
+static void bag_sync_ws(platrevamp_client *c)
+{
+    c->ws.item_count = c->bag.total;
+    c->ws.item_untranslatable = c->bag.untranslatable;
+}
+
+/* Find a held stack by the id the update keys on. Object id wins when the
+ * wire carried one; otherwise the item id, which is how a snapshot with
+ * entity 0 still merges. */
+static int bag_find(const platrevamp_bag *b, s64 object_id, u16 item_id)
+{
+    for (int i = 0; i < b->count; i++) {
+        if (object_id != 0 && b->stack[i].object_id == object_id)
+            return i;
+        if (object_id == 0 && b->stack[i].item_id == item_id)
+            return i;
+    }
+    return -1;
+}
+
+static void bag_remove_at(platrevamp_bag *b, int at)
+{
+    if (at < 0 || at >= b->count)
+        return;
+    if (at + 1 < b->count)
+        b->stack[at] = b->stack[b->count - 1];
+    b->count--;
+}
+
+/* Apply an ItemStacks snapshot (0x40) to the bag the client holds. replace
+ * wipes it first, the way itemStacksPacket is written; without that flag
+ * each stack is merged by object id. Quantity 0 removes. Returns 1 if the
+ * bag is the server's picture after this packet. */
+static int seat_bag_snapshot(platrevamp_client *c, size_t n)
+{
+    mmo_item_stack scratch[PLATREVAMP_BAG_MAX];
+    int total = 0, replace = 0;
+    int got = mmo_game_read_item_stacks(c->gbuf, n, scratch, PLATREVAMP_BAG_MAX,
+                                        &total, &replace);
+    platrevamp_bag *b = &c->bag;
+
+    if (got < 0) {
+        b->malformed++;
+        b->valid = 1;
+        return 0;
+    }
+    b->valid = 1;
+    b->total = total;
+    if (replace) {
+        b->count = 0;
+        b->dropped = 0;
+    }
+    if (total > got)
+        b->dropped += total - got;
+    for (int i = 0; i < got; i++) {
+        if (scratch[i].quantity <= 0) {
+            bag_remove_at(b, bag_find(b, scratch[i].object_id, scratch[i].item_id));
+            continue;
+        }
+        int at = replace ? -1 : bag_find(b, scratch[i].object_id, scratch[i].item_id);
+        if (at < 0) {
+            if (b->count >= PLATREVAMP_BAG_MAX) {
+                b->dropped++;
+                continue;
+            }
+            at = b->count++;
+        }
+        seat_bag_stack(&b->stack[at], &scratch[i]);
+    }
+    bag_count_unmapped(b);
+    bag_sync_ws(c);
+    return 1;
+}
+
+/* Apply a single-stack update (0x42). A body that is a battle-side add
+ * rather than an item stack is left alone. Quantity 0 removes. */
+static int seat_bag_update(platrevamp_client *c, size_t n)
+{
+    mmo_item_stack one;
+    int rc = mmo_game_read_item_stack_update(c->gbuf, n, &one);
+    platrevamp_bag *b = &c->bag;
+
+    if (rc < 0) {
+        b->malformed++;
+        b->valid = 1;
+        return 0;
+    }
+    if (rc == 0)
+        return 0;
+    b->valid = 1;
+    if (one.quantity <= 0) {
+        bag_remove_at(b, bag_find(b, one.object_id, one.item_id));
+    } else {
+        int at = bag_find(b, one.object_id, one.item_id);
+        if (at < 0) {
+            if (b->count >= PLATREVAMP_BAG_MAX) {
+                b->dropped++;
+                bag_count_unmapped(b);
+                b->total = b->count;
+                bag_sync_ws(c);
+                return 1;
+            }
+            at = b->count++;
+        }
+        seat_bag_stack(&b->stack[at], &one);
+    }
+    b->total = b->count;
+    bag_count_unmapped(b);
+    bag_sync_ws(c);
+    return 1;
+}
+
+/* Apply a mart catalog (s2c 0x23). A close clears the shelf; an open
+ * replaces it. */
+static int seat_shop(platrevamp_client *c, size_t n)
+{
+    mmo_shop_item scratch[PLATREVAMP_SHOP_MAX];
+    mmo_shop_catalog cat;
+    platrevamp_shop *s = &c->shop;
+    int i;
+
+    if (mmo_game_read_shop_catalog(c->gbuf, n, &cat, scratch, PLATREVAMP_SHOP_MAX) != 0) {
+        s->malformed++;
+        s->valid = 1;
+        return 0;
+    }
+    s->valid = 1;
+    s->open = cat.open;
+    s->kind = cat.kind;
+    s->flags = cat.flags;
+    s->currency_kind = cat.currency_kind;
+    s->npc_entity_id = cat.has_npc ? cat.npc_entity_id : 0;
+    s->total = cat.total;
+    s->dropped = cat.open && cat.total > PLATREVAMP_SHOP_MAX
+                     ? cat.total - PLATREVAMP_SHOP_MAX : 0;
+    s->count = 0;
+    s->untranslatable = 0;
+    if (!cat.open) {
+        memset(s->item, 0, sizeof s->item);
+        return 1;
+    }
+    s->count = cat.count;
+    for (i = 0; i < s->count; i++) {
+        const char *why = NULL;
+        s->item[i].item_id = scratch[i].item_id;
+        s->item[i].stock = scratch[i].stock;
+        s->item[i].price = scratch[i].price;
+        s->item[i].engine_id = mmo_id_item_from_server(scratch[i].item_id, &why);
+        if (s->item[i].engine_id == MMO_ID_NONE)
+            s->untranslatable++;
+    }
+    return 1;
+}
+
 /* The most records one container packet carries: the count is a byte. A PC of
  * 660 therefore arrives in several, the first replacing the container and the
  * rest merging into it. */
@@ -1046,9 +1305,9 @@ static int seat_forecast(platrevamp_client *c, size_t n)
  * ids cross the 4.1 id map at this boundary. The WorldFlagTableReset leads the
  * block and resets the progression store, into which the story flags and the
  * LocalPlayerState variables are then seated. The seven PokemonContainer packets
- * (whose party species already ride LocalPlayerState) and SelectedCharacter are
- * consumed by recv_game_frame to keep the inflater in step but carry nothing
- * seated yet — full monster detail is Phase 6. An unmapped id is counted, never
+ * (whose party species already ride LocalPlayerState) are consumed by
+ * recv_game_frame to keep the inflater in step. SelectedCharacter seats the
+ * name, gender and id the save will show. An unmapped id is counted, never
  * guessed. */
 static void seat_world_state(platrevamp_client *c, u8 opcode, size_t n)
 {
@@ -1123,21 +1382,29 @@ static void seat_world_state(platrevamp_client *c, u8 opcode, size_t n)
         }
         break;
     }
-    case MMO_GAME_OP_ITEM_STACKS: {
-        mmo_item_stack stacks[64];
-        int total = 0;
-        int got = mmo_game_read_item_stacks(c->gbuf, n, stacks,
-                                            (int)(sizeof stacks / sizeof stacks[0]),
-                                            &total);
-        if (got < 0)
+    case MMO_GAME_OP_SELECT_CHAR: {
+        mmo_character ch;
+
+        if (mmo_game_read_selected_character(c->gbuf, n, &ch) != 0)
             break;
-        c->ws.item_count = total;
-        c->ws.item_untranslatable = 0;
-        for (int i = 0; i < got; i++) {
-            const char *why = NULL;
-            if (mmo_id_item_from_server(stacks[i].item_id, &why) == MMO_ID_NONE)
-                c->ws.item_untranslatable++;
-        }
+        if (ch.id != 0)
+            c->ws.character_id = ch.id;
+        if (ch.name[0] != '\0')
+            snprintf(c->ws.name, sizeof c->ws.name, "%s", ch.name);
+        if (ch.gender == 0 || ch.gender == 1)
+            c->ws.gender = ch.gender;
+        break;
+    }
+    case MMO_GAME_OP_ITEM_STACKS:
+        seat_bag_snapshot(c, n);
+        break;
+    case MMO_GAME_OP_ITEM_STACK_UPDATE:
+        seat_bag_update(c, n);
+        break;
+    case MMO_GAME_OP_LOCAL_CHAR_DELTA: {
+        mmo_local_character_delta d;
+        if (mmo_game_read_local_character_delta(c->gbuf, n, &d) == 0 && d.has_money)
+            c->ws.money = d.money;
         break;
     }
     default:
@@ -1343,6 +1610,8 @@ static void try_edge_crossing(platrevamp_client *c, int from_x, int from_z, int 
  * each folded into the session snapshot, then a LoadMap that terminates the block
  * and asks the client to re-request its player. Every frame is decoded to keep the
  * inflater in step; only LoadMap advances the FSM. */
+static void apply_chat(platrevamp_client *c, u8 opcode, size_t n);
+
 static void handle_select_window(platrevamp_client *c, const u8 *body, size_t blen)
 {
     u8 opcode;
@@ -1350,6 +1619,7 @@ static void handle_select_window(platrevamp_client *c, const u8 *body, size_t bl
     if (n == (size_t)-1) { fail(c, "join: world-state frame failed to decode"); return; }
 
     seat_world_state(c, opcode, n);
+    apply_chat(c, opcode, n);
 
     if (opcode != MMO_GAME_OP_LOAD_MAP)
         return; /* part of the block, not the trigger */
@@ -1407,6 +1677,11 @@ static void handle_enter_window(platrevamp_client *c, const u8 *body, size_t ble
     size_t n = recv_game_frame(c, body, blen, &opcode);
     if (n == (size_t)-1) { fail(c, "join: player-load frame failed to decode"); return; }
 
+    /* SelectedCharacter follows the world-state LoadMap, so it lands in this
+     * window. Seat it the same way the select window would. */
+    if (opcode == MMO_GAME_OP_SELECT_CHAR)
+        seat_world_state(c, opcode, n);
+
     /* The player's own LoadEntity arrives first in this burst; remember its id and
      * spawn tile so the in-game stream never spawns a second avatar for ourselves,
      * and so the local player has an authoritative from-tile to move off of. */
@@ -1442,6 +1717,7 @@ static void handle_enter_window(platrevamp_client *c, const u8 *body, size_t ble
      * occupied map sees the players who were there before it, not only the ones
      * who arrive after. The spawns surface as events on the first in-game tick. */
     apply_presence(c, opcode, n);
+    apply_chat(c, opcode, n);
 
     if (opcode != MMO_GAME_OP_RENDER || n < 1 || c->gbuf[0] == 0)
         return; /* self LoadEntity, NPCs, presence — awaited but not the terminal */
@@ -1630,6 +1906,249 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
     }
 }
 
+static platrevamp_battle_field *field_of(platrevamp_client *c, u32 entity_id)
+{
+    int i;
+    if (entity_id == 0)
+        return NULL;
+    for (i = 0; i < c->field.n_mons; i++)
+        if (c->field.mon[i].entity_id == entity_id)
+            return &c->field;
+    if (c->field.n_mons >= PLATREVAMP_BATTLE_MONS)
+        return &c->field;
+    i = c->field.n_mons++;
+    memset(&c->field.mon[i], 0, sizeof c->field.mon[i]);
+    c->field.mon[i].entity_id = entity_id;
+    c->field.mon[i].hp = -1;
+    c->field.mon[i].max_hp = -1;
+    c->field.mon[i].faint = -1;
+    return &c->field;
+}
+
+static int field_index(platrevamp_client *c, u32 entity_id)
+{
+    int i;
+    if (!field_of(c, entity_id))
+        return -1;
+    for (i = 0; i < c->field.n_mons; i++)
+        if (c->field.mon[i].entity_id == entity_id)
+            return i;
+    return -1;
+}
+
+static void apply_delta_to_field(platrevamp_client *c, const mmo_battle_entity_delta *d)
+{
+    int i = field_index(c, d->entity_id);
+    if (i < 0)
+        return;
+    if (d->hp >= 0)
+        c->field.mon[i].hp = d->hp;
+    if (d->faint >= 0)
+        c->field.mon[i].faint = d->faint;
+    if (d->species >= 0)
+        c->field.mon[i].species = d->species;
+    if (d->xp_level >= 0)
+        c->field.mon[i].level = d->xp_level;
+    if (d->level >= 0)
+        c->field.mon[i].level = d->level;
+    if (d->xp >= 0)
+        c->field.mon[i].xp = d->xp;
+    if (d->have_stats) {
+        c->field.mon[i].have_stats = 1;
+        memcpy(c->field.mon[i].stats, d->stats, sizeof d->stats);
+        /* A level-up is stats without an experience group. A catch
+         * delta carries both on a brand-new entity. */
+        if (!(d->mask & MMO_BATTLE_DELTA_EXPERIENCE))
+            c->field.leveled = 1;
+    }
+}
+
+static void apply_move_to_field(platrevamp_client *c, const mmo_battle_move_event *mv)
+{
+    int t, s, i;
+    field_of(c, mv->source_entity);
+    for (t = 0; t < mv->n_targets; t++) {
+        field_of(c, mv->target[t].entity_id);
+        for (s = 0; s < mv->target[t].n_subs; s++) {
+            const mmo_battle_sub_event *sub = &mv->target[t].sub[s];
+            u32 id = mv->target[t].entity_id;
+            if (sub->type != MMO_BATTLE_SUB_HP)
+                continue;
+            i = field_index(c, id);
+            if (i >= 0) {
+                c->field.mon[i].hp = sub->hp;
+                if (sub->hp < 1)
+                    c->field.mon[i].faint = 1;
+            }
+        }
+    }
+}
+
+static void apply_switch_to_field(platrevamp_client *c, const mmo_battle_switch_in *sw)
+{
+    int i;
+    if (sw->entity_id == 0)
+        return;
+    i = field_index(c, sw->entity_id);
+    if (i < 0)
+        return;
+    c->field.mon[i].species = sw->species;
+    c->field.mon[i].level = sw->level;
+    if (sw->full_block) {
+        c->field.mon[i].hp = sw->hp;
+        c->field.mon[i].max_hp = sw->max_hp;
+    }
+}
+
+static void apply_battle_event(platrevamp_client *c, u8 opcode, size_t n)
+{
+    platrevamp_event *e;
+    platrevamp_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = PLATREVAMP_EV_BATTLE_EVENT;
+    ev.battle.opcode = opcode;
+
+    switch (opcode) {
+    case MMO_GAME_OP_BATTLE_ENTITY_DELTA: {
+        mmo_battle_entity_delta d;
+        if (mmo_game_read_battle_entity_delta(c->gbuf, n, &d) != 0)
+            return;
+        apply_delta_to_field(c, &d);
+        ev.battle.entity_id = d.entity_id;
+        ev.battle.kind = (int)d.mask;
+        ev.battle.hp = d.hp;
+        break;
+    }
+    case MMO_GAME_OP_BATTLE_MOVE_EVENT: {
+        mmo_battle_move_event mv;
+        if (mmo_game_read_battle_move_event(c->gbuf, n, &mv) != 0)
+            return;
+        apply_move_to_field(c, &mv);
+        ev.battle.entity_id = mv.source_entity;
+        ev.battle.move = mv.source_move;
+        ev.battle.kind = mv.kind;
+        ev.battle.n_targets = mv.n_targets;
+        if (mv.n_targets > 0 && mv.target[0].n_subs > 0
+            && mv.target[0].sub[0].type == MMO_BATTLE_SUB_HP)
+            ev.battle.hp = mv.target[0].sub[0].hp;
+        c->anims.n = mmo_battle_map_move(&mv, c->anims.cmd,
+                                         MMO_BATTLE_ANIM_MAX);
+        if (c->anims.n < 0)
+            c->anims.n = 0;
+        if (c->anims.n > MMO_BATTLE_ANIM_MAX)
+            c->anims.n = MMO_BATTLE_ANIM_MAX;
+        break;
+    }
+    case MMO_GAME_OP_BATTLE_SWITCH_IN: {
+        mmo_battle_switch_in sw;
+        if (mmo_game_read_battle_switch_in(c->gbuf, n, &sw) != 0)
+            return;
+        apply_switch_to_field(c, &sw);
+        c->field.switch_owed = 0;
+        ev.battle.entity_id = sw.entity_id;
+        ev.battle.kind = sw.new_slot;
+        ev.battle.hp = sw.hp;
+        c->anims.n = mmo_battle_map_switch(&sw, c->anims.cmd,
+                                           MMO_BATTLE_ANIM_MAX);
+        if (c->anims.n < 0)
+            c->anims.n = 0;
+        break;
+    }
+    case MMO_GAME_OP_BATTLE_SLOT_FLAG: {
+        mmo_battle_slot_flag fl;
+        if (mmo_game_read_battle_slot_flag(c->gbuf, n, &fl) != 0)
+            return;
+        ev.battle.kind = fl.immediate;
+        ev.battle.hp = fl.slot;
+        if (!fl.immediate) {
+            c->field.switch_owed = 1;
+            c->anims.n = mmo_battle_map_switch_prompt(c->anims.cmd,
+                                                      MMO_BATTLE_ANIM_MAX);
+            if (c->anims.n < 0)
+                c->anims.n = 0;
+        } else {
+            c->field.switch_owed = 0;
+        }
+        break;
+    }
+    case MMO_GAME_OP_BATTLE_LIST_EVENT: {
+        mmo_battle_list_event le;
+        if (mmo_game_read_battle_list_event(c->gbuf, n, &le) != 0)
+            return;
+        ev.battle.kind = le.sub_kind;
+        ev.battle.hp = le.value;
+        if (le.sub_kind == MMO_BATTLE_LIST_CATCH) {
+            c->field.caught = 1;
+            c->field.caught_item = le.value;
+            ev.battle.entity_id = c->field.caught_id;
+            c->anims.n = mmo_battle_map_catch(le.value, c->field.caught_id,
+                                              c->anims.cmd,
+                                              MMO_BATTLE_ANIM_MAX);
+            if (c->anims.n < 0)
+                c->anims.n = 0;
+        }
+        break;
+    }
+    case MMO_GAME_OP_SOCIAL_LIST_ADD: {
+        mmo_monster mon;
+        if (mmo_game_read_monster(c->gbuf, n, &mon) != 0)
+            return;
+        c->field.caught_id = (u32)mon.id;
+        c->field.caught_species = mon.dex_id;
+        ev.battle.entity_id = (u32)mon.id;
+        ev.battle.kind = mon.dex_id;
+        ev.battle.hp = mon.hp;
+        break;
+    }
+    case MMO_GAME_OP_BATTLE_STAT_COUNTERS: {
+        mmo_battle_stat_counters sc;
+        if (mmo_game_read_battle_stat_counters(c->gbuf, n, &sc) != 0)
+            return;
+        c->field.xp_gained = sc.base;
+        ev.battle.entity_id = sc.entity_id;
+        ev.battle.kind = sc.base;
+        c->anims.n = mmo_battle_map_reward(sc.entity_id, sc.base,
+                                           c->field.leveled, c->anims.cmd,
+                                           MMO_BATTLE_ANIM_MAX);
+        if (c->anims.n < 0)
+            c->anims.n = 0;
+        break;
+    }
+    case MMO_GAME_OP_BATTLE_BULK_STATE: {
+        mmo_battle_bulk_state bs;
+        if (mmo_game_read_battle_bulk_state(c->gbuf, n, &bs) != 0)
+            return;
+        c->field.ended = 1;
+        c->field.prize = bs.prize;
+        ev.battle.kind = bs.phase;
+        ev.battle.hp = bs.prize;
+        break;
+    }
+    case MMO_GAME_OP_BATTLE_QUEUED_EVENT: {
+        mmo_battle_queued q;
+        if (mmo_game_read_battle_queued(c->gbuf, n, &q) != 0)
+            return;
+        c->field.prompt = q.flag;
+        ev.battle.kind = q.value;
+        break;
+    }
+    case MMO_GAME_OP_BATTLE_SLOT_EVENT: {
+        mmo_battle_slot_event sl;
+        if (mmo_game_read_battle_slot_event(c->gbuf, n, &sl) != 0)
+            return;
+        ev.battle.kind = sl.event_type;
+        break;
+    }
+    default:
+        return;
+    }
+
+    c->field.n_events++;
+    e = evq_push(c, PLATREVAMP_EV_BATTLE_EVENT);
+    if (e)
+        e->battle = ev.battle;
+}
+
 /* The battle scene's two doors, both of them the server's to open.
  *
  * The way in is the presence the server sends the player before it describes the
@@ -1652,8 +2171,11 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
 static void apply_self_presence(platrevamp_client *c, int status)
 {
     if (status == MMO_PRESENCE_IN_BATTLE) {
-        if (c->battle == PLATREVAMP_BATTLE_NONE)
+        if (c->battle == PLATREVAMP_BATTLE_NONE) {
             c->battle = PLATREVAMP_BATTLE_ENTERING;
+            memset(&c->field, 0, sizeof c->field);
+            memset(&c->anims, 0, sizeof c->anims);
+        }
         return;
     }
     if (status != MMO_PRESENCE_OVERWORLD || c->battle == PLATREVAMP_BATTLE_NONE)
@@ -1678,6 +2200,8 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
     u8 opcode;
     size_t n = recv_game_frame(c, body, blen, &opcode);
     if (n == (size_t)-1) { disconnected(c, "in-game frame failed to decode"); return; }
+
+    apply_chat(c, opcode, n);
 
     if (opcode == MMO_GAME_OP_MAP_TRANSITION) {
         /* The map is changing under us: the server has already left the old map's
@@ -1764,10 +2288,31 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         mmo_battle_field_state bf;
         if (mmo_game_read_battle_field_state(c->gbuf, n, &bf) == 0) {
             c->battle = PLATREVAMP_BATTLE_ACTIVE;
+            memset(&c->field, 0, sizeof c->field);
+            c->field.valid = 1;
+            c->anims.n = 0;
             platrevamp_event *e = evq_push(c, PLATREVAMP_EV_ENCOUNTER);
             if (e) { e->encounter.wild = bf.wild;
                      e->encounter.background = bf.background; }
         }
+        return;
+    }
+
+    /* The ordered event stream that drives the presenter. A body this side
+     * cannot walk is dropped rather than guessed: the inflater stays in step
+     * either way, and a later packet with a known shape still lands. */
+    if (opcode == MMO_GAME_OP_BATTLE_ENTITY_DELTA
+        || opcode == MMO_GAME_OP_BATTLE_MOVE_EVENT
+        || opcode == MMO_GAME_OP_BATTLE_SWITCH_IN
+        || opcode == MMO_GAME_OP_BATTLE_STAT_COUNTERS
+        || opcode == MMO_GAME_OP_BATTLE_BULK_STATE
+        || opcode == MMO_GAME_OP_BATTLE_QUEUED_EVENT
+        || opcode == MMO_GAME_OP_BATTLE_SLOT_EVENT
+        || opcode == MMO_GAME_OP_BATTLE_SLOT_FLAG
+        || opcode == MMO_GAME_OP_BATTLE_LIST_EVENT
+        || (opcode == MMO_GAME_OP_SOCIAL_LIST_ADD
+            && c->battle == PLATREVAMP_BATTLE_ACTIVE)) {
+        apply_battle_event(c, opcode, n);
         return;
     }
 
@@ -1797,6 +2342,56 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
             platrevamp_event *e = evq_push(c, PLATREVAMP_EV_STORAGE);
             if (e) { e->storage.count = c->storage.count;
                      e->storage.total = c->storage.total; }
+        }
+        return;
+    }
+
+    /* The server replaced the bag, or changed one stack. The bag is the
+     * server's, so the client takes what it is sent and tells the host to
+     * redraw. A 0x42 that is a battle-side add (no item tag) is left alone. */
+    if (opcode == MMO_GAME_OP_ITEM_STACKS) {
+        if (seat_bag_snapshot(c, n)) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_BAG);
+            if (e) { e->bag.count = c->bag.count;
+                     e->bag.total = c->bag.total; }
+        }
+        return;
+    }
+    if (opcode == MMO_GAME_OP_ITEM_STACK_UPDATE) {
+        if (seat_bag_update(c, n)) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_BAG);
+            if (e) { e->bag.count = c->bag.count;
+                     e->bag.total = c->bag.total; }
+        }
+        return;
+    }
+
+    /* The server opened or closed a mart. The shelf is the server's, so
+     * the client takes what it is sent. Buy and sell are intents; the
+     * bag and cash that follow a settlement are what then change. */
+    if (opcode == MMO_GAME_OP_SHOP_CATALOG) {
+        if (seat_shop(c, n)) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_SHOP);
+            if (e) {
+                e->shop.open = c->shop.open;
+                e->shop.count = c->shop.count;
+                e->shop.total = c->shop.total;
+            }
+        }
+        return;
+    }
+
+    /* The server set the cash balance. The number is absolute, not a delta
+     * to add: shop settlement and a blackout both send the balance after
+     * the change. The join's LocalPlayerState already seated it; this is
+     * a live replacement. */
+    if (opcode == MMO_GAME_OP_LOCAL_CHAR_DELTA) {
+        mmo_local_character_delta d;
+        if (mmo_game_read_local_character_delta(c->gbuf, n, &d) == 0 && d.has_money) {
+            c->ws.money = d.money;
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_MONEY);
+            if (e)
+                e->money.money = d.money;
         }
         return;
     }
@@ -1928,6 +2523,41 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
     apply_presence(c, opcode, n);
 }
 
+/* A ChatMessage the server delivered — a player line, a join notice, a
+ * command reply. Seat it in the ring and surface it; a window draws from
+ * the event and the ring. */
+static void apply_chat(platrevamp_client *c, u8 opcode, size_t n)
+{
+    mmo_chat ch;
+    platrevamp_event *e;
+    int slot;
+
+    if (opcode != MMO_GAME_OP_CHAT)
+        return;
+    if (mmo_game_read_chat(c->gbuf, n, &ch) != 0)
+        return;
+
+    if (c->chat_count < PLATREVAMP_CHAT_LOG) {
+        slot = (c->chat_head + c->chat_count) % PLATREVAMP_CHAT_LOG;
+        c->chat_count++;
+    } else {
+        slot = c->chat_head;
+        c->chat_head = (c->chat_head + 1) % PLATREVAMP_CHAT_LOG;
+    }
+    e = &c->chat_log[slot];
+    memset(e, 0, sizeof *e);
+    e->kind = PLATREVAMP_EV_CHAT;
+    e->chat.type = ch.type;
+    e->chat.language = ch.language;
+    e->chat.sender_id = ch.sender_id;
+    snprintf(e->chat.sender, sizeof e->chat.sender, "%s", ch.sender);
+    snprintf(e->chat.text, sizeof e->chat.text, "%s", ch.text);
+
+    e = evq_push(c, PLATREVAMP_EV_CHAT);
+    if (e)
+        e->chat = c->chat_log[slot].chat;
+}
+
 /* Advance the reconcile model one frame and drain its render events into the
  * queue, one client event per model event. Called once per pump while in-game, so
  * the model's frame cadence tracks the host's frame rate. */
@@ -2038,7 +2668,11 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->select_index = cfg->select_index;
     c->select_region = cfg->select_region;
     c->select_how = cfg->select_how;
+    memset(&c->chars, 0, sizeof c->chars);
+    c->have_chars = 0;
+    c->create_error[0] = '\0';
     c->evq_head = c->evq_tail = 0;
+    c->chat_head = c->chat_count = 0;
     /* The library caps at the engine's 8-slot remote band; the fused build's glue
      * culls further against the current map's texture headroom (2.5.9). */
     platrevamp_entity_mgr_init(&c->ent, PLATREVAMP_ENTITY_NETID_CEIL);
@@ -2051,6 +2685,8 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     memset(&c->ws, 0, sizeof c->ws);
     memset(&c->story, 0, sizeof c->story);
     memset(&c->party, 0, sizeof c->party);
+    memset(&c->bag, 0, sizeof c->bag);
+    memset(&c->shop, 0, sizeof c->shop);
     memset(&c->move_learn, 0, sizeof c->move_learn);
     c->have_move_learn = 0;
     memset(&c->evolution, 0, sizeof c->evolution);
@@ -2119,12 +2755,44 @@ int platrevamp_client_send_move(platrevamp_client *c, int from_x, int from_z,
                                     "move: could not send MovementPacket");
     mmo_wbuf_free(&body);
 
-    /* The move went up with the current map's from-tile; if it stepped off a map
-     * edge, predict the seamless crossing the server will run for it (it sends no
-     * LoadMap for that path). Done after the send so the wire order matches the
-     * server's: it acts on the move, then transitions. */
-    if (rc == 0)
+    /* The server never echoes an accepted step, so the from-tile has to move
+     * here or the next send is a desync. One tile in `dir`; a ledge hop that
+     * lands two tiles away heals on the snap-back. An off-edge step then
+     * predicts the crossing the server will run (it sends no LoadMap). */
+    if (rc == 0) {
+        int nx = from_x, nz = from_z;
+
+        switch (dir) {
+        case 0: nz--; break; /* NORTH */
+        case 1: nz++; break; /* SOUTH */
+        case 2: nx--; break; /* WEST */
+        case 3: nx++; break; /* EAST */
+        default: break;
+        }
+        c->self_x = nx;
+        c->self_z = nz;
+        c->self_dir = dir;
+        c->have_self_tile = 1;
         try_edge_crossing(c, from_x, from_z, dir);
+    }
+    return rc;
+}
+
+int platrevamp_client_send_face(platrevamp_client *c, int dir)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_face(&body, mmo_game_dir_from_ds(dir));
+    int rc = body.err
+                 ? (fail(c, "face: could not frame FaceDirectionPacket"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_FACE, body.data, body.len,
+                                    "face: could not send FaceDirectionPacket");
+    mmo_wbuf_free(&body);
+    if (rc == 0)
+        c->self_dir = dir;
     return rc;
 }
 
@@ -2189,14 +2857,27 @@ platrevamp_battle_state platrevamp_client_battle_state(const platrevamp_client *
     return c ? c->battle : PLATREVAMP_BATTLE_NONE;
 }
 
-int platrevamp_client_battle_run(platrevamp_client *c)
+const platrevamp_battle_field *platrevamp_client_battle_field(const platrevamp_client *c)
 {
-    if (!c || c->ph != P_IN_GAME || c->battle != PLATREVAMP_BATTLE_ACTIVE)
+    return c ? &c->field : NULL;
+}
+
+const platrevamp_battle_anims *platrevamp_client_battle_anims(const platrevamp_client *c)
+{
+    return c ? &c->anims : NULL;
+}
+
+int platrevamp_client_battle_select(platrevamp_client *c, const mmo_battle_select *sel)
+{
+    if (!c || !sel || c->ph != P_IN_GAME || c->battle != PLATREVAMP_BATTLE_ACTIVE)
         return -1;
 
     mmo_wbuf body;
     mmo_wbuf_init(&body);
-    mmo_game_write_battle_run(&body);
+    if (mmo_game_write_battle_select(&body, sel) != 0) {
+        mmo_wbuf_free(&body);
+        return -1;
+    }
     int rc = body.err
                  ? (fail(c, "battle: could not frame BattleActionSelectPacket"), -1)
                  : send_game_packet(c, MMO_GAME_OP_BATTLE_ACTION_SELECT, body.data,
@@ -2204,6 +2885,15 @@ int platrevamp_client_battle_run(platrevamp_client *c)
                                     "battle: could not send BattleActionSelectPacket");
     mmo_wbuf_free(&body);
     return rc;
+}
+
+int platrevamp_client_battle_run(platrevamp_client *c)
+{
+    mmo_battle_select sel;
+
+    memset(&sel, 0, sizeof sel);
+    sel.action = MMO_BATTLE_ACTION_RUN;
+    return platrevamp_client_battle_select(c, &sel);
 }
 
 const platrevamp_event *platrevamp_client_move_learn_pending(const platrevamp_client *c)
@@ -2360,6 +3050,49 @@ const platrevamp_storage *platrevamp_client_storage(const platrevamp_client *c)
     return c ? &c->storage : NULL;
 }
 
+const platrevamp_bag *platrevamp_client_bag(const platrevamp_client *c)
+{
+    return c ? &c->bag : NULL;
+}
+
+const platrevamp_shop *platrevamp_client_shop(const platrevamp_client *c)
+{
+    return c ? &c->shop : NULL;
+}
+
+int platrevamp_client_shop_buy(platrevamp_client *c, s16 item_id, s16 quantity)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_shop_buy(&body, item_id, quantity);
+    int rc = body.err
+                 ? (fail(c, "shop: could not frame buy"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_SHOP_BUY, body.data, body.len,
+                                    "shop: could not send buy");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_shop_sell(platrevamp_client *c, s64 item_entity_id,
+                             s16 quantity)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_shop_sell(&body, item_entity_id, quantity);
+    int rc = body.err
+                 ? (fail(c, "shop: could not frame sell"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_SHOP_SELL, body.data, body.len,
+                                    "shop: could not send sell");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
 int platrevamp_story_flag_is_set(const platrevamp_story_store *s, int flag_id)
 {
     if (!s)
@@ -2390,6 +3123,90 @@ int platrevamp_world_flag_bit(const platrevamp_story_store *s, int group, int bi
     if (byte >= s->flag_block_len[group])
         return -1;
     return (s->flag_block[group][byte] >> (bit & 7)) & 1;
+}
+
+int platrevamp_client_live_entities(const platrevamp_client *c, platrevamp_event *out, int max_out)
+{
+    platrevamp_entity_event evs[PLATREVAMP_ENTITY_NETID_CEIL];
+    int n, i;
+
+    if (!c || !out || max_out <= 0)
+        return 0;
+    n = platrevamp_entity_snapshot(&c->ent, evs, PLATREVAMP_ENTITY_NETID_CEIL);
+    if (n > max_out)
+        n = max_out;
+    for (i = 0; i < n; i++) {
+        memset(&out[i], 0, sizeof out[i]);
+        out[i].kind = PLATREVAMP_EV_ENTITY_SPAWN;
+        out[i].entity.slot = evs[i].slot;
+        out[i].entity.localid = evs[i].localid;
+        out[i].entity.x = evs[i].x;
+        out[i].entity.z = evs[i].z;
+        out[i].entity.dir = evs[i].dir;
+        out[i].entity.gender = evs[i].appearance.gender;
+        out[i].entity.version = evs[i].appearance.version;
+        out[i].entity.has_body = evs[i].appearance.has_body;
+        out[i].entity.gfx = evs[i].appearance.gfx;
+        memcpy(out[i].entity.name, evs[i].appearance.name,
+               sizeof out[i].entity.name);
+    }
+    return n;
+}
+
+const mmo_character_list *platrevamp_client_characters(const platrevamp_client *c)
+{
+    static const mmo_character_list empty;
+    return c ? &c->chars : &empty;
+}
+
+int platrevamp_client_picking(const platrevamp_client *c)
+{
+    return c && c->ph == P_GAME_PICK;
+}
+
+int platrevamp_client_pick_character(platrevamp_client *c, int index)
+{
+    if (!c || c->ph != P_GAME_PICK)
+        return -1;
+    return send_select_character(c, index);
+}
+
+int platrevamp_client_create_character(platrevamp_client *c,
+                                    const mmo_create_character *in)
+{
+    int i;
+
+    if (!c || c->ph != P_GAME_PICK || !in || !in->name)
+        return -1;
+    if (in->name[0] == '\0' || strlen(in->name) > MMO_CHAR_NAME_MAX)
+        return -1;
+    snprintf(c->create_name, sizeof c->create_name, "%s", in->name);
+    c->create_name_overflow = 0;
+    c->create_gender = in->gender;
+    c->create_region = in->starting_region;
+    c->create_skin_region = in->appearance.region_selection_index;
+    c->create_skin_mask = 0;
+    memset(c->create_skin_word, 0, sizeof c->create_skin_word);
+    for (i = 0; i < MMO_SKIN_SLOTS; i++) {
+        if (!in->appearance.slot[i].present)
+            continue;
+        c->create_skin_mask |= (u16)(1u << i);
+        c->create_skin_word[i] = (u16)((in->appearance.slot[i].type
+                                        & MMO_SKIN_TYPE_MASK)
+                                       | ((in->appearance.slot[i].color
+                                           & MMO_SKIN_COLOR_MASK)
+                                          << MMO_SKIN_COLOR_SHIFT));
+    }
+    c->create_error[0] = '\0';
+    send_create_character(c);
+    return (c->ph == P_GAME_CREATE) ? 0 : -1;
+}
+
+const char *platrevamp_client_create_error(const platrevamp_client *c)
+{
+    if (!c || c->create_error[0] == '\0')
+        return NULL;
+    return c->create_error;
 }
 
 void platrevamp_client_reset_entities(platrevamp_client *c)
@@ -2456,7 +3273,8 @@ void platrevamp_client_pump(platrevamp_client *c)
         const char *why = c->net.errmsg[0] ? c->net.errmsg :
                           (c->net.state == MMO_NET_CLOSED ? "server closed the connection"
                                                           : "connection lost");
-        if (c->ph == P_LOGIN_HELD || c->ph == P_CREATED || c->ph == P_IN_GAME)
+        if (c->ph == P_LOGIN_HELD || c->ph == P_CREATED || c->ph == P_GAME_PICK
+            || c->ph == P_IN_GAME)
             disconnected(c, why);
         else if (c->ph != P_FAILED && c->ph != P_DEAD)
             fail(c, why);
@@ -2503,6 +3321,20 @@ int platrevamp_client_poll_event(platrevamp_client *c, platrevamp_event *ev)
     *ev = c->evq[c->evq_head];
     c->evq_head = (c->evq_head + 1) % EVQ_CAP;
     return 1;
+}
+
+int platrevamp_client_chat(const platrevamp_client *c, platrevamp_event *out, int max_out)
+{
+    int n, i;
+
+    if (!c || !out || max_out <= 0)
+        return 0;
+    n = c->chat_count;
+    if (n > max_out)
+        n = max_out;
+    for (i = 0; i < n; i++)
+        out[i] = c->chat_log[(c->chat_head + i) % PLATREVAMP_CHAT_LOG];
+    return n;
 }
 
 platrevamp_status platrevamp_client_status(const platrevamp_client *c)

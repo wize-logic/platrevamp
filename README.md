@@ -77,7 +77,9 @@ The login server hands the client an address to reach the game server on. It
 defaults to loopback, which serves a client on that same machine and nothing
 else. Set `GAME_SERVER_PUBLIC_IPV4` for anything reachable from elsewhere,
 `GAME_SERVER_PUBLIC_IPV6` if you serve one, and `GAME_SERVER_PORT` if it is not
-7777. That is the whole of it for a normal deployment.
+7777. The client dials that advertised address, not the login host. A friend
+who can reach login and then lands on their own `127.0.0.1` is this default
+still in place. The followable steps are [mmo/HOST.md](mmo/HOST.md).
 
 The same response also carries a local address and hostname, which every capture
 of the retail server has as `127.0.0.1` and `localhost` no matter how public the

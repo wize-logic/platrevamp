@@ -178,6 +178,13 @@ void platrevamp_entity_reset(platrevamp_entity_mgr *m);
  * out (at most one per slot) and returns the count. */
 int platrevamp_entity_tick(platrevamp_entity_mgr *m, platrevamp_entity_event *out, int max_out);
 
+/* The live table as SPAWN-shaped events at each slot's current rendered tile
+ * and appearance, without advancing timers or consuming pending_spawn. A slot
+ * marked to leave is omitted. The fused glue uses this to seat peers whose
+ * spawn event arrived before the field was safe to touch. */
+int platrevamp_entity_snapshot(const platrevamp_entity_mgr *m, platrevamp_entity_event *out,
+                            int max_out);
+
 /* Number of live slots. */
 int platrevamp_entity_count(const platrevamp_entity_mgr *m);
 

@@ -61,7 +61,8 @@ void mmo_game_write_join(mmo_wbuf *body, s32 user_id,
     static const u8 zero6[6]   = { 0 };
     static const u8 zero32[32] = { 0 };
 
-    /* authData = choose(tag=U8): 0x00 NewAuthData(S32LE userId, U8-prefixed key). */
+    /* authData = choose(tag=U8): 0x00 NewAuthData. Tag 0x01 (reconnect) is
+     * not written; game.h says what that would need. */
     mmo_put_u8(body, 0x00);
     mmo_put_s32le(body, user_id);
     mmo_put_bytes_u8(body, token, token_len);
@@ -117,6 +118,11 @@ void mmo_game_write_movement(mmo_wbuf *body, s16 x, s16 y, u8 wire_dir, int runn
     mmo_put_u8(body, (u8)((wire_dir & 0x03) | (running ? 0x80 : 0)));
 }
 
+void mmo_game_write_face(mmo_wbuf *body, u8 wire_dir)
+{
+    mmo_put_u8(body, (u8)(wire_dir & 0x03));
+}
+
 void mmo_game_write_chat(mmo_wbuf *w, const char *text)
 {
     /* ChatMessageSendPacketCodec: mode S8, target UTF-16LE-NUL. Mode 0 leaves off
@@ -126,14 +132,88 @@ void mmo_game_write_chat(mmo_wbuf *w, const char *text)
     mmo_put_utf16_nt(w, text);
 }
 
+/* origin: retail | mmo_game_read_chat — ChatMessage (s2c 0x09) field order
+ * transcribed from 31914's f/lU1.qP1: type byte, then either just the
+ * message (system, wire 16) or sender id, sender name, language, one
+ * unknown byte, message. */
+int mmo_game_read_chat(const u8 *body, size_t n, mmo_chat *out)
+{
+    mmo_chat sink;
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+    out->language = -1;
+    out->unknown = -1;
+
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    out->type = (int)mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+
+    if (out->type == MMO_CHAT_SYSTEM) {
+        mmo_get_utf16_nt(&r, out->text, sizeof out->text);
+        return r.err ? -1 : 0;
+    }
+
+    out->sender_id = mmo_get_s64le(&r);
+    mmo_get_utf16_nt(&r, out->sender, sizeof out->sender);
+    out->language = (int)mmo_get_u8(&r);
+    out->unknown = (int)(s8)mmo_get_u8(&r);
+    mmo_get_utf16_nt(&r, out->text, sizeof out->text);
+    return r.err ? -1 : 0;
+}
+
+/* origin: retail | mmo_game_write_battle_select — the same tails as
+ * mmo_battle_select: MOVE short+byte, ITEM short+s64+byte, SWITCH short,
+ * RUN nothing. Walked from 31914's f/z30.d02, not from our encoder. */
+int mmo_game_write_battle_select(mmo_wbuf *w, const mmo_battle_select *sel)
+{
+    if (!w || !sel) {
+        if (w)
+            w->err = 1;
+        return -1;
+    }
+    switch (sel->action) {
+    case MMO_BATTLE_ACTION_MOVE:
+    case MMO_BATTLE_ACTION_ITEM:
+    case MMO_BATTLE_ACTION_SWITCH:
+    case MMO_BATTLE_ACTION_RUN:
+        break;
+    default:
+        /* Sixteen more kinds exist in 31914's enum. Their tails are not
+         * established by a capture, so they are refused rather than guessed. */
+        w->err = 1;
+        return -1;
+    }
+    mmo_put_u8(w, sel->slot_ref);
+    mmo_put_u8(w, (u8)sel->action);
+    switch (sel->action) {
+    case MMO_BATTLE_ACTION_MOVE:
+        mmo_put_s16le(w, sel->move_or_item);
+        mmo_put_u8(w, sel->extra);
+        break;
+    case MMO_BATTLE_ACTION_ITEM:
+        mmo_put_s16le(w, sel->move_or_item);
+        mmo_put_s64le(w, sel->target);
+        mmo_put_u8(w, sel->extra);
+        break;
+    case MMO_BATTLE_ACTION_SWITCH:
+        mmo_put_s16le(w, sel->move_or_item);
+        break;
+    case MMO_BATTLE_ACTION_RUN:
+        break;
+    }
+    return w->err ? -1 : 0;
+}
+
 void mmo_game_write_battle_run(mmo_wbuf *w)
 {
-    /* BattleActionSelectPacketCodec: a packed slot reference, then the action
-     * kind, then a tail whose shape the kind picks. RUN has no tail, so the whole
-     * body is two bytes — the same two the retail client composes for it. The
-     * slot reference is 0: one battler a side is all this engine draws. */
-    mmo_put_u8(w, 0);
-    mmo_put_u8(w, MMO_BATTLE_ACTION_RUN);
+    mmo_battle_select sel;
+
+    memset(&sel, 0, sizeof sel);
+    sel.action = MMO_BATTLE_ACTION_RUN;
+    mmo_game_write_battle_select(w, &sel);
 }
 
 int mmo_game_write_pokemon_move(mmo_wbuf *w, const mmo_pokemon_move *moves,
@@ -867,6 +947,460 @@ int mmo_game_read_battle_field_state(const u8 *body, size_t n,
     return 0;
 }
 
+/* origin: retail | mmo_game_read_battle_entity_delta — the 0x16/0x32/0x33/0x79/0x31
+ * walks follow 31914's f/Y9, f/CO1, f/L80, f/qx0 and f/Ln1. 0x35 does not: no
+ * 31914 switch-in is in the playthrough, so that reader stays on the later
+ * capture the server already pins. */
+
+static u32 battle_entity(mmo_rbuf *r)
+{
+    return (u32)mmo_get_s64le(r);
+}
+
+static int skip_utf16(mmo_rbuf *r)
+{
+    char tmp[256];
+    mmo_get_utf16_nt(r, tmp, sizeof tmp);
+    return r->err ? -1 : 0;
+}
+
+static int skip_battle_arg(mmo_rbuf *r)
+{
+    mmo_get_u8(r);                        /* id */
+    int type = mmo_get_u8(r);
+    if (type & 0x80) {
+        type &= 0x7F;
+        mmo_get_u8(r);                    /* extra */
+    }
+    switch (type) {
+    case 5:
+    case 18:
+        return skip_utf16(r);
+    case 28:
+        return 0;
+    case 30:
+        mmo_get_s64le(r);
+        return r->err ? -1 : 0;
+    case 9:
+    case 10:
+    case 17:
+        mmo_get_s32le(r);
+        return r->err ? -1 : 0;
+    default: {
+        int n = mmo_get_u8(r);
+        for (int i = 0; i < n; i++)
+            mmo_get_s16le(r);
+        return r->err ? -1 : 0;
+    }
+    }
+}
+
+static int skip_battle_entry(mmo_rbuf *r)
+{
+    int tag = (s8)mmo_get_u8(r);
+    switch (tag) {
+    case -1:
+        return 0;
+    case 0: {
+        mmo_get_s32le(r);
+        int n = mmo_get_u8(r);
+        for (int i = 0; i < n; i++)
+            if (skip_battle_arg(r) != 0)
+                return -1;
+        return r->err ? -1 : 0;
+    }
+    case 1: {
+        mmo_get_u8(r);
+        int n = mmo_get_u8(r);
+        for (int i = 0; i < n; i++)
+            mmo_get_s16le(r);
+        return r->err ? -1 : 0;
+    }
+    case 2:
+        mmo_get_s16le(r);
+        mmo_get_u8(r);
+        mmo_get_u8(r);
+        return r->err ? -1 : 0;
+    case 3:
+        mmo_get_u8(r);
+        mmo_get_u8(r);
+        mmo_get_s16le(r);
+        mmo_get_s16le(r);
+        return r->err ? -1 : 0;
+    default:
+        return -1;
+    }
+}
+
+static int skip_battle_entries(mmo_rbuf *r)
+{
+    int n = mmo_get_u8(r);
+    for (int i = 0; i < n; i++)
+        if (skip_battle_entry(r) != 0)
+            return -1;
+    return r->err ? -1 : 0;
+}
+
+int mmo_game_read_battle_entity_delta(const u8 *body, size_t n,
+                                      mmo_battle_entity_delta *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    memset(out, 0, sizeof *out);
+    out->xp_level = -1;
+    out->xp = -1;
+    out->level = -1;
+    out->hp = -1;
+    out->faint = -1;
+    out->species = -1;
+    out->happiness = -1;
+
+    out->entity_id = battle_entity(&r);
+    u32 mask = (u32)mmo_get_s32le(&r);
+    out->mask = mask;
+    if (mask & ~0x00FFFFFFu)
+        return -1;
+
+    if (mask & 0x000001) {                /* EXPERIENCE */
+        out->xp_level = (s8)mmo_get_u8(&r);
+        out->xp = mmo_get_s32le(&r);
+    }
+    if (mask & 0x000002) {                /* STATS: six shorts, RC0.Vq0 */
+        out->have_stats = 1;
+        for (int i = 0; i < MMO_BATTLE_STATS; i++)
+            out->stats[i] = mmo_get_s16le(&r);
+    }
+    if (mask & 0x000004) {                /* MOVES: four (id, pp) then pp-ups */
+        out->have_moves = 1;
+        for (int i = 0; i < MMO_BATTLE_MOVES; i++) {
+            out->move_id[i] = mmo_get_s16le(&r);
+            out->move_pp[i] = mmo_get_u8(&r);
+        }
+        out->pp_ups = mmo_get_u8(&r);
+    }
+    if (mask & 0x000008)                  /* CURRENT_HP */
+        out->hp = mmo_get_s16le(&r);
+    if (mask & 0x000010)                  /* FAINT */
+        out->faint = (s8)mmo_get_u8(&r);
+    if (mask & 0x000020) {                /* SPECIES */
+        out->species = mmo_get_s16le(&r);
+        out->forme = (s8)mmo_get_u8(&r);
+    }
+    if (mask & 0x000040) {                /* LISTING: facing/heading, unread */
+        mmo_get_u8(&r);
+        mmo_get_s16le(&r);
+    }
+    if (mask & 0x000080) {                /* EVS: six shorts */
+        out->have_evs = 1;
+        for (int i = 0; i < MMO_BATTLE_STATS; i++)
+            out->evs[i] = mmo_get_s16le(&r);
+    }
+    if (mask & 0x000100)                  /* LEVEL */
+        out->level = mmo_get_s16le(&r);
+    if (mask & 0x000200)                  /* HAPPINESS */
+        out->happiness = mmo_get_s16le(&r);
+    if (mask & 0x000400) {                /* POSITION */
+        mmo_get_s32le(&r);
+        mmo_get_s32le(&r);
+        mmo_get_u8(&r);
+        mmo_get_u8(&r);
+        mmo_get_u8(&r);
+    }
+    if (mask & 0x000800)                  /* STATUS_FLAGS */
+        mmo_get_s16le(&r);
+    if (mask & 0x001000) {                /* MAP_POSITION */
+        mmo_get_s16le(&r);
+        mmo_get_s16le(&r);
+    }
+    if (mask & 0x002000)                  /* NATURE */
+        mmo_get_u8(&r);
+    if (mask & 0x004000)                  /* VALUE_64 */
+        mmo_get_s64le(&r);
+    if (mask & 0x200000)                  /* PACKED_IVS: out of bit order */
+        mmo_get_s32le(&r);
+    if (mask & 0x008000) {                /* ORIGIN */
+        for (int i = 0; i < 4; i++)
+            mmo_get_s16le(&r);
+        mmo_get_s64le(&r);
+        if (skip_utf16(&r) != 0)
+            return -1;
+        mmo_get_s32le(&r);
+    }
+    if (mask & 0x010000)                  /* SHININESS */
+        mmo_get_u8(&r);
+    if (mask & 0x020000)                  /* GENDER */
+        mmo_get_u8(&r);
+    if (mask & 0x040000) {                /* IVS: five shorts, mm0.pF1 */
+        for (int i = 0; i < 5; i++)
+            mmo_get_s16le(&r);
+    }
+    if (mask & 0x080000)                  /* CAUGHT_BALL */
+        mmo_get_u8(&r);
+    if (mask & 0x100000)                  /* STATUS_FLAGS_2 */
+        mmo_get_s16le(&r);
+    if (mask & 0x400000) {                /* STATUS_LIST */
+        int nlist = mmo_get_u8(&r);
+        for (int i = 0; i < nlist; i++)
+            mmo_get_u8(&r);
+    }
+    if (mask & 0x800000)                  /* STATUS */
+        mmo_get_u8(&r);
+
+    if (r.err)
+        return -1;
+    return 0;
+}
+
+static int read_sub_event(mmo_rbuf *r, mmo_battle_sub_event *s)
+{
+    memset(s, 0, sizeof *s);
+    s->type = mmo_get_u8(r);
+    int flags = mmo_get_u8(r);
+    if (flags & 0x01) {
+        s->have_a = 1;
+        s->entity_a = battle_entity(r);
+    }
+    if (flags & 0x02) {
+        s->have_b = 1;
+        s->entity_b = battle_entity(r);
+    }
+    switch (s->type) {
+    case MMO_BATTLE_SUB_HP:
+        s->hp = mmo_get_s16le(r);
+        break;
+    case MMO_BATTLE_SUB_STAT:
+        s->change_type = (s8)mmo_get_u8(r);
+        s->stat = mmo_get_u8(r) & 0x7F;
+        s->stages = (s8)mmo_get_u8(r);
+        mmo_get_u8(r);                    /* 0xFF in every capture; unread */
+        break;
+    case MMO_BATTLE_SUB_EFFECT:
+        break;
+    case MMO_BATTLE_SUB_FAINT:
+        s->faint_anim = mmo_get_u8(r);
+        break;
+    case MMO_BATTLE_SUB_FAIL:
+        s->fail_move = mmo_get_s16le(r);
+        break;
+    default:
+        return -1;                        /* a body nothing here can walk */
+    }
+    return r->err ? -1 : 0;
+}
+
+int mmo_game_read_battle_move_event(const u8 *body, size_t n,
+                                    mmo_battle_move_event *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    memset(out, 0, sizeof *out);
+
+    out->source_entity = battle_entity(&r);
+    out->source_move = mmo_get_s16le(&r);
+    out->kind = (s8)mmo_get_u8(&r);
+    int nt = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    for (int i = 0; i < nt; i++) {
+        u32 id = battle_entity(&r);
+        int outcome = mmo_get_s16le(&r);
+        int ns = mmo_get_u8(&r);
+        if (r.err)
+            return -1;
+        mmo_battle_effect_target *t = (i < MMO_BATTLE_MOVE_TARGETS)
+                                          ? &out->target[out->n_targets++]
+                                          : NULL;
+        mmo_battle_effect_target drop;
+        if (!t) {
+            memset(&drop, 0, sizeof drop);
+            t = &drop;
+        }
+        t->entity_id = id;
+        t->outcome = outcome;
+        for (int j = 0; j < ns; j++) {
+            mmo_battle_sub_event sub;
+            if (read_sub_event(&r, &sub) != 0)
+                return -1;
+            if (t->n_subs < MMO_BATTLE_MOVE_SUBS)
+                t->sub[t->n_subs++] = sub;
+        }
+    }
+    return r.err ? -1 : 0;
+}
+
+int mmo_game_read_battle_stat_counters(const u8 *body, size_t n,
+                                       mmo_battle_stat_counters *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    memset(out, 0, sizeof *out);
+
+    out->entity_id = battle_entity(&r);
+    out->base = mmo_get_s32le(&r);
+    int flags = mmo_get_u8(&r);
+    for (int i = 0; i < 6; i++) {
+        if (flags & (1 << i)) {
+            out->have[i] = 1;
+            out->counter[i] = mmo_get_s32le(&r);
+        }
+    }
+    if (r.err)
+        return -1;
+    return 0;
+}
+
+int mmo_game_read_battle_bulk_state(const u8 *body, size_t n,
+                                    mmo_battle_bulk_state *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    memset(out, 0, sizeof *out);
+
+    out->phase = (s8)mmo_get_u8(&r);
+    if (skip_battle_entries(&r) != 0 || skip_battle_entries(&r) != 0)
+        return -1;
+    out->prize = mmo_get_s32le(&r);
+    out->value_b = mmo_get_s32le(&r);
+    out->flag = (s8)mmo_get_u8(&r);
+    if (skip_battle_entries(&r) != 0)
+        return -1;
+    if (r.err)
+        return -1;
+    return 0;
+}
+
+int mmo_game_read_battle_queued(const u8 *body, size_t n,
+                                mmo_battle_queued *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    int packed = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    out->value = packed & 0x7F;
+    out->flag = (packed & 0x80) != 0;
+    return 0;
+}
+
+int mmo_game_read_battle_slot_event(const u8 *body, size_t n,
+                                    mmo_battle_slot_event *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    out->slot = (s8)mmo_get_u8(&r);
+    out->event_type = (s8)mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    return 0;
+}
+
+#define BATTLE_ACTIVE_DETAIL 21
+
+static int read_active_detail(mmo_rbuf *r, mmo_battle_switch_in *out)
+{
+    mmo_get_u8(r);                        /* reserved */
+    int slot = (s8)mmo_get_u8(r);
+    int species = mmo_get_s16le(r);
+    int level = (s8)mmo_get_u8(r);
+    for (int i = 0; i < 4; i++)
+        mmo_get_u8(r);                    /* padding */
+    int gender = (s8)mmo_get_u8(r);
+    mmo_get_u8(r);                        /* reserved */
+    for (int i = 0; i < 10; i++)
+        mmo_get_u8(r);                    /* ACTIVE_TAIL, unread */
+    if (r->err)
+        return -1;
+    if (!out->full_block) {
+        out->new_slot = slot;
+        out->species = species;
+        out->level = level;
+        out->gender = gender;
+    }
+    (void)slot;
+    return 0;
+}
+
+int mmo_game_read_battle_switch_in(const u8 *body, size_t n,
+                                   mmo_battle_switch_in *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    memset(out, 0, sizeof *out);
+
+    out->side = (s8)mmo_get_u8(&r);
+    mmo_get_u8(&r);                       /* reserved(0) */
+    out->new_slot = mmo_get_u8(&r);
+    out->old_slot = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    size_t left = mmo_rbuf_remaining(&r);
+    if (left < BATTLE_ACTIVE_DETAIL)
+        return -1;
+    out->full_block = left > BATTLE_ACTIVE_DETAIL;
+    if (out->full_block) {
+        out->new_slot = (s8)mmo_get_u8(&r);
+        mmo_get_u8(&r);                   /* constant 1 */
+        out->entity_id = battle_entity(&r);
+        out->species = mmo_get_s16le(&r);
+        out->level = (s8)mmo_get_u8(&r);
+        mmo_get_u8(&r);
+        mmo_get_u8(&r);
+        out->gender = (s8)mmo_get_u8(&r);
+        mmo_get_u8(&r);
+        mmo_get_u8(&r);
+        mmo_get_u8(&r);
+        out->hp = mmo_get_s16le(&r);
+        out->max_hp = mmo_get_s16le(&r);
+        for (int i = 0; i < 5; i++)
+            mmo_get_u8(&r);               /* MOVES_HEADER */
+        int moves = mmo_get_u8(&r);
+        if (moves) {
+            mmo_get_s16le(&r);            /* ability */
+            for (int i = 0; i < MMO_BATTLE_MOVES; i++)
+                mmo_get_s16le(&r);
+        }
+        mmo_get_u8(&r);                   /* last-block flag */
+        if (r.err)
+            return -1;
+    }
+    return read_active_detail(&r, out);
+}
+
+int mmo_game_read_battle_slot_flag(const u8 *body, size_t n,
+                                   mmo_battle_slot_flag *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    memset(out, 0, sizeof *out);
+    out->slot = (s8)mmo_get_u8(&r);
+    out->flag = mmo_get_u8(&r) == 1;
+    out->immediate = mmo_get_u8(&r) == 1;
+    if (r.err)
+        return -1;
+    return 0;
+}
+
+int mmo_game_read_battle_list_event(const u8 *body, size_t n,
+                                    mmo_battle_list_event *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    memset(out, 0, sizeof *out);
+    out->kind = (s8)mmo_get_u8(&r);
+    out->value = mmo_get_s16le(&r);
+    out->sub_kind = (s8)mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (out->sub_kind == MMO_BATTLE_LIST_CATCH) {
+        out->have_detail = 1;
+        out->list_type = (s8)mmo_get_u8(&r);
+        out->detail_value = mmo_get_s16le(&r);
+        if (r.err)
+            return -1;
+    }
+    return 0;
+}
+
 int mmo_game_read_local_player_state(const u8 *body, size_t n,
                                      mmo_local_player_state *out)
 {
@@ -1001,17 +1535,53 @@ int mmo_game_read_world_flag_reset(const u8 *body, size_t n,
     return r.err ? -1 : 0;
 }
 
+/* One BattlePartyPokemon / BattleAddPokemon record. The bag reuses this
+ * shape: entityId is the stack object id, frontSprite the item id,
+ * backSprite the quantity. Returns 0, or -1 if the buffer runs out. */
+static int read_item_stack_record(mmo_rbuf *r, mmo_item_stack *out)
+{
+    int flags = mmo_get_u8(r);
+    s64 object_id = mmo_get_s64le(r);
+    if (flags & 0x01)
+        mmo_get_s64le(r);
+    u16 item_id = (u16)mmo_get_s16le(r);
+    int quantity = (u16)mmo_get_s16le(r);
+    mmo_get_u8(r);                        /* side */
+    if (flags & 0x02)
+        mmo_get_u8(r);
+    if (flags & 0x04)
+        mmo_get_u8(r);                    /* slot */
+    if (flags & 0x08)
+        mmo_get_u8(r);                    /* partyIndex */
+    if (flags & 0x10) {                   /* status effect */
+        mmo_get_s32le(r);
+        mmo_get_u8(r);
+        mmo_get_u8(r);
+    }
+    if (r->err)
+        return -1;
+    if (out) {
+        out->object_id = object_id;
+        out->item_id = item_id;
+        out->quantity = quantity;
+    }
+    return 0;
+}
+
 int mmo_game_read_item_stacks(const u8 *body, size_t n,
-                              mmo_item_stack *out, int cap, int *total)
+                              mmo_item_stack *out, int cap, int *total,
+                              int *replace)
 {
     mmo_rbuf r;
     mmo_rbuf_init(&r, body, n);
 
     mmo_get_u8(&r);                       /* side */
-    mmo_get_u8(&r);                       /* replace */
+    int repl = mmo_get_u8(&r);
     int count = mmo_get_u16le(&r);
     if (total)
         *total = count;
+    if (replace)
+        *replace = repl != 0;
 
     int stored = 0;
     for (int i = 0; i < count; i++) {
@@ -1019,33 +1589,194 @@ int mmo_game_read_item_stacks(const u8 *body, size_t n,
          * itemStacksPacket writes slot 0, partyIndex -1 and no status, so flags is
          * always 0 for a real bag stack — but the conditional fields are consumed
          * so a fuller record still lands on the right bytes. */
-        int flags = mmo_get_u8(&r);
-        mmo_get_s64le(&r);                /* entityId (the stack object id) */
-        if (flags & 0x01)
-            mmo_get_s64le(&r);
-        u16 item_id = (u16)mmo_get_s16le(&r);   /* frontSprite = item id */
-        int quantity = (u16)mmo_get_s16le(&r);  /* backSprite  = quantity */
-        mmo_get_u8(&r);                   /* side */
-        if (flags & 0x02)
-            mmo_get_u8(&r);
-        if (flags & 0x04)
-            mmo_get_u8(&r);               /* slot */
-        if (flags & 0x08)
-            mmo_get_u8(&r);               /* partyIndex */
-        if (flags & 0x10) {              /* status effect */
-            mmo_get_s32le(&r);
-            mmo_get_u8(&r);
-            mmo_get_u8(&r);
-        }
-        if (r.err)
+        mmo_item_stack one;
+        if (read_item_stack_record(&r, &one) != 0)
             break;
-        if (stored < cap) {
-            out[stored].item_id = item_id;
-            out[stored].quantity = quantity;
-            stored++;
-        }
+        if (stored < cap)
+            out[stored++] = one;
     }
     return r.err ? -1 : stored;
+}
+
+int mmo_game_read_item_stack_update(const u8 *body, size_t n, mmo_item_stack *out)
+{
+    mmo_rbuf r;
+    mmo_item_stack one;
+
+    mmo_rbuf_init(&r, body, n);
+    mmo_get_u8(&r);                       /* side */
+    if (read_item_stack_record(&r, &one) != 0)
+        return -1;
+    /* A battle-side add uses the same opcode and the same record. Item
+     * object ids end in MMO_ITEM_ENTITY_TAG; monster uids do not. */
+    if ((one.object_id & 0xFFFF) != MMO_ITEM_ENTITY_TAG)
+        return 0;
+    if (out)
+        *out = one;
+    return 1;
+}
+
+/* origin: retail | mmo_game_read_local_character_delta — 0x0C walked from
+ * 31914's f/cd1.qP1: S16LE mask, then the groups that mask names. Bit 0x1 is
+ * the cash balance (HT). Bit 0x40's kind is PU0.kP; Ay1 (kP -1) carries
+ * nothing, the other three values (0, 1, 2) carry two halfwords. Bit 0x80
+ * is a signed-byte-length list; a negative length is the same throw the
+ * client's `new QB[get()]` would make. */
+int mmo_game_read_local_character_delta(const u8 *body, size_t n,
+                                        mmo_local_character_delta *out)
+{
+    mmo_rbuf r;
+    u16 mask;
+    s8 kind;
+    int i, nstatus;
+
+    mmo_rbuf_init(&r, body, n);
+    if (out)
+        memset(out, 0, sizeof *out);
+
+    mask = (u16)mmo_get_s16le(&r);
+    if (mask & 0x0001) {
+        s32 money = mmo_get_s32le(&r);
+        if (out) {
+            out->has_money = 1;
+            out->money = money;
+        }
+    }
+    if (mask & 0x0002) {
+        mmo_get_s16le(&r);
+        mmo_get_u8(&r);
+    }
+    if (mask & 0x0004)
+        mmo_get_s16le(&r);
+    if (mask & 0x0008) {
+        mmo_get_u8(&r);
+        mmo_get_u8(&r);
+        mmo_get_u8(&r);
+    }
+    if (mask & 0x0010) {
+        mmo_get_s16le(&r);
+        mmo_get_s16le(&r);
+    }
+    if (mask & 0x0020)
+        mmo_get_s32le(&r);
+    if (mask & 0x0040) {
+        kind = (s8)mmo_get_u8(&r);
+        if (kind == 0 || kind == 1 || kind == 2) {
+            mmo_get_s16le(&r);
+            mmo_get_s16le(&r);
+        }
+    }
+    if (mask & 0x0080) {
+        nstatus = (s8)mmo_get_u8(&r);
+        if (nstatus < 0)
+            return -1;
+        for (i = 0; i < nstatus; i++)
+            mmo_get_u8(&r);
+    }
+    if (mask & 0x0100)
+        mmo_get_u8(&r);
+
+    return r.err ? -1 : 0;
+}
+
+/* origin: retail | mmo_game_read_shop_catalog — s2c 0x23 walked from
+ * 31914's f/s21.qP1: S8 kind (-1 closes), else flags, currency kind, the
+ * groups those flags name, then a U16LE item list. Kind 3 swaps each
+ * price for a U8-prefixed halfword-pair list and may grow one more
+ * U16LE pair list after the items. */
+int mmo_game_read_shop_catalog(const u8 *body, size_t n,
+                               mmo_shop_catalog *out,
+                               mmo_shop_item *items, int cap)
+{
+    mmo_rbuf r;
+    mmo_shop_catalog sink;
+    s8 kind;
+    u8 flags;
+    int i, total, extra, j;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    kind = (s8)mmo_get_u8(&r);
+    if (kind == (s8)MMO_SHOP_KIND_CLOSED) {
+        out->kind = MMO_SHOP_KIND_CLOSED;
+        return r.err ? -1 : 0;
+    }
+
+    out->open = 1;
+    out->kind = kind;
+    flags = mmo_get_u8(&r);
+    out->flags = flags;
+    out->currency_kind = mmo_get_u8(&r);
+
+    if (flags & MMO_SHOP_FLAG_PARAM) {
+        out->has_param = 1;
+        out->param = mmo_get_s32le(&r);
+    }
+    if (flags & MMO_SHOP_FLAG_TITLE) {
+        out->has_title = 1;
+        out->title_id = mmo_get_s32le(&r);
+    }
+    if (flags & MMO_SHOP_FLAG_SUBTITLE) {
+        out->has_subtitle = 1;
+        out->subtitle_id = mmo_get_s32le(&r);
+    }
+    if (flags & MMO_SHOP_FLAG_NPC) {
+        out->has_npc = 1;
+        out->npc_entity_id = mmo_get_s64le(&r);
+    }
+
+    total = mmo_get_u16le(&r);
+    out->total = total;
+    if (cap < 0)
+        cap = 0;
+    for (i = 0; i < total; i++) {
+        u16 item_id = (u16)mmo_get_s16le(&r);
+        s16 stock = mmo_get_s16le(&r);
+        s32 price = 0;
+        if (kind == MMO_SHOP_KIND_PAIRS) {
+            extra = mmo_get_u8(&r);
+            for (j = 0; j < extra; j++) {
+                mmo_get_s16le(&r);
+                mmo_get_s16le(&r);
+            }
+        } else {
+            price = mmo_get_s32le(&r);
+        }
+        if (items && i < cap) {
+            items[i].item_id = item_id;
+            items[i].stock = stock;
+            items[i].price = price;
+            out->count++;
+        }
+    }
+
+    if (kind == MMO_SHOP_KIND_PAIRS && (flags & 0x04)) {
+        extra = mmo_get_u16le(&r);
+        for (j = 0; j < extra; j++) {
+            mmo_get_s16le(&r);
+            mmo_get_s16le(&r);
+        }
+    }
+
+    return r.err ? -1 : 0;
+}
+
+/* origin: retail | mmo_game_write_shop_buy — 31914's f/Z02.d02 */
+void mmo_game_write_shop_buy(mmo_wbuf *w, s16 item_id, s16 quantity)
+{
+    mmo_put_s16le(w, item_id);
+    mmo_put_s16le(w, quantity);
+    mmo_put_u8(w, 0);
+}
+
+/* origin: retail | mmo_game_write_shop_sell — 31914's f/ok0.d02 */
+void mmo_game_write_shop_sell(mmo_wbuf *w, s64 item_entity_id, s16 quantity)
+{
+    mmo_put_s64le(w, item_entity_id);
+    mmo_put_s16le(w, quantity);
 }
 
 /* The record's own trailing list is sized from a *signed* byte on the client
@@ -1255,6 +1986,25 @@ int mmo_game_read_character_list(const u8 *body, size_t n, mmo_character_list *o
     return r.err ? -1 : 0;
 }
 
+int mmo_game_read_selected_character(const u8 *body, size_t n, mmo_character *out)
+{
+    mmo_character sink;
+    mmo_rbuf r;
+
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+    out->gender = -1;
+    out->region = -1;
+
+    if (!body)
+        return -1;
+    mmo_rbuf_init(&r, body, n);
+    if (!mmo_get_u8(&r))
+        return r.err ? -1 : 0;
+    return read_character_info(&r, out);
+}
+
 static void list_names(const mmo_character_list *list, char *dst, size_t cap)
 {
     size_t at = 0;
@@ -1405,6 +2155,15 @@ int mmo_game_read_pokemon_container(const u8 *body, size_t n,
     }
     out->trailing = (int)mmo_rbuf_remaining(&r);
     return 0;
+}
+
+int mmo_game_read_monster(const u8 *body, size_t n, mmo_monster *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+    if (read_monster(&r, out) != 0)
+        return -1;
+    return r.err ? -1 : 0;
 }
 
 int mmo_game_read_join_response(const u8 *body, size_t n, mmo_join_response *out)

@@ -108,10 +108,10 @@ fi
 
 # And the README has to say what is not in the box, since the box will not.
 readme_says=1
-for phrase in 'pokeplatinum.us.nds' 'libc6:i386' 'libSDL2'; do
+for phrase in 'pokeplatinum.us.nds' 'libc6:i386' 'libSDL2' 'GAME_SERVER_PUBLIC_IPV4'; do
     grep -qF "$phrase" "$STAGE/README.md" || { bad "README never mentions $phrase"; readme_says=0; }
 done
-[ "$readme_says" -eq 1 ] && ok "the README names the ROM and both runtime libraries"
+[ "$readme_says" -eq 1 ] && ok "the README names the ROM, both runtime libraries, and the advertised address"
 
 # The archive is the directory, not a rearrangement of it.
 "$PKG" --build "$BUILD" --out "$OUT" --version t >/dev/null 2>&1 || bad "the tarball was not written"

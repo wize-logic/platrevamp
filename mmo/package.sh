@@ -145,7 +145,11 @@ the launcher and the game look when nothing names one. Elsewhere is fine too —
 name it in the launcher, or set \`\$PC_ROM\`.
 
 **A server to talk to.** Without one the game boots to its own title screen and
-nothing is multiplayer. Name the login server in the launcher.
+nothing is multiplayer. Name the **login** server in the launcher — host and
+port 2106, not 127.0.0.1 unless you are on the machine that is running it. The
+login server then tells the game where to connect; the person running the
+server sets that address (\`GAME_SERVER_PUBLIC_IPV4\`) and makes the account
+(\`create-user\`).
 
 ## What your machine must have
 

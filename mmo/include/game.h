@@ -37,7 +37,7 @@
 #define MMO_GAME_OP_REQ_CHARS  0x02  /* c2s RequestCharacters (empty body) */
 #define MMO_GAME_OP_CHARS_LIST 0x02  /* s2c CharactersList */
 #define MMO_GAME_OP_CREATE_CHAR 0x03 /* c2s CreateCharacter */
-#define MMO_GAME_OP_SELECT_CHAR 0x04 /* c2s SelectCharacter */
+#define MMO_GAME_OP_SELECT_CHAR 0x04 /* c2s SelectCharacter / s2c SelectedCharacter */
 #define MMO_GAME_OP_REQ_PLAYER 0x05  /* c2s RequestPlayer (empty body) */
 #define MMO_GAME_OP_LOAD_MAP   0x10  /* s2c LoadMap; reloadPlayer=true -> ask for the player */
 #define MMO_GAME_OP_RENDER     0xB4  /* s2c RenderScreen; true = standing in the map */
@@ -64,15 +64,34 @@
 #define MMO_GAME_OP_STORY_FLAG         0x2A /* s2c StoryFlagUpdate: one GBA flag */
 #define MMO_GAME_OP_POKEMON_CONTAINER  0x13 /* bidi PokemonContainer (consumed; Phase 6) */
 #define MMO_GAME_OP_ITEM_STACKS        0x40 /* s2c bag snapshot (BattleSideParty shape) */
+#define MMO_GAME_OP_ITEM_STACK_UPDATE  0x42 /* s2c one bag stack (BattleSideAddPokemon shape) */
 #define MMO_GAME_OP_LOCAL_PLAYER_STATE 0xF3 /* s2c LocalPlayerState */
+#define MMO_GAME_OP_LOCAL_CHAR_DELTA   0x0C /* s2c LocalCharacterDelta: live cash */
+#define MMO_GAME_OP_SHOP_CATALOG       0x23 /* s2c ShopCatalog: open or close the mart */
+#define MMO_GAME_OP_SHOP_BUY           0x23 /* c2s ExchangeItemRequest */
+#define MMO_GAME_OP_SHOP_SELL          0x24 /* c2s ShopSellRequest */
+
+/* Item stack object ids end in this tag; monster uids end in 0xC000. A 0x42
+ * whose entity id does not carry the tag is a battle-side add, not a bag
+ * update. Measured off itemStacksPacket / itemStackUpdatePacket. */
+#define MMO_ITEM_ENTITY_TAG            0x5000
 
 /* c2s MovementPacket: the local player's confirmed one-tile step. */
 #define MMO_GAME_OP_MOVEMENT 0x06
+
+/* c2s FaceDirectionPacket: the local player turned in place. One Direction
+ * ordinal. s2c 0x07 is EntityFaceTurn — the two directions have their own
+ * tables, the same way 0x0A does. */
+#define MMO_GAME_OP_FACE 0x07
 
 /* c2s ChatMessageSendPacket: a chat line. A line beginning with '/' is routed to
  * the server's chat-command dispatcher (ChatCommandService), so this doubles as
  * the way to invoke a server command such as /testbattle. */
 #define MMO_GAME_OP_CHAT_SEND 0x08
+
+/* s2c ChatMessagePacket: a line the server delivered. Same opcode as
+ * PokemonMove c2s; the two directions have their own tables. */
+#define MMO_GAME_OP_CHAT 0x09
 
 /* c2s PokemonMovePacket: a monster picked up from one container slot and put
  * down on another. Deposits, withdrawals and reorders are all this one gesture,
@@ -123,6 +142,20 @@
 #define MMO_GAME_OP_ENTITY_PRESENCE      0x0F /* s2c EntityPresence */
 #define MMO_GAME_OP_MAP_LOADED_ACK       0x33 /* c2s MapLoadedAck (empty = ready) */
 #define MMO_GAME_OP_BATTLE_ACTION_SELECT 0x32 /* c2s BattleActionSelect */
+
+/* The ordered battle-event stream. Same numeric slots as the c2s acks above
+ * are a different packet in each direction — 0x32/0x33 going up are the
+ * action and the leave ack; coming down they are a prompt and a move. */
+#define MMO_GAME_OP_BATTLE_ENTITY_DELTA   0x16 /* s2c BattleEntityDelta */
+#define MMO_GAME_OP_BATTLE_BULK_STATE     0x31 /* s2c BattleBulkState */
+#define MMO_GAME_OP_BATTLE_QUEUED_EVENT   0x32 /* s2c BattleQueuedEvent */
+#define MMO_GAME_OP_BATTLE_MOVE_EVENT     0x33 /* s2c BattleEntityMoveEvent */
+#define MMO_GAME_OP_BATTLE_SLOT_EVENT     0x34 /* s2c BattleSlotEventEnum */
+#define MMO_GAME_OP_BATTLE_SWITCH_IN      0x35 /* s2c BattleSwitchIn */
+#define MMO_GAME_OP_BATTLE_SLOT_FLAG      0x36 /* s2c BattleSlotFlagEvent */
+#define MMO_GAME_OP_BATTLE_LIST_EVENT     0x37 /* s2c BattleListEvent */
+#define MMO_GAME_OP_BATTLE_STAT_COUNTERS  0x79 /* s2c BattleStatCounters */
+#define MMO_GAME_OP_SOCIAL_LIST_ADD       0x14 /* s2c SocialListEntryAdd */
 
 /* s2c presence opcodes: other entities appearing, stepping, turning and leaving
  * (GameProtocol.kt). LoadEntity shares 0x05 with the c2s RequestPlayer; a s2c
@@ -179,7 +212,13 @@ size_t mmo_game_recv(mmo_session_crypto *c, mmo_game_stream *g,
  * the fields the server's codec parses but its join handler ignores — zeroed
  * mac/revisions/languages/romMask, no roms, no clientInfo, platform LINUX,
  * arch/bitness at their first enum value, an empty unk1 and a 32-byte unk2.
- * Only the auth data is checked server-side (LoginService.onJoinGame). */
+ * Only the auth data is checked server-side (LoginService.onJoinGame).
+ *
+ * Auth is a choose(tag=U8): 0x00 NewAuthData is what this writes. Tag 0x01 is
+ * ReconnectAuthData(sessionId S64LE, sessionKey U8-prefixed). Nothing here
+ * sends 0x01: the login stream never delivers an ExistingSession, the game
+ * server rejects any auth that is not NewAuthData, and no sessionId has been
+ * observed to hold. A resume is those three things first, then this writer. */
 void mmo_game_write_join(mmo_wbuf *body, s32 user_id,
                          const u8 *token, size_t token_len);
 
@@ -222,6 +261,10 @@ int mmo_game_dir_to_ds(u8 wire_dir);
  * mmo_game_dir_from_ds). Mirrors MovementPacketCodec: "the tile I left and the
  * way I went". */
 void mmo_game_write_movement(mmo_wbuf *body, s16 x, s16 y, u8 wire_dir, int running);
+
+/* Write a FaceDirectionPacket body (no opcode): one U8 server Direction
+ * ordinal. Mirrors FaceDirectionPacketCodec / the 31914 client's f/GT.d02. */
+void mmo_game_write_face(mmo_wbuf *body, u8 wire_dir);
 
 /* Read the first character's id from a CharactersListPacket body (opcode already
  * stripped): a U8 count, then that many CharacterEntry records, each led by a
@@ -324,6 +367,12 @@ typedef struct {
  * the party. Returns 0, or -1 on a truncated body. A well-formed list is
  * consumed to its last byte. */
 int mmo_game_read_character_list(const u8 *body, size_t n, mmo_character_list *out);
+
+/* SelectedCharacter (s2c 0x04): a Bool, then — when present — one CharacterInfo
+ * in the short form the list also uses. The server sends this after it accepts
+ * SelectCharacter. Returns 0, or -1 on a truncated body. An absent optional
+ * (first byte 0) succeeds with id 0, an empty name, and gender/region -1. */
+int mmo_game_read_selected_character(const u8 *body, size_t n, mmo_character *out);
 
 /* Choose one row of a walked list. A non-empty `name` is a case-insensitive
  * exact match; `index` >= 0 is that 0-based slot; `region` >= 0 is the unique
@@ -533,6 +582,191 @@ typedef struct {
 int mmo_game_read_battle_field_state(const u8 *body, size_t n,
                                      mmo_battle_field_state *out);
 
+/* origin: retail | mmo_battle_entity_delta — the event-stream layouts, walked from
+ * 31914's own readers (f/Y9 0x16, f/L80 0x33, f/qx0 0x79, f/Ln1 0x31,
+ * f/CO1 0x32). Switch-in (0x35) has no 31914 body in the playthrough; that
+ * reader follows the later-client capture the server already pins. 0x36 and
+ * 0x37 walk 31914's f/kc1 and f/ZR1. */
+
+#define MMO_BATTLE_DELTA_EXPERIENCE  0x000001
+#define MMO_BATTLE_DELTA_STATS       0x000002
+#define MMO_BATTLE_DELTA_MOVES       0x000004
+#define MMO_BATTLE_DELTA_HP          0x000008
+#define MMO_BATTLE_DELTA_FAINT       0x000010
+#define MMO_BATTLE_DELTA_SPECIES     0x000020
+#define MMO_BATTLE_DELTA_LEVEL       0x000100
+#define MMO_BATTLE_DELTA_EVS         0x000080
+#define MMO_BATTLE_DELTA_HAPPINESS   0x000200
+
+#define MMO_BATTLE_STATS 6
+#define MMO_BATTLE_MOVES 4
+
+typedef struct {
+    u32 entity_id;
+    u32 mask;                         /* bits present on the wire */
+    int xp_level;                     /* EXPERIENCE group; -1 if absent */
+    int xp;                           /* running total; -1 if absent */
+    int level;                        /* LEVEL group; -1 if absent */
+    int hp;                           /* CURRENT_HP group; -1 if absent */
+    int faint;                        /* FAINT group; -1 if absent */
+    int species;                      /* SPECIES group; -1 if absent */
+    int forme;
+    int happiness;                    /* -1 if absent */
+    int have_stats;
+    s16 stats[MMO_BATTLE_STATS];
+    int have_evs;
+    s16 evs[MMO_BATTLE_STATS];
+    int have_moves;
+    s16 move_id[MMO_BATTLE_MOVES];
+    u8  move_pp[MMO_BATTLE_MOVES];
+    u8  pp_ups;
+} mmo_battle_entity_delta;
+
+/* A BattleEntityDeltaPacket (0x16): a mask word then the groups it names, in
+ * the order f/Y9.qP1 walks them (packed IVs sit between VALUE_64 and ORIGIN).
+ * Named groups are surfaced; the rest are consumed to keep the stream framed.
+ * A bit past the 24 the reader knows, or a group it cannot cross, returns -1. */
+int mmo_game_read_battle_entity_delta(const u8 *body, size_t n,
+                                      mmo_battle_entity_delta *out);
+
+#define MMO_BATTLE_SUB_HP     0
+#define MMO_BATTLE_SUB_STAT   1
+#define MMO_BATTLE_SUB_EFFECT 4
+#define MMO_BATTLE_SUB_FAINT  5
+#define MMO_BATTLE_SUB_FAIL   0x40
+
+#define MMO_BATTLE_MOVE_TARGETS 4
+#define MMO_BATTLE_MOVE_SUBS    4
+
+typedef struct {
+    int type;            /* MMO_BATTLE_SUB_* */
+    int have_a, have_b;
+    u32 entity_a, entity_b;
+    int hp;              /* type 0 */
+    int stat;            /* type 1: wire stat id, low 7 bits */
+    int stages;          /* type 1: signed stage delta */
+    int change_type;     /* type 1 */
+    int faint_anim;      /* type 5 */
+    int fail_move;       /* type 0x40 */
+} mmo_battle_sub_event;
+
+typedef struct {
+    u32 entity_id;
+    int outcome;         /* targetMove word: 0x0200 hit, 1 miss, 4 fail */
+    int n_subs;
+    mmo_battle_sub_event sub[MMO_BATTLE_MOVE_SUBS];
+} mmo_battle_effect_target;
+
+typedef struct {
+    u32 source_entity;
+    int source_move;
+    int kind;
+    int n_targets;
+    mmo_battle_effect_target target[MMO_BATTLE_MOVE_TARGETS];
+} mmo_battle_move_event;
+
+/* A BattleEntityMoveEventPacket (0x33): source entity, move, kind, then a
+ * U8-prefixed list of targets each carrying an outcome word and a U8-prefixed
+ * list of sub-events. Sub-event types 0/1/4/5/0x40 are walked; any other type
+ * returns -1 rather than inventing a body. Extra targets or subs past the
+ * caps are consumed and dropped so the frame stays intact. */
+int mmo_game_read_battle_move_event(const u8 *body, size_t n,
+                                    mmo_battle_move_event *out);
+
+typedef struct {
+    u32 entity_id;
+    int base;            /* first counter; XP gained in every capture in hand */
+    int have[6];
+    int counter[6];
+} mmo_battle_stat_counters;
+
+/* A BattleStatCountersPacket (0x79): entity, a base int, a flag byte, then
+ * one int per set bit in the low six. f/qx0.qP1. */
+int mmo_game_read_battle_stat_counters(const u8 *body, size_t n,
+                                       mmo_battle_stat_counters *out);
+
+typedef struct {
+    int phase;           /* 0 = resolved, -1 = fled in the bodies we have */
+    int prize;
+    int value_b;
+    int flag;
+} mmo_battle_bulk_state;
+
+/* A BattleBulkStatePacket (0x31): phase, two U8-prefixed serialized-entry
+ * lists, two ints, a flag, then a third list. The lists are walked so the
+ * frame stays intact; their contents are not surfaced. f/Ln1.qP1. */
+int mmo_game_read_battle_bulk_state(const u8 *body, size_t n,
+                                    mmo_battle_bulk_state *out);
+
+typedef struct {
+    int value;           /* low 7 bits */
+    int flag;            /* high bit; 1 = action prompt in every capture */
+} mmo_battle_queued;
+
+/* A BattleQueuedEventPacket (0x32): one packed byte. f/CO1.qP1. */
+int mmo_game_read_battle_queued(const u8 *body, size_t n,
+                                mmo_battle_queued *out);
+
+typedef struct {
+    int slot;
+    int event_type;      /* 0 = fled in the only body the server sends */
+} mmo_battle_slot_event;
+
+/* A BattleSlotEventEnumPacket (0x34): slot then event type, two signed bytes. */
+int mmo_game_read_battle_slot_event(const u8 *body, size_t n,
+                                    mmo_battle_slot_event *out);
+
+typedef struct {
+    int side;            /* 0 = player's, 1 = opponent's in the bodies we have */
+    int new_slot;
+    int old_slot;
+    int full_block;      /* 1 = a first send-out, 0 = a return */
+    u32 entity_id;
+    int species;
+    int level;
+    int gender;
+    int hp;
+    int max_hp;
+} mmo_battle_switch_in;
+
+/* A BattleSwitchInPacket (0x35). No 31914 body is in the playthrough; the
+ * walk is the later-client capture the server already pins (4-byte header,
+ * then either a full block plus a 21-byte active detail or just the detail).
+ * A body shorter than that detail returns -1. */
+int mmo_game_read_battle_switch_in(const u8 *body, size_t n,
+                                   mmo_battle_switch_in *out);
+
+/* origin: retail | mmo_battle_slot_flag — 0x36 from f/kc1.qP1, 0x37 from
+ * f/ZR1.qP1, 0x14 a bare monster record. */
+typedef struct {
+    int slot;
+    int flag;            /* SJ1: unread by the presenter beyond the walk */
+    int immediate;       /* 0 = open the party (forced replacement); 1 = confirm */
+} mmo_battle_slot_flag;
+
+/* A BattleSlotFlagEventPacket (0x36). 31914's f/kc1.qP1 reads a packed slot
+ * byte then two bytes it compares against 1. The second of those is the one
+ * that opens the party (0) or confirms a pick (1). */
+int mmo_game_read_battle_slot_flag(const u8 *body, size_t n,
+                                   mmo_battle_slot_flag *out);
+
+#define MMO_BATTLE_LIST_CATCH 4   /* sub_kind that carries the ball-throw detail */
+
+typedef struct {
+    int kind;
+    int value;           /* item id for a catch throw */
+    int sub_kind;
+    int have_detail;
+    int list_type;
+    int detail_value;
+} mmo_battle_list_event;
+
+/* A BattleListEventPacket (0x37). 31914's f/ZR1.qP1 reads kind, a short, then
+ * a sub-kind; only sub-kind 4 grows a detail (a list-type byte and a short).
+ * That is the ball-throw event. Any other sub-kind stops there. */
+int mmo_game_read_battle_list_event(const u8 *body, size_t n,
+                                    mmo_battle_list_event *out);
+
 /* The scene an EntityPresencePacket names. The retail client keeps the byte as a
  * small enum and only two of its values are ever seen: the overworld, and a
  * battle. Anything else is carried as its raw value and acted on by nobody. */
@@ -551,23 +785,73 @@ typedef struct {
 int mmo_game_read_entity_presence(const u8 *body, size_t n,
                                   mmo_entity_presence *out);
 
-/* The turn intents a battler may send (BattleAction.kt). Only the run-away kind
- * is framed here; the rest of the surface — a move, an item, a switch, each with
- * its own tail — is a later task's. */
+/* The turn intents a battler may send. The numbers are 31914's own action
+ * kinds (f/sV.ne). Sixteen more exist in that enum; they are not framed here
+ * because no capture has established a meaning for them. */
 #define MMO_BATTLE_ACTION_MOVE   0
 #define MMO_BATTLE_ACTION_ITEM   1
 #define MMO_BATTLE_ACTION_SWITCH 2
 #define MMO_BATTLE_ACTION_RUN    3
 
-/* Frame a BattleActionSelectPacket (0x32) body carrying the run-away intent: the
- * slot reference, then the action kind, and — for a run — nothing else. Fleeing
- * is the server's decision; this only says the player asked. */
+/* origin: retail | mmo_battle_select — the 0x32 tails, walked from 31914's own
+ * writer (f/z30.d02): MOVE is a short and a byte, ITEM is a short, an s64 and a
+ * byte, SWITCH is a short, RUN is nothing. The extra byte on MOVE is the packed
+ * target slot; on ITEM it is an unknown flag that every capture carries as
+ * 0xFF. */
+typedef struct {
+    u8  slot_ref;     /* packed fd1; 0 in every 31914 capture */
+    int action;       /* MMO_BATTLE_ACTION_* */
+    s16 move_or_item; /* MOVE: server move id; ITEM: server item id; SWITCH: party index */
+    s64 target;       /* ITEM: target entity id; 0 when unused */
+    u8  extra;        /* MOVE: packed target slot; ITEM: unknown flag */
+} mmo_battle_select;
+
+/* Frame a BattleActionSelectPacket (0x32) body. Returns 0, or -1 (and sets
+ * w->err) if the kind has no established tail — nothing is written then. */
+int mmo_game_write_battle_select(mmo_wbuf *w, const mmo_battle_select *sel);
+
+/* Frame the run-away intent: slot 0, kind RUN, no tail. The 31914 playthrough
+ * fled with exactly those two bytes. Fleeing is the server's decision; this
+ * only says the player asked. */
 void mmo_game_write_battle_run(mmo_wbuf *w);
 
 /* Frame a ChatMessageSendPacket (0x08) body carrying `text` as a plain chat line
  * (mode 0, no separate message field), the form the server routes to its
  * chat-command dispatcher. */
 void mmo_game_write_chat(mmo_wbuf *w, const char *text);
+
+/* Wire ChatType bytes, matching 31914's XR0.KJ0 (and our ChatType ordinals).
+ * SYSTEM (16) is the only short form: just the message. */
+#define MMO_CHAT_NORMAL  0
+#define MMO_CHAT_SHOUT   3
+#define MMO_CHAT_WHISPER 4
+#define MMO_CHAT_TRADE   5
+#define MMO_CHAT_GLOBAL  6
+#define MMO_CHAT_CHANNEL 7
+#define MMO_CHAT_TEAM    8
+#define MMO_CHAT_LINK    9
+#define MMO_CHAT_SYSTEM  16
+#define MMO_CHAT_NOTICE  17
+#define MMO_CHAT_BATTLE  18
+
+#define MMO_CHAT_TEXT_MAX 128
+
+/* origin: retail | mmo_chat — the ChatMessage (0x09) layout and the type
+ * bytes, transcribed from 31914's f/lU1.qP1 / f/XR0: system (wire 16) is
+ * the short form; TEAM (wire 8) is not. */
+typedef struct {
+    int type;       /* MMO_CHAT_* wire byte */
+    int language;   /* Language ordinal, or -1 on the system short form */
+    int unknown;    /* the S8 after language; -1 when omitted */
+    s64 sender_id;
+    char sender[MMO_CHAR_NAME_MAX + 1];
+    char text[MMO_CHAT_TEXT_MAX + 1];
+} mmo_chat;
+
+/* A ChatMessagePacket (0x09) body. System announcements (type 16) are just
+ * the message; every other type is sender id, sender name, language, one
+ * unknown byte, then the message. Returns 0, or -1 on a short body. */
+int mmo_game_read_chat(const u8 *body, size_t n, mmo_chat *out);
 
 /* One monster moved from one container slot to another. Both slots are signed on
  * the wire; the game client refuses to send a negative one, and so does the
@@ -866,8 +1150,9 @@ int mmo_game_read_world_flag_reset(const u8 *body, size_t n,
                                    u8 *blocks, int block_cap,
                                    int *lens, int group_cap, int *count);
 
-/* One bag stack from the ItemStacks snapshot (0x40). */
+/* One bag stack from the ItemStacks snapshot (0x40) or a 0x42 update. */
 typedef struct {
+    s64 object_id; /* stack object id; item stacks end in MMO_ITEM_ENTITY_TAG */
     u16 item_id;   /* server item id (region*1000 + index; cross via idmap) */
     int quantity;
 } mmo_item_stack;
@@ -876,10 +1161,85 @@ typedef struct {
  * shape (side S8, replace U8, then a U16LE-prefixed list of monster records whose
  * front-sprite field carries the item id and back-sprite the quantity —
  * itemStacksPacket). Stores up to `cap` stacks into `out`, writes the on-wire
- * count to *total (may exceed cap), and returns the number stored, or -1 on a
- * malformed body. */
+ * count to *total (may exceed cap) and the replace flag to *replace (either
+ * pointer may be NULL), and returns the number stored, or -1 on a malformed
+ * body. */
 int mmo_game_read_item_stacks(const u8 *body, size_t n,
-                              mmo_item_stack *out, int cap, int *total);
+                              mmo_item_stack *out, int cap, int *total,
+                              int *replace);
+
+/* Read a single-stack bag update (0x42). It rides the BattleSideAddPokemon
+ * wire shape (side S8, then one monster record). Returns 1 and fills *out
+ * when the entity id carries MMO_ITEM_ENTITY_TAG, 0 when the body is a
+ * well-formed battle-side add rather than a bag stack, or -1 on a malformed
+ * body. */
+int mmo_game_read_item_stack_update(const u8 *body, size_t n, mmo_item_stack *out);
+
+/* A LocalCharacterDelta (s2c 0x0C). Retail f/cd1: S16LE mask, then the groups
+ * that mask names. Bit 0x1 is the cash balance (S32LE), written to the local
+ * character's HT. The other groups are walked so a fuller body still ends
+ * where that reader ends; they are not named here.
+ *
+ * origin: retail | mmo_local_character_delta — the 0x0C walk, transcribed from
+ * 31914's f/cd1.qP1 */
+typedef struct {
+    int has_money; /* 1 when mask bit 0x1 was set */
+    s32 money;     /* absolute cash; meaningful when has_money */
+} mmo_local_character_delta;
+int mmo_game_read_local_character_delta(const u8 *body, size_t n,
+                                        mmo_local_character_delta *out);
+
+/* A shop catalog (s2c 0x23). Retail f/s21: S8 kind, -1 a close with no
+ * further body. An open is flags S8, currency-kind S8, then the groups
+ * those flags name (bit 0x20 an S32, 0x08 an S32, 0x10 an S32, 0x40 an
+ * S64 entity), then a U16LE-prefixed list of item/stock/price. Kind 3
+ * replaces each price with a U8-prefixed list of halfword pairs and,
+ * when flags bit 0x04 is set, one more U16LE-prefixed pair list after
+ * the items; those extras are walked so the body ends where s21 ends.
+ *
+ * origin: retail | mmo_shop_catalog — the 0x23 walk, transcribed from
+ * 31914's f/s21.qP1 */
+#define MMO_SHOP_KIND_CLOSED  (-1)
+#define MMO_SHOP_FLAG_TITLE    0x08
+#define MMO_SHOP_FLAG_SUBTITLE 0x10
+#define MMO_SHOP_FLAG_PARAM    0x20
+#define MMO_SHOP_FLAG_NPC      0x40
+#define MMO_SHOP_KIND_PAIRS    3   /* en0.nb: extras instead of a price */
+#define MMO_SHOP_ITEM_MAX      64
+
+typedef struct {
+    u16 item_id;
+    s16 stock;
+    s32 price; /* 0 when kind is MMO_SHOP_KIND_PAIRS */
+} mmo_shop_item;
+
+typedef struct {
+    int open;          /* 0 = close (kind -1), 1 = a catalog */
+    int kind;          /* en0 type; meaningful when open */
+    u8  flags;
+    u8  currency_kind; /* KR byte; 0 and 1 are the named values */
+    int has_param;
+    s32 param;
+    int has_title;
+    s32 title_id;
+    int has_subtitle;
+    s32 subtitle_id;
+    int has_npc;
+    s64 npc_entity_id;
+    int count;         /* items stored (<= cap) */
+    int total;         /* items the packet declared */
+} mmo_shop_catalog;
+
+int mmo_game_read_shop_catalog(const u8 *body, size_t n,
+                               mmo_shop_catalog *out,
+                               mmo_shop_item *items, int cap);
+
+/* c2s 0x23 ExchangeItemRequest: item S16LE, quantity S16LE, one type byte. */
+void mmo_game_write_shop_buy(mmo_wbuf *w, s16 item_id, s16 quantity);
+
+/* c2s 0x24 ShopSellRequest: the bag stack's entity id as S64LE, then
+ * quantity S16LE. */
+void mmo_game_write_shop_sell(mmo_wbuf *w, s64 item_entity_id, s16 quantity);
 
 /* --- monster containers (0x13) ------------------------------------------- *
  *
@@ -992,5 +1352,11 @@ typedef struct {
 int mmo_game_read_pokemon_container(const u8 *body, size_t n,
                                     mmo_pokemon_container *out,
                                     mmo_monster *mons, int cap);
+
+/* A SocialListEntryAddPacket (0x14): one monster record, no container
+ * wrapper. The catch path sends it so the client can name the monster
+ * when the ball throw lands. Returns 0, or -1 on a body the record
+ * walk cannot cross. */
+int mmo_game_read_monster(const u8 *body, size_t n, mmo_monster *out);
 
 #endif /* MMO_GAME_H */

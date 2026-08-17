@@ -1,0 +1,114 @@
+package de.fiereu.platrevamp.server.game.services
+
+import de.fiereu.platrevamp.common.enums.CharacterGender
+import de.fiereu.platrevamp.common.enums.ChatType
+import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
+import de.fiereu.platrevamp.net.game.packets.ChatMessageSendPacket
+import de.fiereu.platrevamp.server.game.services.command.ChatCommandService
+import de.fiereu.platrevamp.server.game.services.command.HelpCommand
+import de.fiereu.platrevamp.server.game.session.SessionRegistry
+import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
+import de.fiereu.platrevamp.server.game.testsupport.FakeSession
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runTest
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatServiceTest :
+    FunSpec({
+      fun FakeSession.lines() = sent.filterIsInstance<ChatMessagePacket>()
+
+      test("ordinary chat is echoed to the sender and everyone else online") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val red = store.createCharacter(1, "Red", CharacterGender.MALE, Region.SINNOH).info.id
+          val blue = store.createCharacter(2, "Blue", CharacterGender.FEMALE, Region.SINNOH).info.id
+          val a = FakeSession(characterId = red)
+          val b = FakeSession(characterId = blue)
+          val registry = SessionRegistry()
+          registry.bindCharacter(a, red)
+          registry.bindCharacter(b, blue)
+          val chat =
+              ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+
+          chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "hello", message = null))
+
+          val fromA = a.lines().single()
+          val fromB = b.lines().single()
+          fromA.type shouldBe ChatType.NORMAL
+          fromA.message shouldBe "hello"
+          fromA.sender shouldBe "Red"
+          fromA.senderId shouldBe red
+          fromB shouldBe fromA
+        }
+      }
+
+      test("a slash command is not broadcast") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val red = store.createCharacter(1, "Red", CharacterGender.MALE, Region.SINNOH).info.id
+          val blue = store.createCharacter(2, "Blue", CharacterGender.FEMALE, Region.SINNOH).info.id
+          val a = FakeSession(characterId = red)
+          val b = FakeSession(characterId = blue)
+          val registry = SessionRegistry()
+          registry.bindCharacter(a, red)
+          registry.bindCharacter(b, blue)
+          val chat =
+              ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+
+          chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "/help", message = null))
+
+          a.lines().single().message shouldContain "help"
+          b.lines() shouldBe emptyList()
+        }
+      }
+
+      test("a whisper goes to the named player and the sender") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val red = store.createCharacter(1, "Red", CharacterGender.MALE, Region.SINNOH).info.id
+          val blue = store.createCharacter(2, "Blue", CharacterGender.FEMALE, Region.SINNOH).info.id
+          val a = FakeSession(characterId = red)
+          val b = FakeSession(characterId = blue)
+          val registry = SessionRegistry()
+          registry.bindCharacter(a, red)
+          registry.bindCharacter(b, blue)
+          val chat =
+              ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+
+          chat.onSend(a, ChatMessageSendPacket(mode = 4, target = "Blue", message = "psst"))
+
+          a.lines().single().let {
+            it.type shouldBe ChatType.WHISPER
+            it.message shouldBe "psst"
+            it.sender shouldBe "Red"
+          }
+          b.lines().single().message shouldBe "psst"
+        }
+      }
+
+      test("a whisper to nobody online is a notice, not a broadcast") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val red = store.createCharacter(1, "Red", CharacterGender.MALE, Region.SINNOH).info.id
+          val blue = store.createCharacter(2, "Blue", CharacterGender.FEMALE, Region.SINNOH).info.id
+          val a = FakeSession(characterId = red)
+          val b = FakeSession(characterId = blue)
+          val registry = SessionRegistry()
+          registry.bindCharacter(a, red)
+          registry.bindCharacter(b, blue)
+          val chat =
+              ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+
+          chat.onSend(a, ChatMessageSendPacket(mode = 4, target = "Missing", message = "hi"))
+
+          a.lines().single().message shouldContain "No one"
+          b.lines() shouldBe emptyList()
+        }
+      }
+    })

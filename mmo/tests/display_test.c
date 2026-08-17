@@ -210,6 +210,88 @@ static void test_foresight_pair(void)
           "both are in the grid as well as in the list");
 }
 
+/* origin: retail | OVERLAY_STURDY_DESC — 31914 strings_en.xml id 220005,
+ * the overlay at ability-description base 220000 + Sturdy. Hail as
+ * Snowscape is id 110258. Protean is id 210547. */
+static const char OVERLAY_STURDY_DESC[] = "Can't be knocked out in 1 hit.";
+
+static void test_ability_overlay(void)
+{
+    const char *why = "unset";
+
+    CHECK(strcmp(mmo_display_ability_name(5, &why), "Sturdy") == 0 && why == 0,
+          "ability 5 is Sturdy, from the engine bank");
+    CHECK(strcmp(mmo_display_ability_desc(5, 0), OVERLAY_STURDY_DESC) == 0,
+          "Sturdy's description is the 31914 overlay, not the ROM paragraph");
+    CHECK(strcmp(mmo_display_ability_name(547, 0), "Protean") == 0,
+          "ability 547 is Protean, overlay-only");
+
+    why = 0;
+    CHECK(mmo_display_ability_name(200, &why) == 0 && why != 0,
+          "an ability past the engine table and the overlay traps");
+}
+
+static void test_move_overlay(void)
+{
+    const char *why = "unset";
+
+    CHECK(strcmp(mmo_display_move_name(1, &why), "Pound") == 0 && why == 0,
+          "move 1 is Pound");
+    CHECK(mmo_display_move_type(1, 0) == 0, "Pound is NORMAL");
+    CHECK(strcmp(mmo_display_move_name(258, 0), "Snowscape") == 0,
+          "move 258 is Hail in the engine and Snowscape in the overlay");
+    CHECK(mmo_display_move_type(258, 0) == 15, "Hail / Snowscape stays ICE");
+
+    CHECK(strcmp(mmo_display_move_name(1000, 0), "Trick-Or-Treat") == 0,
+          "move 1000 is Trick-Or-Treat, overlay-only");
+    why = 0;
+    CHECK(mmo_display_move_type(1000, &why) == MMO_TYPE_INVALID && why != 0,
+          "an overlay-only move has no type here");
+
+    why = 0;
+    CHECK(mmo_display_move_name(468, &why) == 0 && why != 0,
+          "a move past Shadow Force with no overlay traps");
+    CHECK(mmo_display_move_name(0, 0) == 0, "move 0 is not a move");
+}
+
+static void test_species_typing(void)
+{
+    int t1 = -3, t2 = -3;
+    const char *why = "unset";
+
+    CHECK(mmo_display_species_typing(1, &t1, &t2, &why) == 0 && why == 0
+              && t1 == 12 && t2 == 3,
+          "Bulbasaur is GRASS / POISON");
+    CHECK(mmo_display_species_typing(36, &t1, &t2, 0) == 0
+              && t1 == 0 && t2 == 0,
+          "Clefable is still NORMAL / NORMAL — no Gen-6 retyping here");
+    CHECK(mmo_display_species_typing(282, &t1, &t2, 0) == 0
+              && t1 == 14 && t2 == 14,
+          "Gardevoir is still PSYCHIC / PSYCHIC");
+
+    why = 0;
+    CHECK(mmo_display_species_typing(0, 0, 0, &why) == MMO_TYPE_INVALID
+              && why != 0,
+          "species 0 traps");
+    why = 0;
+    CHECK(mmo_display_species_typing(500, 0, 0, &why) == MMO_TYPE_INVALID
+              && why != 0,
+          "a species past Arceus traps");
+}
+
+static void test_catalogue_bases(void)
+{
+    const char *why = "unset";
+
+    CHECK(strcmp(mmo_display_string(MMO_STR_TYPE_NAME + 0, &why), "NORMAL") == 0
+              && why == 0,
+          "catalogue 230000 is the type-name bank");
+    CHECK(strcmp(mmo_display_string(MMO_STR_MOVE_NAME + 258, 0), "Snowscape")
+              == 0,
+          "catalogue 110258 is the Hail overlay");
+    CHECK(mmo_display_string(1, 0) == 0, "an id with no bank and no overlay traps");
+}
+
 int display_tests_run(void)
 {
     failures = 0;
@@ -221,5 +303,9 @@ int display_tests_run(void)
     test_wire_numbering();
     test_dual_and_buckets();
     test_foresight_pair();
+    test_ability_overlay();
+    test_move_overlay();
+    test_species_typing();
+    test_catalogue_bases();
     return failures;
 }

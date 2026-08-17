@@ -38,22 +38,26 @@ TESTSRC:= $(filter-out $(ROOT)/tests/view_drive.c,$(wildcard $(ROOT)/tests/*.c))
 # compiled twice — here for the tests, and natively for the window itself.
 # launcher/launch_plan.c is the same arrangement for the front door: settings,
 # their file, and the two command lines Play turns them into, with the SDL in
-# launcher.c beside it. launcher/feed.c and feed_verify.c are the other half of
-# what it decides without a screen — the signed inventory an install is held to
-# before a fork is spent — and are compiled here so the suite can point them at
-# the feeds the retail operator signed.
+# launcher.c beside it. launcher/launch_menu.c is the keys that menu takes,
+# also SDL-free, so the suite can press them. launcher/feed.c and
+# feed_verify.c are the other half of what it decides without a screen — the
+# signed inventory an install is held to before a fork is spent — and are
+# compiled here so the suite can point them at the feeds the retail operator
+# signed.
 # viewer/view_status.c is the third: the window's end of the session-state
 # page, SDL-free so the suite can hold what a player is told to the state that
 # was published, with no window and no server.
 TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC)) \
           $(BUILD)/obj/viewer/view_geom.o $(BUILD)/obj/viewer/view_status.o \
-          $(BUILD)/obj/launcher/launch_plan.o $(BUILD)/obj/launcher/feed.o \
+          $(BUILD)/obj/launcher/launch_plan.o $(BUILD)/obj/launcher/launch_menu.o \
+          $(BUILD)/obj/launcher/feed.o \
           $(BUILD)/obj/launcher/feed_verify.o
 DEPS   := $(OBJS:.o=.d) $(TESTOBJ:.o=.d)
 
 .PHONY: all lib status clean test abicheck fused enginecheck patchcheck viewcheck \
         viewer launcher package porttest portbench portasan portubsan portmelon \
-        portroot portdiff portreach portscope enginewip pincheck datacheck tablediff
+        portroot portdiff portreach portscope portbattle enginewip pincheck \
+        datacheck tablediff
 .DEFAULT_GOAL := all
 all: $(TARGET)
 
@@ -211,14 +215,14 @@ status:
 # eight ways of making the ledger untrue, each of which has to fail. Nothing
 # outside this repository, so it never SKIPs.
 #
-# display_gen_test.sh is the twenty-first and is idmap-gen's shape over the type
-# table. It is the weaker half of a pair on purpose: the in-process suite already
-# compares that table cell for cell with the 31914 client's own copy of the same
-# chart, which is a second program that derived it independently. What that
-# cannot see is the engine moving, so this re-derives the committed table from
-# the engine's type list, text bank and sparse chart, and then breaks that chart
-# five ways — the sparse form ends at a 0xFF row and splits at a 0xFE one, and a
-# generator that misreads either still emits a full and plausible table.
+# display_gen_test.sh is the twenty-first and is idmap-gen's shape over the
+# display tables. The in-process suite already compares the type chart with
+# the 31914 client's own copy and pins three overlay strings (Sturdy, Hail
+# as Snowscape, Protean). What that cannot see is the engine moving, so this
+# re-derives the committed type table and the ability/move/species fill,
+# then breaks the type chart five ways and refuses a hollow engine
+# checkout. The overlay half re-derives only when PLATREVAMP_STRINGS_XML
+# points at the 31914 catalogue; the in-process suite pins three strings.
 #
 # sprite_gen_test.sh is the twenty-second and is that shape over the sprite
 # archives: the fourteen pl_otherpoke bases are read out of the engine's own
@@ -257,6 +261,46 @@ status:
 # stops the fight. Five boots from one minted save; SKIPs without a build or a
 # ROM.
 #
+# boot_test.sh is the twenty-seventh and is the fused check on the boot a
+# player meets. A session used to walk the port's own opening (Nintendo /
+# Game Freak / Pokemon, then Continue / New Game) or skip it into a local
+# new save. Neither is the game. Three 200-frame boots: PLATREVAMP_SERVER
+# prints "session title" and is off the copyright card by frame 200, a
+# plain boot is still the port's, and PLATREVAMP_BOOT_WORLD still skips to
+# the field. SKIPs without a build or a ROM.
+#
+# battle_cmd_test.sh is the twenty-ninth and watches BATTLE.md, the page
+# that is the 67-opcode presentation contract. It re-reads the 67 names
+# out of the engine enum, the three s2c lists out of GameProtocol.kt, and
+# the mapped command numbers out of battle_anim.h, so a renamed opcode or
+# a new Battle* binding fails until the page moves. Needs the engine
+# header for the name half; the protocol half never SKIPs.
+#
+# anim_test.sh is the thirtieth and watches ANIM.md, the price of a move
+# animation the engine never drew. It re-reads the overlay's custom-move
+# count, the fallback define and the last engine move id out of this
+# tree, and — when the checkout and its ROM are present — the anim.s
+# count and the NARC member count, so a page that still says 91 after
+# an overlay row lands is a failed check rather than a stale price.
+# The engine half SKIPs without that tree; the rest never does.
+#
+# battle_lab_test.sh is the thirty-first and is the check that the fused
+# build can enter a fight from a cold boot through the port's lab. The
+# six kinds start (one minted save, six short parallel boots); an unknown
+# kind and a short spec exit 2; --use-item fires. SKIPs the boots without
+# a fused build or a ROM; the name half SKIPs only without the checkout.
+# tools/battle_lab.sh is the driver; `make -C mmo portbattle` is the
+# on-demand one-fight form.
+#
+# play_test.sh is the twenty-eighth and is the play path without a person.
+# Two headless clients against a real game server: create, join, place,
+# walk, see each other, chat. It SKIPs when the client binary is missing
+# or when login/game are not listening (default 2106 / scratch 7778), so
+# a machine without a game server is not a red suite. PLAY.md is the page
+# a person follows; this is the check that the path it describes still
+# works. Never pointed at the shared 7777 — those characters sit in
+# different regions and a pair there is a map mismatch, not a play path.
+#
 # divergence_test.sh is the twenty-fifth and watches DIVERGENCE.md, the page that
 # says where the retail client's answer follows from a decision this project did
 # not make. Every row on it rests on a literal read out of one of two trees, and
@@ -289,9 +333,14 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/sprite_oracle_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/settings_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/battle_seam_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/boot_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/play_test.sh $(ROOT) $(BUILD)
 	@$(ROOT)/tests/datacheck_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/tablediff_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/surfaces_test.sh $(ROOT)
+	@$(ROOT)/tests/battle_cmd_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/anim_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/battle_lab_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/divergence_test.sh $(ROOT) --self-test
 	@$(ROOT)/tests/origin_test.sh $(ROOT) --self-test
 
@@ -363,10 +412,12 @@ $(VIEWER): $(VIEWSRC) $(VIEWHDR)
 # everything it decides without a screen, is also compiled -m32 into `test`.
 LAUNCHER  := $(BUILD)/platrevamp-launch
 LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_plan.c \
+             $(ROOT)/launcher/launch_menu.c \
              $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
              $(ROOT)/src/crypto.c \
              $(ROOT)/viewer/view_font.c $(ROOT)/viewer/view_geom.c
-LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/feed.h \
+LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
+             $(ROOT)/launcher/feed.h \
              $(ROOT)/viewer/view_font.h \
              $(ROOT)/viewer/view_geom.h $(ROOT)/include/status_channel.h \
              $(ROOT)/include/text_channel.h
@@ -679,6 +730,32 @@ portscope:
 	 ls *.c | sed 's|^|  mods/platrevamp/src/|'
 	@echo "plus everything downstream of what those decide: heap sizes, the"
 	@echo "overworld's pool capacities, who decides an encounter, name width."
+
+# Start a fight from a cold boot of the fused build. The lab is the port's
+# (PC_LAB_BATTLE / PC_LAB_USE_ITEM); this is the one way this tree drives
+# it. BATTLE, BATTLE_AT, BATTLE_FRAMES and USE_ITEM are this rule's knobs
+# and are not repeated as defaults anywhere else.
+BATTLE        ?= wild 25 5
+BATTLE_AT     ?= 2600
+BATTLE_FRAMES ?= 3000
+USE_ITEM      ?=
+portbattle:
+	@set -e; $(call port_guard,$(FUSED),portbattle,fused); \
+	 mkdir -p $(BUILD)/battle-lab; \
+	 if [ ! -f $(BUILD)/battle-lab/base.sav ]; then \
+	     $(ROOT)/tools/battle_lab.sh mint $(ROOT) $(BUILD) $(ENGINE) \
+	         $(BUILD)/battle-lab/base.sav; \
+	 fi; \
+	 cp $(BUILD)/battle-lab/base.sav $(BUILD)/battle-lab/run.sav; \
+	 if [ -n "$(USE_ITEM)" ]; then \
+	     $(ROOT)/tools/battle_lab.sh use $(ROOT) $(BUILD) $(ENGINE) \
+	         $(BUILD)/battle-lab/run.sav "$(USE_ITEM)" $(BATTLE_AT) \
+	         $(BATTLE_FRAMES); \
+	 else \
+	     $(ROOT)/tools/battle_lab.sh fight $(ROOT) $(BUILD) $(ENGINE) \
+	         $(BUILD)/battle-lab/run.sav "$(BATTLE)" $(BATTLE_AT) \
+	         $(BATTLE_FRAMES); \
+	 fi
 
 # The release: the three programs laid out so each one's own default lookup
 # finds the next, plus the text saying what a player must supply. Not a

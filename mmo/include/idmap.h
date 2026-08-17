@@ -39,6 +39,13 @@
  *     engine ids with no item data behind them; and every Gen-5 item past the
  *     last one the engine draws. idmap_items.gen.h is that shared set.
  *
+ *   - Maps: a Platinum header id is split across the two bytes a packet has
+ *     room for (the server's NewGameStart and LoadEntity both write it that
+ *     way). The Twinleaf bedroom is header 415, so bank 1 map 159. The mapping
+ *     is `(bank << 8) | map`, bounds-checked to the last real header the engine
+ *     draws, and only for a region this engine can draw. A GBA bank/map pair
+ *     is a different id space and traps.
+ *
  *   - Text: a text id carries its region in the top nibble, and for the DS region
  *     the remaining bits are the pair the engine's own message loader takes — the
  *     bank's index in the text archive and the message's index inside that bank.
@@ -66,6 +73,7 @@
  * mirrors so a later engine bump is a one-line change here. */
 #define MMO_SPECIES_MAX      493   /* SPECIES_ARCEUS: last species platinum draws */
 #define MMO_MOVE_MAX         467   /* MOVE_SHADOW_FORCE: last move either side has */
+#define MMO_MAP_HEADER_MAX   592   /* MAP_HEADER_ROCK_PEAK_RUINS: last real header */
 #define MMO_ITEM_REGION      5     /* item wire ids arrive in the region-5 block */
 #define MMO_ITEM_REGION_MUL  1000  /* wire id = region*1000 + Gen-5 item index */
 
@@ -89,5 +97,10 @@ u16 mmo_id_item_to_server(u16 ds,        const char **why);
  * *why points at a static reason and the out-params are left alone. */
 int mmo_id_text_from_server(u32 wire, u16 *bank, u16 *entry, const char **why);
 int mmo_id_text_to_server(u16 bank, u16 entry, u32 *wire,    const char **why);
+
+/* A DS map id is the platinum header split across the two bytes the packet
+ * has room for. Returns that header (0 .. MMO_MAP_HEADER_MAX), or -1 on a
+ * trap — header 0 is a real map, so this cannot use MMO_ID_NONE. */
+int mmo_id_map_header_from_server(int region, int bank, int map, const char **why);
 
 #endif /* PLATREVAMP_IDMAP_H */

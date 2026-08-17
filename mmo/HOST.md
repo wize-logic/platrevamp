@@ -1,0 +1,116 @@
+# A server a friend can dial
+
+Two windows on one machine already meet. Two people need the rest of this
+page: the client tarball, a 128 MiB cartridge image the other person builds
+themselves, 32-bit C libraries and SDL2, an account, and a login server that
+hands out an address that is not `127.0.0.1`.
+
+The ROM is the real cost. Nothing here ships one, and nothing here is a
+way around building it.
+
+## What the friend types
+
+They name the **login** server — host and port 2106 — in the launcher. After
+login the client dials the game address the login server advertised. That is
+not the login host, and it is not `127.0.0.1` unless you left the default
+alone. Leave the default alone and their game connect lands on *their*
+loopback and dies.
+
+## Operator: stand it up
+
+You need JDK 25, the decomp submodules (`git submodule update --init
+--recursive`), and the two Postgres containers (`docker compose up -d`).
+Copy `.env.example` to `.env` if you have not.
+
+Pick an address the other machine can route to. A LAN IP is enough for a
+machine on the same network. `hostname -I` prints the candidates; loopback
+is not one of them.
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/jdk-25   # or wherever 25 lives
+export GAME_SERVER_PUBLIC_IPV4=192.0.2.10   # the address they can reach
+# export GAME_SERVER_PORT=7777               # only if it is not 7777
+# export LOGIN_PORT=2106                     # only if 2106 is already taken
+
+set -a && . ./.env && set +a
+docker compose up -d
+./gradlew :server.login:run
+# other terminal:
+./gradlew :server.game:run
+```
+
+Both servers already listen on every interface (`0.0.0.0`). The env var is
+what login *tells* a client, not what the game binds.
+
+Make them an account. This does not bind 2106 and does not need the login
+process restarted:
+
+```bash
+./gradlew :server.login:run --args="create-user NAME PASSWORD"
+```
+
+Rejected: blank, longer than 32, whitespace in the name, a name that is
+already taken. Give them the name, the password, and the login address
+(`GAME_SERVER_PUBLIC_IPV4:2106`).
+
+A second login on the same machine, when 2106 is already occupied:
+
+```bash
+LOGIN_PORT=2107 GAME_SERVER_PUBLIC_IPV4=192.0.2.10 GAME_SERVER_PORT=7778 \
+  ./gradlew :server.login:run
+```
+
+A second game server the same way, with its own database so you do not
+touch the one already running:
+
+```bash
+# inside the game-db container, once:
+#   CREATE DATABASE platrevamp_game_friend;
+JAVA_OPTS=-Dserver.port=7778 GAME_DB_NAME=platrevamp_game_friend \
+  GAME_DB_SEED_DEV=true ./gradlew :server.game:run
+```
+
+`GAME_SERVER_PORT` on the login side must match the port the game is
+actually listening on.
+
+## Friend: the client
+
+They need the release tarball (`make -C mmo package`), not this tree.
+
+```bash
+tar xzf platrevamp-*-linux-x86_64.tar.gz
+cd platrevamp-*
+
+# Debian / Ubuntu
+sudo dpkg --add-architecture i386
+sudo apt install libc6:i386 libsdl2-2.0-0
+```
+
+Without `libc6:i386`, `bin/pokeplatinum` prints `No such file or directory`
+for a file that is plainly there. That is the 32-bit loader missing.
+
+**The cartridge image, about 128 MB.** Build `pokeplatinum.us.nds` from the
+pokeplatinum decompilation and put it in `rom/`. It is game data and is
+not in the tarball. The launcher and the game both look in `rom/` when
+nothing else names one.
+
+Then:
+
+```bash
+./platrevamp
+```
+
+Server field: the operator's login address, not `127.0.0.1`. Account: the
+name they were given. Play. An empty account opens the character list; New
+character is how a first session starts.
+
+The headless client in `bin/platrevamp-client` does not need a ROM, a window,
+or SDL2. It is how to check the address without a display:
+
+```bash
+bin/platrevamp-client join --host ADDRESS --port 2106 --user NAME --pass PASSWORD
+```
+
+A login that still advertises loopback ends with a sentence that names
+`GAME_SERVER_PUBLIC_IPV4` rather than a refused connect to the friend's
+own `127.0.0.1`.

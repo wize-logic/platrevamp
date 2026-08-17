@@ -562,7 +562,13 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
     bad |= push_arg(p->port_argv, &p->port_argc, p, port_exe);
     bad |= push_env(p, "PC_VIEW", p->chan);
     bad |= push_env(p, "PC_ROM", s->rom);
-    if (s->save[0] != '\0')
+    /* A session's party, position and flags are the server's. Writing them
+     * into a local file would make the next boot look like a single-player
+     * save of a game nobody played here. PC_SAVE=none is the port's own
+     * ephemeral mode. A named save is still used when there is no server. */
+    if (s->server[0] != '\0')
+        bad |= push_env(p, "PC_SAVE", "none");
+    else if (s->save[0] != '\0')
         bad |= push_env(p, "PC_SAVE", s->save);
     if (s->server[0] != '\0') {
         bad |= push_env(p, "PLATREVAMP_SERVER", s->server);

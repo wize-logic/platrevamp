@@ -57,10 +57,30 @@ mean two things, so a file can and does carry both markers.
 | file | anchor | origin | what was taken, and from where |
 |---|---|---|---|
 | SURFACES.md | SURFACES.md | retail | the whole page: the screen names are the retail client's own theme files, the class ancestry is its jar's, and both opcode tables are dumped from its dispatch tables |
+| BATTLE.md | BATTLE.md | engine | the 67 command names and numbers from `enum BattleCommand` (`include/constants/battle/battle_controller.h`) |
+| tests/battle_cmd_test.sh | battle_cmd_test.sh | engine | re-reads those names out of the engine header and the three s2c lists out of GameProtocol.kt |
 | FIXTURES.md | FIXTURES.md | retail | the `retail` and `spec` rows quote field meanings read out of 31914's own readers; the classification scheme around them is ours |
 | include/login.h | MMO_CLIENT_REVISION | retail | 31914 is the retail client's own build revision, which our login request has to put on the wire for the server to accept it |
 | include/game.h | mmo_load_entity | retail | the LoadEntity (0x05) layout, transcribed from 31914's own reader rather than from our encoder — the gender byte, the two-bit heading with its 0x08 flag, the SkinSet mask's top-bit override and the bare-string 0x10 tail |
+| include/game.h | mmo_chat | retail | the ChatMessage (0x09) layout and the type bytes, transcribed from 31914's `f/lU1.qP1` / `f/XR0` — system (wire 16) is the short form; TEAM (wire 8) is not |
+| include/game.h | mmo_battle_entity_delta | retail | the event-stream layouts, walked from 31914's own readers (`f/Y9` 0x16, `f/L80` 0x33, `f/qx0` 0x79, `f/Ln1` 0x31, `f/CO1` 0x32). Switch-in (0x35) has no 31914 body in the playthrough |
+| include/game.h | mmo_battle_slot_flag | retail | 0x36 / 0x37 / 0x14: `f/kc1.qP1` (slot then two bytes compared to 1), `f/ZR1.qP1` (kind, short, sub-kind; sub-kind 4 grows a detail), and a bare monster record (`read_monster`) |
+| include/battle_anim.h | MMO_BTLCMD_SET_MOVE_ANIMATION | engine | command numbers and sizes from `include/constants/battle/battle_controller.h`, confirmed on a lab fight; the Pound fallback is `BattleAnimSystem_StartMove`'s own |
+| src/battle_anim.c | mmo_battle_map_move | engine | a move the engine has plays as itself, one it does not plays as Pound; a STAT sub-event plays the WE_SUB stat_boost / stat_drop pair from `generated/battle_sub_animations.txt` |
+| src/battle_anim.c | mmo_battle_map_switch | engine | a 0x35 is RETURN then SHOW, a 0x37 catch is OPEN_CAPTURE_BALL, a 0x36 prompt is SHOW_PARTY_MENU, a 0x79 is UPDATE_EXP_GAUGE plus PLAY_LEVEL_UP when the fight also sent stats |
+| tests/battle_anim_test.c | battle_anim_tests_run | retail | the 0x33 bodies are the same 31914 fight `retail_test.c` pins |
+| tests/battle_anim_test.c | MMO_BTLCMD_SET_MOVE_ANIMATION | engine | command numbers, the 88-byte SET_MOVE_ANIMATION layout and the Pound fallback, measured from a lab fight |
+| include/game.h | mmo_battle_select | retail | the 0x32 tails, walked from 31914's own writer (`f/z30.d02`): MOVE short+byte, ITEM short+s64+byte, SWITCH short, RUN nothing |
+| src/game.c | mmo_game_write_battle_select | retail | the same tails, written the way that writer writes them |
+| src/game.c | mmo_game_read_chat | retail | the same walk: type, then either just the message or sender id, sender name, language, one unknown byte, message |
+| src/game.c | mmo_game_read_battle_entity_delta | retail | the same walks: mask-then-groups, source-then-targets, packed prompt, counters, and the three serialized-entry lists |
 | include/game.h | mmo_incubators | retail | the breeding and incubator field meanings, and the two constants (8 slots, 500 uses) that come from the retail client's own item and screen text |
+| include/game.h | mmo_local_character_delta | retail | the 0x0C walk, transcribed from 31914's `f/cd1.qP1` — S16LE mask, bit 0x1 the cash S32LE written to HT, bit 0x40's kind the PU0.kP byte |
+| include/game.h | mmo_shop_catalog | retail | the 0x23 walk, transcribed from 31914's `f/s21.qP1` — S8 kind (-1 closes), flags, currency kind, the groups those flags name, then item/stock/price |
+| src/game.c | mmo_game_read_local_character_delta | retail | the same walk, including the signed-byte status-list length that `new QB[get()]` throws on when negative |
+| src/game.c | mmo_game_read_shop_catalog | retail | the same 0x23 walk, including kind 3's extra pair lists |
+| src/game.c | mmo_game_write_shop_buy | retail | c2s 0x23, written the way 31914's `f/Z02.d02` writes it |
+| src/game.c | mmo_game_write_shop_sell | retail | c2s 0x24, written the way 31914's `f/ok0.d02` writes it |
 | src/game.c | read_skin_set | retail | the SkinSet walk — slot mask, compressed word, and the extra byte the top-bit flag adds per slot — transcribed from 31914's reader |
 | src/game.c | read_monster | retail | the monster-record walk, field for field at each field's own width, transcribed from 31914's reader so the walk ends exactly where the client's ends |
 | tests/game_test.c | game_tests_run | retail | the `spec` fixture bodies are laid out to 31914's own readers, and the comments name its classes and methods directly (`f/QX.qP1` and four more) |
@@ -73,7 +93,10 @@ mean two things, so a file can and does carry both markers.
 | src/appearance.c | catalog | engine | the same graphics ids and walk-controller membership as the table; offered flags and reason strings are ours |
 | tests/appearance_test.c | appearance_tests_run | engine | the two default graphics ids (0 and 97) and the walk-controller membership the catalog is built from |
 | src/display.c | mmo_display_type_from_wire | retail | the compact type numbering: 31914's own second id per type, `???` at -1 and the seventeen real types packed into 0..16, read out of its type enum |
+| src/display.c | mmo_display_string | retail | 31914's catalogue overlay: XML at 110000 / 120000 / 210000 / 220000 wins over the ROM banks those bases fill; the bases were read out of `f/nV0.java` |
+| src/display_overlay.gen.h | MMO_DISPLAY_OVERLAY | retail | the 31914 `strings_en.xml` entries at those four bases: Hail as Snowscape, Sturdy's short description, Protean and the rest of the custom 500-block |
 | tests/display_test.c | RETAIL_MATCHUP | retail | the 31914 client's own dense type-effectiveness rows and its per-type compact id, read out of the type enum it fills in at class-initialisation time |
+| tests/display_test.c | OVERLAY_STURDY_DESC | retail | string 220005, Hail as Snowscape (110258) and Protean (210547), read out of that same catalogue |
 | launcher/feed.c | mmo_feed_parse_update | retail | the update feed's document shape and every rule that accepts or drops an entry, transcribed from the retail updater's `FeedManager.parseUpdateFiles` and `Util.sanitize` |
 | launcher/feed.c | mmo_feed_should_download | retail | the order a file is decided to be in scope in — the `only_if_not_exists` short circuit, the present-file case that ignores platform, and the absent-file filter — from that updater's `UpdateFile.shouldDownload` |
 | launcher/feed.h | mmo_feed_file | retail | the feed's own attribute set and the four document names, which are the retail updater's |
@@ -105,8 +128,10 @@ instead, and everything under the prefix is covered.
 - exempt: DISPLAY.md — the register of what display data has a source and what has none; naming which of the four candidate sources holds a type table is the page's whole content, and it carries none of them
 - exempt: include/display.h — describes what the retail client's type space does and does not contain, so a reader knows why the eighteenth type traps; the numbering it describes is carried in src/display.c, which is declared above
 - exempt: ASSETS.md — the register of what this client has art for and what nothing here has any; it names the retail client to record what that program ships and where it reads the rest from, and carries none of it
+- exempt: ANIM.md — the register of what this engine can play as a move animation and what authoring one would cost; it names the retail client to record that that program does not play these scripts, and carries none of them
 - exempt: include/sprite.h — describes what the retail client's asset sources are and are not, so a reader knows why a species past the engine's last is refused; the arithmetic it fronts is carried in src/sprite.c, which is declared above
 - exempt: Makefile — its comment on `display_gen_test.sh` says which of the two type-table checks the retail client is the oracle for; a build rule reaching for no retail content
-- exempt: tests/display_gen_test.sh — re-derives the table from the engine only; it names the retail client to say which half of the pair it is *not*
+- exempt: tests/display_gen_test.sh — re-derives the type and data tables from the engine, and the overlay from the 31914 catalogue when that file is present; it names the retail client to say which half it is checking
+- exempt: tools/gen_display_data.py — writes the engine fill and, when pointed at it, the 31914 overlay; the carried strings land in src/display_overlay.gen.h, which is declared above
 - exempt: launcher/feed_verify.c — RSASSA-PKCS1-v1_5 over SHA-256 is RFC 8017's, and the DigestInfo prefix in it is that document's own; it names the retail client only to say whose feeds the result is tested against
 - exempt: FEED.md — the register of what the front door checks before it forks and what it deliberately does not do; it names the retail updater to record where the format came from and which two of its answers are not copied

@@ -1,6 +1,21 @@
 --- a/src/overlay005/field_control.c
 +++ b/src/overlay005/field_control.c
-@@ -555,6 +555,12 @@
+@@ -185,9 +185,12 @@
+             hasTwoAliveMons = TRUE;
+         }
+ 
+-        if (FieldSystem_CheckForTrainersWantingBattle(fieldSystem, hasTwoAliveMons) == TRUE
++        /* A local trainer script is a cutscene the server has never heard of. */
++        extern int platrevamp_local_field_scripts_enabled(void);
++        if (platrevamp_local_field_scripts_enabled()
++            && (FieldSystem_CheckForTrainersWantingBattle(fieldSystem, hasTwoAliveMons) == TRUE
+             || (PersistedMapFeatures_IsCurrentDynamicMap(fieldSystem, DYNAMIC_MAP_FEATURES_HEARTHOME_GYM) == TRUE
+-                && HearthomeGym_CheckIfPlayerSeesTrainer(fieldSystem) == TRUE)) {
++                && HearthomeGym_CheckIfPlayerSeesTrainer(fieldSystem) == TRUE))) {
+ 
+             PlayerAvatar_ClearMoveState(fieldSystem->playerAvatar);
+             MapObjectMan_PauseAllMovement(fieldSystem->mapObjMan);
+@@ -555,6 +558,12 @@
          }
      }
  
@@ -11,5 +26,18 @@
 +    }
 +
      return MapHeader_HasWildEncounters(fieldSystem->location->mapHeaderID) && WildEncounters_TryWildEncounter(fieldSystem) == TRUE;
+ }
+ 
+@@ -1015,6 +1024,12 @@
+     Location *entrance = FieldOverworldState_GetEntranceLocation(SaveData_GetFieldOverworldState(fieldSystem->saveData));
+     Location_Set(entrance, fieldSystem->location->mapHeaderID, eventIndex, playerX, playerZ, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
+ 
++    /* The server owns the destination. A local warp table would double-warp. */
++    extern int platrevamp_allow_local_warp(int header);
++    if (!platrevamp_allow_local_warp((int)nextMap->mapHeaderID)) {
++        return FALSE;
++    }
++
+     return TRUE;
  }
  

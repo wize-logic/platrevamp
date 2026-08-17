@@ -107,6 +107,7 @@ extern BOOL Font_HasManager(enum Font font);
 static struct {
     int used;
     int width;   /* pixels, measured once the font is loadable; -1 = not yet */
+    char latin1[LABEL_MAX + 1]; /* the string we painted, for the report */
     charcode_t text[LABEL_MAX + 1];
 } sLabels[PLATREVAMP_ENTITY_NETID_CEIL];
 
@@ -166,9 +167,11 @@ void platrevamp_label_set(int slot, const char *latin1)
     if (slot < 0 || slot >= PLATREVAMP_ENTITY_NETID_CEIL) {
         return;
     }
+    /* A missing name is still a person. "?" is the same visible fallback the
+     * charcode bridge uses for an unmapped glyph — it cannot be mistaken for
+     * a real name the server sent. */
     if (latin1 == NULL || latin1[0] == '\0') {
-        platrevamp_label_clear(slot);
-        return;
+        latin1 = "?";
     }
 
     while (latin1[n] != '\0' && n < LABEL_MAX) {
@@ -181,6 +184,8 @@ void platrevamp_label_set(int slot, const char *latin1)
         LABEL_MAX + 1);
     sLabels[slot].used = r.written > 0;
     sLabels[slot].width = -1;
+    memcpy(sLabels[slot].latin1, latin1, n);
+    sLabels[slot].latin1[n] = '\0';
 }
 
 void platrevamp_label_clear(int slot)
@@ -191,6 +196,7 @@ void platrevamp_label_clear(int slot)
 
     sLabels[slot].used = 0;
     sLabels[slot].width = -1;
+    sLabels[slot].latin1[0] = '\0';
     sLabels[slot].text[0] = CHAR_EOS;
 }
 
@@ -353,9 +359,9 @@ void platrevamp_label_draw_for(int slot, const MapObject *obj)
     y = sy - 14;
 
     if (sReport >= 2 || (sReport == 1 && (sFrame % 60) == 0)) {
-        printf("platrevamp: frame %llu label slot %d world (%d,%d,%d) ->"
+        printf("platrevamp: frame %llu label slot %d \"%s\" world (%d,%d,%d) ->"
                " screen (%d,%d)%s w=%d\n",
-            (unsigned long long)sFrame, slot,
+            (unsigned long long)sFrame, slot, sLabels[slot].latin1,
             (int)(world.x >> FX32_SHIFT), (int)(world.y >> FX32_SHIFT),
             (int)(world.z >> FX32_SHIFT), sx, sy, onScreen ? "" : " off-screen", w);
         fflush(stdout);

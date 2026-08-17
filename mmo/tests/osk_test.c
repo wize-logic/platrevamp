@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "osk.h"
+#include "text_channel.h"
 #include "charcode.h"
 
 static int failures;
@@ -232,6 +233,51 @@ static void test_utf16le_and_bridge(void)
     }
 }
 
+static void test_caret_and_host(void)
+{
+    osk_state k;
+    char s[OSK_MAX_TEXT + 1];
+
+    printf("the host keyboard writes the same buffer, including a mid-line edit:\n");
+    osk_reset(&k);
+    osk_feed(&k, PLATREVAMP_TEXT_UNIT, 'h');
+    osk_feed(&k, PLATREVAMP_TEXT_UNIT, 'i');
+    CHECK(osk_caret(&k) == 2 && osk_text_len(&k) == 2, "typed units land at the caret");
+
+    osk_feed(&k, PLATREVAMP_TEXT_LEFT, 0);
+    osk_feed(&k, PLATREVAMP_TEXT_UNIT, 'a');
+    text_ascii(&k, s, sizeof s);
+    CHECK(strcmp(s, "hai") == 0 && osk_caret(&k) == 2, "LEFT then a unit inserts in the middle");
+
+    osk_feed(&k, PLATREVAMP_TEXT_HOME, 0);
+    osk_feed(&k, PLATREVAMP_TEXT_DELETE, 0);
+    text_ascii(&k, s, sizeof s);
+    CHECK(strcmp(s, "ai") == 0 && osk_caret(&k) == 0, "HOME+DELETE drops the first unit");
+
+    osk_feed(&k, PLATREVAMP_TEXT_END, 0);
+    osk_feed(&k, PLATREVAMP_TEXT_BACKSPACE, 0);
+    text_ascii(&k, s, sizeof s);
+    CHECK(strcmp(s, "a") == 0, "END+BACKSPACE drops the last unit");
+
+    CHECK(!osk_committed(&k) && !osk_cancelled(&k), "edits do not commit or cancel");
+    osk_feed(&k, PLATREVAMP_TEXT_COMMIT, 0);
+    CHECK(osk_committed(&k), "COMMIT commits");
+    osk_reset(&k);
+    osk_feed(&k, PLATREVAMP_TEXT_CANCEL, 0);
+    CHECK(osk_cancelled(&k) && osk_text_len(&k) == 0, "CANCEL flags an empty abandon");
+
+    /* A short cap is the same for the grid and the host. */
+    osk_reset(&k);
+    osk_set_max(&k, 3);
+    osk_feed(&k, PLATREVAMP_TEXT_UNIT, 'a');
+    osk_feed(&k, PLATREVAMP_TEXT_UNIT, 'b');
+    osk_feed(&k, PLATREVAMP_TEXT_UNIT, 'c');
+    osk_feed(&k, PLATREVAMP_TEXT_UNIT, 'd');
+    CHECK(osk_text_len(&k) == 3, "a host unit past the cap is ignored");
+    osk_reset(&k);
+    CHECK(k.max == 3, "reset keeps the cap");
+}
+
 int osk_tests_run(void)
 {
     failures = 0;
@@ -241,6 +287,7 @@ int osk_tests_run(void)
     test_editing_and_commit();
     test_pen_miss_and_cap();
     test_utf16le_and_bridge();
+    test_caret_and_host();
 
     if (failures)
         printf("osk: %d check(s) FAILED\n", failures);

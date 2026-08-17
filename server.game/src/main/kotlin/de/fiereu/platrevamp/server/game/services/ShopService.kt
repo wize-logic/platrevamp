@@ -19,8 +19,7 @@ import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
 
-// From the captures: every mart carries the same shop id, and a shelf the player cannot empty.
-private const val MART_SHOP_ID: Short = 103
+// 0x7FFF is the stock the 31914 mart reader treats as an endless shelf.
 private const val ENDLESS_SHELF: Short = 0x7FFF
 // A bag stack id is the item id shifted up, with the item entity tag in the low bits.
 private const val ITEM_ENTITY_SHIFT = 16
@@ -43,13 +42,13 @@ constructor(
             log.warn { "Shop offered ${item.name}, which has no id in this build" }
             null
           } else {
-            item to ShopItem(id.toShort(), 1, ENDLESS_SHELF, item.price)
+            item to ShopItem(id.toShort(), ENDLESS_SHELF, item.price)
           }
         }
     val state = session.attributes[PLAYER_STATE] ?: return
     session.attributes[OPEN_SHOP] =
         OpenShop(state.regionId, state.bankId, state.mapId, offered.toMap())
-    session.send(ShopCatalogPacket.open(MART_SHOP_ID, npcEntityId, offered.map { it.second }))
+    session.send(ShopCatalogPacket.open(npcEntityId, offered.map { it.second }))
   }
 
   /** The shelf, if one is open and the player is still standing where they opened it. */

@@ -11,17 +11,16 @@ import io.kotest.matchers.shouldBe
 
 class ShopCatalogPacketTest :
     FunSpec({
-      test("the viridian mart catalog decodes to its shelves and their prices") {
+      test("a mart catalog decodes to its shelves and their prices") {
         val bytes = fixture("game/s2c/23/mart_catalog.bin")
 
         val packet = ShopCatalogPacketCodec.decodeBytes(bytes)
 
         packet.kind shouldBe ShopCatalogPacket.OPEN
-        packet.shopId shouldBe 103
+        packet.flags shouldBe ShopCatalogPacket.FLAG_NPC.toByte()
         packet.npcEntityId shouldBe 0x1AD3B85EBE48E000L
         packet.items.map { it.itemId.toInt() } shouldBe listOf(5004, 5017, 5018, 5022, 5019)
         packet.items.map { it.price } shouldBe listOf(200, 200, 200, 300, 300)
-        // Every line carries the same endless shelf marker.
         packet.items.map { it.stock.toInt() }.toSet() shouldBe setOf(0x7FFF)
         ShopCatalogPacketCodec.assertBytesRoundtrip(bytes)
       }

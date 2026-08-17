@@ -53,6 +53,12 @@ struct view_input {
 /* The defaults, the empty state, no page. Also the initializer. */
 void view_input_init(struct view_input *in);
 
+/* Open a pad that was already plugged in when the window started. SDL's
+ * CONTROLLERDEVICEADDED is how a hot-plug arrives; a device that was there
+ * first is just a joystick index, and waiting for an event that never comes
+ * leaves it dark. */
+void view_input_attach_present(struct view_input *in);
+
 /* `--bind a=k,start=return`, SDL's own key names. Returns 0, or -1 having said
  * what it did not understand — a binding silently ignored is a key that does
  * nothing and a player with no way to find out why. */

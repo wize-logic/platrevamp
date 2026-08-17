@@ -348,6 +348,24 @@ static void test_pick_character(void)
           "an empty list is refused");
 }
 
+/* provenance: provisional | test_selected_character — Bool + CharacterInfoCodecShort */
+static void test_selected_character(void)
+{
+    mmo_character ch;
+    u8 absent = 0;
+    u8 truncated = 1;
+
+    printf("SelectedCharacter (s2c 0x04) optional CharacterInfo:\n");
+    CHECK(mmo_game_read_selected_character(&absent, 1, &ch) == 0,
+          "an absent optional decodes");
+    CHECK(ch.id == 0 && ch.name[0] == '\0' && ch.gender == -1,
+          "absent means no id, no name, gender unknown");
+    CHECK(mmo_game_read_selected_character(&truncated, 1, &ch) == -1,
+          "present with no CharacterInfo is truncated");
+    CHECK(mmo_game_read_selected_character(&absent, 0, &ch) == -1,
+          "an empty body is rejected");
+}
+
 /* MovementPacket body, pinned to the server's own MovementPacketCodec vector
  * (GameCodecRoundtripTest): MovementPacket(x=100, y=250, UP, running=true)
  * encodes to 64 00 FA 00 81. The engine facing that maps to server UP is NORTH,
@@ -388,6 +406,31 @@ static void test_movement_encode(void)
     CHECK(b.len == sizeof neg && memcmp(b.data, neg, sizeof neg) == 0,
           "a negative x packs as S16LE and EAST maps to RIGHT");
     mmo_wbuf_free(&b);
+}
+
+/* FaceDirectionPacket body: one Direction ordinal. The 31914 client's
+ * f/GT.d02 writes that single byte; the server's FaceDirectionPacketCodec
+ * is enumByOrdinalByte, DOWN=0 UP=1 LEFT=2 RIGHT=3. */
+/* provenance: spec | test_face_encode — one Direction ordinal, matching 31914 f/GT.d02 */
+static void test_face_encode(void)
+{
+    printf("FaceDirectionPacket body (31914 f/GT.d02):\n");
+
+    static const struct { int ds; u8 wire; const char *name; } cases[] = {
+        { 0, 1, "NORTH faces as server UP" },
+        { 1, 0, "SOUTH faces as server DOWN" },
+        { 2, 2, "WEST faces as server LEFT" },
+        { 3, 3, "EAST faces as server RIGHT" },
+    };
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        mmo_wbuf b;
+        mmo_wbuf_init(&b);
+        mmo_game_write_face(&b, mmo_game_dir_from_ds(cases[i].ds));
+        CHECK(!b.err && b.len == 1 && b.data[0] == cases[i].wire, cases[i].name);
+        mmo_wbuf_free(&b);
+    }
 }
 
 /* The inbound presence stream (LoadEntity / GbaEntityMove / EntityMove /
@@ -654,12 +697,184 @@ static void test_world_state_decode(void)
     };
     mmo_item_stack st[8];
     int total = -1;
-    int got = mmo_game_read_item_stacks(items, sizeof items, st, 8, &total);
+    int replace = -1;
+    int got = mmo_game_read_item_stacks(items, sizeof items, st, 8, &total, &replace);
     CHECK(got == 3 && total == 3, "ItemStacks reads all three stacks");
-    CHECK(st[0].item_id == 5013 && st[0].quantity == 20, "ItemStacks stack A (Potion x20)");
+    CHECK(replace == 1, "ItemStacks replace flag is set");
+    CHECK(st[0].object_id == 0 && st[0].item_id == 5013 && st[0].quantity == 20,
+          "ItemStacks stack A (wire 5013 x20)");
     CHECK(st[1].item_id == 5004 && st[1].quantity == 5, "ItemStacks stack B lands past the flag fields");
     CHECK(st[2].item_id == 5001 && st[2].quantity == 1, "ItemStacks stack C (Master Ball x1)");
-    CHECK(mmo_game_read_item_stacks(items, 6, st, 8, &total) == -1, "a truncated ItemStacks is rejected");
+    CHECK(mmo_game_read_item_stacks(items, 6, st, 8, &total, NULL) == -1,
+          "a truncated ItemStacks is rejected");
+}
+
+/* provenance: provisional | test_item_stack_update_decode — 0x42 laid out from BattleAddPokemonCodec; the 0x5000 tag is the server's item object-id convention */
+static void test_item_stack_update_decode(void)
+{
+    printf("ItemStack update decode (0x42 BattleSideAddPokemon shape):\n");
+    mmo_item_stack st;
+    /* Potion 5017 x5, object id (5017 << 16) | 0x5000 = 0x13995000. */
+    static const u8 potion[] = {
+        0x01,                                           /* side */
+        0x00,                                           /* flags */
+        0x00, 0x50, 0x99, 0x13, 0x00, 0x00, 0x00, 0x00, /* entity */
+        0x99, 0x13,                                     /* item 5017 */
+        0x05, 0x00,                                     /* quantity 5 */
+        0x01,                                           /* pokemon side */
+    };
+    CHECK(mmo_game_read_item_stack_update(potion, sizeof potion, &st) == 1,
+          "an item-tagged 0x42 is a bag stack");
+    CHECK(st.object_id == 0x13995000LL && st.item_id == 5017 && st.quantity == 5,
+          "0x42 lands object id, Potion wire id and quantity");
+
+    /* Same shape, monster uid ending in 0xC000: a battle-side add, not a bag. */
+    static const u8 battle[] = {
+        0x00,
+        0x00,
+        0x00, 0xC0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x19, 0x00,
+        0x01, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_item_stack_update(battle, sizeof battle, &st) == 0,
+          "a monster-tagged 0x42 is not a bag stack");
+
+    static const u8 gone[] = {
+        0x01,
+        0x00,
+        0x00, 0x50, 0x99, 0x13, 0x00, 0x00, 0x00, 0x00,
+        0x99, 0x13,
+        0x00, 0x00,
+        0x01,
+    };
+    CHECK(mmo_game_read_item_stack_update(gone, sizeof gone, &st) == 1
+          && st.quantity == 0,
+          "a zero-quantity 0x42 is still a bag stack (the removal)");
+    CHECK(mmo_game_read_item_stack_update(potion, 6, &st) == -1,
+          "a truncated 0x42 is rejected");
+}
+
+/* provenance: spec | test_local_character_delta_decode — 0x0C walked from 31914's f/cd1.qP1; the money-only body also meets the committed capture in retail_test.c */
+static void test_local_character_delta_decode(void)
+{
+    printf("LocalCharacterDelta decode (0x0C f/cd1 walk):\n");
+    mmo_local_character_delta d;
+
+    /* mask 0x0001, money 1900 — the committed money_32763.bin body. */
+    static const u8 cash[] = { 0x01, 0x00, 0x6c, 0x07, 0x00, 0x00 };
+    CHECK(mmo_game_read_local_character_delta(cash, sizeof cash, &d) == 0
+          && d.has_money && d.money == 1900,
+          "mask bit 0x1 is the cash balance 1900");
+
+    /* No bits: just the mask. Retail still finishes. */
+    static const u8 empty[] = { 0x00, 0x00 };
+    CHECK(mmo_game_read_local_character_delta(empty, sizeof empty, &d) == 0
+          && !d.has_money,
+          "a zero mask is well-formed and carries no cash");
+
+    /* Bit 0x2 is map (S16LE + S8). Walk it so a later money bit would land. */
+    static const u8 map_only[] = { 0x02, 0x00, 0x9f, 0x00, 0x01 };
+    CHECK(mmo_game_read_local_character_delta(map_only, sizeof map_only, &d) == 0
+          && !d.has_money,
+          "a map-only body is walked and has no cash");
+
+    /* Bit 0x40, kind 0 (PU0.AG): two extra halfwords. */
+    static const u8 kind0[] = { 0x40, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00 };
+    CHECK(mmo_game_read_local_character_delta(kind0, sizeof kind0, &d) == 0,
+          "kind 0 carries two halfwords");
+
+    /* Bit 0x40, kind 0xFF (PU0.Ay1): no extra halfwords. */
+    static const u8 kind_def[] = { 0x40, 0x00, 0xff };
+    CHECK(mmo_game_read_local_character_delta(kind_def, sizeof kind_def, &d) == 0,
+          "kind -1 carries no extra halfwords");
+
+    /* Bit 0x80, signed length: a negative count is the throw f/cd1 would make. */
+    static const u8 neg[] = { 0x80, 0x00, 0xff };
+    CHECK(mmo_game_read_local_character_delta(neg, sizeof neg, &d) == -1,
+          "a negative status-list length is refused");
+
+    CHECK(mmo_game_read_local_character_delta(cash, 2, &d) == -1,
+          "a truncated money body is refused");
+    CHECK(mmo_game_read_local_character_delta(cash, 1, &d) == -1,
+          "a truncated mask is refused");
+}
+
+/* provenance: spec | test_shop_catalog_decode — 0x23 walked from 31914's f/s21.qP1 */
+static void test_shop_catalog_decode(void)
+{
+    printf("Shop catalog decode (s2c 0x23, f/s21):\n");
+    mmo_shop_catalog cat;
+    mmo_shop_item items[8];
+
+    static const u8 closed[] = { 0xff };
+    CHECK(mmo_game_read_shop_catalog(closed, sizeof closed, &cat, items, 8) == 0
+              && !cat.open && cat.kind == MMO_SHOP_KIND_CLOSED,
+          "a close is the single 0xff byte");
+
+    /* kind 0, flags 0, currency 0, one Potion at 300 with endless stock. */
+    static const u8 one[] = {
+        0x00, 0x00, 0x00,
+        0x01, 0x00,
+        0x99, 0x13, 0xff, 0x7f, 0x2c, 0x01, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_shop_catalog(one, sizeof one, &cat, items, 8) == 0
+              && cat.open && cat.count == 1 && cat.total == 1,
+          "a one-line mart opens");
+    CHECK(items[0].item_id == 5017 && items[0].stock == 0x7FFF
+              && items[0].price == 300,
+          "the line is Potion x endless at 300");
+
+    /* flags bit 0x40 carries the clerk entity. */
+    static const u8 with_npc[] = {
+        0x00, 0x40, 0x00,
+        0x00, 0xe0, 0x48, 0xbe, 0x5e, 0xb8, 0xd3, 0x1a,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_shop_catalog(with_npc, sizeof with_npc, &cat, items, 8) == 0
+              && cat.has_npc && cat.npc_entity_id == 0x1AD3B85EBE48E000LL
+              && cat.count == 0,
+          "flags bit 0x40 is the clerk entity");
+
+    /* kind 3: extras instead of a price, plus the trailing pair list. */
+    static const u8 pairs[] = {
+        0x03, 0x04, 0x00,
+        0x01, 0x00,
+        0x99, 0x13, 0x01, 0x00, 0x01, 0x11, 0x00, 0x22, 0x00,
+        0x01, 0x00, 0x33, 0x00, 0x44, 0x00,
+    };
+    CHECK(mmo_game_read_shop_catalog(pairs, sizeof pairs, &cat, items, 8) == 0
+              && cat.open && cat.kind == MMO_SHOP_KIND_PAIRS
+              && cat.count == 1 && items[0].item_id == 5017
+              && items[0].price == 0,
+          "kind 3 walks extra pairs and stores no price");
+
+    CHECK(mmo_game_read_shop_catalog(one, 3, &cat, items, 8) == -1,
+          "a truncated item list is refused");
+}
+
+/* provenance: spec | test_shop_trade_encode — buy is f/Z02.d02, sell is f/ok0.d02 */
+static void test_shop_trade_encode(void)
+{
+    printf("Shop buy/sell encode (c2s 0x23 / 0x24):\n");
+    mmo_wbuf w;
+    static const u8 buy_want[] = { 0x8c, 0x13, 0x03, 0x00, 0x00 };
+    mmo_wbuf_init(&w);
+    mmo_game_write_shop_buy(&w, 5004, 3);
+    CHECK(!w.err && w.len == sizeof buy_want
+              && memcmp(w.data, buy_want, sizeof buy_want) == 0,
+          "a buy is item S16LE, quantity S16LE, type 0");
+    mmo_wbuf_free(&w);
+
+    static const u8 sell_want[] = {
+        0x00, 0x50, 0x99, 0x13, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
+    };
+    mmo_wbuf_init(&w);
+    mmo_game_write_shop_sell(&w, 0x13995000LL, 2);
+    CHECK(!w.err && w.len == sizeof sell_want
+              && memcmp(w.data, sell_want, sizeof sell_want) == 0,
+          "a sell is the bag stack entity then quantity");
+    mmo_wbuf_free(&w);
 }
 
 /* provenance: spec | test_load_map_decode — both branches laid out to the 31914 client's own LoadMap reader; the GBA branch also meets retail bytes in retail_test.c */
@@ -800,6 +1015,141 @@ static void test_weather_decode(void)
           "weather control with no variant payload");
     CHECK(mmo_game_read_weather_control(dur, 2, &eff) == -1,
           "a weather control that stops inside its variant is rejected");
+}
+
+#ifndef MMO_REPO_ROOT
+#define MMO_REPO_ROOT "."
+#endif
+
+static size_t load_fx(const char *rel, u8 *out, size_t cap)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/protocols.game/src/test/resources/fixtures/%s",
+             MMO_REPO_ROOT, rel);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    size_t n = fread(out, 1, cap, f);
+    fclose(f);
+    return n;
+}
+
+/* provenance: provisional | test_battle_event_decode — 0x35 follows the later-client capture the server already pins; 0x31 fled is the server's own terminal marker */
+static void test_battle_event_decode(void)
+{
+    printf("battle-event stream (server and later-client fixtures):\n");
+
+    u8 b[128];
+    size_t n;
+
+    n = load_fx("game/s2c/35/return_switch_in.bin", b, sizeof b);
+    mmo_battle_switch_in sw;
+    CHECK(n == 25 && mmo_game_read_battle_switch_in(b, n, &sw) == 0,
+          "a return switch-in is the 21-byte active detail");
+    CHECK(sw.full_block == 0 && sw.new_slot == 0 && sw.old_slot == 1
+              && sw.species == 495 && sw.level == 6,
+          "it names Snivy coming back to slot 0");
+
+    n = load_fx("game/s2c/35/opponent_switch_in.bin", b, sizeof b);
+    CHECK(n == 55 && mmo_game_read_battle_switch_in(b, n, &sw) == 0,
+          "an opponent switch-in walks the full block");
+    CHECK(sw.full_block == 1 && sw.side == 1 && sw.species == 13
+              && sw.level == 7 && sw.hp == 22 && sw.max_hp == 22,
+          "it is the opponent's Weedle at full hp");
+
+    n = load_fx("game/s2c/33/stat_change_growl.bin", b, sizeof b);
+    mmo_battle_move_event mv;
+    CHECK(n == 29 && mmo_game_read_battle_move_event(b, n, &mv) == 0,
+          "the later-client Growl walks the same way as the 31914 one");
+    CHECK(mv.source_move == 45 && mv.n_targets == 1
+              && mv.target[0].sub[0].type == MMO_BATTLE_SUB_STAT
+              && mv.target[0].sub[0].stages == -1,
+          "attack down one, same sub-event");
+
+    /* The flee terminal: phase -1, empty groups, flag 2. */
+    static const u8 fled[] = {
+        0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00,
+    };
+    mmo_battle_bulk_state bs;
+    CHECK(mmo_game_read_battle_bulk_state(fled, sizeof fled, &bs) == 0,
+          "a fled bulk state walks");
+    CHECK(bs.phase == -1 && bs.flag == 2 && bs.prize == 0,
+          "phase -1 is a flee");
+
+    CHECK(mmo_game_read_battle_switch_in(b, 4, &sw) == -1,
+          "a switch-in shorter than the active detail is refused");
+}
+
+/* provenance: spec | test_battle_outcome_decode — 0x36 and 0x37 laid out to
+ * 31914's own readers (f/kc1.qP1, f/ZR1.qP1). No 31914 body is in the
+ * playthrough; the bytes are what those readers accept. */
+static void test_battle_outcome_decode(void)
+{
+    printf("catch / forced-switch packets walk 31914's readers:\n");
+
+    static const u8 prompt[3] = { 0x00, 0x00, 0x00 };
+    mmo_battle_slot_flag fl;
+    CHECK(mmo_game_read_battle_slot_flag(prompt, sizeof prompt, &fl) == 0,
+          "a forced-switch prompt walks");
+    CHECK(fl.slot == 0 && fl.flag == 0 && fl.immediate == 0,
+          "immediate 0 is the party screen");
+
+    static const u8 confirm[3] = { 0x00, 0x00, 0x01 };
+    CHECK(mmo_game_read_battle_slot_flag(confirm, sizeof confirm, &fl) == 0,
+          "a forced-switch confirm walks");
+    CHECK(fl.immediate == 1, "immediate 1 is the pick landing");
+
+    CHECK(mmo_game_read_battle_slot_flag(prompt, 2, &fl) == -1,
+          "a short 0x36 is refused");
+
+    /* kind 0, item 5004, sub-kind 4, list-type 1, detail 1 — the server's
+     * ball throw, which is also the layout ZR1 accepts. */
+    static const u8 ball[8] = { 0x00, 0x8c, 0x13, 0x04, 0x01, 0x01, 0x00 };
+    mmo_battle_list_event le;
+    CHECK(mmo_game_read_battle_list_event(ball, sizeof ball, &le) == 0,
+          "a ball throw walks");
+    CHECK(le.sub_kind == MMO_BATTLE_LIST_CATCH && le.value == 5004
+              && le.have_detail && le.list_type == 1 && le.detail_value == 1,
+          "sub-kind 4 carries the Poke Ball and the detail");
+
+    static const u8 other[4] = { 0x00, 0x01, 0x00, 0x00 };
+    CHECK(mmo_game_read_battle_list_event(other, sizeof other, &le) == 0,
+          "a non-catch list event stops after the sub-kind");
+    CHECK(le.sub_kind == 0 && !le.have_detail,
+          "any other sub-kind has no detail");
+
+    CHECK(mmo_game_read_battle_list_event(ball, 3, &le) == -1,
+          "a short 0x37 is refused");
+}
+
+/* provenance: spec | test_battle_select_encode — SWITCH follows 31914's own
+ * writer (f/z30.d02 case for sV.kb: slot, kind, short party index). No 31914
+ * switch body is in the capture set. Unknown kinds are refused rather than
+ * given a guessed tail. */
+static void test_battle_select_encode(void)
+{
+    printf("BattleActionSelect tails the 31914 writer would compose:\n");
+
+    static const u8 sw[] = { 0x00, 0x02, 0x01, 0x00 };
+    mmo_battle_select sel;
+    mmo_wbuf b;
+
+    memset(&sel, 0, sizeof sel);
+    sel.action = MMO_BATTLE_ACTION_SWITCH;
+    sel.move_or_item = 1;
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_battle_select(&b, &sel) == 0, "a switch encodes");
+    CHECK(b.len == sizeof sw && memcmp(b.data, sw, sizeof sw) == 0,
+          "SWITCH is slot, kind, little-endian party index");
+    mmo_wbuf_free(&b);
+
+    memset(&sel, 0, sizeof sel);
+    sel.action = 15; /* 31914's Bl1: a short tail, no capture, no name here */
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_battle_select(&b, &sel) == -1 && b.len == 0,
+          "an unestablished kind writes nothing");
+    mmo_wbuf_free(&b);
 }
 
 /* The battle-open packet the client reads as a server-driven encounter, pinned to
@@ -1436,11 +1786,64 @@ static void test_evolution_codecs(void)
     mmo_wbuf_free(&b);
 }
 
+/* provenance: spec | test_chat_decode — laid out to 31914's f/lU1.qP1 */
+static void test_chat_decode(void)
+{
+    printf("ChatMessage decode (31914 f/lU1):\n");
+    mmo_chat ch;
+
+    /* A player line: type NORMAL, sender id 0x1234, "Dawn", English, unknown
+     * -1, "hello". */
+    static const u8 line[] = {
+        0x00,
+        0x34, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x44, 0x00, 0x61, 0x00, 0x77, 0x00, 0x6e, 0x00, 0x00, 0x00,
+        0x00,
+        0xff,
+        0x68, 0x00, 0x65, 0x00, 0x6c, 0x00, 0x6c, 0x00, 0x6f, 0x00,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_chat(line, sizeof line, &ch) == 0, "a player line decodes");
+    CHECK(ch.type == MMO_CHAT_NORMAL && ch.sender_id == 0x1234 &&
+          ch.language == 0 && ch.unknown == -1, "player line header");
+    CHECK(strcmp(ch.sender, "Dawn") == 0 && strcmp(ch.text, "hello") == 0,
+          "player line sender and text");
+
+    /* System announcements (wire 16) are just the message. */
+    static const u8 sys[] = {
+        0x10,
+        0x68, 0x00, 0x69, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_chat(sys, sizeof sys, &ch) == 0, "a system line decodes");
+    CHECK(ch.type == MMO_CHAT_SYSTEM && ch.sender_id == 0 && ch.language == -1,
+          "system line has no sender");
+    CHECK(strcmp(ch.text, "hi") == 0, "system line text");
+
+    /* A game notice: type 17, empty sender, zero id, English, unknown -1. */
+    static const u8 notice[] = {
+        0x11,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+        0x00,
+        0xff,
+        0x57, 0x00, 0x65, 0x00, 0x6c, 0x00, 0x63, 0x00, 0x6f, 0x00,
+        0x6d, 0x00, 0x65, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_chat(notice, sizeof notice, &ch) == 0,
+          "a notice decodes");
+    CHECK(ch.type == MMO_CHAT_NOTICE && ch.sender[0] == '\0' &&
+          ch.sender_id == 0 && strcmp(ch.text, "Welcome") == 0,
+          "notice type, empty sender, text");
+
+    CHECK(mmo_game_read_chat(line, 1, &ch) == -1, "a truncated line is refused");
+}
+
 int game_tests_run(void)
 {
     failures = 0;
     test_join_encode();
     test_movement_encode();
+    test_face_encode();
     test_send_is_uncompressed();
     test_recv_decompresses();
     test_join_response();
@@ -1448,11 +1851,19 @@ int game_tests_run(void)
     test_first_character_id();
     test_create_character_encode();
     test_pick_character();
+    test_selected_character();
     test_presence_decode();
     test_world_state_decode();
+    test_item_stack_update_decode();
+    test_local_character_delta_decode();
+    test_shop_catalog_decode();
+    test_shop_trade_encode();
     test_load_map_decode();
     test_weather_decode();
     test_battle_field_state_decode();
+    test_battle_event_decode();
+    test_battle_outcome_decode();
+    test_battle_select_encode();
     test_pokemon_container_decode();
     test_monster_detail_fields();
     test_pokemon_move_encode();
@@ -1460,6 +1871,7 @@ int game_tests_run(void)
     test_incubator_decode();
     test_breeding_codecs();
     test_evolution_codecs();
+    test_chat_decode();
 
     if (failures)
         printf("game: %d check(s) FAILED\n", failures);

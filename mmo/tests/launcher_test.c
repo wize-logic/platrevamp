@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "launch_menu.h"
 #include "launch_plan.h"
 
 static int failures;
@@ -315,7 +316,8 @@ static void check_plan(void)
     v = env_of(&p, "PC_ROM");
     CHECK(v != NULL && strcmp(v, s.rom) == 0, "PC_ROM is the chosen ROM");
     v = env_of(&p, "PC_SAVE");
-    CHECK(v != NULL && strcmp(v, "/tmp/live.sav") == 0, "PC_SAVE is the chosen save");
+    CHECK(v != NULL && strcmp(v, "none") == 0,
+          "a session forces PC_SAVE=none: the server's party is not a local file");
     v = env_of(&p, "PLATREVAMP_SERVER");
     CHECK(v != NULL && strcmp(v, "127.0.0.1:2106") == 0,
           "PLATREVAMP_SERVER carries host and port together, as the port splits it");
@@ -324,7 +326,7 @@ static void check_plan(void)
     v = env_of(&p, "PLATREVAMP_PASS");
     CHECK(v != NULL && strcmp(v, "test") == 0, "PLATREVAMP_PASS is its password");
     CHECK(env_of(&p, "PLATREVAMP_CHARACTER") == NULL,
-          "no PLATREVAMP_CHARACTER when none was named: the game takes the first row");
+          "no PLATREVAMP_CHARACTER when none was named: the game shows the picker");
     snprintf(s.character, sizeof s.character, "Dawn");
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-1", 0, &p, err, sizeof err) == 0,
@@ -379,6 +381,13 @@ static void check_plan(void)
           "no session variables, so the game boots as the plain port does");
     CHECK(env_of(&p, "PC_SAVE") == NULL,
           "no PC_SAVE either: an unchosen save is the port's own, not one we invent");
+
+    snprintf(s.save, sizeof s.save, "/tmp/live.sav");
+    CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0,
+          "a plan with a named save and no session");
+    v = env_of(&p, "PC_SAVE");
+    CHECK(v != NULL && strcmp(v, "/tmp/live.sav") == 0,
+          "without a server the named save is still the port's file");
 
     good_settings(&s);
     s.audio = 0;
@@ -571,6 +580,83 @@ static void check_paths(void)
     rmdir(dir);
 }
 
+static void check_menu_keys(void)
+{
+    mmo_launch_settings s;
+    mmo_launch_menu m;
+    char scratch[64];
+    int i, act;
+
+    printf("the same keys the window takes change the settings:\n");
+    good_settings(&s);
+    mmo_launch_menu_init(&m, &s);
+
+    CHECK(m.sel == MMO_LAUNCH_R_SERVER && !m.editing,
+          "the menu starts on SERVER, not editing");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_DOWN) == MMO_LAUNCH_MENU_NONE &&
+          m.sel == MMO_LAUNCH_R_USER,
+          "down moves to the next row");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_UP) == MMO_LAUNCH_MENU_NONE &&
+          m.sel == MMO_LAUNCH_R_SERVER,
+          "up moves back");
+
+    /* Wrap: up from SERVER is QUIT, the last row. */
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_UP) == MMO_LAUNCH_MENU_NONE &&
+          m.sel == MMO_LAUNCH_R_QUIT,
+          "up from the first row wraps to QUIT");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_QUIT,
+          "enter on QUIT is quit");
+
+    m.sel = MMO_LAUNCH_R_SCALE;
+    CHECK(s.scale == 2, "scale starts at the window's default");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          s.scale == 3,
+          "right on SCALE raises it");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT) == MMO_LAUNCH_MENU_NONE &&
+          s.scale == 2,
+          "left puts it back");
+
+    m.sel = MMO_LAUNCH_R_AUDIO;
+    CHECK(s.audio == 1 &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_AUDIO, scratch,
+                                       sizeof scratch), "ON") == 0,
+          "sound starts on");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          s.audio == 0,
+          "right on SOUND turns it off");
+
+    m.sel = MMO_LAUNCH_R_SERVER;
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_NONE &&
+          m.editing,
+          "enter on SERVER opens the field");
+    /* The field opens holding what is already there; a person edits it. */
+    while (m.edit[0] != '\0')
+        mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_BACKSPACE);
+    mmo_launch_menu_text(&m, "192.0.2.1:2106");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_NONE &&
+          !m.editing && strcmp(s.server, "192.0.2.1:2106") == 0,
+          "typing and enter writes the host");
+
+    m.sel = MMO_LAUNCH_R_CHARACTER;
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER);
+    mmo_launch_menu_text(&m, "Sinnoh");
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER);
+    CHECK(strcmp(s.character, "Sinnoh") == 0,
+          "the character row writes the name a join will pick");
+
+    /* A script of the same keys: from the top, down to PLAY, enter. */
+    mmo_launch_menu_init(&m, &s);
+    act = MMO_LAUNCH_MENU_NONE;
+    for (i = 0; i < MMO_LAUNCH_R_PLAY; i++)
+        act = mmo_launch_menu_line(&m, "down");
+    CHECK(m.sel == MMO_LAUNCH_R_PLAY, "a script of downs lands on PLAY");
+    CHECK(mmo_launch_menu_line(&m, "enter") == MMO_LAUNCH_MENU_PLAY,
+          "and enter there is Play, not a cycle");
+    CHECK(mmo_launch_menu_line(&m, "wobble") == -1,
+          "an unknown script line is refused rather than ignored");
+    (void)act;
+}
+
 int launcher_tests_run(void)
 {
     failures = 0;
@@ -581,5 +667,6 @@ int launcher_tests_run(void)
     check_plan();
     check_print();
     check_paths();
+    check_menu_keys();
     return failures;
 }

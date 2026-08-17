@@ -123,10 +123,10 @@ short, and everything off it is still retail's call.
   `load_map_is_nds_region` already lets region 10 through. 15.1/15.2 should treat
   it as evidence the shape works and as the id to build on.
 * **A server-driven string catalogue.** Retail carries its own UI text in ten
-  languages and does not ask the ROM for it. This client resolves text ids into
-  the engine's banks, which have no entry for anything past Gen 4 — the wall
-  `DISPLAY.md` recorded for modern move and ability text. Retail's answer is the
-  one that scales, and taking it is 7.6's work, not a divergence.
+  languages and does not ask the ROM for it. Move and ability text is the
+  same shape: ROM banks at four fixed bases, then `strings_en.xml` on top.
+  This client now does that lookup (`mmo_display_string`). The rest of the
+  UI catalogue is still the engine's banks.
 
 ## Where retail is simply wrong, and we did not copy it
 
@@ -188,6 +188,7 @@ missing from the page.
     ours   src/appearance.c          MMO_APPEAR_BODY_TYPE_BASE
     ours   src/idmap.c               mmo_id_text_from_server
     ours   src/display.c             mmo_display_type_from_wire
+    ours   src/display.c             mmo_display_string
     ours   include/login.h           MMO_CLIENT_REVISION
     ours   launcher/feed.c           mmo_feed_should_download
     ours   launcher/launch_plan.c    mmo_launch_check

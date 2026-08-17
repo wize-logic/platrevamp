@@ -1266,6 +1266,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "platrevamp-view: no gamepad support here (%s)\n",
                 SDL_GetError());
     view_input_init(&in);
+    view_input_attach_present(&in);
     /* After SDL is up: --bind's key names are SDL's own. */
     if (o.bind != NULL && view_input_bind(&in, o.bind) != 0) {
         SDL_Quit();

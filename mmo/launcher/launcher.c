@@ -41,6 +41,7 @@
 #include <SDL.h>
 
 #include "feed.h"
+#include "launch_menu.h"
 #include "launch_plan.h"
 #include "status_channel.h"
 #include "text_channel.h"
@@ -52,55 +53,12 @@
 #define UI_H 320
 
 /* ------------------------------------------------------------------ */
-/* The menu's rows                                                     */
+/* The menu, plus the last session's sentence                          */
 /* ------------------------------------------------------------------ */
-
-enum row_kind {
-    ROW_TEXT,      /* typed into: a host, a name, a path */
-    ROW_SECRET,    /* typed into and drawn as dots */
-    ROW_CHOICE,    /* cycled left and right */
-    ROW_ACTION
-};
-
-enum {
-    R_SERVER, R_USER, R_PASS, R_ROM, R_SAVE,
-    R_START, R_SCALE, R_LAYOUT, R_RS, R_FILTER, R_FIT,
-    R_FULLSCREEN, R_AUDIO, R_BIND, R_BUTTONS,
-    R_PLAY, R_QUIT, R_COUNT
-};
-
-struct row {
-    const char   *label;
-    enum row_kind kind;
-};
-
-static const struct row rows[R_COUNT] = {
-    { "SERVER",       ROW_TEXT   },
-    { "ACCOUNT",      ROW_TEXT   },
-    { "PASSWORD",     ROW_SECRET },
-    { "ROM",          ROW_TEXT   },
-    { "SAVE",         ROW_TEXT   },
-    { "START IN",     ROW_CHOICE },
-    { "SCALE",        ROW_CHOICE },
-    { "LAYOUT",       ROW_CHOICE },
-    { "RENDER SCALE", ROW_CHOICE },
-    { "FILTER",       ROW_CHOICE },
-    { "FIT",          ROW_CHOICE },
-    { "FULLSCREEN",   ROW_CHOICE },
-    { "SOUND",        ROW_CHOICE },
-    { "KEY MAP",      ROW_TEXT   },
-    { "BUTTONS",      ROW_CHOICE },
-    { "PLAY",         ROW_ACTION },
-    { "QUIT",         ROW_ACTION },
-};
 
 struct ui {
     mmo_launch_settings set;
-    int   sel;
-    int   editing;                 /* the selected text row is taking keys */
-    char  edit[MMO_LAUNCH_BIND];   /* the largest text field */
-    char  status[192];
-    int   status_bad;
+    mmo_launch_menu menu;
     /* How the last session's connection ended, kept apart from `status` so it
      * survives the next "SERVER set" and is still on screen when the player
      * comes back to try again. Empty before any session has run. */
@@ -108,85 +66,18 @@ struct ui {
     uint32_t conn_colour;
 };
 
-/* The buffer a text row edits, and how much of it there is. */
-static char *row_text(struct ui *u, int r, size_t *cap)
-{
-    switch (r) {
-    case R_SERVER: *cap = sizeof u->set.server; return u->set.server;
-    case R_USER:   *cap = sizeof u->set.user;   return u->set.user;
-    case R_PASS:   *cap = sizeof u->set.pass;   return u->set.pass;
-    case R_ROM:    *cap = sizeof u->set.rom;    return u->set.rom;
-    case R_SAVE:   *cap = sizeof u->set.save;   return u->set.save;
-    case R_BIND:   *cap = sizeof u->set.bind;   return u->set.bind;
-    default:       *cap = 0;                    return NULL;
-    }
-}
-
-/* What a row shows when it is not being edited. `scratch` holds the ones that
- * have to be composed. */
-static const char *row_value(const struct ui *u, int r, char *scratch, size_t cap)
-{
-    const mmo_launch_settings *s = &u->set;
-
-    switch (r) {
-    case R_SERVER: return s->server[0] != '\0' ? s->server : "(no session)";
-    case R_USER:   return s->user[0]   != '\0' ? s->user   : "(none)";
-    case R_PASS:
-        if (s->pass[0] == '\0') return "(none)";
-        memset(scratch, '*', sizeof "********" - 1);
-        scratch[sizeof "********" - 1] = '\0';
-        return scratch;
-    case R_ROM:    return s->rom[0]  != '\0' ? s->rom  : "(none -- required)";
-    case R_SAVE:   return s->save[0] != '\0' ? s->save : "(the port's own)";
-    case R_BIND:   return s->bind[0] != '\0' ? s->bind : "(defaults)";
-    case R_START:  return s->world ? "THE WORLD" : "THE TITLE SCREEN";
-    case R_SCALE:  snprintf(scratch, cap, "%dX", s->scale); return scratch;
-    case R_LAYOUT: return mmo_launch_layout_name(s->layout);
-    case R_RS:     snprintf(scratch, cap, "%dX", s->render_scale); return scratch;
-    case R_FILTER: return mmo_launch_filter_name(s->filter);
-    case R_FIT:    return mmo_launch_fit_name(s->fit);
-    case R_BUTTONS: return mmo_launch_button_mode_name(s->button_mode);
-    case R_FULLSCREEN: return s->fullscreen ? "ON" : "OFF";
-    case R_AUDIO:  return s->audio ? "ON" : "OFF";
-    default:       return "";
-    }
-}
-
-static int wrap(int v, int n, int dir)
-{
-    v += dir;
-    if (v < 0) v = n - 1;
-    if (v >= n) v = 0;
-    return v;
-}
-
-static void row_cycle(struct ui *u, int r, int dir)
-{
-    mmo_launch_settings *s = &u->set;
-
-    switch (r) {
-    case R_START:      s->world = !s->world; break;
-    case R_SCALE:      s->scale = 1 + wrap(s->scale - 1, MMO_LAUNCH_SCALE_MAX, dir); break;
-    case R_LAYOUT:     s->layout = wrap(s->layout, MMO_LAYOUT_N, dir); break;
-    case R_RS:         s->render_scale = 1 + wrap(s->render_scale - 1, MMO_LAUNCH_RS_MAX, dir); break;
-    case R_FILTER:     s->filter = wrap(s->filter, MMO_FILTER_N, dir); break;
-    case R_FIT:        s->fit = wrap(s->fit, MMO_FIT_N, dir); break;
-    case R_BUTTONS:    s->button_mode = wrap(s->button_mode, MMO_BUTTON_N, dir); break;
-    case R_FULLSCREEN: s->fullscreen = !s->fullscreen; break;
-    case R_AUDIO:      s->audio = !s->audio; break;
-    default: break;
-    }
-}
-
 static void say(struct ui *u, int bad, const char *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    vsnprintf(u->status, sizeof u->status, fmt, ap);
+    vsnprintf(u->menu.status, sizeof u->menu.status, fmt, ap);
     va_end(ap);
-    u->status_bad = bad;
+    u->menu.status_bad = bad;
 }
+
+static int feed_gate(const mmo_launch_settings *s, const char *argv0,
+                     const char *port_exe, char *msg, size_t cap);
 
 /* ------------------------------------------------------------------ */
 /* Drawing                                                             */
@@ -249,8 +140,10 @@ static void ui_draw(uint32_t *px, const struct ui *u)
     platrevamp_font_draw(px, UI_W, UI_H, 12, 12, LAUNCH_NAME, 3, COL_VALUE);
     fill(px, 12, 36, UI_W - 24, 1, COL_ACCENT);
 
-    for (i = 0; i < R_COUNT; i++) {
-        int selected = (i == u->sel);
+    for (i = 0; i < MMO_LAUNCH_R_COUNT; i++) {
+        int selected = (i == u->menu.sel);
+        int kind = mmo_launch_menu_kind(i);
+        const char *label = mmo_launch_menu_label(i);
         const char *value;
         uint32_t vc = selected ? COL_ACCENT : COL_VALUE;
 
@@ -258,25 +151,25 @@ static void ui_draw(uint32_t *px, const struct ui *u)
         if (selected)
             fill(px, 8, y - 3, UI_W - 16, ROW_STEP - 1, 0x1C2430);
 
-        if (rows[i].kind == ROW_ACTION) {
-            platrevamp_font_draw(px, UI_W, UI_H, 14, y, rows[i].label, 1,
+        if (kind == MMO_LAUNCH_ROW_ACTION) {
+            platrevamp_font_draw(px, UI_W, UI_H, 14, y, label, 1,
                               selected ? COL_ACCENT : COL_LABEL);
             continue;
         }
-        platrevamp_font_draw(px, UI_W, UI_H, 14, y, rows[i].label, 1, COL_LABEL);
+        platrevamp_font_draw(px, UI_W, UI_H, 14, y, label, 1, COL_LABEL);
 
-        if (selected && u->editing) {
+        if (selected && u->menu.editing) {
             /* The cursor is part of the string so it is drawn by the same
              * glyphs and cannot drift from the text it follows. */
-            if (rows[i].kind == ROW_SECRET) {
-                size_t n = strlen(u->edit);
+            if (kind == MMO_LAUNCH_ROW_SECRET) {
+                size_t n = strlen(u->menu.edit);
 
                 if (n > VALUE_CHARS - 1) n = VALUE_CHARS - 1;
                 memset(shown, '*', n);
                 shown[n] = '_';
                 shown[n + 1] = '\0';
             } else {
-                const char *t = fit_text(scratch, sizeof scratch, u->edit,
+                const char *t = fit_text(scratch, sizeof scratch, u->menu.edit,
                                          VALUE_CHARS - 1);
                 size_t n = strlen(t);
 
@@ -288,14 +181,14 @@ static void ui_draw(uint32_t *px, const struct ui *u)
             value = shown;
             vc = COL_OK;
         } else {
-            value = row_value(u, i, scratch, sizeof scratch);
+            value = mmo_launch_menu_value(&u->menu, i, scratch, sizeof scratch);
             if (value == NULL) value = "?";
             value = fit_text(shown, sizeof shown, value, VALUE_CHARS);
         }
         platrevamp_font_draw(px, UI_W, UI_H, 132, y, value, 1, vc);
     }
 
-    y = ROW_TOP + R_COUNT * ROW_STEP + 8;
+    y = ROW_TOP + MMO_LAUNCH_R_COUNT * ROW_STEP + 8;
     fill(px, 12, y, UI_W - 24, 1, 0x283038);
     if (u->conn[0] != '\0') {
         platrevamp_font_draw(px, UI_W, UI_H, 12, y + 8,
@@ -304,11 +197,11 @@ static void ui_draw(uint32_t *px, const struct ui *u)
         y += 10;
     }
     platrevamp_font_draw(px, UI_W, UI_H, 12, y + 8,
-                      fit_text(wide, sizeof wide, u->status, LINE_CHARS), 1,
-                      u->status_bad ? COL_BAD : COL_LABEL);
+                      fit_text(wide, sizeof wide, u->menu.status, LINE_CHARS), 1,
+                      u->menu.status_bad ? COL_BAD : COL_LABEL);
     platrevamp_font_draw(px, UI_W, UI_H, 12, UI_H - 14,
-                      u->editing ? "ENTER SAVES  ESC CANCELS"
-                                 : "ARROWS MOVE  ENTER OPENS  ESC QUITS", 1,
+                      u->menu.editing ? "ENTER SAVES  ESC CANCELS"
+                                      : "ARROWS MOVE  ENTER OPENS  ESC QUITS", 1,
                       0x606A78);
 }
 
@@ -478,6 +371,25 @@ static void watch_sentence(const struct sess_watch *w, char *out, size_t cap)
         snprintf(out, cap, "%s", cap_text);
 }
 
+/* If the page says the session is over, copy the sentence onto the menu.
+ * Used both when we notice the transition ourselves and when a child exits
+ * after publishing it — the second is how a drop is not reported as
+ * "the game ended". */
+static int watch_take_over(struct sess_watch *w, const char *chan,
+                           struct ui *u, char *sentence, size_t cap)
+{
+    watch_open(w, chan);
+    (void)watch_poll(w);
+    if (!w->any || !platrevamp_status_over(w->state, w->flags))
+        return 0;
+    watch_sentence(w, sentence, cap);
+    u->conn_colour = platrevamp_status_colour(w->state);
+    snprintf(u->conn, sizeof u->conn, "%s", sentence);
+    fprintf(stderr, "platrevamp-launch: %s\n", sentence);
+    say(u, 1, "%s", sentence);
+    return 1;
+}
+
 /*
  * The session's two children, for the one case that cannot go through play()'s
  * own return: a launcher killed while a game is running. Without this the port
@@ -582,17 +494,23 @@ static int play(const mmo_launch_plan *p, struct ui *u)
 
         if (waitpid(view, &status, WNOHANG) == view) {
             live_view = -1;
-            say(u, 0, "the session ended");
+            if (watch_take_over(&watch, p->chan, u, sentence, sizeof sentence))
+                dropped = 1;
+            else
+                say(u, 0, "the session ended");
             break;
         }
         if (waitpid(port, &status, WNOHANG) == port) {
             live_port = -1;
-            if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+            if (watch_take_over(&watch, p->chan, u, sentence, sizeof sentence)) {
+                dropped = 1;
+            } else if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                 say(u, 0, "the game ended");
-            else
+            } else {
                 say(u, 1, "the game stopped unexpectedly (status %d)",
                     WIFEXITED(status) ? WEXITSTATUS(status) : -1);
-            rc = WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+                rc = -1;
+            }
             break;
         }
         SDL_Delay(50);
@@ -612,6 +530,73 @@ static int play(const mmo_launch_plan *p, struct ui *u)
     return dropped ? -1 : rc;
 }
 
+/*
+ * Save, check the feed, build the plan, run it. The window is hidden for the
+ * session when there is one; --script presses Play with no window of our own.
+ */
+static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
+                      const char *port_exe, const char *view_exe,
+                      SDL_Window *win)
+{
+    mmo_launch_plan plan;
+    char err[192];
+    char feed_msg[MMO_FEED_MESSAGE];
+    int rc;
+
+    if (mmo_launch_save(cfg_path, &u->set) != 0)
+        say(u, 1, "settings not saved to %s", cfg_path);
+    if (feed_gate(&u->set, argv0, port_exe, feed_msg, sizeof feed_msg) != 0) {
+        say(u, 1, "%s", feed_msg);
+        return -1;
+    }
+    if (mmo_launch_plan_build(&u->set, port_exe, view_exe, NULL,
+                              (long)getpid(), &plan, err, sizeof err) != 0) {
+        say(u, 1, "%s", err);
+        return -1;
+    }
+    if (win != NULL)
+        SDL_HideWindow(win);
+    rc = play(&plan, u);
+    if (win != NULL) {
+        SDL_ShowWindow(win);
+        SDL_RaiseWindow(win);
+    }
+    return rc;
+}
+
+/* One line per key, the same names the usage string uses. `text ...` types
+ * into an open field. PLAY and QUIT stop the file; anything else is applied
+ * and the next line is read. */
+static int apply_script(mmo_launch_menu *m, const char *path,
+                        char *err, size_t errcap)
+{
+    FILE *f;
+    char line[MMO_LAUNCH_BIND + 32];
+    int last = MMO_LAUNCH_MENU_NONE, n = 0, rc;
+
+    f = (strcmp(path, "-") == 0) ? stdin : fopen(path, "r");
+    if (f == NULL) {
+        snprintf(err, errcap, "cannot read %s: %s", path, strerror(errno));
+        return -1;
+    }
+    while (fgets(line, sizeof line, f) != NULL) {
+        n++;
+        rc = mmo_launch_menu_line(m, line);
+        if (rc < 0) {
+            snprintf(err, errcap, "%s:%d: unknown line",
+                     strcmp(path, "-") == 0 ? "stdin" : path, n);
+            if (f != stdin)
+                fclose(f);
+            return -1;
+        }
+        last = rc;
+        if (last == MMO_LAUNCH_MENU_PLAY || last == MMO_LAUNCH_MENU_QUIT)
+            break;
+    }
+    if (f != stdin)
+        fclose(f);
+    return last;
+}
 
 /* ------------------------------------------------------------------ */
 
@@ -738,6 +723,11 @@ static void usage(const char *argv0)
            "                 exit; the password is printed as <hidden>\n"
            "  --play         press Play on the saved settings without opening\n"
            "                 the menu, and exit when the session ends\n"
+           "  --script FILE  apply keys to the menu (one per line: up, down,\n"
+           "                 left, right, enter, esc, backspace, or\n"
+           "                 `text ...`) and then --shot / --play / the\n"
+           "                 window; `-' reads stdin. This is what a person\n"
+           "                 pressing those keys does, without a display.\n"
            "  --check-feed   verify the configured update feed, hold the\n"
            "                 install to it, print the verdict and exit\n"
            "  --shot PATH    write the menu as a binary PPM and exit, so a\n"
@@ -762,6 +752,7 @@ int main(int argc, char **argv)
     char rom_here[MMO_LAUNCH_PATH];
     char err[192] = { 0 };
     const char *shot = NULL;
+    const char *script = NULL;
     struct ui u;
     SDL_Window *win;
     SDL_Renderer *ren;
@@ -769,9 +760,11 @@ int main(int argc, char **argv)
     static uint32_t px[UI_W * UI_H];
     char feed_msg[MMO_FEED_MESSAGE];
     int print_plan = 0, play_now = 0, check_feed = 0, running = 1, i, rc;
+    int script_act = MMO_LAUNCH_MENU_NONE;
 
     memset(&u, 0, sizeof u);
     mmo_launch_defaults(&u.set);
+    mmo_launch_menu_init(&u.menu, &u.set);
     mmo_launch_paths(argv[0], port_exe, sizeof port_exe,
                      view_exe, sizeof view_exe, rom_here, sizeof rom_here);
 
@@ -791,6 +784,8 @@ int main(int argc, char **argv)
             snprintf(cfg_path, sizeof cfg_path, "%s", argv[++i]);
         } else if (strcmp(a, "--shot") == 0 && i + 1 < argc) {
             shot = argv[++i];
+        } else if (strcmp(a, "--script") == 0 && i + 1 < argc) {
+            script = argv[++i];
         } else if (strcmp(a, "--port") == 0 && i + 1 < argc) {
             snprintf(port_exe, sizeof port_exe, "%s", argv[++i]);
         } else if (strcmp(a, "--viewer") == 0 && i + 1 < argc) {
@@ -825,6 +820,14 @@ int main(int argc, char **argv)
 
     say(&u, 0, u.set.rom[0] == '\0' ? "no settings yet -- name a ROM to begin"
                                     : "ready");
+
+    if (script != NULL) {
+        script_act = apply_script(&u.menu, script, err, sizeof err);
+        if (script_act < 0) {
+            fprintf(stderr, "platrevamp-launch: %s\n", err);
+            return 1;
+        }
+    }
 
     if (check_feed) {
         rc = feed_gate(&u.set, argv[0], port_exe, feed_msg, sizeof feed_msg);
@@ -869,9 +872,27 @@ int main(int argc, char **argv)
             return 1;
         }
         rc = play(&plan, &u);
-        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", u.status);
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", u.menu.status);
         return rc == 0 ? 0 : 1;
     }
+
+    if (script_act == MMO_LAUNCH_MENU_QUIT) {
+        if (mmo_launch_save(cfg_path, &u.set) != 0)
+            fprintf(stderr, "platrevamp-launch: could not write %s\n", cfg_path);
+        return 0;
+    }
+    if (script_act == MMO_LAUNCH_MENU_PLAY) {
+        rc = start_play(&u, cfg_path, argv[0], port_exe, view_exe, NULL);
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", u.menu.status);
+        if (shot != NULL && ui_write_shot(&u, shot) != 0)
+            fprintf(stderr, "platrevamp-launch: cannot write %s: %s\n",
+                    shot, strerror(errno));
+        return rc == 0 ? 0 : 1;
+    }
+    /* Keys that only changed a setting are what a person would leave the
+     * menu holding, so they are written before --shot or the window opens. */
+    if (script != NULL && mmo_launch_save(cfg_path, &u.set) != 0)
+        fprintf(stderr, "platrevamp-launch: could not write %s\n", cfg_path);
 
     if (shot != NULL) {
         if (ui_write_shot(&u, shot) != 0) {
@@ -916,83 +937,34 @@ int main(int argc, char **argv)
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) {
                 running = 0;
-            } else if (ev.type == SDL_TEXTINPUT && u.editing) {
-                size_t n = strlen(u.edit);
-                size_t cap;
-
-                (void)row_text(&u, u.sel, &cap);
-                if (n + strlen(ev.text.text) < cap)
-                    memcpy(u.edit + n, ev.text.text, strlen(ev.text.text) + 1);
+            } else if (ev.type == SDL_TEXTINPUT) {
+                mmo_launch_menu_text(&u.menu, ev.text.text);
             } else if (ev.type == SDL_KEYDOWN) {
-                SDL_Keycode k = ev.key.keysym.sym;
+                int k = -1, was_editing = u.menu.editing, act;
 
-                if (u.editing) {
-                    size_t cap;
-                    char *dst_text = row_text(&u, u.sel, &cap);
-
-                    if (k == SDLK_BACKSPACE) {
-                        size_t n = strlen(u.edit);
-                        if (n > 0) u.edit[n - 1] = '\0';
-                    } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
-                        if (dst_text != NULL)
-                            snprintf(dst_text, cap, "%s", u.edit);
-                        u.editing = 0;
-                        SDL_StopTextInput();
-                        say(&u, 0, "%s set", rows[u.sel].label);
-                    } else if (k == SDLK_ESCAPE) {
-                        u.editing = 0;
-                        SDL_StopTextInput();
-                        say(&u, 0, "unchanged");
-                    }
-                    continue;
-                }
-                switch (k) {
-                case SDLK_UP:    u.sel = wrap(u.sel, R_COUNT, -1); break;
-                case SDLK_DOWN:  u.sel = wrap(u.sel, R_COUNT, +1); break;
-                case SDLK_LEFT:  row_cycle(&u, u.sel, -1); break;
-                case SDLK_RIGHT: row_cycle(&u, u.sel, +1); break;
-                case SDLK_ESCAPE: running = 0; break;
+                switch (ev.key.keysym.sym) {
+                case SDLK_UP:        k = MMO_LAUNCH_KEY_UP; break;
+                case SDLK_DOWN:      k = MMO_LAUNCH_KEY_DOWN; break;
+                case SDLK_LEFT:      k = MMO_LAUNCH_KEY_LEFT; break;
+                case SDLK_RIGHT:     k = MMO_LAUNCH_KEY_RIGHT; break;
                 case SDLK_RETURN:
-                case SDLK_KP_ENTER:
-                    if (u.sel == R_QUIT) {
-                        running = 0;
-                    } else if (u.sel == R_PLAY) {
-                        mmo_launch_plan plan;
-
-                        if (mmo_launch_save(cfg_path, &u.set) != 0)
-                            say(&u, 1, "settings not saved to %s", cfg_path);
-                        if (feed_gate(&u.set, argv[0], port_exe, feed_msg,
-                                      sizeof feed_msg) != 0) {
-                            say(&u, 1, "%s", feed_msg);
-                            break;
-                        }
-                        if (mmo_launch_plan_build(&u.set, port_exe, view_exe,
-                                                  NULL, (long)getpid(), &plan,
-                                                  err, sizeof err) != 0) {
-                            say(&u, 1, "%s", err);
-                            break;
-                        }
-                        SDL_HideWindow(win);
-                        play(&plan, &u);
-                        SDL_ShowWindow(win);
-                        SDL_RaiseWindow(win);
-                    } else if (rows[u.sel].kind == ROW_TEXT ||
-                               rows[u.sel].kind == ROW_SECRET) {
-                        size_t cap;
-                        const char *cur = row_text(&u, u.sel, &cap);
-
-                        snprintf(u.edit, sizeof u.edit, "%s",
-                                 cur != NULL ? cur : "");
-                        u.editing = 1;
-                        SDL_StartTextInput();
-                        say(&u, 0, "editing %s", rows[u.sel].label);
-                    } else {
-                        row_cycle(&u, u.sel, +1);
-                    }
-                    break;
+                case SDLK_KP_ENTER:  k = MMO_LAUNCH_KEY_ENTER; break;
+                case SDLK_ESCAPE:    k = MMO_LAUNCH_KEY_ESC; break;
+                case SDLK_BACKSPACE: k = MMO_LAUNCH_KEY_BACKSPACE; break;
                 default: break;
                 }
-            } else if (ev.type == SDL_MOUSEBUTTONDOWN && !u.editing) {
+                if (k < 0)
+                    continue;
+                act = mmo_launch_menu_key(&u.menu, k);
+                if (was_editing && !u.menu.editing)
+                    SDL_StopTextInput();
+                if (!was_editing && u.menu.editing)
+                    SDL_StartTextInput();
+                if (act == MMO_LAUNCH_MENU_QUIT)
+                    running = 0;
+                else if (act == MMO_LAUNCH_MENU_PLAY)
+                    start_play(&u, cfg_path, argv[0], port_exe, view_exe, win);
+            } else if (ev.type == SDL_MOUSEBUTTONDOWN && !u.menu.editing) {
                 /* Rows are picked by pointer too, mapped back through the same
                  * fit the picture was drawn with. */
                 SDL_GetRendererOutputSize(ren, &win_w, &win_h);
@@ -1002,7 +974,8 @@ int main(int argc, char **argv)
                     int uy = (ev.button.y - r.y) * UI_H / r.h;
                     int idx = (uy - ROW_TOP + 3) / ROW_STEP;
 
-                    if (idx >= 0 && idx < R_COUNT) u.sel = idx;
+                    if (idx >= 0 && idx < MMO_LAUNCH_R_COUNT)
+                        u.menu.sel = idx;
                 }
             }
         }

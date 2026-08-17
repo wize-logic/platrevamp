@@ -21,14 +21,21 @@
  * cannot: the stream a real fight actually produces, recorded per message with
  * its bytes carried verbatim, and a place to put a different message in.
  *
- * WHAT IT DOES NOT DO YET. The local arithmetic still runs and still paces the
- * fight; what it no longer does is decide what the scene draws. With a source
- * attached the message the scene receives is the one from the source, not the
- * one the local math computed, and the local one is discarded. Stopping the
- * arithmetic from running at all is a larger cut -- the same code sets the
- * battle up, so nothing can enter a fight without it -- and it is not this
- * file's job. Until then a source must supply one message per local message, in
- * order, which is why the source runs dry loudly rather than silently.
+ * THE ARITHMETIC CAN STOP. platrevamp_battle_compute() sits at the top of
+ * BattleContext_Main. Returning zero skips the turn sequencer, the script VM
+ * and the damage arithmetic for that frame. The scene is still there -- the
+ * application set it up -- and the same function is what feeds it: when the
+ * engine's own IO queue is empty it hands the next message to
+ * BattleController_SendMessage, which is SendMessage under another name, so
+ * the ring, the enqueue and the presenter's clear all stay the engine's. A
+ * source that runs dry while the arithmetic is stopped idles; the fight is no
+ * longer being computed, so there is nothing to run out of step with.
+ *
+ *   PLATREVAMP_BATTLE_HALT=1         do not run the local arithmetic
+ *
+ * Without HALT a source still substitutes one-for-one, which is the check that
+ * the bytes come from the file. With HALT the file (or platrevamp_battle_offer)
+ * is the only writer.
  *
  * NOTHING IS INVENTED FROM A FIELD NAME. A record carries the message's bytes
  * as bytes; only the opcode (byte 0, which the engine's own dispatch indexes
@@ -37,20 +44,23 @@
  *
  *   PLATREVAMP_BATTLE_TRACE=<path>   record the seam to this file
  *   PLATREVAMP_BATTLE_SOURCE=<path>  drive the scene from a recorded file
+ *   PLATREVAMP_BATTLE_HALT=1         do not run the local arithmetic
  *
  * A trace is a text file, one record per line, versioned by its first line, and
  * every record has the same six fields:
  *
  *   platrevamp-battle 1
- *   emit <n> <recipient> <battler> <size> <hex>     the local math's message
+ *   emit <n> <recipient> <battler> <size> <hex>     a message that crossed SendMessage
  *   feed <n> <recipient> <battler> <size> <hex>     what was delivered instead
+ *   pump <n> <recipient> <battler> <size> <hex>     delivered with no local emit
  *   present <n> <recipient> <battler> <size> <hex>  what the scene executed
  *
- * NOTHING HAPPENS WITHOUT ONE OF THOSE TWO VARIABLES. The hooks are compiled
+ * NOTHING HAPPENS WITHOUT ONE OF THOSE THREE VARIABLES. The hooks are compiled
  * into every build and are on every command of every fight, so their idle path
  * is a load and a branch, and none of the checks below -- which end in abort()
  * because a half-fed scene has no sane fallback -- can fire in a session that
- * did not ask to be measured.
+ * did not ask to be measured. HALT alone stops the arithmetic and delivers
+ * nothing; a source or an offer is what the scene then draws.
  */
 
 #include <nitro.h>
@@ -59,6 +69,11 @@
 #include <string.h>
 
 #include "constants/battle/battle_controller.h"
+#include "battle/battle_lib.h"
+#include "battle/battle_system.h"
+
+void BattleController_SendMessage(BattleSystem *battleSys, int recipient,
+    int battler, void *message, u8 size);
 
 /* The engine's own message buffer width (struct_defs/battler_data.h), which is
  * the ceiling on anything the scene can be handed. SendMessage carries its
@@ -72,15 +87,26 @@
  * this was not measured on, and is said out loud. */
 #define PLATREVAMP_BATTLE_BATTLERS 4
 #define PLATREVAMP_BATTLE_PENDING 32
+#define PLATREVAMP_BATTLE_OFFER 32
 
 static int sInit;
+static int sHalt;
 static FILE *sTrace;
 static FILE *sSource;
 static const char *sSourcePath;
 static unsigned long sEmitSeq;
 static unsigned long sFeedSeq;
+static unsigned long sPumpSeq;
 static unsigned long sPresentSeq;
 static u8 sFeedBuf[PLATREVAMP_BATTLE_MSG_MAX];
+
+static struct {
+    u8 battler;
+    u8 size;
+    u8 bytes[PLATREVAMP_BATTLE_MSG_MAX];
+} sOffer[PLATREVAMP_BATTLE_OFFER];
+static int sOfferHead;
+static int sOfferCount;
 
 /* What was handed to each battler and not yet executed, so that a `present`
  * record can carry the message the scene acted on rather than only its opcode.
@@ -138,6 +164,16 @@ static void platrevamp_battle_init(void)
             platrevamp_battle_fail("the source is not a version 1 trace", path);
         }
         fprintf(stderr, "platrevamp: the battle scene is driven from %s\n", path);
+    }
+
+    if (!sHalt) {
+        path = getenv("PLATREVAMP_BATTLE_HALT");
+        if (path != NULL && path[0] != '\0' && path[0] != '0') {
+            sHalt = 1;
+        }
+    }
+    if (sHalt) {
+        fprintf(stderr, "platrevamp: the battle arithmetic is stopped\n");
     }
 }
 
@@ -250,7 +286,9 @@ int platrevamp_battle_emit(void *battleSys, int recipient, int battler,
 
     platrevamp_battle_record("emit", sEmitSeq++, recipient, battler, bytes, size);
 
-    if (sSource == NULL || recipient != COMM_RECIPIENT_CLIENT) {
+    /* HALT means this process is the writer, via SendMessage. Substituting
+     * here would throw away the message we just decided to deliver. */
+    if (sHalt || sSource == NULL || recipient != COMM_RECIPIENT_CLIENT) {
         if (recipient == COMM_RECIPIENT_CLIENT) {
             platrevamp_battle_pend(battler, bytes, size);
         }
@@ -328,4 +366,115 @@ void platrevamp_battle_present(int battler, const void *data)
     size = sPending[battler][slot].size;
     platrevamp_battle_record("present", sPresentSeq++, COMM_RECIPIENT_CLIENT,
         battler, bytes, size);
+}
+
+static int platrevamp_battle_take_offer(int *battler)
+{
+    int slot, i;
+
+    if (sOfferCount <= 0) {
+        return 0;
+    }
+
+    slot = sOfferHead;
+    sOfferHead = (slot + 1) % PLATREVAMP_BATTLE_OFFER;
+    sOfferCount--;
+
+    *battler = sOffer[slot].battler;
+    for (i = 0; i < sOffer[slot].size; i++) {
+        sFeedBuf[i] = sOffer[slot].bytes[i];
+    }
+    return sOffer[slot].size;
+}
+
+void platrevamp_battle_halt(int on)
+{
+    sHalt = on ? 1 : 0;
+}
+
+int platrevamp_battle_offer(int battler, const void *bytes, int size)
+{
+    const u8 *src = bytes;
+    int slot, i;
+
+    if (battler < 0 || battler >= PLATREVAMP_BATTLE_BATTLERS
+        || bytes == NULL || size <= 0 || size > PLATREVAMP_BATTLE_MSG_MAX) {
+        return -1;
+    }
+    if (sOfferCount >= PLATREVAMP_BATTLE_OFFER) {
+        platrevamp_battle_fail("more commands were offered than the scene can "
+                            "hold at once", NULL);
+    }
+
+    slot = (sOfferHead + sOfferCount) % PLATREVAMP_BATTLE_OFFER;
+    sOffer[slot].battler = (u8)battler;
+    sOffer[slot].size = (u8)size;
+    for (i = 0; i < size; i++) {
+        sOffer[slot].bytes[i] = src[i];
+    }
+    sOfferCount++;
+    return 0;
+}
+
+/*
+ * Whether the local arithmetic should run this frame.
+ *
+ * Zero means it should not, and this is then the place a message with no
+ * local emit arrives: the engine's own IO queue is empty (the last command
+ * the scene was handed has been cleared) so the next one from the source or
+ * the offer queue goes through SendMessage. The fight idles when both are
+ * empty -- that is not an error, because nothing here is computing a next
+ * command the scene would have to keep up with.
+ */
+int platrevamp_battle_compute(void *inSys)
+{
+    BattleSystem *battleSys = inSys;
+    BattleContext *ctx;
+    int size, recipient, battler;
+
+    if (!sInit) {
+        platrevamp_battle_init();
+    }
+    if (!sHalt) {
+        return 1;
+    }
+
+    ctx = BattleSystem_GetBattleContext(battleSys);
+    if (ctx == NULL || !BattleIO_QueueIsEmpty(ctx)) {
+        return 0;
+    }
+
+    recipient = COMM_RECIPIENT_CLIENT;
+    battler = 0;
+    size = 0;
+    if (sSource != NULL) {
+        /* A recording of a local fight includes the menus that asked the
+         * player and the AI to pick. Those wait for an answer the arithmetic
+         * would have produced. A source with the arithmetic stopped skips
+         * them; an offer is not filtered, because a host that queued a
+         * party menu means it. */
+        while ((size = platrevamp_battle_next(&recipient, &battler)) > 0) {
+            u8 op = sFeedBuf[0];
+            if (op != BATTLE_COMMAND_SET_COMMAND_SELECTION
+                && op != BATTLE_COMMAND_SHOW_MOVE_SELECT_MENU
+                && op != BATTLE_COMMAND_SHOW_TARGET_SELECT_MENU
+                && op != BATTLE_COMMAND_SHOW_BAG_MENU
+                && op != BATTLE_COMMAND_SHOW_PARTY_MENU
+                && op != BATTLE_COMMAND_SHOW_YES_NO_MENU
+                && op != BATTLE_COMMAND_STOP_GAUGE_ANIMATION) {
+                break;
+            }
+        }
+    } else {
+        size = platrevamp_battle_take_offer(&battler);
+    }
+    if (size <= 0) {
+        return 0;
+    }
+
+    platrevamp_battle_record("pump", sPumpSeq++, COMM_RECIPIENT_CLIENT, battler,
+        sFeedBuf, size);
+    BattleController_SendMessage(battleSys, COMM_RECIPIENT_CLIENT, battler,
+        sFeedBuf, (u8)size);
+    return 0;
 }

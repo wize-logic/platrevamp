@@ -125,6 +125,84 @@ mkfake
 sed -i 's/#define TYPE_MULTI_SUPER_EFF    20//' "$fake/$BATTLE_H"
 refuses "a chart whose multiplier constants are missing is refused"
 
+# --- move / ability / species tables, same shape ---
+
+DATA_GEN="$ROOT/tools/gen_display_data.py"
+DATA_TABLE="$ROOT/src/display_data.gen.h"
+OVERLAY_TABLE="$ROOT/src/display_overlay.gen.h"
+# Optional: point PLATREVAMP_STRINGS_XML at the 31914 strings_en.xml to
+# re-derive the overlay. Absent, this half SKIPs — the in-process suite
+# already pins three overlay strings.
+
+for f in generated/abilities.txt generated/moves.txt generated/species.txt \
+         generated/pokemon_types.txt \
+         res/text/ability_names.json res/text/ability_descriptions.json \
+         res/moves/pound/data.json res/pokemon/bulbasaur/data.json; do
+    if [ ! -f "$ENGINE/$f" ]; then
+        echo "display-gen: SKIP data tables (no engine file at $ENGINE/$f)"
+        if [ "$fail" -eq 0 ]; then
+            echo "display-gen: all checks passed"
+        else
+            echo "display-gen: FAILED"
+        fi
+        exit "$fail"
+    fi
+done
+
+echo "the move, ability and species tables are what the engine's own data says:"
+
+python3 "$DATA_GEN" "$ENGINE" "$tmp/regen_data.h" 2> "$tmp/data.log"
+
+if diff -u "$DATA_TABLE" "$tmp/regen_data.h" > "$tmp/data.diff" 2>&1; then
+    echo "  ok   the data table re-derives from the engine's abilities, moves and species"
+else
+    echo "  FAIL the data table and the engine have drifted apart"
+    head -30 "$tmp/data.diff"
+    echo "       regenerate: python3 mmo/tools/gen_display_data.py"
+    fail=1
+fi
+
+if grep -q '"Hail", /\* 258 MOVE_HAIL \*/' "$DATA_TABLE"; then
+    echo "  ok   move 258 is still Hail in the engine fill"
+else
+    echo "  FAIL move 258 is not Hail in the engine fill"
+    fail=1
+fi
+
+# A generator that invents a typing for a species with no data.json would
+# hide a missing file behind a plausible row.
+datafake="$tmp/dataengine"
+mkdir -p "$datafake/generated" "$datafake/res/text" "$datafake/res/moves" \
+    "$datafake/res/pokemon"
+# The data generator reads whole trees; point it at a hollow checkout.
+if python3 "$DATA_GEN" "$datafake" "$tmp/hollow.h" > /dev/null 2>&1; then
+    echo "  FAIL a checkout with no generated lists is refused"
+    fail=1
+else
+    echo "  ok   a checkout with no generated lists is refused"
+fi
+
+if [ -n "${PLATREVAMP_STRINGS_XML:-}" ] && [ -f "$PLATREVAMP_STRINGS_XML" ]; then
+    echo "the 31914 overlay re-derives from the catalogue:"
+    python3 "$DATA_GEN" "$ENGINE" "$tmp/regen_data2.h" "$PLATREVAMP_STRINGS_XML" "$tmp/regen_overlay.h" \
+        2> "$tmp/overlay.log"
+    if diff -u "$OVERLAY_TABLE" "$tmp/regen_overlay.h" > "$tmp/overlay.diff" 2>&1; then
+        echo "  ok   the overlay re-derives from strings_en.xml at the four bases"
+    else
+        echo "  FAIL the overlay and the 31914 catalogue have drifted apart"
+        head -30 "$tmp/overlay.diff"
+        fail=1
+    fi
+    if grep -q '{ 110258, "Snowscape" }' "$OVERLAY_TABLE"; then
+        echo "  ok   Hail's overlay is still Snowscape"
+    else
+        echo "  FAIL Hail's overlay is not Snowscape"
+        fail=1
+    fi
+else
+    echo "  skip overlay re-derive (no 31914 string catalogue)"
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "display-gen: all checks passed"
 else

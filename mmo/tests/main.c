@@ -19,6 +19,7 @@ int game_tests_run(void);
 int client_tests_run(void);
 int charcode_tests_run(void);
 int osk_tests_run(void);
+int entry_tests_run(void);
 int save_policy_tests_run(void);
 int entity_tests_run(void);
 int idmap_tests_run(void);
@@ -38,6 +39,9 @@ int display_tests_run(void);
 int sprite_tests_run(void);
 int region_tests_run(void);
 int appearance_tests_run(void);
+int creator_tests_run(void);
+int chatwin_tests_run(void);
+int battle_anim_tests_run(void);
 
 int main(void)
 {
@@ -55,6 +59,7 @@ int main(void)
     failures += client_tests_run();
     failures += charcode_tests_run();
     failures += osk_tests_run();
+    failures += entry_tests_run();
     failures += save_policy_tests_run();
     failures += entity_tests_run();
     failures += idmap_tests_run();
@@ -62,6 +67,9 @@ int main(void)
     failures += sprite_tests_run();
     failures += region_tests_run();
     failures += appearance_tests_run();
+    failures += creator_tests_run();
+    failures += chatwin_tests_run();
+    failures += battle_anim_tests_run();
     failures += story_tests_run();
     failures += script_tests_run();
     failures += selftest_tests_run();

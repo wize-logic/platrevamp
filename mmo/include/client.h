@@ -23,6 +23,8 @@
 /* For PLATREVAMP_ENTITY_NAME_MAX: the render events below carry a peer's name at
  * the width the model holds it, rather than repeating the number here. */
 #include "entity.h"
+#include "game.h"
+#include "battle_anim.h"
 
 /* Coarse session status, ordered by progress and suitable to show on screen. */
 typedef enum {
@@ -46,7 +48,7 @@ typedef enum {
 
 /* A session target. Strings are copied on start(); the caller need not keep them. */
 typedef struct {
-    const char  *host;            /* login-server host (also the game host) */
+    const char  *host;            /* login-server host */
     u16          login_port;      /* login TCP port; 0 -> 2106 */
     u16          game_port;       /* game TCP port; 0 -> whatever the login server advertises */
     const char  *user;            /* account name (ASCII) */
@@ -86,6 +88,7 @@ typedef struct {
 #define PLATREVAMP_SELECT_REGION 3
 #define PLATREVAMP_SELECT_MANY   4
 #define PLATREVAMP_SELECT_BAD    5
+#define PLATREVAMP_SELECT_HOLD   6  /* list arrived; the host picks or creates */
 
 typedef enum {
     PLATREVAMP_EV_STATUS = 0,     /* the coarse status changed; .status is the new value */
@@ -145,6 +148,13 @@ typedef enum {
      * battle has begun. */
     PLATREVAMP_EV_ENCOUNTER,
 
+    /* One packet of the battle-event stream arrived (a delta, a move, a switch,
+     * a reward, a prompt, a slot event, or the bulk state that closes the
+     * fight). The live field has already been updated — read it with
+     * platrevamp_client_battle_field() — and .battle names the opcode so a host
+     * can animate in order. */
+    PLATREVAMP_EV_BATTLE_EVENT,
+
     /* The server put the player back in the overworld (EntityPresence 0x0F with
      * the overworld status, for the local player's own entity). The battle is
      * over — who won, and what it cost, is carried by the packets that came
@@ -174,6 +184,23 @@ typedef enum {
      * platrevamp_client_storage(). The container in the join world-state block seats
      * the PC silently; this is only for a live change. */
     PLATREVAMP_EV_STORAGE,
+
+    /* The server changed the bag (ItemStacks 0x40, or a single-stack update
+     * on 0x42). The bag the client holds has already been updated when this
+     * fires — read it with platrevamp_client_bag(). The snapshot in the join
+     * world-state block seats the bag silently; this is only for a live change. */
+    PLATREVAMP_EV_BAG,
+
+    /* The server set the cash balance (LocalCharacterDelta 0x0C, mask bit
+     * 0x1). The world-state snapshot already holds it from LocalPlayerState;
+     * this is only for a live change after the player is in the world.
+     * .money is the new absolute balance. */
+    PLATREVAMP_EV_MONEY,
+
+    /* The server opened or closed a mart (s2c 0x23). The catalog the client
+     * holds has already been updated when this fires — read it with
+     * platrevamp_client_shop(). A close leaves valid set and open cleared. */
+    PLATREVAMP_EV_SHOP,
 
     /* A party monster gained a move (MoveLearnPromptPacket 0x17). When
      * .move_learn.slot is a slot the move is already in it and nothing is owed —
@@ -209,11 +236,20 @@ typedef enum {
      * does, platrevamp_client_evolution_pending() returns the prompt. */
     PLATREVAMP_EV_EVOLUTION,
 
-    /* The server answered a CreateCharacter with a fresh CharactersList. An
-     * empty list is a new account's first state, not an error; this fires only
-     * after a create that made the count go up. .character carries the name
-     * that was sent and the list as it now stands. */
-    PLATREVAMP_EV_CHARACTERS
+    /* The character list is in hand. On a CREATE_CHAR session this still
+     * fires only after a create that made the count go up. On a join that
+     * held for a pick (PLATREVAMP_SELECT_HOLD) it fires when the list first
+     * arrives — empty is a new account's first screen — and again after a
+     * create the host submitted from that screen. .character carries the
+     * count and, after a create, the name that was sent. The full list is
+     * platrevamp_client_characters(). */
+    PLATREVAMP_EV_CHARACTERS,
+
+    /* The server delivered a chat line (ChatMessagePacket 0x09). .chat is
+     * the line; the last PLATREVAMP_CHAT_LOG of them are also
+     * platrevamp_client_chat(). A join notice and a player line use the same
+     * event — .chat.type says which channel. */
+    PLATREVAMP_EV_CHAT
 } platrevamp_event_kind;
 
 typedef struct {
@@ -270,6 +306,15 @@ typedef struct {
         int background;               /* battle backdrop selector */
     } encounter;                      /* valid for PLATREVAMP_EV_ENCOUNTER */
     struct {
+        int opcode;                   /* the s2c opcode that arrived */
+        u32 entity_id;                /* primary entity; 0 if the packet names none */
+        int move;                     /* 0x33 source move; else 0 */
+        int kind;                     /* 0x33 kind, 0x32 packed value, 0x31 phase,
+                                       * 0x16 mask, 0x34 event type */
+        int hp;                       /* resulting hp when the packet names one */
+        int n_targets;                /* 0x33 target count */
+    } battle;                         /* valid for PLATREVAMP_EV_BATTLE_EVENT */
+    struct {
         int region;                   /* server region id the flag belongs to */
         int flag_id;                  /* region-scoped GBA story-flag id */
         int enabled;                  /* 1 = set, 0 = cleared */
@@ -282,6 +327,18 @@ typedef struct {
         int count;                    /* monsters the PC now holds */
         int total;                    /* records the last container packet declared */
     } storage;                        /* valid for PLATREVAMP_EV_STORAGE */
+    struct {
+        int count;                    /* stacks the bag now holds */
+        int total;                    /* stacks the last snapshot declared */
+    } bag;                            /* valid for PLATREVAMP_EV_BAG */
+    struct {
+        s32 money;                    /* the new absolute cash balance */
+    } money;                          /* valid for PLATREVAMP_EV_MONEY */
+    struct {
+        int open;                     /* 1 if a catalog is on the counter */
+        int count;                    /* lines the client holds */
+        int total;                    /* lines the packet declared */
+    } shop;                           /* valid for PLATREVAMP_EV_SHOP */
     struct {
         s64 monster_id;               /* the monster that gained the move */
         int slot;                     /* the move slot it went into, or
@@ -329,6 +386,13 @@ typedef struct {
         int gender;                   /* 0 male, 1 female — as submitted */
         int region;                   /* starting region as submitted */
     } character;                      /* valid for PLATREVAMP_EV_CHARACTERS */
+    struct {
+        int type;                     /* MMO_CHAT_* wire byte */
+        int language;                 /* Language ordinal, or -1 */
+        s64 sender_id;
+        char sender[MMO_CHAR_NAME_MAX + 1];
+        char text[MMO_CHAT_TEXT_MAX + 1];
+    } chat;                           /* valid for PLATREVAMP_EV_CHAT */
 } platrevamp_event;
 
 /* The server's authoritative overworld state, consumed from the select/resync
@@ -339,9 +403,12 @@ typedef struct {
  *
  * Species and items are ENGINE ids (0 = the server id had no verified engine
  * correspondence — a Gen-3-only key item, say — counted rather than guessed).
- * Position and money are raw server values: the server map id is not yet
- * translated to an engine map header (Phase 4.4/4.5), and party species/bag items
- * are held for the phases that seat them (party -> Phase 6, bag -> Phase 8). The
+ * Position, money, gender, name and character id are raw server values. Money
+ * is the cash balance: LocalPlayerState (0xF3) seats it and a live 0x0C
+ * (mask bit 0x1) replaces it. The
+ * server map id translates to an engine map header through
+ * mmo_id_map_header_from_server (a DS header is bank<<8|map); party species/bag
+ * items are held for the callers that seat them. The
  * flag/var counts are a summary; the full server-owned progression store (the
  * world-flag table, the set story flags and the story variables) is
  * platrevamp_client_story_store, read on JOINED and never written back. */
@@ -349,7 +416,7 @@ typedef struct {
     int valid;
     int region;               /* server region id */
     int bank_id;              /* server bank id (identifies a GBA map with map_id) */
-    int map_id;               /* server map id (untranslated; Phase 4.5) */
+    int map_id;               /* server map id; header is mmo_id_map_header_from_server */
     int x, y, z;              /* server tile */
     /* The current map's server-owned scene, seated from its LoadMap. Raw server
      * ordinals; 0 on the GBA-only fields when the current map is an NDS map. */
@@ -358,13 +425,15 @@ typedef struct {
     int map_width, map_height;
     s32 money;
     int gender;
+    s64 character_id;         /* the selected character's id; 0 until pick */
+    char name[33];            /* Latin-1, as the list / SelectedCharacter carried it */
     int party_count;          /* party members present (<= 6) */
     u16 party_species[6];     /* engine species ids; 0 = untranslatable */
     int party_untranslatable; /* party species with no engine id */
     /* party_* above is a summary of platrevamp_client_party(), which is the party
      * itself. Both come from the server; the party container is the one that
      * carries the monsters, and it seats these once it has arrived. */
-    int item_count;           /* bag stacks on the wire */
+    int item_count;           /* bag stacks on the wire — summary of platrevamp_client_bag() */
     int item_untranslatable;  /* stacks whose item id had no engine id */
     int flag_count;           /* story flags set (enabled) — summary of the store */
     int var_count;            /* story variables received — summary of the store */
@@ -497,6 +566,72 @@ typedef struct {
                              * arrives; owned by the client */
 } platrevamp_storage;
 
+/* --- the server-owned bag ------------------------------------------------ *
+ *
+ * The bag belongs to the server. It arrives as an ItemStacks snapshot (0x40,
+ * the BattleSideParty shape with the item id in the front-sprite field and
+ * the quantity in the back-sprite) in the world-state block and again on
+ * every change the server makes — a gift, a shop settlement — and as a
+ * single-stack update on 0x42 (the BattleSideAddPokemon shape) when only
+ * one count changed. The client holds what it was sent. Nothing here is
+ * computed or persisted: the engine's own bag save block is server-seated
+ * (MMO_SAVE_SERVER), so a local save file is not where the bag comes from.
+ *
+ * A snapshot with replace set wipes the bag before the stacks land; without
+ * that flag, and on a 0x42, each stack is merged by its object id. Quantity
+ * 0 removes the stack. The engine pocket sizes sum to 476, so a snapshot
+ * above that is truncated with the on-wire count kept in `total`. Item ids
+ * cross the 4.1 map; an unmapped one is counted, never guessed. */
+#define PLATREVAMP_BAG_MAX 476
+
+typedef struct {
+    s64 object_id;            /* the stack's server id; updates key on it */
+    u16 item_id;              /* server wire id (region*1000 + index) */
+    u16 engine_id;            /* engine item id; 0 = untranslatable */
+    int quantity;
+} platrevamp_bag_stack;
+
+typedef struct {
+    int valid;                /* 1 once a snapshot or update has been received */
+    int count;                /* stacks held (<= PLATREVAMP_BAG_MAX) */
+    int total;                /* stacks the last snapshot declared */
+    int untranslatable;       /* stacks whose item id has no engine id */
+    int dropped;              /* stacks past PLATREVAMP_BAG_MAX the client could not hold */
+    int malformed;            /* bag packets the client could not read */
+    platrevamp_bag_stack stack[PLATREVAMP_BAG_MAX];
+} platrevamp_bag;
+
+/* --- the server-owned mart --------------------------------------------- *
+ *
+ * The shelf belongs to the server. It arrives as s2c 0x23 when a clerk
+ * opens, and as the single-byte close when the window goes away. Buy
+ * and sell are intents: the client names the item and the
+ * count, and the bag (0x42) and cash (0x0C) the server sends back are
+ * what it then holds. Nothing here is priced or persisted. */
+#define PLATREVAMP_SHOP_MAX MMO_SHOP_ITEM_MAX
+
+typedef struct {
+    u16 item_id;              /* server wire id */
+    u16 engine_id;            /* engine item id; 0 = untranslatable */
+    s16 stock;
+    s32 price;
+} platrevamp_shop_item;
+
+typedef struct {
+    int valid;                /* 1 once a catalog or close has been received */
+    int open;                 /* 1 while a catalog is on the counter */
+    int kind;                 /* en0 type; -1 after a close */
+    u8  flags;
+    u8  currency_kind;
+    s64 npc_entity_id;        /* 0 when flags bit 0x40 was unset */
+    int count;                /* lines held (<= PLATREVAMP_SHOP_MAX) */
+    int total;                /* lines the last open declared */
+    int untranslatable;       /* lines whose item id has no engine id */
+    int dropped;              /* lines past PLATREVAMP_SHOP_MAX */
+    int malformed;            /* catalog packets the client could not read */
+    platrevamp_shop_item item[PLATREVAMP_SHOP_MAX];
+} platrevamp_shop;
+
 typedef struct platrevamp_client platrevamp_client;
 
 /* Allocate an idle client, or NULL on out-of-memory. */
@@ -544,6 +679,11 @@ int platrevamp_client_attach_fd(platrevamp_client *c, int fd, const platrevamp_c
 int platrevamp_client_send_move(platrevamp_client *c, int from_x, int from_z,
                              int dir, int running);
 
+/* Send a turn in place. `dir` is the engine facing DIR_* the avatar is now
+ * looking. Frames a FaceDirectionPacket. No-op returning -1 unless IN_GAME;
+ * returns 0 on success, or -1 (tearing the session down) if the send failed. */
+int platrevamp_client_send_face(platrevamp_client *c, int dir);
+
 /* Send a chat line. A line beginning with '/' is a server command (e.g.
  * "/testbattle" to start a wild battle for a developer character). Frames a
  * ChatMessageSendPacket and queues it. No-op returning -1 unless IN_GAME; returns
@@ -578,6 +718,27 @@ const platrevamp_party *platrevamp_client_party(const platrevamp_client *c);
  * first PC container arrives. The pointer is owned by the client and stays live
  * until the next start(). */
 const platrevamp_storage *platrevamp_client_storage(const platrevamp_client *c);
+
+/* The server-owned bag (see platrevamp_bag). Never NULL; `valid` is 0 until the
+ * first item snapshot arrives. The pointer is owned by the client and stays
+ * live until the next start(). */
+const platrevamp_bag *platrevamp_client_bag(const platrevamp_client *c);
+
+/* The server-owned mart (see platrevamp_shop). Never NULL; `valid` is 0 until the
+ * first catalog arrives. The pointer is owned by the client and stays live
+ * until the next start(). */
+const platrevamp_shop *platrevamp_client_shop(const platrevamp_client *c);
+
+/* Ask the open clerk for `quantity` of wire item `item_id`. The server
+ * decides; the bag and cash it sends back are what the client then holds.
+ * No-op returning -1 unless IN_GAME; returns 0 on success, or -1 (tearing
+ * the session down) if the send failed. */
+int platrevamp_client_shop_buy(platrevamp_client *c, s16 item_id, s16 quantity);
+
+/* Offer `quantity` of the bag stack `item_entity_id` (the object id the
+ * bag packet gave that stack). Same return as buy. */
+int platrevamp_client_shop_sell(platrevamp_client *c, s64 item_entity_id,
+                             s16 quantity);
 
 /* The two containers a move can name. They are the wire's own container bytes. */
 #define PLATREVAMP_CONTAINER_PC    0
@@ -619,14 +780,66 @@ typedef enum {
  * into a battle it is not in. */
 platrevamp_battle_state platrevamp_client_battle_state(const platrevamp_client *c);
 
-/* Ask to run away from the battle. This is an intent, not an outcome: the server
- * decides whether the escape succeeds, and the client learns the answer the same
- * way it learns everything else about the fight — from what the server sends
- * next, ending with the BATTLE_END that puts it back in the overworld.
+/* The live field the event stream has built. `valid` is 0 until a 0x30 has
+ * opened a fight this session; the rows are the entities the stream has named
+ * (a delta, a move target, a switch-in). A host redraws gauges from here and
+ * plays the last 0x33 through platrevamp_client_battle_anims(). The pointer is
+ * owned by the client. */
+#define PLATREVAMP_BATTLE_MONS 12
+
+typedef struct {
+    int valid;
+    int n_events;                     /* stream packets consumed this fight */
+    int prompt;                       /* 1 = an action prompt is outstanding */
+    int ended;                        /* 1 = the bulk state has closed it */
+    int prize;
+    int switch_owed;                  /* 1 = 0x36 asked for a replacement */
+    int caught;                       /* 1 = 0x37 named a ball throw */
+    int caught_item;                  /* server item id on that throw; 0 if none */
+    u32 caught_id;                    /* monster the 0x14 named; 0 until then */
+    int caught_species;               /* server dex id from that record */
+    int xp_gained;                    /* 0x79 base counter; 0 until a reward */
+    int leveled;                      /* 1 = a 0x16 this fight carried stats */
+    int n_mons;
+    struct {
+        u32 entity_id;
+        int hp;                       /* -1 until a packet names it */
+        int max_hp;                   /* -1 until a full switch-in names it */
+        int faint;                    /* -1 until named; 1 = fainted */
+        int species;
+        int level;
+        int xp;
+        int have_stats;
+        s16 stats[6];
+    } mon[PLATREVAMP_BATTLE_MONS];
+} platrevamp_battle_field;
+
+const platrevamp_battle_field *platrevamp_client_battle_field(const platrevamp_client *c);
+
+/* The command sequence the last 0x33 mapped onto. `n` is 0 until a move
+ * event this fight has been mapped; the pointer is owned by the client and
+ * stays live until the next start() or the next fight. A host draws from
+ * here — the bytes are the engine commands, not a second description of
+ * the event. */
+typedef struct {
+    int n;
+    mmo_battle_anim cmd[MMO_BATTLE_ANIM_MAX];
+} platrevamp_battle_anims;
+
+const platrevamp_battle_anims *platrevamp_client_battle_anims(const platrevamp_client *c);
+
+/* Send a turn intent. This is not an outcome: the server decides what happens,
+ * and the client learns the answer from the event stream that follows.
  *
- * Frames a BattleActionSelectPacket and queues it. No-op returning -1 unless the
- * session is IN_GAME with a battle ACTIVE; returns 0 on success, or -1 (tearing
- * the session down) if the send failed. */
+ * Frames a BattleActionSelectPacket and queues it. `sel` is the wire shape from
+ * game.h. No-op returning -1 unless the session is IN_GAME with a battle ACTIVE
+ * and the kind has an established tail; returns 0 on success, or -1 (tearing the
+ * session down) if the send failed. An unknown kind returns -1 without tearing
+ * the session down. */
+int platrevamp_client_battle_select(platrevamp_client *c, const mmo_battle_select *sel);
+
+/* Ask to run away: slot 0, kind RUN, no tail. Same contract as
+ * platrevamp_client_battle_select. */
 int platrevamp_client_battle_run(platrevamp_client *c);
 
 /* --- move learn ------------------------------------------------------------ */
@@ -814,6 +1027,41 @@ int platrevamp_world_flag_bit(const platrevamp_story_store *s, int group, int bi
  * re-sent entity from colliding with a stale id left over from the old map. Any
  * still-queued ENTITY_* events are dropped too, since they name avatars in a table
  * that no longer exists. Safe to call in any phase (a no-op off IN_GAME). */
+/* The account's character list, once a HOLD join has received it or a
+ * create has come back. Never NULL; `held` is 0 until then. The pointer
+ * is owned by the client and stays live until the next start(). */
+const mmo_character_list *platrevamp_client_characters(const platrevamp_client *c);
+
+/* 1 while a HOLD join is waiting for the host to pick or create. */
+int platrevamp_client_picking(const platrevamp_client *c);
+
+/* Pick one row of the held list and continue the join. No-op returning
+ * -1 unless picking, or on an index outside the held rows. */
+int platrevamp_client_pick_character(platrevamp_client *c, int index);
+
+/* Submit a CreateCharacter from the creator screens. The server answers
+ * with a fresh list; a count that does not move is a refusal and the
+ * session stays on the picker (platrevamp_client_create_error names why).
+ * No-op returning -1 unless picking. */
+int platrevamp_client_create_character(platrevamp_client *c,
+                                    const mmo_create_character *in);
+
+/* The last create refusal, or NULL. */
+const char *platrevamp_client_create_error(const platrevamp_client *c);
+
 void platrevamp_client_reset_entities(platrevamp_client *c);
+
+/* One SPAWN-shaped event per live remote entity, at the tile and appearance
+ * the model currently holds. Does not drain the event queue or change the
+ * model. Returns the count written into out. The fused glue calls this the
+ * first frame the field is safe, so a peer who arrived during title (or a
+ * map change) still gets an avatar and a nameplate. */
+int platrevamp_client_live_entities(const platrevamp_client *c, platrevamp_event *out, int max_out);
+
+#define PLATREVAMP_CHAT_LOG 16
+
+/* The last lines the server delivered, oldest first. Returns the count
+ * written into out (at most min(max_out, PLATREVAMP_CHAT_LOG)). */
+int platrevamp_client_chat(const platrevamp_client *c, platrevamp_event *out, int max_out);
 
 #endif /* MMO_CLIENT_H */

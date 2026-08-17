@@ -26,7 +26,14 @@
  * encoding for Fairy in this repository is either absent or already occupied,
  * and the honest answer is a trap: mmo_display_type_name() refuses id 18 with a
  * reason that says so, rather than returning a name nothing here can justify.
- * mmo/DISPLAY.md is the register of what else has no source.
+ *
+ * Names and descriptions are a different story. 31914 does not ship a move or
+ * ability table in its jar; it fills four catalogue bases from the ROM and
+ * then lets its own strings_en.xml win at the same id. That overlay is how
+ * Hail is drawn as Snowscape and how Protean has a name. mmo_display_string
+ * is that lookup. Official post-DS moves (Moonblast and the rest) and every
+ * Gen-6 retyping are still absent, and those still trap. mmo/DISPLAY.md is
+ * the register.
  *
  * The trap contract is idmap.h's. A value with no verified correspondence
  * returns MMO_TYPE_INVALID and, when `why` is non-NULL, points `*why` at a
@@ -94,5 +101,37 @@ enum mmo_display_effect {
     MMO_EFFECT_SUPER
 };
 int mmo_display_effect_of(int tenths);
+
+/* 31914's catalogue bases, measured from f/nV0.java: each ROM bank is copied
+ * to the base and data/strings/strings_en.xml then wins at the same id. */
+#define MMO_STR_MOVE_NAME     110000
+#define MMO_STR_MOVE_DESC     120000
+#define MMO_STR_ABILITY_NAME  210000
+#define MMO_STR_ABILITY_DESC  220000
+#define MMO_STR_TYPE_NAME     230000
+
+/* The last id each engine table holds. Overlay ids may sit past these;
+ * mmo_display_move_type and mmo_display_species_typing do not, because
+ * nothing here has a type for a move or species the engine never listed. */
+#define MMO_DISPLAY_ABILITY_LAST  123  /* BAD_DREAMS */
+#define MMO_DISPLAY_MOVE_LAST     467  /* SHADOW_FORCE */
+#define MMO_DISPLAY_SPECIES_LAST  493  /* ARCEUS */
+
+/* A catalogue lookup. Overlay first, then the engine table that fills that
+ * base; anything else traps. {STRING_N} placeholders are carried verbatim. */
+const char *mmo_display_string(int id, const char **why);
+
+const char *mmo_display_ability_name(int id, const char **why);
+const char *mmo_display_ability_desc(int id, const char **why);
+const char *mmo_display_move_name(int id, const char **why);
+const char *mmo_display_move_desc(int id, const char **why);
+
+/* The engine type id of a move the engine has. Overlay-only moves (Trick-
+ * or-Treat and the rest of the 1000-block) have a name and no type here. */
+int mmo_display_move_type(int id, const char **why);
+
+/* The two type slots the engine stores. A mono-typed species repeats itself.
+ * type1/type2 may be NULL. Returns 0, or MMO_TYPE_INVALID on a trap. */
+int mmo_display_species_typing(int species, int *type1, int *type2, const char **why);
 
 #endif /* PLATREVAMP_DISPLAY_H */

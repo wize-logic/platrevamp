@@ -25,15 +25,18 @@
 #   4. THE SUPPLY IS THE FILE'S TO STOP. A truncated source aborts the run at
 #      the message it ran out on, rather than the fight carrying on locally.
 #
-# What it does NOT show, because it is not true yet: the local arithmetic is
-# still running and still paces the fight, one local message to one from the
-# source. Stopping it from running at all is a larger cut — the same code sets
-# the fight up — and until it is made, a source must supply one message per
-# local message.
+# 5. THE ARITHMETIC CAN STOP. With it halted and nothing else to draw, the
+#    scene executes no command. If the cut had not taken, the local fight
+#    would have produced the same stream as (1).
+# 6. A SOURCE WITH THE ARITHMETIC STOPPED IS THE ONLY WRITER. The same
+#    recording, fed with no local emit to displace, presents the same bytes.
+# 7. A SOURCE THAT RUNS DRY THEN IDLES. The same truncated file that aborts
+#    a substituting run finishes cleanly when nothing is computing a next
+#    command the scene would have to keep up with.
 #
 # The fight is a wild Pikachu at level 5 against a level 100 lead, started by
 # the port's battle lab from a minted save, which is a fight that always ends
-# the same way in one turn. Five boots, about fifteen seconds each; SKIPs whole
+# the same way in one turn. Eight boots, about fifteen seconds each; SKIPs whole
 # when there is no fused build or no ROM, like every other fused check here.
 #
 # Usage: battle_seam_test.sh <mmo-root> <build-dir> <engine-dir>
@@ -95,17 +98,19 @@ env PC_ROM="$ROM" PC_SAVE="$tmp/base.sav" PC_LAB="$tmp/battle.lab" \
     exit 1
 }
 
-# fight TAG [SOURCE] — one boot into one wild battle, tracing the seam. Each
-# gets its own copy of the save: the fight writes it, and a second boot onto a
-# written save is a different boot.
+# fight TAG [SOURCE] [HALT] — one boot into one wild battle, tracing the seam.
+# Each gets its own copy of the save: the fight writes it, and a second boot
+# onto a written save is a different boot.
 fight() {
     _tag=$1
     _src=${2:-}
+    _halt=${3:-}
     cp "$tmp/base.sav" "$tmp/$_tag.sav"
     env PC_ROM="$ROM" PC_SAVE="$tmp/$_tag.sav" PC_PACE=0 PC_INPUT="$REPLAY" \
         PC_FRAMES=$FRAMES PC_LAB_BATTLE="$BATTLE" PC_LAB_BATTLE_AT=$BATTLE_AT \
         PLATREVAMP_BATTLE_TRACE="$tmp/$_tag.trace" \
         PLATREVAMP_BATTLE_SOURCE="$_src" \
+        PLATREVAMP_BATTLE_HALT="$_halt" \
         "$FUSED" > "$tmp/$_tag.log" 2>&1 && echo 0 || echo $?
 }
 
@@ -209,6 +214,77 @@ if [ "$rc" -ne 0 ] && grep -q 'the source ran out with the fight still going' "$
 else
     bad "a source that runs out stops the fight where it ran out (exit $rc)"
     tail -3 "$tmp/short.log" | sed 's/^/       /'
+fi
+
+# 5 — the arithmetic is the thing that was cut: stop it and the scene is still.
+rc=$(fight halted "" 1)
+if [ "$rc" -ne 0 ]; then
+    bad "a fight with the arithmetic stopped runs to the frame cap (exit $rc)"
+    tail -3 "$tmp/halted.log" | sed 's/^/       /'
+    echo "battle seam: FAILED"
+    exit 1
+fi
+if ! grep -q 'the battle arithmetic is stopped' "$tmp/halted.log"; then
+    bad "the arithmetic says it stopped"
+else
+    halted=$(grep -c '^present ' "$tmp/halted.trace" || true)
+    if [ "$halted" = "0" ]; then
+        ok "stopping the arithmetic leaves the scene with nothing to draw"
+    else
+        bad "stopping the arithmetic leaves the scene with nothing to draw ($halted command(s) executed)"
+    fi
+fi
+
+# 6 — the same recording, with no local emit to pace it.
+rc=$(fight pumped "$tmp/local.trace" 1)
+if [ "$rc" -ne 0 ]; then
+    bad "the same fight runs with the arithmetic stopped and the scene fed from the file (exit $rc)"
+    tail -3 "$tmp/pumped.log" | sed 's/^/       /'
+    echo "battle seam: FAILED"
+    exit 1
+fi
+
+# A local recording includes the menus that asked the player and the AI
+# to pick. Those wait for an answer the arithmetic would have produced, so
+# the pump skips them. What remains is the intro and the outcome -- the
+# commands a server-fed scene actually draws.
+awk '$1 == "present" {
+    op = substr($6, 1, 2)
+    if (op != "0e" && op != "0f" && op != "10" && op != "11" \
+        && op != "12" && op != "13" && op != "29") print
+}' "$tmp/local.trace" > "$tmp/local.pumped.present"
+want=$(wc -l < "$tmp/local.pumped.present")
+
+pumped=$(grep -c '^pump ' "$tmp/pumped.trace" || true)
+shown_pumped=$(grep -c '^present ' "$tmp/pumped.trace" || true)
+if [ "$pumped" = "$want" ] && [ "$shown_pumped" = "$want" ]; then
+    ok "all $pumped of them were delivered with no local emit to displace"
+else
+    bad "all $want of them were delivered with no local emit to displace (pumped $pumped, executed $shown_pumped)"
+fi
+
+grep '^present ' "$tmp/pumped.trace" > "$tmp/pumped.present"
+# Seq numbers differ (the local stream had the menus in the middle); compare
+# the delivered bytes and battler only.
+awk '{ print $4, $5, $6 }' "$tmp/local.pumped.present" > "$tmp/local.pumped.bytes"
+awk '{ print $4, $5, $6 }' "$tmp/pumped.present" > "$tmp/pumped.bytes"
+if cmp -s "$tmp/local.pumped.bytes" "$tmp/pumped.bytes"; then
+    ok "the pumped fight presented the same bytes, command for command"
+else
+    bad "the pumped fight presented the same bytes, command for command"
+    diff "$tmp/local.pumped.bytes" "$tmp/pumped.bytes" | head -6 | sed 's/^/       /'
+fi
+
+# 7 — a short source with the arithmetic stopped finishes; it does not abort.
+rc=$(fight pumpshort "$tmp/short.source" 1)
+shown_short=$(grep -c '^present ' "$tmp/pumpshort.trace" || true)
+if [ "$rc" -eq 0 ] && [ "$shown_short" = "8" ] \
+    && ! grep -q 'the source ran out with the fight still going' "$tmp/pumpshort.log"
+then
+    ok "a source that runs dry with the arithmetic stopped idles after $shown_short command(s)"
+else
+    bad "a source that runs dry with the arithmetic stopped idles (exit $rc, executed $shown_short)"
+    tail -3 "$tmp/pumpshort.log" | sed 's/^/       /'
 fi
 
 if [ "$fail" -ne 0 ]; then

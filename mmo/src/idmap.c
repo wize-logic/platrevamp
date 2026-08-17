@@ -4,6 +4,7 @@
  * the generated, name-verified table. Every path either returns a legal engine
  * (or server) id or returns MMO_ID_NONE with a reason — never a guess. */
 #include "idmap.h"
+#include "region.h"
 
 /* The item ids the server and the engine both have. Regenerate with
  * tools/gen_idmap_items.py; do not hand-edit. */
@@ -158,4 +159,29 @@ int mmo_id_text_to_server(u16 bank, u16 entry, u32 *wire, const char **why)
               | ((u32)bank << MMO_TEXT_BANK_SHIFT) | (u32)entry;
     ok(why, 0);
     return 0;
+}
+
+/* A Platinum header is the two map bytes concatenated. Twinleaf bedroom is
+ * 415, so bank 1 map 159. Only a region this engine draws has a header at
+ * all: a GBA bank/map is a different id space, and guessing one would seat
+ * the avatar on the wrong map. */
+int mmo_id_map_header_from_server(int region, int bank, int map, const char **why)
+{
+    int header;
+
+    if (!mmo_region_is_drawable(region)) {
+        trap(why, "map: region is not one this engine can draw");
+        return -1;
+    }
+    if (bank < 0 || bank > 255 || map < 0 || map > 255) {
+        trap(why, "map: bank or map is not a byte");
+        return -1;
+    }
+    header = (bank << 8) | map;
+    if (header > MMO_MAP_HEADER_MAX) {
+        trap(why, "map: header is past the last one the engine draws");
+        return -1;
+    }
+    ok(why, 0);
+    return header;
 }

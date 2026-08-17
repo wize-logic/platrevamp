@@ -56,13 +56,34 @@ typedef struct {
     s32    user_id;                       /* valid only when AUTHED */
     u8     token[MMO_SESSION_TOKEN_LEN];  /* the game session token */
     size_t token_len;
-    u16    port;                          /* the game server's TCP port */
+    u16    port;                          /* GameServerData.port (S32LE); fallback */
+    char   host[64];                      /* advertised IPv4, else IPv6, else empty */
+    u16    node_port;                     /* first node's S16LE port; 0 if none */
+    int    node_count;
 } mmo_gs_nodes;
 
 /* Parse a GameServerNodes body (opcode already stripped). On a non-AUTHED state
- * only login_state is filled. On AUTHED, userId, the session token and the port
- * are read (the node list that follows is not needed to connect and is skipped).
- * Returns 0 on success, -1 on a malformed body or a token that is not 32 bytes. */
+ * only login_state is filled. On AUTHED, userId, the session token, the data
+ * port and the first node's advertised address are read. IPv4 wins when it is
+ * not 0.0.0.0; otherwise IPv6. Returns 0 on success, -1 on a malformed body
+ * or a token that is not 32 bytes. */
 int mmo_handoff_read_nodes(const u8 *body, size_t n, mmo_gs_nodes *out);
+
+/* The address a session should dial for the game server.
+ *
+ * `login_host` is what the caller used to reach the login server. The
+ * advertised node address is the source of truth: a friend types the login
+ * host, and login hands back where the game actually is.
+ *
+ * If the advertisement is loopback and `login_host` is not, the pick
+ * refuses — that is a server that never set GAME_SERVER_PUBLIC_IPV4, and
+ * connecting to 127.0.0.1 on the friend's machine would fail as a refused
+ * TCP with no explanation. A session where both sides are loopback is
+ * local play and is allowed.
+ *
+ * Writes the host into `out` (NUL-terminated). Returns 0, or -1 with a
+ * sentence in `err` that fits a 128-byte event message. */
+int mmo_handoff_pick_host(const mmo_gs_nodes *nodes, const char *login_host,
+                          char *out, size_t out_cap, char *err, size_t err_cap);
 
 #endif /* MMO_HANDOFF_H */

@@ -30,10 +30,10 @@ is answered here:
 
 | retail group | keys | who owns the same question here |
 |---|---|---|
-| `client.ui.*` | 40 | mostly the chat window, its tabs, languages and filters — **Phase 11**, and nothing here answers them yet. `client.ui.login.{username,password,auto}` is `launcher.cfg`'s `user`/`pass` |
+| `client.ui.*` | 40 | the chat window is on the lower screen (START opens the field); its tabs, languages and filters are still later. `client.ui.login.{username,password,auto}` is `launcher.cfg`'s `user`/`pass` |
 | `client.graphics.*` | 32 | the window: `scale`, `render-scale`, `layout`, `filter`, `fit`, `fullscreen`. `max_visible_players` is the engine ceiling instead (`PLATREVAMP_CROWD_*`, 12 by measurement) and retail's default for it is **-1**, no limit at all |
 | `client.controls.*` | 31 | the window's key map — the table below. `controller_input_maps_gdx` has no counterpart: our gamepad map is positional and not rebindable |
-| `client.gui.*` | 25 | the HUD's own geometry and the chat frame's — **Phase 11 and 12**. `scale.guiscale` is the window's `scale` |
+| `client.gui.*` | 25 | the HUD's own geometry. The chat frame lives on the lower screen while walking and as a strip on the upper screen while composing. `scale.guiscale` is the window's `scale` |
 | `client.hotbar.*` | 21 | nothing: there is no hotbar. **Phase 8** when the bag has one |
 | `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio` and `audio-device`, and the engine's SOUND row (stereo/mono). Retail's are volumes (music and sfx, 0–100, both defaulting to 50) and a MIDI bank choice, neither of which the engine's mixer has |
 | `client.mobile.*`, `client.android.*` | 9 | nothing. There is no touch-only build |
@@ -135,9 +135,11 @@ A draws. `tests/settings_test.sh` is that measurement.
 `server`, `user`, `pass`, `character`, `rom`, `save`, `bind`, `audio-device`,
 `feed`, `feed-key`, `scale`, `render-scale`, `layout`, `filter`, `fit`,
 `fullscreen`, `audio`, `world`, `button-mode`. `character` is the name of
-the character a join should pick; empty (the default) takes the first row
-of the account's ordered list. The plan emits it as `PLATREVAMP_CHARACTER`
-when set, and the fused session reads that to pick the row.
+the character a join should pick; empty (the default) leaves the in-engine
+picker to offer the list, with a new-character row. The CHARACTER menu row
+writes it. The plan emits it as `PLATREVAMP_CHARACTER` when set, and the fused
+session then skips the picker and takes that row. The headless join with no
+name still takes the first row.
 
 ## Profiles, which retail does not have either
 

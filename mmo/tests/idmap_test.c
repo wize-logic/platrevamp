@@ -128,6 +128,32 @@ int idmap_tests_run(void)
             "so does a bank whose length the engine's source never states");
     }
 
+    /* The oracle is the server's own split (NewGameStart / LoadEntity) and
+     * the engine's map_headers.txt: Twinleaf bedroom is header 415, town
+     * is 411, the last real header is 592. Header 0 is a real map, so a
+     * trap is -1, not MMO_ID_NONE. */
+    printf("a DS map id is the platinum header split across bank and map:\n");
+    {
+        const char *why_ = "unset";
+
+        CHECK(mmo_id_map_header_from_server(3, 1, 159, &why_) == 415 && why_ == 0,
+            "Twinleaf bedroom (bank 1 map 159) is header 415");
+        CHECK(mmo_id_map_header_from_server(3, 1, 155, &why_) == 411 && why_ == 0,
+            "Twinleaf Town (bank 1 map 155) is header 411");
+        CHECK(mmo_id_map_header_from_server(3, 0, 3, &why_) == 3 && why_ == 0,
+            "header 3 is bank 0 map 3");
+        CHECK(mmo_id_map_header_from_server(3, 0, 0, &why_) == 0 && why_ == 0,
+            "header 0 is a real map, not a trap");
+        CHECK(mmo_id_map_header_from_server(3, 2, 80, &why_) == 592 && why_ == 0,
+            "the last real header (592) maps");
+        CHECK(mmo_id_map_header_from_server(3, 2, 81, &why_) == -1 && why_ != 0,
+            "one past the last real header traps");
+        CHECK(mmo_id_map_header_from_server(0, 4, 1, &why_) == -1 && why_ != 0,
+            "a Kanto bank/map is not a platinum header and traps");
+        CHECK(mmo_id_map_header_from_server(3, -1, 0, &why_) == -1 && why_ != 0,
+            "a bank that is not a byte traps");
+    }
+
     if (failures)
         printf("idmap: %d check(s) FAILED\n", failures);
     else

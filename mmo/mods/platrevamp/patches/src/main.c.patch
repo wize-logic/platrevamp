@@ -5,25 +5,50 @@
  
  int pc_lab_boot(void *saveData); /* pc/src/pc_lab.c */
 +void platrevamp_mod_frame(void);           /* mmo/mods/platrevamp/src/platrevamp_boot.c */
-+int platrevamp_boot_into_world(void *saveData); /* mmo/mods/platrevamp/src/platrevamp_boot.c */
++int platrevamp_boot_kind(void *saveData);  /* 0 vanilla, 1 field, 2 session title */
  
  static Application sApplication;
  // This variable doesn't really makes sense. If it's set to off, the game will
-@@ -106,6 +108,13 @@
+@@ -62,10 +64,12 @@
+ static PMBackLightSwitch sSavedBacklightState;
+ BOOL gIgnoreCartridgeForWake;
+ extern const ApplicationManagerTemplate gOpeningCutsceneAppTemplate;
++extern const ApplicationManagerTemplate gTitleScreenAppTemplate;
+ 
+ void NitroMain(void)
+ {
+     int labMode;
++    int boot = 0;
+ 
+     InitSystem();
+     InitVRAM();
+@@ -106,6 +110,16 @@
          EnqueueApplication(FS_OVERLAY_ID(game_start),
                             labMode == 2 ? &gGameStartLoadSaveAppTemplate
                                          : &gGameStartNewSaveAppTemplate);
-+    } else if (platrevamp_boot_into_world(sApplication.args.saveData)) {
-+        /* client: boot straight into the overworld (PLATREVAMP_BOOT_WORLD) in
-+         * place of the title flow -- the seat the join FSM plugs into. The
-+         * mod has already run the game's new-save init; enqueue the field
-+         * new-save application, the same one the lab's new-game mode uses. */
++    } else if ((boot = platrevamp_boot_kind(sApplication.args.saveData)) == 1) {
++        /* PLATREVAMP_BOOT_WORLD: field new-save. A measurement seam, not the
++         * play path -- the play path is the session title (boot == 2). */
 +        sApplication.args.error = FALSE;
 +        EnqueueApplication(FS_OVERLAY_ID(game_start), &gGameStartNewSaveAppTemplate);
++    } else if (boot == 2) {
++        /* Session configured: skip the Nintendo / Game Freak / Pokemon
++         * opening and sit on our title. Continue/New Game is not offered. */
++        sApplication.args.error = FALSE;
++        EnqueueApplication(FS_OVERLAY_ID(game_opening), &gTitleScreenAppTemplate);
      } else {
          switch (OS_GetResetParameter()) {
          case RESET_CLEAN:
-@@ -143,6 +152,8 @@
+@@ -125,7 +139,7 @@
+         }
+     }
+ 
+-    gSystem.showTitleScreenIntro = TRUE;
++    gSystem.showTitleScreenIntro = (boot != 2);
+     gSystem.frameCounter = 0;
+ 
+     InitRNG();
+@@ -143,6 +157,8 @@
              SoftReset(RESET_CLEAN);
          }
  

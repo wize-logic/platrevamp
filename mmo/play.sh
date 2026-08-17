@@ -9,9 +9,9 @@
 # a per-run channel name, gives the session its own save, starts both, and
 # takes the port down when the window closes.
 #
-#   ./mmo/play.sh                       # boot to the title, no session
-#   ./mmo/play.sh --server HOST[:PORT]  # boot and join the game
-#   ./mmo/play.sh --server HOST --world # boot straight into a connected map
+#   ./mmo/play.sh                       # boot to the port's own title, no session
+#   ./mmo/play.sh --server HOST[:PORT]  # PlatRevamp title, then join the game
+#   ./mmo/play.sh --server HOST --world # skip the title, into a connected map
 #   ./mmo/play.sh --user U --pass P     # log that session in as U/P (dev: test/test, admin/admin)
 #   ./mmo/play.sh --character NAME      # pick that row; empty takes the first
 #   ./mmo/play.sh --gameport G          # override the advertised game port
@@ -121,7 +121,14 @@ run_client() {
     local chan="$1" save="$2" server="$3" user="$4" pass="$5"
     [[ "$FRESH" -eq 1 ]] && rm -f "$save"
 
-    local envv=(PC_VIEW="$chan" PC_ROM="$ROM" PC_SAVE="$save")
+    # A session's party and position are the server's. A local file would
+    # keep them after the window closed and look like a game nobody played.
+    local envv=(PC_VIEW="$chan" PC_ROM="$ROM")
+    if [[ -n "$server" ]]; then
+        envv+=(PC_SAVE=none)
+    else
+        envv+=(PC_SAVE="$save")
+    fi
     [[ "$PACE" -eq 0 ]] && envv+=(PC_PACE=0)
     [[ -n "$FRAMES" ]] && envv+=(PC_FRAMES="$FRAMES")
     [[ -n "$DUMP" ]]   && envv+=(PC_DUMP_FRAMES="$DUMP")

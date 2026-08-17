@@ -56,3 +56,38 @@
  
      TrainerInfo_NameString(info, name);
      return name;
+@@ -137,6 +156,12 @@
+ 
+ u32 TrainerInfo_SetMoney(TrainerInfo *info, u32 money)
+ {
++    /* A live session owns the cash. The mint, a shop and a script must not
++     * change it; the seat path is the one write that is allowed through. */
++    extern int platrevamp_trainer_money_may_write(void);
++    if (!platrevamp_trainer_money_may_write()) {
++        return info->money;
++    }
+     if (money > MONEY_MAX) {
+         money = MONEY_MAX;
+     }
+@@ -157,6 +182,10 @@
+ 
+ u32 TrainerInfo_GiveMoney(TrainerInfo *info, u32 money)
+ {
++    extern int platrevamp_trainer_money_may_write(void);
++    if (!platrevamp_trainer_money_may_write()) {
++        return info->money;
++    }
+     if (money > MONEY_MAX) {
+         info->money = MONEY_MAX;
+     } else {
+@@ -172,6 +201,10 @@
+ 
+ u32 TrainerInfo_TakeMoney(TrainerInfo *info, u32 money)
+ {
++    extern int platrevamp_trainer_money_may_write(void);
++    if (!platrevamp_trainer_money_may_write()) {
++        return info->money;
++    }
+     if (info->money < money) {
+         info->money = 0;
+     } else {

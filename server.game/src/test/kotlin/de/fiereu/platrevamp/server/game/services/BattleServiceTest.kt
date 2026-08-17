@@ -14,6 +14,7 @@ import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
+import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.EntityMovePpPacket
 import de.fiereu.platrevamp.net.game.packets.EntityPresencePacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
@@ -457,6 +458,12 @@ class BattleServiceTest :
 
           // The second monster pays on top of the first, rather than replacing it.
           battle.activeMon().source.xp shouldBeGreaterThan xpBefore
+
+          // The prize is persisted and the new balance goes out on 0x0C, the same
+          // packet a shop uses. 4 * lastLevel(2) * prizeRate(5) = 40.
+          val after = fx.store.getCharacter(charId).shouldNotBeNull().info.money
+          after shouldBe 30040
+          session.sent.filterIsInstance<LocalCharacterDeltaPacket>().single().money shouldBe after
         }
       }
 

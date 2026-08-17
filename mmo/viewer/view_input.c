@@ -98,6 +98,25 @@ void view_input_init(struct view_input *in)
     in->text_fd = -1;
 }
 
+void view_input_attach_present(struct view_input *in)
+{
+    int i, n;
+
+    if (in->gc != NULL)
+        return;
+    n = SDL_NumJoysticks();
+    for (i = 0; i < n; i++) {
+        if (!SDL_IsGameController(i))
+            continue;
+        in->gc = SDL_GameControllerOpen(i);
+        if (in->gc != NULL) {
+            fprintf(stderr, "platrevamp-view: gamepad: %s\n",
+                    SDL_GameControllerName(in->gc));
+            return;
+        }
+    }
+}
+
 int view_input_bind(struct view_input *in, const char *spec)
 {
     char buf[512], *p;

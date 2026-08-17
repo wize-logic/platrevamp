@@ -53,8 +53,10 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
 /*
  * One session's settings. An empty string means "not chosen", and the plan
  * omits what was not chosen rather than substituting a value of its own: an
- * empty `save` leaves PC_SAVE unset so the port keeps its own default, and an
- * empty `server` starts the game with no session at all, which is the boot the
+ * empty `save` leaves PC_SAVE unset so the port keeps its own default — unless
+ * a `server` is set, in which case the plan forces `PC_SAVE=none` so a session
+ * cannot write the server's party and position into a local file. An empty
+ * `server` starts the game with no session at all, which is the boot the
  * port has always had.
  */
 typedef struct {

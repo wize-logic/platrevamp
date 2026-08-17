@@ -9,20 +9,25 @@ data class ChatMessagePacket(
     val language: Language?,
     val message: String,
     val sender: String?,
+    val senderId: Long = 0L,
 )
 
 object ChatMessagePacketCodec : PacketCodec<ChatMessagePacket>() {
   override fun CodecScope<ChatMessagePacket>.body(): ChatMessagePacket {
     val type = ChatType.entries[field(U8) { it.type.ordinal }]
-    return if (type == ChatType.TEAM) {
+    // Retail f/lU1 short-forms XR0.jb0 (wire 16, system announcements): just
+    // the message. TEAM (wire 8) is the full form. The S8 after language has
+    // no established meaning; notices write -1 and we carry it as-is.
+    return if (type == ChatType.SYSTEM_ANNOUNCEMENTS) {
       ChatMessagePacket(
           type = type,
           language = null,
           message = field(Utf16LeNullTerminated, ChatMessagePacket::message),
           sender = null,
+          senderId = 0L,
       )
     } else {
-      field(S64LE) { 0L }
+      val senderId = field(S64LE) { it.senderId }
       val sender =
           field(Utf16LeNullTerminated) {
             it.sender ?: throw MalformedPacketException("sender must not be null")
@@ -40,6 +45,7 @@ object ChatMessagePacketCodec : PacketCodec<ChatMessagePacket>() {
           language = language,
           message = message,
           sender = sender,
+          senderId = senderId,
       )
     }
   }
