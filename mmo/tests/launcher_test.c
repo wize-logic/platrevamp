@@ -109,8 +109,12 @@ static void check_defaults(void)
     CHECK(s.layout == MMO_LAYOUT_SMART, "the smart layout");
     CHECK(s.filter == MMO_FILTER_NEAREST, "nearest filtering");
     CHECK(s.audio == 1, "sound on");
-    CHECK(s.rom[0] == '\0' && s.server[0] == '\0' && s.save[0] == '\0',
-          "nothing is chosen for the player: no ROM, no server, no save");
+    CHECK(s.rom[0] == '\0' && s.save[0] == '\0',
+          "nothing is chosen for the player: no ROM, no save");
+    CHECK(strcmp(s.server, "127.0.0.1") == 0,
+          "the server is this machine, so Play is a session");
+    CHECK(strcmp(s.gameport, "7778") == 0,
+          "the game port is the play-path one, not the advertised 7777");
     CHECK(strcmp(mmo_launch_layout_name(MMO_LAYOUT_WIDE), "wide") == 0 &&
           strcmp(mmo_launch_filter_name(MMO_FILTER_SCALE2X), "scale2x") == 0 &&
           strcmp(mmo_launch_fit_name(MMO_FIT_STRETCH), "stretch") == 0,
@@ -208,6 +212,25 @@ static void check_config_file(void)
           strcmp(b.server, a.server) == 0,
           "and read back from the file");
     {
+        char nest[] = "/tmp/platrevamp-cfg-XXXXXX";
+        char nested[512];
+        char *root = mkdtemp(nest);
+
+        if (root == NULL) {
+            printf("  FAIL no temp directory for a first-save parent\n");
+            failures++;
+        } else {
+            snprintf(nested, sizeof nested, "%s/platrevamp/launcher.cfg", root);
+            CHECK(mmo_launch_save(nested, &a) == 0,
+                  "the first save creates the missing config directory");
+            CHECK(access(nested, R_OK) == 0, "and the file is there");
+            remove(nested);
+            snprintf(nested, sizeof nested, "%s/platrevamp", root);
+            rmdir(nested);
+            rmdir(root);
+        }
+    }
+    {
         char tmp[600];
         FILE *f;
 
@@ -249,6 +272,51 @@ static void check_refusals(void)
     snprintf(s.rom, sizeof s.rom, "/no/such/rom-%ld.nds", (long)getpid());
     CHECK(mmo_launch_check(&s, err, sizeof err) == -1 && strstr(err, "cannot be read") != NULL,
           "a ROM that is not there is caught before the fork, not after it");
+
+    {
+        char tmp[] = "/tmp/platrevamp-romdir-XXXXXX";
+        char nds[512], file[MMO_LAUNCH_PATH];
+        char *dir = mkdtemp(tmp);
+        mmo_launch_plan plan;
+
+        if (dir == NULL) {
+            printf("  FAIL no temp directory for a ROM folder\n");
+            failures++;
+        } else {
+            snprintf(nds, sizeof nds, "%s/%s", dir, MMO_LAUNCH_ROM_NAME);
+            {
+                int fd = open(nds, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+                if (fd >= 0)
+                    close(fd);
+            }
+            good_settings(&s);
+            snprintf(s.rom, sizeof s.rom, "%s", dir);
+            CHECK(mmo_launch_rom_file(s.rom, file, sizeof file) == 0 &&
+                  strcmp(file, nds) == 0,
+                  "a folder resolves to pokeplatinum.us.nds inside it");
+            CHECK(mmo_launch_check(&s, err, sizeof err) == 0,
+                  "and that folder is enough to launch");
+            CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 1,
+                                        &plan, err, sizeof err) == 0,
+                  "the plan builds from a folder");
+            {
+                int i, found = 0;
+
+                for (i = 0; i < plan.envc; i++) {
+                    if (strncmp(plan.env[i], "PC_ROM=", 7) == 0 &&
+                        strcmp(plan.env[i] + 7, nds) == 0)
+                        found = 1;
+                }
+                CHECK(found, "PC_ROM is the file inside the folder, not the folder");
+            }
+            remove(nds);
+            CHECK(mmo_launch_check(&s, err, sizeof err) == -1 &&
+                  strstr(err, "pokeplatinum.us.nds") != NULL,
+                  "an empty folder names the missing cartridge");
+            rmdir(dir);
+        }
+    }
 
     good_settings(&s);
     snprintf(s.server, sizeof s.server, "127.0.0.1:notaport");
@@ -321,6 +389,9 @@ static void check_plan(void)
     v = env_of(&p, "PLATREVAMP_SERVER");
     CHECK(v != NULL && strcmp(v, "127.0.0.1:2106") == 0,
           "PLATREVAMP_SERVER carries host and port together, as the port splits it");
+    v = env_of(&p, "PLATREVAMP_GAMEPORT");
+    CHECK(v != NULL && strcmp(v, "7778") == 0,
+          "PLATREVAMP_GAMEPORT is the play-path game, not the advertised 7777");
     v = env_of(&p, "PLATREVAMP_USER");
     CHECK(v != NULL && strcmp(v, "test") == 0, "PLATREVAMP_USER is the account");
     v = env_of(&p, "PLATREVAMP_PASS");
@@ -594,7 +665,7 @@ static void check_menu_keys(void)
     CHECK(m.sel == MMO_LAUNCH_R_SERVER && !m.editing,
           "the menu starts on SERVER, not editing");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_DOWN) == MMO_LAUNCH_MENU_NONE &&
-          m.sel == MMO_LAUNCH_R_USER,
+          m.sel == MMO_LAUNCH_R_GAMEPORT,
           "down moves to the next row");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_UP) == MMO_LAUNCH_MENU_NONE &&
           m.sel == MMO_LAUNCH_R_SERVER,
@@ -624,6 +695,11 @@ static void check_menu_keys(void)
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
           s.audio == 0,
           "right on SOUND turns it off");
+
+    m.sel = MMO_LAUNCH_R_ROM;
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_PICK_ROM &&
+          !m.editing,
+          "enter on ROM DIR opens the file manager, not a typed field");
 
     m.sel = MMO_LAUNCH_R_SERVER;
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_NONE &&

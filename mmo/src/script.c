@@ -56,6 +56,15 @@ static const name_val kEvent[] = {
     { "money",          PLATREVAMP_EV_MONEY },
     { "shop",           PLATREVAMP_EV_SHOP },
     { "chat",           PLATREVAMP_EV_CHAT },
+    { "dialog",         PLATREVAMP_EV_DIALOG },
+    { "script_move",    PLATREVAMP_EV_SCRIPT_MOVE },
+    { "objective",      PLATREVAMP_EV_OBJECTIVE },
+    { "friends",        PLATREVAMP_EV_FRIENDS },
+    { "guild",          PLATREVAMP_EV_GUILD },
+    { "mail",           PLATREVAMP_EV_MAIL },
+    { "link",           PLATREVAMP_EV_LINK },
+    { "ui",             PLATREVAMP_EV_UI },
+    { "sync",           PLATREVAMP_EV_SYNC },
 };
 
 /* engine facing DIR_* (NORTH=0/SOUTH=1/WEST=2/EAST=3) */

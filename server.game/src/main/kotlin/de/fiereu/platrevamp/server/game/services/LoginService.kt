@@ -53,6 +53,8 @@ constructor(
     private val npcService: NpcService,
     private val multiplayerService: MultiplayerService,
     private val socialService: SocialService,
+    private val guildService: GuildService,
+    private val mailService: MailService,
     private val sessionRegistry: SessionRegistry,
     private val mapManager: MapManager,
     private val characterStore: CharacterStore,
@@ -216,6 +218,8 @@ constructor(
 
     state.characterId = charId
     sessionRegistry.bindCharacter(ctx, charId)
+    socialService.announcePresence(stored.info.name, true)
+    guildService.announcePresence(charId, true)
     log.info { "Player selected character '${stored.info.name}' (id=$charId)" }
 
     worldStateService.send(ctx, stored)
@@ -338,14 +342,18 @@ constructor(
     // The client dropped its entities with the map cache, so always re-exchange snapshots.
     presenceService.enter(ctx)
 
+    // The friends list belongs in this same burst, before RenderScreen, so
+    // the client holds it by the time it is standing in the map.
+    socialService.sendFriendList(ctx)
+    guildService.sendGuild(ctx)
+    mailService.sendMailbox(ctx)
+
     ctx.send(RenderScreenPacket(true))
 
     // An entry script may fade back out, so it runs after the fade this arrival owns.
     mapManager.getMap(info.positionRegionId, info.positionBankId, info.positionMapId)?.let { map ->
       mapScriptService.onMapEnter(ctx, state, map)
     }
-
-    socialService.sendFriendList(ctx)
     if (ctx.attributes[PENDING_MAP_LOAD] === pendingLoad) ctx.attributes.remove(PENDING_MAP_LOAD)
     pendingLoad?.complete(Unit)
 

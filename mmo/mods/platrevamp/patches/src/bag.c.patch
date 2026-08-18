@@ -1,0 +1,38 @@
+--- a/src/bag.c
++++ b/src/bag.c
+@@ -139,6 +139,12 @@
+ 
+ BOOL Bag_TryAddItem(Bag *bag, u16 item, u16 count, enum HeapID heapID)
+ {
++    /* A live session owns the bag. The mint, a shop and a script must not
++     * change it; the seat path is the one write that is allowed through. */
++    extern int platrevamp_bag_may_write(void);
++    if (!platrevamp_bag_may_write()) {
++        return FALSE;
++    }
+     BagItem *slot = Bag_FindSlotToAddItem(bag, item, count, heapID);
+     if (slot == NULL) {
+         return FALSE;
+@@ -178,6 +184,10 @@
+ 
+ BOOL Bag_TryRemoveItem(Bag *bag, u16 item, u16 count, enum HeapID heapID)
+ {
++    extern int platrevamp_bag_may_write(void);
++    if (!platrevamp_bag_may_write()) {
++        return FALSE;
++    }
+     BagItem *slot = Bag_FindSlotWithItemQuantity(bag, item, count, heapID);
+     if (slot == NULL) {
+         return FALSE;
+@@ -198,6 +208,10 @@
+ 
+ BOOL Pocket_TryRemoveItem(BagItem *pocket, u32 pocketSize, u16 item, u16 count, enum HeapID heapID)
+ {
++    extern int platrevamp_bag_may_write(void);
++    if (!platrevamp_bag_may_write()) {
++        return FALSE;
++    }
+     BagItem *slot = Pocket_FindSlotWithItemQuantity(pocket, pocketSize, item, count);
+     if (slot == NULL) {
+         return FALSE;
+     }

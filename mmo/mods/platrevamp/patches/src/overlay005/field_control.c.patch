@@ -1,5 +1,5 @@
---- a/src/overlay005/field_control.c
-+++ b/src/overlay005/field_control.c
+--- a/src/overlay005/field_control.c	2026-08-17 15:16:56.033808446 -0400
++++ b/src/overlay005/field_control.c	2026-08-17 15:16:56.048475108 -0400
 @@ -185,9 +185,12 @@
              hasTwoAliveMons = TRUE;
          }
@@ -15,7 +15,21 @@
  
              PlayerAvatar_ClearMoveState(fieldSystem->playerAvatar);
              MapObjectMan_PauseAllMovement(fieldSystem->mapObjMan);
-@@ -555,6 +558,12 @@
+@@ -253,6 +256,13 @@
+     }
+ 
+     if (input->interact) {
++        /* A is the server's. The engine VM stays cut. */
++        extern int platrevamp_local_field_scripts_enabled(void);
++        extern void platrevamp_on_field_interact(void);
++        if (!platrevamp_local_field_scripts_enabled()) {
++            platrevamp_on_field_interact();
++            return TRUE;
++        }
+         int validInteraction;
+         MapObject *object;
+ 
+@@ -555,6 +565,12 @@
          }
      }
  
@@ -28,7 +42,7 @@
      return MapHeader_HasWildEncounters(fieldSystem->location->mapHeaderID) && WildEncounters_TryWildEncounter(fieldSystem) == TRUE;
  }
  
-@@ -1015,6 +1024,12 @@
+@@ -1016,6 +1032,12 @@
      Location *entrance = FieldOverworldState_GetEntranceLocation(SaveData_GetFieldOverworldState(fieldSystem->saveData));
      Location_Set(entrance, fieldSystem->location->mapHeaderID, eventIndex, playerX, playerZ, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
  

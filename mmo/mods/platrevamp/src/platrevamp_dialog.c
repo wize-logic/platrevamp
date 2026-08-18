@@ -1,0 +1,416 @@
+/* platrevamp_dialog.c — the engine message box is a display of a server box.
+ *
+ * The store lives in platrevamp_client_dialog(). This file is the screen
+ * half: load the bank/entry the text id named and print it with the
+ * engine's FieldMessage widgets. A close packet erases the box. A
+ * type-5 yes/no is Menu_MakeYesNoChoice; a type-0x23 menu is Menu_New
+ * with the species names that tail named. A press of A or B sends the
+ * 0x21 reply (0 advances, 1/0 is yes/no, a menu is 1-based) and
+ * dismisses the box. The script lock stays until the server releases
+ * it. */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "bg_window.h"
+#include "constants/field/window.h"
+#include "constants/heap.h"
+#include "constants/menu.h"
+#include "constants/narc.h"
+#include "field/field_system.h"
+#include "field_message.h"
+#include "field_system.h"
+#include "field_task.h"
+#include "font.h"
+#include "game_options.h"
+#include "generated/text_banks.h"
+#include "heap.h"
+#include "menu.h"
+#include "message.h"
+#include "render_window.h"
+#include "save_player.h"
+#include "string_gf.h"
+#include "string_list.h"
+#include "system.h"
+
+#include "../../../include/client.h"
+
+#define DIALOG_STRING_CHARS 256
+#define MENU_FRAME_TILE     (1024 - (18 + 12) - 9)
+#define MENU_FRAME_PAL      11
+
+typedef struct {
+    Window window;
+    String *str;
+    MessageLoader *loader;
+    Menu *menu;
+    u8 printer;
+    u8 added;
+    u8 cancel;
+    s8 kind;           /* 0 message, 1 yes/no, 2 menu */
+    u8 choice_count;
+    s16 choices[MMO_DIALOG_MENU_MAX];
+} DialogBox;
+
+static platrevamp_client *s_client;
+static int s_pending;
+static DialogBox *s_live;
+
+static const WindowTemplate sYesNoWindow = {
+    .bgLayer = BG_LAYER_MAIN_3,
+    .tilemapLeft = 25,
+    .tilemapTop = 13,
+    .width = 6,
+    .height = 4,
+    .palette = FIELD_MESSAGE_PALETTE_INDEX,
+    .baseTile = 0x21F,
+};
+
+void platrevamp_dialog_attach(platrevamp_client *c)
+{
+    s_client = c;
+    s_pending = 0;
+    s_live = NULL;
+}
+
+void platrevamp_dialog_mark_pending(void)
+{
+    s_pending = 1;
+}
+
+static void dialog_free(DialogBox *box)
+{
+    if (box == NULL)
+        return;
+    if (box->menu != NULL) {
+        Menu_DestroyForExit(box->menu, HEAP_ID_FIELD2);
+        box->menu = NULL;
+    }
+    if (box->added)
+        Window_Remove(&box->window);
+    if (box->str != NULL)
+        String_Free(box->str);
+    if (box->loader != NULL)
+        MessageLoader_Free(box->loader);
+    if (s_live == box)
+        s_live = NULL;
+    Heap_Free(box);
+}
+
+static u8 reply_from_yesno(u32 result)
+{
+    /* Engine MENU_YES is 0; the wire treats 1 as yes. */
+    return (result == MENU_YES) ? 1 : 0;
+}
+
+static u8 reply_from_menu(u32 result, int count)
+{
+    if (result == (u32)MENU_CANCEL || result == (u32)MENU_NOTHING_CHOSEN)
+        return (u8)(count + 1);
+    if (result < 1 || (int)result > count)
+        return (u8)(count + 1);
+    return (u8)result;
+}
+
+static int start_yesno(FieldSystem *fs, DialogBox *box)
+{
+    LoadStandardWindowGraphics(fs->bgConfig, BG_LAYER_MAIN_3,
+                               MENU_FRAME_TILE, MENU_FRAME_PAL,
+                               STANDARD_WINDOW_SYSTEM, HEAP_ID_FIELD2);
+    box->menu = Menu_MakeYesNoChoice(fs->bgConfig, &sYesNoWindow,
+                                     MENU_FRAME_TILE, MENU_FRAME_PAL,
+                                     HEAP_ID_FIELD2);
+    return box->menu != NULL;
+}
+
+static int start_menu(FieldSystem *fs, DialogBox *box)
+{
+    MenuTemplate tmpl;
+    MessageLoader *names;
+    StringList *list;
+    Window *win;
+    WindowTemplate wt;
+    int i, n;
+
+    n = box->choice_count;
+    if (n < 1)
+        return 0;
+    if (n > 8)
+        n = 8;
+
+    LoadStandardWindowGraphics(fs->bgConfig, BG_LAYER_MAIN_3,
+                               MENU_FRAME_TILE, MENU_FRAME_PAL,
+                               STANDARD_WINDOW_SYSTEM, HEAP_ID_FIELD2);
+
+    names = MessageLoader_Init(MSG_LOADER_LOAD_ON_DEMAND,
+                               NARC_INDEX_MSGDATA__PL_MSG,
+                               TEXT_BANK_SPECIES_NAME, HEAP_ID_FIELD2);
+    if (names == NULL)
+        return 0;
+    list = StringList_New((u32)n, HEAP_ID_FIELD2);
+    if (list == NULL) {
+        MessageLoader_Free(names);
+        return 0;
+    }
+    for (i = 0; i < n; i++) {
+        u16 species = (u16)box->choices[i];
+
+        StringList_AddFromMessageBank(list, names, species, (u32)(i + 1));
+    }
+    MessageLoader_Free(names);
+
+    memset(&wt, 0, sizeof wt);
+    wt.bgLayer = BG_LAYER_MAIN_3;
+    wt.tilemapLeft = 15;
+    wt.tilemapTop = (u8)(19 - 2 * n);
+    wt.width = 12;
+    wt.height = (u8)(2 * n);
+    wt.palette = FIELD_MESSAGE_PALETTE_INDEX;
+    wt.baseTile = 0x21F;
+
+    win = Window_New(HEAP_ID_FIELD2, 1);
+    if (win == NULL) {
+        StringList_Free(list);
+        return 0;
+    }
+    Window_AddFromTemplate(fs->bgConfig, win, &wt);
+    Window_FillTilemap(win, 15);
+    Window_DrawStandardFrame(win, 1, MENU_FRAME_TILE, MENU_FRAME_PAL);
+
+    memset(&tmpl, 0, sizeof tmpl);
+    tmpl.choices = list;
+    tmpl.window = win;
+    tmpl.fontID = FONT_SYSTEM;
+    tmpl.xSize = 1;
+    tmpl.ySize = (u8)n;
+    tmpl.lineSpacing = 0;
+    tmpl.suppressCursor = 0;
+    tmpl.loopAround = 1;
+    box->menu = Menu_NewAndCopyToVRAM(&tmpl, 8, 0, 0, HEAP_ID_FIELD2,
+                                      PAD_BUTTON_B);
+    if (box->menu == NULL) {
+        Window_EraseStandardFrame(win, 0);
+        Window_Remove(win);
+        Heap_FreeExplicit(HEAP_ID_FIELD2, win);
+        StringList_Free(list);
+        return 0;
+    }
+    return 1;
+}
+
+static BOOL dialog_task(FieldTask *task)
+{
+    FieldSystem *fs = FieldTask_GetFieldSystem(task);
+    DialogBox *box = FieldTask_GetEnv(task);
+    const Options *options;
+    u32 result;
+    u8 response;
+
+    switch (task->state) {
+    case 0:
+        if (box->str != NULL) {
+            options = SaveData_GetOptions(fs->saveData);
+            FieldMessage_AddWindow(fs->bgConfig, &box->window, BG_LAYER_MAIN_3);
+            FieldMessage_DrawWindow(&box->window, options);
+            box->added = 1;
+            box->printer = FieldMessage_Print(&box->window, box->str, options, 1);
+            task->state = 1;
+        } else {
+            task->state = 2;
+        }
+        break;
+    case 1:
+        if (box->cancel) {
+            Window_EraseMessageBox(&box->window, 0);
+            task->state = 4;
+            break;
+        }
+        if (FieldMessage_FinishedPrinting(box->printer) == TRUE) {
+            if (box->kind == 0) {
+                if (gSystem.pressedKeys & (PAD_BUTTON_A | PAD_BUTTON_B)) {
+                    if (s_client != NULL)
+                        platrevamp_client_reply_dialog(s_client, 0);
+                    Window_EraseMessageBox(&box->window, 0);
+                    task->state = 4;
+                }
+            } else {
+                task->state = 2;
+            }
+        }
+        break;
+    case 2:
+        if (box->cancel) {
+            if (box->added)
+                Window_EraseMessageBox(&box->window, 0);
+            task->state = 4;
+            break;
+        }
+        if (box->kind == 1) {
+            if (!start_yesno(fs, box)) {
+                printf("platrevamp: yes/no menu would not allocate\n");
+                if (s_client != NULL)
+                    platrevamp_client_reply_dialog(s_client, 0);
+                if (box->added)
+                    Window_EraseMessageBox(&box->window, 0);
+                task->state = 4;
+                break;
+            }
+        } else if (box->kind == 2) {
+            if (!start_menu(fs, box)) {
+                printf("platrevamp: choice menu would not allocate\n");
+                if (s_client != NULL)
+                    platrevamp_client_reply_dialog(s_client, (u8)(box->choice_count + 1));
+                if (box->added)
+                    Window_EraseMessageBox(&box->window, 0);
+                task->state = 4;
+                break;
+            }
+        } else {
+            task->state = 4;
+            break;
+        }
+        task->state = 3;
+        break;
+    case 3:
+        if (box->cancel) {
+            if (box->added)
+                Window_EraseMessageBox(&box->window, 0);
+            task->state = 4;
+            break;
+        }
+        result = Menu_ProcessInput(box->menu);
+        if (result == (u32)MENU_NOTHING_CHOSEN)
+            break;
+        if (box->kind == 1)
+            response = reply_from_yesno(result);
+        else
+            response = reply_from_menu(result, box->choice_count);
+        if (s_client != NULL)
+            platrevamp_client_reply_dialog(s_client, response);
+        if (box->added)
+            Window_EraseMessageBox(&box->window, 0);
+        printf("platrevamp: dialog replied %u\n", (unsigned)response);
+        task->state = 4;
+        break;
+    case 4:
+        dialog_free(box);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static int dialog_start(FieldSystem *fs, const platrevamp_dialog *src)
+{
+    DialogBox *box;
+    MessageLoader *loader = NULL;
+    String *str = NULL;
+
+    box = Heap_Alloc(HEAP_ID_FIELD2, sizeof(DialogBox));
+    if (box == NULL)
+        return 0;
+    memset(box, 0, sizeof(*box));
+
+    if (src->action_type == (s8)MMO_DIALOG_ACTION_YESNO)
+        box->kind = 1;
+    else if (src->action_type == (s8)MMO_DIALOG_ACTION_MENU)
+        box->kind = 2;
+    else
+        box->kind = 0;
+    box->choice_count = (u8)src->choice_count;
+    if (src->choice_count > 0)
+        memcpy(box->choices, src->choices,
+               (size_t)src->choice_count * sizeof src->choices[0]);
+
+    if (src->resolved && src->text_id != 0) {
+        loader = MessageLoader_Init(MSG_LOADER_LOAD_ON_DEMAND,
+                                    NARC_INDEX_MSGDATA__PL_MSG, src->bank,
+                                    HEAP_ID_FIELD2);
+        if (loader == NULL) {
+            Heap_Free(box);
+            return 0;
+        }
+        str = String_Init(DIALOG_STRING_CHARS, HEAP_ID_FIELD2);
+        if (str == NULL) {
+            MessageLoader_Free(loader);
+            Heap_Free(box);
+            return 0;
+        }
+        MessageLoader_GetString(loader, src->entry, str);
+        box->loader = loader;
+        box->str = str;
+    } else if (box->kind == 0) {
+        Heap_Free(box);
+        return 0;
+    }
+
+    s_live = box;
+    FieldSystem_CreateTask(fs, dialog_task, box);
+    return 1;
+}
+
+int platrevamp_dialog_try_open(FieldSystem *fs)
+{
+    const platrevamp_dialog *box;
+
+    if (fs == NULL || s_client == NULL)
+        return 0;
+    box = platrevamp_client_dialog(s_client);
+    if (box == NULL || !box->valid)
+        return 0;
+    if (!s_pending)
+        return 0;
+
+    if (box->close) {
+        if (s_live != NULL)
+            s_live->cancel = 1;
+        s_pending = 0;
+        printf("platrevamp: dialog closed\n");
+        return 1;
+    }
+
+    if (!box->open) {
+        s_pending = 0;
+        return 0;
+    }
+
+    if (box->text_id != 0 && !box->resolved) {
+        printf("platrevamp: dialog refused text 0x%08x type %d (%s)\n",
+               (unsigned)box->text_id, (int)box->action_type,
+               box->why != NULL ? box->why : "unresolvable");
+        s_pending = 0;
+        return 0;
+    }
+
+    if (box->text_id == 0
+        && box->action_type != (s8)MMO_DIALOG_ACTION_YESNO
+        && box->action_type != (s8)MMO_DIALOG_ACTION_MENU) {
+        s_pending = 0;
+        return 0;
+    }
+
+    if (s_live != NULL)
+        s_live->cancel = 1;
+
+    if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
+        || FieldSystem_HasChildProcess(fs))
+        return 0;
+
+    if (!dialog_start(fs, box)) {
+        printf("platrevamp: dialog box would not allocate (type %d bank %u entry %u)\n",
+               (int)box->action_type, box->bank, box->entry);
+        s_pending = 0;
+        return 0;
+    }
+    s_pending = 0;
+    if (box->action_type == (s8)MMO_DIALOG_ACTION_YESNO) {
+        printf("platrevamp: yes/no Menu_MakeYesNoChoice type %d bank %u entry %u\n",
+               (int)box->action_type, box->bank, box->entry);
+    } else if (box->action_type == (s8)MMO_DIALOG_ACTION_MENU) {
+        printf("platrevamp: menu Menu_New type %d %d choice(s)\n",
+               (int)box->action_type, box->choice_count);
+    } else {
+        printf("platrevamp: dialog FieldMessage type %d bank %u entry %u\n",
+               (int)box->action_type, box->bank, box->entry);
+    }
+    return 1;
+}

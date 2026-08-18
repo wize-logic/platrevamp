@@ -23,6 +23,7 @@ class GuildStoreTest :
         val guild = store.createGuild("Knights", "KNT", leaderId = 100L, leaderName = "Leader")
         store.addMember(guild, GuildMember(200L, "Grunt", GuildRank.GRUNT, leader = false))
         guild.members.map { it.name } shouldBe listOf("Leader", "Grunt")
+        store.getGuildForChar(200L) shouldBe guild
       }
 
       test("rank assign updates a member and kick removes them") {

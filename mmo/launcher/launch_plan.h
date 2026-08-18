@@ -61,6 +61,7 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
  */
 typedef struct {
     char server[MMO_LAUNCH_TEXT];       /* HOST or HOST:PORT of the login server */
+    char gameport[8];                   /* game-server port; empty = advertised */
     char user[MMO_LAUNCH_NAME];
     char pass[MMO_LAUNCH_NAME];
     char character[MMO_LAUNCH_NAME];    /* which character to join as; empty = first */
@@ -126,10 +127,18 @@ int mmo_launch_save(const char *path, const mmo_launch_settings *s);
 /*
  * Whether these settings can start a game, with the reason if not. Checks what
  * the front door can check before spending a fork: a ROM that is named and
- * readable, a port number that is a port number, an account that has a name to
- * go with its password, and the one combination the window rejects on sight.
+ * readable (a file, or a folder that holds pokeplatinum.us.nds), a port number
+ * that is a port number, an account that has a name to go with its password,
+ * and the one combination the window rejects on sight.
  */
 int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap);
+
+/*
+ * The cartridge the game will open. `path` may be the .nds itself or the
+ * directory that holds pokeplatinum.us.nds. Writes the file into `out`.
+ * Returns 0, or -1 if nothing readable is there.
+ */
+int mmo_launch_rom_file(const char *path, char *out, size_t cap);
 
 /* A per-process channel name, so two launchers on one machine cannot publish
  * into one page. */

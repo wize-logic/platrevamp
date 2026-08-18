@@ -26,6 +26,7 @@ internal object GeneratedScripts {
         chunk14()
         chunk15()
         chunk16()
+        chunk17()
       }
 
   private fun MutableMap<String, Script>.chunk0() {
@@ -874,5 +875,10 @@ internal object GeneratedScripts {
         de.fiereu.platrevamp.server.game.script.generated.kanto.ViridianCity_PokemonCenter_1FScripts)
     putAll(de.fiereu.platrevamp.server.game.script.generated.kanto.ViridianCity_SchoolScripts)
     putAll(de.fiereu.platrevamp.server.game.script.generated.kanto.ViridianForestScripts)
+  }
+
+  private fun MutableMap<String, Script>.chunk17() {
+    putAll(
+        de.fiereu.platrevamp.server.game.script.generated.sinnoh.TwinleafTownPlayerHouse2fScripts)
   }
 }

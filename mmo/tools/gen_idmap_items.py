@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """Generate the table of item ids the server and the engine both have.
 
-The server sends an item as a wire id ``region*1000 + index``, always in the
-region-5 block. ``index`` is the position of the item's name in the Gen-5 name
-table the server's own item catalogue is built from
-(``decomp/pokeblack/item_names.json``; ItemDataParser reads exactly that file and
-mints ``5000 + index``). The pokeplatinum engine numbers items the same way:
-name position 17 is Potion on both sides, 13 is a Dusk Ball on both sides. So the
-translation is the identity, and the only real question is which ids exist in
-both worlds.
+An item has three numbers. The server sends a wire id ``region*1000 + index``,
+always in the region-5 block. ``index`` is the position of the item's name in
+the Gen-5 name table the server's catalogue is built from
+(``decomp/pokeblack/item_names.json``; ItemDataParser mints ``5000 + index``).
+The pokeplatinum engine numbers items the same way: name position 17 is Potion
+on both sides, 13 is a Dusk Ball on both sides. So that pair is the identity.
 
-That is what this emits. An id is shared when the engine has a real item there
-(``generated/items.txt`` names the constant and ``res/items/data/<name>.json``
-holds its data -- the ``ITEM_UNUSED_nnn`` block has no data file) and the server
-has a real item there (its name is not one of the placeholders ItemDataParser
-drops). Anything else -- an engine-only HM slot the Gen-5 table blanked out, a
-Gen-5 item past the last one the engine draws -- is left out so the runtime traps
-on it rather than rendering an unrelated item.
+The third number is ``gbaID`` on each engine item JSON — the FireRed / Gen-3
+id, or ``GBA_ITEM_NONE`` for a Gen-4 item. Potion's gba id is 13, which is
+already a different engine item (Dusk Ball). ``Item_FromGBAID`` exists for Pal
+Park and the GBA migrator; it is not the bag's translator. The comments and
+witness defines below record that third numbering so a regeneration that used
+it as the shared identity fails rather than drawing the wrong icon.
+
+An id is shared when the engine has a real item there (``generated/items.txt``
+names the constant and ``res/items/data/<name>.json`` holds its data) and the
+server has a real item there (its name is not one of the placeholders
+ItemDataParser drops). Anything else traps at runtime.
 
 The two name tables are compared as they are matched up, and a row whose two
 names differ is emitted with both spellings in its comment. Those are content
@@ -49,24 +51,61 @@ ITEMS_TXT = arg(1, os.path.join(ENGINE, "generated/items.txt"))
 ITEM_DATA = arg(2, os.path.join(ENGINE, "res/items/data"))
 SERVER_NAMES = arg(3, os.path.join(REPO, "decomp/pokeblack/item_names.json"))
 OUT = arg(4, os.path.join(REPO, "mmo/src/idmap_items.gen.h"))
+GBA_H = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(ITEMS_TXT))),
+    "include/constants/gba/items.h",
+)
 
 # The names ItemDataParser refuses to register, so the server can never send one.
 PLACEHOLDER_NAMES = {"None", "?????", "???", "-", "?", ""}
 
 
-def engine_items(items_txt, data_dir):
-    """Engine item id -> display name, for the ids that have item data."""
+def parse_gba_enum(path):
+    """GBA_ITEM_* name -> numeric id, walking the engine's own enum."""
+    out = {}
+    n = None
+    with open(path) as f:
+        for line in f:
+            m = re.search(r"(GBA_ITEM_\w+)\s*(=\s*(\d+))?", line)
+            if not m:
+                continue
+            if m.group(3) is not None:
+                n = int(m.group(3))
+            else:
+                n = 0 if n is None else n + 1
+            out[m.group(1)] = n
+    if "GBA_ITEM_POTION" not in out or out["GBA_ITEM_POTION"] != 13:
+        raise SystemExit(
+            "gen_idmap_items: GBA_ITEM_POTION is not 13 in %s -- the enum walked wrong"
+            % path
+        )
+    return out
+
+
+def engine_items(items_txt, data_dir, gba_ids):
+    """Engine item id -> {name, gba_num} for the ids that have item data."""
     out = {}
     with open(items_txt) as f:
         constants = [line.strip() for line in f if line.strip()]
     for item_id, constant in enumerate(constants):
         if item_id == 0 or not constant.startswith("ITEM_"):
             continue
-        path = os.path.join(data_dir, constant[len("ITEM_"):].lower() + ".json")
+        path = os.path.join(data_dir, constant[len("ITEM_") :].lower() + ".json")
         if not os.path.exists(path):
             continue  # ITEM_UNUSED_nnn and friends: an id with no item behind it
         with open(path) as f:
-            out[item_id] = json.load(f)["name"]
+            data = json.load(f)
+        gba_name = data.get("gbaID") or "GBA_ITEM_NONE"
+        gba_num = gba_ids.get(gba_name)
+        if gba_num is None:
+            raise SystemExit(
+                "gen_idmap_items: %s names gbaID %s, which is not in the GBA enum"
+                % (path, gba_name)
+            )
+        out[item_id] = {
+            "name": data["name"],
+            "gba_num": gba_num,
+        }
     return out
 
 
@@ -92,11 +131,54 @@ def ascii_only(name):
     return "".join(c for c in folded if ord(c) < 128)
 
 
+def gba_note(info):
+    if info["gba_num"]:
+        return "gba %d" % info["gba_num"]
+    return "no gba"
+
+
+def find_named(engine, want):
+    for item_id, info in engine.items():
+        if info["name"] == want:
+            return item_id, info
+    raise SystemExit("gen_idmap_items: no engine item named %r" % want)
+
+
 def main():
-    engine = engine_items(ITEMS_TXT, ITEM_DATA)
+    if not os.path.isfile(GBA_H):
+        raise SystemExit("gen_idmap_items: no gba item enum at %s" % GBA_H)
+
+    gba_ids = parse_gba_enum(GBA_H)
+    engine = engine_items(ITEMS_TXT, ITEM_DATA, gba_ids)
     server = server_items(SERVER_NAMES)
     shared = sorted(set(engine) & set(server))
-    divergent = [i for i in shared if comparable(engine[i]) != comparable(server[i])]
+    divergent = [
+        i for i in shared if comparable(engine[i]["name"]) != comparable(server[i])
+    ]
+
+    gba_set = [i for i in engine if engine[i]["gba_num"]]
+    gba_ne = [i for i in gba_set if engine[i]["gba_num"] != i]
+    collisions = []
+    for i in gba_ne:
+        other = engine.get(engine[i]["gba_num"])
+        if other is not None:
+            collisions.append(i)
+
+    potion_id, potion = find_named(engine, "Potion")
+    dusk_id, dusk = find_named(engine, "Dusk Ball")
+    if potion["gba_num"] == potion_id:
+        raise SystemExit(
+            "gen_idmap_items: Potion's gba id equals its engine id; the third numbering vanished"
+        )
+    if potion["gba_num"] != dusk_id:
+        raise SystemExit(
+            "gen_idmap_items: Potion gba %d is not the Dusk Ball engine id %d"
+            % (potion["gba_num"], dusk_id)
+        )
+    if dusk["gba_num"] != 0:
+        raise SystemExit("gen_idmap_items: Dusk Ball unexpectedly has a gba id")
+    if potion_id not in shared or dusk_id not in shared:
+        raise SystemExit("gen_idmap_items: Potion or Dusk Ball dropped out of the shared set")
 
     lines = [
         "/* idmap_items.gen.h -- GENERATED by tools/gen_idmap_items.py; DO NOT EDIT.",
@@ -109,6 +191,14 @@ def main():
         " * table blanked out, an engine id with no item data, or a Gen-5 item past the",
         " * last one the engine draws; all of them MUST trap -- see idmap.c.",
         " *",
+        " * Each row's comment carries the third numbering: gbaID from the engine JSON,",
+        " * which is the FireRed id or 0. Potion is engine 17 and gba 13; 13 is already",
+        " * a Dusk Ball. Seating the gba number draws the wrong icon. %d of %d items"
+        % (len(gba_ne), len(gba_set)),
+        " * with a gbaID have a different platinum id; %d of those collide with another"
+        % len(collisions),
+        " * engine item.",
+        " *",
         " * %d of %d shared ids carry the same name in both trees. The %d that do not"
         % (len(shared) - len(divergent), len(shared), len(divergent)),
         " * are marked below: a shared id holding different content, not a renumbering,",
@@ -117,29 +207,50 @@ def main():
         "static const u16 MMO_ITEM_SHARED[] = {",
     ]
     for item_id in shared:
+        note = gba_note(engine[item_id])
         if item_id in divergent:
-            comment = "engine %s / server %s" % (
-                ascii_only(engine[item_id]),
+            comment = "engine %s / server %s; %s" % (
+                ascii_only(engine[item_id]["name"]),
                 ascii_only(server[item_id]),
+                note,
             )
         else:
-            comment = ascii_only(engine[item_id])
+            comment = "%s; %s" % (ascii_only(engine[item_id]["name"]), note)
         lines.append("    %4d, /* %s */" % (item_id, comment))
     lines.append("};")
     lines.append("")
     lines.append("#define MMO_ITEM_SHARED_COUNT %d" % len(shared))
     lines.append("")
+    lines.append("/* Three numberings, one Potion. Wire is region-5 + engine id.")
+    lines.append(" * gba 13 is a Dusk Ball in this engine. */")
+    lines.append("#define MMO_ITEM_WITNESS_POTION_WIRE      %d" % (5000 + potion_id))
+    lines.append("#define MMO_ITEM_WITNESS_POTION_ENGINE    %d" % potion_id)
+    lines.append("#define MMO_ITEM_WITNESS_POTION_GBA       %d" % potion["gba_num"])
+    lines.append("#define MMO_ITEM_WITNESS_DUSKBALL_ENGINE  %d" % dusk_id)
+    lines.append("#define MMO_ITEM_WITNESS_DUSKBALL_GBA     %d" % dusk["gba_num"])
+    lines.append("#define MMO_ITEM_GBA_SET_COUNT            %d" % len(gba_set))
+    lines.append("#define MMO_ITEM_GBA_NE_ENGINE_COUNT      %d" % len(gba_ne))
+    lines.append("")
 
     with open(OUT, "w") as f:
         f.write("\n".join(lines))
     sys.stderr.write(
-        "wrote %s: %d shared ids (engine has %d, server has %d), %d name divergences\n"
-        % (OUT, len(shared), len(engine), len(server), len(divergent))
+        "wrote %s: %d shared ids (engine has %d, server has %d), %d name divergences, "
+        "%d gba != engine (%d collide)\n"
+        % (
+            OUT,
+            len(shared),
+            len(engine),
+            len(server),
+            len(divergent),
+            len(gba_ne),
+            len(collisions),
+        )
     )
     for item_id in divergent:
         sys.stderr.write(
             "  %4d: engine %r vs server %r\n"
-            % (item_id, engine[item_id], server[item_id])
+            % (item_id, engine[item_id]["name"], server[item_id])
         )
 
 

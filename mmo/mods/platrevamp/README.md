@@ -92,9 +92,9 @@ nothing more — because that is the only shape whose failure is loud (above).
 | file | the call | what it moves |
 |---|---|---|
 | `src/main.c` | `platrevamp_mod_frame()`, `platrevamp_boot_kind()` | the per-frame client pump, and which application a session boot enqueues |
-| `src/applications/title_screen.c` | `platrevamp_title_name()`, `_hold()`, `_present()`, `_leave()`, `_exit()` | the name on the title, that Continue / New Game is not the play path, and that a joined session leaves the title for the server's map |
+| `src/applications/title_screen.c` | `platrevamp_title_name()`, `_hold()`, `_present()`, `_leave()`, `_exit()` | the name on the title, that Continue / New Game is not the play path, and that the title leaves for character select (or the field, on a named join) |
 | `src/player_move.c` | `platrevamp_player_set_movement()` | a committed tile step or turn goes up; the pad does not |
-| `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()`, `platrevamp_local_field_scripts_enabled()`, `platrevamp_allow_local_warp()` | who decides a wild encounter, a trainer lock, and a local warp |
+| `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()`, `platrevamp_local_field_scripts_enabled()`, `platrevamp_allow_local_warp()`, `platrevamp_on_field_interact()` | who decides a wild encounter, a trainer lock, a local warp, and an A-press |
 | `src/script_manager.c` | `platrevamp_allow_local_script()`, `platrevamp_allow_on_frame_script()` | who starts a FieldTask cutscene |
 | `src/field_map_change.c` | `platrevamp_map_object_capacity()` | how many people one map may hold |
 | `src/overlay005/fieldmap.c` | `platrevamp_texture_slot_capacity()`, `platrevamp_overworld_anim_capacity()`, `platrevamp_heap_size()` | how many appearances, how many animating objects, and how big the field's own heap is |
@@ -105,6 +105,10 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/error_handling.c` | `platrevamp_engine_assert_failed()` | the engine's own assertions, which this port was discarding |
 | `src/heap.c` | `platrevamp_engine_heap_full()` | the same silence one level down, in `AllocFail` |
 | `src/trainer_info.c` | `platrevamp_trainer_name_set()`, `..._set_from_string()`, `..._copied()`, `..._new_string()`, `platrevamp_trainer_money_may_write()` | how wide a trainer name may be, a copy into an 8-slot field that had no bound, and whether a live session owns the cash |
+| `src/bag.c` | `platrevamp_bag_may_write()` | whether a live session owns the bag |
+| `src/overlay007/shop_menu.c` | `platrevamp_shop_buying()`, `platrevamp_shop_price()` | a purchase is an intent; the shelf price is the server's |
+| `src/applications/bag/main.c` | `platrevamp_shop_selling()` | a sale is an intent |
+| `src/applications/mail_viewer.c` | `platrevamp_mail_paint()` | the three sentence windows print the server letter, not Easy Chat |
 | `src/font_manager.c` | `platrevamp_glyph_index()` | which glyph stands in for a code point the ROM font cannot draw, and whether anyone is told |
 | `src/font.c` | `Font_HasManager()` | whether a font can be drawn from at all, for a caller that is not part of a screen |
 | `src/game_options.c` | `platrevamp_button_mode()` | which of the three pad-level button modes is in force, and that the save no longer decides it |
@@ -202,11 +206,12 @@ their ROM in `rom/`, runs `./platrevamp`, and nothing has to be named. The launc
 looks in the same place for the same reason. The release carries no game data and
 the packaging refuses to build one that does.
 
-The **save file** is optional and auto-created: `$PC_SAVE` names it, defaulting
-to `<rom>.sav` beside the ROM, with a rolling `.sav.bak`; `PC_SAVE=none` runs
-ephemerally. A server-authoritative client will not keep authority here (that is
-Phase 2.6's save-shim question), but the engine still expects the backup chip to
-answer, so the file is written unless suppressed.
+The **save file** is for a single-player boot only: `$PC_SAVE` names it,
+defaulting to `<rom>.sav` beside the ROM, with a rolling `.sav.bak`;
+`PC_SAVE=none` runs ephemerally. A session (`PLATREVAMP_SERVER` set) forces
+`PC_SAVE=none` inside the process before the card is asked, so a player
+`.sav` is neither loaded nor written. The engine still has a RAM save
+image — every accessor reads it — minted new and seated from the server.
 
 **On distribution.** The ROM and its build products are copyrighted game data;
 this repository ships none of them and the build reads them from the engine tree

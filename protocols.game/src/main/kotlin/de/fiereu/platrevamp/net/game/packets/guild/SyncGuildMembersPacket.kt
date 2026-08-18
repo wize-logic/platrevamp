@@ -2,15 +2,26 @@ package de.fiereu.platrevamp.net.game.packets.guild
 
 import de.fiereu.bytecodec.*
 
-data class GuildMemberEntry(
-    val entityId: Long,
-    val rank: Byte,
-    val joinedAt: Int,
+/**
+ * 31914 `f/tK0.QL1` as `f/uI0` and `f/Od0` walk it. Same shape as a friend `Prn`: utf16 name, a
+ * discarded byte, last-seen, kind, packed slots, four shorts.
+ */
+data class GuildAppearance(
     val name: String,
-    val online: Boolean,
+    val unk0: Byte,
     val lastSeen: Int,
-    val appearance: List<Short>,
-    val leader: Boolean,
+    val kind: Byte,
+    val packedSlots: Byte,
+    val sprite: List<Short>,
+)
+
+/** One `f/KM` as `f/uI0.qP1` reads it: rank, id, joined-at, QL1, online. */
+data class GuildMemberEntry(
+    val rank: Byte,
+    val entityId: Long,
+    val joinedAt: Int,
+    val appearance: GuildAppearance,
+    val online: Boolean,
 )
 
 data class SyncGuildMembersPacket(
@@ -18,37 +29,33 @@ data class SyncGuildMembersPacket(
     val members: List<GuildMemberEntry>,
 )
 
-private object GuildMemberEntryCodec : PacketCodec<GuildMemberEntry>() {
-  override fun CodecScope<GuildMemberEntry>.body(): GuildMemberEntry {
-    val entityId = field(S64LE, GuildMemberEntry::entityId)
-    val rank = field(S8, GuildMemberEntry::rank)
-    val joinedAt = field(S32LE, GuildMemberEntry::joinedAt)
-    val name = field(Utf16LeNullTerminated, GuildMemberEntry::name)
-    val online = field(Bool, GuildMemberEntry::online)
-    val lastSeen = field(S32LE, GuildMemberEntry::lastSeen)
-    val appearance = field(S16LE.repeat(5), GuildMemberEntry::appearance)
-    val leader = field(Bool, GuildMemberEntry::leader)
-    return GuildMemberEntry(entityId, rank, joinedAt, name, online, lastSeen, appearance, leader)
+internal object GuildAppearanceCodec : PacketCodec<GuildAppearance>() {
+  override fun CodecScope<GuildAppearance>.body(): GuildAppearance {
+    val name = field(Utf16LeNullTerminated, GuildAppearance::name)
+    val unk0 = field(S8, GuildAppearance::unk0)
+    val lastSeen = field(S32LE, GuildAppearance::lastSeen)
+    val kind = field(S8, GuildAppearance::kind)
+    val packedSlots = field(S8, GuildAppearance::packedSlots)
+    val sprite = field(S16LE.repeat(4), GuildAppearance::sprite)
+    return GuildAppearance(name, unk0, lastSeen, kind, packedSlots, sprite)
   }
 }
 
-private val GuildMemberEntryListPrefixedU8: Codec<List<GuildMemberEntry>> =
-    object : Codec<List<GuildMemberEntry>> {
-      override fun read(buf: ReadBuffer): List<GuildMemberEntry> {
-        val n = U8.read(buf)
-        return List(n) { GuildMemberEntryCodec.read(buf) }
-      }
-
-      override fun write(buf: WriteBuffer, value: List<GuildMemberEntry>) {
-        U8.write(buf, value.size)
-        value.forEach { GuildMemberEntryCodec.write(buf, it) }
-      }
-    }
+internal object GuildMemberEntryCodec : PacketCodec<GuildMemberEntry>() {
+  override fun CodecScope<GuildMemberEntry>.body(): GuildMemberEntry {
+    val rank = field(S8, GuildMemberEntry::rank)
+    val entityId = field(S64LE, GuildMemberEntry::entityId)
+    val joinedAt = field(S32LE, GuildMemberEntry::joinedAt)
+    val appearance = field(GuildAppearanceCodec, GuildMemberEntry::appearance)
+    val online = field(Bool, GuildMemberEntry::online)
+    return GuildMemberEntry(rank, entityId, joinedAt, appearance, online)
+  }
+}
 
 object SyncGuildMembersPacketCodec : PacketCodec<SyncGuildMembersPacket>() {
   override fun CodecScope<SyncGuildMembersPacket>.body(): SyncGuildMembersPacket {
     val replace = field(Bool, SyncGuildMembersPacket::replace)
-    val members = field(GuildMemberEntryListPrefixedU8, SyncGuildMembersPacket::members)
+    val members = field(GuildMemberEntryCodec.listPrefixed(U8), SyncGuildMembersPacket::members)
     return SyncGuildMembersPacket(replace, members)
   }
 }

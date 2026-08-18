@@ -135,7 +135,7 @@ nobody classified fails the check.
 
 mapped-s2c: 16 33 35 36 37 79
 consumed-s2c: 30 31 32 34
-unmapped-s2c: 38 39 3A 3B 3E 3F 40 41 42 43 44 46 47 48 49 4A 4B 4C 4D 4E 53 54 6B 93 96 97 99 9A 9C 9D C4 C5 CA
+unmapped-s2c: 38 39 3A 3B 3E 3F 40 41 42 43 44 46 47 48 49 4A 4B 4C 4D 4E 53 54 6B 93 9A 9C 9D C4 C5 CA
 
 * **mapped** — 0x33 is the move (PRINT_ATTACK + animation), 0x35 the
   switch (RETURN then SHOW), 0x36 the forced-switch prompt

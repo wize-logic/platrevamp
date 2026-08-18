@@ -70,6 +70,96 @@
 #define MMO_GAME_OP_SHOP_CATALOG       0x23 /* s2c ShopCatalog: open or close the mart */
 #define MMO_GAME_OP_SHOP_BUY           0x23 /* c2s ExchangeItemRequest */
 #define MMO_GAME_OP_SHOP_SELL          0x24 /* c2s ShopSellRequest */
+#define MMO_GAME_OP_ITEM_USE           0x26 /* c2s DialogOption: use an item on a monster */
+#define MMO_GAME_OP_DIALOG_ACTION      0x21 /* s2c DialogAction: a box, or the close */
+#define MMO_GAME_OP_DIALOG_REPLY       0x21 /* c2s DialogActionResponse: flags + response */
+#define MMO_GAME_OP_ENTITY_INTERACT    0x22 /* c2s EntityInteract: talk to an npc */
+#define MMO_GAME_OP_TILE_INTERACT      0x27 /* c2s TileInteract: talk to a sign or furniture */
+#define MMO_GAME_OP_DIALOG_STATE       0x0E /* s2c DialogState: the script lock */
+#define MMO_GAME_OP_SCRIPT_MOVE        0x0D /* s2c DialogData: a scripted movement sequence */
+#define MMO_GAME_OP_OBJECTIVE_BULK     0xD3 /* s2c f/uV1: replace the objective store */
+#define MMO_GAME_OP_OBJECTIVE          0xD4 /* s2c f/Q60: one objective upsert */
+#define MMO_GAME_OP_FRIEND_ADD         0x62 /* c2s f/Wp0: add a friend by name */
+#define MMO_GAME_OP_FRIEND_REMOVE      0x63 /* c2s f/yR: remove a friend by name */
+#define MMO_GAME_OP_FRIEND_LIST        0x63 /* s2c f/OE0: replace or upsert the list */
+#define MMO_GAME_OP_FRIEND_INSERT      0x64 /* s2c f/hk: one friend upsert */
+#define MMO_GAME_OP_FRIEND_DELETE      0x65 /* s2c f/oo1: drop one friend by id */
+#define MMO_GAME_OP_FRIEND_ONLINE      0x66 /* s2c f/As: one friend's online bit */
+#define MMO_GAME_OP_GUILD_CREATE       0x80 /* c2s f/hp1: name then tag */
+#define MMO_GAME_OP_GUILD_MEMBERSHIP   0x80 /* s2c f/dn0: flag then gs() */
+#define MMO_GAME_OP_GUILD_MOTD         0x81 /* c2s f/xb: one utf16 motd */
+#define MMO_GAME_OP_GUILD_PROFILE      0x81 /* s2c f/Vb: gs() */
+#define MMO_GAME_OP_GUILD_LEAVE        0x82 /* c2s f/lM1: empty */
+#define MMO_GAME_OP_GUILD_INVITE       0x83 /* c2s f/q1: one utf16 name */
+#define MMO_GAME_OP_GUILD_MEMBER_ADD   0x83 /* s2c f/Od0: one member row */
+#define MMO_GAME_OP_GUILD_RANK         0x84 /* c2s f/QI0: id then rank */
+#define MMO_GAME_OP_GUILD_RANK_CHANGE  0x84 /* s2c f/Mw: discarded id, id, rank */
+#define MMO_GAME_OP_GUILD_KICK         0x85 /* c2s f/T40: one id */
+#define MMO_GAME_OP_GUILD_MEMBER_DROP  0x85 /* s2c f/ok: discarded id then id */
+#define MMO_GAME_OP_GUILD_PERMS        0x86 /* c2s f/uJ: five shorts */
+#define MMO_GAME_OP_GUILD_PRESENCE     0x86 /* s2c f/Qs0: id then online */
+#define MMO_GAME_OP_GUILD_DISBAND      0x87 /* c2s f/pg0: initiate then id */
+#define MMO_GAME_OP_GUILD_RANK_LABEL   0x88 /* c2s f/IS: rank then utf16 */
+#define MMO_GAME_OP_GUILD_MEMBERS      0x88 /* s2c f/uI0: replace, count, rows */
+#define MMO_GAME_OP_GUILD_LOG_REQ      0x89 /* c2s f/NO0: page as S16LE */
+#define MMO_GAME_OP_GUILD_LOG          0x89 /* s2c f/EB1: total, count, rows */
+#define MMO_GAME_OP_MAIL_COMPOSE       0x95 /* c2s f/Ap1: recipient, subject, body, attachments */
+#define MMO_GAME_OP_MAIL_RESULT        0x96 /* s2c f/oP1: one sj1 byte */
+#define MMO_GAME_OP_MAIL_DETAIL_REQ    0x96 /* c2s f/f4: mail id */
+#define MMO_GAME_OP_MAIL_DELETE        0x97 /* c2s f/Tm0: mail id then page */
+#define MMO_GAME_OP_MAIL_PAGE          0x97 /* s2c f/ih: page, sent flag, count, Xe0 rows */
+#define MMO_GAME_OP_MAIL_COUNTS        0x98 /* s2c f/ia0: inbox, inbox-seen, sent */
+#define MMO_GAME_OP_MAIL_PAGE_REQ      0x99 /* c2s f/iR: page then sent flag */
+#define MMO_GAME_OP_MAIL_DETAIL        0x99 /* s2c f/Ts0: present, sent flag, Xe0 with body */
+#define MMO_GAME_OP_LINK_INVITE        0xD0 /* c2s f/cOm8: one utf16 name */
+#define MMO_GAME_OP_LINK_SNAPSHOT      0xD0 /* s2c f/r9: present, leader, Gc rows */
+#define MMO_GAME_OP_LINK_KICK          0xD1 /* c2s f/TP: one id */
+#define MMO_GAME_OP_LINK_ADD           0xD1 /* s2c f/dx1: one Gc */
+#define MMO_GAME_OP_LINK_REMOVE        0xD2 /* s2c f/LX0: removed id then leader */
+#define MMO_GAME_OP_LINK_LEAVE         0xD3 /* c2s f/Jd: empty */
+#define MMO_GAME_OP_LINK_CAPTAIN       0xD4 /* c2s f/KG1: one id */
+#define MMO_GAME_OP_LINK_LEADER        0xDA /* s2c f/xG: the new leader id */
+#define MMO_GAME_OP_MENU_VISIBILITY    0x58 /* s2c f/AB1: show or hide a HUD menu */
+#define MMO_GAME_OP_MENU_PAGE          0x59 /* s2c f/mA0: one HUD menu page blob */
+#define MMO_GAME_OP_NAME_CHOICES       0x5A /* s2c f/lk1: named entity choices */
+#define MMO_GAME_OP_OPTION_LIST        0x5B /* s2c f/Nt0: typed option rows */
+#define MMO_GAME_OP_LIST_WINDOW        0x5C /* s2c f/B5: a paged labelled list */
+#define MMO_GAME_OP_MENU_PROMPT_OPEN   0xD6 /* s2c f/UU: open a typed prompt */
+#define MMO_GAME_OP_MENU_PROMPT_CLOSE  0xD8 /* s2c f/CoM8: close that prompt */
+#define MMO_GAME_OP_CONFIRM_PROMPT     0xD9 /* s2c f/a61: show or hide a confirm */
+#define MMO_GAME_OP_VIEW_SCALE         0xF1 /* s2c f/SI0: one scale byte */
+#define MMO_GAME_OP_DIGEST             0xA6 /* s2c f/pg ; c2s f/pu */
+#define MMO_GAME_OP_DIGEST_BATCH       0xA7 /* s2c f/el1 ; c2s f/Kx0 */
+#define MMO_GAME_OP_TRANSFER_BEGIN     0xAB /* s2c f/gX0 */
+#define MMO_GAME_OP_TRANSFER_APPEND    0xAC /* s2c f/vG */
+#define MMO_GAME_OP_STREAM_CHUNK       0x77 /* s2c f/cM1 */
+#define MMO_GAME_OP_IMAGE_CHUNK        0xF6 /* s2c f/nU0 */
+
+/* Assembled 0xAB+0xAC wired size. Each 0xAC is U16LE so one packet fits
+ * the 64 KiB gbuf; the concat is heap-backed and this is the loud cap. */
+#define MMO_SYNC_XFER_MAX    65536
+#define MMO_SYNC_DIGEST_MAX  512
+#define MMO_SYNC_SIG_MAX     256
+#define MMO_SYNC_PLAIN_MAX   8192
+#define MMO_SYNC_STREAM_MAX  8192
+#define MMO_SYNC_IMAGE_MAX   8192
+
+/* Wire actionType values 31914's qM1 names. 0x64 is the close; 3 and 4
+ * are the sign and npc boxes; 5 is yes/no (qM1.Bs0); 0x23 is a species
+ * menu (qM1.mJ). Other values are carried and named as the byte they
+ * are. */
+#define MMO_DIALOG_ACTION_SIGN  3
+#define MMO_DIALOG_ACTION_NPC   4
+#define MMO_DIALOG_ACTION_YESNO 5
+#define MMO_DIALOG_ACTION_MENU  0x23
+#define MMO_DIALOG_ACTION_CLOSE 0x64
+
+/* A 0x23 tail is a U8 count then that many S16LE species ids. 32 is
+ * more than any menu the server sends; a larger count is refused. */
+#define MMO_DIALOG_MENU_MAX 32
+
+/* The only captured 0x26 trailer (Potion on the starter). Meaning unknown. */
+#define MMO_ITEM_USE_TRAILER           0x00FF0001
 
 /* Item stack object ids end in this tag; monster uids end in 0xC000. A 0x42
  * whose entity id does not carry the tag is a battle-side add, not a bag
@@ -349,6 +439,7 @@ typedef struct {
     char name[MMO_CHAR_NAME_MAX + 1];
     int  gender; /* rivalSex */
     int  region; /* positionRegionId */
+    mmo_skin_set appearance; /* first SkinSet on the list row; empty if none */
 } mmo_character;
 
 /* How many entries a join will hold. The packet's U8 allows 255; nothing here
@@ -1234,12 +1325,460 @@ int mmo_game_read_shop_catalog(const u8 *body, size_t n,
                                mmo_shop_catalog *out,
                                mmo_shop_item *items, int cap);
 
+/* origin: retail | mmo_dialog_action — s2c 0x21 walked from 31914's
+ * f/iq1.qP1: S8 flags, S8 actionType, S32LE textId, S64LE entityId,
+ * S32LE context, then a U8 count of typed message args. Type 0x23's
+ * tail is a U8 count then that many S16LE species ids (iq1 case 15);
+ * any other leftover is an unparsed tail. An unknown arg tag is
+ * refused. Type 0x64 is the close. */
+typedef struct {
+    s8  flags;
+    s8  action_type;
+    s32 text_id;
+    s64 entity_id;
+    s32 context_value;
+    int arg_count;
+    int close;         /* 1 when action_type is MMO_DIALOG_ACTION_CLOSE */
+    int detail_len;    /* unread tail after the args (0 on a 0x23 menu) */
+    int choice_count;  /* 0 unless action_type is MMO_DIALOG_ACTION_MENU */
+    s16 choices[MMO_DIALOG_MENU_MAX];
+} mmo_dialog_action;
+
+int mmo_game_read_dialog_action(const u8 *body, size_t n,
+                                mmo_dialog_action *out);
+
+/* c2s 0x21 DialogActionResponse: the box's flags byte, then a response
+ * byte. 0 advances a message; yes/no writes 1 or 0; a menu writes the
+ * 1-based choice (cancel is count+1). */
+void mmo_game_write_dialog_reply(mmo_wbuf *w, u8 flags, u8 response);
+
+/* c2s 0x22 EntityInteract: S64LE entity id, then S64LE token. 31914's
+ * f/com7.d02 writes the entity's hash as the token; the server reads
+ * it and does not use it, so a client that has no hash writes 0. */
+void mmo_game_write_entity_interact(mmo_wbuf *w, s64 entity_id, s64 token);
+
+/* s2c 0x0E DialogState: one U8, 1 locks the avatar, 0 releases it. */
+int mmo_game_read_dialog_state(const u8 *body, size_t n, int *active);
+
+/* origin: retail | mmo_script_move — s2c 0x0D walked from 31914's
+ * f/Qr0.qP1: S64LE entityId, U8 flag (1 selects the m20=true action
+ * table), U8 count, then exactly that many action bytes. Entity -1
+ * is the local avatar; -2 is the follower. */
+#define MMO_SCRIPT_MOVE_MAX 255
+
+typedef struct {
+    s64 entity_id;
+    u8  flag;
+    u8  count;
+    u8  actions[MMO_SCRIPT_MOVE_MAX];
+} mmo_script_move;
+
+int mmo_game_read_script_move(const u8 *body, size_t n,
+                              mmo_script_move *out);
+
+/* Map one action byte for `flag` onto an engine MovementAction number
+ * (generated/movement_actions.h). Returns that number, or -1 when the
+ * byte is not one this client will play. flag != 1 is the m20=false
+ * table 31914 looks up against unk1=0. */
+int mmo_game_script_action(u8 flag, u8 byte);
+
+/* origin: retail | mmo_objective — s2c 0xD4 walked from 31914's
+ * f/Q60.qP1: S8 id, S32LE value, S16LE count. 0xD3 (f/uV1.qP1) is a
+ * U8 count then that many of the same triple; a bulk replaces the
+ * store. The id keys a client-side definition table this port does
+ * not hold; value and count are carried verbatim. */
+#define MMO_OBJECTIVE_MAX 255
+
+typedef struct {
+    s8  id;
+    s32 value;
+    s16 count;
+} mmo_objective;
+
+int mmo_game_read_objective(const u8 *body, size_t n, mmo_objective *out);
+int mmo_game_read_objective_bulk(const u8 *body, size_t n,
+                                 mmo_objective *out, int cap, int *count);
+
+/* origin: retail | mmo_friend — s2c 0x63 walked from 31914's f/OE0.qP1.
+ * U8 mode (0 clears the map first), U8 count, then that many lPt6
+ * rows: S64LE player, S32LE unknown (IL1), U8 online, then QL1's
+ * Prn (utf16 name, U8 discarded, S32LE lastSeen, U8 kind, U8 packed
+ * slots, four S16LE sprites — ne0.nV's length). 0x64 is one row;
+ * 0x65 is the player id; 0x66 is the id and the online byte. */
+#define MMO_FRIEND_SPRITE_COUNT 4
+#define MMO_FRIEND_MAX          64
+
+typedef struct {
+    s64 player;
+    s32 unknown;
+    u8  online;
+    char name[MMO_CHAR_NAME_MAX + 1];
+    u8  unk0;
+    s32 last_seen;
+    u8  kind;
+    u8  packed_slots;
+    s16 sprite[MMO_FRIEND_SPRITE_COUNT];
+} mmo_friend;
+
+int mmo_game_read_friend(const u8 *body, size_t n, mmo_friend *out);
+int mmo_game_read_friend_list(const u8 *body, size_t n,
+                              mmo_friend *out, int cap, int *count, u8 *mode);
+int mmo_game_read_friend_delete(const u8 *body, size_t n, s64 *player);
+int mmo_game_read_friend_online(const u8 *body, size_t n,
+                                s64 *player, u8 *online);
+
+/* c2s 0x62 / 0x63: one utf16 name, the way f/Wp0.d02 and f/yR.d02
+ * write it. */
+void mmo_game_write_friend_name(mmo_wbuf *w, const char *name);
+
+/* origin: retail | mmo_guild_profile — s2c 0x80 walked from 31914's f/dn0.qP1.
+ * U8 in-guild; when set, tK0.gs(): S64LE id, utf16 name, utf16 tag,
+ * S32LE founded, utf16 message, S32LE unknown (constructor arg 6,
+ * unread by d81), five S16LE rank masks, S32LE expiry, U8 rank-name
+ * count then that many utf16 labels. 0x81 is gs() with no flag.
+ * A member row (0x88 / 0x83) is U8 rank, S64LE id, S32LE joined-at,
+ * then QL1's Prn, then the online byte. 0x84 is a discarded id, the
+ * member id and the rank; 0x85 is two ids; 0x86 is the id and the
+ * online byte. 0x89 is S16LE total, U8 count, then type / actor /
+ * target / timestamp. */
+#define MMO_GUILD_NAME_MAX        32
+#define MMO_GUILD_TAG_MAX         8
+#define MMO_GUILD_MOTD_MAX        128
+#define MMO_GUILD_RANK_MAX        6
+#define MMO_GUILD_RANK_LABEL_MAX  16
+#define MMO_GUILD_PERM_COUNT      5
+#define MMO_GUILD_MEMBER_MAX      64
+#define MMO_GUILD_LOG_MAX         32
+
+typedef struct {
+    char name[MMO_CHAR_NAME_MAX + 1];
+    u8  unk0;
+    s32 last_seen;
+    u8  kind;
+    u8  packed_slots;
+    s16 sprite[MMO_FRIEND_SPRITE_COUNT];
+} mmo_guild_appearance;
+
+typedef struct {
+    u8  rank;
+    s64 entity_id;
+    s32 joined_at;
+    mmo_guild_appearance appearance;
+    u8  online;
+} mmo_guild_member;
+
+typedef struct {
+    s64 guild_id;
+    char name[MMO_GUILD_NAME_MAX + 1];
+    char tag[MMO_GUILD_TAG_MAX + 1];
+    s32 founded_at;
+    char message[MMO_GUILD_MOTD_MAX + 1];
+    s32 unknown;
+    s16 perm[MMO_GUILD_PERM_COUNT];
+    s32 expiry;
+    int rank_count;
+    char rank_label[MMO_GUILD_RANK_MAX][MMO_GUILD_RANK_LABEL_MAX + 1];
+} mmo_guild_profile;
+
+typedef struct {
+    u8  type;
+    char actor[MMO_CHAR_NAME_MAX + 1];
+    char target[MMO_CHAR_NAME_MAX + 1];
+    s32 timestamp;
+} mmo_guild_log_entry;
+
+int mmo_game_read_guild_profile(const u8 *body, size_t n, mmo_guild_profile *out);
+int mmo_game_read_guild_membership(const u8 *body, size_t n,
+                                   int *in_guild, mmo_guild_profile *out);
+int mmo_game_read_guild_member(const u8 *body, size_t n, mmo_guild_member *out);
+int mmo_game_read_guild_members(const u8 *body, size_t n,
+                                mmo_guild_member *out, int cap,
+                                int *count, u8 *replace);
+int mmo_game_read_guild_rank_change(const u8 *body, size_t n,
+                                    s64 *member, u8 *rank);
+int mmo_game_read_guild_member_drop(const u8 *body, size_t n, s64 *member);
+int mmo_game_read_guild_presence(const u8 *body, size_t n,
+                                 s64 *member, u8 *online);
+int mmo_game_read_guild_log(const u8 *body, size_t n,
+                            mmo_guild_log_entry *out, int cap,
+                            int *count, s16 *total);
+
+void mmo_game_write_guild_create(mmo_wbuf *w, const char *name, const char *tag);
+void mmo_game_write_guild_invite(mmo_wbuf *w, const char *name);
+void mmo_game_write_guild_leave(mmo_wbuf *w);
+void mmo_game_write_guild_disband(mmo_wbuf *w, int initiate, s64 guild_id);
+void mmo_game_write_guild_kick(mmo_wbuf *w, s64 member);
+void mmo_game_write_guild_rank(mmo_wbuf *w, s64 member, u8 rank);
+void mmo_game_write_guild_motd(mmo_wbuf *w, const char *text);
+void mmo_game_write_guild_rank_label(mmo_wbuf *w, u8 rank, const char *label);
+void mmo_game_write_guild_perms(mmo_wbuf *w, const s16 *masks);
+void mmo_game_write_guild_log_req(mmo_wbuf *w, s16 page);
+
+/* origin: retail | mmo_mail — s2c 0x97 walked from 31914's f/ih.qP1.
+ * S16LE page, U8 sent (1 = the sent box), S16LE count, then that many
+ * f/tK0.bw(sent, false) rows: S64LE mail id, S64LE recipient (EU1),
+ * S64LE sender (Xg0; 0 is system mail), U8 staff kind (Wm0), the other
+ * party's utf16 name (sender on inbox, recipient on sent), S32LE
+ * unix time, utf16 subject, U8 unread (Vr0), U8 attachments (ML).
+ * 0x99 (f/Ts0.qP1) is a present byte, the same sent flag, then
+ * bw(sent, true): the row plus the body and a U8 attachment count.
+ * A non-zero attachment count is refused. 0x98 is three S16LE
+ * counts (inbox, inbox-seen, sent). 0x96 is one U8 sj1.Y90. */
+#define MMO_MAIL_SUBJECT_MAX 40
+#define MMO_MAIL_BODY_MAX    2000
+#define MMO_MAIL_MAX         250
+
+typedef struct {
+    s64 mail_id;
+    s64 recipient_id;
+    s64 sender_id;
+    u8  staff_kind;
+    char sender[MMO_CHAR_NAME_MAX + 1];
+    char recipient[MMO_CHAR_NAME_MAX + 1];
+    s32 sent_at;
+    char subject[MMO_MAIL_SUBJECT_MAX + 1];
+    char body[MMO_MAIL_BODY_MAX + 1];
+    u8  unread;
+    u8  has_attachments;
+} mmo_mail;
+
+int mmo_game_read_mail(const u8 *body, size_t n, int sent, int with_body,
+                       mmo_mail *out);
+int mmo_game_read_mail_page(const u8 *body, size_t n,
+                            mmo_mail *out, int cap, int *count,
+                            s16 *page, u8 *sent);
+int mmo_game_read_mail_detail(const u8 *body, size_t n, mmo_mail *out,
+                              int *present, u8 *sent);
+int mmo_game_read_mail_counts(const u8 *body, size_t n,
+                              s16 *inbox, s16 *inbox_seen, s16 *sent);
+int mmo_game_read_mail_result(const u8 *body, size_t n, u8 *code);
+
+void mmo_game_write_mail_compose(mmo_wbuf *w, const char *recipient,
+                                 const char *subject, const char *body);
+void mmo_game_write_mail_page_req(mmo_wbuf *w, s16 page, int sent);
+void mmo_game_write_mail_detail_req(mmo_wbuf *w, s64 mail_id);
+void mmo_game_write_mail_delete(mmo_wbuf *w, s64 mail_id, s16 page);
+
+/* origin: retail | mmo_link_member — s2c 0xD0 walked from 31914's f/r9.qP1.
+ * U8 present (0 = not in a link, and the rest is absent). When set:
+ * S64LE leader, U8 count, then that many f/Gc: S64LE id, f/tK0.QL1,
+ * then f/tK0.Nr1 (U8 frame count; a non-zero count is consumed and
+ * discarded). 0xD1 is one Gc (`f/dx1.qP1`). 0xD2 is two S64LE ids
+ * (`f/LX0.qP1`). 0xDA is the new leader (`f/xG.qP1`). */
+#define MMO_LINK_MAX 4
+
+typedef struct {
+    s64 entity_id;
+    char name[MMO_CHAR_NAME_MAX + 1];
+    u8  unk0;
+    s32 last_seen;
+    u8  kind;
+    u8  packed_slots;
+    s16 sprite[MMO_FRIEND_SPRITE_COUNT];
+} mmo_link_member;
+
+int mmo_game_read_link_member(const u8 *body, size_t n, mmo_link_member *out);
+int mmo_game_read_link_snapshot(const u8 *body, size_t n,
+                                mmo_link_member *out, int cap, int *count,
+                                int *present, s64 *leader);
+int mmo_game_read_link_remove(const u8 *body, size_t n,
+                              s64 *removed, s64 *leader);
+int mmo_game_read_link_leader(const u8 *body, size_t n, s64 *leader);
+
+void mmo_game_write_link_invite(mmo_wbuf *w, const char *name);
+void mmo_game_write_link_id(mmo_wbuf *w, s64 entity_id);
+
+/* HUD menus and prompts outside dialog. 31914's Ew1 has two values
+ * (0 and 1); any other type throws in W5, so a reader refuses it.
+ * The 0x59 blob is oM0's raw bytes — carried, not interpreted.
+ * 0xD6's kind selects the tail the way f/UU.qP1's tableswitch does;
+ * an unknown kind is just that byte. */
+#define MMO_UI_MENU_TYPES  2
+#define MMO_UI_NAME_MAX    16
+#define MMO_UI_OPTION_MAX  32
+#define MMO_UI_ROW_MAX     32
+#define MMO_UI_LABEL_MAX   64
+#define MMO_UI_PAGE_MAX    256
+
+/* origin: retail | mmo_menu_visibility — s2c 0x58 walked from 31914's
+ * f/AB1.qP1: U8 shown, then Ew1 when set. */
+typedef struct {
+    int enabled;               /* 1 if the HUD menu is shown */
+    s8  menu_type;             /* Ew1; only valid when enabled */
+} mmo_menu_visibility;
+
+/* origin: retail | mmo_menu_page — s2c 0x59 walked from 31914's
+ * f/mA0.qP1: Ew1, U8 present, then a discarded jK1 + Ew1 + byte
+ * and a U16LE blob. */
+typedef struct {
+    s8  menu_type;             /* Ew1 0 or 1 */
+    int present;               /* 1 if the page blob follows */
+    int len;
+    u8  bytes[MMO_UI_PAGE_MAX];
+} mmo_menu_page;
+
+typedef struct {
+    s64 entity_id;
+    char name[MMO_CHAR_NAME_MAX + 1];
+} mmo_ui_name;
+
+/* origin: retail | mmo_name_choices — s2c 0x5A walked from 31914's
+ * f/lk1.qP1: S8 kind, U8 flag, U8 count, then jK1 + utf16. */
+typedef struct {
+    s8  kind;
+    int flag;
+    int count;
+    mmo_ui_name entry[MMO_UI_NAME_MAX];
+} mmo_name_choices;
+
+typedef struct {
+    s8  type_id;
+    s8  sub_type;
+    s16 value[5];
+} mmo_ui_option;
+
+/* origin: retail | mmo_option_list — s2c 0x5B walked from 31914's
+ * f/Nt0.qP1: S8 kind, U8 count, then a discarded jK1 + byte and
+ * type/sub/five shorts. */
+typedef struct {
+    s8  kind;
+    int count;
+    mmo_ui_option entry[MMO_UI_OPTION_MAX];
+} mmo_option_list;
+
+typedef struct {
+    s8  row_type;
+    s16 value[5];
+    char label[MMO_UI_LABEL_MAX + 1];
+    s16 extra;
+} mmo_ui_row;
+
+/* origin: retail | mmo_list_window — s2c 0x5C walked from 31914's
+ * f/B5.qP1: S32LE id, two U8 page flags, three header bytes, U16LE
+ * count, then f/td rows. */
+typedef struct {
+    s32 window_id;
+    int first_page;
+    int last_page;
+    s8  header[3];
+    int count;
+    mmo_ui_row row[MMO_UI_ROW_MAX];
+} mmo_list_window;
+
+/* origin: retail | mmo_confirm_prompt — s2c 0xD9 walked from 31914's
+ * f/a61.qP1: U8 visible, then jK1 and two U16LE second counts. */
+typedef struct {
+    int visible;
+    s64 entity_id;
+    u16 request_s;
+    u16 response_s;
+} mmo_confirm_prompt;
+
+/* origin: retail | mmo_menu_prompt — s2c 0xD6 walked from 31914's
+ * f/UU.qP1: S8 kind, then the tableswitch tail. */
+typedef struct {
+    s8  kind;
+    s8  prompt_type;           /* Yr byte; 0 when the kind has none */
+    s16 value;                 /* kinds 3..5; 0 otherwise */
+    int relation_count;        /* kind 6; the rows are walked and dropped */
+} mmo_menu_prompt;
+
+int mmo_game_read_menu_visibility(const u8 *body, size_t n,
+                                  mmo_menu_visibility *out);
+int mmo_game_read_menu_page(const u8 *body, size_t n, mmo_menu_page *out);
+int mmo_game_read_name_choices(const u8 *body, size_t n,
+                               mmo_name_choices *out);
+int mmo_game_read_option_list(const u8 *body, size_t n, mmo_option_list *out);
+int mmo_game_read_list_window(const u8 *body, size_t n, mmo_list_window *out);
+int mmo_game_read_confirm_prompt(const u8 *body, size_t n,
+                                 mmo_confirm_prompt *out);
+int mmo_game_read_menu_prompt_open(const u8 *body, size_t n,
+                                   mmo_menu_prompt *out);
+int mmo_game_read_menu_prompt_close(const u8 *body, size_t n, s8 *kind);
+int mmo_game_read_view_scale(const u8 *body, size_t n, s8 *scale);
+
+/* origin: retail | mmo_digest — s2c 0xA6 / 0xA7 walked from 31914's
+ * f/pg.qP1 and f/el1.qP1: U16LE bit count, then a U16LE-prefixed
+ * bitset. The two opcodes share the layout. `bytes` points into the
+ * caller's body. */
+typedef struct {
+    u16 bit_count;
+    u16 len;
+    const u8 *bytes;
+} mmo_digest;
+
+/* origin: retail | mmo_transfer_begin — s2c 0xAB walked from 31914's
+ * f/gX0.qP1: S64LE id, S32LE assembled size, U16LE-prefixed signature.
+ * The signature is not the first data chunk. */
+typedef struct {
+    s64 id;
+    s32 size;
+    u16 sig_len;
+    const u8 *sig;
+} mmo_transfer_begin;
+
+/* origin: retail | mmo_transfer_append — s2c 0xAC walked from 31914's
+ * f/vG.qP1: one U16LE-prefixed chunk. */
+typedef struct {
+    u16 len;
+    const u8 *data;
+} mmo_transfer_append;
+
+/* origin: retail | mmo_stream_chunk — s2c 0x77 walked from 31914's
+ * f/cM1.qP1: jK1 (getLong), U8 last, U16LE-prefixed bytes. */
+typedef struct {
+    s64 id;
+    int last;
+    u16 len;
+    const u8 *data;
+} mmo_stream_chunk;
+
+/* origin: retail | mmo_image_chunk — s2c 0xF6 walked from 31914's
+ * f/nU0.qP1: S8 control; when it is not 2, type, U8 index, U8 last,
+ * U16LE-prefixed bytes. */
+typedef struct {
+    s8  ctrl;
+    int present;
+    s8  image_type;
+    u8  chunk_index;
+    int last;
+    u16 len;
+    const u8 *data;
+} mmo_image_chunk;
+
+int mmo_game_read_digest(const u8 *body, size_t n, mmo_digest *out);
+int mmo_game_read_transfer_begin(const u8 *body, size_t n,
+                                 mmo_transfer_begin *out);
+int mmo_game_read_transfer_append(const u8 *body, size_t n,
+                                  mmo_transfer_append *out);
+int mmo_game_read_stream_chunk(const u8 *body, size_t n,
+                               mmo_stream_chunk *out);
+int mmo_game_read_image_chunk(const u8 *body, size_t n,
+                              mmo_image_chunk *out);
+
+/* XOR the wired bytes with 31914's f/JV.tn1 key, in place. */
+void mmo_game_sync_xor(u8 *p, size_t n);
+
+/* XOR then gzip-inflate a finished 0xAB+0xAC payload. Returns 0 and
+ * writes *out_n, or -1 if the stream is not gzip or does not fit. */
+int mmo_game_transfer_open(const u8 *wired, size_t n, u8 *out, size_t cap,
+                           size_t *out_n);
+
+/* c2s 0xA6 / 0xA7 with a zero count: we hold no local overlay records. */
+void mmo_game_write_digest_empty(mmo_wbuf *w);
+
 /* c2s 0x23 ExchangeItemRequest: item S16LE, quantity S16LE, one type byte. */
 void mmo_game_write_shop_buy(mmo_wbuf *w, s16 item_id, s16 quantity);
 
 /* c2s 0x24 ShopSellRequest: the bag stack's entity id as S64LE, then
  * quantity S16LE. */
 void mmo_game_write_shop_sell(mmo_wbuf *w, s64 item_entity_id, s16 quantity);
+
+/* c2s 0x26 DialogOption: use wire item `item_id` on monster `target`.
+ * `trailer` is the four unidentified bytes; pass MMO_ITEM_USE_TRAILER
+ * until another capture names them. */
+void mmo_game_write_item_use(mmo_wbuf *w, u16 item_id, s64 target,
+                             s32 trailer);
 
 /* --- monster containers (0x13) ------------------------------------------- *
  *

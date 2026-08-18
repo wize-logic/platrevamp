@@ -396,6 +396,86 @@ size_t mmo_inflate_zlib(const u8 *in, size_t inlen, u8 *out, size_t cap)
     return sk.len;
 }
 
+static u32 crc32_ieee(const u8 *p, size_t n)
+{
+    u32 c = 0xffffffffu;
+    size_t i;
+    int b;
+
+    for (i = 0; i < n; i++) {
+        c ^= p[i];
+        for (b = 0; b < 8; b++)
+            c = (c >> 1) ^ (0xedb88320u & (u32)-(int)(c & 1u));
+    }
+    return ~c;
+}
+
+size_t mmo_inflate_gzip(const u8 *in, size_t inlen, u8 *out, size_t cap)
+{
+    u8 flags;
+    size_t off = 10;
+    u32 crc, isize;
+    mmo_inflate w;
+    bitreader b;
+    sink sk;
+
+    /* 10-byte header + at least a one-byte block + 8-byte trailer. */
+    if (!in || inlen < 19)
+        return (size_t)-1;
+    if (in[0] != 0x1f || in[1] != 0x8b || in[2] != 8)
+        return (size_t)-1;
+    flags = in[3];
+    if (flags & 0xe0)                       /* reserved flags */
+        return (size_t)-1;
+    if (flags & 0x04) {                     /* FEXTRA */
+        u16 xlen;
+
+        if (off + 2 > inlen)
+            return (size_t)-1;
+        xlen = (u16)(in[off] | (in[off + 1] << 8));
+        off += 2 + (size_t)xlen;
+    }
+    if (flags & 0x08) {                     /* FNAME */
+        while (off < inlen && in[off] != 0)
+            off++;
+        off++;
+    }
+    if (flags & 0x10) {                     /* FCOMMENT */
+        while (off < inlen && in[off] != 0)
+            off++;
+        off++;
+    }
+    if (flags & 0x02)                       /* FHCRC */
+        off += 2;
+    if (off + 8 > inlen)
+        return (size_t)-1;
+
+    mmo_inflate_init(&w);
+    b.data = in + off;
+    b.len = inlen - off;
+    b.byte = 0;
+    b.bitbuf = 0;
+    b.bitcnt = 0;
+    b.err = 0;
+    sk.w = &w;
+    sk.out = out;
+    sk.cap = cap;
+    sk.len = 0;
+    sk.overflow = 0;
+    if (decode_blocks(&b, &sk, 0) != 0 || sk.overflow)
+        return (size_t)-1;
+
+    crc = (u32)in[inlen - 8] | (u32)in[inlen - 7] << 8 |
+          (u32)in[inlen - 6] << 16 | (u32)in[inlen - 5] << 24;
+    isize = (u32)in[inlen - 4] | (u32)in[inlen - 3] << 8 |
+            (u32)in[inlen - 2] << 16 | (u32)in[inlen - 1] << 24;
+    if (crc32_ieee(out, sk.len) != crc)
+        return (size_t)-1;
+    if ((u32)sk.len != isize)
+        return (size_t)-1;
+    return sk.len;
+}
+
 /* --- deflate (stored blocks) ---------------------------------------------- */
 
 void mmo_deflate_init(mmo_deflate *s)

@@ -1,4 +1,9 @@
-/* creator.c — the character list and the creator a person meets. See creator.h. */
+/* creator.c — the character list and the creator a person meets. See creator.h.
+ *
+ * origin: retail | mmo_creator_title — screen titles and the NEW CHARACTER
+ * row are 31914 strings 1049, 1050, 1053, 1055–1057 and 1060
+ * (strings_en.xml). Gender values stay 0/1; the engine sprite catalog
+ * is still the look step, not retail's twelve garment slots. */
 
 #include "creator.h"
 
@@ -386,15 +391,15 @@ const char *mmo_creator_title(const mmo_creator *c)
         return "";
     switch (c->step) {
     case MMO_CREATOR_SELECT:
-        return "CHARACTERS";
+        return "CHARACTER SELECTION";
     case MMO_CREATOR_NAME:
-        return "YOUR NAME";
+        return "CHARACTER NAME";
     case MMO_CREATOR_GENDER:
-        return "BOY OR GIRL";
+        return "GENDER";
     case MMO_CREATOR_REGION:
-        return "REGION";
+        return "STARTING REGION";
     case MMO_CREATOR_APPEAR:
-        return "LOOK";
+        return "APPEARANCE";
     case MMO_CREATOR_WAIT:
         return "PLEASE WAIT";
     default:
@@ -410,7 +415,7 @@ const char *mmo_creator_hint(const mmo_creator *c)
         return "";
     switch (c->step) {
     case MMO_CREATOR_SELECT:
-        return c->list.held ? "A TO PLAY  NEW TO CREATE" : "A NEW CHARACTER";
+        return c->list.held ? "A TO PLAY   NEW CHARACTER TO CREATE" : "A  NEW CHARACTER";
     case MMO_CREATOR_NAME:
         return "TYPE A NAME, THEN ENTER";
     case MMO_CREATOR_GENDER:
@@ -421,7 +426,7 @@ const char *mmo_creator_hint(const mmo_creator *c)
             return r->reason;
         return "ONLY SINNOH CAN BE PLAYED";
     case MMO_CREATOR_APPEAR:
-        return "A TO CREATE";
+        return "A  CREATE CHARACTER";
     case MMO_CREATOR_WAIT:
         return "THE SERVER IS ANSWERING";
     default:
@@ -486,7 +491,7 @@ int mmo_creator_get_row(const mmo_creator *c, int vis, mmo_creator_row *out)
         return 1;
 
     case MMO_CREATOR_GENDER:
-        snprintf(out->text, sizeof out->text, "%s", idx ? "GIRL" : "BOY");
+        snprintf(out->text, sizeof out->text, "%s", idx ? "FEMALE" : "MALE");
         return 1;
 
     case MMO_CREATOR_REGION:

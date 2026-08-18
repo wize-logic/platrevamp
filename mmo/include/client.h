@@ -249,7 +249,74 @@ typedef enum {
      * the line; the last PLATREVAMP_CHAT_LOG of them are also
      * platrevamp_client_chat(). A join notice and a player line use the same
      * event — .chat.type says which channel. */
-    PLATREVAMP_EV_CHAT
+    PLATREVAMP_EV_CHAT,
+
+    /* The server sent a dialog box (s2c 0x21) or the script lock (s2c
+     * 0x0E). The box the client holds has already been updated — read
+     * it with platrevamp_client_dialog(). .dialog says whether this packet
+     * opened a resolvable line, closed the box, or changed the lock. */
+    PLATREVAMP_EV_DIALOG,
+
+    /* The server sent a scripted movement sequence (s2c 0x0D). The
+     * store the client holds has already been updated — read it with
+     * platrevamp_client_script_move(). */
+    PLATREVAMP_EV_SCRIPT_MOVE,
+
+    /* The server sent objective progress (s2c 0xD3 bulk replace, or
+     * s2c 0xD4 one upsert). The store the client holds has already
+     * been updated — read it with platrevamp_client_objectives(). The
+     * join's empty 0xD3 seeds it silently; this is only a live
+     * change after the player is in the world. */
+    PLATREVAMP_EV_OBJECTIVE,
+
+    /* The server sent the friends list (s2c 0x63 replace or upsert,
+     * 0x64 one insert, 0x65 one delete, 0x66 one online bit). The
+     * store the client holds has already been updated — read it
+     * with platrevamp_client_friends(). The join's 0x63 seeds it
+     * silently; this is only a live change after the player is in
+     * the world. */
+    PLATREVAMP_EV_FRIENDS,
+
+    /* The server sent guild membership (s2c 0x80), a profile (0x81),
+     * a member list or row (0x88 / 0x83), a rank or drop (0x84 /
+     * 0x85), a presence bit (0x86), or the activity log (0x89). The
+     * store the client holds has already been updated — read it
+     * with platrevamp_client_guild(). The join's 0x80 seeds it
+     * silently; this is only a live change after the player is in
+     * the world. */
+    PLATREVAMP_EV_GUILD,
+
+    /* The server sent a mailbox page (s2c 0x97), the three counts
+     * (0x98), a compose result (0x96) or one opened letter (0x99).
+     * The store the client holds has already been updated — read
+     * it with platrevamp_client_mail(). The join's 0x98 / 0x97 seed
+     * it silently; this is only a live change after the player is
+     * in the world. */
+    PLATREVAMP_EV_MAIL,
+
+    /* The server sent a link snapshot (s2c 0xD0), one member
+     * (0xD1), a drop (0xD2) or a new captain (0xDA). The store
+     * the client holds has already been updated — read it with
+     * platrevamp_client_link(). A join starts out of a link; this
+     * is a live change after the player is in the world. */
+    PLATREVAMP_EV_LINK,
+
+    /* The server raised a menu, list, prompt or scale outside
+     * dialog (s2c 0x58 / 0x59 / 0x5A / 0x5B / 0x5C / 0xD6 /
+     * 0xD8 / 0xD9 / 0xF1). The store the client holds has
+     * already been updated — read it with platrevamp_client_ui().
+     * The join's empty 0x59 pair and 0xF1 seed it silently;
+     * this is only a live change after the player is in the
+     * world. */
+    PLATREVAMP_EV_UI,
+
+    /* The server sent a digest, a chunked transfer, a stream
+     * chunk or an image chunk (s2c 0xA6 / 0xA7 / 0xAB / 0xAC /
+     * 0x77 / 0xF6). The store the client holds has already
+     * been updated — read it with platrevamp_client_sync(). Join
+     * does not send these; this is a live change after the
+     * player is in the world. */
+    PLATREVAMP_EV_SYNC
 } platrevamp_event_kind;
 
 typedef struct {
@@ -393,6 +460,89 @@ typedef struct {
         char sender[MMO_CHAR_NAME_MAX + 1];
         char text[MMO_CHAT_TEXT_MAX + 1];
     } chat;                           /* valid for PLATREVAMP_EV_CHAT */
+    struct {
+        int open;                     /* 1 if a box with a text id is up */
+        int close;                    /* 1 if this packet was the close */
+        int in_dialog;                /* 1 while the script lock is held */
+        int action_type;              /* wire actionType byte */
+        s32 text_id;                  /* wire text id, 0 on close */
+        int resolved;                 /* 1 if bank/entry mapped */
+        u16 bank;
+        u16 entry;
+        int choice_count;             /* 0 unless this is a 0x23 menu */
+    } dialog;                         /* valid for PLATREVAMP_EV_DIALOG */
+    struct {
+        s64 entity_id;
+        int flag;
+        int count;
+        int is_self;                  /* 1 if this is the local avatar */
+        int slot;                     /* entity-table slot, or -1 */
+        int mapped;                   /* actions this client will play */
+    } script_move;                    /* valid for PLATREVAMP_EV_SCRIPT_MOVE */
+    struct {
+        int replace;                  /* 1 if this was the 0xD3 bulk */
+        int count;                    /* entries now held */
+        s8  id;                       /* the upserted id; 0 on a bulk */
+        s32 value;
+        s16 tally;                    /* the wire count field */
+    } objective;                      /* valid for PLATREVAMP_EV_OBJECTIVE */
+    struct {
+        int replace;                  /* 1 if this was a mode-0 0x63 */
+        int count;                    /* entries now held */
+        int online;                   /* how many of them are online */
+        s64 player;                   /* the row this packet named; 0 on a replace */
+        int added;                    /* 1 if 0x64 inserted a new name */
+        int removed;                  /* 1 if 0x65 dropped a name */
+        char name[MMO_CHAR_NAME_MAX + 1];
+    } friends;                        /* valid for PLATREVAMP_EV_FRIENDS */
+    struct {
+        int in_guild;                 /* 1 if 0x80 said we are in one */
+        int member_count;
+        int online;                   /* how many members are online */
+        s64 guild_id;
+        int added;                    /* 1 if 0x83 inserted a name */
+        int removed;                  /* 1 if 0x85 dropped a name */
+        char name[MMO_GUILD_NAME_MAX + 1];
+        char tag[MMO_GUILD_TAG_MAX + 1];
+        char member[MMO_CHAR_NAME_MAX + 1];
+    } guild;                          /* valid for PLATREVAMP_EV_GUILD */
+    struct {
+        int sent;                     /* 1 if the held page is the sent box */
+        int count;                    /* entries the held page now has */
+        int inbox;                    /* 0x98 inbox count */
+        int outbox;                   /* 0x98 sent count */
+        int result;                   /* 0x96 sj1 byte; -1 if this was not one */
+        s64 mail_id;                  /* the opened letter, or 0 */
+        int is_detail;
+        char subject[MMO_MAIL_SUBJECT_MAX + 1];
+        char other[MMO_CHAR_NAME_MAX + 1];
+    } mail;                           /* valid for PLATREVAMP_EV_MAIL */
+    struct {
+        int present;                  /* 1 if 0xD0 said we are in one */
+        int count;
+        s64 leader;                   /* 0 when not in a link */
+        int added;                    /* 1 if 0xD1 inserted a name */
+        int removed;                  /* 1 if 0xD2 dropped a name */
+        char name[MMO_CHAR_NAME_MAX + 1];
+    } link;                           /* valid for PLATREVAMP_EV_LINK */
+    struct {
+        int opcode;                   /* the s2c that updated the store */
+        int scale;
+        int pages;                    /* HUD slots that have arrived */
+        int names;
+        int options;
+        int rows;
+        int confirm;                  /* 1 if a confirm is showing */
+        int prompt;                   /* 1 if a 0xD6 is still open */
+    } ui;                             /* valid for PLATREVAMP_EV_UI */
+    struct {
+        int opcode;
+        int digest;                   /* 1 if a 0xA6 / 0xA7 is held */
+        int transfer_done;
+        int stream_done;
+        int image_done;
+        int plain_len;                /* opened 0xAB+0xAC bytes */
+    } sync;                           /* valid for PLATREVAMP_EV_SYNC */
 } platrevamp_event;
 
 /* The server's authoritative overworld state, consumed from the select/resync
@@ -581,7 +731,8 @@ typedef struct {
  * that flag, and on a 0x42, each stack is merged by its object id. Quantity
  * 0 removes the stack. The engine pocket sizes sum to 476, so a snapshot
  * above that is truncated with the on-wire count kept in `total`. Item ids
- * cross the 4.1 map; an unmapped one is counted, never guessed. */
+ * cross the 4.1 map; an unmapped one is counted, never guessed, and the
+ * engine bag refuses it out loud rather than seating another item's icon. */
 #define PLATREVAMP_BAG_MAX 476
 
 typedef struct {
@@ -632,6 +783,271 @@ typedef struct {
     platrevamp_shop_item item[PLATREVAMP_SHOP_MAX];
 } platrevamp_shop;
 
+/* --- a server-driven dialog box ---------------------------------------- *
+ *
+ * The string belongs to the client: the server sends a text id, this
+ * holds the resolved bank/entry the engine message loader takes. A
+ * close (actionType 0x64) clears `open`. An id this engine has no
+ * string for is counted, never guessed into another bank. */
+typedef struct {
+    int valid;                /* 1 once a 0x21 has been received */
+    int open;                 /* 1 while a box with a text id is up */
+    int close;                /* 1 if the last packet was the close */
+    s8  flags;
+    s8  action_type;
+    s32 text_id;
+    s64 entity_id;
+    s32 context_value;
+    int arg_count;
+    int resolved;             /* 1 if bank/entry mapped */
+    u16 bank;
+    u16 entry;
+    int locked;               /* 1 while s2c 0x0E said the lock is held */
+    int awaiting;             /* 1 while a box still owes a 0x21 reply */
+    int malformed;            /* 0x21 bodies the client could not read */
+    const char *why;          /* static reason when resolve failed */
+    int choice_count;         /* 0 unless action_type is a 0x23 menu */
+    s16 choices[MMO_DIALOG_MENU_MAX];
+} platrevamp_dialog;
+
+/* --- a server-driven movement sequence --------------------------------- *
+ *
+ * s2c 0x0D names an entity and a list of action bytes. The bytes stay
+ * as they arrived; `mapped` is how many this client will play. Entity
+ * -1 and the session's own id are the local avatar. */
+typedef struct {
+    int valid;                /* 1 once a 0x0D has been received */
+    s64 entity_id;
+    u8  flag;
+    u8  count;
+    u8  actions[MMO_SCRIPT_MOVE_MAX];
+    int is_self;
+    int slot;                 /* entity-table slot, or -1 */
+    int mapped;
+    int unknown;              /* count of bytes with no action */
+    int malformed;            /* 0x0D bodies the client could not read */
+} platrevamp_script_move;
+
+/* --- the server-owned objective store ---------------------------------- *
+ *
+ * Retail's instance-window is driven by s2c 0xD3 / 0xD4. The
+ * definition table (name, type, string id) is not on the wire; the
+ * server only sends id / value / count.
+ * This holds those triples. A bulk replaces the list; a single upserts
+ * by id. Nothing here is written back. */
+#define PLATREVAMP_OBJECTIVE_MAX MMO_OBJECTIVE_MAX
+
+typedef struct {
+    s8  id;
+    s32 value;
+    s16 count;
+} platrevamp_objective;
+
+typedef struct {
+    int valid;                /* 1 once a 0xD3 or 0xD4 has been received */
+    int count;                /* entries held */
+    int dropped;              /* entries past PLATREVAMP_OBJECTIVE_MAX */
+    int malformed;            /* bodies the client could not read */
+    platrevamp_objective entry[PLATREVAMP_OBJECTIVE_MAX];
+} platrevamp_objectives;
+
+/* --- the server-owned friends list ------------------------------------- *
+ *
+ * Retail's contacts map is driven by s2c 0x63 (replace when mode is
+ * 0, else upsert), 0x64 (one insert), 0x65 (one delete) and 0x66
+ * (the online bit). Names and ids are verbatim. The four sprite
+ * shorts stay packed; nothing here draws them. Add and remove go
+ * up as a name (c2s 0x62 / 0x63); the list the server sends back
+ * is what this then holds. */
+#define PLATREVAMP_FRIEND_MAX MMO_FRIEND_MAX
+
+typedef struct {
+    s64 player;
+    s32 unknown;
+    int online;
+    char name[MMO_CHAR_NAME_MAX + 1];
+    u8  unk0;
+    s32 last_seen;
+    u8  kind;
+    u8  packed_slots;
+    s16 sprite[MMO_FRIEND_SPRITE_COUNT];
+} platrevamp_friend;
+
+typedef struct {
+    int valid;                /* 1 once a 0x63/0x64/0x65/0x66 has arrived */
+    int count;                /* entries held */
+    int dropped;              /* entries past PLATREVAMP_FRIEND_MAX */
+    int malformed;            /* bodies the client could not read */
+    platrevamp_friend entry[PLATREVAMP_FRIEND_MAX];
+} platrevamp_friends;
+
+/* --- the server-owned guild -------------------------------------------- *
+ *
+ * Retail's team is driven by s2c 0x80 (membership + gs() profile),
+ * 0x81 (gs() again), 0x88 (replace/upsert the roster), 0x83 (one
+ * insert), 0x84 (rank), 0x85 (drop), 0x86 (online bit) and 0x89
+ * (the activity log). Create / leave / invite / kick / rank / motd
+ * go up as the matching c2s; the packets the server sends back are
+ * what this then holds. Nothing here draws a window. */
+#define PLATREVAMP_GUILD_MEMBER_MAX MMO_GUILD_MEMBER_MAX
+#define PLATREVAMP_GUILD_LOG_MAX    MMO_GUILD_LOG_MAX
+
+typedef struct {
+    u8  rank;
+    s64 entity_id;
+    s32 joined_at;
+    int online;
+    char name[MMO_CHAR_NAME_MAX + 1];
+    u8  unk0;
+    s32 last_seen;
+    u8  kind;
+    u8  packed_slots;
+    s16 sprite[MMO_FRIEND_SPRITE_COUNT];
+} platrevamp_guild_member;
+
+typedef struct {
+    int valid;                /* 1 once a guild packet has arrived */
+    int in_guild;
+    mmo_guild_profile profile;
+    int member_count;
+    int dropped;
+    int malformed;
+    platrevamp_guild_member member[PLATREVAMP_GUILD_MEMBER_MAX];
+    int log_valid;
+    s16 log_total;
+    int log_count;
+    mmo_guild_log_entry log[PLATREVAMP_GUILD_LOG_MAX];
+} platrevamp_guild;
+
+/* --- the server-owned mailbox ------------------------------------------ *
+ *
+ * Retail's letters are driven by s2c 0x97 (one page of the inbox or
+ * the sent box), 0x98 (the three counts), 0x96 (the compose result)
+ * and 0x99 (one opened letter). Compose / page / open / delete go
+ * up as c2s 0x95 / 0x99 / 0x96 / 0x97; the packets the server sends
+ * back are what this then holds. Nothing here draws a window. */
+#define PLATREVAMP_MAIL_MAX MMO_MAIL_MAX
+
+typedef struct {
+    int valid;                /* 1 once a mail packet has arrived */
+    int inbox;                /* 0x98 inbox count */
+    int inbox_seen;
+    int sent;                 /* 0x98 sent count */
+    int listed_sent;          /* 1 if entry[] is the sent box */
+    s16 page;
+    int count;                /* entries the last 0x97 held */
+    int dropped;
+    int malformed;
+    int result;               /* last 0x96 code; -1 if none */
+    int have_detail;
+    mmo_mail detail;
+    mmo_mail entry[PLATREVAMP_MAIL_MAX];
+} platrevamp_mail;
+
+/* --- the server-owned link --------------------------------------------- *
+ *
+ * Retail's co-op group is the link window. s2c 0xD0 replaces it
+ * (present 0 clears), 0xD1 inserts one member, 0xD2 drops one, and
+ * 0xDA names the captain. Invite / kick / leave / assign-captain
+ * go up as c2s 0xD0 / 0xD1 / 0xD3 / 0xD4; the packets the server
+ * sends back are what this then holds. The fused window is the
+ * communication club's join list (`platrevamp_union_try_open`). */
+#define PLATREVAMP_LINK_MAX MMO_LINK_MAX
+
+typedef struct {
+    int valid;                /* 1 once a link packet has arrived */
+    int present;
+    s64 leader;
+    int count;
+    int dropped;
+    int malformed;
+    mmo_link_member member[PLATREVAMP_LINK_MAX];
+} platrevamp_link;
+
+/* --- the server-driven UI outside dialog -------------------------------- *
+ *
+ * Retail's HUD (`NA0`) and session controller hold these. The join
+ * sends two empty 0x59 pages (Ew1 0 and 1) and a 0xF1 scale; a
+ * later packet replaces the matching slot. The page blob is oM0's
+ * raw bytes. A confirm (0xD9) has no text — it names an entity
+ * and two timeouts. Nothing here is drawn: the constructors a
+ * later kit can parameterize are still the seated four. */
+#define PLATREVAMP_UI_NAME_MAX   MMO_UI_NAME_MAX
+#define PLATREVAMP_UI_OPTION_MAX MMO_UI_OPTION_MAX
+#define PLATREVAMP_UI_ROW_MAX    MMO_UI_ROW_MAX
+
+typedef struct {
+    int valid;                /* 1 once any of these packets arrived */
+    int last_op;              /* the opcode that last updated it */
+    int malformed;
+    int scale_valid;
+    s8  scale;
+    int menu_visible;
+    s8  menu_type;            /* last 0x58 type; 0 when hidden */
+    int page_valid[MMO_UI_MENU_TYPES];
+    int page_present[MMO_UI_MENU_TYPES];
+    int page_len[MMO_UI_MENU_TYPES];
+    u8  page[MMO_UI_MENU_TYPES][MMO_UI_PAGE_MAX];
+    int names_valid;
+    mmo_name_choices names;
+    int options_valid;
+    mmo_option_list options;
+    int list_valid;
+    mmo_list_window list;
+    int confirm_valid;
+    mmo_confirm_prompt confirm;
+    int prompt_open;
+    mmo_menu_prompt prompt;
+} platrevamp_ui;
+
+/* --- chunked data-sync -------------------------------------------------- *
+ *
+ * Retail reassembles three kinds of blob the server may push: a
+ * signed gzip transfer (0xAB begins, 0xAC appends, XOR then
+ * GZIPInputStream), a stream keyed by a long (0x77, last flag
+ * closes it) and an image (0xF6, control 2 cancels). 0xA6 / 0xA7
+ * carry a bloom-filter bitset; the reply is an empty count — this
+ * client holds no local overlay records. The ECDSA check and the
+ * native opener on a finished transfer are not run. */
+#define PLATREVAMP_SYNC_DIGEST_MAX MMO_SYNC_DIGEST_MAX
+#define PLATREVAMP_SYNC_SIG_MAX    MMO_SYNC_SIG_MAX
+#define PLATREVAMP_SYNC_PLAIN_MAX  MMO_SYNC_PLAIN_MAX
+#define PLATREVAMP_SYNC_STREAM_MAX MMO_SYNC_STREAM_MAX
+#define PLATREVAMP_SYNC_IMAGE_MAX  MMO_SYNC_IMAGE_MAX
+
+typedef struct {
+    int valid;
+    int last_op;
+    int malformed;
+    int digest_valid;
+    int digest_op;
+    u16 digest_bits;
+    u16 digest_len;
+    u8  digest[PLATREVAMP_SYNC_DIGEST_MAX];
+    int transfer_valid;
+    s64 transfer_id;
+    s32 transfer_size;
+    int transfer_sig_len;
+    u8  transfer_sig[PLATREVAMP_SYNC_SIG_MAX];
+    int transfer_got;
+    int transfer_done;
+    int transfer_open_ok;
+    int transfer_plain_len;
+    u8  transfer_plain[PLATREVAMP_SYNC_PLAIN_MAX];
+    int stream_valid;
+    s64 stream_id;
+    int stream_got;
+    int stream_done;
+    int stream_len;
+    u8  stream[PLATREVAMP_SYNC_STREAM_MAX];
+    int image_valid;
+    s8  image_ctrl;
+    s8  image_type;
+    int image_last;
+    int image_len;
+    u8  image[PLATREVAMP_SYNC_IMAGE_MAX];
+} platrevamp_sync;
+
 typedef struct platrevamp_client platrevamp_client;
 
 /* Allocate an idle client, or NULL on out-of-memory. */
@@ -674,7 +1090,8 @@ int platrevamp_client_attach_fd(platrevamp_client *c, int fd, const platrevamp_c
  * are the tile the player just LEFT (the field's x and z map axes; z is the
  * server's y, its north-south axis); `dir` is the engine facing DIR_* stepped
  * (NORTH=0, SOUTH=1, WEST=2, EAST=3); `running` is nonzero for a run. Frames a
- * MovementPacket and queues it. No-op returning -1 unless the session is IN_GAME;
+ * MovementPacket and queues it. No-op returning -1 unless the session is IN_GAME
+ * and no script lock is held (a locked send is dropped, not a tear-down);
  * returns 0 on success, or -1 (tearing the session down) if the send failed. */
 int platrevamp_client_send_move(platrevamp_client *c, int from_x, int from_z,
                              int dir, int running);
@@ -729,6 +1146,119 @@ const platrevamp_bag *platrevamp_client_bag(const platrevamp_client *c);
  * until the next start(). */
 const platrevamp_shop *platrevamp_client_shop(const platrevamp_client *c);
 
+/* The last dialog box (see platrevamp_dialog). Never NULL; `valid` is 0
+ * until the first 0x21 or 0x0E arrives. The pointer is owned by the
+ * client and stays live until the next start(). */
+const platrevamp_dialog *platrevamp_client_dialog(const platrevamp_client *c);
+
+/* The last scripted movement sequence (see platrevamp_script_move). Never
+ * NULL; `valid` is 0 until the first 0x0D arrives. The pointer is owned
+ * by the client and stays live until the next start(). */
+const platrevamp_script_move *platrevamp_client_script_move(const platrevamp_client *c);
+
+/* The server-owned objective store (see platrevamp_objectives). Never
+ * NULL; `valid` is 0 until the first 0xD3 or 0xD4 arrives. The pointer
+ * is owned by the client and stays live until the next start(). */
+const platrevamp_objectives *platrevamp_client_objectives(const platrevamp_client *c);
+
+/* The server-owned friends list (see platrevamp_friends). Never NULL;
+ * `valid` is 0 until the first 0x63/0x64/0x65/0x66 arrives. The
+ * pointer is owned by the client and stays live until the next
+ * start(). */
+const platrevamp_friends *platrevamp_client_friends(const platrevamp_client *c);
+
+/* Ask the server to add or remove a friend by the name the list
+ * shows. No-op returning -1 unless IN_GAME and `name` is non-empty;
+ * returns 0 on success, or -1 (tearing the session down) if the
+ * send failed. The store updates when the list comes back. */
+int platrevamp_client_add_friend(platrevamp_client *c, const char *name);
+int platrevamp_client_remove_friend(platrevamp_client *c, const char *name);
+
+/* The server-owned guild (see platrevamp_guild). Never NULL;
+ * `valid` is 0 until the first 0x80/0x81/0x83/0x84/0x85/0x86/0x88
+ * arrives. The pointer is owned by the client and stays live until
+ * the next start(). */
+const platrevamp_guild *platrevamp_client_guild(const platrevamp_client *c);
+
+/* Ask the server to found, leave, or disband a guild, invite or
+ * kick a member, assign a rank, or set the motd. Create/invite need
+ * a non-empty name. No-op returning -1 unless IN_GAME; returns 0 on
+ * success, or -1 (tearing the session down) if the send failed. The
+ * store updates when the server answers. */
+int platrevamp_client_guild_create(platrevamp_client *c, const char *name,
+                                const char *tag);
+int platrevamp_client_guild_invite(platrevamp_client *c, const char *name);
+int platrevamp_client_guild_leave(platrevamp_client *c);
+int platrevamp_client_guild_disband(platrevamp_client *c);
+int platrevamp_client_guild_kick(platrevamp_client *c, s64 member);
+int platrevamp_client_guild_rank(platrevamp_client *c, s64 member, u8 rank);
+int platrevamp_client_guild_motd(platrevamp_client *c, const char *text);
+int platrevamp_client_guild_log(platrevamp_client *c, s16 page);
+
+/* The server-owned mailbox (see platrevamp_mail). Never NULL;
+ * `valid` is 0 until the first 0x96/0x97/0x98/0x99 arrives. The
+ * pointer is owned by the client and stays live until the next
+ * start(). */
+const platrevamp_mail *platrevamp_client_mail(const platrevamp_client *c);
+
+/* Ask the server to send a letter, fetch a page, open one, or
+ * delete one. Compose needs a recipient, a subject and a body.
+ * No-op returning -1 unless IN_GAME; returns 0 on success, or -1
+ * (tearing the session down) if the send failed. The store updates
+ * when the server answers. */
+int platrevamp_client_mail_send(platrevamp_client *c, const char *recipient,
+                             const char *subject, const char *body);
+int platrevamp_client_mail_page(platrevamp_client *c, s16 page, int sent);
+int platrevamp_client_mail_read(platrevamp_client *c, s64 mail_id);
+int platrevamp_client_mail_delete(platrevamp_client *c, s64 mail_id, s16 page);
+
+/* The server-owned link (see platrevamp_link). Never NULL; `valid` is
+ * 0 until the first 0xD0/0xD1/0xD2/0xDA arrives. The pointer is
+ * owned by the client and stays live until the next start(). */
+const platrevamp_link *platrevamp_client_link(const platrevamp_client *c);
+
+/* Invite a name, leave, kick an id, or hand the captain to an id.
+ * No-op returning -1 unless IN_GAME; returns 0 on success, or -1
+ * (tearing the session down) if the send failed. The store updates
+ * when the server answers. */
+int platrevamp_client_link_invite(platrevamp_client *c, const char *name);
+int platrevamp_client_link_leave(platrevamp_client *c);
+int platrevamp_client_link_kick(platrevamp_client *c, s64 member);
+int platrevamp_client_link_captain(platrevamp_client *c, s64 member);
+
+/* The last server-driven UI outside dialog (see platrevamp_ui). Never
+ * NULL; `valid` is 0 until the first 0x58/0x59/0x5A/0x5B/0x5C/
+ * 0xD6/0xD8/0xD9/0xF1 arrives. The pointer is owned by the client
+ * and stays live until the next start(). */
+const platrevamp_ui *platrevamp_client_ui(const platrevamp_client *c);
+
+/* The last digest / transfer / stream / image (see platrevamp_sync).
+ * Never NULL for a live client; valid is 0 until one of those
+ * packets has arrived. */
+const platrevamp_sync *platrevamp_client_sync(const platrevamp_client *c);
+
+/* 1 while a script lock or an unanswered box is held. A step or face
+ * sent in that window is dropped: the server would reset it, and the
+ * leak is the thing this exists to stop. */
+int platrevamp_client_in_dialog(const platrevamp_client *c);
+
+/* Advance or answer the open box. `response` is 0 for a message
+ * advance, 1 for yes and 0 for no, and a 1-based index for a menu
+ * (cancel is count+1). Echoes the last box's flags byte. No-op
+ * returning -1 unless IN_GAME and a box is waiting; returns 0 on
+ * success, or -1 (tearing the session down) if the send failed. */
+int platrevamp_client_reply_dialog(platrevamp_client *c, u8 response);
+
+/* Press A on the tile the player faces. The body is empty: the server
+ * uses the last reported position and facing. No-op returning -1 unless
+ * IN_GAME. */
+int platrevamp_client_interact_tile(platrevamp_client *c);
+
+/* Press A on a server entity. `token` is 0 when this client has no
+ * retail hash for that entity. No-op returning -1 unless IN_GAME. */
+int platrevamp_client_interact_entity(platrevamp_client *c, s64 entity_id,
+                                   s64 token);
+
 /* Ask the open clerk for `quantity` of wire item `item_id`. The server
  * decides; the bag and cash it sends back are what the client then holds.
  * No-op returning -1 unless IN_GAME; returns 0 on success, or -1 (tearing
@@ -739,6 +1269,13 @@ int platrevamp_client_shop_buy(platrevamp_client *c, s16 item_id, s16 quantity);
  * bag packet gave that stack). Same return as buy. */
 int platrevamp_client_shop_sell(platrevamp_client *c, s64 item_entity_id,
                              s16 quantity);
+
+/* Use wire item `item_id` on monster `target_entity_id` (the id the party
+ * packet gave that member). The server applies the effect; the bag and
+ * party it sends back are what the client then holds. No-op returning -1
+ * unless IN_GAME. */
+int platrevamp_client_use_item(platrevamp_client *c, u16 item_id,
+                            s64 target_entity_id);
 
 /* The two containers a move can name. They are the wire's own container bytes. */
 #define PLATREVAMP_CONTAINER_PC    0
@@ -1038,6 +1575,10 @@ int platrevamp_client_picking(const platrevamp_client *c);
 /* Pick one row of the held list and continue the join. No-op returning
  * -1 unless picking, or on an index outside the held rows. */
 int platrevamp_client_pick_character(platrevamp_client *c, int index);
+
+/* Object-event graphics id for the seated character: a catalog body if
+ * the list row kept one, otherwise the gender trainer. */
+int platrevamp_client_body_gfx(const platrevamp_client *c);
 
 /* Submit a CreateCharacter from the creator screens. The server answers
  * with a fresh list; a count that does not move is a refusal and the

@@ -57,8 +57,15 @@ mean two things, so a file can and does carry both markers.
 | file | anchor | origin | what was taken, and from where |
 |---|---|---|---|
 | SURFACES.md | SURFACES.md | retail | the whole page: the screen names are the retail client's own theme files, the class ancestry is its jar's, and both opcode tables are dumped from its dispatch tables |
+| src/creator.c | mmo_creator_title | retail | character-select / create titles and the NEW CHARACTER row from 31914 strings 1049, 1050, 1053, 1055–1057 and 1060 |
+| mods/platrevamp/src/platrevamp_lobby.c | platrevamp_lobby_init | engine | main_menu.c Continue cards and focus-border cycle, menu.c ColoredArrow and SE_CONFIRM, SpriteSystem_NewManagedSpriteTrainer for the appearance portrait, gNamingScreenAppTemplate for the name |
+| mods/platrevamp/src/platrevamp_union.c | platrevamp_union_try_open | engine | communication_club.c join list at (1, 2) 20x10, trainer window at (23, 2) 8x4, FieldMessage choose-join; fed from the link store, not the radio scan |
 | BATTLE.md | BATTLE.md | engine | the 67 command names and numbers from `enum BattleCommand` (`include/constants/battle/battle_controller.h`) |
 | tests/battle_cmd_test.sh | battle_cmd_test.sh | engine | re-reads those names out of the engine header and the three s2c lists out of GameProtocol.kt |
+| SCRIPTS.md | SCRIPTS.md | engine | the 800 field and 204 frontier command names, and the 78/800 suite baseline, from `include/data/scripts/scrcmd.h`, `frscrcmd.h` and `pc/tests/script-coverage.txt` |
+| tests/script_cov_test.sh | script_cov_test.sh | engine | re-reads those names out of the engine dispatch headers and the committed baseline; the ScriptContext half is ours |
+| WIDGETS.md | WIDGETS.md | engine | the seated constructors and the field layouts from `include/field_message.h`, `include/menu.h`, `include/list_menu.h`, `include/render_window.h`, `src/field_message.c` and `src/scrcmd.c`; Gx0's theme name is the retail client's |
+| tests/widgets_test.sh | widgets_test.sh | engine | re-reads those constructors out of the engine headers and the seated calls out of `platrevamp_dialog.c` |
 | FIXTURES.md | FIXTURES.md | retail | the `retail` and `spec` rows quote field meanings read out of 31914's own readers; the classification scheme around them is ours |
 | include/login.h | MMO_CLIENT_REVISION | retail | 31914 is the retail client's own build revision, which our login request has to put on the wire for the server to accept it |
 | include/game.h | mmo_load_entity | retail | the LoadEntity (0x05) layout, transcribed from 31914's own reader rather than from our encoder — the gender byte, the two-bit heading with its 0x08 flag, the SkinSet mask's top-bit override and the bare-string 0x10 tail |
@@ -77,10 +84,99 @@ mean two things, so a file can and does carry both markers.
 | include/game.h | mmo_incubators | retail | the breeding and incubator field meanings, and the two constants (8 slots, 500 uses) that come from the retail client's own item and screen text |
 | include/game.h | mmo_local_character_delta | retail | the 0x0C walk, transcribed from 31914's `f/cd1.qP1` — S16LE mask, bit 0x1 the cash S32LE written to HT, bit 0x40's kind the PU0.kP byte |
 | include/game.h | mmo_shop_catalog | retail | the 0x23 walk, transcribed from 31914's `f/s21.qP1` — S8 kind (-1 closes), flags, currency kind, the groups those flags name, then item/stock/price |
+| include/game.h | mmo_dialog_action | retail | the 0x21 walk, transcribed from 31914's `f/iq1.qP1` — S8 flags, S8 actionType, S32LE textId, S64LE entityId, S32LE context, then a U8-prefixed arg list; type 0x23's tail is iq1 case 15 (U8 count then S16LE species) |
 | src/game.c | mmo_game_read_local_character_delta | retail | the same walk, including the signed-byte status-list length that `new QB[get()]` throws on when negative |
 | src/game.c | mmo_game_read_shop_catalog | retail | the same 0x23 walk, including kind 3's extra pair lists |
+| src/game.c | mmo_game_read_dialog_action | retail | the same 0x21 walk, including the four named arg tags, a refuse on any other, and type 0x23's U8-then-S16LE species tail |
+| src/game.c | mmo_game_write_dialog_reply | retail | c2s 0x21, written the way 31914's `f/vG1.d02` writes it — flags, then a response byte |
+| src/game.c | mmo_game_write_entity_interact | retail | c2s 0x22, written the way 31914's `f/com7.d02` writes it — S64LE entity id, then S64LE token |
+| src/game.c | mmo_game_read_dialog_state | retail | s2c 0x0E, walked from 31914's `f/j1.qP1` — one U8, 1 locks, 0 releases |
+| include/game.h | mmo_script_move | retail | the 0x0D walk, transcribed from 31914's `f/Qr0.qP1` — S64LE entityId, U8 flag, U8 count, then that many action bytes |
+| src/game.c | mmo_game_read_script_move | retail | the same 0x0D walk, including the refuse when the leftover is not exactly the count |
+| include/game.h | mmo_objective | retail | the 0xD4 walk, transcribed from 31914's `f/Q60.qP1` — S8 id, S32LE value, S16LE count; 0xD3 is `f/uV1.qP1`'s U8 then that many triples |
+| src/game.c | mmo_game_read_objective | retail | the same 0xD4 walk, including the refuse on a leftover byte |
+| src/game.c | mmo_game_read_objective_bulk | retail | the same 0xD3 walk, including the refuse when the leftover is not exactly the count |
+| include/game.h | mmo_friend | retail | the 0x63 walk, transcribed from 31914's `f/OE0.qP1` — U8 mode, U8 count, then lPt6 rows (S64LE player, S32LE unknown, U8 online, then `QL1`'s Prn); 0x64 is one row (`f/hk.qP1`), 0x65 the id (`f/oo1.qP1`), 0x66 the id and online byte (`f/As.qP1`) |
+| src/game.c | read_ql1 | retail | one `f/tK0.QL1` Prn, shared by the friend row, the guild member row and the link member |
+| src/game.c | read_friend_row | retail | one lPt6 plus `f/tK0.QL1`, shared by the 0x63 list and the 0x64 insert |
+| src/game.c | mmo_game_read_friend | retail | the same 0x64 walk, including the refuse on a leftover byte |
+| src/game.c | mmo_game_read_friend_list | retail | the same 0x63 walk, including the refuse when the leftover is not exactly the count |
+| src/game.c | mmo_game_read_friend_delete | retail | the same 0x65 walk |
+| src/game.c | mmo_game_read_friend_online | retail | the same 0x66 walk |
+| src/game.c | mmo_game_write_friend_name | retail | c2s 0x62 / 0x63, written the way 31914's `f/Wp0.d02` and `f/yR.d02` write them |
+| include/game.h | mmo_guild_profile | retail | the 0x80 walk, transcribed from 31914's `f/dn0.qP1` — U8 in-guild, then `f/tK0.gs()` (S64LE id, utf16 name, utf16 tag, S32LE founded, utf16 message, S32LE unknown, five S16LE masks, S32LE expiry, U8 then utf16 rank names); 0x81 is gs() alone (`f/Vb.qP1`) |
+| src/game.c | read_guild_profile | retail | one `f/tK0.gs()`, shared by 0x80 and 0x81 |
+| src/game.c | mmo_game_read_guild_profile | retail | the same 0x81 walk, including the refuse on a leftover byte |
+| src/game.c | mmo_game_read_guild_membership | retail | the same 0x80 walk, including the refuse on a leftover byte |
+| src/game.c | read_guild_member | retail | one `f/KM` as `f/uI0` / `f/Od0` read it — U8 rank, S64LE id, S32LE joined-at, QL1, U8 online |
+| src/game.c | mmo_game_read_guild_member | retail | the same 0x83 walk, including the refuse on a leftover byte |
+| src/game.c | mmo_game_read_guild_members | retail | the same 0x88 walk, including the refuse when the leftover is not exactly the count |
+| src/game.c | mmo_game_read_guild_rank_change | retail | the same 0x84 walk (`f/Mw.qP1`) — a discarded id, the member id, the rank |
+| src/game.c | mmo_game_read_guild_member_drop | retail | the same 0x85 walk (`f/ok.qP1`) — a discarded id then the member id |
+| src/game.c | mmo_game_read_guild_presence | retail | the same 0x86 walk (`f/Qs0.qP1`) |
+| src/game.c | mmo_game_read_guild_log | retail | the same 0x89 walk (`f/EB1.qP1`) |
+| include/game.h | mmo_mail | retail | the 0x97 walk, transcribed from 31914's `f/ih.qP1` — S16LE page, U8 sent, S16LE count, then `f/tK0.bw(sent, false)` rows (three S64LE ids, U8 staff, the other party's utf16 name, S32LE time, utf16 subject, U8 unread, U8 attachments); 0x99 is `f/Ts0.qP1` (present, sent, `bw(sent, true)`), 0x98 is `f/ia0.qP1`, 0x96 is `f/oP1.qP1` |
+| src/game.c | read_mail_row | retail | one `f/tK0.bw` row, shared by the 0x97 list and the 0x99 detail; a non-zero attachment count is refused |
+| src/game.c | mmo_game_read_mail | retail | the same row walk, including the refuse on a leftover byte |
+| src/game.c | mmo_game_read_mail_page | retail | the same 0x97 walk, including the refuse when the leftover is not exactly the count |
+| src/game.c | mmo_game_read_mail_detail | retail | the same 0x99 walk |
+| src/game.c | mmo_game_read_mail_counts | retail | the same 0x98 walk |
+| src/game.c | mmo_game_read_mail_result | retail | the same 0x96 walk |
+| src/game.c | mmo_game_write_mail_compose | retail | c2s 0x95, written the way 31914's `f/Ap1.d02` writes a letter with no attachments |
+| src/game.c | mmo_game_write_mail_page_req | retail | c2s 0x99, written the way 31914's `f/iR.d02` writes it |
+| src/game.c | mmo_game_write_mail_detail_req | retail | c2s 0x96, written the way 31914's `f/f4.d02` writes it |
+| src/game.c | mmo_game_write_mail_delete | retail | c2s 0x97, written the way 31914's `f/Tm0.d02` writes it |
+| include/game.h | mmo_link_member | retail | the 0xD0 walk, transcribed from 31914's `f/r9.qP1` — U8 present, then S64LE leader, U8 count, then `f/Gc` rows (S64LE id, `QL1`, `Nr1`); 0xD1 is one Gc (`f/dx1.qP1`), 0xD2 two ids (`f/LX0.qP1`), 0xDA the leader (`f/xG.qP1`) |
+| src/game.c | read_nr1 | retail | one `f/tK0.Nr1` — U8 count, and when set a type byte then that many m80; the frames are consumed and discarded |
+| src/game.c | read_link_member | retail | one `f/Gc` as `f/r9` / `f/dx1` read it — S64LE id, QL1, Nr1 |
+| src/game.c | mmo_game_read_link_member | retail | the same 0xD1 walk, including the refuse on a leftover byte |
+| src/game.c | mmo_game_read_link_snapshot | retail | the same 0xD0 walk, including the refuse when the leftover is not exactly the count |
+| src/game.c | mmo_game_read_link_remove | retail | the same 0xD2 walk |
+| src/game.c | mmo_game_read_link_leader | retail | the same 0xDA walk |
+| include/game.h | mmo_menu_visibility | retail | the 0x58 walk, transcribed from 31914's `f/AB1.qP1` — U8 shown, then Ew1 when set; only 0 and 1 exist |
+| include/game.h | mmo_menu_page | retail | the 0x59 walk, transcribed from 31914's `f/mA0.qP1` — Ew1, U8 present, then a discarded jK1 + Ew1 + byte and a U16LE blob (`f/oM0`) |
+| include/game.h | mmo_name_choices | retail | the 0x5A walk, transcribed from 31914's `f/lk1.qP1` — S8 kind, U8 flag, U8 count, then jK1 + utf16 |
+| include/game.h | mmo_option_list | retail | the 0x5B walk, transcribed from 31914's `f/Nt0.qP1` — S8 kind, U8 count, then a discarded jK1 + byte and type/sub/five shorts |
+| include/game.h | mmo_list_window | retail | the 0x5C walk, transcribed from 31914's `f/B5.qP1` — S32LE id, two U8 page flags, three header bytes, U16LE count, then `f/td` rows |
+| include/game.h | mmo_confirm_prompt | retail | the 0xD9 walk, transcribed from 31914's `f/a61.qP1` — U8 visible, then jK1 and two U16LE second counts |
+| include/game.h | mmo_menu_prompt | retail | the 0xD6 walk, transcribed from 31914's `f/UU.qP1` — S8 kind, then the tableswitch tail (1–2 a Yr, 3–5 a Yr and a short, 6 a relation list) |
+| src/game.c | mmo_game_read_menu_visibility | retail | the same 0x58 walk, including the refuse on an Ew1 that is not 0 or 1 |
+| src/game.c | mmo_game_read_menu_page | retail | the same 0x59 walk, including the refuse on an unknown Ew1 |
+| src/game.c | mmo_game_read_name_choices | retail | the same 0x5A walk, including the refuse on a leftover byte |
+| src/game.c | mmo_game_read_option_list | retail | the same 0x5B walk, including the refuse when the leftover is not exactly the count |
+| src/game.c | mmo_game_read_list_window | retail | the same 0x5C walk, including the refuse when the leftover is not exactly the count |
+| src/game.c | mmo_game_read_confirm_prompt | retail | the same 0xD9 walk |
+| src/game.c | mmo_game_read_menu_prompt_open | retail | the same 0xD6 walk, including kind 6's relation list |
+| src/game.c | mmo_game_read_menu_prompt_close | retail | the same 0xD8 walk (`f/CoM8.qP1`) — one Yr byte |
+| src/game.c | mmo_game_read_view_scale | retail | the same 0xF1 walk (`f/SI0.qP1`) — one scale byte |
+| include/game.h | mmo_digest | retail | the 0xA6 / 0xA7 walk, transcribed from 31914's `f/pg.qP1` and `f/el1.qP1` — U16LE bit count, then a U16LE-prefixed bitset |
+| include/game.h | mmo_transfer_begin | retail | the 0xAB walk, transcribed from 31914's `f/gX0.qP1` — S64LE id, S32LE size, U16LE-prefixed signature (`JV.hy1`) |
+| include/game.h | mmo_transfer_append | retail | the 0xAC walk, transcribed from 31914's `f/vG.qP1` — one U16LE-prefixed chunk |
+| include/game.h | mmo_stream_chunk | retail | the 0x77 walk, transcribed from 31914's `f/cM1.qP1` — jK1 (getLong), U8 last, U16LE-prefixed bytes |
+| include/game.h | mmo_image_chunk | retail | the 0xF6 walk, transcribed from 31914's `f/nU0.qP1` — S8 control; when it is not 2, type, U8 index, U8 last, U16LE-prefixed bytes |
+| src/game.c | mmo_game_read_digest | retail | the same 0xA6 / 0xA7 walk, including the refuse on a leftover byte |
+| src/game.c | mmo_game_read_transfer_begin | retail | the same 0xAB walk |
+| src/game.c | mmo_game_read_transfer_append | retail | the same 0xAC walk |
+| src/game.c | mmo_game_read_stream_chunk | retail | the same 0x77 walk |
+| src/game.c | mmo_game_read_image_chunk | retail | the same 0xF6 walk |
+| src/game.c | mmo_game_sync_xor | retail | 31914's `f/JV.tn1` — `{81, -109, 63, -32, 82, 99, 116, -50}` |
+| src/game.c | mmo_game_write_digest_empty | retail | c2s 0xA6 / 0xA7 with count 0, written the way 31914's `f/pu.d02` / `f/Kx0.d02` write an empty batch |
+| src/game.c | mmo_game_write_link_invite | retail | c2s 0xD0, written the way 31914's `f/cOm8.d02` writes it |
+| src/game.c | mmo_game_write_link_id | retail | c2s 0xD1 / 0xD4, written the way 31914's `f/TP.d02` and `f/KG1.d02` write them |
+| src/game.c | mmo_game_write_guild_create | retail | c2s 0x80, written the way 31914's `f/hp1.d02` writes it |
+| src/game.c | mmo_game_write_guild_invite | retail | c2s 0x83, written the way 31914's `f/q1.d02` writes it |
+| src/game.c | mmo_game_write_guild_leave | retail | c2s 0x82, empty the way 31914's `f/lM1.d02` writes it |
+| src/game.c | mmo_game_write_guild_disband | retail | c2s 0x87, written the way 31914's `f/pg0.d02` writes it |
+| src/game.c | mmo_game_write_guild_kick | retail | c2s 0x85, written the way 31914's `f/T40.d02` writes it |
+| src/game.c | mmo_game_write_guild_rank | retail | c2s 0x84, written the way 31914's `f/QI0.d02` writes it |
+| src/game.c | mmo_game_write_guild_motd | retail | c2s 0x81, written the way 31914's `f/xb.d02` writes it |
+| src/game.c | mmo_game_write_guild_rank_label | retail | c2s 0x88, written the way 31914's `f/IS.d02` writes it |
+| src/game.c | mmo_game_write_guild_perms | retail | c2s 0x86, written the way 31914's `f/uJ.d02` writes it |
+| src/game.c | mmo_game_write_guild_log_req | retail | c2s 0x89, written the way 31914's `f/NO0.d02` writes it |
+| src/game.c | mmo_game_script_action | retail | 31914's `f/l31` vo0 for m20=false, with the north/south swap the rest of the wire already uses |
 | src/game.c | mmo_game_write_shop_buy | retail | c2s 0x23, written the way 31914's `f/Z02.d02` writes it |
 | src/game.c | mmo_game_write_shop_sell | retail | c2s 0x24, written the way 31914's `f/ok0.d02` writes it |
+| src/game.c | mmo_game_write_item_use | retail | c2s 0x26, written as the captured Potion-on-starter body: U16LE item, S64LE target, S32LE trailer |
 | src/game.c | read_skin_set | retail | the SkinSet walk — slot mask, compressed word, and the extra byte the top-bit flag adds per slot — transcribed from 31914's reader |
 | src/game.c | read_monster | retail | the monster-record walk, field for field at each field's own width, transcribed from 31914's reader so the walk ends exactly where the client's ends |
 | tests/game_test.c | game_tests_run | retail | the `spec` fixture bodies are laid out to 31914's own readers, and the comments name its classes and methods directly (`f/QX.qP1` and four more) |
@@ -100,6 +196,7 @@ mean two things, so a file can and does carry both markers.
 | launcher/feed.c | mmo_feed_parse_update | retail | the update feed's document shape and every rule that accepts or drops an entry, transcribed from the retail updater's `FeedManager.parseUpdateFiles` and `Util.sanitize` |
 | launcher/feed.c | mmo_feed_should_download | retail | the order a file is decided to be in scope in — the `only_if_not_exists` short circuit, the present-file case that ignores platform, and the absent-file filter — from that updater's `UpdateFile.shouldDownload` |
 | launcher/feed.h | mmo_feed_file | retail | the feed's own attribute set and the four document names, which are the retail updater's |
+| launcher/launch_gui.c | launch_gui_logingui | retail | the login-window widget tree (username / password side by side, Remember Me, LOGIN, Settings, Exit) and strings 1000–1002, 1008–1009, 1025, read out of 31914 rF0, strings_en.xml and main-widgets.xml logingui. The picture and wordmark are original |
 | tests/feed_test.c | feed_tests_run | retail | the two feeds and both detached signatures are the operator's own bytes; see FIXTURES.md |
 | tests/surfaces_test.sh | surfaces_test.sh | retail | the four one-sided opcode lists it re-reads out of `SURFACES.md` are the retail client's dispatch tables |
 | DIVERGENCE.md | DIVERGENCE.md | retail | the region-to-ROM-to-provider mapping, the five ROM config keys, the ROM labels out of its own string table and every literal the rows are evidenced with, read out of the 31914 client's own classes |

@@ -8,8 +8,9 @@
  * to be said. That means drawing text before any asset has been loaded, which
  * means the letters live here, in the program.
  *
- * Five by seven, uppercase, no dependencies: this draws into a plain RGB buffer,
- * so it needs neither SDL nor a font file and is checkable without a screen.
+ * Five by seven, mixed case, no dependencies: this draws into a plain RGB
+ * buffer, so it needs neither SDL nor a font file and is checkable without
+ * a screen.
  */
 
 #ifndef PLATREVAMP_VIEW_FONT_H
@@ -30,9 +31,9 @@ int platrevamp_font_width(const char *text, int scale);
 
 /*
  * Draw `text` into an RGB buffer of `w` x `h` words at (x, y), scaled by
- * `scale` and in `colour` (0x00RRGGBB). Lowercase is drawn as uppercase and an
- * unknown character as a filled box, so a message is never silently blank.
- * Clipped, so a caller may pass coordinates the buffer does not hold.
+ * `scale` and in `colour` (0x00RRGGBB). An unknown character is a filled
+ * box, so a message is never silently blank. Clipped, so a caller may pass
+ * coordinates the buffer does not hold.
  */
 void platrevamp_font_draw(uint32_t *px, int w, int h, int x, int y,
                        const char *text, int scale, uint32_t colour);

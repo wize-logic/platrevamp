@@ -87,7 +87,7 @@ so those rows are the packets that update state **without** a screen behind them
 | shop | `VA1` `rP1` | -- | 70 7D F4 |
 | shop (notification) | `eu1` | 6B | D6 |
 | social | `OA0` `rQ0` | 17 8A 95 | 27 64 65 68 69 96 97 99 9A |
-| social (mail) | `kW0` | 99 | 97 |
+| social (mail) | `kW0` | 96 97 99 | 97 |
 | staff | `EU1` `cV1` `gF` | 3F A2 | -- |
 | trade | `Dt0` | 50 52 | 52 |
 | tt | `Tw0` | C1 | AE |

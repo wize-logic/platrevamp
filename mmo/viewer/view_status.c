@@ -116,11 +116,16 @@ int view_status_banner(const struct view_status *st, unsigned ms_since_change,
      * A session that is over stays on screen: it is the one thing the player
      * has to be told and there is nothing else happening. A session that
      * ARRIVED somewhere good says so and then gets out of the way — a banner
-     * standing across a game being played is worse than no banner. Everything
-     * in between is still in flight, so it stays up while it lasts.
+     * standing across a game being played is worse than no banner. JOINING
+     * is that arrival now: the character lobby sits there until a pick, so
+     * the word must not stay over the list. CONNECTING still stays up,
+     * because that one is still trying.
      */
     if (!platrevamp_status_over(st->state, st->flags) &&
-        (st->state == PLATREVAMP_ST_IN_GAME || st->state == PLATREVAMP_ST_AUTHED) &&
+        (st->state == PLATREVAMP_ST_IN_GAME ||
+         st->state == PLATREVAMP_ST_AUTHED ||
+         st->state == PLATREVAMP_ST_REQUESTING_GAME ||
+         st->state == PLATREVAMP_ST_JOINING_GAME) &&
         ms_since_change >= PLATREVAMP_VIEW_STATUS_SETTLED_MS)
         return 0;
 

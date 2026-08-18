@@ -84,7 +84,7 @@ static int usage(const char *argv0)
         "                    wild encounter (/testbattle), reporting the server-driven\n"
         "                    battle the client no longer rolls locally. Default is to\n"
         "                    run away; --action move sends the lead's first move (or\n"
-        "                    --move) after the prompt, --action item throws on open,\n"
+        "                    --move) after the prompt, --action item uses --item,\n"
         "                    --action switch waits for the prompt or a forced\n"
         "                    replacement (--slot). --slot with --action move names\n"
         "                    the replacement if the lead faints\n"
@@ -97,6 +97,59 @@ static int usage(const char *argv0)
         "                    join as a developer, open a mart (/shop), and report\n"
         "                    the shelf; with --buy or --sell, send that intent and\n"
         "                    report the bag and cash the server sends back\n"
+        "  dialog --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer, ask for a dialog box (/dialog),\n"
+        "                    reply, and report the lock the server released\n"
+        "  talk   --host H --port P --gameport G --user U --pass W\n"
+        "                    join, walk to the Twinleaf bedroom Wii, press A\n"
+        "                    (TileInteract), reply, and report the box\n"
+        "  yesno --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer, ask for a yes/no prompt\n"
+        "                    (/yesno), reply yes, and report the lock released\n"
+        "  menu  --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer, ask for a species menu\n"
+        "                    (/menu), pick the first row, and report the lock\n"
+        "  move  --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer, ask for a scripted facing\n"
+        "                    sequence (/move), and report the bytes that arrived\n"
+        "  quest --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer, ask for one objective\n"
+        "                    (/quest), and report the store the server sent\n"
+        "  ui    --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer, report the HUD pages the\n"
+        "                    join already sent, ask for a prompt (/ui), and\n"
+        "                    report the store the server sent\n"
+        "  sync  --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer, report whether join pushed\n"
+        "                    a digest or a transfer, ask for a known blob\n"
+        "                    (/sync), and report the store after reassembly\n"
+        "  friends --host H --port P --gameport G --user U --pass W \\\n"
+        "          [--add NAME | --remove NAME]\n"
+        "                    join and report the server-owned friends list;\n"
+        "                    with --add or --remove, send that name and report\n"
+        "                    the list the server sends back\n"
+        "  guild  --host H --port P --gameport G --user U --pass W \\\n"
+        "         [--create NAME TAG | --invite NAME | --leave | --disband |\n"
+        "          --motd TEXT | --rank ID N | --kick ID | --log]\n"
+        "                    join and report the server-owned guild; with an\n"
+        "                    action, send that packet and report what comes back\n"
+        "  mail   --host H --port P --gameport G --user U --pass W \\\n"
+        "         [--sent | --send NAME --subject TEXT --body TEXT |\n"
+        "          --read ID | --delete ID]\n"
+        "                    join and report the server-owned mailbox; with an\n"
+        "                    action, send that packet and report what comes back\n"
+        "  link   --host H --port P --gameport G --user U --pass W \\\n"
+        "         [--invite NAME | --leave | --kick ID | --captain ID]\n"
+        "                    join and report the server-owned link; with an\n"
+        "                    action, send that packet and report what comes back\n"
+        "  gift  --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer, ask for a Potion (/gift),\n"
+        "                    and report the bag the server sent back\n"
+        "  use   --host H --port P --gameport G --user U --pass W \\\n"
+        "        --item ID [--slot N]\n"
+        "                    join and use that bag item on a party member (slot 0\n"
+        "                    if left off); report the party and bag the server\n"
+        "                    sends back\n"
         "  storage --host H --port P --gameport G --user U --pass W \\\n"
         "          [--deposit PARTY_SLOT | --withdraw PC_SLOT]\n"
         "                    join and report the server-owned party and PC; with a\n"
@@ -238,6 +291,237 @@ static void print_bag(const platrevamp_bag *b)
     }
 }
 
+static void print_guild(const platrevamp_guild *g)
+{
+    int i;
+
+    if (!g || !g->valid) {
+        printf("guild: no snapshot received\n");
+        return;
+    }
+    if (!g->in_guild) {
+        printf("guild: none%s\n",
+               g->malformed ? " [a packet failed to decode]" : "");
+        return;
+    }
+    printf("guild: %s [%s] id %lld members %d%s%s%s\n",
+           g->profile.name[0] ? g->profile.name : "?",
+           g->profile.tag[0] ? g->profile.tag : "?",
+           (long long)g->profile.guild_id, g->member_count,
+           g->dropped ? " [entries dropped for want of room]" : "",
+           g->malformed ? " [a packet failed to decode]" : "",
+           g->profile.message[0] ? "" : "");
+    if (g->profile.message[0])
+        printf("  motd: %s\n", g->profile.message);
+    if (g->profile.rank_count > 0) {
+        printf("  ranks:");
+        for (i = 0; i < g->profile.rank_count; i++)
+            printf(" %d=%s", i,
+                   g->profile.rank_label[i][0] ? g->profile.rank_label[i] : "-");
+        printf("\n");
+    }
+    printf("  perms %d %d %d %d %d\n",
+           (int)g->profile.perm[0], (int)g->profile.perm[1],
+           (int)g->profile.perm[2], (int)g->profile.perm[3],
+           (int)g->profile.perm[4]);
+    for (i = 0; i < g->member_count; i++)
+        printf("  %s %s rank %d id %lld\n",
+               g->member[i].name[0] ? g->member[i].name : "?",
+               g->member[i].online ? "online" : "offline",
+               (int)g->member[i].rank,
+               (long long)g->member[i].entity_id);
+    if (g->log_valid) {
+        printf("  log: %d of %d\n", g->log_count, (int)g->log_total);
+        for (i = 0; i < g->log_count; i++)
+            printf("    type %d %s %s\n", (int)g->log[i].type,
+                   g->log[i].actor, g->log[i].target);
+    }
+}
+
+static void print_mail(const platrevamp_mail *m)
+{
+    int i;
+
+    if (!m || !m->valid) {
+        printf("mail: no snapshot received\n");
+        return;
+    }
+    printf("mail: inbox %d sent %d%s%s", m->inbox, m->sent,
+           m->dropped ? " [entries dropped for want of room]" : "",
+           m->malformed ? " [a packet failed to decode]" : "");
+    if (m->result >= 0)
+        printf(" result %d", m->result);
+    printf("\n");
+    if (m->have_detail) {
+        printf("  open id %lld %s \"%s\"\n    %s\n",
+               (long long)m->detail.mail_id,
+               m->detail.sender[0] ? m->detail.sender : m->detail.recipient,
+               m->detail.subject,
+               m->detail.body);
+    }
+    for (i = 0; i < m->count; i++) {
+        const mmo_mail *e = &m->entry[i];
+        printf("  %s id %lld %s \"%s\"%s\n",
+               m->listed_sent ? "sent" : "inbox",
+               (long long)e->mail_id,
+               m->listed_sent
+                   ? (e->recipient[0] ? e->recipient : "?")
+                   : (e->sender[0] ? e->sender : "?"),
+               e->subject,
+               !m->listed_sent && e->unread ? " unread" : "");
+    }
+}
+
+static void print_link(const platrevamp_link *l)
+{
+    int i;
+
+    if (!l || !l->valid || !l->present) {
+        printf("link: none%s\n",
+               l && l->malformed ? " [a packet failed to decode]" : "");
+        return;
+    }
+    printf("link: leader %lld members %d%s%s\n",
+           (long long)l->leader, l->count,
+           l->dropped ? " [entries dropped for want of room]" : "",
+           l->malformed ? " [a packet failed to decode]" : "");
+    for (i = 0; i < l->count; i++)
+        printf("  %s %s id %lld\n",
+               l->member[i].name[0] ? l->member[i].name : "?",
+               l->member[i].entity_id == l->leader ? "captain" : "member",
+               (long long)l->member[i].entity_id);
+}
+
+static void print_friends(const platrevamp_friends *f)
+{
+    int i;
+
+    if (!f || !f->valid) {
+        printf("friends: no snapshot received\n");
+        return;
+    }
+    printf("friends: %d%s%s\n", f->count,
+           f->dropped ? " [entries dropped for want of room]" : "",
+           f->malformed ? " [a packet failed to decode]" : "");
+    for (i = 0; i < f->count; i++)
+        printf("  %s %s id %lld%s\n",
+               f->entry[i].name[0] ? f->entry[i].name : "?",
+               f->entry[i].online ? "online" : "offline",
+               (long long)f->entry[i].player,
+               f->entry[i].unknown ? " [unknown field set]" : "");
+}
+
+static void print_objectives(const platrevamp_objectives *o)
+{
+    int i;
+
+    if (!o || !o->valid) {
+        printf("objectives: no snapshot received\n");
+        return;
+    }
+    printf("objectives: %d%s%s\n", o->count,
+           o->dropped ? " [entries dropped for want of room]" : "",
+           o->malformed ? " [a packet failed to decode]" : "");
+    for (i = 0; i < o->count; i++)
+        printf("  id %d value %d count %d\n",
+               (int)o->entry[i].id, o->entry[i].value,
+               (int)o->entry[i].count);
+}
+
+static void print_ui(const platrevamp_ui *u)
+{
+    int i;
+
+    if (!u || !u->valid) {
+        printf("ui: no snapshot received\n");
+        return;
+    }
+    printf("ui: last 0x%02x scale %s%d pages %d names %d options %d rows %d%s%s%s\n",
+           u->last_op,
+           u->scale_valid ? "" : "none ",
+           u->scale_valid ? (int)u->scale : 0,
+           (u->page_valid[0] ? 1 : 0) + (u->page_valid[1] ? 1 : 0),
+           u->names_valid ? u->names.count : 0,
+           u->options_valid ? u->options.count : 0,
+           u->list_valid ? u->list.count : 0,
+           u->menu_visible ? " menu-on" : "",
+           (u->confirm_valid && u->confirm.visible) ? " confirm" : "",
+           u->prompt_open ? " prompt" : "");
+    if (u->malformed)
+        printf("  [a packet failed to decode]\n");
+    for (i = 0; i < MMO_UI_MENU_TYPES; i++) {
+        if (!u->page_valid[i])
+            continue;
+        printf("  page %d %s len %d\n", i,
+               u->page_present[i] ? "present" : "empty",
+               u->page_len[i]);
+    }
+    if (u->names_valid) {
+        for (i = 0; i < u->names.count; i++)
+            printf("  name %d \"%s\" id %lld\n", i,
+                   u->names.entry[i].name[0] ? u->names.entry[i].name : "?",
+                   (long long)u->names.entry[i].entity_id);
+    }
+    if (u->options_valid) {
+        for (i = 0; i < u->options.count; i++)
+            printf("  option %d type %d sub %d\n", i,
+                   (int)u->options.entry[i].type_id,
+                   (int)u->options.entry[i].sub_type);
+    }
+    if (u->list_valid) {
+        for (i = 0; i < u->list.count; i++)
+            printf("  row %d \"%s\" type %d\n", i,
+                   u->list.row[i].label[0] ? u->list.row[i].label : "?",
+                   (int)u->list.row[i].row_type);
+    }
+    if (u->confirm_valid)
+        printf("  confirm %s entity %lld wait %u/%u s\n",
+               u->confirm.visible ? "open" : "closed",
+               (long long)u->confirm.entity_id,
+               (unsigned)u->confirm.request_s,
+               (unsigned)u->confirm.response_s);
+    if (u->prompt_open || u->prompt.kind)
+        printf("  prompt kind %d type %d value %d relations %d\n",
+               (int)u->prompt.kind, (int)u->prompt.prompt_type,
+               (int)u->prompt.value, u->prompt.relation_count);
+}
+
+static void print_sync(const platrevamp_sync *s)
+{
+    if (!s || !s->valid) {
+        printf("sync: no snapshot received\n");
+        return;
+    }
+    printf("sync: last 0x%02x digest %s transfer %s stream %s image %s\n",
+           s->last_op,
+           s->digest_valid ? "yes" : "no",
+           s->transfer_done ? "open" : (s->transfer_valid ? "partial" : "no"),
+           s->stream_done ? "done" : (s->stream_valid ? "partial" : "no"),
+           s->image_last ? "done" : (s->image_valid ? "partial" : "no"));
+    if (s->malformed)
+        printf("  [a packet failed to decode]\n");
+    if (s->digest_valid)
+        printf("  digest 0x%02x bits %u len %u\n",
+               s->digest_op, (unsigned)s->digest_bits,
+               (unsigned)s->digest_len);
+    if (s->transfer_valid)
+        printf("  transfer id %lld size %d got %d%s%s\n",
+               (long long)s->transfer_id, s->transfer_size, s->transfer_got,
+               s->transfer_done ? " done" : "",
+               s->transfer_open_ok ? " opened" : "");
+    if (s->transfer_done && s->transfer_plain_len > 0)
+        printf("  plain %d \"%.*s\"\n", s->transfer_plain_len,
+               s->transfer_plain_len, (const char *)s->transfer_plain);
+    if (s->stream_valid)
+        printf("  stream id %lld got %d%s\n",
+               (long long)s->stream_id, s->stream_got,
+               s->stream_done ? " done" : "");
+    if (s->image_valid)
+        printf("  image ctrl %d type %d len %d%s\n",
+               (int)s->image_ctrl, (int)s->image_type, s->image_len,
+               s->image_last ? " last" : "");
+}
+
 static void print_shop(const platrevamp_shop *s)
 {
     int i;
@@ -261,6 +545,66 @@ static void print_shop(const platrevamp_shop *s)
                it->engine_id ? "" : " (no engine id)",
                it->stock, it->price);
     }
+}
+
+static void print_dialog(const platrevamp_dialog *d)
+{
+    if (!d || !d->valid) {
+        printf("dialog: no box received\n");
+        return;
+    }
+    if (d->close) {
+        printf("dialog: closed (type %d)\n", (int)d->action_type);
+        return;
+    }
+    if (!d->open && !d->awaiting) {
+        printf("dialog: type %d text 0x%08x (no string)%s\n",
+               (int)d->action_type, (unsigned)d->text_id,
+               d->locked ? " locked" : "");
+        return;
+    }
+    if (d->resolved)
+        printf("dialog: type %d text 0x%08x -> bank %u entry %u%s\n",
+               (int)d->action_type, (unsigned)d->text_id,
+               d->bank, d->entry,
+               d->locked ? " locked" : "");
+    else if (d->text_id == 0)
+        printf("dialog: type %d (no string)%s\n",
+               (int)d->action_type,
+               d->locked ? " locked" : "");
+    else
+        printf("dialog: type %d text 0x%08x refused (%s)%s\n",
+               (int)d->action_type, (unsigned)d->text_id,
+               d->why != NULL ? d->why : "unresolvable",
+               d->locked ? " locked" : "");
+    if (d->choice_count > 0) {
+        int i;
+
+        printf("dialog: %d choice(s)", d->choice_count);
+        for (i = 0; i < d->choice_count; i++)
+            printf(" %d", (int)d->choices[i]);
+        printf("\n");
+    }
+}
+
+static void print_script_move(const platrevamp_script_move *s)
+{
+    int i;
+
+    if (!s || !s->valid) {
+        printf("move: no sequence received\n");
+        return;
+    }
+    printf("move: entity %lld flag %u %d byte(s)%s%s mapped %d",
+           (long long)s->entity_id, (unsigned)s->flag, (int)s->count,
+           s->is_self ? " self" : "",
+           s->entity_id == -2 ? " follower" : "",
+           s->mapped);
+    for (i = 0; i < s->count; i++)
+        printf("%s%02x", i == 0 ? " [" : " ", (unsigned)s->actions[i]);
+    if (s->count > 0)
+        printf("]");
+    printf("\n");
 }
 
 /* Drive a client to a terminal outcome, narrating the event stream. Returns 0 on
@@ -324,6 +668,10 @@ static int drive(const platrevamp_config *cfg)
                 }
                 print_party(platrevamp_client_party(c));
                 print_bag(platrevamp_client_bag(c));
+                print_friends(platrevamp_client_friends(c));
+                print_guild(platrevamp_client_guild(c));
+                print_mail(platrevamp_client_mail(c));
+                print_link(platrevamp_client_link(c));
                 rc = 0;
                 goto done;
             }
@@ -1876,6 +2224,1370 @@ static int cmd_shop(int argc, char **argv)
     return drive_shop(&cfg, buy_id, buy_qty, sell_id, sell_qty);
 }
 
+/* Join as a developer and ask the server for a box or prompt. */
+static int drive_prompt(const platrevamp_config *cfg, const char *cmd,
+                        int want_type, u8 response)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int replied = 0;
+    int saw_box = 0;
+    const platrevamp_dialog *box;
+    char line[32];
+
+    snprintf(line, sizeof line, "/%s", cmd);
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                printf("asking for a %s\n", cmd);
+                if (platrevamp_client_send_chat(c, line) != 0) {
+                    fprintf(stderr, "error: could not send %s\n", line);
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_DIALOG:
+                box = platrevamp_client_dialog(c);
+                if (box && box->awaiting && !replied) {
+                    print_dialog(box);
+                    if (box->action_type == want_type)
+                        saw_box = 1;
+                    if (platrevamp_client_reply_dialog(c, response) != 0) {
+                        fprintf(stderr, "error: could not reply to the box\n");
+                        goto done;
+                    }
+                    replied = 1;
+                    printf("dialog: replied flags %d response %u\n",
+                           (int)box->flags, (unsigned)response);
+                }
+                if (replied && !platrevamp_client_in_dialog(c)) {
+                    printf("dialog: unlocked\n");
+                    rc = saw_box ? 0 : 1;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+    else if (!saw_box)
+        fprintf(stderr, "error: the server never sent a type %d prompt\n",
+                want_type);
+    else
+        fprintf(stderr, "error: the lock was never released\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_prompt(int argc, char **argv, const char *cmd,
+                      int want_type, u8 response)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_prompt(&cfg, cmd, want_type, response);
+}
+
+static int cmd_dialog(int argc, char **argv)
+{
+    return cmd_prompt(argc, argv, "dialog", MMO_DIALOG_ACTION_SIGN, 0);
+}
+
+/* Join, walk to the bedroom Wii at (5,4), and send TileInteract. The
+ * spawn is (4,6); east then north lands on (5,5) facing it. */
+static int drive_talk(const platrevamp_config *cfg)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int walked = 0;
+    int asked = 0;
+    int replied = 0;
+    int saw_box = 0;
+    int x = 0, z = 0;
+    const platrevamp_dialog *box;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                if (platrevamp_client_self_tile(c, &x, &z) != 0) {
+                    fprintf(stderr, "error: join did not place the player\n");
+                    goto done;
+                }
+                printf("talk: standing at (%d, %d)\n", x, z);
+                break;
+            case PLATREVAMP_EV_DIALOG:
+                box = platrevamp_client_dialog(c);
+                if (box && box->awaiting && !replied) {
+                    print_dialog(box);
+                    if (box->action_type == MMO_DIALOG_ACTION_SIGN)
+                        saw_box = 1;
+                    if (platrevamp_client_reply_dialog(c, 0) != 0) {
+                        fprintf(stderr, "error: could not reply to the box\n");
+                        goto done;
+                    }
+                    replied = 1;
+                    printf("dialog: replied flags %d response 0\n",
+                           (int)box->flags);
+                }
+                if (replied && !platrevamp_client_in_dialog(c)) {
+                    printf("dialog: unlocked\n");
+                    rc = saw_box ? 0 : 1;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+
+        if (!asked && platrevamp_client_status(c) == PLATREVAMP_IN_GAME
+            && platrevamp_client_self_tile(c, &x, &z) == 0) {
+            if (!walked) {
+                if (x == 5 && z == 5) {
+                    walked = 1;
+                } else if (x == 4 && z == 6) {
+                    printf("talk: walking to the Wii\n");
+                    if (platrevamp_client_send_move(c, 4, 6, 3, 0) != 0
+                        || platrevamp_client_send_move(c, 5, 6, 0, 0) != 0) {
+                        fprintf(stderr, "error: could not walk to the Wii\n");
+                        goto done;
+                    }
+                    walked = 1;
+                } else {
+                    fprintf(stderr,
+                            "error: talk expects the bedroom spawn (4, 6), "
+                            "not (%d, %d)\n", x, z);
+                    goto done;
+                }
+            }
+            if (walked && !asked && x == 5 && z == 5) {
+                printf("talk: pressing A\n");
+                if (platrevamp_client_interact_tile(c) != 0) {
+                    fprintf(stderr, "error: could not send TileInteract\n");
+                    goto done;
+                }
+                asked = 1;
+            }
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached the Wii before the frame budget "
+                        "ran out\n");
+    else if (!saw_box)
+        fprintf(stderr, "error: the server never sent the Wii box\n");
+    else
+        fprintf(stderr, "error: the lock was never released\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_talk(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_talk(&cfg);
+}
+
+static int cmd_yesno(int argc, char **argv)
+{
+    return cmd_prompt(argc, argv, "yesno", MMO_DIALOG_ACTION_YESNO, 1);
+}
+
+static int cmd_menu(int argc, char **argv)
+{
+    return cmd_prompt(argc, argv, "menu", MMO_DIALOG_ACTION_MENU, 1);
+}
+
+/* Join as a developer and ask the server for one objective. */
+static int drive_quest(const platrevamp_config *cfg)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int saw = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_objectives(platrevamp_client_objectives(c));
+                printf("asking for an objective\n");
+                if (platrevamp_client_send_chat(c, "/quest") != 0) {
+                    fprintf(stderr, "error: could not send /quest\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_OBJECTIVE:
+                print_objectives(platrevamp_client_objectives(c));
+                printf("quest: id %d value %d count %d%s\n",
+                       (int)ev.objective.id, ev.objective.value,
+                       (int)ev.objective.tally,
+                       ev.objective.replace ? " (replace)" : "");
+                if (ev.objective.id == 1 && ev.objective.value == 3
+                    && ev.objective.tally == 5)
+                    saw = 1;
+                rc = saw ? 0 : 1;
+                goto done;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+    else
+        fprintf(stderr, "error: the server never sent an objective\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_quest(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_quest(&cfg);
+}
+
+/* Join as a developer and ask the server for a confirm + list. */
+static int drive_ui(const platrevamp_config *cfg)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int saw = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_ui(platrevamp_client_ui(c));
+                printf("asking for a prompt\n");
+                if (platrevamp_client_send_chat(c, "/ui") != 0) {
+                    fprintf(stderr, "error: could not send /ui\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_UI:
+                print_ui(platrevamp_client_ui(c));
+                printf("ui: opcode 0x%02x pages %d options %d rows %d%s%s\n",
+                       ev.ui.opcode, ev.ui.pages, ev.ui.options, ev.ui.rows,
+                       ev.ui.confirm ? " confirm" : "",
+                       ev.ui.prompt ? " prompt" : "");
+                if (ev.ui.confirm && ev.ui.options > 0 && ev.ui.rows > 0)
+                    saw = 1;
+                if (saw) {
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+    else
+        fprintf(stderr, "error: the server never sent the prompt\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_ui(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_ui(&cfg);
+}
+
+/* Join as a developer and ask the server for a known chunked blob. */
+static int drive_sync(const platrevamp_config *cfg)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int saw = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_sync(platrevamp_client_sync(c));
+                printf("asking for a transfer\n");
+                if (platrevamp_client_send_chat(c, "/sync") != 0) {
+                    fprintf(stderr, "error: could not send /sync\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_SYNC:
+                /* The event carries the store as it stood when that packet
+                 * was seated; the store itself is already several packets
+                 * further on, because one pump drains the whole burst. Print
+                 * the event here and the store once at the end, or the two
+                 * read as a disagreement. */
+                printf("sync: opcode 0x%02x digest %d transfer %d stream %d image %d plain %d\n",
+                       ev.sync.opcode, ev.sync.digest, ev.sync.transfer_done,
+                       ev.sync.stream_done, ev.sync.image_done,
+                       ev.sync.plain_len);
+                if (ev.sync.digest && ev.sync.transfer_done
+                    && ev.sync.stream_done && ev.sync.image_done)
+                    saw = 1;
+                if (saw) {
+                    print_sync(platrevamp_client_sync(c));
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+    else
+        fprintf(stderr, "error: the server never sent the transfer\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_sync(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_sync(&cfg);
+}
+
+/* Join and report the friends list; optionally add or remove one name. */
+static int drive_friends(const platrevamp_config *cfg, const char *add,
+                         const char *remove)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int saw = 0;
+
+    if (add && remove) {
+        fprintf(stderr, "error: --add and --remove are one name each\n");
+        platrevamp_client_free(c);
+        return 1;
+    }
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_friends(platrevamp_client_friends(c));
+                if (!add && !remove) {
+                    if (platrevamp_client_friends(c)->valid) {
+                        rc = 0;
+                        goto done;
+                    }
+                    break;
+                }
+                printf("%s \"%s\"\n", add ? "adding" : "removing",
+                       add ? add : remove);
+                if ((add && platrevamp_client_add_friend(c, add) != 0) ||
+                    (remove && platrevamp_client_remove_friend(c, remove) != 0)) {
+                    fprintf(stderr, "error: could not send the name\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_FRIENDS:
+                print_friends(platrevamp_client_friends(c));
+                if (!add && !remove) {
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                if (asked) {
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (add || remove) {
+        if (!asked)
+            fprintf(stderr, "error: never reached the world before the frame budget "
+                            "ran out\n");
+        else if (!saw)
+            fprintf(stderr, "error: the server never sent the friends list back\n");
+    } else {
+        fprintf(stderr, "error: the server never sent the friends list\n");
+    }
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_friends(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    const char *add = NULL;
+    const char *remove = NULL;
+    int i;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    for (i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--add") == 0 && has_next)
+            add = argv[++i];
+        else if (strcmp(argv[i], "--remove") == 0 && has_next)
+            remove = argv[++i];
+    }
+    parse_opts(argc, argv, &cfg);
+    return drive_friends(&cfg, add, remove);
+}
+
+enum {
+    GUILD_ACT_NONE = 0,
+    GUILD_ACT_CREATE,
+    GUILD_ACT_INVITE,
+    GUILD_ACT_LEAVE,
+    GUILD_ACT_DISBAND,
+    GUILD_ACT_MOTD,
+    GUILD_ACT_RANK,
+    GUILD_ACT_KICK,
+    GUILD_ACT_LOG
+};
+
+static int drive_guild(const platrevamp_config *cfg, int act, const char *name,
+                       const char *tag, s64 member, u8 rank)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int saw = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_guild(platrevamp_client_guild(c));
+                if (act == GUILD_ACT_NONE) {
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                if (act == GUILD_ACT_CREATE) {
+                    printf("creating guild %s [%s]\n", name, tag);
+                    if (platrevamp_client_guild_create(c, name, tag) != 0) {
+                        fprintf(stderr, "error: could not send create\n");
+                        goto done;
+                    }
+                } else if (act == GUILD_ACT_INVITE) {
+                    printf("inviting %s\n", name);
+                    if (platrevamp_client_guild_invite(c, name) != 0) {
+                        fprintf(stderr, "error: could not send invite\n");
+                        goto done;
+                    }
+                } else if (act == GUILD_ACT_LEAVE) {
+                    printf("leaving guild\n");
+                    if (platrevamp_client_guild_leave(c) != 0) {
+                        fprintf(stderr, "error: could not send leave\n");
+                        goto done;
+                    }
+                } else if (act == GUILD_ACT_DISBAND) {
+                    printf("disbanding guild\n");
+                    if (platrevamp_client_guild_disband(c) != 0) {
+                        fprintf(stderr, "error: could not send disband\n");
+                        goto done;
+                    }
+                } else if (act == GUILD_ACT_MOTD) {
+                    printf("setting motd\n");
+                    if (platrevamp_client_guild_motd(c, name) != 0) {
+                        fprintf(stderr, "error: could not send motd\n");
+                        goto done;
+                    }
+                } else if (act == GUILD_ACT_RANK) {
+                    printf("assigning rank %u to %lld\n", (unsigned)rank,
+                           (long long)member);
+                    if (platrevamp_client_guild_rank(c, member, rank) != 0) {
+                        fprintf(stderr, "error: could not send rank\n");
+                        goto done;
+                    }
+                } else if (act == GUILD_ACT_KICK) {
+                    printf("kicking %lld\n", (long long)member);
+                    if (platrevamp_client_guild_kick(c, member) != 0) {
+                        fprintf(stderr, "error: could not send kick\n");
+                        goto done;
+                    }
+                } else if (act == GUILD_ACT_LOG) {
+                    printf("asking for the guild log\n");
+                    if (platrevamp_client_guild_log(c, 0) != 0) {
+                        fprintf(stderr, "error: could not send log\n");
+                        goto done;
+                    }
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_GUILD:
+                print_guild(platrevamp_client_guild(c));
+                if (!act) {
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                if (asked) {
+                    /* Create answers with 0x80 then 0x88. The first
+                     * event is the profile; wait for the roster. */
+                    if (act == GUILD_ACT_CREATE
+                        && platrevamp_client_guild(c)->member_count == 0)
+                        break;
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (act) {
+        if (!asked)
+            fprintf(stderr, "error: never reached the world before the frame budget "
+                            "ran out\n");
+        else if (!saw)
+            fprintf(stderr, "error: the server never sent the guild back\n");
+    } else {
+        fprintf(stderr, "error: the server never sent the guild\n");
+    }
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_guild(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    const char *name = NULL;
+    const char *tag = NULL;
+    s64 member = 0;
+    u8 rank = 0;
+    int act = GUILD_ACT_NONE;
+    int i;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    for (i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--create") == 0 && i + 2 < argc) {
+            act = GUILD_ACT_CREATE;
+            name = argv[++i];
+            tag = argv[++i];
+        } else if (strcmp(argv[i], "--invite") == 0 && has_next) {
+            act = GUILD_ACT_INVITE;
+            name = argv[++i];
+        } else if (strcmp(argv[i], "--leave") == 0) {
+            act = GUILD_ACT_LEAVE;
+        } else if (strcmp(argv[i], "--disband") == 0) {
+            act = GUILD_ACT_DISBAND;
+        } else if (strcmp(argv[i], "--motd") == 0 && has_next) {
+            act = GUILD_ACT_MOTD;
+            name = argv[++i];
+        } else if (strcmp(argv[i], "--rank") == 0 && i + 2 < argc) {
+            act = GUILD_ACT_RANK;
+            member = (s64)strtoll(argv[++i], NULL, 0);
+            rank = (u8)strtoul(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--kick") == 0 && has_next) {
+            act = GUILD_ACT_KICK;
+            member = (s64)strtoll(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--log") == 0) {
+            act = GUILD_ACT_LOG;
+        }
+    }
+    parse_opts(argc, argv, &cfg);
+    return drive_guild(&cfg, act, name, tag, member, rank);
+}
+
+enum {
+    MAIL_ACT_NONE = 0,
+    MAIL_ACT_SENT,
+    MAIL_ACT_SEND,
+    MAIL_ACT_READ,
+    MAIL_ACT_DELETE
+};
+
+static int drive_mail(const platrevamp_config *cfg, int act, const char *name,
+                      const char *subject, const char *body, s64 mail_id)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int saw = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_mail(platrevamp_client_mail(c));
+                if (act == MAIL_ACT_NONE) {
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                if (act == MAIL_ACT_SENT) {
+                    printf("asking for sent mail\n");
+                    if (platrevamp_client_mail_page(c, 0, 1) != 0) {
+                        fprintf(stderr, "error: could not request sent mail\n");
+                        goto done;
+                    }
+                } else if (act == MAIL_ACT_SEND) {
+                    printf("sending to %s\n", name);
+                    if (platrevamp_client_mail_send(c, name, subject, body) != 0) {
+                        fprintf(stderr, "error: could not send mail\n");
+                        goto done;
+                    }
+                } else if (act == MAIL_ACT_READ) {
+                    printf("opening %lld\n", (long long)mail_id);
+                    if (platrevamp_client_mail_read(c, mail_id) != 0) {
+                        fprintf(stderr, "error: could not read mail\n");
+                        goto done;
+                    }
+                } else if (act == MAIL_ACT_DELETE) {
+                    printf("deleting %lld\n", (long long)mail_id);
+                    if (platrevamp_client_mail_delete(c, mail_id, 0) != 0) {
+                        fprintf(stderr, "error: could not delete mail\n");
+                        goto done;
+                    }
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_MAIL:
+                print_mail(platrevamp_client_mail(c));
+                if (!act) {
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                if (asked) {
+                    /* Compose answers with 0x96 then 0x98 then 0x97.
+                     * Wait for the page so the letter is listed. */
+                    if (act == MAIL_ACT_SEND
+                        && platrevamp_client_mail(c)->count == 0
+                        && platrevamp_client_mail(c)->result == 0)
+                        break;
+                    if (act == MAIL_ACT_READ
+                        && !platrevamp_client_mail(c)->have_detail)
+                        break;
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (act) {
+        if (!asked)
+            fprintf(stderr, "error: never reached the world before the frame budget "
+                            "ran out\n");
+        else if (!saw)
+            fprintf(stderr, "error: the server never sent the mailbox back\n");
+    } else {
+        fprintf(stderr, "error: the server never sent the mailbox\n");
+    }
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_mail(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    const char *name = NULL;
+    const char *subject = NULL;
+    const char *body = NULL;
+    s64 mail_id = 0;
+    int act = MAIL_ACT_NONE;
+    int i;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    for (i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--sent") == 0) {
+            act = MAIL_ACT_SENT;
+        } else if (strcmp(argv[i], "--send") == 0 && has_next) {
+            act = MAIL_ACT_SEND;
+            name = argv[++i];
+        } else if (strcmp(argv[i], "--subject") == 0 && has_next) {
+            subject = argv[++i];
+        } else if (strcmp(argv[i], "--body") == 0 && has_next) {
+            body = argv[++i];
+        } else if (strcmp(argv[i], "--read") == 0 && has_next) {
+            act = MAIL_ACT_READ;
+            mail_id = (s64)strtoll(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--delete") == 0 && has_next) {
+            act = MAIL_ACT_DELETE;
+            mail_id = (s64)strtoll(argv[++i], NULL, 0);
+        }
+    }
+    if (act == MAIL_ACT_SEND && (!name || !subject || !body)) {
+        fprintf(stderr, "error: --send needs --subject and --body\n");
+        return 1;
+    }
+    parse_opts(argc, argv, &cfg);
+    return drive_mail(&cfg, act, name, subject, body, mail_id);
+}
+
+enum {
+    LINK_ACT_NONE = 0,
+    LINK_ACT_INVITE,
+    LINK_ACT_LEAVE,
+    LINK_ACT_KICK,
+    LINK_ACT_CAPTAIN
+};
+
+static int drive_link(const platrevamp_config *cfg, int act, const char *name,
+                      s64 member)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int saw = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_link(platrevamp_client_link(c));
+                if (act == LINK_ACT_NONE) {
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                if (act == LINK_ACT_INVITE) {
+                    printf("inviting %s\n", name);
+                    if (platrevamp_client_link_invite(c, name) != 0) {
+                        fprintf(stderr, "error: could not send invite\n");
+                        goto done;
+                    }
+                } else if (act == LINK_ACT_LEAVE) {
+                    printf("leaving link\n");
+                    if (platrevamp_client_link_leave(c) != 0) {
+                        fprintf(stderr, "error: could not send leave\n");
+                        goto done;
+                    }
+                } else if (act == LINK_ACT_KICK) {
+                    printf("kicking %lld\n", (long long)member);
+                    if (platrevamp_client_link_kick(c, member) != 0) {
+                        fprintf(stderr, "error: could not send kick\n");
+                        goto done;
+                    }
+                } else if (act == LINK_ACT_CAPTAIN) {
+                    printf("assigning captain %lld\n", (long long)member);
+                    if (platrevamp_client_link_captain(c, member) != 0) {
+                        fprintf(stderr, "error: could not send captain\n");
+                        goto done;
+                    }
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_LINK:
+                print_link(platrevamp_client_link(c));
+                if (!act) {
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                if (asked) {
+                    saw = 1;
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (act) {
+        if (!asked)
+            fprintf(stderr, "error: never reached the world before the frame budget "
+                            "ran out\n");
+        else if (!saw)
+            fprintf(stderr, "error: the server never sent the link back\n");
+    } else {
+        fprintf(stderr, "error: the server never sent the link\n");
+    }
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_link(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    const char *name = NULL;
+    s64 member = 0;
+    int act = LINK_ACT_NONE;
+    int i;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    for (i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--invite") == 0 && has_next) {
+            act = LINK_ACT_INVITE;
+            name = argv[++i];
+        } else if (strcmp(argv[i], "--leave") == 0) {
+            act = LINK_ACT_LEAVE;
+        } else if (strcmp(argv[i], "--kick") == 0 && has_next) {
+            act = LINK_ACT_KICK;
+            member = (s64)strtoll(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--captain") == 0 && has_next) {
+            act = LINK_ACT_CAPTAIN;
+            member = (s64)strtoll(argv[++i], NULL, 0);
+        }
+    }
+    parse_opts(argc, argv, &cfg);
+    return drive_link(&cfg, act, name, member);
+}
+
+/* Join as a developer and ask the server for a Potion. */
+static int drive_gift(const platrevamp_config *cfg)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_bag(platrevamp_client_bag(c));
+                printf("asking for a gift\n");
+                if (platrevamp_client_send_chat(c, "/gift") != 0) {
+                    fprintf(stderr, "error: could not send /gift\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_BAG:
+                print_bag(platrevamp_client_bag(c));
+                printf("gift: bag settled\n");
+                rc = 0;
+                goto done;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+    else
+        fprintf(stderr, "error: the server never sent a bag after the gift\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_gift(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_gift(&cfg);
+}
+
+/* Join as a developer and ask the server for a scripted facing. */
+static int drive_move(const platrevamp_config *cfg)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int saw = 0;
+    const platrevamp_script_move *seq;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                printf("asking for a scripted move\n");
+                if (platrevamp_client_send_chat(c, "/move") != 0) {
+                    fprintf(stderr, "error: could not send /move\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_SCRIPT_MOVE:
+                seq = platrevamp_client_script_move(c);
+                print_script_move(seq);
+                if (seq && seq->valid && seq->count > 0)
+                    saw = 1;
+                break;
+            case PLATREVAMP_EV_DIALOG:
+                if (asked && saw && !platrevamp_client_in_dialog(c)) {
+                    printf("move: unlocked\n");
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached in-game to ask for a move\n");
+    else if (!saw)
+        fprintf(stderr, "error: the server never sent a movement sequence\n");
+    else
+        rc = 0;
+done:
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_move(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+    return drive_move(&cfg);
+}
+
+/* Join and use one bag item on a party member. */
+static int drive_use(const platrevamp_config *cfg, int item_id, int slot)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int sent = 0;
+    int saw_party = 0;
+    int saw_bag = 0;
+    const platrevamp_party *party;
+    const platrevamp_bag *bag;
+    int i, held;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_party(platrevamp_client_party(c));
+                print_bag(platrevamp_client_bag(c));
+                party = platrevamp_client_party(c);
+                if (!party || !party->valid || slot < 0 || slot >= party->count) {
+                    fprintf(stderr, "error: no party member in slot %d\n", slot);
+                    goto done;
+                }
+                bag = platrevamp_client_bag(c);
+                held = 0;
+                for (i = 0; bag && i < bag->count; i++) {
+                    if (bag->stack[i].item_id == (u16)item_id)
+                        held = bag->stack[i].quantity;
+                }
+                if (held < 1) {
+                    fprintf(stderr, "error: bag has no stack of wire %d\n",
+                            item_id);
+                    goto done;
+                }
+                printf("using wire %d on slot %d id %lld\n", item_id, slot,
+                       (long long)party->mon[slot].id);
+                if (platrevamp_client_use_item(c, (u16)item_id,
+                                            party->mon[slot].id) != 0) {
+                    fprintf(stderr, "error: the client refused that use\n");
+                    goto done;
+                }
+                sent = 1;
+                break;
+            case PLATREVAMP_EV_PARTY:
+                if (sent) {
+                    saw_party = 1;
+                    print_party(platrevamp_client_party(c));
+                }
+                break;
+            case PLATREVAMP_EV_BAG:
+                if (sent) {
+                    saw_bag = 1;
+                    print_bag(platrevamp_client_bag(c));
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+
+        if (sent && saw_party && saw_bag) {
+            rc = 0;
+            goto done;
+        }
+        usleep(2000);
+    }
+    if (!sent)
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+    else
+        fprintf(stderr, "error: the server never settled the use\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_use(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    parse_opts(argc, argv, &cfg);
+
+    int item_id = -1;
+    int slot = 0;
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--item") == 0 && has_next)
+            item_id = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--slot") == 0 && has_next)
+            slot = atoi(argv[++i]);
+    }
+    if (item_id <= 0) {
+        fprintf(stderr, "error: --item needs a wire item id\n");
+        return 1;
+    }
+    if (slot < 0) {
+        fprintf(stderr, "error: --slot is a party index\n");
+        return 1;
+    }
+    return drive_use(&cfg, item_id, slot);
+}
+
 /* --- movelearn: answer the server's move offer ------------------------------
  *
  * A monster that levels past a move it can learn with four moves already gets an
@@ -2355,6 +4067,15 @@ static const char *ev_kind_name(platrevamp_event_kind k)
     case PLATREVAMP_EV_EVOLUTION:      return "evolution";
     case PLATREVAMP_EV_CHARACTERS:     return "characters";
     case PLATREVAMP_EV_CHAT:           return "chat";
+    case PLATREVAMP_EV_DIALOG:         return "dialog";
+    case PLATREVAMP_EV_SCRIPT_MOVE:    return "script_move";
+    case PLATREVAMP_EV_OBJECTIVE:      return "objective";
+    case PLATREVAMP_EV_FRIENDS:        return "friends";
+    case PLATREVAMP_EV_GUILD:          return "guild";
+    case PLATREVAMP_EV_MAIL:           return "mail";
+    case PLATREVAMP_EV_LINK:           return "link";
+    case PLATREVAMP_EV_UI:             return "ui";
+    case PLATREVAMP_EV_SYNC:           return "sync";
     }
     return "?";
 }
@@ -2474,6 +4195,80 @@ static void script_drain(script_run *st)
             printf("   shop %s (%d of %d line(s))\n",
                    ev.shop.open ? "open" : "closed",
                    ev.shop.count, ev.shop.total);
+            break;
+        case PLATREVAMP_EV_DIALOG:
+            printf("   dialog type %d text 0x%08x%s%s%s\n",
+                   ev.dialog.action_type, (unsigned)ev.dialog.text_id,
+                   ev.dialog.close ? " (close)" :
+                   ev.dialog.resolved ? " (resolved)" : " (unresolved)",
+                   ev.dialog.in_dialog ? " locked" : "",
+                   ev.dialog.choice_count > 0 ? " menu" : "");
+            break;
+        case PLATREVAMP_EV_SCRIPT_MOVE:
+            printf("   script move entity %lld %d byte(s) mapped %d%s\n",
+                   (long long)ev.script_move.entity_id,
+                   ev.script_move.count, ev.script_move.mapped,
+                   ev.script_move.is_self ? " self" : "");
+            break;
+        case PLATREVAMP_EV_OBJECTIVE:
+            printf("   objective %s count %d id %d value %d tally %d\n",
+                   ev.objective.replace ? "replace" : "upsert",
+                   ev.objective.count, (int)ev.objective.id,
+                   ev.objective.value, (int)ev.objective.tally);
+            break;
+        case PLATREVAMP_EV_FRIENDS:
+            printf("   friends %s count %d online %d%s%s%s%s\n",
+                   ev.friends.replace ? "replace" : "update",
+                   ev.friends.count, ev.friends.online,
+                   ev.friends.added ? " added" : "",
+                   ev.friends.removed ? " removed" : "",
+                   ev.friends.name[0] ? " " : "",
+                   ev.friends.name);
+            break;
+        case PLATREVAMP_EV_GUILD:
+            printf("   guild %s [%s] members %d online %d%s%s%s%s\n",
+                   ev.guild.name[0] ? ev.guild.name : (ev.guild.in_guild ? "?" : "none"),
+                   ev.guild.tag,
+                   ev.guild.member_count, ev.guild.online,
+                   ev.guild.added ? " added" : "",
+                   ev.guild.removed ? " removed" : "",
+                   ev.guild.member[0] ? " " : "",
+                   ev.guild.member);
+            break;
+        case PLATREVAMP_EV_MAIL:
+            printf("   mail %s count %d inbox %d sent %d",
+                   ev.mail.sent ? "sent" : "inbox",
+                   ev.mail.count, ev.mail.inbox, ev.mail.outbox);
+            if (ev.mail.result >= 0)
+                printf(" result %d", ev.mail.result);
+            if (ev.mail.is_detail)
+                printf(" open %lld %s \"%s\"",
+                       (long long)ev.mail.mail_id,
+                       ev.mail.other, ev.mail.subject);
+            printf("\n");
+            break;
+        case PLATREVAMP_EV_LINK:
+            printf("   link %s count %d leader %lld%s%s%s%s\n",
+                   ev.link.present ? "in" : "none",
+                   ev.link.count, (long long)ev.link.leader,
+                   ev.link.added ? " added" : "",
+                   ev.link.removed ? " removed" : "",
+                   ev.link.name[0] ? " " : "",
+                   ev.link.name);
+            break;
+        case PLATREVAMP_EV_UI:
+            printf("   ui opcode 0x%02x scale %d pages %d names %d "
+                   "options %d rows %d%s%s\n",
+                   ev.ui.opcode, ev.ui.scale, ev.ui.pages, ev.ui.names,
+                   ev.ui.options, ev.ui.rows,
+                   ev.ui.confirm ? " confirm" : "",
+                   ev.ui.prompt ? " prompt" : "");
+            break;
+        case PLATREVAMP_EV_SYNC:
+            printf("   sync opcode 0x%02x digest %d transfer %d stream %d "
+                   "image %d plain %d\n",
+                   ev.sync.opcode, ev.sync.digest, ev.sync.transfer_done,
+                   ev.sync.stream_done, ev.sync.image_done, ev.sync.plain_len);
             break;
         }
     }
@@ -3111,6 +4906,34 @@ int main(int argc, char **argv)
         return cmd_flags(argc - 2, argv + 2);
     if (strcmp(argv[1], "shop") == 0)
         return cmd_shop(argc - 2, argv + 2);
+    if (strcmp(argv[1], "dialog") == 0)
+        return cmd_dialog(argc - 2, argv + 2);
+    if (strcmp(argv[1], "talk") == 0)
+        return cmd_talk(argc - 2, argv + 2);
+    if (strcmp(argv[1], "yesno") == 0)
+        return cmd_yesno(argc - 2, argv + 2);
+    if (strcmp(argv[1], "menu") == 0)
+        return cmd_menu(argc - 2, argv + 2);
+    if (strcmp(argv[1], "move") == 0)
+        return cmd_move(argc - 2, argv + 2);
+    if (strcmp(argv[1], "quest") == 0)
+        return cmd_quest(argc - 2, argv + 2);
+    if (strcmp(argv[1], "ui") == 0)
+        return cmd_ui(argc - 2, argv + 2);
+    if (strcmp(argv[1], "sync") == 0)
+        return cmd_sync(argc - 2, argv + 2);
+    if (strcmp(argv[1], "friends") == 0)
+        return cmd_friends(argc - 2, argv + 2);
+    if (strcmp(argv[1], "guild") == 0)
+        return cmd_guild(argc - 2, argv + 2);
+    if (strcmp(argv[1], "mail") == 0)
+        return cmd_mail(argc - 2, argv + 2);
+    if (strcmp(argv[1], "link") == 0)
+        return cmd_link(argc - 2, argv + 2);
+    if (strcmp(argv[1], "gift") == 0)
+        return cmd_gift(argc - 2, argv + 2);
+    if (strcmp(argv[1], "use") == 0)
+        return cmd_use(argc - 2, argv + 2);
     if (strcmp(argv[1], "storage") == 0)
         return cmd_storage(argc - 2, argv + 2);
     if (strcmp(argv[1], "movelearn") == 0)

@@ -18,7 +18,9 @@ import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.BlackoutService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.EncounterService
+import de.fiereu.platrevamp.server.game.services.GuildService
 import de.fiereu.platrevamp.server.game.services.LoginService
+import de.fiereu.platrevamp.server.game.services.MailService
 import de.fiereu.platrevamp.server.game.services.MapEntryScripts
 import de.fiereu.platrevamp.server.game.services.MapLoadService
 import de.fiereu.platrevamp.server.game.services.MapScriptService
@@ -37,6 +39,8 @@ import de.fiereu.platrevamp.server.game.services.WorldStateService
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.GuildStore
+import de.fiereu.platrevamp.server.game.storage.MailStore
 import de.fiereu.platrevamp.server.game.storage.SocialStore
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
@@ -94,6 +98,8 @@ fun loginService(
       NpcService(mapManager, store),
       MultiplayerService(sessions),
       SocialService(SocialStore(), sessions, store),
+      GuildService(GuildStore(), store, sessions),
+      MailService(MailStore(), store, sessions),
       sessions,
       mapManager,
       store,

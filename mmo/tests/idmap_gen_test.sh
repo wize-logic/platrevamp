@@ -11,8 +11,10 @@
 # built on a premise nobody had checked: that a server item id was a FireRed
 # index. It is not — the server mints 5000 + the index of the same Gen-5 name
 # table the engine numbers items by, so a running server answers Potion as 5017
-# where the old table read 5017 as an Awakening. Both halves round-tripped their
-# own numbering happily, and the client's own test asserted the wrong answer.
+# where the old table read 5017 as an Awakening. FireRed is a third numbering
+# (gbaID on each engine JSON): Potion's is 13, and 13 is already a Dusk Ball.
+# Both halves round-tripped their own numbering happily, and the client's own
+# test asserted the wrong answer.
 #
 # SKIPs when there is no engine checkout, like charmap.
 #
@@ -85,6 +87,41 @@ else
     echo "  FAIL 12 slots should be marked as filled differently, found $divergent"
     fail=1
 fi
+
+# The third numbering. A regeneration that used gbaID as the engine id would
+# list Potion at 13 and draw a Dusk Ball.
+if grep -qE '^[[:space:]]*17, /\* Potion; gba 13' "$TABLE"; then
+    echo "  ok   Potion is engine 17 and gba 13"
+else
+    echo "  FAIL Potion must be engine 17 with gba 13 recorded"
+    fail=1
+fi
+if grep -qE '^[[:space:]]*13, /\* Dusk Ball; no gba' "$TABLE"; then
+    echo "  ok   Dusk Ball is engine 13 and has no gba id"
+else
+    echo "  FAIL Dusk Ball must be engine 13 with no gba id"
+    fail=1
+fi
+if grep -qE '^[[:space:]]*13, /\* Potion' "$TABLE"; then
+    echo "  FAIL Potion is listed at its gba id; that is a Dusk Ball"
+    fail=1
+else
+    echo "  ok   Potion is not listed at its gba id"
+fi
+for pair in \
+    "MMO_ITEM_WITNESS_POTION_WIRE      5017" \
+    "MMO_ITEM_WITNESS_POTION_ENGINE    17" \
+    "MMO_ITEM_WITNESS_POTION_GBA       13" \
+    "MMO_ITEM_WITNESS_DUSKBALL_ENGINE  13" \
+    "MMO_ITEM_WITNESS_DUSKBALL_GBA     0"
+do
+    if grep -q "#define $pair" "$TABLE"; then
+        echo "  ok   witness $pair"
+    else
+        echo "  FAIL witness $pair is missing or drifted"
+        fail=1
+    fi
+done
 
 if [ "$fail" -eq 0 ]; then
     echo "idmap-gen: all checks passed"

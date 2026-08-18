@@ -473,12 +473,33 @@ class BattleServiceTest :
           val (session, _) = fx.playerWithParty()
           session.startBattle(fx.service)
 
-          session.act(fx.service, BattleAction.ITEM)
+          session.act(fx.service, BattleAction.ITEM, 5004)
 
           session.sent
               .filterIsInstance<BattleListEventPacket>()
               .single { it.subKind == 4.toByte() }
               .value shouldBe 5004.toShort()
+        }
+      }
+
+      test("a Potion in battle heals instead of throwing a ball") {
+        runTest {
+          val fx = Fixture(this)
+          val (session, charId) = fx.playerWithParty(hp = 1)
+          fx.store.addItem(charId, 5017, 1)
+          session.startBattle(fx.service)
+          val monId = fx.store.getCharacter(charId).shouldNotBeNull().pokemon.single().id
+          session.sent.clear()
+
+          fx.service.onBattleAction(
+              PacketEvent(BattleActionSelectPacket(0, BattleAction.ITEM, 5017, monId, 0), session),
+          )
+
+          session.sent.filterIsInstance<BattleListEventPacket>().filter { it.subKind == 4.toByte() } shouldBe
+              emptyList()
+          session.sent.filterIsInstance<BattleEntityDeltaPacket>().any { it.currentHp == 21.toShort() }
+              .shouldBeTrue()
+          fx.store.getCharacter(charId)!!.items[5017] shouldBe null
         }
       }
 

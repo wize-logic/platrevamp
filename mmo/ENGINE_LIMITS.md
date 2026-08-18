@@ -185,7 +185,11 @@ keyboard types into the guest without widening the frame channel. The chat
 window itself (`src/chatwin.c`) is that field plus the 16-line ring, painted
 with the ROM font onto the host surfaces so a map change does not tear it
 down: the log on the lower screen while walking, a strip on the upper screen
-while composing. START opens the field.
+while composing. START opens the field. The lower screen itself is the
+engine Poketch (`mods/platrevamp/src/platrevamp_poketch.c`): a session enables
+the device before the field starts, so `ov5_021EA728` loads the Poketch
+overlay instead of the unavailable ball. Chat paints a strip over the
+bottom of that screen.
 
 Engine-side, the 7 does not move — it is the width of a field inside a fixed-size
 save block, repeated in the journal, the mail, the rankings and every boxed
@@ -225,20 +229,25 @@ unmeasured. And the store behind `TrainerInfo_NameNewString` is keyed on the
 `TrainerInfo` pointer, so a `memcpy` that is not `TrainerInfo_Copy` silently
 degrades a name back to seven glyphs. Full detail: README, *Text input*.
 
-## 3. Server-driven UI the engine has no widget for — **planned / partly server-gated**
+## 3. Server-driven UI the engine has no widget for — **catalogued**
 
 The engine's menus, windows and prompts are fixed, compiled-in layouts built for
-the specific screens the single-player game shows. A server that wants to raise
-an arbitrary menu, a custom prompt, an input box or a list the base game never
-had has no generic widget to target. The message/dialog box is the one reusable
-surface — the server can send a text id and the client renders it in the
-engine's own window — but anything beyond that is new client UI.
+the specific screens the single-player game shows. That is still true of a
+generic description language. It is no longer true of the four boxes a
+dialog packet and the link actually raise.
 
-Planned as a generic server-driven UI layer that maps server menu/prompt/list
-descriptions onto engine widgets where they exist and onto new client-drawn ones
-where they do not. Some of the surfaces that would drive it (social panels, guild
-screens, shop pricing) are **server-side stubs today**, so that portion is
-server-gated and does not begin until the server implements them.
+The message box is `FieldMessage_*`, the yes/no is `Menu_MakeYesNoChoice`,
+a short species list is `Menu_New`, and the link is `ListMenu_New`. Those
+are the field script VM's own constructors (and the communication club's
+join list), and a server 0x21 of type 3/4/5/0x23 and s2c 0xD0 already
+use them. The surfaces that genuinely have to be new — retail's `Gx0`
+objective tracker, chat, a UTF-16 field, a nameplate — are listed in
+[`WIDGETS.md`](WIDGETS.md). The later kit parameterizes the seated four;
+it does not invent a fifth message box.
+
+Some of the surfaces that would drive a generic layer (social panels,
+guild screens) are **server-side stubs today**, so that portion stays
+server-gated.
 
 ## 4. Post-DS content has no assets — **planned (display only) / animations priced, not authored**
 
@@ -302,12 +311,14 @@ server-authoritative client can neither trust that file for game state nor stop
 the engine from reading it.
 
 Handled by a save-policy classification (`src/save_policy.c`): every block is
-sorted into device-local (settings and hardware config — persisted), server-owned
+sorted into device-local (settings and hardware config), server-owned
 (party, bag, money, flags, position — held in RAM only and re-seated from the
-server each session, never written to disk as truth), or networked-service (trade
-and mystery-gift surfaces — inert). The save file still exists because the engine
-still expects its backup chip to answer, but it *means* only the local settings
-document; the server is the authority for everything else.
+server each session), or networked-service (trade and mystery-gift surfaces —
+inert). A session (`PLATREVAMP_SERVER` set) forces `PC_SAVE=none` before the
+card is asked (`mods/platrevamp/src/platrevamp_save.c`), so there is no player
+`.sav` to load or write; the backup chip is an erased RAM image and the
+server is the authority. A boot with no server is still the port's, and
+still uses the named (or default) file.
 
 ## 7. The engine's own network stack is dead here — **handled**
 

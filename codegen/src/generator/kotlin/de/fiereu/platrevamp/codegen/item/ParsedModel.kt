@@ -7,4 +7,7 @@ data class ParsedItem(
     val price: Int,
     val holdEffect: Int,
     val ids: List<Int>,
+    val fieldUse: String = "none",
+    val useClass: String = "0",
+    val amount: Int = 0,
 )

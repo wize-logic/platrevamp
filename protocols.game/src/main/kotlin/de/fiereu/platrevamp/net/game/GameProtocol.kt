@@ -414,17 +414,17 @@ object GameProtocol : Protocol() {
     c2s<MailComposeSendPacket>(0x95u, MailComposeSendPacketCodec)
     s2c<MailTogglePacket>(0x95u, MailTogglePacketCodec)
 
-    c2s<TeamPreviewRevealPickPacket>(0x96u, TeamPreviewRevealPickPacketCodec)
-    s2c<BattleEndDisconnectPacket>(0x96u, BattleEndDisconnectPacketCodec)
+    c2s<MailDetailRequestPacket>(0x96u, MailDetailRequestPacketCodec)
+    s2c<MailResultPacket>(0x96u, MailResultPacketCodec)
 
-    c2s<TeamPreviewSidePickPacket>(0x97u, TeamPreviewSidePickPacketCodec)
-    s2c<BattleTeamPreviewListPacket>(0x97u, BattleTeamPreviewListPacketCodec)
+    c2s<MailDeletePacket>(0x97u, MailDeletePacketCodec)
+    s2c<MailboxPagePacket>(0x97u, MailboxPagePacketCodec)
 
     c2s<TeamPreviewLeadSubmitPacket>(0x98u, TeamPreviewLeadSubmitPacketCodec)
-    s2c<WorldVersionPacket>(0x98u, WorldVersionPacketCodec)
+    s2c<MailboxCountsPacket>(0x98u, MailboxCountsPacketCodec)
 
-    c2s<BattleTeamPreviewConfirmPacket>(0x99u, BattleTeamPreviewConfirmPacketCodec)
-    s2c<BattleSendOutActivePacket>(0x99u, BattleSendOutActivePacketCodec)
+    c2s<MailPageRequestPacket>(0x99u, MailPageRequestPacketCodec)
+    s2c<MailDetailPacket>(0x99u, MailDetailPacketCodec)
 
     c2s<CreateMarketListingPacket>(0x9Au, CreateMarketListingPacketCodec)
     s2c<BattleSlotAnimationResetPacket>(0x9Au, BattleSlotAnimationResetPacketCodec)

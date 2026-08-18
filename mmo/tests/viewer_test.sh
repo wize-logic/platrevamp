@@ -185,8 +185,8 @@ fi
 
 # The same keys a person presses, without a display: --script feeds the
 # handler the window's event loop calls. Reset to scale 2 so the right
-# arrow is a real change. SERVER..START IN is six downs, SCALE is the
-# seventh.
+# arrow is a real change. SERVER..START IN is seven downs, SCALE is the
+# eighth.
 {
     echo "rom $TMP/game.nds"
     echo "server 127.0.0.1:2106"
@@ -194,7 +194,7 @@ fi
     echo "scale 2"
 } > "$CFG/platrevamp/launcher.cfg"
 timeout 60 "$LAUNCH" --shot "$TMP/menu2b.ppm" >"$TMP/lout" 2>&1 || true
-printf 'down\ndown\ndown\ndown\ndown\ndown\ndown\nright\n' > "$TMP/keys.txt"
+printf 'down\ndown\ndown\ndown\ndown\ndown\ndown\ndown\nright\n' > "$TMP/keys.txt"
 if timeout 60 "$LAUNCH" --script "$TMP/keys.txt" --shot "$TMP/menu3.ppm" \
         >"$TMP/lout" 2>&1 \
    && [ -s "$TMP/menu3.ppm" ] && [ -s "$TMP/menu2b.ppm" ] \

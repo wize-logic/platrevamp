@@ -32,6 +32,7 @@
 /* The field-avatar API used to draw remote players. All read-only engine headers;
  * the mod compiles against them with the game's own include path and ABI. */
 #include "field/field_system.h" /* FieldSystem: mapObjMan, playerAvatar, task */
+#include "field_system.h"       /* FieldSystem_HasChildProcess */
 #include "field_task.h"         /* FieldSystem_IsRunningFieldMap */
 #include "player_avatar.h"      /* PlayerAvatar_New/Delete/TryFace/GetMapObject/GetXPos */
 #include "player_move.h"        /* PlayerAvatar_SetMapObjMovement/GetMovementActionAnimCode */
@@ -52,7 +53,11 @@
 #include "game_start.h"
 #include "location.h"
 #include "main.h"
+#include "constants/colors.h"
+#include "overlay_manager.h"
+#include "screen_fade.h"
 
+#include "../../../include/appearance.h"
 #include "../../../include/charcode.h"
 #include "../../../include/chatwin.h"
 #include "../../../include/client.h"
@@ -79,9 +84,43 @@ extern void platrevamp_label_clear_all(void);
 extern void platrevamp_label_draw_for(int slot, const MapObject *obj);
 extern void platrevamp_label_frame(uint64_t frame);
 
+/* platrevamp_bag.c: the engine bag and shop are displays of server state. */
+extern void platrevamp_bag_attach(platrevamp_client *c);
+extern void platrevamp_bag_mark_dirty(void);
+extern void platrevamp_bag_sync(SaveData *save, int bag_app_open);
+extern void platrevamp_bag_aim_cursor(FieldSystem *fs);
+extern void platrevamp_shop_mark_pending(void);
+extern int platrevamp_shop_try_open(FieldSystem *fs);
+extern void platrevamp_bag_try_open(FieldSystem *fs);
+
+/* platrevamp_dialog.c: the engine message box is a display of a server box. */
+extern void platrevamp_dialog_attach(platrevamp_client *c);
+extern void platrevamp_dialog_mark_pending(void);
+extern int platrevamp_dialog_try_open(FieldSystem *fs);
+
+/* platrevamp_move.c: play a server movement sequence on a map object. */
+extern void platrevamp_script_move_attach(platrevamp_client *c);
+extern void platrevamp_script_move_mark_pending(void);
+extern int platrevamp_script_move_try_play(FieldSystem *fs, MapObject *obj);
+
 /* platrevamp_chat.c: the chat log painted onto the host surfaces. */
 extern void platrevamp_chat_draw(const mmo_chatwin *w, const mmo_chatwin_line *log,
                               int n, const osk_state *osk);
+
+/* platrevamp_poketch.c: the engine Poketch is the second screen. */
+extern void platrevamp_poketch_seat(SaveData *save);
+extern void platrevamp_poketch_report(FieldSystem *fs);
+
+/* platrevamp_mail.c: the engine mail app is a display of the server mailbox. */
+extern void platrevamp_mail_attach(platrevamp_client *c);
+extern void platrevamp_mail_mark_pending(void);
+extern int platrevamp_mail_try_open(FieldSystem *fs);
+extern void platrevamp_mail_pump(FieldSystem *fs);
+
+/* platrevamp_union.c: the communication club's join list is the link. */
+extern void platrevamp_union_attach(platrevamp_client *c);
+extern void platrevamp_union_mark_pending(void);
+extern int platrevamp_union_try_open(FieldSystem *fs);
 
 /* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
  * client's copy of that arithmetic to be checked against. Off unless asked for,
@@ -173,9 +212,19 @@ static osk_state g_osk;
 static int       g_osk_on;
 static mmo_entry_surface g_osk_surface = MMO_ENTRY_CHAT;
 
-/* The character list / creator a person meets, drawn on the title. */
+/* The character list / creator a person meets, drawn on the lobby
+ * after the title. The title is only the splash. */
 static mmo_creator g_creator;
 static int         g_creator_osk;
+static int         g_in_lobby;
+static int         g_leave_lobby;
+static int         g_leave_field;
+
+/* Seat the avatar on the server's map. Set when JOINED names a tile;
+ * title_exit (named character) or the lobby (the pick path) consumes it. */
+static Location g_seat;
+static int      g_have_seat;
+static int      g_leave_title;
 
 /* The chat window a joined session draws. Hidden on the title. */
 static mmo_chatwin g_chat;
@@ -329,18 +378,27 @@ static void draw_char(uint32_t *surf, int x, int y, char c, uint32_t color, int 
 }
 
 /* A line of text with a dark bar behind it, so it reads over any picture. */
+static void draw_text(uint32_t *surf, int x, int y, const char *text,
+                      uint32_t color, int s)
+{
+    int cx = x;
+    int i;
+
+    if (text == NULL)
+        return;
+    for (i = 0; text[i] != '\0'; i++) {
+        draw_char(surf, cx, y, text[i], color, s);
+        cx += CELL_W * s;
+    }
+}
+
 static void draw_line(uint32_t *surf, int x, int y, const char *text,
                       uint32_t color, int s)
 {
     int n = (int)strlen(text);
-    int cx = x;
-    int i;
 
     fill_rect(surf, x - 1, y - 1, n * CELL_W * s + 1, GLYPH_H * s + 2, 0x00101018u);
-    for (i = 0; i < n; i++) {
-        draw_char(surf, cx, y, text[i], color, s);
-        cx += CELL_W * s;
-    }
+    draw_text(surf, x, y, text, color, s);
 }
 
 /* State colours: grey idle, amber in-flight, cyan authed, green in-world, red
@@ -409,59 +467,7 @@ static void draw_osk(void)
 
 static int creator_live(void)
 {
-    return g_creator.step != MMO_CREATOR_HIDDEN;
-}
-
-static void draw_creator(void)
-{
-    uint32_t *surf = pc_video_surface(pc_video_upper_engine());
-    mmo_creator_row row;
-    int i, n, y;
-    const char *title;
-    const char *hint;
-
-    if (surf == NULL || !creator_live())
-        return;
-
-    fill_rect(surf, 0, 36, PC_VIDEO_WIDTH, PC_VIDEO_HEIGHT - 36, 0x00101820u);
-    title = mmo_creator_title(&g_creator);
-    if (title[0] != '\0')
-        draw_line(surf, 8, 40, title, 0x00FFFFFFu, 2);
-
-    if (g_creator.step == MMO_CREATOR_NAME) {
-        char typed[OSK_MAX_TEXT + 1];
-        size_t t, tn = osk_text_len(&g_osk);
-
-        if (tn > OSK_MAX_TEXT)
-            tn = OSK_MAX_TEXT;
-        for (t = 0; t < tn; t++)
-            typed[t] = (char)(g_osk.text[t] & 0x7F);
-        typed[tn] = '\0';
-        draw_line(surf, 8, 64, tn ? typed : "...", 0x0040FF60u, 2);
-    }
-
-    n = mmo_creator_visible_count(&g_creator);
-    y = 64;
-    for (i = 0; i < n; i++) {
-        uint32_t fg;
-
-        if (!mmo_creator_get_row(&g_creator, i, &row))
-            continue;
-        if (row.selected && row.greyed)
-            fg = 0x00C0C080u;
-        else if (row.selected)
-            fg = 0x00FFFFFFu;
-        else if (row.greyed)
-            fg = 0x00686870u;
-        else
-            fg = 0x00B0B0C0u;
-        draw_line(surf, 8, y, row.text, fg, 1);
-        y += 12;
-    }
-
-    hint = mmo_creator_hint(&g_creator);
-    if (hint[0] != '\0')
-        draw_line(surf, 8, PC_VIDEO_HEIGHT - 16, hint, 0x00A0A0A8u, 1);
+    return g_in_lobby && g_creator.step != MMO_CREATOR_HIDDEN;
 }
 
 /* Defined below, beside the avatar cache it walks. */
@@ -481,10 +487,10 @@ static void platrevamp_render(uint64_t frame)
     if (g_osk_on || g_creator_osk || g_chat_osk)
         draw_osk();
 
-    if (creator_live())
-        draw_creator();
-
     draw_chat();
+
+    if (g_in_lobby)
+        return;
 
     if (g_client != NULL && g_started && g_hud_on) {
         platrevamp_status st = platrevamp_client_status(g_client);
@@ -513,13 +519,18 @@ static void platrevamp_render(uint64_t frame)
     }
 }
 
+void platrevamp_save_session_prepare(void); /* platrevamp_save.c */
+
 /* Runs before the engine's main(). Allocating the client here is the cheapest
  * honest proof that libplatrevamp is linked, callable and ABI-compatible in this
  * process, and it opens no socket, so a boot with no server behaves like any
  * other boot. The handle is kept (not freed) so the per-frame pump has something
- * to drive. */
+ * to drive. A session also drops PC_SAVE here: the card is first asked during
+ * InitSystem, which is after this constructor and before platrevamp_boot_kind. */
 __attribute__((constructor)) static void platrevamp_announce(void)
 {
+    platrevamp_save_session_prepare();
+
     g_client = platrevamp_client_new();
 
     if (g_client == NULL) {
@@ -531,11 +542,16 @@ __attribute__((constructor)) static void platrevamp_announce(void)
         MMO_CLIENT_NAME,
         MMO_CLIENT_VERSION,
         platrevamp_status_name(platrevamp_client_status(g_client)));
+    platrevamp_bag_attach(g_client);
+    platrevamp_dialog_attach(g_client);
+    platrevamp_script_move_attach(g_client);
+    platrevamp_mail_attach(g_client);
+    platrevamp_union_attach(g_client);
 }
 
 /* A session is configured when PLATREVAMP_SERVER names a host. That is the
  * play path: the window joins, the title says our name, and Continue /
- * New Game is not offered, because the local save is settings only. */
+ * New Game is not offered, because a session has no player save. */
 static int session_configured(void)
 {
     const char *s = getenv("PLATREVAMP_SERVER");
@@ -557,6 +573,7 @@ int platrevamp_boot_into_world(void *saveDataVoid)
         return 0;
 
     pc_lab_start_new_save((SaveData *)saveDataVoid);
+    platrevamp_poketch_seat((SaveData *)saveDataVoid);
     printf("platrevamp: booting straight into the overworld\n");
     return 1;
 }
@@ -597,19 +614,20 @@ void platrevamp_title_name(void *stringVoid)
 }
 
 /* Stay on our title: do not walk Continue / New Game, do not clear the
- * save, do not replay the opening. */
+ * save, do not replay the opening. A / Start, the clear-save combo and
+ * the opening replay all become the lobby instead. */
 int platrevamp_title_hold(void)
 {
-    return session_configured();
+    if (!session_configured())
+        return 0;
+    if (!g_have_seat)
+        g_leave_lobby = 1;
+    return 1;
 }
 
 /* The join named a map and a tile. Title_Main asks this every frame;
- * once it is true the title fades out and Title_Exit calls
- * platrevamp_title_exit, which mints a save already sitting on that tile
- * and enqueues the field. */
-static Location g_seat;
-static int g_have_seat;
-static int g_leave_title;
+ * once it is true the title fades out and Title_Exit seats the field
+ * (named character) or the lobby (the pick path). */
 static int g_seated;
 
 /* The join's character, written into the save the engine will show. Gender
@@ -620,6 +638,7 @@ static int g_seated;
 static char s_player_name[33];
 static s64 s_player_id;
 static int s_player_gender = -1;
+static int s_pending_gfx = -1;
 static int s_player_announced;
 static int s_money_seat;
 
@@ -711,19 +730,18 @@ static void seat_trainer(SaveData *save)
 
 int platrevamp_title_leave(void)
 {
-    return g_leave_title;
+    return g_leave_title || g_leave_lobby;
 }
 
-int platrevamp_title_exit(int nextApp, void *saveDataVoid)
+static void seat_and_enter_field(SaveData *saveData)
 {
-    SaveData *saveData = saveDataVoid;
     Location *loc;
 
-    (void)nextApp;
-    if (!g_leave_title || !g_have_seat || saveData == NULL)
-        return 0;
+    if (saveData == NULL || !g_have_seat)
+        return;
 
     pc_lab_start_new_save(saveData);
+    platrevamp_poketch_seat(saveData);
     loc = FieldOverworldState_GetPlayerLocation(SaveData_GetFieldOverworldState(saveData));
     *loc = g_seat;
     /* Name and gender must land before GameStartNewSave: it derives the
@@ -732,10 +750,75 @@ int platrevamp_title_exit(int nextApp, void *saveDataVoid)
      * again once that path has rolled its own. */
     seat_trainer(saveData);
     EnqueueApplication(FS_OVERLAY_ID(game_start), &gGameStartNewSaveAppTemplate);
-    printf("platrevamp: leaving title for header %d at (%d,%d)\n",
+    printf("platrevamp: leaving %s for header %d at (%d,%d)\n",
+           g_in_lobby ? "lobby" : "title",
            (int)g_seat.mapHeaderID, g_seat.x, g_seat.z);
-    g_leave_title = 0;
-    return 1;
+}
+
+BOOL platrevamp_lobby_init(ApplicationManager *appMan, int *state);
+BOOL platrevamp_lobby_main(ApplicationManager *appMan, int *state);
+BOOL platrevamp_lobby_exit(ApplicationManager *appMan, int *state);
+
+static const ApplicationManagerTemplate sLobbyApp = {
+    platrevamp_lobby_init,
+    platrevamp_lobby_main,
+    platrevamp_lobby_exit,
+    FS_OVERLAY_ID_NONE
+};
+
+int platrevamp_title_exit(int nextApp, void *saveDataVoid)
+{
+    SaveData *saveData = saveDataVoid;
+
+    (void)nextApp;
+    if (saveData == NULL)
+        return 0;
+
+    /* A named character joined while the title was still up: skip the
+     * lobby and seat the field the way a CLI join does. */
+    if (g_leave_title && g_have_seat) {
+        seat_and_enter_field(saveData);
+        g_leave_title = 0;
+        return 1;
+    }
+
+    if (g_leave_lobby) {
+        EnqueueApplication(FS_OVERLAY_ID_NONE, &sLobbyApp);
+        printf("platrevamp: leaving title for character select\n");
+        g_leave_lobby = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static void creator_submit(void);
+
+mmo_creator *platrevamp_lobby_creator(void)
+{
+    return &g_creator;
+}
+
+void platrevamp_lobby_commit(void)
+{
+    creator_submit();
+}
+
+int platrevamp_lobby_ready_to_field(void)
+{
+    return g_leave_field && g_have_seat;
+}
+
+void platrevamp_lobby_enter_field(SaveData *save)
+{
+    if (g_have_seat)
+        seat_and_enter_field(save);
+    g_in_lobby = 0;
+    g_leave_field = 0;
+}
+
+void platrevamp_lobby_set_active(int on)
+{
+    g_in_lobby = on;
 }
 
 /* Hide the Platinum wordmark, the grayscale Pokemon logo, and GAME
@@ -767,6 +850,14 @@ static int session_in_battle(void)
     if (g_client == NULL || !g_started)
         return 0;
     return platrevamp_client_battle_state(g_client) != PLATREVAMP_BATTLE_NONE;
+}
+
+/* A script owns the avatar. A step now is a leak the server snaps back. */
+static int session_in_dialog(void)
+{
+    if (g_client == NULL || !g_started)
+        return 0;
+    return platrevamp_client_in_dialog(g_client);
 }
 
 /* Local warps, field-task scripts and on-frame cutscenes are the
@@ -808,6 +899,19 @@ int platrevamp_allow_local_script(unsigned scriptID)
     }
     printf("platrevamp: refused local script %u\n", scriptID);
     return 0;
+}
+
+/* A-press on a sign or npc. Coord events also refuse a local script;
+ * those must not send this. */
+void platrevamp_on_field_interact(void)
+{
+    if (g_client == NULL || !g_started)
+        return;
+    if (platrevamp_client_in_dialog(g_client))
+        return;
+    if (platrevamp_local_field_scripts_enabled())
+        return;
+    platrevamp_client_interact_tile(g_client);
 }
 
 int platrevamp_allow_on_frame_script(unsigned scriptID)
@@ -931,6 +1035,28 @@ static int warp_bump(PlayerAvatar *av, int dir)
     return TileBehavior_IsDoor(behavior) == TRUE;
 }
 
+/* Catalog bodies have no run cycle. Keep the run speed, use walk frames. */
+int platrevamp_remap_movement(void *playerAvatar, int movementAction)
+{
+    PlayerAvatar *av = playerAvatar;
+    MapObject *obj;
+    int gfx;
+
+    if (av == NULL)
+        return movementAction;
+    obj = PlayerAvatar_GetMapObject(av);
+    if (obj == NULL)
+        return movementAction;
+    gfx = (int)MapObject_GetGraphicsID(obj);
+    if (gfx == MMO_APPEAR_GFX_PLAYER_M || gfx == MMO_APPEAR_GFX_PLAYER_F)
+        return movementAction;
+    if (movementAction >= MOVEMENT_ACTION_RUN_NORTH
+        && movementAction <= MOVEMENT_ACTION_RUN_EAST)
+        return (int)MOVEMENT_ACTION_WALK_FAST_NORTH
+            + (movementAction - (int)MOVEMENT_ACTION_RUN_NORTH);
+    return movementAction;
+}
+
 void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int movementAction,
                                  int speed)
 {
@@ -946,6 +1072,8 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
      * player in battle, so a step or face now would walk a tile the
      * overworld is not on. The engine still animates; the wire does not. */
     if (session_in_battle())
+        return;
+    if (session_in_dialog())
         return;
 
     dir = MovementAction_GetDirFromAction((enum MovementAction)movementAction);
@@ -1355,6 +1483,7 @@ static void creator_submit(void)
         printf("platrevamp: character select: picked \"%s\"\n",
                (list && idx >= 0 && idx < list->held)
                    ? list->entry[idx].name : "?");
+        s_pending_gfx = -1;
         if (g_client != NULL && platrevamp_client_pick_character(g_client, idx) != 0)
             printf("platrevamp: character select: pick failed\n");
         else
@@ -1363,7 +1492,9 @@ static void creator_submit(void)
     }
     if (mmo_creator_ready(&g_creator)) {
         mmo_create_character req;
+        const mmo_appearance *body = mmo_appearance_at(g_creator.appear);
 
+        s_pending_gfx = (body != NULL) ? body->gfx : -1;
         if (mmo_creator_fill_create(&g_creator, &req) != 0) {
             printf("platrevamp: character create: could not fill the request\n");
             return;
@@ -1486,6 +1617,8 @@ static void creator_take_list(void)
         printf("platrevamp: character create: refused\n");
     printf("platrevamp: character select: %d character(s)\n",
            list ? list->held : 0);
+    if (!g_have_seat && !g_in_lobby)
+        g_leave_lobby = 1;
 }
 
 /* Hold a server-started battle until the run intent leaves it. B sends
@@ -1509,6 +1642,97 @@ static void drive_battle_hold(void)
         return;
     g_battle_ran = 1;
     printf("platrevamp: asked to run from the battle\n");
+}
+
+static int g_ask_shop;
+static int g_ask_shop_delay;
+static int g_ask_dialog;
+static int g_ask_dialog_delay;
+static int g_ask_yesno;
+static int g_ask_yesno_delay;
+static int g_ask_menu;
+static int g_ask_menu_delay;
+static int g_ask_move;
+static int g_ask_move_delay;
+
+static void drive_shop_cmd(void)
+{
+    if (!g_ask_shop || g_ask_shop_delay < 0)
+        return;
+    if (g_ask_shop_delay > 0) {
+        g_ask_shop_delay--;
+        return;
+    }
+    if (!g_seated)
+        return;
+    if (platrevamp_client_send_chat(g_client, "/shop") != 0)
+        return;
+    g_ask_shop_delay = -1;
+    printf("platrevamp: sending /shop\n");
+}
+
+static void drive_dialog_cmd(void)
+{
+    if (!g_ask_dialog || g_ask_dialog_delay < 0)
+        return;
+    if (g_ask_dialog_delay > 0) {
+        g_ask_dialog_delay--;
+        return;
+    }
+    if (!g_seated)
+        return;
+    if (platrevamp_client_send_chat(g_client, "/dialog") != 0)
+        return;
+    g_ask_dialog_delay = -1;
+    printf("platrevamp: sending /dialog\n");
+}
+
+static void drive_yesno_cmd(void)
+{
+    if (!g_ask_yesno || g_ask_yesno_delay < 0)
+        return;
+    if (g_ask_yesno_delay > 0) {
+        g_ask_yesno_delay--;
+        return;
+    }
+    if (!g_seated)
+        return;
+    if (platrevamp_client_send_chat(g_client, "/yesno") != 0)
+        return;
+    g_ask_yesno_delay = -1;
+    printf("platrevamp: sending /yesno\n");
+}
+
+static void drive_menu_cmd(void)
+{
+    if (!g_ask_menu || g_ask_menu_delay < 0)
+        return;
+    if (g_ask_menu_delay > 0) {
+        g_ask_menu_delay--;
+        return;
+    }
+    if (!g_seated)
+        return;
+    if (platrevamp_client_send_chat(g_client, "/menu") != 0)
+        return;
+    g_ask_menu_delay = -1;
+    printf("platrevamp: sending /menu\n");
+}
+
+static void drive_move_cmd(void)
+{
+    if (!g_ask_move || g_ask_move_delay < 0)
+        return;
+    if (g_ask_move_delay > 0) {
+        g_ask_move_delay--;
+        return;
+    }
+    if (!g_seated)
+        return;
+    if (platrevamp_client_send_chat(g_client, "/move") != 0)
+        return;
+    g_ask_move_delay = -1;
+    printf("platrevamp: sending /move\n");
 }
 
 static void drive_testbattle(void)
@@ -1663,6 +1887,24 @@ static int avatar_live(FieldSystem *fs, int slot)
     return 1;
 }
 
+static void play_script_move(FieldSystem *fs)
+{
+    const platrevamp_script_move *seq;
+    MapObject *obj = NULL;
+
+    if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs) || g_client == NULL)
+        return;
+    seq = platrevamp_client_script_move(g_client);
+    if (seq == NULL || !seq->valid)
+        return;
+    if (seq->is_self && fs->playerAvatar != NULL)
+        obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
+    else if (seq->slot >= 0 && seq->slot < PLATREVAMP_ENTITY_NETID_CEIL
+             && avatar_live(fs, seq->slot))
+        obj = PlayerAvatar_GetMapObject(g_avatars[seq->slot]);
+    platrevamp_script_move_try_play(fs, obj);
+}
+
 /* The engine's own "the field is safe to touch this frame" test, copied from
  * pc/src/pc_lab.c's lab_field_settled: a live running map with no map-change task
  * in flight and no child process (a battle or menu) stacked on top. False during
@@ -1720,6 +1962,33 @@ static int field_has_avatar(FieldSystem *fs)
         && FieldSystem_IsRunningFieldMap(fs);
 }
 
+/* Seat the chosen catalog body on the local avatar. GameStartNewSave
+ * builds Lucas/Dawn from gender; a SkinSet type >= 512 names the look
+ * picked in the lobby. Safe to call every frame. */
+static void apply_local_body(FieldSystem *fs)
+{
+    MapObject *obj;
+    int want, have;
+
+    if (!field_has_avatar(fs) || g_client == NULL)
+        return;
+    obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
+    if (obj == NULL)
+        return;
+    want = platrevamp_client_body_gfx(g_client);
+    if (want == mmo_appearance_gender_gfx(s_player_gender >= 0 ? s_player_gender : 0)
+        && s_pending_gfx >= 0)
+        want = s_pending_gfx;
+    have = (int)MapObject_GetGraphicsID(obj);
+    if (want == have)
+        return;
+    /* sub_02061AD4 tears down the old draw first. AB4 alone left Lucas
+     * standing on the spawn tile. */
+    sub_02061AD4(obj, want);
+    printf("platrevamp: local body gfx %d -> %d\n", have,
+           (int)MapObject_GetGraphicsID(obj));
+}
+
 /* Load the server's map, or snap the avatar onto its tile if that map
  * is already up. Safe to call every frame: a map change in flight or
  * an already-applied seat is a no-op. */
@@ -1752,6 +2021,9 @@ static void try_apply_seat(FieldSystem *fs)
      * server's again, and seat a BOOT_WORLD save that was minted before
      * the join. */
     seat_trainer(fs->saveData);
+    platrevamp_bag_mark_dirty();
+    platrevamp_bag_sync(fs->saveData, FieldSystem_HasChildProcess(fs));
+    apply_local_body(fs);
     printf("platrevamp: standing on header %d at (%d,%d) dir %d\n",
            (int)fs->location->mapHeaderID,
            PlayerAvatar_GetXPos(fs->playerAvatar),
@@ -2001,7 +2273,7 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
                 }
             }
             if (want >= 0 && (u32)want != before) {
-                sub_02061AB4(obj, want);
+                sub_02061AD4(obj, want);
                 printf("platrevamp: appearance slot %d gfx %u -> %u (live=%d)\n",
                        slot, before, MapObject_GetGraphicsID(obj),
                        avatar_live(fs, slot));
@@ -2026,7 +2298,7 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         /* actionSpeed 2 = walk, isRunning 1, collision 0 — the normal-step call
          * from CommPlayer_MoveClient. The action both animates and advances the
          * MapObject one tile, keeping the drawn avatar on the model's tile. */
-        anim = PlayerAvatar_GetMovementActionAnimCode(av, pad, pad, 2, 1, 0);
+        anim = PlayerAvatar_GetMovementActionAnimCode(av, pad, pad, 2, 0, 0);
         if (anim != 0xff)
             PlayerAvatar_SetMapObjMovement(av, (enum MovementAction)anim, 1);
         break;
@@ -2317,21 +2589,74 @@ void platrevamp_mod_frame(void)
         }
 
         {
+            const char *s = getenv("PLATREVAMP_SHOP");
+
+            g_ask_shop = (s != NULL && s[0] != '\0' && s[0] != '0');
+            if (g_ask_shop) {
+                g_ask_shop_delay = 30;
+                printf("platrevamp: will ask the server for a mart after join\n");
+            }
+        }
+
+        {
+            const char *d = getenv("PLATREVAMP_DIALOG");
+
+            g_ask_dialog = (d != NULL && d[0] != '\0' && d[0] != '0');
+            if (g_ask_dialog) {
+                g_ask_dialog_delay = 30;
+                printf("platrevamp: will ask the server for a dialog box after join\n");
+            }
+        }
+
+        {
+            const char *yn = getenv("PLATREVAMP_YESNO");
+
+            g_ask_yesno = (yn != NULL && yn[0] != '\0' && yn[0] != '0');
+            if (g_ask_yesno) {
+                g_ask_yesno_delay = 30;
+                printf("platrevamp: will ask the server for a yes/no after join\n");
+            }
+        }
+
+        {
+            const char *mn = getenv("PLATREVAMP_MENU");
+
+            g_ask_menu = (mn != NULL && mn[0] != '\0' && mn[0] != '0');
+            if (g_ask_menu) {
+                g_ask_menu_delay = 30;
+                printf("platrevamp: will ask the server for a species menu after join\n");
+            }
+        }
+
+        {
+            const char *m = getenv("PLATREVAMP_MOVE");
+
+            g_ask_move = (m != NULL && m[0] != '\0' && m[0] != '0');
+            if (g_ask_move) {
+                g_ask_move_delay = 30;
+                printf("platrevamp: will ask the server for a scripted move after join\n");
+            }
+        }
+
+        {
             const char *f = getenv("PLATREVAMP_FAKE_CHARS");
 
             if (f != NULL && f[0] != '\0' && f[0] != '0') {
                 mmo_creator_reset(&g_creator);
                 mmo_creator_set_list(&g_creator, NULL);
+                g_leave_lobby = 1;
                 printf("platrevamp: character select: 0 character(s)\n");
             }
         }
     }
 
-    creator_sync_osk();
+    if (!g_in_lobby)
+        creator_sync_osk();
     chat_sync_osk();
     if (g_osk_on || g_creator_osk || g_chat_osk)
         drive_osk();
-    drive_creator();
+    if (!g_in_lobby)
+        drive_creator();
     drive_chat();
     chat_eat_pad();
 
@@ -2405,7 +2730,8 @@ void platrevamp_mod_frame(void)
                 printf("platrevamp: joined the game\n");
 
             /* The server named a map and a tile. Sit there: leave the
-             * title for that map, or (already in the field) load it. */
+             * lobby (or the title, on a named-character skip) for that
+             * map, or (already in the field) load it. */
             if (ws != NULL && ws->valid) {
                 if (platrevamp_client_self_tile(g_client, &sx, &sz) != 0) {
                     sx = ws->x;
@@ -2413,8 +2739,12 @@ void platrevamp_mod_frame(void)
                 }
                 if (seat_from_server(ws->region, ws->bank_id, ws->map_id,
                                      sx, sz, FACE_DOWN)
-                    && pc_lab_field_system() == NULL)
-                    g_leave_title = 1;
+                    && pc_lab_field_system() == NULL) {
+                    if (g_in_lobby)
+                        g_leave_field = 1;
+                    else
+                        g_leave_title = 1;
+                }
             }
             if (g_testbattle)
                 g_testbattle_delay = TESTBATTLE_ASK_DELAY;
@@ -2525,11 +2855,79 @@ void platrevamp_mod_frame(void)
             else
                 printf("platrevamp: money %d\n", ev.money.money);
             break;
+        case PLATREVAMP_EV_BAG:
+            platrevamp_bag_mark_dirty();
+            if (fs != NULL && fs->saveData != NULL
+                && FieldSystem_IsRunningFieldMap(fs))
+                platrevamp_bag_sync(fs->saveData,
+                                 FieldSystem_HasChildProcess(fs));
+            break;
+        case PLATREVAMP_EV_SHOP:
+            platrevamp_shop_mark_pending();
+            if (settled)
+                platrevamp_shop_try_open(fs);
+            break;
+        case PLATREVAMP_EV_DIALOG:
+            platrevamp_dialog_mark_pending();
+            if (settled)
+                platrevamp_dialog_try_open(fs);
+            break;
+        case PLATREVAMP_EV_SCRIPT_MOVE:
+            platrevamp_script_move_mark_pending();
+            play_script_move(fs);
+            break;
+        case PLATREVAMP_EV_OBJECTIVE:
+            printf("platrevamp: objectives %d%s\n",
+                   ev.objective.count,
+                   ev.objective.replace ? " (replace)" : "");
+            break;
+        case PLATREVAMP_EV_FRIENDS:
+            printf("platrevamp: friends %d (%d online)%s\n",
+                   ev.friends.count, ev.friends.online,
+                   ev.friends.replace ? " (replace)" : "");
+            break;
+        case PLATREVAMP_EV_GUILD:
+            printf("platrevamp: guild %s members %d (%d online)\n",
+                   ev.guild.in_guild
+                       ? (ev.guild.name[0] ? ev.guild.name : "?")
+                       : "none",
+                   ev.guild.member_count, ev.guild.online);
+            break;
+        case PLATREVAMP_EV_MAIL:
+            printf("platrevamp: mail inbox %d sent %d\n",
+                   ev.mail.inbox, ev.mail.outbox);
+            platrevamp_mail_mark_pending();
+            if (settled)
+                platrevamp_mail_try_open(fs);
+            break;
+        case PLATREVAMP_EV_LINK:
+            printf("platrevamp: link %s members %d\n",
+                   ev.link.present ? "in" : "none", ev.link.count);
+            platrevamp_union_mark_pending();
+            if (settled)
+                platrevamp_union_try_open(fs);
+            break;
+        case PLATREVAMP_EV_UI:
+            printf("platrevamp: ui 0x%02x pages %d options %d rows %d%s%s\n",
+                   ev.ui.opcode, ev.ui.pages, ev.ui.options, ev.ui.rows,
+                   ev.ui.confirm ? " confirm" : "",
+                   ev.ui.prompt ? " prompt" : "");
+            break;
+        case PLATREVAMP_EV_SYNC:
+            printf("platrevamp: sync 0x%02x digest %d transfer %d stream %d image %d\n",
+                   ev.sync.opcode, ev.sync.digest, ev.sync.transfer_done,
+                   ev.sync.stream_done, ev.sync.image_done);
+            break;
         }
     }
 
     drive_battle_hold();
     drive_testbattle();
+    drive_shop_cmd();
+    drive_dialog_cmd();
+    drive_yesno_cmd();
+    drive_menu_cmd();
+    drive_move_cmd();
 
     /* After the events, so a failure's words are already in g_message when the
      * state that explains them is published. */
@@ -2557,6 +2955,23 @@ void platrevamp_mod_frame(void)
      * starts, so the first settle is already on that map; BOOT_WORLD
      * and a live warp load it from here. */
     try_apply_seat(fs);
+    apply_local_body(fs);
+
+    if (fs != NULL && fs->saveData != NULL
+        && FieldSystem_IsRunningFieldMap(fs)) {
+        platrevamp_bag_sync(fs->saveData, FieldSystem_HasChildProcess(fs));
+        platrevamp_bag_aim_cursor(fs);
+        platrevamp_poketch_report(fs);
+    }
+    if (settled) {
+        platrevamp_shop_try_open(fs);
+        platrevamp_bag_try_open(fs);
+        platrevamp_dialog_try_open(fs);
+        platrevamp_mail_try_open(fs);
+        platrevamp_mail_pump(fs);
+        platrevamp_union_try_open(fs);
+    }
+    play_script_move(fs);
 
     if (g_fake_entity)
         drive_fake_entity(fs);

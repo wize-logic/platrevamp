@@ -11,9 +11,10 @@ data class EntityAppearanceInfo(
     val slots: List<Short>,
 )
 
+/* One f/m80 as f/tK0.Nr1 reads it: S64LE, S16LE, U8, U8, S16LE. */
 data class GroupListFrame(
+    val entityId: Long,
     val typeId: Short,
-    val packed: Short,
     val byteA: Byte,
     val byteB: Byte,
     val packed2: Short,
@@ -36,7 +37,7 @@ data class EntityGroupSnapshotPacket(
     val members: List<EntityGroupMember>?,
 )
 
-private val EntityAppearanceInfoCodec: Codec<EntityAppearanceInfo> =
+internal val EntityAppearanceInfoCodec: Codec<EntityAppearanceInfo> =
     object : PacketCodec<EntityAppearanceInfo>() {
       override fun CodecScope<EntityAppearanceInfo>.body(): EntityAppearanceInfo {
         val name = field(Utf16LeNullTerminated) { it.name }
@@ -49,19 +50,19 @@ private val EntityAppearanceInfoCodec: Codec<EntityAppearanceInfo> =
       }
     }
 
-private val GroupListFrameCodec: Codec<GroupListFrame> =
+internal val GroupListFrameCodec: Codec<GroupListFrame> =
     object : PacketCodec<GroupListFrame>() {
       override fun CodecScope<GroupListFrame>.body(): GroupListFrame {
+        val entityId = field(S64LE) { it.entityId }
         val typeId = field(S16LE) { it.typeId }
-        val packed = field(S16LE) { it.packed }
         val byteA = field(S8) { it.byteA }
         val byteB = field(S8) { it.byteB }
         val packed2 = field(S16LE) { it.packed2 }
-        return GroupListFrame(typeId, packed, byteA, byteB, packed2)
+        return GroupListFrame(entityId, typeId, byteA, byteB, packed2)
       }
     }
 
-private val GroupListFrameSetCodec: Codec<GroupListFrameSet> =
+internal val GroupListFrameSetCodec: Codec<GroupListFrameSet> =
     object : PacketCodec<GroupListFrameSet>() {
       override fun CodecScope<GroupListFrameSet>.body(): GroupListFrameSet {
         val count = field(U8) { it.frames.size }
@@ -71,7 +72,7 @@ private val GroupListFrameSetCodec: Codec<GroupListFrameSet> =
       }
     }
 
-private val EntityGroupMemberCodec: Codec<EntityGroupMember> =
+internal val EntityGroupMemberCodec: Codec<EntityGroupMember> =
     object : PacketCodec<EntityGroupMember>() {
       override fun CodecScope<EntityGroupMember>.body(): EntityGroupMember {
         val entityId = field(S64LE) { it.entityId }

@@ -20,6 +20,7 @@
 #include "game.h"
 #include "codec.h"
 #include "crypto.h"
+#include "idmap.h"
 
 static int failures;
 
@@ -853,6 +854,1072 @@ static void test_shop_catalog_decode(void)
           "a truncated item list is refused");
 }
 
+/* provenance: spec | test_dialog_action_decode — 0x21 walked from 31914's f/iq1.qP1 */
+static void test_dialog_action_decode(void)
+{
+    printf("Dialog action decode (s2c 0x21, f/iq1):\n");
+    mmo_dialog_action box;
+    u16 bank = 0, entry = 0;
+    const char *why = NULL;
+
+    /* Committed close fixture (flags_00_type_64). */
+    static const u8 close[] = {
+        0x00, 0x64,
+        0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_dialog_action(close, sizeof close, &box) == 0
+              && box.close && box.action_type == (s8)MMO_DIALOG_ACTION_CLOSE
+              && box.text_id == 0 && box.entity_id == -1
+              && box.arg_count == 0,
+          "a close is type 0x64, text 0, entity -1");
+
+    /* Committed npc box (flags_0e_type_04): Hoenn text id 0x010006F9. */
+    static const u8 npc[] = {
+        0x0e, 0x04,
+        0xf9, 0x06, 0x00, 0x01,
+        0x0a, 0xe0, 0x08, 0xbf, 0x86, 0xc4, 0xc0, 0x1a,
+        0xb0, 0x04, 0x00, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_dialog_action(npc, sizeof npc, &box) == 0
+              && !box.close && box.action_type == (s8)MMO_DIALOG_ACTION_NPC
+              && box.text_id == 0x010006F9
+              && box.entity_id == 0x1AC0C486BF08E00ALL
+              && box.context_value == 0x04B0,
+          "an npc box keeps the captured text id and speaker");
+
+    /* Committed creature_arg: one tag-0 arg, no nested children. */
+    static const u8 creature[] = {
+        0x0d, 0x04,
+        0xf8, 0x06, 0x00, 0x01,
+        0x0a, 0xe0, 0x08, 0xbf, 0x86, 0xc4, 0xc0, 0x1a,
+        0xb0, 0x04, 0x00, 0x00,
+        0x01, 0x00, 0x09, 0x92, 0xd0, 0x03, 0x00,
+    };
+    CHECK(mmo_game_read_dialog_action(creature, sizeof creature, &box) == 0
+              && box.arg_count == 1 && box.detail_len == 0,
+          "a creature arg is walked and not left as a tail");
+
+    /* Committed species_arg: tag 2 plus a one-byte tail. */
+    static const u8 species[] = {
+        0x00, 0x04,
+        0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x01, 0x02, 0x01, 0x01, 0xff, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_dialog_action(species, sizeof species, &box) == 0
+              && box.arg_count == 1 && box.detail_len == 1
+              && box.text_id == 0,
+          "a species-name arg is walked and the leftover byte is the tail");
+
+    /* Twinleaf town sign, the pair the engine loader takes. */
+    static const u8 sign[] = {
+        0x00, 0x03,
+        0x0c, 0x00, 0x2a, 0x32,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_dialog_action(sign, sizeof sign, &box) == 0
+              && box.action_type == (s8)MMO_DIALOG_ACTION_SIGN
+              && box.text_id == (s32)0x322A000C,
+          "a sign box carries the Twinleaf map-sign id");
+    CHECK(mmo_id_text_from_server((u32)box.text_id, &bank, &entry, &why) == 0
+              && bank == 554 && entry == 12 && why == NULL,
+          "that id is bank 554 entry 12");
+
+    static const u8 bad_tag[] = {
+        0x00, 0x04,
+        0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x01, 0x7f,
+    };
+    CHECK(mmo_game_read_dialog_action(bad_tag, sizeof bad_tag, &box) == -1,
+          "an unknown arg tag is refused");
+    CHECK(mmo_game_read_dialog_action(close, 10, &box) == -1,
+          "a truncated body is refused");
+
+    /* Type 5 is qM1.Bs0. No extra tail. The nurse rest line is bank 213
+     * entry 0. */
+    static const u8 yesno[] = {
+        0x00, 0x05,
+        0x00, 0x00, 0xd5, 0x30,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_dialog_action(yesno, sizeof yesno, &box) == 0
+              && box.action_type == (s8)MMO_DIALOG_ACTION_YESNO
+              && box.text_id == (s32)0x30D50000
+              && box.choice_count == 0 && box.detail_len == 0,
+          "a yes/no is type 5 and has no choice tail");
+    CHECK(mmo_id_text_from_server((u32)box.text_id, &bank, &entry, &why) == 0
+              && bank == 213 && entry == 0 && why == NULL,
+          "that id is bank 213 entry 0");
+
+    /* Type 0x23 is qM1.mJ: U8 count then S16LE species ids. */
+    static const u8 menu[] = {
+        0x00, 0x23,
+        0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x03,
+        0x83, 0x01,
+        0x86, 0x01,
+        0x89, 0x01,
+    };
+    CHECK(mmo_game_read_dialog_action(menu, sizeof menu, &box) == 0
+              && box.action_type == (s8)MMO_DIALOG_ACTION_MENU
+              && box.text_id == 0 && box.choice_count == 3
+              && box.choices[0] == 387 && box.choices[1] == 390
+              && box.choices[2] == 393 && box.detail_len == 0,
+          "a menu is type 0x23 and the tail is three species");
+
+    static const u8 short_menu[] = {
+        0x00, 0x23,
+        0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x02,
+        0x83, 0x01,
+    };
+    CHECK(mmo_game_read_dialog_action(short_menu, sizeof short_menu, &box) == -1,
+          "a menu whose shorts run out is refused");
+}
+
+/* provenance: spec | test_dialog_reply_encode — c2s 0x21 walked from 31914's f/vG1.d02 */
+static void test_dialog_reply_encode(void)
+{
+    printf("Dialog reply encode (c2s 0x21, f/vG1):\n");
+    mmo_wbuf w;
+    static const u8 want[] = { 0x0c, 0x00 };
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_dialog_reply(&w, 0x0c, 0);
+    CHECK(!w.err && w.len == sizeof want
+              && memcmp(w.data, want, sizeof want) == 0,
+          "a reply is the box flags then a response byte");
+    mmo_wbuf_free(&w);
+
+    /* JP1 sends 1 for yes on qM1.Bs0. */
+    static const u8 yes[] = { 0x0c, 0x01 };
+    mmo_wbuf_init(&w);
+    mmo_game_write_dialog_reply(&w, 0x0c, 1);
+    CHECK(!w.err && w.len == sizeof yes
+              && memcmp(w.data, yes, sizeof yes) == 0,
+          "a yes is the same flags then 1");
+    mmo_wbuf_free(&w);
+}
+
+/* provenance: spec | test_entity_interact_encode — c2s 0x22 walked from 31914's f/com7.d02 */
+static void test_entity_interact_encode(void)
+{
+    printf("Entity interact encode (c2s 0x22, f/com7):\n");
+    mmo_wbuf w;
+    static const u8 want[] = {
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_entity_interact(&w, 0x0102030405060708LL, 0);
+    CHECK(!w.err && w.len == sizeof want
+              && memcmp(w.data, want, sizeof want) == 0,
+          "an interact is the entity id then a token");
+    mmo_wbuf_free(&w);
+}
+
+/* provenance: spec | test_dialog_state_decode — s2c 0x0E walked from 31914's f/j1.qP1 */
+static void test_dialog_state_decode(void)
+{
+    printf("Dialog state decode (s2c 0x0E, f/j1):\n");
+    int on = -1;
+    static const u8 locked[] = { 0x01 };
+    static const u8 free[] = { 0x00 };
+    static const u8 extra[] = { 0x01, 0x00 };
+
+    CHECK(mmo_game_read_dialog_state(locked, sizeof locked, &on) == 0 && on == 1,
+          "1 is the lock");
+    CHECK(mmo_game_read_dialog_state(free, sizeof free, &on) == 0 && on == 0,
+          "0 releases it");
+    CHECK(mmo_game_read_dialog_state(extra, sizeof extra, &on) == -1,
+          "a trailing byte is refused");
+    CHECK(mmo_game_read_dialog_state(locked, 0, &on) == -1,
+          "an empty body is refused");
+}
+
+/* provenance: spec | test_objective_decode — 0xD3/0xD4 walked from 31914's f/uV1.qP1 and f/Q60.qP1 */
+static void test_objective_decode(void)
+{
+    printf("Objective decode (s2c 0xD3 f/uV1, 0xD4 f/Q60):\n");
+    mmo_objective one;
+    mmo_objective list[4];
+    int nent = -1;
+
+    static const u8 single[] = {
+        0x01,
+        0x03, 0x00, 0x00, 0x00,
+        0x05, 0x00,
+    };
+    CHECK(mmo_game_read_objective(single, sizeof single, &one) == 0
+              && one.id == 1 && one.value == 3 && one.count == 5,
+          "a single is id, value, count");
+
+    static const u8 empty[] = { 0x00 };
+    CHECK(mmo_game_read_objective_bulk(empty, sizeof empty, list, 4, &nent) == 0
+              && nent == 0,
+          "an empty bulk is a zero count");
+
+    static const u8 bulk[] = {
+        0x01,
+        0x01,
+        0x03, 0x00, 0x00, 0x00,
+        0x05, 0x00,
+    };
+    CHECK(mmo_game_read_objective_bulk(bulk, sizeof bulk, list, 4, &nent) == 0
+              && nent == 1 && list[0].id == 1 && list[0].value == 3
+              && list[0].count == 5,
+          "a one-entry bulk is the count then the same triple");
+
+    static const u8 extra[] = {
+        0x01,
+        0x03, 0x00, 0x00, 0x00,
+        0x05, 0x00,
+        0x00,
+    };
+    static const u8 extra_bulk[] = {
+        0x01,
+        0x01,
+        0x03, 0x00, 0x00, 0x00,
+        0x05, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_objective(extra, sizeof extra, &one) == -1,
+          "a trailing byte on a single is refused");
+    CHECK(mmo_game_read_objective_bulk(extra_bulk, sizeof extra_bulk, list, 4, &nent) == -1,
+          "a trailing byte on a bulk is refused");
+    CHECK(mmo_game_read_objective(single, 3, &one) == -1,
+          "a truncated single is refused");
+    CHECK(mmo_game_read_objective_bulk(bulk, 2, list, 4, &nent) == -1,
+          "a truncated bulk is refused");
+}
+
+/* provenance: spec | test_ui_decode — HUD menus and prompts walked from
+ * 31914's f/AB1.qP1, f/mA0.qP1, f/lk1.qP1, f/Nt0.qP1, f/B5.qP1,
+ * f/UU.qP1, f/CoM8.qP1, f/a61.qP1 and f/SI0.qP1 */
+static void test_ui_decode(void)
+{
+    printf("UI decode (s2c 0x58/0x59/0x5A/0x5B/0x5C/0xD6/0xD8/0xD9/0xF1):\n");
+    mmo_menu_visibility vis;
+    mmo_menu_page page;
+    mmo_name_choices names;
+    mmo_option_list options;
+    mmo_list_window list;
+    mmo_confirm_prompt confirm;
+    mmo_menu_prompt prompt;
+    s8 scale = -1;
+    s8 closed = -1;
+
+    static const u8 hide[] = { 0x00 };
+    CHECK(mmo_game_read_menu_visibility(hide, sizeof hide, &vis) == 0
+              && vis.enabled == 0,
+          "0x58 with 0 hides the menu");
+
+    static const u8 show0[] = { 0x01, 0x00 };
+    CHECK(mmo_game_read_menu_visibility(show0, sizeof show0, &vis) == 0
+              && vis.enabled == 1 && vis.menu_type == 0,
+          "0x58 with 1 then type 0 shows it");
+
+    static const u8 show_bad[] = { 0x01, 0x02 };
+    CHECK(mmo_game_read_menu_visibility(show_bad, sizeof show_bad, &vis) == -1,
+          "0x58 with Ew1 2 is refused");
+
+    static const u8 vis_extra[] = { 0x00, 0x00 };
+    CHECK(mmo_game_read_menu_visibility(vis_extra, sizeof vis_extra, &vis) == -1,
+          "a trailing byte on 0x58 is refused");
+
+    static const u8 empty0[] = { 0x00, 0x00 };
+    CHECK(mmo_game_read_menu_page(empty0, sizeof empty0, &page) == 0
+              && page.menu_type == 0 && page.present == 0 && page.len == 0,
+          "0x59 type 0 with no blob is the join page");
+
+    static const u8 empty1[] = { 0x01, 0x00 };
+    CHECK(mmo_game_read_menu_page(empty1, sizeof empty1, &page) == 0
+              && page.menu_type == 1 && page.present == 0,
+          "0x59 type 1 with no blob is the other join page");
+
+    static const u8 present_empty[] = {
+        0x00, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_menu_page(present_empty, sizeof present_empty, &page) == 0
+              && page.present == 1 && page.len == 0,
+          "0x59 present with a zero-length blob is accepted");
+
+    static const u8 page_bad[] = { 0x02, 0x00 };
+    CHECK(mmo_game_read_menu_page(page_bad, sizeof page_bad, &page) == -1,
+          "0x59 with Ew1 2 is refused");
+
+    static const u8 no_names[] = { 0x00, 0x00, 0x00 };
+    CHECK(mmo_game_read_name_choices(no_names, sizeof no_names, &names) == 0
+              && names.count == 0 && names.kind == 0 && names.flag == 0,
+          "0x5A with a zero count is empty");
+
+    static const u8 one_name[] = {
+        0x01, 0x01, 0x01,
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x52, 0x00, 0x65, 0x00, 0x64, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_name_choices(one_name, sizeof one_name, &names) == 0
+              && names.count == 1 && names.flag == 1
+              && names.entry[0].entity_id == 42
+              && strcmp(names.entry[0].name, "Red") == 0,
+          "0x5A one name is the id then the utf16");
+
+    static const u8 no_opts[] = { 0x01, 0x00 };
+    CHECK(mmo_game_read_option_list(no_opts, sizeof no_opts, &options) == 0
+              && options.kind == 1 && options.count == 0,
+          "0x5B with a zero count is empty");
+
+    static const u8 one_opt[] = {
+        0x01, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x03, 0x04,
+        0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00, 0x05, 0x00,
+    };
+    CHECK(mmo_game_read_option_list(one_opt, sizeof one_opt, &options) == 0
+              && options.count == 1
+              && options.entry[0].type_id == 3
+              && options.entry[0].sub_type == 4
+              && options.entry[0].value[0] == 1
+              && options.entry[0].value[4] == 5,
+          "0x5B one option skips the discarded id and byte");
+
+    static const u8 no_rows[] = {
+        0x01, 0x00, 0x00, 0x00,
+        0x01, 0x01,
+        0x00, 0x00, 0x00,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_list_window(no_rows, sizeof no_rows, &list) == 0
+              && list.window_id == 1 && list.first_page == 1
+              && list.last_page == 1 && list.count == 0,
+          "0x5C with a zero count is an empty page");
+
+    static const u8 one_row[] = {
+        0x01, 0x00, 0x00, 0x00,
+        0x01, 0x01,
+        0x00, 0x00, 0x00,
+        0x01, 0x00,
+        0x07,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x41, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_list_window(one_row, sizeof one_row, &list) == 0
+              && list.count == 1 && list.row[0].row_type == 7
+              && strcmp(list.row[0].label, "A") == 0,
+          "0x5C one row is the type, five shorts, the utf16, one short");
+
+    static const u8 confirm_off[] = { 0x00 };
+    CHECK(mmo_game_read_confirm_prompt(confirm_off, sizeof confirm_off,
+                                       &confirm) == 0
+              && confirm.visible == 0,
+          "0xD9 with 0 hides the confirm");
+
+    static const u8 confirm_on[] = {
+        0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x1e, 0x00,
+        0x1e, 0x00,
+    };
+    CHECK(mmo_game_read_confirm_prompt(confirm_on, sizeof confirm_on,
+                                       &confirm) == 0
+              && confirm.visible == 1 && confirm.entity_id == 0
+              && confirm.request_s == 30 && confirm.response_s == 30,
+          "0xD9 with 1 is the entity then two second counts");
+
+    static const u8 close[] = { 0x02 };
+    CHECK(mmo_game_read_menu_prompt_close(close, sizeof close, &closed) == 0
+              && closed == 2,
+          "0xD8 is one Yr byte");
+
+    static const u8 prompt1[] = { 0x01, 0x04 };
+    CHECK(mmo_game_read_menu_prompt_open(prompt1, sizeof prompt1, &prompt) == 0
+              && prompt.kind == 1 && prompt.prompt_type == 4,
+          "0xD6 kind 1 is the Yr byte");
+
+    static const u8 prompt3[] = { 0x03, 0x04, 0x05, 0x00 };
+    CHECK(mmo_game_read_menu_prompt_open(prompt3, sizeof prompt3, &prompt) == 0
+              && prompt.kind == 3 && prompt.prompt_type == 4
+              && prompt.value == 5,
+          "0xD6 kind 3 is the Yr byte then a short");
+
+    static const u8 prompt0[] = { 0x00 };
+    CHECK(mmo_game_read_menu_prompt_open(prompt0, sizeof prompt0, &prompt) == 0
+              && prompt.kind == 0 && prompt.prompt_type == 0,
+          "0xD6 kind 0 has no tail");
+
+    static const u8 scale5[] = { 0x05 };
+    CHECK(mmo_game_read_view_scale(scale5, sizeof scale5, &scale) == 0
+              && scale == 5,
+          "0xF1 is the one scale byte the join sends");
+
+    static const u8 scale_extra[] = { 0x05, 0x00 };
+    CHECK(mmo_game_read_view_scale(scale_extra, sizeof scale_extra, &scale) == -1,
+          "a trailing byte on 0xF1 is refused");
+}
+
+/* provenance: spec | test_sync_decode — digest / transfer / stream / image
+ * walked from 31914's f/pg.qP1, f/el1.qP1, f/gX0.qP1, f/vG.qP1,
+ * f/cM1.qP1 and f/nU0.qP1; the open is XOR then gzip, pinned to a
+ * python gzip.compress of "sync-ok" */
+static void test_sync_decode(void)
+{
+    printf("sync decode (s2c 0xA6/0xA7/0xAB/0xAC/0x77/0xF6):\n");
+    mmo_digest dig;
+    mmo_transfer_begin begin;
+    mmo_transfer_append append;
+    mmo_stream_chunk stream;
+    mmo_image_chunk image;
+    u8 plain[32];
+    size_t pn = 0;
+    mmo_wbuf w;
+
+    static const u8 empty_digest[] = { 0x08, 0x00, 0x01, 0x00, 0x00 };
+    CHECK(mmo_game_read_digest(empty_digest, sizeof empty_digest, &dig) == 0
+              && dig.bit_count == 8 && dig.len == 1 && dig.bytes[0] == 0,
+          "0xA6 is the bit count then a U16LE bitset");
+
+    static const u8 digest_extra[] = { 0x08, 0x00, 0x00, 0x00, 0x00 };
+    CHECK(mmo_game_read_digest(digest_extra, sizeof digest_extra, &dig) == -1,
+          "a trailing byte on 0xA6 is refused");
+
+    static const u8 begin_empty[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x1b, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_transfer_begin(begin_empty, sizeof begin_empty, &begin) == 0
+              && begin.id == 1 && begin.size == 27 && begin.sig_len == 0,
+          "0xAB is id, size, then a U16LE signature");
+
+    static const u8 one_chunk[] = { 0x03, 0x00, 'a', 'b', 'c' };
+    CHECK(mmo_game_read_transfer_append(one_chunk, sizeof one_chunk, &append) == 0
+              && append.len == 3 && append.data[0] == 'a' && append.data[2] == 'c',
+          "0xAC is one U16LE-prefixed chunk");
+
+    static const u8 stream_last[] = {
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01,
+        0x02, 0x00, 'h', 'i',
+    };
+    CHECK(mmo_game_read_stream_chunk(stream_last, sizeof stream_last, &stream) == 0
+              && stream.id == 2 && stream.last == 1 && stream.len == 2
+              && stream.data[0] == 'h',
+          "0x77 is the id, the last flag, then the bytes");
+
+    static const u8 image_close[] = { 0x02 };
+    CHECK(mmo_game_read_image_chunk(image_close, sizeof image_close, &image) == 0
+              && image.present == 0 && image.ctrl == 2,
+          "0xF6 control 2 is a close with no tail");
+
+    static const u8 image_last[] = {
+        0x00, 0x01, 0x00, 0x01,
+        0x03, 0x00, 'i', 'm', 'g',
+    };
+    CHECK(mmo_game_read_image_chunk(image_last, sizeof image_last, &image) == 0
+              && image.present == 1 && image.image_type == 1
+              && image.chunk_index == 0 && image.last == 1
+              && image.len == 3 && image.data[0] == 'i',
+          "0xF6 is type, index, last, then the bytes");
+
+    /* python3 gzip.compress(b'sync-ok', mtime=0), then XOR with JV.tn1 */
+    static const u8 wired[] = {
+        0x4e, 0x18, 0x37, 0xe0, 0x52, 0x63, 0x74, 0xce,
+        0x53, 0x6c, 0x14, 0x4e, 0x9e, 0x28, 0xa2, 0x03,
+        0x9e, 0x95, 0x3f, 0xeb, 0x90, 0xa3, 0x1f, 0xc9,
+        0x51, 0x93, 0x3f,
+    };
+    CHECK(mmo_game_transfer_open(wired, sizeof wired, plain, sizeof plain, &pn) == 0
+              && pn == 7 && memcmp(plain, "sync-ok", 7) == 0,
+          "a finished transfer XOR-then-gunzips to the plaintext");
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_digest_empty(&w);
+    CHECK(w.err == 0 && w.len == 1 && w.data[0] == 0,
+          "the empty digest reply is one zero byte");
+    mmo_wbuf_free(&w);
+}
+
+/* provenance: spec | test_friend_decode — 0x63/0x64/0x65/0x66 walked from
+ * 31914's f/OE0.qP1, f/hk.qP1, f/oo1.qP1 and f/As.qP1 */
+static void test_friend_decode(void)
+{
+    printf("Friend decode (s2c 0x63 f/OE0, 0x64 f/hk, 0x65 f/oo1, 0x66 f/As):\n");
+    mmo_friend one;
+    mmo_friend list[4];
+    int nent = -1;
+    u8 mode = 0xff;
+    s64 player = 0;
+    u8 online = 0xff;
+    mmo_wbuf w;
+
+    /* One row: player 42, unknown 0, offline, name "Red", zeros after. */
+    static const u8 insert[] = {
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        'R', 0x00, 'e', 0x00, 'd', 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_friend(insert, sizeof insert, &one) == 0
+              && one.player == 42 && one.unknown == 0 && one.online == 0
+              && strcmp(one.name, "Red") == 0
+              && one.unk0 == 0 && one.last_seen == 0
+              && one.kind == 0 && one.packed_slots == 0
+              && one.sprite[0] == 0 && one.sprite[3] == 0,
+          "one row is id, unknown, online, then QL1's Prn");
+
+    static const u8 empty[] = { 0x00, 0x00 };
+    CHECK(mmo_game_read_friend_list(empty, sizeof empty, list, 4, &nent, &mode)
+              == 0 && nent == 0 && mode == 0,
+          "an empty list is mode then a zero count");
+
+    static const u8 bulk[] = {
+        0x00, 0x01,
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x01,
+        'B', 0x00, 'l', 0x00, 'u', 0x00, 'e', 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_friend_list(bulk, sizeof bulk, list, 4, &nent, &mode)
+              == 0 && nent == 1 && mode == 0 && list[0].player == 42
+              && list[0].online == 1 && strcmp(list[0].name, "Blue") == 0,
+          "a one-entry list is mode, count, then the same row");
+
+    static const u8 extra[] = {
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        'R', 0x00, 'e', 0x00, 'd', 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_friend(extra, sizeof extra, &one) == -1,
+          "a trailing byte on a row is refused");
+    CHECK(mmo_game_read_friend_list(bulk, 3, list, 4, &nent, &mode) == -1,
+          "a truncated list is refused");
+
+    static const u8 del[] = {
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_friend_delete(del, sizeof del, &player) == 0
+              && player == 42,
+          "a delete is the player id");
+
+    static const u8 on[] = {
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01,
+    };
+    CHECK(mmo_game_read_friend_online(on, sizeof on, &player, &online) == 0
+              && player == 42 && online == 1,
+          "an online bit is the id and the byte compared to 1");
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_friend_name(&w, "Green");
+    CHECK(!w.err && w.len == 12
+              && w.data[0] == 'G' && w.data[1] == 0
+              && w.data[10] == 0 && w.data[11] == 0,
+          "add/remove write the utf16 name the way f/Wp0.d02 does");
+    mmo_wbuf_free(&w);
+}
+
+/* provenance: spec | test_guild_decode — 0x80/0x81/0x83/0x84/0x85/0x86/0x88/0x89
+ * walked from 31914's f/dn0.qP1, f/Vb.qP1, f/Od0.qP1, f/Mw.qP1, f/ok.qP1,
+ * f/Qs0.qP1, f/uI0.qP1 and f/EB1.qP1 */
+static void test_guild_decode(void)
+{
+    printf("Guild decode (s2c 0x80 f/dn0, 0x81 f/Vb, 0x88 f/uI0):\n");
+    mmo_guild_profile prof;
+    mmo_guild_member one;
+    mmo_guild_member list[4];
+    mmo_guild_log_entry log[4];
+    int in = -1, nent = -1;
+    u8 repl = 0xff, rank = 0xff, online = 0xff;
+    s64 member = 0;
+    s16 total = -1;
+    mmo_wbuf w;
+
+    static const u8 none[] = { 0x00 };
+    CHECK(mmo_game_read_guild_membership(none, sizeof none, &in, &prof) == 0
+              && in == 0,
+          "not in a guild is a single zero");
+
+    static const u8 membership[] = {
+        0x01,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        'A', 0x00, 0x00, 0x00,
+        'B', 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x05, 0x00, 0x05, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_guild_membership(membership, sizeof membership,
+                                         &in, &prof) == 0
+              && in == 1 && prof.guild_id == 1
+              && strcmp(prof.name, "A") == 0 && strcmp(prof.tag, "B") == 0
+              && prof.perm[0] == 5 && prof.perm[4] == 0
+              && prof.rank_count == 0,
+          "in a guild is the flag then gs()");
+
+    CHECK(mmo_game_read_guild_profile(membership + 1, sizeof membership - 1,
+                                      &prof) == 0
+              && prof.guild_id == 1 && strcmp(prof.name, "A") == 0,
+          "0x81 is gs() with no flag");
+
+    static const u8 add[] = {
+        0x05,
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        'R', 0x00, 'e', 0x00, 'd', 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01,
+    };
+    CHECK(mmo_game_read_guild_member(add, sizeof add, &one) == 0
+              && one.rank == 5 && one.entity_id == 42 && one.online == 1
+              && strcmp(one.appearance.name, "Red") == 0,
+          "one member is rank, id, joined-at, QL1, then online");
+
+    static const u8 bulk[] = {
+        0x01, 0x01,
+        0x05,
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        'R', 0x00, 'e', 0x00, 'd', 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01,
+    };
+    CHECK(mmo_game_read_guild_members(bulk, sizeof bulk, list, 4, &nent, &repl)
+              == 0 && nent == 1 && repl == 1 && list[0].entity_id == 42
+              && list[0].online == 1,
+          "a one-entry list is replace, count, then the same row");
+
+    static const u8 extra[] = {
+        0x05,
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        'R', 0x00, 'e', 0x00, 'd', 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01,
+        0x00,
+    };
+    CHECK(mmo_game_read_guild_member(extra, sizeof extra, &one) == -1,
+          "a trailing byte on a member is refused");
+    CHECK(mmo_game_read_guild_members(bulk, 3, list, 4, &nent, &repl) == -1,
+          "a truncated list is refused");
+
+    static const u8 rankchg[] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03,
+    };
+    CHECK(mmo_game_read_guild_rank_change(rankchg, sizeof rankchg, &member, &rank)
+              == 0 && member == 42 && rank == 3,
+          "a rank change is a discarded id, the member id and the rank");
+
+    static const u8 drop[] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_guild_member_drop(drop, sizeof drop, &member) == 0
+              && member == 42,
+          "a drop is a discarded id then the member id");
+
+    static const u8 pres[] = {
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01,
+    };
+    CHECK(mmo_game_read_guild_presence(pres, sizeof pres, &member, &online) == 0
+              && member == 42 && online == 1,
+          "presence is the id and the byte compared to 1");
+
+    static const u8 logbody[] = {
+        0x01, 0x00,
+        0x01,
+        0x00,
+        'A', 0x00, 0x00, 0x00,
+        0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_guild_log(logbody, sizeof logbody, log, 4, &nent, &total)
+              == 0 && total == 1 && nent == 1 && log[0].type == 0
+              && strcmp(log[0].actor, "A") == 0 && log[0].target[0] == '\0',
+          "a log page is total, count, then type / actor / target / time");
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_guild_create(&w, "A", "B");
+    CHECK(!w.err && w.len == 8
+              && w.data[0] == 'A' && w.data[2] == 0
+              && w.data[4] == 'B' && w.data[6] == 0,
+          "create writes two utf16 names the way f/hp1.d02 does");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_guild_disband(&w, 1, 1);
+    CHECK(!w.err && w.len == 9 && w.data[0] == 1 && w.data[1] == 1,
+          "disband writes the initiate byte then the guild id");
+    mmo_wbuf_free(&w);
+}
+
+/* provenance: spec | test_mail_decode — 0x97/0x98/0x96/0x99 walked from
+ * 31914's f/ih.qP1, f/ia0.qP1, f/oP1.qP1 and f/Ts0.qP1 */
+static void test_mail_decode(void)
+{
+    printf("Mail decode (s2c 0x97 f/ih, 0x98 f/ia0, 0x96 f/oP1):\n");
+    mmo_mail one;
+    mmo_mail list[4];
+    int nent = -1, present = -1;
+    s16 page = -1, inbox = -1, seen = -1, sentc = -1;
+    u8 sent = 0xff, code = 0xff;
+    mmo_wbuf w;
+
+    static const u8 empty[] = {
+        0x00, 0x00,
+        0x00,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_mail_page(empty, sizeof empty, list, 4, &nent,
+                                  &page, &sent) == 0
+              && nent == 0 && page == 0 && sent == 0,
+          "an empty inbox page is page, the sent flag, then a zero count");
+
+    static const u8 row[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+        'R', 0x00, 'e', 0x00, 'd', 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        'H', 0x00, 'i', 0x00, 0x00, 0x00,
+        0x01,
+        0x00,
+    };
+    CHECK(mmo_game_read_mail(row, sizeof row, 0, 0, &one) == 0
+              && one.mail_id == 1 && one.recipient_id == 2
+              && one.sender_id == 3 && strcmp(one.sender, "Red") == 0
+              && strcmp(one.subject, "Hi") == 0 && one.unread == 1
+              && one.has_attachments == 0 && one.body[0] == '\0',
+          "one inbox row is three ids, staff, sender, time, subject, unread");
+
+    static const u8 bulk[] = {
+        0x00, 0x00,
+        0x00,
+        0x01, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+        'R', 0x00, 'e', 0x00, 'd', 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        'H', 0x00, 'i', 0x00, 0x00, 0x00,
+        0x01,
+        0x00,
+    };
+    CHECK(mmo_game_read_mail_page(bulk, sizeof bulk, list, 4, &nent,
+                                  &page, &sent) == 0
+              && nent == 1 && sent == 0 && list[0].mail_id == 1
+              && strcmp(list[0].sender, "Red") == 0,
+          "a one-entry page is page, flag, count, then the same row");
+
+    static const u8 extra[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+        'R', 0x00, 'e', 0x00, 'd', 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        'H', 0x00, 'i', 0x00, 0x00, 0x00,
+        0x01,
+        0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_mail(extra, sizeof extra, 0, 0, &one) == -1,
+          "a trailing byte on a row is refused");
+    CHECK(mmo_game_read_mail_page(bulk, 4, list, 4, &nent, &page, &sent) == -1,
+          "a truncated page is refused");
+
+    static const u8 sentrow[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+        'B', 0x00, 'l', 0x00, 'u', 0x00, 'e', 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        'H', 0x00, 'i', 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_mail(sentrow, sizeof sentrow, 1, 0, &one) == 0
+              && strcmp(one.recipient, "Blue") == 0
+              && one.sender[0] == '\0',
+          "a sent row carries the recipient instead of the sender");
+
+    static const u8 detail[] = {
+        0x01,
+        0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+        'R', 0x00, 'e', 0x00, 'd', 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        'H', 0x00, 'i', 0x00, 0x00, 0x00,
+        'H', 0x00, 'e', 0x00, 'y', 0x00, 0x00, 0x00,
+        0x01,
+        0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_mail_detail(detail, sizeof detail, &one, &present,
+                                    &sent) == 0
+              && present == 1 && sent == 0
+              && strcmp(one.body, "Hey") == 0
+              && strcmp(one.sender, "Red") == 0,
+          "a detail is present, the sent flag, the row, the body, then a zero count");
+
+    static const u8 missing[] = { 0x00 };
+    CHECK(mmo_game_read_mail_detail(missing, sizeof missing, &one, &present,
+                                    &sent) == 0 && present == 0,
+          "a missing letter is a single zero");
+
+    static const u8 counts[] = {
+        0x01, 0x00,
+        0x01, 0x00,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_mail_counts(counts, sizeof counts, &inbox, &seen, &sentc)
+              == 0 && inbox == 1 && seen == 1 && sentc == 0,
+          "counts are inbox, inbox-seen, sent");
+
+    static const u8 result[] = { 0x00 };
+    CHECK(mmo_game_read_mail_result(result, sizeof result, &code) == 0
+              && code == 0,
+          "a result is one sj1 byte");
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_mail_compose(&w, "A", "Hi!", "Hello");
+    CHECK(!w.err && w.len == 25
+              && w.data[0] == 'A' && w.data[2] == 0
+              && w.data[24] == 0,
+          "compose writes three utf16 strings then a zero attachment count");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_mail_page_req(&w, 0, 1);
+    CHECK(!w.err && w.len == 3 && w.data[0] == 0 && w.data[2] == 1,
+          "a page request is the page then the sent flag");
+    mmo_wbuf_free(&w);
+}
+
+/* provenance: spec | test_link_decode — 0xD0/0xD1/0xD2/0xDA walked from
+ * 31914's f/r9.qP1, f/dx1.qP1, f/LX0.qP1 and f/xG.qP1 */
+static void test_link_decode(void)
+{
+    printf("Link decode (s2c 0xD0 f/r9, 0xD1 f/dx1, 0xD2 f/LX0):\n");
+    mmo_link_member one;
+    mmo_link_member list[4];
+    int nent = -1, present = -1;
+    s64 leader = -1, gone = -1;
+    mmo_wbuf w;
+
+    static const u8 empty[] = { 0x00 };
+    CHECK(mmo_game_read_link_snapshot(empty, sizeof empty, list, 4, &nent,
+                                      &present, &leader) == 0
+              && present == 0 && nent == 0 && leader == 0,
+          "an empty link is a single zero");
+
+    static const u8 member[] = {
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        'A', 0x00, 's', 0x00, 'h', 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_link_member(member, sizeof member, &one) == 0
+              && one.entity_id == 2 && strcmp(one.name, "Ash") == 0,
+          "one member is the id, QL1, then an empty Nr1");
+
+    static const u8 bulk[] = {
+        0x01,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        'A', 0x00, 's', 0x00, 'h', 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_link_snapshot(bulk, sizeof bulk, list, 4, &nent,
+                                      &present, &leader) == 0
+              && present == 1 && nent == 1 && leader == 1
+              && list[0].entity_id == 2 && strcmp(list[0].name, "Ash") == 0,
+          "a one-member snapshot is present, leader, count, then the same row");
+
+    static const u8 extra[] = {
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        'A', 0x00, 's', 0x00, 'h', 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+    };
+    CHECK(mmo_game_read_link_member(extra, sizeof extra, &one) == -1,
+          "a trailing byte on a member is refused");
+    CHECK(mmo_game_read_link_snapshot(bulk, 2, list, 4, &nent,
+                                      &present, &leader) == -1,
+          "a truncated snapshot is refused");
+
+    static const u8 drop[] = {
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_link_remove(drop, sizeof drop, &gone, &leader) == 0
+              && gone == 2 && leader == 1,
+          "a drop is the removed id then the leader");
+
+    static const u8 cap[] = {
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_link_leader(cap, sizeof cap, &leader) == 0
+              && leader == 2,
+          "a captain packet is one id");
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_link_invite(&w, "Gary");
+    CHECK(!w.err && w.len == 10
+              && w.data[0] == 'G' && w.data[8] == 0 && w.data[9] == 0,
+          "invite writes one utf16 name");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_link_id(&w, 2);
+    CHECK(!w.err && w.len == 8 && w.data[0] == 2,
+          "kick and captain write one id");
+    mmo_wbuf_free(&w);
+}
+
+/* provenance: spec | test_script_move_decode — 0x0D walked from 31914's f/Qr0.qP1 */
+static void test_script_move_decode(void)
+{
+    printf("Scripted movement decode (s2c 0x0D, f/Qr0):\n");
+    mmo_script_move seq;
+
+    /* Server-shaped walk_up, walk_up, walk_left on entity 42. */
+    static const u8 walks[] = {
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x03, 0x11, 0x11, 0x12,
+    };
+    CHECK(mmo_game_read_script_move(walks, sizeof walks, &seq) == 0
+              && seq.entity_id == 42 && seq.flag == 0 && seq.count == 3
+              && seq.actions[0] == 0x11 && seq.actions[1] == 0x11
+              && seq.actions[2] == 0x12,
+          "a three-step walk keeps the entity, the flag and the bytes");
+    CHECK(mmo_game_script_action(0, 0x11) == 12
+              && mmo_game_script_action(0, 0x12) == 14,
+          "walk_up is engine north and walk_left is engine west");
+
+    /* Server-shaped face_right on entity 7. */
+    static const u8 face[] = {
+        0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x01, 0x03,
+    };
+    CHECK(mmo_game_read_script_move(face, sizeof face, &seq) == 0
+              && seq.entity_id == 7 && seq.count == 1
+              && seq.actions[0] == 0x03,
+          "a face step is one action byte");
+    CHECK(mmo_game_script_action(0, 0x03) == 3,
+          "face_right is engine east");
+    CHECK(mmo_game_script_action(0, 0x00) == 1
+              && mmo_game_script_action(0, 0x04) == 1,
+          "server face-down 0x00 and retail 0x04 both face south");
+
+    /* Retail entity -1 is the local avatar. */
+    static const u8 self[] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x01, 0x03,
+    };
+    CHECK(mmo_game_read_script_move(self, sizeof self, &seq) == 0
+              && seq.entity_id == -1 && seq.count == 1,
+          "entity -1 is carried as the local avatar");
+
+    CHECK(mmo_game_script_action(0, 0x99) == -1,
+          "an unknown action byte is not guessed");
+    CHECK(mmo_game_script_action(1, 0x03) == -1,
+          "the m20=true table is not mapped");
+
+    static const u8 short_body[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x02, 0x11,
+    };
+    CHECK(mmo_game_read_script_move(short_body, sizeof short_body, &seq) == -1,
+          "fewer bytes than the count is refused");
+    static const u8 extra[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x01, 0x11, 0x12,
+    };
+    CHECK(mmo_game_read_script_move(extra, sizeof extra, &seq) == -1,
+          "a trailing byte past the count is refused");
+    CHECK(mmo_game_read_script_move(walks, 8, &seq) == -1,
+          "a truncated header is refused");
+}
+
 /* provenance: spec | test_shop_trade_encode — buy is f/Z02.d02, sell is f/ok0.d02 */
 static void test_shop_trade_encode(void)
 {
@@ -874,6 +1941,25 @@ static void test_shop_trade_encode(void)
     CHECK(!w.err && w.len == sizeof sell_want
               && memcmp(w.data, sell_want, sizeof sell_want) == 0,
           "a sell is the bag stack entity then quantity");
+    mmo_wbuf_free(&w);
+}
+
+/* provenance: spec | test_item_use_encode — c2s 0x26 laid out to the captured
+ * Potion-on-starter body (U16LE item, S64LE target, S32LE trailer). */
+static void test_item_use_encode(void)
+{
+    printf("Item use encode (c2s 0x26):\n");
+    mmo_wbuf w;
+    static const u8 want[] = {
+        0x99, 0x13,
+        0x00, 0xc0, 0x0a, 0x0f, 0xef, 0x29, 0x01, 0x20,
+        0x01, 0x00, 0xff, 0x00,
+    };
+    mmo_wbuf_init(&w);
+    mmo_game_write_item_use(&w, 5017, 0x200129ef0f0ac000LL, MMO_ITEM_USE_TRAILER);
+    CHECK(!w.err && w.len == sizeof want
+              && memcmp(w.data, want, sizeof want) == 0,
+          "a Potion use is item, target, then the captured trailer");
     mmo_wbuf_free(&w);
 }
 
@@ -1858,6 +2944,19 @@ int game_tests_run(void)
     test_local_character_delta_decode();
     test_shop_catalog_decode();
     test_shop_trade_encode();
+    test_dialog_action_decode();
+    test_dialog_reply_encode();
+    test_entity_interact_encode();
+    test_dialog_state_decode();
+    test_script_move_decode();
+    test_objective_decode();
+    test_ui_decode();
+    test_sync_decode();
+    test_friend_decode();
+    test_guild_decode();
+    test_mail_decode();
+    test_link_decode();
+    test_item_use_encode();
     test_load_map_decode();
     test_weather_decode();
     test_battle_field_state_decode();

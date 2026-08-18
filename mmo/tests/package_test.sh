@@ -65,10 +65,11 @@ STAGE="$OUT/platrevamp-t"
 WANTED=$(printf '%s\n' \
     LICENSE MANIFEST README.md \
     bin/platrevamp-client bin/platrevamp-launch bin/platrevamp-view bin/pokeplatinum \
-    platrevamp rom/PUT-THE-ROM-HERE.txt | sort)
+    platrevamp res/launcher/CREDITS res/launcher/bg.png res/launcher/wordmark.png \
+    rom/PUT-THE-ROM-HERE.txt | sort)
 ACTUAL=$(cd "$STAGE" && find . -type f -printf '%P\n' | sort)
 if [ "$WANTED" = "$ACTUAL" ]; then
-    ok "the release holds exactly the nine files a release holds"
+    ok "the release holds exactly the files a release holds"
 else
     bad "the release is not the expected set of files"
     printf '%s\n' "$WANTED" > "$TMP/wanted"

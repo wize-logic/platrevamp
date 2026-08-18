@@ -210,6 +210,15 @@ static void test_banner_policy(void)
                               sizeof line, detail, sizeof detail, &colour),
           "and then gets out of the way of the game");
 
+    st.state = PLATREVAMP_ST_JOINING_GAME;
+    CHECK(view_status_banner(&st, 0, line, sizeof line, detail, sizeof detail,
+                             &colour) &&
+          strcmp(line, "JOINING") == 0,
+          "arriving at the character list is said");
+    CHECK(!view_status_banner(&st, PLATREVAMP_VIEW_STATUS_SETTLED_MS, line,
+                              sizeof line, detail, sizeof detail, &colour),
+          "and then gets out of the way of the lobby");
+
     st.state = PLATREVAMP_ST_FAILED;
     snprintf(st.reason, sizeof st.reason, "connect: Connection refused");
     CHECK(view_status_banner(&st, 60000, line, sizeof line, detail,

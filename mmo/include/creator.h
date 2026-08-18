@@ -5,12 +5,14 @@
  * The netcode already walks the list and can send CreateCharacter. This is
  * the screen in front of those verbs: a list with a "new character" row,
  * then name, gender, region and a body from the offered catalog. The name
- * is typed through entry.h (the field, never the naming screen). Gender
+ * is typed through the engine naming screen in the lobby, and through
+ * entry.h in the portable suite. Gender
  * is the same two-way choice the engine's opening asks (boy / girl, values
  * 0 / 1). Region is region.h. Appearance is appearance.h.
  *
  * Portable and engine-free so the suite can hold the steps without a
- * window. The fused title draws what this exposes and feeds it the pad. */
+ * window. The lobby after the title draws what this exposes with the
+ * engine's windows and text printer. */
 
 #include "appearance.h"
 #include "entry.h"

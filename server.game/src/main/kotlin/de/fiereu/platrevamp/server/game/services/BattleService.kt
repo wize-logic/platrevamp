@@ -7,6 +7,7 @@ import de.fiereu.platrevamp.common.enums.BattleAction
 import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.items.ItemDef
 import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.moves.MoveRegistry
@@ -101,7 +102,7 @@ constructor(
     if (battle.activeMon().fainted && action.action != BattleAction.SWITCH) return
     when (action.action) {
       BattleAction.MOVE -> resolveTurn(battle, action.moveOrItemId)
-      BattleAction.ITEM -> catchWild(battle)
+      BattleAction.ITEM -> useItem(battle, action)
       BattleAction.SWITCH -> switchMon(battle, action.moveOrItemId)
       BattleAction.RUN -> flee(battle)
     }
@@ -349,6 +350,76 @@ constructor(
     interestManager.join(session, battle.key)
     emitter.sendStart(battle, stored.info.name)
     return battle
+  }
+
+  private suspend fun useItem(battle: BattleInstance, action: BattleActionSelectPacket) {
+    val item = items.get(action.moveOrItemId.toInt())
+    if (item == null) {
+      log.info { "char=${battle.charId} used unknown item ${action.moveOrItemId}" }
+      emitter.sendNotice(battle, "You can't use that now.")
+      emitter.sendPrompt(battle)
+      return
+    }
+    if (item.isBall) {
+      catchWild(battle)
+      return
+    }
+    if (item.healsHp) {
+      useHealItem(battle, action, item)
+      return
+    }
+    log.info { "char=${battle.charId} used ${item.name}, which this build does not apply in battle" }
+    emitter.sendNotice(battle, "You can't use that now.")
+    emitter.sendPrompt(battle)
+  }
+
+  private suspend fun useHealItem(
+      battle: BattleInstance,
+      action: BattleActionSelectPacket,
+      item: ItemDef,
+  ) {
+    val stored = characterStore.getCharacter(battle.charId) ?: return
+    if ((stored.items[action.moveOrItemId.toInt()] ?: 0) < 1) {
+      emitter.sendNotice(battle, "You can't use that now.")
+      emitter.sendPrompt(battle)
+      return
+    }
+    val target =
+        if (action.targetEntityId != 0L) {
+          battle.party.firstOrNull { it.entityId == action.targetEntityId }
+        } else {
+          battle.activeMon()
+        }
+    if (target == null || target.fainted) {
+      emitter.sendNotice(battle, "It won't have any effect.")
+      emitter.sendPrompt(battle)
+      return
+    }
+    val maxHp = target.stats.hp
+    if (target.currentHp >= maxHp) {
+      emitter.sendNotice(battle, "It won't have any effect.")
+      emitter.sendPrompt(battle)
+      return
+    }
+
+    val healed = (target.currentHp + item.healAmount(maxHp)).coerceAtMost(maxHp)
+    if (!characterStore.addItem(battle.charId, action.moveOrItemId.toInt(), -1)) {
+      emitter.sendPrompt(battle)
+      return
+    }
+    target.currentHp = healed
+    target.source = target.source.copy(hp = healed.toShort())
+    characterStore.updatePokemon(battle.charId, target.source)
+    log.info { "char=${battle.charId} used ${item.name} on ${target.entityId}: hp -> $healed" }
+    val after = characterStore.getCharacter(battle.charId)
+    if (after != null) {
+      val left = after.items[action.moveOrItemId.toInt()] ?: 0
+      battle.session.send(itemStackUpdatePacket(action.moveOrItemId.toInt(), left))
+    }
+    emitter.sendCurrentHp(battle, target.entityId, healed.toShort())
+    // Using an item spends the turn the way a voluntary switch does.
+    emitter.sendEvents(battle, engine.resolveSwitchTurn(battle))
+    afterTurn(battle)
   }
 
   private suspend fun resolveTurn(battle: BattleInstance, moveId: Short) {

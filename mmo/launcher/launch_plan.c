@@ -1,10 +1,12 @@
 /* launch_plan.c — settings, the file they live in, and the two command lines
  * they become. See launch_plan.h for why this is SDL-free. */
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "launch_plan.h"
@@ -50,7 +52,13 @@ void mmo_launch_defaults(mmo_launch_settings *s)
 {
     memset(s, 0, sizeof *s);
     /* The window's own defaults, so a config file that says nothing and no
-     * config file at all start the same game. */
+     * config file at all start the same game. The login server is this
+     * machine: Play is a session, not the port's single-player boot. Clear
+     * the field to start with no session. */
+    snprintf(s->server, sizeof s->server, "127.0.0.1");
+    /* Login still advertises 7777. The play-path game on this machine is
+     * 7778; PLATREVAMP_GAMEPORT overrides the advertisement. */
+    snprintf(s->gameport, sizeof s->gameport, "7778");
     s->scale        = 2;
     s->render_scale = 1;
     s->layout       = MMO_LAYOUT_SMART;
@@ -177,6 +185,8 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
          * "the port's own default" for a path it once held. */
         if (strcmp(key, "server") == 0)
             rc = copy_field(s->server, sizeof s->server, v, line, key, err, errcap);
+        else if (strcmp(key, "gameport") == 0)
+            rc = copy_field(s->gameport, sizeof s->gameport, v, line, key, err, errcap);
         else if (strcmp(key, "user") == 0)
             rc = copy_field(s->user, sizeof s->user, v, line, key, err, errcap);
         else if (strcmp(key, "pass") == 0)
@@ -258,6 +268,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "#   PAD is a, b, x, y, l, r, start, select or a direction,\n");
     addf(out, cap, &at, "#   KEY is one of SDL's key names (z, Return, Left Shift).\n");
     if (s->server[0] != '\0')       addf(out, cap, &at, "server %s\n", s->server);
+    if (s->gameport[0] != '\0')     addf(out, cap, &at, "gameport %s\n", s->gameport);
     if (s->user[0] != '\0')         addf(out, cap, &at, "user %s\n", s->user);
     if (s->pass[0] != '\0')         addf(out, cap, &at, "pass %s\n", s->pass);
     if (s->character[0] != '\0')    addf(out, cap, &at, "character %s\n", s->character);
@@ -299,6 +310,33 @@ int mmo_launch_load(const char *path, mmo_launch_settings *s,
     return mmo_launch_parse(text, s, err, errcap);
 }
 
+/* Create every missing parent of `path` (the file). The first save has to
+ * make $XDG_CONFIG_HOME/platrevamp; without that the ROM a player just set is
+ * gone when the window closes. */
+static int mkdir_parents(const char *path)
+{
+    char dir[MMO_LAUNCH_PATH];
+    size_t i, n;
+
+    if (path == NULL || path[0] == '\0')
+        return -1;
+    n = strlen(path);
+    if (n >= sizeof dir)
+        return -1;
+    memcpy(dir, path, n + 1);
+    for (i = 1; i < n; i++) {
+        if (dir[i] != '/')
+            continue;
+        dir[i] = '\0';
+        if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+            dir[i] = '/';
+            return -1;
+        }
+        dir[i] = '/';
+    }
+    return 0;
+}
+
 /* Written to a sibling temp file and renamed, so a launcher killed mid-save
  * leaves the previous settings rather than half of the new ones. */
 int mmo_launch_save(const char *path, const mmo_launch_settings *s)
@@ -311,6 +349,8 @@ int mmo_launch_save(const char *path, const mmo_launch_settings *s)
     if (n < 0)
         return -1;
     if ((size_t)snprintf(tmp, sizeof tmp, "%s.new", path) >= sizeof tmp)
+        return -1;
+    if (mkdir_parents(path) != 0)
         return -1;
     f = fopen(tmp, "w");
     if (f == NULL)
@@ -352,18 +392,54 @@ static int server_ok(const char *server, char *err, size_t errcap)
     return 0;
 }
 
+int mmo_launch_rom_file(const char *path, char *out, size_t cap)
+{
+    struct stat st;
+    int n;
+
+    if (path == NULL || path[0] == '\0' || out == NULL || cap == 0)
+        return -1;
+    if (stat(path, &st) != 0)
+        return -1;
+    if (S_ISDIR(st.st_mode)) {
+        n = snprintf(out, cap, "%s/%s", path, MMO_LAUNCH_ROM_NAME);
+        if (n < 0 || (size_t)n >= cap)
+            return -1;
+        return access(out, R_OK) == 0 ? 0 : -1;
+    }
+    if (!S_ISREG(st.st_mode) || strlen(path) >= cap)
+        return -1;
+    memcpy(out, path, strlen(path) + 1);
+    return access(out, R_OK) == 0 ? 0 : -1;
+}
+
 int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
 {
+    char romfile[MMO_LAUNCH_PATH];
+    struct stat st;
+
     if (s->rom[0] == '\0') {
         fail(err, errcap, 0, "no ROM chosen -- this build supplies none", NULL);
         return -1;
     }
-    if (access(s->rom, R_OK) != 0) {
-        fail(err, errcap, 0, "the ROM cannot be read:", s->rom);
+    if (mmo_launch_rom_file(s->rom, romfile, sizeof romfile) != 0) {
+        if (stat(s->rom, &st) == 0 && S_ISDIR(st.st_mode))
+            fail(err, errcap, 0, "no pokeplatinum.us.nds in", s->rom);
+        else
+            fail(err, errcap, 0, "the ROM cannot be read:", s->rom);
         return -1;
     }
     if (s->server[0] != '\0' && server_ok(s->server, err, errcap) != 0)
         return -1;
+    if (s->gameport[0] != '\0') {
+        char *end;
+        long port = strtol(s->gameport, &end, 10);
+
+        if (end == s->gameport || *end != '\0' || port < 1 || port > 65535) {
+            fail(err, errcap, 0, "the game port is not a port number", NULL);
+            return -1;
+        }
+    }
     if (s->pass[0] != '\0' && s->user[0] == '\0') {
         fail(err, errcap, 0, "a password with no account name", NULL);
         return -1;
@@ -558,10 +634,19 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         mmo_launch_chan(p->chan, sizeof p->chan, pid);
     }
 
-    /* The port: no arguments at all, everything through the environment. */
-    bad |= push_arg(p->port_argv, &p->port_argc, p, port_exe);
-    bad |= push_env(p, "PC_VIEW", p->chan);
-    bad |= push_env(p, "PC_ROM", s->rom);
+    /* The port: no arguments at all, everything through the environment.
+     * PC_ROM is always the file; the setting may have been a folder. */
+    {
+        char romfile[MMO_LAUNCH_PATH];
+
+        if (mmo_launch_rom_file(s->rom, romfile, sizeof romfile) != 0) {
+            fail(err, errcap, 0, "the ROM cannot be read:", s->rom);
+            return -1;
+        }
+        bad |= push_arg(p->port_argv, &p->port_argc, p, port_exe);
+        bad |= push_env(p, "PC_VIEW", p->chan);
+        bad |= push_env(p, "PC_ROM", romfile);
+    }
     /* A session's party, position and flags are the server's. Writing them
      * into a local file would make the next boot look like a single-player
      * save of a game nobody played here. PC_SAVE=none is the port's own
@@ -578,6 +663,8 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
             bad |= push_env(p, "PLATREVAMP_PASS", s->pass);
         if (s->character[0] != '\0')
             bad |= push_env(p, "PLATREVAMP_CHARACTER", s->character);
+        if (s->gameport[0] != '\0')
+            bad |= push_env(p, "PLATREVAMP_GAMEPORT", s->gameport);
         if (s->world)
             bad |= push_env(p, "PLATREVAMP_BOOT_WORLD", "1");
         /* A plan always starts a window, and the window draws the session's

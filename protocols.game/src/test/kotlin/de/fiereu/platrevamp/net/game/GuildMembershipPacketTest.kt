@@ -16,31 +16,26 @@ class GuildMembershipPacketTest :
         GuildMembershipPacketCodec.decodeBytes(byteArrayOf(0)) shouldBe pkt
       }
 
-      test("in a guild roundtrips the full profile") {
-        val pkt =
-            GuildMembershipPacket(
-                inGuild = true,
-                profile =
-                    GuildProfileData(
-                        guildId = 0x1122334455660000L,
-                        name = "Knights",
-                        tag = "KNT",
-                        foundedAt = 1_700_000_000,
-                        message = "Your Team has been successfully created!",
-                        updatedAt = 1_700_000_027,
-                        value1 = 5,
-                        value2 = 5,
-                        value3 = 5,
-                        value4 = 0,
-                        value5 = 0,
-                        unk1 = 0,
-                        rankCount = 6,
-                        unk2 = 0,
-                        unk3 = 0,
-                        flag = 0,
-                    ),
-            )
-        GuildMembershipPacketCodec.decodeBytes(
-            GuildMembershipPacketCodec.encodeToBytes(pkt)) shouldBe pkt
-      }
+      test(
+          "in a guild walks gs: id, name, tag, founded, message, unknown, five shorts, expiry, U8 names") {
+            val pkt =
+                GuildMembershipPacket(
+                    inGuild = true,
+                    profile =
+                        GuildProfileData(
+                            guildId = 1L,
+                            name = "A",
+                            tag = "B",
+                            foundedAt = 0,
+                            message = "",
+                            unknown = 0,
+                            perms = listOf(5, 5, 5, 0, 0),
+                            expiry = 0,
+                            rankNames = listOf("", "", "", "", "", ""),
+                        ),
+                )
+            val bytes = GuildMembershipPacketCodec.encodeToBytes(pkt)
+            bytes[0] shouldBe 1
+            GuildMembershipPacketCodec.decodeBytes(bytes) shouldBe pkt
+          }
     })

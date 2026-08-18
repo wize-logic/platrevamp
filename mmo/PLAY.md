@@ -65,9 +65,11 @@ that advertises an address the other window can reach ([HOST.md](HOST.md)).
 
 That is two full clients, admin and test, distinct saves and channels.
 Or run `./mmo/play.sh --server HOST` twice. Or the launcher (`make -C mmo
-launcher` → `mmo/build/platrevamp-launch`): server, account, Play. An empty
-account opens the character list; New character is how a first session
-starts. START opens chat; Enter sends.
+launcher` → `mmo/build/platrevamp-launch`): the login screen, then Play. The
+title is the splash; A or Start opens character select, drawn with the
+engine's windows and font. An empty account is one row — NEW CHARACTER —
+then the engine naming screen, gender, region and look. A on an existing
+row joins. START opens chat; Enter sends.
 
 What you should see: Twinleaf bedroom (region 3, map 159), the other
 player's name over their head, their step, and the line they typed.

@@ -74,6 +74,7 @@ int idmap_tests_run(void)
     CK_MAP(mmo_id_item_from_server(5001, &why_), 1, "Master Ball (5001) -> engine 1");
     CK_MAP(mmo_id_item_from_server(5013, &why_), 13, "5013 is a Dusk Ball on both sides");
     CK_MAP(mmo_id_item_from_server(5017, &why_), 17, "Potion is 5017, and engine 17");
+    CHECK(17 != 13, "Potion's engine id is not its gba id (13 is a Dusk Ball)");
     CK_MAP(mmo_id_item_from_server(5018, &why_), 18, "Antidote (5018) -> engine 18");
     CK_MAP(mmo_id_item_from_server(5137, &why_), 137,
         "a mail slot maps though the two worlds fill it with different mail");

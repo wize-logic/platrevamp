@@ -15,9 +15,8 @@
  * writes the menu as an image, so what this program does is checkable with no
  * display and no person watching.
  *
- * Drawing is the 5x7 glyphs the viewer already carries and a plain RGB buffer,
- * because a front door that needed an asset pack to say "no ROM chosen" would
- * be unable to say the one thing it exists to say.
+ * The interactive window is raylib + raygui (`launch_gui.c`). --shot still
+ * draws the 5x7 glyphs into a PPM so a run with no display can read it.
  *
  * Before any of that it decides whether the game it is about to start is the
  * game the operator published, by holding the install to a signed inventory
@@ -38,15 +37,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <SDL.h>
-
 #include "feed.h"
+#include "launch_gui.h"
 #include "launch_menu.h"
 #include "launch_plan.h"
 #include "status_channel.h"
 #include "text_channel.h"
 #include "view_font.h"
-#include "view_geom.h"
 
 #define LAUNCH_NAME "PlatRevamp"
 #define UI_W 384
@@ -204,6 +201,8 @@ static void ui_draw(uint32_t *px, const struct ui *u)
                                       : "ARROWS MOVE  ENTER OPENS  ESC QUITS", 1,
                       0x606A78);
 }
+
+/* ------------------------------------------------------------------ */
 
 /* The menu as a binary PPM, which is how a run with no display reads this
  * program's output. Mirrors the window's --shot. */
@@ -442,7 +441,7 @@ static int play(const mmo_launch_plan *p, struct ui *u)
                 WIFEXITED(status) ? WEXITSTATUS(status) : -1);
             return -1;
         }
-        SDL_Delay(100);
+        usleep(100000);
     }
     if (!channel_exists(p->chan)) {
         say(u, 1, "the game never published a picture -- giving up");
@@ -513,7 +512,7 @@ static int play(const mmo_launch_plan *p, struct ui *u)
             }
             break;
         }
-        SDL_Delay(50);
+        usleep(50000);
     }
 
     /* SIGTERM rather than SIGKILL, so whichever half is still up runs its own
@@ -535,13 +534,11 @@ static int play(const mmo_launch_plan *p, struct ui *u)
  * session when there is one; --script presses Play with no window of our own.
  */
 static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
-                      const char *port_exe, const char *view_exe,
-                      SDL_Window *win)
+                      const char *port_exe, const char *view_exe)
 {
     mmo_launch_plan plan;
     char err[192];
     char feed_msg[MMO_FEED_MESSAGE];
-    int rc;
 
     if (mmo_launch_save(cfg_path, &u->set) != 0)
         say(u, 1, "settings not saved to %s", cfg_path);
@@ -554,14 +551,22 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         say(u, 1, "%s", err);
         return -1;
     }
-    if (win != NULL)
-        SDL_HideWindow(win);
-    rc = play(&plan, u);
-    if (win != NULL) {
-        SDL_ShowWindow(win);
-        SDL_RaiseWindow(win);
-    }
-    return rc;
+    return play(&plan, u);
+}
+
+struct gui_play_args {
+    struct ui   *u;
+    const char  *cfg;
+    const char  *argv0;
+    const char  *port;
+    const char  *view;
+};
+
+static int gui_play_cb(void *ctx)
+{
+    struct gui_play_args *a = ctx;
+
+    return start_play(a->u, a->cfg, a->argv0, a->port, a->view);
 }
 
 /* One line per key, the same names the usage string uses. `text ...` types
@@ -711,9 +716,10 @@ static void usage(const char *argv0)
 {
     printf("usage: %s [options]\n"
            "\n"
-           "The front door: server, account, ROM, save, how the picture is\n"
-           "drawn, and Play. Settings are remembered in a file (--config says\n"
-           "which); the ROM is not supplied by this build and must be named.\n"
+           "The front door: server, account, ROM folder, save, how the picture\n"
+           "is drawn, and Play. Settings are remembered in a file (--config\n"
+           "says which); the ROM is not supplied by this build. ROM DIR is\n"
+           "the folder that holds pokeplatinum.us.nds, or the file itself.\n"
            "An account is created on the login server (create-user), not from\n"
            "this window.\n"
            "\n"
@@ -736,12 +742,9 @@ static void usage(const char *argv0)
            "  --viewer PATH  the window binary (also $PLATREVAMP_VIEWER)\n"
            "  --help         this message\n"
            "\n"
-           "In the window: arrows move and change a setting, Enter opens a\n"
-           "field or presses a button, Esc leaves a field or quits. Play\n"
-           "starts the game and the window; closing the window comes back\n"
-           "here rather than ending the program, and so does a session the\n"
-           "server ends — with what it said about it on the line above the\n"
-           "status.\n",
+           "The window is a form: click a field to type, Browse to pick a\n"
+           "ROM, Play to start. Closing the game comes back here, and so\n"
+           "does a session the server ends.\n",
            argv0);
 }
 
@@ -754,12 +757,8 @@ int main(int argc, char **argv)
     const char *shot = NULL;
     const char *script = NULL;
     struct ui u;
-    SDL_Window *win;
-    SDL_Renderer *ren;
-    SDL_Texture *tex;
-    static uint32_t px[UI_W * UI_H];
     char feed_msg[MMO_FEED_MESSAGE];
-    int print_plan = 0, play_now = 0, check_feed = 0, running = 1, i, rc;
+    int print_plan = 0, play_now = 0, check_feed = 0, i, rc;
     int script_act = MMO_LAUNCH_MENU_NONE;
 
     memset(&u, 0, sizeof u);
@@ -814,11 +813,26 @@ int main(int argc, char **argv)
     /* An unpacked release keeps the ROM in the directory the player was told to
      * put it in, which is the same place the game itself looks when nothing
      * names one. Adopt it only when the settings name no ROM at all, so a
-     * player who chose a different file keeps it. */
+     * player who chose a different file keeps it. A built tree has no rom/
+     * beside the launcher; $PC_ROM and $ENGINE_DIR/build/rom are the other
+     * places this machine already keeps the cartridge. */
     if (u.set.rom[0] == '\0' && rom_here[0] != '\0')
         snprintf(u.set.rom, sizeof u.set.rom, "%s", rom_here);
+    if (u.set.rom[0] == '\0') {
+        const char *pc = getenv("PC_ROM");
+        const char *eng = getenv("ENGINE_DIR");
+        char file[MMO_LAUNCH_PATH], cand[MMO_LAUNCH_PATH];
 
-    say(&u, 0, u.set.rom[0] == '\0' ? "no settings yet -- name a ROM to begin"
+        if (pc != NULL && mmo_launch_rom_file(pc, file, sizeof file) == 0)
+            snprintf(u.set.rom, sizeof u.set.rom, "%s", pc);
+        else if (eng != NULL && eng[0] != '\0') {
+            snprintf(cand, sizeof cand, "%s/build/rom", eng);
+            if (mmo_launch_rom_file(cand, file, sizeof file) == 0)
+                snprintf(u.set.rom, sizeof u.set.rom, "%s", cand);
+        }
+    }
+
+    say(&u, 0, u.set.rom[0] == '\0' ? "no settings yet -- set ROM DIR to begin"
                                     : "ready");
 
     if (script != NULL) {
@@ -882,7 +896,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (script_act == MMO_LAUNCH_MENU_PLAY) {
-        rc = start_play(&u, cfg_path, argv[0], port_exe, view_exe, NULL);
+        rc = start_play(&u, cfg_path, argv[0], port_exe, view_exe);
         fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", u.menu.status);
         if (shot != NULL && ui_write_shot(&u, shot) != 0)
             fprintf(stderr, "platrevamp-launch: cannot write %s: %s\n",
@@ -903,100 +917,21 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
-        fprintf(stderr, "platrevamp-launch: SDL_Init: %s\n", SDL_GetError());
-        return 1;
-    }
-    win = SDL_CreateWindow(LAUNCH_NAME, SDL_WINDOWPOS_CENTERED,
-                           SDL_WINDOWPOS_CENTERED, UI_W * 2, UI_H * 2,
-                           SDL_WINDOW_RESIZABLE);
-    if (win == NULL) {
-        fprintf(stderr, "platrevamp-launch: no window: %s\n", SDL_GetError());
-        SDL_Quit();
-        return 1;
-    }
-    ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
-    if (ren == NULL)
-        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
-    if (ren == NULL) {
-        fprintf(stderr, "platrevamp-launch: no renderer: %s\n", SDL_GetError());
-        SDL_DestroyWindow(win);
-        SDL_Quit();
-        return 1;
-    }
-    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888,
-                            SDL_TEXTUREACCESS_STREAMING, UI_W, UI_H);
-    SDL_StopTextInput();
+    {
+        struct gui_play_args gp = { &u, cfg_path, argv[0], port_exe, view_exe };
+        struct launch_gui_host host;
 
-    while (running) {
-        SDL_Event ev;
-        struct platrevamp_rect r;
-        SDL_Rect dst;
-        int win_w = 0, win_h = 0;
-
-        while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) {
-                running = 0;
-            } else if (ev.type == SDL_TEXTINPUT) {
-                mmo_launch_menu_text(&u.menu, ev.text.text);
-            } else if (ev.type == SDL_KEYDOWN) {
-                int k = -1, was_editing = u.menu.editing, act;
-
-                switch (ev.key.keysym.sym) {
-                case SDLK_UP:        k = MMO_LAUNCH_KEY_UP; break;
-                case SDLK_DOWN:      k = MMO_LAUNCH_KEY_DOWN; break;
-                case SDLK_LEFT:      k = MMO_LAUNCH_KEY_LEFT; break;
-                case SDLK_RIGHT:     k = MMO_LAUNCH_KEY_RIGHT; break;
-                case SDLK_RETURN:
-                case SDLK_KP_ENTER:  k = MMO_LAUNCH_KEY_ENTER; break;
-                case SDLK_ESCAPE:    k = MMO_LAUNCH_KEY_ESC; break;
-                case SDLK_BACKSPACE: k = MMO_LAUNCH_KEY_BACKSPACE; break;
-                default: break;
-                }
-                if (k < 0)
-                    continue;
-                act = mmo_launch_menu_key(&u.menu, k);
-                if (was_editing && !u.menu.editing)
-                    SDL_StopTextInput();
-                if (!was_editing && u.menu.editing)
-                    SDL_StartTextInput();
-                if (act == MMO_LAUNCH_MENU_QUIT)
-                    running = 0;
-                else if (act == MMO_LAUNCH_MENU_PLAY)
-                    start_play(&u, cfg_path, argv[0], port_exe, view_exe, win);
-            } else if (ev.type == SDL_MOUSEBUTTONDOWN && !u.menu.editing) {
-                /* Rows are picked by pointer too, mapped back through the same
-                 * fit the picture was drawn with. */
-                SDL_GetRendererOutputSize(ren, &win_w, &win_h);
-                r = platrevamp_view_fit(UI_W, UI_H, win_w, win_h, 0,
-                                     PLATREVAMP_ASPECT_NATIVE);
-                if (r.w > 0 && r.h > 0) {
-                    int uy = (ev.button.y - r.y) * UI_H / r.h;
-                    int idx = (uy - ROW_TOP + 3) / ROW_STEP;
-
-                    if (idx >= 0 && idx < MMO_LAUNCH_R_COUNT)
-                        u.menu.sel = idx;
-                }
-            }
-        }
-
-        ui_draw(px, &u);
-        SDL_UpdateTexture(tex, NULL, px, UI_W * 4);
-        SDL_GetRendererOutputSize(ren, &win_w, &win_h);
-        r = platrevamp_view_fit(UI_W, UI_H, win_w, win_h, 0, PLATREVAMP_ASPECT_NATIVE);
-        dst.x = r.x; dst.y = r.y; dst.w = r.w; dst.h = r.h;
-        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-        SDL_RenderClear(ren);
-        SDL_RenderCopy(ren, tex, NULL, &dst);
-        SDL_RenderPresent(ren);
-        SDL_Delay(16);
+        host.set = &u.set;
+        host.status = u.menu.status;
+        host.status_bad = &u.menu.status_bad;
+        host.conn = u.conn;
+        host.conn_colour = u.conn_colour;
+        host.play = gui_play_cb;
+        host.ctx = &gp;
+        launch_gui_run(&host);
     }
 
     if (mmo_launch_save(cfg_path, &u.set) != 0)
         fprintf(stderr, "platrevamp-launch: could not write %s\n", cfg_path);
-    if (tex != NULL) SDL_DestroyTexture(tex);
-    SDL_DestroyRenderer(ren);
-    SDL_DestroyWindow(win);
-    SDL_Quit();
     return 0;
 }

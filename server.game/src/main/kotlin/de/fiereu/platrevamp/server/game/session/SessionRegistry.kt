@@ -35,4 +35,8 @@ class SessionRegistry @Inject constructor() {
   fun getByCharacterId(id: Long): SessionContext? = sessionsByCharacter[id]
 
   fun onlineCharacterIds(): Set<Long> = sessionsByCharacter.keys
+
+  fun forEachBound(block: (SessionContext) -> Unit) {
+    sessionsByCharacter.values.forEach(block)
+  }
 }

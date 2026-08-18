@@ -2,23 +2,21 @@ package de.fiereu.platrevamp.net.game.packets.guild
 
 import de.fiereu.bytecodec.*
 
+/**
+ * 31914 `f/tK0.gs` as `f/dn0.qP1` and `f/Vb.qP1` walk it. The int after the message is constructor
+ * argument 6; `d81` does not store it. The five shorts are the rank masks; `SQ0` is the expiry
+ * word. Rank names are a U8 count then that many utf16 strings.
+ */
 data class GuildProfileData(
     val guildId: Long,
     val name: String,
     val tag: String,
     val foundedAt: Int,
     val message: String,
-    val updatedAt: Int,
-    val value1: Short,
-    val value2: Short,
-    val value3: Short,
-    val value4: Short,
-    val value5: Short,
-    val unk1: Int,
-    val rankCount: Int,
-    val unk2: Int,
-    val unk3: Int,
-    val flag: Byte,
+    val unknown: Int,
+    val perms: List<Short>,
+    val expiry: Int,
+    val rankNames: List<String>,
 )
 
 data class GuildMembershipPacket(
@@ -26,41 +24,29 @@ data class GuildMembershipPacket(
     val profile: GuildProfileData?,
 )
 
-private object GuildProfileDataCodec : PacketCodec<GuildProfileData>() {
+object GuildProfileDataCodec : PacketCodec<GuildProfileData>() {
   override fun CodecScope<GuildProfileData>.body(): GuildProfileData {
     val guildId = field(S64LE, GuildProfileData::guildId)
     val name = field(Utf16LeNullTerminated, GuildProfileData::name)
     val tag = field(Utf16LeNullTerminated, GuildProfileData::tag)
     val foundedAt = field(S32LE, GuildProfileData::foundedAt)
     val message = field(Utf16LeNullTerminated, GuildProfileData::message)
-    val updatedAt = field(S32LE, GuildProfileData::updatedAt)
-    val value1 = field(S16LE, GuildProfileData::value1)
-    val value2 = field(S16LE, GuildProfileData::value2)
-    val value3 = field(S16LE, GuildProfileData::value3)
-    val value4 = field(S16LE, GuildProfileData::value4)
-    val value5 = field(S16LE, GuildProfileData::value5)
-    val unk1 = field(S32LE, GuildProfileData::unk1)
-    val rankCount = field(S32LE, GuildProfileData::rankCount)
-    val unk2 = field(S32LE, GuildProfileData::unk2)
-    val unk3 = field(S32LE, GuildProfileData::unk3)
-    val flag = field(S8, GuildProfileData::flag)
+    val unknown = field(S32LE, GuildProfileData::unknown)
+    val perms = field(S16LE.repeat(5), GuildProfileData::perms)
+    val expiry = field(S32LE, GuildProfileData::expiry)
+    val rankCount = field(U8) { it.rankNames.size }
+    val rankNames =
+        List(rankCount and 0xff) { i -> field(Utf16LeNullTerminated) { it.rankNames[i] } }
     return GuildProfileData(
         guildId,
         name,
         tag,
         foundedAt,
         message,
-        updatedAt,
-        value1,
-        value2,
-        value3,
-        value4,
-        value5,
-        unk1,
-        rankCount,
-        unk2,
-        unk3,
-        flag,
+        unknown,
+        perms,
+        expiry,
+        rankNames,
     )
   }
 }

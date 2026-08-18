@@ -5,11 +5,19 @@ import dagger.Module
 import dagger.multibindings.IntoSet
 import de.fiereu.platrevamp.server.game.services.command.CatchCommand
 import de.fiereu.platrevamp.server.game.services.command.ChatCommand
+import de.fiereu.platrevamp.server.game.services.command.DialogCommand
+import de.fiereu.platrevamp.server.game.services.command.GiftCommand
 import de.fiereu.platrevamp.server.game.services.command.HelpCommand
+import de.fiereu.platrevamp.server.game.services.command.MenuCommand
+import de.fiereu.platrevamp.server.game.services.command.MoveCommand
 import de.fiereu.platrevamp.server.game.services.command.PosCommand
+import de.fiereu.platrevamp.server.game.services.command.QuestCommand
 import de.fiereu.platrevamp.server.game.services.command.ShopCommand
 import de.fiereu.platrevamp.server.game.services.command.StoryCommand
+import de.fiereu.platrevamp.server.game.services.command.SyncCommand
 import de.fiereu.platrevamp.server.game.services.command.TestBattleCommand
+import de.fiereu.platrevamp.server.game.services.command.UiCommand
+import de.fiereu.platrevamp.server.game.services.command.YesNoCommand
 
 /**
  * A name must not start with a client side command. The client resolves those itself and never
@@ -28,4 +36,20 @@ interface ChatCommandModule {
   @Binds @IntoSet fun storyCommand(command: StoryCommand): ChatCommand
 
   @Binds @IntoSet fun shopCommand(command: ShopCommand): ChatCommand
+
+  @Binds @IntoSet fun dialogCommand(command: DialogCommand): ChatCommand
+
+  @Binds @IntoSet fun yesNoCommand(command: YesNoCommand): ChatCommand
+
+  @Binds @IntoSet fun menuCommand(command: MenuCommand): ChatCommand
+
+  @Binds @IntoSet fun moveCommand(command: MoveCommand): ChatCommand
+
+  @Binds @IntoSet fun questCommand(command: QuestCommand): ChatCommand
+
+  @Binds @IntoSet fun giftCommand(command: GiftCommand): ChatCommand
+
+  @Binds @IntoSet fun uiCommand(command: UiCommand): ChatCommand
+
+  @Binds @IntoSet fun syncCommand(command: SyncCommand): ChatCommand
 }

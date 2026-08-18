@@ -5,6 +5,8 @@ import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.net.game.packets.AddFriendPacket
 import de.fiereu.platrevamp.net.game.packets.BlockPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.CancelSocialInteractionPacket
+import de.fiereu.platrevamp.net.game.packets.ContactOnlineStatePacket
+import de.fiereu.platrevamp.net.game.packets.FriendAppearance
 import de.fiereu.platrevamp.net.game.packets.FriendListEntry
 import de.fiereu.platrevamp.net.game.packets.FriendListPacket
 import de.fiereu.platrevamp.net.game.packets.FriendProfileRequestPacket
@@ -35,6 +37,17 @@ constructor(
   fun sendFriendList(ctx: SessionContext) {
     val state = ctx.attributes[PLAYER_STATE] ?: return
     ctx.send(buildFriendList(state.userId))
+  }
+
+  fun announcePresence(name: String, online: Boolean) {
+    if (name.isEmpty()) return
+    val packet = ContactOnlineStatePacket(contactId = syntheticId(name), online = online)
+    sessionRegistry.forEachBound { other ->
+      val otherState = other.attributes[PLAYER_STATE] ?: return@forEachBound
+      if (socialStore.getFriends(otherState.userId).contains(name)) {
+        other.send(packet)
+      }
+    }
   }
 
   fun onAddFriend(event: PacketEvent<AddFriendPacket>) {
@@ -98,12 +111,17 @@ constructor(
         socialStore.getFriends(userId).map { name ->
           FriendListEntry(
               player = syntheticId(name),
-              friendsSince = 0,
+              unknown = 0,
               online = isOnlineByName(name),
-              name = name,
-              unk = 0,
-              lastSeen = 0,
-              appearance = List(5) { 0 },
+              appearance =
+                  FriendAppearance(
+                      name = name,
+                      unk0 = 0,
+                      lastSeen = 0,
+                      kind = 0,
+                      packedSlots = 0,
+                      sprite = List(4) { 0 },
+                  ),
           )
         }
     return FriendListPacket(mode = 0, entries = entries)

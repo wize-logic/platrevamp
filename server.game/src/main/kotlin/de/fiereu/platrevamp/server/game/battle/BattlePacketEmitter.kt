@@ -232,6 +232,10 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
     )
   }
 
+  fun sendCurrentHp(battle: BattleInstance, entityId: Long, hp: Short) {
+    broadcast(battle, BattleEntityDeltaPacket(entityId = entityId, currentHp = hp))
+  }
+
   fun sendVictoryDelta(battle: BattleInstance, entityId: Long, reward: RewardResult) {
     broadcast(
         battle,

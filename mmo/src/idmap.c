@@ -1,8 +1,9 @@
 /* idmap.c — the server<->engine id translation chokepoint. See idmap.h.
  *
  * Species and moves are identities over a checked range; items are a lookup into
- * the generated, name-verified table. Every path either returns a legal engine
- * (or server) id or returns MMO_ID_NONE with a reason — never a guess. */
+ * the generated, name-verified table (Gen-5 index, never the JSON's gbaID).
+ * Every path either returns a legal engine (or server) id or returns MMO_ID_NONE
+ * with a reason — never a guess. */
 #include "idmap.h"
 #include "region.h"
 

@@ -1,0 +1,153 @@
+#!/bin/sh
+# widgets_test.sh — WIDGETS.md against the constructors it claims to reuse.
+#
+# origin: engine | widgets_test.sh — the constructors it re-reads are
+# FieldMessage_*, Menu_MakeYesNoChoice, Menu_New and ListMenu_New in the
+# engine headers; the seated calls are platrevamp_dialog.c and
+# platrevamp_union.c
+#
+# WIDGETS.md is the list 12.1 inherits: which engine widgets a server box
+# already uses, which exist and are unused, and which have to be new.
+# Nothing compiles a word of that list, so a home-grown message box, a
+# renamed constructor, or a page that still says Gx0 is an engine screen
+# would read as if the catalogue were still true.
+#
+# The this-repo half never SKIPs. The engine half SKIPs when that
+# checkout is absent.
+#
+# Usage: widgets_test.sh <mmo-root> [engine-dir]
+set -eu
+
+ROOT=${1:?usage: widgets_test.sh <mmo-root> [engine-dir]}
+ENGINE=${2:-}
+
+DOC="$ROOT/WIDGETS.md"
+DIALOG="$ROOT/mods/platrevamp/src/platrevamp_dialog.c"
+UNION="$ROOT/mods/platrevamp/src/platrevamp_union.c"
+LIMITS="$ROOT/ENGINE_LIMITS.md"
+
+for f in "$DOC" "$DIALOG" "$UNION" "$LIMITS"; do
+    if [ ! -f "$f" ]; then
+        echo "widgets: SKIP (no $f)"
+        exit 0
+    fi
+done
+
+fail=0
+echo "the widget page and the code it describes agree:"
+
+ok()  { echo "  ok   $1"; }
+bad() { echo "  FAIL $1"; echo "       $2"; fail=1; }
+
+page=$(tr '\n' ' ' < "$DOC" | tr -s ' ')
+
+says() {
+    what=$1
+    shift
+    for want in "$@"; do
+        case "$page" in
+        *"$want"*) ;;
+        *)
+            bad "$what" "WIDGETS.md does not say: $want"
+            return
+            ;;
+        esac
+    done
+    ok "$what"
+}
+
+has() {
+    if grep -Fq "$2" "$3"; then
+        ok "$1"
+    else
+        bad "$1" "$3 does not contain: $2"
+    fi
+}
+
+says "the page names the four seated constructors" \
+    "FieldMessage_AddWindow" "Menu_MakeYesNoChoice" "Menu_New" "ListMenu_New"
+says "the page names the unused signpost and touch yes/no" \
+    "FieldMessage_AddSignpostWindow" "YesNoTouchMenu_New"
+says "the page lists Gx0 as new" "Gx0" "instance-window"
+says "the page lists the already-new chat and entry" \
+    "src/chatwin.c" "src/entry.c"
+says "the page publishes the field message layout" "(2, 19)" "27×4"
+says "the page publishes the field yes/no template" "(25, 13)" "6×4" "0x21F"
+
+has "the fused dialog still calls FieldMessage_AddWindow" \
+    "FieldMessage_AddWindow" "$DIALOG"
+has "the fused dialog still calls FieldMessage_DrawWindow" \
+    "FieldMessage_DrawWindow" "$DIALOG"
+has "the fused dialog still calls FieldMessage_Print" \
+    "FieldMessage_Print" "$DIALOG"
+has "the fused dialog still calls Menu_MakeYesNoChoice" \
+    "Menu_MakeYesNoChoice" "$DIALOG"
+has "the fused dialog still calls Menu_NewAndCopyToVRAM" \
+    "Menu_NewAndCopyToVRAM" "$DIALOG"
+has "the fused yes/no still uses the engine template numbers" \
+    ".tilemapLeft = 25," "$DIALOG"
+has "the fused yes/no still uses base tile 0x21F" \
+    ".baseTile = 0x21F," "$DIALOG"
+has "the fused union list still calls ListMenu_New" \
+    "ListMenu_New" "$UNION"
+has "the fused union list still calls FieldMessage_AddWindow" \
+    "FieldMessage_AddWindow" "$UNION"
+has "the fused union list is still at (1, 2)" \
+    "1, 2, 20," "$UNION"
+has "the limits page now points at the catalogue" \
+    "WIDGETS.md" "$LIMITS"
+
+if [ -n "$ENGINE" ]; then
+    FM="$ENGINE/include/field_message.h"
+    MENU="$ENGINE/include/menu.h"
+    LIST="$ENGINE/include/list_menu.h"
+    TOUCH="$ENGINE/include/yes_no_touch_menu.h"
+    RW="$ENGINE/include/render_window.h"
+    FM_C="$ENGINE/src/field_message.c"
+    SCR="$ENGINE/src/scrcmd.c"
+    MSG="$ENGINE/src/overlay005/script_message.c"
+    if [ ! -f "$FM" ] || [ ! -f "$MENU" ] || [ ! -f "$LIST" ]; then
+        echo "  skip engine half (no field_message.h / menu.h / list_menu.h)"
+    else
+        has "the engine still exports FieldMessage_AddWindow" \
+            "FieldMessage_AddWindow" "$FM"
+        has "the engine still exports Menu_MakeYesNoChoice" \
+            "Menu_MakeYesNoChoice" "$MENU"
+        has "the engine still exports Menu_New" \
+            "Menu_New" "$MENU"
+        has "the engine still exports ListMenu_New" \
+            "ListMenu_New" "$LIST"
+        if [ -f "$TOUCH" ]; then
+            has "the engine still exports YesNoTouchMenu_New" \
+                "YesNoTouchMenu_New" "$TOUCH"
+        fi
+        if [ -f "$RW" ]; then
+            has "the engine still sizes the message window 27x4" \
+                "MESSAGE_WINDOW_TILE_W     27" "$RW"
+            has "the engine still sizes the yes/no 6x4" \
+                "YES_NO_MENU_TILE_W     6" "$RW"
+        fi
+        if [ -f "$FM_C" ]; then
+            has "FieldMessage_AddWindow is still (2, 19) 27x4 on MAIN_3" \
+                "Window_Add(bgConfig, window, BG_LAYER_MAIN_3, 2, 19, 27, 4," "$FM_C"
+        fi
+        if [ -f "$SCR" ]; then
+            has "the field-script yes/no still calls Menu_MakeYesNoChoice" \
+                "Menu_MakeYesNoChoice" "$SCR"
+            has "the field-script yes/no template is still (25, 13)" \
+                ".tilemapLeft = 25," "$SCR"
+            has "the field-script yes/no template is still base 0x21F" \
+                ".baseTile = 0x21F," "$SCR"
+        fi
+        if [ -f "$MSG" ]; then
+            has "the field-script message box still calls FieldMessage_AddWindow" \
+                "FieldMessage_AddWindow" "$MSG"
+        fi
+    fi
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo "widgets: checks failed"
+    exit 1
+fi
+echo "widgets: all checks passed"

@@ -70,7 +70,7 @@ finds them.
 | tests/checksum_test.c | test_crc16 | standard | the CRC-16/ARC check value for "123456789" (0xBB3D), plus the server's own vector |
 | tests/checksum_test.c | test_hmac_profile | standard | HMAC-SHA256 over payload‖be32(round), computed independently |
 | tests/p256_test.c | p256_tests_run | standard | RFC 6979 A.2.5 and OpenSSL-minted key vectors |
-| tests/deflate_test.c | deflate_tests_run | standard | streams produced by zlib itself |
+| tests/deflate_test.c | deflate_tests_run | standard | streams produced by zlib itself; the gzip member is python `gzip.compress(b'sync-ok', mtime=0)` |
 | tests/session_test.c | CLIENT_HELLO_FRAME | transport | 19 bytes, opcode 0x00, framed — the shape retail sends; the body is our own derivation |
 | tests/session_test.c | test_client_ready | transport | opcode 0x02 and the length-prefixed P-256 point |
 | tests/session_test.c | test_derive | provisional | the tripleHash KDF and its AES-CTR seeds, from the server's implementation |
@@ -94,7 +94,20 @@ finds them.
 | tests/game_test.c | test_item_stack_update_decode | provisional | 0x42 laid out from BattleAddPokemonCodec; the 0x5000 tag that distinguishes a bag stack from a battle-side add is the server's item object-id convention |
 | tests/game_test.c | test_local_character_delta_decode | spec | 0x0C walked from 31914's `f/cd1.qP1`; the money-only body is the committed capture, the other mask bits are laid out to that reader |
 | tests/game_test.c | test_shop_catalog_decode | spec | 0x23 walked from 31914's `f/s21.qP1`; close, a one-line mart, the clerk-entity flag, and kind 3's extra pairs |
+| tests/game_test.c | test_dialog_action_decode | spec | 0x21 walked from 31914's `f/iq1.qP1`; close, npc, creature-arg and species-arg bodies are the committed captures, the Twinleaf sign is the documented (bank 554, entry 12) pair, type 5 is qM1.Bs0, type 0x23 is qM1.mJ's U8-then-S16LE tail |
+| tests/game_test.c | test_dialog_reply_encode | spec | c2s 0x21 walked from 31914's `f/vG1.d02`; flags 0x0c / response 0 is the committed capture, response 1 is JP1's yes on qM1.Bs0 |
+| tests/game_test.c | test_entity_interact_encode | spec | c2s 0x22 walked from 31914's `f/com7.d02`; S64LE entity id then S64LE token |
+| tests/game_test.c | test_dialog_state_decode | spec | s2c 0x0E walked from 31914's `f/j1.qP1`; 1 locks, 0 releases, anything else is refused |
+| tests/game_test.c | test_script_move_decode | spec | s2c 0x0D walked from 31914's `f/Qr0.qP1`; the walk and face bodies are the server's documented sequences, entity -1 is retail's local-avatar id |
+| tests/game_test.c | test_objective_decode | spec | s2c 0xD4 walked from 31914's `f/Q60.qP1` and 0xD3 from `f/uV1.qP1`; empty bulk, one-entry bulk, and the /quest triple (id 1, value 3, count 5) |
+| tests/game_test.c | test_ui_decode | spec | s2c 0x58/0x59/0x5A/0x5B/0x5C/0xD6/0xD8/0xD9/0xF1 walked from 31914's `f/AB1.qP1`, `f/mA0.qP1`, `f/lk1.qP1`, `f/Nt0.qP1`, `f/B5.qP1`, `f/UU.qP1`, `f/CoM8.qP1`, `f/a61.qP1` and `f/SI0.qP1`; the join's empty pages and scale 5, plus one named row and one option |
+| tests/game_test.c | test_sync_decode | spec | s2c 0xA6/0xA7/0xAB/0xAC/0x77/0xF6 walked from 31914's `f/pg.qP1`, `f/el1.qP1`, `f/gX0.qP1`, `f/vG.qP1`, `f/cM1.qP1` and `f/nU0.qP1`; the open is XOR then gzip, pinned to python `gzip.compress(b'sync-ok', mtime=0)` |
+| tests/game_test.c | test_friend_decode | spec | s2c 0x63 walked from 31914's `f/OE0.qP1`, 0x64 from `f/hk.qP1`, 0x65 from `f/oo1.qP1`, 0x66 from `f/As.qP1`; add/remove follow `f/Wp0.d02` / `f/yR.d02` |
+| tests/game_test.c | test_guild_decode | spec | s2c 0x80 walked from 31914's `f/dn0.qP1`, 0x81 from `f/Vb.qP1`, 0x83 from `f/Od0.qP1`, 0x84 from `f/Mw.qP1`, 0x85 from `f/ok.qP1`, 0x86 from `f/Qs0.qP1`, 0x88 from `f/uI0.qP1`, 0x89 from `f/EB1.qP1`; create/disband follow `f/hp1.d02` / `f/pg0.d02` |
+| tests/game_test.c | test_mail_decode | spec | s2c 0x97 walked from 31914's `f/ih.qP1`, 0x98 from `f/ia0.qP1`, 0x96 from `f/oP1.qP1`, 0x99 from `f/Ts0.qP1`; compose/page follow `f/Ap1.d02` / `f/iR.d02` |
+| tests/game_test.c | test_link_decode | spec | s2c 0xD0 walked from 31914's `f/r9.qP1`, 0xD1 from `f/dx1.qP1`, 0xD2 from `f/LX0.qP1`, 0xDA from `f/xG.qP1`; invite/id follow `f/cOm8.d02` / `f/TP.d02` |
 | tests/game_test.c | test_shop_trade_encode | spec | buy follows 31914's `f/Z02.d02` (and the committed buy_poke_balls body); sell follows `f/ok0.d02`. No sell capture is in the set |
+| tests/game_test.c | test_item_use_encode | spec | c2s 0x26 laid out to the captured Potion-on-starter body already pinned by DialogOptionPacketTest |
 | tests/game_test.c | test_load_map_decode | spec | both branches follow the 31914 client's own LoadMap reader, including the NDS branch's halfword-pair list that no capture holds; the GBA branch also meets retail bytes in retail_test.c |
 | tests/game_test.c | test_weather_decode | spec | both weather packets follow the 31914 client's own readers, variant by variant; no retail weather packet is in the capture set |
 | tests/game_test.c | test_battle_field_state_decode | spec | the walk to the side byte — descriptor list, monster-block list, presence word — follows the 31914 client's own reader; the bodies also meet retail bytes in retail_test.c |
@@ -179,10 +192,12 @@ each of them to be listed here explicitly rather than silently unclassified.
 - exempt: tests/sprite_oracle_test.sh — diffs the client's whole sprite table against the engine's own answers in the fused build, and re-measures what the engine does past the end of its data; no wire bytes, and the running engine IS the oracle
 - exempt: tests/settings_test.sh — reads SETTINGS.md's launcher keys and default key map back out of the code, and measures the button mode in the fused build; no wire bytes, and its oracles are the config parser's own key list, the window's own default table and the frames the running engine drew with one key held
 - exempt: tests/battle_seam_test.sh — records the messages between the battle's computing half and its presenting half in the fused build, then plays them back as the scene's supply, including with the arithmetic stopped; no wire bytes, and the oracle is the same fight run twice, once computed locally and once driven from the recording, compared record for record
-- exempt: tests/boot_test.sh — drives the fused engine+client build through the title and the field-skip; no wire bytes, and its oracles are the boot-kind lines the mod prints and the frame-200 digest of a vanilla opening still sitting on the copyright card
+- exempt: tests/boot_test.sh — drives the fused engine+client build through the title and the field-skip; no wire bytes, and its oracles are the boot-kind lines the mod prints, that a planted .sav is neither loaded nor written on a session boot, and the frame-200 digest of a vanilla opening still sitting on the copyright card
 - exempt: tests/play_test.sh — drives two headless clients against a live game server (create, join, walk, sight, chat); no committed wire bytes, and it SKIPs when that server is not listening. The oracle is the live pair, not a fixture
 - exempt: tests/surfaces_test.sh — reads SURFACES.md's declared one-sided opcodes back out of GameProtocol.kt; no wire bytes, and the oracle is the server's own protocol table, which is the half of that page that can move
 - exempt: tests/battle_cmd_test.sh — reads BATTLE.md's 67 names and three s2c lists back out of the engine enum and GameProtocol.kt; no wire bytes, and the oracles are the engine header and the server's own protocol table
 - exempt: tests/anim_test.sh — compares ANIM.md with the overlay, the fallback define and (when present) the engine archive; no wire bytes, and the oracles are this tree's own tables plus the checkout's anim.s count and NARC FAT
 - exempt: tests/battle_lab_test.sh — starts each of the six battle-lab kinds, plus --use-item, on the fused build; no wire bytes, and the oracle is the port's own "starting battle" / "item N on slot" lines
 - exempt: tests/divergence_test.sh — re-reads DIVERGENCE.md's anchors against this repository and against the decompiled 31914 client; no wire bytes, and the oracles are the two trees themselves, each asked whether the literal the page quotes is still in it
+- exempt: tests/script_cov_test.sh — reads SCRIPTS.md's primitive and baseline counts back out of ScriptContext, the generated corpus and the engine dispatch tables; no wire bytes, and the oracles are those trees
+- exempt: tests/widgets_test.sh — reads WIDGETS.md's seated constructors back out of platrevamp_dialog.c and the engine headers; no wire bytes, and the oracles are those trees

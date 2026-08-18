@@ -71,4 +71,11 @@ size_t mmo_deflate_segment(mmo_deflate *s, const u8 *in, size_t n,
  * cap. */
 size_t mmo_inflate_zlib(const u8 *in, size_t inlen, u8 *out, size_t cap);
 
+/* Inflate one complete gzip member (RFC 1952: 10-byte header, a raw-DEFLATE
+ * payload ending in a BFINAL block, then CRC-32 and ISIZE). Optional extra,
+ * name, comment and header-CRC fields are skipped. Returns the decoded length,
+ * or (size_t)-1 on a bad header, a malformed stream, a CRC/ISIZE mismatch, or
+ * an output that would overflow cap. */
+size_t mmo_inflate_gzip(const u8 *in, size_t inlen, u8 *out, size_t cap);
+
 #endif /* MMO_DEFLATE_H */

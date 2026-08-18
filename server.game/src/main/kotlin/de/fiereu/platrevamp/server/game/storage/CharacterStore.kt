@@ -133,6 +133,9 @@ constructor(
 
   fun getCharacter(id: Long): StoredCharacter? = characters[id]
 
+  fun findCachedByName(name: String): StoredCharacter? =
+      characters.values.firstOrNull { it.info.name.equals(name, ignoreCase = true) }
+
   /** Like [getCharacter] but falls back to the database when the cache has no entry. */
   suspend fun getOrLoadCharacter(id: Long): StoredCharacter? {
     pendingUnload.remove(id)

@@ -50,7 +50,7 @@ constructor(
 
     for (npc in currentMap.npcs) {
       if (npcService.getNpcEntityId(regionId, bankId, mapId, npc.entityIdx) == npcEntityId) {
-        val script = scriptRegistry.forLabel(npc.script)
+        val script = scriptRegistry.forMap(regionId, bankId, mapId, npc.script)
         if (script != null) {
           runScript(session, state, script, npcEntityId)
         } else {
@@ -96,7 +96,13 @@ constructor(
       log.debug { "Tile interaction at ($facingX, $facingY) has no bg event" }
       return
     }
-    val script = scriptRegistry.forLabel(bgEvent.script)
+    val script =
+        scriptRegistry.forMap(
+            stored.info.positionRegionId.toInt(),
+            stored.info.positionBankId.toInt(),
+            stored.info.positionMapId.toInt(),
+            bgEvent.script,
+        )
     if (script != null) {
       runScript(session, state, script, entityId = -1)
     } else {
@@ -111,10 +117,15 @@ constructor(
 
   private fun facingDirOk(eventDir: String, facing: Direction): Boolean =
       eventDir == "BG_EVENT_PLAYER_FACING_ANY" ||
-          (eventDir == "BG_EVENT_PLAYER_FACING_NORTH" && facing == Direction.UP) ||
-          (eventDir == "BG_EVENT_PLAYER_FACING_SOUTH" && facing == Direction.DOWN) ||
-          (eventDir == "BG_EVENT_PLAYER_FACING_WEST" && facing == Direction.LEFT) ||
-          (eventDir == "BG_EVENT_PLAYER_FACING_EAST" && facing == Direction.RIGHT)
+          eventDir == "BG_EVENT_DIR_ALL" ||
+          ((eventDir == "BG_EVENT_PLAYER_FACING_NORTH" || eventDir == "BG_EVENT_DIR_NORTH") &&
+              facing == Direction.UP) ||
+          ((eventDir == "BG_EVENT_PLAYER_FACING_SOUTH" || eventDir == "BG_EVENT_DIR_SOUTH") &&
+              facing == Direction.DOWN) ||
+          ((eventDir == "BG_EVENT_PLAYER_FACING_WEST" || eventDir == "BG_EVENT_DIR_WEST") &&
+              facing == Direction.LEFT) ||
+          ((eventDir == "BG_EVENT_PLAYER_FACING_EAST" || eventDir == "BG_EVENT_DIR_EAST") &&
+              facing == Direction.RIGHT)
 
   private fun runScript(
       session: SessionContext,

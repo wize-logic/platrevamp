@@ -116,6 +116,30 @@ static void test_deflate_roundtrip(void)
     CHECK(tight == (size_t)-1, "a too-small output buffer traps loudly");
 }
 
+static void test_inflate_gzip(void)
+{
+    /* python3 gzip.compress(b'sync-ok', mtime=0) */
+    static const u8 gz[] = {
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff,
+        0x2b, 0xae, 0xcc, 0x4b, 0xd6, 0xcd, 0xcf, 0x06, 0x00,
+        0x0b, 0xc2, 0xc0, 0x6b, 0x07, 0x00, 0x00, 0x00,
+    };
+    u8 bad[sizeof gz];
+    u8 out[16];
+    size_t n;
+
+    printf("inflate: gzip member vs python gzip:\n");
+    n = mmo_inflate_gzip(gz, sizeof gz, out, sizeof out);
+    CHECK(n == 7 && memcmp(out, "sync-ok", 7) == 0,
+          "gzip.compress('sync-ok') inflates");
+    CHECK(mmo_inflate_gzip(gz, sizeof gz, out, 3) == (size_t)-1,
+          "a too-small gzip output traps");
+    memcpy(bad, gz, sizeof gz);
+    bad[0] = 0x00;
+    CHECK(mmo_inflate_gzip(bad, sizeof bad, out, sizeof out) == (size_t)-1,
+          "a bad gzip magic traps");
+}
+
 /* provenance: standard | deflate_tests_run — streams produced by zlib itself */
 int deflate_tests_run(void)
 {
@@ -124,6 +148,7 @@ int deflate_tests_run(void)
     test_inflate_window_persists();
     test_inflate_overflow();
     test_deflate_roundtrip();
+    test_inflate_gzip();
 
     if (failures)
         printf("deflate: %d check(s) FAILED\n", failures);

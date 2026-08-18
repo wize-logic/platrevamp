@@ -30,7 +30,7 @@ is answered here:
 
 | retail group | keys | who owns the same question here |
 |---|---|---|
-| `client.ui.*` | 40 | the chat window is on the lower screen (START opens the field); its tabs, languages and filters are still later. `client.ui.login.{username,password,auto}` is `launcher.cfg`'s `user`/`pass` |
+| `client.ui.*` | 40 | the chat window is on the lower screen (START opens the field); its tabs, languages and filters are still later. `client.ui.login.{username,password,auto}` is `launcher.cfg`'s `user`/`pass`; Remember Me on the login face writes `pass`, and unchecking it forgets the password when the window closes |
 | `client.graphics.*` | 32 | the window: `scale`, `render-scale`, `layout`, `filter`, `fit`, `fullscreen`. `max_visible_players` is the engine ceiling instead (`PLATREVAMP_CROWD_*`, 12 by measurement) and retail's default for it is **-1**, no limit at all |
 | `client.controls.*` | 31 | the window's key map — the table below. `controller_input_maps_gdx` has no counterpart: our gamepad map is positional and not rebindable |
 | `client.gui.*` | 25 | the HUD's own geometry. The chat frame lives on the lower screen while walking and as a strip on the upper screen while composing. `scale.guiscale` is the window's `scale` |
@@ -39,7 +39,7 @@ is answered here:
 | `client.mobile.*`, `client.android.*` | 9 | nothing. There is no touch-only build |
 | `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports |
 | `client.gameplay.*` | 6 | `textspeed` is the engine's TEXT SPEED row (retail's scale is 0–4 with a default of 4; the engine's is three values); the rest are behaviours nothing here has |
-| `client.roms.*` | 5 | `launcher.cfg`'s `rom`. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
+| `client.roms.*` | 5 | `launcher.cfg`'s `rom`: the cartridge file, or the folder that holds `pokeplatinum.us.nds`. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
 | `client.misc.*`, `client.mods.*` | 6 | `ignore_feed` is `launcher.cfg`'s `feed`/`feed-key` pair left unset — `FEED.md` |
 | `client.saved_credentials.*` | 3 | see below |
 | `force.{ls,gs,cs}.*`, `loginserver.network.client.*` | 8 | `launcher.cfg`'s `server` |
@@ -131,15 +131,20 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 19 keys, unknown key refused rather than dropped:
-`server`, `user`, `pass`, `character`, `rom`, `save`, `bind`, `audio-device`,
-`feed`, `feed-key`, `scale`, `render-scale`, `layout`, `filter`, `fit`,
-`fullscreen`, `audio`, `world`, `button-mode`. `character` is the name of
-the character a join should pick; empty (the default) leaves the in-engine
-picker to offer the list, with a new-character row. The CHARACTER menu row
-writes it. The plan emits it as `PLATREVAMP_CHARACTER` when set, and the fused
-session then skips the picker and takes that row. The headless join with no
-name still takes the first row.
+`launcher.cfg`, 20 keys, unknown key refused rather than dropped:
+`server`, `gameport`, `user`, `pass`, `character`, `rom`, `save`, `bind`,
+`audio-device`, `feed`, `feed-key`, `scale`, `render-scale`, `layout`,
+`filter`, `fit`, `fullscreen`, `audio`, `world`, `button-mode`. `server`
+defaults to `127.0.0.1` (this machine's login). `gameport` defaults to
+`7778` and is emitted as `PLATREVAMP_GAMEPORT`, because login still
+advertises 7777 and the play-path game on this machine is 7778. `rom` is
+a file or the folder that holds `pokeplatinum.us.nds`; the ROM DIR row
+opens a file manager rather than a typed field. `character` is the name of the character a join should
+pick; empty (the default) leaves the in-engine picker to offer the list,
+with a new-character row. The CHARACTER menu row writes it. The plan
+emits it as `PLATREVAMP_CHARACTER` when set, and the fused session then
+skips the picker and takes that row. The headless join with no name still
+takes the first row.
 
 ## Profiles, which retail does not have either
 

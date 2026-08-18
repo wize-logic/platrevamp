@@ -35,6 +35,12 @@ data class Guild(
     val members: MutableList<GuildMember>,
     val permissions: MutableMap<GuildRank, Set<GuildPermission>> = mutableMapOf(),
     val activityLog: MutableList<GuildLogEntry> = mutableListOf(),
+    var message: String = "Your Team has been successfully created!",
+    var unknown: Int = 0,
+    var foundedAt: Int = Instant.now().epochSecond.toInt(),
+    var expiry: Int = 0,
+    val permMasks: MutableList<Short> = mutableListOf(5, 5, 5, 0, 0),
+    val rankNames: MutableList<String> = MutableList(GuildRank.entries.size) { "" },
 )
 
 @Singleton
@@ -56,6 +62,7 @@ class GuildStore @Inject constructor() {
 
   fun addMember(guild: Guild, member: GuildMember) {
     guild.members.add(member)
+    guildByChar[member.id] = guild.id
     guild.activityLog.add(GuildLogEntry(GuildActivityType.JOINED, member.name, "", now()))
   }
 
@@ -68,6 +75,7 @@ class GuildStore @Inject constructor() {
 
   fun removeMember(guild: Guild, entityId: Long) {
     guild.members.removeAll { it.id == entityId }
+    guildByChar.remove(entityId)
   }
 
   fun transferLeadership(guild: Guild, newLeaderId: Long) {
@@ -90,8 +98,10 @@ class GuildStore @Inject constructor() {
 
   fun disbandGuild(charId: Long) {
     val guildId = guildByChar[charId] ?: return
-    guilds.remove(guildId)
-    guildByChar.entries.removeIf { it.value == guildId }
+    val guild = guilds.remove(guildId) ?: return
+    for (member in guild.members) {
+      guildByChar.remove(member.id)
+    }
   }
 
   private fun now(): Int = Instant.now().epochSecond.toInt()

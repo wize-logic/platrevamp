@@ -13,10 +13,11 @@ struct launch_row {
 
 static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "SERVER",       MMO_LAUNCH_ROW_TEXT   },
+    { "GAME PORT",    MMO_LAUNCH_ROW_TEXT   },
     { "ACCOUNT",      MMO_LAUNCH_ROW_TEXT   },
     { "PASSWORD",     MMO_LAUNCH_ROW_SECRET },
     { "CHARACTER",    MMO_LAUNCH_ROW_TEXT   },
-    { "ROM",          MMO_LAUNCH_ROW_TEXT   },
+    { "ROM DIR",      MMO_LAUNCH_ROW_TEXT   },
     { "SAVE",         MMO_LAUNCH_ROW_TEXT   },
     { "START IN",     MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
@@ -46,6 +47,7 @@ static char *row_text(mmo_launch_menu *m, int r, size_t *cap)
 
     switch (r) {
     case MMO_LAUNCH_R_SERVER:    *cap = sizeof s->server;    return s->server;
+    case MMO_LAUNCH_R_GAMEPORT:  *cap = sizeof s->gameport;  return s->gameport;
     case MMO_LAUNCH_R_USER:      *cap = sizeof s->user;      return s->user;
     case MMO_LAUNCH_R_PASS:      *cap = sizeof s->pass;      return s->pass;
     case MMO_LAUNCH_R_CHARACTER: *cap = sizeof s->character; return s->character;
@@ -122,6 +124,8 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     switch (r) {
     case MMO_LAUNCH_R_SERVER:
         return s->server[0] != '\0' ? s->server : "(no session)";
+    case MMO_LAUNCH_R_GAMEPORT:
+        return s->gameport[0] != '\0' ? s->gameport : "(the advertised one)";
     case MMO_LAUNCH_R_USER:
         return s->user[0] != '\0' ? s->user : "(none)";
     case MMO_LAUNCH_R_PASS:
@@ -132,7 +136,7 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     case MMO_LAUNCH_R_CHARACTER:
         return s->character[0] != '\0' ? s->character : "(the list)";
     case MMO_LAUNCH_R_ROM:
-        return s->rom[0] != '\0' ? s->rom : "(none -- required)";
+        return s->rom[0] != '\0' ? s->rom : "(folder with pokeplatinum.us.nds)";
     case MMO_LAUNCH_R_SAVE:
         return s->save[0] != '\0' ? s->save : "(the port's own)";
     case MMO_LAUNCH_R_BIND:
@@ -209,6 +213,8 @@ int mmo_launch_menu_key(mmo_launch_menu *m, int key)
             return MMO_LAUNCH_MENU_QUIT;
         if (m->sel == MMO_LAUNCH_R_PLAY)
             return MMO_LAUNCH_MENU_PLAY;
+        if (m->sel == MMO_LAUNCH_R_ROM)
+            return MMO_LAUNCH_MENU_PICK_ROM;
         if (rows[m->sel].kind == MMO_LAUNCH_ROW_TEXT ||
             rows[m->sel].kind == MMO_LAUNCH_ROW_SECRET) {
             size_t cap;

@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.net.game
 
 import de.fiereu.platrevamp.common.test.decodeBytes
 import de.fiereu.platrevamp.common.test.encodeToBytes
+import de.fiereu.platrevamp.net.game.packets.FriendAppearance
 import de.fiereu.platrevamp.net.game.packets.FriendListEntry
 import de.fiereu.platrevamp.net.game.packets.FriendListPacket
 import de.fiereu.platrevamp.net.game.packets.FriendListPacketCodec
@@ -18,27 +19,37 @@ class FriendListPacketTest :
                     listOf(
                         FriendListEntry(
                             player = 0x0102030405069000L,
-                            friendsSince = 1_600_000_000,
+                            unknown = 1_600_000_000,
                             online = false,
-                            name = "Alpha",
-                            unk = 0,
-                            lastSeen = 1_700_000_000,
-                            appearance = listOf(1, 2, 3, 4, 5),
+                            appearance =
+                                FriendAppearance(
+                                    name = "Alpha",
+                                    unk0 = 0,
+                                    lastSeen = 1_700_000_000,
+                                    kind = 0,
+                                    packedSlots = 0,
+                                    sprite = listOf(1, 2, 3, 4),
+                                ),
                         ),
                         FriendListEntry(
                             player = 0xA7L,
-                            friendsSince = 1_650_000_000,
+                            unknown = 1_650_000_000,
                             online = true,
-                            name = "BravoBravoBravo",
-                            unk = 0,
-                            lastSeen = 1_710_000_000,
-                            appearance = listOf(0, 0, 0, 0, 0),
+                            appearance =
+                                FriendAppearance(
+                                    name = "BravoBravoBravo",
+                                    unk0 = 0,
+                                    lastSeen = 1_710_000_000,
+                                    kind = 1,
+                                    packedSlots = 0,
+                                    sprite = listOf(0, 0, 0, 0),
+                                ),
                         ),
                     ),
             )
         val decoded = FriendListPacketCodec.decodeBytes(FriendListPacketCodec.encodeToBytes(pkt))
         decoded shouldBe pkt
-        decoded.entries.map { it.name } shouldBe listOf("Alpha", "BravoBravoBravo")
+        decoded.entries.map { it.appearance.name } shouldBe listOf("Alpha", "BravoBravoBravo")
         decoded.entries.map { it.online } shouldBe listOf(false, true)
       }
     })

@@ -301,6 +301,22 @@ status:
 # works. Never pointed at the shared 7777 — those characters sit in
 # different regions and a pair there is a map mismatch, not a play path.
 #
+# script_cov_test.sh is the thirty-second and watches SCRIPTS.md, the coverage
+# number the dialog system reports. It re-reads ScriptContext's public methods
+# and the generated corpus's ctx.NAME( calls, and -- when the checkout is
+# present -- the engine dispatch tables and the port's own suite baseline the
+# same way pc_scrcov.py does, so a seated Sinnoh script that starts calling
+# say, or a new public method, fails until the page moves. The engine half
+# SKIPs without that tree; the rest never does.
+#
+# widgets_test.sh is the thirty-third and watches WIDGETS.md, the list of
+# engine constructors a server box already uses. It re-reads the seated
+# FieldMessage / Menu_MakeYesNoChoice / Menu_New calls out of
+# platrevamp_dialog.c and -- when the checkout is present -- the same
+# constructors out of the engine headers, so a home-grown box or a
+# renamed primitive fails until the page moves. The engine half SKIPs
+# without that tree; the rest never does.
+#
 # divergence_test.sh is the twenty-fifth and watches DIVERGENCE.md, the page that
 # says where the retail client's answer follows from a decision this project did
 # not make. Every row on it rests on a literal read out of one of two trees, and
@@ -343,6 +359,8 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/battle_lab_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/divergence_test.sh $(ROOT) --self-test
 	@$(ROOT)/tests/origin_test.sh $(ROOT) --self-test
+	@$(ROOT)/tests/script_cov_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/widgets_test.sh $(ROOT) $(ENGINE)
 
 # Frame-channel drift guard. include/view_channel.h is our copy of the layout of
 # the shared page the game publishes frames into, held here so the window can be
@@ -405,34 +423,39 @@ $(VIEWER): $(VIEWSRC) $(VIEWHDR)
 	    `$(SDL2_CONFIG) --libs` -lm
 	@echo "viewer: ok ($(VIEWER))"
 
-# The front door: the window a player meets before a frame exists. Native and
-# SDL for the same reason the viewer is, and under mmo/ like the rest of it —
-# no rule here reaches into $(ENGINE) either. It reuses the viewer's glyphs and
-# fitting rather than carrying a second copy, and launch_plan.c, which holds
-# everything it decides without a screen, is also compiled -m32 into `test`.
+# The front door: the window a player meets before a frame exists. Native,
+# raylib + raygui for the interactive window, under mmo/ like the rest of it.
+# launch_plan.c, which holds everything it decides without a screen, is also
+# compiled -m32 into `test`. --shot still draws the 5x7 glyphs, no display.
 LAUNCHER  := $(BUILD)/platrevamp-launch
-LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_plan.c \
+LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
+             $(ROOT)/launcher/launch_plan.c \
              $(ROOT)/launcher/launch_menu.c \
              $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
              $(ROOT)/src/crypto.c \
-             $(ROOT)/viewer/view_font.c $(ROOT)/viewer/view_geom.c
+             $(ROOT)/viewer/view_font.c
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
+             $(ROOT)/launcher/launch_gui.h \
              $(ROOT)/launcher/feed.h \
              $(ROOT)/viewer/view_font.h \
-             $(ROOT)/viewer/view_geom.h $(ROOT)/include/status_channel.h \
-             $(ROOT)/include/text_channel.h
+             $(ROOT)/include/status_channel.h \
+             $(ROOT)/include/text_channel.h \
+             $(ROOT)/third_party/raygui.h
+BREW_PC   := $(shell brew --prefix 2>/dev/null)/lib/pkgconfig
+RAYLIB_CFLAGS := $(shell PKG_CONFIG_PATH="$(BREW_PC):$(PKG_CONFIG_PATH)" pkg-config --cflags raylib 2>/dev/null)
+RAYLIB_LIBS   := $(shell PKG_CONFIG_PATH="$(BREW_PC):$(PKG_CONFIG_PATH)" pkg-config --libs raylib 2>/dev/null)
+RAYLIB_RPATH  := $(shell brew --prefix raylib 2>/dev/null)/lib
 
 launcher: $(LAUNCHER)
 
 $(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR)
-	@if ! command -v $(SDL2_CONFIG) >/dev/null 2>&1; then \
-	   echo "launcher: *** $(SDL2_CONFIG) not found — install SDL2's development"; \
-	   echo "launcher:     package, or set SDL2_CONFIG=/path/to/sdl2-config ***"; \
+	@if [ -z "$(RAYLIB_LIBS)" ]; then \
+	   echo "launcher: *** raylib not found — brew install raylib (or put it on PKG_CONFIG_PATH)"; \
 	   exit 1; \
 	 fi
 	@mkdir -p $(BUILD)
-	$(CC) $(VIEWFLAGS) -I$(ROOT)/launcher `$(SDL2_CONFIG) --cflags` -o $@ \
-	    $(LAUNCHSRC) `$(SDL2_CONFIG) --libs` -lm
+	$(CC) $(VIEWFLAGS) -I$(ROOT)/launcher -I$(ROOT)/third_party $(RAYLIB_CFLAGS) -o $@ \
+	    $(LAUNCHSRC) $(RAYLIB_LIBS) -Wl,-rpath,$(RAYLIB_RPATH) -lm
 	@echo "launcher: ok ($(LAUNCHER))"
 
 # The other end of the window, for viewer_test.sh: a synthetic publisher, a

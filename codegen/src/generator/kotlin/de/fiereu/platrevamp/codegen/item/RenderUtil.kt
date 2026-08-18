@@ -5,7 +5,8 @@ object RenderUtil {
   fun declaration(item: ParsedItem): String =
       "  /** ${item.ids.joinToString(", ")} */\n" +
           "  val ${item.identifier} = " +
-          "item(${escapeString(item.name)}, ${item.price}, ${item.holdEffect})"
+          "item(${escapeString(item.name)}, ${item.price}, ${item.holdEffect}, " +
+          "${escapeString(item.fieldUse)}, ${escapeString(item.useClass)}, ${item.amount})"
 
   fun register(item: ParsedItem): String =
       "reg.register(Items.${item.identifier}, ${item.ids.joinToString(", ")})"

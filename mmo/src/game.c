@@ -1764,6 +1764,240 @@ int mmo_game_read_shop_catalog(const u8 *body, size_t n,
     return r.err ? -1 : 0;
 }
 
+/* Skip one typed dialog argument. Tags are 31914's f/iq1.qP1: -1 empty,
+ * 0 a nested creature record, 1 a move list, 2 a species-name fill,
+ * 3 a creature-status fill. Anything else is not a guess. */
+static int skip_dialog_arg(mmo_rbuf *r, int depth)
+{
+    s8 tag;
+    int i, n;
+
+    if (depth > 8) {
+        r->err = 1;
+        return -1;
+    }
+    tag = (s8)mmo_get_u8(r);
+    if (r->err)
+        return -1;
+    switch (tag) {
+    case -1:
+        return 0;
+    case 0:
+        mmo_get_s32le(r);
+        n = mmo_get_u8(r);
+        for (i = 0; i < n; i++) {
+            if (skip_dialog_arg(r, depth + 1) != 0)
+                return -1;
+        }
+        return r->err ? -1 : 0;
+    case 1:
+        mmo_get_u8(r);
+        n = mmo_get_u8(r);
+        for (i = 0; i < n; i++)
+            mmo_get_s16le(r);
+        return r->err ? -1 : 0;
+    case 2:
+        mmo_get_u8(r);
+        mmo_get_u8(r);
+        mmo_get_s16le(r);
+        return r->err ? -1 : 0;
+    case 3:
+        mmo_get_u8(r);
+        mmo_get_u8(r);
+        mmo_get_s16le(r);
+        mmo_get_s16le(r);
+        return r->err ? -1 : 0;
+    default:
+        r->err = 1;
+        return -1;
+    }
+}
+
+/* origin: retail | mmo_game_read_dialog_action — s2c 0x21 walked from
+ * 31914's f/iq1.qP1: flags, actionType, textId, entityId, context, then
+ * a U8-prefixed arg list whose tags that reader already names. Type
+ * 0x23's leftover is a U8 count then that many S16LE species ids
+ * (iq1 case 15 / qM1.mJ). Any other leftover is an unparsed tail. */
+int mmo_game_read_dialog_action(const u8 *body, size_t n,
+                                mmo_dialog_action *out)
+{
+    mmo_rbuf r;
+    mmo_dialog_action sink;
+    int i, count;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    out->flags = (s8)mmo_get_u8(&r);
+    out->action_type = (s8)mmo_get_u8(&r);
+    out->text_id = mmo_get_s32le(&r);
+    out->entity_id = mmo_get_s64le(&r);
+    out->context_value = mmo_get_s32le(&r);
+    count = mmo_get_u8(&r);
+    out->arg_count = count;
+    for (i = 0; i < count; i++) {
+        if (skip_dialog_arg(&r, 0) != 0)
+            return -1;
+    }
+    if (out->action_type == (s8)MMO_DIALOG_ACTION_MENU
+        && mmo_rbuf_remaining(&r) > 0) {
+        count = mmo_get_u8(&r);
+        if (count > MMO_DIALOG_MENU_MAX)
+            return -1;
+        for (i = 0; i < count; i++)
+            out->choices[i] = mmo_get_s16le(&r);
+        out->choice_count = count;
+        if (r.err || mmo_rbuf_remaining(&r) != 0)
+            return -1;
+        out->detail_len = 0;
+    } else {
+        out->detail_len = (int)mmo_rbuf_remaining(&r);
+    }
+    out->close = (out->action_type == (s8)MMO_DIALOG_ACTION_CLOSE);
+    return r.err ? -1 : 0;
+}
+
+/* origin: retail | mmo_game_write_dialog_reply — 31914's f/vG1.d02 */
+void mmo_game_write_dialog_reply(mmo_wbuf *w, u8 flags, u8 response)
+{
+    mmo_put_u8(w, flags);
+    mmo_put_u8(w, response);
+}
+
+/* origin: retail | mmo_game_write_entity_interact — 31914's f/com7.d02 */
+void mmo_game_write_entity_interact(mmo_wbuf *w, s64 entity_id, s64 token)
+{
+    mmo_put_s64le(w, entity_id);
+    mmo_put_s64le(w, token);
+}
+
+/* origin: retail | mmo_game_read_dialog_state — 31914's f/j1.qP1 */
+int mmo_game_read_dialog_state(const u8 *body, size_t n, int *active)
+{
+    mmo_rbuf r;
+    int on;
+
+    mmo_rbuf_init(&r, body, n);
+    on = (mmo_get_u8(&r) == 1);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (active)
+        *active = on;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_script_move — 31914's f/Qr0.qP1 */
+int mmo_game_read_script_move(const u8 *body, size_t n,
+                              mmo_script_move *out)
+{
+    mmo_rbuf r;
+    mmo_script_move sink;
+    int count;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    out->entity_id = mmo_get_s64le(&r);
+    out->flag = mmo_get_u8(&r);
+    count = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (count > MMO_SCRIPT_MOVE_MAX)
+        return -1;
+    if (mmo_rbuf_remaining(&r) != (size_t)count)
+        return -1;
+    out->count = (u8)count;
+    if (count > 0)
+        mmo_get_bytes(&r, out->actions, (size_t)count);
+    return r.err ? -1 : 0;
+}
+
+/* origin: retail | mmo_game_read_objective — 31914's f/Q60.qP1 */
+int mmo_game_read_objective(const u8 *body, size_t n, mmo_objective *out)
+{
+    mmo_rbuf r;
+    mmo_objective sink;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    out->id = (s8)mmo_get_u8(&r);
+    out->value = mmo_get_s32le(&r);
+    out->count = mmo_get_s16le(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_objective_bulk — 31914's f/uV1.qP1 */
+int mmo_game_read_objective_bulk(const u8 *body, size_t n,
+                                 mmo_objective *out, int cap, int *count)
+{
+    mmo_rbuf r;
+    int i, nent;
+
+    mmo_rbuf_init(&r, body, n);
+    nent = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (nent > cap)
+        return -1;
+    for (i = 0; i < nent; i++) {
+        mmo_objective one;
+
+        one.id = (s8)mmo_get_u8(&r);
+        one.value = mmo_get_s32le(&r);
+        one.count = mmo_get_s16le(&r);
+        if (out)
+            out[i] = one;
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (count)
+        *count = nent;
+    return 0;
+}
+
+/* origin: retail | mmo_game_script_action — 31914's f/l31 vo0 for
+ * m20=false (flag != 1), with the same north/south swap every other
+ * packet already uses. 0x00 has no vo0 in that table; the server
+ * still sends it as face-down, so both 0x00 and retail's 0x04 face
+ * south. flag==1 is the other table and is not mapped yet. */
+int mmo_game_script_action(u8 flag, u8 byte)
+{
+    static const s16 face0[] = {
+        1, /* 0x00: server FACE_DOWN, no retail vo0 */
+        0, /* 0x01 FACE_UP    -> NORTH */
+        2, /* 0x02 FACE_LEFT  -> WEST  */
+        3, /* 0x03 FACE_RIGHT -> EAST  */
+        1, /* 0x04 retail face-down    -> SOUTH */
+    };
+    static const s16 walk0[] = { 13, 12, 14, 15 }; /* S N W E */
+    static const s16 fast0[] = { 17, 16, 18, 19 };
+
+    if (flag == 1)
+        return -1;
+    if (byte < sizeof face0 / sizeof face0[0])
+        return face0[byte];
+    if (byte >= 0x10 && byte <= 0x13)
+        return walk0[byte - 0x10];
+    if (byte >= 0x1D && byte <= 0x20)
+        return fast0[byte - 0x1D];
+    if (byte == 0x1B)
+        return 63; /* DELAY_8 */
+    if (byte == 0x1C)
+        return 65; /* DELAY_16 */
+    if (byte == 0x60)
+        return 69; /* SET_INVISIBLE */
+    return -1;
+}
+
 /* origin: retail | mmo_game_write_shop_buy — 31914's f/Z02.d02 */
 void mmo_game_write_shop_buy(mmo_wbuf *w, s16 item_id, s16 quantity)
 {
@@ -1777,6 +2011,15 @@ void mmo_game_write_shop_sell(mmo_wbuf *w, s64 item_entity_id, s16 quantity)
 {
     mmo_put_s64le(w, item_entity_id);
     mmo_put_s16le(w, quantity);
+}
+
+/* origin: retail | mmo_game_write_item_use — captured Potion use:
+ * U16LE item, S64LE target, S32LE trailer. */
+void mmo_game_write_item_use(mmo_wbuf *w, u16 item_id, s64 target, s32 trailer)
+{
+    mmo_put_u16le(w, item_id);
+    mmo_put_s64le(w, target);
+    mmo_put_s32le(w, trailer);
 }
 
 /* The record's own trailing list is sized from a *signed* byte on the client
@@ -1944,7 +2187,7 @@ static int read_character_entry(mmo_rbuf *r, mmo_character *out)
 
     if (read_character_info(r, out) != 0)
         return -1;
-    read_skin_set(r, &skins, &skin_count, 1);
+    read_skin_set(r, &out->appearance, &skin_count, 1);
     read_skin_set(r, &skins, &skin_count, 0);
     if (mmo_get_u8(r)) {
         mmo_get_utf16_nt(r, guild_name, sizeof guild_name);
@@ -2189,4 +2432,1210 @@ int mmo_game_read_join_response(const u8 *body, size_t n, mmo_join_response *out
     mmo_get_s32le(&r);                          /* serverDayStartSecond */
     mmo_get_s32le(&r);                          /* serverCurrentSecond */
     return r.err ? -1 : 0;
+}
+
+/* origin: retail | read_ql1 — 31914's f/tK0.QL1 (one Prn) */
+static int read_ql1(mmo_rbuf *r, char *name, size_t name_cap,
+                    u8 *unk0, s32 *last_seen, u8 *kind, u8 *packed,
+                    s16 *sprite)
+{
+    int i;
+
+    mmo_get_utf16_nt(r, name, name_cap);
+    *unk0 = mmo_get_u8(r);
+    *last_seen = mmo_get_s32le(r);
+    *kind = mmo_get_u8(r);
+    *packed = mmo_get_u8(r);
+    for (i = 0; i < MMO_FRIEND_SPRITE_COUNT; i++)
+        sprite[i] = mmo_get_s16le(r);
+    return r->err ? -1 : 0;
+}
+
+/* origin: retail | read_friend_row — 31914's f/lPt6 plus f/tK0.QL1 */
+static int read_friend_row(mmo_rbuf *r, mmo_friend *out)
+{
+    memset(out, 0, sizeof *out);
+    out->player = mmo_get_s64le(r);
+    out->unknown = mmo_get_s32le(r);
+    out->online = mmo_get_u8(r) == 1;
+    return read_ql1(r, out->name, sizeof out->name, &out->unk0,
+                    &out->last_seen, &out->kind, &out->packed_slots,
+                    out->sprite);
+}
+
+/* origin: retail | mmo_game_read_friend — 31914's f/hk.qP1 (one lPt6) */
+int mmo_game_read_friend(const u8 *body, size_t n, mmo_friend *out)
+{
+    mmo_rbuf r;
+    mmo_friend sink;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    if (read_friend_row(&r, out) != 0)
+        return -1;
+    if (mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_friend_list — 31914's f/OE0.qP1 */
+int mmo_game_read_friend_list(const u8 *body, size_t n,
+                              mmo_friend *out, int cap, int *count, u8 *mode)
+{
+    mmo_rbuf r;
+    int i, nent;
+    u8 md;
+
+    mmo_rbuf_init(&r, body, n);
+    md = mmo_get_u8(&r);
+    nent = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (nent > cap)
+        return -1;
+    for (i = 0; i < nent; i++) {
+        mmo_friend one;
+
+        if (read_friend_row(&r, &one) != 0)
+            return -1;
+        if (out)
+            out[i] = one;
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (mode)
+        *mode = md;
+    if (count)
+        *count = nent;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_friend_delete — 31914's f/oo1.qP1 */
+int mmo_game_read_friend_delete(const u8 *body, size_t n, s64 *player)
+{
+    mmo_rbuf r;
+    s64 id;
+
+    mmo_rbuf_init(&r, body, n);
+    id = mmo_get_s64le(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (player)
+        *player = id;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_friend_online — 31914's f/As.qP1 */
+int mmo_game_read_friend_online(const u8 *body, size_t n,
+                                s64 *player, u8 *online)
+{
+    mmo_rbuf r;
+    s64 id;
+    u8 bit;
+
+    mmo_rbuf_init(&r, body, n);
+    id = mmo_get_s64le(&r);
+    bit = mmo_get_u8(&r) == 1;
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (player)
+        *player = id;
+    if (online)
+        *online = bit;
+    return 0;
+}
+
+/* origin: retail | mmo_game_write_friend_name — 31914's f/Wp0.d02 / f/yR.d02 */
+void mmo_game_write_friend_name(mmo_wbuf *w, const char *name)
+{
+    mmo_put_utf16_nt(w, name ? name : "");
+}
+
+/* origin: retail | read_guild_profile — 31914's f/tK0.gs */
+static int read_guild_profile(mmo_rbuf *r, mmo_guild_profile *out)
+{
+    int i, nrank;
+
+    memset(out, 0, sizeof *out);
+    out->guild_id = mmo_get_s64le(r);
+    mmo_get_utf16_nt(r, out->name, sizeof out->name);
+    mmo_get_utf16_nt(r, out->tag, sizeof out->tag);
+    out->founded_at = mmo_get_s32le(r);
+    mmo_get_utf16_nt(r, out->message, sizeof out->message);
+    out->unknown = mmo_get_s32le(r);
+    for (i = 0; i < MMO_GUILD_PERM_COUNT; i++)
+        out->perm[i] = mmo_get_s16le(r);
+    out->expiry = mmo_get_s32le(r);
+    nrank = mmo_get_u8(r);
+    if (r->err)
+        return -1;
+    if (nrank > MMO_GUILD_RANK_MAX)
+        return -1;
+    out->rank_count = nrank;
+    for (i = 0; i < nrank; i++)
+        mmo_get_utf16_nt(r, out->rank_label[i], sizeof out->rank_label[i]);
+    return r->err ? -1 : 0;
+}
+
+/* origin: retail | mmo_game_read_guild_profile — 31914's f/Vb.qP1 */
+int mmo_game_read_guild_profile(const u8 *body, size_t n, mmo_guild_profile *out)
+{
+    mmo_rbuf r;
+    mmo_guild_profile sink;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    if (read_guild_profile(&r, out) != 0)
+        return -1;
+    if (mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_guild_membership — 31914's f/dn0.qP1 */
+int mmo_game_read_guild_membership(const u8 *body, size_t n,
+                                   int *in_guild, mmo_guild_profile *out)
+{
+    mmo_rbuf r;
+    mmo_guild_profile sink;
+    u8 flag;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    flag = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (flag == 1) {
+        if (read_guild_profile(&r, out) != 0)
+            return -1;
+    } else {
+        memset(out, 0, sizeof *out);
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (in_guild)
+        *in_guild = (flag == 1);
+    return 0;
+}
+
+/* origin: retail | read_guild_member — 31914's one f/uI0 / f/Od0 row */
+static int read_guild_member(mmo_rbuf *r, mmo_guild_member *out)
+{
+    memset(out, 0, sizeof *out);
+    out->rank = mmo_get_u8(r);
+    out->entity_id = mmo_get_s64le(r);
+    out->joined_at = mmo_get_s32le(r);
+    if (read_ql1(r, out->appearance.name, sizeof out->appearance.name,
+                 &out->appearance.unk0, &out->appearance.last_seen,
+                 &out->appearance.kind, &out->appearance.packed_slots,
+                 out->appearance.sprite) != 0)
+        return -1;
+    out->online = mmo_get_u8(r) == 1;
+    return r->err ? -1 : 0;
+}
+
+/* origin: retail | mmo_game_read_guild_member — 31914's f/Od0.qP1 */
+int mmo_game_read_guild_member(const u8 *body, size_t n, mmo_guild_member *out)
+{
+    mmo_rbuf r;
+    mmo_guild_member sink;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    if (read_guild_member(&r, out) != 0)
+        return -1;
+    if (mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_guild_members — 31914's f/uI0.qP1 */
+int mmo_game_read_guild_members(const u8 *body, size_t n,
+                                mmo_guild_member *out, int cap,
+                                int *count, u8 *replace)
+{
+    mmo_rbuf r;
+    int i, nent;
+    u8 repl;
+
+    mmo_rbuf_init(&r, body, n);
+    repl = mmo_get_u8(&r);
+    nent = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (nent > cap)
+        return -1;
+    for (i = 0; i < nent; i++) {
+        mmo_guild_member one;
+
+        if (read_guild_member(&r, &one) != 0)
+            return -1;
+        if (out)
+            out[i] = one;
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (replace)
+        *replace = (repl == 1);
+    if (count)
+        *count = nent;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_guild_rank_change — 31914's f/Mw.qP1 */
+int mmo_game_read_guild_rank_change(const u8 *body, size_t n,
+                                    s64 *member, u8 *rank)
+{
+    mmo_rbuf r;
+    s64 id;
+    u8 rk;
+
+    mmo_rbuf_init(&r, body, n);
+    (void)mmo_get_s64le(&r);
+    id = mmo_get_s64le(&r);
+    rk = mmo_get_u8(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (member)
+        *member = id;
+    if (rank)
+        *rank = rk;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_guild_member_drop — 31914's f/ok.qP1 */
+int mmo_game_read_guild_member_drop(const u8 *body, size_t n, s64 *member)
+{
+    mmo_rbuf r;
+    s64 id;
+
+    mmo_rbuf_init(&r, body, n);
+    (void)mmo_get_s64le(&r);
+    id = mmo_get_s64le(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (member)
+        *member = id;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_guild_presence — 31914's f/Qs0.qP1 */
+int mmo_game_read_guild_presence(const u8 *body, size_t n,
+                                 s64 *member, u8 *online)
+{
+    mmo_rbuf r;
+    s64 id;
+    u8 bit;
+
+    mmo_rbuf_init(&r, body, n);
+    id = mmo_get_s64le(&r);
+    bit = mmo_get_u8(&r) == 1;
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (member)
+        *member = id;
+    if (online)
+        *online = bit;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_guild_log — 31914's f/EB1.qP1 */
+int mmo_game_read_guild_log(const u8 *body, size_t n,
+                            mmo_guild_log_entry *out, int cap,
+                            int *count, s16 *total)
+{
+    mmo_rbuf r;
+    int i, nent;
+    s16 tot;
+
+    mmo_rbuf_init(&r, body, n);
+    tot = mmo_get_s16le(&r);
+    nent = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (nent > cap)
+        return -1;
+    for (i = 0; i < nent; i++) {
+        mmo_guild_log_entry one;
+
+        memset(&one, 0, sizeof one);
+        one.type = mmo_get_u8(&r);
+        mmo_get_utf16_nt(&r, one.actor, sizeof one.actor);
+        mmo_get_utf16_nt(&r, one.target, sizeof one.target);
+        one.timestamp = mmo_get_s32le(&r);
+        if (r.err)
+            return -1;
+        if (out)
+            out[i] = one;
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (total)
+        *total = tot;
+    if (count)
+        *count = nent;
+    return 0;
+}
+
+/* origin: retail | mmo_game_write_guild_create — 31914's f/hp1.d02 */
+void mmo_game_write_guild_create(mmo_wbuf *w, const char *name, const char *tag)
+{
+    mmo_put_utf16_nt(w, name ? name : "");
+    mmo_put_utf16_nt(w, tag ? tag : "");
+}
+
+/* origin: retail | mmo_game_write_guild_invite — 31914's f/q1.d02 */
+void mmo_game_write_guild_invite(mmo_wbuf *w, const char *name)
+{
+    mmo_put_utf16_nt(w, name ? name : "");
+}
+
+/* origin: retail | mmo_game_write_guild_leave — 31914's f/lM1.d02 */
+void mmo_game_write_guild_leave(mmo_wbuf *w)
+{
+    (void)w;
+}
+
+/* origin: retail | mmo_game_write_guild_disband — 31914's f/pg0.d02 */
+void mmo_game_write_guild_disband(mmo_wbuf *w, int initiate, s64 guild_id)
+{
+    mmo_put_u8(w, initiate ? 1 : 0);
+    mmo_put_s64le(w, guild_id);
+}
+
+/* origin: retail | mmo_game_write_guild_kick — 31914's f/T40.d02 */
+void mmo_game_write_guild_kick(mmo_wbuf *w, s64 member)
+{
+    mmo_put_s64le(w, member);
+}
+
+/* origin: retail | mmo_game_write_guild_rank — 31914's f/QI0.d02 */
+void mmo_game_write_guild_rank(mmo_wbuf *w, s64 member, u8 rank)
+{
+    mmo_put_s64le(w, member);
+    mmo_put_u8(w, rank);
+}
+
+/* origin: retail | mmo_game_write_guild_motd — 31914's f/xb.d02 */
+void mmo_game_write_guild_motd(mmo_wbuf *w, const char *text)
+{
+    mmo_put_utf16_nt(w, text ? text : "");
+}
+
+/* origin: retail | mmo_game_write_guild_rank_label — 31914's f/IS.d02 */
+void mmo_game_write_guild_rank_label(mmo_wbuf *w, u8 rank, const char *label)
+{
+    mmo_put_u8(w, rank);
+    mmo_put_utf16_nt(w, label ? label : "");
+}
+
+/* origin: retail | mmo_game_write_guild_perms — 31914's f/uJ.d02 */
+void mmo_game_write_guild_perms(mmo_wbuf *w, const s16 *masks)
+{
+    int i;
+
+    for (i = 0; i < MMO_GUILD_PERM_COUNT; i++)
+        mmo_put_s16le(w, masks ? masks[i] : 0);
+}
+
+/* origin: retail | mmo_game_write_guild_log_req — 31914's f/NO0.d02 */
+void mmo_game_write_guild_log_req(mmo_wbuf *w, s16 page)
+{
+    mmo_put_s16le(w, page);
+}
+
+/* origin: retail | read_mail_row — 31914's f/tK0.bw(sent, with_body) */
+static int read_mail_row(mmo_rbuf *r, int sent, int with_body, mmo_mail *out)
+{
+    int n;
+
+    memset(out, 0, sizeof *out);
+    out->mail_id = mmo_get_s64le(r);
+    out->recipient_id = mmo_get_s64le(r);
+    out->sender_id = mmo_get_s64le(r);
+    out->staff_kind = mmo_get_u8(r);
+    if (!sent)
+        mmo_get_utf16_nt(r, out->sender, sizeof out->sender);
+    else
+        mmo_get_utf16_nt(r, out->recipient, sizeof out->recipient);
+    out->sent_at = mmo_get_s32le(r);
+    mmo_get_utf16_nt(r, out->subject, sizeof out->subject);
+    if (with_body)
+        mmo_get_utf16_nt(r, out->body, sizeof out->body);
+    out->unread = mmo_get_u8(r);
+    out->has_attachments = mmo_get_u8(r) == 1;
+    if (with_body) {
+        n = mmo_get_u8(r);
+        if (r->err)
+            return -1;
+        if (n != 0)
+            return -1;
+    }
+    return r->err ? -1 : 0;
+}
+
+/* origin: retail | mmo_game_read_mail — one f/tK0.bw row */
+int mmo_game_read_mail(const u8 *body, size_t n, int sent, int with_body,
+                       mmo_mail *out)
+{
+    mmo_rbuf r;
+    mmo_mail sink;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    if (read_mail_row(&r, sent, with_body, out) != 0)
+        return -1;
+    if (mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_mail_page — 31914's f/ih.qP1 */
+int mmo_game_read_mail_page(const u8 *body, size_t n,
+                            mmo_mail *out, int cap, int *count,
+                            s16 *page, u8 *sent)
+{
+    mmo_rbuf r;
+    int i, nent;
+    s16 pg;
+    u8 box;
+
+    mmo_rbuf_init(&r, body, n);
+    pg = mmo_get_s16le(&r);
+    box = mmo_get_u8(&r) == 1;
+    nent = mmo_get_s16le(&r);
+    if (r.err)
+        return -1;
+    if (nent < 0 || nent > cap)
+        return -1;
+    for (i = 0; i < nent; i++) {
+        mmo_mail one;
+
+        if (read_mail_row(&r, box, 0, &one) != 0)
+            return -1;
+        if (out)
+            out[i] = one;
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (page)
+        *page = pg;
+    if (sent)
+        *sent = box;
+    if (count)
+        *count = nent;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_mail_detail — 31914's f/Ts0.qP1 */
+int mmo_game_read_mail_detail(const u8 *body, size_t n, mmo_mail *out,
+                              int *present, u8 *sent)
+{
+    mmo_rbuf r;
+    mmo_mail sink;
+    u8 here, box;
+
+    mmo_rbuf_init(&r, body, n);
+    here = mmo_get_u8(&r) == 1;
+    if (r.err)
+        return -1;
+    if (!here) {
+        if (mmo_rbuf_remaining(&r) != 0)
+            return -1;
+        if (present)
+            *present = 0;
+        if (sent)
+            *sent = 0;
+        return 0;
+    }
+    box = mmo_get_u8(&r) == 1;
+    if (!out)
+        out = &sink;
+    if (read_mail_row(&r, box, 1, out) != 0)
+        return -1;
+    if (mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (present)
+        *present = 1;
+    if (sent)
+        *sent = box;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_mail_counts — 31914's f/ia0.qP1 */
+int mmo_game_read_mail_counts(const u8 *body, size_t n,
+                              s16 *inbox, s16 *inbox_seen, s16 *sent)
+{
+    mmo_rbuf r;
+    s16 a, b, c;
+
+    mmo_rbuf_init(&r, body, n);
+    a = mmo_get_s16le(&r);
+    b = mmo_get_s16le(&r);
+    c = mmo_get_s16le(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (inbox)
+        *inbox = a;
+    if (inbox_seen)
+        *inbox_seen = b;
+    if (sent)
+        *sent = c;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_mail_result — 31914's f/oP1.qP1 */
+int mmo_game_read_mail_result(const u8 *body, size_t n, u8 *code)
+{
+    mmo_rbuf r;
+    u8 v;
+
+    mmo_rbuf_init(&r, body, n);
+    v = mmo_get_u8(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (code)
+        *code = v;
+    return 0;
+}
+
+/* origin: retail | mmo_game_write_mail_compose — 31914's f/Ap1.d02 */
+void mmo_game_write_mail_compose(mmo_wbuf *w, const char *recipient,
+                                 const char *subject, const char *body)
+{
+    mmo_put_utf16_nt(w, recipient ? recipient : "");
+    mmo_put_utf16_nt(w, subject ? subject : "");
+    mmo_put_utf16_nt(w, body ? body : "");
+    mmo_put_u8(w, 0);
+}
+
+/* origin: retail | mmo_game_write_mail_page_req — 31914's f/iR.d02 */
+void mmo_game_write_mail_page_req(mmo_wbuf *w, s16 page, int sent)
+{
+    mmo_put_s16le(w, page);
+    mmo_put_u8(w, sent ? 1 : 0);
+}
+
+/* origin: retail | mmo_game_write_mail_detail_req — 31914's f/f4.d02 */
+void mmo_game_write_mail_detail_req(mmo_wbuf *w, s64 mail_id)
+{
+    mmo_put_s64le(w, mail_id);
+}
+
+/* origin: retail | mmo_game_write_mail_delete — 31914's f/Tm0.d02 */
+void mmo_game_write_mail_delete(mmo_wbuf *w, s64 mail_id, s16 page)
+{
+    mmo_put_s64le(w, mail_id);
+    mmo_put_s16le(w, page);
+}
+
+/* origin: retail | read_nr1 — 31914's f/tK0.Nr1. A zero count is
+ * empty. A non-zero count is one type byte then that many m80
+ * (S64LE, S16LE, U8, U8, S16LE). Nothing here keeps the frames. */
+static int read_nr1(mmo_rbuf *r)
+{
+    int i, n;
+
+    n = mmo_get_u8(r);
+    if (r->err)
+        return -1;
+    if (n < 1)
+        return 0;
+    (void)mmo_get_u8(r);
+    for (i = 0; i < n; i++) {
+        (void)mmo_get_s64le(r);
+        (void)mmo_get_s16le(r);
+        (void)mmo_get_u8(r);
+        (void)mmo_get_u8(r);
+        (void)mmo_get_s16le(r);
+    }
+    return r->err ? -1 : 0;
+}
+
+/* origin: retail | read_link_member — one f/Gc as f/r9 / f/dx1 read it */
+static int read_link_member(mmo_rbuf *r, mmo_link_member *out)
+{
+    memset(out, 0, sizeof *out);
+    out->entity_id = mmo_get_s64le(r);
+    if (read_ql1(r, out->name, sizeof out->name, &out->unk0,
+                 &out->last_seen, &out->kind, &out->packed_slots,
+                 out->sprite) != 0)
+        return -1;
+    return read_nr1(r);
+}
+
+/* origin: retail | mmo_game_read_link_member — 31914's f/dx1.qP1 */
+int mmo_game_read_link_member(const u8 *body, size_t n, mmo_link_member *out)
+{
+    mmo_rbuf r;
+    mmo_link_member sink;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    if (read_link_member(&r, out) != 0)
+        return -1;
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_link_snapshot — 31914's f/r9.qP1 */
+int mmo_game_read_link_snapshot(const u8 *body, size_t n,
+                                mmo_link_member *out, int cap, int *count,
+                                int *present, s64 *leader)
+{
+    mmo_rbuf r;
+    int i, nent, here;
+    s64 lead = 0;
+    u8 flag;
+
+    mmo_rbuf_init(&r, body, n);
+    flag = mmo_get_u8(&r);
+    here = flag == 1;
+    if (r.err)
+        return -1;
+    if (!here) {
+        if (mmo_rbuf_remaining(&r) != 0)
+            return -1;
+        if (present)
+            *present = 0;
+        if (count)
+            *count = 0;
+        if (leader)
+            *leader = 0;
+        return 0;
+    }
+    lead = mmo_get_s64le(&r);
+    nent = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (nent > cap)
+        return -1;
+    for (i = 0; i < nent; i++) {
+        mmo_link_member one;
+
+        if (read_link_member(&r, &one) != 0)
+            return -1;
+        if (out)
+            out[i] = one;
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (present)
+        *present = 1;
+    if (count)
+        *count = nent;
+    if (leader)
+        *leader = lead;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_link_remove — 31914's f/LX0.qP1 */
+int mmo_game_read_link_remove(const u8 *body, size_t n,
+                              s64 *removed, s64 *leader)
+{
+    mmo_rbuf r;
+    s64 gone, lead;
+
+    mmo_rbuf_init(&r, body, n);
+    gone = mmo_get_s64le(&r);
+    lead = mmo_get_s64le(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (removed)
+        *removed = gone;
+    if (leader)
+        *leader = lead;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_link_leader — 31914's f/xG.qP1 */
+int mmo_game_read_link_leader(const u8 *body, size_t n, s64 *leader)
+{
+    mmo_rbuf r;
+    s64 id;
+
+    mmo_rbuf_init(&r, body, n);
+    id = mmo_get_s64le(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (leader)
+        *leader = id;
+    return 0;
+}
+
+/* origin: retail | mmo_game_write_link_invite — 31914's f/cOm8.d02 */
+void mmo_game_write_link_invite(mmo_wbuf *w, const char *name)
+{
+    mmo_put_utf16_nt(w, name ? name : "");
+}
+
+/* origin: retail | mmo_game_write_link_id — 31914's f/TP.d02 / f/KG1.d02 */
+void mmo_game_write_link_id(mmo_wbuf *w, s64 entity_id)
+{
+    mmo_put_s64le(w, entity_id);
+}
+
+static int ui_menu_type_ok(u8 type)
+{
+    return type < MMO_UI_MENU_TYPES;
+}
+
+/* origin: retail | mmo_game_read_menu_visibility — 31914's f/AB1.qP1 */
+int mmo_game_read_menu_visibility(const u8 *body, size_t n,
+                                  mmo_menu_visibility *out)
+{
+    mmo_rbuf r;
+    mmo_menu_visibility sink;
+    u8 enabled;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    enabled = mmo_get_u8(&r);
+    out->enabled = (enabled == 1);
+    if (out->enabled) {
+        u8 type = mmo_get_u8(&r);
+
+        if (!ui_menu_type_ok(type))
+            return -1;
+        out->menu_type = (s8)type;
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_menu_page — 31914's f/mA0.qP1 */
+int mmo_game_read_menu_page(const u8 *body, size_t n, mmo_menu_page *out)
+{
+    mmo_rbuf r;
+    mmo_menu_page sink;
+    u8 type, present;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    type = mmo_get_u8(&r);
+    if (!ui_menu_type_ok(type))
+        return -1;
+    out->menu_type = (s8)type;
+    present = mmo_get_u8(&r);
+    out->present = (present == 1);
+    if (out->present) {
+        u8 inner_type;
+        int len;
+
+        (void)mmo_get_s64le(&r);
+        inner_type = mmo_get_u8(&r);
+        (void)mmo_get_u8(&r);
+        if (!ui_menu_type_ok(inner_type))
+            return -1;
+        len = (int)mmo_get_u16le(&r);
+        if (r.err || len < 0 || len > MMO_UI_PAGE_MAX)
+            return -1;
+        out->len = len;
+        if (len > 0)
+            mmo_get_bytes(&r, out->bytes, (size_t)len);
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_name_choices — 31914's f/lk1.qP1 */
+int mmo_game_read_name_choices(const u8 *body, size_t n, mmo_name_choices *out)
+{
+    mmo_rbuf r;
+    mmo_name_choices sink;
+    int i, count;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    out->kind = (s8)mmo_get_u8(&r);
+    out->flag = (mmo_get_u8(&r) == 1);
+    count = (int)mmo_get_u8(&r);
+    if (r.err || count > MMO_UI_NAME_MAX)
+        return -1;
+    out->count = count;
+    for (i = 0; i < count; i++) {
+        out->entry[i].entity_id = mmo_get_s64le(&r);
+        mmo_get_utf16_nt(&r, out->entry[i].name, sizeof out->entry[i].name);
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_option_list — 31914's f/Nt0.qP1 */
+int mmo_game_read_option_list(const u8 *body, size_t n, mmo_option_list *out)
+{
+    mmo_rbuf r;
+    mmo_option_list sink;
+    int i, count;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    out->kind = (s8)mmo_get_u8(&r);
+    count = (int)mmo_get_u8(&r);
+    if (r.err || count > MMO_UI_OPTION_MAX)
+        return -1;
+    out->count = count;
+    for (i = 0; i < count; i++) {
+        int v;
+
+        (void)mmo_get_s64le(&r);
+        (void)mmo_get_u8(&r);
+        out->entry[i].type_id = (s8)mmo_get_u8(&r);
+        out->entry[i].sub_type = (s8)mmo_get_u8(&r);
+        for (v = 0; v < 5; v++)
+            out->entry[i].value[v] = mmo_get_s16le(&r);
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_list_window — 31914's f/B5.qP1 */
+int mmo_game_read_list_window(const u8 *body, size_t n, mmo_list_window *out)
+{
+    mmo_rbuf r;
+    mmo_list_window sink;
+    int i, count;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    out->window_id = mmo_get_s32le(&r);
+    out->first_page = (mmo_get_u8(&r) == 1);
+    out->last_page = (mmo_get_u8(&r) == 1);
+    out->header[0] = (s8)mmo_get_u8(&r);
+    out->header[1] = (s8)mmo_get_u8(&r);
+    out->header[2] = (s8)mmo_get_u8(&r);
+    count = (int)mmo_get_u16le(&r);
+    if (r.err || count > MMO_UI_ROW_MAX)
+        return -1;
+    out->count = count;
+    for (i = 0; i < count; i++) {
+        int v;
+
+        out->row[i].row_type = (s8)mmo_get_u8(&r);
+        for (v = 0; v < 5; v++)
+            out->row[i].value[v] = mmo_get_s16le(&r);
+        mmo_get_utf16_nt(&r, out->row[i].label, sizeof out->row[i].label);
+        out->row[i].extra = mmo_get_s16le(&r);
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_confirm_prompt — 31914's f/a61.qP1 */
+int mmo_game_read_confirm_prompt(const u8 *body, size_t n,
+                                 mmo_confirm_prompt *out)
+{
+    mmo_rbuf r;
+    mmo_confirm_prompt sink;
+    u8 visible;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    visible = mmo_get_u8(&r);
+    out->visible = (visible == 1);
+    if (out->visible) {
+        out->entity_id = mmo_get_s64le(&r);
+        out->request_s = mmo_get_u16le(&r);
+        out->response_s = mmo_get_u16le(&r);
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_menu_prompt_open — 31914's f/UU.qP1 */
+int mmo_game_read_menu_prompt_open(const u8 *body, size_t n,
+                                   mmo_menu_prompt *out)
+{
+    mmo_rbuf r;
+    mmo_menu_prompt sink;
+    int kind;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    kind = (int)(s8)mmo_get_u8(&r);
+    out->kind = (s8)kind;
+    if (kind == 6) {
+        int nrel = (int)mmo_get_u8(&r);
+        int i;
+
+        if (r.err || nrel < 0)
+            return -1;
+        out->relation_count = nrel;
+        for (i = 0; i < nrel; i++) {
+            int nstat, s;
+
+            (void)mmo_get_s64le(&r);
+            nstat = (int)mmo_get_u8(&r);
+            for (s = 0; s < nstat; s++) {
+                int nids, k;
+
+                (void)mmo_get_u8(&r);
+                (void)mmo_get_u8(&r);
+                nids = (int)mmo_get_u8(&r);
+                for (k = 0; k < nids; k++)
+                    (void)mmo_get_s64le(&r);
+            }
+        }
+    } else if (kind >= 3 && kind <= 5) {
+        out->prompt_type = (s8)mmo_get_u8(&r);
+        out->value = mmo_get_s16le(&r);
+    } else if (kind >= 1 && kind <= 2) {
+        out->prompt_type = (s8)mmo_get_u8(&r);
+    }
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_menu_prompt_close — 31914's f/CoM8.qP1 */
+int mmo_game_read_menu_prompt_close(const u8 *body, size_t n, s8 *kind)
+{
+    mmo_rbuf r;
+    s8 value;
+
+    mmo_rbuf_init(&r, body, n);
+    value = (s8)mmo_get_u8(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (kind)
+        *kind = value;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_view_scale — 31914's f/SI0.qP1 */
+int mmo_game_read_view_scale(const u8 *body, size_t n, s8 *scale)
+{
+    mmo_rbuf r;
+    s8 value;
+
+    mmo_rbuf_init(&r, body, n);
+    value = (s8)mmo_get_u8(&r);
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    if (scale)
+        *scale = value;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_digest — 31914's f/pg.qP1 / f/el1.qP1 */
+int mmo_game_read_digest(const u8 *body, size_t n, mmo_digest *out)
+{
+    mmo_rbuf r;
+    mmo_digest sink;
+    u16 bits, len;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    bits = mmo_get_u16le(&r);
+    len = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    if (mmo_rbuf_remaining(&r) < (size_t)len)
+        return -1;
+    out->bit_count = bits;
+    out->len = len;
+    out->bytes = len ? body + r.pos : NULL;
+    r.pos += len;
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_transfer_begin — 31914's f/gX0.qP1 */
+int mmo_game_read_transfer_begin(const u8 *body, size_t n,
+                                 mmo_transfer_begin *out)
+{
+    mmo_rbuf r;
+    mmo_transfer_begin sink;
+    u16 slen;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    out->id = mmo_get_s64le(&r);
+    out->size = mmo_get_s32le(&r);
+    slen = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    if (mmo_rbuf_remaining(&r) < (size_t)slen)
+        return -1;
+    out->sig_len = slen;
+    out->sig = slen ? body + r.pos : NULL;
+    r.pos += slen;
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_transfer_append — 31914's f/vG.qP1 */
+int mmo_game_read_transfer_append(const u8 *body, size_t n,
+                                  mmo_transfer_append *out)
+{
+    mmo_rbuf r;
+    mmo_transfer_append sink;
+    u16 len;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    len = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    if (mmo_rbuf_remaining(&r) < (size_t)len)
+        return -1;
+    out->len = len;
+    out->data = len ? body + r.pos : NULL;
+    r.pos += len;
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_stream_chunk — 31914's f/cM1.qP1 */
+int mmo_game_read_stream_chunk(const u8 *body, size_t n,
+                               mmo_stream_chunk *out)
+{
+    mmo_rbuf r;
+    mmo_stream_chunk sink;
+    u16 len;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    out->id = mmo_get_s64le(&r);
+    out->last = (mmo_get_u8(&r) == 1);
+    len = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    if (mmo_rbuf_remaining(&r) < (size_t)len)
+        return -1;
+    out->len = len;
+    out->data = len ? body + r.pos : NULL;
+    r.pos += len;
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_read_image_chunk — 31914's f/nU0.qP1 */
+int mmo_game_read_image_chunk(const u8 *body, size_t n,
+                              mmo_image_chunk *out)
+{
+    mmo_rbuf r;
+    mmo_image_chunk sink;
+    u16 len;
+
+    mmo_rbuf_init(&r, body, n);
+    if (!out)
+        out = &sink;
+    memset(out, 0, sizeof *out);
+
+    out->ctrl = (s8)mmo_get_u8(&r);
+    out->present = (out->ctrl != 2);
+    if (!out->present) {
+        if (r.err || mmo_rbuf_remaining(&r) != 0)
+            return -1;
+        return 0;
+    }
+    out->image_type = (s8)mmo_get_u8(&r);
+    out->chunk_index = mmo_get_u8(&r);
+    out->last = (mmo_get_u8(&r) == 1);
+    len = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    if (mmo_rbuf_remaining(&r) < (size_t)len)
+        return -1;
+    out->len = len;
+    out->data = len ? body + r.pos : NULL;
+    r.pos += len;
+    if (r.err || mmo_rbuf_remaining(&r) != 0)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | mmo_game_sync_xor — 31914's f/JV.tn1 */
+void mmo_game_sync_xor(u8 *p, size_t n)
+{
+    static const u8 key[8] = { 81, 147, 63, 224, 82, 99, 116, 206 };
+    size_t i;
+
+    if (!p)
+        return;
+    for (i = 0; i < n; i++)
+        p[i] ^= key[i & 7];
+}
+
+int mmo_game_transfer_open(const u8 *wired, size_t n, u8 *out, size_t cap,
+                           size_t *out_n)
+{
+    u8 *tmp;
+    size_t got;
+
+    if (out_n)
+        *out_n = 0;
+    if (!wired || !out)
+        return -1;
+    tmp = (u8 *)malloc(n ? n : 1);
+    if (!tmp)
+        return -1;
+    if (n)
+        memcpy(tmp, wired, n);
+    mmo_game_sync_xor(tmp, n);
+    got = mmo_inflate_gzip(tmp, n, out, cap);
+    free(tmp);
+    if (got == (size_t)-1)
+        return -1;
+    if (out_n)
+        *out_n = got;
+    return 0;
+}
+
+/* origin: retail | mmo_game_write_digest_empty — 31914's f/pu.d02 and
+ * f/Kx0.d02 both write the count first, so an empty batch is one zero byte. */
+void mmo_game_write_digest_empty(mmo_wbuf *w)
+{
+    mmo_put_u8(w, 0);
 }

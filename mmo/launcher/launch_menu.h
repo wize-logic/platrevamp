@@ -26,6 +26,7 @@ enum {
 
 enum {
     MMO_LAUNCH_R_SERVER = 0,
+    MMO_LAUNCH_R_GAMEPORT,
     MMO_LAUNCH_R_USER,
     MMO_LAUNCH_R_PASS,
     MMO_LAUNCH_R_CHARACTER,
@@ -59,7 +60,8 @@ enum {
 enum {
     MMO_LAUNCH_MENU_NONE = 0,
     MMO_LAUNCH_MENU_PLAY,
-    MMO_LAUNCH_MENU_QUIT
+    MMO_LAUNCH_MENU_QUIT,
+    MMO_LAUNCH_MENU_PICK_ROM
 };
 
 typedef struct mmo_launch_menu {

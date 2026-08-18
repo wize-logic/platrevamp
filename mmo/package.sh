@@ -83,7 +83,10 @@ done
 
 STAGE="$OUT/platrevamp-$VERSION"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/bin" "$STAGE/rom" || exit 1
+mkdir -p "$STAGE/bin" "$STAGE/rom" "$STAGE/res/launcher" || exit 1
+cp "$ROOT/res/launcher/bg.png" "$STAGE/res/launcher/bg.png" || exit 1
+cp "$ROOT/res/launcher/wordmark.png" "$STAGE/res/launcher/wordmark.png" || exit 1
+cp "$ROOT/res/launcher/CREDITS" "$STAGE/res/launcher/CREDITS" || exit 1
 
 for spec in "${INPUTS[@]}"; do
     IFS='|' read -r src dst _how <<<"$spec"
@@ -164,8 +167,9 @@ server sets that address (\`GAME_SERVER_PUBLIC_IPV4\`) and makes the account
   to PNGs with \`PC_FRAMES\` and \`PC_DUMP_FRAMES\`, and \`bin/platrevamp-client\`
   drives a session with no window at all.
 
-A save file is created next to the ROM the first time you play (\`\$PC_SAVE\`
-names another).
+A session does not write a save file: party, bag and position come from
+the server. A boot with no server still creates one next to the ROM
+(\`\$PC_SAVE\` names another).
 
 ## What this is built from
 
@@ -189,6 +193,9 @@ EXPECTED=(
     "bin/platrevamp-view"
     "bin/pokeplatinum"
     "platrevamp"
+    "res/launcher/CREDITS"
+    "res/launcher/bg.png"
+    "res/launcher/wordmark.png"
     "rom/PUT-THE-ROM-HERE.txt"
 )
 

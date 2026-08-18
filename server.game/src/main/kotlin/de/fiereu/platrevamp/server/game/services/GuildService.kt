@@ -1,25 +1,31 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
+import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.GuildPermission
 import de.fiereu.platrevamp.common.enums.GuildRank
+import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogEntry
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPageRequestPacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildAppearance
 import de.fiereu.platrevamp.net.game.packets.guild.GuildCreatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildDisbandPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildInvitePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildLeavePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildMemberEntry
 import de.fiereu.platrevamp.net.game.packets.guild.GuildMemberKickPacket
+import de.fiereu.platrevamp.net.game.packets.guild.GuildMemberPresencePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildMemberRankAssignPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildMembershipPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildMotdUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildProfileData
+import de.fiereu.platrevamp.net.game.packets.guild.GuildProfileSyncPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildRankLabelUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildRankPermissionUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.SyncGuildMembersPacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.Guild
 import de.fiereu.platrevamp.server.game.storage.GuildMember
@@ -41,7 +47,29 @@ class GuildService
 constructor(
     private val guildStore: GuildStore,
     private val characterStore: CharacterStore,
+    private val sessionRegistry: SessionRegistry,
 ) {
+
+  fun sendGuild(ctx: SessionContext) {
+    val state = ctx.attributes[PLAYER_STATE] ?: return
+    val charId = state.characterId ?: return
+    val guild = guildStore.getGuildForChar(charId)
+    if (guild == null) {
+      ctx.send(GuildMembershipPacket(inGuild = false, profile = null))
+      return
+    }
+    ctx.send(buildMembership(guild))
+    ctx.send(buildMemberSync(guild))
+  }
+
+  fun announcePresence(charId: Long, online: Boolean) {
+    val guild = guildStore.getGuildForChar(charId) ?: return
+    val packet = GuildMemberPresencePacket(memberId = charId, online = online)
+    for (member in guild.members) {
+      if (member.id == charId) continue
+      sessionRegistry.getByCharacterId(member.id)?.send(packet)
+    }
+  }
 
   suspend fun onCreateGuild(event: PacketEvent<GuildCreatePacket>) {
     val ctx = event.session
@@ -52,11 +80,18 @@ constructor(
     log.info {
       "CreateGuild name='${packet.guildName}' tag='${packet.guildTag}' char=$charId money=${stored.info.money}"
     }
+    if (packet.guildName.isEmpty() || packet.guildTag.isEmpty()) return
+    if (guildStore.getGuildForChar(charId) != null) {
+      log.info { "CreateGuild refused: char=$charId already in a guild" }
+      return
+    }
     if (stored.info.money < GUILD_FOUND_COST) {
       log.info { "Insufficient funds to found a guild (need $GUILD_FOUND_COST)" }
       return
     }
-    characterStore.addMoney(charId, -GUILD_FOUND_COST)
+    if (!characterStore.addMoney(charId, -GUILD_FOUND_COST)) return
+    val after = characterStore.getCharacter(charId)
+    if (after != null) ctx.send(LocalCharacterDeltaPacket(money = after.info.money))
     val guild = guildStore.createGuild(packet.guildName, packet.guildTag, charId, stored.info.name)
     ctx.send(buildMembership(guild))
     ctx.send(buildMemberSync(guild))
@@ -83,11 +118,25 @@ constructor(
     val guild = guildStore.getGuildForChar(charId) ?: return
     val target = event.packet.targetName
     log.info { "GuildInvite char=$charId target='$target'" }
+    if (target.isEmpty()) return
+    if (guild.members.any { it.name.equals(target, ignoreCase = true) }) return
+    val resolved = resolveOnline(target)
+    if (resolved == null) {
+      log.info { "GuildInvite target='$target' is not in the world" }
+      return
+    }
+    if (guildStore.getGuildForChar(resolved.first) != null) {
+      log.info { "GuildInvite target='$target' already in a guild" }
+      return
+    }
     guildStore.addMember(
         guild,
-        GuildMember(syntheticId(target), target, GuildRank.GRUNT, leader = false),
+        GuildMember(resolved.first, resolved.second, GuildRank.GRUNT, leader = false),
     )
-    ctx.send(buildMemberSync(guild))
+    sessionRegistry.getByCharacterId(resolved.first)?.let { invited ->
+      invited.send(buildMembership(guild))
+    }
+    broadcastMembers(guild)
   }
 
   fun onRankAssign(event: PacketEvent<GuildMemberRankAssignPacket>) {
@@ -103,7 +152,7 @@ constructor(
       guildStore.setMemberRank(guild, event.packet.memberEntityId, rank)
       log.info { "RankAssign char=$charId member=${event.packet.memberEntityId} rank=$rank" }
     }
-    ctx.send(buildMemberSync(guild))
+    broadcastMembers(guild)
   }
 
   fun onKick(event: PacketEvent<GuildMemberKickPacket>) {
@@ -111,18 +160,22 @@ constructor(
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
     val guild = guildStore.getGuildForChar(charId) ?: return
-    guildStore.removeMember(guild, event.packet.targetEntityId)
-    log.info { "Kick char=$charId member=${event.packet.targetEntityId}" }
-    ctx.send(buildMemberSync(guild))
+    val targetId = event.packet.targetEntityId
+    log.info { "Kick char=$charId member=$targetId" }
+    guildStore.removeMember(guild, targetId)
+    sessionRegistry.getByCharacterId(targetId)?.send(GuildMembershipPacket(false, null))
+    broadcastMembers(guild)
   }
 
   fun onLeave(event: PacketEvent<GuildLeavePacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
-    guildStore.leaveGuild(charId)
+    val guild = guildStore.getGuildForChar(charId)
     log.info { "GuildLeave char=$charId" }
+    guildStore.leaveGuild(charId)
     ctx.send(GuildMembershipPacket(inGuild = false, profile = null))
+    if (guild != null) broadcastMembers(guild)
   }
 
   fun onDisband(event: PacketEvent<GuildDisbandPacket>) {
@@ -133,15 +186,14 @@ constructor(
     val guild = guildStore.getGuildForChar(charId)
     log.info { "GuildDisband char=$charId guild=${guild?.id} initiate=$initiate" }
     if (guild == null) return
-    // We disband immediately on initiate, so a follow-up cancel has no pending state to undo.
     if (!initiate) return
+    val members = guild.members.toList()
     guildStore.disbandGuild(charId)
     log.info { "Guild ${guild.id} disbanded by char=$charId" }
-    // TODO: The guild window does not close after disbanding. Sending
-    // GuildMembershipPacket(inGuild = false) updates the state (reopening the
-    // window shows the create-guild screen) but does not dismiss the currently
-    // open window. Check against the real game to see what packet closes it.
-    ctx.send(GuildMembershipPacket(inGuild = false, profile = null))
+    val pkt = GuildMembershipPacket(inGuild = false, profile = null)
+    for (member in members) {
+      sessionRegistry.getByCharacterId(member.id)?.send(pkt)
+    }
   }
 
   fun onMotdUpdate(event: PacketEvent<GuildMotdUpdatePacket>) {
@@ -149,7 +201,9 @@ constructor(
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
     val guild = guildStore.getGuildForChar(charId) ?: return
-    log.info { "GuildMotdUpdate char=$charId guild=${guild.id} motd='${event.packet.motdText}'" }
+    guild.message = event.packet.motdText
+    log.info { "GuildMotdUpdate char=$charId guild=${guild.id} motd='${guild.message}'" }
+    broadcastProfile(guild)
   }
 
   fun onRankLabelUpdate(event: PacketEvent<GuildRankLabelUpdatePacket>) {
@@ -157,10 +211,13 @@ constructor(
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
     val guild = guildStore.getGuildForChar(charId) ?: return
-    val rank = GuildRank.entries.getOrNull(event.packet.rankOrdinal)
+    val ordinal = event.packet.rankOrdinal
+    if (ordinal !in guild.rankNames.indices) return
+    guild.rankNames[ordinal] = event.packet.rankLabel
     log.info {
-      "GuildRankLabelUpdate char=$charId guild=${guild.id} rank=$rank label='${event.packet.rankLabel}'"
+      "GuildRankLabelUpdate char=$charId guild=${guild.id} rank=$ordinal label='${event.packet.rankLabel}'"
     }
+    broadcastProfile(guild)
   }
 
   fun onRankPermissionUpdate(event: PacketEvent<GuildRankPermissionUpdatePacket>) {
@@ -178,32 +235,60 @@ constructor(
         }
     guild.permissions.clear()
     guild.permissions.putAll(sanitized)
+    val order =
+        listOf(
+            GuildRank.EXECUTIVE,
+            GuildRank.COMMANDER,
+            GuildRank.OFFICER,
+            GuildRank.MEMBER,
+            GuildRank.GRUNT,
+        )
+    for (i in order.indices) {
+      val mask =
+          sanitized[order[i]].orEmpty().fold(0) { acc, p -> acc or (1 shl p.ordinal) }.toShort()
+      if (i < guild.permMasks.size) guild.permMasks[i] = mask
+    }
     log.info { "RankPermUpdate char=$charId perms=$sanitized" }
+    broadcastProfile(guild)
   }
 
-  private fun buildMembership(guild: Guild): GuildMembershipPacket =
-      GuildMembershipPacket(
-          inGuild = true,
-          profile =
-              GuildProfileData(
-                  guildId = guild.id,
-                  name = guild.name,
-                  tag = guild.tag,
-                  foundedAt = 0,
-                  message = "Your Team has been successfully created!",
-                  updatedAt = 0,
-                  value1 = 5,
-                  value2 = 5,
-                  value3 = 5,
-                  value4 = 0,
-                  value5 = 0,
-                  unk1 = 0,
-                  rankCount = GuildRank.entries.size,
-                  unk2 = 0,
-                  unk3 = 0,
-                  flag = 0,
-              ),
+  private fun resolveOnline(name: String): Pair<Long, String>? {
+    for (id in sessionRegistry.onlineCharacterIds()) {
+      val stored = characterStore.getCharacter(id) ?: continue
+      if (stored.info.name.equals(name, ignoreCase = true)) return id to stored.info.name
+    }
+    return null
+  }
+
+  private fun broadcastMembers(guild: Guild) {
+    val pkt = buildMemberSync(guild)
+    for (member in guild.members) {
+      sessionRegistry.getByCharacterId(member.id)?.send(pkt)
+    }
+  }
+
+  private fun broadcastProfile(guild: Guild) {
+    val pkt = GuildProfileSyncPacket(buildProfile(guild))
+    for (member in guild.members) {
+      sessionRegistry.getByCharacterId(member.id)?.send(pkt)
+    }
+  }
+
+  private fun buildProfile(guild: Guild): GuildProfileData =
+      GuildProfileData(
+          guildId = guild.id,
+          name = guild.name,
+          tag = guild.tag,
+          foundedAt = guild.foundedAt,
+          message = guild.message,
+          unknown = guild.unknown,
+          perms = guild.permMasks.toList(),
+          expiry = guild.expiry,
+          rankNames = guild.rankNames.toList(),
       )
+
+  private fun buildMembership(guild: Guild): GuildMembershipPacket =
+      GuildMembershipPacket(inGuild = true, profile = buildProfile(guild))
 
   private fun buildMemberSync(guild: Guild): SyncGuildMembersPacket =
       SyncGuildMembersPacket(
@@ -211,14 +296,19 @@ constructor(
           members =
               guild.members.map { member ->
                 GuildMemberEntry(
-                    entityId = member.id,
                     rank = member.rank.ordinal.toByte(),
+                    entityId = member.id,
                     joinedAt = 0,
-                    name = member.name,
-                    online = true,
-                    lastSeen = 0,
-                    appearance = List(5) { 0 },
-                    leader = member.leader,
+                    appearance =
+                        GuildAppearance(
+                            name = member.name,
+                            unk0 = 0,
+                            lastSeen = 0,
+                            kind = 0,
+                            packedSlots = 0,
+                            sprite = List(4) { 0 },
+                        ),
+                    online = sessionRegistry.getByCharacterId(member.id) != null,
                 )
               },
       )
@@ -236,6 +326,4 @@ constructor(
                 )
               },
       )
-
-  private fun syntheticId(name: String): Long = (name.hashCode().toLong() shl 16) or 0x9000L
 }

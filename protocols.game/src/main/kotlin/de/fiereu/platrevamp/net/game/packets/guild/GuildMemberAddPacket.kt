@@ -1,43 +1,31 @@
 package de.fiereu.platrevamp.net.game.packets.guild
 
-import de.fiereu.bytecodec.*
+import de.fiereu.bytecodec.Bool
+import de.fiereu.bytecodec.CodecScope
+import de.fiereu.bytecodec.PacketCodec
+import de.fiereu.bytecodec.S32LE
+import de.fiereu.bytecodec.S64LE
+import de.fiereu.bytecodec.S8
 
-data class GuildMemberAppearance(
-    val name: String,
-    val gender: Byte,
-    val formId: Int,
-    val kind: Byte,
-    val palettePack: Byte,
-    val slots: List<Short>,
-)
-
+/**
+ * s2c 0x83. 31914 `f/Od0.qP1` is one `f/uI0` member row: rank, id, joined-at, QL1, then the online
+ * byte.
+ */
 data class GuildMemberAddPacket(
     val rank: Byte,
     val entityId: Long,
-    val value: Int,
-    val appearance: GuildMemberAppearance,
-    val leader: Boolean,
+    val joinedAt: Int,
+    val appearance: GuildAppearance,
+    val online: Boolean,
 )
-
-internal object GuildMemberAppearanceCodec : PacketCodec<GuildMemberAppearance>() {
-  override fun CodecScope<GuildMemberAppearance>.body(): GuildMemberAppearance {
-    val name = field(Utf16LeNullTerminated, GuildMemberAppearance::name)
-    val gender = field(S8, GuildMemberAppearance::gender)
-    val formId = field(S32LE, GuildMemberAppearance::formId)
-    val kind = field(S8, GuildMemberAppearance::kind)
-    val palettePack = field(S8, GuildMemberAppearance::palettePack)
-    val slots = field(S16LE.repeat(4), GuildMemberAppearance::slots)
-    return GuildMemberAppearance(name, gender, formId, kind, palettePack, slots)
-  }
-}
 
 object GuildMemberAddPacketCodec : PacketCodec<GuildMemberAddPacket>() {
   override fun CodecScope<GuildMemberAddPacket>.body(): GuildMemberAddPacket {
     val rank = field(S8, GuildMemberAddPacket::rank)
     val entityId = field(S64LE, GuildMemberAddPacket::entityId)
-    val value = field(S32LE, GuildMemberAddPacket::value)
-    val appearance = field(GuildMemberAppearanceCodec, GuildMemberAddPacket::appearance)
-    val leader = field(Bool, GuildMemberAddPacket::leader)
-    return GuildMemberAddPacket(rank, entityId, value, appearance, leader)
+    val joinedAt = field(S32LE, GuildMemberAddPacket::joinedAt)
+    val appearance = field(GuildAppearanceCodec, GuildMemberAddPacket::appearance)
+    val online = field(Bool, GuildMemberAddPacket::online)
+    return GuildMemberAddPacket(rank, entityId, joinedAt, appearance, online)
   }
 }

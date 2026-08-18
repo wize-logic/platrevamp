@@ -38,6 +38,13 @@ data class DialogPresentation(
 @Singleton
 class DialogService @Inject constructor() {
 
+  /** Claim the avatar lock and tell the client, the way 31914's s2c 0x0E does. */
+  fun claimLock(session: SessionContext, state: PlayerState) {
+    if (state.inDialog) return
+    state.inDialog = true
+    session.send(DialogStatePacket(true))
+  }
+
   /** Emerald starter picker ROM ids. */
   suspend fun chooseHoennStarter(session: SessionContext, state: PlayerState): Int {
     while (true) {
@@ -87,6 +94,35 @@ class DialogService @Inject constructor() {
       showChoiceAndWait(session, state, textId, YES_NO, entityId, contextValue = 0).unk != 0
 
   /**
+   * Sends a dialog box without waiting for the client's reply. Used when the box is only being
+   * shown (the advance lives on [showAndWait]).
+   */
+  fun show(
+      session: SessionContext,
+      state: PlayerState,
+      textId: Int,
+      actionType: Int,
+      entityId: Long,
+      presentation: DialogPresentation = DialogPresentation(),
+  ) {
+    val seq = state.dialogSeqId
+    state.dialogSeqId = seq + 1
+    log.debug {
+      "Send dialog box seq=$seq actionType=$actionType textId=0x${textId.toString(16)} entity=$entityId"
+    }
+    session.send(
+        DialogActionPacket(
+            flags = seq.toByte(),
+            actionType = actionType.toByte(),
+            textId = textId,
+            entityId = entityId,
+            contextValue = presentation.contextValue,
+            messageArgs = presentation.messageArgs,
+            detail = presentation.detail,
+        ))
+  }
+
+  /**
    * Shows a dialog box and waits for the player to advance or close it. [actionType] is 3 for a
    * sign and 4 for an npc box, [entityId] is the speaking npc or -1. The flags byte counts up per
    * box.
@@ -103,7 +139,7 @@ class DialogService @Inject constructor() {
     session.attributes[PENDING_DIALOG] = advance
     val seq = state.dialogSeqId
     state.dialogSeqId = seq + 1
-    state.inDialog = true
+    claimLock(session, state)
     state.dialogNpcEntityId = entityId
     log.debug {
       "Send dialog box seq=$seq actionType=$actionType textId=0x${textId.toString(16)} entity=$entityId"
@@ -219,7 +255,7 @@ class DialogService @Inject constructor() {
     session.attributes[PENDING_DIALOG_RESPONSE] = response
     val seq = state.dialogSeqId
     state.dialogSeqId = seq + 1
-    state.inDialog = true
+    claimLock(session, state)
     state.dialogNpcEntityId = entityId
     session.send(
         DialogActionPacket(

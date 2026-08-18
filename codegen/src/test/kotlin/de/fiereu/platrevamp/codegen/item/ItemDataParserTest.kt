@@ -81,6 +81,32 @@ class ItemDataParserTest :
         items.single().price shouldBe 0
       }
 
+      test("carries field use, use class and heal amount from the table") {
+        val dir = kotlin.io.path.createTempDirectory("item-use").toFile()
+        dir.resolve("item_names.json").writeText("""["None","Poké Ball","Potion"]""")
+        dir.resolve("items.json")
+            .writeText(
+                """
+                [
+                  {"index":1,"price":200,"hold_effect":0,"amount":0,"field_use":"none","use_class":"ball"},
+                  {"index":2,"price":300,"hold_effect":0,"amount":20,"field_use":"medicine","use_class":0}
+                ]
+                """
+                    .trimIndent())
+
+        val items = ItemDataParser(dir).parseAll()
+
+        val ball = items.single { it.identifier == "POKE_BALL" }
+        ball.useClass shouldBe "ball"
+        ball.fieldUse shouldBe "none"
+        ball.amount shouldBe 0
+
+        val potion = items.single { it.identifier == "POTION" }
+        potion.fieldUse shouldBe "medicine"
+        potion.useClass shouldBe "0"
+        potion.amount shouldBe 20
+      }
+
       test("fails loudly when the vendored data is missing") {
         val empty = kotlin.io.path.createTempDirectory("item-data-empty").toFile()
 

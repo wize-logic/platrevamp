@@ -58,6 +58,10 @@ class ItemDataParser(private val dataDir: File) {
               // The number the DS decomp gives the same effect a name; see ItemDef.
               holdEffect = entry?.get("hold_effect")?.jsonPrimitive?.int ?: 0,
               ids = group.map { ITEM_REGION_BLOCK + it.third }.sorted(),
+              fieldUse = entry?.get("field_use")?.jsonPrimitive?.content ?: "none",
+              // The table writes a string for balls and a number for everything else.
+              useClass = entry?.get("use_class")?.jsonPrimitive?.content ?: "0",
+              amount = entry?.get("amount")?.jsonPrimitive?.int ?: 0,
           )
         }
         .sortedBy { it.ids.first() }

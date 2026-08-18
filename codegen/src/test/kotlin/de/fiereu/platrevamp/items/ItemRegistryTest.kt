@@ -33,6 +33,18 @@ class ItemRegistryTest :
         Items.PARLYZ_HEAL.price shouldBe 200
       }
 
+      test("carries ball vs medicine from the item table") {
+        Items.POKE_BALL.isBall shouldBe true
+        Items.POKE_BALL.healsHp shouldBe false
+        Items.POTION.isBall shouldBe false
+        Items.POTION.healsHp shouldBe true
+        Items.POTION.amount shouldBe 20
+        Items.POTION.healAmount(100) shouldBe 20
+        Items.MAX_POTION.healsHp shouldBe true
+        Items.MAX_POTION.healAmount(100) shouldBe 100
+        Items.ANTIDOTE.healsHp shouldBe false
+      }
+
       test("round trips every item through its ids") {
         val items = registry()
 

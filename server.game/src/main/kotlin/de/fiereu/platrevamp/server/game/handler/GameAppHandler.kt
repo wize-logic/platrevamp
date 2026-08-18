@@ -13,11 +13,13 @@ import de.fiereu.platrevamp.net.game.packets.ChatMessageSendPacket
 import de.fiereu.platrevamp.net.game.packets.CreateCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.DeleteCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.DialogChoicePacket
+import de.fiereu.platrevamp.net.game.packets.DialogOptionPacket
 import de.fiereu.platrevamp.net.game.packets.EntityInteractPacket
 import de.fiereu.platrevamp.net.game.packets.ExchangeItemRequestPacket
 import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
 import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
+import de.fiereu.platrevamp.net.game.packets.LinkKickMemberPacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.NullPacket
@@ -27,6 +29,7 @@ import de.fiereu.platrevamp.net.game.packets.RequestCharactersPacket
 import de.fiereu.platrevamp.net.game.packets.RequestPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.RequestSocialProfilePacket
 import de.fiereu.platrevamp.net.game.packets.SelectCharacterPacket
+import de.fiereu.platrevamp.net.game.packets.SendChatCommandPacket
 import de.fiereu.platrevamp.net.game.packets.ShopSellRequestPacket
 import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
 import de.fiereu.platrevamp.net.game.packets.UnblockPlayerPacket
@@ -46,7 +49,10 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleSimulationRequestPacke
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSlotActionPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSwitchSelectionsPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTargetPickPacket
-import de.fiereu.platrevamp.net.game.packets.battle.BattleTeamPreviewConfirmPacket
+import de.fiereu.platrevamp.net.game.packets.MailComposeSendPacket
+import de.fiereu.platrevamp.net.game.packets.MailDeletePacket
+import de.fiereu.platrevamp.net.game.packets.MailDetailRequestPacket
+import de.fiereu.platrevamp.net.game.packets.MailPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTierSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTransitionReadyPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleUseItemPacket
@@ -68,7 +74,10 @@ import de.fiereu.platrevamp.server.game.services.ChatService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.GuildService
 import de.fiereu.platrevamp.server.game.services.InteractionService
+import de.fiereu.platrevamp.server.game.services.ItemUseService
+import de.fiereu.platrevamp.server.game.services.LinkService
 import de.fiereu.platrevamp.server.game.services.LoginService
+import de.fiereu.platrevamp.server.game.services.MailService
 import de.fiereu.platrevamp.server.game.services.MovementService
 import de.fiereu.platrevamp.server.game.services.MultiplayerService
 import de.fiereu.platrevamp.server.game.services.PokemonStorageService
@@ -97,9 +106,12 @@ constructor(
     private val presenceService: PresenceService,
     private val socialService: SocialService,
     private val guildService: GuildService,
+    private val linkService: LinkService,
+    private val mailService: MailService,
     private val battleService: BattleService,
     private val chatService: ChatService,
     private val shopService: ShopService,
+    private val itemUseService: ItemUseService,
     private val pokemonStorageService: PokemonStorageService,
     private val scriptRunner: ScriptRunner,
     private val sessionRegistry: SessionRegistry,
@@ -122,6 +134,7 @@ constructor(
     onSuspend<TileInteractPacket> { event -> interactionService.onTileInteract(event) }
     onSuspend<DialogActionResponsePacket> { event -> dialogService.onInteractive(event) }
     onSuspend<DialogChoicePacket> { event -> dialogService.onDialogChoice(event) }
+    onSuspend<DialogOptionPacket> { event -> itemUseService.onUse(event) }
     onSuspend<ExchangeItemRequestPacket> { event -> shopService.onBuy(event) }
     onSuspend<ShopSellRequestPacket> { event -> shopService.onSell(event) }
 
@@ -129,8 +142,10 @@ constructor(
     on<RemoveFriendPacket> { event -> socialService.onRemoveFriend(event) }
     on<BlockPlayerPacket> { event -> socialService.onBlockPlayer(event) }
     on<UnblockPlayerPacket> { event -> socialService.onUnblockPlayer(event) }
-    on<RequestSocialProfilePacket> { event -> socialService.onRequestSocialProfile(event) }
-    on<CancelSocialInteractionPacket> { event -> socialService.onCancelSocialInteraction(event) }
+    on<SendChatCommandPacket> { event -> linkService.onInvite(event) }
+    on<LinkKickMemberPacket> { event -> linkService.onKick(event) }
+    on<CancelSocialInteractionPacket> { event -> linkService.onLeave(event) }
+    on<RequestSocialProfilePacket> { event -> linkService.onAssignCaptain(event) }
 
     onSuspend<GuildCreatePacket> { event -> guildService.onCreateGuild(event) }
     onSuspend<GuildInvitePacket> { event -> guildService.onGuildInvite(event) }
@@ -146,6 +161,11 @@ constructor(
     onSuspend<GuildActivityLogPageRequestPacket> { event ->
       guildService.onActivityLogPageRequest(event)
     }
+
+    on<MailComposeSendPacket> { event -> mailService.onCompose(event) }
+    on<MailPageRequestPacket> { event -> mailService.onPageRequest(event) }
+    on<MailDetailRequestPacket> { event -> mailService.onDetailRequest(event) }
+    on<MailDeletePacket> { event -> mailService.onDelete(event) }
 
     onSuspend<MoveLearnReplyPacket> { event -> battleService.onMoveLearnReply(event) }
     on<BattlePartySwitchPacket> { event -> battleService.onBattlePacket(event) }
@@ -166,7 +186,6 @@ constructor(
     on<BattlePartySlotSelectPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleTargetPickPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleTransitionReadyPacket> { event -> battleService.onBattlePacket(event) }
-    on<BattleTeamPreviewConfirmPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleRewardSelectPacket> { event -> battleService.onBattlePacket(event) }
     onSuspend<MapLoadedAckPacket> { event -> battleService.onClientReady(event) }
 
@@ -195,6 +214,11 @@ constructor(
       scriptRunner.rollBack(session, state, entityId = -1)
       state.inDialog = false
       presenceService.leave(session)
+      characterStore.getCharacter(charId)?.info?.name?.let { name ->
+        socialService.announcePresence(name, false)
+      }
+      guildService.announcePresence(charId, false)
+      linkService.onDisconnect(charId)
       sessionRegistry.unbindCharacter(charId)
       characterStore.unloadCharacterAsync(charId)
     }

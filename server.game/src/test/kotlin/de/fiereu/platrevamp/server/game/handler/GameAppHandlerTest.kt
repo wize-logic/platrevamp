@@ -4,10 +4,14 @@ import de.fiereu.platrevamp.net.game.packets.AddFriendPacket
 import de.fiereu.platrevamp.net.game.packets.BlockPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.DeleteCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
+import de.fiereu.platrevamp.net.game.packets.CancelSocialInteractionPacket
 import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
+import de.fiereu.platrevamp.net.game.packets.LinkKickMemberPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
+import de.fiereu.platrevamp.net.game.packets.RequestSocialProfilePacket
+import de.fiereu.platrevamp.net.game.packets.SendChatCommandPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionPacket
 import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.server.game.di.DaggerGameServerComponent
@@ -36,5 +40,9 @@ class GameAppHandlerTest :
         handler.isRegistered(BlockPlayerPacket::class) shouldBe true
         handler.isRegistered(DeleteCharacterPacket::class) shouldBe true
         handler.isRegistered(BattleActionPacket::class) shouldBe true
+        handler.isRegistered(SendChatCommandPacket::class) shouldBe true
+        handler.isRegistered(LinkKickMemberPacket::class) shouldBe true
+        handler.isRegistered(CancelSocialInteractionPacket::class) shouldBe true
+        handler.isRegistered(RequestSocialProfilePacket::class) shouldBe true
       }
     })

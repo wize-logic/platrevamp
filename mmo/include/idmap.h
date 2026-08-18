@@ -33,11 +33,15 @@
  *     as 5017 and a Dusk Ball as 5013. The engine numbers items by the same
  *     Gen-5 order (ITEM_DUSK_BALL=13, ITEM_POTION=17), and 431 of the 443 ids
  *     both worlds have carry the same name in both trees, so the mapping is the
- *     identity. What is not shared is: twelve mail slots, which hold different
- *     mail in Gen 5 and are a content divergence rather than an id one (the
- *     engine draws its own); the two HM slots the Gen-5 table blanked out; the
- *     engine ids with no item data behind them; and every Gen-5 item past the
- *     last one the engine draws. idmap_items.gen.h is that shared set.
+ *     identity. A third numbering lives on each engine JSON as `gbaID` — the
+ *     FireRed id, or NONE. Potion's gba id is 13, which is already a Dusk Ball
+ *     here; seating that number draws the wrong icon. `Item_FromGBAID` is Pal
+ *     Park / GBA migrator only. What is not shared is: twelve mail slots, which
+ *     hold different mail in Gen 5 and are a content divergence rather than an
+ *     id one (the engine draws its own); the two HM slots the Gen-5 table
+ *     blanked out; the engine ids with no item data behind them; and every
+ *     Gen-5 item past the last one the engine draws. idmap_items.gen.h is that
+ *     shared set, with each row's gba number in the comment.
  *
  *   - Maps: a Platinum header id is split across the two bytes a packet has
  *     room for (the server's NewGameStart and LoadEntity both write it that

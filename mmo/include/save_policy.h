@@ -30,8 +30,11 @@
  * The two operational questions the rest of the client asks are
  * mmo_save_persist_locally() (may a save of this block reach the disk?) and
  * mmo_save_seat_from_server() (does this block get filled from server state?).
- * The classification is the concrete form of the Phase-1 save-authority split;
- * the live seat-and-trap wiring rides on it once there is a server to seat from.
+ * A session never answers the first with a file: PLATREVAMP_SERVER forces
+ * PC_SAVE=none before the backup chip is asked, so the whole image stays
+ * in RAM and is seated from the server. A boot with no server still uses
+ * the named (or default) .sav, and only LOCAL blocks are meant to land
+ * in it.
  *
  * The block ids below mirror the engine's enum SaveTableEntryID exactly
  * (include/constants/savedata/save_table.h). MMO_SAVE_ENTRY_MAX is the oracle:

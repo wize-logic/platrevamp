@@ -12,15 +12,21 @@
 #
 #   1. PLATREVAMP_SERVER, no BOOT_WORLD: NitroMain prints "session title"
 #      and does not print "booting straight into the overworld". The
-#      opening is skipped.
+#      opening is skipped. A planted .sav is dropped (PC_SAVE=none)
+#      before the card is asked, so the file is neither loaded nor
+#      written.
 #   2. that same boot's frame 200 is not the copyright card a vanilla
 #      boot is still on at frame 200 (measured: Pokemon / Nintendo /
 #      GAME FREAK / ESRB). The pixels moved.
 #   3. no server: a plain boot is still the port's. No "session title".
 #   4. PLATREVAMP_BOOT_WORLD still skips to the field, even with a server,
-#      so the save-lab boots keep working.
-#   5. PLATREVAMP_FAKE_CHARS: the title shows the character list (empty,
-#      so NEW CHARACTER) and does not launch the naming screen.
+#      so the save-lab boots keep working, and enables the Poketch so
+#      the lower screen is the device, not the unavailable ball.
+#      PLATREVAMP_MAIL arms the engine mail viewer on that same boot.
+#      PLATREVAMP_UNION arms the communication club's join list.
+#   5. PLATREVAMP_FAKE_CHARS: the title leaves for the lobby, the
+#      character list is empty (so NEW CHARACTER), and the naming
+#      screen is not launched.
 #
 # SKIPs when there is no fused build or no ROM.
 #
@@ -82,11 +88,34 @@ else
     grep -E 'platrevamp:|booting' "$tmp/session.log" || true
 fi
 
+# A planted player save must not be the session's state. The card
+# prints "pc_card_rom: save: PATH (N bytes)" only when it loads one.
+printf 'PLANTED-PLAYER-SAV' > "$tmp/planted.sav"
+cp "$tmp/planted.sav" "$tmp/planted.orig"
+env PC_ROM="$ROM" PC_SAVE="$tmp/planted.sav" PC_FRAMES=80 PC_PACE=0 \
+    PLATREVAMP_SERVER=127.0.0.1:1 \
+    "$FUSED" > "$tmp/planted.log" 2>&1 && prc=0 || prc=$?
+if [ "$prc" -ne 0 ]; then
+    bad "a session boot with a planted save returns (exit $prc)"
+    sed -n '$p' "$tmp/planted.log"
+elif grep -q 'session is server-sided' "$tmp/planted.log" \
+        && ! grep -q 'pc_card_rom: save:' "$tmp/planted.log" \
+        && cmp -s "$tmp/planted.sav" "$tmp/planted.orig"; then
+    ok "a session boot does not load or write a planted player save"
+else
+    bad "a session boot does not load or write a planted player save"
+    grep -E 'pc_card_rom:|session is server-sided' "$tmp/planted.log" || true
+    cmp "$tmp/planted.sav" "$tmp/planted.orig" || true
+fi
+
 rc=$(boot "$tmp/vanilla.log" "$tmp/vanilla")
 if [ "$rc" -ne 0 ]; then
     bad "a plain boot returns (exit $rc)"
-elif grep -q 'platrevamp: session title' "$tmp/vanilla.log"; then
+elif grep -q 'platrevamp: session title' "$tmp/vanilla.log" \
+        || grep -q 'session is server-sided' "$tmp/vanilla.log"; then
     bad "a plain boot is still the port's own opening"
+elif ! grep -q 'pc_card_rom: save:' "$tmp/vanilla.log"; then
+    bad "a plain boot still uses a save file"
 else
     ok "a plain boot is still the port's own opening"
 fi
@@ -101,7 +130,7 @@ else
     ok "frame 200 of a session boot is not the copyright card a vanilla boot is still on"
 fi
 
-rc=$(boot "$tmp/world.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1)
+rc=$(boot "$tmp/world.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_MAIL=1 PLATREVAMP_UNION=1)
 if [ "$rc" -ne 0 ]; then
     bad "BOOT_WORLD still returns (exit $rc)"
 elif grep -q 'booting straight into the overworld' "$tmp/world.log" \
@@ -112,16 +141,38 @@ else
     grep -E 'platrevamp:|booting' "$tmp/world.log" || true
 fi
 
+if grep -q 'poketch enabled, 3 app(s)' "$tmp/world.log"; then
+    ok "BOOT_WORLD enables the Poketch before the field starts"
+else
+    bad "BOOT_WORLD enables the Poketch before the field starts"
+    grep -E 'poketch' "$tmp/world.log" || true
+fi
+
+if grep -q 'mail viewer armed' "$tmp/world.log"; then
+    ok "BOOT_WORLD arms the engine mail viewer"
+else
+    bad "BOOT_WORLD arms the engine mail viewer"
+    grep -E 'mail' "$tmp/world.log" || true
+fi
+
+if grep -q 'union room armed' "$tmp/world.log"; then
+    ok "BOOT_WORLD arms the union room join list"
+else
+    bad "BOOT_WORLD arms the union room join list"
+    grep -E 'union' "$tmp/world.log" || true
+fi
+
 rc=$(boot "$tmp/chars.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_FAKE_CHARS=1)
 if [ "$rc" -ne 0 ]; then
     bad "a character-select boot returns (exit $rc)"
     sed -n '$p' "$tmp/chars.log"
 elif grep -q 'character select: 0 character(s)' "$tmp/chars.log" \
+        && grep -q 'character lobby' "$tmp/chars.log" \
         && ! grep -qi 'NamingScreen\|gNamingScreenAppTemplate' "$tmp/chars.log"; then
-    ok "an empty list is the first screen, and the naming screen is not launched"
+    ok "the title leaves for an empty character select, not the naming screen"
 else
-    bad "an empty list is the first screen, and the naming screen is not launched"
-    grep -E 'character select|naming|Naming' "$tmp/chars.log" || true
+    bad "the title leaves for an empty character select, not the naming screen"
+    grep -E 'character select|character lobby|naming|Naming' "$tmp/chars.log" || true
 fi
 
 if [ "$fail" -eq 0 ]; then
