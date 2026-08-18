@@ -14,6 +14,10 @@ Every number below is read back out of the two trees by
 publish what it measured, so a stale page is a failing check rather than a
 sentence somebody believes.
 
+This page is about the two GBA regions. The other direction — a DS region,
+HeartGold, into this engine — is measured in [MAPFORMATS.md](MAPFORMATS.md),
+and the answer there is that there is no conversion.
+
 ## Sinnoh into the server
 
 Everything the server's map model needs is already structured data in the

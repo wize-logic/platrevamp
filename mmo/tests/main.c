@@ -41,6 +41,7 @@ int region_tests_run(void);
 int appearance_tests_run(void);
 int creator_tests_run(void);
 int chatwin_tests_run(void);
+int widget_tests_run(void);
 int battle_anim_tests_run(void);
 
 int main(void)
@@ -69,6 +70,7 @@ int main(void)
     failures += appearance_tests_run();
     failures += creator_tests_run();
     failures += chatwin_tests_run();
+    failures += widget_tests_run();
     failures += battle_anim_tests_run();
     failures += story_tests_run();
     failures += script_tests_run();

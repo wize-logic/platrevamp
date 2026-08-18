@@ -115,14 +115,107 @@ decompilation, so the server's trees hold none either — the same dead end
 `DISPLAY.md` recorded for the eighteenth type, for the same reason.
 
 What the correction above does change is that a *method* is now known rather than
-absent: retail draws Gen 5 species by reading the player's Black/White ROM, and
-this engine's own pipeline could be pointed at one the same way. That costs a
-fifth commercial cartridge as a runtime dependency, which is precisely the kind
-of thing this page does not decide. Sourcing art instead means an asset directory
+absent: retail draws Gen 5 species by reading the player's Black/White ROM. It is
+**not** the method the section below builds, though — pointing this engine's
+porter at a Black image is measured, further down, and the archive it finds is a
+different shape rather than a longer one. That method also costs a fifth
+commercial cartridge as a runtime dependency, which is precisely the kind of
+thing this page does not decide. Sourcing art instead means an asset directory
 authored to the layout above. Both are content and licence decisions rather than
 code ones. **Neither is decided here** — what an artifact may carry is 15.6's
 question and this page does not pre-empt it. What is decided is the behaviour
 until then: the client refuses, loudly, at the one place that knows.
+
+## Art out of a second cartridge, measured 2026-08-18
+
+The method the section above calls known is now built, for Gen 4 sources. The
+engine port's `modport.py` reads a second image's sprite archive and writes the
+six members a species draws from into a content package; the overlay serves that
+package in front of the player's own image, with no rebuild and no cook.
+`mmo/mods/imports` is such a package, and it tracks a recipe rather than bytes:
+
+```console
+$ make -C mmo import IMPORT_ROM=~/pokeheartgold.us.nds
+$ PC_MODS_DIR=$PWD/mmo/mods PC_MODS=imports mmo/build/fused/pokeplatinum
+```
+
+What was measured, over the fused build and the game's own NARC readers
+(`tests/import_test.sh`):
+
+* A species' six members are four character sheets — front and back for each
+  gender — and two palettes, normal and shiny, at `<species>*6 .. +5`. That
+  arithmetic is the client's own (`sprite --species N`, no engine present) and
+  the porter's destination table agrees with it for all three lines.
+* The ported member arrives at that index and `NARC_ReadWholeMember` answers the
+  package's bytes. The archive stays **2964** members: a sprite import is a
+  replacement, where the hub's map is an append.
+* The NCGR header the sprite loader reads — magic, section, tile dimensions —
+  is **byte-identical** to the cartridge member it covers, and 6,384 of 6,448
+  bytes underneath it are not. Same-shaped resource, different picture.
+* The player's Platinum image does not move, and `build/pc` is not written.
+
+**This does not extend the species bound.** Every destination is a species this
+engine already draws: `--as` takes a name out of the destination game's own
+table, so `--as sprigatito` is `unknown species` and 496 has no name to ask for.
+Black refuses the porter outright, and what is behind that refusal is the next
+section.
+Text banks and maps refuse for a different reason, written up in
+[MAPFORMATS.md](MAPFORMATS.md): no oracle for the formats, so no conversion.
+
+## Why a Gen 5 cartridge refuses, measured 2026-08-18
+
+The porter's answer for Black is a member count — `IRBO (black): Gen-5 pokegra
+(a/0/0/4 has 14285 members, not the Gen-4 2964)` — and a count reads like a
+bound somebody could widen. It is not one. Read through the porter's own NARC
+reader, against `pokeblack.nds` (IRBO) and the built Platinum image (CPUE):
+
+| | Platinum `pl_pokegra.narc` | Black `a/0/0/4` |
+|---|---|---|
+| members | 2964 = 494 x 6 | 14285 = 20 x 714 + 5 |
+| a species occupies | **6** members | **20** members |
+| member 0 | `RGCN`, 6,448 bytes, stored bare | LZ11-compressed (`11 30 12 00`), 443 bytes on disk |
+| member 4 | `RLCN`, the normal palette | `RECN` — a cell resource |
+| member 6 | the next species' first sheet | `RCMN` — still inside the first species |
+| kinds present | `RGCN` (1,812), `RLCN` (988), 164 empty | adds `RECN`, `RCMN`, `RAMN` at 1,426 each, and 4,697 LZ11 blobs |
+
+So three separate things are in the way, and the count is only the first:
+
+* **The stride is 20, not 6.** `species * 6 + face`, which is the arithmetic
+  `BuildPokemonSpriteTemplate` writes out longhand and this client mirrors, does
+  not address a Gen 5 species at all. 14285 is not even a multiple of six.
+* **The character sheets are compressed.** Every sheet is behind an LZ11 header;
+  the engine's sprite loader is handed a bare `RGCN`. Decompressing member 0 by
+  hand gives a 4,656-byte `RGCN` whose version word is `fffe0101`, where every
+  Gen 4 member reads `fffe0001` — a different revision of the resource, not the
+  same one at a different size.
+* **Most of a block is resources this path cannot consume.** The 20 members are
+  two nine-member halves, one per gender, and then the two palettes. Each half
+  is two sheets, two slots that are usually empty, an `NCER` cell bank, a
+  compressed `NANR`, an `NMCR`, an `NMAR`, and a 64-byte record this measurement
+  does not name. So six of the twenty are what a Gen 4 block is made of and
+  eight are cell and animation resources: Gen 5 sprites are assembled and
+  animated out of cells, where a Gen 4 battle sprite is one sheet and a palette.
+  Nothing on the Gen 4 sprite path reads any of them, and no decompiled Gen 4
+  source says how they are meant to be read.
+
+The first two have oracles — the stride is arithmetic, and the extended LZ
+format is one the engine port already decodes: `MI_UncompressLZ8`
+(`pc/src/pc_mi.c`) reads the header's low nibble as the extended-format flag and
+has a self-test behind `PC_MI_SELFTEST`. **The third does not**, in
+exactly the sense [MAPFORMATS.md](MAPFORMATS.md) found for terrain behaviours
+and script opcodes: no Gen 4 decompilation names a consumer for these, so
+anything written here would be a guess wearing a converter's clothes. That is
+why the refusal stands rather than being widened, and it is a shape rather than
+a bound.
+
+`tests/import_test.sh` re-derives the count, the stride and the two member kinds
+from the cartridge on every run, so a claim here that stops being true fails.
+It SKIPs whole without a Gen 5 image (`PLATREVAMP_GEN5_ROM`).
+
+**Whose bytes those are is not decided here either.** The payload is made on the
+machine that has the cartridge, from that cartridge, and is not committed —
+`.gitignore` names the two paths. That is a working arrangement, not an answer to
+what a shipped artifact may carry, which is still 15.6's.
 
 ## Deliberately not here yet
 

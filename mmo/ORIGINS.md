@@ -59,6 +59,7 @@ mean two things, so a file can and does carry both markers.
 | SURFACES.md | SURFACES.md | retail | the whole page: the screen names are the retail client's own theme files, the class ancestry is its jar's, and both opcode tables are dumped from its dispatch tables |
 | src/creator.c | mmo_creator_title | retail | character-select / create titles and the NEW CHARACTER row from 31914 strings 1049, 1050, 1053, 1055–1057 and 1060 |
 | mods/platrevamp/src/platrevamp_lobby.c | platrevamp_lobby_init | engine | main_menu.c Continue cards and focus-border cycle, menu.c ColoredArrow and SE_CONFIRM, SpriteSystem_NewManagedSpriteTrainer for the appearance portrait, gNamingScreenAppTemplate for the name |
+| mods/platrevamp/src/platrevamp_widget.c | platrevamp_widget_try_open | engine | the field message box at (2, 19) 27x4, Menu_NewAndCopyToVRAM over a framed Window_Add, and ListMenu_New with maxDisplay below count; driven from a description rather than from one packet |
 | mods/platrevamp/src/platrevamp_union.c | platrevamp_union_try_open | engine | communication_club.c join list at (1, 2) 20x10, trainer window at (23, 2) 8x4, FieldMessage choose-join; fed from the link store, not the radio scan |
 | BATTLE.md | BATTLE.md | engine | the 67 command names and numbers from `enum BattleCommand` (`include/constants/battle/battle_controller.h`) |
 | tests/battle_cmd_test.sh | battle_cmd_test.sh | engine | re-reads those names out of the engine header and the three s2c lists out of GameProtocol.kt |
@@ -161,6 +162,34 @@ mean two things, so a file can and does carry both markers.
 | src/game.c | mmo_game_read_image_chunk | retail | the same 0xF6 walk |
 | src/game.c | mmo_game_sync_xor | retail | 31914's `f/JV.tn1` — `{81, -109, 63, -32, 82, 99, 116, -50}` |
 | src/game.c | mmo_game_write_digest_empty | retail | c2s 0xA6 / 0xA7 with count 0, written the way 31914's `f/pu.d02` / `f/Kx0.d02` write an empty batch |
+| include/game.h | mmo_rentals | retail | the 0x71 walk, transcribed from 31914's `f/zS.qP1` — four bytes, then mode 2's list of two shorts or mode 0's list of whole records |
+| include/game.h | mmo_tourney_page | retail | the 0x75 walk, transcribed from 31914's `f/Oa1.qP1` — a tab, a boolean, a page, a total, then JT1 records |
+| include/game.h | mmo_tourney_count | retail | the 0x78 walk, transcribed from 31914's `f/sp1.qP1` — a tournament id then two signed shorts |
+| include/game.h | mmo_matchups | retail | the 0x7B walk, transcribed from 31914's `f/jo1.qP1` — a U16LE count then bracket slots, the entrant pair only on a set type byte |
+| include/game.h | mmo_score_board | retail | the 0xA4 walk, transcribed from 31914's `f/ZT1.qP1` — a category, a discarded int, a count, then rows of Prn |
+| src/game.c | mmo_game_read_rentals | retail | the same 0x71 walk, including the modes that carry no list at all |
+| src/game.c | read_tourney | retail | 31914's `tK0.v70` field for field, including the two bytes it crosses and drops |
+| src/game.c | mmo_game_read_tourney_page | retail | the same 0x75 walk |
+| src/game.c | mmo_game_read_tourney_count | retail | the same 0x78 walk |
+| src/game.c | mmo_game_read_matchups | retail | the same 0x7B walk |
+| src/game.c | read_board_mon | retail | 31914's `tK0.QL1` field for field, including the 10-bit value, the 6-bit second field and the 1023 / 63 absent |
+| src/game.c | mmo_game_read_score_board | retail | the same 0xA4 walk |
+| src/game.c | mmo_game_write_empty_request | retail | c2s 0x49 / 0x47 / 0x6B / 0x44 / 0x7B, all five empty the way 31914's `f/zx.d02`, `f/zr0.d02`, `f/Od.d02`, `f/pY0.d02` and `f/dK0.d02` write them |
+| src/game.c | mmo_game_write_queue_action_tier | retail | c2s 0x4C, written the way 31914's `f/sz0.d02` writes it — the `pm1` byte then that case's own tail |
+| src/game.c | mmo_game_write_queue_langs | retail | c2s 0x6C, written the way 31914's `f/ny1.d02` writes it |
+| src/game.c | mmo_game_write_tier_select | retail | c2s 0x4A, written the way 31914's `f/Sx0.d02` writes it |
+| src/game.c | mmo_game_write_tourney_view | retail | c2s 0x75, written the way 31914's `f/xU1.d02` writes it — the id and the boolean before the short |
+| src/game.c | mmo_game_write_tourney_register | retail | c2s 0xC1, written the way 31914's `f/bE0.d02` writes it |
+| src/game.c | mmo_game_write_score_board_req | retail | c2s 0x74, written the way 31914's `f/R60.d02` writes it |
+| include/game.h | mmo_gm_session | retail | the ZZ record 31914's `f/tK0.kq` builds, all 50 reads in wire order including the 15 it discards |
+| include/game.h | mmo_gm_lookup | retail | the 0xA1 walk, transcribed from 31914's `f/sy0.qP1` — a found byte, the session record, a rank, an account block only above rank 0, an optional detail, then U16LE character rows of two strings each |
+| include/game.h | mmo_gm_panel | retail | the 0xA2 walk, transcribed from 31914's `f/G7.qP1` — one discriminator byte over the `f/oO` enum and the six bodies it dispatches into |
+| include/game.h | mmo_gm_panel_entry | retail | the 0xF7 walk, transcribed from 31914's `f/op.qP1` — a byte, and a label, a value and an int only when it is 0 |
+| src/game.c | mmo_game_read_gm_lookup | retail | the same 0xA1 walk |
+| src/game.c | mmo_game_read_gm_panel | retail | the same 0xA2 walk, including the three bytes the enum names with no body |
+| src/game.c | mmo_game_read_gm_panel_entry | retail | the same 0xF7 walk |
+| src/game.c | mmo_game_write_admin_note_add | retail | c2s 0xA2, written the way 31914's `f/QP.d02` writes it — the enum's own byte then that case's tail |
+| src/game.c | mmo_game_write_moderation_confirm | retail | c2s 0xA9, written the way 31914's `f/TO1.d02` writes it |
 | src/game.c | mmo_game_write_link_invite | retail | c2s 0xD0, written the way 31914's `f/cOm8.d02` writes it |
 | src/game.c | mmo_game_write_link_id | retail | c2s 0xD1 / 0xD4, written the way 31914's `f/TP.d02` and `f/KG1.d02` write them |
 | src/game.c | mmo_game_write_guild_create | retail | c2s 0x80, written the way 31914's `f/hp1.d02` writes it |

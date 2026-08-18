@@ -121,6 +121,9 @@ extern void platrevamp_mail_pump(FieldSystem *fs);
 extern void platrevamp_union_attach(platrevamp_client *c);
 extern void platrevamp_union_mark_pending(void);
 extern int platrevamp_union_try_open(FieldSystem *fs);
+extern void platrevamp_widget_attach(platrevamp_client *c);
+extern void platrevamp_widget_mark_pending(void);
+extern int platrevamp_widget_try_open(FieldSystem *fs);
 
 /* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
  * client's copy of that arithmetic to be checked against. Off unless asked for,
@@ -547,6 +550,7 @@ __attribute__((constructor)) static void platrevamp_announce(void)
     platrevamp_script_move_attach(g_client);
     platrevamp_mail_attach(g_client);
     platrevamp_union_attach(g_client);
+    platrevamp_widget_attach(g_client);
 }
 
 /* A session is configured when PLATREVAMP_SERVER names a host. That is the
@@ -2912,6 +2916,9 @@ void platrevamp_mod_frame(void)
                    ev.ui.opcode, ev.ui.pages, ev.ui.options, ev.ui.rows,
                    ev.ui.confirm ? " confirm" : "",
                    ev.ui.prompt ? " prompt" : "");
+            platrevamp_widget_mark_pending();
+            if (settled)
+                platrevamp_widget_try_open(fs);
             break;
         case PLATREVAMP_EV_SYNC:
             printf("platrevamp: sync 0x%02x digest %d transfer %d stream %d image %d\n",
@@ -2970,6 +2977,7 @@ void platrevamp_mod_frame(void)
         platrevamp_mail_try_open(fs);
         platrevamp_mail_pump(fs);
         platrevamp_union_try_open(fs);
+        platrevamp_widget_try_open(fs);
     }
     play_script_move(fs);
 

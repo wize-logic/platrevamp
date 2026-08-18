@@ -316,7 +316,16 @@ typedef enum {
      * been updated — read it with platrevamp_client_sync(). Join
      * does not send these; this is a live change after the
      * player is in the world. */
-    PLATREVAMP_EV_SYNC
+    PLATREVAMP_EV_SYNC,
+
+    /* The server sent a rental offer (s2c 0x71), a page of
+     * tournaments (0x75), one tournament's entry count (0x78),
+     * a bracket (0x7B) or a score board (0xA4). The store the
+     * client holds has already been updated — read it with
+     * platrevamp_client_compete(). Join sends none of these; every
+     * one is a live change after the player is in the world. */
+    PLATREVAMP_EV_COMPETE,
+    PLATREVAMP_EV_GM
 } platrevamp_event_kind;
 
 typedef struct {
@@ -543,6 +552,21 @@ typedef struct {
         int image_done;
         int plain_len;                /* opened 0xAB+0xAC bytes */
     } sync;                           /* valid for PLATREVAMP_EV_SYNC */
+    struct {
+        int opcode;                   /* the s2c that updated the store */
+        int rentals;                  /* monsters or previews on the offer */
+        int tourneys;                 /* rows on the last page */
+        int matchups;                 /* slots in the last bracket */
+        int board_rows;
+        s16 entered;                  /* the last 0x78's first short */
+    } compete;                        /* valid for PLATREVAMP_EV_COMPETE */
+    struct {
+        int opcode;                   /* the s2c that updated the store */
+        int found;                    /* the last 0xA1 held a player */
+        int variant;                  /* the last 0xA2's discriminator byte */
+        int rows;                     /* menu rows on that 0xA2 */
+        int cleared;                  /* the last 0xF7 was the clear */
+    } gm;                             /* valid for PLATREVAMP_EV_GM */
 } platrevamp_event;
 
 /* The server's authoritative overworld state, consumed from the select/resync
@@ -1048,6 +1072,46 @@ typedef struct {
     u8  image[PLATREVAMP_SYNC_IMAGE_MAX];
 } platrevamp_sync;
 
+/* --- matchmaking, tournaments and score boards -------------------------- *
+ *
+ * Five s2c packets, four of which the retail client reads from its
+ * tournament window rather than from a matchmaking one. The client holds the last of each and
+ * sends the eleven c2s of the group on request; nothing here is drawn. Join
+ * sends none of them, so every field below is empty until a live change. */
+typedef struct {
+    int valid;
+    int last_op;
+    int malformed;
+    int rentals_valid;
+    mmo_rentals rentals;
+    int page_valid;
+    mmo_tourney_page page;
+    int count_valid;
+    mmo_tourney_count count;
+    int matchups_valid;
+    mmo_matchups matchups;
+    int board_valid;
+    mmo_score_board board;
+} platrevamp_compete;
+
+/* --- staff panels, notes and moderation --------------------------------- *
+ *
+ * Three s2c a normal player is never sent, held so that receiving one is a
+ * recorded fact rather than an unknown opcode. Nothing here is drawn, and
+ * nothing in the session depends on it. The two c2s of the group are sent
+ * on request; the server answers neither. */
+typedef struct {
+    int valid;
+    int last_op;
+    int malformed;
+    int lookup_valid;
+    mmo_gm_lookup lookup;
+    int panel_valid;
+    mmo_gm_panel panel;
+    int entry_valid;
+    mmo_gm_panel_entry entry;
+} platrevamp_gm;
+
 typedef struct platrevamp_client platrevamp_client;
 
 /* Allocate an idle client, or NULL on out-of-memory. */
@@ -1236,6 +1300,54 @@ const platrevamp_ui *platrevamp_client_ui(const platrevamp_client *c);
  * Never NULL for a live client; valid is 0 until one of those
  * packets has arrived. */
 const platrevamp_sync *platrevamp_client_sync(const platrevamp_client *c);
+
+/* The last rental offer, tournament page, entry count, bracket and score
+ * board (see platrevamp_compete). Never NULL for a live client. */
+const platrevamp_compete *platrevamp_client_compete(const platrevamp_client *c);
+
+/* The last staff lookup, panel body and panel row the server pushed (see
+ * platrevamp_gm). Never NULL for a live client. */
+const platrevamp_gm *platrevamp_client_gm(const platrevamp_client *c);
+
+/* Send c2s 0xA2 as the note-add action: an id and a note. Requires a live
+ * in-game session; -1 otherwise. */
+int platrevamp_client_admin_note_add(platrevamp_client *c, s64 target,
+                                  const char *text);
+
+/* Send c2s 0xA2 as the note-delete action: the account id and the note's. */
+int platrevamp_client_admin_note_delete(platrevamp_client *c, s64 target,
+                                     s64 note_id);
+
+/* Send c2s 0xA9: confirm a moderation action on one id. */
+int platrevamp_client_moderation_confirm(platrevamp_client *c, s64 target);
+
+/* The queue: enter (c2s 0x49), leave (0x47), cancel the search (0x6B). */
+int platrevamp_client_queue_join(platrevamp_client *c);
+int platrevamp_client_queue_leave(platrevamp_client *c);
+int platrevamp_client_queue_cancel(platrevamp_client *c);
+
+/* A queue action (c2s 0x4C). The three the wire byte distinguishes: pick a
+ * tier, name a target and one of its slots, or ask for the teleport. */
+int platrevamp_client_queue_tier(platrevamp_client *c, s32 tier_id);
+int platrevamp_client_queue_target(platrevamp_client *c, s64 target, s16 slot);
+int platrevamp_client_queue_teleport(platrevamp_client *c);
+
+/* The languages this session will be matched in (c2s 0x6C). */
+int platrevamp_client_queue_langs(platrevamp_client *c, const s8 *langs, int count);
+
+/* The battle tier for one party slot (c2s 0x4A). */
+int platrevamp_client_tier_select(platrevamp_client *c, s8 slot, s8 tier);
+
+/* Tournaments: register or withdraw (c2s 0xC1), ask for a page (0x75),
+ * accept the teleport into the venue (0x44). */
+int platrevamp_client_tourney_register(platrevamp_client *c, int register_);
+int platrevamp_client_tourney_view(platrevamp_client *c, s8 tourney_id, int active,
+                                s16 tab);
+int platrevamp_client_tourney_teleport(platrevamp_client *c);
+
+/* Boards: one high-score category (c2s 0x74), the co-op board (0x7B). */
+int platrevamp_client_score_board(platrevamp_client *c, s8 category);
+int platrevamp_client_coop_board(platrevamp_client *c);
 
 /* 1 while a script lock or an unanswered box is held. A step or face
  * sent in that window is dropped: the server would reset it, and the

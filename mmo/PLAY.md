@@ -23,7 +23,7 @@ mmo/build/platrevamp-client create --host 127.0.0.1 --port 2106 --gameport 7778 
 # test first — two handshakes in one process with admin first were
 # measured to get INVALID_PASSWORD on admin
 mmo/build/platrevamp-client pair --host 127.0.0.1 --port 2106 --gameport 7778 \
-    --user test --pass test --user2 admin --pass admin \
+    --user test --pass test --user2 admin --pass2 admin \
     --character PathA --character2 PathB
 ```
 

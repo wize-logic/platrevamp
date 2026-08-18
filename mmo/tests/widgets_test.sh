@@ -24,9 +24,11 @@ ENGINE=${2:-}
 DOC="$ROOT/WIDGETS.md"
 DIALOG="$ROOT/mods/platrevamp/src/platrevamp_dialog.c"
 UNION="$ROOT/mods/platrevamp/src/platrevamp_union.c"
+KIT="$ROOT/src/widget.c"
+DRAW="$ROOT/mods/platrevamp/src/platrevamp_widget.c"
 LIMITS="$ROOT/ENGINE_LIMITS.md"
 
-for f in "$DOC" "$DIALOG" "$UNION" "$LIMITS"; do
+for f in "$DOC" "$DIALOG" "$UNION" "$KIT" "$DRAW" "$LIMITS"; do
     if [ ! -f "$f" ]; then
         echo "widgets: SKIP (no $f)"
         exit 0
@@ -96,6 +98,32 @@ has "the fused union list is still at (1, 2)" \
     "1, 2, 20," "$UNION"
 has "the limits page now points at the catalogue" \
     "WIDGETS.md" "$LIMITS"
+
+says "the page names the kit's two halves" \
+    "mmo/include/widget.h" "mods/platrevamp/src/platrevamp_widget.c"
+says "the page still says a pick is not sent" "printed, not sent"
+has "the renderer still draws a grid with Menu_NewAndCopyToVRAM" \
+    "Menu_NewAndCopyToVRAM" "$DRAW"
+has "the renderer still draws a list with ListMenu_New" \
+    "ListMenu_New" "$DRAW"
+has "the renderer still draws text with FieldMessage_AddWindow" \
+    "FieldMessage_AddWindow" "$DRAW"
+has "the renderer still scrolls with the engine's maxDisplay" \
+    "tmpl.maxDisplay" "$DRAW"
+# Menu_DestroyForExit frees the window pointer and the choice list. The
+# renderer's window is a field of the screen, so calling it there is a
+# heap corruption that only shows up on the press that closes the menu.
+if grep -Fq "Menu_DestroyForExit(ws->menu" "$DRAW"; then
+    bad "the renderer still tears a menu down with Menu_Free" \
+        "$DRAW calls Menu_DestroyForExit on a window it did not allocate"
+else
+    has "the renderer still tears a menu down with Menu_Free" \
+        "Menu_Free(ws->menu" "$DRAW"
+fi
+has "the kit still compiles every shape the store holds" \
+    "mmo_screen_from_menu_prompt" "$KIT"
+has "the kit still refuses to invent a reply opcode" \
+    "int reply_op;" "$ROOT/include/widget.h"
 
 if [ -n "$ENGINE" ]; then
     FM="$ENGINE/include/field_message.h"

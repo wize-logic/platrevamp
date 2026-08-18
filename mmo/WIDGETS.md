@@ -96,5 +96,41 @@ are new for the same reason `Gx0` is: the engine has no widget that
 is that screen. Mail is the engine letter. The link is the club
 list. Do not invent one of those here.
 
-A generic description language that parameterizes the seated four
-is the later kit, not this page.
+## The kit
+
+The seated four used to be four screens: `platrevamp_dialog.c` drew the
+message box, the yes/no and the short choice, `platrevamp_union.c` drew
+the list, and every HUD packet outside dialog drew nothing at all
+because there was nowhere to put it that was not a fifth file.
+
+`mmo/include/widget.h` is the description those screens share — a
+rectangle in tiles, some rows, and which part takes the input — and
+`mmo/src/widget.c` compiles a held UI store into one. The compilers
+are per packet shape (`mmo_screen_from_option_list`,
+`_list_window`, `_name_choices`, `_confirm`, `_menu_prompt`), so a
+packet nobody draws yet is a new compiler and not a new screen.
+That half is portable, is in `make test`, and never touches the
+engine.
+
+`mods/platrevamp/src/platrevamp_widget.c` is the renderer. It walks a
+description and never learns which opcode produced it: a `MESSAGE`
+part is `FieldMessage_*`, a `GRID` is `Menu_NewAndCopyToVRAM` over a
+framed `Window_Add`, and a `LIST` is `ListMenu_New` with `maxDisplay`
+below `count`, which is the engine's own scroll model.
+`PLATREVAMP_WIDGET=1` arms it, `=list` and `=confirm` pick the stand-in
+a boot with no session draws.
+
+Three things it does not do, each on purpose:
+
+* **A pick is printed, not sent.** No c2s opcode has been measured as
+  the answer to any of these, and a reply frame is exactly the kind of
+  guess that is expensive to find later.
+* **`YESNO` and `FIELD` are described and refused out loud.** The
+  two-choice prompt is already drawn from the packet that means one
+  (the dialog box's type 5) and typing is the text field's own screen;
+  neither gets a second implementation here.
+* **`Menu_Free`, not `Menu_DestroyForExit`.** That one frees the
+  window pointer and the choice list as well, which is right for
+  `platrevamp_dialog.c` (its window is `Window_New`) and a heap
+  corruption here, where the window is a field of the screen. B on
+  the grid segfaulted until it was measured.

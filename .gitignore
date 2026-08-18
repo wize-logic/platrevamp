@@ -50,3 +50,11 @@ docker-compose.override.yml
 
 ### Internal working notes (never committed)
 /internal/
+
+### Content ported out of a player's own cartridge (never committed)
+# mmo/mods/imports tracks a recipe; `make -C mmo import` fills these from an
+# image the player supplies. A second such package needs its own two lines here
+# rather than a wildcard, so its bytes show up in `git status` until someone
+# has decided they are ignorable.
+/mmo/mods/imports/narc/
+/mmo/mods/imports/port.log

@@ -134,6 +134,27 @@
 #define MMO_GAME_OP_TRANSFER_APPEND    0xAC /* s2c f/vG */
 #define MMO_GAME_OP_STREAM_CHUNK       0x77 /* s2c f/cM1 */
 #define MMO_GAME_OP_IMAGE_CHUNK        0xF6 /* s2c f/nU0 */
+#define MMO_GAME_OP_QUEUE_LEAVE        0x47 /* c2s f/zr0: empty */
+#define MMO_GAME_OP_QUEUE_JOIN         0x49 /* c2s f/zx: empty */
+#define MMO_GAME_OP_TIER_SELECT        0x4A /* c2s f/Sx0: slot then tier */
+#define MMO_GAME_OP_QUEUE_ACTION       0x4C /* c2s f/sz0: a typed action */
+#define MMO_GAME_OP_QUEUE_CANCEL       0x6B /* c2s f/Od: empty */
+#define MMO_GAME_OP_QUEUE_LANGS        0x6C /* c2s f/ny1: count then bytes */
+#define MMO_GAME_OP_RENTAL_SET         0x71 /* s2c f/zS: a rental offer */
+#define MMO_GAME_OP_SCORE_BOARD_REQ    0x74 /* c2s f/R60: one category byte */
+#define MMO_GAME_OP_TOURNEY_VIEW       0x75 /* c2s f/xU1: id, active, tab */
+#define MMO_GAME_OP_TOURNEY_PAGE       0x75 /* s2c f/Oa1: a page of tournaments */
+#define MMO_GAME_OP_TOURNEY_COUNT      0x78 /* s2c f/sp1: one entry count */
+#define MMO_GAME_OP_COOP_SCORE_REQ     0x7B /* c2s f/dK0: empty */
+#define MMO_GAME_OP_TOURNEY_MATCHUPS   0x7B /* s2c f/jo1: the bracket */
+#define MMO_GAME_OP_SCORE_BOARD        0xA4 /* s2c f/ZT1: a high-score page */
+#define MMO_GAME_OP_TOURNEY_TELEPORT   0x44 /* c2s f/pY0: empty */
+#define MMO_GAME_OP_TOURNEY_REGISTER   0xC1 /* c2s f/bE0: one boolean */
+#define MMO_GAME_OP_GM_LOOKUP          0xA1 /* s2c f/sy0: a staff player lookup */
+#define MMO_GAME_OP_GM_PANEL           0xA2 /* s2c f/G7: one staff panel body */
+#define MMO_GAME_OP_ADMIN_NOTE         0xA2 /* c2s f/QP: add or drop an account note */
+#define MMO_GAME_OP_MOD_CONFIRM        0xA9 /* c2s f/TO1: confirm on one id */
+#define MMO_GAME_OP_GM_PANEL_ENTRY     0xF7 /* s2c f/op: one panel row, or the clear */
 
 /* Assembled 0xAB+0xAC wired size. Each 0xAC is U16LE so one packet fits
  * the 64 KiB gbuf; the concat is heap-backed and this is the loud cap. */
@@ -1897,5 +1918,350 @@ int mmo_game_read_pokemon_container(const u8 *body, size_t n,
  * when the ball throw lands. Returns 0, or -1 on a body the record
  * walk cannot cross. */
 int mmo_game_read_monster(const u8 *body, size_t n, mmo_monster *out);
+
+/* --- matchmaking, tournaments and score boards --------------------------- *
+ *
+ * Four surfaces share this group, and the server's packet names are not a
+ * guide to which is which (SURFACES.md): 31914 sends 0x75, 0x78 and 0x7B from
+ * its tournament window, not from a matchmaking one, and only 0x71 belongs to
+ * the queue. The names below follow the screens that read them.
+ *
+ * None of the five s2c packets arrives at join; every one of them is a live
+ * change, and the client holds the last of each. */
+
+#define MMO_TOURNEY_NAME_MAX   48
+#define MMO_RENTAL_MAX          6
+#define MMO_TOURNEY_MAX        16
+#define MMO_MATCHUP_MAX        64
+#define MMO_BOARD_ROW_MAX      16
+#define MMO_BOARD_MON_MAX       6
+#define MMO_BOARD_MON_SLOTS     4
+
+/* One rental preview: the two shorts 31914 seats onto a bare k91 when the
+ * offer is a preview rather than a full record. */
+typedef struct {
+    s16 species;
+    s16 level;
+} mmo_rental_preview;
+
+/* origin: retail | mmo_rentals — s2c 0x71 walked from 31914's f/zS.qP1:
+ * four bytes, then mode 2 takes a U8-prefixed list of two shorts and mode 0
+ * a U8-prefixed list of whole monster records. Any other mode carries no
+ * list at all. The three bytes after the mode have no established meaning
+ * and are carried as the bytes they are. */
+typedef struct {
+    s8  mode;
+    s8  param[3];
+    int preview_count;                        /* mode 2 */
+    mmo_rental_preview preview[MMO_RENTAL_MAX];
+    int monster_count;                        /* mode 0 */
+    mmo_monster monster[MMO_RENTAL_MAX];
+} mmo_rentals;
+
+/* One tournament, as 31914's JT1 holds it. `kind` and `type` index its own
+ * text banks (9200 + kind, 9225 + type) and `start_time` is handed to a date
+ * formatter, so those three are established; `s32_a` and `u8_a` are read and
+ * carried without one. `capacity` is the bracket width — the matchup array
+ * 0x7B fills is capacity - 1 long. */
+typedef struct {
+    s64 id;
+    s8  kind;
+    s8  type;
+    char name[MMO_TOURNEY_NAME_MAX + 1];
+    s16 capacity;
+    s16 format;                /* the client refuses a format its own tier disagrees with */
+    s64 start_time;
+    s8  mode;
+    s32 s32_a;
+    s8  u8_a;
+    int flag_a;
+    int flag_b;
+} mmo_tourney;
+
+/* origin: retail | mmo_tourney_page — s2c 0x75 walked from 31914's f/Oa1.qP1:
+ * S8 tab, U8 boolean, S16LE page, S32LE total, then a U8-prefixed list of
+ * JT1 records. The window keeps two tabs and seats the list into whichever
+ * the tab byte names. */
+typedef struct {
+    s8  tab;
+    int second_list;           /* the boolean; picks the window's other tab */
+    s16 page;
+    s32 total;
+    int count;
+    mmo_tourney entry[MMO_TOURNEY_MAX];
+} mmo_tourney_page;
+
+/* origin: retail | mmo_tourney_count — s2c 0x78 walked from 31914's f/sp1.qP1:
+ * jK1 (getLong) tournament id, then two shorts. The window prints the first
+ * against the tournament's own capacity; a negative second prints as a dash
+ * rather than a number, so it is carried signed. */
+typedef struct {
+    s64 tourney_id;
+    s16 entered;
+    s16 checked_in;
+} mmo_tourney_count;
+
+/* One bracket slot. `winner` is an index into the tournament's entrant list,
+ * -1 when the match has none; `entrant` are two more of the same, present
+ * only when the type byte is not 0. The slot's own position in the list is
+ * its index — it is not on the wire. */
+typedef struct {
+    s16 winner;
+    s8  type;
+    s64 id;
+    int has_entrants;
+    s16 entrant[2];
+} mmo_matchup;
+
+/* origin: retail | mmo_matchups — s2c 0x7B walked from 31914's f/jo1.qP1:
+ * U16LE count then the slots. 31914 walks nothing at all when it holds no
+ * open tournament, which leaves the body unread; this client always walks
+ * it, so a stray 0x7B is decoded rather than silently dropped. */
+typedef struct {
+    int count;
+    mmo_matchup entry[MMO_MATCHUP_MAX];
+} mmo_matchups;
+
+/* One board row's monster, as 31914's Prn holds it: a name, a byte, an int,
+ * a marking byte, and one short per stat slot carrying a 10-bit value and a
+ * 6-bit second field, with 1023 and 63 meaning absent. */
+typedef struct {
+    char name[MMO_CHAR_NAME_MAX + 1];
+    s8  u8_a;
+    s32 s32_a;
+    s8  u8_b;
+    s16 value[MMO_BOARD_MON_SLOTS];
+    s8  extra[MMO_BOARD_MON_SLOTS];
+    s8  packed[MMO_BOARD_MON_SLOTS];
+} mmo_board_mon;
+
+typedef struct {
+    s64 entity_id;
+    s32 rank;
+    s32 score;
+    int monster_count;
+    mmo_board_mon monster[MMO_BOARD_MON_MAX];
+} mmo_board_row;
+
+/* origin: retail | mmo_score_board — s2c 0xA4 walked from 31914's f/ZT1.qP1:
+ * S8 category, a discarded S32LE, S32LE count, then rows of jK1 + two ints +
+ * a U8-prefixed list of Prn. */
+typedef struct {
+    s8  category;
+    int total;
+    int count;
+    mmo_board_row row[MMO_BOARD_ROW_MAX];
+} mmo_score_board;
+
+int mmo_game_read_rentals(const u8 *body, size_t n, mmo_rentals *out);
+int mmo_game_read_tourney_page(const u8 *body, size_t n, mmo_tourney_page *out);
+int mmo_game_read_tourney_count(const u8 *body, size_t n,
+                                mmo_tourney_count *out);
+int mmo_game_read_matchups(const u8 *body, size_t n, mmo_matchups *out);
+int mmo_game_read_score_board(const u8 *body, size_t n, mmo_score_board *out);
+
+/* The three queue actions 31914's f/sz0 can carry, as the wire byte names
+ * them. 0 selects a tier, 1 names a target and a slot, 2 asks for the
+ * teleport; the tail is a different length for each. */
+#define MMO_QUEUE_ACTION_TIER     0
+#define MMO_QUEUE_ACTION_TARGET   1
+#define MMO_QUEUE_ACTION_TELEPORT 2
+
+/* c2s 0x49 / 0x47 / 0x6B / 0x44 / 0x7B: all five are an opcode and an empty
+ * body. The opcode is the frame's, so the body writer is the same one. */
+void mmo_game_write_empty_request(mmo_wbuf *w);
+
+/* c2s 0x4C: one action byte, then the tail its kind takes. */
+void mmo_game_write_queue_action_tier(mmo_wbuf *w, s32 tier_id);
+void mmo_game_write_queue_action_target(mmo_wbuf *w, s64 target, s16 slot);
+void mmo_game_write_queue_action_teleport(mmo_wbuf *w);
+
+/* c2s 0x6C: a U8 count then that many language bytes. */
+void mmo_game_write_queue_langs(mmo_wbuf *w, const s8 *langs, int count);
+
+/* c2s 0x4A: the party slot, then the tier byte. */
+void mmo_game_write_tier_select(mmo_wbuf *w, s8 slot, s8 tier);
+
+/* c2s 0x75: the tournament id byte, whether it is the open one, and the tab. */
+void mmo_game_write_tourney_view(mmo_wbuf *w, s8 tourney_id, int active,
+                                 s16 tab);
+
+/* c2s 0xC1: register when non-zero, withdraw when 0. */
+void mmo_game_write_tourney_register(mmo_wbuf *w, int register_);
+
+/* c2s 0x74: one board category byte. */
+void mmo_game_write_score_board_req(mmo_wbuf *w, s8 category);
+
+
+/* --- staff panels, notes and moderation --------------------------------- *
+ *
+ * Five packets a normal player is never sent. The client walks them anyway:
+ * an opcode it does not decode is an opcode it cannot tell from a framing
+ * error, and the whole group shares 0xA2 with a c2s the client does send.
+ * Nothing here is drawn.
+ */
+
+#define MMO_GM_TEXT_MAX      63   /* a panel label, an address, a note */
+#define MMO_GM_CHAR_MAX      16   /* character rows on a lookup */
+#define MMO_GM_STATUS_MAX    32   /* trailing status bytes on the session */
+#define MMO_GM_PANEL_ROW_MAX  8
+#define MMO_GM_PANEL_OPT_MAX  8
+#define MMO_GM_PAIR_MAX      32
+
+/* Kept scalars on the session record, by type. Their meanings are not
+ * established: 31914 stores them under obfuscated names and the panel that
+ * prints them is not in the group. They are carried in wire order. */
+#define MMO_GM_SESSION_S32   7
+#define MMO_GM_SESSION_S16   8
+#define MMO_GM_SESSION_S8   11
+
+/* origin: retail | mmo_gm_session — the ZZ record 31914 builds in tK0.kq,
+ * called with false from f/sy0 so the long IS on the wire (with true it is
+ * skipped and left 0). The wire is, in order:
+ *
+ *   jK1 id, utf16 name, utf16 secondary,
+ *   i32[0], i8[0], i32[1], s64,
+ *   i32[2], (s32 dropped), (s8 dropped), i32[3], i32[4], i16[0], i32[5],
+ *   i8[1], i8[2], (s8 dropped), i8[3], (s32 dropped), (s8 dropped x8),
+ *   i16[1], i8[4], i32[6], i8[5], i8[6], i8[7], (s8 dropped x3),
+ *   i8[8], i8[9], i8[10], (s8 dropped), i16[2], i16[3], (s8 dropped x2),
+ *   i16[4], i16[5], status, i16[6], i16[7], u8 count, count x s8
+ *
+ * The dropped ones 31914 reads and discards; they are walked here for the
+ * length and not kept. `status` indexes an enum the lookup panel colours by. */
+typedef struct {
+    s64 entity_id;
+    char name[MMO_GM_TEXT_MAX + 1];
+    char secondary[MMO_GM_TEXT_MAX + 1];
+    s64 s64_a;
+    s32 i32[MMO_GM_SESSION_S32];
+    s16 i16[MMO_GM_SESSION_S16];
+    s8  i8[MMO_GM_SESSION_S8];
+    s8  status;
+    int status_count;
+    s8  status_list[MMO_GM_STATUS_MAX];
+} mmo_gm_session;
+
+/* One character row on a lookup. 31914 reads TWO strings per row: the
+ * second is the constructor's name and the first is assigned over the top
+ * of a different field, so both are on the wire and both are kept. */
+typedef struct {
+    s64 entity_id;
+    s32 value;
+    char name_a[MMO_GM_TEXT_MAX + 1];
+    char name_b[MMO_GM_TEXT_MAX + 1];
+} mmo_gm_character;
+
+/* origin: retail | mmo_gm_lookup — s2c 0xA1 walked from 31914's f/sy0.qP1:
+ * a U8 boolean and nothing else when it is not 1; otherwise the session
+ * record, a rank byte, an account block present only when rank > 0, an
+ * optional detail whose int 31914 discards, then U16LE character rows. */
+typedef struct {
+    int found;
+    mmo_gm_session session;
+    s8  rank;
+    int has_account;
+    s8  rank_extra[3];
+    char address[MMO_GM_TEXT_MAX + 1];
+    s64 playtime;
+    s32 account_id;
+    char account_a[MMO_GM_TEXT_MAX + 1];
+    char account_b[MMO_GM_TEXT_MAX + 1];
+    char account_c[MMO_GM_TEXT_MAX + 1];
+    int has_detail;
+    s32 detail_value;             /* read and dropped by 31914 */
+    char detail_text[MMO_GM_TEXT_MAX + 1];
+    int count;
+    mmo_gm_character entry[MMO_GM_CHAR_MAX];
+} mmo_gm_lookup;
+
+/* The nine panel bodies s2c 0xA2 can carry, as the wire byte names them.
+ * 31914 matches the byte against an enum and falls back to the 0 case, so a
+ * byte outside this set is a body of no bytes rather than a refusal. The
+ * three empty ones are 0, 31 and 100. */
+#define MMO_GM_PANEL_EMPTY_A      0
+#define MMO_GM_PANEL_NOTE         1
+#define MMO_GM_PANEL_TARGET       2
+#define MMO_GM_PANEL_EMPTY_B     31
+#define MMO_GM_PANEL_DETAIL      40
+#define MMO_GM_PANEL_SUMMARY     41
+#define MMO_GM_PANEL_EMPTY_C    100
+#define MMO_GM_PANEL_TITLED_NOTE 101
+#define MMO_GM_PANEL_MENU       102
+
+typedef struct {
+    char label[MMO_GM_TEXT_MAX + 1];
+    int option_count;
+    char option[MMO_GM_PANEL_OPT_MAX][MMO_GM_TEXT_MAX + 1];
+    s8  option_kind[MMO_GM_PANEL_OPT_MAX];
+} mmo_gm_panel_row;
+
+/* origin: retail | mmo_gm_panel — s2c 0xA2 walked from 31914's f/G7.qP1:
+ * one discriminator byte and then the body its own case takes.
+ *
+ *   1   id, text_b, text_c, value
+ *   2   id
+ *   40  s8_a, s16 x3, s8_b, (s8 dropped), s32_a, flag_a, flag_b,
+ *       s8_c, s8_d, s8_e, u8 count, count x (s8, s8)
+ *   41  s16 x3, s8_b, (s8 dropped), s32_a, s8_c, s8_d, s8_e
+ *   101 text_a, then the whole of case 1 — 31914 falls through, and the
+ *       second string lands on top of the first
+ *   102 u8 rows, each a label, a u8 count and that many (label, kind)
+ *
+ * `variant` is the byte verbatim. `known` is 0 for one of the three empty
+ * cases or for a byte the enum does not name; both are a body of no bytes. */
+typedef struct {
+    s8  variant;
+    int known;
+    s64 entity_id;
+    char text_a[MMO_GM_TEXT_MAX + 1];
+    char text_b[MMO_GM_TEXT_MAX + 1];
+    char text_c[MMO_GM_TEXT_MAX + 1];
+    s32 value;
+    s8  s8_a;
+    s16 s16_a;
+    s16 s16_b;
+    s16 s16_c;
+    s8  s8_b;
+    s32 s32_a;
+    int flag_a;
+    int flag_b;
+    s8  s8_c;
+    s8  s8_d;
+    s8  s8_e;
+    int pair_count;
+    s8  pair_a[MMO_GM_PAIR_MAX];
+    s8  pair_b[MMO_GM_PAIR_MAX];
+    int row_count;
+    mmo_gm_panel_row row[MMO_GM_PANEL_ROW_MAX];
+} mmo_gm_panel;
+
+/* origin: retail | mmo_gm_panel_entry — s2c 0xF7 walked from 31914's
+ * f/op.qP1: one byte, and a label, a value and an int only when it is 0.
+ * A non-zero byte is the clear and carries nothing. */
+typedef struct {
+    s8  clear;
+    char label[MMO_GM_TEXT_MAX + 1];
+    char value[MMO_GM_TEXT_MAX + 1];
+    s32 count;
+} mmo_gm_panel_entry;
+
+int mmo_game_read_gm_lookup(const u8 *body, size_t n, mmo_gm_lookup *out);
+int mmo_game_read_gm_panel(const u8 *body, size_t n, mmo_gm_panel *out);
+int mmo_game_read_gm_panel_entry(const u8 *body, size_t n,
+                                 mmo_gm_panel_entry *out);
+
+/* The two account-note actions c2s 0xA2 can carry. The action byte is the
+ * same enum s2c 0xA2 discriminates on, and every other value writes an
+ * empty tail. */
+#define MMO_GM_NOTE_ADD    1
+#define MMO_GM_NOTE_DELETE 2
+
+/* c2s 0xA2: the action byte, then the tail its kind takes. */
+void mmo_game_write_admin_note_add(mmo_wbuf *w, s64 target, const char *text);
+void mmo_game_write_admin_note_delete(mmo_wbuf *w, s64 target, s64 note_id);
+
+/* c2s 0xA9: one id. */
+void mmo_game_write_moderation_confirm(mmo_wbuf *w, s64 target);
 
 #endif /* MMO_GAME_H */

@@ -57,7 +57,7 @@ DEPS   := $(OBJS:.o=.d) $(TESTOBJ:.o=.d)
 .PHONY: all lib status clean test abicheck fused enginecheck patchcheck viewcheck \
         viewer launcher package porttest portbench portasan portubsan portmelon \
         portroot portdiff portreach portscope portbattle enginewip pincheck \
-        datacheck tablediff
+        datacheck tablediff import
 .DEFAULT_GOAL := all
 all: $(TARGET)
 
@@ -317,6 +317,31 @@ status:
 # renamed primitive fails until the page moves. The engine half SKIPs
 # without that tree; the rest never does.
 #
+# mapformat_test.sh is the thirty-fourth and watches MAPFORMATS.md, the page of
+# measured distance between Platinum's field data and the other two generations'
+# -- and the answer that came out of it, which is that there is no converter.
+# The Gen 4 half came out of the two pinned decomp checkouts, which is the half
+# a submodule bump moves: it re-reads the terrain-attribute offsets, the
+# land-data header order, the matrix caps, both script command tables and both
+# map header counts, so a decompiled field or a newly named script command fails
+# until the page moves. The Gen 5 half is re-derived out of a Black cartridge
+# with the engine port's own reader -- the archive count, the map container, and
+# the three candidate collision bits that say walkability is a guess there. Last
+# it holds the answer to its code: tools/modport.sh refuses a `map` or `text`
+# recipe line by name, and a line that asks for one writes nothing. The decomp
+# half SKIPs without the checkouts, the Gen 5 half without PLATREVAMP_GEN5_ROM; the
+# refusal checks never SKIP.
+#
+# overlay_test.sh is the thirty-fifth and is the check that a hub is loose files
+# over the player's image rather than a rebuild. It cooks mods/bodies and
+# mods/hub from a copy of their tracked sources, watches the built image, its
+# ninja log and the port binary not move, and then boots the fused build with
+# the two packages so the game's own map getters and NARC readers answer for the
+# appended header. With the packages off the same member is not claimed, and
+# with them on a vanilla member still comes from the image. Also holds the two
+# content doors apart: `platrevamp` in PC_MODS is a boot error. The cook half SKIPs
+# without the checkout or python3, the boot half without a fused build or a ROM.
+#
 # divergence_test.sh is the twenty-fifth and watches DIVERGENCE.md, the page that
 # says where the retail client's answer follows from a decision this project did
 # not make. Every row on it rests on a literal read out of one of two trees, and
@@ -325,6 +350,18 @@ status:
 # block against this repository and never SKIPs, and requires the retail column
 # to still be there without reading that tree, which the build may not do -- the
 # same call surfaces_test.sh made. Three mutations of the page have to fail.
+#
+# import_test.sh is the thirty-sixth and is the check that art ported out of a
+# second cartridge reaches the member our own species table draws from. The
+# package tracks a recipe and no bytes, so the test fills a COPY of it from an
+# image this machine has, compares every destination against `platrevamp-client
+# sprite`, and then boots the fused build so the game's own NARC readers answer
+# the ported bytes -- with the archive still 2964 members, since a sprite import
+# replaces where the hub's map appends. A last section reads a Gen 5 archive
+# through the same porter and holds the refusal honest: the count, the stride,
+# and the two member kinds that say the Gen 4 arithmetic addresses nothing
+# there. The static half never SKIPs; the fill needs PLATREVAMP_IMPORT_ROM, the
+# boot half a fused build and a ROM, the Gen 5 half PLATREVAMP_GEN5_ROM.
 TRACE  := $(ROOT)/traces/login-admin.trace
 test: $(TESTBIN) $(TARGET)
 	@$(TESTBIN)
@@ -361,6 +398,9 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/origin_test.sh $(ROOT) --self-test
 	@$(ROOT)/tests/script_cov_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/widgets_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/mapformat_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/overlay_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/import_test.sh $(ROOT) $(BUILD) $(ENGINE)
 
 # Frame-channel drift guard. include/view_channel.h is our copy of the layout of
 # the shared page the game publishes frames into, held here so the window can be
@@ -779,6 +819,21 @@ portbattle:
 	         $(BUILD)/battle-lab/run.sav "$(BATTLE)" $(BATTLE_AT) \
 	         $(BATTLE_FRAMES); \
 	 fi
+
+# Fill mods/imports from a cartridge this machine has. Content ported out of
+# another Gen 4 image is served over the player's own image by the same overlay
+# the hub uses, so it needs no rebuild and no cook -- but its bytes are the
+# cartridge's, so they are made here and never committed. IMPORT_ROM is the
+# source image; OUT fills a copy instead of the tracked package.
+#
+#   make -C mmo import IMPORT_ROM=~/pokeheartgold.us.nds
+#   PC_MODS_DIR=$PWD/mmo/mods PC_MODS=imports mmo/build/fused/pokeplatinum
+IMPORT_PKG ?= $(ROOT)/mods/imports
+import:
+	@if [ -z "$(IMPORT_ROM)" ]; then \
+	   echo "import: IMPORT_ROM=<other-game.nds> is required" >&2; exit 2; \
+	 fi
+	@$(ROOT)/tools/modport.sh $(ENGINE) $(IMPORT_PKG) $(IMPORT_ROM) $(OUT)
 
 # The release: the three programs laid out so each one's own default lookup
 # finds the next, plus the text saying what a player must supply. Not a

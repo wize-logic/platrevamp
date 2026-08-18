@@ -2,6 +2,12 @@ package de.fiereu.platrevamp.net.game.packets
 
 import de.fiereu.bytecodec.*
 
+/**
+ * The three actions the queue can send, as the wire byte names them. 31914's `f/sz0.d02` writes the
+ * `pm1` byte and then the tail that byte's own case takes: 0 an int, 1 a long and a short, 2
+ * nothing at all. Reading 1 as the tier and 2 as the target — which is what this codec did — put
+ * every tail one case out and desynchronised the rest of the frame.
+ */
 sealed class MatchmakingActionKind {
   abstract val actionId: Byte
 }
@@ -21,7 +27,7 @@ private val MatchmakingActionCodec: Codec<MatchmakingActionKind> =
       override fun read(buf: ReadBuffer): MatchmakingActionKind {
         val actionId = buf.readByte()
         return when (actionId.toInt()) {
-          1 -> {
+          0 -> {
             var v = 0
             for (i in 0 until 4) {
               v = v or ((buf.readByte().toInt() and 0xFF) shl (i * 8))
@@ -29,7 +35,7 @@ private val MatchmakingActionCodec: Codec<MatchmakingActionKind> =
             SelectTierAction(actionId, v)
           }
 
-          2 -> {
+          1 -> {
             var id = 0L
             for (i in 0 until 8) {
               id = id or ((buf.readByte().toLong() and 0xFF) shl (i * 8))
@@ -44,10 +50,12 @@ private val MatchmakingActionCodec: Codec<MatchmakingActionKind> =
       }
 
       override fun write(buf: WriteBuffer, value: MatchmakingActionKind) {
-        buf.writeByte(value.actionId)
+        // The byte and the tail are one decision, so the kind writes its own
+        // byte rather than whatever a caller happened to put in actionId.
         when (value) {
-          is TeleportAction -> Unit
+          is TeleportAction -> buf.writeByte(2)
           is SelectTierAction -> {
+            buf.writeByte(0)
             var v = value.tierId
             for (i in 0 until 4) {
               buf.writeByte((v and 0xFF).toByte())
@@ -56,6 +64,7 @@ private val MatchmakingActionCodec: Codec<MatchmakingActionKind> =
           }
 
           is SelectTargetAction -> {
+            buf.writeByte(1)
             var id = value.targetEntityId
             for (i in 0 until 8) {
               buf.writeByte((id and 0xFF).toByte())

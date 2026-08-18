@@ -1280,6 +1280,384 @@ static void test_ui_decode(void)
           "a trailing byte on 0xF1 is refused");
 }
 
+/* provenance: spec | test_gm_decode — the staff lookup, the panel bodies and
+ * the panel row walked from 31914's f/sy0.qP1 (through tK0.kq), f/G7.qP1 and
+ * f/op.qP1, plus the two staff c2s from f/QP.d02 and f/TO1.d02. The bodies
+ * are built to those layouts: a scalar out of order shifts everything after
+ * it and the trailing-byte check refuses the packet. */
+static void test_gm_decode(void)
+{
+    printf("staff decode (s2c 0xA1/0xA2/0xF7, c2s 0xA2/0xA9):\n");
+    mmo_gm_lookup lk;
+    mmo_gm_panel panel;
+    mmo_gm_panel_entry entry;
+    mmo_wbuf w;
+
+    static const u8 lookup_absent[] = { 0x00 };
+    CHECK(mmo_game_read_gm_lookup(lookup_absent, sizeof lookup_absent,
+                                  &lk) == 0
+              && !lk.found && lk.count == 0,
+          "0xA1 with a 0 first byte carries nothing else");
+
+    static const u8 gm_lookup[] = {
+        0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x54, 0x00, 0x65,
+        0x00, 0x73, 0x00, 0x74, 0x00, 0x00, 0x00, 0x74, 0x00, 0x32, 0x00, 0x00,
+        0x00, 0x65, 0x00, 0x00, 0x00, 0x01, 0x66, 0x00, 0x00, 0x00, 0x88, 0x77,
+        0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x67, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x68, 0x00, 0x00, 0x00, 0x69, 0x00, 0x00, 0x00, 0xc9,
+        0x00, 0x6a, 0x00, 0x00, 0x00, 0x02, 0x03, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xca, 0x00, 0x05,
+        0x6b, 0x00, 0x00, 0x00, 0x06, 0x07, 0x08, 0x00, 0x00, 0x00, 0x09, 0x0a,
+        0x0b, 0x00, 0xcb, 0x00, 0xcc, 0x00, 0x00, 0x00, 0xcd, 0x00, 0xce, 0x00,
+        0x0c, 0xcf, 0x00, 0xd0, 0x00, 0x02, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00,
+        0x31, 0x00, 0x32, 0x00, 0x37, 0x00, 0x2e, 0x00, 0x30, 0x00, 0x2e, 0x00,
+        0x30, 0x00, 0x2e, 0x00, 0x31, 0x00, 0x00, 0x00, 0x10, 0x0e, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x61, 0x00, 0x00, 0x00,
+        0x62, 0x00, 0x00, 0x00, 0x63, 0x00, 0x00, 0x00, 0x01, 0x2a, 0x00, 0x00,
+        0x00, 0x77, 0x00, 0x68, 0x00, 0x79, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x6c,
+        0x00, 0x61, 0x00, 0x62, 0x00, 0x00, 0x00, 0x6e, 0x00, 0x6d, 0x00, 0x00,
+        0x00,
+    };
+
+    static const u8 gm_lookup_plain[] = {
+        0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x54, 0x00, 0x65,
+        0x00, 0x73, 0x00, 0x74, 0x00, 0x00, 0x00, 0x74, 0x00, 0x32, 0x00, 0x00,
+        0x00, 0x65, 0x00, 0x00, 0x00, 0x01, 0x66, 0x00, 0x00, 0x00, 0x88, 0x77,
+        0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x67, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x68, 0x00, 0x00, 0x00, 0x69, 0x00, 0x00, 0x00, 0xc9,
+        0x00, 0x6a, 0x00, 0x00, 0x00, 0x02, 0x03, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xca, 0x00, 0x05,
+        0x6b, 0x00, 0x00, 0x00, 0x06, 0x07, 0x08, 0x00, 0x00, 0x00, 0x09, 0x0a,
+        0x0b, 0x00, 0xcb, 0x00, 0xcc, 0x00, 0x00, 0x00, 0xcd, 0x00, 0xce, 0x00,
+        0x0c, 0xcf, 0x00, 0xd0, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    };
+
+    CHECK(mmo_game_read_gm_lookup(gm_lookup, sizeof gm_lookup, &lk) == 0
+              && lk.found
+              && strcmp(lk.session.name, "Test") == 0
+              && strcmp(lk.session.secondary, "t2") == 0
+              && lk.session.entity_id == 1
+              && lk.session.s64_a == 0x1122334455667788LL
+              && lk.session.i32[0] == 101 && lk.session.i32[6] == 107
+              && lk.session.i16[0] == 201 && lk.session.i16[7] == 208
+              && lk.session.i8[0] == 1 && lk.session.i8[10] == 11
+              && lk.session.status == 12
+              && lk.session.status_count == 2
+              && lk.session.status_list[1] == 1,
+          "0xA1 walks the whole session record in wire order");
+    CHECK(lk.rank == 1 && lk.has_account && lk.account_id == 7
+              && lk.playtime == 3600
+              && strcmp(lk.address, "127.0.0.1") == 0,
+          "a rank above 0 brings the account block with it");
+    CHECK(lk.has_detail && lk.detail_value == 42
+              && strcmp(lk.detail_text, "why") == 0,
+          "the optional detail is an int 31914 drops and a string it keeps");
+    CHECK(lk.count == 1 && lk.entry[0].entity_id == 5
+              && lk.entry[0].value == 6
+              && strcmp(lk.entry[0].name_a, "lab") == 0
+              && strcmp(lk.entry[0].name_b, "nm") == 0,
+          "a character row carries TWO strings, not one");
+
+    CHECK(mmo_game_read_gm_lookup(gm_lookup_plain, sizeof gm_lookup_plain,
+                                  &lk) == 0
+              && lk.found && lk.rank == 0 && !lk.has_account
+              && !lk.has_detail && lk.count == 0,
+          "rank 0 skips the account block entirely");
+
+    CHECK(mmo_game_read_gm_lookup(gm_lookup, sizeof gm_lookup - 1, &lk) == -1,
+          "a 0xA1 cut short is refused");
+
+    static const u8 panel_note[] = {
+        0x01, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x61, 0x00, 0x61,
+        0x00, 0x00, 0x00, 0x62, 0x00, 0x62, 0x00, 0x00, 0x00, 0x4d, 0x00, 0x00,
+        0x00,
+    };
+
+    static const u8 panel_target[] = {
+        0x02, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+
+    static const u8 panel_titled[] = {
+        0x65, 0x6c, 0x00, 0x65, 0x00, 0x61, 0x00, 0x64, 0x00, 0x00, 0x00, 0x09,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x61, 0x00, 0x61, 0x00, 0x00,
+        0x00, 0x62, 0x00, 0x62, 0x00, 0x00, 0x00, 0x4d, 0x00, 0x00, 0x00,
+    };
+
+    static const u8 panel_summary[] = {
+        0x29, 0x0b, 0x00, 0x0c, 0x00, 0x0d, 0x00, 0x04, 0x00, 0x37, 0x00, 0x00,
+        0x00, 0x06, 0x07, 0x08,
+    };
+
+    static const u8 panel_detail[] = {
+        0x28, 0x03, 0x0b, 0x00, 0x0c, 0x00, 0x0d, 0x00, 0x04, 0x00, 0x37, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x06, 0x07, 0x08, 0x02, 0x14, 0x15, 0x16, 0x17,
+    };
+
+    static const u8 panel_menu[] = {
+        0x66, 0x01, 0x41, 0x00, 0x63, 0x00, 0x74, 0x00, 0x69, 0x00, 0x6f, 0x00,
+        0x6e, 0x00, 0x73, 0x00, 0x00, 0x00, 0x02, 0x4b, 0x00, 0x69, 0x00, 0x63,
+        0x00, 0x6b, 0x00, 0x00, 0x00, 0x00, 0x4d, 0x00, 0x75, 0x00, 0x74, 0x00,
+        0x65, 0x00, 0x00, 0x00, 0x01,
+    };
+
+    static const u8 panel_empty[] = {
+        0x1f,
+    };
+
+    static const u8 panel_unnamed[] = {
+        0x07,
+    };
+
+    static const u8 entry_row[] = {
+        0x00, 0x53, 0x00, 0x74, 0x00, 0x61, 0x00, 0x74, 0x00, 0x75, 0x00, 0x73,
+        0x00, 0x00, 0x00, 0x6f, 0x00, 0x6e, 0x00, 0x6c, 0x00, 0x69, 0x00, 0x6e,
+        0x00, 0x65, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    };
+
+    static const u8 entry_clear[] = {
+        0x01,
+    };
+
+    CHECK(mmo_game_read_gm_panel(panel_note, sizeof panel_note, &panel) == 0
+              && panel.known && (u8)panel.variant == 1
+              && panel.entity_id == 9 && panel.value == 77
+              && strcmp(panel.text_b, "aa") == 0
+              && strcmp(panel.text_c, "bb") == 0,
+          "0xA2 case 1 is an id, two strings and an int");
+    CHECK(mmo_game_read_gm_panel(panel_target, sizeof panel_target,
+                                 &panel) == 0
+              && panel.known && panel.entity_id == 12,
+          "0xA2 case 2 is one id");
+    CHECK(mmo_game_read_gm_panel(panel_titled, sizeof panel_titled,
+                                 &panel) == 0
+              && panel.known && strcmp(panel.text_a, "lead") == 0
+              && panel.entity_id == 9 && panel.value == 77
+              && strcmp(panel.text_c, "bb") == 0,
+          "0xA2 case 101 falls through into case 1 after its own string");
+    CHECK(mmo_game_read_gm_panel(panel_summary, sizeof panel_summary,
+                                 &panel) == 0
+              && panel.known && panel.s16_a == 11 && panel.s16_c == 13
+              && panel.s8_b == 4 && panel.s32_a == 55
+              && panel.s8_c == 6 && panel.s8_e == 8
+              && panel.pair_count == 0,
+          "0xA2 case 41 has no lead byte, no booleans and no pair list");
+    CHECK(mmo_game_read_gm_panel(panel_detail, sizeof panel_detail,
+                                 &panel) == 0
+              && panel.known && panel.s8_a == 3 && panel.s16_a == 11
+              && panel.s32_a == 55 && panel.flag_a && !panel.flag_b
+              && panel.s8_e == 8 && panel.pair_count == 2
+              && panel.pair_a[1] == 22 && panel.pair_b[1] == 23,
+          "0xA2 case 40 adds the lead byte, two booleans and the pairs");
+    CHECK(mmo_game_read_gm_panel(panel_menu, sizeof panel_menu, &panel) == 0
+              && panel.known && panel.row_count == 1
+              && strcmp(panel.row[0].label, "Actions") == 0
+              && panel.row[0].option_count == 2
+              && strcmp(panel.row[0].option[0], "Kick") == 0
+              && panel.row[0].option_kind[1] == 1,
+          "0xA2 case 102 is rows of a label and its own options");
+    CHECK(mmo_game_read_gm_panel(panel_empty, sizeof panel_empty, &panel) == 0
+              && !panel.known && (u8)panel.variant == 31,
+          "0xA2 case 31 is named by the enum and still carries no body");
+    CHECK(mmo_game_read_gm_panel(panel_unnamed, sizeof panel_unnamed,
+                                 &panel) == 0
+              && !panel.known && (u8)panel.variant == 7,
+          "a byte the enum does not name falls back to no body at all");
+
+    static const u8 panel_trailing[] = { 0x1f, 0x00 };
+    CHECK(mmo_game_read_gm_panel(panel_trailing, sizeof panel_trailing,
+                                 &panel) == -1,
+          "a body under a no-body case is refused, not skipped");
+
+    CHECK(mmo_game_read_gm_panel_entry(entry_row, sizeof entry_row,
+                                       &entry) == 0
+              && entry.clear == 0 && entry.count == 1
+              && strcmp(entry.label, "Status") == 0
+              && strcmp(entry.value, "online") == 0,
+          "0xF7 with a 0 first byte is a label, a value and a count");
+    CHECK(mmo_game_read_gm_panel_entry(entry_clear, sizeof entry_clear,
+                                       &entry) == 0
+              && entry.clear == 1 && entry.label[0] == '\0',
+          "0xF7 with any other first byte is the clear and stops there");
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_admin_note_add(&w, 0x0102030405060708LL, "hi");
+    CHECK(w.len == 15 && w.data[0] == 1
+              && w.data[1] == 0x08 && w.data[8] == 0x01
+              && w.data[9] == 'h' && w.data[10] == 0
+              && w.data[11] == 'i' && w.data[12] == 0
+              && w.data[13] == 0 && w.data[14] == 0,
+          "c2s 0xA2 add is the action byte, the id and a utf16 note");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_admin_note_delete(&w, 1, 2);
+    CHECK(w.len == 17 && w.data[0] == 2 && w.data[1] == 1 && w.data[9] == 2,
+          "c2s 0xA2 delete is the action byte and two ids");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_moderation_confirm(&w, 3);
+    CHECK(w.len == 8 && w.data[0] == 3,
+          "c2s 0xA9 is one id and nothing else");
+    mmo_wbuf_free(&w);
+}
+
+/* provenance: spec | test_compete_decode — the rental offer, the tournament
+ * page, the entry count, the bracket and the score board walked from 31914's
+ * f/zS.qP1, f/Oa1.qP1, f/sp1.qP1, f/jo1.qP1 and f/ZT1.qP1 */
+static void test_compete_decode(void)
+{
+    printf("competitive decode (s2c 0x71/0x75/0x78/0x7B/0xA4):\n");
+    mmo_rentals rent;
+    mmo_tourney_page page;
+    mmo_tourney_count count;
+    mmo_matchups bracket;
+    mmo_score_board board;
+
+    static const u8 rentals_preview[] = {
+        0x02, 0x00, 0x00, 0x00,
+        0x02,
+        0x19, 0x00, 0x32, 0x00,
+        0x06, 0x00, 0x32, 0x00,
+    };
+    CHECK(mmo_game_read_rentals(rentals_preview, sizeof rentals_preview,
+                                &rent) == 0
+              && rent.mode == 2 && rent.preview_count == 2
+              && rent.monster_count == 0
+              && rent.preview[0].species == 25 && rent.preview[0].level == 50
+              && rent.preview[1].species == 6,
+          "0x71 mode 2 is four bytes then a U8-prefixed list of two shorts");
+
+    /* Only modes 0 and 2 carry a list; the client reads nothing else at all,
+     * so a mode 1 body is the four bytes and stops there. */
+    static const u8 rentals_other[] = { 0x01, 0x07, 0x08, 0x09 };
+    CHECK(mmo_game_read_rentals(rentals_other, sizeof rentals_other,
+                                &rent) == 0
+              && rent.mode == 1 && rent.param[0] == 7 && rent.param[2] == 9
+              && rent.preview_count == 0 && rent.monster_count == 0,
+          "0x71 in any other mode carries no list");
+
+    static const u8 rentals_short[] = { 0x02, 0x00, 0x00, 0x00, 0x01 };
+    CHECK(mmo_game_read_rentals(rentals_short, sizeof rentals_short,
+                                &rent) == -1,
+          "a 0x71 whose list runs off the end is refused");
+
+    static const u8 tourney_page[] = {
+        0x00,                                            /* tab */
+        0x00,                                            /* second list */
+        0x01, 0x00,                                      /* page */
+        0x01, 0x00, 0x00, 0x00,                          /* total */
+        0x01,                                            /* rows */
+        0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  /* id */
+        0x02,                                            /* kind */
+        0x03,                                            /* type */
+        0x43, 0x00, 0x75, 0x00, 0x70, 0x00, 0x00, 0x00,  /* "Cup" */
+        0x08, 0x00,                                      /* capacity */
+        0x00, 0x00,                                      /* format */
+        0x00,                                            /* dropped */
+        0x40, 0xe2, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,  /* start time */
+        0x01,                                            /* mode */
+        0x05, 0x00, 0x00, 0x00,
+        0x0f,
+        0x01, 0x00,                                      /* the two flags */
+        0x00,                                            /* dropped */
+    };
+    CHECK(mmo_game_read_tourney_page(tourney_page, sizeof tourney_page,
+                                     &page) == 0
+              && page.count == 1 && page.page == 1 && page.total == 1
+              && page.entry[0].id == 7 && page.entry[0].kind == 2
+              && page.entry[0].type == 3
+              && strcmp(page.entry[0].name, "Cup") == 0
+              && page.entry[0].capacity == 8
+              && page.entry[0].start_time == 123456
+              && page.entry[0].mode == 1 && page.entry[0].s32_a == 5
+              && page.entry[0].u8_a == 15
+              && page.entry[0].flag_a == 1 && page.entry[0].flag_b == 0,
+          "0x75 is a tab, a page and a total, then whole tournaments");
+
+    /* Two bytes of the record are read and dropped: the one after the format
+     * short and the one after the two booleans. Losing either shifts every
+     * field after it, so the row above is also what pins them. */
+    CHECK(mmo_game_read_tourney_page(tourney_page, sizeof tourney_page - 1,
+                                     &page) == -1,
+          "a 0x75 one byte short of the record's tail is refused");
+
+    static const u8 entry_count[] = {
+        0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, 0x00,
+        0xff, 0xff,
+    };
+    CHECK(mmo_game_read_tourney_count(entry_count, sizeof entry_count,
+                                      &count) == 0
+              && count.tourney_id == 7 && count.entered == 4
+              && count.checked_in == -1,
+          "0x78 is the tournament id then two signed shorts");
+
+    static const u8 matchups[] = {
+        0x02, 0x00,
+        0xff, 0xff, 0x00,
+        0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x01,
+        0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+    };
+    CHECK(mmo_game_read_matchups(matchups, sizeof matchups, &bracket) == 0
+              && bracket.count == 2
+              && bracket.entry[0].winner == -1 && bracket.entry[0].type == 0
+              && bracket.entry[0].has_entrants == 0
+              && bracket.entry[0].id == 100
+              && bracket.entry[1].has_entrants == 1
+              && bracket.entry[1].entrant[0] == 0
+              && bracket.entry[1].entrant[1] == 1,
+          "0x7B takes the two entrant refs only when the type byte is set");
+
+    static const u8 score_board[] = {
+        0x00,                                            /* category */
+        0x00, 0x00, 0x00, 0x00,                          /* dropped */
+        0x01, 0x00, 0x00, 0x00,                          /* rows */
+        0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  /* id */
+        0x01, 0x00, 0x00, 0x00,                          /* rank */
+        0xd2, 0x04, 0x00, 0x00,                          /* score */
+        0x01,                                            /* monsters */
+        0x50, 0x00, 0x69, 0x00, 0x00, 0x00,              /* "Pi" */
+        0x01,
+        0x19, 0x00, 0x00, 0x00,
+        0x02,
+        0x1b,                                            /* packed 3,2,1,0 */
+        0x01, 0x00,
+        0xff, 0xff,
+        0x02, 0x04,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_score_board(score_board, sizeof score_board,
+                                    &board) == 0
+              && board.category == 0 && board.count == 1
+              && board.row[0].entity_id == 11 && board.row[0].rank == 1
+              && board.row[0].score == 1234
+              && board.row[0].monster_count == 1
+              && strcmp(board.row[0].monster[0].name, "Pi") == 0
+              && board.row[0].monster[0].s32_a == 25,
+          "0xA4 is a category and a count, then rows of monsters");
+
+    /* Each short is a ten-bit value under a six-bit second field, and the
+     * client's own absent is 1023 and 63 rather than zero. */
+    CHECK(board.row[0].monster[0].value[0] == 1
+              && board.row[0].monster[0].extra[0] == 0
+              && board.row[0].monster[0].value[1] == -1
+              && board.row[0].monster[0].extra[1] == -1
+              && board.row[0].monster[0].value[2] == 2
+              && board.row[0].monster[0].extra[2] == 1,
+          "a slot of 1023 over 63 is absent, not a value");
+
+    /* The two-bit-per-slot byte is read low slot first. */
+    CHECK(board.row[0].monster[0].packed[0] == 3
+              && board.row[0].monster[0].packed[1] == 2
+              && board.row[0].monster[0].packed[2] == 1
+              && board.row[0].monster[0].packed[3] == 0,
+          "the packed byte is two bits a slot from the bottom up");
+}
+
 /* provenance: spec | test_sync_decode — digest / transfer / stream / image
  * walked from 31914's f/pg.qP1, f/el1.qP1, f/gX0.qP1, f/vG.qP1,
  * f/cM1.qP1 and f/nU0.qP1; the open is XOR then gzip, pinned to a
@@ -2952,6 +3330,8 @@ int game_tests_run(void)
     test_objective_decode();
     test_ui_decode();
     test_sync_decode();
+    test_compete_decode();
+    test_gm_decode();
     test_friend_decode();
     test_guild_decode();
     test_mail_decode();

@@ -1,0 +1,42 @@
+# port.recipe -- what this package takes out of a cartridge, and where it lands.
+#
+# Every line names one piece of content in another Nintendo DS game
+# and the Sinnoh slot it is served at. `tools/modport.sh` reads this file, checks
+# the ROM it was handed is the game each line asks for, and hands each line to
+# the engine's own porter. Nothing here is bytes: the bytes come from the
+# player's own image, land in narc/ beside this file, and are not committed.
+#
+#   <game code>  <kind>  <source name>  <destination name>
+#
+# `<game code>` is the four-character id printed in the cartridge header, which
+# `modport.py --identify` reads back out of an image. A line whose code is not
+# the code of the ROM in hand is refused rather than ported from whatever was
+# passed, so a Diamond image cannot quietly answer a HeartGold line.
+#
+# `pokemon` is the only kind, and it is the only kind there is going to be. It
+# copies one species' six sprite members -- four character sheets, front and
+# back for each of the two genders, and two palettes, normal and shiny -- onto
+# the destination species' six. `map` and `text` are refused by name, here and
+# by the porter, and that refusal is a decision rather than a gap: measured
+# across three cartridges in MAPFORMATS.md, a foreign region's per-tile meanings
+# and script opcodes are numbered by the game they came from and no source we
+# can read names one of them. Sprites are taken because they have an oracle --
+# the engine's own loader reads the ported member back.
+#
+# Which cartridges can answer a line is settled the same way. HeartGold can: a
+# species is six members there, in the NCGR this engine's loader reads, and the
+# ported member is read back through the game to prove it. Black cannot -- a
+# species is not six members and the sheets are compressed -- and the driver
+# turns that image away by name before it reads this file's first line. Diamond
+# extracts and does not draw, and is refused on the porter's own warning. A
+# decompilation checkout is never a source at all: the ones in this repository
+# feed the server's tables, and content crosses from an image the player owns.
+#
+# The three lines below are the Johto starters wearing the Sinnoh starters'
+# numbers, matched by type. They are a demonstration of the door and not the
+# world: this package is never in a default load order, and a session that does
+# not name it in PC_MODS sees the cartridge's own art.
+
+IPKE  pokemon  chikorita  turtwig
+IPKE  pokemon  cyndaquil  chimchar
+IPKE  pokemon  totodile   piplup

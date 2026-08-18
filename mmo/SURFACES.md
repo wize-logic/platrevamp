@@ -123,6 +123,33 @@ enum. It is a generic entity-or-slot request keyed by that enum.
 the PC frame, the mail window and the broker — three screens that share a
 monster picker, not a storage box.
 
+**s2c 75, 78 and 7B are the tournament window, not matchmaking.**
+`MatchmakingSideTeamPacket` and `MatchmakingMemberProgressPacket` are
+byte-correct, and neither is about a side or a member: `Oa1` reads a page of
+whole `JT1` tournaments — id, name, capacity, format, start time — and `sp1`
+reads one tournament id and how many have entered it. `jo1` at 7B is that
+tournament's bracket, and it reads nothing at all when the session holds no
+open tournament, so the body goes unread rather than refused. Only s2c 71
+(`zS`, the rental offer) is a queue packet. On the c2s side 7B is built by the
+event tracker and C1 by the tournament screen, neither of which is the
+matchmaking window either.
+
+**s2c A1 and A2 are three bytes and a whole switch short.** `f/sy0.qP1` walks
+its character rows as an id, an int and **two** strings; `GmCharacterListing`
+reads one. Its session record (`f/tK0.kq`) has one more byte between the
+post-constructor byte run and the first short pair, and one more short before
+the status byte, than `GmCharacterSession` did — three bytes, and everything
+after them landed in the wrong field. And `GmPanelVariantPacket` read the
+discriminator byte and stopped: `f/G7.qP1` matches that byte against the `f/oO`
+enum and dispatches into six distinct bodies, the largest of which is a menu of
+labelled rows. The same enum is the action byte of c2s A2 (`f/QP.d02`), whose
+two cases the server already had right. All three are corrected here.
+
+**c2s 4C's action byte is 0, 1, 2 and not 1, 2, else.** `f/sz0.d02` writes the
+`pm1` byte and then the tail that byte's own case takes — 0 an int, 1 a long
+and a short, 2 nothing at all. Reading 1 as the tier and 2 as the target puts
+every tail one case out.
+
 **Two c2s opcodes are dead in 31914.** 3E and 7A have a class in the dispatch
 table and no construction site anywhere, including the undecompiled bytecode. 7A
 is the server's `PcBoxRenamePacket`: a packet the retail client cannot send.

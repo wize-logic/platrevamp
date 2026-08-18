@@ -24,6 +24,9 @@
 #      the lower screen is the device, not the unavailable ball.
 #      PLATREVAMP_MAIL arms the engine mail viewer on that same boot.
 #      PLATREVAMP_UNION arms the communication club's join list.
+#   4b. PLATREVAMP_WIDGET arms the kit that draws a described screen: a
+#      grid, a list that scrolls past its first screenful, a pick and a
+#      cancel that both leave the heap alone.
 #   5. PLATREVAMP_FAKE_CHARS: the title leaves for the lobby, the
 #      character list is empty (so NEW CHARACTER), and the naming
 #      screen is not launched.
@@ -160,6 +163,51 @@ if grep -q 'union room armed' "$tmp/world.log"; then
 else
     bad "BOOT_WORLD arms the union room join list"
     grep -E 'union' "$tmp/world.log" || true
+fi
+
+rc=$(boot "$tmp/widget.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+        PLATREVAMP_WIDGET=list)
+if [ "$rc" -ne 0 ]; then
+    bad "an armed widget boot returns (exit $rc)"
+    sed -n '$p' "$tmp/widget.log"
+elif grep -q 'widget kit armed' "$tmp/widget.log" \
+        && grep -q 'platrevamp: widget options from 0x5b' "$tmp/widget.log"; then
+    ok "PLATREVAMP_WIDGET draws a described screen through the engine's own widgets"
+else
+    bad "PLATREVAMP_WIDGET draws a described screen through the engine's own widgets"
+    grep -E 'widget' "$tmp/widget.log" || true
+fi
+
+# More rows than a fixed grid holds is the list, and it is the engine's
+# scroll model doing the scrolling: the cursor reaches a row the first
+# screenful did not show. A close that segfaults is a teardown that freed
+# a window it did not allocate, so the exit status is half the check.
+printf '%s\n' '150 keys DOWN' '154 keys none' '162 keys DOWN' '166 keys none' \
+    '174 keys A' '178 keys none' > "$tmp/pick.in"
+rc=$(boot "$tmp/pick.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+        PLATREVAMP_WIDGET=list PC_INPUT="$tmp/pick.in")
+if [ "$rc" -ne 0 ]; then
+    bad "a pick on the scrolling list returns cleanly (exit $rc)"
+    sed -n '$p' "$tmp/pick.log"
+elif grep -q 'platrevamp: widget options from 0x5b, 1 part(s), list' "$tmp/pick.log" \
+        && grep -q 'platrevamp: widget options pick 2 ' "$tmp/pick.log"; then
+    ok "a pick on the scrolling list returns cleanly"
+else
+    bad "a pick on the scrolling list returns cleanly"
+    grep -E 'widget' "$tmp/pick.log" || true
+fi
+
+printf '%s\n' '160 keys B' '164 keys none' > "$tmp/cancel.in"
+rc=$(boot "$tmp/cancel.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+        PLATREVAMP_WIDGET=1 PC_INPUT="$tmp/cancel.in")
+if [ "$rc" -ne 0 ]; then
+    bad "B closes the grid without taking the heap with it (exit $rc)"
+    sed -n '$p' "$tmp/cancel.log"
+elif grep -q 'platrevamp: widget options cancelled' "$tmp/cancel.log"; then
+    ok "B closes the grid without taking the heap with it"
+else
+    bad "B closes the grid without taking the heap with it"
+    grep -E 'widget' "$tmp/cancel.log" || true
 fi
 
 rc=$(boot "$tmp/chars.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_FAKE_CHARS=1)

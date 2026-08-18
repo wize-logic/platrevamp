@@ -182,6 +182,10 @@ struct platrevamp_client {
     platrevamp_sync sync;
     u8 *sync_xfer;
     size_t sync_xfer_cap;
+    /* The last rental offer, tournament page, bracket and board
+     * (see platrevamp_compete). */
+    platrevamp_compete compete;
+    platrevamp_gm gm;
     mmo_monster *ct_scratch;
     /* Where the session stands between the overworld and a battle. The server
      * drives every transition (see apply_self_presence); the client only owes it
@@ -1430,6 +1434,152 @@ static void sync_fill_event(const platrevamp_sync *s, platrevamp_event *e)
     e->sync.plain_len = s->transfer_open_ok ? s->transfer_plain_len : 0;
 }
 
+static void compete_fill_event(const platrevamp_compete *cp, platrevamp_event *e)
+{
+    if (!cp || !e)
+        return;
+    e->compete.opcode = cp->last_op;
+    e->compete.rentals = cp->rentals.monster_count
+                             ? cp->rentals.monster_count
+                             : cp->rentals.preview_count;
+    e->compete.tourneys = cp->page.count;
+    e->compete.matchups = cp->matchups.count;
+    e->compete.board_rows = cp->board.count;
+    e->compete.entered = cp->count.entered;
+}
+
+/* Seat one of the five competitive s2c packets. A body the reader refuses
+ * is counted and the store is left as it was: these five carry no state the
+ * rest of the session depends on, so a bad one is a lost page rather than a
+ * reason to drop the link. */
+static int seat_compete(platrevamp_client *c, u8 opcode, size_t n)
+{
+    platrevamp_compete *cp = &c->compete;
+
+    switch (opcode) {
+    case MMO_GAME_OP_RENTAL_SET: {
+        mmo_rentals set;
+
+        if (mmo_game_read_rentals(c->gbuf, n, &set) != 0)
+            break;
+        cp->rentals = set;
+        cp->rentals_valid = 1;
+        cp->valid = 1;
+        cp->last_op = opcode;
+        return 1;
+    }
+    case MMO_GAME_OP_TOURNEY_PAGE: {
+        mmo_tourney_page page;
+
+        if (mmo_game_read_tourney_page(c->gbuf, n, &page) != 0)
+            break;
+        cp->page = page;
+        cp->page_valid = 1;
+        cp->valid = 1;
+        cp->last_op = opcode;
+        return 1;
+    }
+    case MMO_GAME_OP_TOURNEY_COUNT: {
+        mmo_tourney_count tc;
+
+        if (mmo_game_read_tourney_count(c->gbuf, n, &tc) != 0)
+            break;
+        cp->count = tc;
+        cp->count_valid = 1;
+        cp->valid = 1;
+        cp->last_op = opcode;
+        return 1;
+    }
+    case MMO_GAME_OP_TOURNEY_MATCHUPS: {
+        mmo_matchups m;
+
+        if (mmo_game_read_matchups(c->gbuf, n, &m) != 0)
+            break;
+        cp->matchups = m;
+        cp->matchups_valid = 1;
+        cp->valid = 1;
+        cp->last_op = opcode;
+        return 1;
+    }
+    case MMO_GAME_OP_SCORE_BOARD: {
+        mmo_score_board b;
+
+        if (mmo_game_read_score_board(c->gbuf, n, &b) != 0)
+            break;
+        cp->board = b;
+        cp->board_valid = 1;
+        cp->valid = 1;
+        cp->last_op = opcode;
+        return 1;
+    }
+    default:
+        return 0;
+    }
+    cp->malformed++;
+    cp->valid = 1;
+    return 0;
+}
+
+static void gm_fill_event(const platrevamp_gm *g, platrevamp_event *e)
+{
+    if (!g || !e)
+        return;
+    e->gm.opcode = g->last_op;
+    e->gm.found = g->lookup.found;
+    e->gm.variant = (int)(u8)g->panel.variant;
+    e->gm.rows = g->panel.row_count;
+    e->gm.cleared = g->entry.clear != 0;
+}
+
+/* Seat one of the three staff s2c. None of them is addressed to an ordinary
+ * player and none carries state the session depends on, so a body the reader
+ * refuses is counted and the store is left as it was. */
+static int seat_gm(platrevamp_client *c, u8 opcode, size_t n)
+{
+    platrevamp_gm *g = &c->gm;
+
+    switch (opcode) {
+    case MMO_GAME_OP_GM_LOOKUP: {
+        mmo_gm_lookup lk;
+
+        if (mmo_game_read_gm_lookup(c->gbuf, n, &lk) != 0)
+            break;
+        g->lookup = lk;
+        g->lookup_valid = 1;
+        g->valid = 1;
+        g->last_op = opcode;
+        return 1;
+    }
+    case MMO_GAME_OP_GM_PANEL: {
+        mmo_gm_panel panel;
+
+        if (mmo_game_read_gm_panel(c->gbuf, n, &panel) != 0)
+            break;
+        g->panel = panel;
+        g->panel_valid = 1;
+        g->valid = 1;
+        g->last_op = opcode;
+        return 1;
+    }
+    case MMO_GAME_OP_GM_PANEL_ENTRY: {
+        mmo_gm_panel_entry entry;
+
+        if (mmo_game_read_gm_panel_entry(c->gbuf, n, &entry) != 0)
+            break;
+        g->entry = entry;
+        g->entry_valid = 1;
+        g->valid = 1;
+        g->last_op = opcode;
+        return 1;
+    }
+    default:
+        return 0;
+    }
+    g->malformed++;
+    g->valid = 1;
+    return 0;
+}
+
 static void sync_free_xfer(platrevamp_client *c)
 {
     free(c->sync_xfer);
@@ -2586,6 +2736,18 @@ static void seat_world_state(platrevamp_client *c, u8 opcode, size_t n)
     case MMO_GAME_OP_STREAM_CHUNK:
     case MMO_GAME_OP_IMAGE_CHUNK:
         seat_sync(c, opcode, n);
+        break;
+    case MMO_GAME_OP_RENTAL_SET:
+    case MMO_GAME_OP_TOURNEY_PAGE:
+    case MMO_GAME_OP_TOURNEY_COUNT:
+    case MMO_GAME_OP_TOURNEY_MATCHUPS:
+    case MMO_GAME_OP_SCORE_BOARD:
+        seat_compete(c, opcode, n);
+        break;
+    case MMO_GAME_OP_GM_LOOKUP:
+    case MMO_GAME_OP_GM_PANEL:
+    case MMO_GAME_OP_GM_PANEL_ENTRY:
+        seat_gm(c, opcode, n);
         break;
     case MMO_GAME_OP_FRIEND_LIST:
         seat_friend_list(c, n, NULL);
@@ -4015,6 +4177,28 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         }
         return;
     }
+    if (opcode == MMO_GAME_OP_RENTAL_SET
+        || opcode == MMO_GAME_OP_TOURNEY_PAGE
+        || opcode == MMO_GAME_OP_TOURNEY_COUNT
+        || opcode == MMO_GAME_OP_TOURNEY_MATCHUPS
+        || opcode == MMO_GAME_OP_SCORE_BOARD) {
+        if (seat_compete(c, opcode, n)) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_COMPETE);
+            if (e)
+                compete_fill_event(&c->compete, e);
+        }
+        return;
+    }
+    if (opcode == MMO_GAME_OP_GM_LOOKUP
+        || opcode == MMO_GAME_OP_GM_PANEL
+        || opcode == MMO_GAME_OP_GM_PANEL_ENTRY) {
+        if (seat_gm(c, opcode, n)) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_GM);
+            if (e)
+                gm_fill_event(&c->gm, e);
+        }
+        return;
+    }
 
     if (opcode == MMO_GAME_OP_LINK_LEADER) {
         if (seat_link_leader(c, n)) {
@@ -4386,6 +4570,7 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
      * previous session's bytes as this one's. */
     sync_free_xfer(c);
     memset(&c->sync, 0, sizeof c->sync);
+    memset(&c->compete, 0, sizeof c->compete);
     memset(&c->move_learn, 0, sizeof c->move_learn);
     c->have_move_learn = 0;
     memset(&c->evolution, 0, sizeof c->evolution);
@@ -5046,6 +5231,227 @@ const platrevamp_ui *platrevamp_client_ui(const platrevamp_client *c)
 const platrevamp_sync *platrevamp_client_sync(const platrevamp_client *c)
 {
     return c ? &c->sync : NULL;
+}
+
+const platrevamp_compete *platrevamp_client_compete(const platrevamp_client *c)
+{
+    return c ? &c->compete : NULL;
+}
+
+const platrevamp_gm *platrevamp_client_gm(const platrevamp_client *c)
+{
+    return c ? &c->gm : NULL;
+}
+
+/* The two staff c2s. Neither is answered by this server; they are sent so
+ * that the layouts are exercised end to end rather than only decoded. */
+static int gm_send(platrevamp_client *c, u8 opcode, mmo_wbuf *body,
+                   const char *frame_err, const char *send_err)
+{
+    int rc;
+
+    rc = body->err ? (fail(c, frame_err), -1)
+                   : send_game_packet(c, opcode, body->data, body->len,
+                                      send_err);
+    mmo_wbuf_free(body);
+    return rc;
+}
+
+int platrevamp_client_admin_note_add(platrevamp_client *c, s64 target,
+                                  const char *text)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_admin_note_add(&body, target, text);
+    return gm_send(c, MMO_GAME_OP_ADMIN_NOTE, &body,
+                   "note: could not frame the add",
+                   "note: could not send the add");
+}
+
+int platrevamp_client_admin_note_delete(platrevamp_client *c, s64 target,
+                                     s64 note_id)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_admin_note_delete(&body, target, note_id);
+    return gm_send(c, MMO_GAME_OP_ADMIN_NOTE, &body,
+                   "note: could not frame the delete",
+                   "note: could not send the delete");
+}
+
+int platrevamp_client_moderation_confirm(platrevamp_client *c, s64 target)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_moderation_confirm(&body, target);
+    return gm_send(c, MMO_GAME_OP_MOD_CONFIRM, &body,
+                   "moderation: could not frame the confirm",
+                   "moderation: could not send the confirm");
+}
+
+/* The five empty-bodied requests of the group. Each is its opcode and
+ * nothing else, so one helper writes all five. */
+static int compete_send_empty(platrevamp_client *c, u8 opcode, const char *what)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    return send_game_packet(c, opcode, NULL, 0, what);
+}
+
+int platrevamp_client_queue_join(platrevamp_client *c)
+{
+    return compete_send_empty(c, MMO_GAME_OP_QUEUE_JOIN,
+                              "queue: could not send join");
+}
+
+int platrevamp_client_queue_leave(platrevamp_client *c)
+{
+    return compete_send_empty(c, MMO_GAME_OP_QUEUE_LEAVE,
+                              "queue: could not send leave");
+}
+
+int platrevamp_client_queue_cancel(platrevamp_client *c)
+{
+    return compete_send_empty(c, MMO_GAME_OP_QUEUE_CANCEL,
+                              "queue: could not send cancel");
+}
+
+int platrevamp_client_tourney_teleport(platrevamp_client *c)
+{
+    return compete_send_empty(c, MMO_GAME_OP_TOURNEY_TELEPORT,
+                              "tourney: could not accept the teleport");
+}
+
+int platrevamp_client_coop_board(platrevamp_client *c)
+{
+    return compete_send_empty(c, MMO_GAME_OP_COOP_SCORE_REQ,
+                              "board: could not ask for the co-op board");
+}
+
+static int compete_send(platrevamp_client *c, u8 opcode, mmo_wbuf *body,
+                        const char *frame_err, const char *send_err)
+{
+    int rc;
+
+    rc = body->err ? (fail(c, frame_err), -1)
+                   : send_game_packet(c, opcode, body->data, body->len,
+                                      send_err);
+    mmo_wbuf_free(body);
+    return rc;
+}
+
+int platrevamp_client_queue_tier(platrevamp_client *c, s32 tier_id)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_queue_action_tier(&body, tier_id);
+    return compete_send(c, MMO_GAME_OP_QUEUE_ACTION, &body,
+                        "queue: could not frame the tier action",
+                        "queue: could not send the tier action");
+}
+
+int platrevamp_client_queue_target(platrevamp_client *c, s64 target, s16 slot)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_queue_action_target(&body, target, slot);
+    return compete_send(c, MMO_GAME_OP_QUEUE_ACTION, &body,
+                        "queue: could not frame the target action",
+                        "queue: could not send the target action");
+}
+
+int platrevamp_client_queue_teleport(platrevamp_client *c)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_queue_action_teleport(&body);
+    return compete_send(c, MMO_GAME_OP_QUEUE_ACTION, &body,
+                        "queue: could not frame the teleport action",
+                        "queue: could not send the teleport action");
+}
+
+int platrevamp_client_queue_langs(platrevamp_client *c, const s8 *langs, int count)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME || (count > 0 && !langs))
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_queue_langs(&body, langs, count);
+    return compete_send(c, MMO_GAME_OP_QUEUE_LANGS, &body,
+                        "queue: could not frame the language list",
+                        "queue: could not send the language list");
+}
+
+int platrevamp_client_tier_select(platrevamp_client *c, s8 slot, s8 tier)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_tier_select(&body, slot, tier);
+    return compete_send(c, MMO_GAME_OP_TIER_SELECT, &body,
+                        "tier: could not frame the selection",
+                        "tier: could not send the selection");
+}
+
+int platrevamp_client_tourney_register(platrevamp_client *c, int register_)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_tourney_register(&body, register_);
+    return compete_send(c, MMO_GAME_OP_TOURNEY_REGISTER, &body,
+                        "tourney: could not frame the registration",
+                        "tourney: could not send the registration");
+}
+
+int platrevamp_client_tourney_view(platrevamp_client *c, s8 tourney_id, int active,
+                                s16 tab)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_tourney_view(&body, tourney_id, active, tab);
+    return compete_send(c, MMO_GAME_OP_TOURNEY_VIEW, &body,
+                        "tourney: could not frame the view request",
+                        "tourney: could not send the view request");
+}
+
+int platrevamp_client_score_board(platrevamp_client *c, s8 category)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_score_board_req(&body, category);
+    return compete_send(c, MMO_GAME_OP_SCORE_BOARD_REQ, &body,
+                        "board: could not frame the request",
+                        "board: could not send the request");
 }
 
 const platrevamp_link *platrevamp_client_link(const platrevamp_client *c)

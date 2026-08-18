@@ -123,6 +123,16 @@ static int usage(const char *argv0)
         "                    join as a developer, report whether join pushed\n"
         "                    a digest or a transfer, ask for a known blob\n"
         "                    (/sync), and report the store after reassembly\n"
+        "  compete --host H --port P --gameport G --user U --pass W [--send]\n"
+        "                    join as a developer, ask for a rental offer, a\n"
+        "                    tournament page, a bracket and a score board\n"
+        "                    (/compete), and report the store they filled;\n"
+        "                    with --send, first send every request of the group\n"
+        "  gm    --host H --port P --gameport G --user U --pass W [--send]\n"
+        "                    join as a developer, ask for a staff lookup, a\n"
+        "                    panel body and a panel row (/gm), and report the\n"
+        "                    store they filled; with --send, first send the\n"
+        "                    two staff requests of the group\n"
         "  friends --host H --port P --gameport G --user U --pass W \\\n"
         "          [--add NAME | --remove NAME]\n"
         "                    join and report the server-owned friends list;\n"
@@ -520,6 +530,86 @@ static void print_sync(const platrevamp_sync *s)
         printf("  image ctrl %d type %d len %d%s\n",
                (int)s->image_ctrl, (int)s->image_type, s->image_len,
                s->image_last ? " last" : "");
+}
+
+static void print_compete(const platrevamp_compete *cp)
+{
+    int i, j;
+
+    if (!cp || !cp->valid) {
+        printf("compete: nothing received\n");
+        return;
+    }
+    printf("compete: last 0x%02x rentals %s tourneys %s count %s bracket %s "
+           "board %s\n",
+           cp->last_op,
+           cp->rentals_valid ? "yes" : "no",
+           cp->page_valid ? "yes" : "no",
+           cp->count_valid ? "yes" : "no",
+           cp->matchups_valid ? "yes" : "no",
+           cp->board_valid ? "yes" : "no");
+    if (cp->malformed)
+        printf("  [a packet failed to decode]\n");
+    if (cp->rentals_valid) {
+        printf("  rentals mode %d params %d %d %d\n", (int)cp->rentals.mode,
+               (int)cp->rentals.param[0], (int)cp->rentals.param[1],
+               (int)cp->rentals.param[2]);
+        for (i = 0; i < cp->rentals.preview_count; i++)
+            printf("    preview species %d level %d\n",
+                   (int)cp->rentals.preview[i].species,
+                   (int)cp->rentals.preview[i].level);
+        for (i = 0; i < cp->rentals.monster_count; i++)
+            printf("    monster dex %u level %d \"%s\"\n",
+                   (unsigned)cp->rentals.monster[i].dex_id,
+                   cp->rentals.monster[i].level,
+                   cp->rentals.monster[i].nickname);
+    }
+    if (cp->page_valid) {
+        printf("  tourneys tab %d list %d page %d total %d count %d\n",
+               (int)cp->page.tab, cp->page.second_list, (int)cp->page.page,
+               cp->page.total, cp->page.count);
+        for (i = 0; i < cp->page.count; i++) {
+            const mmo_tourney *t = &cp->page.entry[i];
+
+            printf("    #%lld \"%s\" kind %d type %d capacity %d format %d "
+                   "mode %d\n",
+                   (long long)t->id, t->name, (int)t->kind, (int)t->type,
+                   (int)t->capacity, (int)t->format, (int)t->mode);
+        }
+    }
+    if (cp->count_valid)
+        printf("  entries tourney %lld entered %d checked-in %d\n",
+               (long long)cp->count.tourney_id, (int)cp->count.entered,
+               (int)cp->count.checked_in);
+    if (cp->matchups_valid) {
+        printf("  bracket %d slot(s)\n", cp->matchups.count);
+        for (i = 0; i < cp->matchups.count; i++) {
+            const mmo_matchup *m = &cp->matchups.entry[i];
+
+            printf("    slot %d winner %d type %d id %lld",
+                   i, (int)m->winner, (int)m->type, (long long)m->id);
+            if (m->has_entrants)
+                printf(" entrants %d %d", (int)m->entrant[0],
+                       (int)m->entrant[1]);
+            printf("\n");
+        }
+    }
+    if (cp->board_valid) {
+        printf("  board category %d %d row(s)\n", (int)cp->board.category,
+               cp->board.count);
+        for (i = 0; i < cp->board.count; i++) {
+            const mmo_board_row *row = &cp->board.row[i];
+
+            printf("    rank %d score %d id %lld mons %d\n", row->rank,
+                   row->score, (long long)row->entity_id, row->monster_count);
+            for (j = 0; j < row->monster_count; j++)
+                printf("      \"%s\" %d %d %d %d\n", row->monster[j].name,
+                       (int)row->monster[j].value[0],
+                       (int)row->monster[j].value[1],
+                       (int)row->monster[j].value[2],
+                       (int)row->monster[j].value[3]);
+        }
+    }
 }
 
 static void print_shop(const platrevamp_shop *s)
@@ -1024,6 +1114,30 @@ static int pair_walk(pair_side *mover, int dir)
     return 0;
 }
 
+/* Undo the step `mover` just took, so a run ends where it began.
+ *
+ * Without this the pair check moved the world it measures. WALK_DIRS leads
+ * with south and one step is all the peer needs to see, so every passing run
+ * left both characters a tile further south than it found them -- permanently,
+ * because the server owns the position and stores it. Measured 2026-08-18:
+ * PathA and PathB are both created at the Sinnoh start (4, 6), PathB had
+ * reached (4, 8), and PathA had walked out of the bedroom, down the stairs and
+ * into Twinleaf Town, two maps away. The check then refused to run at all --
+ * "different maps, so presence was never tested" -- so it had quietly stopped
+ * measuring presence some runs before anyone saw it fail. A check may not
+ * spend the state it depends on.
+ *
+ * The reverse of an engine facing is its low bit flipped: NORTH=0 SOUTH=1
+ * WEST=2 EAST=3. The step back cannot land on a warp, because it returns to
+ * the tile the mover was already standing on. */
+static void pair_step_back(pair_side *mover, int *last_dir)
+{
+    if (*last_dir < 0)
+        return;
+    pair_walk(mover, *last_dir ^ 1);
+    *last_dir = -1;
+}
+
 /* Drive two clients to IN_GAME, watch them see each other, walk each once
  * and confirm the peer observes it, then send a chat line the other has to
  * hear. Returns 0 if both saw the other spawn, each peer observed a step,
@@ -1049,6 +1163,8 @@ static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
 
     int phase_frames = 0;   /* frames spent in the current phase */
     int dir_idx = 0;        /* which WALK_DIRS entry the mover is trying */
+    int a_last_dir = -1;    /* the step each side owes back; -1 when it owes none */
+    int b_last_dir = -1;
     const int SETTLE = 120;      /* let the spawn exchange arrive */
     const int WALK_WAIT = 120;   /* frames to wait for the peer to report a step */
     const int CHAT_WAIT = 250;   /* frames to wait for B to hear A's line */
@@ -1092,17 +1208,25 @@ static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
             break;
         case PH_WALK_A:
             /* B observing a step confirms A's move crossed the server. */
-            if (b.steps_seen > 0) { ph = PH_WALK_B; phase_frames = 0; dir_idx = 0; break; }
+            if (b.steps_seen > 0) {
+                pair_step_back(&a, &a_last_dir);
+                ph = PH_WALK_B; phase_frames = 0; dir_idx = 0; break;
+            }
             if (phase_frames % WALK_WAIT == 0) {
                 if (dir_idx >= 4) { ph = PH_WALK_B; phase_frames = 0; dir_idx = 0; break; }
-                pair_walk(&a, WALK_DIRS[dir_idx++]);
+                a_last_dir = WALK_DIRS[dir_idx++];
+                pair_walk(&a, a_last_dir);
             }
             break;
         case PH_WALK_B:
-            if (a.steps_seen > 0) { ph = PH_CHAT; phase_frames = 0; break; }
+            if (a.steps_seen > 0) {
+                pair_step_back(&b, &b_last_dir);
+                ph = PH_CHAT; phase_frames = 0; break;
+            }
             if (phase_frames % WALK_WAIT == 0) {
                 if (dir_idx >= 4) { ph = PH_CHAT; phase_frames = 0; break; }
-                pair_walk(&b, WALK_DIRS[dir_idx++]);
+                b_last_dir = WALK_DIRS[dir_idx++];
+                pair_walk(&b, b_last_dir);
             }
             break;
         case PH_CHAT:
@@ -2697,6 +2821,280 @@ done:
     return rc;
 }
 
+/* Join as a developer and ask the server for one of each competitive
+ * packet. Join sends none of them, so the store is empty until /compete
+ * lands; the print at JOINED is what says so. */
+static int drive_compete(const platrevamp_config *cfg, int send_all)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+    int saw = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_compete(platrevamp_client_compete(c));
+                if (send_all) {
+                    static const s8 langs[2] = { 0, 1 };
+                    int bad = 0;
+
+                    /* Every c2s of the group, in one burst. Nothing on the
+                     * server answers any of them yet, so what this measures
+                     * is whether they are framed and accepted at all. */
+                    bad |= platrevamp_client_queue_langs(c, langs, 2) != 0;
+                    bad |= platrevamp_client_tier_select(c, 0, 1) != 0;
+                    bad |= platrevamp_client_queue_tier(c, 3) != 0;
+                    bad |= platrevamp_client_queue_target(c, 11, 2) != 0;
+                    bad |= platrevamp_client_queue_teleport(c) != 0;
+                    bad |= platrevamp_client_queue_join(c) != 0;
+                    bad |= platrevamp_client_queue_leave(c) != 0;
+                    bad |= platrevamp_client_queue_cancel(c) != 0;
+                    bad |= platrevamp_client_tourney_register(c, 1) != 0;
+                    bad |= platrevamp_client_tourney_view(c, 7, 1, 0) != 0;
+                    bad |= platrevamp_client_tourney_teleport(c) != 0;
+                    bad |= platrevamp_client_score_board(c, 0) != 0;
+                    bad |= platrevamp_client_coop_board(c) != 0;
+                    if (bad) {
+                        fprintf(stderr, "error: a request would not send\n");
+                        goto done;
+                    }
+                    printf("sent thirteen requests\n");
+                }
+                printf("asking for a board\n");
+                if (platrevamp_client_send_chat(c, "/compete") != 0) {
+                    fprintf(stderr, "error: could not send /compete\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_COMPETE:
+                /* One pump drains the whole burst, so the event carries the
+                 * store as of its own packet and the store is already
+                 * further on. Print the events in order and the store once
+                 * at the end. */
+                printf("compete: opcode 0x%02x rentals %d tourneys %d "
+                       "matchups %d rows %d entered %d\n",
+                       ev.compete.opcode, ev.compete.rentals,
+                       ev.compete.tourneys, ev.compete.matchups,
+                       ev.compete.board_rows, (int)ev.compete.entered);
+                if (ev.compete.opcode == 0xA4)
+                    saw = 1;
+                if (saw) {
+                    print_compete(platrevamp_client_compete(c));
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+    else
+        fprintf(stderr, "error: the server never sent the board\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_compete(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    int send_all = 0;
+    int i;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    for (i = 0; i < argc; i++)
+        if (strcmp(argv[i], "--send") == 0)
+            send_all = 1;
+    parse_opts(argc, argv, &cfg);
+    return drive_compete(&cfg, send_all);
+}
+
+static void print_gm(const platrevamp_gm *g)
+{
+    int i, j;
+
+    if (!g || !g->valid) {
+        printf("gm: nothing received\n");
+        return;
+    }
+    printf("gm: last 0x%02x lookup %s panel %s row %s\n", g->last_op,
+           g->lookup_valid ? "yes" : "no",
+           g->panel_valid ? "yes" : "no",
+           g->entry_valid ? "yes" : "no");
+    if (g->malformed)
+        printf("  [a packet failed to decode]\n");
+    if (g->lookup_valid) {
+        const mmo_gm_lookup *lk = &g->lookup;
+
+        if (!lk->found) {
+            printf("  lookup: no such player\n");
+        } else {
+            printf("  lookup \"%s\" / \"%s\" rank %d status %d characters %d\n",
+                   lk->session.name, lk->session.secondary, (int)lk->rank,
+                   (int)lk->session.status, lk->count);
+            if (lk->has_account)
+                printf("    account %d from %s, playtime %lld\n",
+                       (int)lk->account_id, lk->address,
+                       (long long)lk->playtime);
+            if (lk->has_detail)
+                printf("    detail \"%s\"\n", lk->detail_text);
+            for (i = 0; i < lk->count; i++)
+                printf("    character %lld \"%s\" / \"%s\"\n",
+                       (long long)lk->entry[i].entity_id,
+                       lk->entry[i].name_a, lk->entry[i].name_b);
+        }
+    }
+    if (g->panel_valid) {
+        const mmo_gm_panel *p = &g->panel;
+
+        printf("  panel variant %d%s\n", (int)(u8)p->variant,
+               p->known ? "" : " (no body)");
+        for (i = 0; i < p->row_count; i++) {
+            printf("    row \"%s\"\n", p->row[i].label);
+            for (j = 0; j < p->row[i].option_count; j++)
+                printf("      option \"%s\" kind %d\n", p->row[i].option[j],
+                       (int)p->row[i].option_kind[j]);
+        }
+    }
+    if (g->entry_valid) {
+        if (g->entry.clear)
+            printf("  row: cleared\n");
+        else
+            printf("  row \"%s\" = \"%s\" (%d)\n", g->entry.label,
+                   g->entry.value, (int)g->entry.count);
+    }
+}
+
+/* Join as a developer and ask the server for one of each staff packet.
+ * Nothing on this path is addressed to an ordinary player; what it measures
+ * is that the three decode and that the two requests frame and send. */
+static int drive_gm(const platrevamp_config *cfg, int send_all)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int asked = 0;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                print_gm(platrevamp_client_gm(c));
+                if (send_all) {
+                    int bad = 0;
+
+                    bad |= platrevamp_client_admin_note_add(c, 1, "watched") != 0;
+                    bad |= platrevamp_client_admin_note_delete(c, 1, 2) != 0;
+                    bad |= platrevamp_client_moderation_confirm(c, 1) != 0;
+                    if (bad) {
+                        fprintf(stderr, "error: a request would not send\n");
+                        goto done;
+                    }
+                    printf("sent three requests\n");
+                }
+                printf("asking for a panel\n");
+                if (platrevamp_client_send_chat(c, "/gm") != 0) {
+                    fprintf(stderr, "error: could not send /gm\n");
+                    goto done;
+                }
+                asked = 1;
+                break;
+            case PLATREVAMP_EV_GM:
+                printf("gm: opcode 0x%02x found %d variant %d rows %d\n",
+                       ev.gm.opcode, ev.gm.found, ev.gm.variant, ev.gm.rows);
+                if (ev.gm.opcode == MMO_GAME_OP_GM_PANEL_ENTRY) {
+                    print_gm(platrevamp_client_gm(c));
+                    rc = 0;
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        usleep(2000);
+    }
+    if (!asked)
+        fprintf(stderr, "error: never reached the world before the frame budget "
+                        "ran out\n");
+    else
+        fprintf(stderr, "error: the server never sent the panel\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_gm(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    int send_all = 0;
+    int i;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    for (i = 0; i < argc; i++)
+        if (strcmp(argv[i], "--send") == 0)
+            send_all = 1;
+    parse_opts(argc, argv, &cfg);
+    return drive_gm(&cfg, send_all);
+}
+
 static int cmd_sync(int argc, char **argv)
 {
     platrevamp_config cfg;
@@ -4076,6 +4474,8 @@ static const char *ev_kind_name(platrevamp_event_kind k)
     case PLATREVAMP_EV_LINK:           return "link";
     case PLATREVAMP_EV_UI:             return "ui";
     case PLATREVAMP_EV_SYNC:           return "sync";
+    case PLATREVAMP_EV_COMPETE:        return "compete";
+    case PLATREVAMP_EV_GM:             return "gm";
     }
     return "?";
 }
@@ -4922,6 +5322,10 @@ int main(int argc, char **argv)
         return cmd_ui(argc - 2, argv + 2);
     if (strcmp(argv[1], "sync") == 0)
         return cmd_sync(argc - 2, argv + 2);
+    if (strcmp(argv[1], "compete") == 0)
+        return cmd_compete(argc - 2, argv + 2);
+    if (strcmp(argv[1], "gm") == 0)
+        return cmd_gm(argc - 2, argv + 2);
     if (strcmp(argv[1], "friends") == 0)
         return cmd_friends(argc - 2, argv + 2);
     if (strcmp(argv[1], "guild") == 0)

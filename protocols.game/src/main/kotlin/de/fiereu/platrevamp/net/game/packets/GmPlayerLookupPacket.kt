@@ -26,12 +26,14 @@ data class GmCharacterSession(
     val byteH: Byte,
     val byteI: Byte,
     val byteJ: Byte,
+    val byteK: Byte,
     val shortC: Short,
     val shortD: Short,
     val shortE: Short,
-    val statusByte: Byte,
     val shortF: Short,
+    val statusByte: Byte,
     val shortG: Short,
+    val shortH: Short,
     val statusList: List<Byte>,
 )
 
@@ -76,15 +78,17 @@ private val GmCharacterSessionCodec: Codec<GmCharacterSession> =
         field(S8) { 0 }
         val byteI = field(S8) { it.byteI }
         val byteJ = field(S8) { it.byteJ }
+        val byteK = field(S8) { it.byteK }
         field(S8) { 0 }
         val shortC = field(S16LE) { it.shortC }
         val shortD = field(S16LE) { it.shortD }
         field(S8) { 0 }
         field(S8) { 0 }
         val shortE = field(S16LE) { it.shortE }
-        val statusByte = field(S8) { it.statusByte }
         val shortF = field(S16LE) { it.shortF }
+        val statusByte = field(S8) { it.statusByte }
         val shortG = field(S16LE) { it.shortG }
+        val shortH = field(S16LE) { it.shortH }
         val statusCount = field(U8) { it.statusList.size }
         val statusList = (0 until statusCount).map { i -> field(S8) { it.statusList[i] } }
         return GmCharacterSession(
@@ -111,12 +115,14 @@ private val GmCharacterSessionCodec: Codec<GmCharacterSession> =
             byteH,
             byteI,
             byteJ,
+            byteK,
             shortC,
             shortD,
             shortE,
-            statusByte,
             shortF,
+            statusByte,
             shortG,
+            shortH,
             statusList)
       }
     }
@@ -124,6 +130,7 @@ private val GmCharacterSessionCodec: Codec<GmCharacterSession> =
 data class GmCharacterListing(
     val entityId: Long,
     val value: Int,
+    val label: String,
     val name: String,
 )
 
@@ -132,8 +139,9 @@ private val GmCharacterListingCodec: Codec<GmCharacterListing> =
       override fun CodecScope<GmCharacterListing>.body(): GmCharacterListing {
         val entityId = field(S64LE) { it.entityId }
         val value = field(S32LE) { it.value }
+        val label = field(Utf16LeNullTerminated) { it.label }
         val name = field(Utf16LeNullTerminated) { it.name }
-        return GmCharacterListing(entityId, value, name)
+        return GmCharacterListing(entityId, value, label, name)
       }
     }
 

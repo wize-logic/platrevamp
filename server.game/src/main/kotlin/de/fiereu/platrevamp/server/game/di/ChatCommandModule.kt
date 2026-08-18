@@ -5,6 +5,8 @@ import dagger.Module
 import dagger.multibindings.IntoSet
 import de.fiereu.platrevamp.server.game.services.command.CatchCommand
 import de.fiereu.platrevamp.server.game.services.command.ChatCommand
+import de.fiereu.platrevamp.server.game.services.command.CompeteCommand
+import de.fiereu.platrevamp.server.game.services.command.GmCommand
 import de.fiereu.platrevamp.server.game.services.command.DialogCommand
 import de.fiereu.platrevamp.server.game.services.command.GiftCommand
 import de.fiereu.platrevamp.server.game.services.command.HelpCommand
@@ -52,4 +54,8 @@ interface ChatCommandModule {
   @Binds @IntoSet fun uiCommand(command: UiCommand): ChatCommand
 
   @Binds @IntoSet fun syncCommand(command: SyncCommand): ChatCommand
+
+  @Binds @IntoSet fun competeCommand(command: CompeteCommand): ChatCommand
+
+  @Binds @IntoSet fun gmCommand(command: GmCommand): ChatCommand
 }
