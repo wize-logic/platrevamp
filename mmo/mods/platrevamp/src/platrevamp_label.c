@@ -43,7 +43,7 @@
  * palette slot, it cannot be perturbed by a map change, and it composites over
  * everything by construction, which is what a nameplate wants.
  *
- * THE GLYPHS are the engine's, not the HUD's 5x7 ASCII. A name off a wire is not
+ * THE GLYPHS are the engine's FONT_SYSTEM cell. A name off a wire is not
  * ASCII -- the accented Latin set is most of what European names are made of --
  * and the ROM font draws all of it (509 glyphs; see platrevamp_font.c). So a label
  * is charcodes, loaded one glyph at a time through Font_TryLoadGlyph and blitted
@@ -109,6 +109,9 @@ extern BOOL Font_HasManager(enum Font font);
  * a glyph is read from outside the printer system; without it a plate drawn
  * after the lobby printed a card was painted entirely in the shadow colour. */
 extern void platrevamp_glyph_colors(void);
+extern int platrevamp_font_draw_latin1(uint32_t *surf, int x, int y, const char *s,
+                                    uint32_t fg);
+extern int platrevamp_font_width_latin1(const char *s);
 
 static struct {
     int used;
@@ -262,60 +265,12 @@ static void FillRect(uint32_t *surf, int x, int y, int w, int h, uint32_t color)
     }
 }
 
-/* The engine decompresses a glyph into a 16x16 cell of 8x8 4bpp tiles: the tile
- * at (tx,ty) starts at ty*0x40 + tx*0x20, a row is four bytes, and pixel j of a
- * row is nibble j (font_manager.c:165 for the layout, bg_window.c:2023 for the
- * read). Value 0 is transparent, 1 the letter, 2 its shadow. */
-static uint32_t GlyphPixel(const TextGlyph *g, int x, int y)
-{
-    const u8 *tile = g->gfx + (y / 8) * 0x40 + (x / 8) * 0x20;
-    u32 row = *(const u32 *)(tile + (y % 8) * 4);
-
-    return (row >> ((x % 8) * 4)) & 0xF;
-}
-
-static void BlitGlyph(uint32_t *surf, const TextGlyph *g, int x, int y)
-{
-    int gx, gy;
-
-    for (gy = 0; gy < g->height && gy < 16; gy++) {
-        for (gx = 0; gx < g->width && gx < 16; gx++) {
-            uint32_t v = GlyphPixel(g, gx, gy);
-            int px = x + gx;
-            int py = y + gy;
-
-            if (v == 0 || px < 0 || px >= PC_VIDEO_WIDTH || py < 0 || py >= PC_VIDEO_HEIGHT) {
-                continue;
-            }
-            surf[py * PC_VIDEO_WIDTH + px] = (v == 1) ? 0x00F8F8F8u : 0x00303038u;
-        }
-    }
-}
-
-static int Glyphs(const charcode_t *s)
-{
-    int n = 0;
-
-    while (s[n] != CHAR_EOS && n < LABEL_MAX) {
-        n++;
-    }
-
-    return n;
-}
-
 /* Measured once per label, not per frame: a name does not change and each
  * measurement is a glyph load the substitution counter would otherwise count
  * twice. */
 static int LabelWidth(int slot)
 {
-    const charcode_t *s = sLabels[slot].text;
-    int n = Glyphs(s);
-    int w = 0;
-    int i;
-
-    for (i = 0; i < n; i++) {
-        w += Font_TryLoadGlyph(FONT_SYSTEM, s[i])->width;
-    }
+    int w = platrevamp_font_width_latin1(sLabels[slot].latin1);
 
     sLabels[slot].width = w;
     return w;
@@ -327,8 +282,7 @@ void platrevamp_label_draw_for(int slot, const MapObject *obj)
 {
     VecFx32 world;
     uint32_t *surf;
-    const charcode_t *s;
-    int sx, sy, n, i, w, x, y, onScreen;
+    int sx, sy, w, x, y, onScreen;
 
     if (sEnabled < 0) {
         ReadEnv();
@@ -357,8 +311,6 @@ void platrevamp_label_draw_for(int slot, const MapObject *obj)
         sOffScreen++;
     }
 
-    s = sLabels[slot].text;
-    n = Glyphs(s);
     w = sLabels[slot].width >= 0 ? sLabels[slot].width : LabelWidth(slot);
 
     /* Centred on the anchor and sitting just above it. */
@@ -381,13 +333,7 @@ void platrevamp_label_draw_for(int slot, const MapObject *obj)
     }
 
     FillRect(surf, x - 2, y - 1, w + 4, 14, 0x00101018u);
-
-    for (i = 0; i < n; i++) {
-        const TextGlyph *g = Font_TryLoadGlyph(FONT_SYSTEM, s[i]);
-
-        BlitGlyph(surf, g, x, y);
-        x += g->width;
-    }
+    platrevamp_font_draw_latin1(surf, x, y, sLabels[slot].latin1, 0x00F8F8F8u);
 
     sDrawn++;
 }

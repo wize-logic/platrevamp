@@ -5959,6 +5959,13 @@ static int cmd_sprite(int argc, char **argv)
     mmo_sprite_ref ref;
     const char *why = NULL;
 
+    /* Live archive size first: --table returns before the rest of the scan,
+     * and an overlayed id is only drawable against the grown count. */
+    for (i = 0; i + 1 < argc; i++) {
+        if (strcmp(argv[i], "--pokegra-members") == 0)
+            mmo_sprite_set_pokegra_members(atoi(argv[++i]));
+    }
+
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--table") == 0)
             return sprite_table();
@@ -5972,6 +5979,8 @@ static int cmd_sprite(int argc, char **argv)
             gender = atoi(argv[++i]);
         else if (strcmp(argv[i], "--shiny") == 0)
             shiny = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--pokegra-members") == 0)
+            i++;
         else if (strcmp(argv[i], "--face") == 0) {
             i++;
             face = strcmp(argv[i], "back") == 0 ? MMO_SPRITE_FACE_BACK_ID

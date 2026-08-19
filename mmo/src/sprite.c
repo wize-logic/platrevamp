@@ -26,13 +26,16 @@ typedef char sprite_gender_ids_agree[
 typedef char sprite_egg_ids_agree[
     (MMO_SPRITE_EGG_ID == MMO_SPRITE_EGG
      && MMO_SPRITE_BAD_EGG_ID == MMO_SPRITE_BAD_EGG) ? 1 : -1];
+typedef char sprite_pokegra_rom_agree[
+    (MMO_SPRITE_POKEGRA_ROM_MEMBERS == MMO_SPRITE_POKEGRA_MEMBERS) ? 1 : -1];
+
+static int g_pokegra_members = MMO_SPRITE_POKEGRA_MEMBERS;
 
 static const char *const NO_SUCH_SPECIES =
     "sprite: species id past the 494 this ROM draws — pl_pokegra holds six "
-    "members each for species 0..493 and the two egg slots after them, and "
-    "nothing in this tree (the engine's res/, the 31914 client, which reads its "
-    "own graphics out of GBA ROMs, or the server's decomps) has a picture for a "
-    "species from a later generation";
+    "members each for species 0..493 and the two egg slots after them; an "
+    "overlay can grow that archive, and a species the overlay does not "
+    "actually serve still has no picture here";
 
 static const char *const NO_SUCH_FORM =
     "sprite: form past the ones this ROM draws for that species — the engine "
@@ -73,7 +76,14 @@ static void ok(const char **why)
 
 static int drawable(int species)
 {
-    return species >= 0 && species <= MMO_SPRITE_BAD_EGG;
+    if (species < 0)
+        return 0;
+    if (species <= MMO_SPRITE_BAD_EGG)
+        return 1;
+    /* Default-arm overlay: the live archive must hold this species' last
+     * member (palette shiny = species*6+5). A hole is a cook error on the
+     * engine side; here we only ask whether the count grew far enough. */
+    return g_pokegra_members / MMO_SPRITE_POKEGRA_STRIDE > species;
 }
 
 /* The engine's own clamp table, from Pokemon_SanitizeFormId. A species that is
@@ -100,9 +110,25 @@ static int otherpoke_case(int species)
     return -1;
 }
 
+int mmo_sprite_pokegra_members(void)
+{
+    return g_pokegra_members;
+}
+
+void mmo_sprite_set_pokegra_members(int members)
+{
+    if (members < MMO_SPRITE_POKEGRA_MEMBERS)
+        members = MMO_SPRITE_POKEGRA_MEMBERS;
+    g_pokegra_members = members;
+}
+
 int mmo_sprite_species_max(void)
 {
-    return MMO_SPRITE_SPECIES_MAX;
+    int last = g_pokegra_members / MMO_SPRITE_POKEGRA_STRIDE - 1;
+
+    if (last < MMO_SPRITE_SPECIES_MAX)
+        return MMO_SPRITE_SPECIES_MAX;
+    return last;
 }
 
 int mmo_sprite_form_count(int species, const char **why)
@@ -153,7 +179,7 @@ int mmo_sprite_locate(int species, int form, int gender, int shiny, int face,
         out->palette = species * MMO_SPRITE_POKEGRA_STRIDE + 4 + shiny;
         if (species == MMO_SPRITE_SPINDA && face == MMO_SPRITE_FACE_FRONT)
             out->spinda_spots = 1;
-        members = MMO_SPRITE_POKEGRA_MEMBERS;
+        members = g_pokegra_members;
     }
 
     if (out->character < 0 || out->character >= members

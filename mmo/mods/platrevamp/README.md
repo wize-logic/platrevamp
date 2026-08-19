@@ -91,7 +91,8 @@ nothing more — because that is the only shape whose failure is loud (above).
 
 | file | the call | what it moves |
 |---|---|---|
-| `src/main.c` | `platrevamp_mod_frame()`, `platrevamp_boot_kind()` | the per-frame client pump, and which application a session boot enqueues |
+| `src/main.c` | `platrevamp_mod_frame()`, `platrevamp_boot_kind()`, `platrevamp_mixer_apply()` | the per-frame client pump, which application a session boot enqueues, and the music/sfx scale after SoundSystem_Init |
+| `src/sound.c` | `platrevamp_mix_player_volume()` | music and sfx 0–100 compose with cartridge ducking on the eight sequence players |
 | `src/applications/title_screen.c` | `platrevamp_title_name()`, `_hold()`, `_present()`, `_leave()`, `_exit()` | the name on the title, that Continue / New Game is not the play path, and that the title leaves for character select (or the field, on a named join) |
 | `src/player_move.c` | `platrevamp_player_set_movement()` | a committed tile step or turn goes up; the pad does not |
 | `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()`, `platrevamp_local_field_scripts_enabled()`, `platrevamp_allow_local_warp()`, `platrevamp_on_field_interact()`, `platrevamp_maybe_strength_push()` | who decides a wild encounter, a trainer lock, a local warp, an A-press, and a Strength push |
@@ -116,6 +117,7 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/battle/battle_controller.c` | `platrevamp_battle_emit()`, `BattleController_SendMessage()` | who supplies the message the battle scene draws from, and the pump's way into the same funnel |
 | `src/battle/battle_controller_player.c` | `platrevamp_battle_compute()` | whether the local arithmetic runs at all |
 | `src/battle/battle_io_command.c` | `platrevamp_battle_present()` | what the scene actually executed, as it executes it |
+| `src/applications/poketch/poketch_system.c` | `platrevamp_poketch_take()` | a stock app id we own is the template, not a 26th overlay |
 
 `src/resource_collection.c`, `src/error_handling.c` and `src/heap.c` are worth
 the patch on their own terms: `ErrorHandling_AssertFail` and `AllocFail` are both
@@ -370,9 +372,10 @@ sources reach the client's own headers by relative path
 ## Text input: an on-screen keyboard, not a wider channel
 
 The client will eventually need free text — chat lines, a trade-search box —
-that the game has no path for: the DS naming screen is a fixed-charset app, and
-the engine's strings are its own `charcode_t` with per-glyph font lookup, never
-free ASCII. The viewer's input back-channel is no help either. Look at what it
+that the game's overlay cannot hold: the DS naming screen is a 6x13 grid
+over five pages whose buffer is 20 charcodes, and the engine's strings are
+its own `charcode_t` with per-glyph font lookup, never free ASCII. The
+viewer's input back-channel is no help either. Look at what it
 carries (`pc/include/pc_view.h`, the `in_*` fields the port samples every
 frame): the twelve DS keys, the pen (down, x, y), the window aspect, quit and a
 held turbo key. No characters. There is nowhere for a typed letter to go.
@@ -390,8 +393,8 @@ The first is chosen, and it is not a workaround — it is how the DS does text a
 all. The console has no keyboard; every game that takes a name or a message
 paints a key grid on the touch screen and reads the pen. Building one here keeps
 the client on the platform's own idiom, uses input the channel already carries
-(the drawing primitive, too: the same 5×7 font `src/platrevamp_boot.c` paints the
-connection HUD with), and lives entirely in this mod — nothing in the read-only
+(the drawing primitive, too: FONT_SYSTEM, the same cell the HUD now blits), and
+lives entirely in this mod — nothing in the read-only
 engine's channel protocol changes. Widening the channel would fork that protocol
 (the shared-page layout, its version, and the viewer are the engine's, not
 ours), teach the viewer a PC affordance the DS UI was never shaped around, and
@@ -403,15 +406,13 @@ server's UTF-16 and the engine's `charcode_t`, are a later phase; this settles
 only that text enters through the guest frame over the input the channel already
 has, so no channel version bump is on the roadmap.
 
-**Since then, one of the two surfaces went to the engine's own keyboard.** A
-chat line is not the widget any more: it is `applications/naming_screen.c`,
-launched over the field on the field's own task path
-(`src/platrevamp_chat_entry.c`), because the lobby was already launching that
-overlay for a character name and a player meeting both of them meets one drawn
-keyboard and one real one. The reasoning above is unchanged for what still uses
-the widget — a creator name is 32 UTF-16 units and the overlay's buffer holds 19
-— and the conclusion it settles is unchanged either way: no channel version
-bump, because the overlay reads the same twelve keys and the same pen.
+**The widget now holds the engine's own grid.** A chat line, a creator name
+and a search box share `src/osk.c`, whose layout is generated from
+`applications/naming_screen.c` rather than invented. The overlay is still
+what a nickname is typed on — it cannot hold 32 UTF-16 units, and it owns
+both screens — and the conclusion above is unchanged: no channel version
+bump, because the re-hosted grid reads the same twelve keys and the same
+pen.
 
 ## How many other players the overworld can draw at once
 
@@ -503,8 +504,11 @@ its own sweep.
 costing the map its own objects.** Twelve is what this client caps at
 (`PLATREVAMP_ENTITY_NETID_CEIL`), and the client culls before the engine can run
 short: a spawn is refused when the object table has fewer than four slots free,
-in `platrevamp_boot.c`, named on the way out. `tests/crowd_test.sh` is the check,
-and `tests/heap_test.sh` is the one for the memory they are drawn from.
+in `platrevamp_boot.c`, named on the way out. On Twinleaf Town twelve of them at
+native still run faster than realtime; `--hd3d 2` on that map does not, even
+alone (`ENGINE_LIMITS.md` §15). `tests/crowd_test.sh` is the pool check,
+`tests/crowd_perf_test.sh` is the frame-cost check, and `tests/heap_test.sh`
+is the one for the memory they are drawn from.
 
 ## The engine already has a presence system — half of it is the client's
 

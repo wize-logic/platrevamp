@@ -6,29 +6,25 @@
  * it. The mechanisms are not interchangeable:
  *
  *   * the engine naming screen (applications/naming_screen.c) is a 3,358-line
- *     overlay with a fixed charcode grid, a caller-chosen maxChars and a
+ *     overlay with a 6x13 charcode grid, a caller-chosen maxChars and a
  *     20-slot buffer. It is the right tool for an engine-native name field
- *     (a nickname, a box) whose storage is already charcode_t.
- *   * src/osk.c is a portable UTF-16 field with a pad/pen key grid.
+ *     (a nickname, a box) whose storage is already charcode_t. It is not
+ *     launched for a wire field: it owns both screens and cannot hold 32
+ *     UTF-16 units.
+ *   * src/osk.c re-hosts that grid as a portable UTF-16 field, driven by
+ *     the pad, the pen, and the viewer's .text page. The layout is the
+ *     engine's; the buffer is ours.
  *   * the viewer's real keyboard writes UTF-16 events onto the .text page
  *     (text_channel.h). The client sets `want` while a field is open so
  *     typing "start" does not also walk the player north.
  *
  * A name on CreateCharacter is UTF-16 VARCHAR(32). The naming screen cannot
  * hold that — nameInputRaw[20] including the EOS slot, so at most 19
- * charcodes — so the creator name and a search box use the field: host
- * keyboard when a window has published the page, on-screen keyboard from the
- * pad and pen, one buffer.
- *
- * A CHAT LINE IS THE NAMING SCREEN, and the 19 is what it costs. The field is
- * a key grid this project drew, and next to the engine's own keyboard — which
- * the lobby has been launching for a character name all along — it reads as a
- * placeholder. Owner's call, and the trade is stated rather than hidden: a chat
- * line is at most 19 glyphs, because that buffer is in a struct every caller of
- * the overlay allocates and widening it is an engine-wide change rather than a
- * mod patch. What the mod's own patch does widen is the row those glyphs are
- * drawn in, which stopped at twelve
- * (mods/platrevamp/patches/src/applications/naming_screen.c.patch).
+ * charcodes — so the creator name, a chat line and a search box use the
+ * field: host keyboard when a window has published the page, on-screen
+ * keyboard from the pad and pen, one buffer. A chat line is OSK_MAX_TEXT
+ * (64), not 19: that ceiling was the overlay's, and this path does not
+ * launch it.
  *
  * This header is the table the character creator and the chat window must
  * call rather than picking a mechanism themselves. The field itself is osk.h;
@@ -63,8 +59,8 @@ typedef enum {
  * overlay that cannot hold its bytes. */
 mmo_entry_path mmo_entry_path_for(mmo_entry_surface s);
 
-/* Cap of the surface, in UTF-16 code units. NAME is 32 (the wire); SEARCH is
- * OSK_MAX_TEXT; CHAT and ENGINE_NAME are MMO_ENTRY_NAMING_MAX. */
+/* Cap of the surface, in UTF-16 code units. NAME is 32 (the wire); CHAT
+ * and SEARCH are OSK_MAX_TEXT; ENGINE_NAME is MMO_ENTRY_NAMING_MAX. */
 size_t mmo_entry_max_units(mmo_entry_surface s);
 
 /* Nonzero if this surface should set the .text page's `want` (host keys

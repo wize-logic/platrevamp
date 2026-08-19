@@ -1,11 +1,12 @@
 --- a/src/main.c
 +++ b/src/main.c
-@@ -55,6 +55,8 @@
+@@ -55,6 +55,9 @@
  static void CheckHeapCanary(void);
  
  int pc_lab_boot(void *saveData); /* pc/src/pc_lab.c */
 +void platrevamp_mod_frame(void);           /* mmo/mods/platrevamp/src/platrevamp_boot.c */
 +int platrevamp_boot_kind(void *saveData);  /* 0 vanilla, 1 field, 2 session title */
++void platrevamp_mixer_apply(void);         /* mmo/mods/platrevamp/src/platrevamp_mixer.c */
  
  static Application sApplication;
  // This variable doesn't really makes sense. If it's set to off, the game will
@@ -22,7 +23,15 @@
  
      InitSystem();
      InitVRAM();
-@@ -106,6 +110,16 @@
+@@ -88,6 +93,7 @@
+     sApplication.args.saveData = SaveData_Init();
+ 
+     SoundSystem_Init(SaveData_GetChatotCry(sApplication.args.saveData), SaveData_GetOptions(sApplication.args.saveData));
++    platrevamp_mixer_apply();
+     Timer_Start();
+ 
+     if (sub_02038FFC(HEAP_ID_APPLICATION) == DWC_INIT_RESULT_DESTROY_OTHER_SETTING) {
+@@ -106,6 +112,16 @@
          EnqueueApplication(FS_OVERLAY_ID(game_start),
                             labMode == 2 ? &gGameStartLoadSaveAppTemplate
                                          : &gGameStartNewSaveAppTemplate);

@@ -185,3 +185,114 @@ void mmo_chatwin_scroll(mmo_chatwin *w, int delta, int log_count)
     if (w->scroll > max_scroll)
         w->scroll = max_scroll;
 }
+
+static void app_set(mmo_chatwin_app *out, int i, const char *s, int type)
+{
+    size_t n = 0;
+
+    if (out == NULL || i < 0 || i >= MMO_CHATWIN_APP_ROWS)
+        return;
+    if (s == NULL)
+        s = "";
+    while (s[n] != '\0' && n < MMO_CHATWIN_APP_COLS) {
+        out->line[i][n] = s[n];
+        n++;
+    }
+    out->line[i][n] = '\0';
+    out->type[i] = type;
+}
+
+static int key_row(const osk_key_view *v)
+{
+    int y = v->y - OSK_ORIGIN_Y - 16;
+
+    if (y < 0)
+        return -1;
+    return y / 24;
+}
+
+static void render_keys(const osk_state *osk, mmo_chatwin_app *out)
+{
+    char typed[MMO_CHATWIN_APP_COLS + 1];
+    int i, n, r;
+    size_t t, tn;
+
+    app_set(out, MMO_CHATWIN_APP_ROWS - 1, "START CLOSES", -1);
+    if (osk == NULL)
+        return;
+
+    tn = osk_text_len(osk);
+    if (tn > MMO_CHATWIN_APP_COLS)
+        tn = MMO_CHATWIN_APP_COLS;
+    for (t = 0; t < tn; t++) {
+        unsigned u = osk->text[t];
+
+        typed[t] = (u > 0 && u < 128) ? (char)u : '?';
+    }
+    typed[tn] = '\0';
+    app_set(out, 1, tn ? typed : "TYPE...", -1);
+
+    n = osk_key_count(osk);
+    for (r = 0; r < 6 && 2 + r < MMO_CHATWIN_APP_ROWS - 1; r++) {
+        char line[MMO_CHATWIN_APP_COLS + 1];
+        int at = 0;
+
+        memset(line, 0, sizeof line);
+        for (i = 0; i < n && at < MMO_CHATWIN_APP_COLS; i++) {
+            osk_key_view v;
+            const char *s;
+
+            if (!osk_get_key(osk, i, &v) || key_row(&v) != r)
+                continue;
+            if (v.selected && at < MMO_CHATWIN_APP_COLS)
+                line[at++] = '[';
+            if (v.kind == OSK_KEY_PAGE || v.kind == OSK_KEY_BACKSPACE
+                || v.kind == OSK_KEY_ENTER) {
+                if (at > 0 && !v.selected)
+                    line[at++] = ' ';
+                s = v.label;
+                while (*s != '\0' && at < MMO_CHATWIN_APP_COLS)
+                    line[at++] = *s++;
+            } else if (v.label[0] != '\0' && v.label[1] == '\0') {
+                line[at++] = v.label[0];
+            } else {
+                line[at++] = v.label[0] ? '?' : ' ';
+            }
+            if (v.selected && at < MMO_CHATWIN_APP_COLS)
+                line[at++] = ']';
+        }
+        line[at] = '\0';
+        app_set(out, 2 + r, line, -1);
+    }
+}
+
+void mmo_chatwin_render_app(const mmo_chatwin *w, const mmo_chatwin_line *log,
+                            int log_count, mmo_chatwin_app *out,
+                            const osk_state *osk)
+{
+    int i, vis;
+    mmo_chatwin_row row;
+
+    if (out == NULL)
+        return;
+    memset(out, 0, sizeof *out);
+    app_set(out, 0, "CHAT", -1);
+    for (i = 1; i <= MMO_CHATWIN_LOG_ROWS; i++)
+        app_set(out, i, "", -1);
+    app_set(out, MMO_CHATWIN_APP_ROWS - 1, "START TO TALK", -1);
+
+    if (w == NULL)
+        return;
+    if (w->mode == MMO_CHATWIN_COMPOSE) {
+        render_keys(osk, out);
+        return;
+    }
+    if (w->mode != MMO_CHATWIN_LOG || log == NULL)
+        return;
+    vis = mmo_chatwin_visible_count(w, log_count);
+    for (i = 0; i < vis && i < MMO_CHATWIN_LOG_ROWS; i++) {
+        if (!mmo_chatwin_get_row(w, log, log_count, i, &row))
+            continue;
+        app_set(out, 1 + i, row.text, row.type);
+    }
+}

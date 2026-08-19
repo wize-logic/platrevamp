@@ -4,10 +4,10 @@
  *
  * The wire and the 16-line ring are the client's. This is the screen in
  * front of them: a log that is visible while in the world, a compose
- * step that opens through entry.h — which sends it to the engine's own
- * keyboard, capped at 19 glyphs — and a colour per wire type so a shout
- * is not a whisper. Portable and engine-free so the suite can hold the
- * steps without a window.
+ * step that opens through entry.h — the re-hosted engine keyboard, capped
+ * at OSK_MAX_TEXT — and a colour per wire type so a shout is not a
+ * whisper. Portable and engine-free so the suite can hold the steps
+ * without a window.
  *
  * Where it is drawn is a two-screen decision the fused client owns.
  * This header does not know about pixels. */
@@ -55,8 +55,8 @@ int mmo_chatwin_visible(const mmo_chatwin *w);
 int mmo_chatwin_composing(const mmo_chatwin *w);
 
 /* The compose step is the one that types. mmo_entry_path_for(MMO_ENTRY_CHAT)
- * says how: it is the naming screen, so the caller launches that overlay
- * rather than driving a field. */
+ * says how: it is the field, so the caller drives osk.c rather than
+ * launching the naming-screen overlay. */
 int mmo_chatwin_needs_entry(const mmo_chatwin *w);
 
 /* START (and a tap on the input strip) flip LOG <-> COMPOSE. Hidden
@@ -82,5 +82,23 @@ int mmo_chatwin_get_row(const mmo_chatwin *w, const mmo_chatwin_line *log,
 /* Scroll older (positive) or newer (negative). Clamped so the window
  * never shows past either end of the log. */
 void mmo_chatwin_scroll(mmo_chatwin *w, int delta, int log_count);
+
+/* Ten-row layout the walking log paints inside the Poketch: a title,
+ * eight body rows (the log budget), a footer. Engine-free so the suite
+ * pins the split. type -1 is chrome; a body row carries MMO_CHAT_*. */
+#define MMO_CHATWIN_APP_ROWS 10
+#define MMO_CHATWIN_APP_COLS 24
+#if MMO_CHATWIN_LOG_ROWS + 2 != MMO_CHATWIN_APP_ROWS
+#error chat app layout is title + log rows + footer
+#endif
+
+typedef struct {
+    char line[MMO_CHATWIN_APP_ROWS][MMO_CHATWIN_APP_COLS + 1];
+    int  type[MMO_CHATWIN_APP_ROWS];
+} mmo_chatwin_app;
+
+void mmo_chatwin_render_app(const mmo_chatwin *w, const mmo_chatwin_line *log,
+                            int log_count, mmo_chatwin_app *out,
+                            const osk_state *osk);
 
 #endif /* PLATREVAMP_CHATWIN_H */

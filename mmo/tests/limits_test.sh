@@ -79,6 +79,25 @@ says "the cull refuses a spawn at the reserve platrevamp_boot.c compiles" \
 rows=$(grep -c '^    {' "$GLYPHS")
 says "the charcode table is the size the page publishes" "$rows rows"
 
+says "a wide frame is at most the channel's column cap" "at most **342** columns"
+says "16:9 still asks for 340 columns" "16:9 asks for **340**"
+says "sprite X is still the signed nine-bit bound" "signed nine bits, **-256..255**"
+says "the extra columns are still filed as 3D-or-black" "3D-or-black"
+says "the page still refuses a copied 2D compositor" "Do not copy pc_gpu2d.c"
+says "the window still fits the 256-column panel" \
+     "Extra published columns do not take layout space"
+says "host-surface text is still the ROM font's 16px cell" "**16px** cell"
+says "the HUD is still not a second 5x7" "not a second 5x7"
+says "sound still stays on the engine's sequence mixer" "engine's sequence mixer"
+says "the player mixer is still music and sfx 0-100" "music and sfx 0–100"
+says "twelve remotes at native are still not a slideshow" "not a slideshow"
+says "the crowd bench is still PC_BENCH" "PC_BENCH"
+says "HD outdoor still drops below 60 with nobody else there" \
+     "drops below 60 fps with nobody else"
+says "presentation is still a screenshot pin" "screenshot pin"
+says "the screenshot pin still names two composed sizes" \
+     "stacked at --scale 1 and --scale 2"
+
 if [ "$fail" -eq 0 ]; then
     echo "limits: all checks passed"
 else

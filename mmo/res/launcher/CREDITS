@@ -7,3 +7,7 @@ bg.png
 wordmark.png
     Drawn here. The letters are DejaVu Sans Bold (Bitstream Vera
     license, no extra credit required for use).
+
+platrevamp-launch (interactive window)
+    raylib and raygui, zlib License. raygui: Ramon Santamaria
+    (@raysan5), 2014-2026. The notice is mmo/third_party/raygui.LICENSE.

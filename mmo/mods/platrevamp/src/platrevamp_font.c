@@ -35,12 +35,14 @@
  * glyph is a degraded render, not a corrupt one, and stopping the game over one
  * would be worse than the '?' it replaces.
  *
- * What this file is NOT is a second font. Code points outside the ROM font are
- * counted here so that a decision about them can be made on numbers; drawing
- * them needs glyph bitmaps this project does not have. The far larger share of
- * what used to reach here was never a missing glyph at all -- it was a code
- * point the client's own charcode bridge had no row for, which is a mapping
- * table and is fixed in mmo/src/charcode_glyphs.gen.h.
+ * What this file is NOT is a second font. Host-surface text -- a nameplate, the
+ * chat strip, the no-field HUD, the keyboard that paints when the Poketch is
+ * down -- blits the same FONT_SYSTEM cell the engine printer uses. Code points
+ * outside the ROM font are counted here so that a decision about them can be
+ * made on numbers; drawing them needs glyph bitmaps this project does not have.
+ * The far larger share of what used to reach here was never a missing glyph at
+ * all -- it was a code point the client's own charcode bridge had no row for,
+ * which is a mapping table and is fixed in mmo/src/charcode_glyphs.gen.h.
  */
 
 #include <nitro.h>
@@ -51,7 +53,13 @@
 #include "constants/charcode.h"
 
 #include "charcode.h"
+#include "font.h"
+#include "pc_video.h"
 #include "text.h"
+
+#include "../../../include/charcode.h"
+
+typedef char platrevamp_font_charcode_width_check[sizeof(mmo_charcode) == sizeof(charcode_t) ? 1 : -1];
 
 /* Distinct charcodes remembered before the table stops growing. A name is a
  * handful of code points and a run that substitutes more than 64 distinct ones
@@ -251,4 +259,159 @@ void platrevamp_glyph_clobber(void)
     if (sClobber) {
         Text_GenerateFontHalfRowLookupTable(3, 15, 4);
     }
+}
+
+/* --- host-surface blit --------------------------------------------------- */
+
+extern BOOL Font_HasManager(enum Font font);
+
+#define FONT_DRAW_MAX 80
+/* The ROM font's cell. FONT_SYSTEM's maxLetterHeight, measured; host-surface
+ * text uses this rather than a second 5x7. */
+#define PLATREVAMP_FONT_CELL_H 16
+#define FONT_SHADOW         0x00303038u
+
+int platrevamp_font_ready(void)
+{
+    return Font_HasManager(FONT_SYSTEM);
+}
+
+int platrevamp_font_cell_h(void)
+{
+    return PLATREVAMP_FONT_CELL_H;
+}
+
+/* The engine decompresses a glyph into a 16x16 cell of 8x8 4bpp tiles: the tile
+ * at (tx,ty) starts at ty*0x40 + tx*0x20, a row is four bytes, and pixel j of a
+ * row is nibble j (font_manager.c:165 for the layout, bg_window.c:2023 for the
+ * read). Value 0 is transparent, 1 the letter, 2 its shadow. */
+static uint32_t GlyphPixel(const TextGlyph *g, int x, int y)
+{
+    const u8 *tile = g->gfx + (y / 8) * 0x40 + (x / 8) * 0x20;
+    u32 row = *(const u32 *)(tile + (y % 8) * 4);
+
+    return (row >> ((x % 8) * 4)) & 0xF;
+}
+
+static void platrevamp_font_blit(uint32_t *surf, const TextGlyph *g, int x, int y,
+                              uint32_t fg)
+{
+    int gx, gy;
+
+    if (surf == NULL || g == NULL) {
+        return;
+    }
+
+    for (gy = 0; gy < g->height && gy < PLATREVAMP_FONT_CELL_H; gy++) {
+        for (gx = 0; gx < g->width && gx < PLATREVAMP_FONT_CELL_H; gx++) {
+            uint32_t v = GlyphPixel(g, gx, gy);
+            int px = x + gx;
+            int py = y + gy;
+
+            if (v == 0 || px < 0 || px >= PC_VIDEO_WIDTH
+                || py < 0 || py >= PC_VIDEO_HEIGHT) {
+                continue;
+            }
+            surf[py * PC_VIDEO_WIDTH + px] = (v == 1) ? fg : FONT_SHADOW;
+        }
+    }
+}
+
+static int DrawCodes(uint32_t *surf, int x, int y, const charcode_t *s, int n,
+                     uint32_t fg)
+{
+    int i, cx = x;
+
+    if (surf == NULL || s == NULL || n <= 0 || !platrevamp_font_ready()) {
+        return x;
+    }
+    platrevamp_glyph_colors();
+    for (i = 0; i < n; i++) {
+        const TextGlyph *g = Font_TryLoadGlyph(FONT_SYSTEM, s[i]);
+
+        if (cx + g->width >= PC_VIDEO_WIDTH) {
+            break;
+        }
+        platrevamp_font_blit(surf, g, cx, y, fg);
+        cx += g->width;
+    }
+    return cx;
+}
+
+static int WidthCodes(const charcode_t *s, int n)
+{
+    int i, w = 0;
+
+    if (s == NULL || n <= 0 || !platrevamp_font_ready()) {
+        return 0;
+    }
+    platrevamp_glyph_colors();
+    for (i = 0; i < n; i++) {
+        w += Font_TryLoadGlyph(FONT_SYSTEM, s[i])->width;
+    }
+    return w;
+}
+
+int platrevamp_font_draw_utf8(uint32_t *surf, int x, int y, const char *s,
+                           uint32_t fg)
+{
+    mmo_charcode text[FONT_DRAW_MAX + 1];
+    mmo_charcode_result r;
+
+    if (s == NULL) {
+        return x;
+    }
+    r = mmo_utf8_to_charcode(s, text, FONT_DRAW_MAX + 1);
+    return DrawCodes(surf, x, y, (const charcode_t *)text, (int)r.written, fg);
+}
+
+int platrevamp_font_width_utf8(const char *s)
+{
+    mmo_charcode text[FONT_DRAW_MAX + 1];
+    mmo_charcode_result r;
+
+    if (s == NULL) {
+        return 0;
+    }
+    r = mmo_utf8_to_charcode(s, text, FONT_DRAW_MAX + 1);
+    return WidthCodes((const charcode_t *)text, (int)r.written);
+}
+
+int platrevamp_font_draw_latin1(uint32_t *surf, int x, int y, const char *s,
+                             uint32_t fg)
+{
+    uint8_t utf16[FONT_DRAW_MAX * 2];
+    mmo_charcode text[FONT_DRAW_MAX + 1];
+    mmo_charcode_result r;
+    size_t n = 0;
+
+    if (s == NULL) {
+        return x;
+    }
+    while (s[n] != '\0' && n < FONT_DRAW_MAX) {
+        utf16[n * 2] = (uint8_t)s[n];
+        utf16[n * 2 + 1] = 0;
+        n++;
+    }
+    r = mmo_utf16le_to_charcode(utf16, n * 2, text, FONT_DRAW_MAX + 1);
+    return DrawCodes(surf, x, y, (const charcode_t *)text, (int)r.written, fg);
+}
+
+int platrevamp_font_width_latin1(const char *s)
+{
+    uint8_t utf16[FONT_DRAW_MAX * 2];
+    mmo_charcode text[FONT_DRAW_MAX + 1];
+    mmo_charcode_result r;
+    size_t n = 0;
+
+    if (s == NULL) {
+        return 0;
+    }
+    while (s[n] != '\0' && n < FONT_DRAW_MAX) {
+        utf16[n * 2] = (uint8_t)s[n];
+        utf16[n * 2 + 1] = 0;
+        n++;
+    }
+    r = mmo_utf16le_to_charcode(utf16, n * 2, text, FONT_DRAW_MAX + 1);
+    return WidthCodes((const charcode_t *)text, (int)r.written);
 }

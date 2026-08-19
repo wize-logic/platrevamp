@@ -41,6 +41,11 @@ int region_tests_run(void);
 int appearance_tests_run(void);
 int creator_tests_run(void);
 int chatwin_tests_run(void);
+int friendswin_tests_run(void);
+int guildwin_tests_run(void);
+int mapwin_tests_run(void);
+int netwin_tests_run(void);
+int partywin_tests_run(void);
 int widget_tests_run(void);
 int battle_anim_tests_run(void);
 
@@ -70,6 +75,11 @@ int main(void)
     failures += appearance_tests_run();
     failures += creator_tests_run();
     failures += chatwin_tests_run();
+    failures += friendswin_tests_run();
+    failures += guildwin_tests_run();
+    failures += mapwin_tests_run();
+    failures += netwin_tests_run();
+    failures += partywin_tests_run();
     failures += widget_tests_run();
     failures += battle_anim_tests_run();
     failures += story_tests_run();

@@ -170,6 +170,56 @@ static void test_refusals(void)
           "no output slot is refused rather than written through");
 }
 
+/* The refuse lifts only as far as the live archive. 2982 is what
+ * mods/sprigatito grows pl_pokegra to (species 496, members 2976..2981,
+ * hole 2964..2975 filled); a count that only fills the hole still
+ * names no picture for 496. */
+static void test_overlayed(void)
+{
+    mmo_sprite_ref ref;
+    const char *why = "unset";
+
+    check(mmo_sprite_pokegra_members() == MMO_SPRITE_POKEGRA_MEMBERS,
+          "the live count starts at the cartridge's 2964");
+    check(mmo_sprite_species_max() == MMO_SPRITE_SPECIES_MAX,
+          "without an overlay the last species is still 493");
+
+    mmo_sprite_set_pokegra_members(2970);
+    check(mmo_sprite_locate(496, 0, 0, 0, MMO_SPRITE_FACE_FRONT_ID, &ref,
+                            &why) != 0 && why != NULL,
+          "filling the 494/495 hole does not make 496 drawable");
+
+    mmo_sprite_set_pokegra_members(2982);
+    check(mmo_sprite_pokegra_members() == 2982,
+          "an overlay-grown count is the live ceiling");
+    check(mmo_sprite_species_max() == 496,
+          "species_max follows the last complete default-arm id");
+    check(mmo_sprite_form_count(496, &why) == 1 && why == NULL,
+          "overlayed 496 has one form, not a trap");
+    if (mmo_sprite_locate(496, 0, 0, 0, MMO_SPRITE_FACE_FRONT_ID, &ref,
+                          &why) != 0 || why != NULL
+            || ref.archive != MMO_SPRITE_ARCHIVE_POKEGRA
+            || ref.character != 2979 || ref.palette != 2980) {
+        printf("       496 front male: got archive %d %d/%d, want pokegra 2979/2980\n",
+               ref.archive, ref.character, ref.palette);
+        bad("496 locates to the default-arm members the overlay serves");
+    } else {
+        ok("496 locates to the default-arm members the overlay serves");
+    }
+    check(mmo_sprite_locate(497, 0, 0, 0, MMO_SPRITE_FACE_FRONT_ID, &ref,
+                            NULL) != 0,
+          "497 still refuses at 2982 members (it needs 2988)");
+    check(mmo_sprite_locate(649, 0, 0, 0, MMO_SPRITE_FACE_FRONT_ID, &ref,
+                            NULL) != 0,
+          "a Gen 5 species still refuses against an overlay that stops at 496");
+
+    mmo_sprite_set_pokegra_members(0);
+    check(mmo_sprite_pokegra_members() == MMO_SPRITE_POKEGRA_MEMBERS
+              && mmo_sprite_locate(496, 0, 0, 0, MMO_SPRITE_FACE_FRONT_ID,
+                                   &ref, NULL) != 0,
+          "the live count will not shrink below the cartridge");
+}
+
 /* Male and genderless share a member and the female one is the member before
  * it: the engine's own comparison is `gender != GENDER_FEMALE`, so this is the
  * only thing gender does to a sprite. */
@@ -200,5 +250,6 @@ int sprite_tests_run(void)
     test_form_counts();
     test_every_member_exists();
     test_refusals();
+    test_overlayed();
     return failures;
 }

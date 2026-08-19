@@ -17,17 +17,18 @@
 #                              window at all
 #     rom/                     where the cartridge image goes -- EMPTY here
 #     README.md                what you must supply, and why it is not here
-#     LICENSE, MANIFEST
+#     LICENSE, LICENSE.GPL-3.0, MANIFEST, revision.txt
 #
 # `bin/pokeplatinum` resolves its assets at `<its own dir>/../rom/` when $PC_ROM
 # is unset, which in this layout is the `rom/` directory beside it -- so the
 # game, the launcher and the README all name one place rather than three.
 #
-# NOTHING THIRD-PARTY GOES IN. The cartridge image and everything built from it
-# are game data; this packages programs and text, and refuses to package
-# anything else (see the manifest check below). What may then be DONE with the
-# result is a question for a person, not for this script: it writes no release
-# terms and makes no claim about distribution.
+# NOTHING THIRD-PARTY AS GAME DATA GOES IN. The cartridge image, every NARC
+# member a porter filled from one, and any species face taken from a commercial
+# ROM are the player's; this packages programs, the licence texts those
+# programs require, and launcher art we hold the rights to. mmo/PACKAGE.md is
+# the allowlist. The folder is a local build (`make package`); this script
+# does not publish it.
 #
 #   mmo/package.sh                        # build/dist/platrevamp-<version>/ + .tar.gz
 #   mmo/package.sh --out DIR              # somewhere else
@@ -95,6 +96,17 @@ for spec in "${INPUTS[@]}"; do
 done
 
 cp "$ROOT/../LICENSE" "$STAGE/LICENSE" || exit 1
+cp "$ROOT/res/LICENSE.GPL-3.0" "$STAGE/LICENSE.GPL-3.0" || exit 1
+
+# The front door reads this as the install revision. Absent or unparseable
+# means "unknown", which the feed treats as needing a full update. The number
+# is the commit count on this tree, not git-describe: the reader is strtol.
+revcount="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || true)"
+if [[ ! "$revcount" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'package: cannot count commits for revision.txt\n' >&2
+    exit 1
+fi
+printf '%s\n' "$revcount" > "$STAGE/revision.txt" || exit 1
 
 # The one file in rom/, so an unpacked release has the answer where the question
 # gets asked rather than only in a README nobody opened.
@@ -173,12 +185,19 @@ the server. A boot with no server still creates one next to the ROM
 
 ## What this is built from
 
-The game is the pokeplatinum decompilation's PC port (GPLv3), pinned at
-\`${engine_commit:-unknown}\`, compiled together with this project's own network
-client (AGPLv3, \`LICENSE\`). \`MANIFEST\` lists every file here with its hash.
+The game is the pokeplatinum decompilation's PC port (GPLv3, \`LICENSE.GPL-3.0\`),
+pinned at \`${engine_commit:-unknown}\`, compiled together with this project's
+own programs (AGPLv3, \`LICENSE\`). GPLv3 §13 permits that combination.
+\`revision.txt\` is this tree's commit count. \`MANIFEST\` hashes every file.
 
-Nothing in this release is anyone else's bytes; what may be done with the
-release itself is a question for a person and this file does not answer it.
+The cartridge image is Nintendo's and is not here. Neither is any sprite
+imported from a second cartridge, including a Gen 5 face: those stay on the
+machine that filled them. Launcher art in \`res/launcher/\` is listed in
+\`CREDITS\`.
+
+This folder is a local build. It is not a public download, and this file does
+not authorise redistributing \`bin/pokeplatinum\`. Source for the programs is
+the two git trees, not an attachment here.
 EOF
 
 # The manifest, and the check that the package is what this script says it is.
@@ -186,6 +205,7 @@ EOF
 # release nobody meant to put it in.
 EXPECTED=(
     "LICENSE"
+    "LICENSE.GPL-3.0"
     "MANIFEST"
     "README.md"
     "bin/platrevamp-client"
@@ -196,6 +216,7 @@ EXPECTED=(
     "res/launcher/CREDITS"
     "res/launcher/bg.png"
     "res/launcher/wordmark.png"
+    "revision.txt"
     "rom/PUT-THE-ROM-HERE.txt"
 )
 

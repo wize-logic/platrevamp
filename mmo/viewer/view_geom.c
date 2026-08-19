@@ -51,12 +51,41 @@ struct platrevamp_rect platrevamp_view_fit(int src_w, int src_h, int win_w, int 
 void platrevamp_view_composed_wh(int layout, int src_w, int src_h, int sec,
                               int *cw, int *ch)
 {
-    if (src_w < PLATREVAMP_VIEW_W) src_w = PLATREVAMP_VIEW_W;
+    int hds;
+
+    (void)src_w;
     if (src_h < PLATREVAMP_VIEW_H) src_h = PLATREVAMP_VIEW_H;
+    hds = src_h / PLATREVAMP_VIEW_H;
+    if (hds < 1) hds = 1;
+    /* Extra published columns do not take layout space. The panel is 256
+     * columns at native resolution, times the internal-resolution multiple
+     * named by the published height. */
+    src_w = PLATREVAMP_VIEW_W * hds;
+    src_h = PLATREVAMP_VIEW_H * hds;
     if (layout == PLATREVAMP_LAYOUT_WIDE)       { *cw = src_w * 2; *ch = src_h; }
     else if (layout == PLATREVAMP_LAYOUT_SMART) { *cw = src_w + src_w * sec / 100;
                                                *ch = src_h; }
     else                                     { *cw = src_w; *ch = src_h * 2; }
+}
+
+void platrevamp_view_panel_src(int src_w, int src_h, int rs,
+                            struct platrevamp_rect *src)
+{
+    int hds, panel_w, margin;
+
+    if (src == NULL) return;
+    if (src_h < PLATREVAMP_VIEW_H) src_h = PLATREVAMP_VIEW_H;
+    if (src_w < PLATREVAMP_VIEW_W) src_w = PLATREVAMP_VIEW_W;
+    if (rs < 1) rs = 1;
+    hds = src_h / PLATREVAMP_VIEW_H;
+    if (hds < 1) hds = 1;
+    panel_w = PLATREVAMP_VIEW_W * hds;
+    if (src_w < panel_w) src_w = panel_w;
+    margin = (src_w - panel_w) / 2;
+    src->x = margin * rs;
+    src->y = 0;
+    src->w = panel_w * rs;
+    src->h = src_h * rs;
 }
 
 struct platrevamp_rect platrevamp_view_screen_rects(const struct platrevamp_view_geom *g,
@@ -104,25 +133,23 @@ int platrevamp_view_window_to_touch(const struct platrevamp_view_geom *g,
                                  int mx, int my, int *tx, int *ty)
 {
     struct platrevamp_rect dst[2];
-    int x, y, margin, hds;
+    int x, y, hds;
 
-    if (src_w < PLATREVAMP_VIEW_W) src_w = PLATREVAMP_VIEW_W;
     if (src_h < PLATREVAMP_VIEW_H) src_h = PLATREVAMP_VIEW_H;
-    /* The internal resolution multiplied both axes, so the published width is
-     * in rendered pixels while the panel arithmetic below is in the console's.
-     * The height is what says by how much. */
+    /* Extra published columns are not on screen: the dest is the panel. */
     hds = src_h / PLATREVAMP_VIEW_H;
     if (hds < 1) hds = 1;
-    src_w /= hds;
-    margin = (src_w - PLATREVAMP_VIEW_W) / 2;
-    platrevamp_view_screen_rects(g, src_w * hds, src_h, sec, win_w, win_h, dst);
+    (void)src_w;
+    platrevamp_view_screen_rects(g, PLATREVAMP_VIEW_W * hds, src_h, sec,
+                             win_w, win_h, dst);
     if (dst[1].w < 1 || dst[1].h < 1) return -1;
     if (mx < dst[1].x || mx >= dst[1].x + dst[1].w ||
         my < dst[1].y || my >= dst[1].y + dst[1].h)
         return -1;
-    x = (int)(((long)(mx - dst[1].x) * src_w) / dst[1].w) - margin;
+    x = (int)(((long)(mx - dst[1].x) * PLATREVAMP_VIEW_W) / dst[1].w);
     y = (int)(((long)(my - dst[1].y) * PLATREVAMP_VIEW_H) / dst[1].h);
-    if (x < 0 || x >= PLATREVAMP_VIEW_W) return -1;   /* on a margin: no panel */
+    if (x < 0) x = 0;
+    if (x >= PLATREVAMP_VIEW_W) x = PLATREVAMP_VIEW_W - 1;
     if (y < 0) y = 0;
     if (y >= PLATREVAMP_VIEW_H) y = PLATREVAMP_VIEW_H - 1;
     *tx = x;

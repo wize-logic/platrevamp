@@ -9,14 +9,18 @@
  * that send the multi-form species to pl_otherpoke with a base each. That
  * arithmetic is generated into sprite_index.gen.h and answered here.
  *
- * THE INTERESTING HALF IS WHERE IT STOPS. pl_pokegra holds 494 species, the two
- * egg slots aside, because the game it was built for had 493 of them; a server
- * that names a species from a later generation is naming content that has no
- * picture anywhere in this tree, and no amount of index arithmetic invents one.
- * Neither does retail: the 31914 client reads its Pokemon graphics out of the
- * GBA ROMs a player supplies — it ships offset tables for nine FireRed and
- * Emerald builds and no Pokemon art of its own — so it draws fewer species than
- * this engine does, not more. mmo/ASSETS.md is the register.
+ * THE INTERESTING HALF IS WHERE IT STOPS. On the cartridge, pl_pokegra holds
+ * 494 species, the two egg slots aside, because the game it was built for had
+ * 493 of them. A runtime overlay can grow that archive — species 496 is six
+ * members at 2976..2981, and the cook fills 2964..2975 so the overlay names no
+ * hole — and this client locates an id past BAD_EGG only when that live count
+ * actually holds its last member. A server that names a species neither the
+ * cartridge nor the overlay serves is naming content that has no picture, and
+ * no amount of index arithmetic invents one. Neither does retail: the 31914
+ * client reads its Pokemon graphics out of the GBA ROMs a player supplies —
+ * it ships offset tables for nine FireRed and Emerald builds and no Pokemon
+ * art of its own — so it draws fewer species than this engine does, not more.
+ * mmo/ASSETS.md is the register.
  *
  * SO THIS REFUSES, AND THE ENGINE DOES NOT — and the two ways it does not are
  * both worse than a refusal. Its battle-sprite path does not bound the species
@@ -66,11 +70,20 @@ typedef struct {
 #define MMO_SPRITE_GENDER_FEMALE_ID 1
 #define MMO_SPRITE_GENDER_NONE_ID   2
 
-/* The last species this client has a picture for, and the two egg slots after
- * it. A species id past MMO_SPRITE_BAD_EGG_ID is not drawable here at all. */
+/* The last species this client has a picture for. On the cartridge that is
+ * 493 (pl_pokegra) plus the two egg slots after it; an overlay that grew
+ * pl_pokegra past 2964 members raises it to the last complete default-arm
+ * id the live count holds. A species id past MMO_SPRITE_BAD_EGG_ID is not
+ * drawable unless that count covers species*6+5. */
 int mmo_sprite_species_max(void);
 #define MMO_SPRITE_EGG_ID     494
 #define MMO_SPRITE_BAD_EGG_ID 495
+/* Cartridge pl_pokegra FAT. The live count starts here and grows with an
+ * overlay; it never shrinks below it. */
+#define MMO_SPRITE_POKEGRA_ROM_MEMBERS 2964
+
+int mmo_sprite_pokegra_members(void);
+void mmo_sprite_set_pokegra_members(int members);
 
 /* How many forms the engine will draw for a species: 1 for almost all of them,
  * 28 for Unown, 18 for Arceus. Traps (returns -1) on a species with no picture,

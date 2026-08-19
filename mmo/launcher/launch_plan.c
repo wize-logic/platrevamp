@@ -65,6 +65,8 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     s->filter       = MMO_FILTER_NEAREST;
     s->fit          = MMO_FIT_ASPECT;
     s->audio        = 1;
+    s->music        = 100;
+    s->sfx          = 100;
 }
 
 int mmo_launch_config_path(char *out, size_t cap)
@@ -216,6 +218,10 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = int_field(&s->fullscreen, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "audio") == 0)
             rc = int_field(&s->audio, v, 0, 1, line, key, err, errcap);
+        else if (strcmp(key, "music") == 0)
+            rc = int_field(&s->music, v, 0, 100, line, key, err, errcap);
+        else if (strcmp(key, "sfx") == 0)
+            rc = int_field(&s->sfx, v, 0, 100, line, key, err, errcap);
         else if (strcmp(key, "world") == 0)
             rc = int_field(&s->world, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "layout") == 0)
@@ -227,6 +233,11 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
         else if (strcmp(key, "button-mode") == 0)
             rc = enum_field(&s->button_mode, button_names, MMO_BUTTON_N, v, line,
                             key, err, errcap);
+        else if (strcmp(key, "mods") == 0)
+            rc = copy_field(s->mods, sizeof s->mods, v, line, key, err, errcap);
+        else if (strcmp(key, "mods-dir") == 0)
+            rc = copy_field(s->mods_dir, sizeof s->mods_dir, v, line, key,
+                            err, errcap);
         else {
             fail(err, errcap, line, "unknown setting", key);
             return -1;
@@ -286,7 +297,11 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "button-mode %s\n", button_names[s->button_mode]);
     addf(out, cap, &at, "fullscreen %d\n", s->fullscreen);
     addf(out, cap, &at, "audio %d\n", s->audio);
+    addf(out, cap, &at, "music %d\n", s->music);
+    addf(out, cap, &at, "sfx %d\n", s->sfx);
     addf(out, cap, &at, "world %d\n", s->world);
+    if (s->mods[0] != '\0')         addf(out, cap, &at, "mods %s\n", s->mods);
+    if (s->mods_dir[0] != '\0')     addf(out, cap, &at, "mods-dir %s\n", s->mods_dir);
     return at;
 }
 
@@ -647,6 +662,15 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         bad |= push_env(p, "PC_VIEW", p->chan);
         bad |= push_env(p, "PC_ROM", romfile);
     }
+    /* Runtime content: the engine reads these at pc_modfs_boot. An empty
+     * mods list is omitted, not sent as PC_MODS=, because an empty value
+     * wins over loadorder.txt and would silence a folder that had one.
+     * mods-dir is the folder this client owns (mmo/mods, or mods/ next
+     * to the ROM); without it the engine looks in pc/mods. */
+    if (s->mods_dir[0] != '\0')
+        bad |= push_env(p, "PC_MODS_DIR", s->mods_dir);
+    if (s->mods[0] != '\0')
+        bad |= push_env(p, "PC_MODS", s->mods);
     /* A session's party, position and flags are the server's. Writing them
      * into a local file would make the next boot look like a single-player
      * save of a game nobody played here. PC_SAVE=none is the port's own
@@ -681,6 +705,20 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
      * setting follows. */
     if (s->button_mode != MMO_BUTTON_NORMAL)
         bad |= push_env(p, "PLATREVAMP_BUTTON_MODE", button_names[s->button_mode]);
+
+    /* 100 is the scale the mixer already holds with nothing set. */
+    if (s->music != 100) {
+        char buf[8];
+
+        snprintf(buf, sizeof buf, "%d", s->music);
+        bad |= push_env(p, "PLATREVAMP_MUSIC", buf);
+    }
+    if (s->sfx != 100) {
+        char buf[8];
+
+        snprintf(buf, sizeof buf, "%d", s->sfx);
+        bad |= push_env(p, "PLATREVAMP_SFX", buf);
+    }
 
     /* The window: the channel first, then the display settings. */
     bad |= push_arg(p->view_argv, &p->view_argc, p, view_exe);

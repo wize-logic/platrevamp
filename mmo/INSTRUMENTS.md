@@ -23,7 +23,7 @@ the whole of the trick.
 | `make -C mmo porttest` | 18 of the engine suite's tests over the fused build | 18 passed, 0 failed, 2m14 |
 | `make -C mmo portubsan` | UBSan tree, engine subset + this client's four fused checks | one known report, ~5 min — **then blocked, see below** |
 | `make -C mmo portasan` | ASan tree, the same runs | one known report, ~7 min — **then blocked, see below** |
-| `make -C mmo portbench` | where a frame's time goes, over the fused build | `pc-bench` lines, ~40 s |
+| `make -C mmo portbench` | where a frame's time goes, over the fused build | 9,000-frame new-game: 285.3 fps; outdoor crowd costs are `tests/crowd_perf_test.sh` |
 | `make -C mmo portreach` | how far the fused build gets and what stopped it | 3,000 frames clean in 11 s; the default cap is 26,000 |
 | `make -C mmo portdiff` | the melonDS differential, through the view | runs; says nothing about us yet — see below |
 | `make -C mmo portmelon` | builds the differential's oracle into `mmo/build/melon` | ~4 min, once |

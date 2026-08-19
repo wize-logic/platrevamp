@@ -1,0 +1,12 @@
+--- a/src/applications/poketch/poketch_system.c
++++ b/src/applications/poketch/poketch_system.c
+@@ -484,6 +484,9 @@
+ {
+     GF_ASSERT(poketchSys->appState == POKETCH_APP_STATE_NONE);
+ 
++    extern void platrevamp_poketch_take(PoketchSystem *poketchSys);
++    platrevamp_poketch_take(poketchSys);
++
+     poketchSys->currAppInit(&(poketchSys->appData), poketchSys, poketchSys->bgl, poketchSys->loadedAppID);
+     poketchSys->appState = POKETCH_APP_STATE_INIT;
+ }

@@ -4,6 +4,7 @@ import de.fiereu.platrevamp.dialog.generated.sinnoh.MenuEntries
 import de.fiereu.platrevamp.dialog.generated.sinnoh.Route207
 import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.server.game.script.MovementStep
+import de.fiereu.platrevamp.server.game.script.PoketchApp
 import de.fiereu.platrevamp.server.game.script.Script
 import de.fiereu.platrevamp.server.game.script.ScriptContext
 import de.fiereu.platrevamp.story.generated.sinnoh.SinnohFlags
@@ -18,8 +19,8 @@ internal object Route207_OnTransition : Script {
  * The counterpart at the foot of Mt. Coronet with the Vs. Seeker.
  *
  * The pick-a-hand joke is a two-entry list; both hands hand over the same two things. The Dowsing
- * Machine is a Poketch app, which is a client screen this game has no room for; the Vs. Seeker is a
- * real bag entry and is given.
+ * Machine is stock id 6, not on the MMO roster; the gift is a story flag. The Vs. Seeker is a real
+ * bag entry and is given.
  */
 internal object Route207_CoordEvent_Counterpart : Script {
   override suspend fun run(ctx: ScriptContext) {
@@ -42,6 +43,7 @@ internal object Route207_CoordEvent_Counterpart : Script {
     ctx.sayNpc(
         COUNTERPART,
         if (ctx.isFemale) Route207.LucasHaveThisTooThen else Route207.DawnHaveThisTooThen)
+    ctx.registerPoketchApp(PoketchApp.DOWSINGMACHINE)
     ctx.sayNpc(
         COUNTERPART,
         if (ctx.isFemale) Route207.LucasTryTouchingDowsingMachine

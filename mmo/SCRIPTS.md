@@ -24,7 +24,7 @@ script calls.
 
 ## How this was measured
 
-* **The 58 primitives** are `ScriptContext`'s public `fun` rows, in
+* **The 60 primitives** are `ScriptContext`'s public `fun` rows, in
   source order. `internal` / `private` methods and the `val` accessors
   (`facingDirection`, `isFemale`, `playerX`, `playerY`, `isSurfing`,
   `strengthActive`) are not a command a script dispatches — `playerX`
@@ -42,18 +42,19 @@ script calls.
   numbers, so an upstream insertion is not a hundred regressions. The
   survey reads those files the same way `pc_scrcov.py` does.
 
-Hoenn's generated corpus calls **26** of the 58, Kanto **24**, Sinnoh
-**53**. Two primitives have no caller anywhere: `hasTwoAliveMons` and
+Hoenn's generated corpus calls **26** of the 60, Kanto **24**, Sinnoh
+**55**. Two primitives have no caller anywhere: `hasTwoAliveMons` and
 `setDynamicWarp`.
 
 ## The number
 
-**53** of **58** primitives are seated on Sinnoh — `sign`, `say`,
+**55** of **60** primitives are seated on Sinnoh — `sign`, `say`,
 `sayNpc`, `chooseSinnohStarter`, `askYesNo`, `askYesNoNpc`, `askList`,
 `partyKnowsMove`, `hasBadge`, `giveBadge`, `countBadgesAcquired`,
 `isGameCompleted`, `leagueVictories`, `clearGame`, `localDexSeenCount`,
 `isLocalDexCompleted`, `isNationalDexEnabled`, `setNationalDexEnabled`,
-`setSpeciesSeen`, `timeOfDay`, `dayOfWeek`, `isFlagSet`, `setFlag`,
+`setSpeciesSeen`, `timeOfDay`, `dayOfWeek`, `isPoketchAppRegistered`,
+`registerPoketchApp`, `isFlagSet`, `setFlag`,
 `clearFlag`, `getVar`, `setVar`, `givePokemon`, `giveEgg`, `healParty`,
 `giveItem`, `takeItem`, `hasItem`, `partyCount`, `pokemart`, `battle`,
 `trainerBattle`, `moveNpc`, `moveNpcs`, `moveSelfAndNpcs`, `moveSelf`,
@@ -67,7 +68,8 @@ by the three field moves that clear an obstacle and by the three that are
 a tile rather than an object, by the five scenes that pick from a
 list, by the counters a story branches on (Rowan's national dex,
 Solaceon's seen-count, Friday's Drifloon, the Hall of Fame's visit
-count), and by `clearGame` itself. **56** of **58** have a caller in the generated corpus.
+count), by `clearGame` itself, and by the Poketch gifts a new device,
+the company president and Route 207 make. **58** of **60** have a caller in the generated corpus.
 
 `hasItem`, `partyCount` and `giveEgg` are new here: they are the decomp's
 `CheckItem`, `GetPartyCount` and `GiveEgg`, which the Looker's Pal Pad
@@ -99,6 +101,8 @@ respectively ask for, and none of them had a primitive before.
 | setSpeciesSeen | yes | yes |
 | timeOfDay | yes | yes |
 | dayOfWeek | yes | yes |
+| isPoketchAppRegistered | yes | yes |
+| registerPoketchApp | yes | yes |
 | isFlagSet | yes | yes |
 | setFlag | yes | yes |
 | clearFlag | yes | yes |
@@ -184,6 +188,8 @@ that matter, with the number of lines that use it and what it becomes here.
 | `CheckGameCompleted` | **8** | `isGameCompleted`. `region/FLAG_GAME_COMPLETED`, the decomp's `FLAG_GAME_COMPLETED` |
 | `GetLeagueVictories` | **4** | `leagueVictories`. A story var, `region/LEAGUE_VICTORIES`; the cartridge keeps them on the Hall of Fame save |
 | `ClearGame` | **1** | `clearGame`. Sets the completed flag, increments the victory count, opens the communication club, heals. No cutscene, no credits, no reboot |
+| `RegisterPoketchApp` | **5** | `registerPoketchApp`. A roster id (0–5) is already on the device; any other id is one story flag, `region/POKETCH_APP_NAME` |
+| `CheckPoketchAppRegistered` | **43** | `isPoketchAppRegistered`. The six roster ids are true with no flag; a stock extra is the flag `RegisterPoketchApp` wrote |
 | `CheckHasTwoAliveMons` | **4** | `hasTwoAliveMons`. Two non-egg party members with HP > 0. The double-battle door (`scripts_battles.s`, Spear Pillar, daily doubles), not the League's five rooms |
 | `GetLocalDexSeenCount` | **4** | `localDexSeenCount`. Seen species whose Sinnoh dex number is not 0; the listing is `sinnoh_pokedex.json` minus Arceus at index 0, **210** species |
 | `CheckLocalDexCompleted` | **4** | `isLocalDexCompleted`. A seen count at 210, not a caught count |

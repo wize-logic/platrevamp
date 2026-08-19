@@ -1,0 +1,15 @@
+--- a/src/sound.c
++++ b/src/sound.c
+@@ -1358,9 +1358,11 @@
+     }
+ }
+ 
++void platrevamp_mix_player_volume(int playerID, int volume); /* mods/platrevamp/src/platrevamp_mixer.c */
++
+ void Sound_SetPlayerVolume(int playerID, int volume)
+ {
+-    NNS_SndPlayerSetPlayerVolume(playerID, volume);
++    platrevamp_mix_player_volume(playerID, volume);
+ }
+ 
+ void Sound_Set2PokemonCriesAllowed(BOOL allowed)

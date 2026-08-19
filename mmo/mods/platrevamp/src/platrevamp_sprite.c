@@ -41,6 +41,10 @@
 #include "pokemon_icon.h"
 #include "pokemon_sprite.h"
 
+#include "pc_modfs.h"
+
+#include "../../../include/sprite.h"
+
 /* Past SPECIES_BAD_EGG in every direction the client might be handed one: the
  * first id with no slot, a Gen 5 starter, the last Gen 5 species, and a number
  * no generation will reach. */
@@ -127,11 +131,46 @@ static void dump_probes(void)
     }
 }
 
+/* Tell sprite.c the live pl_pokegra count. pc_modfs_boot has already
+ * run (host main, before the guest reaches NitroMain). A species past
+ * BAD_EGG locates only when that count holds its last member. */
+void platrevamp_sprite_bind_overlay(void)
+{
+    static int bound;
+    unsigned count;
+    int species;
+
+    if (bound)
+        return;
+    bound = 1;
+
+    count = pc_modfs_narc_file_count("poketool/pokegra/pl_pokegra.narc",
+                                     (unsigned)MMO_SPRITE_POKEGRA_ROM_MEMBERS);
+    mmo_sprite_set_pokegra_members((int)count);
+    printf("platrevamp: sprite overlay pl_pokegra=%u\n", count);
+
+    for (species = MMO_SPRITE_BAD_EGG_ID + 1;
+         mmo_sprite_form_count(species, NULL) > 0;
+         species++) {
+        mmo_sprite_ref ref;
+        const char *why = NULL;
+
+        if (mmo_sprite_locate(species, 0, MMO_SPRITE_GENDER_MALE_ID, 0,
+                              MMO_SPRITE_FACE_FRONT_ID, &ref, &why) != 0)
+            break;
+        printf("platrevamp: sprite species %d %s %d %d\n", species,
+            ref.archive == MMO_SPRITE_ARCHIVE_OTHERPOKE ? "otherpoke" : "pokegra",
+            ref.character, ref.palette);
+    }
+}
+
 void platrevamp_sprite_dump_once(void)
 {
     static int done;
     const char *mode = getenv("PLATREVAMP_SPRITE_DUMP");
     int species;
+
+    platrevamp_sprite_bind_overlay();
 
     if (done || mode == NULL || mode[0] == '\0' || mode[0] == '0')
         return;

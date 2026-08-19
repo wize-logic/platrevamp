@@ -659,10 +659,11 @@ static void viewer_report_aspect(struct viewer *vw, const struct view_opts *o,
 /*
  * Sizing the window to the picture, once. The window opens before the channel
  * exists, so the first frame is the first time this program knows what shape
- * the game is: a game rendering wide, or at a higher internal resolution, gets
- * a window shaped for it instead of a letterbox inside a window shaped for the
- * console. Only the first frame — an adaptive game changes its width as the
- * player drags the window, and resizing back at it would be a fight.
+ * the game is: a higher internal resolution gets a window shaped for the
+ * enlarged panel. Extra published columns (a wide 3D field) do not take
+ * layout space — the 256-column panel is what is scaled. Only the first
+ * frame — an adaptive game changes its width as the player drags the window,
+ * and resizing back at it would be a fight.
  *
  * Never while fullscreen or maximized: there the player has said what size they
  * want. Clamped to the display, proportions kept, because a window larger than
@@ -747,7 +748,12 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         vw->torn++;
         SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
         viewer_report_aspect(vw, o, win_w, win_h);
-        src = (SDL_Rect){ 0, 0, vw->src_w * o->rs, vw->src_h * o->rs };
+        {
+            struct platrevamp_rect panel;
+
+            platrevamp_view_panel_src(vw->src_w, vw->src_h, o->rs, &panel);
+            src = (SDL_Rect){ panel.x, panel.y, panel.w, panel.h };
+        }
         platrevamp_view_screen_rects(&g, vw->src_w, vw->src_h, vw->sec,
                                   win_w, win_h, rects);
         view_sdl_rect(&dst[0], &rects[0]);
@@ -767,10 +773,19 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     platrevamp_view_upscale(frame[upper ? 0 : 1], sw, sh,
                          vw->scaled[1], vw->mid, o->rs, o->filter);
     /* Into the corner of a texture sized for the widest frame; the rest of it
-     * is stale and never drawn, because every copy names this rect. */
-    src = (SDL_Rect){ 0, 0, sw * o->rs, sh * o->rs };
-    SDL_UpdateTexture(vw->tex[0], &src, vw->scaled[0], sw * o->rs * 4);
-    SDL_UpdateTexture(vw->tex[1], &src, vw->scaled[1], sw * o->rs * 4);
+     * is stale and never drawn, because every copy names this rect. Extra
+     * published columns sit beside the panel in this buffer and are not
+     * copied to the window — the dest is the 256-column panel. */
+    {
+        struct platrevamp_rect panel;
+        SDL_Rect full;
+
+        platrevamp_view_panel_src(sw, sh, o->rs, &panel);
+        full = (SDL_Rect){ 0, 0, sw * o->rs, sh * o->rs };
+        SDL_UpdateTexture(vw->tex[0], &full, vw->scaled[0], sw * o->rs * 4);
+        SDL_UpdateTexture(vw->tex[1], &full, vw->scaled[1], sw * o->rs * 4);
+        src = (SDL_Rect){ panel.x, panel.y, panel.w, panel.h };
+    }
 
     vw->src_w = sw;
     vw->src_h = sh;
@@ -863,7 +878,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
     uint64_t starved_seen = 0;
     uint32_t last_seq = 0;
     unsigned tick = 0, waited_ms = 0, shot_frames = 0;
-    Uint64 next_tick = 0;
+    Uint64 next_tick = 0, t0 = SDL_GetTicks64();
 
     view_msg_lines(&msg, ATTACH_NO_CHANNEL, vw, o, scratch);
 
@@ -1073,21 +1088,21 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
         /*
          * Nothing blocks when the renderer is not vsynced, and a fixed
          * SDL_Delay(1) is not pacing either — it is a 400 KB copy and a full
-         * present several hundred times a second. Pace to the console's own
-         * 59.83 Hz by the clock: delay whatever remains of this frame's
-         * 16.7 ms, and resynchronise rather than sprint after a stall.
+         * present several hundred times a second. Pace to the engine's own
+         * 60.000 Hz by the clock: delay whatever remains of this present's
+         * 16 or 17 ms, and resynchronise rather than sprint after a stall.
+         * Vsync already presents at the display rate and repeats the last
+         * published frame; this is only the fallback. The game ticks on
+         * VBlank either way.
          */
         if (!vw->vsync) {
             Uint64 now = SDL_GetTicks64();
 
             if (next_tick == 0 || now > next_tick + 100) next_tick = now;
             if (next_tick > now) SDL_Delay((Uint32)(next_tick - now));
-            next_tick += 16;
-            /* 16 ms x 60 undershoots a second by 40 ms; every third frame
-             * carries the extra millisecond so a minute stays a minute. */
-            if (tick % 3 == 0) next_tick += 1;
+            next_tick += platrevamp_view_pace_ms(tick);
         }
-        waited_ms += 17;
+        waited_ms += platrevamp_view_pace_ms(tick);
     }
 
     if (adev != 0) {
@@ -1106,6 +1121,15 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
     if (in->units != 0)
         fprintf(stderr, "platrevamp-view: %lu character(s) typed this session\n",
                 in->units);
+    if (getenv("PLATREVAMP_VIEW_PACE_REPORT") != NULL) {
+        Uint64 dt = SDL_GetTicks64() - t0;
+
+        fprintf(stderr,
+                "platrevamp-view: presented %llu in %llu ms%s\n",
+                (unsigned long long)vw->presented,
+                (unsigned long long)dt,
+                vw->vsync ? " (vsync)" : " (clock)");
+    }
     /* Closing the window is a person ending the session, and the game cannot
      * see the window. Saying so lets it finish tidily rather than be noticed
      * missing a second later by the pid check. */

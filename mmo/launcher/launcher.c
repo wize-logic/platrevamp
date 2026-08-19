@@ -832,6 +832,49 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Same rule as the ROM: adopt a default only when the settings name
+     * nothing, so a player who chose a folder keeps it. $PC_MODS_DIR wins
+     * when set; otherwise mods/ next to the ROM if it exists, otherwise
+     * <exedir>/../mods (mmo/mods in a build tree). $PC_MODS fills the
+     * package list the same way. */
+    if (u.set.mods_dir[0] == '\0') {
+        const char *pc = getenv("PC_MODS_DIR");
+        char cand[MMO_LAUNCH_PATH], romfile[MMO_LAUNCH_PATH];
+        const char *slash;
+        int n;
+
+        if (pc != NULL && pc[0] != '\0') {
+            snprintf(u.set.mods_dir, sizeof u.set.mods_dir, "%s", pc);
+        } else {
+            if (u.set.rom[0] != '\0'
+                && mmo_launch_rom_file(u.set.rom, romfile, sizeof romfile) == 0) {
+                slash = strrchr(romfile, '/');
+                if (slash != NULL) {
+                    n = snprintf(cand, sizeof cand, "%.*s/mods",
+                                 (int)(slash - romfile), romfile);
+                    if (n > 0 && (size_t)n < sizeof cand && access(cand, R_OK) == 0)
+                        snprintf(u.set.mods_dir, sizeof u.set.mods_dir, "%s", cand);
+                }
+            }
+            if (u.set.mods_dir[0] == '\0') {
+                slash = strrchr(argv[0], '/');
+                if (slash != NULL)
+                    n = snprintf(cand, sizeof cand, "%.*s/../mods",
+                                 (int)(slash - argv[0]), argv[0]);
+                else
+                    n = snprintf(cand, sizeof cand, "../mods");
+                if (n > 0 && (size_t)n < sizeof cand && access(cand, R_OK) == 0)
+                    snprintf(u.set.mods_dir, sizeof u.set.mods_dir, "%s", cand);
+            }
+        }
+    }
+    if (u.set.mods[0] == '\0') {
+        const char *pc = getenv("PC_MODS");
+
+        if (pc != NULL && pc[0] != '\0')
+            snprintf(u.set.mods, sizeof u.set.mods, "%s", pc);
+    }
+
     say(&u, 0, u.set.rom[0] == '\0' ? "no settings yet -- set ROM DIR to begin"
                                     : "ready");
 

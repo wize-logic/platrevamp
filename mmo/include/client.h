@@ -943,7 +943,8 @@ typedef struct {
  * insert), 0x84 (rank), 0x85 (drop), 0x86 (online bit) and 0x89
  * (the activity log). Create / leave / invite / kick / rank / motd
  * go up as the matching c2s; the packets the server sends back are
- * what this then holds. Nothing here draws a window. */
+ * what this then holds. The Poketch glance paints MOTD and who is
+ * on; the roster is a full-screen application. */
 #define PLATREVAMP_GUILD_MEMBER_MAX MMO_GUILD_MEMBER_MAX
 #define PLATREVAMP_GUILD_LOG_MAX    MMO_GUILD_LOG_MAX
 

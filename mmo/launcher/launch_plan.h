@@ -83,7 +83,15 @@ typedef struct {
     int  button_mode;
     int  fullscreen;
     int  audio;                         /* 0 emits --no-audio */
+    int  music;                         /* 0..100, default 100; PLATREVAMP_MUSIC */
+    int  sfx;                           /* 0..100, default 100; PLATREVAMP_SFX */
     int  world;                         /* boot straight into the connected map */
+    /* Runtime content packages. The engine reads these as PC_MODS / PC_MODS_DIR
+     * at boot (pc_modfs_boot). Empty means not chosen: the plan omits them,
+     * and an unset PC_MODS loads nothing. Listing the compile-time plugin
+     * (`platrevamp`) here is a boot error on the engine. */
+    char mods[MMO_LAUNCH_TEXT];         /* package list, e.g. bodies,hub */
+    char mods_dir[MMO_LAUNCH_PATH];     /* folder of packages; empty = omit */
 } mmo_launch_settings;
 
 /* The window's own names for the cycled settings; NULL for an out-of-range id. */
@@ -167,7 +175,7 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
                       char *view, size_t vcap, char *rom, size_t rcap);
 
 #define MMO_LAUNCH_MAX_ARGV 32
-#define MMO_LAUNCH_MAX_ENV  16
+#define MMO_LAUNCH_MAX_ENV  20
 #define MMO_LAUNCH_ARENA    4096
 
 /*

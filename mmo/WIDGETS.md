@@ -89,8 +89,8 @@ A visible extra cancel row on the species menu is also unused. Retail
 |---|---|
 | `Gx0` / `instance-window` | retail's objective tracker (s2c 0xD3 / 0xD4). Theme name `instance-window`, string 7900, 550×370. The engine has no list of id / value / count |
 | chat log | the engine never had one. Built as `src/chatwin.c` |
-| UTF-16 text field | the engine naming screen is 20 charcodes, and CreateCharacter is 32. Built as `src/entry.c` / `src/osk.c`, for the creator name and the search box |
-| chat line | **not** new: it is the engine keyboard, launched over the field the way a nickname is (`platrevamp_chat_entry.c`), and 19 glyphs is what that costs |
+| UTF-16 text field | the engine naming screen is 20 charcodes, and CreateCharacter is 32. Built as `src/entry.c` / `src/osk.c`, for the creator name, a chat line and the search box. The grid is the naming screen's, re-hosted; the overlay is not launched |
+| chat line | **not** new: it is that same field (`src/chatwin.c` / `src/entry.c` / `src/osk.c`). The line is 64 UTF-16 units, not the overlay's 19 |
 | nameplate | the engine never labelled an overworld body. Built as `platrevamp_label.c` on the host surface |
 
 Friends, guilds, matchmaking and the GTL are later surfaces and

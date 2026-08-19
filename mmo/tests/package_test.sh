@@ -3,13 +3,15 @@
 #
 # The release is the one artifact nobody looks inside before handing it to
 # someone: a stray file in it is shipped, not noticed. So the claim under test
-# is an exact list — these nine files and nothing else — checked here against a
-# list written independently of the one package.sh stages from, so the two
-# drifting apart is a failure rather than a rename that agrees with itself.
+# is an exact list — these fourteen files and nothing else — checked here
+# against a list written independently of the one package.sh stages from, so
+# the two drifting apart is a failure rather than a rename that agrees with
+# itself. mmo/PACKAGE.md is the class allowlist; this file is the names.
 #
 # The second claim is that the release carries no game data. That cannot be
 # proved by looking at what a correct run produced; it is proved by the empty
-# `rom/` and by nothing in the tree being the size or the name of a cartridge.
+# `rom/` and by nothing in the tree being the size or the name of a cartridge,
+# a NARC member, or a porter output.
 #
 # Stub binaries, not real ones: the layout, the refusals and the manifest are
 # what this checks, and requiring a fused build (and therefore the engine
@@ -63,7 +65,7 @@ STAGE="$OUT/platrevamp-t"
 
 # The list, written here rather than read from the script that produced it.
 WANTED=$(printf '%s\n' \
-    LICENSE MANIFEST README.md \
+    LICENSE LICENSE.GPL-3.0 MANIFEST README.md revision.txt \
     bin/platrevamp-client bin/platrevamp-launch bin/platrevamp-view bin/pokeplatinum \
     platrevamp res/launcher/CREDITS res/launcher/bg.png res/launcher/wordmark.png \
     rom/PUT-THE-ROM-HERE.txt | sort)
@@ -83,10 +85,38 @@ case "$(ls "$STAGE/rom")" in
     "PUT-THE-ROM-HERE.txt") ok "rom/ ships empty but for the note saying what goes in it" ;;
     *) bad "rom/ holds something: $(ls "$STAGE/rom" | tr '\n' ' ')" ;;
 esac
-if find "$STAGE" -name '*.nds' -o -size +64M | grep -q .; then
-    bad "the release carries a cartridge-sized or cartridge-named file"
+if find "$STAGE" \( -name '*.nds' -o -name '*.narc' -o -name '*.cooked' \
+        -o -path '*/mods/*' -o -size +64M \) | grep -q .; then
+    bad "the release carries cartridge data, a NARC, a cooked overlay, or a mods/ tree"
 else
-    ok "and nothing in the release is a cartridge by name or by size"
+    ok "and nothing in the release is a cartridge, a NARC, a cooked overlay, or mods/"
+fi
+
+# revision.txt is the commit count, a positive integer the front door can parse.
+if [ -f "$STAGE/revision.txt" ]; then
+    got=$(tr -d '\n' < "$STAGE/revision.txt")
+    want=$(git -C "$ROOT" rev-list --count HEAD)
+    case "$got" in
+        ''|*[!0-9]*) bad "revision.txt is not an integer: $got" ;;
+        0) bad "revision.txt is 0, which the feed treats as unknown" ;;
+        "$want") ok "revision.txt is the commit count ($got)" ;;
+        *) bad "revision.txt is $got, git rev-list --count HEAD is $want" ;;
+    esac
+else
+    bad "revision.txt is missing"
+fi
+
+# Both licence texts travel with the object code they cover.
+if grep -q 'GNU AFFERO GENERAL PUBLIC LICENSE' "$STAGE/LICENSE"; then
+    ok "LICENSE is the AGPLv3 this repository is under"
+else
+    bad "LICENSE is not the AGPLv3"
+fi
+if grep -q 'GNU GENERAL PUBLIC LICENSE' "$STAGE/LICENSE.GPL-3.0" &&
+   grep -q 'Version 3, 29 June 2007' "$STAGE/LICENSE.GPL-3.0"; then
+    ok "LICENSE.GPL-3.0 is the GPLv3 the fused game is under"
+else
+    bad "LICENSE.GPL-3.0 is not the GPLv3"
 fi
 
 # The manifest covers every file that is not the manifest, with a real hash.
@@ -109,10 +139,20 @@ fi
 
 # And the README has to say what is not in the box, since the box will not.
 readme_says=1
-for phrase in 'pokeplatinum.us.nds' 'libc6:i386' 'libSDL2' 'GAME_SERVER_PUBLIC_IPV4'; do
+for phrase in 'pokeplatinum.us.nds' 'libc6:i386' 'libSDL2' 'GAME_SERVER_PUBLIC_IPV4' \
+              'LICENSE.GPL-3.0' 'local build' 'Gen 5'; do
     grep -qF "$phrase" "$STAGE/README.md" || { bad "README never mentions $phrase"; readme_says=0; }
 done
-[ "$readme_says" -eq 1 ] && ok "the README names the ROM, both runtime libraries, and the advertised address"
+[ "$readme_says" -eq 1 ] && ok "the README names the ROM, libraries, address, both licences, and the local-build position"
+
+# The class allowlist lives in the tree, not in the tarball.
+if [ -f "$ROOT/PACKAGE.md" ] &&
+   grep -qF 'may carry' "$ROOT/PACKAGE.md" &&
+   grep -qF 'Gen-5' "$ROOT/PACKAGE.md"; then
+    ok "PACKAGE.md is the allowlist and names the Gen-5 refuse"
+else
+    bad "PACKAGE.md is missing or does not state the allowlist"
+fi
 
 # The archive is the directory, not a rearrangement of it.
 "$PKG" --build "$BUILD" --out "$OUT" --version t >/dev/null 2>&1 || bad "the tarball was not written"

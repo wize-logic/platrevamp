@@ -150,7 +150,8 @@ fi
 if out=$("$LAUNCH" --print-plan 2>&1); then
     miss=""
     for want in "chan " "env PC_VIEW=" "env PC_ROM=$TMP/game.nds" \
-                "env PLATREVAMP_SERVER=127.0.0.1:2106" "port " "view "; do
+                "env PLATREVAMP_SERVER=127.0.0.1:2106" "env PC_MODS_DIR=" \
+                "port " "view "; do
         printf '%s\n' "$out" | grep -qF "$want" || miss="$miss [$want]"
     done
     [ -z "$miss" ] && ok "the plan names the channel, the game's environment and both command lines" \

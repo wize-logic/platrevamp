@@ -18,6 +18,11 @@
 #   ./mmo/play.sh --save FILE           # play a particular save
 #   ./mmo/play.sh --new                 # erase the default save first
 #   ./mmo/play.sh --rom FILE            # the ROM to memory-map ($PC_ROM otherwise)
+#   ./mmo/play.sh --mods bodies,hub     # runtime content packages ($PC_MODS)
+#   ./mmo/play.sh --mods-dir DIR        # where those packages live ($PC_MODS_DIR;
+#                                       # default: this tree's mods/, or mods/
+#                                       # next to the ROM)
+#   ./mmo/play.sh --print-env           # print the port's environment and exit
 #
 # Two windows, one machine (the multiplayer setup):
 #
@@ -65,6 +70,9 @@ FRAMES=""
 DUMP=""
 PAIR=0
 WANT_WAYLAND=0
+PRINT_ENV=0
+MODS_LIST="${PC_MODS:-}"
+MODS_DIR="${PC_MODS_DIR:-}"
 VIEWER_ARGS=()
 
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
@@ -80,6 +88,9 @@ while [[ $# -gt 0 ]]; do
         --save)    SAVE="$2"; shift 2;;
         --new)     FRESH=1; shift;;
         --rom)     ROM="$2"; shift 2;;
+        --mods)    MODS_LIST="$2"; shift 2;;
+        --mods-dir) MODS_DIR="$2"; shift 2;;
+        --print-env) PRINT_ENV=1; shift;;
         --unpaced) PACE=0; shift;;
         --frames)  FRAMES="$2"; shift 2;;
         --dump-frames) DUMP="$2"; shift 2;;
@@ -108,22 +119,32 @@ if [[ -z "$ROM" ]]; then
     fi
 fi
 
-# One client, in its own process, with its own channel, save and session. Every
-# argument it needs is passed in, so --pair can call it twice with different
-# identities and nothing is shared but the read-only ROM.
-#
-#   run_client CHANNEL SAVE_FILE SERVER USER PASS
-#
-# When DUMP is set it runs headless (no viewer, no display) and blocks until the
-# port exits; otherwise it backgrounds the port, waits for the channel, and
-# echoes the port PID so the caller can attach a viewer and reap it.
-run_client() {
-    local chan="$1" save="$2" server="$3" user="$4" pass="$5"
-    [[ "$FRESH" -eq 1 ]] && rm -f "$save"
+# Runtime content packages. The engine defaults PC_MODS_DIR to pc/mods, which
+# is the wrong tree from this script. Point it at this repo's mods/ (or a
+# player folder next to the ROM) so a claimed package is looked for here, and
+# refuse to invent a package list: an unset PC_MODS loads nothing.
+if [[ -z "$MODS_DIR" ]]; then
+    if [[ -d "$ROOT/mods" ]]; then
+        MODS_DIR="$ROOT/mods"
+    else
+        romdir=$(dirname "$ROM")
+        if [[ -d "$romdir/mods" ]]; then
+            MODS_DIR="$romdir/mods"
+        else
+            MODS_DIR="$ROOT/mods"
+        fi
+    fi
+fi
 
-    # A session's party and position are the server's. A local file would
-    # keep them after the window closed and look like a game nobody played.
-    local envv=(PC_VIEW="$chan" PC_ROM="$ROM")
+# The port's environment. Shared by the live start and --print-env so a
+# check of the front door is looking at the same array the process gets.
+#
+#   fill_envv CHANNEL SAVE_FILE SERVER USER PASS
+fill_envv() {
+    local chan="$1" save="$2" server="$3" user="$4" pass="$5"
+    envv=(PC_VIEW="$chan" PC_ROM="$ROM" PC_MODS_DIR="$MODS_DIR")
+    [[ -n "$MODS_LIST" ]] && envv+=(PC_MODS="$MODS_LIST")
+    [[ -n "${PC_MODFS:-}" ]] && envv+=(PC_MODFS="$PC_MODFS")
     if [[ -n "$server" ]]; then
         envv+=(PC_SAVE=none)
     else
@@ -138,6 +159,23 @@ run_client() {
     [[ -n "$CHARACTER" ]] && envv+=(PLATREVAMP_CHARACTER="$CHARACTER")
     [[ -n "$GAMEPORT" ]] && envv+=(PLATREVAMP_GAMEPORT="$GAMEPORT")
     [[ "$WORLD" -eq 1 ]] && envv+=(PLATREVAMP_BOOT_WORLD=1)
+}
+
+# One client, in its own process, with its own channel, save and session. Every
+# argument it needs is passed in, so --pair can call it twice with different
+# identities and nothing is shared but the read-only ROM.
+#
+#   run_client CHANNEL SAVE_FILE SERVER USER PASS
+#
+# When DUMP is set it runs headless (no viewer, no display) and blocks until the
+# port exits; otherwise it backgrounds the port, waits for the channel, and
+# echoes the port PID so the caller can attach a viewer and reap it.
+run_client() {
+    local chan="$1" save="$2" server="$3" user="$4" pass="$5"
+    local envv pid i
+    [[ "$FRESH" -eq 1 ]] && rm -f "$save"
+
+    fill_envv "$chan" "$save" "$server" "$user" "$pass"
 
     if [[ -n "$DUMP" ]]; then
         mkdir -p "$DUMP"
@@ -146,8 +184,7 @@ run_client() {
     fi
 
     env "${envv[@]}" "$TARGET" &
-    local pid=$!
-    local i
+    pid=$!
     for i in $(seq 1 100); do
         [[ -e "/dev/shm/$chan" ]] && break
         kill -0 "$pid" 2>/dev/null || { printf 'play: the port exited before publishing a frame\n' >&2; return 1; }
@@ -175,6 +212,16 @@ cleanup() {
     done
 }
 trap cleanup EXIT INT TERM
+
+# Print the port environment and stop. The fused binary is not started: this
+# is how a check holds the front door to the two variables the engine reads.
+if [[ "$PRINT_ENV" -eq 1 ]]; then
+    envv=()
+    fill_envv "platrevamp-print" "${SAVE:-$FUSED/live.sav}" \
+        "$SERVER" "$USER_NAME" "$PASS"
+    printf '%s\n' "${envv[@]}"
+    exit 0
+fi
 
 # Headless: no viewer, no display, no pairing (a dump is one client's frames).
 if [[ -n "$DUMP" ]]; then
@@ -237,6 +284,11 @@ CHANS+=("$CHAN")
 SAVE="${SAVE:-$FUSED/live.sav}"
 printf 'play: %s\n' "$ROM"
 printf 'play: save %s%s\n' "$SAVE" "$([[ -f "$SAVE" ]] && echo '' || echo ' (new)')"
+if [[ -n "$MODS_LIST" ]]; then
+    printf 'play: mods %s (%s)\n' "$MODS_DIR" "$MODS_LIST"
+else
+    printf 'play: mods %s\n' "$MODS_DIR"
+fi
 [[ -n "$SERVER" ]] && printf 'play: session -> %s as %s\n' "$SERVER" "${USER_NAME:-test}"
 
 PID="$(run_client "$CHAN" "$SAVE" "$SERVER" "$USER_NAME" "$PASS")" || exit 1

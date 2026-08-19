@@ -110,10 +110,10 @@ DELETE it. Delete asks once more, on a screen that opens on KEEP, and then
 the row is gone for good — the server does the deleting, and only for a
 session that has not selected a character yet.
 
-In the world, START opens the same engine keyboard a character name is typed
-on, and closing it sends the line. A chat line is 19 glyphs;
-[ENGINE_LIMITS.md](ENGINE_LIMITS.md) has where that number comes from and what
-was widened to reach it.
+In the world, START opens the engine keyboard on the Poketch — the same
+6x13 grid a nickname is drawn from, re-hosted so the field stays up. OK
+sends the line. A chat line is 64 glyphs; [ENGINE_LIMITS.md](ENGINE_LIMITS.md)
+has where that number comes from.
 
 What you should see: Twinleaf bedroom (region 3, map 159), the other
 player's name over their head, their step, and the line they typed.

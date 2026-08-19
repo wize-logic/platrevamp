@@ -21,7 +21,14 @@
 #   3. no server: a plain boot is still the port's. No "session title".
 #   4. PLATREVAMP_BOOT_WORLD still skips to the field, even with a server,
 #      so the save-lab boots keep working, and enables the Poketch so
-#      the lower screen is the device, not the unavailable ball.
+#      the lower screen is the device, not the unavailable ball. The
+#      walking chat log is seated on the digital watch (stock id 0);
+#      friends (name + online, eight rows) on the calculator (id 1);
+#      the guild glance (MOTD + who is on) on the memo pad (id 2);
+#      who is on this map (names from the crowd) on the pedometer (id 3);
+#      the party (name, level, current HP) on party status (id 4);
+#      the connection (status, last disconnect) on friendship checker (id 5);
+#      the roster is 0-5 in id order.
 #      PLATREVAMP_MAIL arms the engine mail viewer on that same boot.
 #      PLATREVAMP_UNION arms the communication club's join list.
 #   4b. PLATREVAMP_WIDGET arms the kit that draws a described screen: a
@@ -144,11 +151,115 @@ else
     grep -E 'platrevamp:|booting' "$tmp/world.log" || true
 fi
 
-if grep -q 'poketch enabled, 3 app(s)' "$tmp/world.log"; then
+if grep -q 'poketch enabled, 6 app(s)' "$tmp/world.log"; then
     ok "BOOT_WORLD enables the Poketch before the field starts"
 else
     bad "BOOT_WORLD enables the Poketch before the field starts"
     grep -E 'poketch' "$tmp/world.log" || true
+fi
+
+if grep -q 'poketch roster 0,1,2,3,4,5' "$tmp/world.log" \
+        && grep -q 'poketch cycle 1,2,3,4,5,0' "$tmp/world.log"; then
+    ok "BOOT_WORLD registers the roster in id order"
+else
+    bad "BOOT_WORLD registers the roster in id order"
+    grep -E 'poketch' "$tmp/world.log" || true
+fi
+
+if grep -q 'poketch template ready' "$tmp/world.log"; then
+    ok "BOOT_WORLD links the Poketch app template"
+else
+    bad "BOOT_WORLD links the Poketch app template"
+    grep -E 'poketch' "$tmp/world.log" || true
+fi
+
+if grep -q 'poketch take chat (0)' "$tmp/world.log" \
+        && grep -q 'poketch app started (0)' "$tmp/world.log" \
+        && grep -q 'poketch chat ready' "$tmp/world.log"; then
+    ok "BOOT_WORLD seats the chat log on the digital watch"
+else
+    bad "BOOT_WORLD seats the chat log on the digital watch"
+    grep -E 'poketch' "$tmp/world.log" || true
+fi
+
+rc=$(boot "$tmp/party.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+        PLATREVAMP_POKETCH=party)
+if [ "$rc" -ne 0 ]; then
+    bad "PLATREVAMP_POKETCH=party still returns (exit $rc)"
+elif grep -q 'poketch take party (4)' "$tmp/party.log" \
+        && grep -q 'poketch app started (4)' "$tmp/party.log" \
+        && grep -q 'poketch party ready' "$tmp/party.log" \
+        && grep -q 'poketch party row 0 \[PARTY\]' "$tmp/party.log" \
+        && grep -q 'poketch party row 9 \[NONE\]' "$tmp/party.log" \
+        && ! grep -q 'TEMPLATE' "$tmp/party.log"; then
+    ok "PLATREVAMP_POKETCH=party seats name, level and HP on party status"
+else
+    bad "PLATREVAMP_POKETCH=party seats name, level and HP on party status"
+    grep -E 'poketch' "$tmp/party.log" || true
+fi
+
+rc=$(boot "$tmp/friends.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+        PLATREVAMP_POKETCH=friends)
+if [ "$rc" -ne 0 ]; then
+    bad "PLATREVAMP_POKETCH=friends still returns (exit $rc)"
+elif grep -q 'poketch take friends (1)' "$tmp/friends.log" \
+        && grep -q 'poketch app started (1)' "$tmp/friends.log" \
+        && grep -q 'poketch friends ready' "$tmp/friends.log" \
+        && grep -q 'poketch friends row 0 \[FRIENDS\]' "$tmp/friends.log" \
+        && grep -q 'poketch friends row 9 \[NONE\]' "$tmp/friends.log" \
+        && ! grep -q 'TEMPLATE' "$tmp/friends.log"; then
+    ok "PLATREVAMP_POKETCH=friends seats eight rows of name and online on calculator"
+else
+    bad "PLATREVAMP_POKETCH=friends seats eight rows of name and online on calculator"
+    grep -E 'poketch' "$tmp/friends.log" || true
+fi
+
+rc=$(boot "$tmp/guild.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+        PLATREVAMP_POKETCH=guild)
+if [ "$rc" -ne 0 ]; then
+    bad "PLATREVAMP_POKETCH=guild still returns (exit $rc)"
+elif grep -q 'poketch take guild (2)' "$tmp/guild.log" \
+        && grep -q 'poketch app started (2)' "$tmp/guild.log" \
+        && grep -q 'poketch guild ready' "$tmp/guild.log" \
+        && grep -q 'poketch guild row 0 \[GUILD\]' "$tmp/guild.log" \
+        && grep -q 'poketch guild row 9 \[NONE\]' "$tmp/guild.log" \
+        && ! grep -q 'TEMPLATE' "$tmp/guild.log"; then
+    ok "PLATREVAMP_POKETCH=guild seats MOTD and who is on on memo pad"
+else
+    bad "PLATREVAMP_POKETCH=guild seats MOTD and who is on on memo pad"
+    grep -E 'poketch' "$tmp/guild.log" || true
+fi
+
+rc=$(boot "$tmp/map.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+        PLATREVAMP_POKETCH=map)
+if [ "$rc" -ne 0 ]; then
+    bad "PLATREVAMP_POKETCH=map still returns (exit $rc)"
+elif grep -q 'poketch take map (3)' "$tmp/map.log" \
+        && grep -q 'poketch app started (3)' "$tmp/map.log" \
+        && grep -q 'poketch map ready' "$tmp/map.log" \
+        && grep -q 'poketch map row 0 \[HERE\]' "$tmp/map.log" \
+        && grep -q 'poketch map row 9 \[NONE\]' "$tmp/map.log" \
+        && ! grep -q 'TEMPLATE' "$tmp/map.log"; then
+    ok "PLATREVAMP_POKETCH=map seats who is on this map on pedometer"
+else
+    bad "PLATREVAMP_POKETCH=map seats who is on this map on pedometer"
+    grep -E 'poketch' "$tmp/map.log" || true
+fi
+
+rc=$(boot "$tmp/net.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+        PLATREVAMP_POKETCH=net)
+if [ "$rc" -ne 0 ]; then
+    bad "PLATREVAMP_POKETCH=net still returns (exit $rc)"
+elif grep -q 'poketch take net (5)' "$tmp/net.log" \
+        && grep -q 'poketch app started (5)' "$tmp/net.log" \
+        && grep -q 'poketch net ready' "$tmp/net.log" \
+        && grep -q 'poketch net row 0 \[NET\]' "$tmp/net.log" \
+        && grep -q 'poketch net row 9 \[NONE\]' "$tmp/net.log" \
+        && ! grep -q 'TEMPLATE' "$tmp/net.log"; then
+    ok "PLATREVAMP_POKETCH=net seats the connection on friendship checker"
+else
+    bad "PLATREVAMP_POKETCH=net seats the connection on friendship checker"
+    grep -E 'poketch' "$tmp/net.log" || true
 fi
 
 if grep -q 'mail viewer armed' "$tmp/world.log"; then

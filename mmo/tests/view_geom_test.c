@@ -198,11 +198,11 @@ static void test_window_to_touch(void)
 }
 
 /*
- * The pen against a wide frame. The panel is still 256 columns and still where
- * the game thinks it is; what changed is that the rectangle on screen is wider
- * than the panel, and a stylus cannot reach past it — the hardware's touch
- * coordinates are 8 bits over a 256-pixel screen, so a margin is off the
- * digitizer in the same way the letterbox is.
+ * The pen against a wide frame. Extra published columns do not take layout
+ * space, so the dest *is* the 256-column panel: the left edge is column 0,
+ * the right edge is column 255, and a stylus over the dest maps the same
+ * 8-bit coordinates the hardware had. The extra columns still exist in the
+ * published frame; they are just not on screen.
  */
 static void test_window_to_touch_wide(void)
 {
@@ -228,16 +228,16 @@ static void test_window_to_touch_wide(void)
             !(abs(tx - PLATREVAMP_VIEW_W / 2) <= 1 &&
               abs(ty - PLATREVAMP_VIEW_H / 2) <= 1)) centre++;
 
-        if (platrevamp_view_window_to_touch(&g, sw, PLATREVAMP_VIEW_H,
-                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
-                                         d[1].x, py, &tx, &ty) == 0) left++;
-        if (platrevamp_view_window_to_touch(&g, sw, PLATREVAMP_VIEW_H,
-                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
-                                         d[1].x + d[1].w - 1, py,
-                                         &tx, &ty) == 0) right++;
+        if (!(platrevamp_view_window_to_touch(&g, sw, PLATREVAMP_VIEW_H,
+                                           PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                           d[1].x, py, &tx, &ty) == 0 &&
+              tx == 0)) left++;
+        if (!(platrevamp_view_window_to_touch(&g, sw, PLATREVAMP_VIEW_H,
+                                           PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                           d[1].x + d[1].w - 1, py,
+                                           &tx, &ty) == 0 &&
+              tx == PLATREVAMP_VIEW_W - 1)) right++;
 
-        /* Walking the row finds column 0 and column 255 somewhere inside the
-         * panel, and never a column outside it. */
         for (i = 0; i < d[1].w; i++) {
             if (platrevamp_view_window_to_touch(&g, sw, PLATREVAMP_VIEW_H,
                                              PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
@@ -251,11 +251,84 @@ static void test_window_to_touch_wide(void)
         if (margin <= 0) margins++;
     }
     CHECK(centre == 0, "wide: the panel's centre is still (128,96)");
-    CHECK(left == 0, "wide: the left margin has no panel on it");
-    CHECK(right == 0, "wide: the right margin has no panel on it");
+    CHECK(left == 0, "wide: the dest's left edge is column 0");
+    CHECK(right == 0, "wide: the dest's right edge is column 255");
     CHECK(outside == 0, "wide: every touch is inside the panel");
     CHECK(spans == 0, "wide: the panel still spans column 0 to column 255");
-    CHECK(margins == 0, "wide: a wide frame has margins");
+    CHECK(margins == 0, "wide: a wide frame still publishes extra columns");
+}
+
+/*
+ * The 256-column panel is what the window scales. A 16:9 frame (340) and a
+ * 4:3 frame (256) occupy the same dest in the same window; integer mode
+ * snaps to whole panel pixels, not to the published width.
+ */
+static void test_panel_scale(void)
+{
+    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0 };
+    int same = 0, whole = 0, src_w, layout;
+    struct platrevamp_rect panel;
+    static const int widths[] = { PLATREVAMP_VIEW_W, 300,
+                                  (int)PLATREVAMP_VIEW_WIDE_MAX };
+
+    for (layout = 0; layout < 3; layout++) {
+        struct platrevamp_rect native[2];
+
+        g.layout = layout;
+        g.integer = 0;
+        platrevamp_view_screen_rects(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                  PLATREVAMP_VIEW_SEC_MIN, 1920, 1080, native);
+        for (src_w = 0; src_w < (int)(sizeof widths / sizeof *widths); src_w++) {
+            struct platrevamp_rect d[2];
+
+            platrevamp_view_screen_rects(&g, widths[src_w], PLATREVAMP_VIEW_H,
+                                      PLATREVAMP_VIEW_SEC_MIN, 1920, 1080, d);
+            if (!(d[0].x == native[0].x && d[0].y == native[0].y &&
+                  d[0].w == native[0].w && d[0].h == native[0].h &&
+                  d[1].x == native[1].x && d[1].y == native[1].y &&
+                  d[1].w == native[1].w && d[1].h == native[1].h))
+                same++;
+        }
+    }
+    CHECK(same == 0, "a wide frame's dest is the 256-column panel's dest");
+
+    {
+        struct platrevamp_rect d[2];
+
+        g.layout = PLATREVAMP_LAYOUT_SMART;
+        g.integer = 0;
+        platrevamp_view_screen_rects(&g, (int)PLATREVAMP_VIEW_WIDE_MAX, PLATREVAMP_VIEW_H,
+                                  PLATREVAMP_VIEW_SEC_MIN, 1920, 1080, d);
+        CHECK(d[0].w == 1280 && d[0].h == 960,
+              "1080p smart: the panel fills 1280x960, 16:9 or not");
+    }
+
+    for (layout = 0; layout < 3; layout++) {
+        int cw256, ch256, cw340, ch340;
+        struct platrevamp_rect r;
+
+        platrevamp_view_composed_wh(layout, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                 PLATREVAMP_VIEW_SEC_MIN, &cw256, &ch256);
+        platrevamp_view_composed_wh(layout, (int)PLATREVAMP_VIEW_WIDE_MAX,
+                                 PLATREVAMP_VIEW_H, PLATREVAMP_VIEW_SEC_MIN,
+                                 &cw340, &ch340);
+        if (!(cw256 == cw340 && ch256 == ch340)) whole++;
+        r = platrevamp_view_fit(cw340, ch340, 1920, 1080, 1,
+                             PLATREVAMP_ASPECT_NATIVE);
+        if (1920 >= cw340 && 1080 >= ch340 &&
+            !(r.w % cw340 == 0 && r.h % ch340 == 0)) whole++;
+    }
+    CHECK(whole == 0, "integer mode snaps to whole 256-column panel pixels");
+
+    platrevamp_view_panel_src(256, 192, 1, &panel);
+    CHECK(panel.x == 0 && panel.y == 0 && panel.w == 256 && panel.h == 192,
+          "a native frame's panel is the whole frame");
+    platrevamp_view_panel_src(340, 192, 1, &panel);
+    CHECK(panel.x == 42 && panel.w == 256 && panel.h == 192,
+          "a 16:9 frame's panel is the centre 256 columns");
+    platrevamp_view_panel_src(680, 384, 2, &panel);
+    CHECK(panel.x == 84 * 2 && panel.w == 512 * 2 && panel.h == 384 * 2,
+          "HD 16:9: the panel is 512 columns, render-scale applied");
 }
 
 /*
@@ -308,6 +381,21 @@ static void test_scalers(void)
     CHECK(i == W * H, "render scale 1 is the source, copied");
 }
 
+static void test_pace(void)
+{
+    unsigned i, sum = 0, sum0 = 0;
+
+    CHECK(platrevamp_view_pace_ms(0) == 16, "tick 0 is 16 ms");
+    CHECK(platrevamp_view_pace_ms(1) == 17, "tick 1 is 17 ms");
+    CHECK(platrevamp_view_pace_ms(2) == 17, "tick 2 is 17 ms");
+    for (i = 1; i <= 60; i++)
+        sum += platrevamp_view_pace_ms(i);
+    CHECK(sum == 1000, "ticks 1..60 are 1000 ms (60.000 Hz)");
+    for (i = 0; i < 60; i++)
+        sum0 += platrevamp_view_pace_ms(i);
+    CHECK(sum0 == 1000, "ticks 0..59 are 1000 ms too");
+}
+
 int view_geom_tests_run(void)
 {
     failures = 0;
@@ -316,6 +404,8 @@ int view_geom_tests_run(void)
     test_screen_rects();
     test_window_to_touch();
     test_window_to_touch_wide();
+    test_panel_scale();
     test_scalers();
+    test_pace();
     return failures;
 }

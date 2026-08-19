@@ -109,8 +109,11 @@ static void check_defaults(void)
     CHECK(s.layout == MMO_LAYOUT_SMART, "the smart layout");
     CHECK(s.filter == MMO_FILTER_NEAREST, "nearest filtering");
     CHECK(s.audio == 1, "sound on");
+    CHECK(s.music == 100 && s.sfx == 100, "music and sfx at full scale");
     CHECK(s.rom[0] == '\0' && s.save[0] == '\0',
           "nothing is chosen for the player: no ROM, no save");
+    CHECK(s.mods[0] == '\0' && s.mods_dir[0] == '\0',
+          "and no content packages until they name some");
     CHECK(strcmp(s.server, "127.0.0.1") == 0,
           "the server is this machine, so Play is a session");
     CHECK(strcmp(s.gameport, "7778") == 0,
@@ -145,8 +148,11 @@ static void check_config(void)
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
     a.fullscreen = 1; a.audio = 0; a.world = 1;
+    a.music = 40; a.sfx = 80;
     a.button_mode = MMO_BUTTON_L_IS_A;
     snprintf(a.audio_device, sizeof a.audio_device, "Speakers");
+    snprintf(a.mods, sizeof a.mods, "bodies,hub");
+    snprintf(a.mods_dir, sizeof a.mods_dir, "/tmp/a mods dir");
 
     n = mmo_launch_format(&a, text, sizeof text);
     CHECK(n > 0, "the settings format to something");
@@ -188,6 +194,14 @@ static void check_config(void)
     CHECK(mmo_launch_parse("character\n", &b, err, sizeof err) == 0 &&
           b.character[0] == '\0',
           "and an empty value goes back to the first row");
+    CHECK(mmo_launch_parse("mods bodies,hub\nmods-dir /tmp/mods\n", &b, err,
+                           sizeof err) == 0
+          && strcmp(b.mods, "bodies,hub") == 0
+          && strcmp(b.mods_dir, "/tmp/mods") == 0,
+          "mods and mods-dir are the runtime package list and its folder");
+    CHECK(mmo_launch_parse("mods\nmods-dir\n", &b, err, sizeof err) == 0
+          && b.mods[0] == '\0' && b.mods_dir[0] == '\0',
+          "and an empty value omits them again");
 }
 
 static void check_config_file(void)
@@ -415,6 +429,8 @@ static void check_plan(void)
      * what the game does with nothing set. */
     CHECK(env_of(&p, "PLATREVAMP_BUTTON_MODE") == NULL,
           "no PLATREVAMP_BUTTON_MODE for the mode the game already defaults to");
+    CHECK(env_of(&p, "PLATREVAMP_MUSIC") == NULL && env_of(&p, "PLATREVAMP_SFX") == NULL,
+          "no mixer env at the scale the game already defaults to");
     s.button_mode = MMO_BUTTON_L_IS_A;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-1", 0, &p, err, sizeof err) == 0,
@@ -423,6 +439,17 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "l-is-a") == 0,
           "and one that is chosen travels to the game by name");
     s.button_mode = MMO_BUTTON_NORMAL;
+    s.music = 0;
+    s.sfx = 50;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-1", 0, &p, err, sizeof err) == 0,
+          "a plan with mixer scales is built");
+    v = env_of(&p, "PLATREVAMP_MUSIC");
+    CHECK(v != NULL && strcmp(v, "0") == 0, "PLATREVAMP_MUSIC carries a lowered music scale");
+    v = env_of(&p, "PLATREVAMP_SFX");
+    CHECK(v != NULL && strcmp(v, "50") == 0, "PLATREVAMP_SFX carries a lowered sfx scale");
+    s.music = 100;
+    s.sfx = 100;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-1", 0, &p, err, sizeof err) == 0,
           "the plan is rebuilt for the checks below");
@@ -452,6 +479,22 @@ static void check_plan(void)
           "no session variables, so the game boots as the plain port does");
     CHECK(env_of(&p, "PC_SAVE") == NULL,
           "no PC_SAVE either: an unchosen save is the port's own, not one we invent");
+    CHECK(env_of(&p, "PC_MODS") == NULL && env_of(&p, "PC_MODS_DIR") == NULL,
+          "no content packages when none were named");
+
+    snprintf(s.mods, sizeof s.mods, "bodies,hub");
+    snprintf(s.mods_dir, sizeof s.mods_dir, "/tmp/mods");
+    CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err,
+                                sizeof err) == 0,
+          "a plan with runtime packages");
+    v = env_of(&p, "PC_MODS_DIR");
+    CHECK(v != NULL && strcmp(v, "/tmp/mods") == 0,
+          "PC_MODS_DIR is the chosen folder");
+    v = env_of(&p, "PC_MODS");
+    CHECK(v != NULL && strcmp(v, "bodies,hub") == 0,
+          "PC_MODS is the package list, not invented");
+    s.mods[0] = '\0';
+    s.mods_dir[0] = '\0';
 
     snprintf(s.save, sizeof s.save, "/tmp/live.sav");
     CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0,

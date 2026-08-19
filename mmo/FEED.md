@@ -72,6 +72,11 @@ implementation we can actually vendor, the mirror list as configuration rather
 than a literal, and a staging directory so a half-written install is never one
 the launcher would then agree to run.
 
+**`revision.txt` is emitted.** `package.sh` writes the commit count
+(`git rev-list --count HEAD`) into the install root, which is what
+`mmo_feed_installed_revision` parses. A missing or unparseable file is still
+"unknown" and still asks for a full update; a packaged tree no longer is.
+
 ## Where retail's answer was not copied
 
 **`needsRepair` is inverted.** The retail updater's own line is

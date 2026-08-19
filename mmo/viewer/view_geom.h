@@ -79,15 +79,24 @@ struct platrevamp_rect platrevamp_view_fit(int src_w, int src_h, int win_w, int 
                                      int integer, int aspect);
 
 /*
- * The composed picture's size in source pixels. `src_w`/`src_h` are what the
- * game published this frame — 256x192 natively, wider when it is rendering a
- * wider field of view, both multiplied when it is rendering at a higher
- * internal resolution — so the window's proportions follow the picture rather
- * than a constant. `sec` is the smart layout's secondary screen as a percentage
- * of the main one; the other two layouts ignore it.
+ * The composed picture's size in source pixels. The window is sized for the
+ * 256x192 panel (multiplied when the game is at a higher internal resolution),
+ * not for extra published columns: those are 3D-or-black and do not take
+ * layout space. `src_w`/`src_h` are still what the game published this frame
+ * — they name the internal-resolution multiple via `src_h`. `sec` is the
+ * smart layout's secondary screen as a percentage of the main one; the other
+ * two layouts ignore it.
  */
 void platrevamp_view_composed_wh(int layout, int src_w, int src_h, int sec,
                               int *cw, int *ch);
+
+/*
+ * The rectangle inside a published frame that is the 256-column panel, in
+ * the upscaled texture's pixels (`rs` is the render scale). Extra columns
+ * sit to either side and are not presented; the window scales this rectangle.
+ */
+void platrevamp_view_panel_src(int src_w, int src_h, int rs,
+                            struct platrevamp_rect *src);
 
 /*
  * Both screens' rectangles for a window of win_w x win_h. dst[0] is the top
@@ -107,10 +116,9 @@ struct platrevamp_rect platrevamp_view_screen_rects(const struct platrevamp_view
  * off the edge of the lower screen rather than dragging along it — the upper
  * screen has no panel on it and neither does the letterbox.
  *
- * A wide frame carries the same 256-column panel with margins beside it, and the
- * panel is the only part a stylus can reach: the hardware's touch coordinates
- * are 8 bits over a 256-pixel screen, so a margin is off the digitizer in the
- * same way the letterbox is. The pen lifts there too.
+ * A wide frame still publishes extra columns, but the window presents only
+ * the 256-column panel, so the dest rectangle *is* the panel. The pen over
+ * that rectangle maps 0..255; the letterbox has no panel on it.
  */
 int platrevamp_view_window_to_touch(const struct platrevamp_view_geom *g,
                                  int src_w, int src_h, int sec,
@@ -128,6 +136,21 @@ void platrevamp_view_scale3x(const uint32_t *s, int w, int h, uint32_t *d);
  * dst without a second path. */
 void platrevamp_view_upscale(const uint32_t *src, int w, int h,
                           uint32_t *dst, uint32_t *mid, int rs, int filter);
+
+/*
+ * Clock-pace for one present when the renderer has no vsync, in whole
+ * milliseconds. 16+17+17 = 50 ms per 3 presents = 1000 ms per 60 = 60.000 Hz,
+ * matching the engine pacer's 16_666_667 ns rather than the console's
+ * 59.8261 Hz (SDL_Delay cannot hit that) and rather than 16+1/3 ms (61.22 Hz,
+ * which is what "add a millisecond every third frame" actually does).
+ *
+ * The game still ticks once per VBlank. This only spaces the window's
+ * presents of the last published frame.
+ */
+static inline unsigned platrevamp_view_pace_ms(unsigned tick)
+{
+    return (tick % 3u == 0u) ? 16u : 17u;
+}
 
 #ifdef __cplusplus
 }

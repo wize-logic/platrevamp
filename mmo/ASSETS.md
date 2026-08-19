@@ -25,8 +25,18 @@ archive. So **adding a species is authoring, not patching**: eight images, two
 palettes, a cry, an animation script, and a line in each of the archive lists in
 `res/pokemon/meson.build`, before anything in code changes.
 
+That path rebuilds the 128 MiB image. Content this repository owns does
+not take it. A species, a person, a building or a map authored here is a
+directory under [`mods/`](mods/README.md) — `mod.toml` plus `content/`
+plus `records/`, laid out as `$ENGINE_DIR/pc/mods/README.md` specifies —
+and the engine cook writes NARC members the overlay serves in front of
+the player's existing image. `ninja -C build/rom` is not on that path.
+
 The build turns those into NARCs, and the ROM's own member counts are the
-ceiling this client is bounded by:
+ceiling the cartridge is bounded by. A runtime overlay can grow `pl_pokegra`
+past that ceiling; `src/sprite.c` lifts its refuse only as far as the live
+count. The meson path below is how the ROM is rebuilt. It is not how content
+this repository owns ships.
 
 | archive | members | holds |
 |---|---|---|
@@ -71,6 +81,19 @@ Neither is usable when the id came off a wire rather than out of a save. The
 client refuses instead, with a reason naming which sources were checked, and
 `tests/sprite_oracle_test.sh` re-measures both behaviours so a claim about them
 is never older than the last `make test`.
+
+**An overlay grows the bound, and only that far.** `mmo_sprite_set_pokegra_members`
+is how the fused plugin tells the index what `pc_modfs_narc_file_count` measured
+on `poketool/pokegra/pl_pokegra.narc`. On the cartridge that count is **2964**.
+`mods/sprigatito` grows it to **2982**: species **496** is members 2976..2981
+(the default arm, `species*6`), and 2964..2975 are empty hole-fill because 494
+and 495 live in `pl_otherpoke`. `PC_LAB_SPRITE=496` answers through that overlay
+(`failed=0`). `platrevamp-client sprite --species 496` still refuses until it is
+told the grown count; `--pokegra-members 2970` (hole only) still refuses 496;
+`--pokegra-members 2982` locates front-male 496 at character 2979 / palette 2980.
+A species past that count still traps. The icon clamp at the engine's
+`src/pokemon_icon.c:87` is unchanged — a leftover silent `?`, not a picture this
+client invents.
 
 **Alternate forms are the same problem one level in.** `Pokemon_SanitizeFormId`
 clamps a form past its species' count to 0 — but it only knows the thirteen
@@ -280,21 +303,21 @@ porter at a Black image is measured, further down, and the archive it finds is a
 different shape rather than a longer one. That method also costs a fifth
 commercial cartridge as a runtime dependency, which is precisely the kind of
 thing this page does not decide. Sourcing art instead means an asset directory
-authored to the layout above. Both are content and licence decisions rather than
-code ones. **Neither is decided here** — what an artifact may carry is 17.6's
-question and this page does not pre-empt it. What is decided is the behaviour
-until then: the client refuses, loudly, at the one place that knows.
+authored to the layout above. A commercial face does not go in a
+`make package` folder: `PACKAGE.md` refuses cartridge art, including a
+Gen-5 sprite, and keeps the import on the machine that filled it.
+Authored art (a placeholder species, a hub, a body) may. Until an overlay
+the player built actually serves the id, the client still refuses,
+loudly, at the one place that knows.
 
 ## Art out of a second cartridge, measured 2026-08-18
 
-**Read the caveat before the section.** Everything below was measured against an
-engine checkout that held the porter and the overlay. As of 2026-08-18 the
-checkout on this machine holds neither: `ENGINE_COMMIT`'s pin does not resolve,
-`pc/modport.py` is not in the tree, and `pc/mods/` documents only the
-compile-time C mod system — no cook, no `PC_MODS`. So `tests/import_test.sh`
-FAILs on a missing file and `tests/overlay_test.sh` SKIPs its two real checks.
-The measurements stand; the door they went through is not currently openable
-here, and finding it again is the first thing this method needs.
+The porter and the overlay live in the pokeplatinum checkout at
+`$HOME/decomp/pokeplatinum` (`pc/modport.py`,
+`pc/modcook.py`, `pc/src/pc_modfs.c`). A second checkout on this machine
+(`$HOME/pokeplatinum-port`) is a different fork and does not have
+them. Print `$ENGINE_DIR` before measuring that tree. `tests/import_test.sh`
+and `tests/overlay_test.sh` run against the first.
 
 The method the section above calls known is now built, for Gen 4 sources. The
 engine port's `modport.py` reads a second image's sprite archive and writes the
@@ -304,7 +327,8 @@ package in front of the player's own image, with no rebuild and no cook.
 
 ```console
 $ make -C mmo import IMPORT_ROM=~/pokeheartgold.us.nds
-$ PC_MODS_DIR=$PWD/mmo/mods PC_MODS=imports mmo/build/fused/pokeplatinum
+$ ./mmo/play.sh --mods imports
+# or: PC_MODS_DIR=$PWD/mmo/mods PC_MODS=imports mmo/build/fused/pokeplatinum
 ```
 
 What was measured, over the fused build and the game's own NARC readers
@@ -389,10 +413,10 @@ program, and it is still the one the refusal is about.
 from the cartridge on every run, so a claim here that stops being true fails.
 It SKIPs whole without a Gen 5 image (`PLATREVAMP_GEN5_ROM`).
 
-**Whose bytes those are is not decided here either.** The payload is made on the
-machine that has the cartridge, from that cartridge, and is not committed —
-`.gitignore` names the two paths. That is a working arrangement, not an answer to
-what a shipped artifact may carry, which is still 17.6's.
+**Those bytes stay on the machine that filled them.** The payload is made from
+the cartridge the player owns and is not committed — `.gitignore` names the
+two paths — and `PACKAGE.md` refuses it in a `make package` folder. A Gen-5
+face is cartridge art; it does not ship.
 
 ## Deliberately not here yet
 

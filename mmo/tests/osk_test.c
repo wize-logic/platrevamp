@@ -2,10 +2,10 @@
  *
  * The keyboard is pure and deterministic: a sequence of navigation events and
  * pen taps yields exactly one text string, so the sequence is the oracle. These
- * checks pin the grid geometry, cursor movement and wrap, character/shift/space/
- * backspace/commit behaviour, the buffer cap, and the UTF-16LE output — which is
- * cross-checked through the 2.6.4 charcode bridge to prove the two agree on the
- * byte format they share. */
+ * checks pin the engine 6x13 x 5-page grid, cursor movement and wrap, page
+ * buttons, character/space/backspace/commit behaviour, the buffer cap, and
+ * the UTF-16LE output — which is cross-checked through the charcode bridge
+ * to prove the two agree on the byte format they share. */
 #include <stdio.h>
 #include <string.h>
 
@@ -27,26 +27,29 @@ static int failures;
 
 static int lc(int c) { return (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c; }
 
-/* Tap the key whose (case-folded) label is `ch`, by its centre pixel — the path
- * a pen takes. Returns 0 if no such key is on the layout. */
 static int tap(osk_state *k, char ch)
 {
     int i, n = osk_key_count(k);
+
     for (i = 0; i < n; i++) {
         osk_key_view v;
+
         osk_get_key(k, i, &v);
-        if (v.kind == OSK_KEY_CHAR && lc((unsigned char)v.label[0]) == lc((unsigned char)ch))
+        if (v.kind == OSK_KEY_CHAR
+            && lc((unsigned char)v.label[0]) == lc((unsigned char)ch)
+            && v.label[1] == '\0')
             return osk_pen(k, v.x + v.w / 2, v.y + v.h / 2);
     }
     return 0;
 }
 
-/* Tap an action key by kind. */
 static int tap_action(osk_state *k, osk_keykind kind)
 {
     int i, n = osk_key_count(k);
+
     for (i = 0; i < n; i++) {
         osk_key_view v;
+
         osk_get_key(k, i, &v);
         if (v.kind == kind)
             return osk_pen(k, v.x + v.w / 2, v.y + v.h / 2);
@@ -54,11 +57,24 @@ static int tap_action(osk_state *k, osk_keykind kind)
     return 0;
 }
 
-/* The text as a NUL-terminated ASCII string, for readable comparisons (the
- * layout only produces ASCII). */
+static int tap_page(osk_state *k, unsigned page)
+{
+    int i, n = osk_key_count(k);
+
+    for (i = 0; i < n; i++) {
+        osk_key_view v;
+
+        osk_get_key(k, i, &v);
+        if (v.kind == OSK_KEY_PAGE && v.unit == (uint16_t)page)
+            return osk_pen(k, v.x + v.w / 2, v.y + v.h / 2);
+    }
+    return 0;
+}
+
 static void text_ascii(const osk_state *k, char *out, size_t cap)
 {
     size_t i, n = osk_text_len(k);
+
     if (n > cap - 1)
         n = cap - 1;
     for (i = 0; i < n; i++)
@@ -70,25 +86,59 @@ static void test_layout(void)
 {
     osk_state k;
     osk_key_view v;
+    int i, all_in, has_numpad, has_slash;
 
-    printf("the layout is a fixed 40-key grid in lower-screen space:\n");
+    printf("the layout is the engine 6x13 grid in the device window:\n");
     osk_reset(&k);
-    CHECK(osk_key_count(&k) == 40, "40 keys");
-    CHECK(osk_get_key(&k, 0, &v) && v.kind == OSK_KEY_CHAR && v.label[0] == '1',
-          "key 0 is the digit 1");
-    CHECK(!osk_get_key(&k, 40, &v), "an out-of-range index is refused");
-    CHECK(osk_get_key(&k, 0, &v) && v.selected, "the cursor starts on key 0");
+    CHECK(osk_page(&k) == 0, "the engine home page is upper");
+    CHECK(osk_key_count(&k) > 13, "a page has more than one row of keys");
+    CHECK(osk_get_key(&k, 0, &v) && v.kind == OSK_KEY_PAGE && v.unit == 0,
+          "the home row starts on ABC");
+    CHECK(!osk_get_key(&k, osk_key_count(&k), &v),
+          "an out-of-range index is refused");
+    CHECK(osk_get_key(&k, k.cursor, &v) && v.kind == OSK_KEY_CHAR
+              && v.label[0] == 'A',
+          "the cursor starts on A");
 
-    /* Every key sits inside the 256x192 lower screen. */
-    {
-        int i, all_in = 1;
-        for (i = 0; i < osk_key_count(&k); i++) {
-            osk_get_key(&k, i, &v);
-            if (v.x < 0 || v.y < 0 || v.x + v.w > 256 || v.y + v.h > 192)
-                all_in = 0;
-        }
-        CHECK(all_in, "every key rectangle is on-screen");
+    all_in = 1;
+    has_numpad = 0;
+    for (i = 0; i < osk_key_count(&k); i++) {
+        osk_get_key(&k, i, &v);
+        if (v.x < OSK_ORIGIN_X || v.y < OSK_ORIGIN_Y
+            || v.x + v.w > OSK_ORIGIN_X + OSK_WIDTH
+            || v.y + v.h > OSK_ORIGIN_Y + OSK_HEIGHT)
+            all_in = 0;
+        if (v.kind == OSK_KEY_PAGE && v.unit == 4)
+            has_numpad = 1;
     }
+    CHECK(all_in, "every key rectangle is inside the device window");
+    CHECK(has_numpad, "the home row has a numpad button");
+
+    CHECK(tap(&k, '0') && tap(&k, '1'), "digits are on the letter page");
+    {
+        char s[OSK_MAX_TEXT + 1];
+
+        text_ascii(&k, s, sizeof s);
+        CHECK(strcmp(s, "01") == 0, "upper-page digits insert 0 then 1");
+    }
+
+    osk_reset(&k);
+    CHECK(tap_page(&k, 2), "switched to the others page");
+    has_slash = tap(&k, '/');
+    CHECK(has_slash, "CHAR_SLASH is on the others page");
+    {
+        char s[OSK_MAX_TEXT + 1];
+
+        text_ascii(&k, s, sizeof s);
+        CHECK(strcmp(s, "/") == 0, "a slash types as U+002F");
+    }
+
+    osk_reset(&k);
+    CHECK(tap_page(&k, 4), "switched to the numpad");
+    CHECK(osk_page(&k) == 4, "the page is 4");
+    CHECK(tap(&k, '7'), "numpad digits are reachable");
+    CHECK(tap_page(&k, 0), "and the home row can leave the numpad");
+    CHECK(osk_page(&k) == 0, "back on upper");
 }
 
 static void test_movement(void)
@@ -96,36 +146,31 @@ static void test_movement(void)
     osk_state k;
     osk_key_view v;
 
-    printf("cursor movement wraps within a row and clamps between rows:\n");
+    printf("cursor movement wraps within a row and skips empty rows:\n");
     osk_reset(&k);
-    osk_move(&k, OSK_LEFT);           /* wrap to the end of the digit row */
+    osk_move(&k, OSK_LEFT);
     osk_get_key(&k, k.cursor, &v);
-    CHECK(v.label[0] == '0', "LEFT from key 0 wraps to 0 (row end)");
+    CHECK(v.kind == OSK_KEY_CHAR && v.label[0] == '.',
+          "LEFT from A wraps to the period at the row end");
 
     osk_reset(&k);
-    osk_move(&k, OSK_DOWN);           /* row 1, col 0 = 'q' */
+    osk_move(&k, OSK_DOWN);
     osk_get_key(&k, k.cursor, &v);
-    CHECK(lc((unsigned char)v.label[0]) == 'q', "DOWN from key 0 lands on q");
+    CHECK(v.kind == OSK_KEY_CHAR && v.label[0] == 'K',
+          "DOWN from A lands on K");
 
-    /* Column clamp: the digit row has 10 keys, the action row has 4. Sit on the
-     * last digit and travel down to the action row; the column must clamp. */
     osk_reset(&k);
-    {
-        int i;
-        for (i = 0; i < 9; i++)
-            osk_move(&k, OSK_RIGHT);  /* col 9 on the digit row */
-    }
-    osk_move(&k, OSK_DOWN);           /* row 1 col 9 */
-    osk_move(&k, OSK_DOWN);           /* row 2 has 9 keys -> clamp to col 8 */
+    osk_move(&k, OSK_UP);
     osk_get_key(&k, k.cursor, &v);
-    CHECK(lc((unsigned char)v.label[0]) == 'l', "DOWN clamps col 9 to a 9-key row (l)");
-    osk_move(&k, OSK_DOWN);           /* row 3 (7 keys) clamp to 6 */
-    osk_move(&k, OSK_DOWN);           /* row 4 (4 keys) clamp to 3 = ENTER */
+    CHECK(v.kind == OSK_KEY_PAGE && v.unit == 0,
+          "UP from A lands on the ABC button");
+    osk_move(&k, OSK_RIGHT);
+    osk_move(&k, OSK_RIGHT);
+    osk_move(&k, OSK_RIGHT);
+    osk_move(&k, OSK_RIGHT);
+    osk_move(&k, OSK_RIGHT);
     osk_get_key(&k, k.cursor, &v);
-    CHECK(v.kind == OSK_KEY_ENTER, "DOWN into the 4-key action row clamps to OK");
-    osk_move(&k, OSK_DOWN);           /* wrap back to row 0 */
-    osk_get_key(&k, k.cursor, &v);
-    CHECK(v.kind == OSK_KEY_CHAR, "DOWN from the last row wraps to the top");
+    CHECK(v.kind == OSK_KEY_ENTER, "RIGHT along the home row reaches OK");
 }
 
 static void test_typing(void)
@@ -133,16 +178,17 @@ static void test_typing(void)
     osk_state k;
     char s[OSK_MAX_TEXT + 1];
 
-    printf("typing by pen tap assembles the line, shift chooses case:\n");
+    printf("typing by pen tap assembles the line, pages choose case:\n");
     osk_reset(&k);
+    CHECK(tap_page(&k, 1), "switched to lower");
     CHECK(tap(&k, 'h') && tap(&k, 'i'), "tapped h then i");
     text_ascii(&k, s, sizeof s);
-    CHECK(strcmp(s, "hi") == 0, "lower case by default -> \"hi\"");
+    CHECK(strcmp(s, "hi") == 0, "lower page -> \"hi\"");
 
-    tap_action(&k, OSK_KEY_SHIFT);
-    CHECK(tap(&k, 'a') && tap(&k, 'b'), "tapped a then b with shift engaged");
+    CHECK(tap_page(&k, 0), "switched to upper");
+    CHECK(tap(&k, 'a') && tap(&k, 'b'), "tapped A then B");
     text_ascii(&k, s, sizeof s);
-    CHECK(strcmp(s, "hiAB") == 0, "shift makes letters upper case -> \"hiAB\"");
+    CHECK(strcmp(s, "hiAB") == 0, "upper page -> \"hiAB\"");
 
     tap_action(&k, OSK_KEY_SPACE);
     tap(&k, '5');
@@ -157,14 +203,15 @@ static void test_editing_and_commit(void)
 
     printf("backspace deletes and OK commits:\n");
     osk_reset(&k);
+    tap_page(&k, 1);
     tap(&k, 'a');
     tap(&k, 'b');
     tap(&k, 'c');
-    osk_backspace(&k);                /* the B-button path */
+    osk_backspace(&k);
     text_ascii(&k, s, sizeof s);
     CHECK(strcmp(s, "ab") == 0, "B-button backspace drops the last unit");
 
-    tap_action(&k, OSK_KEY_BACKSPACE); /* the on-grid DEL key */
+    tap_action(&k, OSK_KEY_BACKSPACE);
     text_ascii(&k, s, sizeof s);
     CHECK(strcmp(s, "a") == 0, "the DEL key deletes too");
 
@@ -172,7 +219,22 @@ static void test_editing_and_commit(void)
     tap_action(&k, OSK_KEY_ENTER);
     CHECK(osk_committed(&k), "OK commits the line");
     osk_reset(&k);
-    CHECK(!osk_committed(&k) && osk_text_len(&k) == 0, "reset clears commit and text");
+    CHECK(!osk_committed(&k) && osk_text_len(&k) == 0,
+          "reset clears commit and text");
+}
+
+static int first_char_index(const osk_state *k)
+{
+    int i, n = osk_key_count(k);
+
+    for (i = 0; i < n; i++) {
+        osk_key_view v;
+
+        osk_get_key(k, i, &v);
+        if (v.kind == OSK_KEY_CHAR)
+            return i;
+    }
+    return 0;
 }
 
 static void test_pen_miss_and_cap(void)
@@ -185,10 +247,9 @@ static void test_pen_miss_and_cap(void)
     CHECK(osk_pen(&k, 2, 2) == 0, "a tap above the grid hits nothing");
     CHECK(osk_text_len(&k) == 0, "and inserts nothing");
 
-    /* Insert past capacity by activating a char key repeatedly. */
     osk_reset(&k);
     for (i = 0; i < OSK_MAX_TEXT + 8; i++) {
-        k.cursor = 0;                 /* the digit '1' */
+        k.cursor = first_char_index(&k);
         osk_activate(&k);
     }
     CHECK(osk_text_len(&k) == OSK_MAX_TEXT, "the buffer caps at OSK_MAX_TEXT");
@@ -202,6 +263,7 @@ static void test_utf16le_and_bridge(void)
 
     printf("the output is UTF-16LE and the charcode bridge round-trips it:\n");
     osk_reset(&k);
+    tap_page(&k, 1);
     tap(&k, 'a');
     tap(&k, 'b');
     need = osk_text_utf16le(&k, bytes, sizeof bytes);
@@ -209,17 +271,15 @@ static void test_utf16le_and_bridge(void)
     CHECK(bytes[0] == 'a' && bytes[1] == 0x00 && bytes[2] == 'b' && bytes[3] == 0x00,
           "little-endian, low byte first");
 
-    /* Truncation is reported, not hidden: ask for the size into a short buffer. */
     {
         uint8_t small[2];
         size_t n = osk_text_utf16le(&k, small, sizeof small);
-        CHECK(n == 4 && n > sizeof small, "the full size is returned so truncation is visible");
+
+        CHECK(n == 4 && n > sizeof small,
+              "the full size is returned so truncation is visible");
         CHECK(small[0] == 'a' && small[1] == 0x00, "what fits is still written");
     }
 
-    /* Cross-check with the 2.6.4 bridge: the typed UTF-16LE must survive a trip
-     * into engine charcode and back to the same bytes. 'a' and 'b' are mapped
-     * glyphs, so the round-trip is lossless. */
     {
         mmo_charcode cc[OSK_MAX_TEXT + 1];
         uint8_t back[2 * OSK_MAX_TEXT];
@@ -266,7 +326,6 @@ static void test_caret_and_host(void)
     osk_feed(&k, PLATREVAMP_TEXT_CANCEL, 0);
     CHECK(osk_cancelled(&k) && osk_text_len(&k) == 0, "CANCEL flags an empty abandon");
 
-    /* A short cap is the same for the grid and the host. */
     osk_reset(&k);
     osk_set_max(&k, 3);
     osk_feed(&k, PLATREVAMP_TEXT_UNIT, 'a');

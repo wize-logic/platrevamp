@@ -29,15 +29,13 @@ this build itself chose — pool capacities, heap deltas, the cull's reserve, th
 charmap's row count — are read back out of the mod sources by
 `tests/limits_test.sh` in `make test`, which fails when this page and the code
 disagree about one of them. Everything else here is an observation of a
-read-only tree at the commit `ENGINE_COMMIT` pins (`020d5ca5f9`): dated,
+read-only tree at the commit `ENGINE_COMMIT` pins (`78e2942a58`): dated,
 re-checkable by grep, and not automatically true tomorrow.
 
-**One caveat as of 2026-08-18: that pin does not currently resolve.** The engine
-checkout has no object `020d5ca5f9` on any branch, so `make pincheck` cannot
-re-read the paths this page cites and the observations below cannot be checked
-against the tree they were taken from. They are not withdrawn — they were
-measured — but until the pin names a commit that exists, treat every engine
-number here as dated rather than verified.
+Print `$ENGINE_DIR` before citing a missing pin. The object lives in
+`$HOME/decomp/pokeplatinum`. A second checkout
+(`$HOME/pokeplatinum-port`) is a different fork and does not have
+it; a measurement against that tree reads like rewritten history.
 
 Three of these are large enough to have their own write-up already; this page
 summarizes them and points at
@@ -112,7 +110,8 @@ keeps 71,864. Canalave's FIELD1 free goes from 69,424 to 151,344, and 160 map
 objects with 200 animation managers loaded all nine probe maps in the run that
 made the change, where at the engine's own sizes the second probe aborted on an
 exhausted heap. **The twelve above is no longer a heap number; re-deriving it
-against the raised pools is a measurement nobody has made.**
+against the raised pools is a measurement nobody has made.** It is
+also no longer a slideshow at native or 16:9: see §15.
 
 **Nothing this build raised has been shown to be load-bearing, and that is a
 measurement, not an omission.** Revert all four ceilings at once — object table
@@ -160,9 +159,10 @@ to — the one point every deletion path reaches, since an ordinary map change
 prunes the table rather than rebuilding it.
 
 Checked by `mmo/tests/crowd_test.sh` (twelve drawn, no pool exhausted, and both
-traps reached with the cull off), `mmo/tests/heap_test.sh` (three map changes
-with twelve on the map leave FIELD2 free space unchanged, and APPLICATION is
-raised by the full amount out of the arena's spare) and
+traps reached with the cull off), `mmo/tests/crowd_perf_test.sh` (twelve on
+Twinleaf Town at native still above 60 fps), `mmo/tests/heap_test.sh` (three map
+changes with twelve on the map leave FIELD2 free space unchanged, and
+APPLICATION is raised by the full amount out of the arena's spare) and
 `mmo/tests/ceiling_test.sh` (the built sizes, and the starvation traps). Full
 detail: README, *How many other players the overworld can draw at once*.
 
@@ -171,10 +171,11 @@ detail: README, *How many other players the overworld can draw at once*.
 The engine has no free-text entry path at all. Trainer names are **7 characters**
 (`TRAINER_NAME_LEN`, `include/constants/string.h:5`) in the engine's private
 `charcode_t` encoding, not ASCII or Unicode, and every glyph is looked up
-per-character in a ROM font; the DS naming screen is a fixed-charset app, and the
-viewer's input channel carries the twelve keys and the pen, no characters
-(`pc/include/pc_view.h`). MMO usernames and chat lines are neither 7 characters
-nor charcode, and a player must be able to type them.
+per-character in a ROM font; the DS naming screen is a 6x13 grid over five
+pages (upper, lower, others, JP, numpad), and the viewer's input channel
+carries the twelve keys and the pen, no characters (`pc/include/pc_view.h`).
+MMO usernames and chat lines are neither 7 characters nor charcode, and a
+player must be able to type them.
 
 Handled in four built pieces. A UTF-16 and UTF-8 ↔ `charcode_t` bridge
 (`src/charcode.c`) maps both ways against the engine charmap and flags anything
@@ -182,40 +183,44 @@ unmapped or over-length rather than silently mangling it; its table is generated
 from the engine's own `tools/msgenc/charmap.txt` (`src/charcode_glyphs.gen.h`,
 166 rows), which matters because the hand-written version of it reached 31 of
 those rows and turned the entire accented Latin set into question marks. An
-on-screen keyboard widget (`src/osk.c`) is drawn in the guest frame and driven by
-the pad and pen, since that is how the DS takes text in the first place. A
-creator name and a search box use that field (`src/entry.c`), because the engine
-naming screen's 20-slot buffer cannot hold CreateCharacter's 32 UTF-16 units.
-When a window is attached the same field also reads the `.text` page, so a real
-keyboard types into the guest without widening the frame channel.
+on-screen keyboard widget (`src/osk.c`) re-hosts the naming screen's grid
+(`src/osk_layout.gen.h`) in the guest frame and is driven by the pad and pen.
+A creator name, a chat line and a search box use that field (`src/entry.c`),
+because the engine naming screen's 20-slot buffer cannot hold CreateCharacter's
+32 UTF-16 units and because launching the overlay tears both screens down
+around every line. When a window is attached the same field also reads the
+`.text` page, so a real keyboard types into the guest without widening the
+frame channel. The overlay stays for an engine-native name (a nickname, a
+box). **A chat line is 64 UTF-16 units**, the field's own cap.
 
-**A chat line does not use it.** It goes to the engine's own keyboard — the
-naming-screen overlay the lobby has been launching for a character name all
-along — over the field, on the field's own task path
-(`mods/platrevamp/src/platrevamp_chat_entry.c`; `sub_0203DE98` is the engine
-nicknaming a Pokemon by the same four states). That is an owner's call about
-which of two working keyboards a player should meet, and the ceiling comes with
-it: **a chat line is 19 glyphs**, because `NamingScreenArgs::nameInputRaw` is
-twenty charcodes including its terminator, in a struct every caller of the
-overlay allocates, filled whether a caller reads it or not. The row those glyphs
-are drawn in was the tighter limit, at twelve — the entry window starts ten tile
-columns in to leave room for an icon, and only fourteen 12-pixel cells fit after
-it. That one moved: `patches/src/applications/naming_screen.c.patch` slides the
-row left over the icon's columns exactly as far as it overruns, hides the icon
-that was standing there, and leaves the prompt box empty, since all eight prompt
-strings in the archive ask for a name and there is no ninth to add without
-rebuilding the cartridge's text. A caller asking for twelve glyphs or fewer
-computes the same numbers it always did, so every screen in the cartridge is
-untouched.
+The naming screen's English home row has no button for the numpad page, so
+the re-hosted home row puts one in the two SKIP cells and uses that row on
+every page, including the numpad, so digits are one tap away and a player
+who opens the numpad can leave it. Digits also live on the last row of
+upper and lower; that was already true of the overlay.
 
-The chat window itself (`src/chatwin.c`) is the 16-line ring plus that step,
-painted with the ROM font onto the host surfaces so a map change does not tear
-it down: the log on the lower screen while walking, a strip on the upper screen
-while composing. START opens the keyboard and closing it sends. The lower screen
-itself is the engine Poketch (`mods/platrevamp/src/platrevamp_poketch.c`): a session
-enables the device before the field starts, so `ov5_021EA728` loads the Poketch
-overlay instead of the unavailable ball. Chat paints a strip over the bottom of
-that screen.
+The chat window itself (`src/chatwin.c`) is the 16-line ring plus that step.
+The walking log is a Poketch app on stock id 0 (title, eight body rows, footer,
+`TEXT_COLOR(1, 8, 4)` on `SUB_2`); compose is that same window, painting the
+engine grid, and the log moves to the host RGB strip on the upper screen so a
+battle, a map change and the lobby still show it. START opens the keyboard
+and OK / Enter sends. The
+lower screen itself is the engine Poketch (`mods/platrevamp/src/platrevamp_poketch.c`):
+a session enables the device before the field starts, so `ov5_021EA728` loads
+the Poketch overlay instead of the unavailable ball. Custom apps copy
+`platrevamp_poketch_app.c`: they own `BG_LAYER_SUB_2` only (the bezel is `SUB_0`,
+the curtain `SUB_1`), the window is tile (2, 2) 24x20 — pixel (16, 16) 192x160,
+the same rectangle `POKETCH_SCREEN_MIN/MAX` hit-tests — `TEXT_COLOR(1, 8, 4)`,
+and the palette is the player's (`PoketchGraphics_LoadActivePalette`). Ten
+rows at a 16 px pitch: a title, eight body rows, a footer. The roster is
+stock ids **0, 1, 2, 3, 4, 5** in that order — cycle order is app-id order,
+not the overlay-lookup table. The digital watch (id 0) is the walking chat
+log; the calculator (id 1) is eight rows of name and online state;
+the memo pad (id 2) is MOTD and who is on; the pedometer (id 3) is
+who is on this map, as names from the crowd; party status (id 4)
+is name, level and current HP from the server store; 5 is the
+connection. Add and remove stay a widget-layer list, not this
+screen. `tests/poketch_test.sh` is the check.
 
 Which nibble of a decompressed glyph is the letter is **not** a constant, and
 that is the second thing a caller outside the printer system has to know:
@@ -439,6 +444,296 @@ a **presenter**, grafted onto its existing compute-versus-present split (the sam
 seam its own link battles already run over). The hardcoded mechanics tables are
 never consulted for an outcome; they are display data at most, and the
 display-data gaps are entry 4's concern.
+
+## 10. The wide margins are 3D-or-black — **measured and decided**
+
+A wide frame is at most **342** columns (`PLATREVAMP_VIEW_WIDE_MAX`); 16:9 asks for
+**340**. Those extra columns exist only in the 3D layer. They are not a place
+the 2D engine can draw, and copying `pc_gpu2d.c` to compose more than 256
+columns does not change that.
+
+**Measured 2026-08-19** on the fused build at
+`~/decomp/pokeplatinum`, `--aspect 16:9`,
+`PC_WIDE_DEBUG=1`, picture read from the view channel (wide refuses
+`--dump-frames`):
+
+* A title boot publishes 340 columns with the 3D gate closed (`live=0`). Both
+  screens fill every panel pixel and **zero** of the 16,128 margin pixels. The
+  2D engine's picture stops at column 255.
+* A `BOOT_WORLD` boot into Twinleaf bedroom publishes 340 columns with the 3D
+  gate open (`live=1`, `dispcnt=00011f18`). The top panel has hundreds of
+  colours; the extra columns stay black because this room's geometry does not
+  reach them (polygon dump, frames 280–299: screen-space X **113–273**, none
+  in 0–41 or 298–339). Engine B's margins are forced black either way
+  (`d1[x] = 0` in `pc/src/pc_view.c`).
+* Sprite X is signed nine bits, **-256..255** (`pc/hw/pc_gpu2d.c`). The OBJ
+  scanline is `objline[256]`. The composed surface is `PC_VIDEO_WIDTH` **256**.
+  This client's host overlay (ROM-font HUD and nameplates) clips at that
+  width and writes the 256-wide surface *before* the wide compose, so it
+  cannot reach the margins either.
+
+**Decision.** The published extra columns hold 3D world, or black. Do not copy
+pc_gpu2d.c. UI that has to stay legible at a modern size scales the
+256-column panel. The window fits that 256×192 layout (times the
+internal-resolution multiple). Extra published columns do not take layout space:
+a 16:9 frame and a 4:3 frame occupy the same dest in the same window, and chat,
+party and a server-driven menu live in the panel and enlarge with it. 2D chrome in the extra columns would be a hook after the
+wide compose, or viewer-side, and is a different task. Interiors stop
+short of the extra columns (bedroom poly X 113–273). Outdoor geometry
+fills them; the cartridge field camera is unchanged (see §12).
+
+`tests/wide_margin_test.sh` is the check: it re-reads those bounds and boots
+both scenes.
+
+**What would reopen it:** sprite X no longer signed nine bits, a 2D scanline
+wider than 256, `PC_VIDEO_WIDTH` no longer 256, or the wide compose writing
+the 256-wide surface into the extra columns.
+
+## 11. Host-surface text is the ROM font's 16px cell — **measured and decided**
+
+The ROM font is a **16px** cell, charcode-indexed, with a per-glyph advance
+(`isMonospace` is FALSE for all four banks; FONT_SYSTEM maxLetterHeight 16,
+maxLetterWidth 11). Half-width Latin — the band our names and HUD ASCII
+use — advances **6** (measured: `I` and `W` both 6, `Wanderer` 48). The
+engine printer already walks that table. Nameplates and the chat strip
+already blit it onto the host RGB surface.
+
+The leftover second font was a 5×7 overlay in `platrevamp_boot.c`, same 6px
+pitch, 7px ink, drawn at scale 2 for 14px. It could not draw the names the
+wire already carries, and SETTLED §6's falsifier has fired: an overlay-safe
+engine-text path exists (nameplates, chat). The HUD and the no-device
+keyboard now blit FONT_SYSTEM through `platrevamp_font_draw_utf8`. Host-surface
+text is the **ROM font**, not a second 5x7.
+
+A 2× blit of that cell onto the 256-wide surface was rejected: 16.2 already
+scales the panel, and a 32px nameplate is as tall as the sprite it sits on.
+An outline / FreeType face was rejected: that is a second renderer, and
+retail's NotoSans does not transfer (there is a DS glyph bank here).
+
+`tests/font_test.sh` is the check: it re-reads the cell and dumps the NET
+strip of a session title, which must carry the ROM glyph's shadow.
+
+**What would reopen it:** FONT_SYSTEM's maxLetterHeight no longer 16, the
+HUD painting a 7-row bitmap again, or a dest-resolution text path landing
+in the viewer so host-surface glyphs are no longer the panel's 16px cell.
+
+## 12. The field camera stays the cartridge's — **measured and decided**
+
+Draw distance, vertical FOV and framing stay the cartridge table in
+`src/overlay005/field_camera.c`. DEFAULT is **667** units at **8.09°**,
+looking down **59°**, game aspect **4:3**. The engine already widens the
+horizontal frustum for a wide publish by scaling the clip matrix's X
+column (`pc_gpu3d_set_wide`): the centre 256 columns are the native
+picture, and the extra columns are world that was always there.
+
+**Measured 2026-08-19** on the fused build at
+`~/decomp/pokeplatinum`. Twinleaf Town
+(header **411**, first-respawn tile **116, 886**), lab-warp, `--aspect 16:9`
+and `4:3`:
+
+* 16:9, frames 2000–2180: 3D gate live, poly X **0–340**, **16080 / 16128**
+  extra-column pixels lit on engine A (every row), **84 of 84** mid-row
+  margin pixels. Engine B's margins stay black. 0 assertions.
+* 4:3, same warp: published **256×192**, poly X **0–256**, no extra
+  columns. The extra world is the wide frustum, not a different camera.
+* Bedroom at the same 16:9 (16.1): poly X **113–273**, **zero** extra-column
+  pixels. The room is small; the 3D gate being live is not enough.
+* Land data loads **four 32×32** chunks (`QUADRANT_COUNT`). That bound is
+  past what 16:9 asks for: the outdoor dump already reaches both published
+  edges.
+
+**Decision.** Keep the **cartridge field camera**. Do not pull the camera
+back, do not widen its FOV, do not promise a longer draw distance. Outdoor
+geometry fills the extra columns the wide frustum already draws; interiors
+do not. Presenting those columns is 16.2's crop, not this.
+
+`tests/camera_test.sh` is the check: it re-reads those bounds, refuses a
+field-camera patch, and lab-warps Twinleaf Town at 16:9.
+
+**What would reopen it:** a `field_camera.c.patch`, DEFAULT no longer 667
+units at 8.09°, the game camera no longer 4:3, land data no longer four
+32×32 chunks, or a 16:9 Twinleaf Town whose extra columns stay black.
+
+## 13. The game ticks once per VBlank; present is decoupled — **measured and decided**
+
+The console ran at **59.8261 Hz**. The port's guest audio still does:
+`pc_audio_advance(560190)` is one frame of the 33,513,982 Hz clock
+(`pc/src/pc_os_lite.c`). The host pacer is not that number. `pc/src/pc_view.c`
+sleeps **16_666_667 ns** (exactly 1/60 s, **60.000 Hz**) after each publish
+when `PC_PACE` is not 0 — and only then, because `pc_view_publish` returns
+before the sleep when there is no `PC_VIEW` channel. Headless is unthrottled
+on purpose. One `OS_Halt` is one VBlank is one game frame; the whole engine
+is written against that. Input is sampled once per VBlank at the publish
+point, one frame after a scripted line would apply — the same ordering a
+console's ARM7 refresh gives its ARM9 reader. The window polls keys and the
+pen every present and publishes on change, before the picture, so a press
+during this wait reaches the next sample rather than the one after it.
+
+**Measured 2026-08-19** on
+`~/decomp/pokeplatinum` and the window
+in this repository:
+
+* Engine pacer: 16_666_667 ns, and only on a `PC_VIEW` channel. Guest
+  audio: 59.8261 Hz. They are not the same clock, and they never were:
+  the pacer is host sleep, the audio is guest cycles per VBlank. 120
+  VBlanks with no channel finish in a fraction of a second, paced or
+  not. The same 120 with a channel take two seconds when paced.
+* Dummy-driver window, software renderer, no vsync: "paced by the clock".
+  The fallback claimed 59.83 Hz and implemented 16 ms plus 1 ms every
+  third present (**61.22 Hz**). It is 16+17+17 ms now (**60.07 Hz** over
+  12.3 s, 736 presents). Present still copies the last published frame.
+* Vsync, when the backend grants it, already presents at the display rate
+  and repeats the last published frame. That is decoupled present. A
+  144 Hz panel does not make the game tick 144 times a second.
+* The mouse is the stylus. It is polled every present and latched; the
+  game still samples at VBlank. There is no cursor in the overworld.
+  A live UP written onto the page at `frame_lo` 2100 was consumed at
+  VBlank **2101** (`PC_RECORD_INPUT`). One frame.
+* 60 VBlanks on a `PC_VIEW` channel with the pacer on: **1.02 s**.
+
+**Decision.** Keep the **game on VBlank**. Do not interpolate published
+frames. Do not drive the game from the display clock. Present stays
+decoupled: vsync at the panel's rate, and a clock fallback of **60.000 Hz**
+(`platrevamp_view_pace_ms`: 16+17+17 ms) matching the engine pacer. A
+millisecond delay cannot hit 59.8261 Hz, and matching the engine avoids a
+beat against the publisher.
+
+`tests/pace_test.sh` is the check: it re-reads those clocks, refuses a
+published-frame interpolator, and times a paced fused boot plus a dummy
+window.
+
+**What would reopen it:** the engine pacer no longer 16_666_667 ns, the
+clock fallback no longer 16+17+17, a second published frame blended in
+the window, or the game ticking from the display's vsync.
+
+## 14. Sound stays on the engine's sequence mixer — **measured and decided**
+
+Sixteen SPU channels and eight sequence players share them, from the
+live archive (`playerInfo` in `res/sound/pl_sound_data.json`). Cries
+occupy channels 14 and 15. A battle pauses field BGM.
+
+| player | id | channels | what |
+|---|---|---|---|
+| PLAYER_PV | 0 | 14, 15 (`0xC000`) | cries — two SPU channels |
+| PLAYER_FIELD | 1 | 0–10 (`0x7FF`) | field BGM |
+| PLAYER_ME | 2 | 0–10 | fanfares |
+| PLAYER_SE_1..4 | 3–6 | 11, 12, 14, 15 (`0xD800`) | effects |
+| PLAYER_BGM | 7 | 0–10 | non-field BGM |
+
+Title (`SEQ_TITLE00`, 1172) keys on channels **4, 5, 6, 7** at start —
+already past two. The live archive names **1013** sequences (2133 slots):
+226 music (FIELD + BGM + ME) + 782 SE + 5 PV. The audio lab's title /
+silence pin is still `065ddcf69f6fc88d` peak 1570 against
+`61678e1cf6f040d5` peak 0. A sequence already carries volume **0–127**
+and pan **0–127**. Battle anims pan; the field does not pan by tile.
+
+**Measured 2026-08-19** on
+`~/decomp/pokeplatinum` and the fused
+build in this repository:
+
+* `PC_LAB_AUDIO=pin` on `mmo/build/fused/pokeplatinum`: named=1013,
+  played=8, failed=0, 0.08 s. Title and silence hashes match the
+  port's audio-lab pin.
+* `Sound_Impl_PauseOrStopFieldBGM` pauses `PLAYER_FIELD` when a battle
+  starts (`SOUND_SCENE_BATTLE`). A map change fades (`Sound_FadeOutBGM`)
+  and `Sound_Impl_PlayFieldBGM` returns early only when the sequence id
+  is unchanged.
+* The host surface is the stereo ring at 32,728 Hz. `launcher.cfg`
+  already had `audio` on/off. The engine already had
+  `Sound_SetPlayerVolume` (0–127) and cartridge ducking uses it.
+
+**Decision.** Keep the **engine's sequence mixer**. Do not add a second
+synthesizer. Do not invent 3D position — pan 0–127 is what a sequence
+can express. Battle pauses field BGM; a map change replaces it when the
+sequence id changes. A mixer a player can set is **music and sfx 0–100**
+(default 100) on those players, composed with ducking, via
+`platrevamp_mixer.c` and `PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`.
+
+`tests/sound_test.sh` is the check: it re-reads those bounds, refuses a
+foreign player, and runs the audio lab at default, music=0 and sfx=0.
+
+**What would reopen it:** the SPU no longer 16 channels, the archive no
+longer 8 players / 1013 named sequences, pan no longer 0–127, a second
+synthesizer in the window or the mod, interpolated 3D position, or
+music/sfx no longer scaling FIELD/BGM/ME apart from SE/PV.
+
+## 15. Twelve remotes at native are not a slideshow — **measured and decided**
+
+`PC_BENCH` names four spans (3D rasterize, 2D compose, publish, audio
+mix); the rest of the frame is "elsewhere", which is the guest. The
+engine's default bench is 9,000 frames of the recorded new-game replay,
+one player, native, no server. Pointed at the fused build
+(`make -C mmo portbench`) on 2026-08-19:
+
+* 9,000 frames in 31.54 s — **285.3 fps** unpaced (4.76× realtime).
+* 3D 1,721 µs/frame (49.1 %), 2D 1,344 µs (38.3 %), audio 197 µs,
+  elsewhere 243 µs. Publish is 0 without a `PC_VIEW` channel.
+
+That replay is mostly 2D title. A crowd on screen is a settled outdoor
+field. Twinleaf Town (header **411**, tile **116, 886**), continue from
+a lab-minted save, 3,000 frames unpaced, synthetic remotes through
+`PLATREVAMP_FAKE_CROWD` on
+`~/decomp/pokeplatinum`:
+
+| remotes | shape | fps | × 60 | 3D µs | 3D alone |
+|---|---|---|---|---|---|
+| 0 | native | 136.6 | 2.28 | 4,174 | 240 |
+| 4 | native | 131.7 | 2.20 | 4,365 | 229 |
+| 12 | native | 124.3 | 2.07 | 4,670 | 214 |
+| 0 | 16:9 | 111.9 | 1.87 | 5,781 | 173 |
+| 12 | 16:9 | 103.4 | 1.72 | 6,285 | 159 |
+| 0 | `--hd3d 2` | 56.9 | 0.95 | 14,377 | 70 |
+| 12 | `--hd3d 2` | 51.6 | 0.86 | 15,946 | 63 |
+| 12 | 16:9 + `--hd3d 2` | 40.1 | 0.67 | 21,490 | 47 |
+
+A crowd of twelve on Twinleaf Town at native is **not a slideshow**.
+Twelve remotes cost about **12 fps** there (~1 fps each); 2D compose
+does not move. The bedroom (`PLATREVAMP_BOOT_WORLD`) is cheaper still:
+279.8 fps alone, 244.4 with twelve.
+
+**`--hd3d 2` on that outdoor map drops below 60 fps with nobody else
+there.** The crowd is not what does it. Default stays 1 (unset
+`PC_HD3D`); a default of 2 would fail silently on this machine. 16:9
+with twelve is still 1.72× realtime.
+
+**Decision.** Keep **twelve visible remotes**. Do not lower the ceiling
+to buy HD. Do not turn HD on by default. Do not skip remote billboards.
+
+`tests/crowd_perf_test.sh` is the check: it re-reads that decision, and
+times twelve remotes on Twinleaf Town at native against a 60 fps floor.
+
+**What would reopen it:** twelve remotes at native on Twinleaf Town
+dropping below 60 fps unpaced, or `--hd3d 2` becoming the default.
+
+## 16. Presentation is a screenshot pin — **measured**
+
+Properties (margins black, dest size, glyph shadow, outdoor extra
+columns lit) do not notice the picture moving inside those bounds.
+The pin is four published pictures and two composed window sizes,
+compared by hash:
+
+* Native session title, `PC_DUMP_FRAMES` digest of frame 200
+  (`42CD7020C6C2D4AA`). HUD and ROM-font NET line live here.
+* 16:9 attract, both published planes. Extra columns stay black
+  (the 2D title). `--dump-frames` is refused beside `--aspect`, so
+  the picture is a P6 of the view channel packed at width 340.
+* 16:9 session title, both published planes. The HUD is on this
+  frame; a sliver of the left extra columns is lit (142 pixels at
+  x 26–41). That is the session picture, not the attract.
+* That leftover page presented stacked at --scale 1 and --scale 2
+  (`platrevamp-view --shot`). Dest is **256×384** and **512×768** — the
+  256-column panel, not 340. Extra published columns do not take
+  layout space.
+* 16:9 Twinleaf bedroom (`BOOT_WORLD`), both published planes.
+  Extra columns stay black. Outdoor extra-column *fill* stays
+  `camera_test.sh`.
+
+Sound, pacing and crowd fps have no picture.
+
+`tests/screenshot_test.sh` is the check.
+
+**What would reopen it:** any of those hashes moving, or a 16:9
+stacked `--scale 2` shot whose dest is 680 wide.
 
 ---
 

@@ -1,19 +1,65 @@
 package de.fiereu.platrevamp.server.game.script.generated.sinnoh
 
 import de.fiereu.platrevamp.dialog.generated.sinnoh.PoketchCo1f
+import de.fiereu.platrevamp.items.generated.Items
+import de.fiereu.platrevamp.server.game.script.PoketchApp
 import de.fiereu.platrevamp.server.game.script.Script
 import de.fiereu.platrevamp.server.game.script.ScriptContext
 
 /**
- * The president, who hands out apps on badge count. Zero badges is the "new app when you get a
- * gym badge" line. Any badges skip the gift and take the "all sorts of people give apps" line,
- * rather than inventing an app id.
+ * The president, who hands out apps on badge count. Memo Pad is roster id 2, so that gift is
+ * already on the device; marking map / link searcher / move tester are stock extras at 3 / 5 / 7
+ * badges.
  */
 internal object PoketchCo1F_PoketchCoPresident : Script {
   override suspend fun run(ctx: ScriptContext) {
     ctx.say(PoketchCo1f.PoketchCo1F_Text_PresidentOfPoketchCompany)
     if (ctx.countBadgesAcquired() == 0) {
       ctx.say(PoketchCo1f.PoketchCo1F_Text_NewAppWhenYouGetAGymBadge)
+      return
+    }
+    if (!ctx.isPoketchAppRegistered(PoketchApp.MEMOPAD)) {
+      if (ctx.countBadgesAcquired() >= 1) {
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_IveDevelopedANewApp)
+        ctx.registerPoketchApp(PoketchApp.MEMOPAD)
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_ThatsTheMemoPad)
+      } else {
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_NewAppWhenYouGetAGymBadge)
+      }
+      return
+    }
+    if (!ctx.isPoketchAppRegistered(PoketchApp.MARKINGMAP)) {
+      if (ctx.countBadgesAcquired() >= 3) {
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_IveDevelopedAnotherApp)
+        ctx.registerPoketchApp(PoketchApp.MARKINGMAP)
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_MapDisplayedIsConvenient)
+      } else {
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_NewAppWhenYouGetThreeBadges)
+      }
+      return
+    }
+    if (!ctx.isPoketchAppRegistered(PoketchApp.LINKSEARCHER)) {
+      if (ctx.countBadgesAcquired() >= 5) {
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_IveDevelopedYetAnotherApp)
+        ctx.registerPoketchApp(PoketchApp.LINKSEARCHER)
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_KnowHowManyPeopleAreCommunicating)
+      } else {
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_NewAppWhenYouGetFiveBadges)
+      }
+      return
+    }
+    if (!ctx.isPoketchAppRegistered(PoketchApp.MOVETESTER)) {
+      if (ctx.countBadgesAcquired() >= 7) {
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_IveDevelopedStillYetAnotherApp)
+        ctx.registerPoketchApp(PoketchApp.MOVETESTER)
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_CheckTypeMatchups)
+      } else {
+        ctx.say(PoketchCo1f.PoketchCo1F_Text_NewAppWhenYouGetSevenBadges)
+      }
+      return
+    }
+    if (ctx.hasItem(Items.POKE_RADAR)) {
+      ctx.say(PoketchCo1f.PoketchCo1F_Text_ShouldISolicitNewPoketchIdeas)
     } else {
       ctx.say(PoketchCo1f.PoketchCo1F_Text_AllSortsOfPeopleGivePoketchApps)
     }

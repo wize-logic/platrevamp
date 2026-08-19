@@ -31,16 +31,16 @@ is answered here:
 | retail group | keys | who owns the same question here |
 |---|---|---|
 | `client.ui.*` | 40 | the chat window is on the lower screen (START opens the field); its tabs, languages and filters are still later. `client.ui.login.{username,password,auto}` is `launcher.cfg`'s `user`/`pass`; Remember Me on the login face writes `pass`, and unchecking it forgets the password when the window closes |
-| `client.graphics.*` | 32 | the window: `scale`, `render-scale`, `layout`, `filter`, `fit`, `fullscreen`. `max_visible_players` is the engine ceiling instead (`PLATREVAMP_CROWD_*`, 12 by measurement) and retail's default for it is **-1**, no limit at all |
+| `client.graphics.*` | 32 | the window: `scale`, `render-scale`, `layout`, `filter`, `fit`, `fullscreen`. `scale` is of the 256-column panel; extra published columns do not take layout space. `max_visible_players` is the engine ceiling instead (`PLATREVAMP_CROWD_*`, 12 by measurement) and retail's default for it is **-1**, no limit at all |
 | `client.controls.*` | 31 | the window's key map — the table below. `controller_input_maps_gdx` has no counterpart: our gamepad map is positional and not rebindable |
 | `client.gui.*` | 25 | the HUD's own geometry. The chat frame lives on the lower screen while walking and as a strip on the upper screen while composing. `scale.guiscale` is the window's `scale` |
 | `client.hotbar.*` | 21 | nothing: there is no hotbar. **Phase 8** when the bag has one |
-| `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio` and `audio-device`, and the engine's SOUND row (stereo/mono). Retail's are volumes (music and sfx, 0–100, both defaulting to 50) and a MIDI bank choice, neither of which the engine's mixer has |
+| `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio`, `audio-device`, `music` and `sfx`. The last two are 0–100 (default 100) and scale the engine's sequence players — FIELD/BGM/ME versus SE/PV — through `Sound_SetPlayerVolume`. The engine's SOUND row is still stereo/mono. Retail defaults both volumes to 50 and also has a MIDI bank; we have no bank to choose |
 | `client.mobile.*`, `client.android.*` | 9 | nothing. There is no touch-only build |
 | `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports |
 | `client.gameplay.*` | 6 | `textspeed` is the engine's TEXT SPEED row (retail's scale is 0–4 with a default of 4; the engine's is three values); the rest are behaviours nothing here has |
 | `client.roms.*` | 5 | `launcher.cfg`'s `rom`: the cartridge file, or the folder that holds `pokeplatinum.us.nds`. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
-| `client.misc.*`, `client.mods.*` | 6 | `ignore_feed` is `launcher.cfg`'s `feed`/`feed-key` pair left unset — `FEED.md` |
+| `client.misc.*`, `client.mods.*` | 6 | `ignore_feed` is `launcher.cfg`'s `feed`/`feed-key` pair left unset — `FEED.md`. Runtime packages are `launcher.cfg`'s `mods` / `mods-dir` (`PC_MODS` / `PC_MODS_DIR`), not retail's zip-in-`data/mods/` |
 | `client.saved_credentials.*` | 3 | see below |
 | `force.{ls,gs,cs}.*`, `loginserver.network.client.*` | 8 | `launcher.cfg`'s `server` |
 | everything else | 14 | notifications, Discord presence, error reporting, caches, GPU profile, accessibility workarounds — none of which exists here |
@@ -131,10 +131,12 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 20 keys, unknown key refused rather than dropped:
+`launcher.cfg`, 24 keys, unknown key refused rather than dropped:
 `server`, `gameport`, `user`, `pass`, `character`, `rom`, `save`, `bind`,
 `audio-device`, `feed`, `feed-key`, `scale`, `render-scale`, `layout`,
-`filter`, `fit`, `fullscreen`, `audio`, `world`, `button-mode`. `server`
+`filter`, `fit`, `fullscreen`, `audio`, `music`, `sfx`, `world`,
+`button-mode`, `mods`, `mods-dir`. `music` and `sfx` are 0–100 (default 100) and travel as
+`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX` when they are not 100. `server`
 defaults to `127.0.0.1` (this machine's login). `gameport` defaults to
 `7778` and is emitted as `PLATREVAMP_GAMEPORT`, because login still
 advertises 7777 and the play-path game on this machine is 7778. `rom` is
@@ -144,7 +146,12 @@ pick; empty (the default) leaves the in-engine picker to offer the list,
 with a new-character row. The CHARACTER menu row writes it. The plan
 emits it as `PLATREVAMP_CHARACTER` when set, and the fused session then
 skips the picker and takes that row. The headless join with no name still
-takes the first row.
+takes the first row. `mods` is the runtime package list (PC_MODS);
+empty (the default) loads none. `mods-dir` is the folder those packages
+live in (PC_MODS_DIR); when unset the front door adopts a mods/ folder next
+to the ROM if it exists, otherwise the mods/ next to the launcher (this
+tree's mmo/mods). Listing the compile-time plugin in `mods` is a boot
+error on the engine.
 
 ## Profiles, which retail does not have either
 

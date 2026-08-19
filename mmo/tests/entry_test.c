@@ -1,8 +1,9 @@
 /* entry_test.c — which text-entry path a surface uses.
  *
  * The table is the claim: a creator name, a chat line and a search box share
- * one UTF-16 field; an engine-native name stays on the naming screen. The
- * numbers are the wire's and the naming screen's, not this file's. */
+ * one UTF-16 field (the re-hosted engine keyboard); an engine-native name
+ * stays on the naming screen. The numbers are the wire's and the naming
+ * screen's, not this file's. */
 #include "entry.h"
 #include "game.h"
 #include "text_channel.h"
@@ -24,11 +25,11 @@ static int failures;
 
 static void test_paths(void)
 {
-    printf("a name and a search box are the field; a chat line is not:\n");
+    printf("a name, a chat line and a search box are the field:\n");
     CHECK(mmo_entry_path_for(MMO_ENTRY_NAME) == MMO_ENTRY_FIELD,
           "a creator name is the field");
-    CHECK(mmo_entry_path_for(MMO_ENTRY_CHAT) == MMO_ENTRY_NAMING_SCREEN,
-          "a chat line is the engine's own keyboard");
+    CHECK(mmo_entry_path_for(MMO_ENTRY_CHAT) == MMO_ENTRY_FIELD,
+          "a chat line is the re-hosted engine keyboard");
     CHECK(mmo_entry_path_for(MMO_ENTRY_SEARCH) == MMO_ENTRY_FIELD,
           "a search box is the field");
     CHECK(mmo_entry_path_for(MMO_ENTRY_ENGINE_NAME) == MMO_ENTRY_NAMING_SCREEN,
@@ -41,8 +42,8 @@ static void test_caps(void)
     CHECK(mmo_entry_max_units(MMO_ENTRY_NAME) == MMO_CHAR_NAME_MAX,
           "a creator name is the wire's 32");
     CHECK(MMO_CHAR_NAME_MAX == 32, "CreateCharacter is still VARCHAR(32)");
-    CHECK(mmo_entry_max_units(MMO_ENTRY_CHAT) == MMO_ENTRY_NAMING_MAX,
-          "a chat line stops where the naming screen's buffer does");
+    CHECK(mmo_entry_max_units(MMO_ENTRY_CHAT) == OSK_MAX_TEXT,
+          "a chat line is the field's own cap");
     CHECK(mmo_entry_max_units(MMO_ENTRY_SEARCH) == OSK_MAX_TEXT,
           "a search box is the field's own cap");
     CHECK(mmo_entry_max_units(MMO_ENTRY_ENGINE_NAME) == MMO_ENTRY_NAMING_MAX,
@@ -55,9 +56,9 @@ static void test_hands(void)
     printf("the field wants both hands; the naming screen wants neither:\n");
     CHECK(mmo_entry_wants_host(MMO_ENTRY_NAME) && mmo_entry_wants_osk(MMO_ENTRY_NAME),
           "a creator name takes the host keyboard and the grid");
-    CHECK(!mmo_entry_wants_host(MMO_ENTRY_CHAT)
-              && !mmo_entry_wants_osk(MMO_ENTRY_CHAT),
-          "a chat line takes neither: the overlay reads the pad itself");
+    CHECK(mmo_entry_wants_host(MMO_ENTRY_CHAT)
+              && mmo_entry_wants_osk(MMO_ENTRY_CHAT),
+          "a chat line takes the host keyboard and the grid");
     CHECK(!mmo_entry_wants_host(MMO_ENTRY_ENGINE_NAME)
               && !mmo_entry_wants_osk(MMO_ENTRY_ENGINE_NAME),
           "the naming screen reads the pad itself");

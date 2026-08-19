@@ -7,6 +7,7 @@ import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.server.game.battle.BattleResult
 import de.fiereu.platrevamp.server.game.script.Badge
 import de.fiereu.platrevamp.server.game.script.MovementStep
+import de.fiereu.platrevamp.server.game.script.PoketchApp
 import de.fiereu.platrevamp.server.game.script.Script
 import de.fiereu.platrevamp.server.game.script.ScriptContext
 import de.fiereu.platrevamp.story.generated.sinnoh.SinnohFlags
@@ -407,7 +408,10 @@ internal object JubilifeCity_PoketchCoPresident : Script {
     ctx.takeItem(Items.COUPON_2)
     ctx.takeItem(Items.COUPON_3)
     ctx.setVar(SinnohVars.VAR_JUBILIFE_CITY_STATE, 2)
-    // The four apps a new Poketch is registered with are a client screen this game has no room for.
+    ctx.registerPoketchApp(PoketchApp.DIGITALWATCH)
+    ctx.registerPoketchApp(PoketchApp.CALCULATOR)
+    ctx.registerPoketchApp(PoketchApp.PEDOMETER)
+    ctx.registerPoketchApp(PoketchApp.PARTYSTATUS)
     ctx.say(JubilifeCity.PlayerReceivedAPoketch)
     ctx.say(JubilifeCity.AddAppsToPoketch)
 

@@ -224,6 +224,12 @@ status:
 # checkout. The overlay half re-derives only when PLATREVAMP_STRINGS_XML
 # points at the 31914 catalogue; the in-process suite pins three strings.
 #
+# osk_gen_test.sh is the same shape over the naming-screen grid: it
+# re-derives the committed 6x13 x 5-page table from
+# src/applications/naming_screen.c and the engine charmap, so a pin
+# bump that moves a key fails here rather than as a drawn keyboard
+# that is no longer the game's.
+#
 # sprite_gen_test.sh is the twenty-second and is that shape over the sprite
 # archives: the fourteen pl_otherpoke bases are read out of the engine's own
 # BuildPokemonSpriteTemplate, and nothing else in the tree states them, so a base
@@ -323,6 +329,74 @@ status:
 # renamed primitive fails until the page moves. The engine half SKIPs
 # without that tree; the rest never does.
 #
+# poketch_test.sh is the thirty-eighth and watches the second screen.
+# It re-reads the template's window, colour and roster out of the mod
+# and -- when the checkout is present -- the same four constants out of
+# the engine headers, so a rectangle that is no longer POKETCH_SCREEN_*
+# or a roster that is no longer 0-5 fails until ENGINE_LIMITS.md moves.
+# Also holds the end state that is not uniform: draw_labels untouched,
+# compose still the upper strip, only the walking log, the keyboard and
+# the NET: line gated to no-field. The fused half dumps frame 200 of
+# two apps so the hook's call is observed, not only patched. The static
+# half never SKIPs; the engine constants SKIP without a checkout, the
+# dumped frame without a fused build or a ROM.
+#
+# font_test.sh is the forty-first and watches host-surface text. The ROM
+# font's cell is 16px; nameplates and the chat strip already blit it. The
+# leftover second font was a 5x7 overlay on the HUD. The static half
+# re-reads the cell and the "not a second 5x7" decision out of
+# ENGINE_LIMITS.md and platrevamp_font.c; the live half dumps frame 200 of a
+# session title and looks for the ROM glyph's shadow in the NET strip.
+# The page half never SKIPs; the boot SKIPs without a fused build or a ROM.
+#
+# camera_test.sh is the forty-second and watches the field camera. The
+# cartridge table stays (DEFAULT 667 units at 8.09°, game aspect 4:3);
+# land data still loads four 32x32 chunks; there is no field_camera.c
+# patch. The live half lab-warps Twinleaf Town at --aspect 16:9 and
+# requires the extra columns lit on engine A (bedroom at the same aspect
+# lights none). The page half never SKIPs; the engine constants SKIP
+# without a checkout, the boot without a fused build, a ROM or the lab
+# settle script.
+#
+# pace_test.sh is the forty-third and watches frame pacing. The game
+# ticks once per VBlank; the engine pacer is 1/60 s; guest audio is
+# 59.8261 Hz; the window presents on vsync or a 16+17+17 ms clock and
+# does not interpolate published frames. The page half never SKIPs; the
+# engine clocks SKIP without a checkout, the paced boot without a fused
+# build or a ROM, the dummy window without the viewer.
+#
+# sound_test.sh is the forty-fourth and watches the sequence mixer. The
+# SPU is 16 channels; eight players share them; cries use 14 and 15.
+# music and sfx 0-100 scale those players. The page half never SKIPs;
+# the engine constants SKIP without a checkout, the audio-lab pin
+# without a fused build or a ROM.
+#
+# crowd_perf_test.sh is the forty-fifth and watches crowd-on-screen
+# cost. Twelve remotes on Twinleaf Town at native stay above 60 fps;
+# --hd3d 2 on that outdoor map is already under 60 with nobody else
+# there. The page half never SKIPs; the engine bench SKIP without a
+# checkout, the live half without a fused build, a ROM or the lab
+# settle script.
+#
+# screenshot_test.sh is the forty-sixth and pins composed frames so a
+# presentation regression is a failing test. The static half re-reads
+# the pin out of ENGINE_LIMITS.md. The live half dumps frame 200 of a
+# session title, hashes 16:9 attract / session / bedroom view pages,
+# and presents the session page stacked at --scale 1 and --scale 2.
+# The page half never SKIPs; the boots SKIP without a fused build or a
+# ROM, the composed-window half without platrevamp-view.
+#
+# wide_margin_test.sh is the fortieth and watches what a wide frame's extra
+# columns can hold. A 16:9 publish is 340 columns; the centre 256 are the DS
+# panel and the rest are the 3D rasterizer's. The static half re-reads the
+# sprite-X bound, the 256-column scanline and the 3D-or-black decision out of
+# ENGINE_LIMITS.md and the engine sources, so a copied compositor or a 2D
+# scanline that grew would fail until the page moves. The live half boots the
+# fused build twice at --aspect 16:9 (title, then BOOT_WORLD) and classifies
+# the view page: a 2D title cannot light the margins, a field opens the 3D
+# gate, engine B's margins stay black. The page half never SKIPs; the engine
+# constants SKIP without a checkout, the boots without a fused build or a ROM.
+#
 # mapformat_test.sh is the thirty-fourth and watches MAPFORMATS.md, the page of
 # measured distance between Platinum's field data and the other two generations'
 # -- and the answer that came out of it, which is that there is no converter.
@@ -339,14 +413,28 @@ status:
 # refusal checks never SKIP.
 #
 # overlay_test.sh is the thirty-fifth and is the check that a hub is loose files
-# over the player's image rather than a rebuild. It cooks mods/bodies and
-# mods/hub from a copy of their tracked sources, watches the built image, its
-# ninja log and the port binary not move, and then boots the fused build with
-# the two packages so the game's own map getters and NARC readers answer for the
-# appended header. With the packages off the same member is not claimed, and
-# with them on a vanilla member still comes from the image. Also holds the two
-# content doors apart: `platrevamp` in PC_MODS is a boot error. The cook half SKIPs
-# without the checkout or python3, the boot half without a fused build or a ROM.
+# over the player's image rather than a rebuild, and that authored content is
+# gated like code. It first holds every runtime directory under mods/ (not the
+# C plugin) to a mod.toml and no C, then cooks every authored package (a
+# content/ or records/ tree: bodies, hub, sprigatito; not the imports recipe)
+# from a copy of their tracked sources, freezes every record id, watches the
+# built image, its ninja log and the port binary not move, and then boots the
+# fused build with the packages so the game's own map getters and NARC
+# readers answer for the appended header. The bodies package is also claimed
+# on its own: gfx 276 / mmodel 470 as an NSBTX, prop 590 as an untextured
+# NSBMD, a bodies-only boot serves those members, and without it they are
+# not claimed. Every authored map header answers; every authored species id
+# grows pl_pokegra, PC_LAB_SPRITE names it, and sprite.c locates it against
+# that count. With the packages off the same member is not claimed, and
+# with them on a vanilla member still comes from the image. Also holds the
+# two content doors apart: `platrevamp` in
+# PC_MODS is a boot error. Then it lab-warps onto that header and dumps a
+# field frame whose top screen has the magenta person and the cyan prop --
+# getters answering is not a picture -- and runs that load through the
+# port's pc_scrcov.py so a script that never reaches SetTrainerFlag fails
+# here. The cook half SKIPs without the checkout or python3, the boot
+# half without a fused build or a ROM. The directory contract is
+# mods/README.md.
 #
 # divergence_test.sh is the twenty-fifth and watches DIVERGENCE.md, the page that
 # says where the retail client's answer follows from a decision this project did
@@ -388,6 +476,7 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/idmap_gen_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/text_gen_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/display_gen_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/osk_gen_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/sprite_gen_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/sprite_oracle_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/settings_test.sh $(ROOT) $(BUILD) $(ENGINE)
@@ -405,6 +494,14 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/origin_test.sh $(ROOT) --self-test
 	@$(ROOT)/tests/script_cov_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/widgets_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/poketch_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/wide_margin_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/font_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/camera_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/pace_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/sound_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/crowd_perf_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/screenshot_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/mapformat_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/overlay_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/import_test.sh $(ROOT) $(BUILD) $(ENGINE)
@@ -537,7 +634,15 @@ FUSED := $(BUILD)/fused
 # What makes a build of the engine this client rather than the base game, named
 # once so a sanitizer tree is built from the same sources as the ship one and
 # cannot quietly measure a different program.
-FUSEDVARS := MODS_DIR=$(ROOT)/mods MODS=platrevamp EXTRA_OBJS=$(LIB)
+#
+# MODS= / MODS_DIR= is the compile-time C plugin. PC_MODS / PC_MODS_DIR is the
+# other door: runtime packages the fused binary reads at boot. Forward the
+# directory so a `make fused` (and the engine Makefile's status/cook when
+# invoked with these vars) looks in this repo's mods/, not pc/mods. An unset
+# PC_MODS still loads nothing — listing platrevamp there is a boot error.
+PC_MODS_DIR ?= $(ROOT)/mods
+FUSEDVARS := MODS_DIR=$(ROOT)/mods MODS=platrevamp EXTRA_OBJS=$(LIB) \
+             PC_MODS_DIR=$(PC_MODS_DIR) $(if $(PC_MODS),PC_MODS=$(PC_MODS))
 # Not a prerequisite of the window: a machine with no SDL2 can still build and
 # run the port headless (play.sh --dump-frames), and `make viewer` is what
 # play.sh names when the window is missing.
@@ -831,7 +936,8 @@ portbattle:
 # another Gen 4 image is served over the player's own image by the same overlay
 # the hub uses, so it needs no rebuild and no cook -- but its bytes are the
 # cartridge's, so they are made here and never committed. IMPORT_ROM is the
-# source image; OUT fills a copy instead of the tracked package.
+# source image; OUT fills a copy instead of the tracked package. Authored
+# packages cook with the engine makefile; see mods/README.md.
 #
 #   make -C mmo import IMPORT_ROM=~/pokeheartgold.us.nds
 #   PC_MODS_DIR=$PWD/mmo/mods PC_MODS=imports mmo/build/fused/pokeplatinum

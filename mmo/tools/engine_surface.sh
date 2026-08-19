@@ -114,10 +114,21 @@ surface_hash() {
 #     rides on; pc/stubs.list, where a symbol appearing or vanishing decides
 #     whether a dropped object still links; and tools/armrec/strip_asm.py, the
 #     first step every patch is cut through.
+#
+#   * the runtime content door: pc_modfs.c / pc_modfs.h, the NARC hook, the
+#     MapHeader_Lookup overlay, and the extra-prop load. The fused play path
+#     forwards PC_MODS / PC_MODS_DIR into these; a pin that does not include
+#     them is a pin that cannot serve a package.
 required_paths() {
     echo "pc/Makefile"
     echo "pc/stubs.list"
     echo "tools/armrec/strip_asm.py"
+    echo "pc/src/pc_modfs.c"
+    echo "pc/include/pc_modfs.h"
+    echo "src/narc.c"
+    echo "src/map_header.c"
+    echo "src/overlay005/area_data.c"
+    echo "src/overlay005/map_prop_material_shape.c"
     find "$patches" -name '*.patch' | sed "s|^$patches/||; s|\.patch$||"
     for src in "$root"/mods/platrevamp/src/*.c; do
         [ -f "$src" ] || continue

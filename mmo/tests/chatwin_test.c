@@ -45,16 +45,16 @@ static void test_compose_is_the_field(void)
 {
     mmo_chatwin w;
 
-    printf("compose is the engine's own keyboard, not the drawn grid:\n");
+    printf("compose is the re-hosted engine keyboard:\n");
     mmo_chatwin_reset(&w);
     mmo_chatwin_show(&w);
     CHECK(mmo_chatwin_toggle_compose(&w) == 1, "START opens compose");
     CHECK(mmo_chatwin_composing(&w) && mmo_chatwin_needs_entry(&w),
           "compose wants somewhere to type");
-    CHECK(mmo_entry_path_for(MMO_ENTRY_CHAT) == MMO_ENTRY_NAMING_SCREEN,
-          "and the table sends it to the naming screen");
-    CHECK(mmo_entry_max_units(MMO_ENTRY_CHAT) == MMO_ENTRY_NAMING_MAX,
-          "capped at the overlay's 19");
+    CHECK(mmo_entry_path_for(MMO_ENTRY_CHAT) == MMO_ENTRY_FIELD,
+          "and the table sends it to the field");
+    CHECK(mmo_entry_max_units(MMO_ENTRY_CHAT) == OSK_MAX_TEXT,
+          "capped at the field's 64");
     CHECK(mmo_chatwin_toggle_compose(&w) == 1, "START again closes compose");
     CHECK(w.mode == MMO_CHATWIN_LOG && !mmo_chatwin_needs_entry(&w),
           "back to the log, keyboard closed");
@@ -151,6 +151,60 @@ static void test_scroll_clamps(void)
     CHECK(w.scroll == 0, "scrolling newer stops at the live end");
 }
 
+static void test_app_is_title_eight_footer(void)
+{
+    mmo_chatwin w;
+    mmo_chatwin_line log[10];
+    mmo_chatwin_app app;
+    int i;
+
+    printf("the walking log is a title, eight body rows and a footer:\n");
+    CHECK(MMO_CHATWIN_APP_ROWS == 10, "the app is ten rows");
+    CHECK(MMO_CHATWIN_LOG_ROWS + 2 == MMO_CHATWIN_APP_ROWS,
+          "those ten are title + log budget + footer");
+
+    mmo_chatwin_reset(&w);
+    mmo_chatwin_render_app(&w, NULL, 0, &app, NULL);
+    CHECK(strcmp(app.line[0], "CHAT") == 0, "hidden still has a title");
+    CHECK(app.type[0] == -1, "the title is chrome");
+    CHECK(app.line[1][0] == '\0', "hidden has an empty body");
+    CHECK(strcmp(app.line[9], "START TO TALK") == 0, "and the same footer");
+
+    mmo_chatwin_show(&w);
+    for (i = 0; i < 10; i++) {
+        log[i].type = (i == 9) ? MMO_CHAT_SHOUT : MMO_CHAT_NORMAL;
+        log[i].sender = "Dawn";
+        log[i].text = (i == 9) ? "last" : (i == 2) ? "third" : "x";
+    }
+    mmo_chatwin_render_app(&w, log, 10, &app, NULL);
+    CHECK(strcmp(app.line[0], "CHAT") == 0, "the title stays CHAT");
+    CHECK(strstr(app.line[1], "third") != NULL,
+          "the top body row is the top of the 8-row window");
+    CHECK(strstr(app.line[8], "last") != NULL, "the bottom body row is newest");
+    CHECK(app.type[8] == MMO_CHAT_SHOUT, "a body row keeps its wire type");
+    CHECK(app.type[8] != app.type[1], "types on the body are not collapsed");
+    CHECK(strcmp(app.line[9], "START TO TALK") == 0, "the footer is the prompt");
+
+    mmo_chatwin_toggle_compose(&w);
+    mmo_chatwin_render_app(&w, log, 10, &app, NULL);
+    CHECK(strcmp(app.line[0], "CHAT") == 0, "compose keeps the title");
+    CHECK(strcmp(app.line[9], "START CLOSES") == 0,
+          "compose tells START to close");
+    CHECK(strstr(app.line[1], "third") == NULL,
+          "compose does not put the log on the device");
+
+    {
+        osk_state k;
+
+        osk_reset(&k);
+        mmo_chatwin_render_app(&w, log, 10, &app, &k);
+        CHECK(strstr(app.line[2], "ABC") != NULL,
+              "compose paints the home row");
+        CHECK(strstr(app.line[3], "BCDEFGHIJ") != NULL,
+              "compose paints the upper-page letters");
+    }
+}
+
 int chatwin_tests_run(void)
 {
     failures = 0;
@@ -159,6 +213,7 @@ int chatwin_tests_run(void)
     test_format_and_colour();
     test_log_newest_at_bottom();
     test_scroll_clamps();
+    test_app_is_title_eight_footer();
 
     if (failures)
         printf("chatwin: %d check(s) FAILED\n", failures);

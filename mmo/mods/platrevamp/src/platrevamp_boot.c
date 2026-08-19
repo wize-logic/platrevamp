@@ -6,10 +6,12 @@
  * the process and advances it exactly one non-blocking step per frame, from the
  * engine's main loop, beside the engine's own comms update.
  *
- * It also draws the session's connection state into the guest frame, so the
- * netcode's progress is visible on screen rather than only in a log line. The
- * client's own header is reached by a relative include (a mod's sources compile
- * with the game's include path); the engine's video headers are on that path.
+ * It also draws the session's connection state into the guest frame when no
+ * field is up, so a title, a lobby or a dropped session still has a line --
+ * FONT_SYSTEM, the same cell a nameplate uses. With a field up the connection
+ * lives on the Poketch. The client's own
+ * header is reached by a relative include (a mod's sources compile with the
+ * game's include path); the engine's video headers are on that path.
  */
 
 #include <errno.h>
@@ -105,18 +107,37 @@ extern void platrevamp_script_move_attach(platrevamp_client *c);
 extern void platrevamp_script_move_mark_pending(void);
 extern int platrevamp_script_move_try_play(FieldSystem *fs, MapObject *obj);
 
-/* platrevamp_chat.c: the chat log painted onto the host surfaces. */
+/* platrevamp_chat.c: the chat log on the Poketch (walking) and the upper
+ * compose strip (host framebuffer). */
+extern void platrevamp_chat_bind(mmo_chatwin *w, const mmo_chatwin_line *log, int n,
+                              const osk_state *osk);
 extern void platrevamp_chat_draw(const mmo_chatwin *w, const mmo_chatwin_line *log,
                               int n, const osk_state *osk);
 
-/* The chat line, typed on the engine's own keyboard over the field.
- * platrevamp_chat_entry.c. */
-extern int platrevamp_chat_entry_start(void);
-extern int platrevamp_chat_entry_running(void);
-extern int platrevamp_chat_entry_take(char *dst, size_t cap);
+/* platrevamp_friends.c: eight rows of name and online on CALCULATOR. */
+extern void platrevamp_friends_bind(const platrevamp_friends *f);
 
-/* platrevamp_font.c: leave the glyph table hostile, under PLATREVAMP_GLYPH_CLOBBER. */
+/* platrevamp_guild.c: MOTD and who is on, on MEMOPAD. */
+extern void platrevamp_guild_bind(const platrevamp_guild *g);
+
+/* platrevamp_map.c: who is on this map, on PEDOMETER. */
+extern void platrevamp_map_bind(const platrevamp_event *evs, int n);
+
+/* platrevamp_net.c: status, last disconnect and battle hold, on FRIENDSHIPCHECKER. */
+extern void platrevamp_net_bind(const platrevamp_client *c, uint32_t flags,
+                             const char *reason);
+
+/* platrevamp_party.c: name, level and current HP on PARTYSTATUS. */
+extern void platrevamp_party_bind(const platrevamp_party *p);
+
+/* platrevamp_font.c: leave the glyph table hostile, under PLATREVAMP_GLYPH_CLOBBER.
+ * Host-surface text (HUD, keyboard) is the ROM font, not a second 5x7. */
 extern void platrevamp_glyph_clobber(void);
+extern int platrevamp_font_ready(void);
+extern int platrevamp_font_cell_h(void);
+extern int platrevamp_font_draw_utf8(uint32_t *surf, int x, int y, const char *s,
+                                  uint32_t fg);
+extern int platrevamp_font_width_utf8(const char *s);
 
 /* platrevamp_poketch.c: the engine Poketch is the second screen. */
 extern void platrevamp_poketch_seat(SaveData *save);
@@ -140,6 +161,7 @@ extern int platrevamp_widget_try_open(FieldSystem *fs);
  * client's copy of that arithmetic to be checked against. Off unless asked for,
  * and asked before the client exists because it needs no session. */
 extern void platrevamp_sprite_dump_once(void);
+extern void platrevamp_sprite_bind_overlay(void);
 
 static void appearance_dump_once(void)
 {
@@ -195,6 +217,7 @@ static platrevamp_client *g_client;
  * true, so a boot with no server configured is byte-for-byte the vanilla port —
  * the overlay never perturbs the frame until there is a connection to report. */
 static int g_started;
+static int g_guild_log_asked;
 
 /* The last failure/teardown message, shown under the status while the session is
  * FAILED or DISCONNECTED (2.10's typed teardown paths land here). */
@@ -210,11 +233,11 @@ static char g_message[128];
 static struct platrevamp_status_shm *g_status;
 static uint32_t g_status_flags;
 
-/* Whether the connection state is also painted into the guest frame. It is the
- * answer for a run nobody is watching — a frame dump, a scripted boot — where
- * the published page has no reader; a run with a window has a better surface
- * for it, so the launcher sets PLATREVAMP_HUD=0 and the game's pixels stay the
- * game's. Default on, so nothing that relied on it loses it silently. */
+/* Whether the connection state is also painted into the guest frame. It is
+ * the no-field surface — title, lobby, a dropped session. A running field
+ * has the device, and the connection lives there. A run with a window has
+ * a better surface still, so the launcher sets PLATREVAMP_HUD=0. Default on,
+ * so nothing that relied on it loses it silently. */
 static int g_hud_on = 1;
 
 /* The on-screen keyboard — the client's free-text field (osk.c), drawn on
@@ -225,6 +248,7 @@ static int g_hud_on = 1;
 static osk_state g_osk;
 static int       g_osk_on;
 static mmo_entry_surface g_osk_surface = MMO_ENTRY_CHAT;
+static int chat_device_up(void);
 
 /* The character list / creator a person meets, drawn on the lobby
  * after the title. The title is only the splash. */
@@ -284,87 +308,9 @@ static int g_testbattle_round;
 #define TESTBATTLE_ASK_DELAY   60
 #define TESTBATTLE_ROUNDS      2
 
-/* -------------------------------------------------------------------------- *
- * A 5x7 uppercase bitmap font and a direct-to-surface text overlay.
- *
- * The engine has no lightweight on-screen-text path — its own text is charcode
- * through the window/BG system, which needs heaps and overlay-safe memory this
- * client has not yet arranged (Phase 2.6). A HUD is not that: it is a handful of
- * glyphs painted straight into the host RGB surface the renderer just filled,
- * before the frame is published. Text is uppercased before drawing, so the font
- * is uppercase-only; an unknown printable becomes a box rather than a silent gap.
- * -------------------------------------------------------------------------- */
-
-/* Each glyph is 7 rows, low 5 bits used, bit 4 = leftmost column. */
-static const struct { char c; unsigned char rows[7]; } FONT[] = {
-    { ' ', { 0x00,0x00,0x00,0x00,0x00,0x00,0x00 } },
-    { 'A', { 0x0E,0x11,0x11,0x1F,0x11,0x11,0x11 } },
-    { 'B', { 0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E } },
-    { 'C', { 0x0E,0x11,0x10,0x10,0x10,0x11,0x0E } },
-    { 'D', { 0x1E,0x11,0x11,0x11,0x11,0x11,0x1E } },
-    { 'E', { 0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F } },
-    { 'F', { 0x1F,0x10,0x10,0x1E,0x10,0x10,0x10 } },
-    { 'G', { 0x0E,0x11,0x10,0x17,0x11,0x11,0x0E } },
-    { 'H', { 0x11,0x11,0x11,0x1F,0x11,0x11,0x11 } },
-    { 'I', { 0x0E,0x04,0x04,0x04,0x04,0x04,0x0E } },
-    { 'J', { 0x07,0x02,0x02,0x02,0x02,0x12,0x0C } },
-    { 'K', { 0x11,0x12,0x14,0x18,0x14,0x12,0x11 } },
-    { 'L', { 0x10,0x10,0x10,0x10,0x10,0x10,0x1F } },
-    { 'M', { 0x11,0x1B,0x15,0x15,0x11,0x11,0x11 } },
-    { 'N', { 0x11,0x11,0x19,0x15,0x13,0x11,0x11 } },
-    { 'O', { 0x0E,0x11,0x11,0x11,0x11,0x11,0x0E } },
-    { 'P', { 0x1E,0x11,0x11,0x1E,0x10,0x10,0x10 } },
-    { 'Q', { 0x0E,0x11,0x11,0x11,0x15,0x12,0x0D } },
-    { 'R', { 0x1E,0x11,0x11,0x1E,0x14,0x12,0x11 } },
-    { 'S', { 0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E } },
-    { 'T', { 0x1F,0x04,0x04,0x04,0x04,0x04,0x04 } },
-    { 'U', { 0x11,0x11,0x11,0x11,0x11,0x11,0x0E } },
-    { 'V', { 0x11,0x11,0x11,0x11,0x11,0x0A,0x04 } },
-    { 'W', { 0x11,0x11,0x11,0x15,0x15,0x15,0x0A } },
-    { 'X', { 0x11,0x11,0x0A,0x04,0x0A,0x11,0x11 } },
-    { 'Y', { 0x11,0x11,0x0A,0x04,0x04,0x04,0x04 } },
-    { 'Z', { 0x1F,0x01,0x02,0x04,0x08,0x10,0x1F } },
-    { '0', { 0x0E,0x11,0x13,0x15,0x19,0x11,0x0E } },
-    { '1', { 0x04,0x0C,0x04,0x04,0x04,0x04,0x0E } },
-    { '2', { 0x0E,0x11,0x01,0x06,0x08,0x10,0x1F } },
-    { '3', { 0x1F,0x02,0x04,0x02,0x01,0x11,0x0E } },
-    { '4', { 0x02,0x06,0x0A,0x12,0x1F,0x02,0x02 } },
-    { '5', { 0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E } },
-    { '6', { 0x06,0x08,0x10,0x1E,0x11,0x11,0x0E } },
-    { '7', { 0x1F,0x01,0x02,0x04,0x08,0x08,0x08 } },
-    { '8', { 0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E } },
-    { '9', { 0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C } },
-    { '.', { 0x00,0x00,0x00,0x00,0x00,0x0C,0x0C } },
-    { ':', { 0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00 } },
-    { '-', { 0x00,0x00,0x00,0x1F,0x00,0x00,0x00 } },
-    { '/', { 0x01,0x02,0x02,0x04,0x08,0x08,0x10 } },
-    { '!', { 0x04,0x04,0x04,0x04,0x04,0x00,0x04 } },
-    { '(', { 0x02,0x04,0x08,0x08,0x08,0x04,0x02 } },
-    { ')', { 0x08,0x04,0x02,0x02,0x02,0x04,0x08 } },
-    { ',', { 0x00,0x00,0x00,0x00,0x0C,0x04,0x08 } },
-    { '?', { 0x0E,0x11,0x01,0x06,0x04,0x00,0x04 } },
-    { '\'',{ 0x04,0x04,0x04,0x00,0x00,0x00,0x00 } },
-};
-/* Drawn for any printable the table has no glyph for. */
-static const unsigned char GLYPH_BOX[7] = { 0x1F,0x11,0x11,0x11,0x11,0x11,0x1F };
-
-#define GLYPH_W 5
-#define GLYPH_H 7
-#define CELL_W  6   /* glyph plus one column of spacing */
-
-static const unsigned char *glyph_for(char c)
-{
-    unsigned i;
-
-    if (c >= 'a' && c <= 'z')
-        c = (char)(c - 'a' + 'A');
-    for (i = 0; i < sizeof FONT / sizeof FONT[0]; i++) {
-        if (FONT[i].c == c)
-            return FONT[i].rows;
-    }
-    return GLYPH_BOX;
-}
-
+/* Host-surface fill. The HUD and the no-device keyboard paint ROM-font glyphs
+ * on top of these bars; the clip at PC_VIDEO_WIDTH is why they cannot reach a
+ * wide frame's extra columns (ENGINE_LIMITS §10). */
 static void fill_rect(uint32_t *surf, int x, int y, int w, int h, uint32_t color)
 {
     int px, py;
@@ -380,41 +326,20 @@ static void fill_rect(uint32_t *surf, int x, int y, int w, int h, uint32_t color
     }
 }
 
-static void draw_char(uint32_t *surf, int x, int y, char c, uint32_t color, int s)
-{
-    const unsigned char *g = glyph_for(c);
-    int row, col;
-
-    for (row = 0; row < GLYPH_H; row++) {
-        for (col = 0; col < GLYPH_W; col++) {
-            if (g[row] & (1u << (GLYPH_W - 1 - col)))
-                fill_rect(surf, x + col * s, y + row * s, s, s, color);
-        }
-    }
-}
-
-/* A line of text with a dark bar behind it, so it reads over any picture. */
-static void draw_text(uint32_t *surf, int x, int y, const char *text,
-                      uint32_t color, int s)
-{
-    int cx = x;
-    int i;
-
-    if (text == NULL)
-        return;
-    for (i = 0; text[i] != '\0'; i++) {
-        draw_char(surf, cx, y, text[i], color, s);
-        cx += CELL_W * s;
-    }
-}
-
+/* A line of ROM-font text with a dark bar behind it, so it reads over any
+ * picture. Quiet if FONT_SYSTEM is not loaded yet -- NitroMain initialises it
+ * before the first VBlank, and the HUD only paints after a session starts. */
 static void draw_line(uint32_t *surf, int x, int y, const char *text,
-                      uint32_t color, int s)
+                      uint32_t color)
 {
-    int n = (int)strlen(text);
+    int w, h;
 
-    fill_rect(surf, x - 1, y - 1, n * CELL_W * s + 1, GLYPH_H * s + 2, 0x00101018u);
-    draw_text(surf, x, y, text, color, s);
+    if (text == NULL || !platrevamp_font_ready())
+        return;
+    w = platrevamp_font_width_utf8(text);
+    h = platrevamp_font_cell_h();
+    fill_rect(surf, x - 1, y - 1, w + 2, h + 2, 0x00101018u);
+    platrevamp_font_draw_utf8(surf, x, y, text, color);
 }
 
 /* State colours: grey idle, amber in-flight, cyan authed, green in-world, red
@@ -467,8 +392,14 @@ static void draw_osk(void)
         bg = v.selected ? 0x00305888u : 0x00181820u;
         fg = v.selected ? 0x00FFFFFFu : 0x00B0B0C0u;
         fill_rect(surf, v.x, v.y, v.w, v.h, bg);
-        draw_char(surf, v.x + (v.w - GLYPH_W) / 2, v.y + (v.h - GLYPH_H) / 2,
-                  v.label[0], fg, 1);
+        if (platrevamp_font_ready()) {
+            int tw = platrevamp_font_width_utf8(v.label);
+            int th = platrevamp_font_cell_h();
+            int tx = v.x + (v.w - tw) / 2;
+            int ty = v.y + (v.h - th) / 2;
+
+            platrevamp_font_draw_utf8(surf, tx, ty, v.label, fg);
+        }
     }
 
     /* The typed line, low byte of each unit (the layout is ASCII). */
@@ -478,7 +409,7 @@ static void draw_osk(void)
     for (t = 0; t < tn; t++)
         typed[t] = (char)(g_osk.text[t] & 0x7F);
     typed[tn] = '\0';
-    draw_line(surf, 4, 8, tn ? typed : "TYPE...", 0x0040FF60u, 2);
+    draw_line(surf, 4, 8, tn ? typed : "TYPE...", 0x0040FF60u);
 }
 
 static int creator_live(void)
@@ -505,15 +436,41 @@ static void platrevamp_render(uint64_t frame)
      * the one this frame was drawn by. */
     draw_labels(frame);
 
-    if (g_osk_on || g_creator_osk)
+    if (g_osk_on || g_creator_osk
+        || (mmo_chatwin_composing(&g_chat) && !chat_device_up()))
         draw_osk();
 
     draw_chat();
+    if (g_client != NULL) {
+        const platrevamp_guild *g;
+        platrevamp_event live[PLATREVAMP_ENTITY_NETID_CEIL];
+        int n;
+
+        platrevamp_friends_bind(platrevamp_client_friends(g_client));
+        g = platrevamp_client_guild(g_client);
+        platrevamp_guild_bind(g);
+        n = platrevamp_client_live_entities(g_client, live,
+                                        PLATREVAMP_ENTITY_NETID_CEIL);
+        platrevamp_map_bind(live, n);
+        platrevamp_net_bind(g_client, g_status_flags, g_message);
+        platrevamp_party_bind(platrevamp_client_party(g_client));
+        /* Join seeds 0x80 silently, so EV_GUILD is not the only
+         * chance to ask for the log the glance shows. One request
+         * until a page arrives or we leave. */
+        if (g->in_guild && !g->log_valid && !g_guild_log_asked) {
+            g_guild_log_asked = 1;
+            (void)platrevamp_client_guild_log(g_client, 0);
+        }
+        if (!g->in_guild)
+            g_guild_log_asked = 0;
+    }
 
     if (g_in_lobby)
         return;
 
-    if (g_client != NULL && g_started && g_hud_on) {
+    /* The NET line is the no-field surface. A running field has the
+     * device, and the connection lives there. */
+    if (g_client != NULL && g_started && g_hud_on && !chat_device_up()) {
         platrevamp_status st = platrevamp_client_status(g_client);
         uint32_t *surf = pc_video_surface(pc_video_upper_engine());
         char line[40];
@@ -525,17 +482,17 @@ static void platrevamp_render(uint64_t frame)
         memcpy(line, "NET: ", 5);
         memcpy(line + 5, name, k);
         line[5 + k] = '\0';
-        draw_line(surf, 4, 4, line, status_color(st), 2);
+        draw_line(surf, 4, 4, line, status_color(st));
 
         if ((st == PLATREVAMP_FAILED || st == PLATREVAMP_DISCONNECTED) && g_message[0] != '\0')
-            draw_line(surf, 4, 22, g_message, status_color(st), 1);
+            draw_line(surf, 4, 22, g_message, status_color(st));
         else if (st == PLATREVAMP_IN_GAME && g_client != NULL) {
             platrevamp_battle_state battle = platrevamp_client_battle_state(g_client);
 
             if (battle == PLATREVAMP_BATTLE_ENTERING)
-                draw_line(surf, 4, 22, "BATTLE...", 0x00FFD040u, 2);
+                draw_line(surf, 4, 22, "BATTLE...", 0x00FFD040u);
             else if (battle == PLATREVAMP_BATTLE_ACTIVE)
-                draw_line(surf, 4, 22, "IN BATTLE - B TO RUN", 0x00FF8040u, 2);
+                draw_line(surf, 4, 22, "IN BATTLE - B TO RUN", 0x00FF8040u);
         }
     }
 }
@@ -612,6 +569,8 @@ int platrevamp_boot_into_world(void *saveDataVoid)
  */
 int platrevamp_boot_kind(void *saveDataVoid)
 {
+    platrevamp_sprite_bind_overlay();
+
     if (platrevamp_boot_into_world(saveDataVoid))
         return 1;
     if (session_configured()) {
@@ -1479,10 +1438,39 @@ static void drive_text_page(void)
  * in the same frame both land. Reading gSystem here — not in the renderer
  * — keeps the renderer a pure function of mod state, the same rule the
  * HUD follows. */
+static int chat_device_up(void)
+{
+    FieldSystem *fs = pc_lab_field_system();
+
+    if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs))
+        return 0;
+    return FieldSystem_GetPoketchSystem() != NULL;
+}
+
+static void osk_line_latin1(const osk_state *k, char *dst, size_t cap)
+{
+    size_t i, n = 0, len;
+
+    if (dst == NULL || cap == 0)
+        return;
+    dst[0] = '\0';
+    if (k == NULL)
+        return;
+    len = osk_text_len(k);
+    for (i = 0; i < len && n + 1 < cap; i++) {
+        unsigned u = k->text[i];
+
+        if (u != 0 && u < 256)
+            dst[n++] = (char)u;
+    }
+    dst[n] = '\0';
+}
+
 static void drive_osk(void)
 {
     u32 rep = gSystem.pressedKeysRepeatable;
     u32 hit = gSystem.pressedKeys;
+    u32 eat;
 
     text_page_attach();
     if (mmo_entry_wants_host(g_osk_surface))
@@ -1499,12 +1487,19 @@ static void drive_osk(void)
     if (gSystem.touchPressed)
         osk_pen(&g_osk, gSystem.touchX, gSystem.touchY);
 
+    /* The field stays up under this keyboard. Eat the pad and the pen
+     * so a letter does not also walk the avatar. START is left for
+     * drive_chat, which closes compose. */
+    eat = PAD_KEY_UP | PAD_KEY_DOWN | PAD_KEY_LEFT | PAD_KEY_RIGHT
+        | PAD_BUTTON_A | PAD_BUTTON_B;
+    gSystem.pressedKeys &= ~eat;
+    gSystem.pressedKeysRepeatable &= ~eat;
+    gSystem.touchPressed = 0;
+
     if (osk_committed(&g_osk)) {
         char line[OSK_MAX_TEXT + 1];
-        size_t i, n = osk_text_len(&g_osk);
-        for (i = 0; i < n; i++)
-            line[i] = (char)(g_osk.text[i] & 0xFF);
-        line[n] = '\0';
+
+        osk_line_latin1(&g_osk, line, sizeof line);
         printf("platrevamp: keyboard committed \"%s\"\n", line);
         if (mmo_creator_needs_entry(&g_creator)) {
             if (!mmo_creator_set_name(&g_creator, line))
@@ -1626,54 +1621,38 @@ static void drive_creator(void)
     }
 }
 
-/* Compose is the engine keyboard, launched over the field and read back when it
- * closes (platrevamp_chat_entry.c). The window stays in COMPOSE for exactly as long
- * as the overlay is up, so `composing` still means "a line is being typed" for
- * everything that asks -- it is just not this file typing it any more.
- *
- * A field that will not take the keyboard right now (mid-warp, mid-script, no
- * map) is not queued: compose closes again and START can be pressed later. */
+/* Compose is the field: the same osk.c the creator uses, now holding
+ * the engine's own key tables. The field stays up. START flips the
+ * window; this just opens and closes the widget under it. */
 static void chat_sync_entry(void)
 {
-    char line[MMO_CHAT_TEXT_MAX + 1];
-
     if (!mmo_chatwin_needs_entry(&g_chat)) {
-        g_chat_entry = 0;
+        if (g_chat_entry) {
+            text_page_want(0);
+            osk_reset(&g_osk);
+            g_chat_entry = 0;
+            printf("platrevamp: chat log\n");
+        }
         return;
     }
 
     if (!g_chat_entry) {
-        if (!platrevamp_chat_entry_start()) {
+        g_osk_surface = MMO_ENTRY_CHAT;
+        if (!mmo_entry_open(&g_osk, MMO_ENTRY_CHAT)) {
             mmo_chatwin_toggle_compose(&g_chat);
             return;
         }
         g_chat_entry = 1;
         printf("platrevamp: chat compose\n");
-        return;
     }
-
-    if (platrevamp_chat_entry_running())
-        return;
-
-    if (platrevamp_chat_entry_take(line, sizeof line) && line[0] != '\0') {
-        if (g_client != NULL && platrevamp_client_send_chat(g_client, line) != 0)
-            printf("platrevamp: chat send failed\n");
-        else
-            printf("platrevamp: chat sent \"%s\"\n", line);
-    }
-    g_chat_entry = 0;
-    mmo_chatwin_toggle_compose(&g_chat);
-    printf("platrevamp: chat log\n");
 }
 
 /* START opens and closes compose. Measured: the field's own input
  * table does not read START (menu is X, registered item is Y), so
- * this is a free button. Ignored while the keyboard is up, because the
- * overlay reads the pad itself and closing the window out from under it
- * would leave a live application with nobody expecting one. */
+ * this is a free button. */
 static void drive_chat(void)
 {
-    if (!mmo_chatwin_visible(&g_chat) || g_chat_entry)
+    if (!mmo_chatwin_visible(&g_chat))
         return;
     if ((gSystem.pressedKeys & PAD_BUTTON_START) == 0)
         return;
@@ -1688,10 +1667,7 @@ static void draw_chat(void)
     mmo_chatwin_line line[PLATREVAMP_CHAT_LOG];
     int n, i;
 
-    if (!mmo_chatwin_visible(&g_chat) || g_client == NULL)
-        return;
-    /* The keyboard owns both screens while it is up. */
-    if (platrevamp_chat_entry_running())
+    if (g_client == NULL)
         return;
     n = platrevamp_client_chat(g_client, ev, PLATREVAMP_CHAT_LOG);
     for (i = 0; i < n; i++) {
@@ -1699,6 +1675,9 @@ static void draw_chat(void)
         line[i].sender = ev[i].chat.sender;
         line[i].text = ev[i].chat.text;
     }
+    platrevamp_chat_bind(&g_chat, line, n, &g_osk);
+    if (!mmo_chatwin_visible(&g_chat))
+        return;
     platrevamp_chat_draw(&g_chat, line, n, &g_osk);
 }
 
@@ -2937,6 +2916,7 @@ void platrevamp_mod_frame(void)
     static int primed;
     static int was_settled;
 
+    platrevamp_sprite_bind_overlay();
     platrevamp_sprite_dump_once();
     appearance_dump_once();
 
@@ -3074,7 +3054,7 @@ void platrevamp_mod_frame(void)
     if (!g_in_lobby)
         creator_sync_osk();
     chat_sync_entry();
-    if (g_osk_on || g_creator_osk)
+    if (g_osk_on || g_creator_osk || g_chat_entry)
         drive_osk();
     if (!g_in_lobby)
         drive_creator();
@@ -3179,7 +3159,7 @@ void platrevamp_mod_frame(void)
                 g_testbattle_delay = TESTBATTLE_ASK_DELAY;
             mmo_creator_reset(&g_creator);
             mmo_chatwin_show(&g_chat);
-            printf("platrevamp: chat window on the lower screen\n");
+            printf("platrevamp: chat window on the poketch\n");
             break;
         }
         case PLATREVAMP_EV_CHARACTERS:
@@ -3318,6 +3298,7 @@ void platrevamp_mod_frame(void)
             printf("platrevamp: friends %d (%d online)%s\n",
                    ev.friends.count, ev.friends.online,
                    ev.friends.replace ? " (replace)" : "");
+            platrevamp_friends_bind(platrevamp_client_friends(g_client));
             break;
         case PLATREVAMP_EV_GUILD:
             printf("platrevamp: guild %s members %d (%d online)\n",
@@ -3325,6 +3306,10 @@ void platrevamp_mod_frame(void)
                        ? (ev.guild.name[0] ? ev.guild.name : "?")
                        : "none",
                    ev.guild.member_count, ev.guild.online);
+            platrevamp_guild_bind(platrevamp_client_guild(g_client));
+            if (platrevamp_client_guild(g_client)->in_guild
+                && !platrevamp_client_guild(g_client)->log_valid)
+                (void)platrevamp_client_guild_log(g_client, 0);
             break;
         case PLATREVAMP_EV_MAIL:
             printf("platrevamp: mail inbox %d sent %d\n",

@@ -240,6 +240,25 @@ internal constructor(
    */
   fun dayOfWeek(): Weekday = Weekday.entries[LocalDate.now(clock).dayOfWeek.value % 7]
 
+  /**
+   * True once this app is on the device, the decomp's `CheckPoketchAppRegistered`.
+   *
+   * A session already registers [PoketchApp.ROSTER], so those six are true with no flag. Any other
+   * id is `region/POKETCH_APP_NAME`, the same store as a badge.
+   */
+  fun isPoketchAppRegistered(app: PoketchApp): Boolean =
+      app in PoketchApp.ROSTER || isFlagSet(app.keyIn(regionName))
+
+  /**
+   * Put [app] on the device, the decomp's `RegisterPoketchApp`. A roster id is already there. Any
+   * other id is one story flag; the fused client does not yet grow the on-device list from that
+   * flag, so a gift of the Dowsing Machine is a script fact until a later seat reads it.
+   */
+  fun registerPoketchApp(app: PoketchApp) {
+    if (app in PoketchApp.ROSTER) return
+    setFlag(app.keyIn(regionName))
+  }
+
   /** True if the story [flag] is set. Keys come from the content layer, for example HoennFlags. */
   fun isFlagSet(flag: String): Boolean = characterId?.let { story.isFlagSet(it, flag) } ?: false
 

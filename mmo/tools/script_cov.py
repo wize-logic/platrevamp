@@ -107,6 +107,8 @@ CITED = (
     "CheckGameCompleted",
     "CheckHasTwoAliveMons",
     "ClearGame",
+    "RegisterPoketchApp",
+    "CheckPoketchAppRegistered",
     "PlayHallOfFameHealingAnimation",
     "CreateJournalEvent",
 )
