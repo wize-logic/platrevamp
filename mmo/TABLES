@@ -27,9 +27,17 @@
 items  named  58        the engine's X_DEFENSE is the server's X Defend, one item under two generations' names
 items  named  137-148   the twelve mail slots the two worlds fill with different mail (6.8.4)
 
-# Sinnoh's flags and vars have no server side: the story generator reads the two
-# GBA decomps and namespaces what it emits per region, so there is a kanto and a
-# hoenn table and no sinnoh one. Nothing sends a Sinnoh flag yet either -- the
-# scripts that would are Phase 9, and they are assembler, not JSON. Closing this
-# means a DS story reader, and this row is what says it is still open.
-flags  absent all       no sinnoh flag or var namespace: the story generator reads the GBA decomps only
+# Sinnoh's flags and vars now have a server side: the story generator reads the
+# DS decomp's own list as well, so SinnohFlags and SinnohVars carry 4,390 of the
+# 4,402 entries the engine's list names. The values are a running count and not
+# line numbers -- an entry written `NAME = OTHER` re-anchors it -- and both
+# halves read it that way.
+#
+# What is left is names rather than ids. Nine of the twelve are block boundaries
+# (`*_START`, `*_END`, `SYSTEM_FLAGS_FIRST_ARRIVAL_TO_ZONE`), each an alias for
+# the entry beside it, so the id is held on the server under that entry's real
+# name and only the marker's own spelling is absent. The other three are the
+# `FR_VAR_*` script-local slots, which carry no `VAR_` name for the generator to
+# emit.
+flags  missing 1,730,1360,2480,2720,16384,16416,16672,32768   a block boundary alias: the server holds the id under the real entry that shares it
+flags  missing 32782-32784                                    FR_VAR_0x800E..0x8010, script-local slots with no VAR_ name

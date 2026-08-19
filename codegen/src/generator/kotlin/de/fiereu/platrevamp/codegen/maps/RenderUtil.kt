@@ -45,7 +45,8 @@ object RenderUtil {
           " movementType = ${it.movementType}, movementRangeX = ${it.movementRangeX}," +
           " movementRangeY = ${it.movementRangeY}, trainerType = ${it.trainerType}," +
           " facing = ${it.facing}, script = ${escapeString(it.script)}," +
-          " hideFlag = ${escapeString(it.hideFlag)}, rawMovementId = ${it.rawMovementId})"
+          " hideFlag = ${escapeString(it.hideFlag)}, rawMovementId = ${it.rawMovementId}," +
+          " sightRange = ${it.sightRange}, trainerId = ${it.trainerId})"
     }
   }
 
@@ -62,7 +63,8 @@ object RenderUtil {
     return scripts.joinToString(LIST_SEP, LIST_OPEN, LIST_CLOSE) {
       "MapCoordScript(x = ${it.x}, y = ${it.y}, elevation = ${it.elevation}," +
           " varKey = ${escapeString(it.varKey)}, value = ${it.value}," +
-          " script = ${escapeString(it.script)})"
+          " script = ${escapeString(it.script)}," +
+          " width = ${it.width}, height = ${it.height})"
     }
   }
 

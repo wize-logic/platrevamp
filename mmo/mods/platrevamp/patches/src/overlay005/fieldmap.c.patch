@@ -13,7 +13,17 @@
          GF_ASSERT(fieldSystem->unk_04 == NULL);
  
          fieldSystem->unk_04 = Heap_Alloc(HEAP_ID_FIELD1, sizeof(FieldSystem_sub2));
-@@ -803,7 +807,9 @@
+@@ -451,6 +455,9 @@
+     FieldOverworldState *fieldState = SaveData_GetFieldOverworldState(fieldSystem->saveData);
+ 
+     fieldSystem->location->mapHeaderID = mapHeaderID;
++
++    extern void platrevamp_on_distortion_floor_change(int header);
++    platrevamp_on_distortion_floor_change((int)mapHeaderID);
+ 
+     MapHeaderData_Load(fieldSystem, mapHeaderID);
+     FieldMapChange_UpdateGameDataDistortionWorld(fieldSystem, 1);
+@@ -803,7 +811,9 @@
      fieldSystem->fieldEffMan = FieldEffectManager_New(fieldSystem, FIELD_EFFECT_RENDERER_COUNT, HEAP_ID_FIELD1);
  
      {
@@ -24,7 +34,7 @@
  
          if (FieldMap_InDistortionWorld(fieldSystem) == TRUE) {
              v0 = 112;
-@@ -841,7 +843,9 @@
+@@ -841,7 +851,9 @@
              v2 = 5;
          }
  

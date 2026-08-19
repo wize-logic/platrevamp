@@ -85,7 +85,7 @@ static void test_load_entity(void)
         CHECK(e.facing == 0, "facing reads as DOWN");
         CHECK(e.skin_region == 3 && e.skin_count == 5,
               "the SkinSet is region 3 with five populated slots");
-        CHECK(e.status_flags == 0 && e.entity_state == 0,
+        CHECK(e.transportation == 0 && e.entity_state == 0,
               "the two bytes after the heading are 0");
         CHECK(e.gender == 0, "the gender byte reads as male");
         CHECK(e.has_follower == 0, "no follower");

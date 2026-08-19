@@ -133,6 +133,8 @@ static int step_rows(const mmo_creator *c)
     switch (c->step) {
     case MMO_CREATOR_SELECT:
         return select_rows(c);
+    case MMO_CREATOR_ACTION:
+    case MMO_CREATOR_DELETE:
     case MMO_CREATOR_GENDER:
         return 2;
     case MMO_CREATOR_REGION:
@@ -175,6 +177,7 @@ void mmo_creator_reset(mmo_creator *c)
         return;
     memset(c, 0, sizeof *c);
     c->pick = -1;
+    c->acting = -1;
     c->region = mmo_region_default();
     c->appear = gender_trainer_index(0);
     c->submitted = 0;
@@ -191,6 +194,8 @@ void mmo_creator_set_list(mmo_creator *c, const mmo_character_list *list)
     else
         memset(&c->list, 0, sizeof c->list);
     c->pick = -1;
+    c->acting = -1;
+    c->deleting = 0;
     c->creating = 0;
     c->submitted = 0;
     if (c->name[0] != '\0') {
@@ -231,6 +236,14 @@ void mmo_creator_move(mmo_creator *c, mmo_creator_dir dir)
         || c->step == MMO_CREATOR_NAME)
         return;
 
+    if (c->step == MMO_CREATOR_ACTION || c->step == MMO_CREATOR_DELETE) {
+        if (dir == MMO_CREATOR_UP)
+            move_cursor(c, -1);
+        else if (dir == MMO_CREATOR_DOWN)
+            move_cursor(c, 1);
+        return;
+    }
+
     if (c->step == MMO_CREATOR_GENDER) {
         if (dir == MMO_CREATOR_LEFT || dir == MMO_CREATOR_RIGHT
             || dir == MMO_CREATOR_UP || dir == MMO_CREATOR_DOWN)
@@ -257,17 +270,46 @@ int mmo_creator_confirm(mmo_creator *c)
     switch (c->step) {
     case MMO_CREATOR_SELECT:
         if (c->cursor < c->list.held) {
-            c->pick = c->cursor;
+            /* Not the pick itself: a character is also the one thing on this
+             * screen that can be destroyed, so the row opens a menu and PLAY
+             * is the first thing on it. */
+            c->acting = c->cursor;
             c->creating = 0;
+            set_step(c, MMO_CREATOR_ACTION, 0);
             return 1;
         }
         c->pick = -1;
+        c->acting = -1;
         c->creating = 1;
         c->name[0] = '\0';
         c->gender = 0;
         c->region = mmo_region_default();
         c->appear = gender_trainer_index(0);
         set_step(c, MMO_CREATOR_NAME, 0);
+        return 1;
+
+    case MMO_CREATOR_ACTION:
+        if (c->acting < 0 || c->acting >= c->list.held) {
+            set_step(c, MMO_CREATOR_SELECT, c->cursor);
+            return 0;
+        }
+        if (c->cursor == 0) {
+            c->pick = c->acting;
+            return 1;
+        }
+        set_step(c, MMO_CREATOR_DELETE, 0);
+        return 1;
+
+    case MMO_CREATOR_DELETE:
+        if (c->acting < 0 || c->acting >= c->list.held) {
+            set_step(c, MMO_CREATOR_SELECT, 0);
+            return 0;
+        }
+        if (c->cursor == 0) {
+            set_step(c, MMO_CREATOR_ACTION, 0);
+            return 1;
+        }
+        c->deleting = 1;
         return 1;
 
     case MMO_CREATOR_NAME:
@@ -306,6 +348,13 @@ int mmo_creator_back(mmo_creator *c)
     if (!c)
         return 0;
     switch (c->step) {
+    case MMO_CREATOR_ACTION:
+        set_step(c, MMO_CREATOR_SELECT, c->acting >= 0 ? c->acting : 0);
+        c->acting = -1;
+        return 1;
+    case MMO_CREATOR_DELETE:
+        set_step(c, MMO_CREATOR_ACTION, 0);
+        return 1;
     case MMO_CREATOR_NAME:
         set_step(c, MMO_CREATOR_SELECT, c->list.held);
         c->creating = 0;
@@ -358,6 +407,16 @@ int mmo_creator_pick_index(const mmo_creator *c)
     return mmo_creator_has_pick(c) ? c->pick : -1;
 }
 
+int mmo_creator_has_delete(const mmo_creator *c)
+{
+    return c && c->deleting && c->acting >= 0 && c->acting < c->list.held;
+}
+
+int mmo_creator_delete_index(const mmo_creator *c)
+{
+    return mmo_creator_has_delete(c) ? c->acting : -1;
+}
+
 int mmo_creator_ready(const mmo_creator *c)
 {
     if (!c || !c->creating || c->name[0] == '\0')
@@ -392,6 +451,10 @@ const char *mmo_creator_title(const mmo_creator *c)
     switch (c->step) {
     case MMO_CREATOR_SELECT:
         return "CHARACTER SELECTION";
+    case MMO_CREATOR_ACTION:
+        return "CHARACTER";
+    case MMO_CREATOR_DELETE:
+        return "DELETE CHARACTER";
     case MMO_CREATOR_NAME:
         return "CHARACTER NAME";
     case MMO_CREATOR_GENDER:
@@ -415,7 +478,11 @@ const char *mmo_creator_hint(const mmo_creator *c)
         return "";
     switch (c->step) {
     case MMO_CREATOR_SELECT:
-        return c->list.held ? "A TO PLAY   NEW CHARACTER TO CREATE" : "A  NEW CHARACTER";
+        return c->list.held ? "A TO CHOOSE   NEW CHARACTER TO CREATE" : "A  NEW CHARACTER";
+    case MMO_CREATOR_ACTION:
+        return "A TO CHOOSE   B GOES BACK";
+    case MMO_CREATOR_DELETE:
+        return "A DELETED CHARACTER DOES NOT COME BACK";
     case MMO_CREATOR_NAME:
         return "TYPE A NAME, THEN ENTER";
     case MMO_CREATOR_GENDER:
@@ -488,6 +555,24 @@ int mmo_creator_get_row(const mmo_creator *c, int vis, mmo_creator_row *out)
         } else {
             snprintf(out->text, sizeof out->text, "NEW CHARACTER");
         }
+        return 1;
+
+    case MMO_CREATOR_ACTION:
+        if (c->acting < 0 || c->acting >= c->list.held)
+            return 0;
+        ch = &c->list.entry[c->acting];
+        snprintf(out->text, sizeof out->text, "%s %s",
+                 idx ? "DELETE" : "PLAY AS",
+                 ch->name[0] ? ch->name : "?");
+        return 1;
+
+    case MMO_CREATOR_DELETE:
+        if (c->acting < 0 || c->acting >= c->list.held)
+            return 0;
+        ch = &c->list.entry[c->acting];
+        snprintf(out->text, sizeof out->text, "%s %s",
+                 idx ? "DELETE" : "KEEP",
+                 ch->name[0] ? ch->name : "?");
         return 1;
 
     case MMO_CREATOR_GENDER:

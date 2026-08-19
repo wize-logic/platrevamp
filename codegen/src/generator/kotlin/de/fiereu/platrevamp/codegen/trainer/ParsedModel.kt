@@ -16,4 +16,6 @@ data class ParsedTrainer(
     val doubleBattle: Boolean,
     val prizeRate: Int,
     val party: List<ParsedTrainerMon>,
+    /** Story flag set once this trainer is beaten, or "" where the region has no such flag. */
+    val defeatedFlag: String = "",
 )

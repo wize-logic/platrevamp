@@ -99,8 +99,8 @@ object PokemonCodec : PacketCodec<Pokemon>() {
     field(U8) { 3 }
     // The alternate forme; the client pairs it with the dex id to pick a sprite, and reads it on
     // its
-    // own for Shaymin. Not modelled, so every monster goes out in its ordinary forme.
-    field(U8) { 0 }
+    // own for Shaymin. Giratina Origin is 1; 0 is the ordinary forme.
+    val form = field(U8) { it.form and 0xFF }
     val ivBits = field(S32LE) { it.iVs.compress() }
     // The ability slot: 0 and 1 are the species' two abilities, 2 the hidden one. The client only
     // keeps a 2 when the hidden-ability rarity bit is set, so writing 0 here and the bit separately
@@ -138,6 +138,7 @@ object PokemonCodec : PacketCodec<Pokemon>() {
         isRaidEncounter = PokemonRarityFlag.RAID_ENCOUNTER.isSet(rarityBits),
         caughtAt = caughtAt,
         isEgg = (eggBits and 1) != 0,
+        form = form,
     )
   }
 }

@@ -94,6 +94,35 @@ def enum_table(path, prefix):
     return table
 
 
+def run_table(path):
+    """A list the decomp compiles into a C enum, where a value is a running count.
+
+    Positions are not values here: a line reading `NAME = OTHER` takes that
+    entry's value and the count carries on from there, which is what metang
+    emits and what the game is built against. vars_flags.txt is the one such
+    list both halves read, and its var space starts at 0x4000 partway down.
+    """
+    table = {}
+    by_name = {}
+    value = 0
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            if raw.startswith("#"):
+                continue
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            name, _, assigned = (part.strip() for part in line.partition("="))
+            if assigned:
+                value = int(assigned) if assigned.lstrip("-").isdigit() else by_name[assigned]
+            by_name[name] = value
+            table.setdefault(value, name)
+            value += 1
+    if not table:
+        raise SystemExit("table_diff: %s parsed as empty" % path)
+    return table
+
+
 def kotlin_rows(path, pattern, what):
     """id -> name out of a codegen render, refusing to read one as empty."""
     if not os.path.isfile(path):
@@ -180,10 +209,11 @@ def load_classes(engine_dir, root):
     if not hosted:
         raise SystemExit("table_diff: no sinnoh maps in %s" % server_file(MAPS_KT))
     classes["maps"] = (header, {i: n for i, n in header.items() if n.lower() in hosted}, None)
-    # Flags and vars: the story generator reads the GBA decomps and namespaces
-    # what it emits per region, so whether there is a sinnoh side at all is the
-    # question this class asks.
-    flags = engine_table("vars_flags.txt", "")
+    # Flags and vars: the story generator reads the DS decomp's own list as well
+    # now, so this class asks whether the two halves number it the same way. Its
+    # values are a run rather than positions, which is why it does not go
+    # through enum_table.
+    flags = run_table(os.path.join(generated, "vars_flags.txt"))
     classes["flags"] = (flags, sinnoh_story(server_file(STORY_DIR), flags), None)
     return classes, None
 

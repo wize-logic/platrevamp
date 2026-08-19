@@ -60,6 +60,8 @@ data class ParsedTerrainMatrix(
     /** Row major, null where the matrix leaves a cell empty. */
     val chunks: List<String?>,
     val altitudes: List<Int>,
+    /** The map header id that owns each cell, row major — the matrix's own `headers` grid. */
+    val headers: List<Int>,
 )
 
 /** Everything one region's parse produced: its maps, and the terrain they are placed on. */
@@ -94,6 +96,9 @@ data class ParsedCoordScript(
     val varKey: String,
     val value: Int,
     val script: String,
+    // The trigger's rectangle. The GBA maps have no such field and stay 1x1.
+    val width: Int = 1,
+    val height: Int = 1,
 )
 
 data class ParsedConnection(
@@ -132,6 +137,9 @@ data class ParsedNpc(
     val hideFlag: String,
     // The source game's own movement id, for a region whose movement table is not the GBA one.
     val rawMovementId: Int = -1,
+    // How far a trainer sees along its facing, and which trainer it is where the object says so.
+    val sightRange: Int = 0,
+    val trainerId: Int = 0,
 )
 
 data class ParsedBgEvent(

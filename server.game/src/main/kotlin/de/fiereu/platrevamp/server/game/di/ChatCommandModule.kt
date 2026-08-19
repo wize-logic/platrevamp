@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.server.game.services.command.GmCommand
 import de.fiereu.platrevamp.server.game.services.command.DialogCommand
 import de.fiereu.platrevamp.server.game.services.command.GiftCommand
 import de.fiereu.platrevamp.server.game.services.command.HelpCommand
+import de.fiereu.platrevamp.server.game.services.command.ListCommand
 import de.fiereu.platrevamp.server.game.services.command.MenuCommand
 import de.fiereu.platrevamp.server.game.services.command.MoveCommand
 import de.fiereu.platrevamp.server.game.services.command.PosCommand
@@ -44,6 +45,8 @@ interface ChatCommandModule {
   @Binds @IntoSet fun yesNoCommand(command: YesNoCommand): ChatCommand
 
   @Binds @IntoSet fun menuCommand(command: MenuCommand): ChatCommand
+
+  @Binds @IntoSet fun listCommand(command: ListCommand): ChatCommand
 
   @Binds @IntoSet fun moveCommand(command: MoveCommand): ChatCommand
 

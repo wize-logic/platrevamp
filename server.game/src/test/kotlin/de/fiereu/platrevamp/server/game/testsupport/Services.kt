@@ -18,6 +18,7 @@ import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.BlackoutService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.EncounterService
+import de.fiereu.platrevamp.server.game.services.FieldMoveService
 import de.fiereu.platrevamp.server.game.services.GuildService
 import de.fiereu.platrevamp.server.game.services.LoginService
 import de.fiereu.platrevamp.server.game.services.MailService
@@ -34,6 +35,7 @@ import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.SocialService
 import de.fiereu.platrevamp.server.game.services.StoryPlayerService
 import de.fiereu.platrevamp.server.game.services.StoryService
+import de.fiereu.platrevamp.server.game.services.TrainerSightService
 import de.fiereu.platrevamp.server.game.services.WarpService
 import de.fiereu.platrevamp.server.game.services.WorldStateService
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
@@ -55,14 +57,19 @@ import javax.inject.Provider
 fun movementService(
     store: CharacterStore,
     mapManager: MapManager = MapManager(),
+    /** Pass one to hold the same instance a test spawns its observers into. */
+    presence: PresenceService? = null,
+    /** Pass one holding the scripts the walked map's events name, keyed the way it keys them. */
+    scripts: ScriptRegistry = ScriptRegistry(emptyMap()),
 ): MovementService {
   val mapLoad = MapLoadService(mapManager)
   val interest = InterestManager()
-  val presence = PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
+  @Suppress("NAME_SHADOWING")
+  val presence = presence ?: PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
   val npcs = NpcService(mapManager, store)
   val story = StoryService(store)
   val battles = battleService(store, interest, mapManager)
-  val entryScripts = MapEntryScripts(ScriptRegistry(emptyMap()), story)
+  val entryScripts = MapEntryScripts(scripts, story)
   return MovementService(
       WarpService(mapLoad, mapManager, store, presence),
       mapLoad,
@@ -73,11 +80,44 @@ fun movementService(
       EncounterService(store, battles),
       MapScriptService(
           entryScripts,
-          scriptRunner(store, mapManager, interest, battles),
-          blackoutService(store) { scriptRunner(store, mapManager, interest, battles) },
+          scriptRunner(store, mapManager, interest, battles, scripts),
+          blackoutService(store) { scriptRunner(store, mapManager, interest, battles, scripts) },
+          fieldMoveService(store, mapManager, presence),
       ),
+      trainerSightService(store, mapManager, interest, battles, scripts),
+      fieldMoveService(store, mapManager, presence),
   )
 }
+
+/** A real [FieldMoveService], which shares the presence a test spawns its observers into. */
+fun fieldMoveService(
+    store: CharacterStore,
+    mapManager: MapManager = MapManager(),
+    presence: PresenceService =
+        PresenceService(
+            InterestManager(), PassThroughInterestPolicy(), MapLoadService(mapManager), store),
+): FieldMoveService =
+    FieldMoveService(
+        mapManager,
+        store,
+        presence,
+        ScriptMovementService(mapManager, NpcService(mapManager, store), store),
+    )
+
+/** A real [TrainerSightService], whose cone reads the real trainer table. */
+fun trainerSightService(
+    store: CharacterStore,
+    mapManager: MapManager = MapManager(),
+    interest: InterestManager = InterestManager(),
+    battles: BattleService = battleService(store, interest, mapManager),
+    scripts: ScriptRegistry = ScriptRegistry(emptyMap()),
+): TrainerSightService =
+    TrainerSightService(
+        NpcService(mapManager, store),
+        TrainerRegistry(),
+        StoryService(store),
+        scriptRunner(store, mapManager, interest, battles, scripts),
+    )
 
 /**
  * A real [LoginService], with every collaborator built for real. The character-list and
@@ -108,9 +148,11 @@ fun loginService(
           MapEntryScripts(ScriptRegistry(emptyMap()), story),
           scriptRunner(store, mapManager, interest),
           blackoutService(store) { scriptRunner(store, mapManager, interest) },
+          fieldMoveService(store, mapManager, presence),
       ),
       SessionTokenVerifier("a test secret".toByteArray()),
       WorldStateService(),
+      fieldMoveService(store, mapManager, presence),
   )
 }
 
@@ -130,6 +172,7 @@ fun scriptRunner(
     mapManager: MapManager = MapManager(),
     interest: InterestManager = InterestManager(),
     battles: BattleService = battleService(store, interest),
+    scripts: ScriptRegistry = ScriptRegistry(emptyMap()),
 ): ScriptRunner {
   val mapLoad = MapLoadService(mapManager)
   val presence = PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
@@ -148,8 +191,9 @@ fun scriptRunner(
       battles,
       store,
       mapManager,
-      MapEntryScripts(ScriptRegistry(emptyMap()), story),
+      MapEntryScripts(scripts, story),
       ShopService(store, items),
+      FieldMoveService(mapManager, store, presence, ScriptMovementService(mapManager, npcs, store)),
   )
 }
 

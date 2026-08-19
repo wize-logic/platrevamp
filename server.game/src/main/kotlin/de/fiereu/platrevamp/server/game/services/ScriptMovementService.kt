@@ -143,6 +143,24 @@ constructor(
     )
   }
 
+  /**
+   * Remove the npc a script was triggered by, the decomp's `RemoveObject VAR_LAST_TALKED`. The
+   * script only has the entity id it was handed, so the map's own object list is walked back to
+   * find whose it is.
+   */
+  fun removeNpcTalkedTo(session: SessionContext, state: PlayerState, entityId: Long) {
+    val charId = state.characterId ?: return
+    val info = characterStore.getCharacter(charId)?.info ?: return
+    val region = info.positionRegionId.toInt()
+    val bank = info.positionBankId.toInt()
+    val map = info.positionMapId.toInt()
+    val npc =
+        mapManager.getMap(region, bank, map)?.npcs?.firstOrNull {
+          npcService.getNpcEntityId(region, bank, map, it.entityIdx) == entityId
+        } ?: return
+    npcService.despawnNpc(session, region, bank, map, npc.entityIdx)
+  }
+
   /** Relocate an npc that the normal map spawn already created. */
   fun repositionNpc(session: SessionContext, state: PlayerState, localId: Int, x: Int, y: Int) {
     val charId = state.characterId ?: return
@@ -182,6 +200,35 @@ constructor(
             movementMode = 0xF6,
             heading = facing.ordinal,
         ))
+  }
+
+  /**
+   * The decomp's SetHasPartner plus SetMovementType FOLLOW_PLAYER. The npc stays
+   * on the map and the engine walks them; a hide flag still stops a second copy
+   * spawning when the player comes back.
+   */
+  fun setHasPartner(session: SessionContext, state: PlayerState, localId: Int) {
+    val charId = state.characterId ?: return
+    val info = characterStore.getCharacter(charId)?.info ?: return
+    npcService.setHasPartner(
+        session,
+        info.positionRegionId.toInt(),
+        info.positionBankId.toInt(),
+        info.positionMapId.toInt(),
+        localId,
+    )
+  }
+
+  /** The decomp's ClearHasPartner. */
+  fun clearHasPartner(session: SessionContext, state: PlayerState) {
+    val charId = state.characterId ?: return
+    val info = characterStore.getCharacter(charId)?.info ?: return
+    npcService.clearHasPartner(
+        session,
+        info.positionRegionId.toInt(),
+        info.positionBankId.toInt(),
+        info.positionMapId.toInt(),
+    )
   }
 
   /** Removes a cutscene NPC and its collision. */

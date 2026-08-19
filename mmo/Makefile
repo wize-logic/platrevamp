@@ -301,6 +301,12 @@ status:
 # works. Never pointed at the shared 7777 — those characters sit in
 # different regions and a pair there is a map mismatch, not a play path.
 #
+# playthrough_test.sh is the thirty-seventh and is the story without a
+# person. One developer character against the same scratch game: rival,
+# starter, first wild, each gym, each HM wall, the five rooms, the Hall
+# of Fame. It SKIPs when the binary or either listener is absent, same
+# as play_test.sh, and prints the furthest gate reached as the front.
+#
 # script_cov_test.sh is the thirty-second and watches SCRIPTS.md, the coverage
 # number the dialog system reports. It re-reads ScriptContext's public methods
 # and the generated corpus's ctx.NAME( calls, and -- when the checkout is
@@ -388,6 +394,7 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/battle_seam_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/boot_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/play_test.sh $(ROOT) $(BUILD)
+	@$(ROOT)/tests/playthrough_test.sh $(ROOT) $(BUILD)
 	@$(ROOT)/tests/datacheck_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/tablediff_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/surfaces_test.sh $(ROOT)

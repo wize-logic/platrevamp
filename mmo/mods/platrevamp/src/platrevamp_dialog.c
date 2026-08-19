@@ -4,10 +4,11 @@
  * half: load the bank/entry the text id named and print it with the
  * engine's FieldMessage widgets. A close packet erases the box. A
  * type-5 yes/no is Menu_MakeYesNoChoice; a type-0x23 menu is Menu_New
- * with the species names that tail named. A press of A or B sends the
- * 0x21 reply (0 advances, 1/0 is yes/no, a menu is 1-based) and
- * dismisses the box. The script lock stays until the server releases
- * it. */
+ * with the species names that tail named; a type-0x31 menu is Menu_New
+ * over a DS text bank. A press of A or B sends the 0x21 reply (0
+ * advances, 1/0 is yes/no, a species menu is 1-based, a text list is
+ * 0-based) and dismisses the box. The script lock stays until the
+ * server releases it. */
 
 #include <stdio.h>
 #include <string.h>
@@ -47,8 +48,9 @@ typedef struct {
     u8 printer;
     u8 added;
     u8 cancel;
-    s8 kind;           /* 0 message, 1 yes/no, 2 menu */
+    s8 kind;           /* 0 message, 1 yes/no, 2 species, 3 text list */
     u8 choice_count;
+    s16 choice_bank;
     s16 choices[MMO_DIALOG_MENU_MAX];
 } DialogBox;
 
@@ -103,10 +105,15 @@ static u8 reply_from_yesno(u32 result)
     return (result == MENU_YES) ? 1 : 0;
 }
 
-static u8 reply_from_menu(u32 result, int count)
+static u8 reply_from_menu(u32 result, int count, int zero_based)
 {
     if (result == (u32)MENU_CANCEL || result == (u32)MENU_NOTHING_CHOSEN)
-        return (u8)(count + 1);
+        return (u8)(zero_based ? count : count + 1);
+    if (zero_based) {
+        if ((int)result < 0 || (int)result >= count)
+            return (u8)count;
+        return (u8)result;
+    }
     if (result < 1 || (int)result > count)
         return (u8)(count + 1);
     return (u8)result;
@@ -131,6 +138,8 @@ static int start_menu(FieldSystem *fs, DialogBox *box)
     Window *win;
     WindowTemplate wt;
     int i, n;
+    u16 bank;
+    u32 value;
 
     n = box->choice_count;
     if (n < 1)
@@ -142,9 +151,10 @@ static int start_menu(FieldSystem *fs, DialogBox *box)
                                MENU_FRAME_TILE, MENU_FRAME_PAL,
                                STANDARD_WINDOW_SYSTEM, HEAP_ID_FIELD2);
 
+    bank = (box->kind == 3) ? (u16)box->choice_bank : TEXT_BANK_SPECIES_NAME;
     names = MessageLoader_Init(MSG_LOADER_LOAD_ON_DEMAND,
                                NARC_INDEX_MSGDATA__PL_MSG,
-                               TEXT_BANK_SPECIES_NAME, HEAP_ID_FIELD2);
+                               bank, HEAP_ID_FIELD2);
     if (names == NULL)
         return 0;
     list = StringList_New((u32)n, HEAP_ID_FIELD2);
@@ -153,9 +163,10 @@ static int start_menu(FieldSystem *fs, DialogBox *box)
         return 0;
     }
     for (i = 0; i < n; i++) {
-        u16 species = (u16)box->choices[i];
+        u16 msg = (u16)box->choices[i];
 
-        StringList_AddFromMessageBank(list, names, species, (u32)(i + 1));
+        value = (box->kind == 3) ? (u32)i : (u32)(i + 1);
+        StringList_AddFromMessageBank(list, names, msg, value);
     }
     MessageLoader_Free(names);
 
@@ -255,11 +266,13 @@ static BOOL dialog_task(FieldTask *task)
                 task->state = 4;
                 break;
             }
-        } else if (box->kind == 2) {
+        } else if (box->kind == 2 || box->kind == 3) {
             if (!start_menu(fs, box)) {
                 printf("platrevamp: choice menu would not allocate\n");
                 if (s_client != NULL)
-                    platrevamp_client_reply_dialog(s_client, (u8)(box->choice_count + 1));
+                    platrevamp_client_reply_dialog(s_client,
+                        (u8)(box->kind == 3 ? box->choice_count
+                                            : box->choice_count + 1));
                 if (box->added)
                     Window_EraseMessageBox(&box->window, 0);
                 task->state = 4;
@@ -284,7 +297,8 @@ static BOOL dialog_task(FieldTask *task)
         if (box->kind == 1)
             response = reply_from_yesno(result);
         else
-            response = reply_from_menu(result, box->choice_count);
+            response = reply_from_menu(result, box->choice_count,
+                                       box->kind == 3);
         if (s_client != NULL)
             platrevamp_client_reply_dialog(s_client, response);
         if (box->added)
@@ -314,9 +328,12 @@ static int dialog_start(FieldSystem *fs, const platrevamp_dialog *src)
         box->kind = 1;
     else if (src->action_type == (s8)MMO_DIALOG_ACTION_MENU)
         box->kind = 2;
+    else if (src->action_type == (s8)MMO_DIALOG_ACTION_LIST)
+        box->kind = 3;
     else
         box->kind = 0;
     box->choice_count = (u8)src->choice_count;
+    box->choice_bank = src->choice_bank;
     if (src->choice_count > 0)
         memcpy(box->choices, src->choices,
                (size_t)src->choice_count * sizeof src->choices[0]);
@@ -383,7 +400,8 @@ int platrevamp_dialog_try_open(FieldSystem *fs)
 
     if (box->text_id == 0
         && box->action_type != (s8)MMO_DIALOG_ACTION_YESNO
-        && box->action_type != (s8)MMO_DIALOG_ACTION_MENU) {
+        && box->action_type != (s8)MMO_DIALOG_ACTION_MENU
+        && box->action_type != (s8)MMO_DIALOG_ACTION_LIST) {
         s_pending = 0;
         return 0;
     }
@@ -405,7 +423,8 @@ int platrevamp_dialog_try_open(FieldSystem *fs)
     if (box->action_type == (s8)MMO_DIALOG_ACTION_YESNO) {
         printf("platrevamp: yes/no Menu_MakeYesNoChoice type %d bank %u entry %u\n",
                (int)box->action_type, box->bank, box->entry);
-    } else if (box->action_type == (s8)MMO_DIALOG_ACTION_MENU) {
+    } else if (box->action_type == (s8)MMO_DIALOG_ACTION_MENU
+               || box->action_type == (s8)MMO_DIALOG_ACTION_LIST) {
         printf("platrevamp: menu Menu_New type %d %d choice(s)\n",
                (int)box->action_type, box->choice_count);
     } else {

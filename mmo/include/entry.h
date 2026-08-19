@@ -16,10 +16,19 @@
  *
  * A name on CreateCharacter is UTF-16 VARCHAR(32). The naming screen cannot
  * hold that — nameInputRaw[20] including the EOS slot, so at most 19
- * charcodes — and its charset is the ROM font, not the wire. So the creator
- * name, a chat line and a search box all use the field: host keyboard when a
- * window has published the page, on-screen keyboard from the pad and pen,
- * one buffer. The naming screen is reserved for engine-native name fields.
+ * charcodes — so the creator name and a search box use the field: host
+ * keyboard when a window has published the page, on-screen keyboard from the
+ * pad and pen, one buffer.
+ *
+ * A CHAT LINE IS THE NAMING SCREEN, and the 19 is what it costs. The field is
+ * a key grid this project drew, and next to the engine's own keyboard — which
+ * the lobby has been launching for a character name all along — it reads as a
+ * placeholder. Owner's call, and the trade is stated rather than hidden: a chat
+ * line is at most 19 glyphs, because that buffer is in a struct every caller of
+ * the overlay allocates and widening it is an engine-wide change rather than a
+ * mod patch. What the mod's own patch does widen is the row those glyphs are
+ * drawn in, which stopped at twelve
+ * (mods/platrevamp/patches/src/applications/naming_screen.c.patch).
  *
  * This header is the table the character creator and the chat window must
  * call rather than picking a mechanism themselves. The field itself is osk.h;
@@ -54,8 +63,8 @@ typedef enum {
  * overlay that cannot hold its bytes. */
 mmo_entry_path mmo_entry_path_for(mmo_entry_surface s);
 
-/* Cap of the field, in UTF-16 code units. NAME is 32 (the wire); CHAT and
- * SEARCH are OSK_MAX_TEXT; ENGINE_NAME is MMO_ENTRY_NAMING_MAX. */
+/* Cap of the surface, in UTF-16 code units. NAME is 32 (the wire); SEARCH is
+ * OSK_MAX_TEXT; CHAT and ENGINE_NAME are MMO_ENTRY_NAMING_MAX. */
 size_t mmo_entry_max_units(mmo_entry_surface s);
 
 /* Nonzero if this surface should set the .text page's `want` (host keys

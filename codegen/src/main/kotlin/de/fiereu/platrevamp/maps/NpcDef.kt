@@ -23,4 +23,17 @@ data class NpcDef(
      * GBA regions want; anything else is sent as it was read.
      */
     val rawMovementId: Int = -1,
+    /**
+     * How far this npc can see along the direction it faces, the decomp's own sight range: a DS
+     * object's first data word, a GBA object's `trainer_sight_or_berry_tree_id`. 0 for anyone who
+     * is not a trainer.
+     */
+    val sightRange: Int = 0,
+    /**
+     * The trainer this npc *is*, or 0. A DS object carries the trainer id in the place a script id
+     * would go — the build turns `TRAINER_X` into `SCRIPT_ID_OFFSET_SINGLE_BATTLES + id - 1` — so
+     * for those there is nothing to port and the fight is the table's. A GBA object carries a
+     * script label whose body runs the battle, so it keeps 0 and answers through [script].
+     */
+    val trainerId: Int = 0,
 )

@@ -4,9 +4,10 @@
  *
  * The wire and the 16-line ring are the client's. This is the screen in
  * front of them: a log that is visible while in the world, a compose
- * field that opens through entry.h (never the naming screen), and a
- * colour per wire type so a shout is not a whisper. Portable and
- * engine-free so the suite can hold the steps without a window.
+ * step that opens through entry.h — which sends it to the engine's own
+ * keyboard, capped at 19 glyphs — and a colour per wire type so a shout
+ * is not a whisper. Portable and engine-free so the suite can hold the
+ * steps without a window.
  *
  * Where it is drawn is a two-screen decision the fused client owns.
  * This header does not know about pixels. */
@@ -53,8 +54,9 @@ void mmo_chatwin_hide(mmo_chatwin *w);
 int mmo_chatwin_visible(const mmo_chatwin *w);
 int mmo_chatwin_composing(const mmo_chatwin *w);
 
-/* The compose step is the one that types. The caller opens the field
- * with mmo_entry_open(..., MMO_ENTRY_CHAT). */
+/* The compose step is the one that types. mmo_entry_path_for(MMO_ENTRY_CHAT)
+ * says how: it is the naming screen, so the caller launches that overlay
+ * rather than driving a field. */
 int mmo_chatwin_needs_entry(const mmo_chatwin *w);
 
 /* START (and a tap on the input strip) flip LOG <-> COMPOSE. Hidden

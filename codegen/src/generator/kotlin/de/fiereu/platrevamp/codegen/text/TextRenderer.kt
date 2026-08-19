@@ -84,25 +84,10 @@ class TextRenderer(
     }
   }
 
-  private fun className(bank: String): String =
-      RenderUtil.className(bank.split('_').joinToString("") { it.capitalise() })
+  private fun className(bank: String): String = TextNames.className(bank)
 
-  /**
-   * A message's label already carries its bank — `TwinleafTown_Text_BigThud` in `twinleaf_town` —
-   * so the enum entry is what is left after that prefix. Banks whose labels do not follow the
-   * convention (a third of them, `seq_names` and the `unk_*` blocks among them) keep the whole
-   * label; it is unique within a bank either way.
-   */
-  private fun entryName(enumName: String, label: String): String {
-    val bare = enumName.trim('`')
-    val stripped =
-        when {
-          label.startsWith("${bare}_Text_") -> label.removePrefix("${bare}_Text_")
-          label.startsWith("${bare}_") -> label.removePrefix("${bare}_")
-          else -> label
-        }
-    return RenderUtil.identifier(stripped.ifEmpty { label })
-  }
+  private fun entryName(enumName: String, label: String): String =
+      TextNames.entryName(enumName, label)
 
   private fun String.capitalise(): String = replaceFirstChar { it.uppercase() }
 }

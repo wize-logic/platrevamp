@@ -12,8 +12,9 @@ rather than a feeling.
 `ENGINE_LIMITS.md` used to say the message box was the one reusable
 surface and everything else was new client UI. That was a feeling.
 The field script VM already calls `FieldMessage_*` for a line of text
-and `Menu_MakeYesNoChoice` for yes/no. A type-5 / type-0x23 packet
-is those same two widgets, plus `Menu_New` for a short species list.
+and `Menu_MakeYesNoChoice` for yes/no. A type-5 / type-0x23 / type-0x31
+packet is those same two widgets, plus `Menu_New` for a short species
+list or a text list.
 The fused object names them as undefined symbols and the engine
 supplies the definitions.
 
@@ -63,7 +64,7 @@ this page moves.
 |---|---|---|---|
 | message box | `FieldMessage_AddWindow` / `DrawWindow` / `Print` | `platrevamp_dialog.c` | s2c 0x21 type 3/4 |
 | yes/no | `Menu_MakeYesNoChoice` | `start_yesno` | s2c 0x21 type 5 |
-| short choice | `Menu_NewAndCopyToVRAM` | `start_menu` | s2c 0x21 type 0x23 |
+| short choice | `Menu_NewAndCopyToVRAM` | `start_menu` | s2c 0x21 type 0x23 / 0x31 |
 | scrollable list | `ListMenu_New` | `platrevamp_union.c` | s2c 0xD0 (the link) |
 
 The bag and the shop are already engine screens (`Shop_Start`, the
@@ -88,7 +89,8 @@ A visible extra cancel row on the species menu is also unused. Retail
 |---|---|
 | `Gx0` / `instance-window` | retail's objective tracker (s2c 0xD3 / 0xD4). Theme name `instance-window`, string 7900, 550×370. The engine has no list of id / value / count |
 | chat log | the engine never had one. Built as `src/chatwin.c` |
-| UTF-16 text field | the engine naming screen is 20 charcodes. Built as `src/entry.c` / `src/osk.c` |
+| UTF-16 text field | the engine naming screen is 20 charcodes, and CreateCharacter is 32. Built as `src/entry.c` / `src/osk.c`, for the creator name and the search box |
+| chat line | **not** new: it is the engine keyboard, launched over the field the way a nickname is (`platrevamp_chat_entry.c`), and 19 glyphs is what that costs |
 | nameplate | the engine never labelled an overworld body. Built as `platrevamp_label.c` on the host surface |
 
 Friends, guilds, matchmaking and the GTL are later surfaces and

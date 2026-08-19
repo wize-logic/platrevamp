@@ -36,6 +36,11 @@ typedef char platrevamp_chat_charcode_width_check[sizeof(mmo_charcode) == sizeof
 
 extern BOOL Font_HasManager(enum Font font);
 
+/* Which palette index a decompressed glyph calls the letter is the last
+ * text printer's choice, not a constant. platrevamp_font.c holds the reason
+ * this has to be set before reading one from outside a printer. */
+extern void platrevamp_glyph_colors(void);
+
 #define LINE_H 14
 #define PAD_X  4
 
@@ -92,6 +97,7 @@ static int DrawLatin1(uint32_t *surf, int x, int y, const char *s, uint32_t fg)
 
     if (s == NULL || !Font_HasManager(FONT_SYSTEM))
         return x;
+    platrevamp_glyph_colors();
     while (s[n] != '\0' && n < MMO_CHATWIN_LINE) {
         utf16[n * 2] = (uint8_t)s[n];
         utf16[n * 2 + 1] = 0;

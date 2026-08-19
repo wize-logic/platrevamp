@@ -104,6 +104,12 @@ typedef char platrevamp_label_charcode_width_check[sizeof(mmo_charcode) == sizeo
  * anything drawn outside one. */
 extern BOOL Font_HasManager(enum Font font);
 
+/* The palette indices a decompressed glyph comes back in are the last text
+ * printer's, not fixed ones. platrevamp_font.c says why this has to be set before
+ * a glyph is read from outside the printer system; without it a plate drawn
+ * after the lobby printed a card was painted entirely in the shadow colour. */
+extern void platrevamp_glyph_colors(void);
+
 static struct {
     int used;
     int width;   /* pixels, measured once the font is loadable; -1 = not yet */
@@ -336,6 +342,7 @@ void platrevamp_label_draw_for(int slot, const MapObject *obj)
     if (!Font_HasManager(FONT_SYSTEM)) {
         return;
     }
+    platrevamp_glyph_colors();
 
     surf = pc_video_surface(pc_video_upper_engine());
     if (surf == NULL) {

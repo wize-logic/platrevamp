@@ -35,6 +35,15 @@
 #   5. A CATALOG BODY STILL CARRIES THE PLATE. A hiker (gfx 20) is not the
 #      trainer model the projection was measured on; the name still lands.
 #
+#   6. THE PLATE IS WHITE, AFTER SOMETHING ELSE PRINTED IN ANOTHER COLOUR. Which
+#      pixel value of a decompressed glyph is the letter is the last text
+#      printer's choice, not a constant, so a caller outside the printer system
+#      has to set it. PLATREVAMP_GLYPH_CLOBBER=1 leaves the table the way character
+#      select leaves it and the plate must still be white; PLATREVAMP_GLYPH_COLORS=0
+#      turns the answer off and the same boot must go grey, which is what makes
+#      it a check. Counted in pixels off the frame dump -- a grey plate and a
+#      white one are identical to every other instrument here.
+#
 # SKIPs when there is no fused build or no ROM to boot, which is every machine
 # that has not run `make fused`.
 #
@@ -261,6 +270,97 @@ else
         ok "a hiker body still has Wanderer over its head"
     else
         bad "a hiker body still has Wanderer over its head (drawn ${bdrawn:-none})"
+    fi
+fi
+
+# --- 6. the plate is still white after a screen printed in another colour ----
+#
+# Text_DecompressGlyph does not answer fixed pixel values: it answers the last
+# text printer's own palette indices, through a table it regenerates on every
+# render step (text.c:271). A label loads its glyphs outside the printer system,
+# so "which value is the letter" is only knowable if it says so first -- and
+# until it did, every plate turned the shadow colour the moment a session passed
+# character select, because the lobby prints a card's name in TEXT_COLOR(3,4,15).
+#
+# That condition is not reachable from a lab boot on its own, so it is made:
+# PLATREVAMP_GLYPH_CLOBBER=1 leaves the table exactly as the lobby leaves it, once
+# a frame, before anything of ours draws. PLATREVAMP_GLYPH_COLORS=0 then turns the
+# answer off, which is what makes this a check rather than an assertion -- the
+# same boot has to fail when the fix is not there.
+#
+# Counted in pixels off the dumped frame, because the colour of a glyph is not
+# observable any other way: a grey plate and a white one draw the same count of
+# labels and substitute the same zero glyphs.
+
+count_px() { # PNG RRGGBB -> pixels of that colour on the upper screen
+    python3 - "$1" "$2" <<'PIXPY'
+import sys, zlib, struct
+
+data = open(sys.argv[1], 'rb').read()
+i, w, h, idat = 8, 0, 0, b''
+while i < len(data):
+    ln = struct.unpack('>I', data[i:i + 4])[0]
+    typ = data[i + 4:i + 8]
+    if typ == b'IHDR':
+        w, h = struct.unpack('>II', data[i + 8:i + 16])
+    elif typ == b'IDAT':
+        idat += data[i + 8:i + 8 + ln]
+    i += 12 + ln
+
+raw = zlib.decompress(idat)
+stride = 1 + w * 3
+want = bytes(int(sys.argv[2][k:k + 2], 16) for k in (0, 2, 4))
+
+# The upper screen is the first 192 rows, and the plate is drawn there. Filter
+# type 0 on every row, so a scanline is just its bytes.
+n = 0
+for y in range(min(192, h)):
+    row = raw[y * stride + 1:(y + 1) * stride]
+    for x in range(w):
+        if row[x * 3:x * 3 + 3] == want:
+            n += 1
+print(n)
+PIXPY
+}
+
+# The letter and its shadow, as platrevamp_label.c paints them.
+LETTER=F8F8F8
+SHADOW=303038
+
+rc=0
+boot glyph-on PLATREVAMP_FAKE_ENTITY=1 PLATREVAMP_FAKE_NAME=Wanderer \
+    PLATREVAMP_GLYPH_CLOBBER=1 \
+    PC_DUMP_FRAMES="$tmp/glyph-on" PC_DUMP_FROM=$FRAME \
+    > "$tmp/glyph-on.log" 2>&1 || rc=$?
+[ "$rc" -eq 0 ] || bad "the game boots with a clobbered glyph table (exit $rc)"
+
+rc=0
+boot glyph-off PLATREVAMP_FAKE_ENTITY=1 PLATREVAMP_FAKE_NAME=Wanderer \
+    PLATREVAMP_GLYPH_CLOBBER=1 PLATREVAMP_GLYPH_COLORS=0 \
+    PC_DUMP_FRAMES="$tmp/glyph-off" PC_DUMP_FROM=$FRAME \
+    > "$tmp/glyph-off.log" 2>&1 || rc=$?
+[ "$rc" -eq 0 ] || bad "the game boots with the answer turned off (exit $rc)"
+
+shot_on=$(printf '%s/glyph-on/frame-%06d.png' "$tmp" "$FRAME")
+shot_off=$(printf '%s/glyph-off/frame-%06d.png' "$tmp" "$FRAME")
+
+if [ ! -f "$shot_on" ] || [ ! -f "$shot_off" ]; then
+    bad "both clobbered boots dumped frame $FRAME"
+else
+    lit=$(count_px "$shot_on" "$LETTER")
+    lit_off=$(count_px "$shot_off" "$LETTER")
+    grey_off=$(count_px "$shot_off" "$SHADOW")
+
+    if [ "${lit:-0}" -gt 0 ]; then
+        ok "the plate is still white after a card was printed in another colour ($lit letter pixels)"
+    else
+        bad "the plate is still white after a card was printed in another colour (no letter pixels)"
+    fi
+
+    if [ "${lit_off:-1}" -eq 0 ] && [ "${grey_off:-0}" -gt 0 ]; then
+        ok "and with the answer off it is the grey a joined session showed ($grey_off shadow pixels, no letter)"
+    else
+        bad "and with the answer off it is the grey a joined session showed (${lit_off:-?} letter, ${grey_off:-?} shadow)"
     fi
 fi
 

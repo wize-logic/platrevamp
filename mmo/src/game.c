@@ -89,6 +89,53 @@ void mmo_game_write_select_character(mmo_wbuf *body, s64 character_id, s64 chara
     mmo_put_s64le(body, character_id_hash);
 }
 
+void mmo_game_write_delete_character(mmo_wbuf *body, s64 character_id)
+{
+    mmo_put_s64le(body, character_id);
+}
+
+int mmo_game_read_delete_result(const u8 *body, size_t n, int *out_result,
+                                s64 *out_id)
+{
+    mmo_rbuf r;
+    int result;
+    s64 id;
+
+    if (!body)
+        return -1;
+    mmo_rbuf_init(&r, body, n);
+    result = (int)mmo_get_u8(&r);
+    id = mmo_get_s64le(&r);
+    if (r.err)
+        return -1;
+    if (out_result)
+        *out_result = result;
+    if (out_id)
+        *out_id = id;
+    return 0;
+}
+
+int mmo_game_read_transportation(const u8 *body, size_t n, u32 *out_id,
+                                 int *out_transportation)
+{
+    mmo_rbuf r;
+    u32 id;
+    int mount;
+
+    if (!body)
+        return -1;
+    mmo_rbuf_init(&r, body, n);
+    id = (u32)mmo_get_s64le(&r);
+    mount = (int)mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (out_id)
+        *out_id = id;
+    if (out_transportation)
+        *out_transportation = mount;
+    return 0;
+}
+
 u8 mmo_game_dir_from_ds(int ds_dir)
 {
     switch (ds_dir) {
@@ -633,7 +680,7 @@ int mmo_game_read_load_entity(const u8 *body, size_t n, mmo_load_entity *out)
     int heading = mmo_get_u8(&r);
     out->facing = heading & 0x03;
     out->facing_flag = (heading & 0x08) != 0;
-    out->status_flags = mmo_get_u8(&r);
+    out->transportation = mmo_get_u8(&r);
     out->entity_state = mmo_get_u8(&r);
 
     /* The flags byte and its conditional trailer. Only 0x04 (a follower) is ever
@@ -880,6 +927,41 @@ int mmo_game_read_entity_leave(const u8 *body, size_t n, u32 *out_id)
         return -1;
     *out_id = id;
     return 0;
+}
+
+int mmo_game_read_entity_id64(const u8 *body, size_t n, s64 *out_id)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    s64 id = mmo_get_s64le(&r);
+    if (r.err)
+        return -1;
+    *out_id = id;
+    return 0;
+}
+
+int mmo_game_read_npc_spawn(const u8 *body, size_t n, mmo_npc_spawn *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->entity_id = mmo_get_s64le(&r);
+    out->sprite_region = mmo_get_u8(&r);
+    out->graphics_id = mmo_get_u16le(&r);
+    out->unk3 = mmo_get_u16le(&r);
+    out->unk4 = mmo_get_u16le(&r);
+    out->region_id = mmo_get_u8(&r);
+    out->bank_id = mmo_get_u8(&r);
+    out->map_id = mmo_get_u8(&r);
+    out->x = mmo_get_u16le(&r);
+    out->y = mmo_get_u16le(&r);
+    out->unk5 = mmo_get_u8(&r);
+    out->facing = mmo_get_u8(&r);
+    out->unk6 = mmo_get_u16le(&r);
+    out->movement = (out->unk3 >> 8) & 0xff;
+    return r.err ? -1 : 0;
 }
 
 int mmo_game_read_entity_despawn(const u8 *body, size_t n, u32 *out_id)
@@ -1817,13 +1899,16 @@ static int skip_dialog_arg(mmo_rbuf *r, int depth)
  * 31914's f/iq1.qP1: flags, actionType, textId, entityId, context, then
  * a U8-prefixed arg list whose tags that reader already names. Type
  * 0x23's leftover is a U8 count then that many S16LE species ids
- * (iq1 case 15 / qM1.mJ). Any other leftover is an unparsed tail. */
+ * (iq1 case 15 / qM1.mJ). Type 0x31's leftover is iq1 case 9 / qM1.b:
+ * two unused bytes, an S16LE bank, a U8 count, then that many S16LE
+ * message indices. Any other leftover is an unparsed tail. */
 int mmo_game_read_dialog_action(const u8 *body, size_t n,
                                 mmo_dialog_action *out)
 {
     mmo_rbuf r;
     mmo_dialog_action sink;
     int i, count;
+    s16 bank;
 
     mmo_rbuf_init(&r, body, n);
     if (!out)
@@ -1848,6 +1933,23 @@ int mmo_game_read_dialog_action(const u8 *body, size_t n,
             return -1;
         for (i = 0; i < count; i++)
             out->choices[i] = mmo_get_s16le(&r);
+        out->choice_count = count;
+        if (r.err || mmo_rbuf_remaining(&r) != 0)
+            return -1;
+        out->detail_len = 0;
+    } else if (out->action_type == (s8)MMO_DIALOG_ACTION_LIST
+               && mmo_rbuf_remaining(&r) > 0) {
+        (void)mmo_get_u8(&r); /* bG1: unused, carried */
+        (void)mmo_get_u8(&r); /* KK0: unused, carried */
+        bank = mmo_get_s16le(&r);
+        if (bank < 0)
+            return -1;
+        count = mmo_get_u8(&r);
+        if (count > MMO_DIALOG_MENU_MAX)
+            return -1;
+        for (i = 0; i < count; i++)
+            out->choices[i] = mmo_get_s16le(&r);
+        out->choice_bank = bank;
         out->choice_count = count;
         if (r.err || mmo_rbuf_remaining(&r) != 0)
             return -1;

@@ -43,11 +43,13 @@
 #include "unk_020655F4.h"       /* MovementAction_GetDirFromAction */
 #include "generated/movement_actions.h" /* enum MovementAction */
 #include "constants/map_object.h"       /* DIR_* */
+#include "constants/player_avatar.h"    /* PLAYER_AVATAR_WALKING/SURFING */
 #include "generated/object_events_gfx.h" /* OBJ_EVENT_GFX_* for the appearance probe */
 
 #include "string_gf.h"
 #include "save_player.h"
 #include "trainer_info.h"
+#include "vars_flags.h"
 
 #include "field_overworld_state.h"
 #include "game_start.h"
@@ -106,6 +108,15 @@ extern int platrevamp_script_move_try_play(FieldSystem *fs, MapObject *obj);
 /* platrevamp_chat.c: the chat log painted onto the host surfaces. */
 extern void platrevamp_chat_draw(const mmo_chatwin *w, const mmo_chatwin_line *log,
                               int n, const osk_state *osk);
+
+/* The chat line, typed on the engine's own keyboard over the field.
+ * platrevamp_chat_entry.c. */
+extern int platrevamp_chat_entry_start(void);
+extern int platrevamp_chat_entry_running(void);
+extern int platrevamp_chat_entry_take(char *dst, size_t cap);
+
+/* platrevamp_font.c: leave the glyph table hostile, under PLATREVAMP_GLYPH_CLOBBER. */
+extern void platrevamp_glyph_clobber(void);
 
 /* platrevamp_poketch.c: the engine Poketch is the second screen. */
 extern void platrevamp_poketch_seat(SaveData *save);
@@ -231,7 +242,9 @@ static int      g_leave_title;
 
 /* The chat window a joined session draws. Hidden on the title. */
 static mmo_chatwin g_chat;
-static int         g_chat_osk;
+/* Set for as long as the engine keyboard is up for a chat line, so START does
+ * not toggle underneath it and nothing of ours paints over it. */
+static int         g_chat_entry;
 
 /* The window's typing page, attached when it exists. The window creates it;
  * we never do — a headless boot has no typist and must not leave a page
@@ -481,13 +494,18 @@ static void platrevamp_render(uint64_t frame)
 {
     pc_gpu2d_render(frame);
 
+    /* An instrument, off unless asked for: the state a screen that printed in
+     * another colour leaves the glyph table in. Everything of ours below sets
+     * the table for itself, and this is what says so out loud. */
+    platrevamp_glyph_clobber();
+
     /* Before the HUD, so a status line drawn at the top of the screen is never
      * covered by a nameplate that happens to project under it, and after the
      * engine's renderer, so the 3D transform the labels are projected with is
      * the one this frame was drawn by. */
     draw_labels(frame);
 
-    if (g_osk_on || g_creator_osk || g_chat_osk)
+    if (g_osk_on || g_creator_osk)
         draw_osk();
 
     draw_chat();
@@ -918,6 +936,39 @@ void platrevamp_on_field_interact(void)
     platrevamp_client_interact_tile(g_client);
 }
 
+/* The engine's Strength push stays on this tile (walk-on-spot) and never
+ * reaches PlayerAvatar_SetMovement, so the server would never hear it.
+ * Report the same step a headless client sends when it walks into the rock. */
+void platrevamp_maybe_strength_push(void *playerAvatar, int dir, int playerEvent)
+{
+    PlayerAvatar *av = playerAvatar;
+    MapObject *self, *obj;
+    const MapObjectManager *man;
+    int x, z;
+
+    if (av == NULL || dir < 0)
+        return;
+    if ((playerEvent & PLAYER_EVENT_USED_STRENGTH) == 0)
+        return;
+    if (g_client == NULL || !g_seated)
+        return;
+    self = PlayerAvatar_GetMapObject(av);
+    if (self == NULL)
+        return;
+    man = MapObject_MapObjectManager(self);
+    x = PlayerAvatar_GetXPos(av) + MapObject_GetDxFromDir(dir);
+    z = PlayerAvatar_GetZPos(av) + MapObject_GetDzFromDir(dir);
+    obj = sub_0206326C(man, x, z, 0);
+    if (obj == NULL)
+        return;
+    if ((int)MapObject_GetGraphicsID(obj) != OBJ_EVENT_GFX_STRENGTH_BOULDER)
+        return;
+    printf("platrevamp: strength-push from (%d,%d) dir %d\n",
+           PlayerAvatar_GetXPos(av), PlayerAvatar_GetZPos(av), dir);
+    platrevamp_client_send_move(g_client, PlayerAvatar_GetXPos(av),
+                             PlayerAvatar_GetZPos(av), dir, 0);
+}
+
 int platrevamp_allow_on_frame_script(unsigned scriptID)
 {
     static int logged;
@@ -1065,11 +1116,25 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
                                  int speed)
 {
     PlayerAvatar *av = playerAvatar;
+    FieldSystem *fs;
     int x, z, dir, running;
 
     (void)mapObj;
     (void)speed;
     if (av == NULL || action_is_idle_face(movementAction))
+        return;
+
+    /* Only the player this window belongs to. The patch hooks the engine's
+     * PlayerAvatar_SetMovement, which every avatar goes through -- and a remote
+     * player IS a PlayerAvatar here (apply_live_entities builds them with
+     * PlayerAvatar_New). Without this the peer's walk was read as our own: the
+     * client sent a MovementPacket from the PEER's tile in the PEER's
+     * direction, the server refused a step from a tile we are not on and
+     * snapped us back, so watching someone walk dragged your own avatar after
+     * them. It stayed hidden while a step never reached an observer at all
+     * (the 0xEA U8 tile), so the peer never animated one to be mistaken for. */
+    fs = pc_lab_field_system();
+    if (fs == NULL || av != fs->playerAvatar)
         return;
 
     /* A fight the window is only holding: the server already has the
@@ -1494,6 +1559,24 @@ static void creator_submit(void)
             mmo_creator_begin_wait(&g_creator);
         return;
     }
+    if (mmo_creator_has_delete(&g_creator)) {
+        int idx = mmo_creator_delete_index(&g_creator);
+        const mmo_character_list *list = platrevamp_client_characters(g_client);
+
+        if (list == NULL || idx < 0 || idx >= list->held) {
+            printf("platrevamp: character delete: that row is gone\n");
+            return;
+        }
+        printf("platrevamp: character delete: \"%s\"\n",
+               list->entry[idx].name[0] ? list->entry[idx].name : "?");
+        if (g_client == NULL
+            || platrevamp_client_delete_character(g_client,
+                                               list->entry[idx].id) != 0)
+            printf("platrevamp: character delete: send failed\n");
+        else
+            mmo_creator_begin_wait(&g_creator);
+        return;
+    }
     if (mmo_creator_ready(&g_creator)) {
         mmo_create_character req;
         const mmo_appearance *body = mmo_appearance_at(g_creator.appear);
@@ -1537,57 +1620,66 @@ static void drive_creator(void)
         mmo_creator_back(&g_creator);
     if (hit & PAD_BUTTON_A) {
         mmo_creator_confirm(&g_creator);
-        if (mmo_creator_has_pick(&g_creator) || mmo_creator_ready(&g_creator))
+        if (mmo_creator_has_pick(&g_creator) || mmo_creator_ready(&g_creator)
+            || mmo_creator_has_delete(&g_creator))
             creator_submit();
     }
 }
 
-static void chat_sync_osk(void)
+/* Compose is the engine keyboard, launched over the field and read back when it
+ * closes (platrevamp_chat_entry.c). The window stays in COMPOSE for exactly as long
+ * as the overlay is up, so `composing` still means "a line is being typed" for
+ * everything that asks -- it is just not this file typing it any more.
+ *
+ * A field that will not take the keyboard right now (mid-warp, mid-script, no
+ * map) is not queued: compose closes again and START can be pressed later. */
+static void chat_sync_entry(void)
 {
-    if (mmo_chatwin_needs_entry(&g_chat)) {
-        if (!g_chat_osk) {
-            g_osk_surface = MMO_ENTRY_CHAT;
-            mmo_entry_open(&g_osk, MMO_ENTRY_CHAT);
-            g_chat_osk = 1;
-            printf("platrevamp: chat compose\n");
-        }
-    } else if (g_chat_osk) {
-        text_page_want(0);
-        g_chat_osk = 0;
-        printf("platrevamp: chat log\n");
+    char line[MMO_CHAT_TEXT_MAX + 1];
+
+    if (!mmo_chatwin_needs_entry(&g_chat)) {
+        g_chat_entry = 0;
+        return;
     }
+
+    if (!g_chat_entry) {
+        if (!platrevamp_chat_entry_start()) {
+            mmo_chatwin_toggle_compose(&g_chat);
+            return;
+        }
+        g_chat_entry = 1;
+        printf("platrevamp: chat compose\n");
+        return;
+    }
+
+    if (platrevamp_chat_entry_running())
+        return;
+
+    if (platrevamp_chat_entry_take(line, sizeof line) && line[0] != '\0') {
+        if (g_client != NULL && platrevamp_client_send_chat(g_client, line) != 0)
+            printf("platrevamp: chat send failed\n");
+        else
+            printf("platrevamp: chat sent \"%s\"\n", line);
+    }
+    g_chat_entry = 0;
+    mmo_chatwin_toggle_compose(&g_chat);
+    printf("platrevamp: chat log\n");
 }
 
 /* START opens and closes compose. Measured: the field's own input
  * table does not read START (menu is X, registered item is Y), so
- * this is a free button. Return is START on the default key map, so
- * a keyboard Enter opens the field; once want is set, the next Enter
- * is COMMIT and sends. */
+ * this is a free button. Ignored while the keyboard is up, because the
+ * overlay reads the pad itself and closing the window out from under it
+ * would leave a live application with nobody expecting one. */
 static void drive_chat(void)
 {
-    if (!mmo_chatwin_visible(&g_chat))
+    if (!mmo_chatwin_visible(&g_chat) || g_chat_entry)
         return;
     if ((gSystem.pressedKeys & PAD_BUTTON_START) == 0)
         return;
     mmo_chatwin_toggle_compose(&g_chat);
     gSystem.pressedKeys &= ~PAD_BUTTON_START;
     gSystem.pressedKeysRepeatable &= ~PAD_BUTTON_START;
-}
-
-/* Compose owns the pad: D-pad, A and B drive the field, not a step
- * or an interact. Cleared after the OSK has read this frame's edges
- * and before RunApplication, so the engine never sees them. */
-static void chat_eat_pad(void)
-{
-    u32 eat;
-
-    if (!mmo_chatwin_composing(&g_chat))
-        return;
-    eat = PAD_KEY_UP | PAD_KEY_DOWN | PAD_KEY_LEFT | PAD_KEY_RIGHT
-        | PAD_BUTTON_A | PAD_BUTTON_B | PAD_BUTTON_START;
-    gSystem.pressedKeys &= ~eat;
-    gSystem.pressedKeysRepeatable &= ~eat;
-    gSystem.heldKeys &= ~eat;
 }
 
 static void draw_chat(void)
@@ -1597,6 +1689,9 @@ static void draw_chat(void)
     int n, i;
 
     if (!mmo_chatwin_visible(&g_chat) || g_client == NULL)
+        return;
+    /* The keyboard owns both screens while it is up. */
+    if (platrevamp_chat_entry_running())
         return;
     n = platrevamp_client_chat(g_client, ev, PLATREVAMP_CHAT_LOG);
     for (i = 0; i < n; i++) {
@@ -1619,6 +1714,9 @@ static void creator_take_list(void)
     err = platrevamp_client_create_error(g_client);
     if (err != NULL && err[0] != '\0')
         printf("platrevamp: character create: refused\n");
+    err = platrevamp_client_delete_error(g_client);
+    if (err != NULL && err[0] != '\0')
+        printf("platrevamp: character delete: refused\n");
     printf("platrevamp: character select: %d character(s)\n",
            list ? list->held : 0);
     if (!g_have_seat && !g_in_lobby)
@@ -1802,6 +1900,26 @@ static struct {
  * dangling PlayerAvatar would be a use-after-free, so the table's own teardown is
  * left to reclaim them and we simply forget the pointers. */
 static long g_avatar_deletes; /* remote-band MapObject_Delete calls seen */
+
+/* Map / cutscene npcs seated from the 0x12 store. Local ids sit above the
+ * remote-player band so a spawned npc is never a PlayerAvatar. */
+#define PLATREVAMP_NPC_LOCALID_BASE 0x200
+#define PLATREVAMP_NPC_SEAT_MAX     PLATREVAMP_NPC_MAX
+#define PLATREVAMP_MAP_OBJECT_RESERVE 4
+
+static int map_objects_free(FieldSystem *fs);
+
+static struct {
+    s64 entity_id;
+    int localid;
+    int created;
+    int live;
+} g_npc_seat[PLATREVAMP_NPC_SEAT_MAX];
+
+static void npc_seats_clear(void)
+{
+    memset(g_npc_seat, 0, sizeof g_npc_seat);
+}
 static long g_avatar_frees;   /* of those, ones that matched a cached avatar */
 
 static void forget_avatars(void)
@@ -1891,6 +2009,8 @@ static int avatar_live(FieldSystem *fs, int slot)
     return 1;
 }
 
+static MapObject *npc_seated_object(FieldSystem *fs, s64 id);
+
 static void play_script_move(FieldSystem *fs)
 {
     const platrevamp_script_move *seq;
@@ -1906,6 +2026,8 @@ static void play_script_move(FieldSystem *fs)
     else if (seq->slot >= 0 && seq->slot < PLATREVAMP_ENTITY_NETID_CEIL
              && avatar_live(fs, seq->slot))
         obj = PlayerAvatar_GetMapObject(g_avatars[seq->slot]);
+    else
+        obj = npc_seated_object(fs, seq->entity_id);
     platrevamp_script_move_try_play(fs, obj);
 }
 
@@ -1920,6 +2042,20 @@ static int field_settled(FieldSystem *fs)
         && fs->task == NULL
         && FieldSystem_IsRunningFieldMap(fs)
         && !FieldSystem_HasChildProcess(fs);
+}
+
+/*
+ * Settled is not enough to seat a peer: between a warp's arrival burst and the
+ * map change it asks for, the field is idle ON THE MAP WE ARE LEAVING. Seating
+ * there built the arriving map's players into the house we were still standing
+ * in, at the destination's outdoor tiles, and the engine asserted five times a
+ * warp in LandDataManager_GetRelativeLoadedMapsQuadrantOfTile -- a tile outside
+ * every loaded quadrant. `g_seated` is the flag that says the local player is
+ * standing on the map the server named, so it is the one a peer has to wait on.
+ */
+static int field_ready_for_peers(FieldSystem *fs)
+{
+    return field_settled(fs) && g_seated;
 }
 
 /* Fold a server (region, bank, map, tile) into g_seat. 0 if the map
@@ -1966,6 +2102,275 @@ static int field_has_avatar(FieldSystem *fs)
         && FieldSystem_IsRunningFieldMap(fs);
 }
 
+/* Whether the server has the local player on the water. The badge and the party
+ * that decide it are the server's and so is the tile, so this is read and not
+ * asked (client.h, platrevamp_client_transportation). */
+static int local_is_surfing(void)
+{
+    return g_client != NULL
+        && (platrevamp_client_transportation(g_client) & MMO_TRANSPORT_SURFING) != 0;
+}
+
+/* Whether the server has Strength on for this visit. The party and the badge
+ * that decide it are the server's, so this is read and not asked. */
+static int local_strength_active(void)
+{
+    return g_client != NULL
+        && platrevamp_story_flag_is_set(platrevamp_client_story_store(g_client),
+                                     MMO_FLAG_STRENGTH_ACTIVE);
+}
+
+/* Put FLAG_STRENGTH_ACTIVE where the engine reads it before it will slide a
+ * boulder. Safe to call every frame: the engine also clears the flag on a map
+ * change, and without this the server's set would not survive that clear. */
+static void apply_local_strength(FieldSystem *fs)
+{
+    VarsFlags *vf;
+    int want, have;
+
+    if (fs == NULL || fs->saveData == NULL || g_client == NULL)
+        return;
+    vf = SaveData_GetVarsFlags(fs->saveData);
+    want = local_strength_active();
+    have = VarsFlags_CheckFlag(vf, MMO_FLAG_STRENGTH_ACTIVE);
+    if (want == have)
+        return;
+    if (want)
+        VarsFlags_SetFlag(vf, MMO_FLAG_STRENGTH_ACTIVE);
+    else
+        VarsFlags_ClearFlag(vf, MMO_FLAG_STRENGTH_ACTIVE);
+    printf("platrevamp: strength %s\n", want ? "on" : "off");
+}
+
+/* Put FLAG_HAS_PARTNER where LockAll and item-use read it. The walk is
+ * the FOLLOW_PLAYER movement type on the seated MapObject, applied in
+ * apply_npcs; this flag is only the engine's "a partner is present". */
+static void apply_local_partner(FieldSystem *fs)
+{
+    VarsFlags *vf;
+    int want, have;
+
+    if (fs == NULL || fs->saveData == NULL || g_client == NULL)
+        return;
+    vf = SaveData_GetVarsFlags(fs->saveData);
+    want = platrevamp_story_flag_is_set(platrevamp_client_story_store(g_client),
+                                     MMO_FLAG_HAS_PARTNER);
+    have = VarsFlags_CheckFlag(vf, MMO_FLAG_HAS_PARTNER);
+    if (want == have)
+        return;
+    if (want)
+        VarsFlags_SetFlag(vf, MMO_FLAG_HAS_PARTNER);
+    else
+        VarsFlags_ClearFlag(vf, MMO_FLAG_HAS_PARTNER);
+    printf("platrevamp: partner %s\n", want ? "on" : "off");
+}
+
+static int npc_seat_index(s64 id)
+{
+    int i;
+
+    if (id == 0)
+        return -1;
+    for (i = 0; i < PLATREVAMP_NPC_SEAT_MAX; i++)
+        if (g_npc_seat[i].live && g_npc_seat[i].entity_id == id)
+            return i;
+    return -1;
+}
+
+static int npc_store_has(const platrevamp_npc_store *s, s64 id)
+{
+    int i;
+
+    if (s == NULL || id == 0)
+        return 0;
+    for (i = 0; i < PLATREVAMP_NPC_MAX; i++)
+        if (s->npc[i].live && s->npc[i].entity_id == id)
+            return 1;
+    return 0;
+}
+
+static MapObject *npc_object_by_localid(FieldSystem *fs, int localid)
+{
+    if (fs == NULL || fs->mapObjMan == NULL || localid < 0)
+        return NULL;
+    return MapObjMan_LocalMapObjByIndex(fs->mapObjMan, localid);
+}
+
+static MapObject *npc_find_existing(FieldSystem *fs, int gfx, int x, int z)
+{
+    MapObject *obj = NULL;
+    MapObject *self = NULL;
+    int idx = 0;
+    u32 localid;
+
+    if (fs == NULL || fs->mapObjMan == NULL)
+        return NULL;
+    if (fs->playerAvatar != NULL)
+        self = PlayerAvatar_GetMapObject(fs->playerAvatar);
+    while (MapObjectMan_FindObjectWithStatus(fs->mapObjMan, &obj, &idx,
+                                             MAP_OBJ_STATUS_0) == TRUE) {
+        if (obj == self)
+            continue;
+        localid = MapObject_GetLocalID(obj);
+        if (localid >= PLATREVAMP_ENTITY_LOCALID_BASE
+            && localid < PLATREVAMP_NPC_LOCALID_BASE)
+            continue;
+        if ((int)MapObject_GetGraphicsID(obj) == gfx
+            && MapObject_GetX(obj) == x
+            && MapObject_GetZ(obj) == z)
+            return obj;
+    }
+    return NULL;
+}
+
+static MapObject *npc_seated_object(FieldSystem *fs, s64 id)
+{
+    int i = npc_seat_index(id);
+
+    if (i < 0)
+        return NULL;
+    return npc_object_by_localid(fs, g_npc_seat[i].localid);
+}
+
+static void npc_seat_drop(FieldSystem *fs, int i)
+{
+    MapObject *obj;
+
+    if (i < 0 || i >= PLATREVAMP_NPC_SEAT_MAX || !g_npc_seat[i].live)
+        return;
+    obj = npc_object_by_localid(fs, g_npc_seat[i].localid);
+    if (obj != NULL) {
+        if (g_npc_seat[i].created)
+            MapObject_Delete(obj);
+        else
+            MapObject_SetFlagAndDeleteObject(obj);
+    }
+    memset(&g_npc_seat[i], 0, sizeof g_npc_seat[i]);
+}
+
+/* Seat every npc the 0x12 store holds. A row that matches a map object
+ * already on that tile is a bind; one that does not is AddMapObject.
+ * FOLLOW_PLAYER switches the movement type so the engine walks them. */
+static void apply_npcs(FieldSystem *fs)
+{
+    const platrevamp_npc_store *store;
+    int i, s, used;
+    MapObject *obj;
+    enum MapHeaderID header;
+
+    if (fs == NULL || fs->mapObjMan == NULL || g_client == NULL)
+        return;
+    if (!field_ready_for_peers(fs)) {
+        npc_seats_clear();
+        return;
+    }
+    store = platrevamp_client_npcs(g_client);
+    if (store == NULL)
+        return;
+    header = fs->location != NULL
+                 ? fs->location->mapHeaderID
+                 : (enum MapHeaderID)0;
+
+    for (i = 0; i < PLATREVAMP_NPC_SEAT_MAX; i++) {
+        if (!g_npc_seat[i].live)
+            continue;
+        if (!npc_store_has(store, g_npc_seat[i].entity_id))
+            npc_seat_drop(fs, i);
+    }
+
+    used = 0;
+    for (i = 0; i < PLATREVAMP_NPC_MAX; i++) {
+        const platrevamp_npc *n = &store->npc[i];
+        int created = 0;
+        int localid;
+        int si;
+
+        if (!n->live)
+            continue;
+        si = npc_seat_index(n->entity_id);
+        obj = (si >= 0) ? npc_object_by_localid(fs, g_npc_seat[si].localid)
+                        : NULL;
+        if (obj == NULL)
+            obj = npc_find_existing(fs, n->graphics_id, n->x, n->y);
+        if (obj == NULL) {
+            if (map_objects_free(fs) <= PLATREVAMP_MAP_OBJECT_RESERVE)
+                continue;
+            obj = MapObjectMan_AddMapObject(fs->mapObjMan, n->x, n->y,
+                                            n->facing, n->graphics_id,
+                                            n->movement, header);
+            if (obj == NULL)
+                continue;
+            localid = PLATREVAMP_NPC_LOCALID_BASE + used;
+            MapObject_SetLocalID(obj, (u32)localid);
+            created = 1;
+            printf("platrevamp: npc spawn id %lld gfx %d at (%d,%d) follow=%d\n",
+                   (long long)n->entity_id, n->graphics_id, n->x, n->y,
+                   n->movement == MMO_MOVEMENT_FOLLOW_PLAYER);
+            fflush(stdout);
+        } else {
+            localid = (int)MapObject_GetLocalID(obj);
+            if (MapObject_GetX(obj) != n->x || MapObject_GetZ(obj) != n->y)
+                MapObject_SetPosDirFromCoords(obj, n->x, 0, n->y, n->facing);
+        }
+        if ((int)MapObject_GetMovementType(obj) != n->movement) {
+            MapObject_SwitchMovementType(obj, (u32)n->movement);
+            if (n->movement == MMO_MOVEMENT_FOLLOW_PLAYER)
+                MapObject_SetFlagIsPersistent(obj, TRUE);
+        }
+        if (si < 0) {
+            for (s = 0; s < PLATREVAMP_NPC_SEAT_MAX; s++) {
+                if (!g_npc_seat[s].live) {
+                    si = s;
+                    break;
+                }
+            }
+        }
+        if (si >= 0) {
+            if (g_npc_seat[si].live)
+                created = created || g_npc_seat[si].created;
+            g_npc_seat[si].entity_id = n->entity_id;
+            g_npc_seat[si].localid = localid;
+            g_npc_seat[si].created = created;
+            g_npc_seat[si].live = 1;
+        }
+        used++;
+    }
+}
+
+/* Put the avatar in the state the server says it is riding, and draw it from
+ * that state's own sprite.
+ *
+ * This is what `PlayerAvatar_RequestStateSurf` does with the mount animation
+ * left out: the state, the sprite for the state and the gender, and the speed
+ * cleared. The state is the load-bearing half — the engine reads it before it
+ * lets the player walk onto water at all (`player_move.c`), so without it the
+ * server can allow a step the pad can never take. Safe to call every frame. */
+static void apply_local_mount(FieldSystem *fs)
+{
+    int want, have;
+
+    if (!field_has_avatar(fs) || g_client == NULL)
+        return;
+    want = local_is_surfing() ? PLAYER_AVATAR_SURFING : PLAYER_AVATAR_WALKING;
+    have = PlayerAvatar_GetPlayerState(fs->playerAvatar);
+    if (want == have)
+        return;
+    PlayerAvatar_SetPlayerState(fs->playerAvatar, want);
+    PlayerAvatar_ClearSpeed(fs->playerAvatar);
+    /* Only the mount draws itself. Walking off it leaves the sprite to
+     * apply_local_body, which runs straight after this and knows the catalog
+     * body the player picked -- the walking sprite from this table is Lucas or
+     * Dawn, and seating it here would undress everyone who chose a look. */
+    if (want == PLAYER_AVATAR_SURFING) {
+        MapObject *obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
+
+        if (obj != NULL)
+            sub_02061AD4(obj, Player_GetSpriteFromStateAndGender(
+                                  want, PlayerAvatar_GetGender(fs->playerAvatar)));
+    }
+    printf("platrevamp: avatar state %d -> %d\n", have, want);
+}
+
 /* Seat the chosen catalog body on the local avatar. GameStartNewSave
  * builds Lucas/Dawn from gender; a SkinSet type >= 512 names the look
  * picked in the lobby. Safe to call every frame. */
@@ -1975,6 +2380,12 @@ static void apply_local_body(FieldSystem *fs)
     int want, have;
 
     if (!field_has_avatar(fs) || g_client == NULL)
+        return;
+    /* A mount owns the sprite while it lasts. Both of these want to be the one
+     * that says what the avatar is drawn from, and a body seated over the surf
+     * sprite is a player walking on the water. The catalog body comes back on
+     * its own the moment the mount is cleared, because that is a change too. */
+    if (local_is_surfing())
         return;
     obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
     if (obj == NULL)
@@ -2027,7 +2438,11 @@ static void try_apply_seat(FieldSystem *fs)
     seat_trainer(fs->saveData);
     platrevamp_bag_mark_dirty();
     platrevamp_bag_sync(fs->saveData, FieldSystem_HasChildProcess(fs));
+    apply_local_mount(fs);
     apply_local_body(fs);
+    apply_local_strength(fs);
+    apply_local_partner(fs);
+    apply_npcs(fs);
     printf("platrevamp: standing on header %d at (%d,%d) dir %d\n",
            (int)fs->location->mapHeaderID,
            PlayerAvatar_GetXPos(fs->playerAvatar),
@@ -2167,8 +2582,8 @@ static int map_objects_free(FieldSystem *fs)
  * a crowd that has taken the last slot turns one of those into the NULL write
  * above. Four is a reserve rather than a measurement -- how many objects one
  * script may add at once was not measured -- and the trap in platrevamp_crowd.c is
- * what says so if four turns out to be too few. */
-#define PLATREVAMP_MAP_OBJECT_RESERVE 4
+ * what says so if four turns out to be too few. PLATREVAMP_MAP_OBJECT_RESERVE
+ * is defined with the npc seat table, so apply_npcs can see it. */
 
 /* Apply one render event to the avatar in its slot. fs must already be settled. */
 static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
@@ -2545,10 +2960,12 @@ void platrevamp_mod_frame(void)
             if (g_osk_on) {
                 if (o[0] == 'n' || o[0] == 'N')
                     g_osk_surface = MMO_ENTRY_NAME;
-                else if (o[0] == 's' || o[0] == 'S')
-                    g_osk_surface = MMO_ENTRY_SEARCH;
                 else
-                    g_osk_surface = MMO_ENTRY_CHAT;
+                    g_osk_surface = MMO_ENTRY_SEARCH;
+                /* Chat is not on this list any more: it is the engine's own
+                 * keyboard, and mmo_entry_open refuses a surface that is. The
+                 * demo is the widget, so it demonstrates the two surfaces the
+                 * widget still owns. */
                 mmo_entry_open(&g_osk, g_osk_surface);
                 printf("platrevamp: on-screen keyboard demo enabled (PLATREVAMP_OSK)\n");
             }
@@ -2656,13 +3073,12 @@ void platrevamp_mod_frame(void)
 
     if (!g_in_lobby)
         creator_sync_osk();
-    chat_sync_osk();
-    if (g_osk_on || g_creator_osk || g_chat_osk)
+    chat_sync_entry();
+    if (g_osk_on || g_creator_osk)
         drive_osk();
     if (!g_in_lobby)
         drive_creator();
     drive_chat();
-    chat_eat_pad();
 
     /* Wrap the engine's renderer once it has installed itself, so the HUD is
      * painted into the frame every publish. Idempotent: our own name is skipped,
@@ -2697,7 +3113,14 @@ void platrevamp_mod_frame(void)
          * wiping them so the nameplate never appeared. Server warps already
          * drop the model in the client (MapTransition). */
         if (g_field_epoch.valid && g_field_epoch.mapId >= 0 && mid >= 0
-            && g_field_epoch.mapId != mid) {
+            && g_field_epoch.mapId != mid
+            /* ...unless this change IS the warp arrival we are seating for. The
+             * client already dropped the old map's model on MapTransition, and
+             * the arrival burst has since refilled it with the destination's
+             * players. Resetting again here threw exactly those away, and the
+             * server does not send them twice -- so whoever walked through a
+             * door arrived to an empty map and stayed alone on it. */
+            && !(g_have_seat && mid == (int)g_seat.mapHeaderID)) {
             platrevamp_client_reset_entities(g_client);
         }
         g_field_epoch.fs = fs;
@@ -2708,12 +3131,14 @@ void platrevamp_mod_frame(void)
     platrevamp_client_pump(g_client);
 
     int settled = field_settled(fs);
+    int peers_ok = field_ready_for_peers(fs);
 
     /* Peers who arrived while the title (or a map change) was up are still
-     * in the model. Seat them the first frame the object table is safe. */
-    if (settled && !was_settled)
+     * in the model. Seat them the first frame the object table is safe AND
+     * the local player is on the map the server put it on. */
+    if (peers_ok && !was_settled)
         apply_live_entities(fs);
-    was_settled = settled;
+    was_settled = peers_ok;
 
     heap_report_tick(fs, settled, g_field_epoch.valid ? g_field_epoch.mapId : -1);
 
@@ -2783,7 +3208,11 @@ void platrevamp_mod_frame(void)
              * teardown-time object table. Once settled, apply_entity_event still
              * revalidates each cached avatar against the current table, so a
              * table rebuilt under us is caught even after the field settles. */
-            if (settled)
+            /* Asked again per event, not taken from the frame's own snapshot:
+             * a warp arrives in this same drain loop and clears the seat, and
+             * the spawns that follow it belong to the map we have not loaded
+             * yet. Reading a value sampled before the loop seated them anyway. */
+            if (field_ready_for_peers(fs))
                 apply_entity_event(fs, &ev);
             break;
         case PLATREVAMP_EV_SELF_CORRECT:
@@ -2962,7 +3391,11 @@ void platrevamp_mod_frame(void)
      * starts, so the first settle is already on that map; BOOT_WORLD
      * and a live warp load it from here. */
     try_apply_seat(fs);
+    apply_local_mount(fs);
     apply_local_body(fs);
+    apply_local_strength(fs);
+    apply_local_partner(fs);
+    apply_npcs(fs);
 
     if (fs != NULL && fs->saveData != NULL
         && FieldSystem_IsRunningFieldMap(fs)) {

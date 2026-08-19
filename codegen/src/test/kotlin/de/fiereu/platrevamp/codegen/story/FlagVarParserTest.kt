@@ -95,4 +95,54 @@ class FlagVarParserTest :
         FlagVarParser.initialFlags(decomp) shouldBe listOf("FLAG_HIDE_OAK_IN_HIS_LAB")
         FlagVarParser.maleIntroFlags(decomp) shouldBe emptyList()
       }
+      /**
+       * The DS decomp keeps flags and vars in one enum dump that its build compiles into a C enum,
+       * so a line reading `NAME = OTHER` takes that entry's value and every line after it counts on
+       * from there. Reading the file positionally instead puts all but the first two entries wrong,
+       * and the var space -- which starts at 0x4000 partway down the file -- wrong by thousands.
+       */
+      test("the DS dump is an enum run, not a list of line numbers") {
+        val decomp = kotlin.io.path.createTempDirectory("story-nds").toFile()
+        decomp.resolve("generated").mkdirs()
+        decomp
+            .resolve("generated/vars_flags.txt")
+            .writeText(
+                """
+            FLAG_FIRST
+            LOCAL_FLAGS_START
+            FLAG_LOCAL_0x01 = LOCAL_FLAGS_START
+            FLAG_LOCAL_0x02
+            VARS_START = 16384
+            VAR_FIRST = VARS_START
+            VAR_SECOND
+            """
+                    .trimIndent())
+
+        FlagVarParser.ndsFlags(decomp) shouldBe
+            listOf(
+                StoryConstant("FLAG_FIRST", 0),
+                StoryConstant("FLAG_LOCAL_0x01", 1),
+                StoryConstant("FLAG_LOCAL_0x02", 2),
+            )
+        FlagVarParser.ndsVars(decomp) shouldBe
+            listOf(StoryConstant("VAR_FIRST", 16384), StoryConstant("VAR_SECOND", 16385))
+      }
+
+      test("the DS new-game script names the flags a fresh character starts with") {
+        val decomp = kotlin.io.path.createTempDirectory("story-nds-new-game").toFile()
+        decomp.resolve("res/field/scripts").mkdirs()
+        decomp
+            .resolve("res/field/scripts/scripts_init_new_game.s")
+            .writeText(
+                """
+            InitNewGame:
+                SetFlag FLAG_HIDE_RIVAL
+                SetVar VAR_STATE, 1
+                SetFlag FLAG_HIDE_MOM
+                End
+            """
+                    .trimIndent())
+
+        FlagVarParser.ndsInitialFlags(decomp) shouldBe listOf("FLAG_HIDE_RIVAL", "FLAG_HIDE_MOM")
+      }
     })

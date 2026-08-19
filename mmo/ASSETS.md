@@ -82,30 +82,189 @@ archives do not distinguish is refused here as well.
 ## What retail does, and what that is worth to us
 
 The decompiled 31914 client is the specification for what a client sends. It is
-**not** a source of post-Gen-4 art, and measuring it is what settles that:
+**not** a source of post-Gen-4 art, and measuring it is what settles that. Read
+again in full on 2026-08-18, against the decompiled tree and the extracted
+install; what follows replaces a two-bullet reading with the shape of the whole
+pipeline, because most of what is useful to us is in the seams rather than in
+the art.
 
-* **Its Pokemon graphics come from the player's ROMs — five of them.**
-  `data/offsets/` holds nine tables — `BPRD BPRE BPRF BPRI BPRS BPED BPEF BPEI
-  BPES` — one per GBA ROM build it knows the layout of, each that build's
-  four-character id followed by a list of ROM addresses. Every one is FireRed or
-  Emerald, **and they bound the GBA path only**: the same client takes three more
-  ROM paths (`client.roms.nds`, `nds2`, `nds3` — Heart Gold/SoulSilver, Black/
-  White and Platinum by its own labels) and reads their NARCs directly. Its
-  Black/White reader walks that ROM's `/a/0/0/4` as 712 slots at a stride of 20,
-  which is a Gen 5 species table. So **retail draws more species than this engine,
-  not fewer** — an earlier reading of this page said the opposite from the offset
-  tables alone, and `DIVERGENCE.md` records the correction and the measurement.
-* **The art it does ship is its own, and it is people, not Pokemon.**
-  `data/sprites/addons.pak` is 11.8 MB holding **34,128 PNGs in exactly two
-  sizes** — 26,008 at 57x56 and 8,120 at 80x80 — and the ones sampled are player
-  character bodies: the base layers a costume system draws over. That is
-  PokeMMO's own artwork for a system this engine does not have.
+**Every picture it draws comes out of a cartridge or out of a zip, and it is a
+different cartridge per subject.** Five ROM slots, five ids, and the ids are the
+region ids already on our wire:
 
-So the hybrid does not help here, and the reason is not that retail has less: it
-is that **retail ships no Pokemon art at all.** What it draws is the player's
-cartridge, looked up live, so there is nothing in that program to take. From
-retail we take protocol and logic. `artifacts/` stays gitignored and none of
-those PNGs enter this tree.
+| id | region | ROM | reader | what retail takes from it |
+|---|---|---|---|---|
+| 0 | Kanto | Fire Red | `f/Ve0.java` | maps, sprites, text, music — by resolved offset |
+| 1 | Hoenn | Emerald | `f/Ve0.java` | the same, second offset table |
+| 2 | Unova | Black/White | `f/ZH.java` | **every Pokemon picture in the game**, plus battle graphics, fonts, items, moves |
+| 3 | Sinnoh | Platinum | `f/CoM2.java` | maps, buildings, overworld models, items, trainers, text, fonts, music |
+| 4 | Johto | HeartGold/SoulSilver | `f/kl.java` | Johto, and overworld sprites lent to regions 0 and 1 |
+| 10 | its own | **none** | `f/Fk1.java` | `.pm3d` maps, and the zip below |
+
+**Black or White is the one that is not optional.** `f/l21.java`'s loader returns
+early with its "no usable ROMs" flag set the moment the Black/White slot is
+empty, before it builds a single lookup table; every other slot missing only
+removes that slot's region from the list. That is not a preference — the species
+archive that answers *for all five regions* is Black/White's `/a/0/0/4`.
+
+**Platinum is a region, not a species source.** Thirty-two named paths in the
+whole tree are Platinum's, and they are maps, `build_model`, `mmodel`,
+`zone_event`, `map_matrix`, `land_data`, `pl_item_data`, `trdata`, `pl_msg`,
+`pl_font`, `pl_sound_data.sdat` and the town map. **`pl_pokegra.narc`,
+`pl_otherpoke.narc` and `pl_poke_icon.narc` are never opened by that client.**
+So the one cartridge this project already builds is, in retail's hands, the
+cartridge it asks the *fewest* pictures of.
+
+**The reader is more capable than ours at exactly the place ours stops.**
+`f/Mq1.java`'s member read decompresses a member whose first byte is `0x10` or
+`0x11` before handing it on. Compression is not a wall in a client written this
+way — which matters below, where this page counts LZ11 sheets among Gen 5's
+three obstacles.
+
+**Its GBA offsets are resolvers, not addresses.** `data/offsets/` was read here
+as "nine tables of ROM addresses". It is not. `f/A41.java` registers two parent
+tables and **eleven** builds under them, against `f/ZD0.java`'s numbered slots
+(151 named constants, running to id 155), and a slot holds one of three things:
+a literal address, a pointer to dereference, or a **byte-signature scan with
+`XX` wildcards** — `f/hW.java`, with patterns like `CE204000844203D9004803E0`
+registered in `f/A41.java` — whose match is memoised after the first hit. On top
+of those, `f/DK.java` is 993 lines of literal per-build overrides, **867** of
+them: 77 slots for each of the five Fire Red builds and 81 for each of the five
+Emerald ones.
+
+The nine `.dat` files are the residue, and their format is trivial: 4-byte game
+code, 1 version byte, a count, then that many `(int,int)` pairs. Within a family
+the **key sets are near-identical and the values are not** — 3,600 keys common
+to all five Fire Red files out of a union of 3,608, and 6,160 of 6,161 for
+Emerald — and the two USA v1.0 builds have no file at all. They are **rebase maps
+from one reference build to one localisation**, not per-build address lists. One
+authored table, eleven builds.
+
+**Music is two emulators, shipped as native libraries.** `Sseqj` takes each DS
+ROM's whole SDAT and plays sequences out of it; `Agbplayj` does the same for the
+GBA ROMs. Volume, pan, per-track mute and pitch shift are per player, and the
+mixer's buffer array is sized for eleven ROM ids — room to id 10.
+
+**It bakes what it reads.** `cache/region-models-<id>.bin` is a converted copy of
+one ROM's building models in retail's own mesh format — 52 MB, 38 MB and 53 MB
+for ids 2, 3 and 4 on the install measured. `f/iV1.java` writes it ten models at
+a time from a boot-loop poll, length-prefixing each record into a memory-mapped
+file, and two settings (`client.cache.model_cache.enable`, `.regenerate`) control
+it. A handful of HeartGold model indices are flagged by hand inside that loop, so
+the conversion is not purely mechanical.
+
+**It lends one cartridge's sprites to another cartridge's region.**
+`f/kl.java`'s `gB(region, spriteId, frame)` answers a *foreign* region's
+overworld sprite id with a HeartGold sprite, through **229 hand-written
+id-to-id mappings** — 125 for Kanto and 104 for Hoenn, the only two regions its
+table has — and one of three fixed frame-order tables chosen by how many frames
+the HeartGold sprite has. It is behind one
+setting, `client.graphics.nds.hgss_sprites_enabled_in_gba`, and region 10 is
+excluded by name. So Kanto and Hoenn can be walked with DS-era characters on
+GBA maps. That is the clearest statement in that program of what a
+multi-cartridge client is *for*, and the mechanism — a per-region translation
+table plus a frame remap — is small enough to copy.
+
+**The art it does ship is its own, and it is people, not Pokemon.**
+`data/sprites/addons.pak` is 11.8 MB holding **34,128 PNGs in exactly two
+sizes** — 26,008 at 57x56 and 8,120 at 80x80 — behind a `07 "POKEMMO"` magic and
+a `<uint32 length><PNG>` record chain grouped by one-byte counts. It is the
+character-customisation wardrobe, read into a `[3][5][52]` array. That same
+magic covers `data/data.pak` (gzip, version 135, sixteen typed sections) and
+`data/sprites/game.pak` (twelve length-prefixed PNGs), while `models.pak` and
+`particles.pak` are plain zips, `overlays.pak` is a single PNG and `sp.pak` is
+something else again: **five container formats behind one extension.**
+
+So the hybrid does not help us with Pokemon art, and the reason is not that
+retail has less: it is that **retail ships no Pokemon art at all.** What it draws
+is the player's cartridge, looked up live, so there is nothing in that program to
+take. From retail we take protocol, logic and — below — pipeline shape.
+`artifacts/` stays gitignored and none of those PNGs enter this tree.
+
+## How retail ships the art no cartridge has
+
+This is the half of the question the page had not asked, and it is the half with
+something in it for us. Retail *does* draw things no cartridge has: alternate
+forms, its own items, its own region. None of it arrives as engine data.
+
+**Their own content ships through their own public mod format.**
+`data/resources.zip` is a zip whose `info.xml` says `name="PokeMMO Base
+Resources" author="PokeMMO"` — the same manifest schema as the `example_mod.zip`
+shipped beside it — and `f/Kg0.java` loads it and the contents of `data/mods/`
+through **the same method**, one boolean apart. There is no private pipeline: the
+base content and a player's mod are the same kind of object.
+
+**Two ideas do all the work, and neither needs the cartridge to grow:**
+
+* **A reserved id range, backed by data as well as art.** The cartridge owns the
+  low ids; PokeMMO owns the high ones. `sprites/battlesprites/<id>-front|back-n|s.gif`
+  covers **ids 1000–1052** and nothing below (52 ids, 1023 absent); monster icons
+  the same range (50 ids). And `data/data.pak`'s tenth section is **53 fixed
+  24-byte records with exactly those ids**, 1052 down to 1000, each carrying two
+  type bytes and six 16-bit fields that read as a stat line — id 1051 is
+  90/150/85/160/110/85, total 680. So the range is not a sprite convention: it is
+  a species space the client defines itself, with the numbers in one file and the
+  pictures in another, and no cartridge involved in either.
+  Item icons are `-1` for the empty slot, then sparsely across **1000–1903**, then
+  in tidy decade blocks **30010–30016, 30020–30025, ... 30110–30115** — a
+  structured id scheme, not a running counter. An id past the cartridge's end is
+  not an error; it is the signal to look in the zip.
+* **A region with no cartridge behind it.** Region **10** is `PokeMMO` in its own
+  strings. Its maps are `data/maps/<id>.pm3d` in a format of their own (version
+  2, memory-mapped, length-prefixed submaps); its overworld sprites, trainer
+  sprites and music live in the zip under `.../10/`. Its map loader hardcodes the
+  region byte. And the pm3d loader can still cite **models out of ROM 2, 3 or
+  4** — their own geometry, the player's models.
+
+**The mod contract itself is the interesting artifact.** A mod may carry
+`sprites/{battlesprites,monstericons,itemicons,eggsprites,overworldsprites,`
+`trainersprites,followsprites,overlays,glowoverlay,sprite_atlas}`, `sounds/`,
+`cries/`, `maps/*.tmx`, `world_map_headers/`, `world_map_footers/`, `strings/`,
+`themes/`, `theme_extensions/`, and five `table-*.txt` files for sprite scales,
+timings and coordinate offsets. Two of those entries are worth naming:
+
+* **`maps/<id>.tmx` is Tiled XML**, keyed by a map footer id. Authored maps are
+  an editor's native output, not a built archive.
+* **`world_map_headers/<bank>.<map>.bin` and `world_map_footers/<region>-<id>.bin`
+  are the GBA structures shipped raw.** That is how PokeMMO adds maps to Kanto
+  and Hoenn: not by converting a format, but by writing the target format
+  directly and dropping it in a zip. Decoded from the shipped bytes: a header is
+  **14 bytes** — the GBA map header with its four pointers replaced by ids, first
+  field the footer id — and **all 38** shipped headers are bank 43 and every one
+  names a footer that is also shipped. A footer is **`20 + 2*w*h + 8` bytes and
+  all 40 fit that exactly**: width, height, **two live Fire Red ROM pointers**
+  (`0x082d4a94` and `0x082d4e24`, the same two tilesets in every file), border
+  2x2, then `w*h` block entries, then the four border entries. So an added GBA
+  map is authored block data plus a *citation of two tilesets in the player's
+  cartridge*. Nothing is converted, and that is the same call `MAPFORMATS.md`
+  makes from the other side.
+* **The map factory layers three overrides**, and the order is worth copying.
+  `f/Tp1.java` takes the header from a table a package may have replaced, the
+  footer from a second table a package may have replaced, and then asks whether a
+  package registered a **`.tmx` for that footer id** — loading the Tiled map
+  instead of the cartridge's blocks if so. The base resources ship headers and
+  footers and no `.tmx`, so their added maps draw with cartridge tilesets; only a
+  package that wants its own graphics pays for them. Our cook writes a header,
+  a matrix entry and land data for an authored map (17.4) — the same three
+  layers, decided at cook time instead of at load time.
+
+**Collisions are warned, not refused.** A mod declares which directories it
+overlays in `info.xml`; overlaying an undeclared one warns, overlaying `strings`
+or `themes` wholesale is deprecated in favour of `theme_extensions`, and two mods
+overlaying the same directory warn and both load. A `.lock` file beside a mod
+deletes it. That is a much looser conflict model than ours, and it is a
+deliberate trade for a content pipeline aimed at players.
+
+**What is worth taking, and what is not.** The reserved id range and the
+no-cartridge region are the two we already want — `mmo/mods` has the packages and
+Phase 17 authors it and Phase 21 ships it. What retail has and we do not is the
+property that a
+package needs **no cook and no id allocation**: a file named `1042-front-n.gif`
+is the whole registration. Ours allocates through `.cooked/ids.toml` because our
+overlay serves NARC members to an engine that addresses by index, and that is the
+right trade for an engine we did not write — but it means our packages are built
+artifacts where theirs are dropped files, and any claim that our door is "the
+same shape" should say so.
 
 ## What would have to happen to draw a Gen 5 species
 
@@ -122,11 +281,20 @@ different shape rather than a longer one. That method also costs a fifth
 commercial cartridge as a runtime dependency, which is precisely the kind of
 thing this page does not decide. Sourcing art instead means an asset directory
 authored to the layout above. Both are content and licence decisions rather than
-code ones. **Neither is decided here** — what an artifact may carry is 15.6's
+code ones. **Neither is decided here** — what an artifact may carry is 17.6's
 question and this page does not pre-empt it. What is decided is the behaviour
 until then: the client refuses, loudly, at the one place that knows.
 
 ## Art out of a second cartridge, measured 2026-08-18
+
+**Read the caveat before the section.** Everything below was measured against an
+engine checkout that held the porter and the overlay. As of 2026-08-18 the
+checkout on this machine holds neither: `ENGINE_COMMIT`'s pin does not resolve,
+`pc/modport.py` is not in the tree, and `pc/mods/` documents only the
+compile-time C mod system — no cook, no `PC_MODS`. So `tests/import_test.sh`
+FAILs on a missing file and `tests/overlay_test.sh` SKIPs its two real checks.
+The measurements stand; the door they went through is not currently openable
+here, and finding it again is the first thing this method needs.
 
 The method the section above calls known is now built, for Gen 4 sources. The
 engine port's `modport.py` reads a second image's sprite archive and writes the
@@ -208,6 +376,15 @@ anything written here would be a guess wearing a converter's clothes. That is
 why the refusal stands rather than being widened, and it is a shape rather than
 a bound.
 
+**Retail agrees on the first two and says nothing about the third.** Its NARC
+member read (`f/Mq1.java`) decompresses an `0x10`/`0x11` member inline, so
+compression is a step in that client rather than a wall — the same conclusion the
+paragraph above reaches from `MI_UncompressLZ8`, reached independently. And its
+Gen 5 reader consumes those twenty members with Gen 5 code, not with a Gen 4
+sprite path: it is not evidence that the eight cell-and-animation members can be
+read by one. So the third obstacle is unchanged by anything measured in that
+program, and it is still the one the refusal is about.
+
 `tests/import_test.sh` re-derives the count, the stride and the two member kinds
 from the cartridge on every run, so a claim here that stops being true fails.
 It SKIPs whole without a Gen 5 image (`PLATREVAMP_GEN5_ROM`).
@@ -215,7 +392,7 @@ It SKIPs whole without a Gen 5 image (`PLATREVAMP_GEN5_ROM`).
 **Whose bytes those are is not decided here either.** The payload is made on the
 machine that has the cartridge, from that cartridge, and is not committed —
 `.gitignore` names the two paths. That is a working arrangement, not an answer to
-what a shipped artifact may carry, which is still 15.6's.
+what a shipped artifact may carry, which is still 17.6's.
 
 ## Deliberately not here yet
 

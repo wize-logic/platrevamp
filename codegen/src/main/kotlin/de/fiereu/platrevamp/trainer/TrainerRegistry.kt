@@ -3,6 +3,7 @@ package de.fiereu.platrevamp.trainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.trainer.generated.GeneratedHoennTrainers
 import de.fiereu.platrevamp.trainer.generated.GeneratedKantoTrainers
+import de.fiereu.platrevamp.trainer.generated.GeneratedSinnohTrainers
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,13 +25,19 @@ data class TrainerDef(
     /** What the class pays per level of its last monster. */
     val prizeRate: Int,
     val party: List<TrainerMon>,
+    /**
+     * The story flag that says this trainer has been beaten, or "" where the region keeps that in a
+     * bitfield the script layer owns instead. Every one of Platinum's 927 trainers has one, named
+     * `FLAG_DEFEATED_` plus its own constant, so beaten state needs no schema of its own.
+     */
+    val defeatedFlag: String = "",
 )
 
 private data class TrainerKey(val region: Region, val id: Int)
 
 /**
- * The trainers from the decomp, keyed by region and trainer id. The two regions number their
- * trainers from zero, so the region is part of the key.
+ * The trainers from the decomp, keyed by region and trainer id. Every region numbers its trainers
+ * from zero, so the region is part of the key.
  */
 @Singleton
 class TrainerRegistry @Inject constructor() {
@@ -40,6 +47,7 @@ class TrainerRegistry @Inject constructor() {
   init {
     GeneratedHoennTrainers.loadInto(this)
     GeneratedKantoTrainers.loadInto(this)
+    GeneratedSinnohTrainers.loadInto(this)
   }
 
   fun register(region: Region, def: TrainerDef) {

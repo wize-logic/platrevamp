@@ -34,7 +34,7 @@ constructor(
   override suspend fun run(ctx: CommandContext) {
     val wanted = ctx.args.firstOrNull()
     if (wanted == null) {
-      KANTO_CHECKPOINTS.forEach { ctx.reply("${it.name} - ${it.description}") }
+      ALL_STORY_CHECKPOINTS.forEach { ctx.reply("${it.name} - ${it.description}") }
       ctx.reply("reset - starts the region's story over, keeping money and the counters")
       return
     }
@@ -51,7 +51,7 @@ constructor(
       reset(ctx)
       return
     }
-    val checkpoint = KANTO_CHECKPOINTS.find { it.name.equals(wanted, ignoreCase = true) }
+    val checkpoint = ALL_STORY_CHECKPOINTS.find { it.name.equals(wanted, ignoreCase = true) }
     if (checkpoint == null) {
       ctx.reply("No checkpoint called $wanted. Run /story for the list.")
       return

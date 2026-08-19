@@ -45,19 +45,19 @@ static void test_compose_is_the_field(void)
 {
     mmo_chatwin w;
 
-    printf("compose is the field, not the naming screen:\n");
+    printf("compose is the engine's own keyboard, not the drawn grid:\n");
     mmo_chatwin_reset(&w);
     mmo_chatwin_show(&w);
     CHECK(mmo_chatwin_toggle_compose(&w) == 1, "START opens compose");
     CHECK(mmo_chatwin_composing(&w) && mmo_chatwin_needs_entry(&w),
-          "compose wants the field");
-    CHECK(mmo_entry_path_for(MMO_ENTRY_CHAT) == MMO_ENTRY_FIELD,
-          "and the table still says the field");
-    CHECK(mmo_entry_max_units(MMO_ENTRY_CHAT) == OSK_MAX_TEXT,
-          "capped at the field's 64");
+          "compose wants somewhere to type");
+    CHECK(mmo_entry_path_for(MMO_ENTRY_CHAT) == MMO_ENTRY_NAMING_SCREEN,
+          "and the table sends it to the naming screen");
+    CHECK(mmo_entry_max_units(MMO_ENTRY_CHAT) == MMO_ENTRY_NAMING_MAX,
+          "capped at the overlay's 19");
     CHECK(mmo_chatwin_toggle_compose(&w) == 1, "START again closes compose");
     CHECK(w.mode == MMO_CHATWIN_LOG && !mmo_chatwin_needs_entry(&w),
-          "back to the log, field closed");
+          "back to the log, keyboard closed");
 }
 
 static void test_format_and_colour(void)

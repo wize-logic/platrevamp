@@ -51,6 +51,7 @@
 #include "constants/charcode.h"
 
 #include "charcode.h"
+#include "text.h"
 
 /* Distinct charcodes remembered before the table stops growing. A name is a
  * handful of code points and a run that substitutes more than 64 distinct ones
@@ -80,6 +81,10 @@ static unsigned sGlyphCountsUsed;
 
 static int sReport = -1;
 static int sFatal = -1;
+/* Both -1 until the environment is read, both read from the draw path rather
+ * than a boot hook, because a mod source has no boot hook of its own. */
+static int sOwnColors = -1;
+static int sClobber = -1;
 
 static int EnvFlag(const char *name, const char *want)
 {
@@ -187,4 +192,63 @@ charcode_t platrevamp_glyph_index(charcode_t c, u32 numGlyphs)
 unsigned long platrevamp_font_missing_count(void)
 {
     return sMissingTotal;
+}
+
+/* --- the colours a decompressed glyph comes back in ---------------------- */
+
+/* Text_DecompressGlyph does not answer 0/1/2. It answers whatever palette
+ * indices the *last* text printer asked for: the 2bpp source value 1 becomes
+ * that printer's fgColor, 2 becomes its shadowColor and 3 its bgColor, through
+ * a lookup table Text_GenerateFontHalfRowLookupTable rebuilds on every render
+ * step (text.c:271). Inside the printer system that is invisible, because the
+ * table is always regenerated immediately before the glyphs that read it.
+ *
+ * It is not invisible to a caller that loads glyphs on its own. The nameplates
+ * and the chat window blit the decompressed cell straight onto the host
+ * surface, and they have to know which value is the letter and which is its
+ * shadow. Reading a fixed 1 was right only until something printed in another
+ * colour -- the lobby paints a character card's name in TEXT_COLOR(3,4,15), so
+ * from the moment a session passed character select every glyph this client
+ * drew for itself came back as 3 and 4, matched neither test, and was painted
+ * in the shadow colour. That is the grey a joined session showed.
+ *
+ * So the table is ours to set before we read it: 1 for the letter, 2 for its
+ * shadow, and 0 for the background so a value the ROM font does not use is
+ * transparent rather than a filled cell. Nothing is restored afterwards and
+ * nothing needs to be -- RenderText (render_text.c:197) is the engine's only
+ * reader of a decompressed glyph, and every path that reaches it regenerates
+ * the table first (text.c:208, text.c:238, render_text.c:114). */
+void platrevamp_glyph_colors(void)
+{
+    if (sOwnColors < 0) {
+        sOwnColors = !EnvFlag("PLATREVAMP_GLYPH_COLORS", "0");
+    }
+
+    if (sOwnColors) {
+        Text_GenerateFontHalfRowLookupTable(1, 0, 2);
+    }
+}
+
+/* Leave the table the way a screen that printed in some other colour leaves it,
+ * under PLATREVAMP_GLYPH_CLOBBER=1.
+ *
+ * The bug this exists to catch is not reachable from a headless boot on its own:
+ * it needs a text printer to have run with a colour pair that is not the font's
+ * default, which in a session is character select and in a lab boot is nothing
+ * at all. So the condition is made rather than waited for, with the lobby's own
+ * card colour -- TEXT_COLOR(3, 4, 15), passed here the way
+ * Text_GenerateFontHalfRowLookupTable takes it (fg, bg, shadow). Paired with
+ * PLATREVAMP_GLYPH_COLORS=0 it also reproduces the failure, which is what makes
+ * "the plate is still white" a check rather than a look at a picture.
+ *
+ * Called once a frame from the renderer, before anything of ours draws. */
+void platrevamp_glyph_clobber(void)
+{
+    if (sClobber < 0) {
+        sClobber = EnvFlag("PLATREVAMP_GLYPH_CLOBBER", "1");
+    }
+
+    if (sClobber) {
+        Text_GenerateFontHalfRowLookupTable(3, 15, 4);
+    }
 }

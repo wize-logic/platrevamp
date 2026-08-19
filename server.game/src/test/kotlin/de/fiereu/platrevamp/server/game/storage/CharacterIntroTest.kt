@@ -2,12 +2,16 @@ package de.fiereu.platrevamp.server.game.storage
 
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.story.generated.hoenn.HoennFlags
 import de.fiereu.platrevamp.story.generated.hoenn.HoennVars
 import de.fiereu.platrevamp.story.generated.kanto.KantoFlags
+import de.fiereu.platrevamp.story.generated.sinnoh.SinnohFlags
+import de.fiereu.platrevamp.story.generated.sinnoh.SinnohVars
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.maps.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -128,8 +132,37 @@ class CharacterIntroTest :
           character.pokemon.shouldBeEmpty()
           character.pcStorage.shouldBeEmpty()
           character.items.shouldBeEmpty()
-          character.storyFlags.shouldBeEmpty()
-          character.storyVars.shouldBeEmpty()
+        }
+      }
+
+      /**
+       * Empty-handed is not the same as knowing nothing. Platinum's new-game script sets 112 flags
+       * before the player has moved, 108 of them the `FLAG_HIDE_*` that keep a scene's cast off the
+       * map until it is due -- the rival standing in the bedroom is hidden by one of them, and a
+       * character created without it has him in the corner from the first frame.
+       */
+      test("a new Sinnoh character carries what the opening script already set") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+
+          val character = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH)
+
+          character.storyFlags.size shouldBe 112
+          character.storyFlags.count { it.startsWith("sinnoh/FLAG_HIDE_") } shouldBe 108
+          character.storyFlags shouldContain
+              SinnohFlags.FLAG_HIDE_TWINLEAF_TOWN_PLAYER_HOUSE_2F_RIVAL
+          character.storyVars shouldBe
+              mapOf(
+                  SinnohVars.VAR_TWINLEAF_TOWN_GUITARIST_TRIGGER_STATE to 1,
+                  SinnohVars.VAR_OREBURGH_GATE_1F_HIKER_STATE to 1,
+                  SinnohVars.VAR_CONSECUTIVE_BONUS_ROUND_WINS to 9,
+              )
+
+          // The map data names the same flag on the object it hides, so the two spellings have to
+          // be one spelling.
+          val bedroom = MapManager().getMap(3, 1, 159)!!
+          bedroom.npcs.map { it.hideFlag } shouldContain
+              SinnohFlags.FLAG_HIDE_TWINLEAF_TOWN_PLAYER_HOUSE_2F_RIVAL
         }
       }
     })

@@ -21,8 +21,14 @@ constructor(
     private val entryScripts: MapEntryScripts,
     private val scriptRunner: ScriptRunner,
     private val blackoutService: BlackoutService,
+    private val fieldMoveService: FieldMoveService,
 ) {
   fun onMapEnter(session: SessionContext, state: PlayerState, map: MapDef) {
+    // Strength and this visit's boulder positions die with the map, the way the decomp
+    // clears FLAG_STRENGTH_ACTIVE in field_map_change_flags.c. Runs before the early
+    // return so a scripted warp still forgets a push.
+    fieldMoveService.onMapChange(session, state)
+
     // The map's setrespawn is data rather than a ported script, and it is the one part of an
     // ON_TRANSITION that still has to happen when a cutscene owns the arrival.
     blackoutService.onMapEnter(state, map)

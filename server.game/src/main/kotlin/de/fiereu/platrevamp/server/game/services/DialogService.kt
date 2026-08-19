@@ -2,6 +2,8 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
+import de.fiereu.platrevamp.common.dialog.DialogLine
+import de.fiereu.platrevamp.common.dialog.TextId
 import de.fiereu.platrevamp.net.game.packets.DialogChoicePacket
 import de.fiereu.platrevamp.net.game.packets.DialogStatePacket
 import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionPacket
@@ -84,6 +86,51 @@ class DialogService @Inject constructor() {
     }
   }
 
+  /**
+   * Platinum starter picker ROM ids. The wire is the same 0x23 the Emerald one uses — a count and
+   * that many species ids, which the client looks up in its own species-name bank — so the only
+   * Sinnoh things here are the three species and the text. Its confirm line names the Pokemon,
+   * because the DS asks the question three different ways rather than once.
+   */
+  suspend fun chooseSinnohStarter(session: SessionContext, state: PlayerState): Int {
+    val species = listOf(TURTWIG, CHIMCHAR, PIPLUP)
+    val confirmText =
+        listOf(
+            SINNOH_STARTER_CONFIRM_TURTWIG,
+            SINNOH_STARTER_CONFIRM_CHIMCHAR,
+            SINNOH_STARTER_CONFIRM_PIPLUP)
+    while (true) {
+      val choice =
+          showChoiceAndWait(
+                  session = session,
+                  state = state,
+                  textId = SINNOH_STARTER_PICK_TEXT,
+                  actionType = STARTER_PICK,
+                  entityId = NO_ENTITY,
+                  contextValue = STARTER_CONTEXT,
+                  detail =
+                      byteArrayOf(species.size.toByte()) +
+                          species.fold(ByteArray(0)) { acc, id ->
+                            acc + byteArrayOf((id and 0xFF).toByte(), (id shr 8).toByte())
+                          },
+              )
+              .unk
+      if (choice !in 1..species.size) continue
+
+      val accepted =
+          showChoiceAndWait(
+                  session = session,
+                  state = state,
+                  textId = confirmText[choice - 1],
+                  actionType = YES_NO,
+                  entityId = NO_ENTITY,
+                  contextValue = STARTER_CONTEXT,
+              )
+              .unk != 0
+      if (accepted) return species[choice - 1]
+    }
+  }
+
   /** Show a ROM-backed yes/no box and return true for YES. */
   suspend fun askYesNo(
       session: SessionContext,
@@ -92,6 +139,48 @@ class DialogService @Inject constructor() {
       entityId: Long,
   ): Boolean =
       showChoiceAndWait(session, state, textId, YES_NO, entityId, contextValue = 0).unk != 0
+
+  /**
+   * Show a ROM-backed text list and return the 0-based index the client picked. Cancel is
+   * [entries.size]. Every entry must share one DS text bank; that bank rides the 0x31 tail 31914's
+   * `qM1.b` already names, and the reply is the same c2s 0x21 the yes/no uses.
+   */
+  suspend fun askList(
+      session: SessionContext,
+      state: PlayerState,
+      prompt: DialogLine,
+      entries: List<DialogLine>,
+      entityId: Long,
+  ): Int {
+    return showChoiceAndWait(
+            session,
+            state,
+            prompt.textId,
+            TEXT_LIST,
+            entityId,
+            contextValue = 0,
+            detail = listMenuDetail(entries),
+        )
+        .unk
+  }
+
+  /** Send a text list without waiting. Used by `/list` on the chat handler. */
+  fun showList(
+      session: SessionContext,
+      state: PlayerState,
+      prompt: DialogLine,
+      entries: List<DialogLine>,
+      entityId: Long,
+  ) {
+    show(
+        session,
+        state,
+        prompt.textId,
+        TEXT_LIST,
+        entityId,
+        DialogPresentation(detail = listMenuDetail(entries)),
+    )
+  }
 
   /**
    * Sends a dialog box without waiting for the client's reply. Used when the box is only being
@@ -270,18 +359,53 @@ class DialogService @Inject constructor() {
     return response.await()
   }
 
+  /** 31914 `qM1.b` / iq1 case 9: two unused bytes, S16LE bank, U8 count, S16LE entries. */
+  private fun listMenuDetail(entries: List<DialogLine>): ByteArray {
+    require(entries.isNotEmpty()) { "a text list needs at least one row" }
+    require(entries.size <= LIST_MENU_MAX) { "a text list is at most $LIST_MENU_MAX rows" }
+    val bank = TextId.bankOf(entries.first().textId)
+    require(entries.all { TextId.bankOf(it.textId) == bank }) {
+      "a text list's rows must share one text bank"
+    }
+    val out = ByteArray(5 + entries.size * 2)
+    out[0] = 0
+    out[1] = 0
+    out[2] = (bank and 0xFF).toByte()
+    out[3] = ((bank shr 8) and 0xFF).toByte()
+    out[4] = entries.size.toByte()
+    entries.forEachIndexed { i, line ->
+      val entry = TextId.entryOf(line.textId)
+      out[5 + i * 2] = (entry and 0xFF).toByte()
+      out[6 + i * 2] = ((entry shr 8) and 0xFF).toByte()
+    }
+    return out
+  }
+
   private companion object {
     const val NO_ENTITY = -1L
     const val YES_NO = 0x05
     const val STARTER_PICK = 0x23
+    const val TEXT_LIST = 0x31
+    const val LIST_MENU_MAX = 32
     const val STARTER_CONTEXT = 700
 
     const val TREECKO = 252
     const val TORCHIC = 255
     const val MUDKIP = 258
 
+    const val TURTWIG = 387
+    const val CHIMCHAR = 390
+    const val PIPLUP = 393
+
     // Verified against the captured Emerald dialog database.
     const val HOENN_STARTER_PICK_TEXT = 0x105E8C53
     const val HOENN_STARTER_CONFIRM_TEXT = 0x105E8C90
+
+    // Bank 360 of the DS text archive, which is the choose-a-starter scene's own bank: message 7
+    // asks which it will be and messages 1-3 confirm one Pokemon each.
+    const val SINNOH_STARTER_PICK_TEXT = 0x31680007
+    const val SINNOH_STARTER_CONFIRM_TURTWIG = 0x31680001
+    const val SINNOH_STARTER_CONFIRM_CHIMCHAR = 0x31680002
+    const val SINNOH_STARTER_CONFIRM_PIPLUP = 0x31680003
   }
 }

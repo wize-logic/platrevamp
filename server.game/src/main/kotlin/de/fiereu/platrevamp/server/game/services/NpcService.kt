@@ -9,7 +9,10 @@ import de.fiereu.platrevamp.maps.NpcDef
 import de.fiereu.platrevamp.net.game.packets.EntityLeavePacket
 import de.fiereu.platrevamp.net.game.packets.NpcSpawnPacket
 import de.fiereu.platrevamp.net.game.packets.NpcUpdatePacket
+import de.fiereu.platrevamp.net.game.packets.StoryFlagUpdatePacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.PartnerFollow
+import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.util.concurrent.atomic.AtomicLong
@@ -57,6 +60,75 @@ constructor(
               mapId,
           ))
     }
+    spawnPartnerIfFollowing(ctx, regionId, bankId, mapId)
+  }
+
+  /**
+   * The decomp's SetHasPartner plus SetMovementType FOLLOW_PLAYER. The flag is
+   * 0x2A with [FLAG_HAS_PARTNER]; the body is a 0x12 whose movement id is 48.
+   */
+  fun setHasPartner(ctx: SessionContext, regionId: Int, bankId: Int, mapId: Int, localId: Int) {
+    val state = ctx.attributes[PLAYER_STATE] ?: return
+    val npc = findNpc(regionId, bankId, mapId, localId) ?: return
+    val resolved = resolveDynamicGraphics(ctx, npc)
+    val entityId = entityIdFor(regionId, bankId, mapId, localId)
+    state.partner = PartnerFollow(entityId, resolved)
+    ctx.send(StoryFlagUpdatePacket(SINNOH_REGION, FLAG_HAS_PARTNER, true))
+    ctx.send(
+        buildSpawnPacket(
+            resolved.copy(rawMovementId = MOVEMENT_FOLLOW_PLAYER),
+            entityId,
+            regionId,
+            bankId,
+            mapId,
+        ))
+  }
+
+  /** The decomp's ClearHasPartner. Restores the snapshot's own movement type. */
+  fun clearHasPartner(ctx: SessionContext, regionId: Int, bankId: Int, mapId: Int) {
+    val state = ctx.attributes[PLAYER_STATE] ?: return
+    val partner = state.partner ?: return
+    state.partner = null
+    ctx.send(StoryFlagUpdatePacket(SINNOH_REGION, FLAG_HAS_PARTNER, false))
+    ctx.send(
+        buildSpawnPacket(
+            partner.npc,
+            partner.entityId,
+            regionId,
+            bankId,
+            mapId,
+        ))
+  }
+
+  /**
+   * The npc this player can see standing on a tile, or null when there is none.
+   *
+   * This is the question the engine's own `sub_0203CA40` answers for the tile in front of the
+   * player, and it is answered here instead because the server owns both halves of it: where the
+   * player is facing, and which of a map's people a story has hidden. Hidden npcs and decoration
+   * slots are skipped for the same reasons [spawnNpcsForMap] skips them, so the person who can be
+   * talked to is exactly the person who was drawn.
+   */
+  fun visibleNpcAt(
+      ctx: SessionContext,
+      regionId: Int,
+      bankId: Int,
+      mapId: Int,
+      x: Int,
+      y: Int,
+  ): NpcDef? {
+    val map = mapManager.getMap(regionId, bankId, mapId) ?: return null
+    val state = ctx.attributes[PLAYER_STATE]
+    val stored = state?.characterId?.let(characterStore::getCharacter)
+    val storyFlags = stored?.storyFlags.orEmpty()
+    val storyVars = stored?.storyVars.orEmpty()
+    return map.npcs
+        .asSequence()
+        .filterNot { it.hideFlag.substringAfter('/').startsWith(DECORATION_FLAG_PREFIX) }
+        .filterNot { shouldHideNpc(bankId, mapId, it, storyFlags) }
+        .map { applyStoryPlacement(bankId, mapId, it, storyFlags, storyVars) }
+        .map { applyBoulderPlacement(it, state) }
+        .firstOrNull { it.x == x && it.y == y }
   }
 
   /** Allocate (or return) the stable entity id for a map npc by its decomp local id. */
@@ -127,7 +199,34 @@ constructor(
   /** Removes a cutscene NPC. */
   fun despawnNpc(ctx: SessionContext, regionId: Int, bankId: Int, mapId: Int, localId: Int) {
     val entityId = getNpcEntityId(regionId, bankId, mapId, localId) ?: return
+    val state = ctx.attributes[PLAYER_STATE]
+    if (state?.partner?.entityId == entityId) {
+      state.partner = null
+      ctx.send(StoryFlagUpdatePacket(SINNOH_REGION, FLAG_HAS_PARTNER, false))
+    }
     ctx.send(EntityLeavePacket(entityId))
+  }
+
+  private fun spawnPartnerIfFollowing(
+      ctx: SessionContext,
+      regionId: Int,
+      bankId: Int,
+      mapId: Int,
+  ) {
+    val state = ctx.attributes[PLAYER_STATE] ?: return
+    val partner = state.partner ?: return
+    ctx.send(
+        buildSpawnPacket(
+            partner.npc.copy(
+                x = state.x.toInt(),
+                y = state.y.toInt(),
+                rawMovementId = MOVEMENT_FOLLOW_PLAYER,
+            ),
+            partner.entityId,
+            regionId,
+            bankId,
+            mapId,
+        ))
   }
 
   private fun findNpc(regionId: Int, bankId: Int, mapId: Int, localId: Int): NpcDef? {
@@ -189,6 +288,15 @@ constructor(
     return npc.copy(graphicsId = graphicsId)
   }
 
+  /**
+   * Where story state says an npc stands, which is not always where its map data puts it.
+   *
+   * An ON_TRANSITION `SetObjectEventPos` is a placement rule and not a movement: the decomp runs it
+   * before the map's objects are created, so it decides where the person appears. Keeping those
+   * rules here rather than only in the script that names them is what lets the spawn and
+   * [visibleNpcAt] give one answer — otherwise a person is drawn on one tile and can only be talked
+   * to on another.
+   */
   private fun applyStoryPlacement(
       bankId: Int,
       mapId: Int,
@@ -196,6 +304,16 @@ constructor(
       storyFlags: Set<String>,
       storyVars: Map<String, Int>,
   ): NpcDef {
+    // Twinleaf Town, coming home from the first battle: mom waits by the stairs, not in the
+    // kitchen.
+    // A DS map id above 127 arrives here as a negative Int, because it is a Byte on the wire and
+    // its callers pass `positionMapId.toInt()`, so the header number has to be masked back out.
+    if (bankId == TWINLEAF_1F_BANK &&
+        (mapId and 0xFF) == TWINLEAF_1F_MAP &&
+        npc.entityIdx == TWINLEAF_1F_MOM &&
+        storyVars[TWINLEAF_HOUSE_STATE_VAR].orZero() == TWINLEAF_HOUSE_STATE_AFTER_BATTLE) {
+      return npc.copy(x = 2, y = 4, facing = Direction.UP, movementType = MovementType.FACE_UP)
+    }
     if (bankId != LITTLEROOT_BANK || mapId != LITTLEROOT_MAP || npc.entityIdx != LITTLEROOT_TWIN) {
       return npc
     }
@@ -205,6 +323,17 @@ constructor(
     } else {
       npc.copy(x = 10, y = 1, facing = Direction.UP, movementType = MovementType.FACE_UP)
     }
+  }
+
+  /**
+   * A Strength boulder sits where this visit pushed it, not where the map still writes it. The
+   * A-press has to agree with [de.fiereu.platrevamp.server.game.services.FieldMoveService.boulderAt]
+   * or a pushed rock can only be talked to on the tile it left.
+   */
+  private fun applyBoulderPlacement(npc: NpcDef, state: PlayerState?): NpcDef {
+    if (state == null || npc.script != STRENGTH_BOULDER_SCRIPT) return npc
+    val pos = state.boulderTiles[npc.entityIdx] ?: return npc
+    return npc.copy(x = pos.first, y = pos.second)
   }
 
   private fun Int?.orZero(): Int = this ?: 0
@@ -225,6 +354,7 @@ constructor(
 
   private companion object {
     const val DECORATION_FLAG_PREFIX = "FLAG_DECORATION_"
+    const val STRENGTH_BOULDER_SCRIPT = "10002"
     const val DYNAMIC_GFX_VAR_0 = 240
     const val RIVAL_BRENDAN_NORMAL = 100
     const val RIVAL_MAY_NORMAL = 105
@@ -238,5 +368,13 @@ constructor(
     const val ROUTE_101_MAP = 16
     const val ROUTE_101_ZIGZAGOON = 3
     const val ROUTE_101_RESCUE_HIDDEN_FLAG = "hoenn/FLAG_HIDE_ROUTE_101_BIRCH_ZIGZAGOON_BATTLE"
+    const val TWINLEAF_1F_BANK = 1
+    const val TWINLEAF_1F_MAP = 158
+    const val TWINLEAF_1F_MOM = 0
+    const val TWINLEAF_HOUSE_STATE_VAR = "sinnoh/VAR_PLAYER_HOUSE_STATE"
+    const val TWINLEAF_HOUSE_STATE_AFTER_BATTLE = 3
+    const val SINNOH_REGION: Byte = 3
+    const val FLAG_HAS_PARTNER = 2408
+    const val MOVEMENT_FOLLOW_PLAYER = 48
   }
 }

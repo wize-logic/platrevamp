@@ -15,7 +15,14 @@
  
              PlayerAvatar_ClearMoveState(fieldSystem->playerAvatar);
              MapObjectMan_PauseAllMovement(fieldSystem->mapObjMan);
-@@ -253,6 +256,13 @@
+@@ -222,4 +225,6 @@
+         if (ov5_021DFDE0(fieldSystem, fieldSystem->playerAvatar, direction, playerEvent) == TRUE) {
++            extern void platrevamp_maybe_strength_push(void *playerAvatar, int dir, int playerEvent);
++            platrevamp_maybe_strength_push(fieldSystem->playerAvatar, (int)direction, playerEvent);
+             return TRUE;
+         }
+     }
+@@ -253,6 +258,13 @@
      }
  
      if (input->interact) {
@@ -29,7 +36,7 @@
          int validInteraction;
          MapObject *object;
  
-@@ -555,6 +565,12 @@
+@@ -555,6 +567,12 @@
          }
      }
  
@@ -42,7 +49,7 @@
      return MapHeader_HasWildEncounters(fieldSystem->location->mapHeaderID) && WildEncounters_TryWildEncounter(fieldSystem) == TRUE;
  }
  
-@@ -1016,6 +1032,12 @@
+@@ -1016,6 +1034,12 @@
      Location *entrance = FieldOverworldState_GetEntranceLocation(SaveData_GetFieldOverworldState(fieldSystem->saveData));
      Location_Set(entrance, fieldSystem->location->mapHeaderID, eventIndex, playerX, playerZ, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
  

@@ -7,6 +7,8 @@ import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.story.generated.hoenn.HoennFlags
 import de.fiereu.platrevamp.story.generated.hoenn.HoennVars
 import de.fiereu.platrevamp.story.generated.kanto.KantoFlags
+import de.fiereu.platrevamp.story.generated.sinnoh.SinnohFlags
+import de.fiereu.platrevamp.story.generated.sinnoh.SinnohVars
 
 /**
  * Where a fresh character starts and the story state its source game would already have set. Every
@@ -54,8 +56,12 @@ internal object NewGameStarts {
    *
    * Party and bag stay empty. Platinum's INIT_NEW_GAME (`scripts_init_new_game.s`) sets hide flags
    * and no starter — the starter is later, on Route 201 — and CreateCharacter carries none. No
-   * Sinnoh script exists to hand one over, so a new character stays empty-handed on purpose:
-   * grass will not roll and a battle will not open until something puts a monster in the party.
+   * Sinnoh script exists to hand one over, so a new character stays empty-handed on purpose: grass
+   * will not roll and a battle will not open until something puts a monster in the party.
+   *
+   * What it does set is 112 flags and three vars, and 108 of the flags are the `FLAG_HIDE_*` that
+   * keep the story's cast off the maps until their scene is due — the rival in the player's own
+   * bedroom among them. Nothing here depends on the player's gender.
    */
   private fun sinnoh(): NewGameStart =
       NewGameStart(
@@ -70,6 +76,13 @@ internal object NewGameStarts {
                   mapId = (411 and 0xFF).toByte(),
                   x = 116,
                   y = 886,
+              ),
+          storyFlags = SinnohFlags.initiallySet,
+          storyVars =
+              mapOf(
+                  SinnohVars.VAR_TWINLEAF_TOWN_GUITARIST_TRIGGER_STATE to 1,
+                  SinnohVars.VAR_OREBURGH_GATE_1F_HIKER_STATE to 1,
+                  SinnohVars.VAR_CONSECUTIVE_BONUS_ROUND_WINS to 9,
               ),
       )
 

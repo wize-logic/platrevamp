@@ -4,6 +4,7 @@ import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.DialogService
+import de.fiereu.platrevamp.server.game.services.FieldMoveService
 import de.fiereu.platrevamp.server.game.services.MapEntryScripts
 import de.fiereu.platrevamp.server.game.services.ScriptMovementService
 import de.fiereu.platrevamp.server.game.services.ScriptWarpService
@@ -46,6 +47,7 @@ constructor(
     private val mapManager: MapManager,
     private val entryScripts: MapEntryScripts,
     private val shopService: ShopService,
+    private val fieldMoveService: FieldMoveService,
 ) {
   fun run(session: SessionContext, state: PlayerState, script: Script, entityId: Long) =
       runAll(session, state, listOf(script), entityId)
@@ -97,6 +99,7 @@ constructor(
             mapManager,
             entryScripts,
             shopService,
+            fieldMoveService,
         )
     scope.launch {
       var finished = false
@@ -110,7 +113,9 @@ constructor(
         cancelled = true
         throw e
       } catch (e: NotImplementedError) {
-        log.info { "Script not ported yet for entity $entityId" }
+        // The message is the stub's own `TODO("port <label>")`, which is how far the story got
+        // and the only place that name reaches a log.
+        log.info { "NOT PORTED: ${e.message} (entity $entityId)" }
         // A stub wrote nothing, so there is nothing to undo.
         finished = true
       } catch (e: Exception) {

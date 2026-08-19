@@ -4,14 +4,17 @@ import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.TileBehavior
+import de.fiereu.platrevamp.common.utils.isNdsRegion
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.EntityFaceTurnPacket
+import de.fiereu.platrevamp.net.game.packets.EntityMovePacket
 import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
 import de.fiereu.platrevamp.net.game.packets.GbaEntityMovePacket
 import de.fiereu.platrevamp.net.game.packets.MapData
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
@@ -58,6 +61,8 @@ constructor(
     private val characterStore: CharacterStore,
     private val encounterService: EncounterService,
     private val mapScriptService: MapScriptService,
+    private val trainerSightService: TrainerSightService,
+    private val fieldMoveService: FieldMoveService,
 ) {
 
   /** One step. The client sends the tile it left and the direction, the server derives the rest. */
@@ -124,7 +129,7 @@ constructor(
     // Stairs and arrow warps fire from the tile the player stands on.
     val standingBehavior = currentMap.tileAt(fromX, fromY)?.behavior
     if (standingBehavior?.warpsWhenWalking == msg.direction) {
-      val onTileWarp = currentMap.warps.find { it.x == fromX && it.y == fromY }
+      val onTileWarp = MapEventLayout.warpAt(currentMap, stored.storyFlags, fromX, fromY)
       if (onTileWarp != null) {
         warpService.executeWarp(ctx, charId, onTileWarp)
         return
@@ -166,14 +171,20 @@ constructor(
           TileBehavior.DOOR -> msg.direction == Direction.UP
           else -> targetBehavior?.warpsOnStep == true
         }
-    val warp = if (!stepsIntoWarp) null else currentMap.warps.find { w -> w.x == toX && w.y == toY }
+    val warp =
+        if (!stepsIntoWarp) null else MapEventLayout.warpAt(currentMap, stored.storyFlags, toX, toY)
     if (warp != null) {
       log.info { "WARP at ($toX, $toY) facing ${msg.direction}" }
       warpService.executeWarp(ctx, charId, warp)
       return
     }
 
-    if (!isWalkable(currentMap, toX, toY)) {
+    if (fieldMoveService.tryPushBoulder(ctx, state, currentMap, toX, toY, msg.direction)) {
+      sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
+      return
+    }
+
+    if (!isWalkable(currentMap, toX, toY, state, msg.direction)) {
       log.debug { "WALL: char=$charId blocked at ($toX, $toY)" }
       sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
       return
@@ -183,16 +194,68 @@ constructor(
     state.x = toX.toShort()
     state.y = toY.toShort()
 
+    // Riding ashore ends the ride, the way the avatar dismounts on the sand in the decomp. There
+    // is no script and no question here: the tile the step landed on is the whole answer.
+    if (state.isSurfing && currentMap.tileAt(toX, toY)?.behavior?.isWater != true) {
+      fieldMoveService.setSurfing(ctx, state, false)
+    }
+
+    // A Sinnoh overworld map is a stretch of a shared matrix rather than a rectangle with edges,
+    // so a step can leave one map for the next without ever leaving the plane.
+    val map = changedZone(ctx, charId, currentMap, toX, toY) ?: currentMap
+
     // The client already walked itself there, so only the observers need telling.
     presenceService.broadcastToObservers(
         ctx,
-        gbaMovePacket(charId, currentMap, toX, toY, msg.direction),
+        movePacket(charId, map, toX, toY, msg.direction),
     )
 
-    // Story coordinate events take precedence over random encounters on the same step.
-    if (!mapScriptService.onStep(ctx, state, currentMap, toX, toY)) {
-      encounterService.onStep(ctx, charId, currentMap, toX, toY)
+    // A trainer noticing the player comes first, then a story coordinate event, then a random
+    // encounter — the order `Field_CheckStandardInput` runs them in.
+    if (trainerSightService.onStep(ctx, state, map, toX, toY)) return
+    if (!mapScriptService.onStep(ctx, state, map, toX, toY)) {
+      encounterService.onStep(ctx, charId, map, toX, toY)
     }
+  }
+
+  /**
+   * The matrix's own header grid, which is the only thing that says which map a tile belongs to on
+   * a region built this way: `FieldMap_ChangeZone` reads exactly this and swaps the map header
+   * under the player without moving them. Until it was read here every Sinnoh overworld map except
+   * the one a character logs in on was unreachable — Twinleaf Town's coordinate triggers kept
+   * firing while the player stood on Route 201, and Route 201's own never did.
+   *
+   * Returns the map the player is now on, or null when the step stayed on the one they were on.
+   */
+  private fun changedZone(
+      ctx: SessionContext,
+      charId: Long,
+      from: MapDef,
+      x: Int,
+      y: Int,
+  ): MapDef? {
+    val header = from.terrain?.headerAt(x, y) ?: return null
+    val current = ((from.bankId.toInt() and 0xFF) shl 8) or (from.mapId.toInt() and 0xFF)
+    if (header == current) return null
+    val bank = (header shr 8).toByte()
+    val mapId = (header and 0xFF).toByte()
+    // A cell the matrix leaves to MAP_HEADER_EVERYWHERE has no map of its own; those cells carry
+    // no land data either, so nothing can stand on one.
+    val target = mapManager.getMap(from.regionId, bank, mapId) ?: return null
+
+    val state = ctx.attributes[PLAYER_STATE]
+    if (state != null) {
+      state.bankId = bank.toInt()
+      state.mapId = mapId.toInt()
+    }
+    characterStore.updatePosition(charId, x.toShort(), y.toShort(), bank, mapId)
+    characterStore.flushCharacterAsync(charId)
+    presenceService.refresh(ctx)
+    npcService.spawnNpcsForMap(ctx, bank.toInt(), mapId.toInt(), from.regionId.toInt())
+    if (state != null) mapScriptService.onMapEnter(ctx, state, target)
+
+    log.info { "Player $charId changed zone to bank=$bank map=$mapId" }
+    return target
   }
 
   /** Snap the client back to the position the server considers authoritative. */
@@ -204,25 +267,38 @@ constructor(
       y: Int,
       direction: Direction,
   ) {
-    ctx.send(gbaMovePacket(charId, map, x, y, direction))
+    ctx.send(movePacket(charId, map, x, y, direction))
   }
 
-  private fun gbaMovePacket(
+  /**
+   * One entity's step, in the packet its map's grid fits.
+   *
+   * A GBA map is at most 127 tiles a side, so 0xEA packs its tile into two U8s. An NDS map is a
+   * matrix and its tiles are global: Twinleaf Town's are around (116, 886). Encoding one of those
+   * as U8 throws inside the codec, and the write is lost with it -- so every step taken outdoors in
+   * Sinnoh reached the database and no observer at all, while spawns (S16) and face turns (no
+   * coordinate) arrived normally. 0xE4 is the same step with S16 tiles, and the client has always
+   * read it.
+   */
+  private fun movePacket(
       charId: Long,
       map: MapDef,
       x: Int,
       y: Int,
       direction: Direction,
-  ): GbaEntityMovePacket =
-      GbaEntityMovePacket(
-          entityId = charId,
-          bankId = map.bankId.toInt() and 0xff,
-          mapId = map.mapId.toInt() and 0xff,
-          x = x,
-          y = y,
-          movementMode = 2,
-          direction = direction,
-      )
+  ): Any =
+      if (isNdsRegion(map.regionId.toInt() and 0xff))
+          EntityMovePacket(entityId = charId, x = x, y = y, direction = direction)
+      else
+          GbaEntityMovePacket(
+              entityId = charId,
+              bankId = map.bankId.toInt() and 0xff,
+              mapId = map.mapId.toInt() and 0xff,
+              x = x,
+              y = y,
+              movementMode = 2,
+              direction = direction,
+          )
 
   /** Turning in place. Only observers need it, the client has already turned itself. */
   fun onFaceDirection(event: PacketEvent<FaceDirectionPacket>) {
@@ -259,10 +335,38 @@ constructor(
     )
   }
 
-  private fun isWalkable(map: MapDef, x: Int, y: Int): Boolean {
+  /**
+   * Whether a step lands somewhere the player can be, which is the collision bit, what the tile
+   * is, and — since Strength — whether a boulder is standing on it.
+   *
+   * **Water carries no collision.** Sinnoh's surfable tiles all have the impassable bit clear,
+   * because on the cartridge it is the avatar's own state that keeps a walking player off them,
+   * and that state is the client's. So until this asked, every one of them was walkable on foot
+   * here: a player could stroll out to the middle of a lake and stand there.
+   *
+   * **A boulder is an object, not a tile.** Victory Road's 26 rocks sit on walkable floor, so
+   * reading the tile alone let a player walk through every one of them. The engine blocks them
+   * locally; this is the server's half of the same wall.
+   */
+  private fun isWalkable(
+      map: MapDef,
+      x: Int,
+      y: Int,
+      state: PlayerState,
+      into: Direction
+  ): Boolean {
     if (x !in 0 until map.width || y !in 0 until map.height) return false
+    if (fieldMoveService.boulderAt(state, map, x, y) != null) return false
     val tile = map.tileAt(x, y) ?: return true
-    return !tile.blocksMovement()
+    if (tile.blocksMovement()) return false
+    return when (tile.behavior) {
+      // Only something riding on the water gets onto the water.
+      TileBehavior.SURFABLE_WATER -> state.isSurfing
+      // A waterfall is ridden down by walking into it from above and climbed only by the move,
+      // which is `FieldMoveService.useWaterfall` and an A press.
+      TileBehavior.WATERFALL -> state.isSurfing && into == Direction.DOWN
+      else -> true
+    }
   }
 
   private fun edgeTransition(

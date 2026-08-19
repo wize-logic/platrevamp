@@ -92,6 +92,13 @@ static int usage(const char *argv0)
         "                    join and report the server-owned progression store (the\n"
         "                    world-flag table, set story flags and story variables)\n"
         "                    the client reads but never writes\n"
+        "  playthrough --host H --port P --gameport G --user U --pass W \\\n"
+        "              [--character NAME]\n"
+        "                    walk the Sinnoh mainline gates against a live game:\n"
+        "                    rival, starter, first wild, each gym, each HM wall,\n"
+        "                    the five rooms, the Hall of Fame. Prints each gate and\n"
+        "                    the furthest one reached. Needs a developer character\n"
+        "                    (the seeded Sinnoh one) so /story can jump\n"
         "  shop  --host H --port P --gameport G --user U --pass W \\\n"
         "        [--buy ITEM QTY | --sell ITEM QTY]\n"
         "                    join as a developer, open a mart (/shop), and report\n"
@@ -100,15 +107,22 @@ static int usage(const char *argv0)
         "  dialog --host H --port P --gameport G --user U --pass W\n"
         "                    join as a developer, ask for a dialog box (/dialog),\n"
         "                    reply, and report the lock the server released\n"
-        "  talk   --host H --port P --gameport G --user U --pass W\n"
+        "  talk   --host H --port P --gameport G --user U --pass W \\\n"
+        "         [--here] [--face north|south|west|east]\n"
         "                    join, walk to the Twinleaf bedroom Wii, press A\n"
-        "                    (TileInteract), reply, and report the box\n"
+        "                    (TileInteract), reply, and report the box.\n"
+        "                    --here presses A on the tile the join placed the\n"
+        "                    player on, turning to --face first, and expects a\n"
+        "                    person to answer rather than a sign\n"
         "  yesno --host H --port P --gameport G --user U --pass W\n"
         "                    join as a developer, ask for a yes/no prompt\n"
         "                    (/yesno), reply yes, and report the lock released\n"
         "  menu  --host H --port P --gameport G --user U --pass W\n"
         "                    join as a developer, ask for a species menu\n"
         "                    (/menu), pick the first row, and report the lock\n"
+        "  list  --host H --port P --gameport G --user U --pass W\n"
+        "                    join as a developer, ask for a text list\n"
+        "                    (/list), pick the first row, and report the lock\n"
         "  move  --host H --port P --gameport G --user U --pass W\n"
         "                    join as a developer, ask for a scripted facing\n"
         "                    sequence (/move), and report the bytes that arrived\n"
@@ -1098,6 +1112,18 @@ static void pair_drain(pair_side *s)
             printf("%s: server corrected us to (%d, %d) facing %d\n",
                    s->tag, ev.entity.x, ev.entity.z, ev.entity.dir);
             break;
+        case PLATREVAMP_EV_DIALOG: {
+            const platrevamp_dialog *box = platrevamp_client_dialog(s->c);
+            if (box && box->awaiting) {
+                u8 r = (box->action_type == MMO_DIALOG_ACTION_YESNO
+                        || box->action_type == MMO_DIALOG_ACTION_MENU
+                        || box->action_type == MMO_DIALOG_ACTION_LIST)
+                           ? 1
+                           : 0;
+                platrevamp_client_reply_dialog(s->c, r);
+            }
+            break;
+        }
         }
     }
 }
@@ -1207,6 +1233,12 @@ static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
             }
             break;
         case PH_WALK_A:
+            /* A story box owns the walker (the rival on the first step). */
+            if (platrevamp_client_in_dialog(a.c) || platrevamp_client_in_dialog(b.c)) {
+                if (phase_frames > 0)
+                    phase_frames--;
+                break;
+            }
             /* B observing a step confirms A's move crossed the server. */
             if (b.steps_seen > 0) {
                 pair_step_back(&a, &a_last_dir);
@@ -1219,6 +1251,11 @@ static int drive_pair(const platrevamp_config *ca, const platrevamp_config *cb)
             }
             break;
         case PH_WALK_B:
+            if (platrevamp_client_in_dialog(a.c) || platrevamp_client_in_dialog(b.c)) {
+                if (phase_frames > 0)
+                    phase_frames--;
+                break;
+            }
             if (a.steps_seen > 0) {
                 pair_step_back(&b, &b_last_dir);
                 ph = PH_CHAT; phase_frames = 0; break;
@@ -2452,12 +2489,19 @@ static int cmd_dialog(int argc, char **argv)
 
 /* Join, walk to the bedroom Wii at (5,4), and send TileInteract. The
  * spawn is (4,6); east then north lands on (5,5) facing it. */
-static int drive_talk(const platrevamp_config *cfg)
+/* The A-press, driven two ways.
+ *
+ * Without --here this is the bedroom Wii: a bg event, so the box that proves it
+ * is a SIGN. With --here the caller has already put the player next to a person
+ * and the box that proves it is an NPC one — the press the server had no answer
+ * for until it started resolving who stands on the faced tile. */
+static int drive_talk(const platrevamp_config *cfg, int here, int face)
 {
     platrevamp_client *c = platrevamp_client_new();
     if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
     setvbuf(stdout, NULL, _IOLBF, 0);
 
+    const int want = here ? MMO_DIALOG_ACTION_NPC : MMO_DIALOG_ACTION_SIGN;
     int rc = 1;
     int walked = 0;
     int asked = 0;
@@ -2491,7 +2535,7 @@ static int drive_talk(const platrevamp_config *cfg)
                 box = platrevamp_client_dialog(c);
                 if (box && box->awaiting && !replied) {
                     print_dialog(box);
-                    if (box->action_type == MMO_DIALOG_ACTION_SIGN)
+                    if (box->action_type == want)
                         saw_box = 1;
                     if (platrevamp_client_reply_dialog(c, 0) != 0) {
                         fprintf(stderr, "error: could not reply to the box\n");
@@ -2518,7 +2562,14 @@ static int drive_talk(const platrevamp_config *cfg)
 
         if (!asked && platrevamp_client_status(c) == PLATREVAMP_IN_GAME
             && platrevamp_client_self_tile(c, &x, &z) == 0) {
-            if (!walked) {
+            if (!walked && here) {
+                printf("talk: standing where the join put us, facing %d\n", face);
+                if (platrevamp_client_send_face(c, face) != 0) {
+                    fprintf(stderr, "error: could not turn to face\n");
+                    goto done;
+                }
+                walked = 1;
+            } else if (!walked) {
                 if (x == 5 && z == 5) {
                     walked = 1;
                 } else if (x == 4 && z == 6) {
@@ -2536,7 +2587,7 @@ static int drive_talk(const platrevamp_config *cfg)
                     goto done;
                 }
             }
-            if (walked && !asked && x == 5 && z == 5) {
+            if (walked && !asked && (here || (x == 5 && z == 5))) {
                 printf("talk: pressing A\n");
                 if (platrevamp_client_interact_tile(c) != 0) {
                     fprintf(stderr, "error: could not send TileInteract\n");
@@ -2548,10 +2599,11 @@ static int drive_talk(const platrevamp_config *cfg)
         usleep(2000);
     }
     if (!asked)
-        fprintf(stderr, "error: never reached the Wii before the frame budget "
-                        "ran out\n");
+        fprintf(stderr, "error: never reached the tile to press A on before the "
+                        "frame budget ran out\n");
     else if (!saw_box)
-        fprintf(stderr, "error: the server never sent the Wii box\n");
+        fprintf(stderr, "error: the server never sent %s box\n",
+                here ? "a person's" : "the Wii");
     else
         fprintf(stderr, "error: the lock was never released\n");
 
@@ -2570,8 +2622,26 @@ static int cmd_talk(int argc, char **argv)
     cfg.pass = "admin";
     cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    int here = 0;
+    int face = 0; /* DIR_NORTH */
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--here") == 0) here = 1;
+        else if (strcmp(argv[i], "--face") == 0 && has_next) {
+            const char *d = argv[++i];
+            if (strcmp(d, "north") == 0) face = 0;
+            else if (strcmp(d, "south") == 0) face = 1;
+            else if (strcmp(d, "west") == 0) face = 2;
+            else if (strcmp(d, "east") == 0) face = 3;
+            else {
+                fprintf(stderr, "error: --face takes north, south, west or "
+                                "east, not '%s'\n", d);
+                return 2;
+            }
+        }
+    }
     parse_opts(argc, argv, &cfg);
-    return drive_talk(&cfg);
+    return drive_talk(&cfg, here, face);
 }
 
 static int cmd_yesno(int argc, char **argv)
@@ -2582,6 +2652,11 @@ static int cmd_yesno(int argc, char **argv)
 static int cmd_menu(int argc, char **argv)
 {
     return cmd_prompt(argc, argv, "menu", MMO_DIALOG_ACTION_MENU, 1);
+}
+
+static int cmd_list(int argc, char **argv)
+{
+    return cmd_prompt(argc, argv, "list", MMO_DIALOG_ACTION_LIST, 0);
 }
 
 /* Join as a developer and ask the server for one objective. */
@@ -4813,6 +4888,688 @@ static int drive_script(const platrevamp_config *cfg, const platrevamp_script *s
     return rc;
 }
 
+/* --- playthrough: the mainline gates, without a person ---------------------
+ *
+ * 0.24's pair is create/join/walk/sight/chat. This is the same idea over the
+ * story: each named gate is asserted against a live scratch game, the furthest
+ * one reached is the front, and the check SKIPs in the shell when that game is
+ * not listening. /story jumps a developer character to the tile; the gate is
+ * what happens after the jump, not the jump itself. */
+
+#define PLAY_VAR_RIVAL           0x40A5
+#define PLAY_FLAG_GAME_COMPLETED 2404
+#define PLAY_GATE_FRAMES         20000
+#define PLAY_JOIN_SETTLE         80
+
+static const char *const PLAY_GATES[] = {
+    "rival",
+    "starter",
+    "wild",
+    "badge-coal",
+    "badge-forest",
+    "badge-cobble",
+    "badge-fen",
+    "badge-relic",
+    "badge-mine",
+    "badge-icicle",
+    "badge-beacon",
+    "hm-surf",
+    "hm-strength",
+    "hm-waterfall",
+    "hm-rock-climb",
+    "league-aaron",
+    "league-bertha",
+    "league-flint",
+    "league-lucian",
+    "league-cynthia",
+    "hall-of-fame",
+};
+#define PLAY_GATE_N ((int)(sizeof PLAY_GATES / sizeof PLAY_GATES[0]))
+
+typedef struct {
+    platrevamp_client *c;
+    int px, pz;
+    int have_tile;
+    int terminal;
+    char msg[160];
+    int saw_dialog;
+    int saw_encounter;
+    int saw_warp;
+    int jumped;
+    int party_n;
+    int surfing;
+    int game_done;
+    s16 rival_var;
+    int have_rival_var;
+    char last_chat[160];
+    int auto_reply; /* 1 = close every box; 0 = see it and leave it */
+    int dialog_bank;
+    int dialog_entry;
+} play_run;
+
+static void play_reset_seen(play_run *st)
+{
+    st->saw_dialog = 0;
+    st->saw_encounter = 0;
+    st->saw_warp = 0;
+    st->jumped = 0;
+    st->last_chat[0] = 0;
+}
+
+static u8 play_reply_for(const platrevamp_dialog *box)
+{
+    if (!box)
+        return 0;
+    if (box->action_type == MMO_DIALOG_ACTION_YESNO)
+        return 1;
+    if (box->action_type == MMO_DIALOG_ACTION_MENU
+        || box->action_type == MMO_DIALOG_ACTION_LIST)
+        return 1;
+    return 0;
+}
+
+static void play_drain(play_run *st)
+{
+    platrevamp_event ev;
+    const platrevamp_dialog *box;
+    const platrevamp_party *party;
+    const platrevamp_story_store *story;
+    s16 v;
+
+    while (platrevamp_client_poll_event(st->c, &ev)) {
+        switch (ev.kind) {
+        case PLATREVAMP_EV_STATUS:
+            printf("   -> %s\n", platrevamp_status_name(ev.status));
+            break;
+        case PLATREVAMP_EV_JOINED:
+            if (platrevamp_client_self_tile(st->c, &st->px, &st->pz) == 0)
+                st->have_tile = 1;
+            party = platrevamp_client_party(st->c);
+            st->party_n = (party && party->valid) ? party->count : 0;
+            printf("   joined at (%d, %d) party %d\n", st->px, st->pz, st->party_n);
+            break;
+        case PLATREVAMP_EV_CHAT:
+            snprintf(st->last_chat, sizeof st->last_chat, "%s", ev.chat.text);
+            printf("   ");
+            print_chat_line(NULL, &ev);
+            if (strstr(ev.chat.text, "Jumped to")
+                || strstr(ev.chat.text, "Reset to"))
+                st->jumped = 1;
+            break;
+        case PLATREVAMP_EV_DIALOG:
+            box = platrevamp_client_dialog(st->c);
+            if (box && box->awaiting) {
+                st->saw_dialog = 1;
+                st->dialog_bank = box->bank;
+                st->dialog_entry = box->entry;
+                print_dialog(box);
+                if (st->auto_reply) {
+                    if (platrevamp_client_reply_dialog(st->c,
+                                                    play_reply_for(box)) != 0)
+                        printf("   warning: could not reply to the box\n");
+                    else
+                        printf("   dialog: replied %u\n",
+                               (unsigned)play_reply_for(box));
+                }
+            }
+            break;
+        case PLATREVAMP_EV_WARP:
+            st->px = ev.warp.x;
+            st->pz = ev.warp.z;
+            st->have_tile = 1;
+            st->saw_warp = 1;
+            printf("   warp -> region %d bank %d map %d at (%d, %d)\n",
+                   ev.warp.region, ev.warp.bank, ev.warp.map,
+                   ev.warp.x, ev.warp.z);
+            break;
+        case PLATREVAMP_EV_ENCOUNTER:
+            st->saw_encounter = 1;
+            printf("   encounter: %s battle\n",
+                   ev.encounter.wild ? "wild" : "trainer");
+            platrevamp_client_battle_run(st->c);
+            break;
+        case PLATREVAMP_EV_BATTLE_END:
+            printf("   battle over\n");
+            break;
+        case PLATREVAMP_EV_STORY_FLAG:
+            printf("   story flag 0x%04x %s\n", ev.story.flag_id,
+                   ev.story.enabled ? "set" : "cleared");
+            if (ev.story.flag_id == PLAY_FLAG_GAME_COMPLETED && ev.story.enabled)
+                st->game_done = 1;
+            break;
+        case PLATREVAMP_EV_PARTY:
+            st->party_n = ev.party.count;
+            printf("   party now %d of %d\n", ev.party.count, ev.party.total);
+            break;
+        case PLATREVAMP_EV_SELF_CORRECT:
+            st->px = ev.entity.x;
+            st->pz = ev.entity.z;
+            st->have_tile = 1;
+            break;
+        case PLATREVAMP_EV_FAILED:
+            st->terminal = 1;
+            snprintf(st->msg, sizeof st->msg, "%s", ev.message);
+            printf("   failed: %s\n", ev.message);
+            break;
+        case PLATREVAMP_EV_DISCONNECTED:
+            st->terminal = 1;
+            snprintf(st->msg, sizeof st->msg, "%s", ev.message);
+            printf("   disconnected: %s\n", ev.message);
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (platrevamp_client_self_tile(st->c, &st->px, &st->pz) == 0)
+        st->have_tile = 1;
+    party = platrevamp_client_party(st->c);
+    if (party && party->valid)
+        st->party_n = party->count;
+    st->surfing = (platrevamp_client_transportation(st->c) & MMO_TRANSPORT_SURFING) != 0;
+    story = platrevamp_client_story_store(st->c);
+    if (story) {
+        if (platrevamp_story_var_get(story, PLAY_VAR_RIVAL, &v)) {
+            st->rival_var = v;
+            st->have_rival_var = 1;
+        }
+        st->game_done = platrevamp_story_flag_is_set(story, PLAY_FLAG_GAME_COMPLETED);
+    }
+}
+
+static int play_pump(play_run *st, int frames)
+{
+    int f;
+
+    for (f = 0; f < frames; f++) {
+        platrevamp_client_pump(st->c);
+        play_drain(st);
+        if (st->terminal)
+            return -1;
+        usleep(2000);
+    }
+    return 0;
+}
+
+static int play_until(play_run *st, int frames, int (*ok)(const play_run *))
+{
+    int f;
+
+    for (f = 0; f < frames; f++) {
+        platrevamp_client_pump(st->c);
+        play_drain(st);
+        if (st->terminal)
+            return -1;
+        if (ok(st))
+            return 0;
+        usleep(2000);
+    }
+    return 1;
+}
+
+static int play_in_game(const play_run *st)
+{
+    return platrevamp_client_status(st->c) == PLATREVAMP_IN_GAME && st->have_tile;
+}
+
+static int play_has_jump(const play_run *st)
+{
+    return st->jumped || st->saw_warp;
+}
+
+static int play_has_dialog(const play_run *st)
+{
+    return st->saw_dialog;
+}
+
+static int play_has_party(const play_run *st)
+{
+    return st->party_n > 0;
+}
+
+static int play_has_encounter(const play_run *st)
+{
+    return st->saw_encounter;
+}
+
+static int play_has_surf(const play_run *st)
+{
+    return st->surfing;
+}
+
+static int play_has_rival(const play_run *st)
+{
+    return st->have_rival_var && st->rival_var == 1;
+}
+
+static int play_has_hof(const play_run *st)
+{
+    return st->game_done || (st->saw_dialog && st->dialog_bank == 191);
+}
+
+/* Close every box the parked script still owes, or /story will refuse.
+ * A scene walks between boxes, so "not in dialog" is not finished — wait
+ * until a stretch of frames produces neither a box nor a lock. */
+static int play_quiesce(play_run *st, int quiet_frames)
+{
+    int quiet = 0;
+    int f;
+
+    st->auto_reply = 1;
+    for (f = 0; f < PLAY_GATE_FRAMES && quiet < quiet_frames; f++) {
+        int before = st->saw_dialog;
+        if (play_pump(st, 1) != 0)
+            return -1;
+        if (platrevamp_client_in_dialog(st->c) || st->saw_dialog != before)
+            quiet = 0;
+        else
+            quiet++;
+    }
+    if (quiet < quiet_frames) {
+        snprintf(st->msg, sizeof st->msg, "scene did not go quiet");
+        return -1;
+    }
+    return 0;
+}
+
+static int play_finish_talk(play_run *st)
+{
+    return play_quiesce(st, 2000);
+}
+
+static int play_begin(play_run *st, const platrevamp_config *cfg)
+{
+    memset(st, 0, sizeof *st);
+    st->auto_reply = 1;
+    st->c = platrevamp_client_new();
+    if (!st->c) {
+        fprintf(stderr, "error: out of memory\n");
+        return -1;
+    }
+    platrevamp_client_start(st->c, cfg);
+    if (play_until(st, PLAY_GATE_FRAMES, play_in_game) != 0) {
+        snprintf(st->msg, sizeof st->msg, "%s",
+                 st->terminal ? st->msg : "never reached the world");
+        return -1;
+    }
+    play_pump(st, PLAY_JOIN_SETTLE);
+    return 0;
+}
+
+static void play_end(play_run *st)
+{
+    if (st->c) {
+        platrevamp_client_disconnect(st->c);
+        platrevamp_client_free(st->c);
+        st->c = NULL;
+    }
+}
+
+static int play_story(play_run *st, const char *name)
+{
+    char line[80];
+
+    if (play_finish_talk(st) != 0)
+        return -1;
+    play_reset_seen(st);
+    snprintf(line, sizeof line, "/story %s", name);
+    printf("   sending %s\n", line);
+    if (platrevamp_client_send_chat(st->c, line) != 0) {
+        snprintf(st->msg, sizeof st->msg, "could not send %s", line);
+        return -1;
+    }
+    if (play_until(st, PLAY_GATE_FRAMES, play_has_jump) != 0) {
+        if (strstr(st->last_chat, "Finish what you are talking")) {
+            if (play_finish_talk(st) != 0)
+                return -1;
+            play_reset_seen(st);
+            printf("   retrying %s\n", line);
+            if (platrevamp_client_send_chat(st->c, line) != 0) {
+                snprintf(st->msg, sizeof st->msg, "could not send %s", line);
+                return -1;
+            }
+            if (play_until(st, PLAY_GATE_FRAMES, play_has_jump) == 0) {
+                play_pump(st, PLAY_JOIN_SETTLE);
+                return 0;
+            }
+        }
+        if (st->last_chat[0])
+            snprintf(st->msg, sizeof st->msg, "%s", st->last_chat);
+        else
+            snprintf(st->msg, sizeof st->msg, "%s did not land", line);
+        return -1;
+    }
+    play_pump(st, PLAY_JOIN_SETTLE);
+    return 0;
+}
+
+static int play_step(play_run *st, int dir)
+{
+    if (!st->have_tile) {
+        snprintf(st->msg, sizeof st->msg, "no tile to step from");
+        return -1;
+    }
+    if (platrevamp_client_send_move(st->c, st->px, st->pz, dir, 0) != 0) {
+        snprintf(st->msg, sizeof st->msg, "could not step");
+        return -1;
+    }
+    play_pump(st, 40);
+    return 0;
+}
+
+static int play_face_a(play_run *st, int dir)
+{
+    if (platrevamp_client_send_face(st->c, dir) != 0) {
+        snprintf(st->msg, sizeof st->msg, "could not turn");
+        return -1;
+    }
+    play_pump(st, 20);
+    play_reset_seen(st);
+    if (platrevamp_client_interact_tile(st->c) != 0) {
+        snprintf(st->msg, sizeof st->msg, "could not press A");
+        return -1;
+    }
+    return 0;
+}
+
+static int play_report(const char *gate, int ok, const char *why)
+{
+    if (ok) {
+        printf("  ok   %s\n", gate);
+        return 0;
+    }
+    printf("  FAIL %s (%s)\n", gate, why && why[0] ? why : "not reached");
+    return 1;
+}
+
+static int play_talk_gate(play_run *st, const platrevamp_config *cfg,
+                          const char *story, const char *gate)
+{
+    int rc;
+
+    if (play_begin(st, cfg) != 0)
+        return play_report(gate, 0, st->msg);
+    if (play_story(st, story) != 0) {
+        rc = play_report(gate, 0, st->msg);
+        play_end(st);
+        return rc;
+    }
+    st->auto_reply = 0;
+    if (play_face_a(st, 0) != 0) {
+        rc = play_report(gate, 0, st->msg);
+        play_end(st);
+        return rc;
+    }
+    play_until(st, 4000, play_has_dialog);
+    rc = play_report(gate, st->saw_dialog, "no dialog");
+    play_end(st);
+    return rc;
+}
+
+static int drive_playthrough(const platrevamp_config *cfg)
+{
+    play_run st;
+    const char *front = "(none)";
+    int fail = 0;
+    int i, x0, z0, stayed;
+    static const char *const talk_story[] = {
+        "gym-roark", "gym-gardenia", "gym-maylene", "gym-wake",
+        "gym-fantina", "gym-byron", "gym-candice", "gym-volkner",
+        "league-aaron", "league-bertha", "league-flint",
+        "league-lucian", "league-cynthia",
+    };
+    static const char *const talk_gate[] = {
+        "badge-coal", "badge-forest", "badge-cobble", "badge-fen",
+        "badge-relic", "badge-mine", "badge-icicle", "badge-beacon",
+        "league-aaron", "league-bertha", "league-flint",
+        "league-lucian", "league-cynthia",
+    };
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    printf("the playthrough still works without a person:\n");
+
+    /* rival: jump onto the bed so a spent trigger is armed again, then step. */
+    if (play_begin(&st, cfg) != 0) {
+        fail |= play_report("rival", 0, st.msg);
+        goto done;
+    }
+    if (play_story(&st, "twinleaf-rival") != 0 && play_story(&st, "reset") != 0) {
+        fail |= play_report("rival", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    play_reset_seen(&st);
+    if (play_step(&st, 1) != 0) {
+        fail |= play_report("rival", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    play_until(&st, PLAY_GATE_FRAMES, play_has_dialog);
+    if (play_report("rival", st.saw_dialog, "no dialog") != 0)
+        fail = 1;
+    else
+        front = "rival";
+    play_finish_talk(&st);
+    play_end(&st);
+    if (fail)
+        goto done;
+
+    /* starter: jump south of the four-tile trigger and walk onto it. */
+    if (play_begin(&st, cfg) != 0) {
+        fail |= play_report("starter", 0, st.msg);
+        goto done;
+    }
+    if (play_story(&st, "route-201-briefcase") != 0) {
+        fail |= play_report("starter", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    printf("   briefcase: standing at (%d, %d), pressing A north\n", st.px, st.pz);
+    play_reset_seen(&st);
+    st.auto_reply = 1;
+    if (play_face_a(&st, 0) != 0) {
+        fail |= play_report("starter", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    play_until(&st, PLAY_GATE_FRAMES, play_has_party);
+    if (play_report("starter", st.party_n > 0, "party stayed empty") != 0)
+        fail = 1;
+    else
+        front = "starter";
+    play_end(&st);
+    if (fail)
+        goto done;
+
+    /* wild: a party on Route 201 grass. */
+    if (play_begin(&st, cfg) != 0) {
+        fail |= play_report("wild", 0, st.msg);
+        goto done;
+    }
+    if (play_story(&st, "route-201-grass") != 0) {
+        fail |= play_report("wild", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    play_reset_seen(&st);
+    printf("   wild: standing at (%d, %d)\n", st.px, st.pz);
+    {
+        static const int cycle[4] = { 0, 3, 1, 2 };
+        for (i = 0; i < 200 && !st.saw_encounter && !st.terminal; i++) {
+            if (play_step(&st, cycle[i & 3]) != 0)
+                break;
+            if ((i % 25) == 24)
+                printf("   wild: at (%d, %d) after %d steps\n", st.px, st.pz, i + 1);
+        }
+    }
+    if (play_report("wild", st.saw_encounter, "grass did not roll") != 0)
+        fail = 1;
+    else
+        front = "wild";
+    play_end(&st);
+    if (fail)
+        goto done;
+
+    for (i = 0; i < (int)(sizeof talk_gate / sizeof talk_gate[0]); i++) {
+        if (play_talk_gate(&st, cfg, talk_story[i], talk_gate[i]) != 0) {
+            fail = 1;
+            goto done;
+        }
+        front = talk_gate[i];
+    }
+
+    /* Surf: A at the lake with the Fen Badge. */
+    if (play_begin(&st, cfg) != 0) {
+        fail |= play_report("hm-surf", 0, st.msg);
+        goto done;
+    }
+    if (play_story(&st, "hm-surf") != 0) {
+        fail |= play_report("hm-surf", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    if (play_face_a(&st, 1) != 0) {
+        fail |= play_report("hm-surf", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    play_until(&st, 4000, play_has_surf);
+    if (play_report("hm-surf", st.surfing, "never mounted") != 0)
+        fail = 1;
+    else
+        front = "hm-surf";
+    play_end(&st);
+    if (fail)
+        goto done;
+
+    /* Strength: the boulder is a wall until the move is on. */
+    if (play_begin(&st, cfg) != 0) {
+        fail |= play_report("hm-strength", 0, st.msg);
+        goto done;
+    }
+    if (play_story(&st, "hm-strength") != 0) {
+        fail |= play_report("hm-strength", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    x0 = st.px;
+    z0 = st.pz;
+    if (play_step(&st, 3) != 0) {
+        fail |= play_report("hm-strength", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    stayed = (st.px == x0 && st.pz == z0);
+    if (!stayed) {
+        fail |= play_report("hm-strength", 0, "walked through the boulder");
+        play_end(&st);
+        goto done;
+    }
+    if (play_face_a(&st, 3) != 0) {
+        fail |= play_report("hm-strength", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    play_until(&st, 4000, play_has_dialog);
+    if (play_report("hm-strength", stayed && st.saw_dialog,
+                    "boulder did not answer") != 0)
+        fail = 1;
+    else
+        front = "hm-strength";
+    play_end(&st);
+    if (fail)
+        goto done;
+
+    /* Waterfall and rock climb: the wall answers. */
+    if (play_begin(&st, cfg) != 0) {
+        fail |= play_report("hm-waterfall", 0, st.msg);
+        goto done;
+    }
+    if (play_story(&st, "hm-waterfall") != 0) {
+        fail |= play_report("hm-waterfall", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    if (play_face_a(&st, 0) != 0) {
+        fail |= play_report("hm-waterfall", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    play_until(&st, 4000, play_has_dialog);
+    if (play_report("hm-waterfall", st.saw_dialog, "falls did not answer") != 0)
+        fail = 1;
+    else
+        front = "hm-waterfall";
+    play_end(&st);
+    if (fail)
+        goto done;
+
+    if (play_begin(&st, cfg) != 0) {
+        fail |= play_report("hm-rock-climb", 0, st.msg);
+        goto done;
+    }
+    if (play_story(&st, "hm-rock-climb") != 0) {
+        fail |= play_report("hm-rock-climb", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    if (play_face_a(&st, 1) != 0) {
+        fail |= play_report("hm-rock-climb", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    play_until(&st, 4000, play_has_dialog);
+    if (play_report("hm-rock-climb", st.saw_dialog, "rock face did not answer") != 0)
+        fail = 1;
+    else
+        front = "hm-rock-climb";
+    play_end(&st);
+    if (fail)
+        goto done;
+
+    if (play_begin(&st, cfg) != 0) {
+        fail |= play_report("hall-of-fame", 0, st.msg);
+        goto done;
+    }
+    if (play_story(&st, "hall-of-fame") != 0) {
+        fail |= play_report("hall-of-fame", 0, st.msg);
+        play_end(&st);
+        goto done;
+    }
+    play_until(&st, PLAY_GATE_FRAMES, play_has_hof);
+    if (play_report("hall-of-fame", play_has_hof(&st),
+                    "Hall of Fame scene did not run") != 0)
+        fail = 1;
+    else
+        front = "hall-of-fame";
+    play_end(&st);
+
+done:
+    printf("front: %s\n", front);
+    if (!fail) {
+        printf("playthrough: all %d gates passed\n", PLAY_GATE_N);
+        return 0;
+    }
+    printf("playthrough: FAILED\n");
+    return 1;
+}
+
+static int cmd_playthrough(int argc, char **argv)
+{
+    platrevamp_config cfg;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.host = "127.0.0.1";
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.login_port = 2106;
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    cfg.select_name = "Sinnoh";
+    cfg.select_how = PLATREVAMP_SELECT_NAME;
+    parse_opts(argc, argv, &cfg);
+    return drive_playthrough(&cfg);
+}
+
 static int cmd_script(int argc, char **argv)
 {
     platrevamp_config cfg;
@@ -5304,6 +6061,8 @@ int main(int argc, char **argv)
         return cmd_encounter(argc - 2, argv + 2);
     if (strcmp(argv[1], "flags") == 0)
         return cmd_flags(argc - 2, argv + 2);
+    if (strcmp(argv[1], "playthrough") == 0)
+        return cmd_playthrough(argc - 2, argv + 2);
     if (strcmp(argv[1], "shop") == 0)
         return cmd_shop(argc - 2, argv + 2);
     if (strcmp(argv[1], "dialog") == 0)
@@ -5314,6 +6073,8 @@ int main(int argc, char **argv)
         return cmd_yesno(argc - 2, argv + 2);
     if (strcmp(argv[1], "menu") == 0)
         return cmd_menu(argc - 2, argv + 2);
+    if (strcmp(argv[1], "list") == 0)
+        return cmd_list(argc - 2, argv + 2);
     if (strcmp(argv[1], "move") == 0)
         return cmd_move(argc - 2, argv + 2);
     if (strcmp(argv[1], "quest") == 0)

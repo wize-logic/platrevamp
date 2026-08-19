@@ -6,13 +6,24 @@ import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.test.encodeToBytes
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.net.game.packets.EntityMovePacket
+import de.fiereu.platrevamp.net.game.packets.EntityMovePacketCodec
+import de.fiereu.platrevamp.net.game.packets.GbaEntityMovePacket
+import de.fiereu.platrevamp.net.game.packets.GbaEntityMovePacketCodec
 import de.fiereu.platrevamp.net.game.packets.LoadEntityPacketCodec
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
+import de.fiereu.platrevamp.server.game.script.Script
+import de.fiereu.platrevamp.server.game.script.ScriptRegistry
+import de.fiereu.platrevamp.server.game.script.generated.GeneratedScripts
+import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.movementService
+import de.fiereu.platrevamp.server.game.world.interest.InterestManager
+import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
@@ -32,8 +43,7 @@ class SinnohWalkTest :
       test("LoadEntity for the Twinleaf bedroom encodes") {
         runTest {
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
-          val created =
-              store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info
+          val created = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info
 
           val packet = MapLoadService(MapManager()).createLoadEntity(created)
           packet.mapId shouldBe 159
@@ -41,7 +51,7 @@ class SinnohWalkTest :
           packet.y shouldBe 6
 
           val bytes = LoadEntityPacketCodec.encodeToBytes(packet)
-          bytes.size shouldBeGreaterThan(0)
+          bytes.size shouldBeGreaterThan (0)
         }
       }
 
@@ -61,7 +71,8 @@ class SinnohWalkTest :
                   Direction.RIGHT to (5 to 6),
               )
           for ((dir, dest) in expected) {
-            store.updatePosition(charId, 4.toShort(), 6.toShort(), 1.toByte(), (415 and 0xFF).toByte())
+            store.updatePosition(
+                charId, 4.toShort(), 6.toShort(), 1.toByte(), (415 and 0xFF).toByte())
             val session = FakeSession(characterId = charId, regionId = 3, bankId = 1, mapId = 159)
             session.state().x = 4.toShort()
             session.state().y = 6.toShort()
@@ -72,5 +83,154 @@ class SinnohWalkTest :
             (info.positionX.toInt() to info.positionY.toInt()) shouldBe dest
           }
         }
+      }
+      /**
+       * Twinleaf Town is a matrix map, so its tiles are global: the doorstep of the player's house
+       * is (116, 886), not (6, 9). 0xEA GbaEntityMove packs a tile into two U8s, which is right for
+       * a GBA map at most 127 tiles a side and throws on a Sinnoh one -- and the throw took the
+       * write with it, so a step outdoors reached the database and no observer at all. Spawns (S16)
+       * and face turns (no tile) arrived either way, so the peer stood frozen with its name over
+       * its head. Every presence check before this one ran in the bedroom, where the coordinates
+       * are single digits and the bug cannot appear.
+       */
+      test("a step on a Sinnoh matrix map reaches observers in a packet that holds the tile") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val maps = MapManager()
+          val presence =
+              PresenceService(
+                  InterestManager(), PassThroughInterestPolicy(), MapLoadService(maps), store)
+          val movement = movementService(store, maps, presence)
+
+          val walker =
+              store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          val watcher =
+              store.createCharacter(2, "Dawn", CharacterGender.FEMALE, Region.SINNOH).info.id
+          val town = (155 and 0xFF).toByte()
+          store.updatePosition(walker, 116.toShort(), 887.toShort(), 1.toByte(), town)
+          store.updatePosition(watcher, 114.toShort(), 887.toShort(), 1.toByte(), town)
+
+          fun seat(charId: Long, x: Int, y: Int): FakeSession {
+            val session = FakeSession(characterId = charId, regionId = 3, bankId = 1, mapId = 155)
+            session.state().x = x.toShort()
+            session.state().y = y.toShort()
+            return session
+          }
+          val a = seat(walker, 116, 887)
+          val b = seat(watcher, 114, 887)
+          presence.enter(a)
+          presence.enter(b)
+
+          movement.onMovement(PacketEvent(MovementPacket(116, 887, Direction.UP), a))
+
+          val step = b.sent.filterIsInstance<EntityMovePacket>().single()
+          step.entityId shouldBe walker
+          (step.x to step.y) shouldBe (116 to 886)
+          EntityMovePacketCodec.encodeToBytes(step).size shouldBeGreaterThan (0)
+
+          // Why it has to be that packet and not the one this used to send.
+          shouldThrow<IllegalArgumentException> {
+            GbaEntityMovePacketCodec.encodeToBytes(
+                GbaEntityMovePacket(
+                    entityId = walker,
+                    bankId = 1,
+                    mapId = 155,
+                    x = 116,
+                    y = 886,
+                    direction = Direction.UP,
+                ))
+          }
+        }
+      }
+      /**
+       * The four steps off the bed are the four tiles carrying the bedroom's coord triggers, whose
+       * scripts are the ids 7, 8, 9 and 10 -- ids, not labels, because a Sinnoh event carries a
+       * number that only means anything on its own map. [ScriptRegistry] stores those as
+       * `region:bank:map:id` and [MapEntryScripts] looked them up with `forLabel`, which asks for a
+       * bare "7" and finds nothing, so no Sinnoh entry script could ever run. Revert the `forMap`
+       * call in `MapEntryScripts.resolve` and this test fails.
+       */
+      test("a bedroom coordinate trigger resolves the map's own numeric script id") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val charId =
+              store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          var ran = 0
+          val rivalTrigger = Script { ran++ }
+
+          fun walkNorth(scripts: ScriptRegistry) {
+            val movement = movementService(store, MapManager(), scripts = scripts)
+            store.updatePosition(
+                charId, 4.toShort(), 6.toShort(), 1.toByte(), (415 and 0xFF).toByte())
+            val session = FakeSession(characterId = charId, regionId = 3, bankId = 1, mapId = 159)
+            session.attributes[SCRIPT_SCOPE] = backgroundScope
+            session.state().x = 4.toShort()
+            session.state().y = 6.toShort()
+
+            movement.onMovement(PacketEvent(MovementPacket(4, 6, Direction.UP), session))
+            // The trigger runs on the session's own coroutine, so step it before asserting.
+            testScheduler.runCurrent()
+          }
+
+          walkNorth(ScriptRegistry(mapOf("3:1:159:7" to rivalTrigger)))
+          ran shouldBe 1
+
+          // The same id on a neighbouring map is a different script, and must not answer for this
+          // one.
+          walkNorth(ScriptRegistry(mapOf("3:1:158:7" to rivalTrigger)))
+          ran shouldBe 1
+        }
+      }
+
+      /**
+       * A coordinate trigger is a rectangle. The band across the top of Twinleaf Town is the only
+       * way out to Route 201 and it is eight tiles wide, and the scene it runs reads the column the
+       * player is standing on to know which way to walk the guitarist. `MapCoordScript` carried no
+       * width, so seven of those eight tiles let the player straight past a scene the story cannot
+       * continue without -- 72 of Sinnoh's 186 triggers are wider than one tile, including the one
+       * Route 201 runs its choose-a-starter scene from. Drop `width` back out of `covers` and the
+       * count here is 1.
+       */
+      test("a coordinate trigger wider than one tile fires from every column it covers") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val charId =
+              store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          val town = MapManager().getMap(3, 1, 155)!!
+          val band = town.coordScripts.single { it.script == "4" }
+          band.width shouldBe 8
+
+          val story = StoryService(store)
+          story.setVar(charId, band.varKey, band.value)
+          val entryScripts = MapEntryScripts(ScriptRegistry(mapOf("3:1:155:4" to Script {})), story)
+
+          val covered =
+              (band.x until band.x + band.width).count {
+                entryScripts.atCoordinate(charId, town, it, band.y) != null
+              }
+          covered shouldBe band.width
+          entryScripts.atCoordinate(charId, town, band.x + band.width, band.y) shouldBe null
+        }
+      }
+
+      /**
+       * `forMap` falls back to the bare label after the keyed miss, which is what keeps a GBA
+       * string label working — and is also how a Sinnoh "7" could reach an unrelated script.
+       *
+       * A bare numeric key is safe only above the range a map's own `ScriptEntry` rows occupy. The
+       * largest map-local id any Sinnoh event references is **45**, and the DS build's offset
+       * chunks start at **2000** (SETTLED §94), so the field-move obstacles can be keyed by their
+       * shared `10000+n` id and nothing map-local can reach them. Anything bare below 2000 is the
+       * collision this guards.
+       */
+      test("no ported script is registered under a bare key a map could name") {
+        GeneratedScripts.byLabel.keys
+            .filter { it.isNotEmpty() && it.all(Char::isDigit) }
+            .filter { it.toInt() < 2000 } shouldBe emptyList()
+
+        // And the shared field-move ids really are registered, since that is what the range buys.
+        GeneratedScripts.byLabel.keys
+            .filter { it == "10000" || it == "10001" || it == "10002" }
+            .size shouldBe 3
       }
     })

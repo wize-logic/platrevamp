@@ -39,6 +39,41 @@ listening, and SKIPs when they are not. It creates `PathA` on test and
 `PathB` on admin if they are missing. A second create of the same name
 mints a duplicate row; the check probes first.
 
+The story is the same check over a whole game. Admin's seeded `Sinnoh`
+character jumps each gate; the furthest one that fired is the front.
+
+```bash
+mmo/build/platrevamp-client playthrough --host 127.0.0.1 --port 2106 \
+    --gameport 7778 --user admin --pass admin --character Sinnoh
+```
+
+That needs a developer character so `/story` can jump. The last lines
+are `front: hall-of-fame` and `playthrough: all 21 gates passed` when
+every gate fired. `make -f mmo/Makefile test` runs it next to the pair
+and SKIPs when 2106 or 7778 is down.
+
+## Pressing A
+
+```bash
+# a sign: walk from the bedroom spawn to the Wii and press A
+mmo/build/platrevamp-client talk --host 127.0.0.1 --port 2106 --gameport 7778 \
+    --user admin --pass admin
+
+# a person: press A where the join put you, turning first
+mmo/build/platrevamp-client talk --here --face north \
+    --host 127.0.0.1 --port 2106 --gameport 7778 --user admin --pass admin
+```
+
+The first ends `dialog: type 3` — a sign, which has no speaker. The second
+ends `dialog: type 4`, a box that points at the person, and it is the check
+that A reaches somebody: the tile in front of the player is worked out on the
+server from a position and a facing it owns, and whoever is standing there
+answers before a sign under them does.
+
+`--here` presses where it stands rather than walking, so the character has to
+already be next to somebody. Standing the Sinnoh dev character at (108, 890)
+in Twinleaf Town puts it under the collector, whose line is bank 554 entry 11.
+
 A scratch game, once, so the check has something to talk to:
 
 ```bash
@@ -68,8 +103,17 @@ Or run `./mmo/play.sh --server HOST` twice. Or the launcher (`make -C mmo
 launcher` → `mmo/build/platrevamp-launch`): the login screen, then Play. The
 title is the splash; A or Start opens character select, drawn with the
 engine's windows and font. An empty account is one row — NEW CHARACTER —
-then the engine naming screen, gender, region and look. A on an existing
-row joins. START opens chat; Enter sends.
+then the engine naming screen, gender, region and look.
+
+A on an existing row opens what to do with that character: PLAY AS it, or
+DELETE it. Delete asks once more, on a screen that opens on KEEP, and then
+the row is gone for good — the server does the deleting, and only for a
+session that has not selected a character yet.
+
+In the world, START opens the same engine keyboard a character name is typed
+on, and closing it sends the line. A chat line is 19 glyphs;
+[ENGINE_LIMITS.md](ENGINE_LIMITS.md) has where that number comes from and what
+was widened to reach it.
 
 What you should see: Twinleaf bedroom (region 3, map 159), the other
 player's name over their head, their step, and the line they typed.

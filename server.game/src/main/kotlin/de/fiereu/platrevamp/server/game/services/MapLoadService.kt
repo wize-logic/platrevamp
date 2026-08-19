@@ -30,6 +30,8 @@ constructor(
       z: Int = 0,
       party: List<Pokemon> = emptyList(),
       skins: Map<SkinSlot, Skin> = emptyMap(),
+      /** What the entity is riding, so a peer who is already surfing spawns on the water. */
+      transportation: Byte = 0,
   ): LoadEntityPacket {
     return LoadEntityPacket(
         entityId = info.id,
@@ -45,6 +47,7 @@ constructor(
         y = info.positionY.toInt(),
         z = z,
         facing = facing,
+        transportation = transportation.toInt() and 0xFF,
         status = EntityStatus.NONE,
         hasFollower = party.isNotEmpty(),
         followerDexId = (party.firstOrNull()?.dexId ?: 0).toShort(),

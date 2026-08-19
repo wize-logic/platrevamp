@@ -27,6 +27,8 @@
 typedef enum {
     MMO_CREATOR_HIDDEN = 0,
     MMO_CREATOR_SELECT,
+    MMO_CREATOR_ACTION,   /* what to do with the row that was chosen */
+    MMO_CREATOR_DELETE,   /* keep it or delete it, and nothing else */
     MMO_CREATOR_NAME,
     MMO_CREATOR_GENDER,
     MMO_CREATOR_REGION,
@@ -60,6 +62,8 @@ typedef struct {
     int               pick;       /* list index of an existing row, or -1 */
     int               creating;   /* 1 once NEW CHARACTER was confirmed */
     int               submitted;  /* 1 once A on the body finished the creator */
+    int               acting;     /* list index the action menu is about, or -1 */
+    int               deleting;   /* 1 once the delete confirmation was taken */
 } mmo_creator;
 
 void mmo_creator_reset(mmo_creator *c);
@@ -95,6 +99,19 @@ void mmo_creator_begin_wait(mmo_creator *c);
 /* 1 when an existing list row has been chosen. */
 int mmo_creator_has_pick(const mmo_creator *c);
 int mmo_creator_pick_index(const mmo_creator *c);
+
+/* 1 when a row's delete was confirmed, and which row it was. Two presses of A
+ * on two different rows away from the list, because a character is the only
+ * thing here a person cannot get back: the action menu names the character it
+ * is about, and the confirmation opens on KEEP.
+ *
+ * origin: retail | mmo_creator_has_delete — the second step. 31914 asks for the
+ * same thing harder, by making a player type the character's own name to
+ * confirm (strings 1065-1068). A two-row confirmation is the engine's own idiom
+ * and the naming screen is elsewhere on this screen already; the divergence is
+ * the strength of the guard, not whether there is one. */
+int mmo_creator_has_delete(const mmo_creator *c);
+int mmo_creator_delete_index(const mmo_creator *c);
 
 /* 1 when the four creator steps are filled and A on the body was hit. */
 int mmo_creator_ready(const mmo_creator *c);

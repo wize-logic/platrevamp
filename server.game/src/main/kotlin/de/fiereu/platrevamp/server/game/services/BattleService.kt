@@ -35,6 +35,7 @@ import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.battle.acquiredMonsterDelta
+import de.fiereu.platrevamp.server.game.script.Pokedex
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
@@ -349,6 +350,11 @@ constructor(
     battle.seenActive.add(firstAlive)
     interestManager.join(session, battle.key)
     emitter.sendStart(battle, stored.info.name)
+    for (spec in opponents) {
+      // Persist only: the battle-start sequence is a measured packet order, and a dex
+      // unlock has no capture placing it in that burst.
+      Pokedex.markSeen(characterStore, session = null, charId, spec.dexId)
+    }
     return battle
   }
 
@@ -546,6 +552,8 @@ constructor(
     )
     if (!characterStore.addPokemon(battle.charId, caught)) {
       log.error { "Could not persist the monster char=${battle.charId} just caught" }
+    } else {
+      Pokedex.markCaught(characterStore, battle.session, battle.charId, caught.dexId)
     }
     endBattle(battle, BattleResult.CAUGHT)
   }

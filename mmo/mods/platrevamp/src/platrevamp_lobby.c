@@ -879,7 +879,8 @@ static void Lobby_InputSelect(Lobby *lobby)
     if (JOY_NEW(PAD_BUTTON_A)) {
         Sound_PlayEffect(SE_CONFIRM_sseq_3);
         mmo_creator_confirm(c);
-        if (mmo_creator_has_pick(c) || mmo_creator_ready(c))
+        if (mmo_creator_has_pick(c) || mmo_creator_ready(c)
+            || mmo_creator_has_delete(c))
             platrevamp_lobby_commit();
     }
     (void)lobby;
@@ -902,7 +903,8 @@ static void Lobby_InputCreate(Lobby *lobby)
     }
     c->cursor = c->scroll + (int)choice;
     mmo_creator_confirm(c);
-    if (mmo_creator_has_pick(c) || mmo_creator_ready(c))
+    if (mmo_creator_has_pick(c) || mmo_creator_ready(c)
+        || mmo_creator_has_delete(c))
         platrevamp_lobby_commit();
 }
 

@@ -23,6 +23,61 @@ object FlagVarParser {
       scriptFlags(decompDir, "EventScript_ResetAllMapFlags")
 
   /**
+   * The DS decomp keeps both sets in one enum dump, `generated/vars_flags.txt`, and the game's own
+   * var space starts at 0x4000 partway down it. So the values are not line numbers: an entry
+   * written `NAME = OTHER` takes the value of the entry it names and everything after it counts on
+   * from there, exactly as the C enum this file is compiled into does. Reading it positionally puts
+   * every flag but the first two off by one or more.
+   */
+  fun ndsFlags(decompDir: File): List<StoryConstant> =
+      ndsConstants(decompDir).filter { it.name.startsWith("FLAG_") }
+
+  fun ndsVars(decompDir: File): List<StoryConstant> =
+      ndsConstants(decompDir).filter { it.name.startsWith("VAR_") }
+
+  /** The flags the DS decomp's new-game script sets before the player has moved. */
+  fun ndsInitialFlags(decompDir: File): List<String> {
+    val file = File(decompDir, NDS_NEW_GAME)
+    require(file.exists()) { "Missing ${file.path}" }
+    return Regex("""^\s*SetFlag\s+(FLAG_\w+)""", RegexOption.MULTILINE)
+        .findAll(file.readText())
+        .map { it.groupValues[1] }
+        .distinct()
+        .toList()
+  }
+
+  /**
+   * Every constant in the DS dump, in the order the file gives them. A boundary name that is
+   * neither a flag nor a var (`MAP_LOCAL_FLAGS_START`, `VARS_START`) still holds a slot and is
+   * still needed to give the entry after it its value, so nothing is dropped before the count is
+   * done.
+   */
+  private fun ndsConstants(decompDir: File): List<StoryConstant> {
+    val file = File(decompDir, NDS_VARS_FLAGS)
+    require(file.exists()) { "Missing ${file.path}" }
+    val byName = mutableMapOf<String, Int>()
+    val result = mutableListOf<StoryConstant>()
+    var value = 0
+    for (rawLine in file.readLines()) {
+      if (rawLine.startsWith("#")) continue
+      val line = rawLine.substringBefore('#').trim()
+      if (line.isEmpty()) continue
+      val name = line.substringBefore('=').trim()
+      val assigned = line.substringAfter('=', "").trim()
+      if (assigned.isNotEmpty()) {
+        value =
+            assigned.toIntOrNull()
+                ?: byName[assigned]
+                ?: error("${file.path}: $name is assigned $assigned, which is not defined above it")
+      }
+      byName[name] = value
+      result += StoryConstant(name, value)
+      value++
+    }
+    return result
+  }
+
+  /**
    * Gender-specific flags the source game establishes during its intro. Emerald sets them in the
    * moving truck. A game without such a script contributes nothing.
    */
@@ -315,4 +370,7 @@ object FlagVarParser {
       if (value.startsWith("0x", ignoreCase = true)) value.drop(2).toInt(16) else value.toInt()
 
   private val SCRIPT_EXTENSIONS = setOf("inc", "s")
+
+  private const val NDS_VARS_FLAGS = "generated/vars_flags.txt"
+  private const val NDS_NEW_GAME = "res/field/scripts/scripts_init_new_game.s"
 }

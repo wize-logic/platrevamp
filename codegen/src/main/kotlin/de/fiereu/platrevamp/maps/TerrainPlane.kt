@@ -26,6 +26,13 @@ class TerrainPlane(
     /** The matrix's own per cell altitude, carried as it is stored; nothing here interprets it. */
     private val altitudes: List<Int>,
     private val behaviors: Array<TileBehavior>,
+    /**
+     * The map header id that owns each cell. An overworld map is a stretch of this plane rather
+     * than a rectangle with edges, so this grid is the only thing that says which map a tile
+     * belongs to — it is what `FieldMap_ChangeZone` reads to know the player has walked from
+     * Twinleaf Town onto Route 201. Empty on a matrix generated before it was carried.
+     */
+    private val headers: List<Int> = emptyList(),
 ) {
 
   val width: Int = cols * chunkSide
@@ -50,6 +57,12 @@ class TerrainPlane(
   fun altitudeAt(x: Int, y: Int): Int? {
     if (x < 0 || y < 0 || x >= width || y >= height) return null
     return altitudes[(y / chunkSide) * cols + (x / chunkSide)]
+  }
+
+  /** The map header id that owns a tile, or null outside the matrix or on a plane without them. */
+  fun headerAt(x: Int, y: Int): Int? {
+    if (headers.isEmpty() || x < 0 || y < 0 || x >= width || y >= height) return null
+    return headers[(y / chunkSide) * cols + (x / chunkSide)]
   }
 
   private fun planeAt(x: Int, y: Int): IntArray? {

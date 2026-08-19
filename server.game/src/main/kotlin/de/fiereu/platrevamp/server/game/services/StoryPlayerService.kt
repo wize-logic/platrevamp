@@ -19,6 +19,7 @@ import de.fiereu.platrevamp.server.game.battle.BattleRng
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.battle.acquiredMonsterDelta
+import de.fiereu.platrevamp.server.game.script.Pokedex
 import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import javax.inject.Inject
@@ -58,6 +59,7 @@ constructor(
         )
     // Only tell the client about it once the database has it.
     if (!characters.addPokemon(characterId, pokemon)) return null
+    Pokedex.markCaught(characters, session, characterId, dexId)
     // Send the granted Pokemon's full record.
     session.send(SocialListEntryAddPacket(pokemon))
     species.get(dexId)?.let { session.send(acquiredMonsterDelta(pokemon, it)) }
@@ -69,6 +71,36 @@ constructor(
             pokemon = characters.getCharacter(characterId)?.pokemon ?: listOf(pokemon),
         ))
     return pokemon
+  }
+
+  /**
+   * The decomp's `GiveEgg`: the same grant as [givePokemon] with the egg bit set, which is the one
+   * field that separates the two on the wire (`PokemonCodec`'s `eggBits`). It hatches into a level
+   * 1 of its species, so that is the level it is rolled at.
+   */
+  suspend fun giveEgg(session: SessionContext, state: PlayerState, dexId: Int): Pokemon? {
+    val characterId = state.characterId ?: return null
+    val stored = characters.getCharacter(characterId) ?: return null
+    if (stored.pokemon.size >= MAX_PARTY_SIZE) return null
+    val rolled = pokemonFactory.create(dexId, EGG_HATCH_LEVEL, BattleRng()) ?: return null
+    val egg =
+        rolled.copy(
+            ownerId = characterId,
+            container = PokemonContainer.PARTY,
+            containerSlot = stored.pokemon.size.toShort(),
+            ot = stored.info.name,
+            isEgg = true,
+        )
+    if (!characters.addPokemon(characterId, egg)) return null
+    session.send(SocialListEntryAddPacket(egg))
+    session.send(
+        PokemonContainerPacket(
+            container = PokemonContainer.PARTY,
+            hasChange = true,
+            delete = false,
+            pokemon = characters.getCharacter(characterId)?.pokemon ?: listOf(egg),
+        ))
+    return egg
   }
 
   fun healParty(session: SessionContext, state: PlayerState) {
@@ -96,6 +128,42 @@ constructor(
         ))
   }
 
+  /** The decomp's `CheckItem`: whether the bag holds at least [quantity] of [item]. */
+  fun hasItem(state: PlayerState, item: ItemDef, quantity: Int): Boolean {
+    val characterId = state.characterId ?: return false
+    val bag = characters.getCharacter(characterId)?.items ?: return false
+    return (bag[items.idOf(item)] ?: 0) >= quantity
+  }
+
+  /** The decomp's `GetPartyCount`, which several scenes branch their words on. */
+  fun partyCount(state: PlayerState): Int {
+    val characterId = state.characterId ?: return 0
+    return characters.getCharacter(characterId)?.pokemon?.size ?: 0
+  }
+
+  /**
+   * The decomp's `SetPartyGiratinaForm`. [form] 1 is Origin, 0 is Altered. The decomp's 0 is "by
+   * held item" (Origin only with a Griseous Orb); this store has no forme-from-item, so 0 is
+   * Altered. Only party Giratina change, and only for this session: the record does not persist
+   * forme.
+   */
+  fun setPartyGiratinaForm(session: SessionContext, state: PlayerState, form: Int) {
+    val characterId = state.characterId ?: return
+    val stored = characters.getCharacter(characterId) ?: return
+    val updated =
+        stored.pokemon.map { mon ->
+          if (!mon.isEgg && mon.dexId == SPECIES_GIRATINA) mon.copy(form = form) else mon
+        }
+    updated.forEach { characters.updatePokemon(characterId, it) }
+    session.send(
+        PokemonContainerPacket(
+            container = PokemonContainer.PARTY,
+            hasChange = true,
+            delete = false,
+            pokemon = updated,
+        ))
+  }
+
   suspend fun giveItem(
       session: SessionContext,
       state: PlayerState,
@@ -116,6 +184,8 @@ constructor(
 
   private companion object {
     const val MAX_MOVES = 4
+    const val EGG_HATCH_LEVEL = 1
+    const val SPECIES_GIRATINA = 487
   }
 }
 

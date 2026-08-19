@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.story.generated.hoenn.HoennFlags
 import de.fiereu.platrevamp.story.generated.hoenn.HoennVars
+import de.fiereu.platrevamp.story.generated.sinnoh.SinnohFlags
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -116,6 +117,35 @@ class NpcStoryFlagSyncTest :
           npcs.spawnNpcsForMap(session, bankId = 50, mapId = 16, regionId = 1)
 
           npcs.getNpcEntityId(1, 50, 16, 3) shouldBe null
+        }
+      }
+      /**
+       * The rival stands in the corner of the player's own bedroom in Sinnoh, hidden by a flag the
+       * opening sets and cleared by the scene that walks him in. Until a new character carried that
+       * flag he was in the room from the first frame, mute, with nothing to say and no scene to
+       * leave by. This is also where the two spellings of a story key meet: the map data names the
+       * flag and the generated constants have to name it the same way, or he is visible again with
+       * nothing failing anywhere.
+       */
+      test("the rival waiting in the Twinleaf bedroom is hidden for a new character") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val character = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH)
+          val session =
+              FakeSession(characterId = character.info.id, regionId = 3, bankId = 1, mapId = 159)
+          val npcs = NpcService(MapManager(), store)
+
+          npcs.spawnNpcsForMap(session, bankId = 1, mapId = 159, regionId = 3)
+
+          session.sent.filterIsInstance<NpcSpawnPacket>() shouldBe emptyList()
+          npcs.getNpcEntityId(3, 1, 159, 0) shouldBe null
+
+          StoryService(store)
+              .clearFlag(
+                  character.info.id, SinnohFlags.FLAG_HIDE_TWINLEAF_TOWN_PLAYER_HOUSE_2F_RIVAL)
+          npcs.spawnNpcsForMap(session, bankId = 1, mapId = 159, regionId = 3)
+
+          (npcs.getNpcEntityId(3, 1, 159, 0) != null) shouldBe true
         }
       }
     })

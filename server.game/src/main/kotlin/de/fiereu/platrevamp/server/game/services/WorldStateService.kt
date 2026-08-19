@@ -2,10 +2,13 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.utils.hexToBytes
 import de.fiereu.platrevamp.net.game.packets.LocalPlayerStatePacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.WorldFlagTableResetPacket
+import de.fiereu.platrevamp.server.game.script.Badge
+import de.fiereu.platrevamp.server.game.script.Pokedex
 import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -65,6 +68,17 @@ class WorldStateService @Inject constructor() {
     ctx.send(storyItemStacksPacket(stored.items))
   }
 
+  /**
+   * The badges this character has earned, as the wire's own list of badge ids. They live in the
+   * story store under `region/BADGE_ID_NAME` (see [Badge]) because that store is what already
+   * persists per-character state; this is the only place it is turned back into the packet's list.
+   */
+  private fun earnedBadges(stored: StoredCharacter): List<Short> {
+    val region =
+        Region.byWireValue(stored.info.positionRegionId)?.name?.lowercase() ?: return emptyList()
+    return Badge.entries.filter { it.keyIn(region) in stored.storyFlags }.map(Badge::wireId)
+  }
+
   // Missing it leaves player state uninitialised and the client crashes reading it, for example
   // when opening the battle bag.
   private fun localPlayerState(
@@ -88,9 +102,9 @@ class WorldStateService @Inject constructor() {
         flags = 0,
         partyDex = partyDex,
         partyForms = partyDex.map { 0.toByte() },
-        pokedexSeen = emptyList(),
-        pokedexCaught = emptyList(),
-        badges = emptyList(),
+        pokedexSeen = Pokedex.seenSpecies(stored),
+        pokedexCaught = Pokedex.caughtSpecies(stored),
+        badges = earnedBadges(stored),
         variables =
             if (fullVars) StoryClientState.allVariables(info.positionRegionId, stored.storyVars)
             else StoryClientState.variables(info.positionRegionId, stored.storyVars),

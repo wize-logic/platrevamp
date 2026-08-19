@@ -76,10 +76,86 @@ static void test_pick_existing(void)
               && strstr(row.text, "Lucas") != NULL,
           "the first row is Lucas");
     mmo_creator_move(&c, MMO_CREATOR_DOWN);
-    CHECK(mmo_creator_confirm(&c) == 1, "A on Dawn picks her");
+    CHECK(mmo_creator_confirm(&c) == 1 && c.step == MMO_CREATOR_ACTION,
+          "A on Dawn opens what to do with her");
+    CHECK(mmo_creator_get_row(&c, 0, &row) == 1
+              && strstr(row.text, "Dawn") != NULL
+              && strstr(row.text, "PLAY") != NULL,
+          "the first thing offered is playing as her");
+    CHECK(mmo_creator_confirm(&c) == 1, "A on PLAY picks her");
     CHECK(mmo_creator_has_pick(&c) && mmo_creator_pick_index(&c) == 1,
           "the pick is index 1");
     CHECK(!mmo_creator_ready(&c), "picking is not creating");
+    CHECK(!mmo_creator_has_delete(&c), "and it deletes nothing");
+}
+
+/* A delete is two presses of A on two different rows, and the row it lands on
+ * has to be the one the list said. The wire half is client.c's; this is the
+ * screen deciding what to ask it for. */
+static void test_delete_existing(void)
+{
+    mmo_creator c;
+    mmo_character_list list = two_chars();
+    mmo_creator_row row;
+
+    printf("deleting a character takes two deliberate presses:\n");
+    mmo_creator_reset(&c);
+    mmo_creator_set_list(&c, &list);
+    mmo_creator_move(&c, MMO_CREATOR_DOWN);
+    mmo_creator_confirm(&c);
+    CHECK(c.step == MMO_CREATOR_ACTION, "Dawn's row opens the menu");
+
+    mmo_creator_move(&c, MMO_CREATOR_DOWN);
+    CHECK(mmo_creator_get_row(&c, 1, &row) == 1
+              && strstr(row.text, "DELETE") != NULL
+              && strstr(row.text, "Dawn") != NULL,
+          "the second row deletes her by name");
+    CHECK(mmo_creator_confirm(&c) == 1 && c.step == MMO_CREATOR_DELETE,
+          "A on DELETE asks again");
+    CHECK(c.cursor == 0, "the confirmation opens on KEEP");
+    CHECK(!mmo_creator_has_delete(&c), "and has deleted nothing yet");
+
+    CHECK(mmo_creator_get_row(&c, 0, &row) == 1
+              && strstr(row.text, "KEEP") != NULL,
+          "KEEP is what the cursor is sitting on");
+    CHECK(mmo_creator_confirm(&c) == 1 && c.step == MMO_CREATOR_ACTION,
+          "A on KEEP goes back without deleting");
+    CHECK(!mmo_creator_has_delete(&c), "still nothing deleted");
+
+    mmo_creator_move(&c, MMO_CREATOR_DOWN);
+    mmo_creator_confirm(&c);
+    mmo_creator_move(&c, MMO_CREATOR_DOWN);
+    CHECK(mmo_creator_confirm(&c) == 1, "A on DELETE the second time takes it");
+    CHECK(mmo_creator_has_delete(&c) && mmo_creator_delete_index(&c) == 1,
+          "the row to delete is Dawn's, index 1");
+    CHECK(!mmo_creator_has_pick(&c), "a delete is not a pick");
+
+    /* The shorter list the server sends back closes the whole thing. */
+    mmo_creator_set_list(&c, &list);
+    CHECK(!mmo_creator_has_delete(&c) && c.step == MMO_CREATOR_SELECT,
+          "the refreshed list puts the screen back on the list");
+}
+
+/* B walks the two new steps back out again rather than stranding a person on
+ * a confirmation. */
+static void test_delete_back_out(void)
+{
+    mmo_creator c;
+    mmo_character_list list = two_chars();
+
+    printf("B leaves the delete steps the way it came:\n");
+    mmo_creator_reset(&c);
+    mmo_creator_set_list(&c, &list);
+    mmo_creator_confirm(&c);
+    mmo_creator_move(&c, MMO_CREATOR_DOWN);
+    mmo_creator_confirm(&c);
+    CHECK(c.step == MMO_CREATOR_DELETE, "on the confirmation");
+    CHECK(mmo_creator_back(&c) == 1 && c.step == MMO_CREATOR_ACTION,
+          "B goes back to the menu");
+    CHECK(mmo_creator_back(&c) == 1 && c.step == MMO_CREATOR_SELECT,
+          "B again goes back to the list");
+    CHECK(c.cursor == 0, "on the row it came from");
+    CHECK(!mmo_creator_has_delete(&c), "and nothing was deleted");
 }
 
 static void walk_to_ready(mmo_creator *c)
@@ -204,6 +280,8 @@ int creator_tests_run(void)
     failures = 0;
     test_empty_list_is_new();
     test_pick_existing();
+    test_delete_existing();
+    test_delete_back_out();
     test_create_walk();
     test_grey_region();
     test_back_and_name_cap();

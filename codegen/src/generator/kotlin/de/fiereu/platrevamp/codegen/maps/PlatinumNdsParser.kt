@@ -37,6 +37,9 @@ class PlatinumNdsParser(
   // should say so once rather than once per header.
   private val archives = mutableMapOf<String, JsonObject?>()
 
+  // Init script archives by id, for the same reason: 113 headers name the empty one.
+  private val initScripts = mutableMapOf<String, InitScripts>()
+
   fun parseAll(): ParsedRegion {
     val defines = readTerrainDefines()
     val terrainOffset = defines.getValue("TERRAIN_ATTRIBUTES_OFFSET")
@@ -54,6 +57,7 @@ class PlatinumNdsParser(
     val speciesIds = readEnumTable("species.txt")
     val movementIds = readEnumTable("movement_types.txt")
     val trainerTypes = readEnumTable("trainer_types.txt")
+    val trainerIds = readEnumTable("trainers.txt")
     val behaviors = readTileBehaviors()
 
     val chunks = readTerrainChunks(terrainOffset, terrainSize)
@@ -66,11 +70,11 @@ class PlatinumNdsParser(
         headerIds.mapNotNull { (name, id) ->
           val fields = headerFields[name] ?: return@mapNotNull null
           val matrixName = fields["mapMatrixID"] ?: return@mapNotNull null
-          matrices.getOrPut(matrixName) { readMatrix(matrixName, chunkSide, chunks) }
+          matrices.getOrPut(matrixName) { readMatrix(matrixName, chunkSide, chunks, headerIds) }
           events[name] = readEvents(fields) ?: return@mapNotNull null
           Triple(name, id, fields)
         }
-    val tables = Tables(headerIds, events, speciesIds, movementIds, trainerTypes)
+    val tables = Tables(headerIds, events, speciesIds, movementIds, trainerTypes, trainerIds)
     val maps =
         rows.map { (name, id, fields) ->
           buildParsedMap(
@@ -121,30 +125,9 @@ class PlatinumNdsParser(
     return side
   }
 
-  /** The map header enum, whose line order is the header id. The tail three are not headers. */
-  private fun readHeaderIds(): Map<String, Int> =
-      File(rootDir, "generated/map_headers.txt")
-          .readLines()
-          .map { it.trim() }
-          .filter { it.isNotEmpty() }
-          .withIndex()
-          .filterNot { (_, line) -> line.contains('=') || line == "MAP_HEADER_COUNT" }
-          .associate { (index, line) -> line to index }
+  private fun readHeaderIds(): Map<String, Int> = PlatinumHeaders.ids(rootDir)
 
-  private fun readHeaderFields(): Map<String, Map<String, String>> {
-    val text = File(rootDir, "include/data/map_headers.h").readText()
-    val rows = Regex("""\[(MAP_HEADER_\w+)]\s*=\s*\{(.*?)\n {4}}""", RegexOption.DOT_MATCHES_ALL)
-    val fields = Regex("""\.(\w+)\s*=\s*([\w\-]+)""")
-    val out =
-        rows.findAll(text).associate { row ->
-          row.groupValues[1] to
-              fields.findAll(row.groupValues[2]).associate {
-                it.groupValues[1] to it.groupValues[2]
-              }
-        }
-    require(out.isNotEmpty()) { "include/data/map_headers.h parsed to no rows; its shape changed" }
-    return out
-  }
+  private fun readHeaderFields(): Map<String, Map<String, String>> = PlatinumHeaders.fields(rootDir)
 
   /** An enum dump under `generated/`, whose line order is the value. */
   private fun readEnumTable(name: String): Map<String, Int> =
@@ -196,10 +179,12 @@ class PlatinumNdsParser(
       name: String,
       chunkSide: Int,
       chunks: Map<String, ParsedTerrainChunk>,
+      headerIds: Map<String, Int>,
   ): ParsedTerrainMatrix {
     val obj = json.parseToJsonElement(File(fieldDir, "matrices/$name.json").readText()).jsonObject
     val grid = obj.getValue("maps").jsonArray.map { it.jsonArray }
     val altitudes = obj["altitudes"]?.jsonArray?.map { it.jsonArray }
+    val headers = obj["headers"]?.jsonArray?.map { it.jsonArray }
     val rows = grid.size
     val cols = grid.first().size
     return ParsedTerrainMatrix(
@@ -218,6 +203,15 @@ class PlatinumNdsParser(
         altitudes =
             altitudes?.flatMap { row -> row.map { it.jsonPrimitive.int } }
                 ?: List(rows * cols) { 0 },
+        // Which header owns a cell is what tells the server the player has walked from one map
+        // into the next: an overworld map is a stretch of the matrix, not a rectangle with edges.
+        headers =
+            headers?.flatMap { row ->
+              row.map { cell ->
+                val header = cell.jsonPrimitive.content
+                headerIds[header] ?: error("$name places $header, which is not a map header")
+              }
+            } ?: List(rows * cols) { 0 },
     )
   }
 
@@ -226,6 +220,100 @@ class PlatinumNdsParser(
     val file = File(fieldDir, "events/$archive.json")
     if (!file.exists()) return null
     return json.parseToJsonElement(file.readText()).jsonObject
+  }
+
+  /** What a map runs on arrival: the ON_TRANSITION script and the ON_FRAME table. */
+  private class InitScripts(val onTransition: String, val onFrame: List<ParsedFrameScript>) {
+    companion object {
+      val NONE = InitScripts("", emptyList())
+    }
+  }
+
+  /**
+   * A map's arrival scripts, out of the archive its header names. There is no index to join
+   * through: the header carries the archive as the source file's own stem, so `initScriptsArchiveID
+   * = scripts_init_twinleaf_town_player_house_2f` is
+   * `res/field/scripts/scripts_init_twinleaf_town_player_house_2f.s`. Cached by archive because 113
+   * headers share the empty one.
+   */
+  private fun readInitScripts(fields: Map<String, String>): InitScripts {
+    val archive = fields["initScriptsArchiveID"] ?: return InitScripts.NONE
+    return initScripts.getOrPut(archive) {
+      val file = File(fieldDir, "scripts/$archive.s")
+      if (!file.exists()) return@getOrPut InitScripts.NONE
+      val text = file.readText()
+      val transition =
+          ON_TRANSITION.find(text)?.groupValues?.get(1)?.let { scriptId(it, file) } ?: ""
+      InitScripts(transition, readFrameTable(text, file))
+    }
+  }
+
+  /**
+   * The ON_FRAME table the entry points at, in file order, because the server runs the first row
+   * whose var matches and the decomp does the same.
+   */
+  private fun readFrameTable(text: String, file: File): List<ParsedFrameScript> {
+    val label = ON_FRAME_TABLE.find(text)?.groupValues?.get(1) ?: return emptyList()
+    val start = Regex("""^$label:\s*$""", RegexOption.MULTILINE).find(text)
+    requireNotNull(start) { "${file.path} points at a frame table $label it does not define" }
+    val end = text.indexOf("InitScriptFrameTableEnd", start.range.last)
+    require(end > 0) { "${file.path}'s frame table $label is never closed" }
+    return FRAME_ROW.findAll(text.substring(start.range.last, end))
+        .map { row ->
+          ParsedFrameScript(
+              varKey = "${region.name}/${row.groupValues[1]}",
+              value = constant(row.groupValues[2], file),
+              script = scriptId(row.groupValues[3], file),
+          )
+        }
+        .toList()
+  }
+
+  /**
+   * A script id as the rest of the map data carries it: decimal, whatever base it was written in.
+   */
+  private fun scriptId(token: String, file: File): String = constant(token, file).toString()
+
+  /**
+   * A decimal or hex literal, or one of the few named constants the tables use. An unknown name
+   * stops the build rather than becoming a zero that quietly matches a fresh save.
+   */
+  private fun constant(token: String, file: File): Int =
+      when {
+        token.startsWith("0x", ignoreCase = true) -> token.substring(2).toInt(16)
+        else ->
+            token.toIntOrNull()
+                ?: initScriptConstants[token]
+                ?: error("${file.path} uses the constant $token, which nothing here defines")
+      }
+
+  /**
+   * The named values the init tables compare against. Only the Distortion World's progress enum and
+   * the decomp's own booleans appear in 207 rows, so this reads that one enum rather than every
+   * constant header in the decomp.
+   */
+  private val initScriptConstants: Map<String, Int> by lazy {
+    val file = File(rootDir, "include/constants/distortion_world.h")
+    val body =
+        Regex("""enum DistWorldProgress\s*\{(.*?)}""", RegexOption.DOT_MATCHES_ALL)
+            .find(file.readText())
+            ?.groupValues
+            ?.get(1) ?: error("${file.path} no longer declares enum DistWorldProgress")
+    val progress =
+        body
+            .split(',')
+            .map { it.substringBefore("//").trim() }
+            .filter { it.isNotEmpty() }
+            .withIndex()
+            .associate { (index, entry) ->
+              val name = entry.substringBefore('=').trim()
+              val explicit = entry.substringAfter('=', "").trim().toIntOrNull()
+              require(explicit == null || explicit == index) {
+                "$name is $explicit rather than its position $index; this enum is no longer a run"
+              }
+              name to index
+            }
+    progress + mapOf("FALSE" to 0, "TRUE" to 1)
   }
 
   // ------------------------------------------------------------------ maps
@@ -237,6 +325,8 @@ class PlatinumNdsParser(
       val speciesIds: Map<String, Int>,
       val movementIds: Map<String, Int>,
       val trainerTypes: Map<String, Int>,
+      /** `generated/trainers.txt`, whose line order is the trainer id. */
+      val trainerIds: Map<String, Int>,
   )
 
   private fun buildParsedMap(
@@ -249,6 +339,7 @@ class PlatinumNdsParser(
   ): ParsedMap {
     val mapType = fields["mapType"] ?: "MAP_TYPE_NONE"
     val archive = readEncounterArchive(fields)
+    val init = readInitScripts(fields)
     return ParsedMap(
         regionName = region.name,
         sourceName = name.removePrefix("MAP_HEADER_").lowercase(),
@@ -275,11 +366,11 @@ class PlatinumNdsParser(
         encounterType = "EncounterType.RANDOM",
         connections = emptyList(),
         warps = readWarps(events, tables.headerIds, tables.eventsByHeader),
-        visibleNpcs = readNpcs(events, tables.movementIds, tables.trainerTypes),
+        visibleNpcs = readNpcs(events, tables.movementIds, tables.trainerTypes, tables.trainerIds),
         bgEvents = readBgEvents(events),
-        onTransitionScript = "",
+        onTransitionScript = init.onTransition,
         healLocation = null,
-        onFrameScripts = emptyList(),
+        onFrameScripts = init.onFrame,
         coordScripts = readCoordScripts(events),
         terrainRef = "$GENERATED_PACKAGE.${region.name}.terrain.${matrix.name.uppercase()}",
     )
@@ -321,15 +412,27 @@ class PlatinumNdsParser(
         )
       }
 
+  /**
+   * A map's people.
+   *
+   * **A trainer carries its trainer id where a script id would go.** The `script` field of a
+   * trainer object is the constant `TRAINER_X`, which the build turns into
+   * `SCRIPT_ID_OFFSET_SINGLE_BATTLES + id - 1`; read as a number it is null and the object used to
+   * come out with script "0", which is why nothing on the server could tell the region's 446
+   * trainers from its furniture. The sight range is the object's first data word.
+   */
   private fun readNpcs(
       events: JsonObject,
       movementIds: Map<String, Int>,
       trainerTypes: Map<String, Int>,
+      trainerIds: Map<String, Int>,
   ): List<ParsedNpc> =
       events["object_events"]?.jsonArray.orEmpty().mapIndexed { index, element ->
         val obj = element.jsonObject
         val movement = obj["movement_type"]?.jsonPrimitive?.contentOrNull ?: "MOVEMENT_TYPE_NONE"
         val hidden = obj["hidden_flag"]?.jsonPrimitive?.contentOrNull ?: "0"
+        val script = obj["script"]?.jsonPrimitive?.contentOrNull
+        val trainerId = script?.let { trainerIds[it] } ?: 0
         ParsedNpc(
             entityIdx = index,
             // The graphics id is a symbolic OBJ_EVENT_GFX_* name here, not a number, and the
@@ -346,8 +449,10 @@ class PlatinumNdsParser(
                 FACING_BY_DIR[obj["initial_dir"]?.jsonPrimitive?.intOrNull ?: 0]
                     ?: "Direction.DOWN",
             script = obj["script"]?.jsonPrimitive?.intOrNull?.toString() ?: "0",
-            hideFlag = if (hidden.toIntOrNull() != null) "" else "${region.name}.$hidden",
+            hideFlag = if (hidden.toIntOrNull() != null) "" else "${region.name}/$hidden",
             rawMovementId = movementIds[movement] ?: 0,
+            sightRange = obj["data"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.intOrNull ?: 0,
+            trainerId = trainerId,
         )
       }
 
@@ -369,9 +474,12 @@ class PlatinumNdsParser(
             x = obj.getValue("x").jsonPrimitive.int,
             y = obj.getValue("z").jsonPrimitive.int,
             elevation = obj["y"]?.jsonPrimitive?.intOrNull ?: 0,
-            varKey = "${region.name}.${obj["var"]?.jsonPrimitive?.contentOrNull ?: ""}",
+            varKey = "${region.name}/${obj["var"]?.jsonPrimitive?.contentOrNull ?: ""}",
             value = obj["value"]?.jsonPrimitive?.intOrNull ?: 0,
             script = obj["script"]?.jsonPrimitive?.intOrNull?.toString() ?: "0",
+            // `length` runs along z, which is this model's y.
+            width = obj["width"]?.jsonPrimitive?.intOrNull ?: 1,
+            height = obj["length"]?.jsonPrimitive?.intOrNull ?: 1,
         )
       }
 
@@ -512,6 +620,15 @@ class PlatinumNdsParser(
     /** Where Weather's gen 4 block starts; platinum's own ids run from there. */
     private const val GEN4_WEATHER_BASE = 18
 
+    /** The three init script commands a map's arrival reads. */
+    private val ON_TRANSITION =
+        Regex("""^\s*InitScriptEntry_OnTransition\s+(\S+)""", RegexOption.MULTILINE)
+    private val ON_FRAME_TABLE =
+        Regex("""^\s*InitScriptEntry_OnFrameTable\s+(\w+)""", RegexOption.MULTILINE)
+    private val FRAME_ROW =
+        Regex(
+            """^\s*InitScriptGoToIfEqual\s+(\w+)\s*,\s*(\w+)\s*,\s*(\w+)""", RegexOption.MULTILINE)
+
     private val TERRAIN_DEFINES =
         listOf(
             "TERRAIN_ATTRIBUTES_OFFSET",
@@ -647,6 +764,16 @@ class PlatinumNdsParser(
             "TILE_BEHAVIOR_WARP_SOUTH" to "SOUTH_ARROW_WARP",
             "TILE_BEHAVIOR_WARP_EAST" to "EAST_ARROW_WARP",
             "TILE_BEHAVIOR_WARP_WEST" to "WEST_ARROW_WARP",
+            // The HM walls. Sea, river and shallow water are all surfable and differ only in what
+            // swims in them, which the encounter tables already say. The two rock-climb faces stay
+            // apart: which way a wall is climbed is the question `PlayerAvatar_CanUseRockClimb`
+            // asks of the player's facing, and one name for both would answer it yes every time.
+            "TILE_BEHAVIOR_WATER_SEA" to "SURFABLE_WATER",
+            "TILE_BEHAVIOR_WATER_RIVER" to "SURFABLE_WATER",
+            "TILE_BEHAVIOR_SHALLOW_WATER" to "SURFABLE_WATER",
+            "TILE_BEHAVIOR_WATERFALL" to "WATERFALL",
+            "TILE_BEHAVIOR_ROCK_CLIMB_N_S" to "ROCK_CLIMB_NORTH_SOUTH",
+            "TILE_BEHAVIOR_ROCK_CLIMB_E_W" to "ROCK_CLIMB_EAST_WEST",
         )
   }
 }

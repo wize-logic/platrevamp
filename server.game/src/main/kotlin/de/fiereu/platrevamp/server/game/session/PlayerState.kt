@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.server.game.session
 
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.maps.NpcDef
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -21,6 +22,26 @@ data class PlayerState(
     @field:Volatile var x: Short = 4,
     @field:Volatile var y: Short = 2,
     @field:Volatile var elevation: Int = 0,
+    /**
+     * What the avatar is riding, the byte `LoadEntity` and `EntityTransportation` (0x28) both
+     * carry. Only the surfing bit is ever set here, and the server is the one that sets it: a
+     * client cannot decide it, because deciding needs the party and the badge (SETTLED §96). It is
+     * session state rather than stored state, so a player who logs out on the water comes back
+     * standing on it — which is what the games do with a save made mid-surf as well.
+     */
+    @field:Volatile var transportation: Byte = 0,
+    /**
+     * Whether Strength is on for this visit. The decomp's `FLAG_STRENGTH_ACTIVE`: set when the
+     * player uses the move, cleared on a map change, never stored. A boulder only slides while
+     * this is true.
+     */
+    @field:Volatile var strengthActive: Boolean = false,
+    /**
+     * Where this visit's Strength boulders sit, keyed by the map's local object id. Empty means
+     * every boulder is where the map put it. Cleared on a map change, the way the cartridge
+     * forgets a push.
+     */
+    val boulderTiles: MutableMap<Int, Pair<Int, Int>> = ConcurrentHashMap(),
     /** Trusts one source tile after scripted movement. */
     @field:Volatile var acceptNextMoveSource: Boolean = false,
     /**
@@ -31,7 +52,18 @@ data class PlayerState(
     @field:Volatile var scriptOwnsMapEntry: Boolean = false,
     /** Maps the client already holds. A warp sends deleteCache, which empties this. */
     val loadedMaps: MutableSet<Int> = ConcurrentHashMap.newKeySet(),
+    /**
+     * The npc walking behind this player, or null. Session-only: the decomp's
+     * `FLAG_HAS_PARTNER` is a save flag, but a disconnect mid-walk leaves the
+     * destination map's own object to finish the scene. The snapshot is the
+     * map npc at the moment they started following, so a later map can spawn
+     * them without looking them up on a list they are not on.
+     */
+    @field:Volatile var partner: PartnerFollow? = null,
 )
+
+/** The npc setHasPartner named, kept so a map change can spawn them again. */
+data class PartnerFollow(val entityId: Long, val npc: NpcDef)
 
 /** Packs a map address into one key for [PlayerState.loadedMaps]. */
 fun mapCacheKey(regionId: Int, bankId: Int, mapId: Int): Int =

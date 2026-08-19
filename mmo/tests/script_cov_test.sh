@@ -91,7 +91,15 @@ kanto=$(fact kanto_used)
 says "the page publishes the primitive count" "**$prim**"
 says "the page publishes seated coverage" "**$seated** of **$prim**"
 says "the page publishes generated coverage" "**$used** of **$prim**"
-says "the page names the seated primitive" "\`$seated_names\`"
+# Each seated primitive by name, the way the unused ones are named below: one
+# backticked list stopped being readable the moment a second one was seated.
+oldifs=$IFS
+IFS=,
+set -- $seated_names
+IFS=$oldifs
+for name in "$@"; do
+    says "the page names the seated primitive $name" "\`$name\`"
+done
 says "the page publishes the generated file and script counts" \
     "**$files**" "**$objs**"
 says "the page publishes the seated Sinnoh script count" "**$sinnoh**"
@@ -106,6 +114,32 @@ IFS=$oldifs
 for name in "$@"; do
     says "the page names the unused primitive $name" "\`$name\`"
 done
+
+# The corpus half: what the region's own bytecode asks for, and the price the
+# page puts on each command it names. A count that moves and a page that does
+# not is the whole failure this file exists to catch.
+if [ -n "$(fact corpus_lines)" ]; then
+    says "the page publishes the corpus size" \
+        "**$(fact corpus_mnemonics)**" "**$(fact corpus_lines)**" \
+        "**$(fact corpus_files)**"
+    says "the page publishes the corpus distribution" \
+        "**$(fact corpus_top30)%**" "**$(fact corpus_top60)%**" \
+        "**$(fact corpus_top100)%**" "**$(fact corpus_top200)%**" \
+        "**$(fact corpus_once)**"
+
+    # corpus_cited is Name=count, comma separated, in the survey's own order.
+    oldifs=$IFS
+    IFS=,
+    set -- $(fact corpus_cited)
+    IFS=$oldifs
+    for pair in "$@"; do
+        name=${pair%%=*}
+        count=${pair#*=}
+        says "the page prices $name" "\`$name\`" "**$count**"
+    done
+else
+    echo "  skip corpus half (no platinum script sources)"
+fi
 
 if [ -n "$(fact field_real)" ]; then
     says "the page publishes the engine field baseline" \

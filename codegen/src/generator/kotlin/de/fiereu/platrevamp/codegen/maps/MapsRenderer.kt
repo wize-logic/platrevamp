@@ -92,6 +92,7 @@ class MapsRenderer(
                   cells.prependIndent("    ") +
                   "            ),\n" +
                   "        altitudes = listOf(${matrix.altitudes.joinToString(", ")}),\n" +
+                  "        headers = listOf(${matrix.headers.joinToString(", ")}),\n" +
                   "        behaviors = TILE_BEHAVIORS,\n" +
                   "    )\n")
     }

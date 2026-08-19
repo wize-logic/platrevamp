@@ -13,7 +13,12 @@ class SinnohScriptLookupTest :
         registry.forMap(3, 1, 159.toByte().toInt(), "1") shouldBeSameInstanceAs
             TwinleafTownPlayerHouse2F_Wii
         registry.forLabel("1") shouldBe null
-        registry.forMap(3, 1, 155, "1") shouldBe null
         registry.forMap(3, 1, 159, "0") shouldBe null
+
+        // Script 1 on the town outside is a different script, which is the whole reason the key
+        // carries the map.
+        val town = registry.forMap(3, 1, 155, "1")
+        (town != null) shouldBe true
+        (town !== TwinleafTownPlayerHouse2F_Wii) shouldBe true
       }
     })

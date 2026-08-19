@@ -39,6 +39,25 @@
 #define MMO_GAME_OP_CREATE_CHAR 0x03 /* c2s CreateCharacter */
 #define MMO_GAME_OP_SELECT_CHAR 0x04 /* c2s SelectCharacter / s2c SelectedCharacter */
 #define MMO_GAME_OP_REQ_PLAYER 0x05  /* c2s RequestPlayer (empty body) */
+
+/* Character deletion, and the two opcodes are not each other's reply: the c2s
+ * request is 0x64 and the answer comes back on 0x62 (GameProtocol.kt 283/288).
+ * Both numbers are already in this file with the other direction's meaning —
+ * 0x62 is c2s FriendAdd and 0x64 is s2c FriendInsert — which is the protocol's
+ * own arrangement rather than a clash: an opcode names one packet per direction.
+ *
+ * The server does not resend the list afterwards (LoginService.onDeleteCharacter
+ * sends the result and nothing else), so a client that wants the shorter list
+ * asks for it. */
+#define MMO_GAME_OP_DELETE_CHAR   0x64 /* c2s DeleteCharacter: one S64LE id */
+#define MMO_GAME_OP_DELETE_RESULT 0x62 /* s2c DeleteCharacterResult: U8 + S64LE */
+
+/* DeleteCharacterResultPacket.result. 0 is the delete; anything else is the
+ * server declining it — an unauthenticated session, one that has already
+ * selected a character, or an id this account does not own. */
+#define MMO_DELETE_OK      0
+#define MMO_DELETE_REFUSED 1
+
 #define MMO_GAME_OP_LOAD_MAP   0x10  /* s2c LoadMap; reloadPlayer=true -> ask for the player */
 #define MMO_GAME_OP_RENDER     0xB4  /* s2c RenderScreen; true = standing in the map */
 
@@ -167,16 +186,19 @@
 
 /* Wire actionType values 31914's qM1 names. 0x64 is the close; 3 and 4
  * are the sign and npc boxes; 5 is yes/no (qM1.Bs0); 0x23 is a species
- * menu (qM1.mJ). Other values are carried and named as the byte they
- * are. */
+ * menu (qM1.mJ); 0x31 is a text list (qM1.b). Other values are carried
+ * and named as the byte they are. */
 #define MMO_DIALOG_ACTION_SIGN  3
 #define MMO_DIALOG_ACTION_NPC   4
 #define MMO_DIALOG_ACTION_YESNO 5
 #define MMO_DIALOG_ACTION_MENU  0x23
+#define MMO_DIALOG_ACTION_LIST  0x31
 #define MMO_DIALOG_ACTION_CLOSE 0x64
 
-/* A 0x23 tail is a U8 count then that many S16LE species ids. 32 is
- * more than any menu the server sends; a larger count is refused. */
+/* A 0x23 tail is a U8 count then that many S16LE species ids. A 0x31
+ * tail is two unused bytes, the S16LE bank, a U8 count, then that many
+ * S16LE message indices. 32 is more than any menu the server sends; a
+ * larger count is refused. */
 #define MMO_DIALOG_MENU_MAX 32
 
 /* The only captured 0x26 trailer (Potion on the starter). Meaning unknown. */
@@ -276,10 +298,43 @@
 #define MMO_GAME_OP_LOAD_ENTITY   0x05  /* s2c LoadEntity: another entity spawned */
 #define MMO_GAME_OP_ENTITY_TURN   0x07  /* s2c EntityFaceTurn */
 #define MMO_GAME_OP_ENTITY_SNAP   0x11  /* s2c NpcUpdate: seat a pose, no walk */
+#define MMO_GAME_OP_NPC_SPAWN     0x12  /* s2c NpcSpawn: a map / cutscene npc */
 #define MMO_GAME_OP_ENTITY_LEAVE  0x08  /* s2c EntityLeave */
 #define MMO_GAME_OP_ENTITY_DESPAWN 0xB7 /* s2c EntityDespawn */
 #define MMO_GAME_OP_ENTITY_MOVE   0xE4  /* s2c EntityMove (NDS map) */
 #define MMO_GAME_OP_GBA_MOVE      0xEA  /* s2c GbaEntityMove (GBA map) */
+
+/* What an entity is riding, sent when it changes: an S64LE id and one byte,
+ * which is the same byte LoadEntity carries as `transportation`. So a player who
+ * was already surfing when they came into view is drawn on the water by the
+ * spawn, and one who mounts while you watch is drawn by this.
+ *
+ * The bits are the ones the 31914 client reads out of that byte: the surfing
+ * one picks the mounted sprite and a faster step, the bike one a different
+ * sprite again, and the diving one belongs to an underwater map the client sets
+ * itself. Only surfing is ever sent to us — the server owns the tile, the party
+ * and the badge, so it decides and tells (SCRIPTS.md, the HM walls). */
+#define MMO_GAME_OP_TRANSPORTATION 0x28 /* s2c EntityTransportation */
+
+#define MMO_TRANSPORT_NONE    0x00
+#define MMO_TRANSPORT_SURFING 0x01
+#define MMO_TRANSPORT_BIKE    0x02
+#define MMO_TRANSPORT_DIVING  0x10
+
+/* The decomp's FLAG_STRENGTH_ACTIVE. The server sends it live on the story-flag
+ * packet (0x2A) so the fused client can set the engine sysflag; it is not a
+ * persisted story flag and 0x28 has no bit for it. */
+#define MMO_FLAG_STRENGTH_ACTIVE 2402
+
+/* The decomp's FLAG_HAS_PARTNER. Same 0x2A shape as Strength: the server
+ * decides a cutscene npc is following and tells, so the engine's LockAll
+ * and item-use checks see a partner. The walk itself is movement type
+ * MMO_MOVEMENT_FOLLOW_PLAYER on the 0x12 that names the body. */
+#define MMO_FLAG_HAS_PARTNER 2408
+
+/* The decomp's MOVEMENT_TYPE_FOLLOW_PLAYER (generated/movement_types.txt:49).
+ * This server packs the movement id into NpcSpawn.unk3's high byte. */
+#define MMO_MOVEMENT_FOLLOW_PLAYER 48
 
 /* s2c weather deltas streamed as the map's weather changes under the player
  * (MapWeatherModeSetPacket / OverworldWeatherControlPacket). */
@@ -350,6 +405,20 @@ int mmo_game_read_join_response(const u8 *body, size_t n, mmo_join_response *out
  * (LoginService.onCharacterSelected reads event.packet.characterId and never the
  * hash), so a hash of 0 is accepted. */
 void mmo_game_write_select_character(mmo_wbuf *body, s64 character_id, s64 character_id_hash);
+
+/* Write a DeleteCharacterPacket body (no opcode): the characterId, S64LE
+ * (DeleteCharacterPacketCodec). */
+void mmo_game_write_delete_character(mmo_wbuf *body, s64 character_id);
+
+/* Read a DeleteCharacterResultPacket body (opcode already stripped): a U8
+ * result then the S64LE id it applied to. Returns 0, or -1 on a short body. */
+int mmo_game_read_delete_result(const u8 *body, size_t n, int *out_result,
+                                s64 *out_id);
+
+/* Read an EntityTransportation body (opcode already stripped): the S64LE entity
+ * id then the one-byte mount. Returns 0, or -1 on a short body. */
+int mmo_game_read_transportation(const u8 *body, size_t n, u32 *out_id,
+                                 int *out_transportation);
 
 /* Map an engine field facing (DIR_*: NORTH=0, SOUTH=1, WEST=2, EAST=3;
  * constants/map_object.h:5) to the server's Direction ordinal (DOWN=0, UP=1,
@@ -523,10 +592,12 @@ int mmo_game_pick_character(const mmo_character_list *list,
  *   - the flags 0x10 tail is a bare UTF-16 string — a prefix shown in brackets
  *     before the name — with no leading 32-bit field.
  *
- * `status_flags` and `entity_state` are the two bytes after the heading. Their
- * meaning is not established by a capture: the retail client tests the first
- * bitwise and keeps the second as a small enum, so they are carried verbatim
- * under descriptive names rather than given invented ones.
+ * `transportation` and `entity_state` are the two bytes after the heading. The
+ * first has a meaning now: it is what the entity is riding, the same byte
+ * EntityTransportation (0x28) changes, and the retail client reads it bit by bit
+ * — MMO_TRANSPORT_SURFING picks the mounted sprite and a faster step, the bike
+ * bit another sprite, the diving bit an underwater one. `entity_state` is still
+ * a small enum nothing has established, and is carried verbatim.
  *
  * origin: retail | mmo_load_entity — the 0x05 layout, transcribed from the
  * retail client's own reader rather than from our encoder */
@@ -541,7 +612,7 @@ typedef struct {
     int  skin_region;    /* SkinSet.regionSelectionIndex (U8 leading byte) */
     int  skin_count;     /* number of populated cosmetic skin slots */
     mmo_skin_set appearance; /* kept slots; type/colour as the packet sent them */
-    int  status_flags;   /* per-entity bit set; per-bit meaning unestablished */
+    int  transportation; /* what the entity rides: MMO_TRANSPORT_* bits */
     int  entity_state;   /* small enum, 0 = none; meaning unestablished */
     int  has_follower;   /* flags & 0x04 */
     int  follower_dex;   /* followerDexId when has_follower, else 0 */
@@ -665,6 +736,31 @@ int mmo_game_read_weather_control(const u8 *body, size_t n, int *out_effect_type
 
 /* An EntityLeavePacket (0x08): S64 id only. */
 int mmo_game_read_entity_leave(const u8 *body, size_t n, u32 *out_id);
+
+/* The same S64 id, kept whole. Map npcs use a high-bit id whose low 32
+ * bits are not unique against player character ids. */
+int mmo_game_read_entity_id64(const u8 *body, size_t n, s64 *out_id);
+
+/* An NpcSpawnPacket (0x12). Field order is this server's codec
+ * (NpcSpawnPacketCodec): S64 id, sprite-region U8, graphics U16, two
+ * unknown U16s, region/bank/map U8, x/y U16, unknown U8, facing U8,
+ * unknown U16. unk3's high byte is the movement id this server writes;
+ * the other unknown fields are carried verbatim. Returns 0, or -1 on a
+ * short body. */
+typedef struct {
+    s64 entity_id;
+    int sprite_region;
+    int graphics_id;
+    int unk3;
+    int unk4;
+    int region_id, bank_id, map_id;
+    int x, y;
+    int unk5;
+    int facing;
+    int unk6;
+    int movement; /* (unk3 >> 8) & 0xff, this server's packing */
+} mmo_npc_spawn;
+int mmo_game_read_npc_spawn(const u8 *body, size_t n, mmo_npc_spawn *out);
 
 /* An EntityDespawnPacket (0xB7): a reserved byte then an S16 id. */
 int mmo_game_read_entity_despawn(const u8 *body, size_t n, u32 *out_id);
@@ -1350,8 +1446,10 @@ int mmo_game_read_shop_catalog(const u8 *body, size_t n,
  * f/iq1.qP1: S8 flags, S8 actionType, S32LE textId, S64LE entityId,
  * S32LE context, then a U8 count of typed message args. Type 0x23's
  * tail is a U8 count then that many S16LE species ids (iq1 case 15);
- * any other leftover is an unparsed tail. An unknown arg tag is
- * refused. Type 0x64 is the close. */
+ * type 0x31's tail is iq1 case 9 (two unused bytes, S16LE bank, U8
+ * count, then that many S16LE message indices). Any other leftover is
+ * an unparsed tail. An unknown arg tag is refused. Type 0x64 is the
+ * close. */
 typedef struct {
     s8  flags;
     s8  action_type;
@@ -1360,8 +1458,9 @@ typedef struct {
     s32 context_value;
     int arg_count;
     int close;         /* 1 when action_type is MMO_DIALOG_ACTION_CLOSE */
-    int detail_len;    /* unread tail after the args (0 on a 0x23 menu) */
-    int choice_count;  /* 0 unless action_type is MMO_DIALOG_ACTION_MENU */
+    int detail_len;    /* unread tail after the args (0 on a 0x23/0x31 menu) */
+    int choice_count;  /* 0 unless action_type is a 0x23 or 0x31 menu */
+    s16 choice_bank;   /* 0 unless action_type is 0x31; the DS text bank */
     s16 choices[MMO_DIALOG_MENU_MAX];
 } mmo_dialog_action;
 
@@ -1369,8 +1468,9 @@ int mmo_game_read_dialog_action(const u8 *body, size_t n,
                                 mmo_dialog_action *out);
 
 /* c2s 0x21 DialogActionResponse: the box's flags byte, then a response
- * byte. 0 advances a message; yes/no writes 1 or 0; a menu writes the
- * 1-based choice (cancel is count+1). */
+ * byte. 0 advances a message; yes/no writes 1 or 0; a species menu
+ * writes the 1-based choice (cancel is count+1); a text list writes
+ * the 0-based choice (cancel is count). */
 void mmo_game_write_dialog_reply(mmo_wbuf *w, u8 flags, u8 response);
 
 /* c2s 0x22 EntityInteract: S64LE entity id, then S64LE token. 31914's

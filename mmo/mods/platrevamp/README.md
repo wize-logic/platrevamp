@@ -94,10 +94,10 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/main.c` | `platrevamp_mod_frame()`, `platrevamp_boot_kind()` | the per-frame client pump, and which application a session boot enqueues |
 | `src/applications/title_screen.c` | `platrevamp_title_name()`, `_hold()`, `_present()`, `_leave()`, `_exit()` | the name on the title, that Continue / New Game is not the play path, and that the title leaves for character select (or the field, on a named join) |
 | `src/player_move.c` | `platrevamp_player_set_movement()` | a committed tile step or turn goes up; the pad does not |
-| `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()`, `platrevamp_local_field_scripts_enabled()`, `platrevamp_allow_local_warp()`, `platrevamp_on_field_interact()` | who decides a wild encounter, a trainer lock, a local warp, and an A-press |
+| `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()`, `platrevamp_local_field_scripts_enabled()`, `platrevamp_allow_local_warp()`, `platrevamp_on_field_interact()`, `platrevamp_maybe_strength_push()` | who decides a wild encounter, a trainer lock, a local warp, an A-press, and a Strength push |
 | `src/script_manager.c` | `platrevamp_allow_local_script()`, `platrevamp_allow_on_frame_script()` | who starts a FieldTask cutscene |
-| `src/field_map_change.c` | `platrevamp_map_object_capacity()` | how many people one map may hold |
-| `src/overlay005/fieldmap.c` | `platrevamp_texture_slot_capacity()`, `platrevamp_overworld_anim_capacity()`, `platrevamp_heap_size()` | how many appearances, how many animating objects, and how big the field's own heap is |
+| `src/field_map_change.c` | `platrevamp_map_object_capacity()`, `platrevamp_prepare_dynamic_map_features()` | how many people one map may hold, and the Distortion World / platform-lift overlay id the cut VM used to write |
+| `src/overlay005/fieldmap.c` | `platrevamp_texture_slot_capacity()`, `platrevamp_overworld_anim_capacity()`, `platrevamp_heap_size()`, `platrevamp_on_distortion_floor_change()` | how many appearances, how many animating objects, how big the field's own heap is, and a Distortion World floor change |
 | `src/field_system.c` | `platrevamp_heap_size()`, `platrevamp_field_heap_destroyed()` | the other two field heaps, and the moment their heap ceases |
 | `src/system.c` | `platrevamp_heap_resize_templates()` | how much of the main arena the game's screens may have |
 | `src/map_object.c` | `platrevamp_map_object_deleting()` | a remote player's avatar, freed with the object it belongs to |
@@ -111,6 +111,7 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/applications/mail_viewer.c` | `platrevamp_mail_paint()` | the three sentence windows print the server letter, not Easy Chat |
 | `src/font_manager.c` | `platrevamp_glyph_index()` | which glyph stands in for a code point the ROM font cannot draw, and whether anyone is told |
 | `src/font.c` | `Font_HasManager()` | whether a font can be drawn from at all, for a caller that is not part of a screen |
+| `src/applications/naming_screen.c` | `NamingScreen_EntryColumn()` | how many glyphs the entry row can hold, once a chat line asks for more than a nickname |
 | `src/game_options.c` | `platrevamp_button_mode()` | which of the three pad-level button modes is in force, and that the save no longer decides it |
 | `src/battle/battle_controller.c` | `platrevamp_battle_emit()`, `BattleController_SendMessage()` | who supplies the message the battle scene draws from, and the pump's way into the same funnel |
 | `src/battle/battle_controller_player.c` | `platrevamp_battle_compute()` | whether the local arithmetic runs at all |
@@ -402,6 +403,16 @@ server's UTF-16 and the engine's `charcode_t`, are a later phase; this settles
 only that text enters through the guest frame over the input the channel already
 has, so no channel version bump is on the roadmap.
 
+**Since then, one of the two surfaces went to the engine's own keyboard.** A
+chat line is not the widget any more: it is `applications/naming_screen.c`,
+launched over the field on the field's own task path
+(`src/platrevamp_chat_entry.c`), because the lobby was already launching that
+overlay for a character name and a player meeting both of them meets one drawn
+keyboard and one real one. The reasoning above is unchanged for what still uses
+the widget — a creator name is 32 UTF-16 units and the overlay's buffer holds 19
+— and the conclusion it settles is unchanged either way: no channel version
+bump, because the overlay reads the same twelve keys and the same pen.
+
 ## How many other players the overworld can draw at once
 
 A shared world puts many players on one map square, and the engine has a hard
@@ -443,7 +454,7 @@ crowds spawned through the real glue on real maps, 6.7.2 — a crowd costs the
 texture pool *nothing*: it is keyed by graphics id (`ov5_021ED334` returns early
 when the id is resident) and every remote player wears one of the engine's two
 trainer models, so a crowd of sixty costs two slots. The paragraph above is still
-right about *distinct appearances*, which is a cosmetics question (15.5) and not
+right about *distinct appearances*, which is a cosmetics question (17.5) and not
 a crowd question.
 
 **Two pools do bind, and one of them was not on this list at all.** The map

@@ -58,6 +58,7 @@ mean two things, so a file can and does carry both markers.
 |---|---|---|---|
 | SURFACES.md | SURFACES.md | retail | the whole page: the screen names are the retail client's own theme files, the class ancestry is its jar's, and both opcode tables are dumped from its dispatch tables |
 | src/creator.c | mmo_creator_title | retail | character-select / create titles and the NEW CHARACTER row from 31914 strings 1049, 1050, 1053, 1055–1057 and 1060 |
+| include/creator.h | mmo_creator_has_delete | retail | that a delete is confirmed twice, from 31914's own guard (strings 1065-1068), where the second step is typing the character's name; the two-row shape is the engine's idiom, the strength of the guard is what was taken |
 | mods/platrevamp/src/platrevamp_lobby.c | platrevamp_lobby_init | engine | main_menu.c Continue cards and focus-border cycle, menu.c ColoredArrow and SE_CONFIRM, SpriteSystem_NewManagedSpriteTrainer for the appearance portrait, gNamingScreenAppTemplate for the name |
 | mods/platrevamp/src/platrevamp_widget.c | platrevamp_widget_try_open | engine | the field message box at (2, 19) 27x4, Menu_NewAndCopyToVRAM over a framed Window_Add, and ListMenu_New with maxDisplay below count; driven from a description rather than from one packet |
 | mods/platrevamp/src/platrevamp_union.c | platrevamp_union_try_open | engine | communication_club.c join list at (1, 2) 20x10, trainer window at (23, 2) 8x4, FieldMessage choose-join; fed from the link store, not the radio scan |
@@ -85,10 +86,10 @@ mean two things, so a file can and does carry both markers.
 | include/game.h | mmo_incubators | retail | the breeding and incubator field meanings, and the two constants (8 slots, 500 uses) that come from the retail client's own item and screen text |
 | include/game.h | mmo_local_character_delta | retail | the 0x0C walk, transcribed from 31914's `f/cd1.qP1` — S16LE mask, bit 0x1 the cash S32LE written to HT, bit 0x40's kind the PU0.kP byte |
 | include/game.h | mmo_shop_catalog | retail | the 0x23 walk, transcribed from 31914's `f/s21.qP1` — S8 kind (-1 closes), flags, currency kind, the groups those flags name, then item/stock/price |
-| include/game.h | mmo_dialog_action | retail | the 0x21 walk, transcribed from 31914's `f/iq1.qP1` — S8 flags, S8 actionType, S32LE textId, S64LE entityId, S32LE context, then a U8-prefixed arg list; type 0x23's tail is iq1 case 15 (U8 count then S16LE species) |
+| include/game.h | mmo_dialog_action | retail | the 0x21 walk, transcribed from 31914's `f/iq1.qP1` — S8 flags, S8 actionType, S32LE textId, S64LE entityId, S32LE context, then a U8-prefixed arg list; type 0x23's tail is iq1 case 15 (U8 count then S16LE species); type 0x31's tail is iq1 case 9 (two unused bytes, S16LE bank, U8 count, S16LE entries) |
 | src/game.c | mmo_game_read_local_character_delta | retail | the same walk, including the signed-byte status-list length that `new QB[get()]` throws on when negative |
 | src/game.c | mmo_game_read_shop_catalog | retail | the same 0x23 walk, including kind 3's extra pair lists |
-| src/game.c | mmo_game_read_dialog_action | retail | the same 0x21 walk, including the four named arg tags, a refuse on any other, and type 0x23's U8-then-S16LE species tail |
+| src/game.c | mmo_game_read_dialog_action | retail | the same 0x21 walk, including the four named arg tags, a refuse on any other, type 0x23's U8-then-S16LE species tail, and type 0x31's unused-unused-bank-count-entries tail |
 | src/game.c | mmo_game_write_dialog_reply | retail | c2s 0x21, written the way 31914's `f/vG1.d02` writes it — flags, then a response byte |
 | src/game.c | mmo_game_write_entity_interact | retail | c2s 0x22, written the way 31914's `f/com7.d02` writes it — S64LE entity id, then S64LE token |
 | src/game.c | mmo_game_read_dialog_state | retail | s2c 0x0E, walked from 31914's `f/j1.qP1` — one U8, 1 locks, 0 releases |

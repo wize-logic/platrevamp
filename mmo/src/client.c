@@ -51,6 +51,7 @@ typedef enum {
     P_GAME_CHARLIST,    /* RequestCharacters sent, awaiting CharactersList */
     P_GAME_CREATE,      /* CreateCharacter sent, awaiting the refreshed list */
     P_GAME_PICK,        /* list in hand; the host picks or creates */
+    P_GAME_DELETE,      /* DeleteCharacter sent, awaiting the result */
     P_CREATED,          /* the server added the character; session held */
     P_GAME_SELECT,      /* SelectCharacter sent, awaiting the world-state block + LoadMap */
     P_GAME_ENTER,       /* RequestPlayer sent, awaiting RenderScreen -> in-world */
@@ -103,6 +104,7 @@ struct platrevamp_client {
     mmo_character_list chars;
     int          have_chars;
     char         create_error[128];
+    char         delete_error[128];
 
     phase              ph;
     platrevamp_status     status;
@@ -134,6 +136,14 @@ struct platrevamp_client {
     int self_x, self_z;
     int have_self_tile;
     int self_dir;         /* engine DIR_* the self LoadEntity placed the player facing */
+    /* What the server says the local player is riding: the transportation byte
+     * from its own spawn and from every EntityTransportation (0x28) after it.
+     * Only the server sets this — deciding needs the party and the badge, which
+     * are not here — so the fused build reads it and puts the avatar in that
+     * state rather than choosing one. A peer's byte is not kept: the spawn draws
+     * a peer that is already surfing, and one that mounts in front of you keeps
+     * the body it spawned with until something seats a remote sprite change. */
+    int self_mount;
     /* A server-driven warp is in flight: set when the MapTransition signal arrives
      * in-world and cleared at the arrival terminal, where it selects a WARP event
      * over a JOINED one. Between the two the enter-window handler is reused to
@@ -166,6 +176,8 @@ struct platrevamp_client {
     platrevamp_dialog dialog;
     /* The last scripted movement sequence (see platrevamp_script_move). */
     platrevamp_script_move script_move;
+    /* Map / cutscene npcs (see platrevamp_npc_store). */
+    platrevamp_npc_store npcs;
     /* The server-owned objective store (see platrevamp_objectives). */
     platrevamp_objectives objectives;
     /* The server-owned friends list (see platrevamp_friends). */
@@ -733,6 +745,57 @@ static int send_select_character(platrevamp_client *c, int pick)
     return 0;
 }
 
+/* The account's list, one character shorter. The server answers a delete with a
+ * result and nothing else (LoginService.onDeleteCharacter), so the shorter list
+ * is something this client has to go and ask for; the reply lands in
+ * handle_characters_list on the HOLD path and fires CHARACTERS the same way the
+ * first list did, which is what redraws the lobby. */
+static void handle_delete_result(platrevamp_client *c, const u8 *body, size_t blen)
+{
+    u8 opcode;
+    size_t n = recv_game_frame(c, body, blen, &opcode);
+    int result = MMO_DELETE_REFUSED;
+    s64 id = 0;
+
+    if (n == (size_t)-1) {
+        fail(c, "delete: DeleteCharacterResult failed checksum/decrypt");
+        return;
+    }
+    if (opcode != MMO_GAME_OP_DELETE_RESULT) {
+        fail(c, "delete: expected the deletion result");
+        return;
+    }
+    if (mmo_game_read_delete_result(c->gbuf, n, &result, &id) != 0) {
+        fail(c, "delete: malformed DeleteCharacterResult");
+        return;
+    }
+
+    if (result != MMO_DELETE_OK) {
+        /* Refused is not a broken session: the list is still whole and the
+         * host is still picking. The list has to be published again anyway --
+         * a screen that went into a wait for this round trip has nothing else
+         * to come back on. */
+        mmo_character_ref ref;
+
+        memset(&ref, 0, sizeof ref);
+        ref.count = c->chars.held;
+        if (c->chars.held > 0)
+            ref.id = c->chars.entry[0].id;
+        snprintf(c->delete_error, sizeof c->delete_error,
+                 "delete: the server would not delete that character");
+        c->ph = P_GAME_PICK;
+        fire_characters(c, &ref);
+        return;
+    }
+
+    c->delete_error[0] = '\0';
+    if (send_game_packet(c, MMO_GAME_OP_REQ_CHARS, NULL, 0,
+                         "delete: could not request the character list") != 0)
+        return;
+    c->ph = P_GAME_CHARLIST;
+    arm_deadline(c);
+}
+
 /* The character list. Join walks every entry and picks by name, index, region
  * or — with none of those — the first row of the now-ordered list. An empty
  * list means this account has nothing to join as. Create treats empty as the
@@ -1158,6 +1221,7 @@ static int seat_dialog(platrevamp_client *c, size_t n)
     d->bank = 0;
     d->entry = 0;
     d->choice_count = box.choice_count;
+    d->choice_bank = box.choice_bank;
     if (box.choice_count > 0)
         memcpy(d->choices, box.choices,
                (size_t)box.choice_count * sizeof box.choices[0]);
@@ -1167,10 +1231,11 @@ static int seat_dialog(platrevamp_client *c, size_t n)
         return 1;
     }
     if (box.text_id == 0) {
-        /* A 0x23 menu may have no question string. A yes/no without
-         * a line is still a prompt that owes a reply. */
+        /* A 0x23 or 0x31 menu may have no question string. A yes/no
+         * without a line is still a prompt that owes a reply. */
         if (box.action_type == (s8)MMO_DIALOG_ACTION_YESNO
-            || box.action_type == (s8)MMO_DIALOG_ACTION_MENU) {
+            || box.action_type == (s8)MMO_DIALOG_ACTION_MENU
+            || box.action_type == (s8)MMO_DIALOG_ACTION_LIST) {
             d->open = 1;
             d->awaiting = 1;
             return 1;
@@ -3268,6 +3333,64 @@ static int entity_is_self(const platrevamp_client *c, u32 id)
     return c->self_entity_id != 0 && id == c->self_entity_id;
 }
 
+static int npc_index(const platrevamp_npc_store *s, s64 id)
+{
+    int i;
+
+    if (!s || id == 0)
+        return -1;
+    for (i = 0; i < PLATREVAMP_NPC_MAX; i++)
+        if (s->npc[i].live && s->npc[i].entity_id == id)
+            return i;
+    return -1;
+}
+
+static int npc_upsert(platrevamp_npc_store *s, const mmo_npc_spawn *sp)
+{
+    int i, free_i = -1;
+
+    if (!s || !sp || sp->entity_id == 0)
+        return -1;
+    s->valid = 1;
+    i = npc_index(s, sp->entity_id);
+    if (i < 0) {
+        for (i = 0; i < PLATREVAMP_NPC_MAX; i++) {
+            if (!s->npc[i].live) {
+                free_i = i;
+                break;
+            }
+        }
+        if (free_i < 0) {
+            s->dropped++;
+            return -1;
+        }
+        i = free_i;
+        s->count++;
+    }
+    memset(&s->npc[i], 0, sizeof s->npc[i]);
+    s->npc[i].entity_id = sp->entity_id;
+    s->npc[i].graphics_id = sp->graphics_id;
+    s->npc[i].x = sp->x;
+    s->npc[i].y = sp->y;
+    s->npc[i].facing = mmo_game_dir_to_ds((u8)sp->facing);
+    s->npc[i].movement = sp->movement;
+    s->npc[i].live = 1;
+    return i;
+}
+
+static int npc_remove(platrevamp_npc_store *s, s64 id)
+{
+    int i = npc_index(s, id);
+
+    if (i < 0)
+        return 0;
+    memset(&s->npc[i], 0, sizeof s->npc[i]);
+    s->count--;
+    if (s->count < 0)
+        s->count = 0;
+    return 1;
+}
+
 static void remember_self_tile(platrevamp_client *c, int x, int y, int facing)
 {
     c->have_self = 1;
@@ -3288,6 +3411,10 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
          * alone spawned a second Lucas at the new map's tile. */
         if (entity_is_self(c, le.entity_id)) {
             remember_self_tile(c, le.x, le.y, le.facing);
+            /* A character who logged out on the water comes back on it: the
+             * server derives the mount from the tile it puts them on and sends
+             * it here, in the same field a change arrives in later. */
+            c->self_mount = le.transportation;
             if (platrevamp_entity_slot_of(&c->ent, le.entity_id) >= 0)
                 platrevamp_entity_despawn(&c->ent, le.entity_id);
             break;
@@ -3340,8 +3467,30 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
                                   mmo_game_dir_to_ds((u8)em.direction), -1);
         break;
     }
+    case MMO_GAME_OP_NPC_SPAWN: {
+        mmo_npc_spawn sp;
+        if (mmo_game_read_npc_spawn(c->gbuf, n, &sp) != 0) {
+            c->npcs.malformed++;
+            c->npcs.valid = 1;
+            break;
+        }
+        npc_upsert(&c->npcs, &sp);
+        break;
+    }
     case MMO_GAME_OP_ENTITY_SNAP: {
         mmo_entity_snap sn;
+        s64 id64;
+        int ni;
+
+        if (mmo_game_read_entity_id64(c->gbuf, n, &id64) == 0
+            && (ni = npc_index(&c->npcs, id64)) >= 0) {
+            if (mmo_game_read_entity_snap(c->gbuf, n, &sn) != 0)
+                break;
+            c->npcs.npc[ni].x = sn.x;
+            c->npcs.npc[ni].y = sn.y;
+            c->npcs.npc[ni].facing = mmo_game_dir_to_ds((u8)sn.direction);
+            break;
+        }
         if (mmo_game_read_entity_snap(c->gbuf, n, &sn) != 0)
             break;
         if (entity_is_self(c, sn.entity_id)) {
@@ -3369,8 +3518,25 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
         }
         break;
     }
+    case MMO_GAME_OP_TRANSPORTATION: {
+        u32 id; int mount;
+        if (mmo_game_read_transportation(c->gbuf, n, &id, &mount) != 0)
+            break;
+        /* Ours is the only one that changes anything today. A peer's mount is
+         * a remote sprite this client has no path to swap mid-session (its body
+         * is seated once, at the spawn), so it is dropped rather than half
+         * applied. */
+        if (entity_is_self(c, id))
+            c->self_mount = mount;
+        break;
+    }
     case MMO_GAME_OP_ENTITY_LEAVE: {
+        s64 id64;
         u32 id;
+
+        if (mmo_game_read_entity_id64(c->gbuf, n, &id64) == 0
+            && npc_remove(&c->npcs, id64))
+            break;
         if (mmo_game_read_entity_leave(c->gbuf, n, &id) == 0
             && !entity_is_self(c, id))
             platrevamp_entity_despawn(&c->ent, id);
@@ -4478,6 +4644,7 @@ static void dispatch_frame(platrevamp_client *c, const u8 *body, size_t blen)
     case P_GAME_JOIN:     handle_join_response(c, body, blen); break;
     case P_GAME_CHARLIST: handle_characters_list(c, body, blen); break;
     case P_GAME_CREATE:   handle_characters_list(c, body, blen); break;
+    case P_GAME_DELETE:   handle_delete_result(c, body, blen); break;
     case P_GAME_SELECT:   handle_select_window(c, body, blen); break;
     case P_GAME_ENTER:    handle_enter_window(c, body, blen); break;
     case P_IN_GAME:       handle_in_game(c, body, blen); break;
@@ -4541,6 +4708,8 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     memset(&c->chars, 0, sizeof c->chars);
     c->have_chars = 0;
     c->create_error[0] = '\0';
+    c->delete_error[0] = '\0';
+    c->self_mount = MMO_TRANSPORT_NONE;
     c->evq_head = c->evq_tail = 0;
     c->chat_head = c->chat_count = 0;
     /* The library caps at the engine's 8-slot remote band; the fused build's glue
@@ -4559,6 +4728,7 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     memset(&c->shop, 0, sizeof c->shop);
     memset(&c->dialog, 0, sizeof c->dialog);
     memset(&c->script_move, 0, sizeof c->script_move);
+    memset(&c->npcs, 0, sizeof c->npcs);
     memset(&c->objectives, 0, sizeof c->objectives);
     memset(&c->friends, 0, sizeof c->friends);
     memset(&c->guild, 0, sizeof c->guild);
@@ -4956,6 +5126,11 @@ const platrevamp_dialog *platrevamp_client_dialog(const platrevamp_client *c)
 const platrevamp_script_move *platrevamp_client_script_move(const platrevamp_client *c)
 {
     return c ? &c->script_move : NULL;
+}
+
+const platrevamp_npc_store *platrevamp_client_npcs(const platrevamp_client *c)
+{
+    return c ? &c->npcs : NULL;
 }
 
 const platrevamp_objectives *platrevamp_client_objectives(const platrevamp_client *c)
@@ -5706,6 +5881,11 @@ int platrevamp_client_pick_character(platrevamp_client *c, int index)
     return send_select_character(c, index);
 }
 
+int platrevamp_client_transportation(const platrevamp_client *c)
+{
+    return c ? c->self_mount : MMO_TRANSPORT_NONE;
+}
+
 int platrevamp_client_body_gfx(const platrevamp_client *c)
 {
     int i;
@@ -5764,11 +5944,54 @@ const char *platrevamp_client_create_error(const platrevamp_client *c)
     return c->create_error;
 }
 
+int platrevamp_client_delete_character(platrevamp_client *c, s64 character_id)
+{
+    mmo_wbuf body;
+    int rc;
+
+    /* Only from the list, and only for a row this account actually holds. The
+     * server checks both again -- it has to, since nothing stops a different
+     * client -- but refusing a stale id here keeps the lobby out of a round
+     * trip it already knows the answer to. */
+    if (!c || c->ph != P_GAME_PICK || character_id == 0)
+        return -1;
+    {
+        int i, held = 0;
+
+        for (i = 0; i < c->chars.held; i++) {
+            if (c->chars.entry[i].id == character_id)
+                held = 1;
+        }
+        if (!held)
+            return -1;
+    }
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_delete_character(&body, character_id);
+    rc = send_game_packet(c, MMO_GAME_OP_DELETE_CHAR, body.data, body.len,
+                          "delete: could not send DeleteCharacter");
+    mmo_wbuf_free(&body);
+    if (rc != 0)
+        return -1;
+    c->delete_error[0] = '\0';
+    c->ph = P_GAME_DELETE;
+    arm_deadline(c);
+    return 0;
+}
+
+const char *platrevamp_client_delete_error(const platrevamp_client *c)
+{
+    if (!c || c->delete_error[0] == '\0')
+        return NULL;
+    return c->delete_error;
+}
+
 void platrevamp_client_reset_entities(platrevamp_client *c)
 {
     if (!c)
         return;
     platrevamp_entity_reset(&c->ent);
+    memset(&c->npcs, 0, sizeof c->npcs);
 
     /* Drop any queued ENTITY_* events: they name avatars in the torn-down object
      * table. Compact the ring in place, keeping every other event in order. */
@@ -5793,7 +6016,7 @@ static int is_wait_phase(phase p)
     case P_LOGIN_CONNECT: case P_LOGIN_HELLO: case P_LOGIN_AUTH:
     case P_HANDOFF_LIST:  case P_HANDOFF_NODES:
     case P_GAME_CONNECT:  case P_GAME_HELLO:  case P_GAME_JOIN:
-    case P_GAME_CHARLIST: case P_GAME_CREATE:
+    case P_GAME_CHARLIST: case P_GAME_CREATE: case P_GAME_DELETE:
     case P_GAME_SELECT: case P_GAME_ENTER:
         return 1;
     default:

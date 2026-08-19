@@ -33,8 +33,10 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleStateBytePacket
 import de.fiereu.platrevamp.server.game.session.PENDING_MAP_LOAD
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PlayerState
+import de.fiereu.platrevamp.server.game.script.Pokedex
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.LocalDateTime
 import javax.inject.Inject
@@ -62,6 +64,7 @@ constructor(
     private val mapScriptService: MapScriptService,
     private val tokenVerifier: SessionTokenVerifier,
     private val worldStateService: WorldStateService,
+    private val fieldMoveService: FieldMoveService,
 ) {
 
   fun onJoinGame(event: PacketEvent<JoinPacket>) {
@@ -230,7 +233,7 @@ constructor(
     characterStore.updateCharacter(updatedInfo)
 
     ctx.send(SelectedCharacterPacket(info))
-    sendJoinState(ctx)
+    sendJoinState(ctx, stored)
     ctx.send(
         ChatMessagePacket(
             ChatType.GAME_NOTIFICATIONS,
@@ -244,11 +247,11 @@ constructor(
 
   // Small state packets the real server sends in the join flow. The battle-state byte and menu
   // payloads initialise state the battle bag reads, so without them opening the bag crashes.
-  private fun sendJoinState(ctx: SessionContext) {
+  private fun sendJoinState(ctx: SessionContext, stored: StoredCharacter) {
     ctx.send(ViewScalePacket(viewScale = 5))
     ctx.send(BattleRatingBulkPacket(emptyList()))
     ctx.send(BattleStateBytePacket(state = 0x19))
-    ctx.send(PokedexSpeciesResetPacket(emptyList()))
+    ctx.send(PokedexSpeciesResetPacket(Pokedex.seenSpecies(stored)))
     ctx.send(ObjectiveProgressBulkPacket(emptyList()))
     ctx.send(MenuPagePayloadPacket(menuType = 0, page = null))
     ctx.send(MenuPagePayloadPacket(menuType = 1, page = null))
@@ -318,9 +321,19 @@ constructor(
 
     log.info { "Sending LoadEntity for character '${info.name}'" }
     val facing = state.facingDirection
+    // A character who logged out on the water is surfing again before anything is drawn.
+    state.x = info.positionX
+    state.y = info.positionY
+    fieldMoveService.restoreFromTile(state)
     val loadEntity =
         mapLoadService.createLoadEntity(
-            info, facing, state.elevation, party = stored.pokemon, skins = stored.skins)
+            info,
+            facing,
+            state.elevation,
+            party = stored.pokemon,
+            skins = stored.skins,
+            transportation = state.transportation,
+        )
     ctx.send(loadEntity)
 
     npcService.spawnNpcsForMap(

@@ -6,6 +6,8 @@ import de.fiereu.platrevamp.items.ItemDef
 
 data class CheckpointMon(val dexId: Int, val level: Int, val moveIds: List<Int>)
 
+val ALL_STORY_CHECKPOINTS: List<StoryCheckpoint> = KANTO_CHECKPOINTS + SINNOH_CHECKPOINTS
+
 /**
  * [storyFlags] and [storyVars] replace the character's whole story state rather than merge into it.
  */

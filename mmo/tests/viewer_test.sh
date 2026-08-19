@@ -128,7 +128,10 @@ mkdir -p "$CFG/platrevamp"
 XDG_CONFIG_HOME="$CFG"
 export XDG_CONFIG_HOME
 
-if out=$("$LAUNCH" --print-plan 2>&1); then
+# The launcher adopts $PC_ROM or $ENGINE_DIR/build/rom when the settings
+# name no ROM at all (a built tree has none beside the binary). make test
+# inherits ENGINE_DIR from the loop, so "nothing set up" has to drop both.
+if out=$(env -u ENGINE_DIR -u PC_ROM "$LAUNCH" --print-plan 2>&1); then
     bad "a launcher with no ROM printed a plan anyway: $out"
 elif printf '%s' "$out" | grep -q 'ROM'; then
     ok "with nothing set up, the plan is refused and names what is missing"

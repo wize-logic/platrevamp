@@ -339,6 +339,11 @@ class PretGbaParser(
               else 1,
           facing = movementTypes.facingRef(movementName),
           script = npc["script"]?.jsonPrimitive?.contentOrNull ?: "0x0",
+          // The same field a berry tree keeps its id in, which is why the decomp's own name for it
+          // is both. It is a sight range on anything whose trainer type is not NONE.
+          sightRange =
+              npc["trainer_sight_or_berry_tree_id"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                  ?: 0,
           hideFlag = if (shownByDefault) "" else "${region.name}/$flag",
       )
     }

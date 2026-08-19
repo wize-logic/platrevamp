@@ -5,6 +5,7 @@ import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.dialog.DialogLine
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.common.enums.TimeOfDay
 import de.fiereu.platrevamp.items.ItemDef
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.dialog.TextPokemonSpeciesArg
@@ -12,6 +13,7 @@ import de.fiereu.platrevamp.server.game.battle.BattleResult
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.DialogPresentation
 import de.fiereu.platrevamp.server.game.services.DialogService
+import de.fiereu.platrevamp.server.game.services.FieldMoveService
 import de.fiereu.platrevamp.server.game.services.MapEntryScripts
 import de.fiereu.platrevamp.server.game.services.ScriptMovementService
 import de.fiereu.platrevamp.server.game.services.ScriptWarpService
@@ -19,8 +21,12 @@ import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.StoryClientState
 import de.fiereu.platrevamp.server.game.services.StoryPlayerService
 import de.fiereu.platrevamp.server.game.services.StoryService
+import de.fiereu.platrevamp.server.game.services.isSurfing
 import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import java.time.Clock
+import java.time.LocalDate
+import java.time.LocalTime
 
 /** What a [Script] uses to talk to the player it interacted with and read or write story state. */
 class ScriptContext
@@ -39,12 +45,25 @@ internal constructor(
     private val maps: MapManager? = null,
     private val entryScripts: MapEntryScripts? = null,
     private val shops: ShopService? = null,
+    private val fieldMoves: FieldMoveService? = null,
+    private val clock: Clock = Clock.systemDefaultZone(),
 ) {
   private val characterId: Long?
     get() = state.characterId
 
   val facingDirection: Direction
     get() = state.facingDirection
+
+  /**
+   * Where the player is standing, the decomp's `GetPlayerMapPos`. These are matrix coordinates, the
+   * same ones the map's own triggers and objects carry, which is what lets a scene that spans a
+   * wide coordinate trigger pick the path it walks people along.
+   */
+  val playerX: Int
+    get() = state.x.toInt()
+
+  val playerY: Int
+    get() = state.y.toInt()
 
   val isFemale: Boolean
     get() = movement.playerGender(state) == FEMALE
@@ -94,6 +113,9 @@ internal constructor(
   /** Opens the Emerald starter picker. */
   suspend fun chooseHoennStarter(): Int = dialog.chooseHoennStarter(session, state)
 
+  /** Opens the Platinum starter picker, Rowan's briefcase on Route 201. */
+  suspend fun chooseSinnohStarter(): Int = dialog.chooseSinnohStarter(session, state)
+
   /** Ask a ROM-backed yes/no question from the interacted entity. */
   suspend fun askYesNo(line: DialogLine): Boolean =
       dialog.askYesNo(session, state, line.textId, entityId)
@@ -106,6 +128,117 @@ internal constructor(
           line.textId,
           movement.npcEntityId(state, localId) ?: -1,
       )
+
+  /**
+   * Ask a ROM-backed text list and return the 0-based index, the decomp's
+   * `InitGlobalTextListMenu` / `InitGlobalTextMenu` / `InitLocalTextMenu`. Cancel is
+   * [entries].size.
+   */
+  suspend fun askList(prompt: DialogLine, vararg entries: DialogLine): Int =
+      dialog.askList(session, state, prompt, entries.toList(), entityId)
+
+  /**
+   * The player's region, as the story store spells it. Every key it holds is namespaced this way
+   * (SETTLED §86), and the generated constants already carry theirs; a badge's is built here
+   * because the cartridge keeps badges outside the flag table and so there is no constant to read.
+   */
+  private val regionName: String
+    get() = Region.byWireValue(state.regionId.toByte())?.name?.lowercase() ?: ""
+
+  /**
+   * True when something in the party knows this move, the decomp's `FindPartySlotWithMove`.
+   *
+   * It answers a boolean rather than the slot the decomp returns, because the only other thing that
+   * slot is used for is buffering the monster's nickname into the line — and a buffered name has
+   * nowhere to go on this wire yet (`mmo/SCRIPTS.md`).
+   */
+  fun partyKnowsMove(moveId: Int): Boolean =
+      characterId
+          ?.let { characters?.getCharacter(it) }
+          ?.pokemon
+          ?.any { mon -> mon.moves.any { it.id.toInt() == moveId } } ?: false
+
+  /** True once this badge has been earned. The decomp's `GoToIfBadgeAcquired`. */
+  fun hasBadge(badge: Badge): Boolean = isFlagSet(badge.keyIn(regionName))
+
+  /**
+   * Award a badge, the decomp's `GiveBadge`. The fanfare and the badge-case animation are the
+   * client's; what crosses is the state, and it reaches the client on its next player-state burst
+   * rather than the moment it is set — nothing draws a badge case yet, so nothing reads it sooner.
+   */
+  fun giveBadge(badge: Badge) = setFlag(badge.keyIn(regionName))
+
+  /**
+   * How many gym badges this player has earned, the decomp's `CountBadgesAcquired`. Each badge is
+   * one story flag; this is the count over [Badge], not a second store.
+   */
+  fun countBadgesAcquired(): Int = Badge.entries.count { hasBadge(it) }
+
+  /**
+   * True once [clearGame] has run, the decomp's `CheckGameCompleted`. The flag is
+   * `region/FLAG_GAME_COMPLETED`, the same key every other story flag uses. Credits are not this
+   * flag: they are presentation, and they do not run.
+   */
+  fun isGameCompleted(): Boolean = isFlagSet(gameCompletedKey())
+
+  /**
+   * Hall of Fame entries, the decomp's `GetLeagueVictories`. The cartridge keeps them on the HoF
+   * save; here they are one story var so a script can read the same number the next visit writes.
+   */
+  fun leagueVictories(): Int = getVar(Pokedex.leagueVictoriesKey(regionName))
+
+  /**
+   * The decomp's `ClearGame`, minus the cutscene, the save-and-reset, and the credits.
+   *
+   * Sets `FLAG_GAME_COMPLETED`, increments [leagueVictories], opens the communication club, and
+   * heals the party. The cartridge then records the party, plays the Hall of Fame, runs the
+   * credits and `OS_ResetSystem`. Those are presentation or a reboot, and neither belongs here:
+   * the player stays in the world the morning after. Champion ribbons have no store.
+   */
+  fun clearGame() {
+    setFlag(gameCompletedKey())
+    setFlag("$regionName/FLAG_COMMUNICATION_CLUB_ACCESSIBLE")
+    setVar(Pokedex.leagueVictoriesKey(regionName), leagueVictories() + 1)
+    healParty()
+  }
+
+  /** How many Sinnoh-dex species this player has seen, the decomp's `GetLocalDexSeenCount`. */
+  fun localDexSeenCount(): Int =
+      characterId?.let { characters?.getCharacter(it) }?.let(Pokedex::localSeenCount) ?: 0
+
+  /**
+   * True once every Sinnoh-dex species has been seen, the decomp's `CheckLocalDexCompleted`.
+   * Completion is a seen count, not a caught count.
+   */
+  fun isLocalDexCompleted(): Boolean =
+      characterId?.let { characters?.getCharacter(it) }?.let(Pokedex::isLocalCompleted) ?: false
+
+  /** True once Oak has upgraded the dex, the decomp's `GetNationalDexEnabled`. */
+  fun isNationalDexEnabled(): Boolean = isFlagSet(Pokedex.nationalDexKey(regionName))
+
+  /** The decomp's `SetNationalDexEnabled`. */
+  fun setNationalDexEnabled() = setFlag(Pokedex.nationalDexKey(regionName))
+
+  /**
+   * Mark [speciesId] as seen without catching it, the decomp's `SetSpeciesSeen`. A wild encounter
+   * and a gift mark it too; this is the cutscene form.
+   */
+  fun setSpeciesSeen(speciesId: Int) {
+    val id = characterId ?: return
+    val store = characters ?: return
+    Pokedex.markSeen(store, session, id, speciesId)
+  }
+
+  /**
+   * The server's time of day, the decomp's `GetTimeOfDay`. A cartridge asks the console's clock;
+   * here one clock answers for everyone on the map.
+   */
+  fun timeOfDay(): TimeOfDay = TimeOfDay.forHour(LocalTime.now(clock).hour)
+
+  /**
+   * The server's day of the week, the decomp's `GetDayOfWeek`. Sunday is 0, matching `RTCDate.week`.
+   */
+  fun dayOfWeek(): Weekday = Weekday.entries[LocalDate.now(clock).dayOfWeek.value % 7]
 
   /** True if the story [flag] is set. Keys come from the content layer, for example HoennFlags. */
   fun isFlagSet(flag: String): Boolean = characterId?.let { story.isFlagSet(it, flag) } ?: false
@@ -136,6 +269,10 @@ internal constructor(
       checkNotNull(player) { STORY_PLAYER_UNAVAILABLE }
           .givePokemon(session, state, dexId, level, moveIds.toList())
 
+  /** Put an egg of [dexId] in the party, the decomp giveegg. */
+  suspend fun giveEgg(dexId: Int) =
+      checkNotNull(player) { STORY_PLAYER_UNAVAILABLE }.giveEgg(session, state, dexId)
+
   fun healParty() = checkNotNull(player) { STORY_PLAYER_UNAVAILABLE }.healParty(session, state)
 
   suspend fun giveItem(item: ItemDef, quantity: Int = 1): Boolean =
@@ -143,6 +280,25 @@ internal constructor(
 
   /** Take an item back out of the bag, the decomp removeitem. False when the bag lacks it. */
   suspend fun takeItem(item: ItemDef, quantity: Int = 1): Boolean = giveItem(item, -quantity)
+
+  /** Whether the bag holds [item], the decomp checkitem. */
+  fun hasItem(item: ItemDef, quantity: Int = 1): Boolean =
+      checkNotNull(player) { STORY_PLAYER_UNAVAILABLE }.hasItem(state, item, quantity)
+
+  /** How many Pokemon are in the party, the decomp getpartycount. */
+  fun partyCount(): Int = checkNotNull(player) { STORY_PLAYER_UNAVAILABLE }.partyCount(state)
+
+  /**
+   * True when at least two party members can fight, the decomp's `CheckHasTwoAliveMons`. An egg
+   * does not count; neither does a fainted one. This is the double-battle door
+   * (`scripts_battles.s`, Spear Pillar, the daily doubles), not the League's: those five rooms
+   * are singles and the north Pokecenter guard does not ask.
+   */
+  fun hasTwoAliveMons(): Boolean =
+      characterId
+          ?.let { characters?.getCharacter(it) }
+          ?.pokemon
+          ?.count { mon -> !mon.isEgg && mon.hp > 0 } ?: 0 >= 2
 
   /**
    * Opens the mart window on [items], the decomp pokemart. It does not wait: the player shops while
@@ -156,7 +312,12 @@ internal constructor(
       checkNotNull(battles) { "Battle service is unavailable" }
           .startScriptedBattle(session, dexId, level, moveIds.toList())
 
-  /** Fight the decomp trainer with this id, using the region the player is standing in. */
+  /**
+   * Fight the decomp trainer with this id, using the region the player is standing in.
+   *
+   * A decomp `StartTagBattle` or a `StartTrainerBattle` that names two enemies is two of these, one
+   * after the other. This server has one active slot per side.
+   */
   suspend fun trainerBattle(trainerId: Int): BattleResult {
     val region =
         checkNotNull(Region.byWireValue(state.regionId.toByte())) {
@@ -201,8 +362,63 @@ internal constructor(
   fun repositionSelf(x: Int, y: Int, facing: Direction) =
       movement.repositionSelf(session, state, x, y, facing)
 
+  /**
+   * The decomp's `SetHasPartner` plus `SetMovementType FOLLOW_PLAYER`. [localId] is
+   * the map object that walks behind the player until [clearHasPartner].
+   */
+  fun setHasPartner(localId: Int) = movement.setHasPartner(session, state, localId)
+
+  /** The decomp's `ClearHasPartner`. The npc stays; they just stop following. */
+  fun clearHasPartner() = movement.clearHasPartner(session, state)
+
   /** Remove a cutscene npc and its collision (`removeobject`). */
   fun removeNpc(localId: Int) = movement.removeNpc(session, state, localId)
+
+  /**
+   * Remove the npc this script was triggered by (`RemoveObject VAR_LAST_TALKED`). A shared script
+   * does not know a map's local ids, so it names the thing it was talking to instead.
+   */
+  fun removeNpcTalkedTo() = movement.removeNpcTalkedTo(session, state, entityId)
+
+  /** True while the avatar is on the water, the decomp's `PLAYER_AVATAR_SURFING`. */
+  val isSurfing: Boolean
+    get() = state.isSurfing
+
+  /**
+   * The decomp's `UseSurf`: mount, and ride onto the water tile the player is facing.
+   *
+   * Which of the six field moves change the avatar is the whole of SETTLED §96: this one leaves the
+   * player in a state the client draws and walks differently, and the server is the end that can
+   * decide it, so it decides and then tells (`EntityTransportation`, opcode 0x28).
+   */
+  suspend fun useSurf() =
+      checkNotNull(fieldMoves) { FIELD_MOVES_UNAVAILABLE }.useSurf(session, state)
+
+  /** The decomp's `UseWaterfall`: climb the falls ahead and land on the water above them. */
+  suspend fun useWaterfall() =
+      checkNotNull(fieldMoves) { FIELD_MOVES_UNAVAILABLE }.useWaterfall(session, state)
+
+  /** The decomp's `UseRockClimb`: scale the wall ahead and step off past the top of it. */
+  suspend fun useRockClimb() =
+      checkNotNull(fieldMoves) { FIELD_MOVES_UNAVAILABLE }.useRockClimb(session, state)
+
+  /** True while Strength is on for this visit, the decomp's `FLAG_STRENGTH_ACTIVE`. */
+  val strengthActive: Boolean
+    get() = state.strengthActive
+
+  /**
+   * The decomp's `DoStrengthFunc FIELD_MOVE_FUNC_SET_ACTIVE`. Boulders on this map become pushable
+   * until the player leaves it.
+   */
+  fun useStrength() =
+      checkNotNull(fieldMoves) { FIELD_MOVES_UNAVAILABLE }.activateStrength(session, state)
+
+  /**
+   * The decomp's `SetPartyGiratinaForm`. [form] 1 is Origin (entering the Distortion World), 0 is
+   * Altered (leaving it). Only party Giratina change.
+   */
+  fun setPartyGiratinaForm(form: Int) =
+      checkNotNull(player) { STORY_PLAYER_UNAVAILABLE }.setPartyGiratinaForm(session, state, form)
 
   /** Set where a MAP_DYNAMIC warp sends this player (the decomp setdynamicwarp). */
   fun setDynamicWarp(regionId: Int, bankId: Int, mapId: Int, x: Int, y: Int, facing: Direction) =
@@ -242,11 +458,14 @@ internal constructor(
     }
   }
 
+  private fun gameCompletedKey(): String = "$regionName/FLAG_GAME_COMPLETED"
+
   private companion object {
     // Sign boxes have no speaker, npc boxes point at the entity.
     const val SIGN = 3
     const val NPC = 4
     const val FEMALE: Byte = 1
     const val STORY_PLAYER_UNAVAILABLE = "Story player service is unavailable"
+    const val FIELD_MOVES_UNAVAILABLE = "Field move service is unavailable"
   }
 }

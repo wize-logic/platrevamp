@@ -73,7 +73,14 @@ data class MapFrameScript(
     val script: String,
 )
 
-/** One map coordinate trigger, corresponding to a decomp map.json `coord_events` entry. */
+/**
+ * One map coordinate trigger, corresponding to a decomp map.json `coord_events` entry.
+ *
+ * A trigger is a rectangle, not a tile: [x] and [y] are its north-west corner and [width] and
+ * [height] are the decomp's `width` and `length`, which run along x and z. The GBA maps only ever
+ * carry 1x1 triggers, but 72 of Sinnoh's 186 are wider, including the band across the top of
+ * Twinleaf Town and the one Route 201 runs its choose-a-starter scene from.
+ */
 data class MapCoordScript(
     val x: Int,
     val y: Int,
@@ -81,7 +88,13 @@ data class MapCoordScript(
     val varKey: String,
     val value: Int,
     val script: String,
-)
+    val width: Int = 1,
+    val height: Int = 1,
+) {
+  /** True when ([tileX], [tileY]) is inside this trigger's rectangle. */
+  fun covers(tileX: Int, tileY: Int): Boolean =
+      tileX in x until (x + width) && tileY in y until (y + height)
+}
 
 private fun decodeBlockData(blockData: String, behaviorData: String): List<Tile2D> {
   if (blockData.isEmpty()) return emptyList()

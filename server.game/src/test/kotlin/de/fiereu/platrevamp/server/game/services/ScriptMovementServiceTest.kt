@@ -5,7 +5,9 @@ import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.DialogDataPacket
+import de.fiereu.platrevamp.net.game.packets.NpcSpawnPacket
 import de.fiereu.platrevamp.net.game.packets.NpcUpdatePacket
+import de.fiereu.platrevamp.net.game.packets.StoryFlagUpdatePacket
 import de.fiereu.platrevamp.server.game.script.MovementStep
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
@@ -13,6 +15,7 @@ import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 
@@ -95,6 +98,47 @@ class ScriptMovementServiceTest :
               )
           store.getCharacter(created.info.id)!!.info.positionX shouldBe 6
           store.getCharacter(created.info.id)!!.info.positionY shouldBe 13
+        }
+      }
+
+      test("setHasPartner tells FLAG_HAS_PARTNER and a FOLLOW_PLAYER spawn") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val created = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH)
+          store.updatePosition(created.info.id, 112, 855, 1, 86)
+          val session =
+              FakeSession(characterId = created.info.id, regionId = 3, bankId = 1, mapId = 86)
+          val state = session.state()
+
+          service(store).setHasPartner(session, state, localId = 2)
+
+          val flag = session.sent.filterIsInstance<StoryFlagUpdatePacket>().single()
+          flag.flagId shouldBe 2408
+          flag.enabled shouldBe true
+          val spawn = session.sent.filterIsInstance<NpcSpawnPacket>().single()
+          (spawn.unk3 shr 8) shouldBe 48
+          state.partner shouldNotBe null
+        }
+      }
+
+      test("clearHasPartner drops the flag and restores the snapshot movement") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val created = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH)
+          store.updatePosition(created.info.id, 112, 855, 1, 86)
+          val session =
+              FakeSession(characterId = created.info.id, regionId = 3, bankId = 1, mapId = 86)
+          val state = session.state()
+          val movement = service(store)
+
+          movement.setHasPartner(session, state, localId = 2)
+          session.sent.clear()
+          movement.clearHasPartner(session, state)
+
+          val flag = session.sent.filterIsInstance<StoryFlagUpdatePacket>().single()
+          flag.flagId shouldBe 2408
+          flag.enabled shouldBe false
+          state.partner shouldBe null
         }
       }
     })

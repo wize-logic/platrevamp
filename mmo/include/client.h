@@ -478,7 +478,7 @@ typedef struct {
         int resolved;                 /* 1 if bank/entry mapped */
         u16 bank;
         u16 entry;
-        int choice_count;             /* 0 unless this is a 0x23 menu */
+        int choice_count;             /* 0 unless this is a 0x23 or 0x31 menu */
     } dialog;                         /* valid for PLATREVAMP_EV_DIALOG */
     struct {
         s64 entity_id;
@@ -830,7 +830,8 @@ typedef struct {
     int awaiting;             /* 1 while a box still owes a 0x21 reply */
     int malformed;            /* 0x21 bodies the client could not read */
     const char *why;          /* static reason when resolve failed */
-    int choice_count;         /* 0 unless action_type is a 0x23 menu */
+    int choice_count;         /* 0 unless action_type is a 0x23 or 0x31 menu */
+    s16 choice_bank;          /* 0 unless action_type is 0x31; the DS text bank */
     s16 choices[MMO_DIALOG_MENU_MAX];
 } platrevamp_dialog;
 
@@ -851,6 +852,36 @@ typedef struct {
     int unknown;              /* count of bytes with no action */
     int malformed;            /* 0x0D bodies the client could not read */
 } platrevamp_script_move;
+
+/* --- map / cutscene npcs (s2c 0x12) ------------------------------------ *
+ *
+ * Players ride LoadEntity. An npc is a different opcode, and a different
+ * kind of map object: not a PlayerAvatar (watching one of those walk
+ * sends a MovementPacket from their tile). The store holds what 0x12
+ * named; the fused glue seats each row as a MapObject, matching an
+ * existing map object by tile when one is already there so a spawn of
+ * someone the map already drew is a bind, not a double.
+ *
+ * Entity ids stay s64: the server's npc band is 0x1A69… and its low
+ * 32 bits are not unique against character ids. */
+#define PLATREVAMP_NPC_MAX 32
+
+typedef struct {
+    s64 entity_id;
+    int graphics_id;
+    int x, y;
+    int facing;               /* engine DIR_* */
+    int movement;             /* this server's unk3 high byte */
+    int live;
+} platrevamp_npc;
+
+typedef struct {
+    int valid;                /* 1 once a 0x12 has been received */
+    int count;                /* live rows */
+    int dropped;              /* past PLATREVAMP_NPC_MAX */
+    int malformed;            /* 0x12 bodies the client could not read */
+    platrevamp_npc npc[PLATREVAMP_NPC_MAX];
+} platrevamp_npc_store;
 
 /* --- the server-owned objective store ---------------------------------- *
  *
@@ -1219,6 +1250,11 @@ const platrevamp_dialog *platrevamp_client_dialog(const platrevamp_client *c);
  * NULL; `valid` is 0 until the first 0x0D arrives. The pointer is owned
  * by the client and stays live until the next start(). */
 const platrevamp_script_move *platrevamp_client_script_move(const platrevamp_client *c);
+
+/* The map / cutscene npc store (see platrevamp_npc_store). Never NULL;
+ * `valid` is 0 until the first 0x12 arrives. The pointer is owned by
+ * the client and stays live until the next start(). */
+const platrevamp_npc_store *platrevamp_client_npcs(const platrevamp_client *c);
 
 /* The server-owned objective store (see platrevamp_objectives). Never
  * NULL; `valid` is 0 until the first 0xD3 or 0xD4 arrives. The pointer
@@ -1692,6 +1728,15 @@ int platrevamp_client_pick_character(platrevamp_client *c, int index);
  * the list row kept one, otherwise the gender trainer. */
 int platrevamp_client_body_gfx(const platrevamp_client *c);
 
+/* What the server says the local player is riding, as MMO_TRANSPORT_* bits
+ * (game.h). MMO_TRANSPORT_NONE until a spawn or an EntityTransportation says
+ * otherwise, and only the surfing bit is ever set today.
+ *
+ * This is read rather than asked: the badge and the party that decide whether a
+ * player may surf are the server's, and so is the tile — so the answer arrives
+ * as a fact and the drawing side puts the avatar in that state. */
+int platrevamp_client_transportation(const platrevamp_client *c);
+
 /* Submit a CreateCharacter from the creator screens. The server answers
  * with a fresh list; a count that does not move is a refusal and the
  * session stays on the picker (platrevamp_client_create_error names why).
@@ -1701,6 +1746,20 @@ int platrevamp_client_create_character(platrevamp_client *c,
 
 /* The last create refusal, or NULL. */
 const char *platrevamp_client_create_error(const platrevamp_client *c);
+
+/* Delete one of this account's characters, by the id the list carries. The
+ * server answers with a result and does not resend the list, so a success is
+ * followed by a fresh RequestCharacters and the shorter list arrives as another
+ * CHARACTERS event — the same event the first list fired, so a screen that
+ * redraws on it needs nothing new. A refusal leaves the list whole and the
+ * session picking, with platrevamp_client_delete_error naming it.
+ *
+ * No-op returning -1 unless picking, or when the id is not on the list this
+ * client holds. */
+int platrevamp_client_delete_character(platrevamp_client *c, s64 character_id);
+
+/* The last delete refusal, or NULL. */
+const char *platrevamp_client_delete_error(const platrevamp_client *c);
 
 void platrevamp_client_reset_entities(platrevamp_client *c);
 

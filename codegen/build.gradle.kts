@@ -104,21 +104,21 @@ jteCodegen {
   register("trainer") {
     mainClass.set("de.fiereu.platrevamp.codegen.trainer.Main")
     inputDirs.from(
-        regionSources.values.map { rootProject.layout.projectDirectory.dir("decomp/$it") })
+        mapRegionSources.values.map { rootProject.layout.projectDirectory.dir("decomp/$it") })
     extraArgs.set(
-        regionSources.map { (region, decomp) ->
+        mapRegionSources.map { (region, decomp) ->
           "$region|${rootProject.layout.projectDirectory.dir("decomp/$decomp").asFile.absolutePath}"
         })
   }
   // Per region flag and var key constants for scripts. Names come from each decomp, so this is by
   // region like maps. The generic story store in server.game does not depend on these, they are the
-  // GBA adapter that gives ported scripts readable keys.
+  // adapter that gives ported scripts readable keys.
   register("story") {
     mainClass.set("de.fiereu.platrevamp.codegen.story.Main")
     inputDirs.from(
-        regionSources.values.map { rootProject.layout.projectDirectory.dir("decomp/$it") })
+        mapRegionSources.values.map { rootProject.layout.projectDirectory.dir("decomp/$it") })
     extraArgs.set(
-        regionSources.map { (region, decomp) ->
+        mapRegionSources.map { (region, decomp) ->
           "$region|${rootProject.layout.projectDirectory.dir("decomp/$decomp").asFile.absolutePath}"
         })
   }
@@ -160,17 +160,30 @@ tasks.register<JavaExec>("refreshDialogTable") {
 // One shot bootstrap of the overworld script stubs into server.game. Run by hand with
 // `gradlew :codegen:generateScriptStubs`. Deliberately not wired into the build, the emitted files
 // are committed source so hand written ports are never overwritten on a normal build.
+//
+// A region named here is REGENERATED: its package is deleted and written again from the decomp, so
+// every hand port in it is lost. `-PscriptRegions=sinnoh` bootstraps that region alone and leaves
+// the others exactly as they are, registry included.
 tasks.register<JavaExec>("generateScriptStubs") {
   group = "codegen"
   description = "Bootstrap overworld script stubs into server.game (manual, not part of the build)"
   val fireredDir = rootProject.layout.projectDirectory.dir("decomp/pokefirered")
   val serverGameSrc = rootProject.layout.projectDirectory.dir("server.game/src/main/kotlin")
+  val specs =
+      mapOf(
+          "hoenn" to "hoenn|BPEE|${sourceDecompDir.asFile.absolutePath}",
+          "kanto" to "kanto|BPRE|${fireredDir.asFile.absolutePath}",
+          // The DS decomp names its own strings, so this one needs no ROM to resolve them against.
+          "sinnoh" to "sinnoh|nds|${ndsDataDir.asFile.absolutePath}",
+      )
+  val wanted =
+      (providers.gradleProperty("scriptRegions").orNull ?: specs.keys.joinToString(","))
+          .split(",")
+          .map(String::trim)
+          .filter(String::isNotEmpty)
   classpath = sourceSets["generator"].runtimeClasspath
   mainClass.set("de.fiereu.platrevamp.codegen.script.Main")
   args(
-      serverGameSrc.asFile.absolutePath,
-      romsDir.asFile.absolutePath,
-      "hoenn|BPEE|${sourceDecompDir.asFile.absolutePath}",
-      "kanto|BPRE|${fireredDir.asFile.absolutePath}",
-  )
+      listOf(serverGameSrc.asFile.absolutePath, romsDir.asFile.absolutePath) +
+          wanted.map { specs[it] ?: error("Unknown script region '$it', known: ${specs.keys}") })
 }

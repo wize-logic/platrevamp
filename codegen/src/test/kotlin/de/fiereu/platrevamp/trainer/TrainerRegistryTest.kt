@@ -20,9 +20,11 @@ private const val DEFENSE_CURL = 111
 private const val BIND = 20
 private const val ROCK_TOMB = 317
 
-// Every [TRAINER_*] the two decomps declare, less TRAINER_NONE in each, which has no party.
+// Every [TRAINER_*] the three decomps declare, less TRAINER_NONE in each, which has no party.
+// Platinum's are one JSON file each: 928 files, of which none.json is that empty slot.
 private const val HOENN_TRAINERS = 854
 private const val KANTO_TRAINERS = 742
+private const val SINNOH_TRAINERS = 927
 
 class TrainerRegistryTest :
     FunSpec({
@@ -30,9 +32,10 @@ class TrainerRegistryTest :
 
       test("every decomp trainer with a party is registered") {
         // An exact count, so a decomp update that breaks the party parser cannot pass unnoticed.
-        trainers.size() shouldBe HOENN_TRAINERS + KANTO_TRAINERS
+        trainers.size() shouldBe HOENN_TRAINERS + KANTO_TRAINERS + SINNOH_TRAINERS
         trainers.get(Region.KANTO, BROCK).shouldNotBeNull()
         trainers.get(Region.HOENN, 1).shouldNotBeNull()
+        trainers.get(Region.SINNOH, 1).shouldNotBeNull()
       }
 
       test("a gym leader keeps its decomp party") {

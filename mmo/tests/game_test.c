@@ -477,7 +477,7 @@ static void test_presence_decode(void)
     CHECK(le.appearance.region_selection_index == 3 &&
               !le.appearance.slot[0].present,
         "an empty SkinSet is kept, not discarded");
-    CHECK(le.status_flags == 0 && le.entity_state == 0, "LoadEntity status/state defaults");
+    CHECK(le.transportation == 0 && le.entity_state == 0, "LoadEntity mount and state default to nothing");
     CHECK(!le.has_follower && le.follower_dex == 0, "LoadEntity no follower");
     CHECK(le.name_prefix[0] == '\0', "no prefix without the 0x10 flag");
 
@@ -512,7 +512,7 @@ static void test_presence_decode(void)
         "the two populated slots are kept");
     CHECK(le.appearance.slot[0].type == 0x11 && le.appearance.slot[1].type == 0x22,
         "a nonzero override replaces the word's type, as the retail reader prefers");
-    CHECK(le.status_flags == 5 && le.entity_state == 2, "LoadEntity status/state");
+    CHECK(le.transportation == 5 && le.entity_state == 2, "LoadEntity carries the mount byte and the state byte");
     CHECK(le.has_follower && le.follower_dex == 151, "LoadEntity follower dex from the trailer");
 
     /* A flags byte with every conditional bit set (0x1F): the parser must consume
@@ -588,6 +588,40 @@ static void test_presence_decode(void)
           "NpcUpdate tile, movement mode and heading");
     CHECK(mmo_game_read_entity_snap(snap, 8, &sn) == -1, "a short NpcUpdate is rejected");
 
+    /* NpcSpawn (0x12): laid out to this server's NpcSpawnPacketCodec. A
+     * high-bit entity id, FOLLOW_PLAYER packed into unk3, and a facing
+     * that sits after unk5 rather than next to x/y. */
+    static const u8 npc[] = {
+        0x01,0x00,0x00,0x00,0x00,0x00,0x69,0x1A, /* id 0x1A69000000000001 */
+        0x03,                                     /* sprite region */
+        0x54,0x00,                                /* graphics 0x54 */
+        0x02,0x30,                                /* unk3 = 0x3002 → movement 48 */
+        0x00,0x00,                                /* unk4 */
+        0x03, 0x01, 0x56,                         /* region 3, bank 1, map 86 */
+        0x70,0x00,                                /* x = 112 */
+        0x57,0x03,                                /* y = 855 */
+        0x02,                                     /* unk5 */
+        0x00,                                     /* facing DOWN */
+        0x08,0x00,                                /* unk6 */
+    };
+    mmo_npc_spawn ns;
+    CHECK(mmo_game_read_npc_spawn(npc, sizeof npc, &ns) == 0, "NpcSpawn decodes");
+    CHECK(ns.entity_id == 0x1A69000000000001LL, "NpcSpawn keeps the whole s64 id");
+    CHECK(ns.sprite_region == 3 && ns.graphics_id == 0x54, "NpcSpawn sprite");
+    CHECK(ns.unk3 == 0x3002 && ns.movement == MMO_MOVEMENT_FOLLOW_PLAYER,
+          "unk3's high byte is this server's movement id");
+    CHECK(ns.region_id == 3 && ns.bank_id == 1 && ns.map_id == 86,
+          "NpcSpawn region/bank/map");
+    CHECK(ns.x == 112 && ns.y == 855 && ns.facing == 0, "NpcSpawn tile and facing");
+    CHECK(mmo_game_read_npc_spawn(npc, 8, &ns) == -1, "a short NpcSpawn is rejected");
+
+    {
+        s64 id64 = 0;
+        CHECK(mmo_game_read_entity_id64(npc, 8, &id64) == 0
+                  && id64 == 0x1A69000000000001LL,
+              "entity id64 keeps the npc band");
+    }
+
     /* EntityFaceTurn: S64 id, facing S8. */
     static const u8 turn[] = { 0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x03 };
     u32 id = 0; int facing = -1;
@@ -600,6 +634,21 @@ static void test_presence_decode(void)
     CHECK(mmo_game_read_face_turn(turn_at_player, sizeof turn_at_player, &id, &facing) == 0
               && facing == -1,
           "FaceTurn 0xFF reads as the -1 look-at-the-player request");
+
+    /* EntityTransportation (0x28): S64 id then the mount byte. It is the same
+     * byte LoadEntity carries, which is why a spawn and a change agree. */
+    static const u8 mount[] = { 0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x01 };
+    u32 mount_id = 0; int riding = -1;
+    CHECK(mmo_game_read_transportation(mount, sizeof mount, &mount_id, &riding) == 0,
+          "EntityTransportation decodes");
+    CHECK(mount_id == 66 && riding == MMO_TRANSPORT_SURFING,
+          "EntityTransportation id and the surfing bit");
+    static const u8 ashore[] = { 0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x00 };
+    CHECK(mmo_game_read_transportation(ashore, sizeof ashore, &mount_id, &riding) == 0
+              && riding == MMO_TRANSPORT_NONE,
+          "a cleared mount is the same packet with no bits");
+    CHECK(mmo_game_read_transportation(mount, 8, &mount_id, &riding) == -1,
+          "a short EntityTransportation is rejected");
 
     /* EntityLeave: S64 id only. */
     static const u8 leave[] = { 0x42,0x00,0x00,0x00,0x00,0x00,0x00,0x00 };
@@ -992,6 +1041,42 @@ static void test_dialog_action_decode(void)
     };
     CHECK(mmo_game_read_dialog_action(short_menu, sizeof short_menu, &box) == -1,
           "a menu whose shorts run out is refused");
+
+    /* Type 0x31 is qM1.b: two unused bytes, S16LE bank, U8 count, S16LE entries. */
+    static const u8 list[] = {
+        0x00, 0x31,
+        0x50, 0x00, 0x17, 0x30,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00,
+        0x69, 0x01,
+        0x03,
+        0x2d, 0x00,
+        0x2e, 0x00,
+        0x2f, 0x00,
+    };
+    CHECK(mmo_game_read_dialog_action(list, sizeof list, &box) == 0
+              && box.action_type == (s8)MMO_DIALOG_ACTION_LIST
+              && box.text_id == (s32)0x30170050
+              && box.choice_bank == 361 && box.choice_count == 3
+              && box.choices[0] == 0x2d && box.choices[1] == 0x2e
+              && box.choices[2] == 0x2f && box.detail_len == 0,
+          "a list is type 0x31 and the tail is bank 361 then three entries");
+
+    static const u8 short_list[] = {
+        0x00, 0x31,
+        0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x00, 0x00,
+        0x69, 0x01,
+        0x02,
+        0x2d, 0x00,
+    };
+    CHECK(mmo_game_read_dialog_action(short_list, sizeof short_list, &box) == -1,
+          "a list whose shorts run out is refused");
 }
 
 /* provenance: spec | test_dialog_reply_encode — c2s 0x21 walked from 31914's f/vG1.d02 */

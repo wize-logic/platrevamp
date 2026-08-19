@@ -27,33 +27,49 @@ constructor(
   fun onEntry(state: PlayerState, map: MapDef): List<Script> {
     val charId = state.characterId
     return buildList {
-      resolve(map.onTransitionScript)?.let { add(it) }
+      resolve(map, map.onTransitionScript)?.let { add(it) }
       if (charId != null) {
         map.onFrameScripts
             .firstOrNull { storyService.getVar(charId, it.varKey) == it.value }
-            ?.let { resolve(it.script) }
+            ?.let { resolve(map, it.script) }
             ?.let { add(it) }
       }
     }
   }
 
-  /** The conditional coordinate trigger on one tile, the decomp coord_events table. */
+  /**
+   * The conditional coordinate trigger covering one tile, the decomp coord_events table. A trigger
+   * is a rectangle: the band across the top of Twinleaf Town is eight tiles wide and the scene it
+   * runs branches on which of them the player is standing on, so matching only its corner is a
+   * story a player walks straight past.
+   */
   fun atCoordinate(charId: Long, map: MapDef, x: Int, y: Int): Script? {
     val trigger =
         map.coordScripts.firstOrNull {
-          it.x == x && it.y == y && storyService.getVar(charId, it.varKey) == it.value
+          it.covers(x, y) && storyService.getVar(charId, it.varKey) == it.value
         } ?: return null
-    return resolve(trigger.script)
+    return resolve(map, trigger.script)
   }
 
   /** True when the tile has a trigger at all, whatever its var currently says. */
-  fun hasCoordinate(map: MapDef, x: Int, y: Int): Boolean =
-      map.coordScripts.any { it.x == x && it.y == y }
+  fun hasCoordinate(map: MapDef, x: Int, y: Int): Boolean = map.coordScripts.any { it.covers(x, y) }
 
-  private fun resolve(label: String): Script? {
-    if (label.isEmpty()) return null
-    val script = scriptRegistry.forLabel(label)
-    if (script == null) log.debug { "Map script $label is not ported yet" }
+  /**
+   * A Sinnoh map's entry scripts are numeric ids that only mean anything on their own map, so the
+   * lookup has to be keyed by the map the way [InteractionService] already keys its npc and sign
+   * scripts. [ScriptRegistry.forMap] answers null for the "no script" ids as well, so an empty
+   * label needs no guard here.
+   */
+  private fun resolve(map: MapDef, label: String): Script? {
+    val script =
+        scriptRegistry.forMap(map.regionId.toInt(), map.bankId.toInt(), map.mapId.toInt(), label)
+    if (script == null && label.isNotEmpty()) {
+      // Named, and at the level a playthrough reads its front from: a map whose arrival script is
+      // missing is a story that stops here, and a debug line is a story that stops silently.
+      log.info {
+        "NO SCRIPT: map ${map.regionId}:${map.bankId}:${map.mapId} entry $label is not ported"
+      }
+    }
     return script
   }
 }

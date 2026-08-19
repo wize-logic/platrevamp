@@ -69,14 +69,30 @@ space `common/enums/Region.kt` already carries on our side, and the same one
 Region 10 is the one row with no cartridge behind it, and `f/l21.java`'s `fG`
 answers `true` for it before it looks at anything.
 
-The two GBA providers are driven by `data/offsets/` — nine `.dat` tables loaded
-in `f/bc0.java`, one per ROM build, whose ids are all `BPRE`/`BPRS`/`BPRI`/`BPRF`/
-`BPRD` and `BPEE`/`BPES`/`BPEI`/`BPEF`/`BPED`, registered address by address in
-`f/DK.java` — 993 lines of hardcoded file offsets, which is what a program does
-when it has no source for the thing it is reading. The three DS providers open
-NARC paths directly: `f/ZH.java` and `f/kl.java` are lists of `/a/0/0/4`-style
-archive names, and `f/CoM2.java` reads Platinum's by name
-(`/poketool/trainer/trdata.narc`).
+The two GBA providers are driven by three layers, and the 2026-08-18 re-read
+found the first one is more interesting than this page said. `f/A41.java`
+registers two parent tables (`BPR`, `BPE`) and **eleven** builds under them —
+Fire Red USA v1.0 and v1.1, plus FR and Emerald in French, German, Spanish and
+Italian — against `f/ZD0.java`'s numbered offset slots, 151 named constants
+running to id 155, and a slot does not hold a number. It holds a resolver: a
+literal address (`f/Jy1.java`), a GBA pointer to dereference (`f/et1.java`), or a
+**byte-signature scan of the whole ROM with `XX` wildcards** (`f/hW.java`;
+the patterns, such as `CE204000844203D9004803E0`, are registered in
+`f/A41.java`), memoised after the first hit. On top of that `f/DK.java` is 993
+lines of literal per-build overrides, **867** of them — 77 slots for each of the
+five Fire Red builds and 81 for each of the five Emerald ones. And under both, `data/offsets/`'s nine
+`.dat` files are **not** per-build address lists: each is a 4-byte game code, a
+version byte, a count and that many `(int,int)` pairs, the key sets are
+*near-identical within a family* (3,600 keys common to all five Fire Red files
+out of a union of 3,608; 6,160 of 6,161 for Emerald) while the values differ, and
+the two USA v1.0 builds have no file at all. They are **rebase maps from a
+reference build to one localisation**. All of that is what a program does when it
+has no source for the thing it is reading — but it is a considered answer to that
+problem, not a pile
+of constants, and the signature scan in particular is the part worth knowing
+exists. The three DS providers need none of it: `f/ZH.java` and `f/kl.java` are
+lists of `/a/0/0/4`-style archive numbers, and `f/CoM2.java` reads Platinum's by
+name (`/poketool/trainer/trdata.narc`).
 
 **We have the sources those offsets are guesses about.** The engine's `res/` is
 the data, `mmo/DATA_SOURCES` pins the decomp checkouts the server reads the same
@@ -98,7 +114,12 @@ have to pay, and arriving somewhere we should not follow by default.
 | the front door | a signed update feed and an in-place patcher over its own installed files | it distributes binaries and must update them; we verify an install and deliberately do not fetch (SETTLED §46) | `launcher/feed.c` verify-and-refuse, `mmo/FEED.md` |
 | a region the player cannot enter | dropped from the list: `C6.java` walks `xq1.CH0` and only adds a region its ROM dispatch answers for, so an unimported region is simply not there | it is choosing between worlds a player already owns; we are choosing between worlds that exist and worlds that are not built, and a list of one says the wrong thing about what this is | every region is listed and greyed with the reason it cannot be picked (`src/region.c`), and a join into an undrawable one ends in that sentence rather than an empty map |
 | what a character looks like | twelve cosmetic slots composited over a custom mesh (hair, hat, top, …) | it wrote those garments; this engine draws one object-event sprite per body, with a palette baked into the texture, so a slot's type and colour have no picture here | gender picks a trainer model; a type at or above 512 is our catalog index into the sprites the engine already ships (`src/appearance.c`); types below that are kept and not drawn |
-| content of its own | a second, non-cartridge pipeline: `data/maps/*.pm3d` (`f/pD1.java`) | this one is a precedent to follow, not to reject — see below | Phase 15 has not built it yet |
+| content of its own | a second, non-cartridge pipeline: `data/maps/*.pm3d` (`f/pD1.java`) | this one is a precedent to follow, not to reject — see below | Phase 17 authors it, Phase 21 ships it; neither is built yet |
+| which cartridge is required | **Black or White, and only that one**: `f/l21.java` sets its "no usable ROMs" flag and returns the moment that slot is empty, because `/a/0/0/4` is where every Pokemon picture in every region comes from. The other four only add their region | our species art is in the image the player builds, so the question does not arise; what does transfer is that a missing source should name the thing it makes undrawable rather than failing at boot | every region listed and greyed with its reason (`src/region.c`) |
+| what Platinum is for | a **region**: 32 named paths — maps, `build_model`, `mmodel`, `zone_event`, `map_matrix`, `land_data`, items, trainers, text, font, SDAT — and `pl_pokegra`/`pl_otherpoke`/`pl_poke_icon` never opened at all | we build that cartridge, so it is our whole world and our species source both; retail's split is a consequence of owning five and needing one to be the modern one | one image, every archive |
+| adding a map to a region it did not author | ships the **target format raw** in the mod zip — `world_map_headers/<bank>.<map>.bin` and `world_map_footers/<region>-<id>.bin` for the GBA regions, `maps/<id>.tmx` (Tiled XML) for its own region 10 | writing the target format directly is exactly what our cook does; the transferable half is that an authored map is an *editor's* output plus a record, not a converted foreign map — which is also why `MAPFORMATS.md`'s converter question stays closed | `content/maps/<name>/` + `records/maps/` (17.4) |
+| confirming a character deletion | the character's own name, typed into a box: "Please type the name of the character you want to delete" and "Please type \"{01}\" in the box below to confirm deletion" (strings 1065–1068) | a typed confirmation needs a keyboard that is always to hand; ours is a 3,358-line overlay that tears the screen down and builds it again, and putting one between a player and a row they may have only mis-selected is worse than the misselection | two menus, both away from the list and both naming the character: PLAY AS / DELETE, then KEEP / DELETE with the cursor on KEEP (`src/creator.c`) |
+| a compressed archive member | decompressed inline by the reader when byte 0 is `0x10`/`0x11` (`f/Mq1.java`) | not a divergence, a confirmation: `MI_UncompressLZ8` does the same on our side, so compression is not what stops the Gen 5 import (`ASSETS.md`) | the port's own `MI_UncompressLZ8` |
 
 ## What retail is right about, including one we have not taken
 
@@ -118,10 +139,45 @@ short, and everything off it is still retail's call.
   `f/pD1.java` and `f/Fk1.java`, next to a client that otherwise reads maps out
   of ROMs. It is region **10**, named "PokeMMO" in its own strings, and it is the
   one region its ROM-provider dispatch answers for without a ROM. That is exactly
-  the shape Phase 15 wants — loose authored content, no cartridge, addressed on
+  the shape Phase 17 wants — loose authored content, no cartridge, addressed on
   the same wire as everything else — arrived at independently, and our own
-  `load_map_is_nds_region` already lets region 10 through. 15.1/15.2 should treat
+  `load_map_is_nds_region` already lets region 10 through. 17.1/17.2 should treat
   it as evidence the shape works and as the id to build on.
+* **Its own content ships through its own public mod format.**
+  `data/resources.zip` is a zip whose manifest reads `name="PokeMMO Base
+  Resources" author="PokeMMO"` — the same `info.xml` schema as the
+  `example_mod.zip` shipped beside it — and `f/Kg0.java` loads it and the
+  contents of `data/mods/` through **the same method**, one boolean apart. There
+  is no private pipeline behind the public one. Ours has two doors already
+  (`mmo/mods/<pkg>` for content, `mmo/mods/platrevamp` for C, SETTLED §71); what
+  this adds is that the *first-party* content should go through the content door
+  too, and 17.1's packages already do.
+* **A reserved id range rather than a bigger cartridge.** Retail's own art is
+  addressed by ids the cartridge does not have: battle sprites and monster icons
+  at **1000–1052**, item icons at `-1`, sparsely across **1000–1903**, and in
+  decade blocks **30010–30115**, all served out of that zip as `1042-front-n.gif`
+  and friends. The range is backed by data too — `data/data.pak`'s tenth section
+  is 53 fixed 24-byte records with exactly the ids 1000–1052, two type bytes and
+  a six-field stat line each — so a client-defined species is a number in one
+  shipped file and a picture in another, with no cartridge in either. An id past the cartridge's
+  end is the signal to look in the package, not an error. That is the same shape
+  as 17.8's "species 496, not 494" and it says the range should be *reserved and
+  documented*, not "first free at cook time". That is 21.1.
+* **One cartridge's sprites lent to another cartridge's region.**
+  `f/kl.java`'s `gB(region, spriteId, frame)` answers a Kanto or Hoenn overworld
+  sprite id with a HeartGold sprite, through **229 hand-written id-to-id
+  mappings** — 125 for Kanto, 104 for Hoenn, the only two regions in its table —
+  and one of three fixed frame-order tables, behind the setting
+  `client.graphics.nds.hgss_sprites_enabled_in_gba`. It is the smallest
+  mechanism in that program with the largest visible effect, and nothing about
+  it needs a format converter — it is a table.
+* **Baking an expensive conversion once, to disk.**
+  `cache/region-models-<romId>.bin` is every building model in a ROM, converted
+  to retail's own mesh format and memory-mapped — 52, 38 and 53 MB for the three
+  DS ROMs on the install measured. `f/iV1.java` writes ten models per boot-loop
+  poll and two settings control regeneration. We have no equivalent because our
+  engine reads its own models natively; the pattern matters the day 15.x cooks
+  something slow.
 * **A server-driven string catalogue.** Retail carries its own UI text in ten
   languages and does not ask the ROM for it. Move and ability text is the
   same shape: ROM banks at four fixed bases, then `strings_en.xml` on top.
@@ -165,7 +221,7 @@ them out of the player's cartridge.
 What survives, and is the part that mattered: **retail ships no Pokemon art at
 all**, so it is not a source this project can take art from, and `ASSETS.md`'s
 refusals stand unchanged. What changes is the shape of the option in front of
-15.6 — drawing a Gen 5 species has a known method (read the player's Black/White
+17.6 — drawing a Gen 5 species has a known method (read the player's Black/White
 ROM the way retail reads it, against a decompilation of that ROM the server
 already has as a submodule), and it costs a fifth commercial cartridge. That is a
 content and licence decision, still not a code one.
@@ -203,6 +259,16 @@ missing from the page.
     retail f/ze.java                 com.pokeemu.agbplayj.Agbplayj
     retail f/Kd.java                 NotoSans-Medium.ttf
     retail f/pD1.java                .pm3d
+    retail f/A41.java                Fire Red v1.1 USA
+    retail f/A41.java                CE204000844203D9004803E0
+    retail f/Mq1.java                Tn1
+    retail f/kl.java                 gB
+    retail f/Kg0.java                data/resources.zip
+    retail f/EP.java                 world_map_footers
+    retail f/iV1.java                build_model
+    retail f/nK.java                 cache/region-models-
+    retail f/CoM2.java               /fielddata/land_data/land_data.narc
+    retail f/F90.java                data/sprites/addons.pak
 
 ## What this page cannot see
 

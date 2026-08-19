@@ -32,7 +32,9 @@ data class Pokemon(
     val isFatefulEncounter: Boolean,
     val isRaidEncounter: Boolean,
     val caughtAt: LocalDateTime,
-    val isEgg: Boolean = false
+    val isEgg: Boolean = false,
+    /** Alternate forme. 0 is the ordinary one; Giratina Origin is 1. */
+    val form: Int = 0,
 ) {
   // seed is an unsigned 32-bit value on the wire, so mask before the modulo to avoid a negative
   // index when the high bit is set.

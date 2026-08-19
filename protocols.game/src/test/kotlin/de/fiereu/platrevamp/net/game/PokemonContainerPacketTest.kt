@@ -83,6 +83,7 @@ class PokemonContainerPacketTest :
                 isFatefulEncounter = false,
                 isRaidEncounter = true,
                 isEgg = true,
+                form = 1,
             )
         val roundTripped = PokemonCodec.decodeBytes(PokemonCodec.encodeToBytes(rare))
         roundTripped.eVs.hp shouldBe 4
@@ -98,6 +99,7 @@ class PokemonContainerPacketTest :
         roundTripped.isFatefulEncounter shouldBe false
         roundTripped.isRaidEncounter shouldBe true
         roundTripped.isEgg shouldBe true
+        roundTripped.form shouldBe 1
       }
 
       test("a two-monster party container round-trips") {

@@ -32,6 +32,13 @@ disagree about one of them. Everything else here is an observation of a
 read-only tree at the commit `ENGINE_COMMIT` pins (`020d5ca5f9`): dated,
 re-checkable by grep, and not automatically true tomorrow.
 
+**One caveat as of 2026-08-18: that pin does not currently resolve.** The engine
+checkout has no object `020d5ca5f9` on any branch, so `make pincheck` cannot
+re-read the paths this page cites and the observations below cannot be checked
+against the tree they were taken from. They are not withdrawn — they were
+measured — but until the pin names a commit that exists, treat every engine
+number here as dated rather than verified.
+
 Three of these are large enough to have their own write-up already; this page
 summarizes them and points at
 [`mods/platrevamp/README.md`](mods/platrevamp/README.md) for the depth.
@@ -177,19 +184,47 @@ from the engine's own `tools/msgenc/charmap.txt` (`src/charcode_glyphs.gen.h`,
 those rows and turned the entire accented Latin set into question marks. An
 on-screen keyboard widget (`src/osk.c`) is drawn in the guest frame and driven by
 the pad and pen, since that is how the DS takes text in the first place. A
-creator name, a chat line and a search box all use that field (`src/entry.c`);
-the engine naming screen is kept for engine-native charcode names (a nickname, a
-box) because its 20-slot buffer cannot hold CreateCharacter's 32 UTF-16 units.
+creator name and a search box use that field (`src/entry.c`), because the engine
+naming screen's 20-slot buffer cannot hold CreateCharacter's 32 UTF-16 units.
 When a window is attached the same field also reads the `.text` page, so a real
-keyboard types into the guest without widening the frame channel. The chat
-window itself (`src/chatwin.c`) is that field plus the 16-line ring, painted
-with the ROM font onto the host surfaces so a map change does not tear it
-down: the log on the lower screen while walking, a strip on the upper screen
-while composing. START opens the field. The lower screen itself is the
-engine Poketch (`mods/platrevamp/src/platrevamp_poketch.c`): a session enables
-the device before the field starts, so `ov5_021EA728` loads the Poketch
-overlay instead of the unavailable ball. Chat paints a strip over the
-bottom of that screen.
+keyboard types into the guest without widening the frame channel.
+
+**A chat line does not use it.** It goes to the engine's own keyboard — the
+naming-screen overlay the lobby has been launching for a character name all
+along — over the field, on the field's own task path
+(`mods/platrevamp/src/platrevamp_chat_entry.c`; `sub_0203DE98` is the engine
+nicknaming a Pokemon by the same four states). That is an owner's call about
+which of two working keyboards a player should meet, and the ceiling comes with
+it: **a chat line is 19 glyphs**, because `NamingScreenArgs::nameInputRaw` is
+twenty charcodes including its terminator, in a struct every caller of the
+overlay allocates, filled whether a caller reads it or not. The row those glyphs
+are drawn in was the tighter limit, at twelve — the entry window starts ten tile
+columns in to leave room for an icon, and only fourteen 12-pixel cells fit after
+it. That one moved: `patches/src/applications/naming_screen.c.patch` slides the
+row left over the icon's columns exactly as far as it overruns, hides the icon
+that was standing there, and leaves the prompt box empty, since all eight prompt
+strings in the archive ask for a name and there is no ninth to add without
+rebuilding the cartridge's text. A caller asking for twelve glyphs or fewer
+computes the same numbers it always did, so every screen in the cartridge is
+untouched.
+
+The chat window itself (`src/chatwin.c`) is the 16-line ring plus that step,
+painted with the ROM font onto the host surfaces so a map change does not tear
+it down: the log on the lower screen while walking, a strip on the upper screen
+while composing. START opens the keyboard and closing it sends. The lower screen
+itself is the engine Poketch (`mods/platrevamp/src/platrevamp_poketch.c`): a session
+enables the device before the field starts, so `ov5_021EA728` loads the Poketch
+overlay instead of the unavailable ball. Chat paints a strip over the bottom of
+that screen.
+
+Which nibble of a decompressed glyph is the letter is **not** a constant, and
+that is the second thing a caller outside the printer system has to know:
+`Text_DecompressGlyph` writes the last text printer's own palette indices
+(`text.c:271`), so a nameplate and the chat log say which they want first
+(`platrevamp_glyph_colors()`, `mods/platrevamp/src/platrevamp_font.c`). Until they did,
+everything this client drew for itself turned the shadow colour the moment a
+session passed character select, because the lobby prints a card's name in
+`TEXT_COLOR(3, 4, 15)`.
 
 Engine-side, the 7 does not move — it is the width of a field inside a fixed-size
 save block, repeated in the journal, the mail, the rankings and every boxed
@@ -239,7 +274,7 @@ dialog packet and the link actually raise.
 The message box is `FieldMessage_*`, the yes/no is `Menu_MakeYesNoChoice`,
 a short species list is `Menu_New`, and the link is `ListMenu_New`. Those
 are the field script VM's own constructors (and the communication club's
-join list), and a server 0x21 of type 3/4/5/0x23 and s2c 0xD0 already
+join list), and a server 0x21 of type 3/4/5/0x23/0x31 and s2c 0xD0 already
 use them. The surfaces that genuinely have to be new — retail's `Gx0`
 objective tracker, chat, a UTF-16 field, a nameplate — are listed in
 [`WIDGETS.md`](WIDGETS.md). The later kit parameterizes the seated four;
@@ -343,7 +378,7 @@ symbols never reached. A thin `platrevamp_*` shim is the only bridge, so a trap
 names the shim rather than an unrecognized wireless symbol. Full detail: README,
 *The engine already has a presence system*.
 
-## 8. Regions are data for a different interpreter — **open / partly not planned**
+## 8. Regions are data for a different interpreter — **measured and answered: no converter**
 
 Sinnoh is this engine's own region and needs no cross-decomp data. Kanto and
 Johto, however, come from a *later* engine generation (`pokeheartgold`, a
@@ -353,24 +388,43 @@ matrix, and a different field-script command table — `include/scrcmd_9.h` exis
 in that tree and there is no file of that name anywhere in platinum. Its maps are
 data for a different interpreter, not content that simply crosses over.
 
-**And the region the client draws is not one the server hosts.** The server
-generates its world from `codegen/build.gradle.kts`, whose `regionSources` is
-`hoenn → pokeemerald` and `kanto → pokefirered` — two GBA decomps, no Sinnoh —
-while `decomp/pokeplatinum` is a submodule that has never been initialized. So
-today this engine renders a region the server does not have, and the server hosts
-two regions this engine has no map format for. That is a data problem before it
-is an engine one, and it is the first thing between here and a walkable shared
-world.
+**The two halves of this entry have both moved since it was written.**
 
-This is the largest remaining unknown and it is deliberately unresolved: the
-honest outcomes include writing a format converter, running a second engine
-binary, or Kanto and Johto being out of reach for a long time — and which one is
-true has to be **measured** before anything is promised. Unova is gated on a
-Gen-5 decomp mature enough to source it. **Hoenn is not planned** — there is no
-DS-native official source for it, so it would be original content creation, out
-of scope here. That is the sharp end of the paragraph above: one of the two
-regions the server hosts today is the one region this engine has no way to be
-given.
+*The world mismatch is smaller than it was.* This page used to say the server
+generated no Sinnoh at all. It does now: `codegen/build.gradle.kts` carries a
+second map, `ndsRegionSources`, with `sinnoh → pokeplatinum`, and **593 Sinnoh
+maps and 686 dialog banks are generated** into `codegen/build/generated`. The
+qualifier that remains is the one the comment above that map states — *only the
+map generator reads it*, so trainers, scripts and story flags still come from
+the two GBA decomps. So the client and the server now share a region's geography
+and do not yet share its content, which is a different and much smaller problem
+than the one this paragraph used to describe.
+
+*And the converter question is answered, not open.* It was measured on both
+source generations and the answer is **no converter**: a foreign region is
+refused rather than translated. HeartGold's container is twenty lines away and
+its matrix and collision bit are free, but 26 terrain-behaviour bytes over a
+tenth of its tiles and 853 renumbered script opcodes have **no oracle at either
+end** — a converted map would stand, look right, and lie about its walls. Black
+is worse: there is no Gen 5 source in this tree to name anything, and walkability
+itself is unnamed, with three candidate bits sitting at 41.3%, 47.2% and 52.4%
+and nothing to choose between them. Both prices fail *silently*, which is the
+tie-break. The measurement is [MAPFORMATS.md](MAPFORMATS.md) and
+`tests/mapformat_test.sh` re-derives it from the cartridge on every run.
+
+So the option set is two rather than three — **host what this engine natively
+draws, or author** — and foreign cartridge content enters only where it has an
+oracle: a sprite does, because the engine's own loader reads the ported member
+back, which is why [ASSETS.md](ASSETS.md) has an import path and this page has no
+map one. **Unova** is gated on a Gen-5 decomp mature enough to source it.
+**Hoenn is not planned** — there is no DS-native official source, so it would be
+original content creation, out of scope here.
+
+**What would reopen it:** a source that *names* these bytes where a check can
+read it — a terrain-behaviour enum in either Gen 4 checkout
+(`tests/mapformat_test.sh` watches for exactly that and fails when it appears),
+or a Gen 5 decomp with a map struct in it. That turns a table of guesses into a
+table that can be checked, and the question comes back with an oracle behind it.
 
 ## 9. Battle mechanics are Gen-4 and hardcoded — **handled by design**
 

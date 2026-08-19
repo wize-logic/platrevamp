@@ -121,7 +121,7 @@ object GameProtocol : Protocol() {
     s2c<PcTogglePacket>(0x27u, PcTogglePacketCodec)
 
     c2s<TypedBinaryDataPacket>(0x28u, TypedBinaryDataPacketCodec)
-    s2c<EntityInteractionFlagPacket>(0x28u, EntityInteractionFlagPacketCodec)
+    s2c<EntityTransportationPacket>(0x28u, EntityTransportationPacketCodec)
 
     c2s<CustomizeCharacterAppearancePacket>(0x29u, CustomizeCharacterAppearancePacketCodec)
     s2c<ShopPriceTablePacket>(0x29u, ShopPriceTablePacketCodec)

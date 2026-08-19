@@ -24,12 +24,15 @@
 #
 # Provenance, not a gate: engine 020d5ca5f90fb169a1d8253bba7bc6ec54ae78f9,
 # decomp 21f93dee0d5f38ef1dd5560d42065561b0826599, verified identical on all
-# five trees (14,582 files) on 2026-08-15.
+# five trees (14,582 files) on 2026-08-15. res/trainers joined them on
+# 2026-08-18 when the trainer generator grew a DS reader, taking the guarded
+# set to six trees and 17,480 files.
 
-readers: maps moves pokemon evolution learnset text
+readers: maps moves pokemon evolution learnset text story trainer
 
-res/field    maps
-res/moves    moves
-res/pokemon  pokemon evolution learnset
-res/text     text
-generated    maps moves pokemon evolution learnset text
+res/field     maps story
+res/moves     moves
+res/pokemon   pokemon evolution learnset
+res/text      text
+res/trainers  trainer
+generated     maps moves pokemon evolution learnset text story trainer
