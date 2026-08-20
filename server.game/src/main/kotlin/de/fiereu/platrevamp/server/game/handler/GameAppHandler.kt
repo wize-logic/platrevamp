@@ -34,6 +34,11 @@ import de.fiereu.platrevamp.net.game.packets.RequestCharactersPacket
 import de.fiereu.platrevamp.net.game.packets.RequestPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.RequestSocialProfilePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
+import de.fiereu.platrevamp.net.game.packets.BagDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonReleasePacket
+import de.fiereu.platrevamp.net.game.packets.BattleOutcomePacket
+import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.net.game.packets.SelectCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.SendChatCommandPacket
@@ -140,6 +145,11 @@ constructor(
     on<ClientScriptOwnershipPacket> { event -> localScriptService.onScriptOwnership(event) }
     on<ScriptStatePacket> { event -> localScriptService.onScriptState(event) }
     on<ScriptWarpArrivedPacket> { event -> localScriptService.onScriptWarpArrived(event) }
+    onSuspend<ScriptGrantPacket> { event -> localScriptService.onScriptGrant(event) }
+    on<BattleOutcomePacket> { event -> localScriptService.onBattleOutcome(event) }
+    onSuspend<BagDeltaPacket> { event -> localScriptService.onBagDelta(event) }
+    on<MoneyDeltaPacket> { event -> localScriptService.onMoneyDelta(event) }
+    onSuspend<PokemonReleasePacket> { event -> localScriptService.onPokemonRelease(event) }
 
     onSuspend<EntityInteractPacket> { event -> interactionService.onEntityInteract(event) }
     onSuspend<TileInteractPacket> { event -> interactionService.onTileInteract(event) }

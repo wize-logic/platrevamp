@@ -11,6 +11,8 @@
 #   * 16:9 session title, both published planes (HUD on a wide frame)
 #   * that page presented stacked at --scale 1 and --scale 2 (the 256-column
 #     panel, not 340 — extra columns do not take layout space)
+#   * that page presented fill at 1280x720 and 1600x900 (world in the window,
+#     guest picture inset in the corner panel)
 #   * 16:9 Twinleaf bedroom, both published planes (interior extra columns
 #     stay black)
 #
@@ -61,6 +63,9 @@ PIN_FIELD_A=99cfd5ddad1e852eadd931c6a89b86a68c807ac315027bb56ea984f8d4cf4f54
 # sha256 of the window's own --shot PPM.
 PIN_SHOT_S1=c5fa87b81bddb9b208e5211e64537df710965c67120d8d25b37c0f2760c8e234
 PIN_SHOT_S2=c61965bb9d11e932a3d6e733caf614e40d7a2a4c17d4ea6dcb188038485405aa
+# fill layout at two window sizes, same 16:9 session page, guest picture inset.
+PIN_SHOT_FILL_720=34222fee42ef1186c0af9f2e8a9021a82499603b287825479d01f05fe034ecff
+PIN_SHOT_FILL_900=ca3c4bf1dedd2b21419a6a4f8c5dcf815dad90681e1ce1964f4f2d7b89773369
 
 echo "presentation is a screenshot pin:"
 
@@ -244,7 +249,7 @@ else
     export SDL_VIDEODRIVER
     shot() { # SCALE OUT
         timeout 30 "$VIEW" "$VIEW_S" --no-audio --layout stacked \
-            --scale "$1" --shot "$2" --wait 2000 \
+            --scale "$1" --render-scale 1 --filter nearest --shot "$2" --wait 2000 \
             >"$tmp/shot-$1.out" 2>"$tmp/shot-$1.err" && echo 0 || echo $?
     }
     check_shot() { # SCALE WANT_W WANT_H WANT_HASH
@@ -279,6 +284,47 @@ PY
     }
     check_shot 1 256 384 "$PIN_SHOT_S1"
     check_shot 2 512 768 "$PIN_SHOT_S2"
+
+    echo "that page presented fill is the world in the window and a corner panel:"
+    fill_shot() { # W H OUT
+        timeout 30 "$VIEW" "$VIEW_S" --no-audio --layout fill \
+            --size "${1}x${2}" --render-scale 1 --filter nearest \
+            --shot "$3" --wait 2000 \
+            >"$tmp/shot-fill-$1.out" 2>"$tmp/shot-fill-$1.err" && echo 0 || echo $?
+    }
+    check_fill() { # W H WANT_HASH
+        ppm="$tmp/shot-fill-$1x$2.ppm"
+        rc=$(fill_shot "$1" "$2" "$ppm")
+        if [ "$rc" -ne 0 ] || [ ! -f "$ppm" ]; then
+            bad "fill ${1}x${2} still writes a shot (exit $rc)" \
+                "$(tail -n 1 "$tmp/shot-fill-$1.err" 2>/dev/null || echo none)"
+            return
+        fi
+        hdr=$(python3 - "$ppm" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+if not data.startswith(b"P6"):
+    print("not-p6")
+    raise SystemExit
+rest = data.split(b"\n", 2)
+wh = rest[1].split()
+print("%s %s" % (wh[0].decode(), wh[1].decode()))
+PY
+)
+        w=$(echo "$hdr" | awk '{print $1}')
+        h=$(echo "$hdr" | awk '{print $2}')
+        if [ "$w" = "$1" ] && [ "$h" = "$2" ]; then
+            ok "fill --size ${1}x${2} is still ${1}x${2}"
+        else
+            bad "fill --size ${1}x${2} is still ${1}x${2}" \
+                "got ${w:-?}x${h:-?}"
+        fi
+        got=$(sha256sum "$ppm" | awk '{print $1}')
+        expect_hash "fill ${1}x${2}" "$3" "$got"
+    }
+    # Hashes filled after the first green run of this layout at these sizes.
+    check_fill 1280 720 "$PIN_SHOT_FILL_720"
+    check_fill 1600 900 "$PIN_SHOT_FILL_900"
 fi
 
 echo "a 16:9 Twinleaf bedroom still publishes the same unfilled margins:"

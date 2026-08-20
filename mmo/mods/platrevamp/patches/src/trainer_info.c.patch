@@ -73,21 +73,19 @@
  
  u32 TrainerInfo_GiveMoney(TrainerInfo *info, u32 money)
  {
-+    extern int platrevamp_trainer_money_may_write(void);
-+    if (!platrevamp_trainer_money_may_write()) {
-+        return info->money;
-+    }
++    /* Reported to the server, which pays the same amount; the write runs so
++     * every screen shows it now and the seat reconciles. */
++    extern int platrevamp_trainer_money_gate_give(u32 amount);
++    platrevamp_trainer_money_gate_give(money);
      if (money > MONEY_MAX) {
          info->money = MONEY_MAX;
      } else {
-@@ -172,6 +201,10 @@
+@@ -172,6 +201,8 @@
  
  u32 TrainerInfo_TakeMoney(TrainerInfo *info, u32 money)
  {
-+    extern int platrevamp_trainer_money_may_write(void);
-+    if (!platrevamp_trainer_money_may_write()) {
-+        return info->money;
-+    }
++    extern int platrevamp_trainer_money_gate_take(u32 amount);
++    platrevamp_trainer_money_gate_take(money);
      if (info->money < money) {
          info->money = 0;
      } else {

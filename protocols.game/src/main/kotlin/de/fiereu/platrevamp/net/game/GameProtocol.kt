@@ -617,5 +617,10 @@ object GameProtocol : Protocol() {
     bidi<ScriptStatePacket>(0xCBu, ScriptStatePacketCodec)
     c2s<ScriptWarpArrivedPacket>(0xCCu, ScriptWarpArrivedPacketCodec)
     c2s<ClientScriptOwnershipPacket>(0xCDu, ClientScriptOwnershipPacketCodec)
+    c2s<ScriptGrantPacket>(0xCEu, ScriptGrantPacketCodec)
+    c2s<BattleOutcomePacket>(0xCFu, BattleOutcomePacketCodec)
+    c2s<BagDeltaPacket>(0xDDu, BagDeltaPacketCodec)
+    c2s<MoneyDeltaPacket>(0xDEu, MoneyDeltaPacketCodec)
+    c2s<PokemonReleasePacket>(0xDFu, PokemonReleasePacketCodec)
   }
 }

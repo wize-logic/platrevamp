@@ -160,18 +160,22 @@ is the server's `PcBoxRenamePacket`: a packet the retail client cannot send.
 one closes without this page being updated. It needs nothing but this repository.
 
     c2s-server-missing 3E
-    c2s-server-only B2 B4 B9 CB CC CD
+    c2s-server-only B2 B4 B9 CB CC CD CE CF DD DE DF
     s2c-server-missing 06 C9 E0 E1 E2 E3 E5 E6 E7 E8 E9 EB EC ED EE EF FD
     s2c-server-only CB
 
-`c2s-server-only` are six opcodes `GameProtocol.kt` names that 31914's own c2s
-table has no class for at all. Three — `NpcAnimationPacket`,
+`c2s-server-only` are eleven opcodes `GameProtocol.kt` names that 31914's own
+c2s table has no class for at all. Three — `NpcAnimationPacket`,
 `RenderScreenPacket`, `MapTransitionAckPacket` — are either later-revision
 packets or inventions; either way no client this project targets sends them.
 
-The other three, with `s2c-server-only`'s single row, are **ours on purpose**:
-`ScriptState` (CB, both ways), `ScriptWarpArrived` (CC) and
-`ClientScriptOwnership` (CD) are the local-script block, which exists because
+The other eight, with `s2c-server-only`'s single row, are **ours on purpose**:
+`ScriptState` (CB, both ways), `ScriptWarpArrived` (CC),
+`ClientScriptOwnership` (CD), `ScriptGrantPokemon` (CE),
+`BattleOutcome` (CF), `BagDelta` (DD), `MoneyDelta` (DE) and
+`PokemonRelease` (DF — DD–DF are the
+ids retail leaves free in both directions, now all spent) are the
+local-play block, which exists because
 31914 has no packet for a client that runs the cutscene itself — see
 [DIVERGENCE.md](DIVERGENCE.md), "who runs a cutscene". CB–CF was picked out of
 the ids neither table binds in either direction; the first choice, E5–E7, was

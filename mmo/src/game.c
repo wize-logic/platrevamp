@@ -1741,6 +1741,67 @@ void mmo_game_write_script_owner(mmo_wbuf *w, int client_runs_scripts)
     mmo_put_u8(w, client_runs_scripts ? 1 : 0);
 }
 
+void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id)
+{
+    mmo_put_s64le(w, id);
+}
+
+void mmo_game_write_script_grant(mmo_wbuf *w, u16 dex, u8 level, s16 hp,
+                                 u8 container, s16 slot,
+                                 const u8 *nick_utf16le, size_t nick_bytes)
+{
+    size_t i;
+
+    mmo_put_u16le(w, dex);
+    mmo_put_u8(w, level);
+    mmo_put_s16le(w, hp);
+    mmo_put_u8(w, container);
+    mmo_put_s16le(w, slot);
+    /* At most MON_NAME_LEN (10) code units, stopping at a NUL unit. */
+    for (i = 0; nick_utf16le != NULL && i + 1 < nick_bytes && i < 2 * 10;
+         i += 2) {
+        u16 unit = (u16)(nick_utf16le[i] | ((u16)nick_utf16le[i + 1] << 8));
+
+        if (unit == 0)
+            break;
+        mmo_put_u16le(w, unit);
+    }
+    mmo_put_u16le(w, 0);
+}
+
+void mmo_game_write_bag_delta(mmo_wbuf *w, u16 item, s16 delta)
+{
+    mmo_put_u16le(w, item);
+    mmo_put_s16le(w, delta);
+}
+
+void mmo_game_write_money_delta(mmo_wbuf *w, s32 delta)
+{
+    mmo_put_s32le(w, delta);
+}
+
+void mmo_game_write_battle_outcome(mmo_wbuf *w,
+                                   const mmo_battle_mon_outcome *mons, int n)
+{
+    int i, s;
+
+    if (n < 0)
+        n = 0;
+    if (n > 6)
+        n = 6;
+    mmo_put_u8(w, (u8)n);
+    for (i = 0; i < n; i++) {
+        mmo_put_s64le(w, mons[i].id);
+        mmo_put_u8(w, mons[i].level);
+        mmo_put_s32le(w, mons[i].exp);
+        mmo_put_s16le(w, mons[i].hp);
+        for (s = 0; s < 4; s++) {
+            mmo_put_u16le(w, mons[i].move[s]);
+            mmo_put_u8(w, mons[i].pp[s]);
+        }
+    }
+}
+
 int mmo_game_read_story_flag(const u8 *body, size_t n,
                              int *out_region, int *out_flag_id, int *out_enabled)
 {

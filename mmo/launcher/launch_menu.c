@@ -65,7 +65,7 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
     switch (r) {
     case MMO_LAUNCH_R_START:      s->world = !s->world; break;
     case MMO_LAUNCH_R_SCALE:
-        s->scale = 1 + wrap(s->scale - 1, MMO_LAUNCH_SCALE_MAX, dir);
+        s->scale = wrap(s->scale, MMO_LAUNCH_SCALE_MAX + 1, dir);
         break;
     case MMO_LAUNCH_R_LAYOUT:
         s->layout = wrap(s->layout, MMO_LAYOUT_N, dir);
@@ -144,6 +144,7 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     case MMO_LAUNCH_R_START:
         return s->world ? "THE WORLD" : "THE TITLE SCREEN";
     case MMO_LAUNCH_R_SCALE:
+        if (s->scale == MMO_LAUNCH_SCALE_AUTO) return "AUTO";
         snprintf(scratch, cap, "%dX", s->scale);
         return scratch;
     case MMO_LAUNCH_R_LAYOUT:

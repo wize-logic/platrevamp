@@ -38,6 +38,23 @@ static int s_bag_seated;
 static int s_shop_pending;
 static int s_shop_opened;
 
+extern void platrevamp_party_mark_touched(void); /* platrevamp_encounter.c */
+
+/* The one Bag that is a display of the server's (set by seat_full). A
+ * different Bag pointer is a COPY the engine rolled for itself — the battle's
+ * DTO bag, a tutorial's demo bag. */
+static Bag *s_display_bag;
+
+static int is_display_bag(const void *p)
+{
+    const char *b = (const char *)s_display_bag;
+    const char *q = p;
+
+    if (s_display_bag == NULL)
+        return 1;
+    return q >= b && q < b + sizeof(Bag);
+}
+
 void platrevamp_bag_attach(platrevamp_client *c)
 {
     s_client = c;
@@ -64,6 +81,69 @@ int platrevamp_bag_may_write(void)
 void platrevamp_bag_mark_dirty(void)
 {
     s_bag_dirty = 1;
+}
+
+/* A refused bag write is the engine saying what SHOULD have happened — a
+ * potion drunk, a ball thrown, an item tossed, a script's gift — so it is
+ * reported as a delta for the server's bag, whose answer is what the display
+ * then shows. Refused silently while the mart is open, because a buy and a
+ * sell are already RPCs of their own and a second report would move the bag
+ * twice. */
+static void report_bag_delta(u16 engine_item, int delta)
+{
+    const platrevamp_shop *shop;
+    const char *why = NULL;
+    u16 wire;
+
+    if (s_client == NULL)
+        return;
+    shop = platrevamp_client_shop(s_client);
+    if (shop != NULL && shop->valid && shop->open)
+        return;
+    wire = mmo_id_item_to_server(engine_item, &why);
+    if (wire == MMO_ID_NONE) {
+        printf("platrevamp: bag delta for engine item %u x%d has no wire id (%s)\n",
+               (unsigned)engine_item, delta,
+               why != NULL ? why : "untranslatable");
+        return;
+    }
+    if (platrevamp_client_send_bag_delta(s_client, (int)wire, delta) == 0)
+        printf("platrevamp: bag %s engine item %u x%d (wire %u)\n",
+               delta < 0 ? "consumed" : "gained",
+               (unsigned)engine_item, delta < 0 ? -delta : delta,
+               (unsigned)wire);
+}
+
+/* The two gates the bag patch calls. Both report the delta and then LET THE
+ * WRITE PROCEED. Refusing was tried twice and lost twice: an in-battle potion
+ * healed with its count frozen (the battle's copy could not count down), and
+ * an outside-battle potion did NOTHING — the use flow checks the removal
+ * before applying the effect, so the refusal cancelled the heal while the
+ * report still spent the potion. The engine's own arithmetic is the same
+ * arithmetic the server does, and the server's answering snapshot reseats
+ * the bag either way, so agreement is the steady state. */
+/* ADDS report only from the display bag: a script's gift lands there, while
+ * an add to a COPY is setup plumbing — Dawn's catch demo seeds its demo bag
+ * with twenty balls, and reporting that granted the player twenty balls for
+ * a scene that says five. REMOVES report from any bag, because the battle
+ * consumes from its copy of the display and those potions and balls are
+ * real. (The one thing this trades away: an in-battle pickup lands on the
+ * copy silently and the reseat takes it back. Rare, and honest beats rich.) */
+int platrevamp_bag_gate_add(void *bag, u16 item, u16 count)
+{
+    if (!platrevamp_bag_may_write() && is_display_bag(bag))
+        report_bag_delta(item, (int)count);
+    return 1;
+}
+
+int platrevamp_bag_gate_remove(void *bag, u16 item, u16 count)
+{
+    (void)bag;
+    if (!platrevamp_bag_may_write()) {
+        report_bag_delta(item, -(int)count);
+        platrevamp_party_mark_touched();
+    }
+    return 1;
 }
 
 void platrevamp_shop_mark_pending(void)
@@ -198,6 +278,7 @@ static void seat_full(Bag *bag, const platrevamp_bag *src)
     int i, fit, skipped, overflow;
     u16 qty;
 
+    s_display_bag = bag;
     s_bag_seat = 1;
     Bag_Init(bag);
     fit = 0;
@@ -387,11 +468,20 @@ int platrevamp_shop_buying(u16 item, u16 qty)
 int platrevamp_shop_selling(u16 item, u16 qty)
 {
     const platrevamp_bag *bag;
+    const platrevamp_shop *shop;
     const char *why = NULL;
     s64 entity = 0;
     int i;
 
     if (s_client == NULL)
+        return 0;
+    /* Only the SERVER shop sells over the RPC. An engine mart (a locally
+     * scripted clerk) has no shop session to sell into — this hook used to
+     * claim the sale anyway and skip the vanilla flow, which is a sell that
+     * does nothing at all. Falling through lets the engine's own sale run,
+     * and the bag and money gates report what it did. */
+    shop = platrevamp_client_shop(s_client);
+    if (shop == NULL || !shop->valid || !shop->open)
         return 0;
     bag = platrevamp_client_bag(s_client);
     if (bag == NULL || !bag->valid)

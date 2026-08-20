@@ -3,8 +3,10 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.CharacterInfo
+import de.fiereu.platrevamp.common.CharacterPermissions
 import de.fiereu.platrevamp.common.auth.SessionTokenVerifier
 import de.fiereu.platrevamp.common.enums.CharacterGender
+import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.common.enums.ChatType
 import de.fiereu.platrevamp.common.enums.Language
 import de.fiereu.platrevamp.common.enums.Region
@@ -65,6 +67,7 @@ constructor(
     private val tokenVerifier: SessionTokenVerifier,
     private val worldStateService: WorldStateService,
     private val fieldMoveService: FieldMoveService,
+    private val config: GameServerConfig,
 ) {
 
   fun onJoinGame(event: PacketEvent<JoinPacket>) {
@@ -146,14 +149,24 @@ constructor(
       return
     }
     val appearance = event.packet.appearance
-    characterStore.createCharacter(
-        state.userId,
-        name,
-        gender,
-        startingRegion,
-        skins = appearance.toMap(),
-        skinRegionSelectionIndex = appearance.regionSelectionIndex,
-    )
+    val created =
+        characterStore.createCharacter(
+            state.userId,
+            name,
+            gender,
+            startingRegion,
+            skins = appearance.toMap(),
+            skinRegionSelectionIndex = appearance.regionSelectionIndex,
+        )
+    // A dev-seeded server is a workbench: every character made on one carries the developer
+    // commands, because the person testing recreates their character many times an hour and a
+    // permission that dies with each one is no permission at all. Mirrors DevCharacterSeeder.
+    if (config.db.seedDev) {
+      characterStore.updateCharacter(
+          created.info.copy(
+              permissions = created.info.permissions or CharacterPermissions.DEVELOPER))
+      characterStore.flushCharacterAsync(created.info.id)
+    }
     ctx.send(buildCharacterList(state.userId))
   }
 

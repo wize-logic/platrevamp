@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.storage
 
 import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
+import io.github.oshai.kotlinlogging.KotlinLogging
 import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
@@ -45,6 +46,8 @@ interface CharacterRepository {
 }
 
 @Singleton
+private val log = KotlinLogging.logger {}
+
 class JooqCharacterRepository
 @Inject
 constructor(
@@ -95,9 +98,14 @@ constructor(
         { CHARACTERS.ID.eq(it) },
         { _, info -> info.toRecord() },
     )
+    val monsterDelta = rowDelta(previous.monstersById(), current.monstersById())
+    log.info {
+      "flush char=$id: ${monsterDelta.changed.size} monster change(s)," +
+          " ${monsterDelta.removed.size} removal(s), previous ${if (previous == null) "absent" else "held"}"
+    }
     tx.writeDelta(
         POKEMON,
-        rowDelta(previous.monstersById(), current.monstersById()),
+        monsterDelta,
         { POKEMON.ID.eq(it) },
         { _, monster -> monster.toRecord() },
     )

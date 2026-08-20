@@ -34,7 +34,10 @@
 #include <string.h>
 
 #include "field/field_system.h"
+#include "field_overworld_state.h"
 #include "savedata.h"
+#include "save_player.h"
+#include "struct_defs/player_data.h"
 #include "vars_flags.h"
 
 #include "../../../include/client.h"
@@ -103,10 +106,34 @@ void platrevamp_script_state_reset(void)
 /* Write the server's seat into the block. The seat is absolute — the server
  * sends everything it holds — so the block is cleared first and rebuilt from
  * it, rather than merged into, and a value the server does not have is a value
- * this character does not have. */
+ * this character does not have.
+ *
+ * EXCEPT WHEN THE SERVER HOLDS NOTHING AT ALL. By the time a seat is applied,
+ * `GameStartNewSave` has already run the engine's own scripts_init_new_game —
+ * the script that SETS every hide flag a fresh story starts under. Wiping the
+ * block for an empty seat erased exactly that state, and the diff could not
+ * report what it erased because the shadow was synced to the wiped block: so a
+ * new character kept a rival standing in the bedroom (his header object is
+ * hidden by one of those flags until the scene spawns its walking copy) and the
+ * rival's mother standing on the front door downstairs (hers is another), on
+ * this join and every one after, because the server never learned the defaults.
+ * An empty seat now keeps the block as the init script left it and zeroes only
+ * the SHADOW, so the whole init state goes out as the first reports and the
+ * record is complete from the character's first minute. A later join's seat is
+ * absolute again, which is correct because it now contains these rows. */
 static void seat_apply(VarsFlags *vf, const platrevamp_script_state *st)
 {
     int id;
+
+    if (st->flags_set == 0 && st->vars_set == 0) {
+        memset(s_shadow_flags, 0, sizeof s_shadow_flags);
+        memset(s_shadow_vars, 0, sizeof s_shadow_vars);
+        printf("platrevamp: empty seat — keeping the new-game script state and"
+               " reporting it\n");
+        s_applied = st->seq;
+        s_watching = 1;
+        return;
+    }
 
     memset(vf->flags, 0, sizeof vf->flags);
     memset(vf->vars, 0, sizeof vf->vars);
@@ -157,6 +184,16 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
     st = platrevamp_client_script_state(c);
     if (st != NULL && st->seated && st->seq != s_applied) {
         seat_apply(vf, st);
+        /* State the engine keeps OUTSIDE this block, carried as synthetic
+         * flag rows (client.h). The play path rolls a fresh save every join,
+         * so what is not put back here was never given. */
+        if (st->running_shoes) {
+            PlayerData *pd = FieldOverworldState_GetPlayerData(
+                SaveData_GetFieldOverworldState(fs->saveData));
+
+            PlayerData_SetRunningShoes(pd, TRUE);
+            printf("platrevamp: running shoes seated\n");
+        }
         return;
     }
     if (!s_watching)

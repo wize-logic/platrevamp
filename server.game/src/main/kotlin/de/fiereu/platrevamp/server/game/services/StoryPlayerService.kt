@@ -44,18 +44,36 @@ constructor(
       dexId: Int,
       level: Int,
       moveIds: List<Int>,
+      nickname: String = "",
+      hp: Int = -1,
+      container: PokemonContainer = PokemonContainer.PARTY,
+      slot: Int = -1,
   ): Pokemon? {
     val characterId = state.characterId ?: return null
     val stored = characters.getCharacter(characterId) ?: return null
-    if (stored.pokemon.size >= MAX_PARTY_SIZE) return null
+    if (container == PokemonContainer.PARTY && stored.pokemon.size >= MAX_PARTY_SIZE) return null
+    // A box grant sits where the engine put it, or the first free slot when that is taken.
+    val pcSlot: Int =
+        if (container == PokemonContainer.PC) {
+          val taken = stored.pcStorage.map { it.containerSlot.toInt() }.toSet()
+          when {
+            slot in 0 until PC_SLOTS && slot !in taken -> slot
+            else -> (0 until PC_SLOTS).firstOrNull { it !in taken } ?: return null
+          }
+        } else -1
     val rolled = pokemonFactory.create(dexId, level, BattleRng()) ?: return null
     val pokemon =
         rolled.copy(
             ownerId = characterId,
-            container = PokemonContainer.PARTY,
-            containerSlot = stored.pokemon.size.toShort(),
+            container = container,
+            containerSlot =
+                if (container == PokemonContainer.PC) pcSlot.toShort()
+                else stored.pokemon.size.toShort(),
             ot = stored.info.name,
             moves = paddedMoves(moveIds),
+            nickname = nickname.ifBlank { rolled.nickname },
+            // The factory's hp is the rolled maximum; a capture keeps its battle damage.
+            hp = if (hp in 1..rolled.hp.toInt()) hp.toShort() else rolled.hp,
         )
     // Only tell the client about it once the database has it.
     if (!characters.addPokemon(characterId, pokemon)) return null
@@ -63,12 +81,15 @@ constructor(
     // Send the granted Pokemon's full record.
     session.send(SocialListEntryAddPacket(pokemon))
     species.get(dexId)?.let { session.send(acquiredMonsterDelta(pokemon, it)) }
+    val fresh = characters.getCharacter(characterId)
     session.send(
         PokemonContainerPacket(
-            container = PokemonContainer.PARTY,
+            container = container,
             hasChange = true,
             delete = false,
-            pokemon = characters.getCharacter(characterId)?.pokemon ?: listOf(pokemon),
+            pokemon =
+                (if (container == PokemonContainer.PC) fresh?.pcStorage else fresh?.pokemon)
+                    ?: listOf(pokemon),
         ))
     return pokemon
   }
@@ -186,6 +207,8 @@ constructor(
     const val MAX_MOVES = 4
     const val EGG_HATCH_LEVEL = 1
     const val SPECIES_GIRATINA = 487
+    /** The game client's storage size, PokemonStorageService's bound too. */
+    const val PC_SLOTS = 660
   }
 }
 

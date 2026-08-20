@@ -59,7 +59,8 @@
 
 struct view_opts {
     const char *name;         /* the shm channel the game's PC_VIEW= names */
-    int scale;                /* initial window size, in source pixels */
+    int scale;                /* 0 = auto (display table); else 1..8 x composed */
+    int win_w, win_h;         /* --size WxH, 0 = not set */
     int layout;
     int rs;                   /* render scale, 1..4 */
     int filter;
@@ -362,6 +363,30 @@ static void view_sdl_rect(SDL_Rect *d, const struct platrevamp_rect *s)
     d->x = s->x; d->y = s->y; d->w = s->w; d->h = s->h;
 }
 
+/*
+ * Texture source rectangles. fill presents the full published top screen
+ * and only crops the lower one to the 256-column panel (inset in the 3:2
+ * dest). The other three layouts still present the panel on both sides, so
+ * their dest sizes and screenshot pins do not move.
+ */
+static void view_src_rects(const struct view_opts *o, int sw, int sh,
+                           SDL_Rect *src0, SDL_Rect *src1)
+{
+    struct platrevamp_rect panel;
+
+    platrevamp_view_panel_src(sw, sh, o->rs, &panel);
+    if (o->layout == PLATREVAMP_LAYOUT_FILL) {
+        src0->x = 0;
+        src0->y = 0;
+        src0->w = sw * o->rs;
+        src0->h = sh * o->rs;
+        view_sdl_rect(src1, &panel);
+    } else {
+        view_sdl_rect(src0, &panel);
+        *src1 = *src0;
+    }
+}
+
 static void viewer_claim_input(struct viewer *vw)
 {
     if (vw->win == NULL)
@@ -391,19 +416,38 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
 {
     int cw, ch, i;
 
-    /* The window opens at the console's own size for the chosen layout, before
-     * anything has been published: this program's first job is to be a window
-     * saying what is happening, and only then a picture. It resizes to the
-     * frame once one arrives. */
+    /* The window opens before anything has been published: this program's
+     * first job is to be a window saying what is happening, and only then a
+     * picture. --scale N is still N x the composed size; --scale auto (the
+     * default) picks from the display table; --size names the pixels. */
     vw->sec = PLATREVAMP_VIEW_SEC_MIN;
     vw->src_w = PLATREVAMP_VIEW_W;
     vw->src_h = PLATREVAMP_VIEW_H;
     platrevamp_view_composed_wh(o->layout, vw->src_w, vw->src_h, vw->sec, &cw, &ch);
+    {
+        int ww, wh;
 
-    vw->win = SDL_CreateWindow(VIEW_NAME,
-                               SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-                               cw * o->scale, ch * o->scale,
-                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_INPUT_FOCUS);
+        if (o->win_w > 0 && o->win_h > 0) {
+            ww = o->win_w;
+            wh = o->win_h;
+        } else if (o->scale == PLATREVAMP_VIEW_SCALE_AUTO) {
+            SDL_Rect usable;
+
+            if (SDL_GetDisplayUsableBounds(0, &usable) != 0) {
+                usable.w = 1920;
+                usable.h = 1080;
+            }
+            platrevamp_view_auto_wh(usable.w, usable.h, &ww, &wh);
+        } else {
+            ww = cw * o->scale;
+            wh = ch * o->scale;
+        }
+        vw->win = SDL_CreateWindow(VIEW_NAME,
+                                   SDL_WINDOWPOS_UNDEFINED,
+                                   SDL_WINDOWPOS_UNDEFINED,
+                                   ww, wh,
+                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_INPUT_FOCUS);
+    }
     if (vw->win == NULL) {
         fprintf(stderr, "platrevamp-view: cannot open a window: %s\n",
                 SDL_GetError());
@@ -694,6 +738,10 @@ static void viewer_report_aspect(struct viewer *vw, const struct view_opts *o,
          * touch screen beside it is a passenger. */
         n = (unsigned)((long)win_w * 100 / (100 + vw->sec));
         d = (unsigned)win_h;
+    } else if (o->layout == PLATREVAMP_LAYOUT_FILL) {
+        /* The world is the window; the panel covers a corner of it. */
+        n = (unsigned)win_w;
+        d = (unsigned)win_h;
     } else                                { n = (unsigned)win_w;
                                             d = (unsigned)win_h / 2u; }
     if (n == 0 || d == 0) return;
@@ -725,6 +773,12 @@ static void viewer_size_to_frame(struct viewer *vw, const struct view_opts *o,
     if (fl & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP
               | SDL_WINDOW_MAXIMIZED))
         return;
+    /* fill never resizes itself: the world is the window and the panel only
+     * covers more of it. --scale auto and --size already named the pixels. */
+    if (o->layout == PLATREVAMP_LAYOUT_FILL ||
+        o->scale == PLATREVAMP_VIEW_SCALE_AUTO ||
+        (o->win_w > 0 && o->win_h > 0))
+        return;
     platrevamp_view_composed_wh(o->layout, sw, sh, vw->sec, &cw, &ch);
     w = cw * o->scale;
     h = ch * o->scale;
@@ -745,7 +799,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
 {
     struct platrevamp_view_geom g = view_geom_of(o);
     struct platrevamp_rect rects[2];
-    SDL_Rect dst[2], src;
+    SDL_Rect dst[2], src0, src1;
     int win_w = 0, win_h = 0, upper = 0, tries, got = 0;
     int sw = PLATREVAMP_VIEW_W, sh = PLATREVAMP_VIEW_H;
     uint32_t s0, s1;
@@ -794,20 +848,15 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         vw->torn++;
         SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
         viewer_report_aspect(vw, o, win_w, win_h);
-        {
-            struct platrevamp_rect panel;
-
-            platrevamp_view_panel_src(vw->src_w, vw->src_h, o->rs, &panel);
-            src = (SDL_Rect){ panel.x, panel.y, panel.w, panel.h };
-        }
+        view_src_rects(o, vw->src_w, vw->src_h, &src0, &src1);
         platrevamp_view_screen_rects(&g, vw->src_w, vw->src_h, vw->sec,
                                   win_w, win_h, rects);
         view_sdl_rect(&dst[0], &rects[0]);
         view_sdl_rect(&dst[1], &rects[1]);
         SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
         SDL_RenderClear(vw->ren);
-        SDL_RenderCopy(vw->ren, vw->tex[0], &src, &dst[0]);
-        SDL_RenderCopy(vw->ren, vw->tex[1], &src, &dst[1]);
+        SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
+        SDL_RenderCopy(vw->ren, vw->tex[1], &src1, &dst[1]);
         viewer_draw_status(vw);
         SDL_RenderPresent(vw->ren);
         return;
@@ -819,18 +868,13 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     platrevamp_view_upscale(frame[upper ? 0 : 1], sw, sh,
                          vw->scaled[1], vw->mid, o->rs, o->filter);
     /* Into the corner of a texture sized for the widest frame; the rest of it
-     * is stale and never drawn, because every copy names this rect. Extra
-     * published columns sit beside the panel in this buffer and are not
-     * copied to the window — the dest is the 256-column panel. */
+     * is stale and never drawn, because every copy names this rect. */
     {
-        struct platrevamp_rect panel;
-        SDL_Rect full;
+        SDL_Rect full = { 0, 0, sw * o->rs, sh * o->rs };
 
-        platrevamp_view_panel_src(sw, sh, o->rs, &panel);
-        full = (SDL_Rect){ 0, 0, sw * o->rs, sh * o->rs };
         SDL_UpdateTexture(vw->tex[0], &full, vw->scaled[0], sw * o->rs * 4);
         SDL_UpdateTexture(vw->tex[1], &full, vw->scaled[1], sw * o->rs * 4);
-        src = (SDL_Rect){ panel.x, panel.y, panel.w, panel.h };
+        view_src_rects(o, sw, sh, &src0, &src1);
     }
 
     vw->src_w = sw;
@@ -851,7 +895,8 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
      * want), and not past the display's usable width — there the picture simply
      * refits and letterboxes, which is merely less good rather than wrong.
      */
-    if (o->layout == PLATREVAMP_LAYOUT_SMART) {
+    if (o->layout == PLATREVAMP_LAYOUT_SMART ||
+        o->layout == PLATREVAMP_LAYOUT_FILL) {
         int want = vw->shm->touch_wanted ? PLATREVAMP_VIEW_SEC_MAX
                                          : PLATREVAMP_VIEW_SEC_MIN;
         int was = vw->sec;
@@ -861,7 +906,8 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         if (vw->sec < PLATREVAMP_VIEW_SEC_MIN) vw->sec = PLATREVAMP_VIEW_SEC_MIN;
         if (vw->sec > PLATREVAMP_VIEW_SEC_MAX) vw->sec = PLATREVAMP_VIEW_SEC_MAX;
 
-        if (vw->sec != was) {
+        /* fill grows the panel in place; the window stays put. */
+        if (o->layout == PLATREVAMP_LAYOUT_SMART && vw->sec != was) {
             Uint32 fl = SDL_GetWindowFlags(vw->win);
 
             if (!(fl & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP
@@ -891,8 +937,8 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     view_sdl_rect(&dst[1], &rects[1]);
     SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
     SDL_RenderClear(vw->ren);
-    SDL_RenderCopy(vw->ren, vw->tex[0], &src, &dst[0]);
-    SDL_RenderCopy(vw->ren, vw->tex[1], &src, &dst[1]);
+    SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
+    SDL_RenderCopy(vw->ren, vw->tex[1], &src1, &dst[1]);
     viewer_draw_status(vw);
     SDL_RenderPresent(vw->ren);
 }
@@ -1211,15 +1257,18 @@ static void usage(const char *argv0)
            "\n"
            "  CHANNEL        the page the game's PC_VIEW=NAME names\n"
            "                 (default: " VIEW_DEFAULT_CHANNEL ")\n"
-           "  --scale N      initial window scale, default 2\n"
-           "  --layout MODE  smart (the default: the game large, the touch\n"
-           "                 screen beside it and growing to match when the\n"
-           "                 game asks for the pen), stacked (the console's\n"
-           "                 own) or wide (side by side)\n"
+           "  --scale N      initial window scale, 1..8, or auto (the default:\n"
+           "                 the largest 16:9 size that fits 90 percent of the display)\n"
+           "  --size WxH     initial window in pixels; overrides --scale\n"
+           "  --layout MODE  fill (the default: the world is the window, the\n"
+           "                 touch screen a corner panel), smart (the game\n"
+           "                 large, the touch screen beside it), stacked (the\n"
+           "                 console's own) or wide (side by side)\n"
            "  --render-scale N  draw from an N-times-larger texture, 1..4\n"
-           "  --filter NAME  nearest (crisp, the default), linear (with\n"
-           "                 --render-scale 2+ it is sharp-bilinear), or\n"
-           "                 scale2x (EPX edge smoothing, render scale 2-4)\n"
+           "                 (default 2)\n"
+           "  --filter NAME  nearest, linear (the default; with render-scale\n"
+           "                 2+ it is sharp-bilinear), or scale2x (EPX edge\n"
+           "                 smoothing, render scale 2-4)\n"
            "  --integer      scale by whole source pixels only\n"
            "  --stretch      fill the window, ignoring proportions\n"
            "  --fullscreen   start fullscreen (F11 / Alt+Enter toggles)\n"
@@ -1265,8 +1314,10 @@ int main(int argc, char **argv)
     int i, want_list = 0, rc;
 
     o.name = VIEW_DEFAULT_CHANNEL;
-    o.scale = 2;
-    o.rs = 1;
+    o.scale = PLATREVAMP_VIEW_SCALE_AUTO;
+    o.layout = PLATREVAMP_LAYOUT_FILL;
+    o.rs = 2;
+    o.filter = PLATREVAMP_FILTER_LINEAR;
     o.wait_ms = 5000;
 
     for (i = 1; i < argc; i++) {
@@ -1287,11 +1338,26 @@ int main(int argc, char **argv)
         } else if (strcmp(a, "--fullscreen") == 0) {
             o.fullscreen = 1;
         } else if (strcmp(a, "--scale") == 0 && i + 1 < argc) {
-            o.scale = atoi(argv[++i]);
-            if (o.scale < 1 || o.scale > 8) {
-                fprintf(stderr, "platrevamp-view: --scale wants 1..8\n");
+            const char *v = argv[++i];
+
+            if (strcmp(v, "auto") == 0) {
+                o.scale = PLATREVAMP_VIEW_SCALE_AUTO;
+            } else {
+                o.scale = atoi(v);
+                if (o.scale < 1 || o.scale > 8) {
+                    fprintf(stderr, "platrevamp-view: --scale wants 1..8 or auto\n");
+                    return 2;
+                }
+            }
+        } else if (strcmp(a, "--size") == 0 && i + 1 < argc) {
+            int w = 0, h = 0;
+
+            if (sscanf(argv[++i], "%dx%d", &w, &h) != 2 || w < 1 || h < 1) {
+                fprintf(stderr, "platrevamp-view: --size wants WxH\n");
                 return 2;
             }
+            o.win_w = w;
+            o.win_h = h;
         } else if (strcmp(a, "--render-scale") == 0 && i + 1 < argc) {
             o.rs = atoi(argv[++i]);
             if (o.rs < 1 || o.rs > 4) {
@@ -1304,9 +1370,10 @@ int main(int argc, char **argv)
             if (strcmp(m, "smart") == 0)        o.layout = PLATREVAMP_LAYOUT_SMART;
             else if (strcmp(m, "stacked") == 0) o.layout = PLATREVAMP_LAYOUT_STACKED;
             else if (strcmp(m, "wide") == 0)    o.layout = PLATREVAMP_LAYOUT_WIDE;
+            else if (strcmp(m, "fill") == 0)    o.layout = PLATREVAMP_LAYOUT_FILL;
             else {
                 fprintf(stderr,
-                        "platrevamp-view: --layout wants smart, stacked or wide\n");
+                        "platrevamp-view: --layout wants fill, smart, stacked or wide\n");
                 return 2;
             }
         } else if (strcmp(a, "--filter") == 0 && i + 1 < argc) {

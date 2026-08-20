@@ -9,6 +9,7 @@ import de.fiereu.platrevamp.server.game.battle.BattleResult
 import de.fiereu.platrevamp.server.game.script.MovementStep
 import de.fiereu.platrevamp.server.game.script.Script
 import de.fiereu.platrevamp.server.game.script.ScriptRunner
+import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.trainer.TrainerRegistry
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -53,6 +54,12 @@ constructor(
       x: Int,
       y: Int,
   ): Boolean {
+    // A session that runs its own field scripts runs its own trainer sight: the engine spots the
+    // trainer, fights the fight, and reports the outcome, the flags and the prize the same way
+    // every other local play does. Starting one here too gave the playtest two battles for one
+    // trainer — the visible engine one, then a hidden turn-engine one driven blind from the
+    // overworld until it asked for a switch nobody could answer.
+    if (session.attributes[CLIENT_RUNS_SCRIPTS] == true) return false
     if (state.inDialog) return false
     val charId = state.characterId ?: return false
     val region = Region.byWireValue(state.regionId.toByte()) ?: return false
@@ -80,6 +87,7 @@ constructor(
    * Answers whether the challenge was started, so the caller can fall through when it was not.
    */
   fun challengeOnInteract(session: SessionContext, state: PlayerState, npc: NpcDef): Boolean {
+    if (session.attributes[CLIENT_RUNS_SCRIPTS] == true) return false
     val charId = state.characterId ?: return false
     val region = Region.byWireValue(state.regionId.toByte()) ?: return false
     val def = trainers.get(region, npc.trainerId) ?: return false

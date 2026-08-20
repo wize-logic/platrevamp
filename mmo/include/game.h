@@ -113,6 +113,11 @@
 #define MMO_GAME_OP_SCRIPT_STATE       0xCB /* bidi ScriptState: the VM's flags and vars */
 #define MMO_GAME_OP_SCRIPT_WARP        0xCC /* c2s ScriptWarpArrived: a local warp landed */
 #define MMO_GAME_OP_SCRIPT_OWNER       0xCD /* c2s ClientScriptOwnership: who runs a field script */
+#define MMO_GAME_OP_SCRIPT_GRANT       0xCE /* c2s ScriptGrantPokemon: a local script gave a mon */
+#define MMO_GAME_OP_BATTLE_OUTCOME     0xCF /* c2s BattleOutcome: what a local battle did to the party */
+#define MMO_GAME_OP_BAG_DELTA          0xDD /* c2s BagDelta: the engine consumed or gained an item */
+#define MMO_GAME_OP_MONEY_DELTA        0xDE /* c2s MoneyDelta: the engine spent or earned cash */
+#define MMO_GAME_OP_POKEMON_RELEASE    0xDF /* c2s PokemonRelease: the box screen let a monster go */
 #define MMO_GAME_OP_OBJECTIVE_BULK     0xD3 /* s2c f/uV1: replace the objective store */
 #define MMO_GAME_OP_OBJECTIVE          0xD4 /* s2c f/Q60: one objective upsert */
 #define MMO_GAME_OP_TRADE_REQUEST      0x51 /* c2s f/Lpt8: one utf16 name */
@@ -1425,6 +1430,56 @@ void mmo_game_write_script_warp(mmo_wbuf *w, s32 header, s16 x, s16 z,
  * A client that never sends it is one whose scripts the server owns — which is
  * the headless CLI, because it has no engine and therefore no VM. */
 void mmo_game_write_script_owner(mmo_wbuf *w, int client_runs_scripts);
+
+/* ScriptGrantPokemon (0xCE), c2s only: U16LE dex id, U8 level, S16LE current
+ * HP (-1 = full; a catch carries its battle damage), U8 container (the
+ * PokemonMovePacket's ids: 0 = the PC, 1 = the party), S16LE slot (-1 = the
+ * server appends; a box catch names the box slot the engine chose), then a
+ * null-terminated UTF-16LE nickname (empty = the species name; a catch
+ * carries the name its trainer typed). A local script's GivePokemon or a
+ * capture has already put the monster in the engine's containers; this tells
+ * the server so the character's own — the ones battles and encounters are
+ * decided from — carry it too. A record, not a request, like the rest of
+ * the 0xCB block. */
+void mmo_game_write_script_grant(mmo_wbuf *w, u16 dex, u8 level, s16 hp,
+                                 u8 container, s16 slot,
+                                 const u8 *nick_utf16le, size_t nick_bytes);
+
+/* PokemonRelease (0xDF), c2s only: S64LE monster id. The box screen let this
+ * monster go; the engine's containers no longer hold it and the record must
+ * follow, or the next seat resurrects it. The last id of the local-play
+ * block. */
+void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id);
+
+/* BattleOutcome (0xCF), c2s only: what an engine-run battle left each party
+ * member as. U8 count, then per monster: S64LE server monster id, U8 level,
+ * S32LE experience, S16LE current HP, then four move slots of U16LE server
+ * move id (0 = empty) and U8 current PP. A record like the rest of the
+ * block: the engine's party already reads this way when it is sent. */
+typedef struct {
+    s64 id;
+    u8  level;
+    s32 exp;
+    s16 hp;
+    u16 move[4];
+    u8  pp[4];
+} mmo_battle_mon_outcome;
+
+void mmo_game_write_battle_outcome(mmo_wbuf *w,
+                                   const mmo_battle_mon_outcome *mons, int n);
+
+/* BagDelta (0xDD), c2s only: U16LE wire item id, S16LE signed count. The
+ * engine's own arithmetic took or gave this item — a potion drunk, a ball
+ * thrown, a script's gift — through a bag the session keeps as a display of
+ * the server's; the write was refused locally and this is its report. Shop
+ * traffic is NOT sent this way: a buy or sell is already an RPC of its own. */
+void mmo_game_write_bag_delta(mmo_wbuf *w, u16 item, s16 delta);
+
+/* MoneyDelta (0xDE), c2s only: S32LE signed amount. The engine's own
+ * arithmetic paid or received this — a mart purchase, a sale, a script's
+ * reward — through a wallet the session keeps as a display of the server's.
+ * Shop-RPC traffic never arrives this way. */
+void mmo_game_write_money_delta(mmo_wbuf *w, s32 delta);
 
 /* A WorldFlagTableResetPacket (0x0A, WorldFlagTableResetPacketCodec): a U8-count
  * list of U16LE-length-prefixed byte groups. Each non-empty group is a zlib

@@ -38,9 +38,10 @@
 #include "view_geom.h"
 #include "view_input.h"
 
-/* The window this harness pretends to be: the default scale-2 smart layout,
- * which is what `platrevamp-view` opens with and what the shot check below
- * measures. */
+/* The window this harness pretends to be: the smart layout at scale 2,
+ * which is what viewer_test.sh asks platrevamp-view for and what the shot
+ * check below measures. fill / --scale auto are the window's own defaults
+ * and are a different picture. */
 #define DRIVE_WIN_W 768
 #define DRIVE_WIN_H 384
 

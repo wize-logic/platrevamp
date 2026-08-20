@@ -53,10 +53,17 @@ void platrevamp_view_composed_wh(int layout, int src_w, int src_h, int sec,
 {
     int hds;
 
-    (void)src_w;
     if (src_h < PLATREVAMP_VIEW_H) src_h = PLATREVAMP_VIEW_H;
     hds = src_h / PLATREVAMP_VIEW_H;
     if (hds < 1) hds = 1;
+    if (layout == PLATREVAMP_LAYOUT_FILL) {
+        /* The world is the published top screen, extra columns included. */
+        if (src_w < PLATREVAMP_VIEW_W * hds) src_w = PLATREVAMP_VIEW_W * hds;
+        *cw = src_w;
+        *ch = PLATREVAMP_VIEW_H * hds;
+        return;
+    }
+    (void)src_w;
     /* Extra published columns do not take layout space. The panel is 256
      * columns at native resolution, times the internal-resolution multiple
      * named by the published height. */
@@ -66,6 +73,123 @@ void platrevamp_view_composed_wh(int layout, int src_w, int src_h, int sec,
     else if (layout == PLATREVAMP_LAYOUT_SMART) { *cw = src_w + src_w * sec / 100;
                                                *ch = src_h; }
     else                                     { *cw = src_w; *ch = src_h * 2; }
+}
+
+void platrevamp_view_auto_wh(int usable_w, int usable_h, int *w, int *h)
+{
+    static const int table[][2] = {
+        { 2560, 1440 },
+        { 1920, 1080 },
+        { 1600,  900 },
+        { 1366,  768 },
+        { 1280,  720 },
+        { 1024,  576 },
+        {  856,  480 },
+    };
+    int cap_w, cap_h, i;
+
+    if (w == NULL || h == NULL) return;
+    if (usable_w < 1) usable_w = 1;
+    if (usable_h < 1) usable_h = 1;
+    cap_w = usable_w * 90 / 100;
+    cap_h = usable_h * 90 / 100;
+    for (i = 0; i < (int)(sizeof table / sizeof table[0]); i++) {
+        if (table[i][0] <= cap_w && table[i][1] <= cap_h) {
+            *w = table[i][0];
+            *h = table[i][1];
+            return;
+        }
+    }
+    *w = 856;
+    *h = 480;
+}
+
+static int view_isqrt(unsigned n)
+{
+    unsigned x, y;
+
+    if (n <= 1u) return (int)n;
+    x = n;
+    y = (x + 1u) / 2u;
+    while (y < x) {
+        x = y;
+        y = (x + n / x) / 2u;
+    }
+    return (int)x;
+}
+
+static int view_clampi(int v, int lo, int hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void fill_panel_rest(int win_w, int win_h, struct platrevamp_rect *panel)
+{
+    int cap_h, h, w;
+
+    if (win_w < 1) win_w = 1;
+    if (win_h < 1) win_h = 1;
+    cap_h = win_h / 2;
+    h = view_clampi(view_isqrt((unsigned)win_h * (unsigned)PLATREVAMP_VIEW_SEC_REF),
+                    PLATREVAMP_VIEW_SEC_MIN_PX, cap_h);
+    w = h * 3 / 2;
+    if (w > win_w * 45 / 100) w = win_w * 45 / 100;
+    if (h > w * 2 / 3) h = w * 2 / 3;
+    if (w < PLATREVAMP_VIEW_W) w = PLATREVAMP_VIEW_W > win_w ? win_w : PLATREVAMP_VIEW_W;
+    if (h < PLATREVAMP_VIEW_SEC_MIN_PX)
+        h = PLATREVAMP_VIEW_SEC_MIN_PX > win_h ? win_h : PLATREVAMP_VIEW_SEC_MIN_PX;
+    if (w > win_w) w = win_w;
+    if (h > win_h) h = win_h;
+    panel->w = w;
+    panel->h = h;
+    panel->x = win_w - w;
+    panel->y = win_h - h;
+}
+
+void platrevamp_view_fill_panel(int win_w, int win_h, int sec,
+                             struct platrevamp_rect *panel)
+{
+    struct platrevamp_rect rest;
+    int want_w, want_h, t, den;
+
+    if (panel == NULL) return;
+    if (win_w < 1) win_w = 1;
+    if (win_h < 1) win_h = 1;
+    if (sec < PLATREVAMP_VIEW_SEC_MIN) sec = PLATREVAMP_VIEW_SEC_MIN;
+    if (sec > PLATREVAMP_VIEW_SEC_MAX) sec = PLATREVAMP_VIEW_SEC_MAX;
+    fill_panel_rest(win_w, win_h, &rest);
+    want_h = rest.h * 8 / 5;
+    want_w = want_h * 3 / 2;
+    if (want_w > win_w * 55 / 100) want_w = win_w * 55 / 100;
+    if (want_h > want_w * 2 / 3) want_h = want_w * 2 / 3;
+    t = sec - PLATREVAMP_VIEW_SEC_MIN;
+    den = PLATREVAMP_VIEW_SEC_MAX - PLATREVAMP_VIEW_SEC_MIN;
+    panel->w = rest.w + (want_w - rest.w) * t / den;
+    panel->h = rest.h + (want_h - rest.h) * t / den;
+    panel->x = win_w - panel->w;
+    panel->y = win_h - panel->h;
+}
+
+void platrevamp_view_fill_guest(const struct platrevamp_rect *panel,
+                             struct platrevamp_rect *guest)
+{
+    int w, h;
+
+    if (panel == NULL || guest == NULL) return;
+    w = panel->h * 4 / 3;
+    h = panel->h;
+    if (w > panel->w) {
+        w = panel->w;
+        h = panel->w * 3 / 4;
+    }
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    guest->w = w;
+    guest->h = h;
+    guest->x = panel->x + (panel->w - w) / 2;
+    guest->y = panel->y + (panel->h - h) / 2;
 }
 
 void platrevamp_view_panel_src(int src_w, int src_h, int rs,
@@ -95,6 +219,19 @@ struct platrevamp_rect platrevamp_view_screen_rects(const struct platrevamp_view
 {
     struct platrevamp_rect r;
     int cw, ch;
+
+    if (g->layout == PLATREVAMP_LAYOUT_FILL) {
+        struct platrevamp_rect panel;
+        int sw = src_w, sh = src_h;
+
+        if (sw < 1) sw = 1;
+        if (sh < 1) sh = 1;
+        r = platrevamp_view_fit(sw, sh, win_w, win_h, g->integer, g->aspect);
+        dst[0] = r;
+        platrevamp_view_fill_panel(win_w, win_h, sec, &panel);
+        platrevamp_view_fill_guest(&panel, &dst[1]);
+        return r;
+    }
 
     platrevamp_view_composed_wh(g->layout, src_w, src_h, sec, &cw, &ch);
     r = platrevamp_view_fit(cw, ch, win_w, win_h, g->integer, g->aspect);

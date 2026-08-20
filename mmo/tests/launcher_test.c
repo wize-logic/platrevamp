@@ -105,9 +105,12 @@ static void check_defaults(void)
 
     printf("the defaults are the window's own, so no config file and an empty one agree:\n");
     mmo_launch_defaults(&s);
-    CHECK(s.scale == 2 && s.render_scale == 1, "scale 2 and render scale 1, as viewer.c starts");
-    CHECK(s.layout == MMO_LAYOUT_SMART, "the smart layout");
-    CHECK(s.filter == MMO_FILTER_NEAREST, "nearest filtering");
+    CHECK(s.scale == MMO_LAUNCH_SCALE_AUTO && s.render_scale == 2,
+          "scale auto and render scale 2, as viewer.c starts");
+    CHECK(s.layout == MMO_LAYOUT_FILL, "the fill layout");
+    CHECK(s.filter == MMO_FILTER_LINEAR, "linear filtering (sharp-bilinear)");
+    CHECK(s.hd3d == 1 && strcmp(s.viewport, "auto") == 0,
+          "hd3d 1 and viewport auto");
     CHECK(s.audio == 1, "sound on");
     CHECK(s.music == 100 && s.sfx == 100, "music and sfx at full scale");
     CHECK(s.rom[0] == '\0' && s.save[0] == '\0',
@@ -119,6 +122,7 @@ static void check_defaults(void)
     CHECK(strcmp(s.gameport, "7778") == 0,
           "the game port is the play-path one, not the advertised 7777");
     CHECK(strcmp(mmo_launch_layout_name(MMO_LAYOUT_WIDE), "wide") == 0 &&
+          strcmp(mmo_launch_layout_name(MMO_LAYOUT_FILL), "fill") == 0 &&
           strcmp(mmo_launch_filter_name(MMO_FILTER_SCALE2X), "scale2x") == 0 &&
           strcmp(mmo_launch_fit_name(MMO_FIT_STRETCH), "stretch") == 0,
           "the choice names are the window's own spelling");
@@ -147,6 +151,8 @@ static void check_config(void)
     snprintf(a.character, sizeof a.character, "Lucas");
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
+    a.hd3d = 2;
+    snprintf(a.viewport, sizeof a.viewport, "16:9");
     a.fullscreen = 1; a.audio = 0; a.world = 1;
     a.music = 40; a.sfx = 80;
     a.button_mode = MMO_BUTTON_L_IS_A;
@@ -163,7 +169,7 @@ static void check_config(void)
     mmo_launch_defaults(&b);
     CHECK(mmo_launch_parse("# nothing but a comment\n\n   \n", &b, err, sizeof err) == 0,
           "comments and blank lines are skipped");
-    CHECK(b.scale == 2, "and leave the defaults alone");
+    CHECK(b.scale == MMO_LAUNCH_SCALE_AUTO, "and leave the defaults alone");
 
     /* The whole reason the format refuses unknown keys: a typo that reads as a
      * default is a setting the player believes they changed. */
@@ -174,6 +180,14 @@ static void check_config(void)
           "a scale out of range is refused");
     CHECK(mmo_launch_parse("scale two\n", &b, err, sizeof err) == -1,
           "so is one that is not a number");
+    CHECK(mmo_launch_parse("scale auto\n", &b, err, sizeof err) == 0 &&
+          b.scale == MMO_LAUNCH_SCALE_AUTO,
+          "scale auto is the sentinel, not a number");
+    CHECK(mmo_launch_parse("viewport 21:9\n", &b, err, sizeof err) == -1,
+          "a viewport the window does not have is refused");
+    CHECK(mmo_launch_parse("viewport 16:10\n", &b, err, sizeof err) == 0 &&
+          strcmp(b.viewport, "16:10") == 0,
+          "viewport 16:10 is one of the named ratios");
     CHECK(mmo_launch_parse("filter bilinear\n", &b, err, sizeof err) == -1,
           "so is a filter the window does not have");
     CHECK(mmo_launch_parse("button-mode swap-xy\n", &b, err, sizeof err) == -1,
@@ -377,6 +391,23 @@ static void check_plan(void)
     const char *v;
 
     printf("the launch plan is two command lines the two programs accept:\n");
+    good_settings(&s);
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "a default plan is built");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--scale", "auto"),
+          "the window is asked for --scale auto");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--layout", "fill"),
+          "and --layout fill");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "2") &&
+          has_flag(p.view_argv, p.view_argc, "--filter", "linear"),
+          "sharp-bilinear is the default present");
+    v = env_of(&p, "PC_ASPECT");
+    CHECK(v != NULL && strcmp(v, "auto") == 0,
+          "PC_ASPECT=auto so the world follows the window");
+    CHECK(env_of(&p, "PC_HD3D") == NULL,
+          "PC_HD3D is omitted at 1, the port's own default");
+
     good_settings(&s);
     snprintf(s.save, sizeof s.save, "/tmp/live.sav");
     s.scale = 3; s.render_scale = 2; s.layout = MMO_LAYOUT_WIDE;
@@ -722,12 +753,12 @@ static void check_menu_keys(void)
           "enter on QUIT is quit");
 
     m.sel = MMO_LAUNCH_R_SCALE;
-    CHECK(s.scale == 2, "scale starts at the window's default");
+    CHECK(s.scale == MMO_LAUNCH_SCALE_AUTO, "scale starts at the window's default");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
-          s.scale == 3,
-          "right on SCALE raises it");
+          s.scale == 1,
+          "right on SCALE raises it from auto to 1");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT) == MMO_LAUNCH_MENU_NONE &&
-          s.scale == 2,
+          s.scale == MMO_LAUNCH_SCALE_AUTO,
           "left puts it back");
 
     m.sel = MMO_LAUNCH_R_AUDIO;

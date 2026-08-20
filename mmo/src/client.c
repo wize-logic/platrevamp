@@ -942,6 +942,12 @@ static void seat_script_state(platrevamp_client *c, size_t n)
 
     for (int i = 0; i < fstored; i++) {
         int id = flags[i].id;
+        if (id == MMO_SCRIPT_FLAG_RUNNING_SHOES) {
+            /* A synthetic id: engine state outside VarsFlags, carried in the
+             * same record. Not a table mismatch. */
+            c->script_state.running_shoes = flags[i].on ? 1 : 0;
+            continue;
+        }
         if (id < 0 || id >= MMO_SCRIPT_FLAG_MAX) {
             c->script_state.out_of_range++;
             continue;
@@ -5029,6 +5035,96 @@ int platrevamp_client_send_script_warp(platrevamp_client *c, int header, int x, 
                  : send_game_packet(c, MMO_GAME_OP_SCRIPT_WARP, body.data,
                                     body.len,
                                     "script: could not send ScriptWarpArrived");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_send_pokemon_release(platrevamp_client *c, s64 id)
+{
+    if (!c || c->ph != P_IN_GAME || id == 0)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_pokemon_release(&body, id);
+    int rrc = body.err
+                  ? (fail(c, "storage: could not frame PokemonRelease"), -1)
+                  : send_game_packet(c, MMO_GAME_OP_POKEMON_RELEASE, body.data,
+                                     body.len,
+                                     "storage: could not send PokemonRelease");
+    mmo_wbuf_free(&body);
+    return rrc;
+}
+
+int platrevamp_client_send_script_grant(platrevamp_client *c, int dex, int level,
+                                     int hp, int container, int slot,
+                                     const uint8_t *nick_utf16le,
+                                     size_t nick_bytes)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_script_grant(&body, (u16)dex, (u8)level, (s16)hp,
+                                (u8)container, (s16)slot,
+                                nick_utf16le, nick_bytes);
+    int rc = body.err
+                 ? (fail(c, "script: could not frame ScriptGrantPokemon"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_SCRIPT_GRANT, body.data,
+                                    body.len,
+                                    "script: could not send ScriptGrantPokemon");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_send_battle_outcome(platrevamp_client *c,
+                                       const mmo_battle_mon_outcome *mons,
+                                       int n)
+{
+    if (!c || c->ph != P_IN_GAME || mons == NULL || n <= 0)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_battle_outcome(&body, mons, n);
+    int rc = body.err
+                 ? (fail(c, "battle: could not frame BattleOutcome"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_BATTLE_OUTCOME, body.data,
+                                    body.len,
+                                    "battle: could not send BattleOutcome");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_send_bag_delta(platrevamp_client *c, int item, int delta)
+{
+    if (!c || c->ph != P_IN_GAME || delta == 0)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_bag_delta(&body, (u16)item, (s16)delta);
+    int rc = body.err
+                 ? (fail(c, "bag: could not frame BagDelta"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_BAG_DELTA, body.data,
+                                    body.len, "bag: could not send BagDelta");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_send_money_delta(platrevamp_client *c, int delta)
+{
+    if (!c || c->ph != P_IN_GAME || delta == 0)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_money_delta(&body, (s32)delta);
+    int rc = body.err
+                 ? (fail(c, "money: could not frame MoneyDelta"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_MONEY_DELTA, body.data,
+                                    body.len, "money: could not send MoneyDelta");
     mmo_wbuf_free(&body);
     return rc;
 }

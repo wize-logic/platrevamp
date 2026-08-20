@@ -4,6 +4,7 @@ import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Pokemon
+import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.Skin
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
@@ -223,14 +224,64 @@ constructor(
 
   /** False when the monster could not be written, in which case the party is left as it was. */
   suspend fun addPokemon(characterId: Long, pokemon: Pokemon): Boolean =
-      mutateDurably(
-          characterId,
-          // Copy instead of mutating in place, so flusher snapshots never see a half-updated list.
-          apply = { it.copy(pokemon = (it.pokemon + pokemon).toMutableList()) },
-          rollback = {
-            it.copy(pokemon = it.pokemon.filter { m -> m.id != pokemon.id }.toMutableList())
-          },
-      )
+      if (pokemon.container == PokemonContainer.PC)
+          mutateDurably(
+              characterId,
+              apply = { it.copy(pcStorage = (it.pcStorage + pokemon).toMutableList()) },
+              rollback = {
+                it.copy(pcStorage = it.pcStorage.filter { m -> m.id != pokemon.id }.toMutableList())
+              },
+          )
+      else
+          mutateDurably(
+              characterId,
+              // Copy instead of mutating in place, so flusher snapshots never see a half-updated list.
+              apply = { it.copy(pokemon = (it.pokemon + pokemon).toMutableList()) },
+              rollback = {
+                it.copy(pokemon = it.pokemon.filter { m -> m.id != pokemon.id }.toMutableList())
+              },
+          )
+
+  /**
+   * Remove one monster the box screen released, from whichever container holds it. Refused when it
+   * would empty the party — a character with nothing alive to send out is one no battle can start.
+   */
+  suspend fun releasePokemon(characterId: Long, monsterId: Long): Boolean {
+    var removed: Pokemon? = null
+    return mutateDurably(
+        characterId,
+        apply = { stored ->
+          val inParty = stored.pokemon.firstOrNull { it.id == monsterId }
+          val inPc = stored.pcStorage.firstOrNull { it.id == monsterId }
+          when {
+            inParty != null && stored.pokemon.size > 1 -> {
+              removed = inParty
+              stored.copy(
+                  pokemon =
+                      stored.pokemon
+                          .filter { it.id != monsterId }
+                          .mapIndexed { i, m -> m.copy(containerSlot = i.toShort()) }
+                          .toMutableList())
+            }
+            inPc != null -> {
+              removed = inPc
+              stored.copy(
+                  pcStorage = stored.pcStorage.filter { it.id != monsterId }.toMutableList())
+            }
+            else -> null
+          }
+        },
+        rollback = { stored ->
+          val back = removed
+          when {
+            back == null -> stored
+            back.container == PokemonContainer.PC ->
+                stored.copy(pcStorage = (stored.pcStorage + back).toMutableList())
+            else -> stored.copy(pokemon = (stored.pokemon + back).toMutableList())
+          }
+        },
+    )
+  }
 
   /** Replace one party monster by id, for example after a battle changed hp, xp, or level. */
   fun updatePokemon(characterId: Long, updated: Pokemon) {

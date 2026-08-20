@@ -52,7 +52,7 @@ enum {
     VIEW_BROWSE
 };
 
-static const char *const layout_opts = "smart;stacked;wide";
+static const char *const layout_opts = "smart;stacked;wide;fill";
 static const char *const filter_opts = "nearest;linear;scale2x";
 static const char *const fit_opts    = "aspect;integer;stretch";
 static const char *const button_opts = "normal;start-is-x;l-is-a";
@@ -582,7 +582,8 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, start_opts, &s->world);
     y += 32;
     label_left((Rectangle){ lx, y, 120, 26 }, "Scale");
-    GuiSpinner((Rectangle){ fx, y, fw, 26 }, NULL, &scale, 1, MMO_LAUNCH_SCALE_MAX, false);
+    GuiSpinner((Rectangle){ fx, y, fw, 26 }, NULL, &scale, MMO_LAUNCH_SCALE_AUTO,
+               MMO_LAUNCH_SCALE_MAX, false);
     s->scale = scale;
     y += 32;
     label_left((Rectangle){ lx, y, 120, 26 }, "Layout");

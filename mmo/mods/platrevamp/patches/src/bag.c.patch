@@ -1,38 +1,38 @@
 --- a/src/bag.c
 +++ b/src/bag.c
-@@ -139,6 +139,12 @@
+@@ -139,6 +139,13 @@
  
  BOOL Bag_TryAddItem(Bag *bag, u16 item, u16 count, enum HeapID heapID)
  {
-+    /* A live session owns the bag. The mint, a shop and a script must not
-+     * change it; the seat path is the one write that is allowed through. */
-+    extern int platrevamp_bag_may_write(void);
-+    if (!platrevamp_bag_may_write()) {
++    /* A live session owns the bag; a refused write is reported as the delta
++     * the engine meant, and the server's answer is what the display shows.
++     * A COPY of the bag (the battle's) keeps its own arithmetic. */
++    extern int platrevamp_bag_gate_add(void *bag, u16 item, u16 count);
++    if (!platrevamp_bag_gate_add(bag, item, count)) {
 +        return FALSE;
 +    }
      BagItem *slot = Bag_FindSlotToAddItem(bag, item, count, heapID);
      if (slot == NULL) {
          return FALSE;
-@@ -178,6 +184,10 @@
+@@ -178,6 +185,10 @@
  
  BOOL Bag_TryRemoveItem(Bag *bag, u16 item, u16 count, enum HeapID heapID)
  {
-+    extern int platrevamp_bag_may_write(void);
-+    if (!platrevamp_bag_may_write()) {
++    extern int platrevamp_bag_gate_remove(void *bag, u16 item, u16 count);
++    if (!platrevamp_bag_gate_remove(bag, item, count)) {
 +        return FALSE;
 +    }
      BagItem *slot = Bag_FindSlotWithItemQuantity(bag, item, count, heapID);
      if (slot == NULL) {
          return FALSE;
-@@ -198,6 +208,10 @@
+@@ -198,6 +209,10 @@
  
  BOOL Pocket_TryRemoveItem(BagItem *pocket, u32 pocketSize, u16 item, u16 count, enum HeapID heapID)
  {
-+    extern int platrevamp_bag_may_write(void);
-+    if (!platrevamp_bag_may_write()) {
++    extern int platrevamp_bag_gate_remove(void *bag, u16 item, u16 count);
++    if (!platrevamp_bag_gate_remove(pocket, item, count)) {
 +        return FALSE;
 +    }
      BagItem *slot = Pocket_FindSlotWithItemQuantity(pocket, pocketSize, item, count);
      if (slot == NULL) {
          return FALSE;
-     }

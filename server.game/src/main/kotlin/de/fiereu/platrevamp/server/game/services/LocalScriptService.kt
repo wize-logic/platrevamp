@@ -1,12 +1,22 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
+import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.net.game.packets.BagDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.BattleOutcomePacket
 import de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket
+import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonReleasePacket
+import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
+import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
@@ -45,6 +55,8 @@ constructor(
     private val characterStore: CharacterStore,
     private val mapManager: MapManager,
     private val presenceService: PresenceService,
+    private val storyPlayerService: StoryPlayerService,
+    private val learnsets: LearnsetRegistry,
 ) {
 
   /**
@@ -148,7 +160,188 @@ constructor(
     // group is what makes this player visible to them.
     presenceService.enter(session)
   }
+
+  /**
+   * What an engine-run battle left each party member as, recorded onto the stored monsters.
+   *
+   * The fused client fights with the game's own battle system and rebuilds its fighting party from
+   * this store at every battle, so an outcome that is not written back here dies with the session —
+   * a level-up gone by the next fight. Entries are keyed by monster id and only a monster in this
+   * character's party is written; a move id of 0 is an empty slot, and an entry whose slots are all
+   * empty keeps the stored moveset (an unmapped move on the client side arrives as 0).
+   */
+  fun onBattleOutcome(event: PacketEvent<BattleOutcomePacket>) {
+    val session = event.session
+    if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
+    val state = session.attributes[PLAYER_STATE] ?: return
+    val characterId = state.characterId ?: return
+    val stored = characterStore.getCharacter(characterId) ?: return
+    var written = 0
+    for (entry in event.packet.mons) {
+      if (entry.level !in 1..100 || entry.xp < 0) continue
+      val mon =
+          stored.pokemon.firstOrNull {
+            it.id == entry.id && it.container == PokemonContainer.PARTY
+          } ?: continue
+      val moves =
+          entry.moves.filter { it.id != 0 }.map { PokemonMove(it.id.toShort(), it.pp.toByte()) }
+      characterStore.updatePokemon(
+          characterId,
+          mon.copy(
+              level = entry.level.toByte(),
+              xp = entry.xp,
+              hp = entry.hp.coerceAtLeast(0).toShort(),
+              moves = moves.ifEmpty { mon.moves },
+          ))
+      written++
+    }
+    if (written > 0) {
+      // updatePokemon mutates the memory copy only; without the flush every outcome died with
+      // the next server restart, and a rejoin regressed the party to its last durable state.
+      characterStore.flushCharacterAsync(characterId)
+      // The client rebuilds its fighting party from the container it was last sent, so the
+      // recorded outcome has to travel back or the next battle is seated from stale records
+      // and this one's gains regress.
+      characterStore.getCharacter(characterId)?.let { fresh ->
+        session.send(
+            PokemonContainerPacket(
+                container = PokemonContainer.PARTY,
+                hasChange = true,
+                delete = false,
+                pokemon = fresh.pokemon.filter { it.container == PokemonContainer.PARTY },
+            ))
+      }
+      log.info { "Character $characterId recorded a battle outcome for $written monster(s)" }
+    }
+  }
+
+  /**
+   * The engine consumed or gained an item — a potion drunk, a ball thrown, an item tossed, a
+   * script's gift — through a bag this session keeps as a display of ours. The delta is signed;
+   * a consume that would take a stack below zero is refused whole, which also throws away a
+   * malicious negative flood at the same gate. The answering snapshot is what the display shows.
+   */
+  suspend fun onBagDelta(event: PacketEvent<BagDeltaPacket>) {
+    val session = event.session
+    if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
+    val state = session.attributes[PLAYER_STATE] ?: return
+    val characterId = state.characterId ?: return
+    val msg = event.packet
+    if (msg.delta == 0 || msg.delta !in -99..99) return
+    if (!characterStore.addItem(characterId, msg.itemId, msg.delta)) {
+      log.warn {
+        "Character $characterId reports item ${msg.itemId} x${msg.delta} the bag cannot take"
+      }
+      return
+    }
+    log.info { "Character $characterId ${if (msg.delta < 0) "consumed" else "gained"} item ${msg.itemId} x${msg.delta}" }
+    characterStore.getCharacter(characterId)?.let { fresh ->
+      session.send(storyItemStacksPacket(fresh.items))
+    }
+  }
+
+  /**
+   * The box screen let a monster go. Removed from whichever container holds it; refused when it
+   * would empty the party, or names a monster this character does not own — in either case the
+   * containers are resent so the screen snaps back to the record.
+   */
+  suspend fun onPokemonRelease(event: PacketEvent<PokemonReleasePacket>) {
+    val session = event.session
+    if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
+    val state = session.attributes[PLAYER_STATE] ?: return
+    val characterId = state.characterId ?: return
+    val released = characterStore.releasePokemon(characterId, event.packet.monsterId)
+    if (released) {
+      log.info { "Character $characterId released monster ${event.packet.monsterId}" }
+    } else {
+      log.warn {
+        "Character $characterId asked to release monster ${event.packet.monsterId}," +
+            " which is refused"
+      }
+    }
+    characterStore.getCharacter(characterId)?.let { fresh ->
+      session.send(
+          PokemonContainerPacket(
+              container = PokemonContainer.PARTY,
+              hasChange = true,
+              delete = false,
+              pokemon = fresh.pokemon))
+      session.send(
+          PokemonContainerPacket(
+              container = PokemonContainer.PC,
+              hasChange = true,
+              delete = false,
+              pokemon = fresh.pcStorage))
+    }
+  }
+
+  /**
+   * The engine spent or earned cash — a mart purchase or sale through the engine's own shop, a
+   * script's reward — against a wallet this session keeps as a display of ours. Clamped to the
+   * engine's own bounds; the answering delta is what the display then shows.
+   */
+  fun onMoneyDelta(event: PacketEvent<MoneyDeltaPacket>) {
+    val session = event.session
+    if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
+    val state = session.attributes[PLAYER_STATE] ?: return
+    val characterId = state.characterId ?: return
+    val msg = event.packet
+    if (msg.delta == 0 || msg.delta !in -MONEY_MAX..MONEY_MAX) return
+    val stored = characterStore.getCharacter(characterId) ?: return
+    val after = (stored.info.money + msg.delta).coerceIn(0, MONEY_MAX)
+    characterStore.updateCharacter(stored.info.copy(money = after))
+    characterStore.flushCharacterAsync(characterId)
+    log.info {
+      "Character $characterId ${if (msg.delta < 0) "spent" else "earned"} ${
+        if (msg.delta < 0) -msg.delta else msg.delta
+      }, now $after"
+    }
+    session.send(LocalCharacterDeltaPacket(money = after))
+  }
+
+  /**
+   * A local script's `GivePokemon` succeeded, and the engine's party already carries the monster.
+   * Grant the same into the character's own party — the one battles and wild encounters are decided
+   * from, so a starter granted only inside the engine left grass that never rolled an encounter.
+   * Rolled like a wild monster: IVs and nature from the RNG, moves from the learnset.
+   */
+  suspend fun onScriptGrant(event: PacketEvent<ScriptGrantPacket>) {
+    val session = event.session
+    if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
+    val state = session.attributes[PLAYER_STATE] ?: return
+    val msg = event.packet
+    if (msg.level !in 1..100) return
+    val moves = learnsets.initialMoveset(msg.dexId, msg.level).ifEmpty { listOf(TACKLE_ID) }
+    val container = if (msg.container == 0) PokemonContainer.PC else PokemonContainer.PARTY
+    val granted =
+        storyPlayerService.givePokemon(
+            session,
+            state,
+            msg.dexId,
+            msg.level,
+            moves,
+            msg.nickname.trim().take(10),
+            msg.hp,
+            container,
+            msg.slot)
+    if (granted == null) {
+      log.warn {
+        "Character ${state.characterId} claims a scripted grant of dex ${msg.dexId}" +
+            " lv ${msg.level} that could not be granted"
+      }
+    } else {
+      log.info {
+        "Character ${state.characterId} was granted dex ${msg.dexId} lv ${msg.level} by a script"
+      }
+    }
+  }
 }
+
+// The fallback a species with no learnset entry can still attack with.
+private const val TACKLE_ID = 33
+
+// The engine's own MONEY_MAX.
+private const val MONEY_MAX = 999999
 
 /**
  * The key a local-VM flag or var is stored under: `region/vm/flag/N` and `region/vm/var/N`.

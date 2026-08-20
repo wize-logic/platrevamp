@@ -55,7 +55,11 @@ export SDL_VIDEODRIVER
 present() {
     shot="$1"
     shift
-    timeout 60 "$VIEW" "$CHAN" --no-audio --shot "$shot" "$@" \
+    # The live-shot oracle is the smart layout at scale 2, nearest, render
+    # scale 1 — the picture view_drive.c counts. fill / --scale auto / sharp-
+    # bilinear are the window's own defaults now, and are not this pin.
+    timeout 60 "$VIEW" "$CHAN" --no-audio --layout smart --scale 2 \
+        --render-scale 1 --filter nearest --shot "$shot" "$@" \
         >"$TMP/out" 2>"$TMP/err"
     echo $?
 }

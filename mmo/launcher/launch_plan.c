@@ -11,7 +11,9 @@
 
 #include "launch_plan.h"
 
-static const char *const layout_names[MMO_LAYOUT_N] = { "smart", "stacked", "wide" };
+static const char *const layout_names[MMO_LAYOUT_N] = {
+    "smart", "stacked", "wide", "fill"
+};
 static const char *const filter_names[MMO_FILTER_N] = { "nearest", "linear", "scale2x" };
 static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "stretch" };
 /* The game's own three, in its own order, spelled the way a config file is. */
@@ -59,10 +61,12 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     /* Login still advertises 7777. The play-path game on this machine is
      * 7778; PLATREVAMP_GAMEPORT overrides the advertisement. */
     snprintf(s->gameport, sizeof s->gameport, "7778");
-    s->scale        = 2;
-    s->render_scale = 1;
-    s->layout       = MMO_LAYOUT_SMART;
-    s->filter       = MMO_FILTER_NEAREST;
+    s->scale        = MMO_LAUNCH_SCALE_AUTO;
+    snprintf(s->viewport, sizeof s->viewport, "auto");
+    s->render_scale = 2;
+    s->hd3d         = 1;
+    s->layout       = MMO_LAYOUT_FILL;
+    s->filter       = MMO_FILTER_LINEAR;
     s->fit          = MMO_FIT_ASPECT;
     s->audio        = 1;
     s->music        = 100;
@@ -125,6 +129,20 @@ static int int_field(int *dst, const char *v, int lo, int hi, int line,
     }
     *dst = (int)n;
     return 0;
+}
+
+static int viewport_ok(const char *v)
+{
+    char *end;
+    long n;
+
+    if (v == NULL || v[0] == '\0') return 1;
+    if (strcmp(v, "auto") == 0 || strcmp(v, "native") == 0 ||
+        strcmp(v, "16:9") == 0 || strcmp(v, "16:10") == 0 ||
+        strcmp(v, "4:3") == 0)
+        return 1;
+    n = strtol(v, &end, 10);
+    return end != v && *end == '\0' && n >= 1 && n <= 4096;
 }
 
 static int enum_field(int *dst, const char *const *names, int n, const char *v,
@@ -210,10 +228,25 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
         else if (strcmp(key, "audio-device") == 0)
             rc = copy_field(s->audio_device, sizeof s->audio_device, v, line,
                             key, err, errcap);
-        else if (strcmp(key, "scale") == 0)
-            rc = int_field(&s->scale, v, 1, MMO_LAUNCH_SCALE_MAX, line, key, err, errcap);
+        else if (strcmp(key, "scale") == 0) {
+            if (strcmp(v, "auto") == 0)
+                s->scale = MMO_LAUNCH_SCALE_AUTO;
+            else
+                rc = int_field(&s->scale, v, 1, MMO_LAUNCH_SCALE_MAX, line, key,
+                               err, errcap);
+        } else if (strcmp(key, "viewport") == 0) {
+            rc = copy_field(s->viewport, sizeof s->viewport, v, line, key,
+                            err, errcap);
+            if (rc == 0 && !viewport_ok(s->viewport)) {
+                fail(err, errcap, line, key,
+                     "wants auto, native, 16:9, 16:10, 4:3 or a width");
+                rc = -1;
+            }
+        }
         else if (strcmp(key, "render-scale") == 0)
             rc = int_field(&s->render_scale, v, 1, MMO_LAUNCH_RS_MAX, line, key, err, errcap);
+        else if (strcmp(key, "hd3d") == 0)
+            rc = int_field(&s->hd3d, v, 1, MMO_LAUNCH_HD3D_MAX, line, key, err, errcap);
         else if (strcmp(key, "fullscreen") == 0)
             rc = int_field(&s->fullscreen, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "audio") == 0)
@@ -289,8 +322,14 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     if (s->audio_device[0] != '\0') addf(out, cap, &at, "audio-device %s\n", s->audio_device);
     if (s->feed[0] != '\0')         addf(out, cap, &at, "feed %s\n", s->feed);
     if (s->feed_key[0] != '\0')     addf(out, cap, &at, "feed-key %s\n", s->feed_key);
-    addf(out, cap, &at, "scale %d\n", s->scale);
+    if (s->scale == MMO_LAUNCH_SCALE_AUTO)
+        addf(out, cap, &at, "scale auto\n");
+    else
+        addf(out, cap, &at, "scale %d\n", s->scale);
+    addf(out, cap, &at, "viewport %s\n",
+         s->viewport[0] != '\0' ? s->viewport : "auto");
     addf(out, cap, &at, "render-scale %d\n", s->render_scale);
+    addf(out, cap, &at, "hd3d %d\n", s->hd3d);
     addf(out, cap, &at, "layout %s\n", layout_names[s->layout]);
     addf(out, cap, &at, "filter %s\n", filter_names[s->filter]);
     addf(out, cap, &at, "fit %s\n", fit_names[s->fit]);
@@ -478,8 +517,10 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         fail(err, errcap, 0, "booting into the world needs a server to host it", NULL);
         return -1;
     }
-    if (s->scale < 1 || s->scale > MMO_LAUNCH_SCALE_MAX ||
+    if (s->scale < MMO_LAUNCH_SCALE_AUTO || s->scale > MMO_LAUNCH_SCALE_MAX ||
         s->render_scale < 1 || s->render_scale > MMO_LAUNCH_RS_MAX ||
+        s->hd3d < 1 || s->hd3d > MMO_LAUNCH_HD3D_MAX ||
+        !viewport_ok(s->viewport) ||
         mmo_launch_layout_name(s->layout) == NULL ||
         mmo_launch_filter_name(s->filter) == NULL ||
         mmo_launch_fit_name(s->fit) == NULL ||
@@ -720,11 +761,28 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         bad |= push_env(p, "PLATREVAMP_SFX", buf);
     }
 
+    /* The viewport the window reports into is what the port renders. auto is
+     * the default and is stated so a leftover PC_ASPECT in the environment
+     * cannot win. native is the one value that means "leave the port alone". */
+    if (s->viewport[0] == '\0' || strcmp(s->viewport, "auto") == 0)
+        bad |= push_env(p, "PC_ASPECT", "auto");
+    else if (strcmp(s->viewport, "native") != 0)
+        bad |= push_env(p, "PC_ASPECT", s->viewport);
+    if (s->hd3d != 1) {
+        char buf[8];
+
+        snprintf(buf, sizeof buf, "%d", s->hd3d);
+        bad |= push_env(p, "PC_HD3D", buf);
+    }
+
     /* The window: the channel first, then the display settings. */
     bad |= push_arg(p->view_argv, &p->view_argc, p, view_exe);
     bad |= push_arg(p->view_argv, &p->view_argc, p, p->chan);
     bad |= push_arg(p->view_argv, &p->view_argc, p, "--scale");
-    bad |= push_argf(p->view_argv, &p->view_argc, p, "%d", s->scale);
+    if (s->scale == MMO_LAUNCH_SCALE_AUTO)
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "auto");
+    else
+        bad |= push_argf(p->view_argv, &p->view_argc, p, "%d", s->scale);
     bad |= push_arg(p->view_argv, &p->view_argc, p, "--layout");
     bad |= push_arg(p->view_argv, &p->view_argc, p, layout_names[s->layout]);
     bad |= push_arg(p->view_argv, &p->view_argc, p, "--render-scale");

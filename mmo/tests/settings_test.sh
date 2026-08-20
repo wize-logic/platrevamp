@@ -40,9 +40,9 @@ echo "the settings page still names what the programs hold:"
 
 # ---------------------------------------------------------------- the front door
 # Every key the config parser accepts, and every key the page lists as accepted.
-sed -n 's/.*strcmp(key, "\([a-z-]*\)").*/\1/p' "$PLAN" | sort -u > "$tmp/keys.code"
+sed -n 's/.*strcmp(key, "\([a-z0-9-]*\)").*/\1/p' "$PLAN" | sort -u > "$tmp/keys.code"
 sed -n '/^## What the front door keeps/,/^## /p' "$PAGE" \
-    | grep -o '`[a-z-]*`' | tr -d '`' | sort -u > "$tmp/keys.page"
+    | grep -o '`[a-z0-9-]*`' | tr -d '`' | sort -u > "$tmp/keys.page"
 
 if [ ! -s "$tmp/keys.code" ]; then
     bad "the config parser's keys were readable ($PLAN)"

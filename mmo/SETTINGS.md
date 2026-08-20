@@ -131,14 +131,19 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 24 keys, unknown key refused rather than dropped:
+`launcher.cfg`, 26 keys, unknown key refused rather than dropped:
 `server`, `gameport`, `user`, `pass`, `character`, `rom`, `save`, `bind`,
-`audio-device`, `feed`, `feed-key`, `scale`, `render-scale`, `layout`,
+`audio-device`, `feed`, `feed-key`, `scale`, `viewport`, `render-scale`, `hd3d`,
+`layout`,
 `filter`, `fit`, `fullscreen`, `audio`, `music`, `sfx`, `world`,
-`button-mode`, `mods`, `mods-dir`. `music` and `sfx` are 0–100 (default 100) and travel as
+`button-mode`, `mods`, `mods-dir`. scale is auto (the default: a 16:9 size
+from the display table) or 1–8. viewport is auto (default, PC_ASPECT=auto),
+native, 16:9, 16:10, 4:3 or a width. hd3d is 1–4 (default 1,
+PC_HD3D when not 1). layout is fill (default), smart, stacked or
+wide. render-scale defaults to 2 and filter to linear. `music` and `sfx` are 0–100 (default 100) and travel as
 `PLATREVAMP_MUSIC` / `PLATREVAMP_SFX` when they are not 100. `server`
 defaults to `127.0.0.1` (this machine's login). `gameport` defaults to
-`7778` and is emitted as `PLATREVAMP_GAMEPORT`, because login still
+7778 and is emitted as `PLATREVAMP_GAMEPORT`, because login still
 advertises 7777 and the play-path game on this machine is 7778. `rom` is
 a file or the folder that holds `pokeplatinum.us.nds`; the ROM DIR row
 opens a file manager rather than a typed field. `character` is the name of the character a join should

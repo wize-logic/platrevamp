@@ -35,6 +35,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "feed.h"
@@ -240,13 +241,40 @@ static int ui_write_shot(const struct ui *u, const char *path)
  * replaced the environment wholesale would be a second thing to get right for
  * no gain.
  */
-static pid_t spawn(char *const argv[], char *const env[])
+/* Where the port's own prints go during a windowed session. The client narrates
+ * every seat, spawn, correction and scene into stdout, and a session started
+ * from a menu has no terminal to keep that; the file is the playthrough's
+ * trace. Appended, never truncated, so the session before the crash is still
+ * there — and each session opens with its own dated line (spawn writes it). */
+#define GAME_LOG_PATH "/tmp/platrevamp-client.log"
+
+static pid_t spawn(char *const argv[], char *const env[], const char *logpath)
 {
     pid_t pid = fork();
     int i;
 
     if (pid != 0)
         return pid;
+    if (logpath != NULL) {
+        int fd = open(logpath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+        if (fd >= 0) {
+            time_t now = time(NULL);
+            char head[96];
+            struct tm tm;
+
+            localtime_r(&now, &tm);
+            snprintf(head, sizeof head,
+                     "\n==== session %04d-%02d-%02d %02d:%02d:%02d ====\n",
+                     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                     tm.tm_hour, tm.tm_min, tm.tm_sec);
+            (void)!write(fd, head, strlen(head));
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > STDERR_FILENO)
+                close(fd);
+        }
+    }
     for (i = 0; env != NULL && env[i] != NULL; i++) {
         char *eq = strchr(env[i], '=');
 
@@ -420,7 +448,7 @@ static int play(const mmo_launch_plan *p, struct ui *u)
     pid_t port, view;
     int status = 0, i, rc = 0, dropped = 0;
 
-    port = spawn(p->port_argv, p->env);
+    port = spawn(p->port_argv, p->env, GAME_LOG_PATH);
     if (port < 0) {
         say(u, 1, "could not start the game: %s", strerror(errno));
         return -1;
@@ -451,7 +479,7 @@ static int play(const mmo_launch_plan *p, struct ui *u)
         return -1;
     }
 
-    view = spawn(p->view_argv, NULL);
+    view = spawn(p->view_argv, NULL, NULL);
     if (view < 0) {
         say(u, 1, "could not open the window: %s", strerror(errno));
         kill(port, SIGTERM);

@@ -689,7 +689,15 @@ typedef struct {
     int flags_set;                                    /* set bits, for a log line */
     int vars_set;                                     /* non-zero vars */
     int out_of_range;                                 /* ids the seat could not hold */
+    int running_shoes;                                /* synthetic flag 3000, see below */
 } platrevamp_script_state;
+
+/* Synthetic flag ids: state the engine keeps OUTSIDE VarsFlags (PlayerData
+ * booleans and their kin) still needs a row in the server's story record, or
+ * a rejoin loses it — the play path rolls a fresh save every join. Ids just
+ * past the engine's NUM_FLAGS (2912) are reserved for these; the server
+ * stores them like any other vm flag and never needs to know. */
+#define MMO_SCRIPT_FLAG_RUNNING_SHOES 3000
 
 /* --- the server-owned party ---------------------------------------------- *
  *
@@ -1799,6 +1807,39 @@ int platrevamp_client_send_script_state(platrevamp_client *c,
  * session down) if the send failed. */
 int platrevamp_client_send_script_warp(platrevamp_client *c, int header, int x, int z,
                                     int dir);
+
+/* Report that a local script gave — or a ball caught — the player a monster.
+ * `dex` is the server's dex id, `level` the level it arrived at, and the
+ * nickname (UTF-16LE, `nick_bytes` bytes, may be NULL/0 for the species name)
+ * is the name its trainer typed. The server rolls the same grant into the
+ * character's own party, which is where battles and wild encounters are
+ * decided from. Same contract as the warp report above. */
+int platrevamp_client_send_script_grant(platrevamp_client *c, int dex, int level,
+                                     int hp, int container, int slot,
+                                     const uint8_t *nick_utf16le,
+                                     size_t nick_bytes);
+
+/* Report that the box screen let the monster with this server id go. The
+ * record follows, or the next seat resurrects it. Same contract as above. */
+int platrevamp_client_send_pokemon_release(platrevamp_client *c, s64 id);
+
+/* Report what an engine-run battle left each party member as (see
+ * mmo_battle_mon_outcome in game.h). The server writes the values onto the
+ * monsters it stores, keyed by their server ids. Same contract as above. */
+int platrevamp_client_send_battle_outcome(platrevamp_client *c,
+                                       const mmo_battle_mon_outcome *mons,
+                                       int n);
+
+/* Report that the engine's own arithmetic consumed (delta < 0) or gained
+ * (delta > 0) `delta` of the wire item id `item`. The server moves its bag
+ * and answers with the stack, which is what the display bag then shows.
+ * Same contract as the warp report above. */
+int platrevamp_client_send_bag_delta(platrevamp_client *c, int item, int delta);
+
+/* Report that the engine's own arithmetic spent (delta < 0) or earned
+ * (delta > 0) cash. The server moves its record and answers with the money
+ * line the display then shows. Same contract as above. */
+int platrevamp_client_send_money_delta(platrevamp_client *c, int delta);
 
 /* 1 if the story flag `flag_id` (a region-scoped GBA id) is set, else 0. */
 int platrevamp_story_flag_is_set(const platrevamp_story_store *s, int flag_id);

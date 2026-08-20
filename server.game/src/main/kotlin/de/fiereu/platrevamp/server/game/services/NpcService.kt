@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.net.game.packets.EntityLeavePacket
 import de.fiereu.platrevamp.net.game.packets.NpcSpawnPacket
 import de.fiereu.platrevamp.net.game.packets.NpcUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.StoryFlagUpdatePacket
+import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PartnerFollow
 import de.fiereu.platrevamp.server.game.session.PlayerState
@@ -36,7 +37,22 @@ constructor(
     return npcEntityIds[key(regionId, bankId, mapId, entityIdx)]
   }
 
+  /**
+   * Spawn a map's own people for this client.
+   *
+   * **Not for a client that runs its own field scripts.** Its engine builds these from the map's
+   * own `object_events` and drives them with the game's own movement types, so sending them again
+   * puts a second copy of every one of them on the map — measured, in the Twinleaf player's house:
+   * a ghost rival in the bedroom, and a second mother spawned in the ground-floor doorway who
+   * never moved because nothing on this side was driving her any more, blocking the exit. The
+   * graphics could be wrong too, since the placement resolved here reads story flags the client's
+   * VM has moved past.
+   *
+   * Peers are unaffected: another player arrives through [PresenceService] and a `LoadEntity`, not
+   * through this.
+   */
   fun spawnNpcsForMap(ctx: SessionContext, bankId: Int, mapId: Int, regionId: Int) {
+    if (ctx.attributes[CLIENT_RUNS_SCRIPTS] == true) return
     val map = mapManager.getMap(regionId, bankId, mapId) ?: return
     val stored = ctx.attributes[PLAYER_STATE]?.characterId?.let(characterStore::getCharacter)
     val storyFlags = stored?.storyFlags.orEmpty()

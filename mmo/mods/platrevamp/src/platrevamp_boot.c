@@ -48,6 +48,7 @@
 #include "constants/player_avatar.h"    /* PLAYER_AVATAR_WALKING/SURFING */
 #include "generated/object_events_gfx.h" /* OBJ_EVENT_GFX_* for the appearance probe */
 
+#include "savedata_misc.h"
 #include "string_gf.h"
 #include "save_player.h"
 #include "trainer_info.h"
@@ -73,6 +74,10 @@
 #include "../../../include/status_channel.h"
 #include "../../../include/text_channel.h"
 
+/* The rival's default name. Platinum's own, and the same constant the server
+ * answered `bufferRivalName` with while it ran the cutscenes. */
+#define PLATREVAMP_RIVAL_NAME "Barry"
+
 /* mmo/mods/platrevamp/src/platrevamp_script.c — the local script VM's own state:
  * the server's seat written into VarsFlags, and what the VM writes reported
  * back. No header of its own; three rows are cheaper than a fourth file. */
@@ -89,6 +94,10 @@ extern FieldSystem *pc_lab_field_system(void);
 extern int platrevamp_encounter_start(FieldSystem *fs, const platrevamp_client *c,
                                    int foe_species, int foe_level);
 extern void platrevamp_encounter_poll(FieldSystem *fs, platrevamp_client *c);
+extern void platrevamp_party_field_sync(FieldSystem *fs, const platrevamp_client *c);
+extern void platrevamp_party_report_if_touched(FieldSystem *fs, platrevamp_client *c);
+extern void platrevamp_pc_field_sync(FieldSystem *fs, const platrevamp_client *c);
+extern void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c);
 extern int platrevamp_encounter_scene_up(void);
 
 /* platrevamp_label.c: a peer's name projected onto the world and painted over it. */
@@ -532,6 +541,11 @@ void platrevamp_save_session_prepare(void); /* platrevamp_save.c */
  * InitSystem, which is after this constructor and before platrevamp_boot_kind. */
 __attribute__((constructor)) static void platrevamp_announce(void)
 {
+    /* The launcher points stdout at the playthrough log; without this the
+     * trace sits in a stdio block until the buffer happens to fill, and the
+     * line that explains a crash is the one still buffered when it dies. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
     platrevamp_save_session_prepare();
 
     g_client = platrevamp_client_new();
@@ -668,6 +682,36 @@ int platrevamp_trainer_money_may_write(void)
     return 0;
 }
 
+/* The gates Give/Take call. Both report the delta and LET THE WRITE PROCEED
+ * — refusing was the mart selling nothing and buying for free, the same
+ * lesson the bag gates learned the same afternoon. Silent while the SERVER
+ * shop is open, because that flow pays over its own RPC. SetMoney keeps the
+ * old refusal: it is absolute, and the seat is the one absolute writer. */
+static int money_report(int delta)
+{
+    const platrevamp_shop *shop;
+
+    if (platrevamp_trainer_money_may_write())
+        return 1;
+    shop = platrevamp_client_shop(g_client);
+    if (shop == NULL || !shop->valid || !shop->open) {
+        if (platrevamp_client_send_money_delta(g_client, delta) == 0)
+            printf("platrevamp: money %s by %d — telling the server\n",
+                   delta < 0 ? "spent" : "earned", delta < 0 ? -delta : delta);
+    }
+    return 1;
+}
+
+int platrevamp_trainer_money_gate_give(u32 amount)
+{
+    return money_report((int)amount);
+}
+
+int platrevamp_trainer_money_gate_take(u32 amount)
+{
+    return money_report(-(int)amount);
+}
+
 static void seat_trainer_money(TrainerInfo *info, s32 money)
 {
     u32 value;
@@ -679,6 +723,54 @@ static void seat_trainer_money(TrainerInfo *info, s32 money)
     TrainerInfo_SetMoney(info, value);
     s_money_seat = 0;
     printf("platrevamp: money %u\n", TrainerInfo_Money(info));
+}
+
+/* The rival's name, into the block the engine's own BufferRivalName reads.
+ *
+ * On a cartridge this is typed at a naming screen during Rowan's opening. A
+ * session skips that opening, so nothing ever wrote `MiscSaveBlock`'s copy and
+ * every `{STRVAR}` slot a scene filled with it came out empty — the rival with
+ * no name, which is what a player sees the first time Barry says anything.
+ *
+ * The server used to answer this itself, as `ScriptContext.bufferRivalName`
+ * over a region constant, back when it ran the cutscene. It does not run the
+ * cutscene any more, so the constant has to live where the VM can read it.
+ * Seated beside the trainer, on the same event, because both are "who this save
+ * says the people are". It is a default, not the player's choice, and it stops
+ * being one the day a character carries a rival name the server can send.
+ *
+ * WRITTEN ON EVERY SEAT, AND THAT IS THE WHOLE POINT. `seat_trainer` runs twice:
+ * once before `GameStartNewSave` is enqueued, and again from the field once that
+ * path has rolled its own. `MiscSaveBlock_Init` is in between, and it does not
+ * merely clear the block -- it fills `rivalName` with CHAR_EOS explicitly. A
+ * one-shot latch here therefore wrote the name into the copy that gets wiped and
+ * never into the one a scene reads, which is a rival with no name on the play
+ * path while a --world boot, whose ordering is the other way round, looked
+ * fixed. Cheap enough to redo; the log line is what is kept to once. */
+static void seat_rival_name(SaveData *save)
+{
+    static int announced;
+    MiscSaveBlock *misc;
+    mmo_charcode buf[TRAINER_NAME_LEN + 2];
+    String *name;
+
+    if (save == NULL)
+        return;
+    misc = SaveData_MiscSaveBlock(save);
+    if (misc == NULL)
+        return;
+    name = String_Init(TRAINER_NAME_LEN + 2, HEAP_ID_APPLICATION);
+    if (name == NULL)
+        return;
+    mmo_utf8_to_charcode(PLATREVAMP_RIVAL_NAME, buf,
+                         (int)(sizeof buf / sizeof buf[0]));
+    String_CopyChars(name, (const charcode_t *)buf);
+    MiscSaveBlock_SetRivalName(misc, name);
+    String_Free(name);
+    if (!announced) {
+        announced = 1;
+        printf("platrevamp: rival is %s\n", PLATREVAMP_RIVAL_NAME);
+    }
 }
 
 static void seat_trainer(SaveData *save)
@@ -719,6 +811,7 @@ static void seat_trainer(SaveData *save)
     if (ws->character_id != 0)
         TrainerInfo_SetID(info, (u32)ws->character_id);
     seat_trainer_money(info, ws->money);
+    seat_rival_name(save);
 
     if (!s_player_announced
         || s_player_id != ws->character_id
@@ -910,7 +1003,14 @@ int platrevamp_local_trainer_battles_enabled(void)
     const char *s = getenv("PLATREVAMP_LOCAL_TRAINERS");
     if (s != NULL && s[0] != '\0')
         return s[0] != '0';
-    return !session_configured();
+    /* On by default since the party seat became faithful. The old refusal
+     * existed because the engine would have fought with a party the save did
+     * not hold; the save party is the server's record now, the outcome and
+     * the prize money report over the local-play block, and the server's
+     * trainer sight stands down per session — one fight per trainer, where
+     * the playtest used to get the engine's and then a hidden turn-engine
+     * one driven blind from the overworld. */
+    return 1;
 }
 
 int platrevamp_allow_local_warp(int header)
@@ -923,10 +1023,16 @@ int platrevamp_allow_local_warp(int header)
     return 0;
 }
 
+/* A local scene may move the player without the step hook hearing it; the
+ * settle after any local script reports where it left us (see
+ * report_scene_position below). */
+static int g_scene_ran;
+
 int platrevamp_allow_local_script(unsigned scriptID)
 {
     if (platrevamp_local_field_scripts_enabled()) {
         printf("platrevamp: local script %u\n", scriptID);
+        g_scene_ran = 1;
         return 1;
     }
     printf("platrevamp: refused local script %u\n", scriptID);
@@ -1005,6 +1111,7 @@ int platrevamp_allow_on_frame_script(unsigned scriptID)
 
     if (platrevamp_local_field_scripts_enabled()) {
         printf("platrevamp: on-frame script %u\n", scriptID);
+        g_scene_ran = 1;
         return 1;
     }
     /* The var that would retire this table entry never moves, so the
@@ -1014,6 +1121,69 @@ int platrevamp_allow_on_frame_script(unsigned scriptID)
         logged = 1;
     }
     return 0;
+}
+
+/* A local script's GivePokemon succeeded (called from the ScrCmd patch). The
+ * engine's party already holds the monster; the server's must too, or the
+ * character it decides battles and wild encounters from stays empty — which is
+ * exactly what the first full intro playtest hit: a starter granted at the
+ * lake, and no grass encounter would ever roll because the server's party had
+ * nothing alive in it. */
+void platrevamp_script_grant_report(int species, int level, int hp,
+                                 int container, int slot,
+                                 const void *nick_charcodes)
+{
+    const char *why = NULL;
+    uint8_t nick[2 * 12];
+    size_t nick_bytes = 0;
+    u16 dex;
+
+    if (g_client == NULL || !session_configured()
+        || !platrevamp_local_field_scripts_enabled())
+        return;
+    dex = mmo_id_species_to_server((u16)species, &why);
+    if (dex == MMO_ID_NONE) {
+        printf("platrevamp: script gave species %d lv %d but it has no wire id"
+               " (%s) — the server was not told\n",
+               species, level, why != NULL ? why : "untranslatable");
+        return;
+    }
+    if (nick_charcodes != NULL) {
+        mmo_charcode_result r = mmo_charcode_to_utf16le(
+            (const mmo_charcode *)nick_charcodes, nick, sizeof nick);
+        nick_bytes = r.written * 2;
+    }
+    printf("platrevamp: grant species %d lv %d -> %s slot %d — telling the"
+           " server (dex %u%s)\n", species, level,
+           container == PLATREVAMP_CONTAINER_PARTY ? "party" : "pc", slot, dex,
+           nick_bytes ? ", named" : "");
+    platrevamp_client_send_script_grant(g_client, (int)dex, level, hp,
+                                     container, slot,
+                                     nick_bytes ? nick : NULL, nick_bytes);
+}
+
+void platrevamp_script_gave_pokemon(int species, int level)
+{
+    platrevamp_script_grant_report(species, level, -1,
+                                PLATREVAMP_CONTAINER_PARTY, -1, NULL);
+}
+
+/* A local script gave the player the running shoes. They live in PlayerData,
+ * outside VarsFlags, so the shadow diff never sees them — and the play path
+ * rolls a fresh save every join, so without a row in the server's record a
+ * rejoin walked everywhere again. Reported as the synthetic flag the seat
+ * knows to put back (client.h, MMO_SCRIPT_FLAG_RUNNING_SHOES). */
+void platrevamp_running_shoes_given(void)
+{
+    mmo_script_flag row;
+
+    if (g_client == NULL || !session_configured()
+        || !platrevamp_local_field_scripts_enabled())
+        return;
+    row.id = MMO_SCRIPT_FLAG_RUNNING_SHOES;
+    row.on = 1;
+    if (platrevamp_client_send_script_state(g_client, &row, 1, NULL, 0) == 0)
+        printf("platrevamp: running shoes given — telling the server\n");
 }
 
 /* PlayerAvatar_SetMovement is the funnel every pad-driven action goes
@@ -2261,8 +2431,20 @@ static int field_ready_for_peers(FieldSystem *fs)
 
 /* The client changed map on its own. Tell the server where it stands now.
  * `header` is the engine's map header id; the server splits it back into the
- * bank/map pair the wire carries (SETTLED §56). Nothing is awaited: the map is
- * already built and the player is already on it. */
+ * bank/map pair the wire carries (SETTLED §56).
+ *
+ * NOT SENT AT THE MOMENT THE HEADER CHANGES. The epoch watcher sees the new
+ * header while the map change is still running, and the avatar it would read is
+ * the old map's being torn down: every staircase in the playtest reported the
+ * same (59,76) dir 196622 — deterministic garbage, refused by the server as
+ * off-map, which left the server believing the player never moved and yanking
+ * them back on the next step. So the header change only ARMS this, and the
+ * report goes out on the first frame the destination field is settled with a
+ * live avatar, whose position is the warp's real landing tile. A server warp
+ * that lands meanwhile (that yank, or any seat) changes the header again and
+ * disarms it, because an arrival the server asked for is not reported. */
+static int g_pending_local_warp = -1;
+
 static void report_local_warp(FieldSystem *fs, int header)
 {
     int x, z, dir;
@@ -2275,6 +2457,39 @@ static void report_local_warp(FieldSystem *fs, int header)
     printf("platrevamp: local warp landed on header %d at (%d,%d) dir %d\n",
            header, x, z, dir);
     platrevamp_client_send_script_warp(g_client, header, x, z, dir);
+    /* The seat must move with us. It still named the last map the SERVER put
+     * us on, and PLATREVAMP_EV_SELF_CORRECT re-arms it wholesale — so a scene
+     * that nudged the avatar two maps later grafted the correction's tile
+     * onto that stale header and loaded it: the playtest's teleport into the
+     * void corner of Twinleaf, from Barry's bedroom. */
+    Location_Set(&g_seat, (enum MapHeaderID)header, WARP_ID_NONE, x, z, dir);
+    g_have_seat = 1;
+    g_seated = 1;
+}
+
+/* After a local scene, say where it left us. A cutscene walks the player with
+ * ApplyMovement, which the step hook deliberately does not send — so the
+ * server's tile drifts from ours during every scene that moves us, its next
+ * correction snaps us back mid-room ("in the floor for a moment"), and with
+ * the stale seat above it teleported us. Sent once per scene, on the first
+ * settled frame after it: the same 0xCC the warps use, which on an unchanged
+ * position is a server-side no-op. */
+static int g_scene_ran;
+
+static void report_scene_position(FieldSystem *fs)
+{
+    extern void platrevamp_party_mark_touched(void); /* platrevamp_encounter.c */
+
+    if (!g_scene_ran || g_client == NULL || !g_seated
+        || fs == NULL || fs->location == NULL || fs->playerAvatar == NULL)
+        return;
+    g_scene_ran = 0;
+    report_local_warp(fs, (int)fs->location->mapHeaderID);
+    /* A scene can also fight: the VM's own StartTrainerBattle never crosses
+     * the wild-path scene tracker, so its exp went unreported until the next
+     * wild fight happened to carry it. Every scene's end reports the party
+     * now — idempotent when nothing moved. */
+    platrevamp_party_mark_touched();
 }
 
 /* Fold a server (region, bank, map, tile) into g_seat. 0 if the map
@@ -2742,6 +2957,33 @@ static void apply_local_body(FieldSystem *fs)
     sub_02061AD4(obj, want);
     printf("platrevamp: local body gfx %d -> %d\n", have,
            (int)MapObject_GetGraphicsID(obj));
+}
+
+/* A trace probe, not a fix: say the frame the rival's name appears in the
+ * MiscSaveBlock and the frame it goes away again. The name held on the first
+ * map and was empty by the mother's line downstairs (playtest 2026-08-20),
+ * and nothing in the map-change path is *supposed* to touch this block — so
+ * whichever frame flips this line is the culprit's address. */
+static void watch_rival_name(FieldSystem *fs)
+{
+    static int last = -1; /* -1 unseen, 0 empty, 1 named */
+    const MiscSaveBlock *misc;
+    const charcode_t *name;
+    int now;
+
+    if (fs == NULL || fs->saveData == NULL)
+        return;
+    misc = SaveData_MiscSaveBlock(fs->saveData);
+    if (misc == NULL)
+        return;
+    name = MiscSaveBlock_RivalName(misc);
+    now = (name != NULL && name[0] != 0xFFFF) ? 1 : 0; /* 0xFFFF is CHAR_EOS */
+    if (now == last)
+        return;
+    printf("platrevamp: rival name is %s (header %d)\n",
+           now ? "set" : "EMPTY",
+           fs->location != NULL ? (int)fs->location->mapHeaderID : -1);
+    last = now;
 }
 
 /* Load the server's map, or snap the avatar onto its tile if that map
@@ -3469,8 +3711,15 @@ void platrevamp_mod_frame(void)
              * change the header without the server having asked for it, so
              * say where we landed: the server moves its own record and
              * re-seats presence rather than sending a map back. A change it
-             * did ask for is the seated arrival above and is not reported. */
-            report_local_warp(fs, mid);
+             * did ask for is the seated arrival above and is not reported.
+             * Armed here, sent once the arrival settles — see the report. */
+            g_pending_local_warp = mid;
+            /* Point the seat at the map we are walking onto now, not once the
+             * report goes out: a self-correction racing this transition
+             * re-arms the seat, and with the old header still in it that
+             * loaded the old map under the new tile. */
+            if (g_have_seat)
+                g_seat.mapHeaderID = (enum MapHeaderID)mid;
         }
         g_field_epoch.fs = fs;
         g_field_epoch.mapId = mid;
@@ -3479,9 +3728,23 @@ void platrevamp_mod_frame(void)
 
     platrevamp_client_pump(g_client);
     platrevamp_script_state_tick(fs, g_client);
+    watch_rival_name(fs);
 
     int settled = field_settled(fs);
     int peers_ok = field_ready_for_peers(fs);
+
+    if (g_pending_local_warp >= 0 && settled && field_has_avatar(fs)) {
+        if (fs->location != NULL
+            && (int)fs->location->mapHeaderID == g_pending_local_warp) {
+            report_local_warp(fs, g_pending_local_warp);
+            g_scene_ran = 0; /* the report just carried the position */
+        }
+        /* A settle on any other header means a server warp overtook this
+         * one, and that arrival is the server's own doing — drop it. */
+        g_pending_local_warp = -1;
+    }
+    if (settled)
+        report_scene_position(fs);
 
     /* Peers who arrived while the title (or a map change) was up are still
      * in the model. Seat them the first frame the object table is safe AND
@@ -3732,6 +3995,12 @@ void platrevamp_mod_frame(void)
     }
 
     platrevamp_encounter_poll(fs, g_client);
+    /* The reconcile runs before the syncs, so what a box screen just did is
+     * reported before any seat could pull it back under the old mirror. */
+    platrevamp_pc_reconcile_tick(fs, g_client);
+    platrevamp_party_report_if_touched(fs, g_client);
+    platrevamp_party_field_sync(fs, g_client);
+    platrevamp_pc_field_sync(fs, g_client);
     drive_battle_hold();
     drive_testbattle();
     drive_shop_cmd();

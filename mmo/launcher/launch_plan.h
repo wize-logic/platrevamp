@@ -33,7 +33,8 @@ extern "C" {
 
 /* The window's --layout, --filter and its two fitting flags, in the order the
  * menu cycles them. The names are the window's own spelling. */
-enum { MMO_LAYOUT_SMART = 0, MMO_LAYOUT_STACKED, MMO_LAYOUT_WIDE, MMO_LAYOUT_N };
+enum { MMO_LAYOUT_SMART = 0, MMO_LAYOUT_STACKED, MMO_LAYOUT_WIDE, MMO_LAYOUT_FILL,
+       MMO_LAYOUT_N };
 enum { MMO_FILTER_NEAREST = 0, MMO_FILTER_LINEAR, MMO_FILTER_SCALE2X, MMO_FILTER_N };
 enum { MMO_FIT_ASPECT = 0, MMO_FIT_INTEGER, MMO_FIT_STRETCH, MMO_FIT_N };
 
@@ -47,8 +48,11 @@ enum { MMO_FIT_ASPECT = 0, MMO_FIT_INTEGER, MMO_FIT_STRETCH, MMO_FIT_N };
 enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
        MMO_BUTTON_N };
 
-#define MMO_LAUNCH_SCALE_MAX 8
-#define MMO_LAUNCH_RS_MAX    4
+#define MMO_LAUNCH_SCALE_AUTO 0
+#define MMO_LAUNCH_SCALE_MAX  8
+#define MMO_LAUNCH_RS_MAX     4
+#define MMO_LAUNCH_HD3D_MAX   4
+#define MMO_LAUNCH_VIEWPORT   16
 
 /*
  * One session's settings. An empty string means "not chosen", and the plan
@@ -75,8 +79,10 @@ typedef struct {
      * read without a key is a feed nobody vouched for. */
     char feed[MMO_LAUNCH_PATH];         /* directory holding the four feed files */
     char feed_key[MMO_LAUNCH_PATH];     /* PEM public key the feeds are signed by */
-    int  scale;                         /* 1..MMO_LAUNCH_SCALE_MAX */
+    int  scale;                         /* 0 = auto, else 1..MMO_LAUNCH_SCALE_MAX */
+    char viewport[MMO_LAUNCH_VIEWPORT]; /* auto, native, 16:9, 16:10, 4:3, or N */
     int  render_scale;                  /* 1..MMO_LAUNCH_RS_MAX */
+    int  hd3d;                          /* 1..MMO_LAUNCH_HD3D_MAX, PC_HD3D */
     int  layout;
     int  filter;
     int  fit;

@@ -396,6 +396,127 @@ static void test_pace(void)
     CHECK(sum0 == 1000, "ticks 0..59 are 1000 ms too");
 }
 
+/*
+ * The fill layout's panel: inside the window, 3:2 within a pixel with the
+ * guest picture inset 4:3, monotone in win_h, share shrinking once it leaves
+ * the 50 % ceiling, never below 256x192, never past half the window.
+ */
+static void test_fill(void)
+{
+    static const struct { int ww, wh, pw, ph, gw; } table[] = {
+        {  640,  384, 288, 192, 256 },
+        {  854,  480, 360, 240, 320 },
+        { 1280,  720, 439, 292, 389 },
+        { 1366,  768, 454, 302, 402 },
+        { 1600,  900, 492, 328, 437 },
+        { 1920, 1080, 540, 360, 480 },
+        { 2560, 1440, 622, 414, 552 },
+        { 3840, 2160, 763, 508, 677 },
+    };
+    struct platrevamp_view_geom g = { PLATREVAMP_LAYOUT_FILL, PLATREVAMP_ASPECT_NATIVE, 0 };
+    struct platrevamp_rect panel, guest, d[2];
+    int i, inside = 0, ratio = 0, inset = 0, floor_ = 0, ceil_ = 0;
+    int mono = 0, share = 0, last_h = 0;
+    int want_end = 0, world = 0, pen = 0, chrome = 0, tx, ty;
+
+    for (i = 0; i < (int)(sizeof table / sizeof table[0]); i++) {
+        platrevamp_view_fill_panel(table[i].ww, table[i].wh,
+                                PLATREVAMP_VIEW_SEC_MIN, &panel);
+        platrevamp_view_fill_guest(&panel, &guest);
+        if (!(panel.x >= 0 && panel.y >= 0 &&
+              panel.x + panel.w <= table[i].ww &&
+              panel.y + panel.h <= table[i].wh)) inside++;
+        if (!(panel.w == table[i].pw && panel.h == table[i].ph)) ratio++;
+        if (!(guest.w == table[i].gw && guest.h == table[i].ph &&
+              guest.x == panel.x + (panel.w - guest.w) / 2 &&
+              guest.y == panel.y)) inset++;
+        if (panel.w < PLATREVAMP_VIEW_W || panel.h < PLATREVAMP_VIEW_SEC_MIN_PX)
+            floor_++;
+        if (panel.h * 2 > table[i].wh) ceil_++;
+        /* 3:2 within a pixel, 4:3 within a pixel. */
+        if (labs((long)panel.w * 2 - (long)panel.h * 3) > 2) ratio++;
+        if (labs((long)guest.w * 3 - (long)guest.h * 4) > guest.h) inset++;
+    }
+    CHECK(inside == 0, "fill: the panel stays inside the window");
+    CHECK(ratio == 0, "fill: the rest panel matches the size table and is 3:2");
+    CHECK(inset == 0, "fill: the guest picture is inset 4:3 and centred");
+    CHECK(floor_ == 0, "fill: the panel is never below 256x192");
+    CHECK(ceil_ == 0, "fill: the panel is never past half the window");
+
+    for (i = 384; i <= 2160; i += 16) {
+        int ww = i * 16 / 9;
+
+        platrevamp_view_fill_panel(ww, i, PLATREVAMP_VIEW_SEC_MIN, &panel);
+        if (i > 384 && panel.h < last_h) mono++;
+        last_h = panel.h;
+    }
+    CHECK(mono == 0, "fill: the panel grows with the window");
+    /* Integer isqrt is flat between squares, so a 16-px sweep is not
+     * strictly decreasing. The table the draft quoted is: once the 50 %
+     * ceiling lets go, each larger named size is a smaller share. */
+    for (i = 1; i < (int)(sizeof table / sizeof table[0]); i++) {
+        platrevamp_view_fill_panel(table[i - 1].ww, table[i - 1].wh,
+                                PLATREVAMP_VIEW_SEC_MIN, &panel);
+        {
+            struct platrevamp_rect next;
+
+            platrevamp_view_fill_panel(table[i].ww, table[i].wh,
+                                    PLATREVAMP_VIEW_SEC_MIN, &next);
+            if (next.h * 2 < table[i].wh &&
+                (long)next.h * table[i - 1].wh >= (long)panel.h * table[i].wh)
+                share++;
+        }
+    }
+    CHECK(share == 0, "fill: its share shrinks once it leaves the 50 % ceiling");
+
+    platrevamp_view_fill_panel(1600, 900, PLATREVAMP_VIEW_SEC_MAX, &panel);
+    if (!(panel.w == 786 && panel.h == 524 &&
+          panel.x == 1600 - 786 && panel.y == 900 - 524)) want_end++;
+    CHECK(want_end == 0, "fill: the pen-wanted panel is 786x524 at 1600x900");
+
+    platrevamp_view_screen_rects(&g, 340, 192, PLATREVAMP_VIEW_SEC_MIN,
+                              1600, 900, d);
+    if (!(d[0].w > 0 && d[0].h > 0 &&
+          d[0].x >= 0 && d[0].y >= 0 &&
+          d[0].x + d[0].w <= 1600 && d[0].y + d[0].h <= 900 &&
+          labs((long)d[0].w * 192 - (long)d[0].h * 340) <= 340)) world++;
+    CHECK(world == 0, "fill: the world is the published top screen, fitted");
+    CHECK(d[1].w == 437 && d[1].h == 328,
+          "fill: dest[1] is the guest inset, not the 3:2 chrome");
+
+    /* The pen lands on the guest picture, not on the world or the chrome. */
+    if (platrevamp_view_window_to_touch(&g, 340, 192, PLATREVAMP_VIEW_SEC_MIN,
+                                     1600, 900,
+                                     d[1].x + d[1].w / 2,
+                                     d[1].y + d[1].h / 2,
+                                     &tx, &ty) != 0) pen++;
+    if (platrevamp_view_window_to_touch(&g, 340, 192, PLATREVAMP_VIEW_SEC_MIN,
+                                     1600, 900, 8, 8, &tx, &ty) == 0) pen++;
+    platrevamp_view_fill_panel(1600, 900, PLATREVAMP_VIEW_SEC_MIN, &panel);
+    if (platrevamp_view_window_to_touch(&g, 340, 192, PLATREVAMP_VIEW_SEC_MIN,
+                                     1600, 900, panel.x + 2, panel.y + 2,
+                                     &tx, &ty) == 0) chrome++;
+    CHECK(pen == 0, "fill: a click on the guest picture is a touch, the world is not");
+    CHECK(chrome == 0, "fill: the 3:2 chrome around the guest has no pen on it");
+}
+
+static void test_auto_wh(void)
+{
+    int w, h;
+
+    platrevamp_view_auto_wh(1920, 1080, &w, &h);
+    CHECK(w == 1600 && h == 900, "a 1080p panel opens at 1600x900");
+    platrevamp_view_auto_wh(2560, 1440, &w, &h);
+    CHECK(w == 1920 && h == 1080, "a 1440p panel opens at 1920x1080");
+    platrevamp_view_auto_wh(1366, 768, &w, &h);
+    CHECK(w == 1024 && h == 576, "a 768-tall laptop opens at 1024x576");
+    platrevamp_view_auto_wh(800, 600, &w, &h);
+    CHECK(w == 856 && h == 480, "below the table still names the 856x480 floor");
+    platrevamp_view_auto_wh(1920, 1040, &w, &h);
+    CHECK(w == 1600 && h == 900,
+          "90 % of a 1080p usable rect (taskbar) still picks 1600x900");
+}
+
 int view_geom_tests_run(void)
 {
     failures = 0;
@@ -405,6 +526,8 @@ int view_geom_tests_run(void)
     test_window_to_touch();
     test_window_to_touch_wide();
     test_panel_scale();
+    test_fill();
+    test_auto_wh();
     test_scalers();
     test_pace();
     return failures;

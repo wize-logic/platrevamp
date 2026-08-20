@@ -32,7 +32,9 @@ enum platrevamp_view_layout {
     PLATREVAMP_LAYOUT_SMART,   /* the game large, the touch screen beside it and
                              * growing to match when the game asks for the pen */
     PLATREVAMP_LAYOUT_STACKED, /* the console's own: top screen above the touch one */
-    PLATREVAMP_LAYOUT_WIDE     /* side by side, top screen on the left */
+    PLATREVAMP_LAYOUT_WIDE,    /* side by side, top screen on the left */
+    PLATREVAMP_LAYOUT_FILL     /* the world is the window; the touch screen is a
+                             * 3:2 panel over the bottom-right corner */
 };
 
 enum platrevamp_view_aspect {
@@ -60,6 +62,18 @@ enum platrevamp_view_filter {
 #define PLATREVAMP_VIEW_SEC_MIN  50
 #define PLATREVAMP_VIEW_SEC_MAX 100
 #define PLATREVAMP_VIEW_SEC_STEP  4
+
+/*
+ * The fill layout's second screen. Height is the geometric mean of the window
+ * height and SEC_REF, so the panel grows forever while its share of the window
+ * shrinks forever. 3:2, never below the DS's own 256x192, never past half the
+ * window. SEC_MIN/MAX still lerp rest (45 % of width) to the pen-wanted size
+ * (55 % of width, height * 8/5).
+ */
+#define PLATREVAMP_VIEW_SEC_REF    120
+#define PLATREVAMP_VIEW_SEC_MIN_PX 192
+
+#define PLATREVAMP_VIEW_SCALE_AUTO 0
 
 struct platrevamp_rect { int x, y, w, h; };
 
@@ -91,9 +105,32 @@ void platrevamp_view_composed_wh(int layout, int src_w, int src_h, int sec,
                               int *cw, int *ch);
 
 /*
+ * The largest 16:9 size from the default-window table that fits in 90 % of
+ * the display's usable bounds. Floor 856x480. `usable_w`/`usable_h` are
+ * `SDL_GetDisplayUsableBounds`, not the current window.
+ */
+void platrevamp_view_auto_wh(int usable_w, int usable_h, int *w, int *h);
+
+/*
+ * The fill layout's 3:2 panel in window pixels, bottom-right. `sec` is the
+ * same 50..100 the smart layout uses: 50 is rest, 100 is the pen-wanted size.
+ */
+void platrevamp_view_fill_panel(int win_w, int win_h, int sec,
+                             struct platrevamp_rect *panel);
+
+/*
+ * The guest's 256x192 picture, inset 4:3 and centred inside the fill panel.
+ * Phase 1 presents that picture into this rectangle; chrome around it is
+ * the panel the modern UI will paint later.
+ */
+void platrevamp_view_fill_guest(const struct platrevamp_rect *panel,
+                             struct platrevamp_rect *guest);
+
+/*
  * The rectangle inside a published frame that is the 256-column panel, in
  * the upscaled texture's pixels (`rs` is the render scale). Extra columns
- * sit to either side and are not presented; the window scales this rectangle.
+ * sit to either side and are not presented; the window scales this rectangle
+ * for the lower screen, and for the top screen of every layout except fill.
  */
 void platrevamp_view_panel_src(int src_w, int src_h, int rs,
                             struct platrevamp_rect *src);

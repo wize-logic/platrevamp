@@ -37,6 +37,7 @@ import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.battle.acquiredMonsterDelta
 import de.fiereu.platrevamp.server.game.script.Pokedex
+import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.StoredCharacter
@@ -862,6 +863,11 @@ constructor(
 
   /** Write the battle's live hp and pp back into the party and flush the character. */
   private fun persistParty(battle: BattleInstance, skip: Long? = null) {
+    // A session that runs its own battles never plays this instance: the client's engine
+    // computes the fight and reports it over BattleOutcome, then runs from this one. Writing
+    // this side back would stomp that outcome with the pre-battle seat milliseconds after it
+    // landed — measured as a level-up reverting on the flush right after every fight.
+    if (battle.session.attributes[CLIENT_RUNS_SCRIPTS] == true) return
     writeSide(battle.charId, battle.party, skip)
   }
 
