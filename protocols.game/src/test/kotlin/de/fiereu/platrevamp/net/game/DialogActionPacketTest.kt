@@ -7,6 +7,7 @@ import de.fiereu.platrevamp.common.utils.toHex
 import de.fiereu.platrevamp.net.game.packets.dialog.CreatureDataArg
 import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionPacketCodec
 import de.fiereu.platrevamp.net.game.packets.dialog.TextPokemonSpeciesArg
+import de.fiereu.platrevamp.net.game.packets.dialog.TextStringArg
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 
@@ -37,6 +38,19 @@ class DialogActionPacketTest :
         packet.entityId shouldBe 0x1ac0c486bf08e00aL
         packet.contextValue shouldBe 0x04b0
         packet.messageArgs shouldBe listOf(CreatureDataArg(0x03d09209, emptyList()))
+      }
+
+      /**
+       * Tag 4 is ours, not 31914's: a DS line buffers a name into a numbered string variable and
+       * nothing in retail's tag set carries one. The slot is the number the message itself names.
+       */
+      test("a string-variable argument round-trips its slot and its name") {
+        val packet =
+            DialogActionPacketCodec.decodeBytes(fixture("game/s2c/21/creature_arg.bin"))
+                .copy(messageArgs = listOf(TextStringArg(0, "Barry"), TextStringArg(1, "Lucas")))
+
+        DialogActionPacketCodec.decodeBytes(DialogActionPacketCodec.encodeToBytes(packet)) shouldBe
+            packet
       }
 
       test("species-name argument uses the captured party slot variable and species order") {

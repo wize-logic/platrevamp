@@ -169,6 +169,26 @@ static enum attach_result viewer_attach(struct viewer *vw, const char *name)
         vw->shm = NULL;
         return ATTACH_BAD_VERSION;
     }
+#if !defined(_WIN32)
+    {
+        struct stat st;
+
+        /* Version 7 was not bumped when the pixel arrays grew, so a page
+         * with our magic can still have keys and audio sitting past the
+         * picture we mmap. The file size is that layout. */
+        if (vw->shm_fd >= 0 && fstat(vw->shm_fd, &st) == 0
+            && (size_t)st.st_size != sizeof *shm) {
+            fprintf(stderr,
+                    "platrevamp-view: page is %llu bytes, this window is %zu; "
+                    "keys and sound sit past the picture. Rebuild the game "
+                    "and this window together.\n",
+                    (unsigned long long)st.st_size, sizeof *shm);
+            vw->their_version = shm->version;
+            vw->shm = NULL;
+            return ATTACH_BAD_VERSION;
+        }
+    }
+#endif
 
     vw->shm = shm;
     /* WHO IS WATCHING. The game has no window; this process holds it, so the
@@ -342,6 +362,31 @@ static void view_sdl_rect(SDL_Rect *d, const struct platrevamp_rect *s)
     d->x = s->x; d->y = s->y; d->w = s->w; d->h = s->h;
 }
 
+static void viewer_claim_input(struct viewer *vw)
+{
+    if (vw->win == NULL)
+        return;
+    SDL_RaiseWindow(vw->win);
+    SDL_SetWindowInputFocus(vw->win);
+}
+
+static void viewer_title_for_focus(struct viewer *vw, int stalled)
+{
+    Uint32 fl;
+
+    if (vw->win == NULL)
+        return;
+    if (stalled) {
+        SDL_SetWindowTitle(vw->win, VIEW_NAME " (stalled)");
+        return;
+    }
+    fl = SDL_GetWindowFlags(vw->win);
+    if (fl & SDL_WINDOW_INPUT_FOCUS)
+        SDL_SetWindowTitle(vw->win, VIEW_NAME);
+    else
+        SDL_SetWindowTitle(vw->win, VIEW_NAME " (click this window)");
+}
+
 static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
 {
     int cw, ch, i;
@@ -358,12 +403,13 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
     vw->win = SDL_CreateWindow(VIEW_NAME,
                                SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                cw * o->scale, ch * o->scale,
-                               SDL_WINDOW_RESIZABLE);
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_INPUT_FOCUS);
     if (vw->win == NULL) {
         fprintf(stderr, "platrevamp-view: cannot open a window: %s\n",
                 SDL_GetError());
         return -1;
     }
+    viewer_claim_input(vw);
     if (o->fullscreen)
         SDL_SetWindowFullscreen(vw->win, SDL_WINDOW_FULLSCREEN_DESKTOP);
 
@@ -874,7 +920,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
     SDL_AudioDeviceID adev = 0;
     enum attach_result st = ATTACH_NO_CHANNEL;
     enum view_state state = VIEW_WAITING;
-    int audio_started = 0, running = 1, stalled = 0, rc = 0;
+    int audio_started = 0, running = 1, stalled = 0, rc = 0, focus_shown = -1;
     uint64_t starved_seen = 0;
     uint32_t last_seq = 0;
     unsigned tick = 0, waited_ms = 0, shot_frames = 0;
@@ -893,6 +939,13 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
             switch (ev.type) {
             case SDL_QUIT:
                 running = 0;
+                break;
+            case SDL_WINDOWEVENT:
+                if (ev.window.event == SDL_WINDOWEVENT_SHOWN
+                    || ev.window.event == SDL_WINDOWEVENT_EXPOSED
+                    || ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+                    viewer_claim_input(vw);
+                viewer_title_for_focus(vw, stalled);
                 break;
             case SDL_KEYDOWN:
                 if (ev.key.keysym.sym == SDLK_ESCAPE) running = 0;
@@ -1075,14 +1128,24 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
 #endif
             if (vw->shm->seq == last_seq && !stalled) {
                 stalled = 1;
-                SDL_SetWindowTitle(vw->win, VIEW_NAME " (stalled)");
+                viewer_title_for_focus(vw, 1);
             } else if (vw->shm->seq != last_seq && stalled) {
                 stalled = 0;
-                SDL_SetWindowTitle(vw->win, VIEW_NAME);
+                viewer_title_for_focus(vw, 0);
             }
             last_seq = vw->shm->seq;
         } else {
             tick++;
+        }
+        if (vw->win != NULL) {
+            int has = (SDL_GetWindowFlags(vw->win) & SDL_WINDOW_INPUT_FOCUS) ? 1 : 0;
+
+            if (!stalled && !has && SDL_GetTicks64() - t0 < 4000 && tick % 8 == 0)
+                viewer_claim_input(vw);
+            if (!stalled && has != focus_shown) {
+                focus_shown = has;
+                viewer_title_for_focus(vw, 0);
+            }
         }
 
         /*

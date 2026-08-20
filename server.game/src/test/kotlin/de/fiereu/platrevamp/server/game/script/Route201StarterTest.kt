@@ -8,7 +8,6 @@ import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.enums.TileBehavior
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
-import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionPacket
 import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionResponsePacket
 import de.fiereu.platrevamp.server.game.services.StoryService
 import de.fiereu.platrevamp.server.game.session.PENDING_DIALOG
@@ -19,8 +18,6 @@ import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.movementService
-import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
-import de.fiereu.platrevamp.story.generated.sinnoh.SinnohFlags
 import de.fiereu.platrevamp.story.generated.sinnoh.SinnohVars
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.ints.shouldBeGreaterThan
@@ -142,66 +139,5 @@ class Route201StarterTest :
               }
             }
         grass shouldBeGreaterThan 0
-      }
-
-      test("the choose-a-starter scene runs from every column of its four-tile trigger") {
-        runTest {
-          for (x in 110..113) {
-            val store =
-                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
-            val (charId, session) = newRoute201Player(store, backgroundScope, x)
-            val story = StoryService(store)
-            val movement =
-                movementService(store, MapManager(), scripts = ScriptRegistry.generated())
-
-            movement.onMovement(PacketEvent(MovementPacket(x, 858, Direction.UP), session))
-            readEverything(session, rounds = 40)
-
-            // Rowan has asked, the assistant has arrived and the briefcase is on the ground.
-            story.getVar(charId, SinnohVars.VAR_FOLLOWER_RIVAL_STATE) shouldBe 1
-            story.isFlagSet(charId, SinnohFlags.FLAG_HIDE_ROUTE_201_BRIEFCASE) shouldBe false
-            story.isFlagSet(charId, SinnohFlags.FLAG_HIDE_ROUTE_201_PROF_ROWAN) shouldBe false
-            session.sent.filterIsInstance<DialogActionPacket>().size shouldBeGreaterThan 15
-          }
-        }
-      }
-
-      /**
-       * Opening the briefcase. The picker is the client's own scene driven over the 0x23 dialog
-       * action — a count and that many species ids — so the assertion that it is the Sinnoh one is
-       * the three DS species in the packet's detail, and the assertion that it worked is a level 5
-       * Turtwig in the party with the two moves it knows at that level.
-       */
-      test("the briefcase offers the three DS starters and hands the chosen one over") {
-        runTest {
-          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
-          val (charId, session) = newRoute201Player(store, backgroundScope, 112)
-          val maps = MapManager()
-          val scripts = ScriptRegistry.generated()
-          val runner = scriptRunner(store, maps, scripts = scripts)
-
-          val briefcase = checkNotNull(scripts.forMap(3, 1, 86, "13"))
-          runner.runAll(session, session.state(), listOf(briefcase), entityId = -1)
-          readEverything(session, rounds = 30)
-
-          val picker =
-              session.sent.filterIsInstance<DialogActionPacket>().first {
-                it.actionType == 0x23.toByte()
-              }
-          val detail = picker.detail
-          detail[0].toInt() shouldBe 3
-          fun speciesAt(slot: Int) =
-              (detail[1 + slot * 2].toInt() and 0xFF) or
-                  ((detail[2 + slot * 2].toInt() and 0xFF) shl 8)
-          speciesAt(0) shouldBe 387 // Turtwig
-          speciesAt(1) shouldBe 390 // Chimchar
-          speciesAt(2) shouldBe 393 // Piplup
-
-          val party = checkNotNull(store.getCharacter(charId)).pokemon
-          party.size shouldBe 1
-          party[0].dexId shouldBe 387
-          party[0].level.toInt() shouldBe 5
-          party[0].moves.map { it.id.toInt() }.filter { it != 0 } shouldBe listOf(33, 110)
-        }
       }
     })

@@ -39,18 +39,19 @@ listening, and SKIPs when they are not. It creates `PathA` on test and
 `PathB` on admin if they are missing. A second create of the same name
 mints a duplicate row; the check probes first.
 
-The story is the same check over a whole game. Admin's seeded `Sinnoh`
-character jumps each gate; the furthest one that fired is the front.
+The story used to be the same check over a whole game — `platrevamp-client
+playthrough` jumping each gate with `/story`, twenty-one of them to the
+Hall of Fame. **It no longer runs.** Every scene it reached came from the
+server's Kotlin corpus, and that corpus was deleted on 2026-08-20 when the
+client's own script VM became the thing that runs a cutscene
+(`DIVERGENCE.md`, "who runs a cutscene"). `tests/playthrough_test.sh`
+SKIPs and says so.
 
-```bash
-mmo/build/platrevamp-client playthrough --host 127.0.0.1 --port 2106 \
-    --gameport 7778 --user admin --pass admin --character Sinnoh
-```
-
-That needs a developer character so `/story` can jump. The last lines
-are `front: hall-of-fame` and `playthrough: all 21 gates passed` when
-every gate fired. `make -f mmo/Makefile test` runs it next to the pair
-and SKIPs when 2106 or 7778 is down.
+The headless client cannot replace it: it has no engine, so it has no VM.
+Walking the story now means driving the **fused** client — a ROM, an
+`PLATREVAMP_LOCAL_SCRIPTS` session, a `PC_INPUT` keypad script and strided
+frame dumps — and asserting on what the engine draws. The retired test's
+gate list is the specification for that, and nothing does it yet.
 
 ## Pressing A
 

@@ -10,6 +10,16 @@ data class CreatureDataArg(val value: Int, val args: List<DialogMessageArg>) : D
 
 data class CreatureMovesArg(val team: Byte, val moveIds: List<Short>) : DialogMessageArg()
 
+/**
+ * Fills a ROM string variable with a literal string — the DS decomp's `BufferPlayerName`,
+ * `BufferRivalName` and `BufferCounterpartName`, whose names live on this server and not in any
+ * text bank the client can look them up in.
+ *
+ * Retail's own tag set stops at 3, so this tag is ours (`mmo/DIVERGENCE.md`). A DS line addresses
+ * its variables by slot (`{STRVAR_1 3, 1, 0}` is slot 1), which is what [stringVariable] is.
+ */
+data class TextStringArg(val stringVariable: Byte, val text: String) : DialogMessageArg()
+
 /** Fills a ROM string variable with a species name. */
 data class TextPokemonSpeciesArg(
     val partySlot: Byte,
@@ -46,6 +56,7 @@ private val DialogMessageArgCodec: Codec<DialogMessageArg> =
             }
 
             3 -> TextCreatureArg(buf.readByte(), buf.readByte(), S16LE.read(buf), S16LE.read(buf))
+            4 -> TextStringArg(buf.readByte(), Utf16LeNullTerminated.read(buf))
             else -> throw MalformedPacketException("unknown dialog message arg tag $tag")
           }
 
@@ -71,6 +82,12 @@ private val DialogMessageArgCodec: Codec<DialogMessageArg> =
             buf.writeByte(value.partySlot)
             buf.writeByte(value.stringVariable)
             S16LE.write(buf, value.speciesId)
+          }
+
+          is TextStringArg -> {
+            buf.writeByte(4)
+            buf.writeByte(value.stringVariable)
+            Utf16LeNullTerminated.write(buf, value.text)
           }
 
           is TextCreatureArg -> {

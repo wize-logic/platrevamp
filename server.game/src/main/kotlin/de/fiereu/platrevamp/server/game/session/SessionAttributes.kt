@@ -20,6 +20,15 @@ val PENDING_DIALOG_RESPONSE =
 /** Completed when the client has asked for its player again, which ends a map transition. */
 val PENDING_MAP_LOAD = SessionAttribute.of<CompletableDeferred<Unit>>("pendingMapLoad")
 
+/**
+ * Set when this client has said it runs the game's field scripts itself
+ * ([de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket]). The fused client does — it
+ * carries the engine's own VM — and the server must not start the same cutscene from its ported
+ * corpus on top of it. Absent means the server owns them, which is what the headless CLI needs
+ * because it has no engine.
+ */
+val CLIENT_RUNS_SCRIPTS = SessionAttribute.of<Boolean>("clientRunsScripts")
+
 /** Scope the connection's scripts run in. Cancelled on disconnect so a waiting script unwinds. */
 val SCRIPT_SCOPE = SessionAttribute.of<CoroutineScope>("scriptScope")
 

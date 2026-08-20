@@ -20,6 +20,7 @@ class BattleRegistry @Inject constructor() {
       opponent: List<BattleMonState>,
       rng: BattleRng,
       rules: BattleRules = BattleRules(),
+      pvp: PvpFoe? = null,
   ): BattleInstance {
     val battle =
         BattleInstance(
@@ -32,12 +33,19 @@ class BattleRegistry @Inject constructor() {
             rules.catchable,
             rules.escapable,
             rules.trainer,
+            pvp,
         )
     byChar[charId] = battle
+    if (battle.foeCharId != 0L) byChar[battle.foeCharId] = battle
     return battle
   }
 
   fun byChar(charId: Long): BattleInstance? = byChar[charId]
 
-  fun remove(charId: Long): BattleInstance? = byChar.remove(charId)
+  fun remove(charId: Long): BattleInstance? {
+    val battle = byChar.remove(charId) ?: return null
+    if (battle.charId != charId) byChar.remove(battle.charId)
+    if (battle.foeCharId != 0L && battle.foeCharId != charId) byChar.remove(battle.foeCharId)
+    return battle
+  }
 }

@@ -87,6 +87,7 @@ struct platrevamp_client {
     char         user[64];
     char         pass[128];
     platrevamp_mode mode;
+    int          local_scripts;  /* this client runs the field scripts itself */
     int          timeout_s;
     int          allow_undrawable_region;
     char         create_name[MMO_CHAR_NAME_MAX + 1];
@@ -158,6 +159,10 @@ struct platrevamp_client {
      * world-state block and updated by live StoryFlagUpdate deltas. Read-only to a
      * host; the client never writes it back to the server. */
     platrevamp_story_store story;
+    /* The local script VM's own flags and vars (see platrevamp_script_state).
+     * Seated by the server's 0xCB on join; the deltas after that run the other
+     * way, because the VM writing them is this client's. */
+    platrevamp_script_state script_state;
     /* The server-owned party (see platrevamp_party), seated from every party
      * container the server sends and never written back. */
     platrevamp_party party;
@@ -176,6 +181,14 @@ struct platrevamp_client {
     platrevamp_dialog dialog;
     /* The last scripted movement sequence (see platrevamp_script_move). */
     platrevamp_script_move script_move;
+    /* Sequences that have arrived and not yet been taken. A cutscene beat is
+     * several 0x0D in one breath -- moveSelfAndNpcs is the player's turn and
+     * the npc's walk back to back -- and they are parsed before the host
+     * drains a single event, so one slot meant every sequence in a batch
+     * became the last one: the player never turned, and the npc replayed a
+     * walk he had already made and finished it inside a wall. */
+    platrevamp_script_move script_move_q[PLATREVAMP_SCRIPT_MOVE_QUEUE];
+    int script_move_head, script_move_live;
     /* Map / cutscene npcs (see platrevamp_npc_store). */
     platrevamp_npc_store npcs;
     /* The server-owned objective store (see platrevamp_objectives). */
@@ -898,6 +911,58 @@ static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t 
     send_select_character(c, pick);
 }
 
+/* Seat one ScriptState body (0xCB) into the local script VM's store. The seat
+ * the server sends on join is absolute -- every flag and var it holds -- so it
+ * replaces the store rather than merging into it. An id past the engine's own
+ * table is counted and dropped: a server that grew a wider id space than this
+ * build's `generated/vars_flags.h` has is a mismatch to report, not one to
+ * write past the end of an array for. */
+static void seat_script_state(platrevamp_client *c, size_t n)
+{
+    /* Static, not automatic: a whole seat is 9.9 KB of scratch and this runs on
+     * the engine's own stack. Safe because a seat is decoded on the one thread
+     * that pumps the socket, and nothing keeps a pointer past this function. */
+    static mmo_script_flag flags[MMO_SCRIPT_FLAG_MAX];
+    static mmo_script_var vars[MMO_SCRIPT_VAR_MAX];
+    int nflags = 0, fstored = 0, nvars = 0, vstored = 0;
+
+    if (mmo_game_read_script_state(c->gbuf, n,
+                                   flags, (int)(sizeof flags / sizeof flags[0]),
+                                   &nflags, &fstored,
+                                   vars, (int)(sizeof vars / sizeof vars[0]),
+                                   &nvars, &vstored) != 0)
+        return;
+
+    unsigned seq = c->script_state.seq + 1;
+
+    memset(&c->script_state, 0, sizeof c->script_state);
+    c->script_state.seated = 1;
+    c->script_state.seq = seq;
+    c->script_state.out_of_range = (nflags - fstored) + (nvars - vstored);
+
+    for (int i = 0; i < fstored; i++) {
+        int id = flags[i].id;
+        if (id < 0 || id >= MMO_SCRIPT_FLAG_MAX) {
+            c->script_state.out_of_range++;
+            continue;
+        }
+        if (flags[i].on) {
+            c->script_state.flag[id >> 3] |= (u8)(1u << (id & 7));
+            c->script_state.flags_set++;
+        }
+    }
+    for (int i = 0; i < vstored; i++) {
+        int id = (int)vars[i].id - MMO_SCRIPT_VAR_BASE;
+        if (id < 0 || id >= MMO_SCRIPT_VAR_MAX) {
+            c->script_state.out_of_range++;
+            continue;
+        }
+        c->script_state.var[id] = vars[i].value;
+        if (vars[i].value != 0)
+            c->script_state.vars_set++;
+    }
+}
+
 /* Set or clear one story flag in the store's set-flag list. Only set flags are
  * held, so a set adds the id (if absent) and a clear swap-removes it. An overflow
  * of the held set is recorded in flag_overflow rather than dropped silently. */
@@ -1225,6 +1290,10 @@ static int seat_dialog(platrevamp_client *c, size_t n)
     if (box.choice_count > 0)
         memcpy(d->choices, box.choices,
                (size_t)box.choice_count * sizeof box.choices[0]);
+    d->strvar_count = box.strvar_count;
+    if (box.strvar_count > 0)
+        memcpy(d->strvar, box.strvar,
+               (size_t)box.strvar_count * sizeof box.strvar[0]);
     if (box.close) {
         d->open = 0;
         d->awaiting = 0;
@@ -1294,6 +1363,17 @@ static int seat_script_move(platrevamp_client *c, size_t n)
     }
     s->mapped = mapped;
     s->unknown = seq.count - mapped;
+
+    /* Queue a copy of its own, so a later 0x0D in the same batch cannot take
+     * this one's actions with it. */
+    if (c->script_move_live < PLATREVAMP_SCRIPT_MOVE_QUEUE) {
+        int slot = (c->script_move_head + c->script_move_live)
+                   % PLATREVAMP_SCRIPT_MOVE_QUEUE;
+        c->script_move_q[slot] = *s;
+        c->script_move_live++;
+    } else {
+        s->dropped++;
+    }
     return 1;
 }
 
@@ -2777,6 +2857,9 @@ static void seat_world_state(platrevamp_client *c, u8 opcode, size_t n)
         }
         break;
     }
+    case MMO_GAME_OP_SCRIPT_STATE:
+        seat_script_state(c, n);
+        break;
     case MMO_GAME_OP_OBJECTIVE_BULK:
         seat_objective_bulk(c, n);
         break;
@@ -3149,6 +3232,24 @@ static void handle_select_window(platrevamp_client *c, const u8 *body, size_t bl
         c->self_x = c->ws.x;
         c->self_z = c->ws.y;
         c->have_self_tile = 1;
+    }
+
+    /* Say who runs a field script, before asking for the player: the server
+     * starts this map's entry script on that request, and it must already know
+     * whether this client is going to run the same scene itself. Ordered on the
+     * stream, so there is no window where both would. */
+    {
+        mmo_wbuf own;
+        mmo_wbuf_init(&own);
+        mmo_game_write_script_owner(&own, c->local_scripts);
+        int rc = own.err
+                     ? (fail(c, "join: could not frame ClientScriptOwnership"), -1)
+                     : send_game_packet(c, MMO_GAME_OP_SCRIPT_OWNER,
+                                        own.data, own.len,
+                                        "join: could not send ClientScriptOwnership");
+        mmo_wbuf_free(&own);
+        if (rc != 0)
+            return;
     }
 
     if (send_game_packet(c, MMO_GAME_OP_REQ_PLAYER, NULL, 0,
@@ -3940,8 +4041,16 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
             c->field.valid = 1;
             c->anims.n = 0;
             platrevamp_event *e = evq_push(c, PLATREVAMP_EV_ENCOUNTER);
-            if (e) { e->encounter.wild = bf.wild;
-                     e->encounter.background = bf.background; }
+            if (e) {
+                e->encounter.wild = bf.wild;
+                e->encounter.background = bf.background;
+                e->encounter.foe_species = 0;
+                e->encounter.foe_level = 0;
+                if (mmo_game_read_battle_foe(c->gbuf, n, &bf) == 0) {
+                    e->encounter.foe_species = bf.foe_species;
+                    e->encounter.foe_level = bf.foe_level;
+                }
+            }
         }
         return;
     }
@@ -4381,6 +4490,14 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
     if (opcode == MMO_GAME_OP_SCRIPT_MOVE) {
         if (seat_script_move(c, n)) {
             platrevamp_event *e = evq_push(c, PLATREVAMP_EV_SCRIPT_MOVE);
+            if (e == NULL) {
+                /* The host takes a queued sequence when it drains the event.
+                 * With no event there is nothing to take it, so give the slot
+                 * back rather than leak it -- eight of those would wedge every
+                 * later cutscene. */
+                if (c->script_move_live > 0)
+                    c->script_move_live--;
+            }
             if (e) {
                 e->script_move.entity_id = c->script_move.entity_id;
                 e->script_move.flag = c->script_move.flag;
@@ -4540,6 +4657,17 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
 
+    /* The server re-seated the local script VM (0xCB). It sends this once per
+     * join, ahead of the map, so the scene the engine builds is the one this
+     * character's progress earned. A host writes the store into the engine's
+     * own VarsFlags block on the event. */
+    if (opcode == MMO_GAME_OP_SCRIPT_STATE) {
+        seat_script_state(c, n);
+        if (c->script_state.seated)
+            (void)evq_push(c, PLATREVAMP_EV_SCRIPT_STATE);
+        return;
+    }
+
     /* A story flag the server set or cleared under the player (a script advancing
      * progression). Progression is server-owned: update the store to match, then
      * surface the change so a host can re-evaluate story-conditional content. */
@@ -4690,6 +4818,7 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->mode = cfg->mode;
     c->timeout_s = cfg->phase_timeout_s > 0 ? cfg->phase_timeout_s : 10;
     c->allow_undrawable_region = cfg->allow_undrawable_region;
+    c->local_scripts = cfg->local_scripts;
     snprintf(c->create_name, sizeof c->create_name,
              "%s", cfg->create_name ? cfg->create_name : "");
     c->create_name_overflow =
@@ -4728,6 +4857,9 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     memset(&c->shop, 0, sizeof c->shop);
     memset(&c->dialog, 0, sizeof c->dialog);
     memset(&c->script_move, 0, sizeof c->script_move);
+    memset(c->script_move_q, 0, sizeof c->script_move_q);
+    c->script_move_head = 0;
+    c->script_move_live = 0;
     memset(&c->npcs, 0, sizeof c->npcs);
     memset(&c->objectives, 0, sizeof c->objectives);
     memset(&c->friends, 0, sizeof c->friends);
@@ -4851,6 +4983,53 @@ int platrevamp_client_send_face(platrevamp_client *c, int dir)
     mmo_wbuf_free(&body);
     if (rc == 0)
         c->self_dir = dir;
+    return rc;
+}
+
+/* Report what a local script wrote. Unlike every other c2s here this is not a
+ * request the server may refuse: the engine's VM has already written the value
+ * into this client's own save block, and the packet is the server being told so
+ * the next join seats the same thing. Nothing is applied to the local store --
+ * the seat is the server's word and the VM is the client's, and merging a
+ * report back into the seat would only paper over a disagreement between
+ * them. */
+int platrevamp_client_send_script_state(platrevamp_client *c,
+                                     const mmo_script_flag *flags, int nflags,
+                                     const mmo_script_var *vars, int nvars)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    if (nflags <= 0 && nvars <= 0)
+        return 0;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    int rc;
+    if (mmo_game_write_script_state(&body, flags, nflags, vars, nvars) != 0)
+        rc = (fail(c, "script: could not frame ScriptState"), -1);
+    else
+        rc = send_game_packet(c, MMO_GAME_OP_SCRIPT_STATE, body.data, body.len,
+                              "script: could not send ScriptState");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_send_script_warp(platrevamp_client *c, int header, int x, int z,
+                                    int dir)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_script_warp(&body, (s32)header, (s16)x, (s16)z,
+                               mmo_game_dir_from_ds(dir));
+    int rc = body.err
+                 ? (fail(c, "script: could not frame ScriptWarpArrived"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_SCRIPT_WARP, body.data,
+                                    body.len,
+                                    "script: could not send ScriptWarpArrived");
+    mmo_wbuf_free(&body);
     return rc;
 }
 
@@ -5098,6 +5277,11 @@ const platrevamp_story_store *platrevamp_client_story_store(const platrevamp_cli
     return c ? &c->story : NULL;
 }
 
+const platrevamp_script_state *platrevamp_client_script_state(const platrevamp_client *c)
+{
+    return c ? &c->script_state : NULL;
+}
+
 const platrevamp_party *platrevamp_client_party(const platrevamp_client *c)
 {
     return c ? &c->party : NULL;
@@ -5126,6 +5310,18 @@ const platrevamp_dialog *platrevamp_client_dialog(const platrevamp_client *c)
 const platrevamp_script_move *platrevamp_client_script_move(const platrevamp_client *c)
 {
     return c ? &c->script_move : NULL;
+}
+
+const platrevamp_script_move *platrevamp_client_script_move_take(platrevamp_client *c)
+{
+    const platrevamp_script_move *seq;
+
+    if (c == NULL || c->script_move_live <= 0)
+        return NULL;
+    seq = &c->script_move_q[c->script_move_head];
+    c->script_move_head = (c->script_move_head + 1) % PLATREVAMP_SCRIPT_MOVE_QUEUE;
+    c->script_move_live--;
+    return seq;
 }
 
 const platrevamp_npc_store *platrevamp_client_npcs(const platrevamp_client *c)
@@ -5175,6 +5371,76 @@ int platrevamp_client_remove_friend(platrevamp_client *c, const char *name)
              ? (fail(c, "friends: could not frame remove"), -1)
              : send_game_packet(c, MMO_GAME_OP_FRIEND_REMOVE, body.data,
                                 body.len, "friends: could not send remove");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_is_friend(const platrevamp_client *c, const char *name)
+{
+    const platrevamp_friends *f;
+    int i;
+
+    if (!c || !name || !name[0])
+        return 0;
+    f = &c->friends;
+    for (i = 0; i < f->count; i++) {
+        if (strcasecmp(f->entry[i].name, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+int platrevamp_client_block(platrevamp_client *c, const char *name)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || !name || !name[0])
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_block(&body, name, "--");
+    rc = body.err
+             ? (fail(c, "block: could not frame"), -1)
+             : send_game_packet(c, MMO_GAME_OP_BLOCK, body.data, body.len,
+                                "block: could not send");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_trade_request(platrevamp_client *c, const char *name)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || !name || !name[0])
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_trade_request(&body, name);
+    rc = body.err
+             ? (fail(c, "trade: could not frame request"), -1)
+             : send_game_packet(c, MMO_GAME_OP_TRADE_REQUEST, body.data,
+                                body.len, "trade: could not send request");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_send_whisper(platrevamp_client *c, const char *name,
+                                const char *text)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || !name || !name[0] || !text || !text[0])
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_whisper(&body, name, text);
+    rc = body.err
+             ? (fail(c, "whisper: could not frame"), -1)
+             : send_game_packet(c, MMO_GAME_OP_CHAT_SEND, body.data, body.len,
+                                "whisper: could not send");
     mmo_wbuf_free(&body);
     return rc;
 }

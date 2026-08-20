@@ -5,7 +5,6 @@ import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.enums.TileBehavior
-import de.fiereu.platrevamp.dialog.generated.sinnoh.ValleyWindworksOutside
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.MapTransitionPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
@@ -63,10 +62,12 @@ class ValleyWindworksDoorTest :
       test("with the unlock flag the sign is off the door and the warp stays") {
         val unlocked = setOf(SinnohFlags.FLAG_UNLOCKED_VALLEY_WINDWORKS_DOOR)
         MapEventLayout.warpAt(outside, unlocked, DOOR_X, DOOR_Y) shouldNotBe null
-        MapEventLayout.bgEvents(outside, unlocked).none { it.x == DOOR_X && it.y == DOOR_Y } shouldBe
-            true
-        MapEventLayout.bgEvents(outside, unlocked).count { it.x == PARK_X && it.y == PARK_Y } shouldBe
-            1
+        MapEventLayout.bgEvents(outside, unlocked).none {
+          it.x == DOOR_X && it.y == DOOR_Y
+        } shouldBe true
+        MapEventLayout.bgEvents(outside, unlocked).count {
+          it.x == PARK_X && it.y == PARK_Y
+        } shouldBe 1
       }
 
       test("walking into the locked door stays outside") {
@@ -94,22 +95,6 @@ class ValleyWindworksDoorTest :
 
           session.sent.filterIsInstance<MapTransitionPacket>().size shouldBe 1
           store.getCharacter(charId)!!.info.positionMapId shouldBe BUILDING.toByte()
-        }
-      }
-
-      test("pressing A on the locked door is the lock, not a walk-in") {
-        runTest {
-          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
-          val charId = placeAtDoor(store)
-          val session = doorSession(charId)
-          session.attributes[SCRIPT_SCOPE] = backgroundScope
-          interactions(store).onTileInteract(PacketEvent(TileInteractPacket(), session))
-          settle()
-
-          val boxes = session.sent.filterIsInstance<DialogActionPacket>()
-          boxes.size shouldBe 1
-          boxes.single().textId shouldBe ValleyWindworksOutside.ItsLockedFromInside.textId
-          boxes.single().entityId shouldBe -1
         }
       }
 

@@ -586,17 +586,17 @@ static TextColor Lobby_GenderColor(int gender)
     return gender == 1 ? TEXT_COLOR(3, 4, 15) : TEXT_COLOR(7, 8, 15);
 }
 
-/* How many select rows fit if we start at `start`. */
-static int Lobby_SelectFit(const mmo_creator *c, int start)
+/* Person cards that fit if NEW CHARACTER is reserved at the end. A third
+ * person card is 8 rows and would eat the leftover 2-row slot. */
+static int Lobby_CharFit(void)
 {
-    int idx, y = 1, n = 0, total, h;
+    int y = 1, n = 0;
+    int reserved = NEW_CARD_HEIGHT + 2;
 
-    total = c->list.held + 1;
-    for (idx = start; idx < total && n < LOBBY_MAX_CARDS; idx++) {
-        h = (idx >= c->list.held) ? NEW_CARD_HEIGHT : CHAR_CARD_HEIGHT;
-        if (y + h + 2 > 24)
+    while (n < LOBBY_MAX_CARDS - 1) {
+        if (y + CHAR_CARD_HEIGHT + 2 + reserved > 24)
             break;
-        y += h + 2;
+        y += CHAR_CARD_HEIGHT + 2;
         n++;
     }
     return n;
@@ -605,37 +605,31 @@ static int Lobby_SelectFit(const mmo_creator *c, int start)
 static void Lobby_EnsureSelectView(Lobby *lobby)
 {
     mmo_creator *c = platrevamp_lobby_creator();
-    int total = c->list.held + 1;
-    int fit;
+    int nchars = c->list.held;
+    int fit = Lobby_CharFit();
 
+    if (fit < 1)
+        fit = 1;
     if (lobby->viewScroll < 0)
         lobby->viewScroll = 0;
+    if (c->cursor >= nchars) {
+        lobby->viewScroll = nchars > fit ? nchars - fit : 0;
+        return;
+    }
     if (lobby->viewScroll > c->cursor)
         lobby->viewScroll = c->cursor;
-    for (;;) {
-        fit = Lobby_SelectFit(c, lobby->viewScroll);
-        if (fit <= 0) {
-            lobby->viewScroll = c->cursor;
-            break;
-        }
-        if (c->cursor >= lobby->viewScroll
-            && c->cursor < lobby->viewScroll + fit)
-            break;
-        if (c->cursor >= lobby->viewScroll + fit)
-            lobby->viewScroll++;
-        else
-            lobby->viewScroll = c->cursor;
-        if (lobby->viewScroll < 0)
-            lobby->viewScroll = 0;
-        if (lobby->viewScroll >= total)
-            lobby->viewScroll = total > 0 ? total - 1 : 0;
-    }
+    if (c->cursor >= lobby->viewScroll + fit)
+        lobby->viewScroll = c->cursor - fit + 1;
+    if (lobby->viewScroll < 0)
+        lobby->viewScroll = 0;
+    if (nchars > 0 && lobby->viewScroll > nchars - 1)
+        lobby->viewScroll = nchars - 1;
 }
 
 static void Lobby_PaintSelect(Lobby *lobby)
 {
     mmo_creator *c = platrevamp_lobby_creator();
-    int i, n, y, tile, h, idx, isNew;
+    int i, n, y, tile, h, idx, nchars, fit;
     const mmo_character *ch;
     TextColor color;
 
@@ -653,37 +647,48 @@ static void Lobby_PaintSelect(Lobby *lobby)
         Window_Remove(&lobby->title);
     }
 
-    n = Lobby_SelectFit(c, lobby->viewScroll);
+    nchars = c->list.held;
+    fit = Lobby_CharFit();
+    if (fit > nchars)
+        fit = nchars;
+    n = 0;
     y = 1;
     tile = CARD_TILE_START;
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < fit; i++) {
         idx = lobby->viewScroll + i;
-        isNew = idx >= c->list.held;
-        h = isNew ? NEW_CARD_HEIGHT : CHAR_CARD_HEIGHT;
+        if (idx >= nchars)
+            break;
+        h = CHAR_CARD_HEIGHT;
         if (y + h + 2 > 24)
             break;
-        Window_Add(lobby->bgConfig, &lobby->cards[i], BG_LAYER_MAIN_0,
+        Window_Add(lobby->bgConfig, &lobby->cards[n], BG_LAYER_MAIN_0,
                    3, (u8)y, OPTION_WINDOW_WIDTH, (u8)h, 1, (u16)tile);
-        Window_FillTilemap(&lobby->cards[i], 15);
-        if (isNew) {
-            Lobby_Print(&lobby->cards[i], lobby->heapID, "NEW CHARACTER", 8, 0);
-        } else {
-            ch = &c->list.entry[idx];
-            color = Lobby_GenderColor(ch->gender);
-            Lobby_PrintColor(&lobby->cards[i], lobby->heapID,
-                             ch->name[0] ? ch->name : "?", 8, 0, color);
-            Lobby_PrintPair(&lobby->cards[i], lobby->heapID, "PLAYER",
-                            ch->gender == 1 ? "GIRL" :
-                            (ch->gender == 0 ? "BOY" : "?"),
-                            TEXT_LINES(1), color);
-            Lobby_PrintPair(&lobby->cards[i], lobby->heapID, "REGION",
-                            mmo_region_name(ch->region),
-                            TEXT_LINES(2), color);
-        }
-        Window_CopyToVRAM(&lobby->cards[i]);
+        Window_FillTilemap(&lobby->cards[n], 15);
+        ch = &c->list.entry[idx];
+        color = Lobby_GenderColor(ch->gender);
+        Lobby_PrintColor(&lobby->cards[n], lobby->heapID,
+                         ch->name[0] ? ch->name : "?", 8, 0, color);
+        Lobby_PrintPair(&lobby->cards[n], lobby->heapID, "PLAYER",
+                        ch->gender == 1 ? "GIRL" :
+                        (ch->gender == 0 ? "BOY" : "?"),
+                        TEXT_LINES(1), color);
+        Lobby_PrintPair(&lobby->cards[n], lobby->heapID, "REGION",
+                        mmo_region_name(ch->region),
+                        TEXT_LINES(2), color);
+        Window_CopyToVRAM(&lobby->cards[n]);
         lobby->cardCount++;
         tile += OPTION_WINDOW_WIDTH * h;
         y += h + 2;
+        n++;
+    }
+    h = NEW_CARD_HEIGHT;
+    if (n < LOBBY_MAX_CARDS && y + h + 2 <= 24) {
+        Window_Add(lobby->bgConfig, &lobby->cards[n], BG_LAYER_MAIN_0,
+                   3, (u8)y, OPTION_WINDOW_WIDTH, (u8)h, 1, (u16)tile);
+        Window_FillTilemap(&lobby->cards[n], 15);
+        Lobby_Print(&lobby->cards[n], lobby->heapID, "NEW CHARACTER", 8, 0);
+        Window_CopyToVRAM(&lobby->cards[n]);
+        lobby->cardCount++;
     }
     lobby->drawnStep = c->step;
     lobby->drawnHeld = c->list.held;
@@ -695,7 +700,10 @@ static void Lobby_PaintSelectFrames(Lobby *lobby)
     mmo_creator *c = platrevamp_lobby_creator();
     int i, vis;
 
-    vis = c->cursor - lobby->viewScroll;
+    if (c->cursor >= c->list.held)
+        vis = lobby->cardCount > 0 ? lobby->cardCount - 1 : 0;
+    else
+        vis = c->cursor - lobby->viewScroll;
     for (i = 0; i < lobby->cardCount; i++) {
         if (!Window_IsInUse(&lobby->cards[i]))
             continue;
@@ -851,6 +859,8 @@ static void Lobby_SetupVisuals(Lobby *lobby)
     GXLayers_TurnBothDispOn();
     SetVBlankCallback(Lobby_VBlank, lobby);
     Sound_PlayEffect(SEQ_SE_DP_WIN_OPEN_sseq);
+    if (!Sound_IsSequencePlaying(SEQ_TITLE01_sseq))
+        Sound_PlayBGM(SEQ_TITLE01_sseq);
 }
 
 static void Lobby_TeardownVisuals(Lobby *lobby)
@@ -876,7 +886,7 @@ static void Lobby_InputSelect(Lobby *lobby)
         Sound_PlayEffect(SE_CONFIRM_sseq_3);
         mmo_creator_back(c);
     }
-    if (JOY_NEW(PAD_BUTTON_A)) {
+    if (JOY_NEW(PAD_BUTTON_A) || JOY_NEW(PAD_BUTTON_START)) {
         Sound_PlayEffect(SE_CONFIRM_sseq_3);
         mmo_creator_confirm(c);
         if (mmo_creator_has_pick(c) || mmo_creator_ready(c)
@@ -893,6 +903,14 @@ static void Lobby_InputCreate(Lobby *lobby)
 
     if (lobby->menu == NULL)
         return;
+    if (JOY_NEW(PAD_BUTTON_START)) {
+        c->cursor = c->scroll + Menu_GetCursorPos(lobby->menu);
+        mmo_creator_confirm(c);
+        if (mmo_creator_has_pick(c) || mmo_creator_ready(c)
+            || mmo_creator_has_delete(c))
+            platrevamp_lobby_commit();
+        return;
+    }
     choice = Menu_ProcessInput(lobby->menu);
     c->cursor = c->scroll + Menu_GetCursorPos(lobby->menu);
     if (choice == (u32)MENU_NOTHING_CHOSEN)

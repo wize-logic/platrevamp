@@ -14,10 +14,15 @@ So each carried region declares itself, in place, next to itself:
     origin: <class> | <anchor> — <what was taken, and from where>
 
 inside whatever comment the file's language uses, and every declaration has a
-row in the table below. `tests/origin_test.sh` checks the two against each other
-and fails the build if a region is undeclared, a marker has no row, a row names
-an anchor that no longer exists, or a file that mentions the retail client is
-neither declared nor exempt.
+row in the table below.
+
+**This page is not machine-checked any more.** `tests/origin_test.sh` used to
+compare the markers against the table and sweep the tree for undeclared mentions
+of the retail client; it was removed on 2026-08-20 along with the rest of the
+doc-consistency suite, which cost more in bookkeeping than it caught. The
+licence obligation it enforced has not changed — a carried-in region still has
+to be identifiable, and the marker is still how — but keeping the ledger true is
+a person's job now.
 
 ## The classes
 
@@ -48,7 +53,7 @@ mean two things, so a file can and does carry both markers.
   reference, which is why the automatic sweep below runs on the retail token set
   only: an engine path token hits thirty-eight files and four of them are real,
   and a check that cries wolf thirty-four times is a check nobody reads.
-- **This file and `tests/origin_test.sh`**, which name the retail client because
+- **This file**, which names the retail client because
   they are the ledger and the checker. Declaring the ledger inside itself is
   circular; they are exempt below instead.
 
@@ -63,10 +68,14 @@ mean two things, so a file can and does carry both markers.
 | mods/platrevamp/src/platrevamp_widget.c | platrevamp_widget_try_open | engine | the field message box at (2, 19) 27x4, Menu_NewAndCopyToVRAM over a framed Window_Add, and ListMenu_New with maxDisplay below count; driven from a description rather than from one packet |
 | mods/platrevamp/src/platrevamp_poketch_app.c | platrevamp_poketch_app_new | engine | the SUB_2 window at (2, 2) 24x20, TEXT_COLOR(1, 8, 4), Bg_FillTilesRange fill from pokemon_history/graphics.c, PoketchGraphics_LoadActivePalette, and the New/Exit + StateFunc table every stock Poketch app uses |
 | mods/platrevamp/src/platrevamp_union.c | platrevamp_union_try_open | engine | communication_club.c join list at (1, 2) 20x10, trainer window at (23, 2) 8x4, FieldMessage choose-join; fed from the link store, not the radio scan |
+| mods/platrevamp/src/platrevamp_player.c | platrevamp_player_try_open | engine | FieldMessage at (2, 19) 27x4 and Menu_NewAndCopyToVRAM over a framed Window_Add, the same short choice dialog.c uses for a type-0x31 list |
+| mods/platrevamp/src/platrevamp_player.c | ACT_CHALLENGE | retail | 31914 strings 2250–2261 (Challenge, Whisper, Trade, Invite to Link, Add/Remove Friend, Block, Copy Name); Spectate and Whisper Window omitted |
+| include/game.h | mmo_game_write_whisper | retail | ChatMessageSendPacket mode 4, target then message, the way ChatService.deliverWhisper reads it |
+| include/game.h | mmo_game_write_trade_request | retail | 31914's f/Lpt8.d02 |
+| include/game.h | mmo_game_write_block | retail | 31914's f/Um1.d02: name then reason |
 | BATTLE.md | BATTLE.md | engine | the 67 command names and numbers from `enum BattleCommand` (`include/constants/battle/battle_controller.h`) |
 | tests/battle_cmd_test.sh | battle_cmd_test.sh | engine | re-reads those names out of the engine header and the three s2c lists out of GameProtocol.kt |
 | SCRIPTS.md | SCRIPTS.md | engine | the 800 field and 204 frontier command names, and the 78/800 suite baseline, from `include/data/scripts/scrcmd.h`, `frscrcmd.h` and `pc/tests/script-coverage.txt` |
-| tests/script_cov_test.sh | script_cov_test.sh | engine | re-reads those names out of the engine dispatch headers and the committed baseline; the ScriptContext half is ours |
 | WIDGETS.md | WIDGETS.md | engine | the seated constructors and the field layouts from `include/field_message.h`, `include/menu.h`, `include/list_menu.h`, `include/render_window.h`, `src/field_message.c` and `src/scrcmd.c`; Gx0's theme name is the retail client's |
 | tests/widgets_test.sh | widgets_test.sh | engine | re-reads those constructors out of the engine headers and the seated calls out of `platrevamp_dialog.c` |
 | tests/poketch_test.sh | poketch_test.sh | engine | re-reads the SUB_2 window at (2, 2) 24x20 and POKETCH_SCREEN_MIN/MAX out of the engine headers, and the roster names out of `generated/poketch_apps.txt` |
@@ -232,7 +241,6 @@ mean two things, so a file can and does carry both markers.
 | tests/feed_test.c | feed_tests_run | retail | the two feeds and both detached signatures are the operator's own bytes; see FIXTURES.md |
 | tests/surfaces_test.sh | surfaces_test.sh | retail | the four one-sided opcode lists it re-reads out of `SURFACES.md` are the retail client's dispatch tables |
 | DIVERGENCE.md | DIVERGENCE.md | retail | the region-to-ROM-to-provider mapping, the five ROM config keys, the ROM labels out of its own string table and every literal the rows are evidenced with, read out of the 31914 client's own classes |
-| tests/divergence_test.sh | divergence_test.sh | retail | the retail half of the anchor block it re-reads is those same literals; re-reading them is what it is for |
 | SETTINGS.md | SETTINGS.md | retail | the 31914 client's config-key namespace by group and its thirty bindable actions with the default key each carries, read out of its own action table and its own keycode names |
 | viewer/view_input.c | VIEW_DEFAULT_MAP | retail | the confirm and cancel keys — 31914's KEY_A and KEY_B defaults, which are the opposite way round from the port's |
 | src/sprite.c | mmo_sprite_locate | engine | the sprite-archive arithmetic: BuildPokemonSpriteTemplate's default arm transcribed line for line, and the fourteen pl_otherpoke bases read out of that same function into src/sprite_index.gen.h |
@@ -253,7 +261,6 @@ instead, and everything under the prefix is covered.
 ## Exempt
 
 - exempt: ORIGINS.md — the ledger; declaring it in itself is circular
-- exempt: tests/origin_test.sh — the checker; it names the retail client because the token sweep is what it is for
 - exempt: DISPLAY.md — the register of what display data has a source and what has none; naming which of the four candidate sources holds a type table is the page's whole content, and it carries none of them
 - exempt: include/display.h — describes what the retail client's type space does and does not contain, so a reader knows why the eighteenth type traps; the numbering it describes is carried in src/display.c, which is declared above
 - exempt: ASSETS.md — the register of what this client has art for and what nothing here has any; it names the retail client to record what that program ships and where it reads the rest from, and carries none of it

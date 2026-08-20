@@ -230,6 +230,81 @@ static void test_store_queries(void)
     CHECK(platrevamp_story_var_get(&s, 0x4006, &v) == 0, "an absent var reads 0");
 }
 
+/* The other half of the store: the local script VM's own flags and vars
+ * (0xE5). These are Platinum's id space, not the GBA one above, and unlike
+ * every other progression surface here the client is the one that writes them.
+ * The bodies are built by this client's own writer and read back by its reader,
+ * so the pair is pinned to each other and to the field order the Kotlin codec
+ * declares (ScriptStatePacket: flags listPrefixed(U16LE) of (U16LE, U8), then
+ * vars listPrefixed(U16LE) of (U16LE, U16LE)). */
+static void test_script_state_roundtrip(void)
+{
+    const mmo_script_flag wf[3] = {
+        { 0, 1 }, { 2408, 1 }, { MMO_SCRIPT_FLAG_MAX - 1, 0 },
+    };
+    const mmo_script_var wv[2] = {
+        { MMO_SCRIPT_VAR_BASE, 7 },
+        { MMO_SCRIPT_VAR_BASE + MMO_SCRIPT_VAR_MAX - 1, 0xffff },
+    };
+    mmo_wbuf w;
+    mmo_wbuf_init(&w);
+    CHECK(mmo_game_write_script_state(&w, wf, 3, wv, 2) == 0, "ScriptState frames");
+    /* 2 + 3*3 + 2 + 2*4 = 21 bytes, and the counts lead each list. */
+    CHECK(w.len == 21, "ScriptState body is the declared length");
+    CHECK(w.data[0] == 3 && w.data[1] == 0, "flag count leads little-endian");
+
+    mmo_script_flag rf[8];
+    mmo_script_var rv[8];
+    int nf = -1, fs = -1, nv = -1, vs = -1;
+    CHECK(mmo_game_read_script_state(w.data, w.len, rf, 8, &nf, &fs,
+                                     rv, 8, &nv, &vs) == 0,
+          "ScriptState decodes");
+    CHECK(nf == 3 && fs == 3 && nv == 2 && vs == 2, "every row survives");
+    CHECK(rf[1].id == 2408 && rf[1].on == 1, "a set flag round-trips");
+    CHECK(rf[2].id == MMO_SCRIPT_FLAG_MAX - 1 && rf[2].on == 0,
+          "a cleared flag round-trips");
+    CHECK(rv[0].id == MMO_SCRIPT_VAR_BASE && rv[0].value == 7,
+          "a var round-trips un-rebased");
+    CHECK(rv[1].value == 0xffff, "a var keeps its full 16 bits");
+    mmo_wbuf_free(&w);
+}
+
+/* A reader that trusts the count would walk off a truncated body, and a caller
+ * with less room than the wire brought must still learn how much it missed. */
+static void test_script_state_traps(void)
+{
+    const u8 truncated[] = { 0x02, 0x00, 0x01, 0x00, 0x01 }; /* says 2, carries 1 */
+    int nf = 0, fs = 0, nv = 0, vs = 0;
+    CHECK(mmo_game_read_script_state(truncated, sizeof truncated, NULL, 0,
+                                     &nf, &fs, NULL, 0, &nv, &vs) == -1,
+          "a body that ends inside its flag list is refused");
+
+    const u8 no_vars[] = { 0x00, 0x00 }; /* flag count only: vars never start */
+    CHECK(mmo_game_read_script_state(no_vars, sizeof no_vars, NULL, 0,
+                                     &nf, &fs, NULL, 0, &nv, &vs) == -1,
+          "a body that ends before the var count is refused");
+
+    const u8 empty[] = { 0x00, 0x00, 0x00, 0x00 };
+    CHECK(mmo_game_read_script_state(empty, sizeof empty, NULL, 0,
+                                     &nf, &fs, NULL, 0, &nv, &vs) == 0
+              && nf == 0 && nv == 0,
+          "an empty seat is a seat, not an error");
+
+    mmo_wbuf w;
+    mmo_wbuf_init(&w);
+    const mmo_script_flag wf[3] = { { 1, 1 }, { 2, 1 }, { 3, 1 } };
+    (void)mmo_game_write_script_state(&w, wf, 3, NULL, 0);
+    mmo_script_flag one[1];
+    CHECK(mmo_game_read_script_state(w.data, w.len, one, 1, &nf, &fs,
+                                     NULL, 0, &nv, &vs) == 0
+              && nf == 3 && fs == 1,
+          "a short buffer keeps one row and still reports three");
+    mmo_wbuf_free(&w);
+
+    CHECK(mmo_game_write_script_state(&w, NULL, 1, NULL, 0) == -1,
+          "a count with no rows behind it is refused");
+}
+
 int story_tests_run(void)
 {
     failures = 0;
@@ -238,6 +313,8 @@ int story_tests_run(void)
     test_story_flag_reader();
     test_local_player_vars();
     test_store_queries();
+    test_script_state_roundtrip();
+    test_script_state_traps();
     if (failures)
         printf("story: %d check(s) FAILED\n", failures);
     else

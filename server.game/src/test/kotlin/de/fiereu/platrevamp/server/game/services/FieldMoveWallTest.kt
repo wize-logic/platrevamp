@@ -14,28 +14,21 @@ import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.EntityTransportationPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.NpcUpdatePacket
-import de.fiereu.platrevamp.net.game.packets.StoryFlagUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.TRANSPORTATION_SURFING
 import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
 import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionPacket
-import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionResponsePacket
-import de.fiereu.platrevamp.server.game.script.Badge
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
-import de.fiereu.platrevamp.server.game.session.PENDING_DIALOG
-import de.fiereu.platrevamp.server.game.session.PENDING_DIALOG_RESPONSE
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
-import de.fiereu.platrevamp.server.game.testsupport.fieldMoveService
 import de.fiereu.platrevamp.server.game.testsupport.movementService
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
 import de.fiereu.platrevamp.server.game.testsupport.trainerSightService
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.shouldNotBe
 import java.time.LocalDateTime
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -63,23 +56,6 @@ class FieldMoveWallTest :
               }
             }
         water shouldBeGreaterThan 0
-      }
-
-      /**
-       * The other half of the wall, which turned out not to be a wall: an obstacle is an object on
-       * a shared field-move script id, so one script answers for all 688 of them, and every
-       * question it asks — the party, the badge, the yes/no, the removal — is already this
-       * server's.
-       */
-      test("an obstacle's shared field-move script resolves on any map that places one") {
-        val scripts = ScriptRegistry.generated()
-        // Twinleaf Town places none; Route 205's rocks and Eterna Forest's trees do. The point is
-        // that the id is not keyed to either.
-        checkNotNull(scripts.forMap(3, 1, 155, "10000"))
-        checkNotNull(scripts.forMap(3, 1, 88, "10001"))
-        checkNotNull(scripts.forMap(1, 50, 9, "10002"))
-        // And a map-local id still only answers on its own map.
-        scripts.forMap(3, 1, 155, "9") shouldNotBe scripts.forMap(3, 1, 88, "9")
       }
 
       test("only the field-move behaviours need a field move") {
@@ -192,60 +168,6 @@ class FieldMoveWallTest :
       }
 
       /**
-       * The press that puts a player on the water, end to end: the faced tile picks the field-move
-       * script the way `Field_TileBehaviorToScript` does, the script asks the party and the badge
-       * the way the cartridge's dispatcher does, and what crosses at the end is one byte on opcode
-       * 0x28 — because the client cannot decide any of it (SETTLED §96).
-       */
-      test("pressing A at the water with Surf and the Fen Badge puts the player on it") {
-        runTest {
-          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
-          val created = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH)
-          val charId = created.info.id
-          store.addPokemon(charId, surfer(charId))
-          StoryService(store).setFlag(charId, Badge.FEN.keyIn("sinnoh"))
-
-          val maps = MapManager()
-          val scripts = ScriptRegistry.generated()
-          val interactions =
-              InteractionService(
-                  NpcService(maps, store),
-                  maps,
-                  store,
-                  scripts,
-                  scriptRunner(store, maps, scripts = scripts),
-                  trainerSightService(store, maps, scripts = scripts),
-              )
-          store.updatePosition(charId, 112, 890, 1, (155 and 0xFF).toByte(), Direction.DOWN)
-          val session = FakeSession(characterId = charId, regionId = 3, bankId = 1, mapId = 155)
-          session.attributes[SCRIPT_SCOPE] = backgroundScope
-          session.state().x = 112
-          session.state().y = 890
-          session.state().facingDirection = Direction.DOWN
-
-          interactions.onTileInteract(PacketEvent(TileInteractPacket(), session))
-          // Answer the "Would you like to surf on it?" box with yes, then let the ride finish.
-          repeat(6) {
-            testScheduler.runCurrent()
-            testScheduler.advanceTimeBy(2.seconds)
-            session.attributes[PENDING_DIALOG]?.complete(Unit)
-            session.attributes[PENDING_DIALOG_RESPONSE]?.complete(
-                DialogActionResponsePacket(id = 0, unk = 1))
-            session.attributes.remove(PENDING_DIALOG_RESPONSE)
-          }
-          testScheduler.runCurrent()
-
-          session.sent
-              .filterIsInstance<EntityTransportationPacket>()
-              .single()
-              .transportation shouldBe TRANSPORTATION_SURFING
-          session.state().transportation shouldBe TRANSPORTATION_SURFING
-          val info = store.getCharacter(charId)!!.info
-          (info.positionX.toInt() to info.positionY.toInt()) shouldBe (112 to 891)
-        }
-      }
-
-      /**
        * And without the move it is the silence the cartridge answers with: the dispatcher never
        * hands out the script, so there is no box to close and no wire traffic at all.
        */
@@ -285,8 +207,8 @@ class FieldMoveWallTest :
       }
 
       /**
-       * Victory Road is the only way to the League and its 26 boulders sit on walkable floor, so
-       * a collision check that only reads the tile lets a player walk through every one of them.
+       * Victory Road is the only way to the League and its 26 boulders sit on walkable floor, so a
+       * collision check that only reads the tile lets a player walk through every one of them.
        */
       test("Victory Road carries 26 Strength boulders") {
         val maps = MapManager()
@@ -326,55 +248,6 @@ class FieldMoveWallTest :
             it.x shouldBe 9
             it.y shouldBe 12
           }
-        }
-      }
-
-      test("using Strength tells the client and a map change forgets it") {
-        runTest {
-          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
-          val created = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH)
-          val charId = created.info.id
-          store.addPokemon(charId, pusher(charId))
-          StoryService(store).setFlag(charId, Badge.MINE.keyIn("sinnoh"))
-
-          val maps = MapManager()
-          val scripts = ScriptRegistry.generated()
-          val interactions =
-              InteractionService(
-                  NpcService(maps, store),
-                  maps,
-                  store,
-                  scripts,
-                  scriptRunner(store, maps, scripts = scripts),
-                  trainerSightService(store, maps, scripts = scripts),
-              )
-          store.updatePosition(charId, 7, 12, 1, 3, Direction.RIGHT)
-          val session = FakeSession(characterId = charId, regionId = 3, bankId = 1, mapId = 3)
-          session.attributes[SCRIPT_SCOPE] = backgroundScope
-          session.state().x = 7
-          session.state().y = 12
-          session.state().facingDirection = Direction.RIGHT
-
-          interactions.onTileInteract(PacketEvent(TileInteractPacket(), session))
-          repeat(6) {
-            testScheduler.runCurrent()
-            testScheduler.advanceTimeBy(2.seconds)
-            session.attributes[PENDING_DIALOG]?.complete(Unit)
-            session.attributes[PENDING_DIALOG_RESPONSE]?.complete(
-                DialogActionResponsePacket(id = 0, unk = 1))
-            session.attributes.remove(PENDING_DIALOG_RESPONSE)
-          }
-          testScheduler.runCurrent()
-
-          session.state().strengthActive shouldBe true
-          session.sent.filterIsInstance<StoryFlagUpdatePacket>().last() shouldBe
-              StoryFlagUpdatePacket(regionId = 3, flagId = 2402, enabled = true)
-
-          val fields = fieldMoveService(store, maps)
-          fields.onMapChange(session, session.state())
-          session.state().strengthActive shouldBe false
-          session.sent.filterIsInstance<StoryFlagUpdatePacket>().last() shouldBe
-              StoryFlagUpdatePacket(regionId = 3, flagId = 2402, enabled = false)
         }
       }
     })

@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.server.game.battle
 
+import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
@@ -68,34 +69,67 @@ private const val NOT_VERY_EFFECTIVE_BIT = 0x10
 class BattlePacketEmitter @Inject constructor(private val interestManager: InterestManager) {
 
   fun sendStart(battle: BattleInstance, playerName: String) {
-    battle.session.send(EntityPresencePacket(entityId = battle.charId, status = PRESENCE_IN_BATTLE))
+    sendStartTo(
+        battle,
+        FieldView(
+            battle.session,
+            playerName,
+            battle.charId,
+            battle.party,
+            battle.activeSlot,
+            battle.opponent,
+            battle.opponentSlot,
+            battle.opponentSeen,
+        ),
+    )
+    val foe = battle.foeSession
+    if (foe != null) {
+      sendStartTo(
+          battle,
+          FieldView(
+              foe,
+              battle.foeName,
+              battle.foeCharId,
+              battle.opponent,
+              battle.opponentSlot,
+              battle.party,
+              battle.activeSlot,
+              battle.seenActive,
+          ),
+      )
+    }
+    sendPrompt(battle)
+  }
+
+  private fun sendStartTo(battle: BattleInstance, view: FieldView) {
+    view.session.send(EntityPresencePacket(entityId = view.charId, status = PRESENCE_IN_BATTLE))
     // Tell the client which side is local so the battle bag knows which monster an item targets.
     // Without it, opening the bag crashes. Opcode 0x40 is left alone here, since re-sending it
     // would wipe the balls out of the battle bag.
-    battle.session.send(BattleSidePacket(side = PLAYER_SIDE))
-    broadcast(
-        battle,
+    view.session.send(BattleSidePacket(side = PLAYER_SIDE))
+    view.session.send(
         BattleFieldStatePacket(
-            playerName = playerName,
-            playerId = battle.charId,
+            playerName = view.name,
+            playerId = view.charId,
             // TODO Send the player's own appearance and the map's battle backdrop
             //  These are the captured values, so every player appears as the captured character.
             playerAppearance = CAPTURED_APPEARANCE,
             background = 0,
-            opposing = if (battle.trainer == null) OpposingSide.WILD else OpposingSide.TRAINER,
+            opposing =
+                if (battle.trainer == null && !battle.isPvp) OpposingSide.WILD
+                else OpposingSide.TRAINER,
             // TODO Check whether Hoenn needs a region tag, both decomps number trainers from 1
             trainerId = (battle.trainer?.id ?: 0).toShort(),
-            playerParty = battle.party.mapIndexed { slot, mon -> mon.toBlock(slot, true) },
-            activeSlot = battle.activeSlot,
+            playerParty = view.party.mapIndexed { slot, mon -> mon.toBlock(slot, true) },
+            activeSlot = view.activeSlot,
             opponentParty =
-                battle.opponent.mapIndexed { slot, mon ->
-                  if (slot in battle.opponentSeen) mon.toOpponentBlock(slot)
+                view.opponent.mapIndexed { slot, mon ->
+                  if (slot in view.opponentSeen) mon.toOpponentBlock(slot)
                   else BattleOpponentBlock(slot = slot, revealed = false)
                 },
-            opponentActiveSlot = battle.opponentSlot,
+            opponentActiveSlot = view.opponentSlot,
         ),
     )
-    sendPrompt(battle)
   }
 
   fun sendEvents(battle: BattleInstance, events: List<BattleEvent>) {
@@ -104,11 +138,10 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
       val event = events[i]
       when (event) {
         is BattleEvent.MoveUsed -> {
-          if (battle.isPlayerSide(event.attackerId)) {
-            battle.session.send(
-                EntityMovePpPacket(
-                    event.attackerId, event.moveSlot.toByte(), event.ppLeft.toByte()))
-          }
+          ownerSession(battle, event.attackerId)
+              ?.send(
+                  EntityMovePpPacket(
+                      event.attackerId, event.moveSlot.toByte(), event.ppLeft.toByte()))
           // The move's outcome rides inside the move event so the client animates it. A hit carries
           // the target's resulting hp, a stat change carries the affected stat and its signed stage
           // delta. A capped change reports no delta, so it stays unanimated.
@@ -173,27 +206,50 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
   }
 
   fun sendSwitchIn(battle: BattleInstance, oldSlot: Int, fullBlock: Boolean) {
-    broadcast(
-        battle,
+    val playerPacket =
         BattleSwitchInPacket(
             newSlot = battle.activeSlot,
             oldSlot = oldSlot,
             mon = battle.activeMon().toBlock(slot = battle.activeSlot, movesPresent = true),
             fullBlock = fullBlock,
+        )
+    if (!battle.isPvp) {
+      broadcast(battle, playerPacket)
+      return
+    }
+    battle.session.send(playerPacket)
+    battle.foeSession?.send(
+        BattleSwitchInPacket(
+            newSlot = battle.activeSlot,
+            oldSlot = oldSlot,
+            mon = battle.activeMon().toBlock(slot = battle.activeSlot, movesPresent = false),
+            fullBlock = fullBlock,
+            side = OPPONENT_SIDE,
         ),
     )
   }
 
   /** The opposing side sends out its next monster. Its moves stay hidden from the player. */
   fun sendOpponentSwitchIn(battle: BattleInstance, oldSlot: Int, fullBlock: Boolean) {
-    broadcast(
-        battle,
+    val hidden =
         BattleSwitchInPacket(
             newSlot = battle.opponentSlot,
             oldSlot = oldSlot,
             mon = battle.opponentMon().toBlock(battle.opponentSlot, movesPresent = false),
             fullBlock = fullBlock,
             side = OPPONENT_SIDE,
+        )
+    if (!battle.isPvp) {
+      broadcast(battle, hidden)
+      return
+    }
+    battle.session.send(hidden)
+    battle.foeSession?.send(
+        BattleSwitchInPacket(
+            newSlot = battle.opponentSlot,
+            oldSlot = oldSlot,
+            mon = battle.opponentMon().toBlock(battle.opponentSlot, movesPresent = true),
+            fullBlock = fullBlock,
         ),
     )
   }
@@ -204,8 +260,14 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
   }
 
   /** Opens the party switch screen after the active mon faints, in place of the action prompt. */
-  fun sendSwitchPrompt(battle: BattleInstance) {
-    broadcast(battle, BattleSlotFlagEventPacket(slot = 0, flag = false, immediate = false))
+  fun sendSwitchPrompt(battle: BattleInstance, toFoe: Boolean = false) {
+    val packet = BattleSlotFlagEventPacket(slot = 0, flag = false, immediate = false)
+    if (!battle.isPvp) {
+      broadcast(battle, packet)
+      return
+    }
+    val dest = if (toFoe) battle.foeSession else battle.session
+    dest?.send(packet)
   }
 
   /** Confirms the forced replacement choice just before its switch-in. */
@@ -216,12 +278,22 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
   fun sendFled(battle: BattleInstance) {
     broadcast(battle, BattleSlotEventEnumPacket(slot = 0, eventType = FLED_EVENT))
     broadcast(battle, BattleBulkStatePacket.fled())
-    battle.session.send(EntityPresencePacket(entityId = battle.charId, status = PRESENCE_OVERWORLD))
+    restoreOverworld(battle.session, battle.charId)
+    battle.foeSession?.let { restoreOverworld(it, battle.foeCharId) }
   }
 
   fun sendBattleEnd(battle: BattleInstance, party: List<Pokemon>, prizeMoney: Int = 0) {
+    sendBattleEnd(battle, party, emptyList(), prizeMoney)
+  }
+
+  fun sendBattleEnd(
+      battle: BattleInstance,
+      party: List<Pokemon>,
+      foeParty: List<Pokemon>,
+      prizeMoney: Int = 0,
+  ) {
     broadcast(battle, BattleBulkStatePacket.battleEnd(prizeMoney))
-    battle.session.send(EntityPresencePacket(entityId = battle.charId, status = PRESENCE_OVERWORLD))
+    restoreOverworld(battle.session, battle.charId)
     battle.session.send(
         PokemonContainerPacket(
             container = PokemonContainer.PARTY,
@@ -230,6 +302,20 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
             pokemon = party,
         ),
     )
+    val foe = battle.foeSession ?: return
+    restoreOverworld(foe, battle.foeCharId)
+    foe.send(
+        PokemonContainerPacket(
+            container = PokemonContainer.PARTY,
+            hasChange = true,
+            delete = false,
+            pokemon = foeParty,
+        ),
+    )
+  }
+
+  private fun restoreOverworld(session: SessionContext, charId: Long) {
+    session.send(EntityPresencePacket(entityId = charId, status = PRESENCE_OVERWORLD))
   }
 
   fun sendCurrentHp(battle: BattleInstance, entityId: Long, hp: Short) {
@@ -273,7 +359,19 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
 
   fun sendNotice(battle: BattleInstance, message: String) {
     battle.session.send(notice(message))
+    battle.foeSession?.send(notice(message))
   }
+
+  fun sendNoticeTo(session: SessionContext, message: String) {
+    session.send(notice(message))
+  }
+
+  private fun ownerSession(battle: BattleInstance, entityId: Long): SessionContext? =
+      when {
+        battle.party.any { it.entityId == entityId } -> battle.session
+        battle.opponent.any { it.entityId == entityId } -> battle.foeSession ?: battle.session
+        else -> null
+      }
 
   private fun target(entityId: Long, targetMove: Short, body: BattleEventBody): BattleEffectTarget =
       BattleEffectTarget(entityId, targetMove, listOf(BattleActionEvent(null, null, body)))
@@ -332,6 +430,17 @@ class BattlePacketEmitter @Inject constructor(private val interestManager: Inter
 private fun statOrder(hp: Int, atk: Int, def: Int, spd: Int, spAtk: Int, spDef: Int): List<Short> =
     listOf(
         hp.toShort(), atk.toShort(), def.toShort(), spd.toShort(), spAtk.toShort(), spDef.toShort())
+
+private data class FieldView(
+    val session: SessionContext,
+    val name: String,
+    val charId: Long,
+    val party: List<BattleMonState>,
+    val activeSlot: Int,
+    val opponent: List<BattleMonState>,
+    val opponentSlot: Int,
+    val opponentSeen: Set<Int>,
+)
 
 internal fun ComputedStats.asWireList(): List<Short> = statOrder(hp, atk, def, spd, spAtk, spDef)
 

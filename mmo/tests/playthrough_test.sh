@@ -1,9 +1,23 @@
 #!/bin/sh
-# playthrough_test.sh — the Sinnoh mainline, without a person.
+# playthrough_test.sh — the Sinnoh mainline, without a person. RETIRED.
 #
-# play_test.sh is create / join / walk / sight / chat. This is the same
-# SKIP discipline over the story: each named gate is asserted against a
-# scratch game, the furthest one reached is printed as the front, and a
+# This walked the story with the headless client, which has no engine and
+# therefore no script VM: every scene it reached came from the server's
+# Kotlin corpus. That corpus was deleted on 2026-08-20 when the client's
+# own VM became the thing that runs a cutscene (mmo/DIVERGENCE.md, "who
+# runs a cutscene"), so this client can no longer reach a single gate and
+# the test SKIPs rather than reporting a front of zero.
+#
+# It is kept, not deleted, because the gap it leaves is real and worth
+# naming: **there is no automated walk of the story any more.** Replacing
+# it means driving the FUSED client instead — a ROM, PC_INPUT keypad
+# script and strided frame dumps, the way mmo/PLAY.md describes — and
+# asserting on what the engine draws rather than on what a server sends.
+# The gate list below is the specification for that replacement.
+#
+# play_test.sh is create / join / walk / sight / chat. This was the same
+# SKIP discipline over the story: each named gate asserted against a
+# scratch game, the furthest one reached printed as the front, and a
 # machine without that game is not a red suite.
 #
 # Default listeners are 127.0.0.1:2106 and game 7778 — never the shared
@@ -24,6 +38,13 @@ GAMEPORT="${PLATREVAMP_PLAY_GAMEPORT:-7778}"
 USER="${PLATREVAMP_PLAY_USER:-admin}"
 PASS="${PLATREVAMP_PLAY_PASS:-admin}"
 CHAR="${PLATREVAMP_PLAY_CHAR:-Sinnoh}"
+
+# The corpus this drove is gone. Nothing below can pass, and a red suite
+# would say the story broke rather than that the thing measuring it did.
+echo "playthrough: SKIP (the server script corpus it walked was deleted on"
+echo "            2026-08-20; the story is the fused client's now and needs"
+echo "            a fused-client walk -- see the header of this file)"
+exit 0
 
 if [ ! -x "$CLIENT" ]; then
     echo "playthrough: SKIP (no client at $CLIENT)"

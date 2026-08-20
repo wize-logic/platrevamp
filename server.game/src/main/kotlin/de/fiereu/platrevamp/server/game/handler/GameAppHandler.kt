@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.net.game.packets.BlockPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.CancelSocialInteractionPacket
 import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.ChatMessageSendPacket
+import de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket
 import de.fiereu.platrevamp.net.game.packets.CreateCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.DeleteCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.DialogChoicePacket
@@ -20,6 +21,10 @@ import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
 import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
 import de.fiereu.platrevamp.net.game.packets.LinkKickMemberPacket
+import de.fiereu.platrevamp.net.game.packets.MailComposeSendPacket
+import de.fiereu.platrevamp.net.game.packets.MailDeletePacket
+import de.fiereu.platrevamp.net.game.packets.MailDetailRequestPacket
+import de.fiereu.platrevamp.net.game.packets.MailPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.NullPacket
@@ -28,6 +33,8 @@ import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
 import de.fiereu.platrevamp.net.game.packets.RequestCharactersPacket
 import de.fiereu.platrevamp.net.game.packets.RequestPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.RequestSocialProfilePacket
+import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
+import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.net.game.packets.SelectCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.SendChatCommandPacket
 import de.fiereu.platrevamp.net.game.packets.ShopSellRequestPacket
@@ -49,10 +56,6 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleSimulationRequestPacke
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSlotActionPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSwitchSelectionsPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTargetPickPacket
-import de.fiereu.platrevamp.net.game.packets.MailComposeSendPacket
-import de.fiereu.platrevamp.net.game.packets.MailDeletePacket
-import de.fiereu.platrevamp.net.game.packets.MailDetailRequestPacket
-import de.fiereu.platrevamp.net.game.packets.MailPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTierSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTransitionReadyPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleUseItemPacket
@@ -76,6 +79,7 @@ import de.fiereu.platrevamp.server.game.services.GuildService
 import de.fiereu.platrevamp.server.game.services.InteractionService
 import de.fiereu.platrevamp.server.game.services.ItemUseService
 import de.fiereu.platrevamp.server.game.services.LinkService
+import de.fiereu.platrevamp.server.game.services.LocalScriptService
 import de.fiereu.platrevamp.server.game.services.LoginService
 import de.fiereu.platrevamp.server.game.services.MailService
 import de.fiereu.platrevamp.server.game.services.MovementService
@@ -114,6 +118,7 @@ constructor(
     private val itemUseService: ItemUseService,
     private val pokemonStorageService: PokemonStorageService,
     private val scriptRunner: ScriptRunner,
+    private val localScriptService: LocalScriptService,
     private val sessionRegistry: SessionRegistry,
     private val characterStore: CharacterStore,
     scope: CoroutineScope,
@@ -129,6 +134,12 @@ constructor(
 
     onSuspend<MovementPacket> { event -> movementService.onMovement(event) }
     onSuspend<FaceDirectionPacket> { event -> movementService.onFaceDirection(event) }
+
+    // The client's own script VM ran a scene; these two are its record, not a
+    // request (LocalScriptService).
+    on<ClientScriptOwnershipPacket> { event -> localScriptService.onScriptOwnership(event) }
+    on<ScriptStatePacket> { event -> localScriptService.onScriptState(event) }
+    on<ScriptWarpArrivedPacket> { event -> localScriptService.onScriptWarpArrived(event) }
 
     onSuspend<EntityInteractPacket> { event -> interactionService.onEntityInteract(event) }
     onSuspend<TileInteractPacket> { event -> interactionService.onTileInteract(event) }

@@ -101,6 +101,11 @@ constructor(
             shopService,
             fieldMoveService,
         )
+    val label = scripts.joinToString(", ") { it.javaClass.simpleName }
+    log.info {
+      "SCRIPT start $label entity=$entityId char=${state.characterId} " +
+          "map=${state.regionId}:${state.x},${state.y}"
+    }
     scope.launch {
       var finished = false
       var cancelled = false
@@ -112,6 +117,7 @@ constructor(
         // and the unload. Doing it here as well would race that and lose to the eviction.
         cancelled = true
         throw e
+        log.info { "SCRIPT end $label entity=$entityId ok" }
       } catch (e: NotImplementedError) {
         // The message is the stub's own `TODO("port <label>")`, which is how far the story got
         // and the only place that name reaches a log.
@@ -119,8 +125,9 @@ constructor(
         // A stub wrote nothing, so there is nothing to undo.
         finished = true
       } catch (e: Exception) {
-        log.error(e) { "Script failed for entity $entityId" }
+        log.error(e) { "SCRIPT end $label entity=$entityId FAILED" }
       } finally {
+        if (cancelled) log.info { "SCRIPT end $label entity=$entityId cancelled" }
         if (!cancelled) {
           if (!finished) rollBack(session, state, entityId)
           session.attributes.remove(SCRIPT_SNAPSHOT)

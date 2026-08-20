@@ -981,6 +981,28 @@ static void test_dialog_action_decode(void)
               && bank == 554 && entry == 12 && why == NULL,
           "that id is bank 554 entry 12");
 
+    /* ours: tag 4, a string-variable slot and the name for it. The DS
+     * line that asks for it is "{STRVAR_1 3, 1, 0}", slot 1. */
+    static const u8 strvar[] = {
+        0x00, 0x04,
+        0x07, 0x00, 0x2e, 0x32,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0x02,
+        0x04, 0x00, 'B', 0x00, 'a', 0x00, 'r', 0x00, 'r', 0x00, 'y', 0x00,
+        0x00, 0x00,
+        0x04, 0x01, 'L', 0x00, 'u', 0x00, 'c', 0x00, 'a', 0x00, 's', 0x00,
+        0x00, 0x00,
+    };
+    CHECK(mmo_game_read_dialog_action(strvar, sizeof strvar, &box) == 0
+              && box.arg_count == 2 && box.strvar_count == 2
+              && box.strvar[0].slot == 0
+              && strcmp(box.strvar[0].text, "Barry") == 0
+              && box.strvar[1].slot == 1
+              && strcmp(box.strvar[1].text, "Lucas") == 0
+              && box.detail_len == 0,
+          "a string-variable arg keeps its slot and its name");
+
     static const u8 bad_tag[] = {
         0x00, 0x04,
         0x00, 0x00, 0x00, 0x00,
@@ -1826,7 +1848,8 @@ static void test_sync_decode(void)
 }
 
 /* provenance: spec | test_friend_decode — 0x63/0x64/0x65/0x66 walked from
- * 31914's f/OE0.qP1, f/hk.qP1, f/oo1.qP1 and f/As.qP1 */
+ * 31914's f/OE0.qP1, f/hk.qP1, f/oo1.qP1 and f/As.qP1; block is f/Um1.d02;
+ * trade request is f/Lpt8.d02 */
 static void test_friend_decode(void)
 {
     printf("Friend decode (s2c 0x63 f/OE0, 0x64 f/hk, 0x65 f/oo1, 0x66 f/As):\n");
@@ -1918,6 +1941,21 @@ static void test_friend_decode(void)
               && w.data[0] == 'G' && w.data[1] == 0
               && w.data[10] == 0 && w.data[11] == 0,
           "add/remove write the utf16 name the way f/Wp0.d02 does");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_block(&w, "Green", "--");
+    CHECK(!w.err && w.len == 18
+              && w.data[0] == 'G' && w.data[10] == 0 && w.data[11] == 0
+              && w.data[12] == '-' && w.data[14] == '-',
+          "block writes name then reason the way f/Um1.d02 does");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_trade_request(&w, "Green");
+    CHECK(!w.err && w.len == 12
+              && w.data[0] == 'G' && w.data[10] == 0 && w.data[11] == 0,
+          "a trade request writes one utf16 name the way f/Lpt8.d02 does");
     mmo_wbuf_free(&w);
 }
 
@@ -2765,6 +2803,9 @@ static void test_battle_field_state_decode(void)
     CHECK(mmo_game_read_battle_field_state(wild, sizeof wild, &bf) == 0 &&
           bf.wild == 1 && bf.opposing == MMO_BATTLE_OPPOSING_WILD && bf.background == 0,
           "wild field state decodes as a wild encounter");
+    CHECK(mmo_game_read_battle_foe(wild, sizeof wild, &bf) == 0 && bf.foe_species > 0
+              && bf.foe_level > 0,
+          "wild field state names the opposing monster");
     CHECK(mmo_game_read_battle_field_state(trainer, sizeof trainer, &bf) == 0 &&
           bf.wild == 0 && bf.opposing == MMO_BATTLE_OPPOSING_TRAINER,
           "trainer field state decodes as a trainer battle");
@@ -3335,7 +3376,8 @@ static void test_evolution_codecs(void)
     mmo_wbuf_free(&b);
 }
 
-/* provenance: spec | test_chat_decode — laid out to 31914's f/lU1.qP1 */
+/* provenance: spec | test_chat_decode — laid out to 31914's f/lU1.qP1;
+ * whisper send is mode 4, target, then message */
 static void test_chat_decode(void)
 {
     printf("ChatMessage decode (31914 f/lU1):\n");
@@ -3385,6 +3427,15 @@ static void test_chat_decode(void)
           "notice type, empty sender, text");
 
     CHECK(mmo_game_read_chat(line, 1, &ch) == -1, "a truncated line is refused");
+
+    mmo_wbuf w;
+    mmo_wbuf_init(&w);
+    mmo_game_write_whisper(&w, "Dawn", "hi");
+    CHECK(!w.err && w.len == 17 && w.data[0] == MMO_CHAT_WHISPER
+              && w.data[1] == 'D' && w.data[9] == 0 && w.data[10] == 0
+              && w.data[11] == 'h' && w.data[13] == 'i',
+          "a whisper is mode 4, target, then message");
+    mmo_wbuf_free(&w);
 }
 
 int game_tests_run(void)

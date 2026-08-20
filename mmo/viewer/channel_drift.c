@@ -85,9 +85,17 @@ static void cmp_audio_read(void)
 {
     /* One page, read through both types. Big enough that the ring wrap and the
      * fell-behind path are both exercised, which is where a divergence would
-     * actually cost something. */
-    struct platrevamp_view_shm *ours = calloc(1, sizeof *ours);
+     * actually cost something. Overlaying the two structs is only legal when
+     * they are the same size: a smaller calloc with the publisher's audio_head
+     * past the end is how a silent HD_MAX drift used to look like a crash. */
+    struct platrevamp_view_shm *ours;
     struct pc_view_shm *theirs;
+
+    if (sizeof(struct platrevamp_view_shm) != sizeof(struct pc_view_shm)) {
+        printf("  skip  audio_read                 page sizes differ\n");
+        return;
+    }
+    ours = calloc(1, sizeof *ours);
     static const uint32_t heads[] = { 0, 7, PLATREVAMP_VIEW_AUDIO_FRAMES - 3,
                                       PLATREVAMP_VIEW_AUDIO_FRAMES + 11,
                                       3u * PLATREVAMP_VIEW_AUDIO_FRAMES };

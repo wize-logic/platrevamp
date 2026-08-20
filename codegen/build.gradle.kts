@@ -157,33 +157,3 @@ tasks.register<JavaExec>("refreshDialogTable") {
   )
 }
 
-// One shot bootstrap of the overworld script stubs into server.game. Run by hand with
-// `gradlew :codegen:generateScriptStubs`. Deliberately not wired into the build, the emitted files
-// are committed source so hand written ports are never overwritten on a normal build.
-//
-// A region named here is REGENERATED: its package is deleted and written again from the decomp, so
-// every hand port in it is lost. `-PscriptRegions=sinnoh` bootstraps that region alone and leaves
-// the others exactly as they are, registry included.
-tasks.register<JavaExec>("generateScriptStubs") {
-  group = "codegen"
-  description = "Bootstrap overworld script stubs into server.game (manual, not part of the build)"
-  val fireredDir = rootProject.layout.projectDirectory.dir("decomp/pokefirered")
-  val serverGameSrc = rootProject.layout.projectDirectory.dir("server.game/src/main/kotlin")
-  val specs =
-      mapOf(
-          "hoenn" to "hoenn|BPEE|${sourceDecompDir.asFile.absolutePath}",
-          "kanto" to "kanto|BPRE|${fireredDir.asFile.absolutePath}",
-          // The DS decomp names its own strings, so this one needs no ROM to resolve them against.
-          "sinnoh" to "sinnoh|nds|${ndsDataDir.asFile.absolutePath}",
-      )
-  val wanted =
-      (providers.gradleProperty("scriptRegions").orNull ?: specs.keys.joinToString(","))
-          .split(",")
-          .map(String::trim)
-          .filter(String::isNotEmpty)
-  classpath = sourceSets["generator"].runtimeClasspath
-  mainClass.set("de.fiereu.platrevamp.codegen.script.Main")
-  args(
-      listOf(serverGameSrc.asFile.absolutePath, romsDir.asFile.absolutePath) +
-          wanted.map { specs[it] ?: error("Unknown script region '$it', known: ${specs.keys}") })
-}

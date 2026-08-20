@@ -82,12 +82,53 @@ constructor(
     return events
   }
 
+  /** Both sides named a move. Same speed and priority rules as a wild turn. */
+  fun resolvePvpTurn(
+      battle: BattleInstance,
+      playerMoveId: Short,
+      foeMoveId: Short,
+  ): List<BattleEvent> {
+    val events = mutableListOf<BattleEvent>()
+    val player = battle.activeMon()
+    val enemy = battle.opponentMon()
+    val playerAction = TurnAction(player, enemy, moves.get(playerMoveId.toInt()))
+    val enemyAction = TurnAction(enemy, player, moves.get(foeMoveId.toInt()))
+    for (action in order(battle, playerAction, enemyAction)) {
+      if (action.attacker.fainted) continue
+      execute(battle, action, events)
+      if (player.fainted || enemy.fainted) break
+    }
+    return events
+  }
+
   /** A voluntary switch spends the player's turn, so the enemy attacks the incoming monster. */
   fun resolveSwitchTurn(battle: BattleInstance): List<BattleEvent> {
     val events = mutableListOf<BattleEvent>()
     val enemy = battle.opponentMon()
     if (enemy.fainted) return events
     execute(battle, TurnAction(enemy, battle.activeMon(), pickEnemyMove(battle, enemy)), events)
+    return events
+  }
+
+  /** The foe switched, so the challenger still gets their attack on the incoming monster. */
+  fun resolvePlayerAttack(battle: BattleInstance, playerMoveId: Short): List<BattleEvent> {
+    val events = mutableListOf<BattleEvent>()
+    val player = battle.activeMon()
+    if (player.fainted) return events
+    execute(
+        battle,
+        TurnAction(player, battle.opponentMon(), moves.get(playerMoveId.toInt())),
+        events,
+    )
+    return events
+  }
+
+  /** The foe attacks after the challenger spent the turn switching or using an item. */
+  fun resolveFoeAttack(battle: BattleInstance, foeMoveId: Short): List<BattleEvent> {
+    val events = mutableListOf<BattleEvent>()
+    val enemy = battle.opponentMon()
+    if (enemy.fainted) return events
+    execute(battle, TurnAction(enemy, battle.activeMon(), moves.get(foeMoveId.toInt())), events)
     return events
   }
 

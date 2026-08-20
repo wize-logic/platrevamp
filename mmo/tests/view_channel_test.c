@@ -37,7 +37,7 @@ static int failures;
 
 static void test_layout_is_abi_invariant(void)
 {
-    CHECK(sizeof(struct platrevamp_view_shm) == 2232408u, "page is 2232408 bytes");
+    CHECK(sizeof(struct platrevamp_view_shm) == 8536152u, "page is 8536152 bytes");
 
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(publisher) == 8,
         "header words sit at 0, 4, 8");
@@ -50,25 +50,25 @@ static void test_layout_is_abi_invariant(void)
 
     /* The input words start where the pixels end: 40 + two screens of the
      * widest frame at the highest internal resolution. */
-    CHECK(OFF(in_seq) == 2101288, "input channel starts at 2101288");
-    CHECK(OFF(in_keys) == 2101292 && OFF(in_touch) == 2101296
-            && OFF(in_touch_x) == 2101300 && OFF(in_touch_y) == 2101304,
+    CHECK(OFF(in_seq) == 8405032, "input channel starts at 8405032");
+    CHECK(OFF(in_keys) == 8405036 && OFF(in_touch) == 8405040
+            && OFF(in_touch_x) == 8405044 && OFF(in_touch_y) == 8405048,
         "keys and pen follow the input sequence");
-    CHECK(OFF(in_aspect_n) == 2101308 && OFF(in_aspect_d) == 2101312,
-        "the window's shape is a ratio at 2101308");
-    CHECK(OFF(in_viewer_pid) == 2101316 && OFF(in_quit) == 2101320,
+    CHECK(OFF(in_aspect_n) == 8405052 && OFF(in_aspect_d) == 8405056,
+        "the window's shape is a ratio at 8405052");
+    CHECK(OFF(in_viewer_pid) == 8405060 && OFF(in_quit) == 8405064,
         "who is watching, and whether they left");
-    CHECK(OFF(in_turbo) == 2101324, "the held speed key is last of the input");
-    CHECK(OFF(audio_rate) == 2101328 && OFF(audio_head) == 2101332
-            && OFF(audio) == 2101336,
-        "the audio ring closes the page at 2101336");
+    CHECK(OFF(in_turbo) == 8405068, "the held speed key is last of the input");
+    CHECK(OFF(audio_rate) == 8405072 && OFF(audio_head) == 8405076
+            && OFF(audio) == 8405080,
+        "the audio ring closes the page at 8405080");
 }
 
 static void test_pinned_constants(void)
 {
     CHECK(PLATREVAMP_VIEW_MAGIC == 0x50504C56u, "magic is 'PPLV'");
     CHECK(PLATREVAMP_VIEW_VERSION == 7u, "channel version is pinned at 7");
-    CHECK(PLATREVAMP_VIEW_FRAME_WORDS == 262656u,
+    CHECK(PLATREVAMP_VIEW_FRAME_WORDS == 1050624u,
         "a screen is the widest frame at the highest internal resolution");
     CHECK(PLATREVAMP_VIEW_AUDIO_RATE == 32728u,
         "the ring runs at the guest's own rate, not a round 32768");

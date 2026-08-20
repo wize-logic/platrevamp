@@ -73,6 +73,12 @@
 #include "../../../include/status_channel.h"
 #include "../../../include/text_channel.h"
 
+/* mmo/mods/platrevamp/src/platrevamp_script.c — the local script VM's own state:
+ * the server's seat written into VarsFlags, and what the VM writes reported
+ * back. No header of its own; three rows are cheaper than a fourth file. */
+void platrevamp_script_state_reset(void);
+void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c);
+
 FS_EXTERN_OVERLAY(game_start);
 
 typedef char platrevamp_boot_charcode_width_check[sizeof(mmo_charcode) == sizeof(charcode_t) ? 1 : -1];
@@ -80,9 +86,14 @@ typedef char platrevamp_boot_charcode_width_check[sizeof(mmo_charcode) == sizeof
 /* The port's one supported accessor for the live field system (added by
  * pc/patches/src/field_system.c.patch); NULL when no map is loaded. */
 extern FieldSystem *pc_lab_field_system(void);
+extern int platrevamp_encounter_start(FieldSystem *fs, const platrevamp_client *c,
+                                   int foe_species, int foe_level);
+extern void platrevamp_encounter_poll(FieldSystem *fs, platrevamp_client *c);
+extern int platrevamp_encounter_scene_up(void);
 
 /* platrevamp_label.c: a peer's name projected onto the world and painted over it. */
 extern void platrevamp_label_set(int slot, const char *latin1);
+extern const char *platrevamp_label_latin1(int slot);
 extern void platrevamp_label_clear(int slot);
 extern void platrevamp_label_clear_all(void);
 extern void platrevamp_label_draw_for(int slot, const MapObject *obj);
@@ -102,10 +113,14 @@ extern void platrevamp_dialog_attach(platrevamp_client *c);
 extern void platrevamp_dialog_mark_pending(void);
 extern int platrevamp_dialog_try_open(FieldSystem *fs);
 
-/* platrevamp_move.c: play a server movement sequence on a map object. */
+/* platrevamp_move.c: play server movement sequences on map objects. */
+typedef MapObject *(*platrevamp_move_resolve)(FieldSystem *fs, s64 entity_id,
+                                           int is_self, int slot);
 extern void platrevamp_script_move_attach(platrevamp_client *c);
 extern void platrevamp_script_move_mark_pending(void);
-extern int platrevamp_script_move_try_play(FieldSystem *fs, MapObject *obj);
+extern void platrevamp_script_move_pump(FieldSystem *fs,
+                                     platrevamp_move_resolve resolve);
+extern int platrevamp_script_move_holds(s64 entity_id);
 
 /* platrevamp_chat.c: the chat log on the Poketch (walking) and the upper
  * compose strip (host framebuffer). */
@@ -153,6 +168,8 @@ extern void platrevamp_mail_pump(FieldSystem *fs);
 extern void platrevamp_union_attach(platrevamp_client *c);
 extern void platrevamp_union_mark_pending(void);
 extern int platrevamp_union_try_open(FieldSystem *fs);
+extern void platrevamp_player_attach(platrevamp_client *c);
+extern int platrevamp_player_try_open(FieldSystem *fs, const char *name);
 extern void platrevamp_widget_attach(platrevamp_client *c);
 extern void platrevamp_widget_mark_pending(void);
 extern int platrevamp_widget_try_open(FieldSystem *fs);
@@ -269,6 +286,7 @@ static mmo_chatwin g_chat;
 /* Set for as long as the engine keyboard is up for a chat line, so START does
  * not toggle underneath it and nothing of ours paints over it. */
 static int         g_chat_entry;
+static char        g_whisper_name[PLATREVAMP_ENTITY_NAME_MAX];
 
 /* The window's typing page, attached when it exists. The window creates it;
  * we never do — a headless boot has no typist and must not leave a page
@@ -293,9 +311,12 @@ static const char *g_fake_name;
 
 /* A server-started battle the window cannot present yet. The overworld stays
  * up; this hold is the visible state and the run intent is how it ends.
- * g_battle_ran is so B / the safety send fire once per fight. */
+ * g_battle_ran is so B / the safety send fire once per fight. Wild fights
+ * auto-run after a hold so grass cannot freeze a player; a trainer or player
+ * fight waits for A/X/Y/L (moves) or B (run / forfeit). */
 static int g_battle_ran;
 static int g_battle_hold_frames;
+static int g_battle_wild;
 
 /* PLATREVAMP_TESTBATTLE: after join, ask the server for a wild fight so a
  * headless boot can watch the hold. Sends twice — the second is the
@@ -491,8 +512,12 @@ static void platrevamp_render(uint64_t frame)
 
             if (battle == PLATREVAMP_BATTLE_ENTERING)
                 draw_line(surf, 4, 22, "BATTLE...", 0x00FFD040u);
-            else if (battle == PLATREVAMP_BATTLE_ACTIVE)
-                draw_line(surf, 4, 22, "IN BATTLE - B TO RUN", 0x00FF8040u);
+            else if (battle == PLATREVAMP_BATTLE_ACTIVE
+                     && !platrevamp_encounter_scene_up())
+                draw_line(surf, 4, 22,
+                          g_battle_wild ? "IN BATTLE - B TO RUN"
+                                        : "FIGHT A/X/Y/L  B FORFEIT",
+                          0x00FF8040u);
         }
     }
 }
@@ -525,6 +550,7 @@ __attribute__((constructor)) static void platrevamp_announce(void)
     platrevamp_script_move_attach(g_client);
     platrevamp_mail_attach(g_client);
     platrevamp_union_attach(g_client);
+    platrevamp_player_attach(g_client);
     platrevamp_widget_attach(g_client);
 }
 
@@ -841,22 +867,47 @@ static int session_in_dialog(void)
     return platrevamp_client_in_dialog(g_client);
 }
 
-/* Local warps, field-task scripts and on-frame cutscenes are the
- * server's — on a session. With no server the save lab and the
- * fused checks still run the engine (the name check draws the TV
- * script; lab-settle mashes A through it). PLATREVAMP_LOCAL_WARPS /
- * PLATREVAMP_LOCAL_SCRIPTS override either way. */
+/* Local warps, field-task scripts and on-frame cutscenes are the engine's,
+ * session or no session. They were the server's until 2026-08-20, and the
+ * reversal is the whole point of the local-script switch: a cutscene is 1,124
+ * files of bytecode this binary already carries and a VM that already runs it,
+ * against a hand-ported corpus that had to grow a primitive for every command
+ * and re-learn every engine rule about movement types, spawn rows and task
+ * state one bug at a time. The scene plays here; what it wrote is reported
+ * (platrevamp_script.c) and the server keeps the record.
+ *
+ * PLATREVAMP_LOCAL_WARPS / PLATREVAMP_LOCAL_SCRIPTS still override either way, so
+ * the old arrangement is one variable away for a comparison.
+ *
+ * What is still not local, and must not be turned on with these: a trainer
+ * that starts a battle. The party is the server's and a local fight would
+ * open the engine's battle over a party this save does not hold, so the
+ * sight check keeps its own predicate below. */
 int platrevamp_local_warps_enabled(void)
 {
     const char *s = getenv("PLATREVAMP_LOCAL_WARPS");
     if (s != NULL && s[0] != '\0')
         return s[0] != '0';
-    return !session_configured();
+    return 1;
 }
 
 int platrevamp_local_field_scripts_enabled(void)
 {
     const char *s = getenv("PLATREVAMP_LOCAL_SCRIPTS");
+    if (s != NULL && s[0] != '\0')
+        return s[0] != '0';
+    return 1;
+}
+
+/* Whether a trainer who sees the player may start a fight without the server.
+ * Off on a session: the party, the money and the reward are the server's, and
+ * the engine's own battle would be fought with a party this save does not
+ * hold. A scripted `StartTrainerBattle` is the same problem and is not yet
+ * routed either — the scenes that reach one are the next piece of the switch,
+ * not something this predicate can cover, because the VM calls it directly. */
+int platrevamp_local_trainer_battles_enabled(void)
+{
+    const char *s = getenv("PLATREVAMP_LOCAL_TRAINERS");
     if (s != NULL && s[0] != '\0')
         return s[0] != '0';
     return !session_configured();
@@ -884,14 +935,34 @@ int platrevamp_allow_local_script(unsigned scriptID)
 
 /* A-press on a sign or npc. Coord events also refuse a local script;
  * those must not send this. */
+static int platrevamp_remote_at(FieldSystem *fs, int x, int z, char *name, int cap);
+
 void platrevamp_on_field_interact(void)
 {
+    FieldSystem *fs;
+    int px, pz, dir;
+    char name[PLATREVAMP_ENTITY_NAME_MAX];
+
     if (g_client == NULL || !g_started)
         return;
     if (platrevamp_client_in_dialog(g_client))
         return;
     if (platrevamp_local_field_scripts_enabled())
         return;
+    fs = pc_lab_field_system();
+    if (fs != NULL && fs->playerAvatar != NULL
+        && FieldSystem_IsRunningFieldMap(fs)
+        && fs->task == NULL && !FieldSystem_HasChildProcess(fs)) {
+        px = PlayerAvatar_GetXPos(fs->playerAvatar);
+        pz = PlayerAvatar_GetZPos(fs->playerAvatar);
+        dir = PlayerAvatar_GetFacingDir(fs->playerAvatar);
+        if (platrevamp_remote_at(fs,
+                              px + MapObject_GetDxFromDir(dir),
+                              pz + MapObject_GetDzFromDir(dir),
+                              name, (int)sizeof name)
+            && platrevamp_player_try_open(fs, name))
+            return;
+    }
     platrevamp_client_interact_tile(g_client);
 }
 
@@ -1290,6 +1361,11 @@ static void maybe_start_from_env(void)
     cfg.user = env_or("PLATREVAMP_USER", "test", user, sizeof(user));
     cfg.pass = env_or("PLATREVAMP_PASS", "test", pass, sizeof(pass));
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    /* This binary carries the engine's script VM, so say so: the server will
+     * not start the same cutscene from its own corpus. A build told to leave
+     * scripts to the server (PLATREVAMP_LOCAL_SCRIPTS=0) declares the opposite,
+     * and the two halves cannot disagree because this is the one predicate. */
+    cfg.local_scripts = platrevamp_local_field_scripts_enabled();
     {
         const char *ch = getenv("PLATREVAMP_CHARACTER");
 
@@ -1316,6 +1392,7 @@ static void maybe_start_from_env(void)
     }
     /* The connect is under way (or already FAILED); either is a state worth
      * showing, so the HUD is live from here on. */
+    platrevamp_script_state_reset();
     g_started = 1;
     g_status_flags |= PLATREVAMP_STATUS_F_SESSION;
     status_page_open();
@@ -1505,16 +1582,29 @@ static void drive_osk(void)
             if (!mmo_creator_set_name(&g_creator, line))
                 printf("platrevamp: character create: that name was not accepted\n");
         } else if (mmo_chatwin_composing(&g_chat) && line[0] != '\0') {
-            if (g_client != NULL && platrevamp_client_send_chat(g_client, line) != 0)
+            int rc;
+
+            if (g_client == NULL)
+                rc = -1;
+            else if (g_whisper_name[0] != '\0')
+                rc = platrevamp_client_send_whisper(g_client, g_whisper_name, line);
+            else
+                rc = platrevamp_client_send_chat(g_client, line);
+            if (rc != 0)
                 printf("platrevamp: chat send failed\n");
+            else if (g_whisper_name[0] != '\0')
+                printf("platrevamp: whisper sent to %s \"%s\"\n",
+                       g_whisper_name, line);
             else
                 printf("platrevamp: chat sent \"%s\"\n", line);
+            g_whisper_name[0] = '\0';
         }
         osk_reset(&g_osk);
         if (mmo_chatwin_composing(&g_chat))
             mmo_entry_open(&g_osk, MMO_ENTRY_CHAT);
     } else if (osk_cancelled(&g_osk)) {
         printf("platrevamp: keyboard cancelled\n");
+        g_whisper_name[0] = '\0';
         if (mmo_creator_needs_entry(&g_creator))
             mmo_creator_back(&g_creator);
         else if (mmo_chatwin_composing(&g_chat))
@@ -1647,6 +1737,17 @@ static void chat_sync_entry(void)
     }
 }
 
+void platrevamp_player_compose_whisper(const char *name)
+{
+    if (name == NULL || name[0] == '\0')
+        return;
+    snprintf(g_whisper_name, sizeof g_whisper_name, "%s", name);
+    mmo_chatwin_show(&g_chat);
+    if (!mmo_chatwin_composing(&g_chat))
+        mmo_chatwin_toggle_compose(&g_chat);
+    printf("platrevamp: whisper compose %s\n", g_whisper_name);
+}
+
 /* START opens and closes compose. Measured: the field's own input
  * table does not read START (menu is X, registered item is Y), so
  * this is a free button. */
@@ -1702,27 +1803,97 @@ static void creator_take_list(void)
         g_leave_lobby = 1;
 }
 
-/* Hold a server-started battle until the run intent leaves it. B sends
- * immediately; a short frame budget sends if nobody does, so a grass
- * tile cannot freeze a player who does not know the button. */
+static const platrevamp_party_mon *battle_active_party_mon(void)
+{
+    const platrevamp_party *p;
+    const platrevamp_battle_field *f;
+    int i, j;
+
+    p = platrevamp_client_party(g_client);
+    if (p == NULL || !p->valid || p->count <= 0)
+        return NULL;
+    f = platrevamp_client_battle_field(g_client);
+    if (f != NULL && f->valid) {
+        for (i = 0; i < f->n_mons; i++) {
+            if (f->mon[i].faint == 1)
+                continue;
+            for (j = 0; j < p->count; j++) {
+                if ((u32)p->mon[j].id == f->mon[i].entity_id)
+                    return &p->mon[j];
+            }
+        }
+    }
+    return &p->mon[0];
+}
+
+static int send_battle_move_slot(int slot)
+{
+    const platrevamp_party_mon *mon;
+    mmo_battle_select sel;
+
+    mon = battle_active_party_mon();
+    if (mon == NULL || slot < 0 || slot > 3 || mon->move_id[slot] == 0)
+        return -1;
+    memset(&sel, 0, sizeof sel);
+    sel.action = MMO_BATTLE_ACTION_MOVE;
+    sel.move_or_item = (s16)mon->move_id[slot];
+    if (platrevamp_client_battle_select(g_client, &sel) != 0)
+        return -1;
+    printf("platrevamp: battle move slot %d id %u\n", slot, mon->move_id[slot]);
+    return 0;
+}
+
+/* Hold a server-started battle until the run intent leaves it. A wild fight
+ * auto-runs after a short hold so grass cannot freeze a player. A trainer or
+ * player fight waits: A/X/Y/L send the active monster's four moves, B runs
+ * or forfeits. */
 static void drive_battle_hold(void)
 {
+    u32 hit;
+    int slot;
+
     if (!session_in_battle())
+        return;
+    if (platrevamp_encounter_scene_up())
         return;
     if (platrevamp_client_battle_state(g_client) != PLATREVAMP_BATTLE_ACTIVE)
         return;
     if (g_battle_ran)
         return;
 
-    g_battle_hold_frames++;
-    if ((gSystem.pressedKeys & PAD_BUTTON_B) == 0
-        && g_battle_hold_frames < BATTLE_HOLD_RUN_FRAMES)
+    if (g_battle_wild) {
+        g_battle_hold_frames++;
+        if ((gSystem.pressedKeys & PAD_BUTTON_B) == 0
+            && g_battle_hold_frames < BATTLE_HOLD_RUN_FRAMES)
+            return;
+        if (platrevamp_client_battle_run(g_client) != 0)
+            return;
+        g_battle_ran = 1;
+        printf("platrevamp: asked to run from the battle\n");
         return;
+    }
 
-    if (platrevamp_client_battle_run(g_client) != 0)
+    hit = gSystem.pressedKeys;
+    if (hit & PAD_BUTTON_B) {
+        if (platrevamp_client_battle_run(g_client) != 0)
+            return;
+        g_battle_ran = 1;
+        printf("platrevamp: asked to forfeit the battle\n");
+        return;
+    }
+    if (hit & PAD_BUTTON_A)
+        slot = 0;
+    else if (hit & PAD_BUTTON_X)
+        slot = 1;
+    else if (hit & PAD_BUTTON_Y)
+        slot = 2;
+    else if (hit & PAD_BUTTON_L)
+        slot = 3;
+    else
+        return;
+    if (send_battle_move_slot(slot) != 0)
         return;
     g_battle_ran = 1;
-    printf("platrevamp: asked to run from the battle\n");
 }
 
 static int g_ask_shop;
@@ -1893,7 +2064,14 @@ static struct {
     int localid;
     int created;
     int live;
+    /* The tile the 0x12 row named when a scripted walk took this npc over.
+     * While the row still says that, the object's own tile is the live one
+     * and must not be corrected back -- see npc_tile_held(). */
+    int anchored;
+    int anchor_x, anchor_y;
 } g_npc_seat[PLATREVAMP_NPC_SEAT_MAX];
+
+static int npc_seats_any(void);
 
 static void npc_seats_clear(void)
 {
@@ -1988,26 +2166,70 @@ static int avatar_live(FieldSystem *fs, int slot)
     return 1;
 }
 
+static int platrevamp_remote_at(FieldSystem *fs, int x, int z, char *name, int cap)
+{
+    platrevamp_event evs[PLATREVAMP_ENTITY_NETID_CEIL];
+    int n, i;
+    const char *label;
+
+    if (name == NULL || cap <= 0)
+        return 0;
+    name[0] = '\0';
+    if (g_client != NULL) {
+        n = platrevamp_client_live_entities(g_client, evs, PLATREVAMP_ENTITY_NETID_CEIL);
+        for (i = 0; i < n; i++) {
+            if (evs[i].entity.x == x && evs[i].entity.z == z
+                && evs[i].entity.name[0] != '\0') {
+                snprintf(name, (size_t)cap, "%s", evs[i].entity.name);
+                return 1;
+            }
+        }
+    }
+    if (fs == NULL || fs->playerAvatar == NULL)
+        return 0;
+    for (i = 0; i < PLATREVAMP_ENTITY_NETID_CEIL; i++) {
+        if (!avatar_live(fs, i))
+            continue;
+        if (PlayerAvatar_GetXPos(g_avatars[i]) != x
+            || PlayerAvatar_GetZPos(g_avatars[i]) != z)
+            continue;
+        label = platrevamp_label_latin1(i);
+        snprintf(name, (size_t)cap, "%s",
+                 (label != NULL && label[0] != '\0') ? label : "?");
+        return 1;
+    }
+    return 0;
+}
+
 static MapObject *npc_seated_object(FieldSystem *fs, s64 id);
+
+/* Which map object a movement job's entity names: the local avatar, a seated
+ * peer, or a cutscene npc the 0x12 store put on the map. */
+static MapObject *script_move_object(FieldSystem *fs, s64 entity_id,
+                                     int is_self, int slot)
+{
+    if (is_self && fs->playerAvatar != NULL)
+        return PlayerAvatar_GetMapObject(fs->playerAvatar);
+    if (slot >= 0 && slot < PLATREVAMP_ENTITY_NETID_CEIL && avatar_live(fs, slot))
+        return PlayerAvatar_GetMapObject(g_avatars[slot]);
+    return npc_seated_object(fs, entity_id);
+}
 
 static void play_script_move(FieldSystem *fs)
 {
-    const platrevamp_script_move *seq;
-    MapObject *obj = NULL;
-
     if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs) || g_client == NULL)
         return;
-    seq = platrevamp_client_script_move(g_client);
-    if (seq == NULL || !seq->valid)
+    /* Nothing animates under a message box, and the objects are not even
+     * findable there, so a job left running would spend its whole allowance of
+     * looks waiting for the player to press A and be given up on -- which is
+     * what killed every sequence in the bedroom one line after it started. A
+     * line of dialog is a field task rather than a child process, so both are
+     * asked about. The server
+     * only sends a sequence between lines anyway -- waitmovement finishes
+     * before the next say does. */
+    if (FieldSystem_HasChildProcess(fs) || fs->task != NULL)
         return;
-    if (seq->is_self && fs->playerAvatar != NULL)
-        obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
-    else if (seq->slot >= 0 && seq->slot < PLATREVAMP_ENTITY_NETID_CEIL
-             && avatar_live(fs, seq->slot))
-        obj = PlayerAvatar_GetMapObject(g_avatars[seq->slot]);
-    else
-        obj = npc_seated_object(fs, seq->entity_id);
-    platrevamp_script_move_try_play(fs, obj);
+    platrevamp_script_move_pump(fs, script_move_object);
 }
 
 /* The engine's own "the field is safe to touch this frame" test, copied from
@@ -2035,6 +2257,24 @@ static int field_settled(FieldSystem *fs)
 static int field_ready_for_peers(FieldSystem *fs)
 {
     return field_settled(fs) && g_seated;
+}
+
+/* The client changed map on its own. Tell the server where it stands now.
+ * `header` is the engine's map header id; the server splits it back into the
+ * bank/map pair the wire carries (SETTLED §56). Nothing is awaited: the map is
+ * already built and the player is already on it. */
+static void report_local_warp(FieldSystem *fs, int header)
+{
+    int x, z, dir;
+
+    if (g_client == NULL || !g_seated || fs == NULL || fs->playerAvatar == NULL)
+        return;
+    x = PlayerAvatar_GetXPos(fs->playerAvatar);
+    z = PlayerAvatar_GetZPos(fs->playerAvatar);
+    dir = PlayerAvatar_GetFacingDir(fs->playerAvatar);
+    printf("platrevamp: local warp landed on header %d at (%d,%d) dir %d\n",
+           header, x, z, dir);
+    platrevamp_client_send_script_warp(g_client, header, x, z, dir);
 }
 
 /* Fold a server (region, bank, map, tile) into g_seat. 0 if the map
@@ -2211,6 +2451,16 @@ static MapObject *npc_seated_object(FieldSystem *fs, s64 id)
     return npc_object_by_localid(fs, g_npc_seat[i].localid);
 }
 
+static int npc_seats_any(void)
+{
+    int i;
+
+    for (i = 0; i < PLATREVAMP_NPC_SEAT_MAX; i++)
+        if (g_npc_seat[i].live)
+            return 1;
+    return 0;
+}
+
 static void npc_seat_drop(FieldSystem *fs, int i)
 {
     MapObject *obj;
@@ -2227,6 +2477,72 @@ static void npc_seat_drop(FieldSystem *fs, int i)
     memset(&g_npc_seat[i], 0, sizeof g_npc_seat[i]);
 }
 
+/* The decomp's LockAll / ReleaseAll, driven by the server's script lock.
+ *
+ * A map object's MOVEMENT TYPE is a standing instruction the engine reasserts
+ * every frame -- the rival's is MOVEMENT_TYPE_LOOK_WEST -- so the moment a
+ * scripted FaceNorth finishes, the type turns him straight back west and he
+ * never looks at the PC he is talking about. Retail does not fight that; it
+ * suspends it, with a LockAll at the top of the scene and a ReleaseAll at the
+ * end, which is these two calls. An applymovement still plays on a paused
+ * object, which is the whole point of the pair.
+ *
+ * The lock the server already sends for the scene is the same bracket, so it
+ * is what this follows. */
+static int g_objs_paused;
+
+static void apply_script_lock(FieldSystem *fs)
+{
+    int want;
+
+    if (fs == NULL || fs->mapObjMan == NULL || g_client == NULL)
+        return;
+    if (!FieldSystem_IsRunningFieldMap(fs)) {
+        /* A new map's objects come up unpaused, so the belief has to go with
+         * the old ones or the next scene would never pause at all. */
+        g_objs_paused = 0;
+        return;
+    }
+    want = platrevamp_client_in_dialog(g_client) ? 1 : 0;
+    if (want == g_objs_paused)
+        return;
+    g_objs_paused = want;
+    if (want)
+        MapObjectMan_PauseAllMovement(fs->mapObjMan);
+    else
+        MapObjectMan_UnpauseAllMovement(fs->mapObjMan);
+    printf("platrevamp: map objects %s for the scene\n",
+           want ? "locked" : "released");
+    fflush(stdout);
+}
+
+/* Whether a scripted walk owns this npc's tile this frame, so the 0x12 row
+ * must not be written onto its map object.
+ *
+ * A row is where the server last SAID an npc stands, so an object that has
+ * drifted off it is normally a reposition (0x13) still to apply. A cutscene
+ * walk is the exception: the walk is what moved the object and the row still
+ * names the spawn tile, so correcting there teleports the npc back AND clears
+ * END_MOVEMENT -- every frame, which restarts the tile step it was in the
+ * middle of, so the step never completes, LocalMapObj_CheckAnimationFinished
+ * never comes back TRUE and the sequence sits on its first action for the
+ * whole scene. That is the rival shaking on the stairs instead of walking in.
+ *
+ * The tile the row held when the walk began is anchored instead. Corrections
+ * stay off while the row still says that, and come back the moment the server
+ * names a different tile, which is what a real 0x13 does. */
+static int npc_tile_held(int si, const platrevamp_npc *n)
+{
+    if (platrevamp_script_move_holds(n->entity_id))
+        return 1;
+    if (si < 0 || !g_npc_seat[si].anchored)
+        return 0;
+    if (n->x == g_npc_seat[si].anchor_x && n->y == g_npc_seat[si].anchor_y)
+        return 1;
+    g_npc_seat[si].anchored = 0;
+    return 0;
+}
+
 /* Seat every npc the 0x12 store holds. A row that matches a map object
  * already on that tile is a bind; one that does not is AddMapObject.
  * FOLLOW_PLAYER switches the movement type so the engine walks them. */
@@ -2240,7 +2556,24 @@ static void apply_npcs(FieldSystem *fs)
     if (fs == NULL || fs->mapObjMan == NULL || g_client == NULL)
         return;
     if (!field_ready_for_peers(fs)) {
-        npc_seats_clear();
+        /* A SEAT BELONGS TO THE MAP, NOT TO THE FRAME. A dialog box and a menu
+         * are child processes, so the field is "not settled" for as long as
+         * one is open -- and forgetting the seats there lost which map object
+         * each npc was. The next settle then looked for the npc on the tile
+         * its 0x12 row still names, found a walker who had left it, and added
+         * a SECOND copy: the rival talking to you in the middle of the room
+         * while another one of him stands on the stairs he came in by.
+         *
+         * `fs->task` is NOT that: a field task is what a line of dialog runs
+         * as, so clearing on it forgot the seats on every box in the scene.
+         * Only a field that is no longer running the map the server seated us
+         * on has really lost those objects. */
+        if (!FieldSystem_IsRunningFieldMap(fs) || !g_seated) {
+            if (npc_seats_any())
+                printf("platrevamp: npc seats cleared (map %d, seated %d)\n",
+                       FieldSystem_IsRunningFieldMap(fs) ? 1 : 0, g_seated);
+            npc_seats_clear();
+        }
         return;
     }
     store = platrevamp_client_npcs(g_client);
@@ -2267,11 +2600,30 @@ static void apply_npcs(FieldSystem *fs)
         if (!n->live)
             continue;
         si = npc_seat_index(n->entity_id);
+        if (si >= 0 && !g_npc_seat[si].anchored
+            && platrevamp_script_move_holds(n->entity_id)) {
+            g_npc_seat[si].anchored = 1;
+            g_npc_seat[si].anchor_x = n->x;
+            g_npc_seat[si].anchor_y = n->y;
+            printf("platrevamp: npc %lld walking, its tile is its own"
+                   " (row says (%d,%d))\n",
+                   (long long)n->entity_id, n->x, n->y);
+            fflush(stdout);
+        }
         obj = (si >= 0) ? npc_object_by_localid(fs, g_npc_seat[si].localid)
                         : NULL;
         if (obj == NULL)
             obj = npc_find_existing(fs, n->graphics_id, n->x, n->y);
         if (obj == NULL) {
+            /* A LIVE SEAT ALREADY SAYS THIS NPC HAS AN OBJECT. The field hides
+             * its map objects while a message box is up and takes a frame to
+             * put them back, so a lookup that comes back empty is routine and
+             * is not a reason to mint a second copy -- that is the rival who
+             * talks to you in the middle of the room while another one of him
+             * stands on the stairs. Wait for the object to come back instead;
+             * npc_seat_drop is the only thing that ends a seat. */
+            if (si >= 0 && g_npc_seat[si].live)
+                continue;
             if (map_objects_free(fs) <= PLATREVAMP_MAP_OBJECT_RESERVE)
                 continue;
             obj = MapObjectMan_AddMapObject(fs->mapObjMan, n->x, n->y,
@@ -2282,16 +2634,25 @@ static void apply_npcs(FieldSystem *fs)
             localid = PLATREVAMP_NPC_LOCALID_BASE + used;
             MapObject_SetLocalID(obj, (u32)localid);
             created = 1;
-            printf("platrevamp: npc spawn id %lld gfx %d at (%d,%d) follow=%d\n",
+            printf("platrevamp: npc spawn id %lld gfx %d at (%d,%d) dir %d"
+                   " movetype %d follow=%d\n",
                    (long long)n->entity_id, n->graphics_id, n->x, n->y,
+                   n->facing, n->movement,
                    n->movement == MMO_MOVEMENT_FOLLOW_PLAYER);
             fflush(stdout);
         } else {
             localid = (int)MapObject_GetLocalID(obj);
-            if (MapObject_GetX(obj) != n->x || MapObject_GetZ(obj) != n->y)
+            if ((MapObject_GetX(obj) != n->x || MapObject_GetZ(obj) != n->y)
+                && !npc_tile_held(si, n)) {
+                printf("platrevamp: npc %lld corrected (%d,%d) -> (%d,%d)\n",
+                       (long long)n->entity_id, MapObject_GetX(obj),
+                       MapObject_GetZ(obj), n->x, n->y);
+                fflush(stdout);
                 MapObject_SetPosDirFromCoords(obj, n->x, 0, n->y, n->facing);
+            }
         }
-        if ((int)MapObject_GetMovementType(obj) != n->movement) {
+        if ((int)MapObject_GetMovementType(obj) != n->movement
+            && !npc_tile_held(si, n)) {
             MapObject_SwitchMovementType(obj, (u32)n->movement);
             if (n->movement == MMO_MOVEMENT_FOLLOW_PLAYER)
                 MapObject_SetFlagIsPersistent(obj, TRUE);
@@ -2422,6 +2783,7 @@ static void try_apply_seat(FieldSystem *fs)
     apply_local_strength(fs);
     apply_local_partner(fs);
     apply_npcs(fs);
+    apply_script_lock(fs);
     printf("platrevamp: standing on header %d at (%d,%d) dir %d\n",
            (int)fs->location->mapHeaderID,
            PlayerAvatar_GetXPos(fs->playerAvatar),
@@ -3102,6 +3464,13 @@ void platrevamp_mod_frame(void)
              * door arrived to an empty map and stayed alone on it. */
             && !(g_have_seat && mid == (int)g_seat.mapHeaderID)) {
             platrevamp_client_reset_entities(g_client);
+            /* ...and this is also where a warp the *client* took shows up. A
+             * local script's `warp`, and a door with local warps on, both
+             * change the header without the server having asked for it, so
+             * say where we landed: the server moves its own record and
+             * re-seats presence rather than sending a map back. A change it
+             * did ask for is the seated arrival above and is not reported. */
+            report_local_warp(fs, mid);
         }
         g_field_epoch.fs = fs;
         g_field_epoch.mapId = mid;
@@ -3109,6 +3478,7 @@ void platrevamp_mod_frame(void)
     }
 
     platrevamp_client_pump(g_client);
+    platrevamp_script_state_tick(fs, g_client);
 
     int settled = field_settled(fs);
     int peers_ok = field_ready_for_peers(fs);
@@ -3162,6 +3532,13 @@ void platrevamp_mod_frame(void)
             printf("platrevamp: chat window on the poketch\n");
             break;
         }
+        case PLATREVAMP_EV_SCRIPT_STATE:
+            /* A re-seat while already in the world. The tick applies it
+             * off the store's own generation counter, so nothing has to
+             * be done here; say so, because a seat landing mid-session
+             * overwrites whatever the VM had written since the last one. */
+            printf("platrevamp: the server re-seated the local script state\n");
+            break;
         case PLATREVAMP_EV_CHARACTERS:
             creator_take_list();
             break;
@@ -3223,17 +3600,28 @@ void platrevamp_mod_frame(void)
             seat_from_server(ev.warp.region, ev.warp.bank, ev.warp.map,
                              ev.warp.x, ev.warp.z, ev.warp.dir);
             break;
-        case PLATREVAMP_EV_ENCOUNTER:
-            /* The server opened a fight. Phase 7 presents it; until then
-             * the window holds so the session is not eaten, and the run
-             * intent is how it leaves. */
-            printf("platrevamp: the server started a %s battle (background %d)\n",
+        case PLATREVAMP_EV_ENCOUNTER: {
+            int foe = ev.encounter.foe_species;
+            int lv = ev.encounter.foe_level;
+
+            printf("platrevamp: the server started a %s battle (background %d"
+                   " foe %d lv %d)\n",
                    ev.encounter.wild ? "wild" : "trainer",
-                   ev.encounter.background);
+                   ev.encounter.background, foe, lv);
             g_battle_ran = 0;
             g_battle_hold_frames = 0;
+            g_battle_wild = ev.encounter.wild;
+            if (foe <= 0) {
+                foe = 19;
+                lv = 3;
+            }
+            if (platrevamp_encounter_start(fs, g_client, foe, lv) == 0)
+                g_battle_ran = 1;
             break;
+        }
         case PLATREVAMP_EV_BATTLE_EVENT:
+            if (ev.battle.opcode == MMO_GAME_OP_BATTLE_QUEUED_EVENT)
+                g_battle_ran = 0;
             if (ev.battle.opcode == MMO_GAME_OP_BATTLE_MOVE_EVENT) {
                 const platrevamp_battle_anims *an =
                     platrevamp_client_battle_anims(g_client);
@@ -3258,6 +3646,7 @@ void platrevamp_mod_frame(void)
             printf("platrevamp: back in the overworld, battle acknowledged\n");
             g_battle_ran = 0;
             g_battle_hold_frames = 0;
+            g_battle_wild = 0;
             if (g_testbattle && g_testbattle_round < TESTBATTLE_ROUNDS)
                 g_testbattle_delay = TESTBATTLE_ASK_DELAY;
             break;
@@ -3342,6 +3731,7 @@ void platrevamp_mod_frame(void)
         }
     }
 
+    platrevamp_encounter_poll(fs, g_client);
     drive_battle_hold();
     drive_testbattle();
     drive_shop_cmd();

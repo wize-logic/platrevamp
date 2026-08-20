@@ -26,9 +26,10 @@ applies each patch exactly — reword that line upstream and the patch stops
 applying, loudly. The headers those numbers are defined in are among the paths
 `ENGINE_SURFACE` hashes, so `make pincheck` names one that moves. The numbers
 this build itself chose — pool capacities, heap deltas, the cull's reserve, the
-charmap's row count — are read back out of the mod sources by
-`tests/limits_test.sh` in `make test`, which fails when this page and the code
-disagree about one of them. Everything else here is an observation of a
+charmap's row count — were read back out of the mod sources by
+`tests/limits_test.sh` until 2026-08-20, when the doc-consistency suite was
+removed. They are still in those sources and still greppable; nothing fails now
+when this page and the code disagree. Everything else here is an observation of a
 read-only tree at the commit `ENGINE_COMMIT` pins (`78e2942a58`): dated,
 re-checkable by grep, and not automatically true tomorrow.
 

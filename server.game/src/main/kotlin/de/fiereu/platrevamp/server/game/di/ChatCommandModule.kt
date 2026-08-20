@@ -4,11 +4,12 @@ import dagger.Binds
 import dagger.Module
 import dagger.multibindings.IntoSet
 import de.fiereu.platrevamp.server.game.services.command.CatchCommand
+import de.fiereu.platrevamp.server.game.services.command.ChallengeCommand
 import de.fiereu.platrevamp.server.game.services.command.ChatCommand
 import de.fiereu.platrevamp.server.game.services.command.CompeteCommand
-import de.fiereu.platrevamp.server.game.services.command.GmCommand
 import de.fiereu.platrevamp.server.game.services.command.DialogCommand
 import de.fiereu.platrevamp.server.game.services.command.GiftCommand
+import de.fiereu.platrevamp.server.game.services.command.GmCommand
 import de.fiereu.platrevamp.server.game.services.command.HelpCommand
 import de.fiereu.platrevamp.server.game.services.command.ListCommand
 import de.fiereu.platrevamp.server.game.services.command.MenuCommand
@@ -33,6 +34,8 @@ interface ChatCommandModule {
   @Binds @IntoSet fun posCommand(command: PosCommand): ChatCommand
 
   @Binds @IntoSet fun testBattleCommand(command: TestBattleCommand): ChatCommand
+
+  @Binds @IntoSet fun challengeCommand(command: ChallengeCommand): ChatCommand
 
   @Binds @IntoSet fun catchCommand(command: CatchCommand): ChatCommand
 

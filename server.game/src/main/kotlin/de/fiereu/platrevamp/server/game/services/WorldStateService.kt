@@ -42,6 +42,11 @@ class WorldStateService @Inject constructor() {
     ctx.send(WorldFlagTableResetPacket(WORLD_FLAG_GROUPS))
     ctx.send(localPlayerState(stored, fullVars))
     StoryClientState.flags(stored.info.positionRegionId, stored.storyFlags).forEach { ctx.send(it) }
+    // The client's own script VM reads and writes the engine's VarsFlags block, so seat it here,
+    // ahead of the map: the scene the engine builds on arrival is the one this progress earned.
+    ctx.send(
+        StoryClientState.scriptState(
+            stored.info.positionRegionId, stored.storyFlags, stored.storyVars))
 
     val containers =
         mapOf(

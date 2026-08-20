@@ -57,16 +57,19 @@ class DialogService @Inject constructor() {
                   textId = HOENN_STARTER_PICK_TEXT,
                   actionType = STARTER_PICK,
                   entityId = NO_ENTITY,
-                  contextValue = STARTER_CONTEXT,
-                  detail =
-                      byteArrayOf(
-                          3,
-                          (TREECKO and 0xFF).toByte(),
-                          (TREECKO shr 8).toByte(),
-                          (TORCHIC and 0xFF).toByte(),
-                          (TORCHIC shr 8).toByte(),
-                          (MUDKIP and 0xFF).toByte(),
-                          (MUDKIP shr 8).toByte(),
+                  presentation =
+                      DialogPresentation(
+                          contextValue = STARTER_CONTEXT,
+                          detail =
+                              byteArrayOf(
+                                  3,
+                                  (TREECKO and 0xFF).toByte(),
+                                  (TREECKO shr 8).toByte(),
+                                  (TORCHIC and 0xFF).toByte(),
+                                  (TORCHIC shr 8).toByte(),
+                                  (MUDKIP and 0xFF).toByte(),
+                                  (MUDKIP shr 8).toByte(),
+                              ),
                       ),
               )
               .unk
@@ -79,7 +82,7 @@ class DialogService @Inject constructor() {
                   textId = HOENN_STARTER_CONFIRM_TEXT,
                   actionType = YES_NO,
                   entityId = NO_ENTITY,
-                  contextValue = STARTER_CONTEXT,
+                  presentation = DialogPresentation(contextValue = STARTER_CONTEXT),
               )
               .unk != 0
       if (accepted) return listOf(TREECKO, TORCHIC, MUDKIP)[choice - 1]
@@ -107,12 +110,15 @@ class DialogService @Inject constructor() {
                   textId = SINNOH_STARTER_PICK_TEXT,
                   actionType = STARTER_PICK,
                   entityId = NO_ENTITY,
-                  contextValue = STARTER_CONTEXT,
-                  detail =
-                      byteArrayOf(species.size.toByte()) +
-                          species.fold(ByteArray(0)) { acc, id ->
-                            acc + byteArrayOf((id and 0xFF).toByte(), (id shr 8).toByte())
-                          },
+                  presentation =
+                      DialogPresentation(
+                          contextValue = STARTER_CONTEXT,
+                          detail =
+                              byteArrayOf(species.size.toByte()) +
+                                  species.fold(ByteArray(0)) { acc, id ->
+                                    acc + byteArrayOf((id and 0xFF).toByte(), (id shr 8).toByte())
+                                  },
+                      ),
               )
               .unk
       if (choice !in 1..species.size) continue
@@ -124,7 +130,7 @@ class DialogService @Inject constructor() {
                   textId = confirmText[choice - 1],
                   actionType = YES_NO,
                   entityId = NO_ENTITY,
-                  contextValue = STARTER_CONTEXT,
+                  presentation = DialogPresentation(contextValue = STARTER_CONTEXT),
               )
               .unk != 0
       if (accepted) return species[choice - 1]
@@ -137,8 +143,17 @@ class DialogService @Inject constructor() {
       state: PlayerState,
       textId: Int,
       entityId: Long,
+      messageArgs: List<DialogMessageArg> = emptyList(),
   ): Boolean =
-      showChoiceAndWait(session, state, textId, YES_NO, entityId, contextValue = 0).unk != 0
+      showChoiceAndWait(
+              session,
+              state,
+              textId,
+              YES_NO,
+              entityId,
+              DialogPresentation(messageArgs = messageArgs),
+          )
+          .unk != 0
 
   /**
    * Show a ROM-backed text list and return the 0-based index the client picked. Cancel is
@@ -151,6 +166,7 @@ class DialogService @Inject constructor() {
       prompt: DialogLine,
       entries: List<DialogLine>,
       entityId: Long,
+      messageArgs: List<DialogMessageArg> = emptyList(),
   ): Int {
     return showChoiceAndWait(
             session,
@@ -158,8 +174,7 @@ class DialogService @Inject constructor() {
             prompt.textId,
             TEXT_LIST,
             entityId,
-            contextValue = 0,
-            detail = listMenuDetail(entries),
+            DialogPresentation(messageArgs = messageArgs, detail = listMenuDetail(entries)),
         )
         .unk
   }
@@ -276,8 +291,7 @@ class DialogService @Inject constructor() {
               textId = 0,
               actionType = STARTER_PICK,
               entityId = NO_ENTITY,
-              contextValue = 0,
-              detail = detail,
+              presentation = DialogPresentation(detail = detail),
           )
           .unk
 
@@ -337,8 +351,7 @@ class DialogService @Inject constructor() {
       textId: Int,
       actionType: Int,
       entityId: Long,
-      contextValue: Int,
-      detail: ByteArray = byteArrayOf(0),
+      presentation: DialogPresentation = DialogPresentation(),
   ): DialogActionResponsePacket {
     val response = CompletableDeferred<DialogActionResponsePacket>()
     session.attributes[PENDING_DIALOG_RESPONSE] = response
@@ -352,9 +365,9 @@ class DialogService @Inject constructor() {
             actionType = actionType.toByte(),
             textId = textId,
             entityId = entityId,
-            contextValue = contextValue,
-            messageArgs = emptyList(),
-            detail = detail,
+            contextValue = presentation.contextValue,
+            messageArgs = presentation.messageArgs,
+            detail = presentation.detail,
         ))
     return response.await()
   }

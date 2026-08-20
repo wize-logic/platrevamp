@@ -1,0 +1,64 @@
+package de.fiereu.platrevamp.server.game.services.command
+
+import de.fiereu.network.SessionContext
+import de.fiereu.platrevamp.server.game.services.BattleService
+import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.SessionRegistry
+import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class ChallengeCommand
+@Inject
+constructor(
+    private val battles: BattleService,
+    private val sessions: SessionRegistry,
+    private val store: CharacterStore,
+) : ChatCommand {
+  override val name = "challenge"
+  override val usage = "/challenge <name>"
+  override val description = "starts a battle against another player on this map"
+
+  override suspend fun run(ctx: CommandContext) {
+    val name = ctx.args.joinToString(" ").trim()
+    if (name.isEmpty()) {
+      ctx.reply("Usage: /challenge <name>")
+      return
+    }
+    if (name.equals(ctx.character.info.name, ignoreCase = true)) {
+      ctx.reply("You cannot challenge yourself.")
+      return
+    }
+    val resolved = resolveOnline(name)
+    if (resolved == null) {
+      ctx.reply("They are not in the world.")
+      return
+    }
+    val (foeId, foeSession) = resolved
+    val foeState = foeSession.attributes[PLAYER_STATE]
+    if (foeState == null) {
+      ctx.reply("They are not in the world.")
+      return
+    }
+    if (foeState.regionId != ctx.state.regionId ||
+        foeState.bankId != ctx.state.bankId ||
+        foeState.mapId != ctx.state.mapId) {
+      ctx.reply("They are too far away.")
+      return
+    }
+    val foeName = store.getCharacter(foeId)?.info?.name ?: name
+    ctx.reply("Challenging $foeName!")
+    battles.startPlayerBattle(ctx.session, foeSession)
+  }
+
+  private fun resolveOnline(name: String): Pair<Long, SessionContext>? {
+    for (id in sessions.onlineCharacterIds()) {
+      val stored = store.getCharacter(id) ?: continue
+      if (!stored.info.name.equals(name, ignoreCase = true)) continue
+      val session = sessions.getByCharacterId(id) ?: continue
+      return id to session
+    }
+    return null
+  }
+}

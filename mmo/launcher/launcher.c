@@ -461,6 +461,7 @@ static int play(const mmo_launch_plan *p, struct ui *u)
         return -1;
     }
     live_view = view;
+    launch_gui_hide_for_session();
 
     /*
      * Either half ending ends the session, and which one it was is the
@@ -748,6 +749,31 @@ static void usage(const char *argv0)
            argv0);
 }
 
+/*
+ * play.sh already forces X11 under WSLg: Wayland here is a window the
+ * keyboard and the audio device do not reach. The launcher is GLFW
+ * (raylib) and the game window is SDL, so both backends have to be
+ * told. SDL_VIDEODRIVER / GLFW_PLATFORM already set win, matching
+ * play.sh's "already in the environment" rule.
+ */
+static void prefer_x11_on_wsl(void)
+{
+    const char *disp = getenv("DISPLAY");
+    const char *wsl = getenv("WSL_DISTRO_NAME");
+    const char *sdl, *glfw;
+
+    if (disp == NULL || disp[0] == '\0')
+        return;
+    if ((wsl == NULL || wsl[0] == '\0') && access("/mnt/wslg", F_OK) != 0)
+        return;
+    sdl = getenv("SDL_VIDEODRIVER");
+    if (sdl == NULL || sdl[0] == '\0')
+        setenv("SDL_VIDEODRIVER", "x11", 0);
+    glfw = getenv("GLFW_PLATFORM");
+    if (glfw == NULL || glfw[0] == '\0')
+        setenv("GLFW_PLATFORM", "x11", 0);
+}
+
 int main(int argc, char **argv)
 {
     char cfg_path[MMO_LAUNCH_PATH] = { 0 };
@@ -761,6 +787,7 @@ int main(int argc, char **argv)
     int print_plan = 0, play_now = 0, check_feed = 0, i, rc;
     int script_act = MMO_LAUNCH_MENU_NONE;
 
+    prefer_x11_on_wsl();
     memset(&u, 0, sizeof u);
     mmo_launch_defaults(&u.set);
     mmo_launch_menu_init(&u.menu, &u.set);

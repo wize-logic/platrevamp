@@ -197,6 +197,13 @@ void platrevamp_label_set(int slot, const char *latin1)
     sLabels[slot].latin1[n] = '\0';
 }
 
+const char *platrevamp_label_latin1(int slot)
+{
+    if (slot < 0 || slot >= PLATREVAMP_ENTITY_NETID_CEIL || !sLabels[slot].used)
+        return "";
+    return sLabels[slot].latin1;
+}
+
 void platrevamp_label_clear(int slot)
 {
     if (slot < 0 || slot >= PLATREVAMP_ENTITY_NETID_CEIL) {

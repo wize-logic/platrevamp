@@ -31,6 +31,7 @@ import de.fiereu.platrevamp.server.game.battle.BattleRewards
 import de.fiereu.platrevamp.server.game.battle.BattleRng
 import de.fiereu.platrevamp.server.game.battle.BattleRules
 import de.fiereu.platrevamp.server.game.battle.MoveLearner
+import de.fiereu.platrevamp.server.game.battle.PvpFoe
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
@@ -38,6 +39,7 @@ import de.fiereu.platrevamp.server.game.battle.acquiredMonsterDelta
 import de.fiereu.platrevamp.server.game.script.Pokedex
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.trainer.TrainerDef
 import de.fiereu.platrevamp.trainer.TrainerRegistry
@@ -48,6 +50,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
+
+private const val CANT_USE_NOW = "You can't use that now."
 
 /**
  * The moves one monster has been offered and not yet answered for, kept after the battle ends. Only
@@ -98,9 +102,15 @@ constructor(
     val battle = battles.byChar(charId) ?: return
     if (battle.pendingResult != null) return
     val action = event.packet
+    val isFoe = battle.isPvp && charId == battle.foeCharId
     log.info { "Battle action char=$charId: $action" }
+    val active = if (isFoe) battle.opponentMon() else battle.activeMon()
     // While the active mon is fainted the player owes a replacement and may only switch.
-    if (battle.activeMon().fainted && action.action != BattleAction.SWITCH) return
+    if (active.fainted && action.action != BattleAction.SWITCH) return
+    if (battle.isPvp) {
+      onPvpAction(battle, isFoe, action)
+      return
+    }
     when (action.action) {
       BattleAction.MOVE -> resolveTurn(battle, action.moveOrItemId)
       BattleAction.ITEM -> useItem(battle, action)
@@ -188,6 +198,11 @@ constructor(
     val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
     pendingLearns.values.removeIf { it.charId == charId }
     val battle = battles.byChar(charId) ?: return
+    if (battle.isPvp) {
+      forfeit(battle, foeForfeited = charId == battle.foeCharId)
+      finishBattle(battle, BattleResult.DISCONNECTED)
+      return
+    }
     persistParty(battle)
     finishBattle(battle, BattleResult.DISCONNECTED)
   }
@@ -206,6 +221,58 @@ constructor(
 
   fun startWildBattle(session: SessionContext, dexId: Int, level: Int) {
     createWildBattle(session, dexId, level, catchable = true, escapable = true)
+  }
+
+  /** Starts a 1v1 between [session] and [foe]. Each side fights with its stored party. */
+  fun startPlayerBattle(session: SessionContext, foe: SessionContext) {
+    val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
+    val foeId = foe.attributes[PLAYER_STATE]?.characterId ?: return
+    if (battles.byChar(charId) != null) {
+      session.send(notice("You are already in a battle."))
+      return
+    }
+    if (battles.byChar(foeId) != null) {
+      session.send(notice("They are already in a battle."))
+      return
+    }
+    val stored = characterStore.getCharacter(charId) ?: return
+    val foeStored = characterStore.getCharacter(foeId) ?: return
+    val party = partyFrom(stored, session) ?: return
+    val foeParty = partyFrom(foeStored, session) ?: return
+    if (party.all { it.fainted }) {
+      session.send(notice("All of your monsters have fainted."))
+      return
+    }
+    if (foeParty.all { it.fainted }) {
+      session.send(notice("They have no monster that can fight."))
+      return
+    }
+    val firstAlive = party.indexOfFirst { !it.fainted }
+    val foeFirst = foeParty.indexOfFirst { !it.fainted }
+    val battle =
+        battles.create(
+            charId,
+            session,
+            party,
+            foeParty,
+            BattleRng(),
+            BattleRules(catchable = false, escapable = true),
+            PvpFoe(foe, foeId, foeStored.info.name),
+        )
+    battle.activeSlot = firstAlive
+    battle.seenActive.clear()
+    battle.seenActive.add(firstAlive)
+    battle.opponentSlot = foeFirst
+    battle.opponentSeen.clear()
+    battle.opponentSeen.add(foeFirst)
+    interestManager.join(session, battle.key)
+    interestManager.join(foe, battle.key)
+    log.info {
+      "Starting player battle char=$charId (${stored.info.name}) vs char=$foeId (${foeStored.info.name})"
+    }
+    emitter.sendStart(battle, stored.info.name)
+    session.send(notice("Battle with ${foeStored.info.name}!"))
+    foe.send(notice("Battle with ${stored.info.name}!"))
   }
 
   /** Runs a story battle and waits for its scene. */
@@ -272,19 +339,10 @@ constructor(
   ): BattleInstance? =
       createBattle(session, listOf(OpponentSpec(dexId, level, moveIds)), catchable, escapable)
 
-  private fun createBattle(
+  private fun partyFrom(
+      stored: StoredCharacter,
       session: SessionContext,
-      opponents: List<OpponentSpec>,
-      catchable: Boolean,
-      escapable: Boolean,
-      trainer: TrainerDef? = null,
-  ): BattleInstance? {
-    val charId = session.attributes[PLAYER_STATE]?.characterId ?: return null
-    if (battles.byChar(charId) != null) {
-      session.send(notice("You are already in a battle."))
-      return null
-    }
-    val stored = characterStore.getCharacter(charId) ?: return null
+  ): List<BattleMonState>? {
     if (stored.pokemon.isEmpty()) {
       session.send(notice("You need a monster in your party to battle."))
       return null
@@ -298,6 +356,23 @@ constructor(
       }
       party += BattleMonState(mon.id, def, index, mon, StatCalculator.computeAll(def, mon))
     }
+    return party
+  }
+
+  private fun createBattle(
+      session: SessionContext,
+      opponents: List<OpponentSpec>,
+      catchable: Boolean,
+      escapable: Boolean,
+      trainer: TrainerDef? = null,
+  ): BattleInstance? {
+    val charId = session.attributes[PLAYER_STATE]?.characterId ?: return null
+    if (battles.byChar(charId) != null) {
+      session.send(notice("You are already in a battle."))
+      return null
+    }
+    val stored = characterStore.getCharacter(charId) ?: return null
+    val party = partyFrom(stored, session) ?: return null
     if (party.all { it.fainted }) {
       session.send(notice("All of your monsters have fainted."))
       return null
@@ -362,7 +437,7 @@ constructor(
     val item = items.get(action.moveOrItemId.toInt())
     if (item == null) {
       log.info { "char=${battle.charId} used unknown item ${action.moveOrItemId}" }
-      emitter.sendNotice(battle, "You can't use that now.")
+      emitter.sendNotice(battle, CANT_USE_NOW)
       emitter.sendPrompt(battle)
       return
     }
@@ -374,8 +449,10 @@ constructor(
       useHealItem(battle, action, item)
       return
     }
-    log.info { "char=${battle.charId} used ${item.name}, which this build does not apply in battle" }
-    emitter.sendNotice(battle, "You can't use that now.")
+    log.info {
+      "char=${battle.charId} used ${item.name}, which this build does not apply in battle"
+    }
+    emitter.sendNotice(battle, CANT_USE_NOW)
     emitter.sendPrompt(battle)
   }
 
@@ -386,7 +463,7 @@ constructor(
   ) {
     val stored = characterStore.getCharacter(battle.charId) ?: return
     if ((stored.items[action.moveOrItemId.toInt()] ?: 0) < 1) {
-      emitter.sendNotice(battle, "You can't use that now.")
+      emitter.sendNotice(battle, CANT_USE_NOW)
       emitter.sendPrompt(battle)
       return
     }
@@ -428,6 +505,65 @@ constructor(
     afterTurn(battle)
   }
 
+  private suspend fun onPvpAction(
+      battle: BattleInstance,
+      isFoe: Boolean,
+      action: BattleActionSelectPacket,
+  ) {
+    val selfFainted = if (isFoe) battle.opponentMon().fainted else battle.activeMon().fainted
+    if (selfFainted && action.action == BattleAction.SWITCH) {
+      if (isFoe) switchFoe(battle, action.moveOrItemId, forced = true)
+      else switchMon(battle, action.moveOrItemId)
+      return
+    }
+    if (action.action == BattleAction.RUN) {
+      forfeit(battle, isFoe)
+      return
+    }
+    if (action.action == BattleAction.ITEM) {
+      val dest = if (isFoe) battle.foeSession else battle.session
+      dest?.let { emitter.sendNoticeTo(it, "Items are not used in player battles.") }
+      return
+    }
+    if (isFoe) {
+      if (battle.pendingFoeAction != null) return
+      battle.pendingFoeAction = action
+    } else {
+      if (battle.pendingPlayerAction != null) return
+      battle.pendingPlayerAction = action
+    }
+    val playerAction = battle.pendingPlayerAction ?: return
+    val foeAction = battle.pendingFoeAction ?: return
+    battle.pendingPlayerAction = null
+    battle.pendingFoeAction = null
+    resolvePvpTurn(battle, playerAction, foeAction)
+  }
+
+  private suspend fun resolvePvpTurn(
+      battle: BattleInstance,
+      playerAction: BattleActionSelectPacket,
+      foeAction: BattleActionSelectPacket,
+  ) {
+    val playerMoves = playerAction.action == BattleAction.MOVE
+    val foeMoves = foeAction.action == BattleAction.MOVE
+    if (playerAction.action == BattleAction.SWITCH) {
+      switchMon(battle, playerAction.moveOrItemId, spendTurn = false)
+    }
+    if (foeAction.action == BattleAction.SWITCH) {
+      switchFoe(battle, foeAction.moveOrItemId, forced = false)
+    }
+    val events =
+        when {
+          playerMoves && foeMoves ->
+              engine.resolvePvpTurn(battle, playerAction.moveOrItemId, foeAction.moveOrItemId)
+          playerMoves && !foeMoves -> engine.resolvePlayerAttack(battle, playerAction.moveOrItemId)
+          !playerMoves && foeMoves -> engine.resolveFoeAttack(battle, foeAction.moveOrItemId)
+          else -> emptyList()
+        }
+    if (events.isNotEmpty()) emitter.sendEvents(battle, events)
+    afterTurn(battle)
+  }
+
   private suspend fun resolveTurn(battle: BattleInstance, moveId: Short) {
     val events = engine.resolveTurn(battle, moveId)
     emitter.sendEvents(battle, events)
@@ -439,6 +575,10 @@ constructor(
       battle.opponent.all { it.fainted } -> endVictory(battle)
       battle.party.all { it.fainted } -> endDefeat(battle)
       else -> {
+        if (battle.isPvp) {
+          afterPvpTurn(battle)
+          return
+        }
         if (battle.opponentMon().fainted) {
           awardXp(battle, battle.opponentMon())
           sendOutNextOpponent(battle)
@@ -455,7 +595,22 @@ constructor(
     }
   }
 
-  private suspend fun switchMon(battle: BattleInstance, partyIndex: Short) {
+  private fun afterPvpTurn(battle: BattleInstance) {
+    val foeFainted = battle.opponentMon().fainted
+    val playerFainted = battle.activeMon().fainted
+    if (foeFainted) emitter.sendSwitchPrompt(battle, toFoe = true)
+    if (playerFainted) emitter.sendSwitchPrompt(battle, toFoe = false)
+    if (!foeFainted && !playerFainted) {
+      battle.turn += 1
+      emitter.sendPrompt(battle)
+    }
+  }
+
+  private suspend fun switchMon(
+      battle: BattleInstance,
+      partyIndex: Short,
+      spendTurn: Boolean = true,
+  ) {
     val target = partyIndex.toInt()
     val mon = battle.party.getOrNull(target)
     val forced = battle.activeMon().fainted
@@ -477,10 +632,36 @@ constructor(
       // Replacing a fainted mon does not spend a turn, the new mon acts next.
       battle.turn += 1
       emitter.sendPrompt(battle)
-    } else {
+    } else if (spendTurn) {
       // A voluntary switch spends the turn, so the wild attacks the incoming mon.
       emitter.sendEvents(battle, engine.resolveSwitchTurn(battle))
       afterTurn(battle)
+    }
+  }
+
+  private fun switchFoe(
+      battle: BattleInstance,
+      partyIndex: Short,
+      forced: Boolean,
+  ) {
+    val target = partyIndex.toInt()
+    val mon = battle.opponent.getOrNull(target)
+    if (mon == null || mon.fainted || target == battle.opponentSlot) {
+      if (forced) emitter.sendSwitchPrompt(battle, toFoe = true)
+      return
+    }
+    if (forced) emitter.sendSwitchConfirm(battle)
+    val oldSlot = battle.opponentSlot
+    val fullBlock = target !in battle.opponentSeen
+    battle.opponentSlot = target
+    battle.opponentSeen.add(target)
+    log.info {
+      "Switch foe char=${battle.foeCharId} slot $oldSlot -> $target (fullBlock=$fullBlock)"
+    }
+    emitter.sendOpponentSwitchIn(battle, oldSlot, fullBlock)
+    if (forced) {
+      battle.turn += 1
+      emitter.sendPrompt(battle)
     }
   }
 
@@ -512,6 +693,22 @@ constructor(
     }
     emitter.sendFled(battle)
     persistParty(battle)
+    battle.pendingResult = BattleResult.FLED
+  }
+
+  private fun forfeit(battle: BattleInstance, foeForfeited: Boolean) {
+    val runnerName =
+        if (foeForfeited) battle.foeName
+        else characterStore.getCharacter(battle.charId)?.info?.name ?: "Someone"
+    val winnerSession = if (foeForfeited) battle.session else battle.foeSession
+    val loserSession = if (foeForfeited) battle.foeSession else battle.session
+    persistParty(battle)
+    persistFoe(battle)
+    val party = characterStore.getCharacter(battle.charId)?.pokemon ?: emptyList()
+    val foeParty = characterStore.getCharacter(battle.foeCharId)?.pokemon ?: emptyList()
+    emitter.sendBattleEnd(battle, party, foeParty)
+    winnerSession?.send(notice("$runnerName forfeited. You win!"))
+    loserSession?.send(notice("You forfeited."))
     battle.pendingResult = BattleResult.FLED
   }
 
@@ -559,6 +756,10 @@ constructor(
   }
 
   private suspend fun endVictory(battle: BattleInstance) {
+    if (battle.isPvp) {
+      endPvp(battle, challengerWon = true)
+      return
+    }
     awardXp(battle, battle.opponentMon())
     val prize = battle.trainer?.let { rewards.trainerPrize(it, battle.opponent.last().level) } ?: 0
     val paid = prize > 0 && characterStore.addMoney(battle.charId, prize)
@@ -621,7 +822,29 @@ constructor(
   }
 
   private fun endDefeat(battle: BattleInstance) {
+    if (battle.isPvp) {
+      endPvp(battle, challengerWon = false)
+      return
+    }
     endBattle(battle, BattleResult.DEFEAT)
+  }
+
+  private fun endPvp(battle: BattleInstance, challengerWon: Boolean) {
+    persistParty(battle)
+    persistFoe(battle)
+    val party = characterStore.getCharacter(battle.charId)?.pokemon ?: emptyList()
+    val foeParty = characterStore.getCharacter(battle.foeCharId)?.pokemon ?: emptyList()
+    emitter.sendBattleEnd(battle, party, foeParty)
+    val challengerName = characterStore.getCharacter(battle.charId)?.info?.name ?: "Someone"
+    if (challengerWon) {
+      battle.session.send(notice("You won against ${battle.foeName}!"))
+      battle.foeSession?.send(notice("You lost to $challengerName."))
+      battle.pendingResult = BattleResult.VICTORY
+    } else {
+      battle.session.send(notice("You lost to ${battle.foeName}."))
+      battle.foeSession?.send(notice("You won against $challengerName!"))
+      battle.pendingResult = BattleResult.DEFEAT
+    }
   }
 
   // Known issue: the caught monster does not show up in the party until the client reopens it.
@@ -639,25 +862,35 @@ constructor(
 
   /** Write the battle's live hp and pp back into the party and flush the character. */
   private fun persistParty(battle: BattleInstance, skip: Long? = null) {
-    for (state in battle.party) {
+    writeSide(battle.charId, battle.party, skip)
+  }
+
+  private fun persistFoe(battle: BattleInstance) {
+    if (!battle.isPvp) return
+    writeSide(battle.foeCharId, battle.opponent, skip = null)
+  }
+
+  private fun writeSide(charId: Long, side: List<BattleMonState>, skip: Long?) {
+    for (state in side) {
       if (state.entityId == skip) continue
       val updated =
           state.source.copy(
               hp = state.currentHp.toShort(),
               moves = state.moves.map { PokemonMove(it.id, it.pp) },
           )
-      characterStore.updatePokemon(battle.charId, updated)
+      characterStore.updatePokemon(charId, updated)
     }
-    characterStore.flushCharacterAsync(battle.charId)
+    characterStore.flushCharacterAsync(charId)
   }
 
   private fun finishBattle(battle: BattleInstance, result: BattleResult) {
     interestManager.leave(battle.session, battle.key)
+    battle.foeSession?.let { interestManager.leave(it, battle.key) }
     battles.remove(battle.charId)
     battle.completion.complete(result)
     // A wiped party can neither fight nor walk into a Pokémon Center, so the way back has to start
-    // here rather than wait for the player to do something.
-    if (result == BattleResult.DEFEAT) {
+    // here rather than wait for the player to do something. A player battle leaves them standing.
+    if (result == BattleResult.DEFEAT && !battle.isPvp) {
       battle.session.attributes[PLAYER_STATE]?.let { blackout.blackOut(battle.session, it) }
     }
   }

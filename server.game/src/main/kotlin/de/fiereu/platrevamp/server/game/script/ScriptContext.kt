@@ -8,7 +8,9 @@ import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.enums.TimeOfDay
 import de.fiereu.platrevamp.items.ItemDef
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.net.game.packets.dialog.DialogMessageArg
 import de.fiereu.platrevamp.net.game.packets.dialog.TextPokemonSpeciesArg
+import de.fiereu.platrevamp.net.game.packets.dialog.TextStringArg
 import de.fiereu.platrevamp.server.game.battle.BattleResult
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.DialogPresentation
@@ -76,11 +78,46 @@ internal constructor(
 
   internal fun send(packet: Any) = session.send(packet)
 
+  /**
+   * String variables the lines of this scene render, by slot.
+   *
+   * A DS line names its variables by slot — `{STRVAR_1 3, 1, 0}` is slot 1 — and a `Buffer*`
+   * command fills one. The decomp keeps that template on the field system for the whole script, so
+   * a slot filled before one line is still filled for the next, and every box carries whatever is
+   * currently in it.
+   */
+  private val stringVars = sortedMapOf<Int, String>()
+
+  private fun buffered(vararg extra: DialogMessageArg): DialogPresentation =
+      DialogPresentation(
+          messageArgs =
+              stringVars.map { (slot, text) -> TextStringArg(slot.toByte(), text) } + extra)
+
+  /** The decomp's `BufferPlayerName`: this player's own name into string variable [slot]. */
+  fun bufferPlayerName(slot: Int) {
+    stringVars[slot] = playerName
+  }
+
+  /**
+   * The decomp's `BufferRivalName`. The cartridge asks for the name in Rowan's opening and keeps it
+   * on the save; nothing here does, so every rival is the region's default one.
+   */
+  fun bufferRivalName(slot: Int) {
+    stringVars[slot] = RIVAL_NAME
+  }
+
+  /** The decomp's `BufferCounterpartName`: the protagonist this player did not pick. */
+  fun bufferCounterpartName(slot: Int) {
+    stringVars[slot] = if (isFemale) COUNTERPART_NAME_MALE else COUNTERPART_NAME_FEMALE
+  }
+
   /** Show [line] as a sign and wait for the player to close it. */
-  suspend fun sign(line: DialogLine) = dialog.showAndWait(session, state, line.textId, SIGN, -1)
+  suspend fun sign(line: DialogLine) =
+      dialog.showAndWait(session, state, line.textId, SIGN, -1, buffered())
 
   /** Show [line] from the interacted entity and wait for the player to go on. */
-  suspend fun say(line: DialogLine) = dialog.showAndWait(session, state, line.textId, NPC, entityId)
+  suspend fun say(line: DialogLine) =
+      dialog.showAndWait(session, state, line.textId, NPC, entityId, buffered())
 
   /** Show [line] from a cutscene npc addressed by its decomp local id. */
   suspend fun sayNpc(localId: Int, line: DialogLine) =
@@ -90,6 +127,7 @@ internal constructor(
           line.textId,
           NPC,
           movement.npcEntityId(state, localId) ?: -1,
+          buffered(),
       )
 
   /** Shows dialog with a species-name variable. */
@@ -100,14 +138,12 @@ internal constructor(
           line.textId,
           NPC,
           movement.npcEntityId(state, localId) ?: -1,
-          DialogPresentation(
-              messageArgs =
-                  listOf(
-                      TextPokemonSpeciesArg(
-                          partySlot = 1,
-                          stringVariable = 1,
-                          speciesId = speciesId.toShort(),
-                      ))),
+          buffered(
+              TextPokemonSpeciesArg(
+                  partySlot = 1,
+                  stringVariable = 1,
+                  speciesId = speciesId.toShort(),
+              )),
       )
 
   /** Opens the Emerald starter picker. */
@@ -118,7 +154,7 @@ internal constructor(
 
   /** Ask a ROM-backed yes/no question from the interacted entity. */
   suspend fun askYesNo(line: DialogLine): Boolean =
-      dialog.askYesNo(session, state, line.textId, entityId)
+      dialog.askYesNo(session, state, line.textId, entityId, buffered().messageArgs)
 
   /** Ask a ROM-backed yes/no question from a cutscene npc. */
   suspend fun askYesNoNpc(localId: Int, line: DialogLine): Boolean =
@@ -127,15 +163,15 @@ internal constructor(
           state,
           line.textId,
           movement.npcEntityId(state, localId) ?: -1,
+          buffered().messageArgs,
       )
 
   /**
-   * Ask a ROM-backed text list and return the 0-based index, the decomp's
-   * `InitGlobalTextListMenu` / `InitGlobalTextMenu` / `InitLocalTextMenu`. Cancel is
-   * [entries].size.
+   * Ask a ROM-backed text list and return the 0-based index, the decomp's `InitGlobalTextListMenu`
+   * / `InitGlobalTextMenu` / `InitLocalTextMenu`. Cancel is [entries].size.
    */
   suspend fun askList(prompt: DialogLine, vararg entries: DialogLine): Int =
-      dialog.askList(session, state, prompt, entries.toList(), entityId)
+      dialog.askList(session, state, prompt, entries.toList(), entityId, buffered().messageArgs)
 
   /**
    * The player's region, as the story store spells it. Every key it holds is namespaced this way
@@ -191,9 +227,9 @@ internal constructor(
    * The decomp's `ClearGame`, minus the cutscene, the save-and-reset, and the credits.
    *
    * Sets `FLAG_GAME_COMPLETED`, increments [leagueVictories], opens the communication club, and
-   * heals the party. The cartridge then records the party, plays the Hall of Fame, runs the
-   * credits and `OS_ResetSystem`. Those are presentation or a reboot, and neither belongs here:
-   * the player stays in the world the morning after. Champion ribbons have no store.
+   * heals the party. The cartridge then records the party, plays the Hall of Fame, runs the credits
+   * and `OS_ResetSystem`. Those are presentation or a reboot, and neither belongs here: the player
+   * stays in the world the morning after. Champion ribbons have no store.
    */
   fun clearGame() {
     setFlag(gameCompletedKey())
@@ -236,7 +272,8 @@ internal constructor(
   fun timeOfDay(): TimeOfDay = TimeOfDay.forHour(LocalTime.now(clock).hour)
 
   /**
-   * The server's day of the week, the decomp's `GetDayOfWeek`. Sunday is 0, matching `RTCDate.week`.
+   * The server's day of the week, the decomp's `GetDayOfWeek`. Sunday is 0, matching
+   * `RTCDate.week`.
    */
   fun dayOfWeek(): Weekday = Weekday.entries[LocalDate.now(clock).dayOfWeek.value % 7]
 
@@ -310,8 +347,8 @@ internal constructor(
   /**
    * True when at least two party members can fight, the decomp's `CheckHasTwoAliveMons`. An egg
    * does not count; neither does a fainted one. This is the double-battle door
-   * (`scripts_battles.s`, Spear Pillar, the daily doubles), not the League's: those five rooms
-   * are singles and the north Pokecenter guard does not ask.
+   * (`scripts_battles.s`, Spear Pillar, the daily doubles), not the League's: those five rooms are
+   * singles and the north Pokecenter guard does not ask.
    */
   fun hasTwoAliveMons(): Boolean =
       characterId
@@ -382,8 +419,8 @@ internal constructor(
       movement.repositionSelf(session, state, x, y, facing)
 
   /**
-   * The decomp's `SetHasPartner` plus `SetMovementType FOLLOW_PLAYER`. [localId] is
-   * the map object that walks behind the player until [clearHasPartner].
+   * The decomp's `SetHasPartner` plus `SetMovementType FOLLOW_PLAYER`. [localId] is the map object
+   * that walks behind the player until [clearHasPartner].
    */
   fun setHasPartner(localId: Int) = movement.setHasPartner(session, state, localId)
 
@@ -484,6 +521,12 @@ internal constructor(
     const val SIGN = 3
     const val NPC = 4
     const val FEMALE: Byte = 1
+    // The three names the DS Buffer* commands read off a save this server does not keep: the
+    // cartridge names the rival in Rowan's opening and the counterpart is whichever protagonist
+    // the player left, so both are the defaults Platinum ships.
+    const val RIVAL_NAME = "Barry"
+    const val COUNTERPART_NAME_MALE = "Lucas"
+    const val COUNTERPART_NAME_FEMALE = "Dawn"
     const val STORY_PLAYER_UNAVAILABLE = "Story player service is unavailable"
     const val FIELD_MOVES_UNAVAILABLE = "Field move service is unavailable"
   }

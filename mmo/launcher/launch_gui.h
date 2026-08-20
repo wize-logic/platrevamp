@@ -24,6 +24,10 @@ struct launch_gui_host {
     void                 *ctx;
 };
 
+/* Drop the login window once the game window is mapped, so the compositor
+ * has one focused surface. No-op if this process never opened a window. */
+void launch_gui_hide_for_session(void);
+
 int launch_gui_run(struct launch_gui_host *host);
 
 #ifdef __cplusplus

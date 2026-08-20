@@ -362,13 +362,21 @@ static int password_box(Rectangle r, char *pass, int cap, bool *edit)
     return 0;
 }
 
+void launch_gui_hide_for_session(void)
+{
+    if (IsWindowReady())
+        SetWindowState(FLAG_WINDOW_HIDDEN);
+}
+
 static int do_play(struct launch_gui_host *host, int *playing)
 {
     if (host->play == NULL || *playing)
         return 0;
     *playing = 1;
     EndDrawing();
-    SetWindowState(FLAG_WINDOW_HIDDEN);
+    /* Stay mapped until the game window exists. Hiding first leaves WSLg
+     * with nothing to hand keyboard focus to, and the new X11 window
+     * never sees a key. */
     host->play(host->ctx);
     ClearWindowState(FLAG_WINDOW_HIDDEN);
     SetWindowFocused();

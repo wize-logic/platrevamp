@@ -72,8 +72,11 @@ extern "C" {
 #define PLATREVAMP_VIEW_WIDE_MAX 342u
 
 /* Internal resolution: the 3D layer may be rasterized at this many times the
- * DS's pixel count on each axis, and `width`/`height` say what is in the page. */
-#define PLATREVAMP_VIEW_HD_MAX 2u
+ * DS's pixel count on each axis, and `width`/`height` say what is in the page.
+ * Must match the publisher's PC_VIEW_HD_MAX: the input and audio words sit
+ * after the pixel arrays, so a smaller number here puts keys and sound
+ * inside the game's picture. */
+#define PLATREVAMP_VIEW_HD_MAX 4u
 
 /* One screen's pixel array, in words: the widest frame at the highest internal
  * resolution. Readers size their scratch from this. */

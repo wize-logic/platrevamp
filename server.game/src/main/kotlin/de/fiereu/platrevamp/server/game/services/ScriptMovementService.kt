@@ -55,6 +55,9 @@ constructor(
             info.positionMapId.toInt(),
             localId,
         )
+    log.info {
+      "MOVE npc local=$localId entity=$entityId from (${npc.x},${npc.y}) facing ${npc.facing}"
+    }
     drive(session, entityId, Pose(npc.x, npc.y, npc.facing), steps)
   }
 
@@ -333,6 +336,10 @@ constructor(
       steps: List<MovementStep>,
   ) {
     if (steps.isEmpty()) return
+    log.info {
+      "MOVE send entity=$entityId ${steps.size} step(s): " +
+          steps.joinToString(",") { it.name }
+    }
     // Send each movement sequence in one packet.
     val actions = ByteArray(steps.size) { steps[it].action.toByte() }
     session.send(DialogDataPacket(entityId, unk1 = 0, type = steps.size, data = actions))

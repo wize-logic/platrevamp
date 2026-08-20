@@ -179,6 +179,24 @@ void mmo_game_write_chat(mmo_wbuf *w, const char *text)
     mmo_put_utf16_nt(w, text);
 }
 
+void mmo_game_write_whisper(mmo_wbuf *w, const char *name, const char *text)
+{
+    mmo_put_u8(w, (u8)MMO_CHAT_WHISPER);
+    mmo_put_utf16_nt(w, name ? name : "");
+    mmo_put_utf16_nt(w, text ? text : "");
+}
+
+void mmo_game_write_trade_request(mmo_wbuf *w, const char *name)
+{
+    mmo_put_utf16_nt(w, name ? name : "");
+}
+
+void mmo_game_write_block(mmo_wbuf *w, const char *name, const char *reason)
+{
+    mmo_put_utf16_nt(w, name ? name : "");
+    mmo_put_utf16_nt(w, reason ? reason : "");
+}
+
 /* origin: retail | mmo_game_read_chat — ChatMessage (s2c 0x09) field order
  * transcribed from 31914's f/lU1.qP1: type byte, then either just the
  * message (system, wire 16) or sender id, sender name, language, one
@@ -1026,6 +1044,95 @@ int mmo_game_read_battle_field_state(const u8 *body, size_t n,
     out->opposing = opposing;
     out->wild = (opposing == MMO_BATTLE_OPPOSING_WILD);
     out->background = background;
+    out->foe_species = 0;
+    out->foe_level = 0;
+    return 0;
+}
+
+static void skip_n(mmo_rbuf *r, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        mmo_get_u8(r);
+}
+
+static int skip_full_block(mmo_rbuf *r)
+{
+    int present;
+
+    skip_n(r, 1);          /* slot */
+    skip_n(r, 1);          /* constant 1 */
+    mmo_get_s64le(r);      /* entity */
+    skip_n(r, 2);          /* species */
+    skip_n(r, 1);          /* level */
+    skip_n(r, 2);          /* pad */
+    skip_n(r, 1);          /* gender */
+    skip_n(r, 3);          /* pad */
+    skip_n(r, 2);          /* current hp */
+    skip_n(r, 2);          /* max hp */
+    skip_n(r, 5);          /* MOVES_HEADER */
+    present = mmo_get_u8(r);
+    if (present)
+        skip_n(r, 2 + 8);  /* ability + four moves */
+    return r->err ? -1 : 0;
+}
+
+int mmo_game_read_battle_foe(const u8 *body, size_t n,
+                             mmo_battle_field_state *out)
+{
+    mmo_rbuf r;
+    char name[64];
+    int party_count, i, tag, opp_count, kind;
+    s16 species;
+    u8 level;
+
+    if (!out)
+        return -1;
+    mmo_rbuf_init(&r, body, n);
+    skip_n(&r, 5);         /* HEAD */
+    skip_n(&r, 1);         /* background */
+    skip_n(&r, 17);        /* AFTER_BACKGROUND */
+    skip_n(&r, 1);         /* opposing */
+    skip_n(&r, 4);         /* AFTER_OPPOSING */
+    mmo_get_utf16_nt(&r, name, sizeof name);
+    skip_n(&r, 1);         /* reserved */
+    mmo_get_s64le(&r);     /* player id */
+    skip_n(&r, 1);         /* opposing again */
+    skip_n(&r, 14);        /* appearance */
+    skip_n(&r, 5);         /* padding */
+    skip_n(&r, 1);         /* constant 1 */
+    party_count = mmo_get_u8(&r);
+    skip_n(&r, 1);         /* reserved */
+    for (i = 0; i < party_count; i++) {
+        if (skip_full_block(&r) != 0)
+            return -1;
+        skip_n(&r, 1);     /* last-block flag */
+    }
+    skip_n(&r, 21);        /* active detail */
+    tag = mmo_get_u8(&r);
+    skip_n(&r, 1);         /* constant 6 */
+    skip_n(&r, 1);         /* reserved */
+    if (tag == 2)
+        skip_n(&r, 2);     /* trainer id */
+    skip_n(&r, 4);
+    if (tag == 2)
+        skip_n(&r, 2);
+    skip_n(&r, 1);         /* constant 1 */
+    opp_count = mmo_get_u8(&r);
+    skip_n(&r, 1);         /* reserved */
+    if (r.err || opp_count < 1)
+        return -1;
+    skip_n(&r, 1);         /* slot */
+    kind = mmo_get_u8(&r);
+    if (r.err || kind != 1)
+        return -1;
+    mmo_get_s64le(&r);
+    species = mmo_get_s16le(&r);
+    level = mmo_get_u8(&r);
+    if (r.err || species <= 0)
+        return -1;
+    out->foe_species = species;
+    out->foe_level = level;
     return 0;
 }
 
@@ -1546,6 +1653,94 @@ int mmo_game_read_local_player_state(const u8 *body, size_t n,
     return r.err ? -1 : 0;
 }
 
+/* ScriptState (0xCB): the engine's VarsFlags block as a sparse delta. Both
+ * directions use this one shape -- the s2c seat is the same body with every
+ * value the server holds in it, and the c2s report is the same body with only
+ * what a local script just changed. */
+int mmo_game_write_script_state(mmo_wbuf *w,
+                                const mmo_script_flag *flags, int nflags,
+                                const mmo_script_var *vars, int nvars)
+{
+    if (nflags < 0 || nflags > 0xffff || nvars < 0 || nvars > 0xffff)
+        return -1;
+    if ((nflags > 0 && flags == NULL) || (nvars > 0 && vars == NULL))
+        return -1;
+
+    mmo_put_u16le(w, (u16)nflags);
+    for (int i = 0; i < nflags; i++) {
+        mmo_put_u16le(w, flags[i].id);
+        mmo_put_u8(w, flags[i].on ? 1 : 0);
+    }
+    mmo_put_u16le(w, (u16)nvars);
+    for (int i = 0; i < nvars; i++) {
+        mmo_put_u16le(w, vars[i].id);
+        mmo_put_u16le(w, vars[i].value);
+    }
+    return w->err ? -1 : 0;
+}
+
+int mmo_game_read_script_state(const u8 *body, size_t n,
+                               mmo_script_flag *flags, int flag_cap,
+                               int *out_nflags, int *out_flags_stored,
+                               mmo_script_var *vars, int var_cap,
+                               int *out_nvars, int *out_vars_stored)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    int nflags = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    int fstored = 0;
+    for (int i = 0; i < nflags; i++) {
+        u16 id = mmo_get_u16le(&r);
+        u8 on = mmo_get_u8(&r);
+        if (r.err)
+            return -1;
+        if (flags != NULL && fstored < flag_cap) {
+            flags[fstored].id = id;
+            flags[fstored].on = on ? 1 : 0;
+            fstored++;
+        }
+    }
+
+    int nvars = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    int vstored = 0;
+    for (int i = 0; i < nvars; i++) {
+        u16 id = mmo_get_u16le(&r);
+        u16 value = mmo_get_u16le(&r);
+        if (r.err)
+            return -1;
+        if (vars != NULL && vstored < var_cap) {
+            vars[vstored].id = id;
+            vars[vstored].value = value;
+            vstored++;
+        }
+    }
+
+    if (out_nflags)       *out_nflags = nflags;
+    if (out_flags_stored) *out_flags_stored = fstored;
+    if (out_nvars)        *out_nvars = nvars;
+    if (out_vars_stored)  *out_vars_stored = vstored;
+    return 0;
+}
+
+void mmo_game_write_script_warp(mmo_wbuf *w, s32 header, s16 x, s16 z,
+                                u8 wire_dir)
+{
+    mmo_put_s32le(w, header);
+    mmo_put_s16le(w, x);
+    mmo_put_s16le(w, z);
+    mmo_put_u8(w, (u8)(wire_dir & 0x03));
+}
+
+void mmo_game_write_script_owner(mmo_wbuf *w, int client_runs_scripts)
+{
+    mmo_put_u8(w, client_runs_scripts ? 1 : 0);
+}
+
 int mmo_game_read_story_flag(const u8 *body, size_t n,
                              int *out_region, int *out_flag_id, int *out_enabled)
 {
@@ -1846,13 +2041,15 @@ int mmo_game_read_shop_catalog(const u8 *body, size_t n,
     return r.err ? -1 : 0;
 }
 
-/* Skip one typed dialog argument. Tags are 31914's f/iq1.qP1: -1 empty,
+/* Read one typed dialog argument. Tags are 31914's f/iq1.qP1: -1 empty,
  * 0 a nested creature record, 1 a move list, 2 a species-name fill,
- * 3 a creature-status fill. Anything else is not a guess. */
-static int skip_dialog_arg(mmo_rbuf *r, int depth)
+ * 3 a creature-status fill. Tag 4 is ours: a string-variable slot and
+ * the name to put in it, kept rather than skipped because the client
+ * is what fills the slot. Anything else is not a guess. */
+static int read_dialog_arg(mmo_rbuf *r, int depth, mmo_dialog_action *out)
 {
     s8 tag;
-    int i, n;
+    int i, n, slot;
 
     if (depth > 8) {
         r->err = 1;
@@ -1868,7 +2065,7 @@ static int skip_dialog_arg(mmo_rbuf *r, int depth)
         mmo_get_s32le(r);
         n = mmo_get_u8(r);
         for (i = 0; i < n; i++) {
-            if (skip_dialog_arg(r, depth + 1) != 0)
+            if (read_dialog_arg(r, depth + 1, out) != 0)
                 return -1;
         }
         return r->err ? -1 : 0;
@@ -1888,6 +2085,20 @@ static int skip_dialog_arg(mmo_rbuf *r, int depth)
         mmo_get_u8(r);
         mmo_get_s16le(r);
         mmo_get_s16le(r);
+        return r->err ? -1 : 0;
+    case 4:
+        slot = (int)mmo_get_u8(r);
+        if (out != NULL && out->strvar_count < MMO_DIALOG_STRVAR_MAX
+            && slot < MMO_DIALOG_STRVAR_MAX) {
+            mmo_dialog_strvar *v = &out->strvar[out->strvar_count];
+            v->slot = slot;
+            mmo_get_utf16_nt(r, v->text, sizeof v->text);
+            if (!r->err)
+                out->strvar_count++;
+        } else {
+            char sink[MMO_DIALOG_STRVAR_CHARS + 1];
+            mmo_get_utf16_nt(r, sink, sizeof sink);
+        }
         return r->err ? -1 : 0;
     default:
         r->err = 1;
@@ -1923,7 +2134,7 @@ int mmo_game_read_dialog_action(const u8 *body, size_t n,
     count = mmo_get_u8(&r);
     out->arg_count = count;
     for (i = 0; i < count; i++) {
-        if (skip_dialog_arg(&r, 0) != 0)
+        if (read_dialog_arg(&r, 0, out) != 0)
             return -1;
     }
     if (out->action_type == (s8)MMO_DIALOG_ACTION_MENU

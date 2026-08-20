@@ -96,8 +96,27 @@
 #define MMO_GAME_OP_TILE_INTERACT      0x27 /* c2s TileInteract: talk to a sign or furniture */
 #define MMO_GAME_OP_DIALOG_STATE       0x0E /* s2c DialogState: the script lock */
 #define MMO_GAME_OP_SCRIPT_MOVE        0x0D /* s2c DialogData: a scripted movement sequence */
+
+/* The local-script block, 0xCB-0xCF. Every other opcode on this wire is
+ * retail's, read off 31914; these three are not, because 31914 has no packet
+ * for them -- its server runs the cutscene and the client only ever replies
+ * to a box (SETTLED §57). Here the engine's own script VM runs the scene, so
+ * the traffic runs the other way: the client says what the scene changed and
+ * the server records it. DIVERGENCE.md carries the row.
+ *
+ * The ids are out of the range 31914 binds in NEITHER direction, which is a
+ * narrower question than what our own GameProtocol has spare: SURFACES.md's
+ * declared gaps say retail reads s2c 06 and E0-EF as one entity-update family
+ * whose low nibble is a field mask, so the obvious-looking 0xE5 block would
+ * have put our seat on top of one of those. 0xCB-0xCF is free on both sides
+ * of both tables; 0xCE and 0xCF are held for the rest of the switch. */
+#define MMO_GAME_OP_SCRIPT_STATE       0xCB /* bidi ScriptState: the VM's flags and vars */
+#define MMO_GAME_OP_SCRIPT_WARP        0xCC /* c2s ScriptWarpArrived: a local warp landed */
+#define MMO_GAME_OP_SCRIPT_OWNER       0xCD /* c2s ClientScriptOwnership: who runs a field script */
 #define MMO_GAME_OP_OBJECTIVE_BULK     0xD3 /* s2c f/uV1: replace the objective store */
 #define MMO_GAME_OP_OBJECTIVE          0xD4 /* s2c f/Q60: one objective upsert */
+#define MMO_GAME_OP_TRADE_REQUEST      0x51 /* c2s f/Lpt8: one utf16 name */
+#define MMO_GAME_OP_BLOCK              0x60 /* c2s f/Um1: name then reason "--" */
 #define MMO_GAME_OP_FRIEND_ADD         0x62 /* c2s f/Wp0: add a friend by name */
 #define MMO_GAME_OP_FRIEND_REMOVE      0x63 /* c2s f/yR: remove a friend by name */
 #define MMO_GAME_OP_FRIEND_LIST        0x63 /* s2c f/OE0: replace or upsert the list */
@@ -775,6 +794,8 @@ typedef struct {
     int opposing;    /* raw OpposingSide byte (MMO_BATTLE_OPPOSING_*) */
     int wild;        /* 1 = wild encounter, 0 = trainer battle */
     int background;  /* battle backdrop selector */
+    int foe_species; /* first revealed opponent's server dex id; 0 if unread */
+    int foe_level;   /* that opponent's level; 0 if unread */
 } mmo_battle_field_state;
 
 /* A BattleFieldStatePacket (0x30, BattleFieldStatePacketCodec): the field state
@@ -789,6 +810,13 @@ typedef struct {
  * 0, or -1 on a body this reader cannot walk. */
 int mmo_game_read_battle_field_state(const u8 *body, size_t n,
                                      mmo_battle_field_state *out);
+
+/* Walk the party and opponent blocks of a field state after the header. Fills
+ * foe_species / foe_level on `out`. Returns 0 when a revealed opponent was
+ * named, or -1 if this body does not carry one. The header read stays valid
+ * either way. */
+int mmo_game_read_battle_foe(const u8 *body, size_t n,
+                             mmo_battle_field_state *out);
 
 /* origin: retail | mmo_battle_entity_delta — the event-stream layouts, walked from
  * 31914's own readers (f/Y9 0x16, f/L80 0x33, f/qx0 0x79, f/Ln1 0x31,
@@ -1027,6 +1055,16 @@ void mmo_game_write_battle_run(mmo_wbuf *w);
  * (mode 0, no separate message field), the form the server routes to its
  * chat-command dispatcher. */
 void mmo_game_write_chat(mmo_wbuf *w, const char *text);
+
+/* origin: retail | mmo_game_write_whisper — ChatMessageSendPacket mode 4,
+ * target then message, the way ChatService.deliverWhisper reads it. */
+void mmo_game_write_whisper(mmo_wbuf *w, const char *name, const char *text);
+
+/* origin: retail | mmo_game_write_trade_request — 31914's f/Lpt8.d02 */
+void mmo_game_write_trade_request(mmo_wbuf *w, const char *name);
+
+/* origin: retail | mmo_game_write_block — 31914's f/Um1.d02: name then reason */
+void mmo_game_write_block(mmo_wbuf *w, const char *name, const char *reason);
 
 /* Wire ChatType bytes, matching 31914's XR0.KJ0 (and our ChatType ordinals).
  * SYSTEM (16) is the only short form: just the message. */
@@ -1342,6 +1380,52 @@ int mmo_game_read_local_player_state(const u8 *body, size_t n,
 int mmo_game_read_story_flag(const u8 *body, size_t n,
                              int *out_region, int *out_flag_id, int *out_enabled);
 
+/* ScriptState (0xCB), both ways. The body is the engine's own VarsFlags block
+ * as a sparse delta: a U16LE-counted list of (U16LE flagID, U8 on), then a
+ * U16LE-counted list of (U16LE varID, U16LE value). Flag ids are Platinum's
+ * own 0..NUM_FLAGS-1; var ids are its own VARS_START-based numbers, sent whole
+ * rather than rebased, so a body reads the same as the header the scripts are
+ * assembled against.
+ *
+ * s2c is the seat: everything the server holds for this character, sent once
+ * before the map loads. c2s is the report: only what changed since the last
+ * one. Nothing here is a request -- the write already happened in the client's
+ * own save block, and this is the server being told. */
+#define MMO_SCRIPT_FLAG_MAX  2912   /* Platinum NUM_FLAGS */
+#define MMO_SCRIPT_VAR_BASE  16384  /* Platinum VARS_START */
+#define MMO_SCRIPT_VAR_MAX   288    /* Platinum NUM_VARS (VARS_END - VARS_START) */
+
+typedef struct { u16 id; u8 on; } mmo_script_flag;
+typedef struct { u16 id; u16 value; } mmo_script_var;
+
+/* Frame a ScriptState body. Returns 0, or -1 if the buffer overflowed. */
+int mmo_game_write_script_state(mmo_wbuf *w,
+                                const mmo_script_flag *flags, int nflags,
+                                const mmo_script_var *vars, int nvars);
+
+/* Read one. `flags`/`vars` may be NULL to count without storing; the counts on
+ * the wire land in *out_nflags / *out_nvars even when more arrived than fit,
+ * and *out_flags_stored / *out_vars_stored say how many were kept. Returns 0,
+ * or -1 on a malformed frame. */
+int mmo_game_read_script_state(const u8 *body, size_t n,
+                               mmo_script_flag *flags, int flag_cap,
+                               int *out_nflags, int *out_flags_stored,
+                               mmo_script_var *vars, int var_cap,
+                               int *out_nvars, int *out_vars_stored);
+
+/* ScriptWarpArrived (0xCC), c2s only: S32LE mapHeaderID, S16LE x, S16LE z,
+ * U8 wire direction. The client has already changed map; this says where it
+ * landed so the server's position and presence follow it. */
+void mmo_game_write_script_warp(mmo_wbuf *w, s32 header, s16 x, s16 z,
+                                u8 wire_dir);
+
+/* ClientScriptOwnership (0xCD), c2s only: one U8, 1 if this client runs the
+ * field scripts itself. Sent once, immediately before RequestPlayer, so it is
+ * in front of the first map-entry script the server would otherwise start.
+ * A client that never sends it is one whose scripts the server owns — which is
+ * the headless CLI, because it has no engine and therefore no VM. */
+void mmo_game_write_script_owner(mmo_wbuf *w, int client_runs_scripts);
+
 /* A WorldFlagTableResetPacket (0x0A, WorldFlagTableResetPacketCodec): a U8-count
  * list of U16LE-length-prefixed byte groups. Each non-empty group is a zlib
  * stream holding a big-endian U16 bit-array length, that many bytes of flag
@@ -1442,6 +1526,18 @@ int mmo_game_read_shop_catalog(const u8 *body, size_t n,
                                mmo_shop_catalog *out,
                                mmo_shop_item *items, int cap);
 
+/* One filled ROM string variable, from the tag-4 message arg. A DS line
+ * addresses its variables by slot, so `slot` is the number in the
+ * message's own {STRVAR_1 tag, slot, 0}, and `text` is what goes there
+ * (Latin-1, the way every other name off this wire arrives). */
+#define MMO_DIALOG_STRVAR_MAX   8  /* slots one box can fill */
+#define MMO_DIALOG_STRVAR_CHARS 64 /* characters one of them holds */
+
+typedef struct {
+    int  slot;
+    char text[MMO_DIALOG_STRVAR_CHARS + 1];
+} mmo_dialog_strvar;
+
 /* origin: retail | mmo_dialog_action — s2c 0x21 walked from 31914's
  * f/iq1.qP1: S8 flags, S8 actionType, S32LE textId, S64LE entityId,
  * S32LE context, then a U8 count of typed message args. Type 0x23's
@@ -1449,7 +1545,12 @@ int mmo_game_read_shop_catalog(const u8 *body, size_t n,
  * type 0x31's tail is iq1 case 9 (two unused bytes, S16LE bank, U8
  * count, then that many S16LE message indices). Any other leftover is
  * an unparsed tail. An unknown arg tag is refused. Type 0x64 is the
- * close. */
+ * close.
+ *
+ * Tag 4 is this project's own, not 31914's: a U8 string-variable slot
+ * and one UTF-16 name, which is how this server sends what the DS
+ * `BufferPlayerName` and `BufferRivalName` commands buffer. Retail's
+ * tags stop at 3 (mmo/DIVERGENCE.md). */
 typedef struct {
     s8  flags;
     s8  action_type;
@@ -1457,6 +1558,8 @@ typedef struct {
     s64 entity_id;
     s32 context_value;
     int arg_count;
+    int strvar_count;  /* tag-4 args held (<= MMO_DIALOG_STRVAR_MAX) */
+    mmo_dialog_strvar strvar[MMO_DIALOG_STRVAR_MAX];
     int close;         /* 1 when action_type is MMO_DIALOG_ACTION_CLOSE */
     int detail_len;    /* unread tail after the args (0 on a 0x23/0x31 menu) */
     int choice_count;  /* 0 unless action_type is a 0x23 or 0x31 menu */

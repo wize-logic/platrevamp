@@ -1,170 +1,79 @@
 ---
 title: The script system
-description: How an npc, sign, or map entry turns into running Kotlin, and why scripts are coroutines.
+description: Why the client runs the game's own cutscenes now, and what the server keeps a record of.
 ---
 
-Almost everything the overworld does when a player presses A is a **script**: a
-small piece of Kotlin keyed by a decomp script label. This page explains how a
-button press finds that Kotlin, what runs it, and the rules that fall out of the
-way it runs.
+Almost everything the overworld does when a player presses A is a **script**.
+Until 2026-08-20 those scripts were Kotlin on this server — 1,262 generated
+files rewriting three regions' own game scripts, keyed by decomp label. They are
+gone. This page is what replaced them.
 
-If you just want to write or fix one, read
-[Writing overworld scripts](../../guides/writing-scripts/). This page is the
-model behind it.
+## The client runs them
 
-## The pieces
+The game client is the game's own code, built from a decompilation, so it
+already carries the script VM the cartridge shipped with: an 840-slot dispatch
+table and the 1,124 bytecode files that Sinnoh's scenes are written in. That VM
+was gated off while the server drove cutscenes. It is on now, with or without a
+server.
 
-Everything lives in
-`server.game/src/main/kotlin/de/fiereu/platrevamp/server/game/script/`:
+The reason is worth stating plainly, because the Kotlin corpus worked. What did
+not work was *deriving* it. Every command needed a primitive on this side, and
+every engine rule — how a movement type is reasserted each frame, how a spawn
+row differs from a live position, what is findable while a field task is running
+— had to be re-learned one bug at a time. The engine has none of those bugs,
+because it is the thing those rules belong to.
 
-- `Script.kt`: a `fun interface` with one method, `suspend fun run(ctx: ScriptContext)`.
-- `ScriptContext.kt`: everything a script is allowed to do to the player.
-- `ScriptRegistry.kt`: decomp label -> `Script`.
-- `ScriptRunner.kt`: launches a script and owns the dialog lock.
-- `MovementStep.kt`: the small movement vocabulary cutscenes use.
-- `generated/`: one file per map holding the script objects themselves.
+## The server keeps the record
 
-The heavy lifting a script asks for is delegated to three services:
-`DialogService` (boxes), `StoryService` (flags and vars, see
-[Story flags and vars](../story-state/)), and `ScriptMovementService` (scripted
-walking).
+A scene is played on the client, so the server is told what it changed rather
+than deciding it. Three opcodes carry that, none of them retail's:
 
-## From button press to Kotlin
+| opcode | direction | what it says |
+|---|---|---|
+| `0xCB` | s2c, on join | the seat: every story flag and var this character holds, written into the engine's own `VarsFlags` block before the map loads |
+| `0xCB` | c2s | the report: what the VM has written since the last one |
+| `0xCC` | c2s | a warp the client took itself, and where it landed |
+| `0xCD` | c2s, once | whether this client runs field scripts at all |
 
-```
-  player presses A
-        │
-        v
- InteractionService    finds the npc or bg event, reads its script label
-        │              looks the label up in
-        v
-   ScriptRegistry      label -> Script  (GeneratedScripts.byLabel)
-        │              hands it to
-        v
-   ScriptRunner        claims the dialog, launches a coroutine
-        │              runs
-        v
- Script.run(ctx)       your code, talks to the player through ctx
-```
+The client watches its own `VarsFlags` block with a shadow diff rather than
+hooking the setters, because the engine hands out raw pointers into that block
+and clears whole ranges with `memset`. Reports are coalesced to twice a second;
+nothing waits on an answer, because the write has already happened.
 
-### Labels come from the map data
-
-A script is never found by guessing. `MapDef` carries the decomp label straight
-through from the pret map json: `NpcDef.script` for an npc, `BgEventDef.script`
-for a sign, `MapDef.onTransitionScript` and `MapFrameScript.script` for map
-entry. `ScriptRegistry.forLabel` looks that string up and returns `null` when
-nothing is wired, which is the normal case today. Nothing happens and the server
-logs it:
-
-```
-NPC entityIdx=3 script=LittlerootTown_EventScript_Boy has no wired dialog
-```
-
-`GeneratedScripts.byLabel` is the one big map, built by `putAll`ing each map's
-`...Scripts` map. It is emitted in chunks of 40 maps across `chunk0()`, `chunk1()`
-and so on, so no single method ends up enormous.
-
-## The three triggers
-
-### An npc
-
-`InteractionService.onEntityInteract` handles `EntityInteractPacket`. It resolves
-the player's current map, walks `map.npcs` looking for the one whose entity id
-matches the packet, and runs its script with that entity id. The script's
-`ctx.entityId` is that npc, so `ctx.say` makes the box point at it.
-
-### A sign or a piece of furniture
-
-`InteractionService.onTileInteract` handles `TileInteractPacket`. There is no
-entity, so the server computes the tile the player faces from their position and
-`facingDirection`, then looks for a bg event on it. The bg event's own
-`facingDir` has to agree: `BG_EVENT_PLAYER_FACING_ANY` always matches, the
-`NORTH`/`SOUTH`/`WEST`/`EAST` variants only match a player facing that way.
-Scripts triggered this way get `entityId = -1`.
-
-### Entering a map
-
-`MapScriptService.onMapEnter` runs on every entry, however the player got there:
-login, a warp, or walking across a map connection. `MapEntryScripts.onEntry`
-builds the list and `MapScriptService` runs it in order:
-
-1. `map.onTransitionScript`, unconditionally.
-2. The **first** entry in `map.onFrameScripts` whose story var currently equals
-   its value, that is `storyService.getVar(charId, it.varKey) == it.value`.
-
-Both go through `ScriptRunner.runAll` on one coroutine, so an on-transition
-script and the cutscene it enables share a single dialog lock instead of racing.
-
-A script that warps is the exception: `ctx.warp` runs the destination map's
-entry scripts inline on the coroutine it is already on, the way the decomp's
-warp continues into the destination's scripts, rather than starting a new one.
-The conditional `ON_WARP` table is not wired up yet.
-
-## Why scripts are coroutines
-
-A script that shows two boxes has to *wait* in the middle:
-
-```kotlin
-ctx.say(LittlerootTown.OurNewHomeLetsGoInside)  // suspends here
-ctx.say(LittlerootTown.SomethingElse)
-```
-
-Underneath, `DialogService.showAndWait` parks a `CompletableDeferred` in the
-session attribute `PENDING_DIALOG`, sends the box, and awaits. The thing that
-completes that deferred is the player's `DialogActionResponsePacket`, arriving
-through the connection's normal packet handling.
-
-So the wait can only finish if packet handling keeps running while the script is
-parked. That is the whole reason `ScriptRunner` launches on a separate scope
-(`SCRIPT_SCOPE` on the session, a `SupervisorJob` on `Dispatchers.Default`)
-rather than running inside the packet handler. **If a script blocks or awaits a
-packet directly, the reply it is waiting for never gets read and the connection
-locks up.** Use `ctx.say`, `ctx.sign`, `ctx.moveNpc` and `ctx.moveSelf`, never a
-raw await.
-
-## One script at a time
-
-`ScriptRunner` sets `state.inDialog = true` *before* launching the coroutine, and
-every trigger checks `state.inDialog` and bails if it is already set. That
-combination is what stops a player from mashing A and starting two scripts on top
-of each other, or from walking into a map cutscene while an npc conversation is
-open. `DialogService.close` in the runner's `finally` clears it again, so the
-lock is released even when a script throws.
-
-## How a script can end
-
-`ScriptRunner` catches three things, deliberately differently:
-
-| Outcome | What happens |
-| --- | --- |
-| `CancellationException` | Rethrown, and the character is rolled back. Cancellation must not be swallowed. |
-| `NotImplementedError` | Logged at info as "Script not ported yet". This is the `TODO("port ...")` stub firing, and it is expected, not a bug. A stub wrote nothing, so nothing is rolled back. |
-| Any other `Exception` | Logged at error with the stack trace, and the character is rolled back. |
-
-In all three cases the `finally` closes the dialog, so a broken script leaves the
-player able to move rather than stuck in a box.
-
-A rollback puts the character back to the snapshot taken when the script
-started. A scene writes its story state as it goes but only advances its scene
-var at the end, so a script that never finishes would otherwise leave half its
-effects behind and replay the scene on the next login.
-
-## Scripts are per player
-
-Nothing a script does is broadcast. `ScriptMovementService` sends its movement
-packets to the acting player's session only, so a cutscene where an npc walks
-across the room plays for the player who triggered it and is invisible to anyone
-else standing on that map. That is the right model for story content, where two
-players on the same map can legitimately be at different points in the story.
-
-The one thing that does escape the session is story state: flags and vars are
-written through to the character in the database. See
+Flags and vars are stored per character under `region/vm/flag/N` and
+`region/vm/var/N` — the engine's own Platinum ids, kept in their own namespace
+so they cannot collide with the named keys other progression uses. See
 [Story flags and vars](../story-state/).
 
-## Where the script objects come from
+**This trusts the client.** A modified one can claim any flag or destination.
+That is the accepted cost of running scenes locally, and the key shape is chosen
+so a per-script effect manifest — derived from the same bytecode — can be held
+against an arriving claim later.
 
-The files under `script/generated/` were bootstrapped once from the decomp by
-`gradlew :codegen:generateScriptStubs` and are **committed source that you edit
-by hand**. The task is deliberately not part of the build. Re-running it deletes
-each region package and re-emits it, so it destroys every hand written port. See
-[Porting a decomp script](../../guides/porting-scripts/) for the workflow.
+## What the server still decides
+
+Not everything in a scene is the scene. Anything that mints or spends state the
+server owns stays here, with its own wire op:
+
+- **Trainer battles.** The party is the server's, so the fight is.
+  `TrainerSightService` builds its challenge inline and still runs it; the
+  client's own sight check is deliberately off. A cutscene that calls
+  `StartTrainerBattle` directly is **not** routed yet — that is known and open.
+- **The party, the bag, money and badges.** Each has its own packet. Badges in
+  particular live in `TrainerInfo`, not in the flag block, so they were never
+  part of the seat.
+- **Blackouts.** `BlackoutService` builds the whiteout inline.
+- **`/story` jumps.** `SinnohCheckpoints` sets flags and warps directly.
+
+## What is left of the old system
+
+`Script`, `ScriptContext`, `ScriptRunner`, `ScriptRegistry` and the services
+around them are still here — the machinery, not the scripts. Three callers build
+scripts inline and run them (the three above). `ScriptRegistry.generated()`
+returns an empty registry and says why.
+
+There is one real gap. The story used to be walked end to end by a headless
+client driving that corpus, twenty-one gates to the Hall of Fame. That client
+has no engine and therefore no VM, so it can no longer reach a single scene, and
+`tests/playthrough_test.sh` SKIPs. Replacing it means driving the real client
+through the story and asserting on what it draws. Nothing does that yet.

@@ -16,10 +16,13 @@ So each fixture declares its class, in place, next to itself:
 
     /* provenance: <class> | <anchor> — <evidence> */
 
-and every declaration has a row in the table below. `tests/provenance_test.sh`
-checks the two against each other and fails the build if a fixture is untagged,
-a tag has no row, a row names an anchor that no longer exists, or a source file
-carrying fixtures is neither listed nor exempt.
+and every declaration has a row in the table below.
+
+**This page is not machine-checked any more.** `tests/provenance_test.sh` used
+to compare the tags against the table; it was removed on 2026-08-20 with the
+rest of the doc-consistency suite. What the classes mean, and the rule that a
+`retail` fixture is bytes somebody captured rather than bytes we invented, are
+unchanged.
 
 ## The classes
 
@@ -104,7 +107,7 @@ finds them.
 | tests/game_test.c | test_sync_decode | spec | s2c 0xA6/0xA7/0xAB/0xAC/0x77/0xF6 walked from 31914's `f/pg.qP1`, `f/el1.qP1`, `f/gX0.qP1`, `f/vG.qP1`, `f/cM1.qP1` and `f/nU0.qP1`; the open is XOR then gzip, pinned to python `gzip.compress(b'sync-ok', mtime=0)` |
 | tests/game_test.c | test_compete_decode | spec | s2c 0x71/0x75/0x78/0x7B/0xA4 walked from 31914's `f/zS.qP1`, `f/Oa1.qP1`, `f/sp1.qP1`, `f/jo1.qP1` and `f/ZT1.qP1`; the modes that carry no list, the two bytes the tournament record drops, and the 1023 / 63 absent |
 | tests/game_test.c | test_gm_decode | spec | s2c 0xA1 walked from 31914's `f/sy0.qP1` through `f/tK0.kq`, 0xA2 from `f/G7.qP1` and its `f/oO` enum, 0xF7 from `f/op.qP1`; c2s 0xA2 follows `f/QP.d02` and 0xA9 `f/TO1.d02`; every panel case including the three the enum names with no body and one byte it does not name |
-| tests/game_test.c | test_friend_decode | spec | s2c 0x63 walked from 31914's `f/OE0.qP1`, 0x64 from `f/hk.qP1`, 0x65 from `f/oo1.qP1`, 0x66 from `f/As.qP1`; add/remove follow `f/Wp0.d02` / `f/yR.d02` |
+| tests/game_test.c | test_friend_decode | spec | s2c 0x63 walked from 31914's `f/OE0.qP1`, 0x64 from `f/hk.qP1`, 0x65 from `f/oo1.qP1`, 0x66 from `f/As.qP1`; add/remove follow `f/Wp0.d02` / `f/yR.d02`; block is `f/Um1.d02`; trade request is `f/Lpt8.d02` |
 | tests/game_test.c | test_guild_decode | spec | s2c 0x80 walked from 31914's `f/dn0.qP1`, 0x81 from `f/Vb.qP1`, 0x83 from `f/Od0.qP1`, 0x84 from `f/Mw.qP1`, 0x85 from `f/ok.qP1`, 0x86 from `f/Qs0.qP1`, 0x88 from `f/uI0.qP1`, 0x89 from `f/EB1.qP1`; create/disband follow `f/hp1.d02` / `f/pg0.d02` |
 | tests/game_test.c | test_mail_decode | spec | s2c 0x97 walked from 31914's `f/ih.qP1`, 0x98 from `f/ia0.qP1`, 0x96 from `f/oP1.qP1`, 0x99 from `f/Ts0.qP1`; compose/page follow `f/Ap1.d02` / `f/iR.d02` |
 | tests/game_test.c | test_link_decode | spec | s2c 0xD0 walked from 31914's `f/r9.qP1`, 0xD1 from `f/dx1.qP1`, 0xD2 from `f/LX0.qP1`, 0xDA from `f/xG.qP1`; invite/id follow `f/cOm8.d02` / `f/TP.d02` |
@@ -122,7 +125,7 @@ finds them.
 | tests/game_test.c | test_pokemon_move_encode | retail | the pair layout of the move packet, byte-identical to the writer in the 31914 client, together with the batches its caller refuses to send (empty, past the count byte's limit, a pair that does not move, a negative slot) |
 | tests/game_test.c | test_move_learn_codec | spec | the move-learn pair follows the 31914 client's own reader and writer — one monster id, one signed slot byte, one move id, in both directions — including the -1 slot its cancel button sends and the slots past the moveset its chooser never offers |
 | tests/game_test.c | test_evolution_codecs | spec | the evolution pair follows the 31914 client's own reader and writer — a monster id at full width, the species halfword its animation swaps to, and a byte compared against 1 that gates its cancel button, answered with the id and one byte back |
-| tests/game_test.c | test_chat_decode | spec | ChatMessage (s2c 0x09) follows the 31914 client's own reader (`f/lU1.qP1`): type byte, then either just the message (system, wire 16) or sender id, sender name, language, one unknown byte, message |
+| tests/game_test.c | test_chat_decode | spec | ChatMessage (s2c 0x09) follows the 31914 client's own reader (`f/lU1.qP1`): type byte, then either just the message (system, wire 16) or sender id, sender name, language, one unknown byte, message; whisper send is mode 4, target, then message |
 | tests/game_test.c | test_incubator_decode | spec | the incubator list follows the 31914 client's own reader — a byte count, then per slot an id it reads at full width and discards before the halfword of wear its widget draws against 500 |
 | tests/game_test.c | test_breeding_codecs | spec | the whole breeding group follows the 31914 client's own reader and writers: the forecast field by field (including the flag byte a pairing it will not breed stops at), the two-parent request with the signed gender byte its buttons send, and the submit whose parent array carries no count; the field meanings are that client's own screen and text ids |
 | tests/client_test.c | SERVER_HELLO_BODY | provisional | the same live ServerHello as session_test.c |
@@ -138,8 +141,7 @@ finds them.
 
 ## Not fixtures
 
-These carry no wire claim, so they have no class. `provenance_test.sh` requires
-each of them to be listed here explicitly rather than silently unclassified.
+These carry no wire claim, so they have no class.
 
 - exempt: tests/main.c — the suite driver
 - exempt: tests/entity_test.c — the remote-entity model, integer tiles, no wire bytes
@@ -166,7 +168,6 @@ each of them to be listed here explicitly rather than silently unclassified.
 - exempt: tests/launcher_test.c — the front door's settings and launch plan, no wire bytes; its oracle is the two programs' own argument parsers (`viewer.c`'s options and the port's PLATREVAMP_* environment)
 - exempt: tests/realbin_test.sh — drives the shipped binary over the trace asset
 - exempt: tests/ci_test.sh — checks the CI gate's own consistency
-- exempt: tests/provenance_test.sh — this checker
 - exempt: tests/package_test.sh — what a release contains, over stub binaries; no wire bytes, and its oracle is the game's and the launcher's own path lookups
 - exempt: tests/view_drive.c — the other end of the window: a synthetic frame page and a headless player, no wire bytes; its oracle is the picture the real window composes and the page the game's own publisher writes
 - exempt: tests/crowd_test.sh — drives the fused engine+client build over the port's own save lab; no wire bytes, and its oracles are the engine's own pool capacities and the exit status of a run that overruns one
@@ -177,7 +178,6 @@ each of them to be listed here explicitly rather than silently unclassified.
 - exempt: tests/charmap_test.sh — re-derives the generated charcode table from the engine's own tools/msgenc/charmap.txt; no wire bytes, and the character map IS the oracle
 - exempt: tests/viewer_test.sh — drives the built window and launcher with no display; no wire bytes, and its oracles are the two programs' own exit statuses and the pixels they produced
 - exempt: tests/pincheck_test.sh — mints an engine-surface manifest from the engine checkout into a temp file and breaks it seven ways; no wire bytes, and its oracle is the engine's own file contents, hashed a second way (raw sha256) to prove the manifest hashes the post-pipeline bytes rather than the raw ones
-- exempt: tests/limits_test.sh — compares ENGINE_LIMITS.md with the mod sources it describes; no wire bytes, and the oracle is the code's own #defines read back out of the tree
 - exempt: tests/world_test.sh — surveys the platinum field data and the pret map data and compares WORLD.md with both; no wire bytes, and its oracles are the engine's own terrain-plane constants read out of include/constants/field/map.h and the two decomps' own data, cross-checked against itself (every chunk header accounting for its file, every warp resolving to a slot that exists, every event inside its matrix)
 - exempt: src/mock_keys.gen.h — a generated test keypair, not a protocol claim
 - exempt: tests/idmap_gen_test.sh — re-derives the committed shared-item table from the engine's own item list and the server's own item names; no wire bytes, and the two item tables ARE the oracle
@@ -187,7 +187,6 @@ each of them to be listed here explicitly rather than silently unclassified.
 - exempt: src/charcode_glyphs.gen.h — generated from the engine's own tools/msgenc/charmap.txt and re-derived by tests/charmap_test.sh; the character map is the oracle, not a capture
 - exempt: tests/datacheck_test.sh — compares the data trees the engine checkout and the decomp submodule both hold, then breaks the comparison seven ways over synthetic checkouts; no wire bytes, and each checkout is the other's oracle
 - exempt: tests/tablediff_test.sh — walks the id classes the engine's constant lists and the server's codegen renders both hold, then breaks the walk eight ways over synthetic tables; no wire bytes, and each half's own table is the other's oracle
-- exempt: tests/origin_test.sh — checks ORIGINS.md's declared carried-in regions against the markers in the tree and sweeps for undeclared ones; no wire bytes at all, and its oracle is the tree itself
 - exempt: tests/battle_anim_test.c — the fallback, faint, catch, switch and reward cases are constructed events, no wire bytes; the 31914 0x33 bodies are classified at test_map_retail_move
 - exempt: tests/display_test.c — the type tables and the catalogue overlay, no wire bytes: nothing on the wire carries a Pokemon type id today. Its oracles are the 31914 client's own effectiveness chart and three strings read out of that client's strings_en.xml (Sturdy's description, Hail as Snowscape, Protean)
 - exempt: src/display_types.gen.h — the generated type table, no wire bytes; re-derived from the engine by tests/display_gen_test.sh and compared cell for cell with the 31914 client's own chart by tests/display_test.c
@@ -205,13 +204,11 @@ each of them to be listed here explicitly rather than silently unclassified.
 - exempt: tests/battle_seam_test.sh — records the messages between the battle's computing half and its presenting half in the fused build, then plays them back as the scene's supply, including with the arithmetic stopped; no wire bytes, and the oracle is the same fight run twice, once computed locally and once driven from the recording, compared record for record
 - exempt: tests/boot_test.sh — drives the fused engine+client build through the title and the field-skip; no wire bytes, and its oracles are the boot-kind lines the mod prints, that a planted .sav is neither loaded nor written on a session boot, and the frame-200 digest of a vanilla opening still sitting on the copyright card
 - exempt: tests/play_test.sh — drives two headless clients against a live game server (create, join, walk, sight, chat); no committed wire bytes, and it SKIPs when that server is not listening. The oracle is the live pair, not a fixture
-- exempt: tests/playthrough_test.sh — drives one headless client against a live game server through the Sinnoh mainline gates; no committed wire bytes, and it SKIPs when that server is not listening. The oracle is the live jump, not a fixture
+- exempt: tests/playthrough_test.sh — retired 2026-08-20. It drove one headless client through the Sinnoh mainline gates against the server's Kotlin corpus; that corpus is gone and the test SKIPs, naming the fused-client walk that has to replace it. No committed wire bytes either way
 - exempt: tests/surfaces_test.sh — reads SURFACES.md's declared one-sided opcodes back out of GameProtocol.kt; no wire bytes, and the oracle is the server's own protocol table, which is the half of that page that can move
 - exempt: tests/battle_cmd_test.sh — reads BATTLE.md's 67 names and three s2c lists back out of the engine enum and GameProtocol.kt; no wire bytes, and the oracles are the engine header and the server's own protocol table
 - exempt: tests/anim_test.sh — compares ANIM.md with the overlay, the fallback define and (when present) the engine archive; no wire bytes, and the oracles are this tree's own tables plus the checkout's anim.s count and NARC FAT
 - exempt: tests/battle_lab_test.sh — starts each of the six battle-lab kinds, plus --use-item, on the fused build; no wire bytes, and the oracle is the port's own "starting battle" / "item N on slot" lines
-- exempt: tests/divergence_test.sh — re-reads DIVERGENCE.md's anchors against this repository and against the decompiled 31914 client; no wire bytes, and the oracles are the two trees themselves, each asked whether the literal the page quotes is still in it
-- exempt: tests/script_cov_test.sh — reads SCRIPTS.md's primitive and baseline counts back out of ScriptContext, the generated corpus and the engine dispatch tables; no wire bytes, and the oracles are those trees
 - exempt: tests/widgets_test.sh — reads WIDGETS.md's seated constructors back out of platrevamp_dialog.c and the engine headers; no wire bytes, and the oracles are those trees
 - exempt: tests/poketch_test.sh — reads the Poketch window, roster and HUD gates back out of the mod and the engine headers, then dumps a fused frame; no wire bytes, and the oracles are those trees plus the running device
 - exempt: tests/wide_margin_test.sh — reads the wide-frame column cap, the 2D scanline bound and the 3D-or-black decision back out of ENGINE_LIMITS.md and the engine headers, then boots the fused build at 16:9; no wire bytes, and the oracles are those trees plus the published view page
@@ -219,6 +216,7 @@ each of them to be listed here explicitly rather than silently unclassified.
 - exempt: tests/camera_test.sh — reads the cartridge field-camera decision back out of ENGINE_LIMITS.md and the engine sources, then lab-warps Twinleaf Town at 16:9; no wire bytes, and the oracles are those trees plus the published view page
 - exempt: tests/pace_test.sh — reads the VBlank/decoupled-present decision back out of ENGINE_LIMITS.md, the engine pacer and the window's clock helper, then times a paced fused boot and a dummy-driver window; no wire bytes, and the oracles are those trees plus the wall clocks of those two runs
 - exempt: tests/sound_test.sh — reads the sequence-mixer decision back out of ENGINE_LIMITS.md, the SPU/player/volume/pan bounds, and the mixer; then runs the port's audio lab on the fused build at default, music=0 and sfx=0; no wire bytes, and the oracles are those trees plus the lab's title/silence pin
+- exempt: tests/viewpage_test.sh — compiles include/view_channel.h and the publisher's pc/include/pc_view.h each alone and compares sizeof, in_keys and audio_head, then mutates HD_MAX and insists the sizes differ; no wire bytes, and the oracles are those two headers plus the window's own fstat size-guard
 - exempt: tests/crowd_perf_test.sh — reads the crowd-on-screen frame-cost decision back out of ENGINE_LIMITS.md and the engine bench, then times twelve remotes on Twinleaf Town at native; no wire bytes, and the oracles are those trees plus the unpaced pc-bench line of that run
 - exempt: tests/screenshot_test.sh — pins composed frames (native session-title dump-frames digest, 16:9 attract / session / bedroom view-channel P6s, stacked --scale 1 and --scale 2 window shots); no wire bytes, and the oracles are those hashes against the running fused build and `platrevamp-view --shot`
 - exempt: tests/mapformat_test.sh — reads MAPFORMATS.md's decomp-derived half back out of decomp/pokeplatinum and decomp/pokeheartgold (terrain-attribute offsets, land-data header order, matrix caps, both script command tables, both map header counts); no wire bytes, and the oracles are those two checkouts. The ROM-derived half of the page is not re-derivable without the images and is not checked

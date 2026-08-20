@@ -14,20 +14,22 @@ import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
-import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.EntityMovePpPacket
 import de.fiereu.platrevamp.net.game.packets.EntityPresencePacket
+import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleBulkStatePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleEntityDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleEntityMoveEventPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleFieldStatePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleListEventPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleQueuedEventPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSidePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleSwitchInPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleTileMapPacket
+import de.fiereu.platrevamp.net.game.packets.battle.OpposingSide
 import de.fiereu.platrevamp.net.game.packets.battle.moves.MOVE_LEARN_NO_SLOT
 import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnPromptPacket
 import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnReplyPacket
@@ -137,8 +139,10 @@ private class Fixture(scope: CoroutineScope) {
       hp: Short = 999,
       xp: Int = 0,
       moveIds: List<Short> = listOf(TACKLE, 0, 0, 0),
+      name: String = "Ash",
+      userId: Int = 1,
   ): Pair<FakeSession, Long> {
-    val created = store.createCharacter(1, "Ash", CharacterGender.MALE, Region.HOENN)
+    val created = store.createCharacter(userId, name, CharacterGender.MALE, Region.HOENN)
     store.addPokemon(created.info.id, bulbasaur(created.info.id, level, hp, xp, moveIds))
     return FakeSession(created.info.id) to created.info.id
   }
@@ -495,9 +499,12 @@ class BattleServiceTest :
               PacketEvent(BattleActionSelectPacket(0, BattleAction.ITEM, 5017, monId, 0), session),
           )
 
-          session.sent.filterIsInstance<BattleListEventPacket>().filter { it.subKind == 4.toByte() } shouldBe
-              emptyList()
-          session.sent.filterIsInstance<BattleEntityDeltaPacket>().any { it.currentHp == 21.toShort() }
+          session.sent.filterIsInstance<BattleListEventPacket>().filter {
+            it.subKind == 4.toByte()
+          } shouldBe emptyList()
+          session.sent
+              .filterIsInstance<BattleEntityDeltaPacket>()
+              .any { it.currentHp == 21.toShort() }
               .shouldBeTrue()
           fx.store.getCharacter(charId)!!.items[5017] shouldBe null
         }
@@ -551,6 +558,69 @@ class BattleServiceTest :
           fx.registry.byChar(charId).shouldBeNull()
           advanceUntilIdle()
           fx.repo.saved[charId].shouldNotBeNull()
+        }
+      }
+
+      test("a player battle opens the field for both sides") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (ash, ashId) = fx.playerWithParty(name = "Ash", userId = 1)
+          val (misty, mistyId) = fx.playerWithParty(name = "Misty", userId = 2)
+
+          fx.service.startPlayerBattle(ash, misty)
+
+          val battle = fx.registry.byChar(ashId).shouldNotBeNull()
+          fx.registry.byChar(mistyId) shouldBe battle
+          battle.isPvp.shouldBeTrue()
+          val ashField = ash.sent.filterIsInstance<BattleFieldStatePacket>().single()
+          val mistyField = misty.sent.filterIsInstance<BattleFieldStatePacket>().single()
+          ashField.playerId shouldBe ashId
+          mistyField.playerId shouldBe mistyId
+          ashField.opposing shouldBe OpposingSide.TRAINER
+          mistyField.opposing shouldBe OpposingSide.TRAINER
+          ashField.playerParty.single().entityId shouldBe mistyField.opponentParty.single().entityId
+        }
+      }
+
+      test("a player battle waits for both moves before resolving") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (ash, ashId) = fx.playerWithParty(name = "Ash", userId = 1)
+          val (misty, _) = fx.playerWithParty(name = "Misty", userId = 2)
+          fx.service.startPlayerBattle(ash, misty)
+          ash.sent.clear()
+          misty.sent.clear()
+
+          ash.act(fx.service, BattleAction.MOVE, TACKLE)
+
+          val battle = fx.registry.byChar(ashId).shouldNotBeNull()
+          battle.pendingPlayerAction.shouldNotBeNull()
+          battle.pendingResult.shouldBeNull()
+          ash.sent.filterIsInstance<BattleEntityMoveEventPacket>() shouldBe emptyList()
+
+          misty.act(fx.service, BattleAction.MOVE, TACKLE)
+
+          battle.pendingPlayerAction.shouldBeNull()
+          ash.sent.filterIsInstance<BattleEntityMoveEventPacket>().shouldNotBeEmpty()
+          misty.sent.filterIsInstance<BattleEntityMoveEventPacket>().shouldNotBeEmpty()
+        }
+      }
+
+      test("forfeit ends a player battle for both") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (ash, ashId) = fx.playerWithParty(name = "Ash", userId = 1)
+          val (misty, mistyId) = fx.playerWithParty(name = "Misty", userId = 2)
+          fx.service.startPlayerBattle(ash, misty)
+
+          ash.act(fx.service, BattleAction.RUN)
+          ash.finishBattleTransition(fx.service)
+
+          fx.registry.byChar(ashId).shouldBeNull()
+          fx.registry.byChar(mistyId).shouldBeNull()
+          misty.sent.filterIsInstance<ChatMessagePacket>().any {
+            it.message.contains("forfeit")
+          } shouldBe true
         }
       }
     })

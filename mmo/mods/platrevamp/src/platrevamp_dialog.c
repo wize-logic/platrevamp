@@ -32,8 +32,10 @@
 #include "save_player.h"
 #include "string_gf.h"
 #include "string_list.h"
+#include "string_template.h"
 #include "system.h"
 
+#include "../../../include/charcode.h"
 #include "../../../include/client.h"
 
 #define DIALOG_STRING_CHARS 256
@@ -57,6 +59,55 @@ typedef struct {
 static platrevamp_client *s_client;
 static int s_pending;
 static DialogBox *s_live;
+
+/* Fill the line's string variables, the decomp's SCRIPT_MANAGER_STR_TEMPLATE.
+ * A DS message names its variables by slot and a Buffer* command fills one off
+ * the save; the save is the server's here, so the slots arrive with the box and
+ * this is the only place they are put in. Returns the formatted string, or NULL
+ * to keep the raw one.
+ *
+ * The template is sized to this wire and not StringTemplate_Default: its 32
+ * characters are a cartridge's seven-glyph trainer name with room to spare, and
+ * a name off this server is up to 32 code points, which String_Copy answers
+ * with GF_ASSERT rather than a truncation. The formatted line gets the raw
+ * line's room plus every slot's, for the same reason. */
+#define DIALOG_FILLED_CHARS \
+    (DIALOG_STRING_CHARS + MMO_DIALOG_STRVAR_MAX * MMO_DIALOG_STRVAR_CHARS)
+
+static String *dialog_fill_strvars(const platrevamp_dialog *src, const String *raw)
+{
+    StringTemplate *tmpl;
+    String *out;
+    String *arg;
+    mmo_charcode buf[MMO_DIALOG_STRVAR_CHARS + 1];
+    int i;
+
+    tmpl = StringTemplate_New(MMO_DIALOG_STRVAR_MAX,
+                              MMO_DIALOG_STRVAR_CHARS + 1, HEAP_ID_FIELD2);
+    if (tmpl == NULL)
+        return NULL;
+    out = String_Init(DIALOG_FILLED_CHARS, HEAP_ID_FIELD2);
+    arg = String_Init(MMO_DIALOG_STRVAR_CHARS + 1, HEAP_ID_FIELD2);
+    if (out == NULL || arg == NULL) {
+        if (out != NULL)
+            String_Free(out);
+        if (arg != NULL)
+            String_Free(arg);
+        StringTemplate_Free(tmpl);
+        return NULL;
+    }
+    for (i = 0; i < src->strvar_count; i++) {
+        mmo_utf8_to_charcode(src->strvar[i].text, buf,
+                             MMO_DIALOG_STRVAR_CHARS + 1);
+        String_CopyChars(arg, (const charcode_t *)buf);
+        StringTemplate_SetString(tmpl, (u32)src->strvar[i].slot, arg, 0, TRUE,
+                                 GAME_LANGUAGE);
+    }
+    StringTemplate_Format(tmpl, out, raw);
+    String_Free(arg);
+    StringTemplate_Free(tmpl);
+    return out;
+}
 
 static const WindowTemplate sYesNoWindow = {
     .bgLayer = BG_LAYER_MAIN_3,
@@ -353,6 +404,13 @@ static int dialog_start(FieldSystem *fs, const platrevamp_dialog *src)
             return 0;
         }
         MessageLoader_GetString(loader, src->entry, str);
+        if (src->strvar_count > 0) {
+            String *filled = dialog_fill_strvars(src, str);
+            if (filled != NULL) {
+                String_Free(str);
+                str = filled;
+            }
+        }
         box->loader = loader;
         box->str = str;
     } else if (box->kind == 0) {

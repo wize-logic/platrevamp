@@ -40,8 +40,9 @@ The frozen 31914 jar, extracted and decompiled, in the lab tree that is not part
 of this repository — third-party bytes, gitignored, and nothing in the build
 reads from them. Every retail claim below names the class and the literal it was
 read from, so re-checking one is a grep in that tree. Our side is read out of
-this repository, and that half is what `tests/divergence_test.sh` re-checks on
-every `make test`.
+this repository. `tests/divergence_test.sh` re-checked that half on every
+`make test` until 2026-08-20; the doc-consistency suite was removed then, so the
+anchors below are a reading list rather than a gate.
 
 Nothing here is inferred from a name. Where a reading is incomplete it says so.
 
@@ -119,6 +120,8 @@ have to pay, and arriving somewhere we should not follow by default.
 | what Platinum is for | a **region**: 32 named paths — maps, `build_model`, `mmodel`, `zone_event`, `map_matrix`, `land_data`, items, trainers, text, font, SDAT — and `pl_pokegra`/`pl_otherpoke`/`pl_poke_icon` never opened at all | we build that cartridge, so it is our whole world and our species source both; retail's split is a consequence of owning five and needing one to be the modern one | one image, every archive |
 | adding a map to a region it did not author | ships the **target format raw** in the mod zip — `world_map_headers/<bank>.<map>.bin` and `world_map_footers/<region>-<id>.bin` for the GBA regions, `maps/<id>.tmx` (Tiled XML) for its own region 10 | writing the target format directly is exactly what our cook does; the transferable half is that an authored map is an *editor's* output plus a record, not a converted foreign map — which is also why `MAPFORMATS.md`'s converter question stays closed | `content/maps/<name>/` + `records/maps/` (17.4) |
 | confirming a character deletion | the character's own name, typed into a box: "Please type the name of the character you want to delete" and "Please type \"{01}\" in the box below to confirm deletion" (strings 1065–1068) | a typed confirmation needs a keyboard that is always to hand; ours is a 3,358-line overlay that tears the screen down and builds it again, and putting one between a player and a row they may have only mis-selected is worse than the misselection | two menus, both away from the list and both naming the character: PLAY AS / DELETE, then KEEP / DELETE with the cursor on KEEP (`src/creator.c`) |
+| a name inside a line of dialog | nothing: retail's four message-arg tags (`f/iq1.qP1`) fill a species or a creature slot, and its own text is a catalogue it writes with the name already in it | a DS line is the cartridge's, and it addresses its names by slot — `{STRVAR_1 3, 1, 0}` is slot 1, filled by a `BufferPlayerName` / `BufferRivalName` the cartridge answers off its save. The save is this server's, and no tag retail has can carry a name, so this is one the wire had to grow rather than one it can be corrected to | a fifth tag on the same list: a U8 slot and one UTF-16 name, formatted into the line by the engine's own `StringTemplate` (`include/game.h`, `mods/platrevamp/src/platrevamp_dialog.c`) |
+| who runs a cutscene | the **server**: 31914 has no "run script id" packet at all — its server sends a box (s2c 0x21), a movement sequence (0x0D) and a script lock (0x0E), and the client only ever replies to one | this is the one row where retail's wire is right about retail and wrong about us. Its client is a rewrite with no game code in it, so a cutscene *has* to be sent; ours is the game's own code and already carries the VM, the **1,124** bytecode files and the **800**-command dispatch table that ran the cartridge's scenes. Re-deriving those scenes as server primitives meant a primitive per command and re-learning every engine rule about movement types, spawn rows and task state one bug at a time — see the register in `SCRIPTS.md` | the client's own VM runs the scene, and the server keeps the record: a seat (s2c 0xCB) ahead of the map and a report (c2s 0xCB) of what the VM wrote, with a warp arrival on 0xCC and, on 0xCD, the session saying which of the two is running the scene at all — a client with no VM leaves them to the server, which is how the headless CLI used to reach a cutscene at all. That corpus was deleted on 2026-08-20 and 0xCD now only ever says "mine"; the packet stays because the question is real and a second client will ask it again. Three opcodes in the 0xCB–0xCF block, which is ours (`include/game.h`, `mods/platrevamp/src/platrevamp_script.c`, `server.game/.../LocalScriptService.kt`). What a scene *grants* — party, bag, money, badges, a trainer battle — stays the server's and keeps its own wire |
 | a compressed archive member | decompressed inline by the reader when byte 0 is `0x10`/`0x11` (`f/Mq1.java`) | not a divergence, a confirmation: `MI_UncompressLZ8` does the same on our side, so compression is not what stops the Gen 5 import (`ASSETS.md`) | the port's own `MI_UncompressLZ8` |
 
 ## What retail is right about, including one we have not taken
@@ -128,7 +131,11 @@ short, and everything off it is still retail's call.
 
 * **The wire.** Every opcode, layout and field meaning. That is `SURFACES.md`,
   `FIXTURES.md`'s `retail` and `spec` classes, and the standing rule that our
-  server gets corrected when it disagrees.
+  server gets corrected when it disagrees. The one exception is the row above:
+  the 0xCB–0xCF block is ours, because there is no retail opcode to be corrected
+  *to* — a client with no game code in it cannot run a cutscene, so 31914 never
+  needed a packet for one that does. Every other id on that wire is still
+  retail's, and a second block of ours would want the same argument made again.
 * **The screens.** What an MMO client has that a single-player game does not — a
   broker, a guild window, a chat surface, a nameplate layer.
 * **Its input defaults**, already taken: retail confirms with Z and cancels with
@@ -228,15 +235,16 @@ content and licence decision, still not a code one.
 
 ## The anchors
 
-`tests/divergence_test.sh` re-reads the `ours` half against this repository, and
-it never SKIPs. The `retail` half is a citation and not a check: that tree is not
-part of this repository and nothing in the build may read from it, so a check
-over it would gate nothing on a clean checkout. The check does require both
+These were re-read against this repository by `tests/divergence_test.sh` until
+2026-08-20. The `retail` half never was a check: that tree is not part of this
+repository and nothing in the build may read from it, so a check over it would
+gate nothing on a clean checkout. What the check did require was both
 columns to still parse and to still be there, so the evidence cannot quietly go
 missing from the page.
 
     ours   src/sprite.c              mmo_sprite_locate
     ours   include/game.h            MMO_GAME_OP_GBA_MOVE
+    ours   include/game.h            MMO_DIALOG_STRVAR_MAX
     ours   include/client.h          is_nds
     ours   include/view_channel.h    PLATREVAMP_VIEW_W
     ours   src/game.c                load_map_is_nds_region
@@ -245,6 +253,8 @@ missing from the page.
     ours   src/idmap.c               mmo_id_text_from_server
     ours   src/display.c             mmo_display_type_from_wire
     ours   src/display.c             mmo_display_string
+    ours   include/game.h            MMO_GAME_OP_SCRIPT_STATE
+    ours   mods/platrevamp/src/platrevamp_script.c  platrevamp_script_state_tick
     ours   include/login.h           MMO_CLIENT_REVISION
     ours   launcher/feed.c           mmo_feed_should_download
     ours   launcher/launch_plan.c    mmo_launch_check

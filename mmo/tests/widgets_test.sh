@@ -24,11 +24,12 @@ ENGINE=${2:-}
 DOC="$ROOT/WIDGETS.md"
 DIALOG="$ROOT/mods/platrevamp/src/platrevamp_dialog.c"
 UNION="$ROOT/mods/platrevamp/src/platrevamp_union.c"
+PLAYER="$ROOT/mods/platrevamp/src/platrevamp_player.c"
 KIT="$ROOT/src/widget.c"
 DRAW="$ROOT/mods/platrevamp/src/platrevamp_widget.c"
 LIMITS="$ROOT/ENGINE_LIMITS.md"
 
-for f in "$DOC" "$DIALOG" "$UNION" "$KIT" "$DRAW" "$LIMITS"; do
+for f in "$DOC" "$DIALOG" "$UNION" "$PLAYER" "$KIT" "$DRAW" "$LIMITS"; do
     if [ ! -f "$f" ]; then
         echo "widgets: SKIP (no $f)"
         exit 0
@@ -96,6 +97,20 @@ has "the fused union list still calls FieldMessage_AddWindow" \
     "FieldMessage_AddWindow" "$UNION"
 has "the fused union list is still at (1, 2)" \
     "1, 2, 20," "$UNION"
+has "the fused player menu still calls Menu_NewAndCopyToVRAM" \
+    "Menu_NewAndCopyToVRAM" "$PLAYER"
+has "the fused player menu still calls FieldMessage_AddWindow" \
+    "FieldMessage_AddWindow" "$PLAYER"
+has "the fused player menu still names Challenge" \
+    "Challenge" "$PLAYER"
+has "the fused player menu still names Invite to Link" \
+    "Invite to Link" "$PLAYER"
+if grep -Fq '"Spectate"' "$PLAYER"; then
+    bad "the fused player menu does not offer Spectate" \
+        "$PLAYER still contains a Spectate row"
+else
+    ok "the fused player menu does not offer Spectate"
+fi
 has "the limits page now points at the catalogue" \
     "WIDGETS.md" "$LIMITS"
 

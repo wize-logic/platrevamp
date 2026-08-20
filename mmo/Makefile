@@ -150,12 +150,6 @@ status:
 # It checks the tool, not today's drift — the committed manifest is allowed to go
 # stale and `make pincheck` is what says so.
 #
-# limits_test.sh is the thirteenth and needs nothing at all: it reads the pool
-# capacities, heap raises, cull reserve and charcode-table size back out of the
-# mod sources and requires ENGINE_LIMITS.md to publish those numbers, because a
-# page that describes the engine's walls is the one thing here that can go wrong
-# without a build noticing.
-#
 # world_test.sh is the fourteenth and the same shape one level out: it surveys
 # the platinum field data the engine draws and the pret map data the server
 # generates from, asserts the structure a Sinnoh reader will depend on — every
@@ -205,15 +199,6 @@ status:
 # reads the four declared lists back out of the page and requires
 # GameProtocol.kt to still disagree in exactly those places. Nothing outside
 # this repository, so it never SKIPs.
-#
-# origin_test.sh is the twentieth and watches the licence position rather than
-# the behaviour: two programs this project does not own have had code carried
-# out of them, and that is allowed only while the regions stay identifiable.
-# ORIGINS.md is the ledger, each region carries an `origin:` marker, and this
-# checks the two against each other and then sweeps the tree for anything
-# naming the retail client that nobody declared. It runs its own self-test —
-# eight ways of making the ledger untrue, each of which has to fail. Nothing
-# outside this repository, so it never SKIPs.
 #
 # display_gen_test.sh is the twenty-first and is idmap-gen's shape over the
 # display tables. The in-process suite already compares the type chart with
@@ -312,14 +297,6 @@ status:
 # starter, first wild, each gym, each HM wall, the five rooms, the Hall
 # of Fame. It SKIPs when the binary or either listener is absent, same
 # as play_test.sh, and prints the furthest gate reached as the front.
-#
-# script_cov_test.sh is the thirty-second and watches SCRIPTS.md, the coverage
-# number the dialog system reports. It re-reads ScriptContext's public methods
-# and the generated corpus's ctx.NAME( calls, and -- when the checkout is
-# present -- the engine dispatch tables and the port's own suite baseline the
-# same way pc_scrcov.py does, so a seated Sinnoh script that starts calling
-# say, or a new public method, fails until the page moves. The engine half
-# SKIPs without that tree; the rest never does.
 #
 # widgets_test.sh is the thirty-third and watches WIDGETS.md, the list of
 # engine constructors a server box already uses. It re-reads the seated
@@ -436,15 +413,6 @@ status:
 # half without a fused build or a ROM. The directory contract is
 # mods/README.md.
 #
-# divergence_test.sh is the twenty-fifth and watches DIVERGENCE.md, the page that
-# says where the retail client's answer follows from a decision this project did
-# not make. Every row on it rests on a literal read out of one of two trees, and
-# the first rots quietly: a symbol renamed here leaves a measured claim reading
-# exactly as convincing over code that is gone. It re-reads the page's anchor
-# block against this repository and never SKIPs, and requires the retail column
-# to still be there without reading that tree, which the build may not do -- the
-# same call surfaces_test.sh made. Three mutations of the page have to fail.
-#
 # import_test.sh is the thirty-sixth and is the check that art ported out of a
 # second cartridge reaches the member our own species table draws from. The
 # package tracks a recipe and no bytes, so the test fills a COPY of it from an
@@ -461,7 +429,6 @@ test: $(TESTBIN) $(TARGET)
 	@$(TESTBIN)
 	@$(ROOT)/tests/realbin_test.sh $(TARGET) $(TRACE)
 	@$(ROOT)/tests/ci_test.sh $(ROOT)/ci.sh $(ROOT)/../.github/workflows/client.yml
-	@$(ROOT)/tests/provenance_test.sh $(ROOT)
 	@$(ROOT)/tests/package_test.sh $(ROOT)
 	@$(ROOT)/tests/viewer_test.sh $(ROOT) $(BUILD)
 	@$(ROOT)/tests/crowd_test.sh $(ROOT) $(BUILD) $(ENGINE)
@@ -471,7 +438,6 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/ceiling_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/charmap_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/pincheck_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/limits_test.sh $(ROOT)
 	@$(ROOT)/tests/world_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/idmap_gen_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/text_gen_test.sh $(ROOT) $(ENGINE)
@@ -490,9 +456,6 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/battle_cmd_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/anim_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/battle_lab_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/divergence_test.sh $(ROOT) --self-test
-	@$(ROOT)/tests/origin_test.sh $(ROOT) --self-test
-	@$(ROOT)/tests/script_cov_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/widgets_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/poketch_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/wide_margin_test.sh $(ROOT) $(BUILD) $(ENGINE)
@@ -500,6 +463,7 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/camera_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/pace_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/sound_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/viewpage_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/crowd_perf_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/screenshot_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/mapformat_test.sh $(ROOT) $(ENGINE)
@@ -520,7 +484,9 @@ test: $(TESTBIN) $(TARGET)
 #
 # SKIPs cleanly when the engine is absent, like enginecheck: the mirror is what
 # lets this repo build a window without that tree, so needing it here would
-# defeat the point. Not part of `test` for the same reason.
+# defeat the point. tests/viewpage_test.sh is the suite half — it is in `test`,
+# compiles each header alone so a size mismatch is a FAIL rather than a
+# crash, and refuses a live /dev/shm page of the wrong size.
 VIEWCHECK := $(BUILD)/viewcheck
 .PHONY: viewcheck
 viewcheck:

@@ -1,6 +1,9 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.platrevamp.net.game.packets.PlayerVariableEntry
+import de.fiereu.platrevamp.net.game.packets.ScriptFlagEntry
+import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
+import de.fiereu.platrevamp.net.game.packets.ScriptVarEntry
 import de.fiereu.platrevamp.net.game.packets.StoryFlagUpdatePacket
 import de.fiereu.platrevamp.story.generated.hoenn.HoennFlags
 import de.fiereu.platrevamp.story.generated.hoenn.HoennVars
@@ -52,6 +55,37 @@ internal object StoryClientState {
       PlayerVariableEntry(it.toShort(), byId[it] ?: 0)
     }
   }
+
+  /**
+   * The seat for the client's own script VM: every `region/vm/...` key this character holds, turned
+   * back into the engine's flag and var ids.
+   *
+   * Distinct from [flags] and [variables] above, which convert the *named* GBA keys the ported
+   * Kotlin corpus writes. Both live in the same per-character store and neither can read the
+   * other's ids, which is why [VmStoryKeys] gives these their own prefix.
+   *
+   * Only set flags and non-zero vars are sent. The client clears the whole block before writing a
+   * seat into it, so an id left off arrives as cleared or zero — which is also how the store keeps
+   * them, since [StoryService] drops a var that goes back to 0 rather than storing it.
+   */
+  fun scriptState(
+      regionId: Byte,
+      flags: Collection<String>,
+      vars: Map<String, Int>,
+  ): ScriptStatePacket =
+      ScriptStatePacket(
+          flags
+              .mapNotNull { VmStoryKeys.flagId(regionId, it) }
+              .sorted()
+              .map { ScriptFlagEntry(it.toShort(), true) },
+          vars.entries
+              .mapNotNull { (key, value) ->
+                VmStoryKeys.varId(regionId, key)?.let { id -> id to value }
+              }
+              .filter { it.second != 0 }
+              .sortedBy { it.first }
+              .map { (id, value) -> ScriptVarEntry(id.toShort(), value.toShort()) },
+      )
 
   private fun flagId(regionId: Byte, key: String): Int? =
       when (regionId.toInt()) {

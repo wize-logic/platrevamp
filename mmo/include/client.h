@@ -72,6 +72,12 @@ typedef struct {
     int          create_skin_region;
     u16          create_skin_mask;
     u16          create_skin_word[12];
+    /* Whether this client runs the game's own field scripts. The fused client
+     * does (its engine carries the VM); the headless CLI does not, because it
+     * has no engine at all. It is declared to the server once, in front of the
+     * first map-entry script, so exactly one of the two runs a cutscene and
+     * never both. Default 0. */
+    int          local_scripts;
     /* Which character a join selects. `select_how` is 0 (first row of the
      * ordered list), 1 (`select_name`), 2 (`select_index`, 0-based) or 3
      * (`select_region`, a wire region id). 4 means more than one was set
@@ -325,7 +331,16 @@ typedef enum {
      * platrevamp_client_compete(). Join sends none of these; every
      * one is a live change after the player is in the world. */
     PLATREVAMP_EV_COMPETE,
-    PLATREVAMP_EV_GM
+    PLATREVAMP_EV_GM,
+
+    /* The server seated the local script VM's flags and vars
+     * (s2c 0xCB), which it does once per join before the map
+     * loads. The store the client holds has already been
+     * updated — read it with platrevamp_client_script_state() —
+     * and a host writes it into the engine's own VarsFlags
+     * block so the scene the player walks into is the one
+     * their progress earned. */
+    PLATREVAMP_EV_SCRIPT_STATE
 } platrevamp_event_kind;
 
 typedef struct {
@@ -380,6 +395,8 @@ typedef struct {
     struct {
         int wild;                     /* 1 = wild encounter, 0 = trainer battle */
         int background;               /* battle backdrop selector */
+        int foe_species;              /* first revealed opponent; 0 if unread */
+        int foe_level;
     } encounter;                      /* valid for PLATREVAMP_EV_ENCOUNTER */
     struct {
         int opcode;                   /* the s2c opcode that arrived */
@@ -645,6 +662,35 @@ typedef struct {
     int var_count;                     /* variables present */
 } platrevamp_story_store;
 
+/* --- the local script VM's own state ------------------------------------- *
+ *
+ * `platrevamp_story_store` above is retail's: a GBA flag id space the server owns
+ * outright and the client only reads. This one is the other half of the switch
+ * to local scripts. The engine's script VM runs the cutscene here, and it
+ * reads and writes the game's own `VarsFlags` block while it does — so the
+ * block is the working copy, the server is the record of it, and the traffic
+ * is a seat on join (s2c 0xCB) and a delta whenever the VM writes (c2s 0xCB).
+ *
+ * The two id spaces do not meet and must not be merged: these ids are
+ * Platinum's own, from the engine's `generated/vars_flags.h`. Vars are held
+ * rebased by VARS_START so the array is dense; the wire carries the un-rebased
+ * id.
+ *
+ * The sizes are `MMO_SCRIPT_FLAG_MAX` / `_VAR_BASE` / `_VAR_MAX` from game.h,
+ * where the wire's own id space is declared; platrevamp_script.c pins those three
+ * to the engine header that defines them, so a bump that moves either table
+ * stops the build rather than truncating a seat. */
+
+typedef struct {
+    int seated;                                       /* a seat has arrived */
+    unsigned seq;                                     /* bumped by each seat */
+    u8  flag[(MMO_SCRIPT_FLAG_MAX + 7) / 8];          /* bit per flag id */
+    u16 var[MMO_SCRIPT_VAR_MAX];                      /* indexed id - BASE */
+    int flags_set;                                    /* set bits, for a log line */
+    int vars_set;                                     /* non-zero vars */
+    int out_of_range;                                 /* ids the seat could not hold */
+} platrevamp_script_state;
+
 /* --- the server-owned party ---------------------------------------------- *
  *
  * The party belongs to the server. It arrives as a monster container
@@ -833,6 +879,11 @@ typedef struct {
     int choice_count;         /* 0 unless action_type is a 0x23 or 0x31 menu */
     s16 choice_bank;          /* 0 unless action_type is 0x31; the DS text bank */
     s16 choices[MMO_DIALOG_MENU_MAX];
+    /* String variables this box fills, from the tag-4 message args: the
+     * names the DS Buffer* commands would have read off a save. The
+     * engine's own StringTemplate is what puts them in the line. */
+    int strvar_count;
+    mmo_dialog_strvar strvar[MMO_DIALOG_STRVAR_MAX];
 } platrevamp_dialog;
 
 /* --- a server-driven movement sequence --------------------------------- *
@@ -851,7 +902,14 @@ typedef struct {
     int mapped;
     int unknown;              /* count of bytes with no action */
     int malformed;            /* 0x0D bodies the client could not read */
+    int dropped;              /* sequences past the arrival queue's depth */
 } platrevamp_script_move;
+
+/* Scripted movement sequences held between arrival and playback. A cutscene
+ * beat sends several at once (the player's turn and an npc's walk are one
+ * moveSelfAndNpcs), and they are all parsed before the host drains an event,
+ * so each needs a copy of its own. */
+#define PLATREVAMP_SCRIPT_MOVE_QUEUE 8
 
 /* --- map / cutscene npcs (s2c 0x12) ------------------------------------ *
  *
@@ -1222,6 +1280,11 @@ const platrevamp_world_state *platrevamp_client_world_state(const platrevamp_cli
  * and stays live until the next start(). */
 const platrevamp_story_store *platrevamp_client_story_store(const platrevamp_client *c);
 
+/* The local script VM's seated flags and vars (see platrevamp_script_state). Never
+ * NULL; `seated` is 0 until the server's 0xCB arrives. The pointer is owned by
+ * the client and stays live until the next start(). */
+const platrevamp_script_state *platrevamp_client_script_state(const platrevamp_client *c);
+
 /* The server-owned party (see platrevamp_party). Never NULL; `valid` is 0 until the
  * first party container arrives. The pointer is owned by the client and stays
  * live until the next start(). */
@@ -1252,6 +1315,11 @@ const platrevamp_dialog *platrevamp_client_dialog(const platrevamp_client *c);
  * by the client and stays live until the next start(). */
 const platrevamp_script_move *platrevamp_client_script_move(const platrevamp_client *c);
 
+/* Take the oldest sequence that has arrived and not been played yet, or NULL
+ * when there is none. The returned pointer is owned by the client and stays
+ * valid until PLATREVAMP_SCRIPT_MOVE_QUEUE more sequences have arrived. */
+const platrevamp_script_move *platrevamp_client_script_move_take(platrevamp_client *c);
+
 /* The map / cutscene npc store (see platrevamp_npc_store). Never NULL;
  * `valid` is 0 until the first 0x12 arrives. The pointer is owned by
  * the client and stays live until the next start(). */
@@ -1274,6 +1342,22 @@ const platrevamp_friends *platrevamp_client_friends(const platrevamp_client *c);
  * send failed. The store updates when the list comes back. */
 int platrevamp_client_add_friend(platrevamp_client *c, const char *name);
 int platrevamp_client_remove_friend(platrevamp_client *c, const char *name);
+
+/* 1 if `name` is on the friends list this client holds, else 0. */
+int platrevamp_client_is_friend(const platrevamp_client *c, const char *name);
+
+/* Block `name` with retail's default reason ("--"). No-op returning -1
+ * unless IN_GAME and `name` is non-empty. */
+int platrevamp_client_block(platrevamp_client *c, const char *name);
+
+/* Ask `name` to trade (c2s 0x51). No-op returning -1 unless IN_GAME
+ * and `name` is non-empty. The server may not answer yet. */
+int platrevamp_client_trade_request(platrevamp_client *c, const char *name);
+
+/* Send a whisper (chat mode 4) to `name`. No-op returning -1 unless
+ * IN_GAME and both strings are non-empty. */
+int platrevamp_client_send_whisper(platrevamp_client *c, const char *name,
+                                const char *text);
 
 /* The server-owned guild (see platrevamp_guild). Never NULL;
  * `valid` is 0 until the first 0x80/0x81/0x83/0x84/0x85/0x86/0x88
@@ -1694,6 +1778,27 @@ int platrevamp_client_breeding_preview(platrevamp_client *c, s64 own_id,
 #define PLATREVAMP_BREED_NO_ITEM (-1)
 int platrevamp_client_breeding_submit(platrevamp_client *c, int session, s64 own_id,
                                    s64 partner_id, int gender, int item_key);
+
+/* Report what a local script just wrote. `flags` and `vars` are the changes
+ * only -- an empty pair sends nothing and returns 0. This is a statement, not a
+ * request: the write has already landed in the client's own save block, and the
+ * server's answer is to record it.
+ *
+ * No-op returning -1 unless IN_GAME. Returns 0 on success, or -1 (tearing the
+ * session down) if the send failed. */
+int platrevamp_client_send_script_state(platrevamp_client *c,
+                                     const mmo_script_flag *flags, int nflags,
+                                     const mmo_script_var *vars, int nvars);
+
+/* Report that a local script (or a local door) has already changed map.
+ * `header` is the engine map header id, `dir` an engine DIR_*. The server moves
+ * its own record of where this player is and re-seats presence; it does not
+ * send the client a map to load, because the client is already standing on it.
+ *
+ * No-op returning -1 unless IN_GAME. Returns 0 on success, or -1 (tearing the
+ * session down) if the send failed. */
+int platrevamp_client_send_script_warp(platrevamp_client *c, int header, int x, int z,
+                                    int dir);
 
 /* 1 if the story flag `flag_id` (a region-scoped GBA id) is set, else 0. */
 int platrevamp_story_flag_is_set(const platrevamp_story_store *s, int flag_id);

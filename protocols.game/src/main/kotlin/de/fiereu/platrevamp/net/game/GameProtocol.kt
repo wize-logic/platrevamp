@@ -603,5 +603,19 @@ object GameProtocol : Protocol() {
     s2c<GtlListingsPagePacket>(0xFEu, GtlListingsPagePacketCodec)
 
     s2c<WorldSessionStatePacket>(0xFFu, WorldSessionStatePacketCodec)
+
+    // The local-script block, 0xCB..0xCF. Every other id above is retail's, read
+    // off the 31914 client; these are not, because that client has no packet for
+    // them — its server runs the cutscene and its client only ever replies to a
+    // box. Here the engine's own script VM runs the scene, so the client is the
+    // one that writes progression and the traffic runs the other way.
+    //
+    // The ids are free in both directions of *31914's* tables, not merely of this
+    // one: `mmo/SURFACES.md` records that retail reads s2c 06 and E0–EF as a
+    // single entity-update family whose low nibble is a field mask, so a block up
+    // there would sit on one of those. `mmo/DIVERGENCE.md` carries the row.
+    bidi<ScriptStatePacket>(0xCBu, ScriptStatePacketCodec)
+    c2s<ScriptWarpArrivedPacket>(0xCCu, ScriptWarpArrivedPacketCodec)
+    c2s<ClientScriptOwnershipPacket>(0xCDu, ClientScriptOwnershipPacketCodec)
   }
 }

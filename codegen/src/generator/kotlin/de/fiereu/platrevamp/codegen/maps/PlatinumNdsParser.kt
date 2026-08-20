@@ -55,6 +55,7 @@ class PlatinumNdsParser(
     val headerIds = readHeaderIds()
     val headerFields = readHeaderFields()
     val speciesIds = readEnumTable("species.txt")
+    val graphicsIds = readEnumTable("object_events_gfx.txt")
     val movementIds = readEnumTable("movement_types.txt")
     val trainerTypes = readEnumTable("trainer_types.txt")
     val trainerIds = readEnumTable("trainers.txt")
@@ -74,7 +75,8 @@ class PlatinumNdsParser(
           events[name] = readEvents(fields) ?: return@mapNotNull null
           Triple(name, id, fields)
         }
-    val tables = Tables(headerIds, events, speciesIds, movementIds, trainerTypes, trainerIds)
+    val tables =
+        Tables(headerIds, events, speciesIds, graphicsIds, movementIds, trainerTypes, trainerIds)
     val maps =
         rows.map { (name, id, fields) ->
           buildParsedMap(
@@ -129,14 +131,24 @@ class PlatinumNdsParser(
 
   private fun readHeaderFields(): Map<String, Map<String, String>> = PlatinumHeaders.fields(rootDir)
 
-  /** An enum dump under `generated/`, whose line order is the value. */
+  /**
+   * An enum dump under `generated/`, whose line order is the value. A row that names its own value
+   * (`NAME = 4096`) keeps that value and still holds its line, so neither form shifts the other.
+   */
   private fun readEnumTable(name: String): Map<String, Int> =
       File(rootDir, "generated/$name")
           .readLines()
           .map { it.trim() }
           .withIndex()
-          .filter { (_, line) -> line.isNotEmpty() && !line.contains('=') }
-          .associate { (index, line) -> line to index }
+          .filter { (_, line) -> line.isNotEmpty() }
+          .associate { (index, line) ->
+            if ('=' !in line) {
+              line to index
+            } else {
+              val (key, value) = line.split('=', limit = 2)
+              key.trim() to Integer.decode(value.trim())
+            }
+          }
 
   /** The behaviour enum, mapped onto the normalized set the server acts on. */
   private fun readTileBehaviors(): List<String> {
@@ -323,6 +335,8 @@ class PlatinumNdsParser(
       val headerIds: Map<String, Int>,
       val eventsByHeader: Map<String, JsonObject>,
       val speciesIds: Map<String, Int>,
+      /** `generated/object_events_gfx.txt`, whose line order is the object-event graphics id. */
+      val graphicsIds: Map<String, Int>,
       val movementIds: Map<String, Int>,
       val trainerTypes: Map<String, Int>,
       /** `generated/trainers.txt`, whose line order is the trainer id. */
@@ -366,7 +380,14 @@ class PlatinumNdsParser(
         encounterType = "EncounterType.RANDOM",
         connections = emptyList(),
         warps = readWarps(events, tables.headerIds, tables.eventsByHeader),
-        visibleNpcs = readNpcs(events, tables.movementIds, tables.trainerTypes, tables.trainerIds),
+        visibleNpcs =
+            readNpcs(
+                events,
+                tables.graphicsIds,
+                tables.movementIds,
+                tables.trainerTypes,
+                tables.trainerIds,
+            ),
         bgEvents = readBgEvents(events),
         onTransitionScript = init.onTransition,
         healLocation = null,
@@ -423,6 +444,7 @@ class PlatinumNdsParser(
    */
   private fun readNpcs(
       events: JsonObject,
+      graphicsIds: Map<String, Int>,
       movementIds: Map<String, Int>,
       trainerTypes: Map<String, Int>,
       trainerIds: Map<String, Int>,
@@ -433,11 +455,16 @@ class PlatinumNdsParser(
         val hidden = obj["hidden_flag"]?.jsonPrimitive?.contentOrNull ?: "0"
         val script = obj["script"]?.jsonPrimitive?.contentOrNull
         val trainerId = script?.let { trainerIds[it] } ?: 0
+        val graphics = obj["graphics_id"]?.jsonPrimitive?.contentOrNull
         ParsedNpc(
             entityIdx = index,
-            // The graphics id is a symbolic OBJ_EVENT_GFX_* name here, not a number, and the
-            // sprite table it indexes is 6.9.4's. Carried as its name on the def instead.
-            graphicsId = 0,
+            // The graphics id is a symbolic OBJ_EVENT_GFX_* name here, and the client indexes its
+            // own sprite table by the number. Zero is not a safe default: it is
+            // OBJ_EVENT_GFX_PLAYER_M, so an unresolved name draws a second copy of the player.
+            graphicsId =
+                requireNotNull(graphicsIds[graphics]) {
+                  "object event graphics id '$graphics' is not in generated/object_events_gfx.txt"
+                },
             x = obj.getValue("x").jsonPrimitive.int,
             y = obj.getValue("z").jsonPrimitive.int,
             elevation = obj["y"]?.jsonPrimitive?.intOrNull ?: 0,

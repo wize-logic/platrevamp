@@ -14,7 +14,6 @@ import de.fiereu.platrevamp.net.game.packets.LoadEntityPacketCodec
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.server.game.script.Script
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
-import de.fiereu.platrevamp.server.game.script.generated.GeneratedScripts
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
@@ -211,26 +210,5 @@ class SinnohWalkTest :
           covered shouldBe band.width
           entryScripts.atCoordinate(charId, town, band.x + band.width, band.y) shouldBe null
         }
-      }
-
-      /**
-       * `forMap` falls back to the bare label after the keyed miss, which is what keeps a GBA
-       * string label working — and is also how a Sinnoh "7" could reach an unrelated script.
-       *
-       * A bare numeric key is safe only above the range a map's own `ScriptEntry` rows occupy. The
-       * largest map-local id any Sinnoh event references is **45**, and the DS build's offset
-       * chunks start at **2000** (SETTLED §94), so the field-move obstacles can be keyed by their
-       * shared `10000+n` id and nothing map-local can reach them. Anything bare below 2000 is the
-       * collision this guards.
-       */
-      test("no ported script is registered under a bare key a map could name") {
-        GeneratedScripts.byLabel.keys
-            .filter { it.isNotEmpty() && it.all(Char::isDigit) }
-            .filter { it.toInt() < 2000 } shouldBe emptyList()
-
-        // And the shared field-move ids really are registered, since that is what the range buys.
-        GeneratedScripts.byLabel.keys
-            .filter { it == "10000" || it == "10001" || it == "10002" }
-            .size shouldBe 3
       }
     })

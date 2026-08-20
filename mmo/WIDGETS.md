@@ -64,7 +64,7 @@ this page moves.
 |---|---|---|---|
 | message box | `FieldMessage_AddWindow` / `DrawWindow` / `Print` | `platrevamp_dialog.c` | s2c 0x21 type 3/4 |
 | yes/no | `Menu_MakeYesNoChoice` | `start_yesno` | s2c 0x21 type 5 |
-| short choice | `Menu_NewAndCopyToVRAM` | `start_menu` | s2c 0x21 type 0x23 / 0x31 |
+| short choice | `Menu_NewAndCopyToVRAM` | `start_menu` / `platrevamp_player.c` | s2c 0x21 type 0x23 / 0x31; A on a remote player |
 | scrollable list | `ListMenu_New` | `platrevamp_union.c` | s2c 0xD0 (the link) |
 
 The bag and the shop are already engine screens (`Shop_Start`, the
