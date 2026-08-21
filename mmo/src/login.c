@@ -7,32 +7,34 @@
 #include <string.h>
 
 #include "crypto.h"
-
-/* Read a machine id from `path` into `buf` with its trailing whitespace cut.
- * Returns its length, or 0 for an unreadable or implausibly short file. */
-static size_t read_machine_id(const char *path, char *buf, size_t cap)
-{
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return 0;
-    size_t n = fread(buf, 1, cap - 1, f);
-    fclose(f);
-    while (n && (unsigned char)buf[n - 1] <= ' ')
-        n--;
-    buf[n] = '\0';
-    return n >= 10 ? n : 0;
-}
+#include "platform.h"
 
 size_t mmo_login_hwid(u8 out[MMO_SHA256_DIGEST])
 {
     char id[128];
-    size_t n = read_machine_id("/etc/machine-id", id, sizeof id);
-    if (!n)
-        n = read_machine_id("/var/lib/dbus/machine-id", id, sizeof id);
-    if (!n)
+    /* Where the id comes from is the host's business (platform.h); how short
+     * a string is too short to be one is this protocol's. */
+    size_t n = mmo_plat_machine_id(id, sizeof id);
+
+    if (n < 10)
         return 0;
     mmo_sha256(id, n, out);
     return MMO_SHA256_DIGEST;
+}
+
+/* The byte the server's Platform enum numbers this host with. A cross-built
+ * client is for exactly one of them, so this is settled at compile time --
+ * and a Windows build that still said LINUX would be a client lying about
+ * itself on every login. */
+static u8 login_os(void)
+{
+    const char *os = mmo_plat_os_name();
+
+    if (strcmp(os, "windows") == 0)
+        return MMO_LOGIN_OS_WINDOWS;
+    if (strcmp(os, "macos") == 0)
+        return MMO_LOGIN_OS_MACOS;
+    return MMO_LOGIN_OS_LINUX;
 }
 
 void mmo_login_write_request(mmo_wbuf *body,
@@ -51,7 +53,7 @@ void mmo_login_write_request(mmo_wbuf *body,
     mmo_put_utf16_nt(body, "en");          /* language */
     mmo_put_s32le(body, MMO_CLIENT_REVISION);  /* clientRevision */
     mmo_put_s32le(body, MMO_CLIENT_REVISION);  /* installationRevision */
-    mmo_put_u8(body, MMO_LOGIN_OS_LINUX);  /* os */
+    mmo_put_u8(body, login_os());          /* os */
     mmo_put_bytes_u8(body, NULL, 0);       /* hardwareInfoCache (empty) */
 }
 

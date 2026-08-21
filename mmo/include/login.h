@@ -38,12 +38,17 @@
 #define MMO_CLIENT_REVISION 31914
 
 /* Platform ids carried by the LoginRequest's `os` byte:
- * WINDOWS 0, LINUX 1, MAC 2, IOS 3, ANDROID 4, UNKNOWN 0xFF. */
-#define MMO_LOGIN_OS_LINUX 1
+ * WINDOWS 0, LINUX 1, MAC 2, IOS 3, ANDROID 4, UNKNOWN 0xFF. The one this
+ * build sends is the host it was compiled for, which is what the server's own
+ * Platform enum is numbered for. */
+#define MMO_LOGIN_OS_WINDOWS 0
+#define MMO_LOGIN_OS_LINUX   1
+#define MMO_LOGIN_OS_MACOS   2
 
 /* SHA-256 of this machine's id, the value the `hwid` field carries. The id is
- * read from /etc/machine-id, or /var/lib/dbus/machine-id where the first is
- * absent, and must be at least 10 characters. Writes MMO_SHA256_DIGEST bytes
+ * whatever this host calls one -- /etc/machine-id (or dbus's copy) on Linux,
+ * the installer's MachineGuid on Windows -- and must be at least 10
+ * characters. Writes MMO_SHA256_DIGEST bytes
  * and returns its length, or 0 (leaving `out` untouched) where no machine id is
  * readable — the caller then sends an empty hwid. */
 size_t mmo_login_hwid(u8 out[MMO_SHA256_DIGEST]);

@@ -5,82 +5,33 @@
  * I/O, so it fits inside a frame without stalling the render loop. */
 #include "net.h"
 #include "codec.h"
+#include "platform.h"
+#include "sockets.h"
 
-#include <dlfcn.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <sys/types.h>
 
 /* Read chunk pulled per recv() call; pump loops until the socket drains. */
 #define NET_READ_CHUNK 4096
 
-/* Real glibc socket-family entry points, resolved by name from libc.so.6.
- *
- * When this file is linked into the fused engine+client binary, the engine's DS
- * wireless stack (NitroDWC/NitroWiFi) contributes *weak* definitions of the
- * POSIX socket family — socket/connect/recv/send/getsockopt/setsockopt — which
- * satisfy the single-namespace link so glibc's strong versions are never pulled
- * in. A plain socket() then dispatches into the uninitialised DS stack
- * (SOCLi_Alloc on a null config) and faults. poll/close/fcntl/getaddrinfo carry
- * no such shadow and already bind to glibc. Reaching the real functions through
- * libc's own handle sidesteps the shadow; in the standalone client (no engine in
- * the link) these are the very functions the linker would have bound directly. */
-static int     (*libc_socket)(int, int, int);
-static int     (*libc_connect)(int, const struct sockaddr *, socklen_t);
-static ssize_t (*libc_recv)(int, void *, size_t, int);
-static ssize_t (*libc_send)(int, const void *, size_t, int);
-static int     (*libc_getsockopt)(int, int, int, void *, socklen_t *);
-static int     (*libc_setsockopt)(int, int, int, const void *, socklen_t);
-
-/* Resolve the pointers once. Returns 0 on success, -1 if libc's socket layer
- * cannot be reached — in which case the caller fails loudly rather than call
- * through a null pointer or fall back into the engine's dead DS stack. */
-static int net_libc_ready(void)
+/* Something ended the connection: say what was being done and why it stopped. */
+static void set_fail(mmo_net *n, const char *what, const char *why)
 {
-    if (libc_socket != NULL)
-        return 0;
-
-    void *libc = dlopen("libc.so.6", RTLD_LAZY | RTLD_NOLOAD);
-    if (libc == NULL)
-        libc = dlopen("libc.so.6", RTLD_LAZY);
-    if (libc == NULL)
-        return -1;
-
-    libc_socket     = dlsym(libc, "socket");
-    libc_connect    = dlsym(libc, "connect");
-    libc_recv       = dlsym(libc, "recv");
-    libc_send       = dlsym(libc, "send");
-    libc_getsockopt = dlsym(libc, "getsockopt");
-    libc_setsockopt = dlsym(libc, "setsockopt");
-
-    if (libc_socket == NULL || libc_connect == NULL || libc_recv == NULL ||
-        libc_send == NULL || libc_getsockopt == NULL || libc_setsockopt == NULL) {
-        libc_socket = NULL; /* all-or-nothing: force a clean retry next time */
-        return -1;
-    }
-    return 0;
-}
-
-static void set_error(mmo_net *n, const char *what)
-{
-    /* Capture errno at the point of failure for a useful message. */
-    int e = errno;
-    snprintf(n->errmsg, sizeof n->errmsg, "%s: %s", what, strerror(e));
+    snprintf(n->errmsg, sizeof n->errmsg, "%s: %s", what, why);
     if (n->fd >= 0) {
-        close(n->fd);
+        mmo_sock_close(n->fd);
         n->fd = -1;
     }
     n->state = MMO_NET_ERROR;
+}
+
+/* The socket call itself failed. The error is read here rather than passed in
+ * because every caller reads it at exactly this point — and on Windows it does
+ * not live in errno, so reading it late would read somebody else's. */
+static void set_error(mmo_net *n, const char *what)
+{
+    set_fail(n, what, mmo_sock_strerror(mmo_sock_errno()));
 }
 
 /* --- byte buffer ------------------------------------------------------- */
@@ -150,9 +101,9 @@ int mmo_net_connect(mmo_net *n, const char *host, u16 port)
 {
     mmo_net_init(n);
 
-    if (net_libc_ready() != 0) {
+    if (mmo_sock_ready() != 0) {
         snprintf(n->errmsg, sizeof n->errmsg,
-                 "socket layer unavailable: could not resolve libc");
+                 "socket layer unavailable: could not reach it");
         n->state = MMO_NET_ERROR;
         return -1;
     }
@@ -160,15 +111,12 @@ int mmo_net_connect(mmo_net *n, const char *host, u16 port)
     char portstr[16];
     snprintf(portstr, sizeof portstr, "%u", (unsigned)port);
 
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    int gai = mmo_sock_resolve(host, portstr, &res);
 
-    int gai = getaddrinfo(host, portstr, &hints, &res);
     if (gai != 0) {
         snprintf(n->errmsg, sizeof n->errmsg, "resolve %s: %s", host,
-                 gai_strerror(gai));
+                 mmo_sock_resolve_error(gai));
         n->state = MMO_NET_ERROR;
         return -1;
     }
@@ -176,33 +124,33 @@ int mmo_net_connect(mmo_net *n, const char *host, u16 port)
     /* Try each resolved address; keep the first whose non-blocking connect
      * either completes or is safely in flight. */
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-        int fd = libc_socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK,
-                             ai->ai_protocol);
+        int fd = mmo_sock_open(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        int err;
+
         if (fd < 0)
             continue;
 
-        int one = 1;
-        libc_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        mmo_sock_nodelay(fd);
 
-        int rc = libc_connect(fd, ai->ai_addr, ai->ai_addrlen);
-        if (rc == 0) {
+        if (mmo_sock_connect(fd, ai->ai_addr, (unsigned)ai->ai_addrlen) == 0) {
             n->fd = fd;
             n->state = MMO_NET_CONNECTED;
-            freeaddrinfo(res);
+            mmo_sock_free_resolved(res);
             return 0;
         }
-        if (errno == EINPROGRESS || errno == EINTR) {
+        err = mmo_sock_errno();
+        if (err == MMO_EINPROGRESS || err == MMO_EINTR) {
             n->fd = fd;
             n->state = MMO_NET_CONNECTING;
-            freeaddrinfo(res);
+            mmo_sock_free_resolved(res);
             return 0;
         }
-        close(fd);
+        mmo_sock_close(fd);
     }
 
-    freeaddrinfo(res);
+    mmo_sock_free_resolved(res);
     snprintf(n->errmsg, sizeof n->errmsg, "connect %s:%u: %s", host,
-             (unsigned)port, strerror(errno ? errno : ECONNREFUSED));
+             (unsigned)port, mmo_sock_strerror(mmo_sock_errno()));
     n->state = MMO_NET_ERROR;
     return -1;
 }
@@ -210,15 +158,14 @@ int mmo_net_connect(mmo_net *n, const char *host, u16 port)
 /* Resolve a pending non-blocking connect once the socket reports writable. */
 static int finish_connect(mmo_net *n)
 {
-    int err = 0;
-    socklen_t elen = sizeof err;
-    if (libc_getsockopt(n->fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0) {
+    int err = mmo_sock_error(n->fd);
+
+    if (err < 0) {
         set_error(n, "getsockopt(SO_ERROR)");
         return -1;
     }
     if (err != 0) {
-        errno = err;
-        set_error(n, "connect");
+        set_fail(n, "connect", mmo_sock_strerror(err));
         return -1;
     }
     n->state = MMO_NET_CONNECTED;
@@ -229,15 +176,18 @@ static int finish_connect(mmo_net *n)
 static int flush_tx(mmo_net *n)
 {
     while (n->tx.head < n->tx.len) {
-        ssize_t w = libc_send(n->fd, n->tx.data + n->tx.head,
-                              n->tx.len - n->tx.head, MSG_NOSIGNAL);
+        long w = mmo_sock_send(n->fd, n->tx.data + n->tx.head,
+                               n->tx.len - n->tx.head, MSG_NOSIGNAL);
+        int err;
+
         if (w > 0) {
             n->tx.head += (size_t)w;
             continue;
         }
-        if (w < 0 && errno == EINTR)
+        err = mmo_sock_errno();
+        if (w < 0 && err == MMO_EINTR)
             continue;
-        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        if (w < 0 && (err == MMO_EAGAIN || err == MMO_EWOULDBLOCK))
             break; /* kernel buffer full; try again next pump */
         set_error(n, "send");
         return -1;
@@ -250,26 +200,29 @@ static int flush_tx(mmo_net *n)
 static int fill_rx(mmo_net *n)
 {
     for (;;) {
+        long r;
+        int err;
+
         if (buf_reserve(&n->rx, NET_READ_CHUNK) != 0) {
-            errno = ENOMEM;
-            set_error(n, "recv");
+            set_fail(n, "recv", "out of memory");
             return -1;
         }
-        ssize_t r = libc_recv(n->fd, n->rx.data + n->rx.len, NET_READ_CHUNK, 0);
+        r = mmo_sock_recv(n->fd, n->rx.data + n->rx.len, NET_READ_CHUNK, 0);
         if (r > 0) {
             n->rx.len += (size_t)r;
             continue;
         }
         if (r == 0) {
             /* Orderly shutdown by the peer. */
-            close(n->fd);
+            mmo_sock_close(n->fd);
             n->fd = -1;
             n->state = MMO_NET_CLOSED;
             return -1;
         }
-        if (errno == EINTR)
+        err = mmo_sock_errno();
+        if (err == MMO_EINTR)
             continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
+        if (err == MMO_EAGAIN || err == MMO_EWOULDBLOCK)
             break; /* nothing more right now */
         set_error(n, "recv");
         return -1;
@@ -282,16 +235,12 @@ int mmo_net_pump(mmo_net *n)
     if (n->state != MMO_NET_CONNECTING && n->state != MMO_NET_CONNECTED)
         return -1;
 
-    struct pollfd pfd;
-    pfd.fd = n->fd;
-    pfd.events = POLLIN;
-    if (n->state == MMO_NET_CONNECTING || n->tx.head < n->tx.len)
-        pfd.events |= POLLOUT;
-    pfd.revents = 0;
+    int want_write = (n->state == MMO_NET_CONNECTING || n->tx.head < n->tx.len);
+    int revents = 0;
+    int pr = mmo_sock_poll(n->fd, want_write, &revents);
 
-    int pr = poll(&pfd, 1, 0); /* zero timeout: never blocks the frame */
     if (pr < 0) {
-        if (errno == EINTR)
+        if (mmo_sock_errno() == MMO_EINTR)
             return 0;
         set_error(n, "poll");
         return -1;
@@ -299,19 +248,19 @@ int mmo_net_pump(mmo_net *n)
     if (pr == 0)
         return 0; /* no readiness this frame */
 
-    if (pfd.revents & (POLLERR | POLLNVAL)) {
+    if (revents & MMO_POLL_ERR) {
         /* Surface the real error via SO_ERROR rather than a bare flag. */
-        int err = 0;
-        socklen_t elen = sizeof err;
-        if (libc_getsockopt(n->fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err == 0)
-            err = ECONNRESET;
-        errno = err;
-        set_error(n, n->state == MMO_NET_CONNECTING ? "connect" : "poll");
+        int err = mmo_sock_error(n->fd);
+
+        if (err <= 0)
+            err = MMO_ECONNRESET;
+        set_fail(n, n->state == MMO_NET_CONNECTING ? "connect" : "poll",
+                 mmo_sock_strerror(err));
         return -1;
     }
 
     if (n->state == MMO_NET_CONNECTING) {
-        if (pfd.revents & (POLLOUT | POLLHUP)) {
+        if (revents & (MMO_POLL_OUT | MMO_POLL_HUP)) {
             if (finish_connect(n) != 0)
                 return -1;
         } else {
@@ -320,9 +269,9 @@ int mmo_net_pump(mmo_net *n)
     }
 
     if (n->state == MMO_NET_CONNECTED) {
-        if ((pfd.revents & POLLOUT) && flush_tx(n) != 0)
+        if ((revents & MMO_POLL_OUT) && flush_tx(n) != 0)
             return -1;
-        if ((pfd.revents & (POLLIN | POLLHUP)) && fill_rx(n) != 0)
+        if ((revents & (MMO_POLL_IN | MMO_POLL_HUP)) && fill_rx(n) != 0)
             return -1;
     }
     return 0;
@@ -355,7 +304,7 @@ size_t mmo_net_available(const mmo_net *n)
 void mmo_net_close(mmo_net *n)
 {
     if (n->fd >= 0)
-        close(n->fd);
+        mmo_sock_close(n->fd);
     buf_free(&n->tx);
     buf_free(&n->rx);
     n->fd = -1;
@@ -378,15 +327,13 @@ const char *mmo_net_state_name(mmo_net_state s)
 void mmo_net_attach(mmo_net *n, int fd)
 {
     mmo_net_init(n);
-    if (net_libc_ready() != 0) {
+    if (mmo_sock_ready() != 0) {
         snprintf(n->errmsg, sizeof n->errmsg,
-                 "socket layer unavailable: could not resolve libc");
+                 "socket layer unavailable: could not reach it");
         n->state = MMO_NET_ERROR;
         return;
     }
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl >= 0)
-        fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    (void)mmo_sock_nonblock(fd);
     n->fd = fd;
     n->state = MMO_NET_CONNECTED;
 }
@@ -417,16 +364,14 @@ mmo_read_result mmo_net_read_frame(mmo_net *n, mmo_buf *acc,
         int pr = mmo_net_pump(n);
         size_t avail = mmo_net_available(n);
         if (avail > 0) {
-            if (buf_reserve(acc, avail) != 0) {
-                errno = ENOMEM;
+            if (buf_reserve(acc, avail) != 0)
                 return MMO_READ_DROPPED;
-            }
             acc->len += mmo_net_recv(n, acc->data + acc->len, avail);
             continue; /* retry the frame decode immediately with the new bytes */
         }
         if (pr != 0)
             return MMO_READ_DROPPED; /* link gone, nothing buffered to finish a frame */
-        usleep(frame_us);
+        mmo_plat_sleep_us((unsigned)frame_us);
     }
     return MMO_READ_TIMEOUT;
 }

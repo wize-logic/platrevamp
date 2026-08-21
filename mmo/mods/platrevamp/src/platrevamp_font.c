@@ -415,3 +415,25 @@ int platrevamp_font_width_latin1(const char *s)
     r = mmo_utf16le_to_charcode(utf16, n * 2, text, FONT_DRAW_MAX + 1);
     return WidthCodes((const charcode_t *)text, (int)r.written);
 }
+
+/* Copy FONT_SYSTEM's cells for the host panel. gfx is max * 128 bytes of the
+ * engine's own 16x16 4bpp layout; advance[i] is glyph i's width. Charcode
+ * 1 is index 0. Returns 1 when the manager is up and `max` cells were copied. */
+int platrevamp_font_export(uint8_t *gfx, uint8_t *advance, unsigned max,
+                        uint32_t *out_n)
+{
+    unsigned i;
+
+    if (gfx == NULL || advance == NULL || max == 0 || !platrevamp_font_ready())
+        return 0;
+    platrevamp_glyph_colors();
+    for (i = 0; i < max; i++) {
+        const TextGlyph *g = Font_TryLoadGlyph(FONT_SYSTEM, (charcode_t)(i + 1));
+
+        memcpy(gfx + i * 128u, g->gfx, 128);
+        advance[i] = g->width;
+    }
+    if (out_n != NULL)
+        *out_n = max;
+    return 1;
+}

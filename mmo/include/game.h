@@ -115,6 +115,31 @@
 #define MMO_GAME_OP_SCRIPT_OWNER       0xCD /* c2s ClientScriptOwnership: who runs a field script */
 #define MMO_GAME_OP_SCRIPT_GRANT       0xCE /* c2s ScriptGrantPokemon: a local script gave a mon */
 #define MMO_GAME_OP_BATTLE_OUTCOME     0xCF /* c2s BattleOutcome: what a local battle did to the party */
+
+/* The duel, and the native link battle an accepted one opens.
+ *
+ * The offer half is retail's own: 31914 puts a yes/no in front of the
+ * challenged player (s2c 0x50 from the session class, answered on c2s 0x16 by
+ * `QB1`, with the answer echoed back to the challenger on s2c 0x51), and this
+ * client speaks exactly those three. The `flags`/`requestType` byte pair on the
+ * invite has no measured meaning; both are carried and both are zero for a
+ * plain 1v1. The outcome byte's meaning is ours: 0 declined, 1 accepted,
+ * 2 lapsed.
+ *
+ * The battle half has no retail shape at all, because 31914 has no link
+ * battle -- its PvP is one server-side simulation streamed to two presenters.
+ * The engine this client is built on does have one, so 0xC6 seats it (which net
+ * id you are, and the party you are fighting) and 0xC7 carries the engine's own
+ * link traffic between the two clients, byte for byte, with the server as the
+ * wire and nothing more. Held to the same rule as the 0xCB-0xCF block above:
+ * 0xC6 and 0xC7 are free in both directions of both tables and are outside the
+ * s2c 06 / E0-EF entity-update family SURFACES.md records. DIVERGENCE.md carries
+ * the row. */
+#define MMO_GAME_OP_DUEL_INVITE        0x50 /* s2c DuelInvite: someone offered a battle */
+#define MMO_GAME_OP_DUEL_RESPONSE      0x16 /* c2s InGameChallengeResponse: the answer */
+#define MMO_GAME_OP_DUEL_OUTCOME       0x51 /* s2c DuelInviteOutcome: what the answer was */
+#define MMO_GAME_OP_LINK_BATTLE_OPEN   0xC6 /* s2c LinkBattleOpen: seat a native link battle */
+#define MMO_GAME_OP_LINK_BATTLE_DATA   0xC7 /* bidi LinkBattleData: one relayed link blob */
 #define MMO_GAME_OP_BAG_DELTA          0xDD /* c2s BagDelta: the engine consumed or gained an item */
 #define MMO_GAME_OP_MONEY_DELTA        0xDE /* c2s MoneyDelta: the engine spent or earned cash */
 #define MMO_GAME_OP_POKEMON_RELEASE    0xDF /* c2s PokemonRelease: the box screen let a monster go */
@@ -2176,6 +2201,82 @@ int mmo_game_read_pokemon_container(const u8 *body, size_t n,
  * when the ball throw lands. Returns 0, or -1 on a body the record
  * walk cannot cross. */
 int mmo_game_read_monster(const u8 *body, size_t n, mmo_monster *out);
+
+/* --- the duel, and the link battle it opens ------------------------------ *
+ *
+ * DuelInvite (s2c 0x50): S8 flags, S8 requestType, then the challenger's name.
+ * Neither byte has a measured meaning; both are carried so a host can say what
+ * arrived rather than assume a shape. */
+typedef struct {
+    int  flags;
+    int  request_type;
+    char name[MMO_MON_NAME];
+} mmo_duel_invite;
+
+int mmo_game_read_duel_invite(const u8 *body, size_t n, mmo_duel_invite *out);
+
+/* InGameChallengeResponse (c2s 0x16): U8 declined (0 = accepted), then a reply
+ * line. The line is retail's; this client sends it empty. */
+void mmo_game_write_duel_response(mmo_wbuf *w, int accepted, const char *text);
+
+/* DuelInviteOutcome (s2c 0x51): one byte. The values are ours, not measured:
+ * 0 declined, 1 accepted, 2 lapsed. */
+#define MMO_DUEL_DECLINED 0
+#define MMO_DUEL_ACCEPTED 1
+#define MMO_DUEL_LAPSED   2
+
+int mmo_game_read_duel_outcome(const u8 *body, size_t n, int *out_packed);
+
+/* LinkBattleOpen (s2c 0xC6): S32LE battle id, U8 net id, the opponent's name,
+ * then a U8-counted list of monster records in the same shape a container
+ * carries. The party on the wire is the *other* player's; each client already
+ * holds its own.
+ *
+ * `net_id` is the engine's own network id and it decides which side computes:
+ * net id 0 is the battle's server and runs the simulation, net id 1 presents
+ * the message stream it emits. */
+typedef struct {
+    int  battle_id;
+    int  net_id;
+    char peer_name[MMO_MON_NAME];
+    int  peer_gender; /* 0 male, 1 female: the sprite the other side is drawn as */
+    int  total;   /* records on the wire */
+    int  count;   /* records stored (<= cap) */
+} mmo_link_battle_open;
+
+int mmo_game_read_link_battle_open(const u8 *body, size_t n,
+                                   mmo_link_battle_open *out,
+                                   mmo_monster *mons, int cap);
+
+/* LinkBattleData (bidi 0xC7): S32LE battle id, U8 kind, U16LE length, bytes.
+ * The payload is the engine's own link traffic and is not read by either the
+ * server or this codec -- it crosses verbatim. The ceiling is the engine's own:
+ * a link message is a BattleMessageInfo (4 bytes) plus a body whose size rides
+ * in a u8, so 259 is the widest one it can build; 512 leaves the kind room to
+ * grow without ever truncating a message. */
+#define MMO_LINK_BLOB_MAX 512
+
+/* The kinds, matching LinkBattleDataPacket's companion. */
+#define MMO_LINK_KIND_MESSAGE 0 /* a BattleMessageInfo and its body */
+#define MMO_LINK_KIND_SYNC    1 /* a CommTiming sync tag: one byte */
+#define MMO_LINK_KIND_LEAVE   2 /* the sender is gone */
+#define MMO_LINK_KIND_RESULT  3 /* the scene ended: one byte, the result mask */
+#define MMO_LINK_KIND_ENDWAIT 4 /* the computing side's "the fight is over":
+                                 * the engine's comm command 22, re-carried.
+                                 * No payload. */
+
+typedef struct {
+    int battle_id;
+    int kind;
+    int len;
+    u8  data[MMO_LINK_BLOB_MAX];
+} mmo_link_battle_data;
+
+int mmo_game_read_link_battle_data(const u8 *body, size_t n,
+                                   mmo_link_battle_data *out);
+
+void mmo_game_write_link_battle_data(mmo_wbuf *w, int battle_id, int kind,
+                                     const u8 *data, int len);
 
 /* --- matchmaking, tournaments and score boards --------------------------- *
  *

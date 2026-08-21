@@ -25,18 +25,17 @@
  */
 
 #include <errno.h>
-#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "platform.h"
 
 #include "feed.h"
 #include "launch_gui.h"
@@ -235,66 +234,32 @@ static int ui_write_shot(const struct ui *u, const char *path)
 /* ------------------------------------------------------------------ */
 
 /*
- * fork + setenv + execv rather than execve with a composed environment: the
- * port inherits the session's own environment (HOME for its save directory, the
- * loader's paths) and the plan's variables are laid over it. A plan that
- * replaced the environment wholesale would be a second thing to get right for
- * no gain.
+ * The session's own environment with the plan's variables laid OVER it, rather
+ * than a composed one: the port wants the session's HOME for its save
+ * directory and the loader's paths, and a plan that replaced the environment
+ * wholesale would be a second thing to get right for no gain. How that is done
+ * is the host's business (platform.h) — a fork that sets and execs on one, a
+ * composed block on the other.
+ *
+ * Where the port's own prints go during a windowed session: the client
+ * narrates every seat, spawn, correction and scene into stdout, and a session
+ * started from a menu has no terminal to keep that; the file is the
+ * playthrough's trace. Appended, never truncated, so the session before the
+ * crash is still there — and each session opens with its own dated line.
  */
-/* Where the port's own prints go during a windowed session. The client narrates
- * every seat, spawn, correction and scene into stdout, and a session started
- * from a menu has no terminal to keep that; the file is the playthrough's
- * trace. Appended, never truncated, so the session before the crash is still
- * there — and each session opens with its own dated line (spawn writes it). */
-#define GAME_LOG_PATH "/tmp/platrevamp-client.log"
+#define GAME_LOG_NAME "platrevamp-client.log"
 
-static pid_t spawn(char *const argv[], char *const env[], const char *logpath)
+static const char *game_log_path(void)
 {
-    pid_t pid = fork();
-    int i;
+    static char path[MMO_LAUNCH_PATH];
+    char dir[MMO_LAUNCH_PATH - 32];
 
-    if (pid != 0)
-        return pid;
-    if (logpath != NULL) {
-        int fd = open(logpath, O_WRONLY | O_CREAT | O_APPEND, 0644);
-
-        if (fd >= 0) {
-            time_t now = time(NULL);
-            char head[96];
-            struct tm tm;
-
-            localtime_r(&now, &tm);
-            snprintf(head, sizeof head,
-                     "\n==== session %04d-%02d-%02d %02d:%02d:%02d ====\n",
-                     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-                     tm.tm_hour, tm.tm_min, tm.tm_sec);
-            (void)!write(fd, head, strlen(head));
-            dup2(fd, STDOUT_FILENO);
-            dup2(fd, STDERR_FILENO);
-            if (fd > STDERR_FILENO)
-                close(fd);
-        }
-    }
-    for (i = 0; env != NULL && env[i] != NULL; i++) {
-        char *eq = strchr(env[i], '=');
-
-        if (eq == NULL) continue;
-        *eq = '\0';
-        setenv(env[i], eq + 1, 1);
-        *eq = '=';
-    }
-    execv(argv[0], argv);
-    fprintf(stderr, "platrevamp-launch: cannot run %s: %s\n", argv[0], strerror(errno));
-    _exit(127);
-}
-
-static int channel_exists(const char *chan)
-{
-    char path[MMO_LAUNCH_NAME + 16];
-    struct stat st;
-
-    snprintf(path, sizeof path, "/dev/shm/%s", chan);
-    return stat(path, &st) == 0;
+    if (path[0] != '\0')
+        return path;
+    if (mmo_plat_temp_dir(dir, sizeof dir) != 0)
+        return NULL;
+    snprintf(path, sizeof path, "%s%s%s", dir, mmo_plat_sep(), GAME_LOG_NAME);
+    return path;
 }
 
 /*
@@ -304,14 +269,13 @@ static int channel_exists(const char *chan)
  */
 static void channel_remove(const char *chan)
 {
-    char path[MMO_LAUNCH_NAME + 24];
+    char name[MMO_LAUNCH_NAME + 24];
 
-    snprintf(path, sizeof path, "/dev/shm/%s", chan);
-    remove(path);
-    snprintf(path, sizeof path, "/dev/shm/%s%s", chan, PLATREVAMP_TEXT_SUFFIX);
-    remove(path);
-    snprintf(path, sizeof path, "/dev/shm/%s%s", chan, PLATREVAMP_STATUS_SUFFIX);
-    remove(path);
+    mmo_shm_unlink(chan);
+    snprintf(name, sizeof name, "%s%s", chan, PLATREVAMP_TEXT_SUFFIX);
+    mmo_shm_unlink(name);
+    snprintf(name, sizeof name, "%s%s", chan, PLATREVAMP_STATUS_SUFFIX);
+    mmo_shm_unlink(name);
 }
 
 /* ------------------------------------------------------------------ */
@@ -330,7 +294,7 @@ static void channel_remove(const char *chan)
  */
 struct sess_watch {
     const struct platrevamp_status_shm *page;
-    int      fd;
+    mmo_shm  mem;
     uint32_t gen;          /* the last transition this has already reported */
     int      any;          /* a state has been read at least once */
     uint32_t state, flags;
@@ -340,32 +304,25 @@ struct sess_watch {
 static void watch_open(struct sess_watch *w, const char *chan)
 {
     char name[MMO_LAUNCH_NAME + 24];
-    void *p;
-    int fd;
 
     if (w->page != NULL) return;
     snprintf(name, sizeof name, "%s%s", chan, PLATREVAMP_STATUS_SUFFIX);
-    fd = shm_open(name, O_RDONLY, 0600);
-    if (fd < 0) return;               /* not published yet, or not at all */
-    p = mmap(NULL, sizeof *w->page, PROT_READ, MAP_SHARED, fd, 0);
-    if (p == MAP_FAILED) { close(fd); return; }
+    if (mmo_shm_attach(&w->mem, name, sizeof *w->page, 0) != 0)
+        return;                       /* not published yet, or not at all */
     /* The game zeroes the page and writes the magic last, so an unfinished one
      * is left unmapped and tried again next time round the loop. */
-    if (((const struct platrevamp_status_shm *)p)->magic != PLATREVAMP_STATUS_MAGIC) {
-        munmap(p, sizeof *w->page);
-        close(fd);
+    if (((const struct platrevamp_status_shm *)w->mem.addr)->magic
+        != PLATREVAMP_STATUS_MAGIC) {
+        mmo_shm_close(&w->mem);
         return;
     }
-    w->page = (const struct platrevamp_status_shm *)p;
-    w->fd = fd;
+    w->page = (const struct platrevamp_status_shm *)w->mem.addr;
 }
 
 static void watch_close(struct sess_watch *w)
 {
-    if (w->page != NULL) munmap((void *)w->page, sizeof *w->page);
-    if (w->fd >= 0) close(w->fd);
+    mmo_shm_close(&w->mem);
     w->page = NULL;
-    w->fd = -1;
 }
 
 /* One poll. Returns nonzero when the state moved, so the caller reports a
@@ -422,13 +379,13 @@ static int watch_take_over(struct sess_watch *w, const char *chan,
  * own return: a launcher killed while a game is running. Without this the port
  * is orphaned, holding a page nobody will ever present.
  */
-static volatile pid_t live_port = -1, live_view = -1;
+static mmo_proc *volatile live_port, *volatile live_view;
 static char live_chan[MMO_LAUNCH_NAME];
 
 static void reap_on_signal(int sig)
 {
-    if (live_view > 0) kill(live_view, SIGTERM);
-    if (live_port > 0) kill(live_port, SIGTERM);
+    if (live_view != NULL) mmo_proc_stop(live_view);
+    if (live_port != NULL) mmo_proc_stop(live_port);
     if (live_chan[0] != '\0') channel_remove(live_chan);
     _exit(128 + sig);
 }
@@ -443,14 +400,17 @@ static void reap_on_signal(int sig)
  */
 static int play(const mmo_launch_plan *p, struct ui *u)
 {
-    struct sess_watch watch = { NULL, -1, 0, 0, 0, 0, { 0 } };
+    struct sess_watch watch;
     char sentence[192];
-    pid_t port, view;
+    mmo_proc *port, *view;
     int status = 0, i, rc = 0, dropped = 0;
 
-    port = spawn(p->port_argv, p->env, GAME_LOG_PATH);
-    if (port < 0) {
-        say(u, 1, "could not start the game: %s", strerror(errno));
+    memset(&watch, 0, sizeof watch);
+    watch.mem.fd = -1;
+
+    port = mmo_proc_spawn(p->port_argv, p->env, game_log_path());
+    if (port == NULL) {
+        say(u, 1, "could not start the game: %s", mmo_plat_error());
         return -1;
     }
     live_port = port;
@@ -461,30 +421,33 @@ static int play(const mmo_launch_plan *p, struct ui *u)
     /* Ten seconds: a cold ROM mmap and the port's own boot, measured at well
      * under a second here, with room for a machine that is not this one. */
     for (i = 0; i < 100; i++) {
-        if (channel_exists(p->chan))
+        if (mmo_shm_exists(p->chan))
             break;
-        if (waitpid(port, &status, WNOHANG) == port) {
-            live_port = -1;
+        if (mmo_proc_exited(port, &status)) {
+            live_port = NULL;
             say(u, 1, "the game exited before it drew anything (status %d)",
-                WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+                status);
+            mmo_proc_free(port);
             return -1;
         }
-        usleep(100000);
+        mmo_plat_sleep_us(100000);
     }
-    if (!channel_exists(p->chan)) {
+    if (!mmo_shm_exists(p->chan)) {
         say(u, 1, "the game never published a picture -- giving up");
-        kill(port, SIGTERM);
-        waitpid(port, NULL, 0);
-        live_port = -1;
+        mmo_proc_stop(port);
+        mmo_proc_wait(port, NULL);
+        live_port = NULL;
+        mmo_proc_free(port);
         return -1;
     }
 
-    view = spawn(p->view_argv, NULL, NULL);
-    if (view < 0) {
-        say(u, 1, "could not open the window: %s", strerror(errno));
-        kill(port, SIGTERM);
-        waitpid(port, NULL, 0);
-        live_port = -1;
+    view = mmo_proc_spawn(p->view_argv, NULL, NULL);
+    if (view == NULL) {
+        say(u, 1, "could not open the window: %s", mmo_plat_error());
+        mmo_proc_stop(port);
+        mmo_proc_wait(port, NULL);
+        live_port = NULL;
+        mmo_proc_free(port);
         channel_remove(p->chan);
         return -1;
     }
@@ -520,35 +483,37 @@ static int play(const mmo_launch_plan *p, struct ui *u)
             }
         }
 
-        if (waitpid(view, &status, WNOHANG) == view) {
-            live_view = -1;
+        if (mmo_proc_exited(view, &status)) {
+            live_view = NULL;
             if (watch_take_over(&watch, p->chan, u, sentence, sizeof sentence))
                 dropped = 1;
             else
                 say(u, 0, "the session ended");
             break;
         }
-        if (waitpid(port, &status, WNOHANG) == port) {
-            live_port = -1;
+        if (mmo_proc_exited(port, &status)) {
+            live_port = NULL;
             if (watch_take_over(&watch, p->chan, u, sentence, sizeof sentence)) {
                 dropped = 1;
-            } else if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            } else if (status == 0) {
                 say(u, 0, "the game ended");
             } else {
-                say(u, 1, "the game stopped unexpectedly (status %d)",
-                    WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+                say(u, 1, "the game stopped unexpectedly (status %d)", status);
                 rc = -1;
             }
             break;
         }
-        usleep(50000);
+        mmo_plat_sleep_us(50000);
     }
 
-    /* SIGTERM rather than SIGKILL, so whichever half is still up runs its own
-     * shutdown. Only these two pids, and only the page this session named. */
+    /* Asked to stop rather than killed outright where the host has a way to
+     * ask, so whichever half is still up runs its own shutdown. Only these two
+     * children, and only the page this session named. */
     watch_close(&watch);
-    if (live_view > 0) { kill(view, SIGTERM); waitpid(view, NULL, 0); live_view = -1; }
-    if (live_port > 0) { kill(port, SIGTERM); waitpid(port, NULL, 0); live_port = -1; }
+    if (live_view != NULL) { mmo_proc_stop(view); mmo_proc_wait(view, NULL); live_view = NULL; }
+    if (live_port != NULL) { mmo_proc_stop(port); mmo_proc_wait(port, NULL); live_port = NULL; }
+    mmo_proc_free(view);
+    mmo_proc_free(port);
     signal(SIGINT, SIG_DFL);
     signal(SIGTERM, SIG_DFL);
     channel_remove(p->chan);
@@ -576,7 +541,7 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         return -1;
     }
     if (mmo_launch_plan_build(&u->set, port_exe, view_exe, NULL,
-                              (long)getpid(), &plan, err, sizeof err) != 0) {
+                              (long)mmo_plat_pid(), &plan, err, sizeof err) != 0) {
         say(u, 1, "%s", err);
         return -1;
     }
@@ -651,7 +616,7 @@ static void install_root(const char *argv0, char *out, size_t cap)
         snprintf(out, cap, "%s", e);
         return;
     }
-    slash = strrchr(argv0, '/');
+    slash = mmo_plat_last_sep(argv0);
     if (slash == NULL) {
         snprintf(out, cap, ".");
         return;
@@ -796,10 +761,10 @@ static void prefer_x11_on_wsl(void)
         return;
     sdl = getenv("SDL_VIDEODRIVER");
     if (sdl == NULL || sdl[0] == '\0')
-        setenv("SDL_VIDEODRIVER", "x11", 0);
+        mmo_plat_setenv("SDL_VIDEODRIVER", "x11", 0);
     glfw = getenv("GLFW_PLATFORM");
     if (glfw == NULL || glfw[0] == '\0')
-        setenv("GLFW_PLATFORM", "x11", 0);
+        mmo_plat_setenv("GLFW_PLATFORM", "x11", 0);
 }
 
 int main(int argc, char **argv)
@@ -903,7 +868,7 @@ int main(int argc, char **argv)
         } else {
             if (u.set.rom[0] != '\0'
                 && mmo_launch_rom_file(u.set.rom, romfile, sizeof romfile) == 0) {
-                slash = strrchr(romfile, '/');
+                slash = mmo_plat_last_sep(romfile);
                 if (slash != NULL) {
                     n = snprintf(cand, sizeof cand, "%.*s/mods",
                                  (int)(slash - romfile), romfile);
@@ -912,7 +877,7 @@ int main(int argc, char **argv)
                 }
             }
             if (u.set.mods_dir[0] == '\0') {
-                slash = strrchr(argv[0], '/');
+                slash = mmo_plat_last_sep(argv[0]);
                 if (slash != NULL)
                     n = snprintf(cand, sizeof cand, "%.*s/../mods",
                                  (int)(slash - argv[0]), argv[0]);
@@ -955,7 +920,7 @@ int main(int argc, char **argv)
         mmo_launch_plan plan;
 
         if (mmo_launch_plan_build(&u.set, port_exe, view_exe, NULL,
-                                  (long)getpid(), &plan, err, sizeof err) != 0) {
+                                  (long)mmo_plat_pid(), &plan, err, sizeof err) != 0) {
             fprintf(stderr, "platrevamp-launch: %s\n", err);
             return 1;
         }
@@ -979,7 +944,7 @@ int main(int argc, char **argv)
             return 1;
         }
         if (mmo_launch_plan_build(&u.set, port_exe, view_exe, NULL,
-                                  (long)getpid(), &plan, err, sizeof err) != 0) {
+                                  (long)mmo_plat_pid(), &plan, err, sizeof err) != 0) {
             fprintf(stderr, "platrevamp-launch: %s\n", err);
             return 1;
         }

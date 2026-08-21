@@ -47,7 +47,7 @@ missing=$(cat /tmp/ci_test_missing.$$); rm -f /tmp/ci_test_missing.$$
                   || bad "tools name packages not in the packages list: $missing"
 
 # 3. every dry-runnable stage exits 0 and prints only planned (+ ) or ci: lines
-for s in build test abicheck server all; do
+for s in build test abicheck windows server all; do
     out=$("$CI" --dry-run "$s" 2>&1); rc=$?
     if [ "$rc" -ne 0 ]; then
         bad "dry-run '$s' exited $rc"

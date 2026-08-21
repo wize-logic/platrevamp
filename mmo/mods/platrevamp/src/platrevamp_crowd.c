@@ -39,10 +39,11 @@
  * below are unreachable. They exist for the run where that is wrong.
  */
 
-#include <execinfo.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "../../../include/platform.h"
 
 /* What this build uses. The engine's own numbers are 64, 32 and 80.
  *
@@ -172,7 +173,7 @@ static void report(const char *what, long count)
     void *frames[10];
     int depth, i;
 
-    depth = backtrace(frames, (int)(sizeof frames / sizeof frames[0]));
+    depth = mmo_plat_backtrace(frames, (int)(sizeof frames / sizeof frames[0]));
 
     fprintf(stderr, "platrevamp: %s (%ld so far), at", what, count);
     for (i = 2; i < depth; i++) {

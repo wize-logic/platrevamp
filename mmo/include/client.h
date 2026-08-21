@@ -340,7 +340,34 @@ typedef enum {
      * and a host writes it into the engine's own VarsFlags
      * block so the scene the player walks into is the one
      * their progress earned. */
-    PLATREVAMP_EV_SCRIPT_STATE
+    PLATREVAMP_EV_SCRIPT_STATE,
+
+    /* Another player has offered a battle (s2c 0x50). Nothing has
+     * started: the server is holding the offer until this client
+     * answers with platrevamp_client_reply_duel(). The offer is held
+     * too — read it with platrevamp_client_duel_pending() — and it
+     * lapses on the server's own clock if no answer comes. */
+    PLATREVAMP_EV_DUEL_INVITE,
+
+    /* The answer to a challenge this client made (s2c 0x51):
+     * .duel.outcome is MMO_DUEL_DECLINED, _ACCEPTED or _LAPSED. An
+     * accept is followed by PLATREVAMP_EV_LINK_BATTLE; the other two
+     * are the end of it. */
+    PLATREVAMP_EV_DUEL_OUTCOME,
+
+    /* The server seated a native link battle (s2c 0xC6). Both
+     * players' engines fight it between them: .link_battle.net_id
+     * says which side this client is, and net id 0 is the one whose
+     * engine computes. The opponent's party has already been stored
+     * — read it with platrevamp_client_link_battle() — and the blobs
+     * that carry the fight arrive on 0xC7, drained with
+     * platrevamp_client_link_recv(). */
+    PLATREVAMP_EV_LINK_BATTLE,
+
+    /* The link battle ended, from this side's point of view: either
+     * the peer left (a 0xC7 of kind LEAVE) or this client reported
+     * its own result. The seat is already cleared when this fires. */
+    PLATREVAMP_EV_LINK_BATTLE_END
 } platrevamp_event_kind;
 
 typedef struct {
@@ -584,6 +611,18 @@ typedef struct {
         int rows;                     /* menu rows on that 0xA2 */
         int cleared;                  /* the last 0xF7 was the clear */
     } gm;                             /* valid for PLATREVAMP_EV_GM */
+    struct {
+        int outcome;                  /* MMO_DUEL_* (PLATREVAMP_EV_DUEL_OUTCOME) */
+        int flags;                    /* invite byte, carried (no measured meaning) */
+        int request_type;             /* the second invite byte, likewise */
+        char name[PLATREVAMP_ENTITY_NAME_MAX]; /* the challenger's name */
+    } duel;                           /* valid for PLATREVAMP_EV_DUEL_* */
+    struct {
+        int battle_id;                /* the server's id for this fight */
+        int net_id;                   /* 0 computes the fight, 1 presents it */
+        int count;                    /* opponent party members stored */
+        char peer_name[PLATREVAMP_ENTITY_NAME_MAX];
+    } link_battle;                    /* valid for PLATREVAMP_EV_LINK_BATTLE */
 } platrevamp_event;
 
 /* The server's authoritative overworld state, consumed from the select/resync
@@ -1619,6 +1658,76 @@ int platrevamp_client_battle_select(platrevamp_client *c, const mmo_battle_selec
 /* Ask to run away: slot 0, kind RUN, no tail. Same contract as
  * platrevamp_client_battle_select. */
 int platrevamp_client_battle_run(platrevamp_client *c);
+
+/* --- the duel, and the native link battle ---------------------------------- *
+ *
+ * A challenge is an offer. The server puts it in front of the challenged
+ * player and holds it: nothing opens until that player answers, and an answer
+ * is the only thing this client ever sends about a duel. That is retail's own
+ * shape and it is also the only shape a *link* battle can take, because both
+ * engines have to agree to enter the same scene at the same moment.
+ *
+ * What an accepted challenge opens is not a stream of server-computed events.
+ * It is the engine's own link battle: one client (net id 0) runs the
+ * simulation and the other presents the message stream it emits, exactly as
+ * two linked DS systems do, with this server as the wire between them. So
+ * everything below the seat is opaque -- platrevamp_client_link_send() and
+ * platrevamp_client_link_recv() carry the engine's bytes and this client does not
+ * read them. */
+
+/* The challenge the server is waiting on, or NULL when it is waiting on
+ * nothing. Only one is ever open. The pointer is owned by the client and stays
+ * live until the next start(). */
+const mmo_duel_invite *platrevamp_client_duel_pending(const platrevamp_client *c);
+
+/* Answer the open challenge. Accepting opens a link battle (an
+ * PLATREVAMP_EV_LINK_BATTLE follows); declining ends it. No-op returning -1 unless
+ * the session is IN_GAME with a challenge open; returns 0 on success, or -1
+ * (tearing the session down) if the send failed. */
+int platrevamp_client_reply_duel(platrevamp_client *c, int accepted);
+
+/* The link battle this client is seated in. `valid` is 0 when there is none.
+ * `party` is the OPPONENT's, as the server holds it; this client's own is
+ * platrevamp_client_party() as always. Both clients are given the same two
+ * records, so both build the same two parties. */
+typedef struct {
+    int valid;
+    int battle_id;
+    int net_id;                   /* 0 computes the fight, 1 presents it */
+    char peer_name[PLATREVAMP_ENTITY_NAME_MAX];
+    int peer_gender;              /* 0 male, 1 female */
+    platrevamp_party party;          /* the opponent's */
+} platrevamp_link_battle;
+
+const platrevamp_link_battle *platrevamp_client_link_battle(const platrevamp_client *c);
+
+/* Send one blob of the running link battle. `kind` is MMO_LINK_KIND_*; the
+ * payload is the engine's own and crosses verbatim. A RESULT or a LEAVE also
+ * closes the seat on this side. No-op returning -1 without a seated battle, a
+ * length past MMO_LINK_BLOB_MAX, or a session that is not IN_GAME. */
+int platrevamp_client_link_send(platrevamp_client *c, int kind,
+                             const void *data, int len);
+
+/* Take the next blob the peer sent, oldest first. Returns 1 and fills `out`, or
+ * 0 when the queue is empty. Blobs are queued rather than raised as events
+ * because the engine drains them on its own clock, one per battle frame, and an
+ * event per blob would flood a queue a host also reads for everything else.
+ *
+ * The queue is bounded: a client that stops draining while a fight is running
+ * is a client whose scene has stopped, and the overflow is counted rather than
+ * silently dropped -- read it with platrevamp_client_link_dropped(). */
+int platrevamp_client_link_recv(platrevamp_client *c, mmo_link_battle_data *out);
+
+/* How many blobs the queue holds. The engine sends one link message per battle
+ * frame and waits for its ring to empty before the next, so a queue this deep
+ * is several seconds of a fight the presenter has not drawn yet -- past that
+ * the scene has stopped, and the count says so rather than the fight quietly
+ * diverging. */
+#define PLATREVAMP_LINK_QUEUE 64
+
+/* Blobs the queue could not hold since the seat opened. Non-zero means the
+ * fight this client is presenting is not the fight the other side computed. */
+int platrevamp_client_link_dropped(const platrevamp_client *c);
 
 /* --- move learn ------------------------------------------------------------ */
 

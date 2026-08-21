@@ -5,14 +5,8 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
+
+#include "platform.h"
 
 /* ------------------------------------------------------------------ */
 /* The maps                                                            */
@@ -95,7 +89,7 @@ void view_input_init(struct view_input *in)
 {
     memset(in, 0, sizeof *in);
     memcpy(in->map, VIEW_DEFAULT_MAP, sizeof in->map);
-    in->text_fd = -1;
+    in->text_page.fd = -1;
 }
 
 void view_input_attach_present(struct view_input *in)
@@ -169,48 +163,16 @@ void view_input_open_text(struct view_input *in, const char *channel)
     if (in->text != NULL) return;
     snprintf(in->text_name, sizeof in->text_name, "%s%s", channel,
              PLATREVAMP_TEXT_SUFFIX);
-#if defined(_WIN32)
-    {
-        HANDLE h;
-        char local[192];
-
-        snprintf(local, sizeof local, "Local\\%s", in->text_name);
-        h = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
-                               (DWORD)sizeof *t, local);
-        if (h != NULL)
-            t = (struct platrevamp_text_shm *)MapViewOfFile(h, FILE_MAP_ALL_ACCESS,
-                                                         0, 0, sizeof *t);
-        if (t == NULL && h != NULL) CloseHandle(h);
-    }
-#else
-    {
-        int fd = shm_open(in->text_name, O_CREAT | O_RDWR, 0600);
-
-        if (fd >= 0) {
-            if (ftruncate(fd, (off_t)sizeof *t) == 0) {
-                void *p = mmap(NULL, sizeof *t, PROT_READ | PROT_WRITE,
-                               MAP_SHARED, fd, 0);
-
-                if (p != MAP_FAILED) t = (struct platrevamp_text_shm *)p;
-            }
-            if (t == NULL) close(fd);
-            else in->text_fd = fd;
-        }
-    }
-#endif
-    if (t == NULL) {
+    if (mmo_shm_create(&in->text_page, in->text_name, sizeof *t) != 0) {
         fprintf(stderr, "platrevamp-view: no text channel '%s' (%s); the buttons "
-                        "still work\n", in->text_name, strerror(errno));
+                        "still work\n", in->text_name, mmo_plat_error());
         in->text_name[0] = '\0';
         return;
     }
+    t = (struct platrevamp_text_shm *)in->text_page.addr;
     memset(t, 0, sizeof *t);
     t->version = PLATREVAMP_TEXT_VERSION;
-#if defined(_WIN32)
-    t->writer = (uint32_t)GetCurrentProcessId();
-#else
-    t->writer = (uint32_t)getpid();
-#endif
+    t->writer = (uint32_t)mmo_plat_pid();
     __atomic_store_n(&t->magic, PLATREVAMP_TEXT_MAGIC, __ATOMIC_RELEASE);
     in->text = t;
 }
@@ -223,13 +185,9 @@ void view_input_close_text(struct view_input *in)
      * a dead pid in it. */
     in->text->magic = 0;
     in->text->writer = 0;
-#if !defined(_WIN32)
-    munmap(in->text, sizeof *in->text);
-    if (in->text_fd >= 0) close(in->text_fd);
-    if (in->text_name[0] != '\0') shm_unlink(in->text_name);
-#endif
+    mmo_shm_close(&in->text_page);
+    if (in->text_name[0] != '\0') mmo_shm_unlink(in->text_name);
     in->text = NULL;
-    in->text_fd = -1;
 }
 
 int view_input_typing(const struct view_input *in)

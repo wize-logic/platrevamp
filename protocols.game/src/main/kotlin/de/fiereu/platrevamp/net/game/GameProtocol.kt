@@ -619,6 +619,15 @@ object GameProtocol : Protocol() {
     c2s<ClientScriptOwnershipPacket>(0xCDu, ClientScriptOwnershipPacketCodec)
     c2s<ScriptGrantPacket>(0xCEu, ScriptGrantPacketCodec)
     c2s<BattleOutcomePacket>(0xCFu, BattleOutcomePacketCodec)
+
+    // The native link-battle pair, held to the same rule as the block above:
+    // C6, C7 and C9 are the only ids free in both directions of both tables that
+    // are not in retail's E0–EF entity-update family. 31914 has no link battle at
+    // all -- its PvP is one server-side simulation streamed to two presenters --
+    // so there is no retail shape to follow here. `mmo/DIVERGENCE.md` carries the
+    // row.
+    s2c<LinkBattleOpenPacket>(0xC6u, LinkBattleOpenPacketCodec)
+    bidi<LinkBattleDataPacket>(0xC7u, LinkBattleDataPacketCodec)
     c2s<BagDeltaPacket>(0xDDu, BagDeltaPacketCodec)
     c2s<MoneyDeltaPacket>(0xDEu, MoneyDeltaPacketCodec)
     c2s<PokemonReleasePacket>(0xDFu, PokemonReleasePacketCodec)

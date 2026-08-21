@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.services.command
 
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.server.game.services.BattleService
+import de.fiereu.platrevamp.server.game.services.DuelService
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
@@ -13,12 +14,13 @@ class ChallengeCommand
 @Inject
 constructor(
     private val battles: BattleService,
+    private val duels: DuelService,
     private val sessions: SessionRegistry,
     private val store: CharacterStore,
 ) : ChatCommand {
   override val name = "challenge"
   override val usage = "/challenge <name>"
-  override val description = "starts a battle against another player on this map"
+  override val description = "offers a battle to another player on this map"
 
   override suspend fun run(ctx: CommandContext) {
     val name = ctx.args.joinToString(" ").trim()
@@ -47,9 +49,12 @@ constructor(
       ctx.reply("They are too far away.")
       return
     }
-    val foeName = store.getCharacter(foeId)?.info?.name ?: name
-    ctx.reply("Challenging $foeName!")
-    battles.startPlayerBattle(ctx.session, foeSession)
+    if (battles.inBattle(ctx.characterId)) {
+      ctx.reply("You are already in a battle.")
+      return
+    }
+    // The offer, not the fight: the other player has to accept it before anything opens.
+    duels.challenge(ctx.session, foeSession)
   }
 
   private fun resolveOnline(name: String): Pair<Long, SessionContext>? {

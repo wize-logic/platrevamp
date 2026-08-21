@@ -4,12 +4,17 @@ import de.fiereu.network.PacketEvent
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptFlagEntry
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptVarEntry
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
+import de.fiereu.platrevamp.pokemon.LearnsetRegistry
+import de.fiereu.platrevamp.pokemon.SpeciesRegistry
+import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
@@ -41,6 +46,15 @@ class LocalScriptServiceTest :
               maps,
               PresenceService(
                   InterestManager(), PassThroughInterestPolicy(), MapLoadService(maps), store),
+              StoryPlayerService(
+                  store,
+                  WildMonFactory(
+                      SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService()),
+                  SpeciesRegistry(),
+                  MoveRegistry(),
+                  ItemRegistry(),
+              ),
+              LearnsetRegistry(),
           )
 
       test("a reported flag and var are stored, and seat back as the same ids") {

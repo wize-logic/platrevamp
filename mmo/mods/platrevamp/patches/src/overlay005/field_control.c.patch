@@ -25,13 +25,18 @@
              return TRUE;
          }
      }
-@@ -253,6 +261,13 @@
+@@ -253,6 +261,18 @@
      }
  
      if (input->interact) {
-+        /* A is the server's. The engine VM stays cut. */
++        /* A over a remote player opens this client's own menu, whichever half
++         * is running scripts -- a person is not a script. */
++        extern int platrevamp_field_interact_peer(void);
 +        extern int platrevamp_local_field_scripts_enabled(void);
 +        extern void platrevamp_on_field_interact(void);
++        if (platrevamp_field_interact_peer()) {
++            return TRUE;
++        }
 +        if (!platrevamp_local_field_scripts_enabled()) {
 +            platrevamp_on_field_interact();
 +            return TRUE;
@@ -39,7 +44,7 @@
          int validInteraction;
          MapObject *object;
  
-@@ -555,6 +570,12 @@
+@@ -555,6 +575,12 @@
          }
      }
  
@@ -52,7 +57,7 @@
      return MapHeader_HasWildEncounters(fieldSystem->location->mapHeaderID) && WildEncounters_TryWildEncounter(fieldSystem) == TRUE;
  }
  
-@@ -1016,6 +1037,12 @@
+@@ -1016,6 +1042,12 @@
      Location *entrance = FieldOverworldState_GetEntranceLocation(SaveData_GetFieldOverworldState(fieldSystem->saveData));
      Location_Set(entrance, fieldSystem->location->mapHeaderID, eventIndex, playerX, playerZ, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
  

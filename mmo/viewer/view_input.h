@@ -26,6 +26,7 @@
 
 #include <SDL.h>
 
+#include "platform.h"
 #include "text_channel.h"
 #include "view_channel.h"
 #include "view_geom.h"
@@ -44,7 +45,7 @@ struct view_input {
 
     /* The text page: ours to create, the client's to ask for. */
     struct platrevamp_text_shm *text;
-    int text_fd;
+    mmo_shm text_page;
     char text_name[128];
     int typing;              /* SDL_StartTextInput is on and keys are letters */
     unsigned long units;     /* code units sent this session */

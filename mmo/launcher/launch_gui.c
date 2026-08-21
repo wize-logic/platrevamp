@@ -23,6 +23,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "platform.h"
+
 #include "raylib.h"
 
 #define RAYGUI_IMPLEMENTATION
@@ -49,6 +51,7 @@ enum {
 enum {
     VIEW_LOGIN = 0,
     VIEW_SETTINGS,
+    VIEW_GRAPHICS,
     VIEW_BROWSE
 };
 
@@ -57,6 +60,11 @@ static const char *const filter_opts = "nearest;linear;scale2x";
 static const char *const fit_opts    = "aspect;integer;stretch";
 static const char *const button_opts = "normal;start-is-x;l-is-a";
 static const char *const start_opts  = "the title screen;the world";
+static const char *const scale_opts  = "auto;1x;2x;3x;4x;5x;6x;7x;8x";
+static const char *const viewport_names[] = {
+    "auto", "native", "16:9", "16:10", "4:3"
+};
+#define VIEWPORT_NAMED 5
 
 struct browse {
     int  on;
@@ -73,17 +81,26 @@ static Font font_ui;
 static Font font_title;
 static int  have_font;
 
+/* The top of the tree, where ".." has nowhere left to go: "/" here, and a
+ * drive letter's own root ("C:\\") on Windows. */
+static int at_root(const char *dir)
+{
+    if (dir[0] == '/' && dir[1] == '\0')
+        return 1;
+    return dir[0] != '\0' && dir[1] == ':' && dir[2] != '\0' && dir[3] == '\0';
+}
+
 static void parent_dir(char *dir, size_t cap)
 {
     char *slash;
 
     (void)cap;
-    if (dir[0] == '/' && dir[1] == '\0')
+    if (at_root(dir))
         return;
-    slash = strrchr(dir, '/');
+    slash = (char *)mmo_plat_last_sep(dir);
     if (slash == NULL)
         return;
-    if (slash == dir)
+    if (slash == dir || (slash == dir + 2 && dir[1] == ':'))
         slash[1] = '\0';
     else
         *slash = '\0';
@@ -91,9 +108,9 @@ static void parent_dir(char *dir, size_t cap)
 
 static int join_path(char *out, size_t cap, const char *dir, const char *name)
 {
-    if (dir[0] == '/' && dir[1] == '\0')
-        return snprintf(out, cap, "/%s", name);
-    return snprintf(out, cap, "%s/%s", dir, name);
+    if (at_root(dir))
+        return snprintf(out, cap, "%s%s", dir, name);
+    return snprintf(out, cap, "%s%s%s", dir, mmo_plat_sep(), name);
 }
 
 static void browse_load(void)
@@ -106,7 +123,7 @@ static void browse_load(void)
 
     snprintf(br.names[n], BROWSE_NAME, "Use this folder");
     br.kind[n++] = 0;
-    if (!(br.dir[0] == '/' && br.dir[1] == '\0')) {
+    if (!at_root(br.dir)) {
         snprintf(br.names[n], BROWSE_NAME, "..");
         br.kind[n++] = 1;
     }
@@ -144,7 +161,7 @@ static void browse_load(void)
 static void browse_open(const mmo_launch_settings *s)
 {
     struct stat st;
-    const char *home = getenv("HOME");
+    char home[MMO_LAUNCH_PATH];
     const char *eng = getenv("ENGINE_DIR");
 
     br.dir[0] = '\0';
@@ -161,10 +178,10 @@ static void browse_open(const mmo_launch_settings *s)
         if (stat(br.dir, &st) != 0)
             br.dir[0] = '\0';
     }
-    if (br.dir[0] == '\0' && home != NULL && home[0] != '\0')
+    if (br.dir[0] == '\0' && mmo_plat_home(home, sizeof home) == 0)
         snprintf(br.dir, sizeof br.dir, "%s", home);
     if (br.dir[0] == '\0')
-        snprintf(br.dir, sizeof br.dir, "/");
+        snprintf(br.dir, sizeof br.dir, "%s", mmo_plat_sep());
     br.on = 1;
     browse_load();
 }
@@ -205,7 +222,6 @@ static void browse_pick(mmo_launch_settings *s, int idx)
 static int find_res(char *out, size_t cap, const char *name)
 {
     char exe[512];
-    ssize_t n;
     const char *suffix[] = {
         "/../res/launcher/",
         "/res/launcher/",
@@ -214,12 +230,10 @@ static int find_res(char *out, size_t cap, const char *name)
     };
     int i;
 
-    n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-    if (n <= 0)
+    if (mmo_plat_exe_path(exe, sizeof exe) != 0)
         return -1;
-    exe[n] = '\0';
     {
-        char *slash = strrchr(exe, '/');
+        char *slash = (char *)mmo_plat_last_sep(exe);
 
         if (slash != NULL)
             *slash = '\0';
@@ -473,13 +487,15 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     {
         float bw = 200.0f, bh = 26.0f;
         float bx = (float)sw - bw - 8.0f;
-        float by = (float)sh - (bh * 2.0f + 12.0f);
+        float by = (float)sh - (bh * 3.0f + 16.0f);
 
-        DrawRectangleRounded((Rectangle){ bx - 6.0f, by - 6.0f, bw + 12.0f, bh * 2.0f + 16.0f },
+        DrawRectangleRounded((Rectangle){ bx - 6.0f, by - 6.0f, bw + 12.0f, bh * 3.0f + 20.0f },
                              0.12f, 4, (Color){ 20, 24, 28, 200 });
         if (GuiButton((Rectangle){ bx, by, bw, bh }, "Settings"))
             return VIEW_SETTINGS;
-        if (GuiButton((Rectangle){ bx, by + bh + 4.0f, bw, bh }, "Exit"))
+        if (GuiButton((Rectangle){ bx, by + bh + 4.0f, bw, bh }, "Graphics"))
+            return VIEW_GRAPHICS;
+        if (GuiButton((Rectangle){ bx, by + (bh + 4.0f) * 2.0f, bw, bh }, "Exit"))
             return -1;
     }
 
@@ -529,9 +545,8 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = 640.0f, wh = 470.0f;
+    float ww = 640.0f, wh = 400.0f;
     float wx, wy, y, lx, fx, fw;
-    int scale, rs;
     Rectangle panel;
 
     if (ww > (float)sw - 24.0f)
@@ -547,8 +562,6 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     fx = wx + 150.0f;
     fw = ww - 174.0f;
     y = wy + 52.0f;
-    scale = s->scale;
-    rs = s->render_scale;
 
     label_left((Rectangle){ lx, y, 120, 26 }, "Server");
     if (GuiTextBox((Rectangle){ fx, y, fw, 26 }, s->server, (int)sizeof s->server, edit[ED_SERVER]))
@@ -581,36 +594,114 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     label_left((Rectangle){ lx, y, 120, 26 }, "Start in");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, start_opts, &s->world);
     y += 32;
-    label_left((Rectangle){ lx, y, 120, 26 }, "Scale");
-    GuiSpinner((Rectangle){ fx, y, fw, 26 }, NULL, &scale, MMO_LAUNCH_SCALE_AUTO,
-               MMO_LAUNCH_SCALE_MAX, false);
-    s->scale = scale;
-    y += 32;
-    label_left((Rectangle){ lx, y, 120, 26 }, "Layout");
-    GuiComboBox((Rectangle){ fx, y, fw, 26 }, layout_opts, &s->layout);
-    y += 32;
     {
         float half = (fw - 12.0f) * 0.5f;
-        bool fs = s->fullscreen != 0;
         bool au = s->audio != 0;
 
-        label_left((Rectangle){ lx, y, 120, 26 }, "Filter");
-        GuiComboBox((Rectangle){ fx, y, half, 26 }, filter_opts, &s->filter);
-        GuiComboBox((Rectangle){ fx + half + 12.0f, y, half, 26 }, fit_opts, &s->fit);
-        y += 32;
-        GuiCheckBox((Rectangle){ fx, y, 22, 22 }, "Fullscreen", &fs);
-        GuiCheckBox((Rectangle){ fx + 140, y, 22, 22 }, "Sound", &au);
-        s->fullscreen = fs;
+        label_left((Rectangle){ lx, y, 120, 26 }, "Buttons");
+        GuiComboBox((Rectangle){ fx, y, half, 26 }, button_opts, &s->button_mode);
+        GuiCheckBox((Rectangle){ fx + half + 12.0f, y + 2, 22, 22 }, "Sound", &au);
         s->audio = au;
-        y += 32;
-        GuiSpinner((Rectangle){ fx, y, half, 26 }, "Render", &rs, 1, MMO_LAUNCH_RS_MAX, false);
-        s->render_scale = rs;
-        GuiComboBox((Rectangle){ fx + half + 12.0f, y, half, 26 }, button_opts, &s->button_mode);
     }
 
+    if (GuiButton((Rectangle){ wx + 24.0f, wy + wh - 44.0f, 120, 28 }, "Graphics"))
+        return VIEW_GRAPHICS;
     if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back"))
         return VIEW_LOGIN;
     return VIEW_SETTINGS;
+}
+
+/* The window before a frame exists: everything the plan turns into --scale,
+ * --layout, PC_ASPECT and PC_HD3D, on its own panel behind one button. */
+static int draw_graphics(struct launch_gui_host *host, int from_settings)
+{
+    mmo_launch_settings *s = host->set;
+    int sw = GetScreenWidth();
+    int sh = GetScreenHeight();
+    float ww = 560.0f, wh = 424.0f;
+    float wx, wy, y, lx, fx, fw, half;
+    int rs, hd;
+    Rectangle panel;
+
+    if (ww > (float)sw - 24.0f)
+        ww = (float)sw - 24.0f;
+    if (wh > (float)sh - 24.0f)
+        wh = (float)sh - 24.0f;
+    wx = ((float)sw - ww) * 0.5f;
+    wy = ((float)sh - wh) * 0.5f;
+    panel = (Rectangle){ wx, wy, ww, wh };
+    draw_frame(panel, "Graphics");
+
+    lx = wx + 24.0f;
+    fx = wx + 170.0f;
+    fw = ww - 194.0f;
+    half = (fw - 12.0f) * 0.5f;
+    y = wy + 52.0f;
+    rs = s->render_scale;
+    hd = s->hd3d;
+
+    /* Scale as a combo so auto reads as a word, not a zero. AUTO is 0 and
+     * the sizes are 1..MAX, so the value is the combo index. */
+    label_left((Rectangle){ lx, y, 140, 26 }, "Window scale");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, scale_opts, &s->scale);
+    y += 32;
+
+    /* Viewport: the named shapes, plus a hand-typed width from the config
+     * shown as its own entry so opening this panel cannot erase it. */
+    {
+        char opts[MMO_LAUNCH_VIEWPORT + 40];
+        int vp = 0, named = 0, i;
+
+        for (i = 0; i < VIEWPORT_NAMED; i++)
+            if (strcmp(s->viewport, viewport_names[i]) == 0) {
+                vp = i;
+                named = 1;
+            }
+        if (s->viewport[0] == '\0')
+            named = 1;
+        if (!named) {
+            snprintf(opts, sizeof opts, "auto;native;16:9;16:10;4:3;%s",
+                     s->viewport);
+            vp = VIEWPORT_NAMED;
+        } else
+            snprintf(opts, sizeof opts, "auto;native;16:9;16:10;4:3");
+        label_left((Rectangle){ lx, y, 140, 26 }, "Viewport");
+        GuiComboBox((Rectangle){ fx, y, fw, 26 }, opts, &vp);
+        if (vp < VIEWPORT_NAMED)
+            snprintf(s->viewport, sizeof s->viewport, "%s", viewport_names[vp]);
+    }
+    y += 32;
+
+    label_left((Rectangle){ lx, y, 140, 26 }, "Render scale");
+    GuiSpinner((Rectangle){ fx, y, half, 26 }, NULL, &rs, 1,
+               MMO_LAUNCH_RS_MAX, false);
+    s->render_scale = rs;
+    y += 32;
+    label_left((Rectangle){ lx, y, 140, 26 }, "HD 3D");
+    GuiSpinner((Rectangle){ fx, y, half, 26 }, NULL, &hd, 1,
+               MMO_LAUNCH_HD3D_MAX, false);
+    s->hd3d = hd;
+    y += 32;
+
+    label_left((Rectangle){ lx, y, 140, 26 }, "Layout");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, layout_opts, &s->layout);
+    y += 32;
+    label_left((Rectangle){ lx, y, 140, 26 }, "Filter");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, filter_opts, &s->filter);
+    y += 32;
+    label_left((Rectangle){ lx, y, 140, 26 }, "Fit");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, fit_opts, &s->fit);
+    y += 32;
+    {
+        bool fs = s->fullscreen != 0;
+
+        GuiCheckBox((Rectangle){ fx, y, 22, 22 }, "Fullscreen", &fs);
+        s->fullscreen = fs;
+    }
+
+    if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back"))
+        return from_settings ? VIEW_SETTINGS : VIEW_LOGIN;
+    return VIEW_GRAPHICS;
 }
 
 static int draw_browse(mmo_launch_settings *s)
@@ -658,6 +749,7 @@ int launch_gui_run(struct launch_gui_host *host)
     bool remember;
     int  playing = 0;
     int view = VIEW_LOGIN;
+    int gfx_from_settings = 0;
     int shot_left = 0;
     const char *shot_path;
     Texture2D bg, wordmark;
@@ -673,14 +765,21 @@ int launch_gui_run(struct launch_gui_host *host)
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
 
+    /* The face is whatever this machine has (platform.h): DejaVu where a
+     * distribution ships it, the system UI face on Windows. Without one the
+     * built-in raylib font draws, which is legible and plain. */
     have_font = 0;
-    if (FileExists("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")) {
-        font_ui = LoadFontEx("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                             16, NULL, 0);
-        font_title = LoadFontEx("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                                22, NULL, 0);
-        if (font_ui.texture.id != 0)
-            have_font = 1;
+    {
+        char face[512], bold[512];
+
+        if (mmo_plat_ui_font(0, face, sizeof face) == 0) {
+            font_ui = LoadFontEx(face, 16, NULL, 0);
+            if (mmo_plat_ui_font(1, bold, sizeof bold) != 0)
+                snprintf(bold, sizeof bold, "%s", face);
+            font_title = LoadFontEx(bold, 22, NULL, 0);
+            if (font_ui.texture.id != 0)
+                have_font = 1;
+        }
     }
     style_login();
     bg = load_res("bg.png");
@@ -690,8 +789,17 @@ int launch_gui_run(struct launch_gui_host *host)
     if (wordmark.id != 0)
         SetTextureFilter(wordmark, TEXTURE_FILTER_BILINEAR);
     shot_path = getenv("PLATREVAMP_LAUNCH_SHOT");
-    if (shot_path != NULL && shot_path[0] != '\0')
+    if (shot_path != NULL && shot_path[0] != '\0') {
+        const char *shot_view = getenv("PLATREVAMP_LAUNCH_SHOT_VIEW");
+
         shot_left = 10;
+        if (shot_view != NULL) {
+            if (strcmp(shot_view, "settings") == 0)
+                view = VIEW_SETTINGS;
+            else if (strcmp(shot_view, "graphics") == 0)
+                view = VIEW_GRAPHICS;
+        }
+    }
 
     while (!WindowShouldClose()) {
         int next;
@@ -711,8 +819,13 @@ int launch_gui_run(struct launch_gui_host *host)
             next = draw_browse(s);
         else if (view == VIEW_SETTINGS)
             next = draw_settings(host, edit);
+        else if (view == VIEW_GRAPHICS)
+            next = draw_graphics(host, gfx_from_settings);
         else
             next = launch_gui_logingui(host, wordmark, edit, &remember, &playing);
+
+        if (next == VIEW_GRAPHICS && view != VIEW_GRAPHICS)
+            gfx_from_settings = view == VIEW_SETTINGS;
 
         EndDrawing();
         if (shot_left > 0 && --shot_left == 0) {

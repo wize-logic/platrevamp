@@ -6,6 +6,8 @@ import de.fiereu.platrevamp.common.enums.ChatType
 import de.fiereu.platrevamp.common.enums.Language
 import de.fiereu.platrevamp.net.game.GameProtocol
 import de.fiereu.platrevamp.net.game.packets.AddFriendPacket
+import de.fiereu.platrevamp.net.game.packets.BagDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.BattleOutcomePacket
 import de.fiereu.platrevamp.net.game.packets.BlockPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.CancelSocialInteractionPacket
 import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
@@ -18,27 +20,27 @@ import de.fiereu.platrevamp.net.game.packets.DialogOptionPacket
 import de.fiereu.platrevamp.net.game.packets.EntityInteractPacket
 import de.fiereu.platrevamp.net.game.packets.ExchangeItemRequestPacket
 import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
+import de.fiereu.platrevamp.net.game.packets.InGameChallengeResponsePacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
 import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
+import de.fiereu.platrevamp.net.game.packets.LinkBattleDataPacket
 import de.fiereu.platrevamp.net.game.packets.LinkKickMemberPacket
 import de.fiereu.platrevamp.net.game.packets.MailComposeSendPacket
 import de.fiereu.platrevamp.net.game.packets.MailDeletePacket
 import de.fiereu.platrevamp.net.game.packets.MailDetailRequestPacket
 import de.fiereu.platrevamp.net.game.packets.MailPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
+import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.NullPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
+import de.fiereu.platrevamp.net.game.packets.PokemonReleasePacket
 import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
 import de.fiereu.platrevamp.net.game.packets.RequestCharactersPacket
 import de.fiereu.platrevamp.net.game.packets.RequestPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.RequestSocialProfilePacket
-import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
-import de.fiereu.platrevamp.net.game.packets.BagDeltaPacket
-import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
-import de.fiereu.platrevamp.net.game.packets.PokemonReleasePacket
-import de.fiereu.platrevamp.net.game.packets.BattleOutcomePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
+import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.net.game.packets.SelectCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.SendChatCommandPacket
@@ -80,6 +82,7 @@ import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.ChatService
 import de.fiereu.platrevamp.server.game.services.DialogService
+import de.fiereu.platrevamp.server.game.services.DuelService
 import de.fiereu.platrevamp.server.game.services.GuildService
 import de.fiereu.platrevamp.server.game.services.InteractionService
 import de.fiereu.platrevamp.server.game.services.ItemUseService
@@ -118,6 +121,7 @@ constructor(
     private val linkService: LinkService,
     private val mailService: MailService,
     private val battleService: BattleService,
+    private val duelService: DuelService,
     private val chatService: ChatService,
     private val shopService: ShopService,
     private val itemUseService: ItemUseService,
@@ -210,6 +214,11 @@ constructor(
     on<BattleRewardSelectPacket> { event -> battleService.onBattlePacket(event) }
     onSuspend<MapLoadedAckPacket> { event -> battleService.onClientReady(event) }
 
+    // A challenge is an offer: the challenged player answers it, and only an accept opens the
+    // native link battle whose blobs this server relays without reading.
+    on<InGameChallengeResponsePacket> { event -> duelService.onResponse(event) }
+    on<LinkBattleDataPacket> { event -> duelService.onLinkData(event) }
+
     on<PokemonMovePacket> { event -> pokemonStorageService.onMove(event) }
 
     // The client sends an empty heartbeat packet.
@@ -230,6 +239,7 @@ constructor(
       // The battle flush must land before the unload evicts the character from the cache, and
       // before the rollback, which would otherwise be overwritten by the party it persists.
       battleService.onDisconnect(session)
+      duelService.onDisconnect(session)
       // Undo the interrupted script here rather than leaving it to the coroutine's own cleanup,
       // which runs on another thread and would race the flush below.
       scriptRunner.rollBack(session, state, entityId = -1)

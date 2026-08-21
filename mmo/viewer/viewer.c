@@ -34,19 +34,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
+#include "platform.h"
 #include "view_channel.h"
 #include "view_font.h"
 #include "view_geom.h"
+#include "view_hud.h"
+#include "view_hud_draw.h"
 #include "view_input.h"
 #include "view_status.h"
 
@@ -73,6 +67,7 @@ struct view_opts {
     const char *shots;        /* where F12 writes; NULL means here */
     const char *bind;         /* --bind PAD=KEY[,...], applied once SDL is up */
     int wait_ms;              /* how long to wait for the game before giving up */
+    int hud_dump;             /* print each hud snapshot to stderr */
 };
 
 /* ------------------------------------------------------------------ */
@@ -89,7 +84,8 @@ enum attach_result {
 
 struct viewer {
     struct platrevamp_view_shm *shm;
-    int shm_fd;                  /* kept open: fstat sees the unlink */
+    mmo_shm page;                /* kept mapped: the name going away is the
+                                  * session ending (platform.h) */
     uint32_t their_version;      /* what a rejected page said it was */
     SDL_Window *win;
     SDL_Renderer *ren;
@@ -97,6 +93,10 @@ struct viewer {
     SDL_Texture *msg;            /* the message screen, when there is one */
     SDL_Texture *banner;         /* the session-state strip, when there is one */
     struct view_status status;   /* where the game says its session stands */
+    struct view_hud hud;         /* host panel over the Poketch */
+    SDL_Texture *plate_tex;      /* scratch for one nameplate at a time */
+    int plate_tw, plate_th;
+    struct view_hud_gpu hud_gpu;
     uint64_t status_changed_ms;  /* when it last said something different */
     int vsync;
     int src_w, src_h;            /* the last frame's published size */
@@ -109,11 +109,7 @@ struct viewer {
 
 static void view_sleep_ms(int ms)
 {
-#if defined(_WIN32)
-    Sleep((DWORD)ms);
-#else
-    usleep((useconds_t)ms * 1000);
-#endif
+    mmo_plat_sleep_us((unsigned)ms * 1000u);
 }
 
 /*
@@ -125,82 +121,53 @@ static enum attach_result viewer_attach(struct viewer *vw, const char *name)
     struct platrevamp_view_shm *shm;
 
     if (vw->shm != NULL) return ATTACH_OK;
-#if defined(_WIN32)
-    {
-        HANDLE h;
-        char local[160];
+    if (mmo_shm_attach(&vw->page, name, sizeof *shm, 1) != 0)
+        return ATTACH_NO_CHANNEL;
+    shm = (struct platrevamp_view_shm *)vw->page.addr;
 
-        snprintf(local, sizeof local, "Local\\%s", name);
-        h = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, local);
-        if (h == NULL) return ATTACH_NO_CHANNEL;
-        shm = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, sizeof *shm);
-        if (shm == NULL) {
-            CloseHandle(h);
-            return ATTACH_NO_CHANNEL;
-        }
-        vw->shm_fd = -1;
-    }
-#else
-    {
-        int fd = shm_open(name, O_RDWR, 0600);
-
-        if (fd < 0) return ATTACH_NO_CHANNEL;
-        shm = mmap(NULL, sizeof *shm, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (shm == MAP_FAILED) {
-            fprintf(stderr, "platrevamp-view: mmap %s: %s\n", name,
-                    strerror(errno));
-            close(fd);
-            return ATTACH_NO_CHANNEL;
-        }
-        vw->shm_fd = fd;
-    }
-#endif
     /*
      * The page exists before it is filled in — the game creates it and then
      * writes the magic — so "no magic yet" is a wait and not a refusal. A
      * version that disagrees is a refusal: every field below it has moved, and
      * drawing anyway is the skewed picture the protocol names by name.
      */
+    /* Every failure below lets the mapping go before it returns. This is a
+     * frame loop: a refusal that kept its mapping would take a fresh one every
+     * frame until the game published, and on Windows a section handle each
+     * time with it. */
     if (shm->magic != PLATREVAMP_VIEW_MAGIC) {
+        mmo_shm_close(&vw->page);
         vw->shm = NULL;
         return ATTACH_NO_MAGIC;
     }
     if (shm->version != PLATREVAMP_VIEW_VERSION) {
         vw->their_version = shm->version;
+        mmo_shm_close(&vw->page);
         vw->shm = NULL;
         return ATTACH_BAD_VERSION;
     }
-#if !defined(_WIN32)
-    {
-        struct stat st;
-
-        /* Version 7 was not bumped when the pixel arrays grew, so a page
-         * with our magic can still have keys and audio sitting past the
-         * picture we mmap. The file size is that layout. */
-        if (vw->shm_fd >= 0 && fstat(vw->shm_fd, &st) == 0
-            && (size_t)st.st_size != sizeof *shm) {
-            fprintf(stderr,
-                    "platrevamp-view: page is %llu bytes, this window is %zu; "
-                    "keys and sound sit past the picture. Rebuild the game "
-                    "and this window together.\n",
-                    (unsigned long long)st.st_size, sizeof *shm);
-            vw->their_version = shm->version;
-            vw->shm = NULL;
-            return ATTACH_BAD_VERSION;
-        }
+    /* Version 7 was not bumped when the pixel arrays grew, so a page with our
+     * magic can still have keys and audio sitting past the picture we mapped.
+     * The object's own size is that layout. */
+    if (!mmo_shm_size_matches(&vw->page, sizeof *shm)) {
+        fprintf(stderr,
+                "platrevamp-view: page is %llu bytes, this window is %zu; "
+                "keys and sound sit past the picture. Rebuild the game "
+                "and this window together.\n",
+                (unsigned long long)mmo_shm_object_size(&vw->page),
+                sizeof *shm);
+        vw->their_version = shm->version;
+        mmo_shm_close(&vw->page);
+        vw->shm = NULL;
+        return ATTACH_BAD_VERSION;
     }
-#endif
 
     vw->shm = shm;
     /* WHO IS WATCHING. The game has no window; this process holds it, so the
      * game ends its run when this one goes away. Published at attach rather
      * than at the first frame, so a viewer that dies while still opening its
      * window is noticed too. */
-#if defined(_WIN32)
-    shm->in_viewer_pid = (uint32_t)GetCurrentProcessId();
-#else
-    shm->in_viewer_pid = (uint32_t)getpid();
-#endif
+    shm->in_viewer_pid = (uint32_t)mmo_plat_pid();
     shm->in_quit = 0;
     return ATTACH_OK;
 }
@@ -355,6 +322,22 @@ static struct platrevamp_view_geom view_geom_of(const struct view_opts *o)
     g.layout = o->layout;
     g.aspect = o->aspect;
     g.integer = o->integer;
+    g.overlay = 0;
+    return g;
+}
+
+static int viewer_poketch(const struct viewer *vw, const struct view_opts *o)
+{
+    return o->layout == PLATREVAMP_LAYOUT_FILL && vw->hud.any &&
+           vw->hud.snap.lower == PLATREVAMP_HUD_LOWER_POKETCH;
+}
+
+static struct platrevamp_view_geom viewer_geom(const struct viewer *vw,
+                                           const struct view_opts *o)
+{
+    struct platrevamp_view_geom g = view_geom_of(o);
+
+    g.overlay = viewer_poketch(vw, o);
     return g;
 }
 
@@ -533,6 +516,12 @@ static void viewer_close_video(struct viewer *vw)
     if (vw->banner != NULL) SDL_DestroyTexture(vw->banner);
     vw->banner = NULL;
     view_status_close(&vw->status);
+    if (vw->plate_tex != NULL) {
+        SDL_DestroyTexture(vw->plate_tex);
+        vw->plate_tex = NULL;
+    }
+    view_hud_gpu_free(&vw->hud_gpu);
+    view_hud_close(&vw->hud);
     if (vw->ren != NULL) SDL_DestroyRenderer(vw->ren);
     if (vw->win != NULL) SDL_DestroyWindow(vw->win);
     vw->ren = NULL;
@@ -739,9 +728,16 @@ static void viewer_report_aspect(struct viewer *vw, const struct view_opts *o,
         n = (unsigned)((long)win_w * 100 / (100 + vw->sec));
         d = (unsigned)win_h;
     } else if (o->layout == PLATREVAMP_LAYOUT_FILL) {
-        /* The world is the window; the panel covers a corner of it. */
-        n = (unsigned)win_w;
-        d = (unsigned)win_h;
+        if (viewer_poketch(vw, o)) {
+            n = (unsigned)win_w;
+            d = (unsigned)win_h;
+        } else {
+            struct platrevamp_rect panel;
+
+            platrevamp_view_fill_split(win_w, win_h, vw->sec, &panel);
+            n = (unsigned)(panel.x > 0 ? panel.x : 1);
+            d = (unsigned)win_h;
+        }
     } else                                { n = (unsigned)win_w;
                                             d = (unsigned)win_h / 2u; }
     if (n == 0 || d == 0) return;
@@ -792,12 +788,128 @@ static void viewer_size_to_frame(struct viewer *vw, const struct view_opts *o,
     if (w > 0 && h > 0) SDL_SetWindowSize(vw->win, w, h);
 }
 
+static void viewer_blit_guest(struct viewer *vw, const struct view_opts *o,
+                              const SDL_Rect *src1, const SDL_Rect *dst1,
+                              int win_w, int win_h)
+{
+    struct platrevamp_rect panel;
+
+    if (viewer_poketch(vw, o)) {
+        /* Not over the guest's own words. A field message or a menu is drawn on
+         * the world by the game, and the panel is translucent, so the two used
+         * to be legible only as a mess. */
+        if (!vw->hud.folded && !vw->hud.snap.guest_busy) {
+            platrevamp_view_fill_panel(win_w, win_h, vw->sec, &panel);
+            view_hud_present(vw->ren, &vw->hud, &vw->hud_gpu, &panel);
+        }
+        return;
+    }
+    SDL_RenderCopy(vw->ren, vw->tex[1], src1, dst1);
+}
+
+/* THE NAMES OVER THE PLAYERS, drawn here rather than by the game.
+ *
+ * The game projects them -- it is the half with the camera -- and publishes an
+ * anchor and a name per visible player on the hud page. It cannot paint them
+ * itself any more: from --hd3d 2 up the port re-composes the 256-column panel
+ * out of the 2D engine's own state for every pixel the 3D layer is showing at,
+ * which over the world is all of them, so paint on the guest surface never
+ * reaches the frame it published. Drawn in window pixels it is also sharp at
+ * any window size instead of a point-sampled 256x192 one.
+ *
+ * `src`/`dst` are the pair the world screen was just copied with, so the
+ * mapping follows whatever the layout did with it -- fill, wide, stacked, a
+ * widescreen frame with margins, an integer scale, all of it.
+ */
+static void viewer_draw_plates(struct viewer *vw, const SDL_Rect *src,
+                               const SDL_Rect *dst, int sw, int sh, int rs)
+{
+    const struct platrevamp_hud_snap *s;
+    int hd, margin, scale, i;
+
+    if (vw == NULL || !vw->hud.any || src == NULL || dst == NULL)
+        return;
+    /* The guest's own window is in front of the world while it is up, and a
+     * name painted after it lands on top of the menu it belongs to. The plates
+     * are held rather than cleared while this is set (platrevamp_label.c), so they
+     * come back over the right heads the moment the box closes. */
+    if (vw->hud.snap.guest_busy)
+        return;
+    if (src->w <= 0 || src->h <= 0)
+        return;
+    s = &vw->hud.snap;
+    if (s->plate_n == 0)
+        return;
+
+    hd = sh / PLATREVAMP_VIEW_H;
+    if (hd < 1)
+        hd = 1;
+    margin = (sw - PLATREVAMP_VIEW_W * hd) / 2;   /* published columns, one side */
+    scale = dst->h / PLATREVAMP_VIEW_H;           /* window pixels per DS row */
+    if (scale < 1)
+        scale = 1;
+    if (scale > 8)
+        scale = 8;
+
+    if (vw->plate_tex == NULL) {
+        vw->plate_tw = 1024;
+        vw->plate_th = VIEW_HUD_PLATE_H * 8;
+        vw->plate_tex = SDL_CreateTexture(vw->ren, SDL_PIXELFORMAT_ARGB8888,
+                                          SDL_TEXTUREACCESS_STREAMING,
+                                          vw->plate_tw, vw->plate_th);
+        if (vw->plate_tex == NULL)
+            return;
+        SDL_SetTextureBlendMode(vw->plate_tex, SDL_BLENDMODE_BLEND);
+    }
+
+    for (i = 0; i < (int)s->plate_n && i < PLATREVAMP_HUD_PLATE_N; i++) {
+        const struct platrevamp_hud_plate *p = &s->plate[i];
+        uint32_t *px = NULL;
+        SDL_Rect box, to;
+        int pitch = 0, bw = 0, bh = 0, sc = scale, tx, ty;
+
+        /* Shrink rather than clip: a long name on a huge window is still a
+         * name, and a plate that fits nothing is not drawn at all. */
+        while (sc > 1 && (!view_hud_plate_size(vw->hud.have_font ? &vw->hud.font : NULL,
+                                               p->name, sc, &bw, &bh)
+                          || bw > vw->plate_tw || bh > vw->plate_th))
+            sc--;
+        if (!view_hud_plate_size(vw->hud.have_font ? &vw->hud.font : NULL,
+                                 p->name, sc, &bw, &bh))
+            continue;
+        if (bw > vw->plate_tw || bh > vw->plate_th)
+            continue;
+
+        box.x = 0; box.y = 0; box.w = bw; box.h = bh;
+        if (SDL_LockTexture(vw->plate_tex, &box, (void **)&px, &pitch) != 0)
+            continue;
+        memset(px, 0, (size_t)pitch * (size_t)bh);
+        if (!view_hud_plate_raster(px, pitch / 4, bh,
+                                   vw->hud.have_font ? &vw->hud.font : NULL,
+                                   p->name, sc, NULL, NULL)) {
+            SDL_UnlockTexture(vw->plate_tex);
+            continue;
+        }
+        SDL_UnlockTexture(vw->plate_tex);
+
+        /* The anchor, from the DS's own 256x192 space into the window. */
+        tx = (margin + p->x * hd) * rs;
+        ty = (p->y * hd) * rs;
+        to.x = dst->x + (int)(((long)(tx - src->x) * dst->w) / src->w) - bw / 2;
+        to.y = dst->y + (int)(((long)(ty - src->y) * dst->h) / src->h)
+               - (VIEW_HUD_PLATE_H + 1) * sc;
+        to.w = bw;
+        to.h = bh;
+        SDL_RenderCopy(vw->ren, vw->plate_tex, &box, &to);
+    }
+}
+
 /* One frame: seqlock-copy, upscale, place, present. `frame` is the caller's
  * scratch so every path through this program shares the exact code. */
 static void viewer_present(struct viewer *vw, const struct view_opts *o,
                            uint32_t frame[2][PLATREVAMP_VIEW_FRAME_WORDS])
 {
-    struct platrevamp_view_geom g = view_geom_of(o);
+    struct platrevamp_view_geom g = viewer_geom(vw, o);
     struct platrevamp_rect rects[2];
     SDL_Rect dst[2], src0, src1;
     int win_w = 0, win_h = 0, upper = 0, tries, got = 0;
@@ -856,7 +968,8 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
         SDL_RenderClear(vw->ren);
         SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
-        SDL_RenderCopy(vw->ren, vw->tex[1], &src1, &dst[1]);
+        viewer_draw_plates(vw, &src0, &dst[0], vw->src_w, vw->src_h, o->rs);
+        viewer_blit_guest(vw, o, &src1, &dst[1], win_w, win_h);
         viewer_draw_status(vw);
         SDL_RenderPresent(vw->ren);
         return;
@@ -938,7 +1051,8 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
     SDL_RenderClear(vw->ren);
     SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
-    SDL_RenderCopy(vw->ren, vw->tex[1], &src1, &dst[1]);
+    viewer_draw_plates(vw, &src0, &dst[0], sw, sh, o->rs);
+    viewer_blit_guest(vw, o, &src1, &dst[1], win_w, win_h);
     viewer_draw_status(vw);
     SDL_RenderPresent(vw->ren);
 }
@@ -982,6 +1096,15 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
              * field is open Escape cancels the field rather than ending the
              * session, and a typed line is not a chord. */
             if (view_input_event(in, &ev)) continue;
+            if (o->layout == PLATREVAMP_LAYOUT_FILL) {
+                struct platrevamp_rect panel;
+                int ww = 0, hh = 0;
+
+                SDL_GetRendererOutputSize(vw->ren, &ww, &hh);
+                platrevamp_view_fill_panel(ww, hh, vw->sec, &panel);
+                if (view_hud_event(&vw->hud, &ev, &panel))
+                    continue;
+            }
             switch (ev.type) {
             case SDL_QUIT:
                 running = 0;
@@ -1103,12 +1226,26 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
              * frame's wait reaches the game's next sample rather than the one
              * after it. */
             {
-                struct platrevamp_view_geom g = view_geom_of(o);
+                struct platrevamp_view_geom g = viewer_geom(vw, o);
                 int in_w = 0, in_h = 0;
 
                 SDL_GetRendererOutputSize(vw->ren, &in_w, &in_h);
                 view_input_publish(in, vw->shm, &g, vw->src_w, vw->src_h,
                                    vw->sec, in_w, in_h);
+                if (viewer_poketch(vw, o) && !vw->hud.folded) {
+                    struct platrevamp_rect panel;
+                    int mx = 0, my = 0;
+
+                    vw->shm->in_turbo = 0;
+                    in->sent_turbo = 0;
+                    platrevamp_view_fill_panel(in_w, in_h, vw->sec, &panel);
+                    SDL_GetMouseState(&mx, &my);
+                    if (view_hud_owns_pointer(&vw->hud, &panel, mx, my)) {
+                        vw->shm->in_touch = 0;
+                        in->sent_touch = 0;
+                    }
+                }
+                vw->hud.compose = view_input_typing(in);
             }
 
             /*
@@ -1119,6 +1256,9 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
              */
             if (vw->status.page == NULL && tick % 6 == 0)
                 view_status_attach(&vw->status, o->name);
+            if (vw->hud.page == NULL)
+                view_hud_attach(&vw->hud, o->name);
+            view_hud_poll(&vw->hud);
             if (view_status_poll(&vw->status)) {
                 vw->status_changed_ms = SDL_GetTicks64();
                 fprintf(stderr, "platrevamp-view: session %s%s%s\n",
@@ -1157,21 +1297,16 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
         }
 
         /*
-         * The window closes on its own when the game ends. Nothing here unlinks
-         * the channel, so st_nlink going to zero is "the session is over"; a
-         * seq that stops moving with the file still linked is a game that died
+         * The window closes on its own when the game ends. Nothing here takes
+         * the channel down, so the name going away is "the session is over"; a
+         * seq that stops moving with the name still there is a game that died
          * hard, said in the title rather than guessed at.
          */
         if (state == VIEW_LIVE && ++tick % 120 == 0) {
-#if !defined(_WIN32)
-            struct stat sb;
-
-            if (vw->shm_fd >= 0 && fstat(vw->shm_fd, &sb) == 0 &&
-                sb.st_nlink == 0) {
+            if (mmo_shm_orphaned(&vw->page)) {
                 fprintf(stderr, "platrevamp-view: the game ended; closing\n");
                 running = 0;
             }
-#endif
             if (vw->shm->seq == last_seq && !stalled) {
                 stalled = 1;
                 viewer_title_for_focus(vw, 1);
@@ -1260,8 +1395,8 @@ static void usage(const char *argv0)
            "  --scale N      initial window scale, 1..8, or auto (the default:\n"
            "                 the largest 16:9 size that fits 90 percent of the display)\n"
            "  --size WxH     initial window in pixels; overrides --scale\n"
-           "  --layout MODE  fill (the default: the world is the window, the\n"
-           "                 touch screen a corner panel), smart (the game\n"
+           "  --layout MODE  fill (the default: poketch over the world, other\n"
+           "                 screens a band of their own), smart (the game\n"
            "                 large, the touch screen beside it), stacked (the\n"
            "                 console's own) or wide (side by side)\n"
            "  --render-scale N  draw from an N-times-larger texture, 1..4\n"
@@ -1276,6 +1411,7 @@ static void usage(const char *argv0)
            "  --list-audio-devices  print this machine's devices, exit\n"
            "  --no-audio     open no audio device (also PLATREVAMP_VIEW_NO_AUDIO=1)\n"
            "  --shots DIR    where F12 screenshots go (default: here)\n"
+           "  --hud-dump     print each host-panel snapshot as it arrives\n"
            "  --shot PATH    write one composed frame as a binary PPM and\n"
            "                 exit; works under SDL_VIDEODRIVER=dummy, which\n"
            "                 is how a test reads this program's output\n"
@@ -1298,6 +1434,8 @@ static void usage(const char *argv0)
            "writes a screenshot. While the game has a text field open the\n"
            "keyboard types into it instead — real characters, from your own\n"
            "layout — and Esc leaves the field rather than closing the window.\n"
+           "When the host panel is up, Tab cycles its apps, F9 folds it, and\n"
+           "the wheel scrolls; a click on the panel is the panel's, not the pen.\n"
            "\n"
            "The window opens whether or not the game is running and says which:\n"
            "waiting, playing, or why there is no picture. A page whose version\n"
@@ -1397,6 +1535,8 @@ int main(int argc, char **argv)
             o.shot = argv[++i];
         } else if (strcmp(a, "--wait") == 0 && i + 1 < argc) {
             o.wait_ms = atoi(argv[++i]);
+        } else if (strcmp(a, "--hud-dump") == 0) {
+            o.hud_dump = 1;
         } else {
             fprintf(stderr, "platrevamp-view: unknown option %s (try --help)\n", a);
             return 2;
@@ -1433,8 +1573,11 @@ int main(int argc, char **argv)
     }
 
     memset(&vw, 0, sizeof vw);
-    vw.shm_fd = -1;
+    vw.page.fd = -1;
     view_status_init(&vw.status);
+    view_hud_init(&vw.hud);
+    view_hud_gpu_init(&vw.hud_gpu);
+    vw.hud.dump = o.hud_dump;
     if (viewer_open_video(&vw, &o) != 0) {
         viewer_close_video(&vw);
         SDL_Quit();

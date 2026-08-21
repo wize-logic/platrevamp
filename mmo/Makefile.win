@@ -1,0 +1,146 @@
+# Makefile.win — the same client, built for Windows.
+#
+#   make -f Makefile.win winlibs     # fetch/build SDL2, raylib, freetype (once)
+#   make -f Makefile.win all         # platrevamp-client.exe
+#   make -f Makefile.win viewer      # platrevamp-view.exe
+#   make -f Makefile.win launcher    # platrevamp-launch.exe
+#   make -f Makefile.win programs    # all three
+#   make -f Makefile.win fused       # pokeplatinum.exe (the game itself)
+#
+# This is mmo/Makefile retargeted at i686-w64-mingw32 -- ONE pipeline, two
+# toolchains, which is the arrangement the engine's own pc/Makefile.win uses
+# and for the same reason: pokediamond wrote its Windows makefile as a copy and
+# pays for every pipeline fix twice. Everything above is `?=`, so this file sets
+# what genuinely differs and nothing else.
+#
+# WHY A WINDOWS BUILD AT ALL. A Windows exe draws through Windows and never
+# meets WSLg, whose compositor can degrade to "copy mode" and present a Linux
+# window as black. That is the engine's measurement, made 2026-08-11, and it is
+# why every one of diamond's play sessions uses its .exe.
+#
+# WHAT IS THE SAME AND MUST STAY SO:
+#
+#   * 32-bit. The client's structs are the console's, so the guest ABI is not
+#     negotiable, and the fused build links this archive. i686-w64-mingw32 is
+#     32-bit by construction, so there is no -m32 to pass.
+#
+#   * -mno-ms-bitfields -mno-align-double ARE THE ABI, not tuning. Without them
+#     mingw gives bitfield / long-long / double structs a private layout and
+#     every guest struct offset silently diverges from the DS's. Diamond
+#     measured saves written without these as unreadable anywhere else, and
+#     `abicheck` below reads them back out of the engine's own flags.
+#
+#   * Everything is 32-bit here, INCLUDING the window. On Linux the window is a
+#     64-bit program because the host's SDL2 is a 64-bit ELF that a -m32 process
+#     can neither link nor dlopen -- that split is why the two halves meet in a
+#     shared page at all. Here one toolchain builds everything, so the split is
+#     not forced; the page stays, because the page is the design and not a
+#     workaround, and it is all uint32_t either way.
+#
+# WHAT THE THREE LIBRARIES ARE. No distribution puts SDL2, raylib or freetype
+# on a mingw prefix, so the build brings its own: tools/win_deps.sh fetches the
+# two that publish a mingw binary and cross-builds the one that does not, into
+# build/win/deps, which is inside the gitignored build directory. No
+# third-party bytes are ever committed.
+#
+# WHAT IS NOT HERE. `test` builds a -m32 ELF suite of 45 C files and 75 shell
+# scripts that drive Linux binaries, servers and a ROM; a PE binary cannot be
+# run by any of it on this host. The Windows build's gate is that it LINKS --
+# `make -f Makefile.win programs fused` -- and past that it is a person on a
+# Windows machine. The instruments (portasan, portmelon, portdiff) are the ELF
+# build's for the same reason.
+
+WROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
+
+MINGW ?= i686-w64-mingw32
+CC    := $(MINGW)-gcc
+AR    := $(MINGW)-ar
+
+EXE   := .exe
+BUILD ?= $(WROOT)/build/win
+
+# 32-bit is the toolchain's only shape, so no -m32; PIE/PIC is not the PE
+# model, so no -fno-pie. The two -mno- flags are the ABI (see the header).
+ABI := -mno-ms-bitfields -mno-align-double
+
+# -static so a player's machine needs nothing installed: the exe carries
+# libgcc and winpthread. SDL2.dll is the one library that cannot be absorbed,
+# and `dist` below is where it is copied.
+LDFLAGS := $(ABI) -static
+# ws2_32 is the socket layer this client's src/sockets.c calls; on Linux those
+# symbols are glibc's and need no naming.
+LDLIBS  := -lm -lws2_32
+
+# ---------------------------------------------------------------- libraries
+#
+# Recursively expanded (`=`, not `:=`) on purpose: on a tree that has never
+# built for Windows these prefixes do not exist when this file is read, and
+# they do by the time a recipe runs -- winlibs below is an order-only
+# prerequisite of both windows. A `:=` here would bake in the empty answer and
+# report "SDL2 not found" on the build that had just fetched it.
+WINDEPS    ?= $(BUILD)/deps
+SDL2_MINGW  = $(shell cat $(WINDEPS)/.sdl2-prefix 2>/dev/null)
+RAYLIB_DIR ?= $(WINDEPS)/raylib
+FREETYPE   ?= $(WINDEPS)/freetype
+
+SDL_CFLAGS       = $(if $(SDL2_MINGW),-I$(SDL2_MINGW)/include/SDL2 -Dmain=SDL_main)
+SDL_LIBS         = $(if $(SDL2_MINGW),-L$(SDL2_MINGW)/lib -lmingw32 -lSDL2main -lSDL2)
+FREETYPE_CFLAGS  = -I$(FREETYPE)/include/freetype2
+FREETYPE_LIBS    = $(if $(wildcard $(FREETYPE)/lib/libfreetype.a),-L$(FREETYPE)/lib -lfreetype)
+FREETYPE_RPATH  :=
+# -mwindows so no console box appears beside the window a player is looking at.
+# SDL2main supplies the WinMain the GUI subsystem's entry point wants.
+VIEWLINK         = $(SDL_LIBS) $(FREETYPE_LIBS) -mwindows -lm
+
+RAYLIB_CFLAGS  = -I$(RAYLIB_DIR)/include
+RAYLIB_LIBS    = $(if $(wildcard $(RAYLIB_DIR)/lib/libraylib.a),-L$(RAYLIB_DIR)/lib -lraylib)
+RAYLIB_RPATH  :=
+# raylib's own Windows dependencies: the GL context, the window, and the timer
+# and audio device it opens through winmm.
+LAUNCHLINK     = $(RAYLIB_LIBS) -lopengl32 -lgdi32 -lwinmm -mwindows -lm
+
+# ------------------------------------------------------------------- fused
+#
+# The game itself, on the other toolchain: the engine's own Windows build with
+# this client stacked into it as a mod, exactly as `fused` does on Linux.
+# Recursive, like the library prefixes above: ENGINE is the base makefile's
+# and that file is included below this line.
+ENGINE_MAKEFILE  = $(ENGINE)/pc/Makefile.win
+FUSED           := $(BUILD)/fused
+
+include $(WROOT)/Makefile
+
+# EXTRA_OBJS names the icon object as well as our archive, because a command
+# line assignment beats the `+=` the engine's Makefile.win uses to add it --
+# passing only the archive would silently drop the icon and the version block
+# out of every exe. Both are files, so both may stand as prerequisites.
+FUSEDVARS := MODS_DIR=$(ROOT)/mods MODS=platrevamp \
+             EXTRA_OBJS='$(LIB) $(FUSED)/icon/pokeplatinum.res.o' \
+             LDLIBS='-lm -lws2_32' \
+             PC_MODS_DIR=$(PC_MODS_DIR) $(if $(PC_MODS),PC_MODS=$(PC_MODS))
+
+.PHONY: winlibs programs
+# A stamp rather than a phony, so a build that already has the three trees does
+# not re-run the script for every program. Delete build/win/deps/.ok to make it
+# look again.
+winlibs: $(WINDEPS)/.ok
+$(WINDEPS)/.ok:
+	@$(ROOT)/tools/win_deps.sh $(WINDEPS)
+	@touch $@
+
+# The three programs a player is given, which is what "it builds for Windows"
+# means. The game is `fused` and needs the engine checkout as well.
+programs: $(TARGET) $(VIEWER) $(LAUNCHER)
+	@echo "windows: ok -- $(TARGET), $(VIEWER), $(LAUNCHER)"
+
+$(VIEWER) $(LAUNCHER): | $(WINDEPS)/.ok
+
+# SDL2.dll beside the window, because it is the one library a -static exe
+# cannot absorb and the one thing a Windows machine does not already have. The
+# port ships it the same way from its own Makefile.win. It is not game data --
+# package.sh's rule is about the cartridge and what comes out of it -- and its
+# licence (zlib) asks for nothing this build does not already do.
+$(VIEWER): $(BUILD)/SDL2.dll
+$(BUILD)/SDL2.dll:
+	@mkdir -p $(BUILD)
+	@cp -f $(SDL2_MINGW)/bin/SDL2.dll $@

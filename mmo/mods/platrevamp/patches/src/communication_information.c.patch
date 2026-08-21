@@ -1,0 +1,17 @@
+--- a/src/communication_information.c
++++ b/src/communication_information.c
+@@ -483,6 +483,14 @@
+ 
+ void sub_020331B4(SaveData *saveData, int param1)
+ {
++    /* platrevamp: a native link battle ends through here (SetLinkBattleResult),
++     * and the comm information block only exists when the DS comm stack
++     * booted -- which on this port it never has. There is no record store to
++     * write the win onto, so say nothing rather than dereference NULL. */
++    if (sCommInfo == NULL) {
++        return;
++    }
++
+     if (param1 == 1) {
+         CommInfo_UpdatePlayerRecord(0, 1);
+     } else if (param1 == -1) {

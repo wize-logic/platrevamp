@@ -151,7 +151,7 @@ static void check_config(void)
     snprintf(a.character, sizeof a.character, "Lucas");
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
-    a.hd3d = 2;
+    a.hd3d = 3;
     snprintf(a.viewport, sizeof a.viewport, "16:9");
     a.fullscreen = 1; a.audio = 0; a.world = 1;
     a.music = 40; a.sfx = 80;
@@ -406,7 +406,14 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "auto") == 0,
           "PC_ASPECT=auto so the world follows the window");
     CHECK(env_of(&p, "PC_HD3D") == NULL,
-          "PC_HD3D is omitted at 1, the port's own default");
+          "PC_HD3D is omitted at the default, which is the port's own");
+    s.hd3d = 2;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "a plan at hd3d 2 is built");
+    v = env_of(&p, "PC_HD3D");
+    CHECK(v != NULL && strcmp(v, "2") == 0,
+          "PC_HD3D=2 is passed when the panel asks for it");
 
     good_settings(&s);
     snprintf(s.save, sizeof s.save, "/tmp/live.sav");

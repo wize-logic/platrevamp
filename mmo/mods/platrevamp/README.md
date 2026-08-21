@@ -505,8 +505,8 @@ costing the map its own objects.** Twelve is what this client caps at
 (`PLATREVAMP_ENTITY_NETID_CEIL`), and the client culls before the engine can run
 short: a spawn is refused when the object table has fewer than four slots free,
 in `platrevamp_boot.c`, named on the way out. On Twinleaf Town twelve of them at
-native still run faster than realtime; `--hd3d 2` on that map does not, even
-alone (`ENGINE_LIMITS.md` §15). `tests/crowd_test.sh` is the pool check,
+native still run faster than realtime (`ENGINE_LIMITS.md` §15). `--hd3d 2`
+is the launcher default. `tests/crowd_test.sh` is the pool check,
 `tests/crowd_perf_test.sh` is the frame-cost check, and `tests/heap_test.sh`
 is the one for the memory they are drawn from.
 

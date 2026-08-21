@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.server.game.services.command
 
+import de.fiereu.network.PacketEvent
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.CharacterGender
@@ -11,6 +12,9 @@ import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
+import de.fiereu.platrevamp.net.game.packets.DuelInvitePacket
+import de.fiereu.platrevamp.net.game.packets.InGameChallengeResponsePacket
+import de.fiereu.platrevamp.net.game.packets.LinkBattleOpenPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleFieldStatePacket
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
@@ -21,6 +25,8 @@ import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.services.BattleService
+import de.fiereu.platrevamp.server.game.services.DuelService
+import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
@@ -32,6 +38,7 @@ import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.trainer.TrainerRegistry
 import de.fiereu.platrevamp.typechart.TypeChart
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -97,7 +104,12 @@ private class ChallengeFixture(scope: CoroutineScope) {
           blackout =
               blackoutService(store) { scriptRunner(store, mapManager, interestManager, battles) },
       )
-  val command = ChallengeCommand(battles, sessions, store)
+  val duels = DuelService(sessions, store, battles)
+  val command = ChallengeCommand(battles, duels, sessions, store)
+
+  /** The challenged player's answer, as the handler would deliver it. */
+  fun answer(session: FakeSession, accepted: Boolean) =
+      duels.onResponse(PacketEvent(InGameChallengeResponsePacket(accepted, ""), session))
 
   suspend fun seated(name: String, userId: Int): Pair<FakeSession, Long> {
     val created = store.createCharacter(userId, name, CharacterGender.MALE, Region.HOENN)
@@ -110,10 +122,13 @@ private class ChallengeFixture(scope: CoroutineScope) {
 
 private fun FakeSession.replies() = sent.filterIsInstance<ChatMessagePacket>().map { it.message }
 
+private fun duelsInBattle(fx: ChallengeFixture, a: Long, b: Long): Boolean =
+    fx.duels.inLinkBattle(a) && fx.duels.inLinkBattle(b)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChallengeCommandTest :
     FunSpec({
-      test("a challenge on the same map starts the fight") {
+      test("a challenge is an offer, and nothing starts until it is accepted") {
         runTest {
           val fx = ChallengeFixture(backgroundScope)
           val (ash, ashId) = fx.seated("Ash", 1)
@@ -122,10 +137,62 @@ class ChallengeCommandTest :
 
           service.tryHandle(ash, "/challenge Misty") shouldBe true
 
+          misty.sent.filterIsInstance<DuelInvitePacket>().single().name shouldBe "Ash"
+          fx.registry.byChar(ashId).shouldBeNull()
+          fx.registry.byChar(mistyId).shouldBeNull()
+          ash.sent.filterIsInstance<BattleFieldStatePacket>().shouldBeEmpty()
+
+          fx.answer(misty, accepted = true)
+
           fx.registry.byChar(ashId).shouldNotBeNull()
           fx.registry.byChar(mistyId).shouldNotBeNull()
           ash.sent.filterIsInstance<BattleFieldStatePacket>().shouldNotBeEmpty()
           misty.sent.filterIsInstance<BattleFieldStatePacket>().shouldNotBeEmpty()
+        }
+      }
+
+      test("a declined challenge starts nothing and tells the challenger") {
+        runTest {
+          val fx = ChallengeFixture(backgroundScope)
+          val (ash, ashId) = fx.seated("Ash", 1)
+          val (misty, mistyId) = fx.seated("Misty", 2)
+          val service = ChatCommandService(fx.store, setOf(fx.command))
+
+          service.tryHandle(ash, "/challenge Misty") shouldBe true
+          fx.answer(misty, accepted = false)
+
+          fx.registry.byChar(ashId).shouldBeNull()
+          fx.registry.byChar(mistyId).shouldBeNull()
+          ash.replies().last() shouldContain "declined"
+        }
+      }
+
+      test("two engine clients get a link battle, one net id each") {
+        runTest {
+          val fx = ChallengeFixture(backgroundScope)
+          val (ash, ashId) = fx.seated("Ash", 1)
+          val (misty, mistyId) = fx.seated("Misty", 2)
+          ash.attributes[CLIENT_RUNS_SCRIPTS] = true
+          misty.attributes[CLIENT_RUNS_SCRIPTS] = true
+          val service = ChatCommandService(fx.store, setOf(fx.command))
+
+          service.tryHandle(ash, "/challenge Misty") shouldBe true
+          fx.answer(misty, accepted = true)
+
+          val toAsh = ash.sent.filterIsInstance<LinkBattleOpenPacket>().single()
+          val toMisty = misty.sent.filterIsInstance<LinkBattleOpenPacket>().single()
+          // The challenger computes the fight; each side is told the other's party.
+          toAsh.netId shouldBe 0
+          toMisty.netId shouldBe 1
+          toAsh.battleId shouldBe toMisty.battleId
+          toAsh.peerName shouldBe "Misty"
+          toMisty.peerName shouldBe "Ash"
+          toAsh.party.single().ownerId shouldBe mistyId
+          toMisty.party.single().ownerId shouldBe ashId
+          // No server-side simulation was opened for either of them.
+          fx.registry.byChar(ashId).shouldBeNull()
+          fx.registry.byChar(mistyId).shouldBeNull()
+          duelsInBattle(fx, ashId, mistyId) shouldBe true
         }
       }
 

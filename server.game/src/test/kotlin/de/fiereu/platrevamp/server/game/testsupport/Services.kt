@@ -12,6 +12,7 @@ import de.fiereu.platrevamp.server.game.battle.BattleRewards
 import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
+import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
 import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.services.BattleService
@@ -153,6 +154,13 @@ fun loginService(
       SessionTokenVerifier("a test secret".toByteArray()),
       WorldStateService(),
       fieldMoveService(store, mapManager, presence),
+      GameServerConfig(
+          host = "127.0.0.1",
+          port = 0,
+          checksumSize = 2,
+          rootKeyResource = "game.private.pem",
+          sessionSecret = "a test secret".toByteArray(),
+      ),
   )
 }
 

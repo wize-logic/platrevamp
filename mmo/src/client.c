@@ -226,6 +226,19 @@ struct platrevamp_client {
      * `have_move_learn` is 0 when nothing is owed. */
     platrevamp_event move_learn;
     int have_move_learn;
+    /* The challenge the server is holding in front of this player, and the
+     * native link battle an accepted one opens. Only one of each is ever open:
+     * the server refuses a second challenge while one stands, and a client is
+     * in at most one battle. `link_blob` is the peer's half of the engine's own
+     * link traffic, queued because the battle scene drains it on its own clock
+     * (one message per battle frame) rather than on the event queue's. */
+    mmo_duel_invite duel;
+    int have_duel;
+    platrevamp_link_battle link_battle;
+    mmo_link_battle_data link_blob[PLATREVAMP_LINK_QUEUE];
+    int link_head;
+    int link_count;
+    int link_dropped;
     /* The evolution the server is waiting on, held the same way. A second prompt
      * replaces the open one rather than queueing behind it: the game client's
      * evolution screen disposes of the one it is showing when a new one arrives. */
@@ -4581,6 +4594,102 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
     /* A party monster gained a move. A slot means the server already put it
      * there; no slot means the moveset was full and it is waiting for an answer,
      * which is the one case the client has to hold on to. */
+    /* Another player has offered a battle. Nothing starts here: the server is
+     * holding the offer until this client answers it. */
+    if (opcode == MMO_GAME_OP_DUEL_INVITE) {
+        mmo_duel_invite inv;
+        if (mmo_game_read_duel_invite(c->gbuf, n, &inv) == 0) {
+            c->duel = inv;
+            c->have_duel = 1;
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_DUEL_INVITE);
+            if (e) {
+                e->duel.outcome = -1;
+                e->duel.flags = inv.flags;
+                e->duel.request_type = inv.request_type;
+                snprintf(e->duel.name, sizeof e->duel.name, "%s", inv.name);
+            }
+        }
+        return;
+    }
+
+    /* The answer to a challenge this client made. */
+    if (opcode == MMO_GAME_OP_DUEL_OUTCOME) {
+        int packed = 0;
+        if (mmo_game_read_duel_outcome(c->gbuf, n, &packed) == 0) {
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_DUEL_OUTCOME);
+            if (e) {
+                e->duel.outcome = packed;
+                e->duel.flags = 0;
+                e->duel.request_type = 0;
+                e->duel.name[0] = '\0';
+            }
+        }
+        return;
+    }
+
+    /* The server seated a native link battle. The party on the wire is the
+     * OPPONENT's; this client's own is the one it already holds. */
+    if (opcode == MMO_GAME_OP_LINK_BATTLE_OPEN) {
+        mmo_link_battle_open open;
+        mmo_monster mons[PLATREVAMP_PARTY_MAX];
+
+        if (mmo_game_read_link_battle_open(c->gbuf, n, &open, mons,
+                                           PLATREVAMP_PARTY_MAX) == 0) {
+            memset(&c->link_battle, 0, sizeof c->link_battle);
+            c->link_battle.valid = 1;
+            c->link_battle.battle_id = open.battle_id;
+            c->link_battle.net_id = open.net_id;
+            snprintf(c->link_battle.peer_name, sizeof c->link_battle.peer_name,
+                     "%s", open.peer_name);
+            c->link_battle.peer_gender = open.peer_gender ? 1 : 0;
+            c->link_battle.party.valid = 1;
+            c->link_battle.party.total = open.total;
+            for (int i = 0; i < open.count; i++)
+                seat_mon(&c->link_battle.party.mon[i], &mons[i]);
+            c->link_battle.party.count = open.count;
+            party_count_unmapped(&c->link_battle.party);
+            /* A seat is a fresh fight: whatever the last one left queued is not
+             * part of it. */
+            c->link_head = 0;
+            c->link_count = 0;
+            c->link_dropped = 0;
+            c->have_duel = 0;
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_LINK_BATTLE);
+            if (e) {
+                e->link_battle.battle_id = open.battle_id;
+                e->link_battle.net_id = open.net_id;
+                e->link_battle.count = open.count;
+                snprintf(e->link_battle.peer_name, sizeof e->link_battle.peer_name,
+                         "%s", open.peer_name);
+            }
+        }
+        return;
+    }
+
+    /* One blob of the running link battle. The payload is the engine's own and
+     * is not read here; a LEAVE is the one kind this side acts on, because it
+     * is the fight ending under the presenter. */
+    if (opcode == MMO_GAME_OP_LINK_BATTLE_DATA) {
+        mmo_link_battle_data blob;
+        if (mmo_game_read_link_battle_data(c->gbuf, n, &blob) == 0
+            && c->link_battle.valid
+            && blob.battle_id == c->link_battle.battle_id) {
+            if (blob.kind == MMO_LINK_KIND_LEAVE) {
+                memset(&c->link_battle, 0, sizeof c->link_battle);
+                c->link_head = 0;
+                c->link_count = 0;
+                evq_push(c, PLATREVAMP_EV_LINK_BATTLE_END);
+            } else if (c->link_count < PLATREVAMP_LINK_QUEUE) {
+                int slot = (c->link_head + c->link_count) % PLATREVAMP_LINK_QUEUE;
+                c->link_blob[slot] = blob;
+                c->link_count++;
+            } else {
+                c->link_dropped++;
+            }
+        }
+        return;
+    }
+
     if (opcode == MMO_GAME_OP_MOVE_LEARN_PROMPT) {
         mmo_move_learn ml;
         if (mmo_game_read_move_learn(c->gbuf, n, &ml) == 0) {
@@ -4883,6 +4992,12 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->have_move_learn = 0;
     memset(&c->evolution, 0, sizeof c->evolution);
     c->have_evolution = 0;
+    memset(&c->duel, 0, sizeof c->duel);
+    c->have_duel = 0;
+    memset(&c->link_battle, 0, sizeof c->link_battle);
+    c->link_head = 0;
+    c->link_count = 0;
+    c->link_dropped = 0;
     memset(&c->incubators, 0, sizeof c->incubators);
     memset(&c->forecast, 0, sizeof c->forecast);
     c->hatched_count = 0;
@@ -5095,6 +5210,84 @@ int platrevamp_client_send_battle_outcome(platrevamp_client *c,
                                     "battle: could not send BattleOutcome");
     mmo_wbuf_free(&body);
     return rc;
+}
+
+const mmo_duel_invite *platrevamp_client_duel_pending(const platrevamp_client *c)
+{
+    if (!c || !c->have_duel)
+        return NULL;
+    return &c->duel;
+}
+
+int platrevamp_client_reply_duel(platrevamp_client *c, int accepted)
+{
+    if (!c || c->ph != P_IN_GAME || !c->have_duel)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_duel_response(&body, accepted, "");
+    int rc = body.err
+                 ? (fail(c, "duel: could not frame InGameChallengeResponse"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_DUEL_RESPONSE, body.data,
+                                    body.len,
+                                    "duel: could not send InGameChallengeResponse");
+    mmo_wbuf_free(&body);
+    /* The offer is spent either way: the server has one answer and will not ask
+     * again, so holding it would let a host answer twice. */
+    if (rc == 0)
+        c->have_duel = 0;
+    return rc;
+}
+
+const platrevamp_link_battle *platrevamp_client_link_battle(const platrevamp_client *c)
+{
+    if (!c)
+        return NULL;
+    return &c->link_battle;
+}
+
+int platrevamp_client_link_send(platrevamp_client *c, int kind,
+                             const void *data, int len)
+{
+    if (!c || c->ph != P_IN_GAME || !c->link_battle.valid)
+        return -1;
+    if (len < 0 || len > MMO_LINK_BLOB_MAX || (len > 0 && data == NULL))
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_link_battle_data(&body, c->link_battle.battle_id, kind,
+                                    (const u8 *)data, len);
+    int rc = body.err
+                 ? (fail(c, "link battle: could not frame LinkBattleData"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_LINK_BATTLE_DATA, body.data,
+                                    body.len,
+                                    "link battle: could not send LinkBattleData");
+    mmo_wbuf_free(&body);
+    /* Reporting the result, or walking out, is this side's end of the fight. */
+    if (rc == 0 && (kind == MMO_LINK_KIND_RESULT || kind == MMO_LINK_KIND_LEAVE)) {
+        memset(&c->link_battle, 0, sizeof c->link_battle);
+        c->link_head = 0;
+        c->link_count = 0;
+        evq_push(c, PLATREVAMP_EV_LINK_BATTLE_END);
+    }
+    return rc;
+}
+
+int platrevamp_client_link_recv(platrevamp_client *c, mmo_link_battle_data *out)
+{
+    if (!c || out == NULL || c->link_count <= 0)
+        return 0;
+    *out = c->link_blob[c->link_head];
+    c->link_head = (c->link_head + 1) % PLATREVAMP_LINK_QUEUE;
+    c->link_count--;
+    return 1;
+}
+
+int platrevamp_client_link_dropped(const platrevamp_client *c)
+{
+    return c ? c->link_dropped : 0;
 }
 
 int platrevamp_client_send_bag_delta(platrevamp_client *c, int item, int delta)

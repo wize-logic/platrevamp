@@ -33,8 +33,8 @@ enum platrevamp_view_layout {
                              * growing to match when the game asks for the pen */
     PLATREVAMP_LAYOUT_STACKED, /* the console's own: top screen above the touch one */
     PLATREVAMP_LAYOUT_WIDE,    /* side by side, top screen on the left */
-    PLATREVAMP_LAYOUT_FILL     /* the world is the window; the touch screen is a
-                             * 3:2 panel over the bottom-right corner */
+    PLATREVAMP_LAYOUT_FILL     /* poketch: a 3:2 overlay on the world; anything
+                             * else: the two screens sit apart, world left */
 };
 
 enum platrevamp_view_aspect {
@@ -64,13 +64,14 @@ enum platrevamp_view_filter {
 #define PLATREVAMP_VIEW_SEC_STEP  4
 
 /*
- * The fill layout's second screen. Height is the geometric mean of the window
- * height and SEC_REF, so the panel grows forever while its share of the window
- * shrinks forever. 3:2, never below the DS's own 256x192, never past half the
- * window. SEC_MIN/MAX still lerp rest (45 % of width) to the pen-wanted size
- * (55 % of width, height * 8/5).
+ * Fill, two placements. The poketch overlay is 3:2 in the bottom-right, height
+ * the geometric mean of the window height and OVER_REF. Everything else — bag,
+ * battle, lobby — is a full-height band to the right of the world, width the
+ * geometric mean of the window width and SEC_REF. Both grow forever while their
+ * share shrinks, never below the DS's own 256x192, never past half the window.
  */
 #define PLATREVAMP_VIEW_SEC_REF    120
+#define PLATREVAMP_VIEW_OVER_REF    64
 #define PLATREVAMP_VIEW_SEC_MIN_PX 192
 
 #define PLATREVAMP_VIEW_SCALE_AUTO 0
@@ -83,6 +84,7 @@ struct platrevamp_view_geom {
     int layout;   /* enum platrevamp_view_layout */
     int aspect;   /* enum platrevamp_view_aspect */
     int integer;  /* scale by whole source pixels only */
+    int overlay;  /* fill: 1 poketch over the world, 0 screens apart */
 };
 
 /*
@@ -112,16 +114,21 @@ void platrevamp_view_composed_wh(int layout, int src_w, int src_h, int sec,
 void platrevamp_view_auto_wh(int usable_w, int usable_h, int *w, int *h);
 
 /*
- * The fill layout's 3:2 panel in window pixels, bottom-right. `sec` is the
- * same 50..100 the smart layout uses: 50 is rest, 100 is the pen-wanted size.
+ * The fill overlay (poketch): 3:2, bottom-right. `sec` 50 is rest, 100 is
+ * the pen-wanted size.
  */
 void platrevamp_view_fill_panel(int win_w, int win_h, int sec,
                              struct platrevamp_rect *panel);
 
 /*
+ * The fill split (bag, battle, lobby): a full-height band on the right.
+ * Same `sec` ramp as the overlay.
+ */
+void platrevamp_view_fill_split(int win_w, int win_h, int sec,
+                             struct platrevamp_rect *panel);
+
+/*
  * The guest's 256x192 picture, inset 4:3 and centred inside the fill panel.
- * Phase 1 presents that picture into this rectangle; chrome around it is
- * the panel the modern UI will paint later.
  */
 void platrevamp_view_fill_guest(const struct platrevamp_rect *panel,
                              struct platrevamp_rect *guest);

@@ -11,8 +11,8 @@
 #   * 16:9 session title, both published planes (HUD on a wide frame)
 #   * that page presented stacked at --scale 1 and --scale 2 (the 256-column
 #     panel, not 340 — extra columns do not take layout space)
-#   * that page presented fill at 1280x720 and 1600x900 (world in the window,
-#     guest picture inset in the corner panel)
+#   * that page presented fill at 1280x720 and 1600x900 (world left of a
+#     second-screen band: no poketch page, so the screens sit apart)
 #   * 16:9 Twinleaf bedroom, both published planes (interior extra columns
 #     stay black)
 #
@@ -63,9 +63,9 @@ PIN_FIELD_A=99cfd5ddad1e852eadd931c6a89b86a68c807ac315027bb56ea984f8d4cf4f54
 # sha256 of the window's own --shot PPM.
 PIN_SHOT_S1=c5fa87b81bddb9b208e5211e64537df710965c67120d8d25b37c0f2760c8e234
 PIN_SHOT_S2=c61965bb9d11e932a3d6e733caf614e40d7a2a4c17d4ea6dcb188038485405aa
-# fill layout at two window sizes, same 16:9 session page, guest picture inset.
-PIN_SHOT_FILL_720=34222fee42ef1186c0af9f2e8a9021a82499603b287825479d01f05fe034ecff
-PIN_SHOT_FILL_900=ca3c4bf1dedd2b21419a6a4f8c5dcf815dad90681e1ce1964f4f2d7b89773369
+# fill layout at two window sizes, same 16:9 session page, screens apart.
+PIN_SHOT_FILL_720=5d0e68f83794da835212acee89ed1a258563f7100380d02df9c53092bc8e671c
+PIN_SHOT_FILL_900=d6864e8a23c3caa80c3f18711464308671eb5a193d5769fc47862a1548262a4e
 
 echo "presentation is a screenshot pin:"
 
@@ -114,7 +114,7 @@ TAG=$$
 VIEW_A="om-shot-a-${TAG}"
 VIEW_S="om-shot-s-${TAG}"
 VIEW_F="om-shot-f-${TAG}"
-trap 'rm -rf "$tmp"; rm -f /dev/shm/$VIEW_A /dev/shm/$VIEW_S /dev/shm/$VIEW_F /dev/shm/$VIEW_A.status /dev/shm/$VIEW_S.status /dev/shm/$VIEW_F.status' EXIT
+trap 'rm -rf "$tmp"; rm -f /dev/shm/$VIEW_A /dev/shm/$VIEW_S /dev/shm/$VIEW_F /dev/shm/$VIEW_A.status /dev/shm/$VIEW_S.status /dev/shm/$VIEW_F.status /dev/shm/$VIEW_A.hud /dev/shm/$VIEW_S.hud /dev/shm/$VIEW_F.hud' EXIT
 
 # Classify and hash both planes of a leftover view page. Prints
 #   ok <label> <w>x<h> frame=<n> A margin=<m> panel=<p> <sha> B ...
@@ -285,7 +285,7 @@ PY
     check_shot 1 256 384 "$PIN_SHOT_S1"
     check_shot 2 512 768 "$PIN_SHOT_S2"
 
-    echo "that page presented fill is the world in the window and a corner panel:"
+    echo "that page presented fill is the world left of a second-screen band:"
     fill_shot() { # W H OUT
         timeout 30 "$VIEW" "$VIEW_S" --no-audio --layout fill \
             --size "${1}x${2}" --render-scale 1 --filter nearest \

@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../../include/platform.h"
+
 void platrevamp_save_session_prepare(void)
 {
     const char *server;
@@ -43,6 +45,6 @@ void platrevamp_save_session_prepare(void)
     else
         printf("platrevamp: session is server-sided; no player save file\n");
 
-    if (setenv("PC_SAVE", "none", 1) != 0)
+    if (mmo_plat_setenv("PC_SAVE", "none", 1) != 0)
         fprintf(stderr, "platrevamp: cannot drop PC_SAVE for a session\n");
 }

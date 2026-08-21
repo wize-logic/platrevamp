@@ -3,9 +3,9 @@
 #
 # The overworld holds twelve other players (crowd_test.sh). This is the
 # check that that ceiling still leaves the field faster than realtime:
-# Twinleaf Town, native, unpaced, PC_BENCH. --hd3d 2 on that outdoor map
-# is already under 60 fps with nobody else there; that cost is filed on
-# ENGINE_LIMITS.md rather than timed here.
+# Twinleaf Town, native, unpaced, PC_BENCH. --hd3d 2 is the launcher
+# default; the 2026-08-19 outdoor cost is filed on ENGINE_LIMITS.md
+# rather than timed here.
 #
 # The static half re-reads the decision and the instrument out of
 # ENGINE_LIMITS.md and the engine bench. The live half mints a Twinleaf
@@ -50,7 +50,7 @@ says() {
 says "the page still files twelve remotes as not a slideshow" "not a slideshow"
 says "the page still names PC_BENCH as the instrument" "PC_BENCH"
 says "the page still keeps twelve visible remotes" "Keep **twelve visible remotes**"
-says "the page still refuses a default of HD" "Do not turn HD on by default"
+says "the page still names HD 1 as the default" "Default HD is 1"
 says "the page still files HD outdoor as under 60 empty" \
      "drops below 60 fps with nobody else"
 

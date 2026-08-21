@@ -67,6 +67,18 @@ has() {
     fi
 }
 
+# The same claim, satisfied by either spelling. A literal is a measurement of
+# the engine's number; the engine's own constant IS that number and cannot
+# drift from it, so a file that names the constant passes more strongly than
+# one that repeats the digits.
+either() {
+    if grep -Fq "$2" "$4" || grep -Fq "$3" "$4"; then
+        ok "$1"
+    else
+        bad "$1" "$4 contains neither: $2 nor: $3"
+    fi
+}
+
 says "the page names the four seated constructors" \
     "FieldMessage_AddWindow" "Menu_MakeYesNoChoice" "Menu_New" "ListMenu_New"
 says "the page names the unused signpost and touch yes/no" \
@@ -89,8 +101,8 @@ has "the fused dialog still calls Menu_NewAndCopyToVRAM" \
     "Menu_NewAndCopyToVRAM" "$DIALOG"
 has "the fused yes/no still uses the engine template numbers" \
     ".tilemapLeft = 25," "$DIALOG"
-has "the fused yes/no still uses base tile 0x21F" \
-    ".baseTile = 0x21F," "$DIALOG"
+either "the fused yes/no still uses base tile 0x21F" \
+    ".baseTile = 0x21F," ".baseTile = BASE_TILE_YES_NO_MENU," "$DIALOG"
 has "the fused union list still calls ListMenu_New" \
     "ListMenu_New" "$UNION"
 has "the fused union list still calls FieldMessage_AddWindow" \
@@ -179,8 +191,8 @@ if [ -n "$ENGINE" ]; then
                 "Menu_MakeYesNoChoice" "$SCR"
             has "the field-script yes/no template is still (25, 13)" \
                 ".tilemapLeft = 25," "$SCR"
-            has "the field-script yes/no template is still base 0x21F" \
-                ".baseTile = 0x21F," "$SCR"
+            either "the field-script yes/no template is still base 0x21F" \
+                ".baseTile = 0x21F," ".baseTile = BASE_TILE_YES_NO_MENU," "$SCR"
         fi
         if [ -f "$MSG" ]; then
             has "the field-script message box still calls FieldMessage_AddWindow" \

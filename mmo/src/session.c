@@ -1,6 +1,8 @@
 /* session.c — the MonMMO transport session handshake. See session.h. */
 #include "session.h"
 
+#include "platform.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -187,16 +189,12 @@ size_t mmo_session_recv_app(mmo_session_crypto *c,
 
 /* --- the handshake driver ---------------------------------------------- */
 
-/* Fill buf with OS entropy. Returns 0, or -1 if /dev/urandom is unusable — the
- * caller then fails loudly rather than proceeding with a predictable key. */
+/* Fill buf with OS entropy — whatever this machine calls one (platform.h).
+ * Returns 0, or -1 when it will not supply any; the caller then fails loudly
+ * rather than proceeding with a predictable key. */
 static int os_random(u8 *buf, size_t n)
 {
-    FILE *f = fopen("/dev/urandom", "rb");
-    if (!f)
-        return -1;
-    size_t got = fread(buf, 1, n, f);
-    fclose(f);
-    return got == n ? 0 : -1;
+    return mmo_plat_random(buf, n);
 }
 
 static void fail(mmo_session *s, const char *msg)

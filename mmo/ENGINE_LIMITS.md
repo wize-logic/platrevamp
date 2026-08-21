@@ -693,18 +693,37 @@ does not move. The bedroom (`PLATREVAMP_BOOT_WORLD`) is cheaper still:
 279.8 fps alone, 244.4 with twelve.
 
 **`--hd3d 2` on that outdoor map drops below 60 fps with nobody else
-there.** The crowd is not what does it. Default stays 1 (unset
-`PC_HD3D`); a default of 2 would fail silently on this machine. 16:9
-with twelve is still 1.72× realtime.
+there.** The crowd is not what does it. Measured 2026-08-19, tried as
+the launcher default on 2026-08-20, and taken back the same evening: a
+windowed session on Route 201 with one other player reported *157 of
+300 frames late and skipped* -- the port's own pacer saying it cannot
+draw half of them. The default is **1** (`PC_HD3D` unset); 2 to 4 stay
+one click away in the launcher's graphics panel, for a machine that can
+hold them. 16:9 with twelve is still 1.72× realtime at native 3D.
+
+**HD costs the host surface, and that is not a performance question.**
+From `--hd3d 2` up the port re-composes the 256-column panel out of the
+2D engine's own recorded state for every pixel the 3D layer is showing
+at (`pc_view.c` `view_compose_hd` → `pc_gpu2d_hd3d_row`). Over the
+world that is every pixel, so anything painted onto the guest surface
+after the renderer — which is where a nameplate used to be drawn — is
+thrown away before the frame is published. Measured on a live pair the
+day the default moved to 2: the client reported 1,007 plates drawn and
+0 projected off screen, and the window showed none of them. Host-drawn
+overworld overlays therefore belong in the window, off the `.hud` page,
+not on the guest surface; `platrevamp_label.c` says the same from the
+other end.
 
 **Decision.** Keep **twelve visible remotes**. Do not lower the ceiling
-to buy HD. Do not turn HD on by default. Do not skip remote billboards.
+to buy HD. Default HD is 1. Do not skip remote billboards. Nothing of
+ours needs HD any more either: the nameplates that used to be lost to
+the HD compose are the window's now.
 
 `tests/crowd_perf_test.sh` is the check: it re-reads that decision, and
 times twelve remotes on Twinleaf Town at native against a 60 fps floor.
 
 **What would reopen it:** twelve remotes at native on Twinleaf Town
-dropping below 60 fps unpaced, or `--hd3d 2` becoming the default.
+dropping below 60 fps unpaced.
 
 ## 16. Presentation is a screenshot pin — **measured**
 

@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "launch_plan.h"
+#include "platform.h"
 
 static const char *const layout_names[MMO_LAYOUT_N] = {
     "smart", "stacked", "wide", "fill"
@@ -75,17 +76,13 @@ void mmo_launch_defaults(mmo_launch_settings *s)
 
 int mmo_launch_config_path(char *out, size_t cap)
 {
-    const char *xdg = getenv("XDG_CONFIG_HOME");
-    const char *home = getenv("HOME");
+    char base[MMO_LAUNCH_PATH];
+    const char *sep = mmo_plat_sep();
     int n;
 
-    if (xdg != NULL && xdg[0] != '\0')
-        n = snprintf(out, cap, "%s/platrevamp/launcher.cfg", xdg);
-    else if (home != NULL && home[0] != '\0')
-        n = snprintf(out, cap, "%s/.config/platrevamp/launcher.cfg", home);
-    else
+    if (mmo_plat_config_home(base, sizeof base) != 0)
         return -1;
-
+    n = snprintf(out, cap, "%s%splatrevamp%slauncher.cfg", base, sep, sep);
     return (n < 0 || (size_t)n >= cap) ? -1 : n;
 }
 
@@ -379,14 +376,20 @@ static int mkdir_parents(const char *path)
         return -1;
     memcpy(dir, path, n + 1);
     for (i = 1; i < n; i++) {
-        if (dir[i] != '/')
+        /* Both separators, because a Windows path can hold either and a
+         * component this loop skips is a directory nobody makes. */
+        if (dir[i] != '/' && dir[i] != '\\')
             continue;
-        dir[i] = '\0';
-        if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
-            dir[i] = '/';
-            return -1;
+        {
+            char was = dir[i];
+
+            dir[i] = '\0';
+            if (mmo_plat_mkdir(dir) != 0) {
+                dir[i] = was;
+                return -1;
+            }
+            dir[i] = was;
         }
-        dir[i] = '/';
     }
     return 0;
 }
@@ -550,7 +553,7 @@ void mmo_launch_chan(char *out, size_t cap, long pid)
  * started off $PATH gives us and the one case none of this can resolve. */
 static void exe_dir(const char *argv0, char *out, size_t cap)
 {
-    const char *slash = strrchr(argv0, '/');
+    const char *slash = mmo_plat_last_sep(argv0);
 
     if (slash == NULL)
         snprintf(out, cap, ".");
@@ -566,6 +569,14 @@ static int probe(char *out, size_t cap, const char *dir, const char *rest,
     return access(out, mode) == 0;
 }
 
+/* The same, for one of the three programs: the host's own name for it, and the
+ * host's own idea of what it means for a file to be runnable. */
+static int probe_exe(char *out, size_t cap, const char *dir, const char *rest)
+{
+    snprintf(out, cap, "%s/%s%s", dir, rest, mmo_plat_exe_suffix());
+    return mmo_plat_is_executable(out);
+}
+
 void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
                       char *view, size_t vcap, char *rom, size_t rcap)
 {
@@ -579,19 +590,19 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
     e = getenv("PLATREVAMP_PORT");
     if (e != NULL && e[0] != '\0') {
         snprintf(port, pcap, "%s", e);
-    } else if (!probe(port, pcap, dir, "fused/pokeplatinum", X_OK) &&
-               !probe(port, pcap, dir, "pokeplatinum", X_OK)) {
+    } else if (!probe_exe(port, pcap, dir, "fused/pokeplatinum") &&
+               !probe_exe(port, pcap, dir, "pokeplatinum")) {
         /* Neither layout has a game in it. That is an unbuilt tree far more
          * often than a broken release, so leave the built tree's path in
          * place: it is the one whose absence has a `make` to fix it. */
-        probe(port, pcap, dir, "fused/pokeplatinum", X_OK);
+        probe_exe(port, pcap, dir, "fused/pokeplatinum");
     }
 
     e = getenv("PLATREVAMP_VIEWER");
     if (e != NULL && e[0] != '\0')
         snprintf(view, vcap, "%s", e);
     else
-        probe(view, vcap, dir, "platrevamp-view", X_OK);
+        probe_exe(view, vcap, dir, "platrevamp-view");
 
     if (!probe(rom, rcap, dir, "../rom/" MMO_LAUNCH_ROM_NAME, R_OK))
         rom[0] = '\0';

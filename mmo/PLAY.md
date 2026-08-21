@@ -111,10 +111,13 @@ DELETE it. Delete asks once more, on a screen that opens on KEEP, and then
 the row is gone for good — the server does the deleting, and only for a
 session that has not selected a character yet.
 
-In the world, START opens the engine keyboard on the Poketch — the same
-6x13 grid a nickname is drawn from, re-hosted so the field stays up. OK
-sends the line. A chat line is 64 glyphs; [ENGINE_LIMITS.md](ENGINE_LIMITS.md)
-has where that number comes from.
+In a windowed session the walking log is the host panel on the Poketch
+overlay (Enter to chat; the footer shows the line as it is typed). Bag
+and battle keep the engine's own bottom screen in a band beside the
+world. Headless, START still opens the engine keyboard on the Poketch —
+the same 6x13 grid a nickname is drawn from, re-hosted so the field stays
+up. OK sends the line. A chat line is 64 glyphs;
+[ENGINE_LIMITS.md](ENGINE_LIMITS.md) has where that number comes from.
 
 What you should see: Twinleaf bedroom (region 3, map 159), the other
 player's name over their head, their step, and the line they typed.

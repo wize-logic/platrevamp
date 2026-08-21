@@ -33,6 +33,7 @@ int view_channel_tests_run(void);
 int view_geom_tests_run(void);
 int text_channel_tests_run(void);
 int status_channel_tests_run(void);
+int hud_channel_tests_run(void);
 int launcher_tests_run(void);
 int feed_tests_run(void);
 int display_tests_run(void);
@@ -92,6 +93,7 @@ int main(void)
     failures += view_geom_tests_run();
     failures += text_channel_tests_run();
     failures += status_channel_tests_run();
+    failures += hud_channel_tests_run();
     failures += launcher_tests_run();
     failures += feed_tests_run();
 

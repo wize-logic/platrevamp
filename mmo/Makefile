@@ -5,26 +5,32 @@
 # the engine's objects or headers yet; that link is an additive change later,
 # not an ABI change, because the ABI flags below are the engine's.
 
-ROOT   := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+ROOT   := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 ENGINE ?= $(HOME)/decomp/pokeplatinum
 BUILD  ?= $(ROOT)/build
-TARGET := $(BUILD)/platrevamp-client
-TESTBIN:= $(BUILD)/mmo-tests
-LIB    := $(BUILD)/libplatrevamp.a
+# ?= throughout this block, so Makefile.win can set what genuinely differs on
+# the other toolchain and inherit the rest. pokediamond wrote its Windows
+# makefile as a copy and pays for every pipeline fix twice; the port learned
+# that lesson in pc/Makefile.win and this file is the same arrangement one
+# level up. EXE is what a program is called there.
+EXE    ?=
+TARGET ?= $(BUILD)/platrevamp-client$(EXE)
+TESTBIN?= $(BUILD)/mmo-tests$(EXE)
+LIB    ?= $(BUILD)/libplatrevamp.a
 
 CC     ?= gcc
 AR     ?= ar
 
 # The base engine's 32-bit ABI. `make abicheck` confirms these still match what
 # the engine compiles with, so the layout can never silently drift.
-ABI    := -m32 -fno-pie
-STD    := -std=gnu99 -fms-extensions -fno-strict-aliasing -fwrapv -fcommon
+ABI    ?= -m32 -fno-pie
+STD    ?= -std=gnu99 -fms-extensions -fno-strict-aliasing -fwrapv -fcommon
 # -MMD -MP emits a .d beside every object listing the headers it read, so editing
 # a header rebuilds what included it. Without this an edited struct leaves stale
 # objects linked against the new one, and the tests report field-by-field garbage.
-CFLAGS := $(ABI) -O1 -g $(STD) -MMD -MP -Wall -Wextra -Wno-unused-parameter -I$(ROOT)/include
-LDFLAGS:= $(ABI) -no-pie
-LDLIBS := -lm
+CFLAGS ?= $(ABI) -O1 -g $(STD) -MMD -MP -Wall -Wextra -Wno-unused-parameter -I$(ROOT)/include
+LDFLAGS?= $(ABI) -no-pie
+LDLIBS ?= -lm
 
 SRCS   := $(filter-out $(ROOT)/src/main.c,$(wildcard $(ROOT)/src/*.c))
 LIBOBJS:= $(patsubst $(ROOT)/src/%.c,$(BUILD)/obj/%.o,$(SRCS))
@@ -46,9 +52,11 @@ TESTSRC:= $(filter-out $(ROOT)/tests/view_drive.c,$(wildcard $(ROOT)/tests/*.c))
 # signed.
 # viewer/view_status.c is the third: the window's end of the session-state
 # page, SDL-free so the suite can hold what a player is told to the state that
-# was published, with no window and no server.
+# was published, with no window and no server. viewer/view_hud.c is the
+# fourth: the host panel's page, layout and raster, the same way.
 TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC)) \
           $(BUILD)/obj/viewer/view_geom.o $(BUILD)/obj/viewer/view_status.o \
+          $(BUILD)/obj/viewer/view_hud.o $(BUILD)/obj/viewer/view_font.o \
           $(BUILD)/obj/launcher/launch_plan.o $(BUILD)/obj/launcher/launch_menu.o \
           $(BUILD)/obj/launcher/feed.o \
           $(BUILD)/obj/launcher/feed_verify.o
@@ -350,10 +358,10 @@ status:
 #
 # crowd_perf_test.sh is the forty-fifth and watches crowd-on-screen
 # cost. Twelve remotes on Twinleaf Town at native stay above 60 fps;
-# --hd3d 2 on that outdoor map is already under 60 with nobody else
-# there. The page half never SKIPs; the engine bench SKIP without a
-# checkout, the live half without a fused build, a ROM or the lab
-# settle script.
+# --hd3d 2 is under 60 on an outdoor map and is not the default. The
+# page half never SKIPs; the
+# engine bench SKIP without a checkout, the live half without a fused
+# build, a ROM or the lab settle script.
 #
 # screenshot_test.sh is the forty-sixth and pins composed frames so a
 # presentation regression is a failing test. The static half re-reads
@@ -424,6 +432,18 @@ status:
 # and the two member kinds that say the Gen 4 arithmetic addresses nothing
 # there. The static half never SKIPs; the fill needs PLATREVAMP_IMPORT_ROM, the
 # boot half a fused build and a ROM, the Gen 5 half PLATREVAMP_GEN5_ROM.
+# windows_test.sh is the forty-seventh and is the only thing in this suite that
+# looks at the other toolchain. Four programs cross-build to PE from these same
+# sources (WINDOWS.md), and three things can make that quietly untrue: the ABI
+# pair drifting away from the engine's own Windows flags, a caller growing its
+# own #ifdef and putting the host decision back in four places, or a POSIX call
+# landing in shared code that nobody cross-builds for weeks. It re-reads the
+# ABI out of $(ENGINE)/pc/Makefile.win, holds the seam rule over every source,
+# and links platrevamp-client.exe for real where the toolchain is installed --
+# which needs no third-party library and no network. It cannot RUN any of it:
+# no Linux machine executes a PE binary, so past the link it is a person on
+# Windows. SKIPs the link without mingw, and the two windows without
+# `make -f Makefile.win winlibs`.
 TRACE  := $(ROOT)/traces/login-admin.trace
 test: $(TESTBIN) $(TARGET)
 	@$(TESTBIN)
@@ -469,6 +489,7 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/mapformat_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/overlay_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/import_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/windows_test.sh $(ROOT) $(ENGINE)
 
 # Frame-channel drift guard. include/view_channel.h is our copy of the layout of
 # the shared page the game publishes frames into, held here so the window can be
@@ -508,53 +529,75 @@ viewcheck:
 # console's, and the host's SDL2 is a 64-bit ELF a 32-bit process can neither
 # link nor dlopen. That split is why the two meet in a shared page at all, so the
 # window is a 64-bit program and the page is all uint32_t.
-VIEWER  := $(BUILD)/platrevamp-view
+VIEWER  ?= $(BUILD)/platrevamp-view$(EXE)
+# src/platform.c is the fifth of these and the reason the window has no #ifdef
+# in it: the shared page, the child processes and the two or three directories
+# a program has to be told about are one file (include/platform.h).
 VIEWSRC := $(ROOT)/viewer/viewer.c $(ROOT)/viewer/view_geom.c \
            $(ROOT)/viewer/view_font.c $(ROOT)/viewer/view_input.c \
-           $(ROOT)/viewer/view_status.c
+           $(ROOT)/viewer/view_status.c $(ROOT)/viewer/view_hud.c \
+           $(ROOT)/viewer/view_hud_draw.c $(ROOT)/src/charcode.c \
+           $(ROOT)/src/platform.c
 VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
            $(ROOT)/viewer/view_input.h $(ROOT)/viewer/view_status.h \
+           $(ROOT)/viewer/view_hud.h $(ROOT)/viewer/view_hud_draw.h \
            $(ROOT)/include/view_channel.h $(ROOT)/include/text_channel.h \
-           $(ROOT)/include/status_channel.h
+           $(ROOT)/include/status_channel.h $(ROOT)/include/hud_channel.h \
+           $(ROOT)/include/charcode.h $(ROOT)/include/platform.h
 SDL2_CONFIG ?= sdl2-config
-VIEWFLAGS := -O2 -g -std=gnu99 -Wall -Wextra -Wno-unused-parameter \
-             -I$(ROOT)/include -I$(ROOT)/viewer
+VIEWFLAGS ?= -O2 -g -std=gnu99 -Wall -Wextra -Wno-unused-parameter \
+             -I$(ROOT)/include -I$(ROOT)/viewer -I$(ROOT)/src
+# Where the three libraries come from, named once so the PE build can say the
+# same thing about a mingw prefix (tools/win_deps.sh) instead of pkg-config.
+SDL_CFLAGS      ?= $(shell $(SDL2_CONFIG) --cflags 2>/dev/null)
+SDL_LIBS        ?= $(shell $(SDL2_CONFIG) --libs 2>/dev/null)
+FREETYPE_CFLAGS ?= $(shell pkg-config --cflags freetype2 2>/dev/null)
+FREETYPE_LIBS   ?= $(shell pkg-config --libs freetype2 2>/dev/null)
+FREETYPE_RPATH  ?= -Wl,-rpath=$(shell pkg-config --variable=libdir freetype2 2>/dev/null)
+VIEWLINK        ?= $(SDL_LIBS) $(FREETYPE_LIBS) $(FREETYPE_RPATH) -lm
 
 viewer: $(VIEWER)
 
 $(VIEWER): $(VIEWSRC) $(VIEWHDR)
-	@if ! command -v $(SDL2_CONFIG) >/dev/null 2>&1; then \
-	   echo "viewer: *** $(SDL2_CONFIG) not found — install SDL2's development"; \
-	   echo "viewer:     package, or set SDL2_CONFIG=/path/to/sdl2-config ***"; \
+	@if [ -z "$(SDL_LIBS)" ]; then \
+	   echo "viewer: *** SDL2 not found — install its development package,"; \
+	   echo "viewer:     or set SDL2_CONFIG=/path/to/sdl2-config ***"; \
+	   exit 1; \
+	 fi
+	@if [ -z "$(FREETYPE_LIBS)" ]; then \
+	   echo "viewer: *** freetype2 not found — the host panel needs it for"; \
+	   echo "viewer:     the same DejaVu face the launcher uses ***"; \
 	   exit 1; \
 	 fi
 	@mkdir -p $(BUILD)
-	$(CC) $(VIEWFLAGS) `$(SDL2_CONFIG) --cflags` -o $@ $(VIEWSRC) \
-	    `$(SDL2_CONFIG) --libs` -lm
+	$(CC) $(VIEWFLAGS) $(FREETYPE_CFLAGS) $(SDL_CFLAGS) -o $@ $(VIEWSRC) \
+	    $(VIEWLINK)
 	@echo "viewer: ok ($(VIEWER))"
 
 # The front door: the window a player meets before a frame exists. Native,
 # raylib + raygui for the interactive window, under mmo/ like the rest of it.
 # launch_plan.c, which holds everything it decides without a screen, is also
 # compiled -m32 into `test`. --shot still draws the 5x7 glyphs, no display.
-LAUNCHER  := $(BUILD)/platrevamp-launch
+LAUNCHER  ?= $(BUILD)/platrevamp-launch$(EXE)
 LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/launch_plan.c \
              $(ROOT)/launcher/launch_menu.c \
              $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
-             $(ROOT)/src/crypto.c \
+             $(ROOT)/src/crypto.c $(ROOT)/src/platform.c \
              $(ROOT)/viewer/view_font.c
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
              $(ROOT)/launcher/launch_gui.h \
              $(ROOT)/launcher/feed.h \
              $(ROOT)/viewer/view_font.h \
+             $(ROOT)/include/platform.h \
              $(ROOT)/include/status_channel.h \
              $(ROOT)/include/text_channel.h \
              $(ROOT)/third_party/raygui.h
 BREW_PC   := $(shell brew --prefix 2>/dev/null)/lib/pkgconfig
-RAYLIB_CFLAGS := $(shell PKG_CONFIG_PATH="$(BREW_PC):$(PKG_CONFIG_PATH)" pkg-config --cflags raylib 2>/dev/null)
-RAYLIB_LIBS   := $(shell PKG_CONFIG_PATH="$(BREW_PC):$(PKG_CONFIG_PATH)" pkg-config --libs raylib 2>/dev/null)
-RAYLIB_RPATH  := $(shell brew --prefix raylib 2>/dev/null)/lib
+RAYLIB_CFLAGS ?= $(shell PKG_CONFIG_PATH="$(BREW_PC):$(PKG_CONFIG_PATH)" pkg-config --cflags raylib 2>/dev/null)
+RAYLIB_LIBS   ?= $(shell PKG_CONFIG_PATH="$(BREW_PC):$(PKG_CONFIG_PATH)" pkg-config --libs raylib 2>/dev/null)
+RAYLIB_RPATH  ?= $(shell brew --prefix raylib 2>/dev/null)/lib
+LAUNCHLINK    ?= $(RAYLIB_LIBS) -Wl,-rpath,$(RAYLIB_RPATH) -lm
 
 launcher: $(LAUNCHER)
 
@@ -565,7 +608,7 @@ $(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR)
 	 fi
 	@mkdir -p $(BUILD)
 	$(CC) $(VIEWFLAGS) -I$(ROOT)/launcher -I$(ROOT)/third_party $(RAYLIB_CFLAGS) -o $@ \
-	    $(LAUNCHSRC) $(RAYLIB_LIBS) -Wl,-rpath,$(RAYLIB_RPATH) -lm
+	    $(LAUNCHSRC) $(LAUNCHLINK)
 	@echo "launcher: ok ($(LAUNCHER))"
 
 # The other end of the window, for viewer_test.sh: a synthetic publisher, a
@@ -575,12 +618,12 @@ $(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR)
 # rather than a copy, so it exercises what the window ships.
 VIEWDRIVE    := $(BUILD)/platrevamp-viewdrive
 VIEWDRIVESRC := $(ROOT)/tests/view_drive.c $(ROOT)/viewer/view_input.c \
-                $(ROOT)/viewer/view_geom.c
+                $(ROOT)/viewer/view_geom.c $(ROOT)/src/platform.c
 
 $(VIEWDRIVE): $(VIEWDRIVESRC) $(VIEWHDR)
 	@mkdir -p $(BUILD)
-	$(CC) $(VIEWFLAGS) `$(SDL2_CONFIG) --cflags` -o $@ $(VIEWDRIVESRC) \
-	    `$(SDL2_CONFIG) --libs` -lm
+	$(CC) $(VIEWFLAGS) $(SDL_CFLAGS) -o $@ $(VIEWDRIVESRC) \
+	    $(SDL_LIBS) -lm
 
 # Where SDL2 is installed, `make test` builds these three and viewer_test.sh
 # drives them; where it is not, that script says SKIP. Declared here rather than
@@ -596,7 +639,11 @@ test: $(if $(SDL2_OK),$(VIEWER) $(LAUNCHER) $(VIEWDRIVE))
 # under this repo. The window is no longer part of it: `viewer` above builds
 # ours from sources under mmo/, so nothing in this file compiles a program out
 # of $(ENGINE) any more.
-FUSED := $(BUILD)/fused
+FUSED ?= $(BUILD)/fused
+# Which of the engine's two makefiles this build drives. They are one pipeline:
+# pc/Makefile.win is pc/Makefile retargeted at i686-w64-mingw32, and everything
+# above is parameterized so this is the only name that has to change.
+ENGINE_MAKEFILE ?= $(ENGINE)/pc/Makefile
 # What makes a build of the engine this client rather than the base game, named
 # once so a sanitizer tree is built from the same sources as the ship one and
 # cannot quietly measure a different program.
@@ -615,8 +662,8 @@ FUSEDVARS := MODS_DIR=$(ROOT)/mods MODS=platrevamp EXTRA_OBJS=$(LIB) \
 fused: $(LIB)
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) enginecheck
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) patchcheck
-	$(MAKE) -f $(ENGINE)/pc/Makefile -j$$(nproc) BUILD=$(FUSED) $(FUSEDVARS)
-	@echo "fused: ok ($(FUSED)/pokeplatinum)"
+	$(MAKE) -f $(ENGINE_MAKEFILE) -j$$(nproc) BUILD=$(FUSED) $(FUSEDVARS)
+	@echo "fused: ok ($(FUSED)/pokeplatinum$(EXE))"
 
 # Engine drift guard: the fused build stacks this client onto engine sources
 # that advance in the engine repo next door, so it is authored against one known
@@ -732,7 +779,7 @@ patchcheck:
 
 # Drift guard: every ABI flag we pin must still be what the engine compiles with.
 abicheck:
-	@ec=0; eng="$$($(MAKE) -s -f $(ENGINE)/pc/Makefile cflags 2>/dev/null | tr '\n' ' ')"; \
+	@ec=0; eng="$$($(MAKE) -s -f $(ENGINE_MAKEFILE) cflags 2>/dev/null | tr '\n' ' ')"; \
 	 if [ -z "$$eng" ]; then echo "abicheck: SKIP (engine build unavailable at $(ENGINE))"; exit 0; fi; \
 	 for f in $(ABI) $(STD); do \
 	   case " $$eng " in *" $$f "*) ;; *) echo "abicheck: DRIFT — engine no longer uses '$$f'"; ec=1;; esac; \

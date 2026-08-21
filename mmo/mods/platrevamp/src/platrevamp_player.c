@@ -18,6 +18,7 @@
 
 #include "bg_window.h"
 #include "constants/field/window.h"
+#include "constants/field_base_tiles.h"
 #include "constants/heap.h"
 #include "constants/menu.h"
 #include "field/field_system.h"
@@ -85,7 +86,7 @@ static const WindowTemplate sYesNoWindow = {
     .width = 6,
     .height = 4,
     .palette = FIELD_MESSAGE_PALETTE_INDEX,
-    .baseTile = 0x21F,
+    .baseTile = BASE_TILE_YES_NO_MENU,
 };
 
 void platrevamp_player_attach(platrevamp_client *c)
@@ -184,7 +185,13 @@ static int start_actions(FieldSystem *fs, PlayerMenu *p)
     wt.width = 16;
     wt.height = (u8)(2 * n);
     wt.palette = FIELD_MESSAGE_PALETTE_INDEX;
-    wt.baseTile = 0x21F;
+    /* Downward from the message window's own base, which is what the engine's
+     * start menu does (start_menu.c:527). The 0x21F this used to carry is
+     * BASE_TILE_YES_NO_MENU -- a 24-tile slot -- and a list this size ran
+     * straight through the field message window's 108 tiles underneath it,
+     * which wiped three of its rows and garbled a fourth while the name box
+     * was up. */
+    wt.baseTile = (u16)(BASE_TILE_MESSAGE_WINDOW - wt.width * wt.height);
 
     p->menuWin = Window_New(PLAYER_HEAP, 1);
     if (p->menuWin == NULL)
@@ -318,17 +325,17 @@ static BOOL player_task(FieldTask *task)
 
     switch (task->state) {
     case 0:
-        if (!paint_message(fs, p, p->name) || !start_actions(fs, p)) {
+        /* No name box under the list. The plate over their head has already
+         * said who this is, and a message window here is a second answer to a
+         * question nobody asked -- it also costs the whole message-box row at
+         * the bottom of a screen that is showing the world. A question still
+         * gets one: the confirm below opens it for "Challenge X?". */
+        if (!start_actions(fs, p)) {
             printf("platrevamp: player menu would not allocate\n");
             player_free(p);
             return TRUE;
         }
-        task->state = 1;
-        break;
-
-    case 1:
-        if (FieldMessage_FinishedPrinting(p->printer) == TRUE)
-            task->state = 2;
+        task->state = 2;
         break;
 
     case 2:
@@ -344,7 +351,13 @@ static BOOL player_task(FieldTask *task)
         if (choice == (u32)ACT_CHALLENGE) {
             snprintf(line, sizeof line, "Challenge %s?", p->name);
             p->confirm = CONFIRM_CHALLENGE;
-            if (!paint_message(fs, p, line) || !start_confirm(fs, p)) {
+            /* The list goes before the question is painted, not after. A
+             * standard frame is erased by clearing the ring of tiles AROUND
+             * the window, and the row under this list is the message box's own
+             * top border -- painting the question first meant the erase took
+             * the top off the box it had just drawn, from the list's left edge
+             * to its right. */
+            if (!start_confirm(fs, p) || !paint_message(fs, p, line)) {
                 player_free(p);
                 return TRUE;
             }
@@ -354,7 +367,7 @@ static BOOL player_task(FieldTask *task)
         if (choice == (u32)ACT_FRIEND && p->is_friend) {
             snprintf(line, sizeof line, "Remove %s?", p->name);
             p->confirm = CONFIRM_UNFRIEND;
-            if (!paint_message(fs, p, line) || !start_confirm(fs, p)) {
+            if (!start_confirm(fs, p) || !paint_message(fs, p, line)) {
                 player_free(p);
                 return TRUE;
             }

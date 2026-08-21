@@ -3,10 +3,20 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <arpa/inet.h>
-#include <netinet/in.h>
+
+#include "sockets.h"  /* inet_pton/inet_ntop, from whichever stack this host has */
 
 #include "login.h"  /* MMO_LOGIN_AUTHED */
+
+/* Host order from network order, done here rather than through ntohl: that
+ * one lives in ws2_32 on Windows and sockets.h says why this file must not
+ * make the loader open it. */
+static u32 mmo_ntohl(u32 v)
+{
+    const u8 *b = (const u8 *)&v;
+
+    return ((u32)b[0] << 24) | ((u32)b[1] << 16) | ((u32)b[2] << 8) | b[3];
+}
 
 static int host_is_loopback(const char *host)
 {
@@ -17,9 +27,9 @@ static int host_is_loopback(const char *host)
         return 1;
     if (strcmp(host, "localhost") == 0)
         return 1;
-    if (inet_pton(AF_INET, host, &v4) == 1)
-        return (ntohl(v4.s_addr) >> 24) == 127;
-    if (inet_pton(AF_INET6, host, &v6) == 1)
+    if (mmo_sock_pton(AF_INET, host, &v4) == 1)
+        return (mmo_ntohl(v4.s_addr) >> 24) == 127;
+    if (mmo_sock_pton(AF_INET6, host, &v6) == 1)
         return IN6_IS_ADDR_LOOPBACK(&v6);
     return 0;
 }
@@ -55,7 +65,7 @@ static int read_tagged_ip(mmo_rbuf *r, char *out, size_t cap)
             a.s6_addr[i] = (u8)(hi >> (56 - 8 * i));
         for (i = 0; i < 8; i++)
             a.s6_addr[8 + i] = (u8)(lo >> (56 - 8 * i));
-        if (inet_ntop(AF_INET6, &a, out, cap) == NULL)
+        if (mmo_sock_ntop(AF_INET6, &a, out, cap) == NULL)
             return -1;
         return 0;
     }

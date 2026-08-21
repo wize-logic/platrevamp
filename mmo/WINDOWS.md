@@ -1,0 +1,113 @@
+# The client on Windows
+
+Four programs cross-build to PE from this tree, with the same sources the
+Linux build uses:
+
+| program | what it is |
+|---|---|
+| `platrevamp-client.exe` | the netcode on its own — the headless CLI and the archive the game links |
+| `platrevamp-view.exe` | the window the game draws into |
+| `platrevamp-launch.exe` | the front door |
+| `fused/pokeplatinum.exe` | the game: the engine's own Windows build with this client stacked into it |
+
+```bash
+make -C mmo -f Makefile.win winlibs     # SDL2, raylib, freetype — once
+make -C mmo -f Makefile.win programs    # the three above
+make -C mmo -f Makefile.win fused       # the game (needs the engine checkout)
+```
+
+`mmo/Makefile.win` is `mmo/Makefile` retargeted at `i686-w64-mingw32`: one
+pipeline, two toolchains. Everything in the ELF makefile is `?=`, so this
+file sets what genuinely differs and inherits the rest. pokediamond wrote its
+Windows makefile as a copy and pays for every pipeline fix twice; the engine's
+`pc/Makefile.win` learned that lesson, and this is the same arrangement one
+level up.
+
+## Why
+
+A Windows exe draws through Windows and never meets WSLg, whose compositor
+can degrade to copy mode and present a Linux window as black — the engine
+measured that on 2026-08-11 and it is why every one of diamond's play
+sessions uses its `.exe`.
+
+## The ABI is not tuning
+
+`-mno-ms-bitfields -mno-align-double` are load-bearing. Without them mingw
+gives bitfield, `long long` and `double` structs a private layout, and every
+guest struct offset silently diverges from the DS's — diamond measured saves
+written without these flags as unreadable anywhere else. `make -f Makefile.win
+abicheck` reads both back out of the engine's own Windows flags, the same way
+the ELF build checks `-m32 -fno-pie`.
+
+Everything here is 32-bit, **including the window**. On Linux the window is a
+64-bit program because the host's SDL2 is a 64-bit ELF that a `-m32` process
+can neither link nor `dlopen`; that split is the reason the two halves meet in
+a shared page at all. One toolchain builds everything here, so nothing forces
+the split — the page stays anyway, because the page is the design and it is
+all `uint32_t` either way.
+
+## One seam, not an `#ifdef` per caller
+
+Three mechanisms differ between the hosts, and each is written once:
+
+* **`include/platform.h` + `src/platform.c`** — shared pages, child
+  processes, and the handful of directories a program has to be told about.
+  Four programs map the frame channel and each used to carry its own pair of
+  `#ifdef`s around the same eight calls.
+* **`include/sockets.h` + `src/sockets.c`** — the socket layer. Only `net.c`
+  and `handoff.c` include it, and nothing the game half compiles does: on
+  Windows it pulls in `winsock2.h`, and the engine's DS wifi sources have
+  their own `SOCKET` that collides with it. That is the quarantine the port
+  draws with `PC_HIDE_WIN32`, kept by keeping this header out of `net.h`.
+* **the makefiles** above.
+
+`platform.h` declares nothing platform-specific on purpose. The game half of
+this client compiles as engine code, and the engine's Windows build hides
+`_WIN32` from every DS translation unit (`pc_prelude.h`), so a header that
+branched on it would compile its POSIX half into the Windows game. The choice
+is made once, inside `src/platform.c`, which is ours and sees the real macro.
+
+What each host actually does:
+
+| | Linux | Windows |
+|---|---|---|
+| shared page | `shm_open` + `mmap`, named in `/dev/shm` | a `Local\` section, `CreateFileMapping` + `MapViewOfFile` |
+| page lifetime | `shm_unlink` | the name goes with the last handle, so a publisher keeps one open |
+| page size check | `fstat` — exact | `VirtualQuery` — page-granular |
+| "the session ended" | `st_nlink == 0` | the name no longer resolves |
+| start a child | `fork` + `setenv` + `execv` | `CreateProcess` with a composed environment block |
+| stop a child | `SIGTERM` | `TerminateProcess`, plus a job object so a killed launcher takes both halves with it |
+| sockets | glibc's, reached through `dlopen` to dodge the DS stack's weak symbols | winsock directly — i386 PE decorates a stdcall import (`_socket@12`), so the two never collide |
+| settings | `$XDG_CONFIG_HOME/platrevamp` | `%APPDATA%\platrevamp` |
+| the session log | `$TMPDIR/platrevamp-client.log` | `%TEMP%\platrevamp-client.log` |
+| the UI face | DejaVu where a distribution ships it | the system face (`segoeui.ttf`, then `arial.ttf`) |
+
+## The three libraries
+
+No distribution puts SDL2, raylib or freetype on a mingw prefix, so the build
+brings its own. `tools/win_deps.sh` fetches the two that publish a mingw
+binary (SDL2 2.32.10, raylib 6.0 — the same version the Linux launcher links)
+and cross-builds the one that does not (freetype 2.13.3, every optional
+dependency off). Everything lands in `build/win/deps`, inside the gitignored
+build directory: no third-party bytes are ever committed. Delete
+`build/win/deps/.ok` to make it look again.
+
+`SDL2.dll` is copied beside `platrevamp-view.exe`, because it is the one library
+a `-static` exe cannot absorb and the one thing a Windows machine does not
+already have. Everything else is linked in.
+
+## What is checked, and what is not
+
+`tests/windows_test.sh` is in `make test`. It holds the ABI flags to the
+engine's own, holds the seam rule (no source outside the two seam files
+decides what host it is on), and — where the cross toolchain is installed —
+links `platrevamp-client.exe` for real.
+
+Past the link there is nothing a Linux machine can say: it cannot run a PE
+binary, so `mmo/ci.sh windows` gates on the link and says so plainly. A
+Windows session is a person's job, and its result belongs in the playtest
+log.
+
+`package.sh` is still Linux-only. A Windows release is a separate decision
+(`PACKAGE.md` is the allowlist it would have to move first); until then the
+built tree in `build/win/` is what a person copies.

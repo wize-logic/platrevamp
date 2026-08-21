@@ -41,12 +41,16 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 
 # --- the window still refuses a page of the wrong size ---
 
-if grep -Fq 'st.st_size != sizeof *shm' "$VIEWER" \
+# The comparison itself lives in the host seam now (src/platform.c: exact
+# where the object carries its own length, page-granular where it does not),
+# so what is checked here is that the window still ASKS -- and still says the
+# sentence a player can act on when the answer is no.
+if grep -Fq 'mmo_shm_size_matches(&vw->page, sizeof *shm)' "$VIEWER" \
    && grep -Fq 'keys and sound sit past the picture' "$VIEWER"; then
     ok "the window still refuses a page of the wrong size"
 else
     bad "the window still refuses a page of the wrong size" \
-        "$VIEWER no longer fstat-compares the page to sizeof the struct"
+        "$VIEWER no longer compares the published page to sizeof the struct"
 fi
 
 if grep -Fq 'sizeof(struct platrevamp_view_shm)' "$PIN"; then

@@ -2783,6 +2783,102 @@ int mmo_game_read_monster(const u8 *body, size_t n, mmo_monster *out)
     return r.err ? -1 : 0;
 }
 
+int mmo_game_read_duel_invite(const u8 *body, size_t n, mmo_duel_invite *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->flags = (s8)mmo_get_u8(&r);
+    out->request_type = (s8)mmo_get_u8(&r);
+    mmo_get_utf16_nt(&r, out->name, sizeof out->name);
+    return r.err ? -1 : 0;
+}
+
+void mmo_game_write_duel_response(mmo_wbuf *w, int accepted, const char *text)
+{
+    mmo_put_u8(w, accepted ? 0 : 1);
+    mmo_put_utf16_nt(w, text != NULL ? text : "");
+}
+
+int mmo_game_read_duel_outcome(const u8 *body, size_t n, int *out_packed)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    int packed = (s8)mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    if (out_packed != NULL)
+        *out_packed = packed;
+    return 0;
+}
+
+int mmo_game_read_link_battle_open(const u8 *body, size_t n,
+                                   mmo_link_battle_open *out,
+                                   mmo_monster *mons, int cap)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->battle_id = mmo_get_s32le(&r);
+    out->net_id = mmo_get_u8(&r);
+    mmo_get_utf16_nt(&r, out->peer_name, sizeof out->peer_name);
+    out->peer_gender = mmo_get_u8(&r);
+    int total = mmo_get_u8(&r);
+    if (r.err || total > MMO_MON_LIST_MAX)
+        return -1;
+    out->total = total;
+    for (int i = 0; i < total; i++) {
+        mmo_monster m;
+        if (read_monster(&r, &m) != 0)
+            return -1;
+        if (out->count < cap)
+            mons[out->count++] = m;
+    }
+    return r.err ? -1 : 0;
+}
+
+int mmo_game_read_link_battle_data(const u8 *body, size_t n,
+                                   mmo_link_battle_data *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->battle_id = mmo_get_s32le(&r);
+    out->kind = mmo_get_u8(&r);
+    int len = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    /* A blob wider than the engine can build is a stream this client cannot be
+     * in the middle of, so it is refused whole rather than truncated: half a
+     * link message delivered to the battle scene is a fight that never
+     * happened. */
+    if (len > MMO_LINK_BLOB_MAX)
+        return -1;
+    mmo_get_bytes(&r, out->data, (size_t)len);
+    if (r.err)
+        return -1;
+    out->len = len;
+    return 0;
+}
+
+void mmo_game_write_link_battle_data(mmo_wbuf *w, int battle_id, int kind,
+                                     const u8 *data, int len)
+{
+    if (len < 0)
+        len = 0;
+    if (len > MMO_LINK_BLOB_MAX)
+        len = MMO_LINK_BLOB_MAX;
+    mmo_put_s32le(w, (s32)battle_id);
+    mmo_put_u8(w, (u8)kind);
+    mmo_put_u16le(w, (u16)len);
+    if (len > 0)
+        mmo_put_bytes(w, data, (size_t)len);
+}
+
 int mmo_game_read_join_response(const u8 *body, size_t n, mmo_join_response *out)
 {
     mmo_rbuf r;

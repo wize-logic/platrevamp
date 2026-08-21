@@ -1,0 +1,33 @@
+--- a/src/unk_020363E8.c
++++ b/src/unk_020363E8.c
+@@ -100,6 +100,15 @@
+ 
+ void CommTiming_StartSync(u8 syncNo)
+ {
++    /* platrevamp: a native link battle owns its own barrier. The CommTool block
++     * is not allocated in this port, so this is a redirect rather than a
++     * fallback: the line below would be a null dereference. */
++    extern int platrevamp_link_sync_start(int syncNo);
++
++    if (platrevamp_link_sync_start(syncNo)) {
++        return;
++    }
++
+     sCommTool->syncNoPersonal = syncNo;
+     sCommTool->sendTiming = TRUE;
+ }
+@@ -117,6 +126,14 @@
+ 
+ BOOL CommTiming_IsSyncState(u8 syncState)
+ {
++    /* platrevamp: the other half of the same barrier. -1 means "not ours". */
++    extern int platrevamp_link_sync_state(int syncState);
++    int platrevampSync = platrevamp_link_sync_state(syncState);
++
++    if (platrevampSync >= 0) {
++        return platrevampSync;
++    }
++
+     if (sCommTool == NULL) {
+         return TRUE;
+     }

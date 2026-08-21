@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "platform.h"
 #include "status_channel.h"
 
 #ifdef __cplusplus
@@ -27,7 +28,7 @@ extern "C" {
 
 struct view_status {
     const struct platrevamp_status_shm *page;
-    int      fd;
+    mmo_shm  page_mem;
     int      any;              /* a state has been read at least once */
     uint32_t state, flags, gen;
     char     reason[PLATREVAMP_STATUS_REASON];

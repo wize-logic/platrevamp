@@ -293,7 +293,7 @@ static void pad_button(SDL_Joystick *js, SDL_GameControllerButton b, int down)
 static int cmd_input(const char *name)
 {
     struct platrevamp_view_geom g = { PLATREVAMP_LAYOUT_SMART, PLATREVAMP_ASPECT_NATIVE,
-                                   0 };
+                                   0, 0 };
     const int sec = PLATREVAMP_VIEW_SEC_MIN;
     struct platrevamp_rect rects[2];
     struct platrevamp_view_shm *v;

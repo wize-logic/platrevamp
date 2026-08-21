@@ -132,10 +132,10 @@ static void fill_panel_rest(int win_w, int win_h, struct platrevamp_rect *panel)
     if (win_w < 1) win_w = 1;
     if (win_h < 1) win_h = 1;
     cap_h = win_h / 2;
-    h = view_clampi(view_isqrt((unsigned)win_h * (unsigned)PLATREVAMP_VIEW_SEC_REF),
+    h = view_clampi(view_isqrt((unsigned)win_h * (unsigned)PLATREVAMP_VIEW_OVER_REF),
                     PLATREVAMP_VIEW_SEC_MIN_PX, cap_h);
     w = h * 3 / 2;
-    if (w > win_w * 45 / 100) w = win_w * 45 / 100;
+    if (w > win_w * 36 / 100) w = win_w * 36 / 100;
     if (h > w * 2 / 3) h = w * 2 / 3;
     if (w < PLATREVAMP_VIEW_W) w = PLATREVAMP_VIEW_W > win_w ? win_w : PLATREVAMP_VIEW_W;
     if (h < PLATREVAMP_VIEW_SEC_MIN_PX)
@@ -162,7 +162,7 @@ void platrevamp_view_fill_panel(int win_w, int win_h, int sec,
     fill_panel_rest(win_w, win_h, &rest);
     want_h = rest.h * 8 / 5;
     want_w = want_h * 3 / 2;
-    if (want_w > win_w * 55 / 100) want_w = win_w * 55 / 100;
+    if (want_w > win_w * 46 / 100) want_w = win_w * 46 / 100;
     if (want_h > want_w * 2 / 3) want_h = want_w * 2 / 3;
     t = sec - PLATREVAMP_VIEW_SEC_MIN;
     den = PLATREVAMP_VIEW_SEC_MAX - PLATREVAMP_VIEW_SEC_MIN;
@@ -170,6 +170,44 @@ void platrevamp_view_fill_panel(int win_w, int win_h, int sec,
     panel->h = rest.h + (want_h - rest.h) * t / den;
     panel->x = win_w - panel->w;
     panel->y = win_h - panel->h;
+}
+
+static void fill_split_rest(int win_w, int win_h, struct platrevamp_rect *panel)
+{
+    int cap_w, w;
+
+    if (win_w < 1) win_w = 1;
+    if (win_h < 1) win_h = 1;
+    cap_w = win_w / 2;
+    w = view_clampi(view_isqrt((unsigned)win_w * (unsigned)PLATREVAMP_VIEW_SEC_REF),
+                    PLATREVAMP_VIEW_W, cap_w);
+    if (w > win_w) w = win_w;
+    panel->w = w;
+    panel->h = win_h;
+    panel->x = win_w - w;
+    panel->y = 0;
+}
+
+void platrevamp_view_fill_split(int win_w, int win_h, int sec,
+                             struct platrevamp_rect *panel)
+{
+    struct platrevamp_rect rest;
+    int want_w, t, den;
+
+    if (panel == NULL) return;
+    if (win_w < 1) win_w = 1;
+    if (win_h < 1) win_h = 1;
+    if (sec < PLATREVAMP_VIEW_SEC_MIN) sec = PLATREVAMP_VIEW_SEC_MIN;
+    if (sec > PLATREVAMP_VIEW_SEC_MAX) sec = PLATREVAMP_VIEW_SEC_MAX;
+    fill_split_rest(win_w, win_h, &rest);
+    want_w = rest.w * 8 / 5;
+    if (want_w > win_w) want_w = win_w;
+    t = sec - PLATREVAMP_VIEW_SEC_MIN;
+    den = PLATREVAMP_VIEW_SEC_MAX - PLATREVAMP_VIEW_SEC_MIN;
+    panel->h = win_h;
+    panel->w = rest.w + (want_w - rest.w) * t / den;
+    panel->x = win_w - panel->w;
+    panel->y = 0;
 }
 
 void platrevamp_view_fill_guest(const struct platrevamp_rect *panel,
@@ -226,10 +264,22 @@ struct platrevamp_rect platrevamp_view_screen_rects(const struct platrevamp_view
 
         if (sw < 1) sw = 1;
         if (sh < 1) sh = 1;
-        r = platrevamp_view_fit(sw, sh, win_w, win_h, g->integer, g->aspect);
-        dst[0] = r;
-        platrevamp_view_fill_panel(win_w, win_h, sec, &panel);
+        if (g->overlay) {
+            r = platrevamp_view_fit(sw, sh, win_w, win_h, g->integer, g->aspect);
+            dst[0] = r;
+            platrevamp_view_fill_panel(win_w, win_h, sec, &panel);
+            platrevamp_view_fill_guest(&panel, &dst[1]);
+            return r;
+        }
+        platrevamp_view_fill_split(win_w, win_h, sec, &panel);
         platrevamp_view_fill_guest(&panel, &dst[1]);
+        {
+            int world_w = panel.x;
+
+            if (world_w < 1) world_w = 1;
+            r = platrevamp_view_fit(sw, sh, world_w, win_h, g->integer, g->aspect);
+        }
+        dst[0] = r;
         return r;
     }
 

@@ -15,14 +15,12 @@
  */
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <sys/mman.h>
-#include <unistd.h>
 
+#include <armrec_rt.h>  /* armrec_mem_init -- the guest map, claimed before we allocate */
 #include <nitro.h>  /* OS_GetInitArena* — the bounds of the emulated DS main RAM */
 
 #include "pc_video.h"
@@ -66,13 +64,24 @@
 #include "../../../include/charcode.h"
 #include "../../../include/chatwin.h"
 #include "../../../include/client.h"
+#include "../../../include/platform.h"
 #include "../../../include/creator.h"
 #include "../../../include/entity.h"
 #include "../../../include/entry.h"
+#include "../../../include/hud_channel.h"
 #include "../../../include/idmap.h"
 #include "../../../include/osk.h"
 #include "../../../include/status_channel.h"
 #include "../../../include/text_channel.h"
+
+void platrevamp_hud_open(void);
+int platrevamp_hud_windowed(void);
+void platrevamp_hud_publish_plates(void);
+void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
+                             const char *reason, const char *compose,
+                             int composing);
+unsigned platrevamp_hud_take_cmds(uint32_t *dst, unsigned max);
+void platrevamp_hud_apply_app(uint32_t app);
 
 /* The rival's default name. Platinum's own, and the same constant the server
  * answered `bufferRivalName` with while it ran the cutscenes. */
@@ -107,6 +116,7 @@ extern void platrevamp_label_clear(int slot);
 extern void platrevamp_label_clear_all(void);
 extern void platrevamp_label_draw_for(int slot, const MapObject *obj);
 extern void platrevamp_label_frame(uint64_t frame);
+extern void platrevamp_label_hold(uint64_t frame);
 
 /* platrevamp_bag.c: the engine bag and shop are displays of server state. */
 extern void platrevamp_bag_attach(platrevamp_client *c);
@@ -121,6 +131,14 @@ extern void platrevamp_bag_try_open(FieldSystem *fs);
 extern void platrevamp_dialog_attach(platrevamp_client *c);
 extern void platrevamp_dialog_mark_pending(void);
 extern int platrevamp_dialog_try_open(FieldSystem *fs);
+extern int platrevamp_dialog_ask_local(FieldSystem *fs, const char *utf8,
+                                    void (*cb)(int yes));
+
+/* platrevamp_link.c: PvP is the engine's own link battle, with the server as the
+ * wire between the two engines. */
+extern int platrevamp_link_battle_open(FieldSystem *fs, platrevamp_client *c);
+extern void platrevamp_link_battle_poll(FieldSystem *fs, platrevamp_client *c);
+extern void platrevamp_link_battle_closed(platrevamp_client *c);
 
 /* platrevamp_move.c: play server movement sequences on map objects. */
 typedef MapObject *(*platrevamp_move_resolve)(FieldSystem *fs, s64 entity_id,
@@ -449,6 +467,49 @@ static int creator_live(void)
 
 /* Defined below, beside the avatar cache it walks. */
 static void draw_labels(uint64_t frame);
+
+/* --- the duel offer ------------------------------------------------------ *
+ *
+ * A challenge is an offer, and the offer is a question in front of the
+ * challenged player. It is held here rather than answered on arrival because
+ * the box needs a settled field: the packet can land mid-warp, mid-dialog or
+ * inside a battle scene, and the player still has to be asked. */
+static char g_duel_name[PLATREVAMP_ENTITY_NAME_MAX];
+static int g_duel_offered;
+static int g_duel_asked;
+
+/* PLATREVAMP_DUEL=<name>, and the frames to wait after a join before sending it. */
+static const char *g_duel_target;
+static int g_duel_delay = -1;
+#define DUEL_ASK_DELAY 120
+
+static void duel_answered(int yes)
+{
+    g_duel_offered = 0;
+    g_duel_asked = 0;
+    if (g_client == NULL)
+        return;
+    printf("platrevamp: duel %s\n", yes ? "accepted" : "declined");
+    platrevamp_client_reply_duel(g_client, yes);
+}
+
+static void drive_duel_offer(FieldSystem *fs)
+{
+    char line[PLATREVAMP_ENTITY_NAME_MAX + 40];
+
+    if (!g_duel_offered || g_duel_asked || g_client == NULL)
+        return;
+    /* The server drops the offer on its own clock; if it has already gone,
+     * so has the question. */
+    if (platrevamp_client_duel_pending(g_client) == NULL) {
+        g_duel_offered = 0;
+        return;
+    }
+    snprintf(line, sizeof line, "%s wants to battle!",
+             g_duel_name[0] ? g_duel_name : "Someone");
+    if (platrevamp_dialog_ask_local(fs, line, duel_answered))
+        g_duel_asked = 1;
+}
 static void draw_chat(void);
 
 static void platrevamp_render(uint64_t frame)
@@ -465,12 +526,17 @@ static void platrevamp_render(uint64_t frame)
      * engine's renderer, so the 3D transform the labels are projected with is
      * the one this frame was drawn by. */
     draw_labels(frame);
+    /* The window's own copy of those plates, published in the frame that
+     * projected them. */
+    platrevamp_hud_publish_plates();
 
     if (g_osk_on || g_creator_osk
-        || (mmo_chatwin_composing(&g_chat) && !chat_device_up()))
+        || (mmo_chatwin_composing(&g_chat) && !chat_device_up()
+            && !platrevamp_hud_windowed()))
         draw_osk();
 
-    draw_chat();
+    if (!platrevamp_hud_windowed())
+        draw_chat();
     if (g_client != NULL) {
         const platrevamp_guild *g;
         platrevamp_event live[PLATREVAMP_ENTITY_NETID_CEIL];
@@ -545,6 +611,29 @@ __attribute__((constructor)) static void platrevamp_announce(void)
      * trace sits in a stdio block until the buffer happens to fill, and the
      * line that explains a crash is the one still buffered when it dies. */
     setvbuf(stdout, NULL, _IOLBF, 0);
+
+    /*
+     * THE GUEST'S ADDRESSES ARE CLAIMED BEFORE THIS FILE ALLOCATES ANYTHING.
+     *
+     * The engine identity-maps the console's memory at fixed addresses -- ITCM
+     * at 0x01FF8000, main RAM at 0x02000000 -- and main() claims them early. A
+     * constructor is earlier than early: this one runs before main(), and what
+     * it allocates comes off a heap the system places wherever it likes.
+     *
+     * What actually broke the Windows build was a DLL rather than this heap
+     * (sockets.c carries that measurement), so this call is not the fix for
+     * it. It is here because the ordering hazard is real and this is the file
+     * that creates it: anything allocated before main() can land on an address
+     * the guest needs, and the failure reads as "VirtualAlloc failed for ITCM"
+     * with nothing pointing back here. armrec_mem_init() is idempotent and
+     * says so, so main()'s own call becomes a no-op and claiming first costs
+     * one call.
+     */
+    if (armrec_mem_init() != 0) {
+        printf("platrevamp: the guest memory map could not be claimed: %s\n",
+               armrec_mem_strerror());
+        return;
+    }
 
     platrevamp_save_session_prepare();
 
@@ -1043,32 +1132,78 @@ int platrevamp_allow_local_script(unsigned scriptID)
  * those must not send this. */
 static int platrevamp_remote_at(FieldSystem *fs, int x, int z, char *name, int cap);
 
-void platrevamp_on_field_interact(void)
+/* Whether a miss is reported. An A press in the open field is frequent enough
+ * that the line only earns its place while someone is asking why a plate did
+ * not answer: PLATREVAMP_INTERACT_REPORT=1. */
+static int interact_report(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *s = getenv("PLATREVAMP_INTERACT_REPORT");
+        on = (s != NULL && s[0] != '\0' && s[0] != '0');
+    }
+    return on;
+}
+
+/* The tile the player faces, asked about before either half's script path sees
+ * the A press: a remote player standing there is a person rather than a script,
+ * and the menu they open is this client's own.
+ *
+ * It lives apart from platrevamp_on_field_interact because that one is only
+ * reached on a session whose scripts are the server's. The engine runs its own
+ * scenes now (0xCD says which half does), so the field's A press stopped
+ * reaching us at all and a peer stopped being answerable -- which is not a
+ * scripting question and must not be gated on one. Returns 1 when the menu is
+ * up, and the caller stops there. */
+int platrevamp_field_interact_peer(void)
 {
     FieldSystem *fs;
     int px, pz, dir;
     char name[PLATREVAMP_ENTITY_NAME_MAX];
 
     if (g_client == NULL || !g_started)
+        return 0;
+    if (platrevamp_client_in_dialog(g_client))
+        return 0;
+    fs = pc_lab_field_system();
+    if (fs == NULL || fs->playerAvatar == NULL
+        || !FieldSystem_IsRunningFieldMap(fs)
+        || fs->task != NULL || FieldSystem_HasChildProcess(fs))
+        return 0;
+
+    px = PlayerAvatar_GetXPos(fs->playerAvatar);
+    pz = PlayerAvatar_GetZPos(fs->playerAvatar);
+    dir = PlayerAvatar_GetFacingDir(fs->playerAvatar);
+    if (!platrevamp_remote_at(fs, px + MapObject_GetDxFromDir(dir),
+                           pz + MapObject_GetDzFromDir(dir),
+                           name, (int)sizeof name)) {
+        if (interact_report())
+            printf("platrevamp: A at (%d,%d) dir %d -- no player on that tile\n",
+                   px, pz, dir);
+        return 0;
+    }
+    if (!platrevamp_player_try_open(fs, name)) {
+        printf("platrevamp: A on \"%s\" and the player menu would not open\n",
+               name);
+        return 0;
+    }
+    printf("platrevamp: player menu on \"%s\"\n", name);
+    return 1;
+}
+
+void platrevamp_on_field_interact(void)
+{
+    if (g_client == NULL || !g_started)
+        return;
+    if (platrevamp_field_interact_peer())
         return;
     if (platrevamp_client_in_dialog(g_client))
         return;
+    /* The engine's own VM has the A press when it is running scripts; only a
+     * server-scripted session sends the tile. */
     if (platrevamp_local_field_scripts_enabled())
         return;
-    fs = pc_lab_field_system();
-    if (fs != NULL && fs->playerAvatar != NULL
-        && FieldSystem_IsRunningFieldMap(fs)
-        && fs->task == NULL && !FieldSystem_HasChildProcess(fs)) {
-        px = PlayerAvatar_GetXPos(fs->playerAvatar);
-        pz = PlayerAvatar_GetZPos(fs->playerAvatar);
-        dir = PlayerAvatar_GetFacingDir(fs->playerAvatar);
-        if (platrevamp_remote_at(fs,
-                              px + MapObject_GetDxFromDir(dir),
-                              pz + MapObject_GetDzFromDir(dir),
-                              name, (int)sizeof name)
-            && platrevamp_player_try_open(fs, name))
-            return;
-    }
     platrevamp_client_interact_tile(g_client);
 }
 
@@ -1416,46 +1551,32 @@ static const char *env_or(const char *name, const char *fallback,
  * be published is still a session, and refusing to play because the shell
  * cannot be told about it would be the worse answer.
  */
+static mmo_shm g_status_page = MMO_SHM_INIT;
+
 static void status_page_open(void)
 {
     const char *chan = getenv("PC_VIEW");
     char name[128];
     struct platrevamp_status_shm *s;
-    void *p;
-    int fd;
 
     if (chan == NULL || chan[0] == '\0')
         return;
     snprintf(name, sizeof name, "%s%s", chan, PLATREVAMP_STATUS_SUFFIX);
 
-    fd = shm_open(name, O_CREAT | O_RDWR, 0600);
-    if (fd < 0) {
+    if (mmo_shm_create(&g_status_page, name, sizeof *s) != 0) {
         fprintf(stderr, "platrevamp: no status page '%s' (%s); the game still "
                         "runs, the shell just cannot say how it is doing\n",
-                name, strerror(errno));
-        return;
-    }
-    if (ftruncate(fd, (off_t)sizeof *s) != 0) {
-        fprintf(stderr, "platrevamp: cannot size the status page: %s\n",
-                strerror(errno));
-        close(fd);
-        return;
-    }
-    p = mmap(NULL, sizeof *s, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    if (p == MAP_FAILED) {
-        fprintf(stderr, "platrevamp: cannot map the status page: %s\n",
-                strerror(errno));
+                name, mmo_plat_error());
         return;
     }
 
     /* Zeroed first, then the magic LAST: a reader that finds the page mid-setup
      * sees no magic and waits, rather than reading a previous session's words
      * out of a page this one has not filled in yet. */
-    s = (struct platrevamp_status_shm *)p;
+    s = (struct platrevamp_status_shm *)g_status_page.addr;
     memset(s, 0, sizeof *s);
     s->version = PLATREVAMP_STATUS_VERSION;
-    s->writer = (uint32_t)getpid();
+    s->writer = (uint32_t)mmo_plat_pid();
     __atomic_store_n(&s->magic, PLATREVAMP_STATUS_MAGIC, __ATOMIC_RELEASE);
     g_status = s;
 }
@@ -1567,6 +1688,7 @@ static void maybe_start_from_env(void)
     g_status_flags |= PLATREVAMP_STATUS_F_SESSION;
     status_page_open();
     status_page_publish();
+    platrevamp_hud_open();
 }
 
 /* True if p lies inside the emulated DS main RAM — the region every engine named
@@ -1624,29 +1746,24 @@ static void platrevamp_check_state_arena(void)
 /* Attach the window's typing page if it is already up. Retry each frame:
  * play.sh starts the game before the window, so the page is often late.
  * Never created here — a run with no window has no typist. */
+static mmo_shm g_text_page = MMO_SHM_INIT;
+
 static void text_page_attach(void)
 {
     const char *chan = getenv("PC_VIEW");
     char name[128];
     struct platrevamp_text_shm *t;
-    void *p;
-    int fd;
 
     if (g_text != NULL)
         return;
     if (chan == NULL || chan[0] == '\0')
         return;
     snprintf(name, sizeof name, "%s%s", chan, PLATREVAMP_TEXT_SUFFIX);
-    fd = shm_open(name, O_RDWR, 0600);
-    if (fd < 0)
+    if (mmo_shm_attach(&g_text_page, name, sizeof *t, 1) != 0)
         return;
-    p = mmap(NULL, sizeof *t, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    if (p == MAP_FAILED)
-        return;
-    t = (struct platrevamp_text_shm *)p;
+    t = (struct platrevamp_text_shm *)g_text_page.addr;
     if (t->magic != PLATREVAMP_TEXT_MAGIC || t->version != PLATREVAMP_TEXT_VERSION) {
-        munmap(p, sizeof *t);
+        mmo_shm_close(&g_text_page);
         return;
     }
     g_text = t;
@@ -1659,6 +1776,39 @@ static void text_page_want(int on)
     if (g_text == NULL)
         return;
     g_text->want = on ? 1u : 0u;
+}
+
+static void apply_hud_cmds(void)
+{
+    uint32_t cmd[16];
+    unsigned n, i;
+
+    n = platrevamp_hud_take_cmds(cmd, 16);
+    for (i = 0; i < n; i++) {
+        uint32_t kind = platrevamp_hud_cmd_kind(cmd[i]);
+        int32_t arg = platrevamp_hud_cmd_arg(cmd[i]);
+
+        if (kind == PLATREVAMP_HUD_CMD_APP) {
+            platrevamp_hud_apply_app((uint32_t)arg);
+        } else if (kind == PLATREVAMP_HUD_CMD_COMPOSE) {
+            if (arg) {
+                mmo_chatwin_show(&g_chat);
+                if (!mmo_chatwin_composing(&g_chat))
+                    mmo_chatwin_toggle_compose(&g_chat);
+                text_page_want(1);
+            } else if (mmo_chatwin_composing(&g_chat)) {
+                mmo_chatwin_toggle_compose(&g_chat);
+                text_page_want(0);
+            }
+        } else if (kind == PLATREVAMP_HUD_CMD_SCROLL) {
+            platrevamp_event ev[PLATREVAMP_CHAT_LOG];
+            int nlog = 0;
+
+            if (g_client != NULL)
+                nlog = platrevamp_client_chat(g_client, ev, PLATREVAMP_CHAT_LOG);
+            mmo_chatwin_scroll(&g_chat, arg, nlog);
+        }
+    }
 }
 
 static void drive_text_page(void)
@@ -2155,6 +2305,31 @@ static void drive_move_cmd(void)
         return;
     g_ask_move_delay = -1;
     printf("platrevamp: sending /move\n");
+}
+
+/* PLATREVAMP_DUEL=<name>: challenge that player once the session is seated.
+ * A duel needs two people and two clients, and typing the command on the
+ * engine keyboard in both windows is not a repeatable way to reach it, so the
+ * offer half has an env door beside the /shop and /testbattle ones. There is
+ * deliberately no door on the ANSWER half: the question is the thing being
+ * built, and it is answered on the box like a player would. */
+static void drive_duel_cmd(void)
+{
+    char line[PLATREVAMP_ENTITY_NAME_MAX + 16];
+
+    if (g_duel_target == NULL || g_duel_delay < 0)
+        return;
+    if (g_duel_delay > 0) {
+        g_duel_delay--;
+        return;
+    }
+    if (!g_seated)
+        return;
+    snprintf(line, sizeof line, "/challenge %s", g_duel_target);
+    if (platrevamp_client_send_chat(g_client, line) != 0)
+        return;
+    g_duel_delay = -1;
+    printf("platrevamp: sending %s\n", line);
 }
 
 static void drive_testbattle(void)
@@ -3045,14 +3220,26 @@ static void try_apply_seat(FieldSystem *fs)
  * a label is drawn for exactly the avatars this client put on the map, and takes
  * the same settled test the event path does, because an object table being torn
  * down has nothing worth a position. */
+static void report_peers(uint64_t frame);
+
 static void draw_labels(uint64_t frame)
 {
     FieldSystem *fs = pc_lab_field_system();
     int slot;
 
-    if (!field_settled(fs))
+    /* The map going away clears the plates; a field task only holds them.
+     * avatar_live() is the reason the labels cannot simply be re-projected
+     * under a task: its lookup fails while the objects are unsettled and it
+     * forgets the avatar it was asked about, so every peer would be dropped by
+     * one line of dialog. Nothing moves under a task anyway. */
+    if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs)) {
+        platrevamp_label_frame(frame);
         return;
-
+    }
+    if (!field_settled(fs)) {
+        platrevamp_label_hold(frame);
+        return;
+    }
     platrevamp_label_frame(frame);
 
     for (slot = 0; slot < PLATREVAMP_ENTITY_NETID_CEIL; slot++) {
@@ -3060,6 +3247,54 @@ static void draw_labels(uint64_t frame)
             continue;
         platrevamp_label_draw_for(slot, PlayerAvatar_GetMapObject(g_avatars[slot]));
     }
+
+    report_peers(frame);
+}
+
+/* Where each peer is, said three ways, once a second under
+ * PLATREVAMP_PEER_REPORT=1: the tile the model holds for them, the tile their
+ * avatar is actually standing on, and the local player's own. A peer drawn one
+ * tile from where the wire puts them is the difference between the first two,
+ * and no screenshot can tell them apart. */
+static void report_peers(uint64_t frame)
+{
+    static int on = -1;
+    FieldSystem *fs;
+    platrevamp_event evs[PLATREVAMP_ENTITY_NETID_CEIL];
+    int n, i, slot;
+
+    if (on < 0) {
+        const char *e = getenv("PLATREVAMP_PEER_REPORT");
+        on = (e != NULL && e[0] != '\0' && e[0] != '0');
+    }
+    if (!on || (frame % 60) != 0 || g_client == NULL)
+        return;
+    fs = pc_lab_field_system();
+    if (fs == NULL || !field_settled(fs))
+        return;
+
+    n = platrevamp_client_live_entities(g_client, evs, PLATREVAMP_ENTITY_NETID_CEIL);
+    for (i = 0; i < n; i++) {
+        slot = evs[i].entity.slot;
+        if (slot < 0 || slot >= PLATREVAMP_ENTITY_NETID_CEIL)
+            continue;
+        printf("platrevamp: peer slot %d \"%s\" model (%d,%d) dir %d, avatar ",
+               slot, evs[i].entity.name, evs[i].entity.x, evs[i].entity.z,
+               evs[i].entity.dir);
+        if (avatar_live(fs, slot))
+            printf("(%d,%d) dir %d", PlayerAvatar_GetXPos(g_avatars[slot]),
+                   PlayerAvatar_GetZPos(g_avatars[slot]),
+                   PlayerAvatar_GetFacingDir(g_avatars[slot]));
+        else
+            printf("none");
+        if (fs->playerAvatar != NULL)
+            printf(", self (%d,%d) dir %d",
+                   PlayerAvatar_GetXPos(fs->playerAvatar),
+                   PlayerAvatar_GetZPos(fs->playerAvatar),
+                   PlayerAvatar_GetFacingDir(fs->playerAvatar));
+        printf("\n");
+    }
+    fflush(stdout);
 }
 
 static int cached_avatars(void)
@@ -3332,6 +3567,113 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
  * on the first settled frame so a join-burst LoadEntity still becomes an
  * avatar and a nameplate. Slots that already have a live avatar are left
  * alone — this frame's own SPAWN events still go through apply_entity_event. */
+/* A step the engine refused is a peer who never arrives.
+ *
+ * PlayerAvatar_SetMapObjMovement does nothing while the avatar is still walking
+ * the tile before, so two steps closer together than one walk cycle -- which is
+ * what a peer at a full run, or one whose packets arrived in a burst, sends --
+ * lose the second one. Nothing gave it back: the model holds the new tile, the
+ * avatar keeps the old one, and the player is drawn a tile from where they are
+ * for as long as they stand still. Measured on a live pair standing three tiles
+ * apart: both clients reported model (109,879) against avatar (108,879), each
+ * agreeing with the other's own position, so it was the avatar that was behind
+ * and not the model that was wrong.
+ *
+ * So the two are compared every settled frame. An avatar that is behind and not
+ * mid-step is walked one tile towards where the model has it, which reads as the
+ * player finishing their step; one that is further out than a walk can close --
+ * a burst, a stall, a warp -- is set down there, because a peer sliding through
+ * four tiles of scenery is worse than a peer appearing at their tile. Nothing is
+ * written while the object is moving, which is the whole reason a position write
+ * per frame is a wedge (SETTLED: a 0x12 row is a spawn, not a live position). */
+/* Tiles of gap a peer is walked across rather than set down at. Four is two
+ * corners' worth: enough that a burst of steps or a corner is walked, short
+ * enough that a warp does not become a sprint through the scenery. */
+#define PEER_CATCHUP_SNAP 4
+
+static void catch_up_peers(FieldSystem *fs)
+{
+    platrevamp_event evs[PLATREVAMP_ENTITY_NETID_CEIL];
+    int n, i;
+
+    if (fs == NULL || g_client == NULL || !field_ready_for_peers(fs))
+        return;
+    /* Under a task or a child process the field does not tick its objects at
+     * all, so a correction now would land on a frozen avatar. */
+    if (fs->task != NULL || FieldSystem_HasChildProcess(fs))
+        return;
+
+    n = platrevamp_client_live_entities(g_client, evs, PLATREVAMP_ENTITY_NETID_CEIL);
+    for (i = 0; i < n; i++) {
+        int slot = evs[i].entity.slot;
+        PlayerAvatar *av;
+        MapObject *obj;
+        int ax, az, dx, dz, dir;
+        u16 pad;
+        u32 anim;
+
+        if (slot < 0 || slot >= PLATREVAMP_ENTITY_NETID_CEIL)
+            continue;
+        if (!avatar_live(fs, slot))
+            continue;
+        av = g_avatars[slot];
+        obj = PlayerAvatar_GetMapObject(av);
+        if (obj == NULL || MapObject_IsMoving(obj))
+            continue;
+
+        ax = PlayerAvatar_GetXPos(av);
+        az = PlayerAvatar_GetZPos(av);
+        dx = evs[i].entity.x - ax;
+        dz = evs[i].entity.z - az;
+
+        if (dx == 0 && dz == 0) {
+            if (PlayerAvatar_GetFacingDir(av) != evs[i].entity.dir)
+                PlayerAvatar_TryFace(av, evs[i].entity.dir);
+            continue;
+        }
+
+        /* Walking is the answer for anything a walk can close, and rounding a
+         * corner is the ordinary case of being two behind -- one on each axis.
+         * Setting a peer down for that pops them across a tile in view of
+         * someone standing next to them, which is a worse picture than the one
+         * it fixes. Only a gap no plausible run of steps explains -- a burst
+         * after a stall, a warp -- is set down. */
+        if (dx * dx + dz * dz > PEER_CATCHUP_SNAP * PEER_CATCHUP_SNAP) {
+            platrevamp_event seat = evs[i];
+
+            /* Seated afresh rather than moved. PlayerAvatar_SetPosDirFromCoords
+             * passes y = 0 to MapObject_SetPosDirFromCoords, so an avatar
+             * written that way stands at height zero wherever the ground
+             * actually is -- which drew a peer sunk into the road, a sliver of
+             * hair where a person should be. PlayerAvatar_New asks the map for
+             * the height, and the spawn path is already the one that replaces
+             * an avatar in a slot. */
+            printf("platrevamp: peer slot %d re-seated at (%d,%d) from (%d,%d)\n",
+                   slot, evs[i].entity.x, evs[i].entity.z, ax, az);
+            fflush(stdout);
+            seat.kind = PLATREVAMP_EV_ENTITY_SPAWN;
+            apply_entity_event(fs, &seat);
+            continue;
+        }
+
+        /* One axis at a time, the long one first, so a diagonal catch-up walks
+         * the way a person would rather than zig-zagging. */
+        if (dx != 0 && (dz == 0 || (dx < 0 ? -dx : dx) >= (dz < 0 ? -dz : dz)))
+            dz = 0;
+        else
+            dx = 0;
+
+        dir = dx > 0 ? PLATREVAMP_DIR_EAST
+            : dx < 0 ? PLATREVAMP_DIR_WEST
+            : dz > 0 ? PLATREVAMP_DIR_SOUTH
+                     : PLATREVAMP_DIR_NORTH;
+        pad = pad_from_dir(dir);
+        anim = PlayerAvatar_GetMovementActionAnimCode(av, pad, pad, 2, 0, 0);
+        if (anim != 0xff)
+            PlayerAvatar_SetMapObjMovement(av, (enum MovementAction)anim, 1);
+    }
+}
+
 static void apply_live_entities(FieldSystem *fs)
 {
     platrevamp_event evs[PLATREVAMP_ENTITY_NETID_CEIL];
@@ -3531,6 +3873,7 @@ void platrevamp_mod_frame(void)
         primed = 1;
         platrevamp_check_state_arena();
         maybe_start_from_env();
+        platrevamp_hud_open();
 
         {
             const char *h = getenv("PLATREVAMP_HUD");
@@ -3591,6 +3934,15 @@ void platrevamp_mod_frame(void)
             g_testbattle = (t != NULL && t[0] != '\0' && t[0] != '0');
             if (g_testbattle)
                 printf("platrevamp: will ask the server for a wild battle after join\n");
+        }
+
+        {
+            const char *d = getenv("PLATREVAMP_DUEL");
+
+            if (d != NULL && d[0] != '\0') {
+                g_duel_target = d;
+                printf("platrevamp: will challenge %s after join\n", d);
+            }
         }
 
         {
@@ -3790,6 +4142,8 @@ void platrevamp_mod_frame(void)
             }
             if (g_testbattle)
                 g_testbattle_delay = TESTBATTLE_ASK_DELAY;
+            if (g_duel_target != NULL)
+                g_duel_delay = DUEL_ASK_DELAY;
             mmo_creator_reset(&g_creator);
             mmo_chatwin_show(&g_chat);
             printf("platrevamp: chat window on the poketch\n");
@@ -3905,6 +4259,34 @@ void platrevamp_mod_frame(void)
                 }
             }
             break;
+        case PLATREVAMP_EV_DUEL_INVITE:
+            printf("platrevamp: %s wants to battle\n", ev.duel.name);
+            snprintf(g_duel_name, sizeof g_duel_name, "%s", ev.duel.name);
+            g_duel_offered = 1;
+            g_duel_asked = 0;
+            break;
+        case PLATREVAMP_EV_DUEL_OUTCOME:
+            printf("platrevamp: the challenge was %s\n",
+                   ev.duel.outcome == MMO_DUEL_ACCEPTED ? "accepted"
+                   : ev.duel.outcome == MMO_DUEL_DECLINED ? "declined"
+                                                          : "left unanswered");
+            break;
+        case PLATREVAMP_EV_LINK_BATTLE:
+            printf("platrevamp: link battle %d vs %s, net id %d, %d mon(s)\n",
+                   ev.link_battle.battle_id, ev.link_battle.peer_name,
+                   ev.link_battle.net_id, ev.link_battle.count);
+            /* An offer we were still holding is spent: this IS the answer. */
+            g_duel_offered = 0;
+            g_duel_asked = 0;
+            g_battle_ran = 0;
+            g_battle_hold_frames = 0;
+            /* A field that is not settled yet is not a refusal: the seat stays
+             * live and platrevamp_link_battle_poll opens the scene when it is. */
+            platrevamp_link_battle_open(fs, g_client);
+            break;
+        case PLATREVAMP_EV_LINK_BATTLE_END:
+            platrevamp_link_battle_closed(g_client);
+            break;
         case PLATREVAMP_EV_BATTLE_END:
             printf("platrevamp: back in the overworld, battle acknowledged\n");
             g_battle_ran = 0;
@@ -3995,6 +4377,10 @@ void platrevamp_mod_frame(void)
     }
 
     platrevamp_encounter_poll(fs, g_client);
+    /* The link battle's own wire and scene. Polled every frame rather than
+     * only when the field is settled: a fight runs with the field torn down,
+     * and the two engines are talking through this the whole time. */
+    platrevamp_link_battle_poll(fs, g_client);
     /* The reconcile runs before the syncs, so what a box screen just did is
      * reported before any seat could pull it back under the old mirror. */
     platrevamp_pc_reconcile_tick(fs, g_client);
@@ -4004,6 +4390,7 @@ void platrevamp_mod_frame(void)
     drive_battle_hold();
     drive_testbattle();
     drive_shop_cmd();
+    drive_duel_cmd();
     drive_dialog_cmd();
     drive_yesno_cmd();
     drive_menu_cmd();
@@ -4012,6 +4399,19 @@ void platrevamp_mod_frame(void)
     /* After the events, so a failure's words are already in g_message when the
      * state that explains them is published. */
     status_page_publish();
+    platrevamp_hud_open();
+    apply_hud_cmds();
+    {
+        char typed[PLATREVAMP_HUD_TEXT];
+        int composing = mmo_chatwin_composing(&g_chat);
+
+        if (composing)
+            osk_line_latin1(&g_osk, typed, sizeof typed);
+        else
+            typed[0] = '\0';
+        platrevamp_hud_publish_now(g_client, g_status_flags, g_message,
+                                typed, composing);
+    }
 
     /* A session that was live and is now over must not keep drawing a world
      * nobody is connected to. Publish first (the launcher reads the page),
@@ -4051,12 +4451,14 @@ void platrevamp_mod_frame(void)
         platrevamp_shop_try_open(fs);
         platrevamp_bag_try_open(fs);
         platrevamp_dialog_try_open(fs);
+        drive_duel_offer(fs);
         platrevamp_mail_try_open(fs);
         platrevamp_mail_pump(fs);
         platrevamp_union_try_open(fs);
         platrevamp_widget_try_open(fs);
     }
     play_script_move(fs);
+    catch_up_peers(fs);
 
     if (g_fake_entity)
         drive_fake_entity(fs);

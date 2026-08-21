@@ -1,0 +1,35 @@
+--- a/src/communication_system.c
++++ b/src/communication_system.c
+@@ -1586,8 +1586,15 @@
+ 
+ int CommSys_ConnectedCount(void)
+ {
++    /* platrevamp: likewise. Two, while a link battle is up. */
++    extern int platrevamp_link_battle_connected(void);
++    int platrevampCount = platrevamp_link_battle_connected();
+     int v0 = 0, i;
+ 
++    if (platrevampCount > 0) {
++        return platrevampCount;
++    }
++
+     for (i = 0; i < (7 + 1); i++) {
+         if (CommSys_IsPlayerConnected(i)) {
+             v0++;
+@@ -1738,6 +1745,16 @@
+ 
+ u16 CommSys_CurNetId(void)
+ {
++    /* platrevamp: a native link battle is this build's own link, with the server
++     * as the wire. The DS stack is not up, so the two ids the fight runs under
++     * are ours to name (mmo/mods/platrevamp/src/platrevamp_link.c). */
++    extern int platrevamp_link_battle_net_id(void);
++    int platrevampNetId = platrevamp_link_battle_net_id();
++
++    if (platrevampNetId >= 0) {
++        return (u16)platrevampNetId;
++    }
++
+     if (sCommunicationSystem) {
+         if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
+             int netId = NintendoWFC_GetNetID();

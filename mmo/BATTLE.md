@@ -134,7 +134,7 @@ list. A mapping that starts handling one moves it; a new binding that
 nobody classified fails the check.
 
 mapped-s2c: 16 33 35 36 37 79
-consumed-s2c: 30 31 32 34
+consumed-s2c: 30 31 32 34 C6 C7
 unmapped-s2c: 38 39 3A 3B 3E 3F 40 41 42 43 44 46 47 48 49 4A 4B 4C 4D 4E 53 54 6B 93 9A 9C 9D C4 C5 CA
 
 * **mapped** — 0x33 is the move (PRINT_ATTACK + animation), 0x35 the
@@ -145,7 +145,11 @@ unmapped-s2c: 38 39 3A 3B 3E 3F 40 41 42 43 44 46 47 48 49 4A 4B 4C 4D 4E 53 54 
 * **consumed** — read and applied as state, no command. 0x30 is the
   door in. 0x31 is the end burst (prize, phase). 0x32 is the action
   prompt (`field.prompt`). 0x34 is the slot event (fled, in the only
-  body we have)
+  body we have). 0xC6 and 0xC7 are the duel's link battle, which is
+  the engine's own and not this contract's: 0xC6 seats it
+  (`PLATREVAMP_EV_LINK_BATTLE`) and 0xC7 carries the frames the two
+  clients exchange. Neither becomes a BattleCommand, because the
+  engine is running the fight rather than being told about one
 * **unmapped** — bound, not read onto a command. Several are
   retail-scene packets (0xC4 tile-map, 0xCA start-scene, 0x41 sprite)
   that have no Gen-4 opcode. Do not invent one

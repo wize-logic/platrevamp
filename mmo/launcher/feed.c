@@ -23,6 +23,7 @@
  */
 
 #include "feed.h"
+#include "platform.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -566,17 +567,11 @@ int mmo_feed_installed_revision(const char *root)
     return (int)v;
 }
 
+/* One spelling of the host's name, shared with the login stream: platform.h
+ * decides it and this is the feed's word for the same thing. */
 const char *mmo_feed_os(void)
 {
-#if defined(__linux__)
-    return "linux";
-#elif defined(_WIN32)
-    return "windows";
-#elif defined(__APPLE__)
-    return "macos";
-#else
-    return "";
-#endif
+    return mmo_plat_os_name();
 }
 
 const char *mmo_feed_arch(void)

@@ -52,9 +52,14 @@ CLIENT="mmo/build/platrevamp-client"
 # libsdl2-dev is not needed to build or test the client itself — the suite skips
 # the window and the launcher when it is absent — but a runner that has it is
 # the only place those two get checked at all, so a CI machine installs it.
+#
+# gcc-mingw-w64-i686 is the other toolchain. The `windows` stage cross-builds
+# the same sources to PE and gates on the link, which is the whole of what a
+# Linux runner can say about a Windows binary: nothing here can run one.
 PACKAGES=(
     build-essential gcc-multilib libc6-dev-i386
     make python3 git libsdl2-dev
+    gcc-mingw-w64-i686
 )
 
 # Program -> package, for the one CI failure worth catching offline: a stage
@@ -67,6 +72,7 @@ TOOLS=(
     "ld build-essential"
     "ar build-essential"
     "nm build-essential"
+    "i686-w64-mingw32-gcc gcc-mingw-w64-i686"
 )
 
 say()  { printf 'ci: %s\n' "$*"; }
@@ -83,6 +89,7 @@ Usage: mmo/ci.sh [--dry-run] [--jobs N] <stage> [stage...]
   build      the -m32 client build; gates on `link: ok` and the compiled count
   test       the client test suite
   abicheck   the -m32 ABI still matches the engine (reported; SKIPs if absent)
+  windows    the same sources cross-built to PE; gates on the link only
   server     stand up server.login if needed, then prove a real login (gated)
   all        build, test
 
@@ -203,6 +210,44 @@ stage_server() {
     summary "server: live login AUTHED on :$LOGIN_PORT"
 }
 
+# The Windows cross build, and the honest limit of it: a Linux runner can link
+# a PE binary and can never run one, so the link IS the gate and everything
+# past it is a person on a Windows machine (mmo/WINDOWS.md).
+#
+# The archive and platrevamp-client.exe need nothing but the toolchain, so this
+# stage needs no network. The window and the front door need SDL2, raylib and
+# freetype on a mingw prefix, which tools/win_deps.sh fetches and builds;
+# PLATREVAMP_CI_WIN_LIBS=1 asks for that, and without it those two are skipped
+# rather than quietly not checked.
+stage_windows() {
+    local out compiled
+    plan "make -f mmo/Makefile.win status -j$JOBS"
+    if [[ "$DRYRUN" -eq 1 ]]; then
+        plan "make -f mmo/Makefile.win programs -j$JOBS   # only with PLATREVAMP_CI_WIN_LIBS=1"
+        say "nothing in this stage runs the result: no Linux runner executes a PE binary"
+        return 0
+    fi
+    out="$(make -f mmo/Makefile.win status -j"$JOBS" 2>&1)"
+    printf '%s\n' "$out"
+
+    compiled="$(sed -n 's/^C files compiled: *\([0-9]*\).*/\1/p' <<< "$out" | head -1)"
+    summary "windows: $compiled C files cross-compiled"
+
+    grep -q '^link: ok' <<< "$out" || die "no PE binary -- see mmo/build/win/link.log"
+    [[ -n "$compiled" ]] || die "make status printed no compiled count"
+    [[ "$compiled" -ge "$MIN_COMPILED" ]] \
+        || die "$compiled file(s) cross-compiled (expected at least $MIN_COMPILED)"
+    good "PE link ok, $compiled cross-compiled"
+
+    if [[ -n "${PLATREVAMP_CI_WIN_LIBS:-}" ]]; then
+        run make -f mmo/Makefile.win programs -j"$JOBS" \
+            || die "the window or the front door would not cross-build"
+        summary "windows: the window and the front door link too"
+    else
+        say "PLATREVAMP_CI_WIN_LIBS unset -- the window and the front door are not built here"
+    fi
+}
+
 stage_all() { stage_build && stage_test; }
 
 while [[ $# -gt 0 ]]; do
@@ -219,7 +264,7 @@ done
 
 for stage in "$@"; do
     case "$stage" in
-        packages|tools|build|test|abicheck|server|all) ;;
+        packages|tools|build|test|abicheck|windows|server|all) ;;
         *) die "unknown stage '$stage'; mmo/ci.sh --help lists them";;
     esac
 done

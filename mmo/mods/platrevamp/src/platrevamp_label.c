@@ -112,6 +112,8 @@ extern void platrevamp_glyph_colors(void);
 extern int platrevamp_font_draw_latin1(uint32_t *surf, int x, int y, const char *s,
                                     uint32_t fg);
 extern int platrevamp_font_width_latin1(const char *s);
+/* platrevamp_hud.c: whether a window is attached and reading the hud page. */
+extern int platrevamp_hud_windowed(void);
 
 static struct {
     int used;
@@ -129,6 +131,42 @@ static int sReport;
 /* The port's own frame number, so a report line and a polygon dump name the
  * same instant. */
 static uint64_t sFrame;
+
+/* THIS FRAME'S PLATES, for the window to draw.
+ *
+ * The port re-composes the 256-column panel from the 2D engine's own state at
+ * --hd3d 2 and above, which throws away anything painted onto the host surface
+ * over the world (pc_view.c view_compose_hd). So where a window is attached the
+ * plate is handed to it as a position and a name -- see hud_channel.h -- and
+ * the guest surface is left alone; a run with no window (a frame dump, the
+ * label test) still gets the paint. Recorded in the same call that would have
+ * painted, so the two can never disagree about where a name goes. */
+#define PLATE_MAX 16
+
+static struct {
+    int  x, y;
+    char name[LABEL_MAX + 1];
+} sPlates[PLATE_MAX];
+static int sPlateN;
+
+/* Cleared at the top of each frame by platrevamp_label_frame(). */
+int platrevamp_label_plate_count(void)
+{
+    return sPlateN;
+}
+
+int platrevamp_label_plate_at(int i, int *x, int *y, const char **name)
+{
+    if (i < 0 || i >= sPlateN)
+        return 0;
+    if (x != NULL)
+        *x = sPlates[i].x;
+    if (y != NULL)
+        *y = sPlates[i].y;
+    if (name != NULL)
+        *name = sPlates[i].name;
+    return 1;
+}
 
 /* Counters a check can read instead of a screenshot. */
 static unsigned long sDrawn;    /* labels painted */
@@ -339,6 +377,20 @@ void platrevamp_label_draw_for(int slot, const MapObject *obj)
         return;
     }
 
+    if (sPlateN < PLATE_MAX) {
+        sPlates[sPlateN].x = sx;
+        sPlates[sPlateN].y = sy;
+        snprintf(sPlates[sPlateN].name, sizeof sPlates[sPlateN].name, "%s",
+                 sLabels[slot].latin1);
+        sPlateN++;
+    }
+
+    /* A window of our own is drawing these, in its own pixels. */
+    if (platrevamp_hud_windowed()) {
+        sDrawn++;
+        return;
+    }
+
     FillRect(surf, x - 2, y - 1, w + 4, 14, 0x00101018u);
     platrevamp_font_draw_latin1(surf, x, y, sLabels[slot].latin1, 0x00F8F8F8u);
 
@@ -349,6 +401,24 @@ void platrevamp_label_draw_for(int slot, const MapObject *obj)
  * renderer rather than counted here so a report line and the polygon dump for
  * the same frame can be lined up. */
 void platrevamp_label_frame(uint64_t frame)
+{
+    if (sEnabled < 0) {
+        ReadEnv();
+    }
+
+    sFrame = frame;
+    sPlateN = 0;
+}
+
+/* The same frame number, and last frame's plates kept.
+ *
+ * A field task -- a line of dialog, the player menu -- freezes the map objects
+ * and makes them unfindable, so the labels cannot be re-projected while one is
+ * up; and nothing they describe moves either, camera included. Holding what was
+ * projected the frame before the task started is therefore exact rather than
+ * stale, and it is what keeps a name over the head of the player whose menu is
+ * open. Only the map going away clears them. */
+void platrevamp_label_hold(uint64_t frame)
 {
     if (sEnabled < 0) {
         ReadEnv();

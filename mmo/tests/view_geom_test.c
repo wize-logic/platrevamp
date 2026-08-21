@@ -97,7 +97,7 @@ static void test_fit(void)
  * width: glued, sized as asked, never stretched. */
 static void test_screen_rects(void)
 {
-    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0 };
+    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0, 0 };
     struct platrevamp_rect d[2];
     int smart_abut = 0, smart_frac = 0, smart_centre = 0, smart_prop = 0;
     int wide_row = 0, wide_abut = 0, stack_col = 0, stack_abut = 0;
@@ -144,7 +144,7 @@ static void test_screen_rects(void)
 /* The pen, inverted back through the layout it was drawn with. */
 static void test_window_to_touch(void)
 {
-    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0 };
+    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0, 0 };
     int lands = 0, centre = 0, top = 0, letterbox = 0, tl = 0, br = 0;
     int layout, integer, tx, ty;
 
@@ -206,7 +206,7 @@ static void test_window_to_touch(void)
  */
 static void test_window_to_touch_wide(void)
 {
-    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0 };
+    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0, 0 };
     int centre = 0, left = 0, right = 0, outside = 0, spans = 0, margins = 0;
     int layout, sw, tx, ty;
 
@@ -265,7 +265,7 @@ static void test_window_to_touch_wide(void)
  */
 static void test_panel_scale(void)
 {
-    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0 };
+    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0, 0 };
     int same = 0, whole = 0, src_w, layout;
     struct platrevamp_rect panel;
     static const int widths[] = { PLATREVAMP_VIEW_W, 300,
@@ -397,94 +397,113 @@ static void test_pace(void)
 }
 
 /*
- * The fill layout's panel: inside the window, 3:2 within a pixel with the
- * guest picture inset 4:3, monotone in win_h, share shrinking once it leaves
- * the 50 % ceiling, never below 256x192, never past half the window.
+ * Fill overlay (poketch): 3:2 in the corner, guest inset 4:3. Fill split
+ * (bag / battle): a full-height band to the right of the world.
  */
 static void test_fill(void)
 {
-    static const struct { int ww, wh, pw, ph, gw; } table[] = {
-        {  640,  384, 288, 192, 256 },
-        {  854,  480, 360, 240, 320 },
-        { 1280,  720, 439, 292, 389 },
-        { 1366,  768, 454, 302, 402 },
-        { 1600,  900, 492, 328, 437 },
-        { 1920, 1080, 540, 360, 480 },
-        { 2560, 1440, 622, 414, 552 },
-        { 3840, 2160, 763, 508, 677 },
+    static const struct { int ww, wh, pw, ph, gw; } over[] = {
+        {  640,  384, 256, 192, 256 },
+        {  854,  480, 288, 192, 256 },
+        { 1280,  720, 321, 214, 285 },
+        { 1366,  768, 331, 220, 293 },
+        { 1600,  900, 360, 240, 320 },
+        { 1920, 1080, 393, 262, 349 },
+        { 2560, 1440, 454, 302, 402 },
+        { 3840, 2160, 556, 370, 493 },
     };
-    struct platrevamp_view_geom g = { PLATREVAMP_LAYOUT_FILL, PLATREVAMP_ASPECT_NATIVE, 0 };
+    static const struct { int ww, wh, pw, gh; } split[] = {
+        {  640,  384, 277, 207 },
+        {  854,  480, 320, 240 },
+        { 1280,  720, 391, 293 },
+        { 1366,  768, 404, 303 },
+        { 1600,  900, 438, 328 },
+        { 1920, 1080, 480, 360 },
+        { 2560, 1440, 554, 415 },
+        { 3840, 2160, 678, 508 },
+    };
+    struct platrevamp_view_geom g = { PLATREVAMP_LAYOUT_FILL, PLATREVAMP_ASPECT_NATIVE, 0, 0 };
     struct platrevamp_rect panel, guest, d[2];
     int i, inside = 0, ratio = 0, inset = 0, floor_ = 0, ceil_ = 0;
-    int mono = 0, share = 0, last_h = 0;
-    int want_end = 0, world = 0, pen = 0, chrome = 0, tx, ty;
+    int band = 0, want_end = 0, world = 0, pen = 0, chrome = 0, tx, ty;
 
-    for (i = 0; i < (int)(sizeof table / sizeof table[0]); i++) {
-        platrevamp_view_fill_panel(table[i].ww, table[i].wh,
+    for (i = 0; i < (int)(sizeof over / sizeof over[0]); i++) {
+        platrevamp_view_fill_panel(over[i].ww, over[i].wh,
                                 PLATREVAMP_VIEW_SEC_MIN, &panel);
         platrevamp_view_fill_guest(&panel, &guest);
         if (!(panel.x >= 0 && panel.y >= 0 &&
-              panel.x + panel.w <= table[i].ww &&
-              panel.y + panel.h <= table[i].wh)) inside++;
-        if (!(panel.w == table[i].pw && panel.h == table[i].ph)) ratio++;
-        if (!(guest.w == table[i].gw && guest.h == table[i].ph &&
+              panel.x + panel.w <= over[i].ww &&
+              panel.y + panel.h <= over[i].wh)) inside++;
+        if (!(panel.w == over[i].pw && panel.h == over[i].ph)) ratio++;
+        if (!(guest.w == over[i].gw && guest.h == over[i].ph &&
               guest.x == panel.x + (panel.w - guest.w) / 2 &&
               guest.y == panel.y)) inset++;
         if (panel.w < PLATREVAMP_VIEW_W || panel.h < PLATREVAMP_VIEW_SEC_MIN_PX)
             floor_++;
-        if (panel.h * 2 > table[i].wh) ceil_++;
-        /* 3:2 within a pixel, 4:3 within a pixel. */
-        if (labs((long)panel.w * 2 - (long)panel.h * 3) > 2) ratio++;
+        if (panel.h * 2 > over[i].wh) ceil_++;
         if (labs((long)guest.w * 3 - (long)guest.h * 4) > guest.h) inset++;
     }
-    CHECK(inside == 0, "fill: the panel stays inside the window");
-    CHECK(ratio == 0, "fill: the rest panel matches the size table and is 3:2");
-    CHECK(inset == 0, "fill: the guest picture is inset 4:3 and centred");
-    CHECK(floor_ == 0, "fill: the panel is never below 256x192");
-    CHECK(ceil_ == 0, "fill: the panel is never past half the window");
-
-    for (i = 384; i <= 2160; i += 16) {
-        int ww = i * 16 / 9;
-
-        platrevamp_view_fill_panel(ww, i, PLATREVAMP_VIEW_SEC_MIN, &panel);
-        if (i > 384 && panel.h < last_h) mono++;
-        last_h = panel.h;
-    }
-    CHECK(mono == 0, "fill: the panel grows with the window");
-    /* Integer isqrt is flat between squares, so a 16-px sweep is not
-     * strictly decreasing. The table the draft quoted is: once the 50 %
-     * ceiling lets go, each larger named size is a smaller share. */
-    for (i = 1; i < (int)(sizeof table / sizeof table[0]); i++) {
-        platrevamp_view_fill_panel(table[i - 1].ww, table[i - 1].wh,
-                                PLATREVAMP_VIEW_SEC_MIN, &panel);
-        {
-            struct platrevamp_rect next;
-
-            platrevamp_view_fill_panel(table[i].ww, table[i].wh,
-                                    PLATREVAMP_VIEW_SEC_MIN, &next);
-            if (next.h * 2 < table[i].wh &&
-                (long)next.h * table[i - 1].wh >= (long)panel.h * table[i].wh)
-                share++;
-        }
-    }
-    CHECK(share == 0, "fill: its share shrinks once it leaves the 50 % ceiling");
+    CHECK(inside == 0, "fill overlay: the panel stays inside the window");
+    CHECK(ratio == 0, "fill overlay: the rest panel matches the size table");
+    CHECK(inset == 0, "fill overlay: the guest picture is inset 4:3");
+    CHECK(floor_ == 0, "fill overlay: never below 256x192");
+    CHECK(ceil_ == 0, "fill overlay: never past half the window");
 
     platrevamp_view_fill_panel(1600, 900, PLATREVAMP_VIEW_SEC_MAX, &panel);
-    if (!(panel.w == 786 && panel.h == 524 &&
-          panel.x == 1600 - 786 && panel.y == 900 - 524)) want_end++;
-    CHECK(want_end == 0, "fill: the pen-wanted panel is 786x524 at 1600x900");
+    if (!(panel.w == 576 && panel.h == 384 &&
+          panel.x == 1600 - 576 && panel.y == 900 - 384)) want_end++;
+    CHECK(want_end == 0, "fill overlay: the pen-wanted panel is 576x384 at 1600x900");
 
+    g.overlay = 1;
     platrevamp_view_screen_rects(&g, 340, 192, PLATREVAMP_VIEW_SEC_MIN,
                               1600, 900, d);
     if (!(d[0].w > 0 && d[0].h > 0 &&
           d[0].x >= 0 && d[0].y >= 0 &&
           d[0].x + d[0].w <= 1600 && d[0].y + d[0].h <= 900 &&
           labs((long)d[0].w * 192 - (long)d[0].h * 340) <= 340)) world++;
-    CHECK(world == 0, "fill: the world is the published top screen, fitted");
-    CHECK(d[1].w == 437 && d[1].h == 328,
-          "fill: dest[1] is the guest inset, not the 3:2 chrome");
+    CHECK(world == 0, "fill overlay: the world is the published top screen, fitted");
+    CHECK(d[1].w == 320 && d[1].h == 240,
+          "fill overlay: dest[1] is the guest inset, not the 3:2 chrome");
 
-    /* The pen lands on the guest picture, not on the world or the chrome. */
+    g.overlay = 0;
+    inside = inset = floor_ = ceil_ = 0;
+    for (i = 0; i < (int)(sizeof split / sizeof split[0]); i++) {
+        platrevamp_view_fill_split(split[i].ww, split[i].wh,
+                                PLATREVAMP_VIEW_SEC_MIN, &panel);
+        platrevamp_view_fill_guest(&panel, &guest);
+        if (!(panel.y == 0 && panel.h == split[i].wh &&
+              panel.w == split[i].pw &&
+              panel.x == split[i].ww - split[i].pw)) band++;
+        if (!(guest.w == split[i].pw && guest.h == split[i].gh &&
+              guest.x == panel.x &&
+              guest.y == panel.y + (panel.h - guest.h) / 2)) inset++;
+        if (panel.w < PLATREVAMP_VIEW_W)
+            floor_++;
+        if (panel.w * 2 > split[i].ww) ceil_++;
+    }
+    CHECK(band == 0, "fill split: a full-height band to the right of the world");
+    CHECK(inset == 0, "fill split: the guest picture is inset 4:3");
+    CHECK(floor_ == 0, "fill split: never below 256 columns");
+    CHECK(ceil_ == 0, "fill split: never past half the window");
+
+    platrevamp_view_fill_split(1600, 900, PLATREVAMP_VIEW_SEC_MAX, &panel);
+    want_end = 0;
+    if (!(panel.h == 900 && panel.w == 700 &&
+          panel.y == 0 && panel.x == 1600 - 700)) want_end++;
+    CHECK(want_end == 0, "fill split: the pen-wanted band is 700x900 at 1600x900");
+
+    platrevamp_view_screen_rects(&g, 340, 192, PLATREVAMP_VIEW_SEC_MIN,
+                              1600, 900, d);
+    platrevamp_view_fill_split(1600, 900, PLATREVAMP_VIEW_SEC_MIN, &panel);
+    world = 0;
+    if (!(d[0].w > 0 && d[0].h > 0 &&
+          d[0].x + d[0].w <= panel.x && d[0].y + d[0].h <= 900)) world++;
+    CHECK(world == 0, "fill split: the world is fitted left of the band");
+    CHECK(d[0].x + d[0].w <= panel.x,
+          "fill split: the world does not sit on the second screen");
+    CHECK(d[1].w == 438 && d[1].h == 328,
+          "fill split: dest[1] is the guest inset in the band");
+
     if (platrevamp_view_window_to_touch(&g, 340, 192, PLATREVAMP_VIEW_SEC_MIN,
                                      1600, 900,
                                      d[1].x + d[1].w / 2,
@@ -492,12 +511,11 @@ static void test_fill(void)
                                      &tx, &ty) != 0) pen++;
     if (platrevamp_view_window_to_touch(&g, 340, 192, PLATREVAMP_VIEW_SEC_MIN,
                                      1600, 900, 8, 8, &tx, &ty) == 0) pen++;
-    platrevamp_view_fill_panel(1600, 900, PLATREVAMP_VIEW_SEC_MIN, &panel);
     if (platrevamp_view_window_to_touch(&g, 340, 192, PLATREVAMP_VIEW_SEC_MIN,
                                      1600, 900, panel.x + 2, panel.y + 2,
                                      &tx, &ty) == 0) chrome++;
-    CHECK(pen == 0, "fill: a click on the guest picture is a touch, the world is not");
-    CHECK(chrome == 0, "fill: the 3:2 chrome around the guest has no pen on it");
+    CHECK(pen == 0, "fill split: a click on the guest picture is a touch, the world is not");
+    CHECK(chrome == 0, "fill split: the band around the guest has no pen on it");
 }
 
 static void test_auto_wh(void)

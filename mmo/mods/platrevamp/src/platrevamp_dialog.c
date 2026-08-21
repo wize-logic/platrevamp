@@ -15,6 +15,7 @@
 
 #include "bg_window.h"
 #include "constants/field/window.h"
+#include "constants/field_base_tiles.h"
 #include "constants/heap.h"
 #include "constants/menu.h"
 #include "constants/narc.h"
@@ -39,6 +40,9 @@
 #include "../../../include/client.h"
 
 #define DIALOG_STRING_CHARS 256
+/* A local prompt's line: a name off this server is up to 32 code points and
+ * the sentence around it is short. */
+#define DIALOG_LOCAL_CHARS  128
 #define MENU_FRAME_TILE     (1024 - (18 + 12) - 9)
 #define MENU_FRAME_PAL      11
 
@@ -54,6 +58,12 @@ typedef struct {
     u8 choice_count;
     s16 choice_bank;
     s16 choices[MMO_DIALOG_MENU_MAX];
+    /* Set for a box this client raised itself rather than one the server
+     * sent: the answer goes to this instead of onto the wire, and the line
+     * is free text rather than a ROM entry. A duel offer is the only one so
+     * far -- the challenged player has to say yes, and the name in the
+     * question is another player's, which no text bank holds. */
+    void (*answer)(int yes);
 } DialogBox;
 
 static platrevamp_client *s_client;
@@ -116,7 +126,7 @@ static const WindowTemplate sYesNoWindow = {
     .width = 6,
     .height = 4,
     .palette = FIELD_MESSAGE_PALETTE_INDEX,
-    .baseTile = 0x21F,
+    .baseTile = BASE_TILE_YES_NO_MENU,
 };
 
 void platrevamp_dialog_attach(platrevamp_client *c)
@@ -228,7 +238,13 @@ static int start_menu(FieldSystem *fs, DialogBox *box)
     wt.width = 12;
     wt.height = (u8)(2 * n);
     wt.palette = FIELD_MESSAGE_PALETTE_INDEX;
-    wt.baseTile = 0x21F;
+    /* Downward from the message window's own base, which is what the engine's
+     * start menu does (start_menu.c:527). The 0x21F this used to carry is
+     * BASE_TILE_YES_NO_MENU -- a 24-tile slot -- and a list this size ran
+     * straight through the field message window's 108 tiles underneath it,
+     * which wiped three of its rows and garbled a fourth while the name box
+     * was up. */
+    wt.baseTile = (u16)(BASE_TILE_MESSAGE_WINDOW - wt.width * wt.height);
 
     win = Window_New(HEAP_ID_FIELD2, 1);
     if (win == NULL) {
@@ -283,6 +299,8 @@ static BOOL dialog_task(FieldTask *task)
         break;
     case 1:
         if (box->cancel) {
+            if (box->answer != NULL)
+                box->answer(0);
             Window_EraseMessageBox(&box->window, 0);
             task->state = 4;
             break;
@@ -290,7 +308,9 @@ static BOOL dialog_task(FieldTask *task)
         if (FieldMessage_FinishedPrinting(box->printer) == TRUE) {
             if (box->kind == 0) {
                 if (gSystem.pressedKeys & (PAD_BUTTON_A | PAD_BUTTON_B)) {
-                    if (s_client != NULL)
+                    if (box->answer != NULL)
+                        box->answer(0);
+                    else if (s_client != NULL)
                         platrevamp_client_reply_dialog(s_client, 0);
                     Window_EraseMessageBox(&box->window, 0);
                     task->state = 4;
@@ -302,6 +322,8 @@ static BOOL dialog_task(FieldTask *task)
         break;
     case 2:
         if (box->cancel) {
+            if (box->answer != NULL)
+                box->answer(0);
             if (box->added)
                 Window_EraseMessageBox(&box->window, 0);
             task->state = 4;
@@ -310,7 +332,9 @@ static BOOL dialog_task(FieldTask *task)
         if (box->kind == 1) {
             if (!start_yesno(fs, box)) {
                 printf("platrevamp: yes/no menu would not allocate\n");
-                if (s_client != NULL)
+                if (box->answer != NULL)
+                    box->answer(0);
+                else if (s_client != NULL)
                     platrevamp_client_reply_dialog(s_client, 0);
                 if (box->added)
                     Window_EraseMessageBox(&box->window, 0);
@@ -337,6 +361,8 @@ static BOOL dialog_task(FieldTask *task)
         break;
     case 3:
         if (box->cancel) {
+            if (box->answer != NULL)
+                box->answer(0);
             if (box->added)
                 Window_EraseMessageBox(&box->window, 0);
             task->state = 4;
@@ -350,7 +376,9 @@ static BOOL dialog_task(FieldTask *task)
         else
             response = reply_from_menu(result, box->choice_count,
                                        box->kind == 3);
-        if (s_client != NULL)
+        if (box->answer != NULL)
+            box->answer(response != 0);
+        else if (s_client != NULL)
             platrevamp_client_reply_dialog(s_client, response);
         if (box->added)
             Window_EraseMessageBox(&box->window, 0);
@@ -417,6 +445,50 @@ static int dialog_start(FieldSystem *fs, const platrevamp_dialog *src)
         Heap_Free(box);
         return 0;
     }
+
+    s_live = box;
+    FieldSystem_CreateTask(fs, dialog_task, box);
+    return 1;
+}
+
+/* A yes/no this client raised itself, over a line of free text.
+ *
+ * Everything below the question is the server box's own path -- the same
+ * window, the same Menu_MakeYesNoChoice, the same field task -- so a local
+ * prompt looks like every other box the player has answered. What differs is
+ * where the answer goes: to `cb` rather than onto the wire, because nothing on
+ * this wire is waiting for a dialog reply.
+ *
+ * Refused (returning 0, and `cb` is NOT called) while another box is up or the
+ * field is not settled: a second FieldTask over the first would draw two
+ * windows into one layer. The caller keeps the offer and asks again. */
+int platrevamp_dialog_ask_local(FieldSystem *fs, const char *utf8,
+                             void (*cb)(int yes))
+{
+    DialogBox *box;
+    mmo_charcode buf[DIALOG_LOCAL_CHARS + 1];
+
+    if (fs == NULL || utf8 == NULL || cb == NULL)
+        return 0;
+    if (s_live != NULL)
+        return 0;
+    if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
+        || FieldSystem_HasChildProcess(fs))
+        return 0;
+
+    box = Heap_Alloc(HEAP_ID_FIELD2, sizeof(DialogBox));
+    if (box == NULL)
+        return 0;
+    memset(box, 0, sizeof(*box));
+    box->kind = 1;
+    box->answer = cb;
+    box->str = String_Init(DIALOG_LOCAL_CHARS + 1, HEAP_ID_FIELD2);
+    if (box->str == NULL) {
+        Heap_Free(box);
+        return 0;
+    }
+    mmo_utf8_to_charcode(utf8, buf, DIALOG_LOCAL_CHARS + 1);
+    String_CopyChars(box->str, (const charcode_t *)buf);
 
     s_live = box;
     FieldSystem_CreateTask(fs, dialog_task, box);

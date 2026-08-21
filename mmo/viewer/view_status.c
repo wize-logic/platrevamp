@@ -7,18 +7,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
-
 void view_status_init(struct view_status *st)
 {
     memset(st, 0, sizeof *st);
-    st->fd = -1;
+    st->page_mem.fd = -1;
 }
 
 void view_status_attach(struct view_status *st, const char *channel)
@@ -29,31 +21,9 @@ void view_status_attach(struct view_status *st, const char *channel)
     if (st == NULL || st->page != NULL || channel == NULL) return;
     snprintf(name, sizeof name, "%s%s", channel, PLATREVAMP_STATUS_SUFFIX);
 
-#if defined(_WIN32)
-    {
-        HANDLE h;
-        char local[224];
-
-        snprintf(local, sizeof local, "Local\\%s", name);
-        h = OpenFileMappingA(FILE_MAP_READ, FALSE, local);
-        if (h == NULL) return;
-        p = (const struct platrevamp_status_shm *)
-            MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof *p);
-        if (p == NULL) { CloseHandle(h); return; }
-        st->fd = -1;
-    }
-#else
-    {
-        int fd = shm_open(name, O_RDONLY, 0600);
-        void *m;
-
-        if (fd < 0) return;
-        m = mmap(NULL, sizeof *p, PROT_READ, MAP_SHARED, fd, 0);
-        if (m == MAP_FAILED) { close(fd); return; }
-        p = (const struct platrevamp_status_shm *)m;
-        st->fd = fd;
-    }
-#endif
+    if (mmo_shm_attach(&st->page_mem, name, sizeof *p, 0) != 0)
+        return;
+    p = (const struct platrevamp_status_shm *)st->page_mem.addr;
 
     /*
      * The game zeroes the page and writes the magic last, so a page caught
@@ -81,12 +51,8 @@ void view_status_attach(struct view_status *st, const char *channel)
 void view_status_close(struct view_status *st)
 {
     if (st == NULL) return;
-#if !defined(_WIN32)
-    if (st->page != NULL) munmap((void *)st->page, sizeof *st->page);
-    if (st->fd >= 0) close(st->fd);
-#endif
+    mmo_shm_close(&st->page_mem);
     st->page = NULL;
-    st->fd = -1;
 }
 
 int view_status_poll(struct view_status *st)
