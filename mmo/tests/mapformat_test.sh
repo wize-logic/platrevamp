@@ -4,7 +4,7 @@
 # MAPFORMATS.md is a page of numbers and nothing else in the tree produces them,
 # so nothing else notices when they go stale. Half of them came out of two
 # retail ROMs, which no checkout has and this cannot re-derive. The other half
-# came out of decomp/pokeplatinum and decomp/pokeheartgold, which are pinned
+# came out of the pokeplatinum and pokeheartgold trees, which are pinned
 # submodules -- and those are exactly the numbers a submodule bump moves: a
 # script command named, a struct field added, a header decompiled.
 #
@@ -40,8 +40,12 @@ SRC5="${PLATREVAMP_GEN5_ROM:-$ENGINE/../pokeblack/baserom.nds}"
 PORTER="$ROOT/tools/modport.sh"
 
 DOC="$ROOT/MAPFORMATS.md"
-PL="$REPO/decomp/pokeplatinum"
-HG="$REPO/decomp/pokeheartgold"
+# The maintained checkouts when they are on this machine, the submodules when
+# they are not; tools/decomp_dir.sh is the rule and the header line below says
+# which tree each count came out of, because a count with no path is how one
+# checkout's measurement became a claim about another.
+PL=$("$ROOT/tools/decomp_dir.sh" pokeplatinum 2>/dev/null || echo "")
+HG=$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null || echo "")
 
 PL_SCRCMD="$PL/include/data/scripts/scrcmd.h"
 HG_SCRCMD="$HG/src/data/fieldmap/script_cmd_table.h"
@@ -55,9 +59,33 @@ PL_LAND="$PL/src/overlay005/land_data.c"
 
 fail=0
 echo "the map-format page, the trees it counted and the cartridge agree:"
+echo "  (platinum $PL)"
+echo "  (heartgold $HG)"
 
 ok()  { echo "  ok   $1"; }
 bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
+
+# The terrain verdict on that page was wrong once because it was measured
+# against the frozen submodules while the repo read the maintained trees. The
+# guard against that happening again is that the enums the new verdict rests on
+# have to still be there, in the tree this run actually read.
+check_enum() {
+    if [ -f "$2" ] && grep -q "$3" "$2"; then
+        ok "$1"
+    else
+        bad "$1 (looked in $2)"
+    fi
+}
+check_enum "platinum still names its tile behaviours" \
+    "$PL/include/constants/field/map_tile_behaviors.h" "enum TileBehavior"
+check_enum "heartgold still names its tile behaviours" \
+    "$HG/include/constants/metatile_behavior.h" "enum TILE_BEHAVIOR"
+if grep -q "26 guesses about what a tile does" "$DOC" \
+        && ! grep -q "That was true of the pinned submodules" "$DOC"; then
+    bad "the page's terrain verdict still says a remap table has no oracle"
+else
+    ok "the page's terrain verdict names the trees it was measured against"
+fi
 
 # The page is prose and wraps where it likes, so match it as one line with runs
 # of whitespace squeezed: a sentence that reflows is not a drift.

@@ -2,7 +2,7 @@
 # data_surface.sh — the guard on the two checkouts of one decomp.
 #
 # The client renders Sinnoh out of $ENGINE_DIR; the server computes Sinnoh out of
-# decomp/pokeplatinum. Those are two checkouts of the same upstream, pinned
+# the pokeplatinum tree codegen reads. Those can be two checkouts of one upstream, pinned
 # separately, feeding two halves of one game, and until this existed nothing
 # compared them. A map matrix, a move's data, a text bank or a `generated/` enum
 # dump that moved in one and not the other would have produced a client drawing
@@ -52,7 +52,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$decomp" ] || decomp=$repo/decomp/pokeplatinum
+[ -n "$decomp" ] || decomp=$("$root/tools/decomp_dir.sh" pokeplatinum 2>/dev/null || true)
+[ -n "$decomp" ] || decomp=$repo/decomp/pokediamond/other_games/pokeplatinum
 [ -n "$sources" ] || sources=$root/DATA_SOURCES
 [ -n "$gradle" ] || gradle=$repo/codegen/build.gradle.kts
 
@@ -73,8 +74,19 @@ if [ ! -d "$engine/res" ]; then
     exit 0
 fi
 if [ ! -d "$decomp/res" ]; then
-    echo "datacheck: SKIP (decomp submodule not initialized at $decomp)"
+    echo "datacheck: SKIP (no tree for codegen at $decomp)"
     exit 0
+fi
+
+# One tree can serve both halves, and since the DS decomps moved to maintained
+# checkouts outside the repo it usually does: $ENGINE_DIR IS the pokeplatinum
+# checkout codegen reads. Nothing can drift between a tree and itself, so say
+# that rather than printing a comparison that cannot fail -- a green line that
+# could never have been red is the wallpaper this tool was built to end. The
+# generator-set half below still runs, because that one guards a different thing.
+same=0
+if [ "$(CDPATH= cd -- "$engine" && pwd -P)" = "$(CDPATH= cd -- "$decomp" && pwd -P)" ]; then
+    same=1
 fi
 
 tmp=$(mktemp -d)
@@ -96,11 +108,18 @@ moved=0
 while read -r tree readers; do
     [ -n "$tree" ] || continue
     n=$((n + 1))
+    if [ "$same" = 1 ]; then
+        [ -d "$engine/$tree" ] || {
+            bad=1
+            echo "  $tree MISSING from $engine. Read by: ${readers:-nothing}."
+        }
+        continue
+    fi
     if [ ! -d "$engine/$tree" ] || [ ! -d "$decomp/$tree" ]; then
         bad=1
         printf '  %-12s MISSING -- ' "$tree"
         [ -d "$engine/$tree" ] || printf 'not in the engine checkout. '
-        [ -d "$decomp/$tree" ] || printf 'not in the decomp submodule. '
+        [ -d "$decomp/$tree" ] || printf 'not in the tree codegen reads. '
         echo "Read by: ${readers:-nothing}."
         continue
     fi
@@ -175,6 +194,11 @@ if [ "$bad" -eq 0 ]; then
     if [ -n "$dpin" ] && git -C "$engine" cat-file -e "$dpin" 2>/dev/null; then
         c=$(git -C "$engine" rev-list --count "$dpin"..HEAD 2>/dev/null || true)
         [ -n "$c" ] && span=", engine $c commit(s) ahead of the submodule and none of it here"
+    fi
+    if [ "$same" = 1 ]; then
+        echo "datacheck: ok ($n data trees, one checkout ($engine) serving both" \
+             "halves -- nothing to drift)"
+        exit 0
     fi
     echo "datacheck: ok ($n data trees identical in both checkouts$span)"
     exit 0

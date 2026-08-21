@@ -111,7 +111,7 @@ plays as Pound; official 468 has no name and is the same fallback. The
 price of authoring one, and why that is not happening, is
 [`ANIM.md`](ANIM.md).
 
-`decomp/pokeblack` is still an item list only. A Gen-5 data tree the
+`codegen/items` is still an item list only. A Gen-5 data tree the
 server reads too is how official post-DS moves would land, and it is still
 not here.
 

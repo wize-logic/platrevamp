@@ -15,7 +15,7 @@
 # measured, so the page cannot say 593 headers while the tree holds another
 # number.
 #
-# The survey reads the engine checkout and the decomp submodules and writes
+# The survey reads the engine checkout and the decomp trees and writes
 # nothing. Either half may be missing; the survey reports that and this SKIPs.
 #
 # Usage: world_test.sh <mmo-root> <engine-root>
@@ -26,7 +26,12 @@ ENGINE=${2:-}
 
 DOC="$ROOT/WORLD.md"
 SURVEY="$ROOT/tools/world_survey.py"
-DECOMP="$ROOT/../decomp"
+# The survey takes a directory holding the trees by name, so this asks the
+# resolver for one and keeps its parent. That way it follows a machine's
+# maintained checkouts and the vendored copies alike, rather than a fixed path
+# that only one of the two layouts has.
+DECOMP=$("$ROOT/tools/decomp_dir.sh" pokeemerald 2>/dev/null) || DECOMP=
+[ -n "$DECOMP" ] && DECOMP=$(dirname "$DECOMP")
 
 if [ ! -f "$DOC" ] || [ ! -f "$SURVEY" ]; then
     echo "world: SKIP (no $DOC or $SURVEY)"
@@ -41,7 +46,7 @@ if [ ! -d "$ENGINE/res/field" ]; then
     exit 0
 fi
 if [ ! -f "$DECOMP/pokeemerald/data/layouts/layouts.json" ]; then
-    echo "world: SKIP (decomp submodules not initialized)"
+    echo "world: SKIP (no decomp trees: git submodule update --init --recursive)"
     exit 0
 fi
 

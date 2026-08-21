@@ -32,7 +32,7 @@ been exercised.
 
 ## What the Sinnoh corpus asks for
 
-Counted over `decomp/pokeplatinum/res/field/scripts`: **868** distinct
+Counted over the pokeplatinum tree's `res/field/scripts`: **868** distinct
 mnemonics over **58126** lines in **1124** files.
 
 The distribution is why a port was ever finite, and it is worth keeping

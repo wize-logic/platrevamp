@@ -149,10 +149,49 @@ conversion at all. The two costs are underneath it.
 * **Bits 8–14** carry 32 distinct values on 13.7% of HeartGold's tiles and
   Platinum's reader masks them off. That loss is *silent*.
 
-Neither decomp names a single terrain-attribute value. There is no enum on
-either side, so a remap table has no oracle at either end: it would be 26
-guesses about what a tile does, and a wrong one is a wall you can walk through
-or a ledge that eats the player.
+**That was true of the pinned submodules and is no longer true of the trees this
+repo reads.** Re-measured 2026-08-21 against the maintained checkouts, which
+carry the enums on both sides:
+
+* `pokeplatinum/include/constants/field/map_tile_behaviors.h` — `enum
+  TileBehavior`, 256 values, 108 meaningfully named.
+* `pokeheartgold/include/constants/metatile_behavior.h` — `enum TILE_BEHAVIOR`,
+  238 values, 57 meaningfully named, with `metatile_behavior.c` binding each
+  predicate to a named constant.
+
+Counted again over all 692,224 HeartGold tiles, this time against both enums:
+
+| byte | tiles | share | cumulative | Platinum's name |
+|---|---|---|---|---|
+| 0x00 | 519,432 | 75.0% | 75.0% | `NONE` |
+| 0x06 | 68,477 | 9.9% | 84.9% | `UNUSED_x06` — HeartGold: `HEADBUTT` |
+| 0x15 | 43,097 | 6.2% | 91.2% | `WATER_SEA`, same name |
+| 0x08 | 28,229 | 4.1% | **95.2%** | `CAVE_FLOOR`, same name |
+| 0x02 | 9,263 | 1.3% | 96.6% | `TALL_GRASS`, same name |
+| 0x10 | 5,153 | 0.7% | 97.3% | `WATER_RIVER`, same name |
+
+**Every value HeartGold uses is inside both enums** — 100% of tiles; there is no
+behaviour neither tree has a slot for. Of the 85 distinct bytes in use, 48 are
+named in both, and only three are named by HeartGold alone: `HEADBUTT` (9.9%),
+`WHIRLPOOL` (0.03%) and `STOP_SLIDING` (10 tiles). Thirteen share a value with a
+different name; eleven of those are spelling (`SLIDE_WEST` against
+`SLIDE_WESTWARD`, `ROCK_CLIMB_NORTH_SOUTH` against `ROCK_CLIMB_N_S`) or
+HeartGold naming what Platinum left `UNKNOWN_x3C`, and two are real —
+**0x2C** is `MAGMA` there and `REFLECTIVE` here on 1,058 tiles, **0x2D** is
+`REFLECTIVE` there and `FORBIDS_EXPLORATION_KIT` here on 333.
+
+So the remap is **85 rows with names at both ends and about six decisions that
+matter**, not 26 guesses. The `map` refuse stands on the rest of this page —
+the header record, the script vocabulary, the models — and no longer on this
+paragraph.
+
+The paragraph this replaced, kept because the shape of the mistake is the
+lesson: *"Neither decomp names a single terrain-attribute value. There is no
+enum on either side, so a remap table has no oracle at either end: it would be
+26 guesses about what a tile does."* It was measured on 2026-08-18 against
+`decomp/`, the frozen submodules, 345 and 211 commits behind the trees the same
+repo now reads. A measurement carries the date and the tree it was taken from,
+and this one was right about the first and silent about the second.
 
 ## Tilesets and models — an id space, not a format
 
@@ -195,7 +234,7 @@ source *generations* and not one cartridge, so Black was read the same way, with
 the same reader, on the same day. Every layer HeartGold gave away free, Black
 charges for.
 
-**There is no Gen 5 source here at all.** `decomp/pokeblack` is two JSON files —
+**There is no Gen 5 source here at all.** `codegen/items` is two JSON files —
 `items.json` and `item_names.json` — lifted out of a private tree so the server's
 item table can speak the ids the live client speaks
 (`codegen/build.gradle.kts`). No C, no struct, no header, and nothing about a

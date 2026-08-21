@@ -825,5 +825,101 @@ int launcher_tests_run(void)
     check_print();
     check_paths();
     check_menu_keys();
+    /* THE IMPORT ROW. The launcher is where a player is allowed to hold the
+     * terminal, so the row has to say what state the package is in and press
+     * only when there is something to press. The state is computed from a
+     * package's own two files and a scan's manifest -- no cartridge is opened
+     * here and none is needed. */
+    {
+        char dir[128], path[192], value[64];
+        FILE *f;
+        int state;
+
+        snprintf(dir, sizeof dir, "/tmp/platrevamp-import-test-%ld", (long)getpid());
+        mkdir(dir, 0700);
+
+        state = mmo_launch_import_state(dir, NULL, value, sizeof value);
+        CHECK(state == MMO_LAUNCH_IMPORT_NONE
+                  && strstr(value, "no package") != NULL,
+              "a directory with no recipe is not an unfilled package");
+
+        snprintf(path, sizeof path, "%s/port.recipe", dir);
+        f = fopen(path, "w");
+        if (f != NULL) {
+            fputs("# a recipe\n"
+                  "IPKE  pokemon    chikorita     turtwig\n"
+                  "IPKE  item_icon  red_apricorn  cherish_ball\n", f);
+            fclose(f);
+        }
+
+        state = mmo_launch_import_state(dir, "/nonexistent", value, sizeof value);
+        CHECK(state == MMO_LAUNCH_IMPORT_MISSING
+                  && strstr(value, "Heart Gold") != NULL,
+              "an unfilled package names the cartridge it needs");
+
+        snprintf(path, sizeof path, "%s/cartridges.found", dir);
+        f = fopen(path, "w");
+        if (f != NULL) {
+            fputs("# a scan\n"
+                  "read IPKE mygame.nds \"Heart Gold\" pokemon,item_icon\n", f);
+            fclose(f);
+        }
+        state = mmo_launch_import_state(dir, path, value, sizeof value);
+        CHECK(state == MMO_LAUNCH_IMPORT_READY
+                  && strstr(value, "FOUND") != NULL,
+              "and with the image in the folder it offers to import");
+
+        {
+            /* Only READY presses. The other states say what is in the way
+             * rather than starting something that cannot finish. */
+            mmo_launch_settings s2;
+            mmo_launch_menu m2;
+            int i, act;
+
+            mmo_launch_defaults(&s2);
+            mmo_launch_menu_init(&m2, &s2);
+            mmo_launch_menu_set_import(&m2, value, MMO_LAUNCH_IMPORT_READY);
+            for (i = 0; i < MMO_LAUNCH_R_IMPORT; i++)
+                mmo_launch_menu_key(&m2, MMO_LAUNCH_KEY_DOWN);
+            CHECK(strcmp(mmo_launch_menu_label(MMO_LAUNCH_R_IMPORT),
+                         "CARTRIDGE ART") == 0,
+                  "the front door has a row for a player's own cartridge");
+            act = mmo_launch_menu_key(&m2, MMO_LAUNCH_KEY_ENTER);
+            CHECK(act == MMO_LAUNCH_MENU_IMPORT,
+                  "enter on a ready row asks for the import");
+
+            mmo_launch_menu_set_import(&m2, "NEEDS Heart Gold",
+                                       MMO_LAUNCH_IMPORT_MISSING);
+            act = mmo_launch_menu_key(&m2, MMO_LAUNCH_KEY_ENTER);
+            CHECK(act == MMO_LAUNCH_MENU_NONE
+                      && strstr(m2.status, "roms folder") != NULL,
+                  "and on a row with no cartridge it says where to put one");
+
+            mmo_launch_menu_set_import(&m2, "Heart Gold, 2 line(s)",
+                                       MMO_LAUNCH_IMPORT_FILLED);
+            act = mmo_launch_menu_key(&m2, MMO_LAUNCH_KEY_ENTER);
+            CHECK(act == MMO_LAUNCH_MENU_NONE
+                      && strstr(m2.status, "already imported") != NULL,
+                  "and on a filled one it says so rather than filling twice");
+        }
+
+        snprintf(path, sizeof path, "%s/port.log", dir);
+        f = fopen(path, "w");
+        if (f != NULL) {
+            fputs("fill IPKE Heart Gold (english) POKEMON HG\n", f);
+            fclose(f);
+        }
+        snprintf(path, sizeof path, "%s/cartridges.found", dir);
+        state = mmo_launch_import_state(dir, path, value, sizeof value);
+        CHECK(state == MMO_LAUNCH_IMPORT_FILLED
+                  && strstr(value, "Heart Gold") != NULL,
+              "a filled package says which cartridge filled it");
+
+        snprintf(path, sizeof path, "%s/port.recipe", dir);   unlink(path);
+        snprintf(path, sizeof path, "%s/port.log", dir);      unlink(path);
+        snprintf(path, sizeof path, "%s/cartridges.found", dir); unlink(path);
+        rmdir(dir);
+    }
+
     return failures;
 }

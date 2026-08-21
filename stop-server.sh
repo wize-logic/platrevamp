@@ -6,6 +6,11 @@
 #   ./stop-server.sh                  # stop the two servers
 #   ./stop-server.sh --db             # stop the database containers as well
 #
+# This stops the pair on the ports THIS checkout is configured for, which is
+# what the counterpart to start-server.sh should do. For a server on some other
+# port, or one left behind by a session that has ended, ./kill-servers.sh
+# sweeps the whole machine instead.
+#
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 

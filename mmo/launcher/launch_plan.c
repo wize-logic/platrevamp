@@ -9,6 +9,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "cartridge.h"
+#include "imports.h"
 #include "launch_plan.h"
 #include "platform.h"
 
@@ -575,6 +577,66 @@ static int probe_exe(char *out, size_t cap, const char *dir, const char *rest)
 {
     snprintf(out, cap, "%s/%s%s", dir, rest, mmo_plat_exe_suffix());
     return mmo_plat_is_executable(out);
+}
+
+void mmo_launch_import_paths(const char *argv0, char *roms, size_t rcap,
+                             char *manifest, size_t mcap,
+                             char *driver, size_t dcap)
+{
+    char dir[MMO_LAUNCH_PATH - 32];
+    const char *e;
+
+    exe_dir(argv0, dir, sizeof dir);
+
+    e = getenv("PLATREVAMP_ROMS");
+    if (e != NULL && e[0] != '\0')
+        snprintf(roms, rcap, "%s", e);
+    else if (!probe(roms, rcap, dir, "../../roms", R_OK) &&
+             !probe(roms, rcap, dir, "../roms", R_OK))
+        roms[0] = '\0';
+
+    if (roms[0] != '\0')
+        snprintf(manifest, mcap, "%s/cartridges.found", roms);
+    else
+        manifest[0] = '\0';
+
+    e = getenv("PLATREVAMP_IMPORT_DRIVER");
+    if (e != NULL && e[0] != '\0')
+        snprintf(driver, dcap, "%s", e);
+    else if (!probe(driver, dcap, dir, "../tools/modport.sh", X_OK) &&
+             !probe(driver, dcap, dir, "tools/modport.sh", X_OK))
+        driver[0] = '\0';
+}
+
+int mmo_launch_import_state(const char *pkgdir, const char *manifest,
+                            char *value, size_t vcap)
+{
+    MmoImportPackage pkg;
+    const MmoCartridge *cart;
+    char have[MMO_LAUNCH_PATH];
+
+    if (value != NULL && vcap > 0)
+        value[0] = '\0';
+    if (pkgdir == NULL || mmo_imports_read(pkgdir, &pkg) != 0) {
+        snprintf(value, vcap, "(no package)");
+        return MMO_LAUNCH_IMPORT_NONE;
+    }
+
+    cart = pkg.code[0] != '\0' ? mmo_cartridge_slot_of(pkg.code) : NULL;
+    if (pkg.filled) {
+        snprintf(value, vcap, "%s, %d line(s)",
+                 cart != NULL ? cart->name : pkg.filled_by, pkg.lines);
+        return MMO_LAUNCH_IMPORT_FILLED;
+    }
+    if (mmo_imports_found(manifest, pkg.code, have, sizeof have)) {
+        /* ASCII only: the window's font is loaded with the default charset,
+         * so an em dash draws as a box. */
+        snprintf(value, vcap, "%s FOUND, IMPORT IT",
+                 cart != NULL ? cart->name : pkg.code);
+        return MMO_LAUNCH_IMPORT_READY;
+    }
+    snprintf(value, vcap, "NEEDS %s", cart != NULL ? cart->name : pkg.code);
+    return MMO_LAUNCH_IMPORT_MISSING;
 }
 
 void mmo_launch_paths(const char *argv0, char *port, size_t pcap,

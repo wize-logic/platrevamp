@@ -26,7 +26,7 @@ ENGINE=${2:?usage: idmap_gen_test.sh <mmo-root> <engine-dir>}
 
 ITEMS_TXT="$ENGINE/generated/items.txt"
 ITEM_DATA="$ENGINE/res/items/data"
-SERVER_NAMES="$ROOT/../decomp/pokeblack/item_names.json"
+SERVER_NAMES="$ROOT/../codegen/items/item_names.json"
 TABLE="$ROOT/src/idmap_items.gen.h"
 
 if [ ! -f "$ITEMS_TXT" ] || [ ! -d "$ITEM_DATA" ]; then

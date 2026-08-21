@@ -170,6 +170,24 @@ grep -qi "SDL2.dll" "$DOC" \
     && ok "and says which library ships beside the window" \
     || bad "WINDOWS.md does not mention SDL2.dll, the one file that must travel"
 
+# ------------------------------------------------------------- the release
+# The zip carries SDL2.dll, so it carries SDL's notice, and the notice names a
+# version. A bumped pin with a stale CREDITS is a licence file that describes
+# a library nobody shipped -- cheap to catch here, invisible otherwise.
+sdlver=$(sed -n 's/^SDL2_VER=\(.*\)$/\1/p' "$ROOT/tools/win_deps.sh" | head -1)
+if [ -z "$sdlver" ]; then
+    bad "tools/win_deps.sh no longer pins SDL2_VER"
+elif grep -qF "SDL2 $sdlver" "$ROOT/res/launcher/CREDITS"; then
+    ok "CREDITS names the SDL2 the build fetches ($sdlver)"
+else
+    bad "CREDITS does not name SDL2 $sdlver -- the shipped DLL and its notice disagree"
+fi
+
+# And the doc has to still describe a Windows release that exists.
+grep -q 'Makefile.win package' "$DOC" \
+    && ok "WINDOWS.md says how the zip is built" \
+    || bad "WINDOWS.md does not name the target that builds the zip"
+
 if [ "$fail" -eq 0 ]; then
     echo "windows: all checks passed"
 else

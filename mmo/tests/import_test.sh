@@ -52,7 +52,12 @@
 #
 # SKIPs the fill without a source cartridge (PLATREVAMP_IMPORT_ROM), the boot half
 # without a fused build or a Platinum image, and the Gen 5 half without a Gen 5
-# cartridge (PLATREVAMP_GEN5_ROM).
+# cartridge (PLATREVAMP_GEN5_ROM). It also SKIPs, rather than failing, when the
+# engine checkout it was handed has no porter in it: pointed at a pokeplatinum
+# fork without `pc/modport.py` this used to print three FAILs reading `python3:
+# can't open file`, which is a red suite for a reason that is not the client's
+# -- and a red suite hides everything after it and invites a story to explain
+# it. The SKIP names the porter path in full for the same reason.
 #
 # Usage: import_test.sh <mmo-root> <build-dir> <engine-dir>
 set -eu
@@ -80,6 +85,27 @@ bad() { echo "  FAIL $1"; fail=1; }
 
 stamp() { if [ -e "$1" ]; then ls -l --time-style=+%s "$1" | awk '{print $5, $6}';
           else echo absent; fi; }
+
+# The porter is the engine's, and an engine checkout without one is a checkout
+# this suite cannot measure -- not a client that refused something. Every block
+# below that runs modport.py or the driver over it asks this first, and the SKIP
+# names the path it looked at with the variable EXPANDED, because an unexpanded
+# `$ENGINE_DIR` in a log is how one tree's measurement became a claim about
+# another (mmo/DATA_SOURCES). The suite's own rule, from mmo/Makefile's `test:`
+# block: absent input SKIPs, and a FAIL means the porter refused something it
+# should have ported.
+PORTER="$ENGINE/pc/modport.py"
+porter_missing() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "  SKIP (no python3 to run the engine's porter)"
+        return 0
+    fi
+    if [ ! -f "$PORTER" ]; then
+        echo "  SKIP (no porter at $PORTER)"
+        return 0
+    fi
+    return 1
+}
 
 echo "the imports package is a recipe, not a cartridge:"
 
@@ -111,7 +137,7 @@ fi
 # Every line is <code> <kind> <source> <destination>, and nothing else.
 lines=$(awk '!/^[[:space:]]*(#|$)/' "$RECIPE" | wc -l | tr -d ' ')
 bad_lines=$(awk '!/^[[:space:]]*(#|$)/ &&
-                 !($1 ~ /^[A-Z0-9]{4}$/ && $2 == "pokemon" &&
+                 !($1 ~ /^[A-Z0-9]{4}$/ && ($2 == "pokemon" || $2 == "item_icon" || $2 == "trainer") &&
                    $3 ~ /^[a-z0-9_]+$/ && $4 ~ /^[a-z0-9_]+$/ && NF == 4)' \
             "$RECIPE" | wc -l | tr -d ' ')
 if [ "$lines" -gt 0 ] && [ "$bad_lines" -eq 0 ]; then
@@ -121,15 +147,66 @@ else
     awk '!/^[[:space:]]*(#|$)/' "$RECIPE" | head -5
 fi
 
+# The registry is one file and two readers -- this driver's awk and the client's
+# generated table. The header is committed, so the thing that can rot is the
+# committed copy: regenerate it beside the tree and insist it comes out the same.
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to regenerate the cartridge table)"
+elif python3 "$ROOT/tools/gen_cartridges.py" "$ROOT/CARTRIDGES" \
+        "$tmp/cartridges.gen.h" > "$tmp/gen.log" 2>&1 \
+        && cmp -s "$tmp/cartridges.gen.h" "$ROOT/src/cartridges.gen.h"; then
+    ok "the committed cartridge table is what CARTRIDGES generates"
+else
+    bad "the committed cartridge table is what CARTRIDGES generates"
+    echo "       regenerate: python3 mmo/tools/gen_cartridges.py"
+    tail -2 "$tmp/gen.log"
+fi
+
+# The icon table is generated from two trees a fill never needs, so the copy
+# that can rot is the committed one. SKIPs without them, like every other check
+# whose input is a checkout.
+icons_engine=$ENGINE
+if [ ! -f "$ROOT/ITEM_ICONS" ]; then
+    bad "mmo/ITEM_ICONS is committed beside the recipe that reads it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to regenerate the item-icon table)"
+elif python3 "$ROOT/tools/gen_item_icons.py" "$icons_engine" \
+        "$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null)" \
+        "$tmp/ITEM_ICONS" > "$tmp/icons.log" 2>&1; then
+    if cmp -s "$tmp/ITEM_ICONS" "$ROOT/ITEM_ICONS"; then
+        ok "the committed item-icon table is what its two trees generate"
+    else
+        bad "the committed item-icon table is what its two trees generate"
+        echo "       regenerate: python3 mmo/tools/gen_item_icons.py"
+    fi
+else
+    echo "  SKIP (cannot regenerate the item-icon table: $(tail -1 "$tmp/icons.log"))"
+fi
+
+if [ ! -f "$ROOT/TRAINER_GFX" ]; then
+    bad "mmo/TRAINER_GFX is committed beside the recipe that reads it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to regenerate the trainer table)"
+elif python3 "$ROOT/tools/gen_trainer_gfx.py" "$ENGINE" \
+        "$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null)" \
+        "$tmp/TRAINER_GFX" > "$tmp/trgen.log" 2>&1; then
+    if cmp -s "$tmp/TRAINER_GFX" "$ROOT/TRAINER_GFX"; then
+        ok "the committed trainer table is what its two trees generate"
+    else
+        bad "the committed trainer table is what its two trees generate"
+        echo "       regenerate: python3 mmo/tools/gen_trainer_gfx.py"
+    fi
+else
+    echo "  SKIP (cannot regenerate the trainer table: $(tail -1 "$tmp/trgen.log"))"
+fi
+
 echo "a player's cartridge fills it, and the wrong one does not:"
 
 filled=
 if [ ! -f "$SRC" ]; then
     echo "  SKIP (no source cartridge at $SRC; set PLATREVAMP_IMPORT_ROM)"
-elif ! command -v python3 >/dev/null 2>&1; then
-    echo "  SKIP (no python3 to run the engine's porter)"
-elif [ ! -f "$ENGINE/pc/modport.py" ]; then
-    echo "  SKIP (no engine checkout at $ENGINE)"
+elif porter_missing; then
+    :
 else
     if "$ROOT/tools/modport.sh" "$ENGINE" "$PKG" "$SRC" "$tmp/imports" \
             > "$tmp/fill.log" 2>&1 \
@@ -142,18 +219,356 @@ else
     fi
 
     # The image the client itself boots is a Gen 4 image with the same sprite
-    # archive, so nothing but the game code stops it answering these lines.
+    # archive, so nothing but the registry stops it answering these lines. It
+    # is refused as the slot it fills -- the host image -- rather than as a
+    # string that did not match, and the sentence carries the row's own note.
     if [ -f "$ROM" ]; then
         if "$ROOT/tools/modport.sh" "$ENGINE" "$PKG" "$ROM" "$tmp/wrong" \
                 > "$tmp/wrong.log" 2>&1; then
             bad "a cartridge the recipe did not ask for is refused"
-        elif grep -q 'asks for .* and this image is' "$tmp/wrong.log" \
+        elif grep -q "does not fill a package" "$tmp/wrong.log" \
+                && grep -q "Platinum (CPUE)" "$tmp/wrong.log" \
+                && grep -q "'host'" "$tmp/wrong.log" \
                 && [ ! -d "$tmp/wrong" ]; then
             ok "a cartridge the recipe did not ask for is refused, writing nothing"
         else
             bad "a cartridge the recipe did not ask for is refused, writing nothing"
             tail -2 "$tmp/wrong.log"
         fi
+    fi
+
+    # Every image the registry turns away says WHICH slot it is and what that
+    # slot was measured to be. A refusal that named only a category would be a
+    # verdict; these are readings, and the client's own table says the same.
+    if [ -x "$CLIENT" ]; then
+        agree=1
+        for code in CPUE ADAE IRBO; do
+            slot=$("$CLIENT" cartridges "$code" 2>/dev/null | head -1 | cut -d' ' -f2)
+            grep -q "$slot" "$ROOT/CARTRIDGES" || agree=0
+        done
+        if [ "$agree" = 1 ]; then
+            ok "the client and the registry name the same slot for a code"
+        else
+            bad "the client and the registry name the same slot for a code"
+        fi
+    else
+        echo "  SKIP (no client binary to compare the registry against)"
+    fi
+fi
+
+# MUSIC IS REFUSED ON A MEASUREMENT, and the numbers in the refusal are the
+# cartridges', not this file's memory of them: both SDATs are read here and the
+# counts the driver quotes have to be the ones that come back. A refusal
+# carrying a number nobody re-derives is how a measurement becomes folklore.
+if porter_missing; then
+    :
+elif [ ! -f "$ROM" ] || [ ! -f "$SRC" ]; then
+    echo "  SKIP (need both cartridges to re-derive the SDAT counts)"
+else
+    mkdir -p "$tmp/music"
+    cp "$PKG/mod.toml" "$tmp/music/mod.toml"
+    echo "IPKE  music  route_29  route_201" > "$tmp/music/port.recipe"
+    if "$ROOT/tools/modport.sh" "$ENGINE" "$tmp/music" "$SRC" \
+            "$tmp/musicout" > "$tmp/music.log" 2>&1; then
+        bad "a music line is refused by name"
+    elif grep -q "an SDAT is one container" "$tmp/music.log" \
+            && [ ! -d "$tmp/musicout" ]; then
+        ok "a music line is refused by name, writing nothing"
+    else
+        bad "a music line is refused by name, writing nothing"
+        tail -2 "$tmp/music.log"
+    fi
+
+    # The SDAT reader is the porter's own NitroRom, imported rather than
+    # rewritten -- a second reader of an NDS image is what §73 refuses, and it
+    # is also how a check comes to disagree with the tool it checks.
+    counts=$(PLATREVAMP_PORTER_DIR="$ENGINE/pc" python3 - "$ROM" "$SRC" <<'PYSDAT'
+import struct, sys
+sys.path.insert(0, __import__("os").environ["PLATREVAMP_PORTER_DIR"])
+from modport import NitroRom
+from pathlib import Path
+for path, name in ((sys.argv[1], "data/sound/pl_sound_data.sdat"),
+                   (sys.argv[2], "data/sound/gs_sound_data.sdat")):
+    blob = NitroRom(Path(path)).file_bytes(name)
+    n = struct.unpack_from("<H", blob, 0x0E)[0]
+    blocks = [struct.unpack_from("<II", blob, 0x10 + i * 8) for i in range(n)]
+    off = next(o for o, s in blocks if blob[o:o + 4] == b"INFO")
+    recs = struct.unpack_from("<8I", blob, off + 8)
+    print(" ".join(str(struct.unpack_from("<I", blob, off + recs[i])[0])
+                   for i in (0, 2, 3)))
+PYSDAT
+)
+    # Command substitution strips the trailing whitespace `tr` leaves, so the
+    # pattern has none either.
+    want=$(printf '%s' "$counts" | tr '\n' ' ')
+    if [ "$want" = "2133 771 771 2379 778 778" ] \
+            && grep -q "2133 sequences / 771 banks / 771 wave archives here, 2379 / 778 / 778 there" \
+                    "$tmp/music.log"; then
+        ok "and its numbers are the two cartridges', re-derived here"
+    else
+        bad "and its numbers are the two cartridges', re-derived here"
+        echo "       read back: $want"
+    fi
+fi
+
+# ONE PACKAGE, ONE CARTRIDGE -- the shape, not just the default. A recipe
+# naming two codes is refused before either is opened, because a package filled
+# by two images cannot answer "which one filled this" and one image cannot
+# answer both halves anyway.
+if [ -z "$filled" ]; then
+    echo "  SKIP (no cartridge to check the two-cartridge shape against)"
+else
+    # The three candidates that did NOT become kinds are refused BY NAME, with
+    # the measurement in the sentence. Unrecognised would be indistinguishable
+    # from a gap (§83), which is the whole reason each of these is spelled out.
+    for k in mmodel build_model cry; do
+        mkdir -p "$tmp/ref$$"
+        cp "$PKG/mod.toml" "$tmp/ref$$/mod.toml"
+        echo "IPKE  $k  a  b" > "$tmp/ref$$/port.recipe"
+        if "$ROOT/tools/modport.sh" "$ENGINE" "$tmp/ref$$" "$SRC" \
+                "$tmp/refout$$" > "$tmp/ref$$.log" 2>&1; then
+            bad "'$k' is refused by name"
+        elif grep -q "'$k' is refused rather than unported" "$tmp/ref$$.log" \
+                && grep -q "mmo/ASSETS.md" "$tmp/ref$$.log" \
+                && [ ! -d "$tmp/refout$$" ]; then
+            ok "'$k' is refused by name, with the measurement and where to read it"
+        else
+            bad "'$k' is refused by name, with the measurement and where to read it"
+            tail -2 "$tmp/ref$$.log"
+        fi
+        rm -rf "$tmp/ref$$" "$tmp/refout$$"
+    done
+
+    mkdir -p "$tmp/twocart"
+    cp "$PKG/mod.toml" "$tmp/twocart/mod.toml"
+    printf 'IPKE  pokemon  chikorita  turtwig\nIPGE  pokemon  totodile  piplup\n' \
+        > "$tmp/twocart/port.recipe"
+    if "$ROOT/tools/modport.sh" "$ENGINE" "$tmp/twocart" "$SRC" \
+            "$tmp/twocartout" > "$tmp/twocart.log" 2>&1; then
+        bad "a recipe naming two cartridges is refused"
+    elif grep -q "names IPKE and IPGE" "$tmp/twocart.log" \
+            && grep -q "its own package" "$tmp/twocart.log" \
+            && [ ! -d "$tmp/twocartout" ]; then
+        ok "a recipe naming two cartridges is refused, and says what to do"
+    else
+        bad "a recipe naming two cartridges is refused, and says what to do"
+        tail -2 "$tmp/twocart.log"
+    fi
+fi
+
+# WHAT FILLED IT. A directory of cartridge bytes with no record of which image
+# answered for them cannot be re-filled reproducibly, and the recipe cannot say
+# it either: IPKE and IPKD are the same lines and different art.
+if [ -z "$filled" ]; then
+    echo "  SKIP (nothing was filled)"
+else
+    if grep -q "^fill IPKE Heart Gold (english)" "$tmp/imports/port.log"; then
+        ok "the fill opens by naming the cartridge, its slot and its language"
+    else
+        bad "the fill opens by naming the cartridge, its slot and its language"
+        head -1 "$tmp/imports/port.log"
+    fi
+
+    # A package another cartridge already filled. There is one read cartridge
+    # on this machine, so the earlier fill is written rather than performed --
+    # what is under test is the driver's answer to the record, not the record.
+    mkdir -p "$tmp/twice"
+    cp "$PKG/mod.toml" "$PKG/port.recipe" "$tmp/twice/"
+    echo "fill IPGE SoulSilver (english) POKEMON SS" > "$tmp/twice/port.log"
+    if "$ROOT/tools/modport.sh" "$ENGINE" "$PKG" "$SRC" "$tmp/twice" \
+            > "$tmp/twice.log" 2>&1; then
+        bad "a package already filled from another cartridge is refused"
+    elif grep -q "already filled from IPGE" "$tmp/twice.log"; then
+        ok "a package already filled from another cartridge is refused by code"
+    else
+        bad "a package already filled from another cartridge is refused by code"
+        tail -2 "$tmp/twice.log"
+    fi
+
+    if PLATREVAMP_REFILL=1 "$ROOT/tools/modport.sh" "$ENGINE" "$PKG" "$SRC" \
+            "$tmp/twice" > "$tmp/refill.log" 2>&1 \
+            && grep -q "was filled from IPGE and is being re-filled" "$tmp/refill.log"; then
+        ok "and PLATREVAMP_REFILL=1 goes through, saying what it replaced"
+    else
+        bad "and PLATREVAMP_REFILL=1 goes through, saying what it replaced"
+        tail -2 "$tmp/refill.log"
+    fi
+fi
+
+# WHAT AN UNFILLED PACKAGE COSTS, said where it costs it. The tracked package
+# is the unfilled case on every machine whose owner has no cartridge, and it
+# looks exactly like a working one from inside the game: an unclaimed member
+# falls through to the player's own image. So the client is asked, and its
+# answer has to name the cartridge rather than report a count.
+if [ ! -x "$CLIENT" ]; then
+    echo "  SKIP (no client binary to ask what a package costs)"
+else
+    # The UNFILLED case is a copy with no fill log, not the working tree's
+    # package: on a machine whose owner has the cartridge that one is filled,
+    # which is the normal state and not a reason for this check to fail.
+    mkdir -p "$tmp/unfilled"
+    cp "$PKG/mod.toml" "$PKG/port.recipe" "$tmp/unfilled/"
+    # `set -e` is on and this command exits non-zero on purpose, so the
+    # status is taken through `||` rather than by reading $? after it.
+    rc=0
+    out=$("$CLIENT" imports "$tmp/unfilled" 2>&1) || rc=$?
+    if [ "$rc" -eq 1 ] \
+            && echo "$out" | grep -q "unfilled" \
+            && echo "$out" | grep -q "Heart Gold" \
+            && echo "$out" | grep -q "item icon"; then
+        ok "an unfilled package names the cartridge and what it would bring"
+    else
+        bad "an unfilled package names the cartridge and what it would bring"
+        echo "$out" | head -2
+    fi
+    if [ -n "$filled" ]; then
+        rc=0
+        out=$("$CLIENT" imports "$tmp/imports" 2>&1) || rc=$?
+        if [ "$rc" -eq 0 ] && echo "$out" | grep -q "filled by IPKE"; then
+            ok "and a filled one says which cartridge answered, costing nothing"
+        else
+            bad "and a filled one says which cartridge answered, costing nothing"
+            echo "$out" | head -2
+        fi
+    fi
+fi
+
+# THE FOLDER, rather than a path on a make line. Every file in it gets a line,
+# including the ones that were not cartridges, and a renamed image is still
+# identified -- by the header, through the porter, because a second reader of an
+# NDS header is what SETTLED §73 refuses and also how two answers about one
+# cartridge start.
+if [ ! -f "$SRC" ]; then
+    echo "  SKIP (no source cartridge to scan for)"
+elif porter_missing; then
+    :
+else
+    scan="$tmp/folder"
+    mkdir -p "$scan"
+    cp "$SRC" "$scan/renamed-by-the-player.nds"
+    echo "not a cartridge" > "$scan/notes.txt"
+    : > "$scan/backup.zip"
+    if sh "$ROOT/tools/scan_cartridges.sh" "$scan" --quiet 2>"$tmp/scan.err"; then
+        m="$scan/cartridges.found"
+        if grep -q "^read IPKE renamed-by-the-player.nds" "$m"; then
+            ok "a renamed image is identified by its header, not its name"
+        else
+            bad "a renamed image is identified by its header, not its name"
+            grep -v "^#" "$m" | head -3
+        fi
+        if grep -q "^not-a-cartridge notes.txt" "$m" \
+                && grep -q "^archive backup.zip" "$m"; then
+            ok "and the files that were not cartridges are in the record too"
+        else
+            bad "and the files that were not cartridges are in the record too"
+            grep -v "^#" "$m" | head -3
+        fi
+        if [ -x "$CLIENT" ]; then
+            rc=0
+            out=$("$CLIENT" imports "$tmp/unfilled" --found "$m" 2>&1) || rc=$?
+            if [ "$rc" -eq 1 ] && echo "$out" | grep -q "renamed-by-the-player.nds"; then
+                ok "an unfilled package points at the image already in the folder"
+            else
+                bad "an unfilled package points at the image already in the folder"
+                echo "$out" | head -2
+            fi
+        fi
+        if cmp -s "$SRC" "$scan/renamed-by-the-player.nds"; then
+            ok "the scan read the images where they lay and copied nothing"
+        else
+            bad "the scan read the images where they lay and copied nothing"
+        fi
+    else
+        bad "the cartridge folder scans"
+        tail -2 "$tmp/scan.err"
+    fi
+fi
+
+# THE IMPORT A PLAYER PERFORMS. Everything above is reachable from a terminal;
+# this is the same fill run from the front door, which is the only version of it
+# a player ever sees. The launcher is driven by its own key script -- the same
+# entry point the window calls -- so no display is needed.
+LAUNCH="$BUILD/platrevamp-launch"
+if [ ! -x "$LAUNCH" ]; then
+    echo "  SKIP (no launcher: run \`make -C mmo launcher\`)"
+elif [ ! -f "$SRC" ] || porter_missing; then
+    :
+else
+    lr="$tmp/lroms"; lp="$tmp/lpkg"
+    mkdir -p "$lr" "$lp"
+    cp "$SRC" "$lr/a-players-copy.nds"
+    cp "$PKG/mod.toml" "$PKG/port.recipe" "$lp/"
+    sh "$ROOT/tools/scan_cartridges.sh" "$lr" --quiet >/dev/null 2>&1
+    # Six downs is CARTRIDGE ART: SERVER, GAME PORT, ACCOUNT, PASSWORD,
+    # CHARACTER, ROM DIR, then it. A row added above this one moves the count,
+    # which is why the row order is named here rather than assumed.
+    printf 'down\ndown\ndown\ndown\ndown\ndown\nenter\n' > "$tmp/keys"
+    rc=0
+    ENGINE_DIR="$ENGINE" PLATREVAMP_IMPORT_PKG="$lp" PLATREVAMP_ROMS="$lr" \
+        PLATREVAMP_IMPORT_DRIVER="$ROOT/tools/modport.sh" \
+        "$LAUNCH" --script "$tmp/keys" > "$tmp/launch.log" 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ] && grep -q "^fill IPKE" "$lp/port.log" 2>/dev/null; then
+        ok "the front door fills the package from the folder, with no terminal"
+    else
+        bad "the front door fills the package from the folder, with no terminal"
+        tail -2 "$tmp/launch.log"
+    fi
+    if grep -q "imported: Heart Gold" "$tmp/launch.log"; then
+        ok "and says which cartridge answered and how much it brought"
+    else
+        bad "and says which cartridge answered and how much it brought"
+        tail -1 "$tmp/launch.log"
+    fi
+fi
+
+# A SECOND GEN 4 CARTRIDGE, whose sheets scramble the other way. Diamond used to
+# be refused on the porter's own warning: same container, same depth, same
+# dimensions, and noise on the screen. The difference is the DIRECTION the
+# engine's own build tool obfuscates character data in, and the fill re-encodes
+# it. What is checked is that every sheet that lands reads as THIS game's
+# direction and not as the one it came from -- a sheet that still read as
+# Diamond's would load and draw a blank.
+DIA=${PLATREVAMP_DIAMOND_ROM:-$HOME/pokediamond/backup.nds}
+if [ ! -f "$DIA" ]; then
+    echo "  SKIP (no Diamond cartridge at $DIA; set PLATREVAMP_DIAMOND_ROM)"
+elif porter_missing; then
+    :
+else
+    mkdir -p "$tmp/dia"
+    printf 'id = "dia"\nname = "dia"\nversion = "1.0.0"\n' > "$tmp/dia/mod.toml"
+    echo "ADAE  pokemon  bulbasaur  bulbasaur" > "$tmp/dia/port.recipe"
+    if "$ROOT/tools/modport.sh" "$ENGINE" "$tmp/dia" "$DIA" "$tmp/diaout" \
+            > "$tmp/dia.log" 2>&1; then
+        ok "a Diamond cartridge fills a package, where it used to be refused"
+    else
+        bad "a Diamond cartridge fills a package, where it used to be refused"
+        tail -2 "$tmp/dia.log"
+    fi
+    sheets="$tmp/diaout/narc/$NARC"
+    wrong=0
+    right=0
+    for n in 6 7 8 9; do
+        [ -f "$sheets/$n" ] || { wrong=$((wrong + 1)); continue; }
+        python3 "$ROOT/tools/rescramble.py" --check "$sheets/$n" 2 \
+            > /dev/null 2>&1 && right=$((right + 1))
+        python3 "$ROOT/tools/rescramble.py" --check "$sheets/$n" 1 \
+            > /dev/null 2>&1 && wrong=$((wrong + 1))
+    done
+    if [ "$right" = 4 ] && [ "$wrong" = 0 ]; then
+        ok "all four sheets read as this game's direction and not Diamond's"
+    else
+        bad "all four sheets read as this game's direction and not Diamond's"
+        echo "       $right of 4 read as ours, $wrong still read as Diamond's"
+    fi
+    # The palettes are not scrambled and must come across untouched.
+    if python3 "$PORTER" --rom "$DIA" --out "$tmp/diavan" \
+            --narc poketool/pokegra/pokegra.narc --member 10 \
+            > /dev/null 2>&1 \
+            && cmp -s "$tmp/diavan/narc/poketool/pokegra/pokegra.narc/10" \
+                      "$sheets/10"; then
+        ok "and the palette crossed byte for byte, because it is not scrambled"
+    else
+        bad "and the palette crossed byte for byte, because it is not scrambled"
     fi
 fi
 
@@ -169,11 +584,12 @@ echo "the driver refuses before it writes, and writes nothing when it refuses:"
 
 # A decomp checkout is where the SERVER's tables come from. It is not a
 # cartridge and it is not a client source, so it is turned down by name --
-# "no ROM at decomp/pokeheartgold" reads like a path typo somebody could fix.
-tree="$ROOT/../decomp/pokeheartgold"
+# "no ROM at .../pokeheartgold" reads like a path typo somebody could fix.
+tree=$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null \
+    || echo "")
 [ -d "$tree" ] || tree="$ROOT/mods"
-if [ ! -d "$ENGINE/pc" ]; then
-    echo "  SKIP (no engine checkout at $ENGINE)"
+if porter_missing; then
+    :
 elif "$ROOT/tools/modport.sh" "$ENGINE" "$PKG" "$tree" "$tmp/tree" \
         > "$tmp/tree.log" 2>&1; then
     bad "a source tree handed in place of a cartridge is refused"
@@ -183,6 +599,54 @@ elif grep -q 'is not a source for this client' "$tmp/tree.log" \
 else
     bad "a decompilation checkout is refused by name, writing nothing"
     tail -2 "$tmp/tree.log"
+fi
+
+# An item_icon line is two lookups into a committed table, so a line naming an
+# item a side does not have, or a destination whose palette other items share,
+# is answerable before the cartridge is opened -- and both refuse by name.
+if [ -z "$filled" ]; then
+    echo "  SKIP (no cartridge to check the icon refusals against)"
+else
+    # A trainer line with a class one side does not have, and one whose class
+    # is past the cartridge's own archive: both refuse by name, the second on
+    # the porter's own bound.
+    for case in "trainer nosuchclass youngster:has no trainer class called" \
+                "trainer phone_mom youngster:archive stops before it"; do
+        set -- $case
+        mkdir -p "$tmp/tr$$"
+        cp "$PKG/mod.toml" "$tmp/tr$$/mod.toml"
+        echo "IPKE  $1  $2  ${3%%:*}" > "$tmp/tr$$/port.recipe"
+        want=${case#*:}
+        if "$ROOT/tools/modport.sh" "$ENGINE" "$tmp/tr$$" "$SRC" \
+                "$tmp/trout$$" > "$tmp/tr$$.log" 2>&1; then
+            bad "a trainer line naming '$2' is refused"
+        elif grep -q "$want" "$tmp/tr$$.log" && [ ! -d "$tmp/trout$$" ]; then
+            ok "'$2' is refused by name, writing nothing"
+        else
+            bad "'$2' is refused by name, writing nothing"
+            tail -2 "$tmp/tr$$.log"
+        fi
+        rm -rf "$tmp/tr$$" "$tmp/trout$$"
+    done
+
+    for case in "nosuchitem cherish_ball:has no item called" \
+                "red_apricorn timer_ball:items share" \
+                "red_apricorn red_apricorn:one of Heart Gold's item names"; do
+        line=${case%%:*}; want=${case#*:}
+        mkdir -p "$tmp/icon$$"
+        cp "$PKG/mod.toml" "$tmp/icon$$/mod.toml"
+        echo "IPKE  item_icon  $line" > "$tmp/icon$$/port.recipe"
+        if "$ROOT/tools/modport.sh" "$ENGINE" "$tmp/icon$$" "$SRC" \
+                "$tmp/iconout$$" > "$tmp/icon$$.log" 2>&1; then
+            bad "an item_icon line naming '$line' is refused"
+        elif grep -q "$want" "$tmp/icon$$.log" && [ ! -d "$tmp/iconout$$" ]; then
+            ok "'$line' is refused by name, writing nothing"
+        else
+            bad "'$line' is refused by name, writing nothing"
+            tail -2 "$tmp/icon$$.log"
+        fi
+        rm -rf "$tmp/icon$$" "$tmp/iconout$$"
+    done
 fi
 
 if [ -z "$filled" ]; then
@@ -287,6 +751,64 @@ else
         probe_member=$char
         probe_species=$name
     done < "$tmp/imports/port.log"
+
+    # The trainer line, likewise. Five members and the same placement problem,
+    # so the same evidence: the run landed where the destination class draws
+    # from, and the table says so rather than this file remembering.
+    tr_line=$(sed -n 's/^trainer [^ ]* (\([^)]*\)) -> narc\/\([^ ]*\)\/\([0-9]*\)\.\.\([0-9]*\) (\(.*\))$/\1 \2 \3 \4 \5/p' \
+              "$tmp/imports/port.log" | head -1)
+    if [ -n "$tr_line" ]; then
+        set -- $tr_line
+        tr_src=$1; tr_narc=$2; tr_lo=$3; tr_hi=$4; tr_dst=$5
+        missing=
+        n=$tr_lo
+        while [ "$n" -le "$tr_hi" ]; do
+            [ -f "$tmp/imports/narc/$tr_narc/$n" ] || missing="$missing $n"
+            n=$((n + 1))
+        done
+        if [ -z "$missing" ] && [ $((tr_hi - tr_lo)) -eq 4 ]; then
+            ok "$tr_src's five members landed on $tr_dst's $tr_lo..$tr_hi"
+        else
+            bad "$tr_src's five members landed on $tr_dst's $tr_lo..$tr_hi (missing:$missing)"
+            tr_lo=
+        fi
+        exp=$(awk -v c="$tr_dst" '$1 == "pl" && $2 == c { print $3 }' \
+              "$ROOT/TRAINER_GFX")
+        if [ "$exp" = "$tr_lo" ]; then
+            ok "and that is where mmo/TRAINER_GFX says $tr_dst starts"
+        else
+            bad "and that is where mmo/TRAINER_GFX says $tr_dst starts"
+            echo "       table says: ${exp:-nothing}"
+        fi
+    fi
+
+    # The item_icon lines, read out of the same log. An icon is two members
+    # and the porter writes a raw member at the index it READ, so the log line
+    # is also the only record that the driver moved it onto the destination's
+    # slot -- if the move did not happen the file below is simply not there.
+    icon_line=$(sed -n 's/^item_icon [^ ]* (\([^)]*\)) -> narc\/\([^ ]*\)\/\([0-9]*\),\([0-9]*\) (\(.*\))$/\1 \2 \3 \4 \5/p' \
+                "$tmp/imports/port.log" | head -1)
+    if [ -n "$icon_line" ]; then
+        set -- $icon_line
+        icon_src=$1; icon_narc=$2; icon_ncgr=$3; icon_nclr=$4; icon_dst=$5
+        if [ -f "$tmp/imports/narc/$icon_narc/$icon_ncgr" ] \
+                && [ -f "$tmp/imports/narc/$icon_narc/$icon_nclr" ]; then
+            ok "$icon_src's two members landed on $icon_dst's $icon_ncgr,$icon_nclr"
+        else
+            bad "$icon_src's two members landed on $icon_dst's $icon_ncgr,$icon_nclr"
+            icon_ncgr=
+        fi
+        # A line that lands on the SOURCE numbers would leave the destination
+        # untouched and still look filled, so insist the two differ.
+        exp=$(awk -v i="$icon_dst" '$1 == "pl" && $2 == i { print $3, $4 }' \
+              "$ROOT/ITEM_ICONS")
+        if [ "$exp" = "$icon_ncgr $icon_nclr" ]; then
+            ok "and they are the members mmo/ITEM_ICONS says $icon_dst draws from"
+        else
+            bad "and they are the members mmo/ITEM_ICONS says $icon_dst draws from"
+            echo "       table says: ${exp:-nothing}"
+        fi
+    fi
 fi
 
 echo "the fused build serves the ported art over the player's image:"
@@ -353,7 +875,7 @@ else
     fi
 
     # What the cartridge has at that member, taken with the same tool.
-    if python3 "$ENGINE/pc/modport.py" --rom "$ROM" --out "$tmp/vanilla" \
+    if python3 "$PORTER" --rom "$ROM" --out "$tmp/vanilla" \
             --narc "$NARC" --member "$probe_member" > "$tmp/van.log" 2>&1; then
         van="$tmp/vanilla/narc/$NARC/$probe_member"
         if cmp -s "$van" "$member"; then
@@ -367,6 +889,114 @@ else
     else
         bad "the cartridge's own member at $probe_member can be read back"
         tail -2 "$tmp/van.log"
+    fi
+
+    # The second kind, through the same door. This is 20.5's rule made
+    # concrete for item_icon: the engine's own NARC path answers the ported
+    # bytes at the member the destination item draws from, the archive is the
+    # same size it was, and the header the icon loader reads is the shape of
+    # the member it covers with different pixels underneath.
+    if [ -z "${icon_ncgr:-}" ]; then
+        echo "  SKIP (no item_icon line was filled)"
+    else
+        icon_file="$tmp/imports/narc/$icon_narc/$icon_ncgr"
+        rc=$(boot "$tmp/icon.log" PC_MODS_DIR="$tmp" PC_MODS=imports \
+                  PC_MODFS_PROBE_COUNT="$icon_narc/$icon_ncgr")
+        got=$(sed -n "s|.*probe-count $icon_narc \([0-9]*\) $icon_ncgr \([0-9]*\) \(.*\)|\1 \2 \3|p" \
+              "$tmp/icon.log")
+        set -- ${got:-}
+        icount=${1:-}; isize=${2:-}; ihex=${3:-}
+        if [ "$rc" -ne 0 ] || [ -z "$icount" ]; then
+            bad "the ported icon reads back through the game's NARC path"
+            tail -3 "$tmp/icon.log"
+        elif [ "$isize" = "$(wc -c < "$icon_file" | tr -d ' ')" ] \
+                && [ "$ihex" = "$(xxd -p -c 100000 "$icon_file" | tr -d '\n')" ]; then
+            ok "$icon_dst's member $icon_ncgr is the package's $isize bytes"
+        else
+            bad "$icon_dst's member $icon_ncgr is the package's bytes"
+            echo "       served $isize bytes"
+        fi
+        if [ "${icount:-0}" = 711 ]; then
+            ok "the icon archive is still 711 members — a replacement"
+        else
+            bad "the icon archive is still 711 members (got ${icount:-none})"
+        fi
+
+        if python3 "$PORTER" --rom "$ROM" --out "$tmp/vanicon" \
+                --narc "$icon_narc" --member "$icon_ncgr" \
+                > "$tmp/vanicon.log" 2>&1; then
+            van="$tmp/vanicon/narc/$icon_narc/$icon_ncgr"
+            if cmp -s "$van" "$icon_file"; then
+                bad "the ported icon is not the cartridge's own"
+            elif cmp -s -n 32 "$van" "$icon_file"; then
+                ok "same NCGR header as the icon it covers, different pixels"
+            else
+                bad "same NCGR header as the icon it covers, different pixels"
+                xxd -l 32 "$van"; xxd -l 32 "$icon_file"
+            fi
+        else
+            bad "the cartridge's own icon at $icon_ncgr can be read back"
+            tail -2 "$tmp/vanicon.log"
+        fi
+    fi
+
+    # The third kind through the same door.
+    if [ -z "${tr_lo:-}" ]; then
+        echo "  SKIP (no trainer line was filled)"
+    else
+        tr_file="$tmp/imports/narc/$tr_narc/$tr_lo"
+        rc=$(boot "$tmp/tr.log" PC_MODS_DIR="$tmp" PC_MODS=imports \
+                  PC_MODFS_PROBE_COUNT="$tr_narc/$tr_lo")
+        got=$(sed -n "s|.*probe-count $tr_narc \([0-9]*\) $tr_lo \([0-9]*\) \(.*\)|\1 \2 \3|p" \
+              "$tmp/tr.log")
+        set -- ${got:-}
+        tcount=${1:-}; tsize=${2:-}; thex=${3:-}
+        if [ "$rc" -ne 0 ] || [ -z "$tcount" ]; then
+            bad "the ported trainer reads back through the game's NARC path"
+            tail -3 "$tmp/tr.log"
+        elif [ "$tsize" = "$(wc -c < "$tr_file" | tr -d ' ')" ] \
+                && [ "$thex" = "$(xxd -p -c 100000 "$tr_file" | tr -d '\n')" ]; then
+            ok "$tr_dst's member $tr_lo is the package's $tsize bytes"
+        else
+            bad "$tr_dst's member $tr_lo is the package's bytes"
+            echo "       served $tsize bytes"
+        fi
+        if [ "${tcount:-0}" = 525 ]; then
+            ok "the trainer archive is still 525 members — a replacement"
+        else
+            bad "the trainer archive is still 525 members (got ${tcount:-none})"
+        fi
+        if python3 "$PORTER" --rom "$ROM" --out "$tmp/vantr" \
+                --narc "$tr_narc" --member "$tr_lo" \
+                > "$tmp/vantr.log" 2>&1; then
+            van="$tmp/vantr/narc/$tr_narc/$tr_lo"
+            # NOT byte-identical headers, and that is the measurement rather
+            # than a weaker check: a species sheet is 6448 bytes for everybody
+            # and an item icon 560, but a trainer sheet is as big as the
+            # trainer -- Platinum's Youngster is 3248 bytes and HeartGold's
+            # Falkner 9648. What has to match is what the loader READS: the
+            # magic, the RAHC section, the tile dimensions and the depth. The
+            # two length fields are expected to differ, and if they did not
+            # this would be the same picture.
+            fields() {
+                xxd -p -s 0 -l 8 "$1" | tr -d '\n'
+                xxd -p -s 16 -l 4 "$1" | tr -d '\n'
+                xxd -p -s 24 -l 8 "$1" | tr -d '\n'
+            }
+            if cmp -s "$van" "$tr_file"; then
+                bad "the ported trainer is not the cartridge's own"
+            elif [ "$(fields "$van")" = "$(fields "$tr_file")" ] \
+                    && [ "$(wc -c < "$van")" != "$(wc -c < "$tr_file")" ]; then
+                ok "same NCGR magic, section and 4bpp dims as the trainer it covers"
+                ok "  and a different sheet size — $(wc -c < "$van" | tr -d ' ') bytes covered by $(wc -c < "$tr_file" | tr -d ' ')"
+            else
+                bad "same NCGR magic, section and 4bpp dims as the trainer it covers"
+                xxd -l 32 "$van"; xxd -l 32 "$tr_file"
+            fi
+        else
+            bad "the cartridge's own trainer at $tr_lo can be read back"
+            tail -2 "$tmp/vantr.log"
+        fi
     fi
 
     if [ "$rom_before" = "$(stamp "$ROM")" ]; then
@@ -388,10 +1018,10 @@ echo "a Gen 5 cartridge is refused, and the count is the least of it:"
 
 if [ ! -f "$SRC5" ]; then
     echo "  SKIP (no Gen 5 cartridge at $SRC5; set PLATREVAMP_GEN5_ROM)"
-elif ! command -v python3 > /dev/null 2>&1; then
-    echo "  SKIP (no python3 to run the porter)"
+elif porter_missing; then
+    :
 else
-    port5() { python3 "$ENGINE/pc/modport.py" --rom "$SRC5" --out "$tmp/gen5" \
+    port5() { python3 "$PORTER" --rom "$SRC5" --out "$tmp/gen5" \
                       "$@"; }
 
     # It refuses out of its catalog, before reading a byte of the archive.
@@ -415,7 +1045,8 @@ else
     if "$ROOT/tools/modport.sh" "$ENGINE" "$tmp/g5pkg" "$SRC5" "$tmp/g5out" \
             > "$tmp/g5drv.log" 2>&1; then
         bad "the driver refuses a Gen 5 image before it ports a line"
-    elif grep -q 'has no sprite archive this client can take' "$tmp/g5drv.log" \
+    elif grep -q 'Black (IRBO) does not fill a package' "$tmp/g5drv.log" \
+            && grep -q '14285 members' "$tmp/g5drv.log" \
             && [ ! -d "$tmp/g5out" ]; then
         ok "the driver refuses the image itself, naming the game and the shape"
     else

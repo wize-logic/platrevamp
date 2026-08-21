@@ -1,0 +1,19 @@
+--- a/src/underground/manager.c
++++ b/src/underground/manager.c
+@@ -828,6 +828,16 @@
+ 
+ BOOL UndergroundMan_GetQueuedMessage(String *dest)
+ {
++    /* platrevamp: the top-screen map runs this every frame, and every branch of
++     * it asks a resource the DS comm boot allocates -- the traps, the secret
++     * bases, the mining walls, the spheres. This client goes underground
++     * without that boot for now (mmo/mods/platrevamp/src/platrevamp_underground.c),
++     * so there is no queue to read rather than an empty one. Every other
++     * accessor beside this one already guards the same pointer. */
++    if (sUndergroundMan == NULL) {
++        return FALSE;
++    }
++
+     if (sUndergroundMan->messageRetrieved) {
+         sUndergroundMan->messageRetrieved = FALSE;
+         return FALSE;

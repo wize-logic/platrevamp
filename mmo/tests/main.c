@@ -39,6 +39,7 @@ int feed_tests_run(void);
 int display_tests_run(void);
 int sprite_tests_run(void);
 int region_tests_run(void);
+int cartridge_tests_run(void);
 int appearance_tests_run(void);
 int creator_tests_run(void);
 int chatwin_tests_run(void);
@@ -73,6 +74,7 @@ int main(void)
     failures += display_tests_run();
     failures += sprite_tests_run();
     failures += region_tests_run();
+    failures += cartridge_tests_run();
     failures += appearance_tests_run();
     failures += creator_tests_run();
     failures += chatwin_tests_run();

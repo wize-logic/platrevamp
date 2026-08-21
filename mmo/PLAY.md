@@ -122,6 +122,16 @@ up. OK sends the line. A chat line is 64 glyphs;
 What you should see: Twinleaf bedroom (region 3, map 159), the other
 player's name over their head, their step, and the line they typed.
 
+**SELECT (Backspace) opens the debug menu**, which is the short way to the
+two features being built: *Warp* lands on the Contest Hall lobby, the contest
+stage, Hearthome, or the Underground Man's house; *Story flags* browses and
+toggles every named flag and var by name (they report to the server like any
+other progress, so a toggle survives a relog); *Contest* starts a Super
+Contest or one practice round with a party Pokemon; *Underground* takes you
+down from any outdoor tile and back up to the exact tile you left. What the
+Underground does not yet carry is in
+[ENGINE_LIMITS.md](ENGINE_LIMITS.md) §7b.
+
 ## What still is not this path
 
 - The 1F stairs in the player's house do not fire. That is a server

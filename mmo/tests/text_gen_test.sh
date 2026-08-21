@@ -9,7 +9,7 @@
 # and a committed generated file is only trustworthy if something re-derives it.
 #
 # It re-derives it, and then does the thing the item check has no equivalent of.
-# The server mints its text ids from decomp/pokeplatinum and the client resolves
+# The server mints its text ids from the pokeplatinum tree and the client resolves
 # them against the engine checkout, so there are two copies of one archive in
 # play — that is exactly the shape 5.9 warned about, where each half round-trips
 # its own table and neither notices. So the second half of this walks every id
@@ -27,7 +27,8 @@ ENGINE=${2:?usage: text_gen_test.sh <mmo-root> <engine-dir>}
 
 ENGINE_BANKS="$ENGINE/generated/text_banks.txt"
 ENGINE_TEXT="$ENGINE/res/text"
-SERVER_DECOMP="$ROOT/../decomp/pokeplatinum"
+SERVER_DECOMP=$("$ROOT/tools/decomp_dir.sh" pokeplatinum 2>/dev/null \
+    || echo "")
 TABLE="$ROOT/src/idmap_text.gen.h"
 
 if [ ! -f "$ENGINE_BANKS" ] || [ ! -d "$ENGINE_TEXT" ]; then

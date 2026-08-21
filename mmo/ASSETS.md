@@ -292,7 +292,7 @@ same shape" should say so.
 ## What would have to happen to draw a Gen 5 species
 
 Nothing in this repository can be rearranged into one. The engine's `res/` has no
-art for it; `decomp/pokeblack` is two item JSON files rather than a
+art for it; `codegen/items` is two item JSON files rather than a
 decompilation, so the server's trees hold none either — the same dead end
 `DISPLAY.md` recorded for the eighteenth type, for the same reason.
 
@@ -353,6 +353,185 @@ Black refuses the porter outright, and what is behind that refusal is the next
 section.
 Text banks and maps refuse for a different reason, written up in
 [MAPFORMATS.md](MAPFORMATS.md): no oracle for the formats, so no conversion.
+
+## Music, measured 2026-08-21 — and refused
+
+Retail plays every cartridge's music by shipping two software synthesisers, one
+per console generation, and its own tracks as `.ogg`. We need neither: the
+engine port already plays Platinum's sequence data natively, which is strictly
+better. What we do not have is any way in for a *foreign* track, and the reason
+is the container.
+
+Read through the porter's own reader, on this machine:
+
+| | Platinum `pl_sound_data.sdat` | HeartGold `gs_sound_data.sdat` |
+|---|---|---|
+| size | 7,947,008 | 8,660,096 |
+| sequences (SSEQ) | 2,133 | 2,379 |
+| banks (BANK) | 771 | 778 |
+| wave archives (SWAR) | 771 | 778 |
+| players / groups | 8 / 17 | 9 / 17 |
+
+Both are the ordinary four-block SDAT — `SYMB`, `INFO`, `FAT `, `FILE` — and
+`SYMB` means every record is named, so the graph is readable rather than opaque.
+That is also what makes the refusal precise rather than a shrug: **every
+reference inside an SDAT is an index into its own tables.** A sequence names the
+bank it plays through; a bank names up to four wave archives. Platinum's bank 400
+and HeartGold's bank 400 are different instruments.
+
+So there are exactly two ways a foreign track could arrive, and neither is a
+port:
+
+* **One sequence.** It needs its bank and that bank's wave archives carried in
+  beside ours and every reference renumbered — which is writing an SDAT, not
+  copying a member. Nothing here and nothing in the engine port is an SDAT
+  writer, so `music` is refused by name in `port.recipe`, the way `map` and
+  `text` are.
+* **The whole container.** A package *can* replace a whole Nitro file, so
+  swapping the SDAT is mechanically available today. It is not a track import:
+  the game asks for sequences by id and HeartGold numbers them its own way, so
+  every sound in Sinnoh becomes whatever Johto had at that number. That is
+  §83's problem again, arriving through the speakers.
+
+An aside from the same read: Platinum's `data/sound/sound_data.sdat` is
+byte-identical to HeartGold's `pbr/sound_data.sdat`. Both ship the same Battle
+Revolution bank.
+
+Phase 16.6 owns sound as presentation. This is only the question of where a
+foreign one could come from, and the answer for now is nowhere.
+
+## The scramble, and why Diamond drew noise — measured 2026-08-21
+
+Gen 4 sprite character data is not stored plainly, and the engine's own build
+tool is where that is written down: `tools/nitrogfx/gfx.c`, `Decode` and
+`Encode`. The data is XORed against a linear congruential generator —
+`v = v * 1103515245 + 24691`, against the **low** 16 bits of the state — walked
+in one of two directions:
+
+* **mode 1**, back to front, seeded from the last `u16`.
+* **mode 2**, front to back, seeded from the first.
+
+Read species 1's front sheet out of each image and score it by how much of the
+canvas is palette index 0 (noise sits at 1/16):
+
+| image | decodes with | background after decoding |
+|---|---|---|
+| Platinum | mode 2 | **85.9%** |
+| Diamond | mode 1 | **85.9%** |
+| Black `a/0/0/4` | not scrambled at all | 90.8% |
+
+**That is the whole of "Diamond extracts and does not draw."** Same `RGCN`
+container, same `RAHC` section, same 4bpp depth, same 20×10 tiles, same 72-byte
+palette — and the opposite direction, which Platinum's loader reads as noise.
+
+So a fill from Diamond now re-encodes: decode with the source game's direction,
+re-encode with this one's. `mmo/CARTRIDGES` carries a `sprite <code> <mode>` row
+per game, `tools/rescramble.py` does the work, and the palettes are copied
+untouched because they are not scrambled. Re-encoding mode 2 is exact rather
+than a search: the first ciphertext word *is* the seed, so it XORs itself to
+zero, which fixes plaintext[0] = 0 and leaves the seed free.
+
+The oracle is the one the sprite kind already has — `PC_LAB_SPRITE` draws the
+ported species — and the suite adds a cheaper one on every fill: each sheet that
+lands must read as this game's direction and **not** as the direction it came
+from. A sheet that still read as Diamond's would load and draw a blank, which is
+the failure this replaces.
+
+Diamond's status in `mmo/CARTRIDGES` moved from `extracts` to `read` on that
+measurement. Nothing else did: the porter still warns, and that warning is still
+a refusal for every image whose scramble this cannot account for.
+
+## The kinds a recipe can ask for, measured 2026-08-21
+
+`pokemon` was the only kind, and its header said it was the only kind there was
+going to be. That was written when the alternatives on the table were maps and
+text, which have no oracle and are correctly refused. It was wrong about the
+middle of the range: HeartGold is Gen 4, and the archives it holds for items and
+trainers are the same resource kinds this engine's own loaders read every frame.
+
+Read through the porter's own NARC reader, Platinum against HeartGold:
+
+| kind | destination | members | donor | members | identical at the same index |
+|---|---|---|---|---|---|
+| item icons | `itemtool/itemdata/item_icon.narc` | 711 | `a/0/1/8` | 797 | **701** |
+| trainer fronts | `poketool/trgra/trfgra.narc` | 525 | `a/0/5/8` | 645 | 257 |
+| overworld people | `data/mmodel/mmodel.narc` | 470 | `a/0/8/1` | 863 | 11 |
+| buildings | `fielddata/build_model/build_model.narc` | 590 | `bm_field` + `bm_room` | 562 | 1 |
+
+Two of those are now recipe kinds, each with its own oracle and its own table:
+
+* **`item_icon`** — two members, a sheet and a palette. HeartGold's archive is
+  Platinum's with 86 appended, so 701 of 711 members are already the same bytes;
+  what is worth taking is the rest. `mmo/ITEM_ICONS` pairs the two name spaces.
+  A destination whose palette other items share is refused, because that line
+  would repaint them too.
+* **`trainer`** — five consecutive members: sheet, palette, cell bank,
+  animation bank, scan sheet. Both games index them at `class * 5`, Platinum has
+  105 classes and HeartGold 129 (its archive is 645 members; the phone-contact
+  constants that share the namespace index past it and are refused on the
+  porter's own bound). `mmo/TRAINER_GFX` names the classes on each side.
+
+**The oracle is not the same sentence for both, and that is a measurement.** A
+species sheet is 6,448 bytes for everybody and an item icon 560, so for those
+the ported member's NCGR header is byte-identical to the one it covers. A
+trainer sheet is as big as the trainer — Platinum's Youngster is 3,248 bytes and
+HeartGold's Falkner 9,648 — so what has to match is what the loader reads: the
+magic, the `RAHC` section, the tile dimensions and the 4bpp depth. The two
+length fields differ, and if they did not it would be the same picture.
+
+**The other three are refused by name, each on a measurement.** Not
+unrecognised: an unrecognised kind is indistinguishable from a gap, which is the
+whole reason these are spelled out. `port.recipe` turns each down with the
+reason and a pointer back here.
+
+* **`mmodel`** — the two archives are the same *mixture* (Platinum 421 `BTX0`,
+  24 `BMD0`, 4 LZ77 in 470; HeartGold 832 / 14 / 3 in 863) and share 108
+  members' content while agreeing on only 11 indices, so a table is needed. What
+  is missing is anything to build it from. An item's two members and a trainer's
+  five are a function of a named id in a tree we can read; an overworld person's
+  are not — Platinum reaches 470 members from its 278 `OBJ_EVENT_GFX` ids
+  through a lookup that lives in undecompiled overlay 5. HeartGold names 917
+  `SPRITE_*` ids, so the donor half is ready and the destination half is not.
+  **The day that lookup is named, this becomes a kind.**
+* **`build_model`** — Platinum keeps one 590-member archive where HeartGold has
+  two (`bm_field` 340 + `bm_room` 222), and they share four members in total. The
+  harder objection is that a building's textures are not in the archive at all:
+  they come from the area texture set the map names, so a ported model draws
+  untextured. `mods/bodies`' own untextured prop is what that looks like.
+* **`cry`** — a cry is one record inside the SDAT, so it is the music refusal
+  above. It is named separately because a player asking for a cry is not asking
+  for a track and should not have to work out that they got the same answer.
+
+`mmo/CARTRIDGES` records which cartridge serves which kind, so a line asking a
+slot for one it does not serve stops before the image is opened.
+
+## Where a translation table lives, decided 2026-08-21
+
+Two Gen 4 games hold the same kinds of resource and number them differently, so
+every kind past `pokemon` needs somewhere to write down which member on one
+cartridge answers for which on the other. Retail's answer is a hand-written
+array of 229 `(foreignId, hgssId)` pairs in its own source; there was never an
+algorithm behind those numbers and there is not going to be one here either.
+
+**Ours is a generated table at `mmo/`, one per kind, tagged by side.**
+`mmo/ITEM_ICONS` is the first: `pl` rows come from the engine's own item id map
+and `hg` rows from HeartGold's own `sItemNarcIds`, so neither column is derived
+and both are regenerated by a check. The two rejected homes and why:
+
+* **A column in `port.recipe`.** The recipe is what a *package* asks for; a
+  member number is a property of the two games. Putting it on the line would
+  make every package that wants the same art carry its own copy of the mapping,
+  and the first one to be edited would be the one that is wrong.
+* **A record under the package's `records/`.** Same objection, plus it would
+  travel with a package that ships (Phase 21) and start claiming things about a
+  cartridge on a machine that has never had one.
+
+**An id with no row is refused by name, and the refusal says which game was
+asked.** Never a fallback to entry 0: retail's own lookup returns null there and
+draws nothing, which is indistinguishable from a gap. `modport.sh` turns down a
+line naming an item one side does not have with the side, the cartridge and the
+name that was not found, before the image is opened -- the table is committed,
+so a bad line costs no cartridge read at all.
 
 ## Why a Gen 5 cartridge refuses, measured 2026-08-18
 

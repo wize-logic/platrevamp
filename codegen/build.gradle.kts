@@ -34,20 +34,45 @@ val ndsRegionSources =
 
 val mapRegionSources = regionSources + ndsRegionSources
 
+// Which checkout of a decompilation this build reads, per tree. The DS games are worked on
+// outside this repo -- $DECOMP_DIR holds their maintained checkouts, and pokeplatinum's is the
+// same tree the client's engine port lives in -- and every one of them is also
+// vendored under decomp/pokediamond. So: the maintained checkout when there is one, the vendored
+// copy when there is not. The rule
+// is mmo/tools/decomp_dir.sh; it is spelled a second time here because Gradle cannot shell out at
+// configuration time without losing the configuration cache. `printDecompTrees` prints what it
+// picked, because an unprinted tree is how one checkout's measurement became a claim about
+// another (mmo/DATA_SOURCES).
+val decompRoot =
+    providers
+        .environmentVariable("DECOMP_DIR")
+        .orElse(providers.systemProperty("user.home").map { "$it/decomp" })
+        .get()
+
+fun decompDir(name: String): Directory {
+  val maintained = File(decompRoot, name)
+  return if (File(maintained, ".git").exists()) {
+    objects.directoryProperty().apply { set(maintained) }.get()
+  } else {
+    rootProject.layout.projectDirectory.dir("decomp/pokediamond/other_games/$name")
+  }
+}
+
 // Single source-of-truth decomp for the non-region-specific data (moves, species). The two
 // GBA decomps agree on the national dex; where they differ (held items, safari flee rate) this
 // is the canonical pick, same as byRegion is for maps.
-val sourceDecompDir = rootProject.layout.projectDirectory.dir("decomp/pokeemerald")
+val sourceDecompDir = decompDir("pokeemerald")
 
 // The DS decomp, for the species data the GBA one cannot express. Its species ids are already
 // national dex numbers, so tables read from here need no remapping.
-val ndsDataDir =
-    rootProject.layout.projectDirectory.dir("decomp/${ndsRegionSources.getValue("sinnoh")}")
+val ndsDataDir = decompDir(ndsRegionSources.getValue("sinnoh"))
 
 // The Gen 5 table the live client speaks, not the GBA decomps, which number the same items
-// differently. Committed rather than a submodule because wize-logic/pokeblack is private, taken
-// from its src/data/items.json and container 54 of its src/data/text1.json.
-val itemDataDir = rootProject.layout.projectDirectory.dir("decomp/pokeblack")
+// differently. Committed data rather than a checkout: its source repository is private and the
+// tree it came from carries commits that are on no remote, so nothing that clones this repo could
+// reconstruct it. Two files, from that tree's src/data/items.json and container 54 of its
+// src/data/text1.json, living beside codegen/dialog for the same reason it does.
+val itemDataDir = layout.projectDirectory.dir("items")
 
 // Gitignored, and only the manual refresh tasks read them.
 val romsDir = rootProject.layout.projectDirectory.dir("roms")
@@ -58,11 +83,10 @@ val dialogDataDir = layout.projectDirectory.dir("dialog")
 jteCodegen {
   register("maps") {
     mainClass.set("de.fiereu.platrevamp.codegen.maps.Main")
-    inputDirs.from(
-        mapRegionSources.values.map { rootProject.layout.projectDirectory.dir("decomp/$it") })
+    inputDirs.from(mapRegionSources.values.map { decompDir(it) })
     extraArgs.set(
         mapRegionSources.map { (region, decomp) ->
-          "$region|${rootProject.layout.projectDirectory.dir("decomp/$decomp").asFile.absolutePath}"
+          "$region|${decompDir(decomp).asFile.absolutePath}"
         })
   }
   register("item") {
@@ -103,11 +127,10 @@ jteCodegen {
   // Trainers differ per game, so this is by region like maps rather than from the canonical decomp.
   register("trainer") {
     mainClass.set("de.fiereu.platrevamp.codegen.trainer.Main")
-    inputDirs.from(
-        mapRegionSources.values.map { rootProject.layout.projectDirectory.dir("decomp/$it") })
+    inputDirs.from(mapRegionSources.values.map { decompDir(it) })
     extraArgs.set(
         mapRegionSources.map { (region, decomp) ->
-          "$region|${rootProject.layout.projectDirectory.dir("decomp/$decomp").asFile.absolutePath}"
+          "$region|${decompDir(decomp).asFile.absolutePath}"
         })
   }
   // Per region flag and var key constants for scripts. Names come from each decomp, so this is by
@@ -115,11 +138,10 @@ jteCodegen {
   // adapter that gives ported scripts readable keys.
   register("story") {
     mainClass.set("de.fiereu.platrevamp.codegen.story.Main")
-    inputDirs.from(
-        mapRegionSources.values.map { rootProject.layout.projectDirectory.dir("decomp/$it") })
+    inputDirs.from(mapRegionSources.values.map { decompDir(it) })
     extraArgs.set(
         mapRegionSources.map { (region, decomp) ->
-          "$region|${rootProject.layout.projectDirectory.dir("decomp/$decomp").asFile.absolutePath}"
+          "$region|${decompDir(decomp).asFile.absolutePath}"
         })
   }
   register("typechart") {
@@ -146,7 +168,7 @@ tasks.register<JavaExec>("refreshDialogTable") {
   group = "codegen"
   description =
       "Re-resolve codegen/dialog from the ROMs in roms/ (manual, run after a decomp bump, commit the result)"
-  val fireredDir = rootProject.layout.projectDirectory.dir("decomp/pokefirered")
+  val fireredDir = decompDir("pokefirered")
   classpath = sourceSets["generator"].runtimeClasspath
   mainClass.set("de.fiereu.platrevamp.codegen.dialog.RefreshMain")
   args(
@@ -157,3 +179,27 @@ tasks.register<JavaExec>("refreshDialogTable") {
   )
 }
 
+// What every generator above actually read, resolved the same way it was resolved. This exists
+// because the trees are no longer all in one place: the DS ones are maintained checkouts outside
+// the repo and the GBA ones are submodules inside it, and a build that does not say which is a
+// build whose output cannot be accounted for.
+tasks.register("printDecompTrees") {
+  group = "platrevamp"
+  description = "Print which checkout of each decomp this build reads"
+  val root = decompRoot
+  val itemTable = itemDataDir.asFile.absolutePath
+  val trees =
+      (mapRegionSources.values + "pokeemerald" + "pokefirered").distinct().sorted().map { name ->
+        val dir = decompDir(name).asFile
+        "  %-14s %s%s"
+            .format(
+                name,
+                dir.absolutePath,
+                if (dir.startsWith(rootDir)) "  (vendored)" else "  (maintained)")
+      }
+  doLast {
+    println("decomp trees, from DECOMP_DIR=$root:")
+    trees.forEach { println(it) }
+    println("  %-14s %s  (committed tables, not a checkout)".format("gen 5 items", itemTable))
+  }
+}

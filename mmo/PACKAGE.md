@@ -13,15 +13,22 @@ something you build for yourself and never something that gets uploaded.
 `package.sh`. This page holds the classes. A new kind of file is a decision
 here first, then a line in both lists.
 
+There are two artifacts and one allowlist. `make package` writes the Linux
+tarball and `make -f Makefile.win package` writes the Windows zip, out of the
+same script; the host changes the `.exe` suffix, the one DLL, the front door
+and the archive format, and changes nothing about whose bytes may be in the
+folder. Anything below that is refused is refused on both.
+
 ## The four positions, as they actually sit
 
 Four licences share one folder and they are not interchangeable.
 
 | what | whose | in the artifact? |
 |---|---|---|
-| `bin/platrevamp-client`, `bin/platrevamp-launch`, `bin/platrevamp-view`, `platrevamp` | this repository, AGPLv3 (`LICENSE`) | yes — programs we compiled |
+| `bin/platrevamp-client`, `bin/platrevamp-launch`, `bin/platrevamp-view`, and the front door (`platrevamp`, or `PlatRevamp.cmd` on Windows) | this repository, AGPLv3 (`LICENSE`) | yes — programs we compiled |
 | `bin/pokeplatinum` | the pokeplatinum `pc/` port (GPLv3) fused with this repository (AGPLv3). GPLv3 §13 permits the combination | yes — it is the game; without it the folder does not run |
 | `LICENSE.GPL-3.0` | the GNU GPLv3 text, required to accompany the fused object code | yes |
+| `bin/SDL2.dll`, Windows only | SDL2, zlib licence. A library, not game data | yes — the one library a `-static` exe cannot absorb, and the window does not open without it. zlib attaches its notice to *source* distribution and this is object code, but `CREDITS` names it anyway |
 | launcher `bg.png` / `wordmark.png` / `CREDITS` | public-domain Bierstadt scan; wordmark drawn here (DejaVu/Bitstream Vera); raygui is zlib, notice in CREDITS | yes — rights we hold or that require only a notice |
 | `revision.txt` | this repository's commit count (`git rev-list --count HEAD`) | yes — the front door reads it as the install revision |
 | `rom/pokeplatinum.us.nds` | Nintendo's cartridge image, ~128 MB | **no** — the player builds it and drops it in `rom/` |
@@ -31,11 +38,14 @@ Four licences share one folder and they are not interchangeable.
 | the 31914 client's bytes, captures, decompiled tree | the retail client | **no** — `artifacts/`, `decompiled/` and `tools/` stay gitignored; ported *logic* is compiled into our programs and declared in `ORIGINS.md` |
 | corresponding source for the fused binary | this repository plus `$ENGINE_DIR` | **no** — the tarball is programs and text; source is the two git trees, not an attachment |
 
-The decomp checkout under `decomp/pokeplatinum` has no top-level licence.
+The decomp checkout the server reads has no top-level licence.
 It is a data source for the server, not a file this artifact copies. The
 player's ROM is the runtime image the fused binary reads; 6.5.6 measured
 that a live `bin/pokeplatinum` maps its own ELF, 32-bit libc, `/dev/shm`
-and `rom/pokeplatinum.us.nds`, and nothing under `$ENGINE_DIR`.
+and `rom/pokeplatinum.us.nds`, and nothing under `$ENGINE_DIR`. The Windows
+exe reads the same cartridge out of the same `rom/` and needs no `/dev/shm`
+of its own: its shared page is a `Local\` section, which is a name and not a
+file, so nothing extra has to travel for it.
 
 ## What the player supplies
 
@@ -44,17 +54,20 @@ and `rom/pokeplatinum.us.nds`, and nothing under `$ENGINE_DIR`.
    `rom/` when nothing else names one.
 2. **A server.** Name the login host (port 2106). The login server then
    advertises the game address (`GAME_SERVER_PUBLIC_IPV4`).
-3. **32-bit libc and SDL2**, because `bin/pokeplatinum` is i386 and the
-   window is SDL2. Missing the 32-bit loader looks like a missing file.
+3. **32-bit libc and SDL2** on Linux, because `bin/pokeplatinum` is i386 and
+   the window is SDL2. Missing the 32-bit loader looks like a missing file.
+   On Windows, nothing: the exes are `-static` and the DLL is in the box, so
+   what the player supplies there is only permission to run an unsigned
+   program.
 4. **Any foreign sprite they want drawn**, by pointing the engine porter
    at a cartridge they own. That output is not this tarball.
 
 ## What this does not decide
 
-Putting the tarball on a public mirror, attaching it to a GitHub release,
-or offering corresponding source as a 3-year written offer is a person's
-act. This page says what the folder may contain when `make package`
-writes it. It does not publish the folder.
+Putting the tarball or the zip on a public mirror, attaching one to a
+GitHub release, or offering corresponding source as a 3-year written offer
+is a person's act. This page says what the folder may contain when `make
+package` writes it. It does not publish the folder.
 
 An authored package becoming a second artifact a player installs is
 later work. The rule it inherits is the table above: our art may travel,

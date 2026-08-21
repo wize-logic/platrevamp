@@ -14,6 +14,7 @@ Linux build uses:
 make -C mmo -f Makefile.win winlibs     # SDL2, raylib, freetype — once
 make -C mmo -f Makefile.win programs    # the three above
 make -C mmo -f Makefile.win fused       # the game (needs the engine checkout)
+make -C mmo -f Makefile.win package     # all four as one zip -- see below
 ```
 
 `mmo/Makefile.win` is `mmo/Makefile` retargeted at `i686-w64-mingw32`: one
@@ -108,6 +109,36 @@ binary, so `mmo/ci.sh windows` gates on the link and says so plainly. A
 Windows session is a person's job, and its result belongs in the playtest
 log.
 
-`package.sh` is still Linux-only. A Windows release is a separate decision
-(`PACKAGE.md` is the allowlist it would have to move first); until then the
-built tree in `build/win/` is what a person copies.
+## The zip
+
+```bash
+make -C mmo -f Makefile.win package    # after programs + fused
+```
+
+`package.sh` builds both hosts' releases; `Makefile.win` sets
+`PACKAGE_HOST := windows` and that is the whole of the difference at this
+level. What comes out is `build/win/dist/platrevamp-<version>-windows-x86.zip`,
+about 37 MB, holding one folder a person unzips anywhere they can write:
+
+```
+platrevamp-<version>/
+  PlatRevamp.cmd          double-click this
+  bin/                 the four programs, and SDL2.dll beside the window
+  rom/                 EMPTY -- the player's cartridge image goes here
+  README.md            what to supply, what Windows will say, how to capture it
+  LICENSE, LICENSE.GPL-3.0, MANIFEST, revision.txt
+```
+
+Nothing needs installing on the far machine: the exes are `-static` and the
+UCRT they call is Windows'. The costs are that nothing is code-signed, so the
+first run is a SmartScreen prompt, and that Defender scans a 90 MB exe once.
+Both are in the README, because the player meets them before they meet the
+game.
+
+`PACKAGE.md` is the allowlist and it governs both artifacts: the host decides
+the `.exe` suffix, the DLL, the front door and the archive format, and decides
+nothing about whose bytes may be in the folder. `tests/package_test.sh` holds
+the exact file list for each, from stubs, so no toolchain is needed to check a
+layout. Building the zip for real still wants `programs` and `fused`, and
+whether the thing inside it runs is a person on a Windows machine — the
+playtest log, as ever.

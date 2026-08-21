@@ -1,26 +1,38 @@
 # The data trees both halves of this game read, and which generator reads each.
 #
-# There are two checkouts of pokeplatinum in play and there always will be:
+# Every decompilation this repo reads has a maintained checkout somewhere on the
+# machine and a frozen copy inside the repo, and they are not equal:
 #
-#   * $ENGINE_DIR, the port the client renders from, pinned by mmo/ENGINE_COMMIT.
-#     Its HEAD sits on a local branch that is on no remote, so nothing can fetch
-#     it -- a submodule cannot pin it even in principle.
-#   * decomp/pokeplatinum, what codegen reads, pinned by the submodule at a
-#     commit of pret/pokeplatinum.
+#   * $DECOMP_DIR/<name> (default ~/decomp) is where the
+#     DS games are actually worked on. pokeplatinum's IS $ENGINE_DIR -- the port
+#     the client renders from -- so for Sinnoh the client's tree and the server's
+#     tree are one tree, and the drift this file was written about cannot happen.
+#   * decomp/pokediamond/other_games/<name>, the same trees vendored as
+#     submodules of one submodule. `git clone --recursive` restores all four
+#     from one remote; it is the fallback for a machine that does no decomp
+#     work. `pokediamond` itself resolves to that submodule's root.
 #
-# So the two pins are not one pin and cannot be made one. What matters is not
-# that they name the same commit -- the engine's is 168 commits of pc/ port work
-# past the submodule's and none of that reaches any tree below -- but that they
-# hold the SAME BYTES on the trees both halves read. A sha comparison would be
-# red every day for reasons that change nothing; a content comparison is red only
-# when the client is about to draw a world the server is not computing.
+# tools/decomp_dir.sh resolves one name to one path and says which kind it
+# picked; codegen/build.gradle.kts spells the same rule for Gradle and
+# `printDecompTrees` prints the answer. Measured 2026-08-21 across two moves:
+# first from the frozen per-game submodules to the maintained trees, where all
+# 3,870 generated files came out byte-identical; then from those submodules to
+# the one pokediamond submodule, where the GBA trees moved forward to their own
+# upstream HEADs and exactly ONE generated file changed -- a pret typo fix in a
+# Kanto gym label. Sinnoh, the region this game hosts, did not move at all.
 #
-# That is what tools/data_surface.sh checks, and it runs in `make test`.
+# tools/data_surface.sh still runs, and there are two things it guards:
 #
-# Each row is a tree, then the generators that read it. The generator set is
-# checked against codegen/build.gradle.kts, so a new reader of the DS decomp
-# fails here until the trees it reads are listed -- an unguarded tree is the
-# failure this file exists to prevent.
+#   * when the engine tree and the codegen tree are two checkouts -- a machine
+#     with no maintained tree, so both halves fall back to the submodule, or a
+#     --decomp pointed somewhere by hand -- every tree below must hold the same
+#     bytes on both sides, or the client renders one world while the server
+#     computes another and each side's own checks still pass. When they resolve
+#     to one tree it says so rather than printing a comparison that cannot fail.
+#   * the generator set, always. Each row is a tree, then the generators that
+#     read it, checked against codegen/build.gradle.kts, so a new reader of the
+#     DS decomp fails here until the trees it reads are listed. An unguarded tree
+#     is the failure this file exists to prevent.
 #
 # Provenance, not a gate: engine 020d5ca5f90fb169a1d8253bba7bc6ec54ae78f9,
 # decomp 21f93dee0d5f38ef1dd5560d42065561b0826599, verified identical on all

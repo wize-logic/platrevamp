@@ -201,6 +201,17 @@ extern void platrevamp_widget_attach(platrevamp_client *c);
 extern void platrevamp_widget_mark_pending(void);
 extern int platrevamp_widget_try_open(FieldSystem *fs);
 
+/* platrevamp_debug.c: SELECT is the tester's door — warps to the Contest Hall
+ * and the Underground, and the story flags either of them reads. */
+extern void platrevamp_debug_attach(platrevamp_client *c);
+extern void platrevamp_debug_request_open(void);
+extern int platrevamp_debug_try_open(FieldSystem *fs);
+
+/* platrevamp_underground.c: the two engine answers it gives are static in that
+ * file, so a field going away has to say so. */
+extern void platrevamp_underground_forget(void);
+extern int platrevamp_underground_active(void);
+
 /* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
  * client's copy of that arithmetic to be checked against. Off unless asked for,
  * and asked before the client exists because it needs no session. */
@@ -655,6 +666,7 @@ __attribute__((constructor)) static void platrevamp_announce(void)
     platrevamp_union_attach(g_client);
     platrevamp_player_attach(g_client);
     platrevamp_widget_attach(g_client);
+    platrevamp_debug_attach(g_client);
 }
 
 /* A session is configured when PLATREVAMP_SERVER names a host. That is the
@@ -1102,6 +1114,18 @@ int platrevamp_local_trainer_battles_enabled(void)
     return 1;
 }
 
+/* The Underground's own scripts are comm scripts: the map's on-frame table
+ * reaches ScrCmd_SetCommPlayerDir on its first frame, and every one of that
+ * family dereferences the CommPlayerManager the DS comm boot allocates. This
+ * client goes down there without that boot for now
+ * (mmo/mods/platrevamp/src/platrevamp_underground.c), so the cavern's scripts are
+ * refused for as long as we are in it -- an honest nothing, rather than a
+ * segfault on the frame we land. */
+static int script_would_be_underground(void)
+{
+    return platrevamp_underground_active();
+}
+
 int platrevamp_allow_local_warp(int header)
 {
     if (platrevamp_local_warps_enabled()) {
@@ -1119,6 +1143,10 @@ static int g_scene_ran;
 
 int platrevamp_allow_local_script(unsigned scriptID)
 {
+    if (script_would_be_underground()) {
+        printf("platrevamp: refused underground script %u\n", scriptID);
+        return 0;
+    }
     if (platrevamp_local_field_scripts_enabled()) {
         printf("platrevamp: local script %u\n", scriptID);
         g_scene_ran = 1;
@@ -1244,6 +1272,8 @@ int platrevamp_allow_on_frame_script(unsigned scriptID)
 {
     static int logged;
 
+    if (script_would_be_underground())
+        return 0;
     if (platrevamp_local_field_scripts_enabled()) {
         printf("platrevamp: on-frame script %u\n", scriptID);
         g_scene_ran = 1;
@@ -2082,6 +2112,19 @@ static void drive_chat(void)
     gSystem.pressedKeysRepeatable &= ~PAD_BUTTON_START;
 }
 
+/* SELECT opens the debug menu. Measured free: the field's own input table
+ * reads X and Y only (src/overlay005/field_control.c:128, :132), and START is
+ * taken by compose above. The press is only latched here -- the menu is a
+ * field task and one cannot be started from inside the frame's input pass. */
+static void drive_debug(void)
+{
+    if ((gSystem.pressedKeys & PAD_BUTTON_SELECT) == 0)
+        return;
+    gSystem.pressedKeys &= ~PAD_BUTTON_SELECT;
+    gSystem.pressedKeysRepeatable &= ~PAD_BUTTON_SELECT;
+    platrevamp_debug_request_open();
+}
+
 static void draw_chat(void)
 {
     platrevamp_event ev[PLATREVAMP_CHAT_LOG];
@@ -2491,6 +2534,9 @@ void platrevamp_map_object_deleting(void *mapObjVoid)
 void platrevamp_field_heap_destroyed(void)
 {
     forget_avatars();
+    /* The field going away takes the Underground with it, and the two engine
+     * answers platrevamp_underground.c gives must not outlive it. */
+    platrevamp_underground_forget();
 }
 
 /* True if slot's cached avatar is still registered in the current object table.
@@ -4015,6 +4061,7 @@ void platrevamp_mod_frame(void)
     if (!g_in_lobby)
         drive_creator();
     drive_chat();
+    drive_debug();
 
     /* Wrap the engine's renderer once it has installed itself, so the HUD is
      * painted into the frame every publish. Idempotent: our own name is skipped,
@@ -4456,6 +4503,7 @@ void platrevamp_mod_frame(void)
         platrevamp_mail_pump(fs);
         platrevamp_union_try_open(fs);
         platrevamp_widget_try_open(fs);
+        platrevamp_debug_try_open(fs);
     }
     play_script_move(fs);
     catch_up_peers(fs);

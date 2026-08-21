@@ -72,6 +72,15 @@ Retail binds no L, R, START or SELECT at all: its rewritten client has no need
 of them, so those four keep the port's keys, which are also the only prior art
 a player of this build has.
 
+**What this build puts on the two the field leaves free.** The engine's own
+field reads exactly two buttons — X opens the start menu and Y uses the
+registered item (`src/overlay005/field_control.c:128`, `:132`). START opens and
+closes chat compose, and **SELECT (Backspace) opens the debug menu**: warps to
+the Contest Hall and the Underground, the story flags either of them reads, and
+a way to start a contest or go underground outright
+(`mods/platrevamp/src/platrevamp_debug.c`). `PLATREVAMP_DEBUG_MENU=0` takes the button
+back.
+
 The other 22 retail bindings are for screens a DS does not have, and each is
 listed here so a phase that builds one knows what key a returning player will
 reach for: hotbars 1–9 on `1`–`9`, friends list `V`, bag `B`, trainer `C`,

@@ -9,12 +9,14 @@
 # one arrangement where each program's OWN default lookup finds the next:
 #
 #   platrevamp-<version>/
-#     platrevamp                  run this
+#     platrevamp                  run this          (Windows: PlatRevamp.cmd)
 #     bin/platrevamp-launch       the front door -- finds the two below beside it
 #     bin/platrevamp-view         the window
 #     bin/pokeplatinum         the game (32-bit; see README)
 #     bin/platrevamp-client       the netcode on its own, for a session with no
 #                              window at all
+#     bin/SDL2.dll             Windows only -- the one library a -static exe
+#                              cannot absorb, and it goes beside the window
 #     rom/                     where the cartridge image goes -- EMPTY here
 #     README.md                what you must supply, and why it is not here
 #     LICENSE, LICENSE.GPL-3.0, MANIFEST, revision.txt
@@ -22,6 +24,13 @@
 # `bin/pokeplatinum` resolves its assets at `<its own dir>/../rom/` when $PC_ROM
 # is unset, which in this layout is the `rom/` directory beside it -- so the
 # game, the launcher and the README all name one place rather than three.
+#
+# ONE SCRIPT, TWO HOSTS, the same arrangement Makefile.win has with Makefile:
+# the layout, the allowlist, the manifest and the refusals are the package, and
+# they do not get a second copy that drifts. `--host` changes the four things
+# that genuinely differ -- the `.exe` suffix, the DLL beside the window, the
+# front door a person double-clicks, and whether the archive is a tarball or a
+# zip -- and nothing else.
 #
 # NOTHING THIRD-PARTY AS GAME DATA GOES IN. The cartridge image, every NARC
 # member a porter filled from one, and any species face taken from a commercial
@@ -31,30 +40,50 @@
 # does not publish it.
 #
 #   mmo/package.sh                        # build/dist/platrevamp-<version>/ + .tar.gz
+#   mmo/package.sh --host windows         # build/win/dist/platrevamp-<version>/ + .zip
 #   mmo/package.sh --out DIR              # somewhere else
 #   mmo/package.sh --version V            # name it yourself (default: git describe)
 #   mmo/package.sh --build DIR            # take the binaries from another build tree
-#   mmo/package.sh --no-tarball           # leave the directory, skip the archive
+#   mmo/package.sh --no-archive           # leave the directory, skip the archive
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD="$ROOT/build"
+BUILD=""
 OUT=""
 VERSION="${VERSION:-}"
-TARBALL=1
+HOST="${HOST:-linux}"
+ARCHIVE=1
 
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --host)       HOST="$2"; shift 2;;
         --build)      BUILD="$2"; shift 2;;
         --out)        OUT="$2"; shift 2;;
         --version)    VERSION="$2"; shift 2;;
-        --no-tarball) TARBALL=0; shift;;
+        --no-archive) ARCHIVE=0; shift;;
         -h|--help)    usage; exit 0;;
         *) printf 'package: unknown option %s (try --help)\n' "$1" >&2; exit 2;;
     esac
 done
+
+# The host is named, never sniffed. A package is the one artifact whose shape
+# nobody checks before handing it over, so which one is being built is a thing
+# the caller said out loud. Three values follow from it: what a program is
+# called, what the archive is called, and the `make` that would have built the
+# thing that is missing.
+case "$HOST" in
+    linux)   EXE="";     PLATFORM="linux-x86_64"; MK="make -C mmo";;
+    windows) EXE=".exe"; PLATFORM="windows-x86";  MK="make -C mmo -f Makefile.win";;
+    *) printf 'package: --host must be linux or windows, not %s\n' "$HOST" >&2; exit 2;;
+esac
+
+# Each host's build tree, because Makefile.win's BUILD is build/win and a
+# person typing this by hand should not have to remember that.
+if [[ -z "$BUILD" ]]; then
+    if [[ "$HOST" == windows ]]; then BUILD="$ROOT/build/win"; else BUILD="$ROOT/build"; fi
+fi
 OUT="${OUT:-$BUILD/dist}"
 
 if [[ -z "$VERSION" ]]; then
@@ -66,11 +95,17 @@ fi
 # missing the game is worth refusing by name, not shipping without it.
 #   <source under $BUILD>  <path in the package>  <what builds it>
 INPUTS=(
-    "fused/pokeplatinum|bin/pokeplatinum|make -C mmo fused"
-    "platrevamp-view|bin/platrevamp-view|make -C mmo viewer"
-    "platrevamp-launch|bin/platrevamp-launch|make -C mmo launcher"
-    "platrevamp-client|bin/platrevamp-client|make -C mmo"
+    "fused/pokeplatinum$EXE|bin/pokeplatinum$EXE|$MK fused"
+    "platrevamp-view$EXE|bin/platrevamp-view$EXE|$MK viewer"
+    "platrevamp-launch$EXE|bin/platrevamp-launch$EXE|$MK launcher"
+    "platrevamp-client$EXE|bin/platrevamp-client$EXE|$MK"
 )
+# SDL2.dll is a library, not game data, and PACKAGE.md lists it: it is the one
+# thing `-static` cannot absorb and the one thing a Windows machine does not
+# already have. It goes in bin/ because that is where the window is.
+if [[ "$HOST" == windows ]]; then
+    INPUTS+=("SDL2.dll|bin/SDL2.dll|$MK viewer")
+fi
 
 missing=0
 for spec in "${INPUTS[@]}"; do
@@ -98,6 +133,16 @@ done
 cp "$ROOT/../LICENSE" "$STAGE/LICENSE" || exit 1
 cp "$ROOT/res/LICENSE.GPL-3.0" "$STAGE/LICENSE.GPL-3.0" || exit 1
 
+# Text this script writes gets the host's line ending; text it copies is copied
+# byte for byte. A player opens README.md and the note in rom/ by double-
+# clicking them in Explorer, and a .cmd is parsed a line at a time by a program
+# that has wanted CRLF since DOS. The licences, CREDITS and MANIFEST are
+# verbatim or machine-read and stay as they are.
+crlf() {
+    [[ "$HOST" == windows ]] || return 0
+    sed -i 's/$/\r/' "$1"
+}
+
 # The front door reads this as the install revision. Absent or unparseable
 # means "unknown", which the feed treats as needing a full update. The number
 # is the commit count on this tree, not git-describe: the reader is strtol.
@@ -123,17 +168,103 @@ look in this exact directory when nothing else names one.
 If you keep it somewhere else, name it in the launcher's ROM field, or set
 \$PC_ROM.
 EOF
+crlf "$STAGE/rom/PUT-THE-ROM-HERE.txt"
 
-cat > "$STAGE/platrevamp" <<'EOF'
+# The front door: one file, at the top, whose whole job is to start bin/ with
+# no arguments a person has to know. Both spellings pass their own arguments
+# through, so --play and --help work from either.
+if [[ "$HOST" == windows ]]; then
+    FRONTDOOR="PlatRevamp.cmd"
+    cat > "$STAGE/$FRONTDOOR" <<'EOF'
+@echo off
+rem The front door -- double-click it. Everything it starts is beside it in
+rem bin\; the cartridge image goes in rom\ and is not supplied. --help lists
+rem the rest. `start` is what lets this console box close immediately instead
+rem of sitting behind the game for the whole session.
+start "PlatRevamp" "%~dp0bin\platrevamp-launch.exe" %*
+EOF
+else
+    FRONTDOOR="platrevamp"
+    cat > "$STAGE/$FRONTDOOR" <<'EOF'
 #!/bin/sh
 # The front door. Everything it starts is beside it in bin/; the cartridge
 # image is in rom/ and is not supplied. --help lists the rest.
 dir=$(cd "$(dirname "$0")" && pwd)
 exec "$dir/bin/platrevamp-launch" "$@"
 EOF
-chmod +x "$STAGE/platrevamp"
+fi
+chmod +x "$STAGE/$FRONTDOOR"
+crlf "$STAGE/$FRONTDOOR"
 
 engine_commit="$(grep -vE '^[[:space:]]*(#|$)' "$ROOT/ENGINE_COMMIT" 2>/dev/null | head -1 | tr -d '[:space:]')"
+
+# The separator, so that even the paragraphs both hosts share spell a path the
+# way the reader's own file manager spells it.
+D='/'
+[[ "$HOST" == windows ]] && D='\'
+
+# And the three paragraphs that are the host's and not the client's: how it is
+# started, where its settings land, and what the machine must already have.
+if [[ "$HOST" == windows ]]; then
+RUNSECT='Double-click **`PlatRevamp.cmd`**.
+
+That is the launcher: server, account, ROM, save, how the picture is drawn, and
+Play. Settings are remembered in `%APPDATA%\platrevamp\launcher.cfg`.
+`PlatRevamp.cmd --play` starts the game on the settings already saved, without the
+menu; `PlatRevamp.cmd --help` lists the rest. The session log is
+`%TEMP%\platrevamp-client.log`.'
+MACHINE='* **Windows 10 or later.** Every program here is 32-bit x86, because the
+  console'"'"'s struct layouts are what the game reproduces; 64-bit Windows runs
+  them unchanged. The C runtime they use (`api-ms-win-crt-*`) is part of
+  Windows itself.
+* **Nothing to install.** The programs are statically linked, and `bin\SDL2.dll`
+  — the one library that cannot be — travels beside the window. There is no
+  redistributable to fetch and no installer to run: unzip it anywhere you can
+  write, including a USB stick.
+* **Permission to run an unsigned program.** Nothing here is code-signed, so
+  the first launch shows "Windows protected your PC". **More info → Run
+  anyway.** Defender also scans `bin\pokeplatinum.exe`, which is about 90 MB,
+  the first time it starts — that pause is the scan, not the game hanging.
+* **A display.** The window needs one. The game itself does not — it can render
+  to PNGs with `PC_FRAMES` and `PC_DUMP_FRAMES`, and `bin\platrevamp-client.exe`
+  drives a session with no window at all.'
+EXTRA='
+## Recording it
+
+The window is an ordinary Windows window titled **PlatRevamp**, so OBS'"'"' **Window
+Capture** takes it directly and Game Bar (Win+Alt+R) records it as a game. The
+title gains a suffix while the window is waiting for the game or for a click,
+so set OBS'"'"' window match priority to the executable (`platrevamp-view.exe`) or
+the capture drops the moment that happens.
+
+What is worth setting first is in the launcher, not in OBS. The defaults are
+built for playing: the picture is fitted to whatever size the window is and
+filtered smooth, which is the one thing a recording shows and a live session
+does not. **Fit: integer** and **Filter: nearest** keep the pixels square,
+**Scale** fixes the window at a whole multiple of the 256x192 screen instead
+of the auto 16:9 size, and **Layout** decides whether the second screen sits
+under the first (`stacked`), beside it (`wide`), or only when something is on
+it (`smart`, `fill`).
+'
+else
+RUNSECT='    ./platrevamp
+
+That is the launcher: server, account, ROM, save, how the picture is drawn, and
+Play. Settings are remembered in `$XDG_CONFIG_HOME/platrevamp/launcher.cfg`.
+`./platrevamp --play` starts the game on the settings already saved, without the
+menu; `./platrevamp --help` lists the rest.'
+MACHINE='* **32-bit C libraries.** `bin/pokeplatinum` is a 32-bit x86 program, because
+  the console'"'"'s struct layouts are what it reproduces. On Debian or Ubuntu:
+  `sudo apt install libc6:i386` (after `dpkg --add-architecture i386`).
+  Without it you get `No such file or directory` from a file that is plainly
+  there — that is the 32-bit loader missing, not the game.
+* **SDL2.** The launcher and the window are 64-bit SDL2 programs
+  (`libSDL2-2.0.so.0`): `sudo apt install libsdl2-2.0-0`.
+* **A display.** The window needs one. The game itself does not — it can render
+  to PNGs with `PC_FRAMES` and `PC_DUMP_FRAMES`, and `bin/platrevamp-client`
+  drives a session with no window at all.'
+EXTRA=''
+fi
 
 cat > "$STAGE/README.md" <<EOF
 # PlatRevamp — $VERSION
@@ -143,19 +274,14 @@ window the game draws into.
 
 ## Run it
 
-    ./platrevamp
-
-That is the launcher: server, account, ROM, save, how the picture is drawn, and
-Play. Settings are remembered in \`\$XDG_CONFIG_HOME/platrevamp/launcher.cfg\`.
-\`./platrevamp --play\` starts the game on the settings already saved, without the
-menu; \`./platrevamp --help\` lists the rest.
+$RUNSECT
 
 ## What you must supply
 
-**The cartridge image, \`rom/pokeplatinum.us.nds\`.** The game reads
+**The cartridge image, \`rom${D}pokeplatinum.us.nds\`.** The game reads
 every asset it draws out of a built Pokémon Platinum (US) ROM, about 128 MB. It
 is not in this release and will not be: it is game data. Build it from the
-pokeplatinum decompilation project and put it in \`rom/\`, which is where both
+pokeplatinum decompilation project and put it in \`rom${D}\`, which is where both
 the launcher and the game look when nothing names one. Elsewhere is fine too —
 name it in the launcher, or set \`\$PC_ROM\`.
 
@@ -168,21 +294,12 @@ server sets that address (\`GAME_SERVER_PUBLIC_IPV4\`) and makes the account
 
 ## What your machine must have
 
-* **32-bit C libraries.** \`bin/pokeplatinum\` is a 32-bit x86 program, because
-  the console's struct layouts are what it reproduces. On Debian or Ubuntu:
-  \`sudo apt install libc6:i386\` (after \`dpkg --add-architecture i386\`).
-  Without it you get \`No such file or directory\` from a file that is plainly
-  there — that is the 32-bit loader missing, not the game.
-* **SDL2.** The launcher and the window are 64-bit SDL2 programs
-  (\`libSDL2-2.0.so.0\`): \`sudo apt install libsdl2-2.0-0\`.
-* **A display.** The window needs one. The game itself does not — it can render
-  to PNGs with \`PC_FRAMES\` and \`PC_DUMP_FRAMES\`, and \`bin/platrevamp-client\`
-  drives a session with no window at all.
+$MACHINE
 
 A session does not write a save file: party, bag and position come from
 the server. A boot with no server still creates one next to the ROM
 (\`\$PC_SAVE\` names another).
-
+$EXTRA
 ## What this is built from
 
 The game is the pokeplatinum decompilation's PC port (GPLv3, \`LICENSE.GPL-3.0\`),
@@ -192,13 +309,14 @@ own programs (AGPLv3, \`LICENSE\`). GPLv3 §13 permits that combination.
 
 The cartridge image is Nintendo's and is not here. Neither is any sprite
 imported from a second cartridge, including a Gen 5 face: those stay on the
-machine that filled them. Launcher art in \`res/launcher/\` is listed in
+machine that filled them. Launcher art in \`res${D}launcher${D}\` is listed in
 \`CREDITS\`.
 
 This folder is a local build. It is not a public download, and this file does
-not authorise redistributing \`bin/pokeplatinum\`. Source for the programs is
+not authorise redistributing \`bin${D}pokeplatinum$EXE\`. Source for the programs is
 the two git trees, not an attachment here.
 EOF
+crlf "$STAGE/README.md"
 
 # The manifest, and the check that the package is what this script says it is.
 # An exact list, not a rule of thumb: a stray file is how game data gets into a
@@ -208,21 +326,23 @@ EXPECTED=(
     "LICENSE.GPL-3.0"
     "MANIFEST"
     "README.md"
-    "bin/platrevamp-client"
-    "bin/platrevamp-launch"
-    "bin/platrevamp-view"
-    "bin/pokeplatinum"
-    "platrevamp"
+    "$FRONTDOOR"
+    "bin/platrevamp-client$EXE"
+    "bin/platrevamp-launch$EXE"
+    "bin/platrevamp-view$EXE"
+    "bin/pokeplatinum$EXE"
     "res/launcher/CREDITS"
     "res/launcher/bg.png"
     "res/launcher/wordmark.png"
     "revision.txt"
     "rom/PUT-THE-ROM-HERE.txt"
 )
+[[ "$HOST" == windows ]] && EXPECTED+=("bin/SDL2.dll")
 
 {
     printf 'platrevamp %s\n' "$VERSION"
     printf 'engine %s\n' "${engine_commit:-unknown}"
+    printf 'host %s\n' "$PLATFORM"
     printf '\n'
     ( cd "$STAGE" && find . -type f ! -name MANIFEST -printf '%P\n' | sort |
       while read -r f; do printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f"; done )
@@ -241,9 +361,22 @@ printf 'package: %s\n' "$STAGE"
 printf 'package: %s files, %s\n' "$(printf '%s\n' "${EXPECTED[@]}" | wc -l)" \
        "$(du -sh "$STAGE" | cut -f1)"
 
-if [[ "$TARBALL" -eq 1 ]]; then
-    TAR="$OUT/platrevamp-$VERSION-linux-x86_64.tar.gz"
-    rm -f "$TAR"
-    tar -czf "$TAR" -C "$OUT" "platrevamp-$VERSION" || exit 1
-    printf 'package: %s (%s)\n' "$TAR" "$(du -h "$TAR" | cut -f1)"
+# The archive is the directory and nothing else, in the form the host's own
+# file manager opens with no second program installed: tar.gz on Linux, and a
+# zip on Windows, where Explorer unpacks one by double-clicking it and unpacks
+# nothing else.
+if [[ "$ARCHIVE" -eq 1 ]]; then
+    if [[ "$HOST" == windows ]]; then
+        AR="$OUT/platrevamp-$VERSION-$PLATFORM.zip"
+        rm -f "$AR"
+        # -X so no uid, gid or Unix extra field travels: what Explorer gets
+        # is names, times and bytes. -9 because the 90 MB game compresses to
+        # under half, and this is written once and copied many times.
+        ( cd "$OUT" && zip -qrX9 "$AR" "platrevamp-$VERSION" ) || exit 1
+    else
+        AR="$OUT/platrevamp-$VERSION-$PLATFORM.tar.gz"
+        rm -f "$AR"
+        tar -czf "$AR" -C "$OUT" "platrevamp-$VERSION" || exit 1
+    fi
+    printf 'package: %s (%s)\n' "$AR" "$(du -h "$AR" | cut -f1)"
 fi

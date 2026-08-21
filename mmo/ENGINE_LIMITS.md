@@ -384,11 +384,75 @@ symbols never reached. A thin `platrevamp_*` shim is the only bridge, so a trap
 names the shim rather than an unrecognized wireless symbol. Full detail: README,
 *The engine already has a presence system*.
 
+## 7b. The Underground is a wireless feature end to end — **partly built, and honest about which part**
+
+Sinnoh's Underground is not a place with multiplayer bolted on; it is a link
+session with a map. `CommManUnderground_InitUnderground`
+(`src/underground/comm_manager.c:68`) starts the radio before the floor is
+drawn, `CommPlayerMan` owns eight players' positions, and — this is the part
+that surprises — **the local player walks by receiving a packet from
+themselves**. `src/field_system.c:252` sends an underground frame to
+`sub_0205805C`, which reaches `CommPlayer_Move`, which reads *this frame's
+keypad* out of the comm system's received ring (`sub_02035E84(netId)`,
+`src/comm_player_manager.c:731`). With no ring, nobody moves — not the peers,
+not you. The coupling is not thin either: `src/underground/comm_manager.c`
+alone names the comm layer **247** times, and `traps.c` **80**.
+
+**Built, as of 2026-08-21.** The descent and the climb: the hole animation, the
+BGM handover, the map change onto `MAP_HEADER_UNDERGROUND` at the cavern tile
+under wherever you were standing, the underground field-effect renderers, the
+top-screen radar map with your own marker on it, and the way back to the exact
+tile you left. The whole cavern is walkable.
+`mmo/mods/platrevamp/src/platrevamp_underground.c` is the state machine — the
+engine's own, with the "communications will be launched" prompt, the yes/no and
+the full save removed, because this client's save is the server's record and its
+group is the session.
+
+**Two narrow answers make that work**, both stacked as patches:
+`field_system.c` sends the underground frame down the *overworld* input path
+(the redirect its own switch already makes for `MAP_HEADER_BATTLE_TOWER`), and
+`CommSys_IsInitialized` says yes for the stretch we are down there so the top
+screen will draw the local marker. A third patch NULL-guards
+`UndergroundMan_GetQueuedMessage`, whose every branch asks a resource the comm
+boot allocates.
+
+**Not built, and not faked:** other players, mining spots, spheres, traps,
+secret bases, the Underground menu and the goods vendors. No resource of theirs
+is initialised, so nothing of theirs can half-draw; the cavern's own scripts are
+refused for the same reason (its on-frame table reaches
+`ScrCmd_SetCommPlayerDir` on the first frame, which dereferences the manager
+that was never allocated). **Planned:** the key/movement pipe answered from this
+server's wire, the way `platrevamp_link.c` already answers a link battle's — that
+is what unlocks all of the above at once.
+
+## 7c. A Super Contest needs no radio; a *link* contest does — **built / server-gated**
+
+The contest system is the opposite case, and pleasantly so. `Contest_Init` plus
+`FieldTask_InitRunContestTask` (`src/contest.c:147`) run the whole thing out of
+overlays 17 and 22 — the visual round, the dance round, the acting round and the
+final scoring — and for an OFFICIAL or PRACTICE contest **no part of it touches
+the comm layer**: `Contest_StartCommSync` and `Contest_IsSyncState` both return
+immediately when `isLinkContest` is false. The Contest Hall lobby's own bytecode
+drives all of it, and this client's engine runs that bytecode itself, so the
+retail door works as soon as a character can reach Hearthome with a Pokemon.
+
+`CONTEST_MODE_LINK` is the wall: four real players over `CommTiming`, which is
+the same dead stack as above. **Server-gated**, and deliberately not faked — a
+link contest run against three engine-generated rivals would look like it worked
+and be a lie about what the server is doing.
+
+One measured trap, since it cost a run: `NewContest` accepts only four
+competition types (`CONTEST_COMPETITION_LINK_OR_OFFICIAL` and the three
+`PRACTICE_` ones). The bare `_VISUAL` / `_DANCE` / `_ACTING` values are the
+running contest's own internal states; handing one to `Contest_Init` picks the
+other branch of the rival filter (`src/unk_02094EDC.c:412`), which then cannot
+find four eligible rivals for the rank and asserts before a frame is drawn.
+
 ## 8. Regions are data for a different interpreter — **measured and answered: no converter**
 
 Sinnoh is this engine's own region and needs no cross-decomp data. Kanto and
 Johto, however, come from a *later* engine generation (`pokeheartgold`, a
-populated submodule of this repository at `decomp/pokeheartgold`) whose maps are
+tree this repository reads through tools/decomp_dir.sh) whose maps are
 not data this engine can read: it has a different map header, a different map
 matrix, and a different field-script command table — `include/scrcmd_9.h` exists
 in that tree and there is no file of that name anywhere in platinum. Its maps are

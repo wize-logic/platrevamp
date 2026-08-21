@@ -4,7 +4,7 @@
 An item has three numbers. The server sends a wire id ``region*1000 + index``,
 always in the region-5 block. ``index`` is the position of the item's name in
 the Gen-5 name table the server's catalogue is built from
-(``decomp/pokeblack/item_names.json``; ItemDataParser mints ``5000 + index``).
+(``codegen/items/item_names.json``; ItemDataParser mints ``5000 + index``).
 The pokeplatinum engine numbers items the same way: name position 17 is Potion
 on both sides, 13 is a Dusk Ball on both sides. So that pair is the identity.
 
@@ -49,7 +49,7 @@ def arg(n, default):
 
 ITEMS_TXT = arg(1, os.path.join(ENGINE, "generated/items.txt"))
 ITEM_DATA = arg(2, os.path.join(ENGINE, "res/items/data"))
-SERVER_NAMES = arg(3, os.path.join(REPO, "decomp/pokeblack/item_names.json"))
+SERVER_NAMES = arg(3, os.path.join(REPO, "codegen/items/item_names.json"))
 OUT = arg(4, os.path.join(REPO, "mmo/src/idmap_items.gen.h"))
 GBA_H = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(ITEMS_TXT))),
@@ -185,7 +185,7 @@ def main():
         " *",
         " * The item ids the MonMMO server and the pokeplatinum engine both have.",
         " * Both number items by position in the same Gen-5 order (the server mints",
-        " * 5000 + the index of decomp/pokeblack/item_names.json, the engine numbers by",
+        " * 5000 + the index of codegen/items/item_names.json, the engine numbers by",
         " * generated/items.txt), so an id needs no translation -- only this check that",
         " * the item is in both worlds. Ids absent here are an engine slot the Gen-5",
         " * table blanked out, an engine id with no item data, or a Gen-5 item past the",

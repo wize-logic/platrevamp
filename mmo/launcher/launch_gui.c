@@ -583,6 +583,26 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
         return VIEW_BROWSE;
     }
     y += 32;
+    /* A player's own second cartridge. The row says which one this install
+     * wants and whether it is here, and the button appears only when there is
+     * something to press -- a button that runs and reports nothing is what
+     * this replaces, which is a make line in a terminal. */
+    if (host->import_state != NULL) {
+        const char *v = host->import_value != NULL ? host->import_value : "";
+        int st = *host->import_state;
+
+        label_left((Rectangle){ lx, y, 120, 26 }, "Cartridge art");
+        if (st == MMO_LAUNCH_IMPORT_READY) {
+            GuiLabel((Rectangle){ fx, y + 2, fw - 92, 22 }, v);
+            if (GuiButton((Rectangle){ fx + fw - 88, y, 88, 26 }, "Import")) {
+                if (host->import != NULL)
+                    host->import(host->ctx);
+            }
+        } else {
+            GuiLabel((Rectangle){ fx, y + 2, fw, 22 }, v);
+        }
+        y += 32;
+    }
     label_left((Rectangle){ lx, y, 120, 26 }, "Save");
     if (GuiTextBox((Rectangle){ fx, y, fw, 26 }, s->save, (int)sizeof s->save, edit[ED_SAVE]))
         edit[ED_SAVE] = !edit[ED_SAVE];
@@ -803,9 +823,18 @@ int launch_gui_run(struct launch_gui_host *host)
 
     while (!WindowShouldClose()) {
         int next;
+        static int poll_tick;
 
         if (br.on)
             view = VIEW_BROWSE;
+
+        /* Once a second, not once a frame: a cartridge dropped in with this
+         * window open should change the row without a restart, and reading
+         * two small files sixty times a second to notice it would be silly. */
+        if (host->import_poll != NULL && ++poll_tick >= 60) {
+            poll_tick = 0;
+            host->import_poll(host->ctx);
+        }
 
         BeginDrawing();
         if (bg.id != 0)

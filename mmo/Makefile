@@ -584,8 +584,10 @@ LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/launch_menu.c \
              $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
              $(ROOT)/src/crypto.c $(ROOT)/src/platform.c \
+             $(ROOT)/src/cartridge.c $(ROOT)/src/imports.c \
              $(ROOT)/viewer/view_font.c
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
+             $(ROOT)/include/cartridge.h $(ROOT)/include/imports.h \
              $(ROOT)/launcher/launch_gui.h \
              $(ROOT)/launcher/feed.h \
              $(ROOT)/viewer/view_font.h \
@@ -966,8 +968,13 @@ import:
 # prerequisite of anything above — it copies what those targets built and
 # refuses by name if one of them has not run — so a machine with no engine and
 # no SDL2 can still build and test the client.
+#
+# PACKAGE_HOST is the one thing Makefile.win overrides: same script, same
+# allowlist, same manifest, a zip instead of a tarball. `make -f Makefile.win
+# package` is the Windows one.
+PACKAGE_HOST ?= linux
 package:
-	@$(ROOT)/package.sh
+	@$(ROOT)/package.sh --host $(PACKAGE_HOST) --build $(BUILD)
 
 clean:
 	rm -rf $(BUILD)

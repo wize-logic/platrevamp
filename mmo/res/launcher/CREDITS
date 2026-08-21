@@ -11,3 +11,20 @@ wordmark.png
 platrevamp-launch (interactive window)
     raylib and raygui, zlib License. raygui: Ramon Santamaria
     (@raysan5), 2014-2026. The notice is mmo/third_party/raygui.LICENSE.
+
+platrevamp-view (the game's window)
+    SDL2 2.32.10, zlib License.
+    Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
+    On Linux this is the machine's own SDL2 and nothing is shipped. A
+    Windows release carries bin/SDL2.dll beside the window, so SDL's
+    own request travels with it, in SDL's words:
+
+        The Simple DirectMedia Layer (SDL for short) is a cross-platform
+        library designed to make it easy to write multi-media software,
+        such as games and emulators.
+
+        The Simple DirectMedia Layer library source code is available
+        from: https://www.libsdl.org/
+
+        This library is distributed under the terms of the zlib license:
+        http://www.zlib.net/zlib_license.html

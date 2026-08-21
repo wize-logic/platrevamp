@@ -18,6 +18,7 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "PASSWORD",     MMO_LAUNCH_ROW_SECRET },
     { "CHARACTER",    MMO_LAUNCH_ROW_TEXT   },
     { "ROM DIR",      MMO_LAUNCH_ROW_TEXT   },
+    { "CARTRIDGE ART", MMO_LAUNCH_ROW_ACTION },
     { "SAVE",         MMO_LAUNCH_ROW_TEXT   },
     { "START IN",     MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
@@ -104,6 +105,15 @@ void mmo_launch_menu_say(mmo_launch_menu *m, int bad, const char *fmt, ...)
     m->status_bad = bad;
 }
 
+void mmo_launch_menu_set_import(mmo_launch_menu *m, const char *value,
+                                int state)
+{
+    if (m == NULL)
+        return;
+    snprintf(m->import, sizeof m->import, "%s", value != NULL ? value : "");
+    m->import_state = state;
+}
+
 int mmo_launch_menu_kind(int row)
 {
     if (row < 0 || row >= MMO_LAUNCH_R_COUNT) return -1;
@@ -137,6 +147,8 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         return s->character[0] != '\0' ? s->character : "(the list)";
     case MMO_LAUNCH_R_ROM:
         return s->rom[0] != '\0' ? s->rom : "(folder with pokeplatinum.us.nds)";
+    case MMO_LAUNCH_R_IMPORT:
+        return m->import[0] != '\0' ? m->import : "(no package)";
     case MMO_LAUNCH_R_SAVE:
         return s->save[0] != '\0' ? s->save : "(the port's own)";
     case MMO_LAUNCH_R_BIND:
@@ -216,6 +228,24 @@ int mmo_launch_menu_key(mmo_launch_menu *m, int key)
             return MMO_LAUNCH_MENU_PLAY;
         if (m->sel == MMO_LAUNCH_R_ROM)
             return MMO_LAUNCH_MENU_PICK_ROM;
+        if (m->sel == MMO_LAUNCH_R_IMPORT) {
+            /* Only READY has anything to do. The other three say what is in
+             * the way rather than starting something that cannot finish --
+             * a button that runs and reports nothing is the failure this row
+             * exists to remove. */
+            if (m->import_state == MMO_LAUNCH_IMPORT_READY)
+                return MMO_LAUNCH_MENU_IMPORT;
+            if (m->import_state == MMO_LAUNCH_IMPORT_FILLED)
+                mmo_launch_menu_say(m, 0,
+                                    "already imported: %s", m->import);
+            else if (m->import_state == MMO_LAUNCH_IMPORT_MISSING)
+                mmo_launch_menu_say(m, 1,
+                                    "%s — put the cartridge in the roms folder",
+                                    m->import);
+            else
+                mmo_launch_menu_say(m, 1, "no content package to fill");
+            return MMO_LAUNCH_MENU_NONE;
+        }
         if (rows[m->sel].kind == MMO_LAUNCH_ROW_TEXT ||
             rows[m->sel].kind == MMO_LAUNCH_ROW_SECRET) {
             size_t cap;

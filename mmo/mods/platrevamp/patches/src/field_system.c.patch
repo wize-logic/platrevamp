@@ -26,3 +26,27 @@
      Heap_Destroy(HEAP_ID_FIELD2);
      Heap_Destroy(HEAP_ID_FIELD3);
  }
+@@ -248,6 +256,23 @@
+         loadType = MAP_LOAD_TYPE_OVERWORLD;
+     }
+ 
++    /* platrevamp: an underground frame walks the player by reading this frame's
++     * keypad back out of the DS comm system's received ring
++     * (comm_player_manager.c, CommPlayer_Move -> sub_02035E84), and that ring
++     * is not up in this port. Until it is answered, the Underground is walked
++     * on the overworld's own input path -- the same redirect the line above
++     * already makes for one map. The load type itself is untouched, so the
++     * terrain, the field-effect renderers and the way back out all stay the
++     * Underground's. mmo/mods/platrevamp/src/platrevamp_underground.c. */
++    {
++        extern int platrevamp_underground_walks_as_overworld(void);
++
++        if (loadType == MAP_LOAD_TYPE_UNDERGROUND
++            && platrevamp_underground_walks_as_overworld()) {
++            loadType = MAP_LOAD_TYPE_OVERWORLD;
++        }
++    }
++
+     switch (loadType) {
+     case MAP_LOAD_TYPE_UNDERGROUND:
+         if (processInput && sub_02058C40()) {

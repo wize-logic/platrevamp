@@ -6,6 +6,7 @@
 #   make -f Makefile.win launcher    # platrevamp-launch.exe
 #   make -f Makefile.win programs    # all three
 #   make -f Makefile.win fused       # pokeplatinum.exe (the game itself)
+#   make -f Makefile.win package     # all of it as one zip a person unpacks
 #
 # This is mmo/Makefile retargeted at i686-w64-mingw32 -- ONE pipeline, two
 # toolchains, which is the arrangement the engine's own pc/Makefile.win uses
@@ -58,6 +59,11 @@ AR    := $(MINGW)-ar
 
 EXE   := .exe
 BUILD ?= $(WROOT)/build/win
+
+# The one thing the release differs by. package.sh is the same script on both
+# hosts -- same layout, same allowlist, same manifest -- and this picks the
+# .exe names, the DLL beside the window, the .cmd front door and the zip.
+PACKAGE_HOST := windows
 
 # 32-bit is the toolchain's only shape, so no -m32; PIE/PIC is not the PE
 # model, so no -fno-pie. The two -mno- flags are the ABI (see the header).

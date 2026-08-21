@@ -59,7 +59,7 @@ same gap.
 numbered) have **no source**. They are not in the engine table, not in the
 31914 overlay, and not in the server's `MoveRegistry` (467 entries, last id
 Shadow Force — `codegen`'s own test). `mmo_display_move_name(468)` traps.
-`decomp/pokeblack` is still an item list. There is no count to price against,
+`codegen/items` is still an item list. There is no count to price against,
 because there is no list.
 
 **Custom overlay moves** are PokeMMO's own catalogue, not a Gen-5+ table.

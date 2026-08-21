@@ -39,6 +39,7 @@
 
 #include "feed.h"
 #include "launch_gui.h"
+#include "imports.h"
 #include "launch_menu.h"
 #include "launch_plan.h"
 #include "status_channel.h"
@@ -398,6 +399,87 @@ static void reap_on_signal(int sig)
  * started it with. The channel is named for this process, so removing it cannot
  * touch another session's page.
  */
+/* Where the cartridge folder and the fill driver are for this process, and
+ * what the import row currently says. Recomputed rather than cached: a player
+ * who drops a cartridge in while the launcher is open should see the row
+ * change without restarting it. */
+static char g_roms[MMO_LAUNCH_PATH];
+static char g_manifest[MMO_LAUNCH_PATH];
+static char g_driver[MMO_LAUNCH_PATH];
+static char g_pkg[MMO_LAUNCH_PATH];
+
+static void import_refresh(struct ui *u)
+{
+    char value[64];
+    int state = mmo_launch_import_state(g_pkg, g_manifest, value, sizeof value);
+
+    mmo_launch_menu_set_import(&u->menu, value, state);
+}
+
+/* Fill the package from the cartridge the scan found, through the same driver
+ * a terminal would run. Nothing here reads a cartridge or writes a member:
+ * this is only about who is allowed to be holding the terminal. */
+static int import_run(struct ui *u, const char *argv0)
+{
+    MmoImportPackage pkg;
+    char *av[6];
+    char engine[MMO_LAUNCH_PATH];
+    char image[MMO_LAUNCH_PATH];
+    char found[MMO_LAUNCH_PATH];
+    const char *e;
+    mmo_proc *proc;
+    int status = 0;
+
+    if (g_driver[0] == '\0') {
+        say(u, 1, "no import tool beside this launcher");
+        return 1;
+    }
+    if (mmo_imports_read(g_pkg, &pkg) != 0) {
+        say(u, 1, "no content package at %s", g_pkg);
+        return 1;
+    }
+    e = getenv("ENGINE_DIR");
+    if (e == NULL || e[0] == '\0') {
+        say(u, 1, "set ENGINE_DIR: the porter that reads a cartridge is the "
+                  "engine's own");
+        return 1;
+    }
+    snprintf(engine, sizeof engine, "%s", e);
+
+    /* Which image, named by the scan rather than by this process: the porter
+     * is what identified it, and the row only offers to press when a readable
+     * one of the package's own code is in the folder. */
+    if (!mmo_imports_found(g_manifest, pkg.code, found, sizeof found)) {
+        say(u, 1, "no cartridge for this package in %s", g_roms);
+        return 1;
+    }
+    snprintf(image, sizeof image, "%s/%s", g_roms, found);
+
+    av[0] = g_driver;
+    av[1] = engine;
+    av[2] = g_pkg;
+    av[3] = image;
+    av[4] = NULL;
+
+    say(u, 0, "importing…");
+    proc = mmo_proc_spawn(av, NULL, NULL);
+    if (proc == NULL) {
+        say(u, 1, "could not run %s: %s", g_driver, mmo_plat_error());
+        return 1;
+    }
+    mmo_proc_wait(proc, &status);
+    mmo_proc_free(proc);
+
+    import_refresh(u);
+    if (status != 0) {
+        say(u, 1, "the import did not finish — run it in a terminal to see "
+                  "what it refused");
+        return 1;
+    }
+    say(u, 0, "imported: %s", u->menu.import);
+    return 0;
+}
+
 static int play(const mmo_launch_plan *p, struct ui *u)
 {
     struct sess_watch watch;
@@ -563,6 +645,23 @@ static int gui_play_cb(void *ctx)
     return start_play(a->u, a->cfg, a->argv0, a->port, a->view);
 }
 
+/* Read the folder and the package again. Cheap -- two small files -- and it is
+ * what lets a player drop a cartridge in with the window open and see the row
+ * change instead of being told to restart. */
+static void gui_import_poll_cb(void *ctx)
+{
+    struct gui_play_args *a = ctx;
+
+    import_refresh(a->u);
+}
+
+static int gui_import_cb(void *ctx)
+{
+    struct gui_play_args *a = ctx;
+
+    return import_run(a->u, a->argv0);
+}
+
 /* One line per key, the same names the usage string uses. `text ...` types
  * into an open field. PLAY and QUIT stop the file; anything else is applied
  * and the next line is read. */
@@ -623,8 +722,16 @@ static void install_root(const char *argv0, char *out, size_t cap)
     }
     snprintf(out, cap, "%.*s", (int)(slash - argv0), argv0);
     n = strlen(out);
-    if (n >= 4 && strcmp(out + n - 4, "/bin") == 0)
-        out[n - 4] = '\0';
+    /* The last component, not the last four bytes: a Windows release is
+     * unpacked to `...\bin\platrevamp-launch.exe` and a `/bin` compare would
+     * leave the root pointing at bin/, where the feed then finds none of the
+     * files it lists. mmo_plat_last_sep knows both separators. */
+    if (n >= 4) {
+        const char *last = mmo_plat_last_sep(out);
+
+        if (last != NULL && strcmp(last + 1, "bin") == 0)
+            out[last - out] = '\0';
+    }
 }
 
 /* `path` as the feed would name it: relative to the install root, or empty
@@ -634,7 +741,10 @@ static void relative_to(const char *root, const char *path, char *out, size_t ca
     size_t n = strlen(root);
 
     out[0] = '\0';
-    if (n > 0 && strncmp(path, root, n) == 0 && path[n] == '/')
+    /* Either separator, for the same reason install_root above takes both:
+     * on Windows the whole of this path is spelled with backslashes. */
+    if (n > 0 && strncmp(path, root, n) == 0 &&
+        (path[n] == '/' || path[n] == '\\'))
         snprintf(out, cap, "%s", path + n + 1);
 }
 
@@ -786,6 +896,17 @@ int main(int argc, char **argv)
     mmo_launch_menu_init(&u.menu, &u.set);
     mmo_launch_paths(argv[0], port_exe, sizeof port_exe,
                      view_exe, sizeof view_exe, rom_here, sizeof rom_here);
+    mmo_launch_import_paths(argv[0], g_roms, sizeof g_roms,
+                            g_manifest, sizeof g_manifest,
+                            g_driver, sizeof g_driver);
+    {
+        const char *e = getenv("PLATREVAMP_IMPORT_PKG");
+        if (e != NULL && e[0] != '\0')
+            snprintf(g_pkg, sizeof g_pkg, "%s", e);
+        else if (g_roms[0] != '\0')
+            snprintf(g_pkg, sizeof g_pkg, "%s/../mmo/mods/imports", g_roms);
+    }
+    import_refresh(&u);
 
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -953,6 +1074,12 @@ int main(int argc, char **argv)
         return rc == 0 ? 0 : 1;
     }
 
+    if (script_act == MMO_LAUNCH_MENU_IMPORT) {
+        rc = import_run(&u, argv[0]);
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", u.menu.status);
+        return rc == 0 ? 0 : 1;
+    }
+
     if (script_act == MMO_LAUNCH_MENU_QUIT) {
         if (mmo_launch_save(cfg_path, &u.set) != 0)
             fprintf(stderr, "platrevamp-launch: could not write %s\n", cfg_path);
@@ -991,6 +1118,10 @@ int main(int argc, char **argv)
         host.conn_colour = u.conn_colour;
         host.play = gui_play_cb;
         host.ctx = &gp;
+        host.import_value = u.menu.import;
+        host.import_state = &u.menu.import_state;
+        host.import_poll = gui_import_poll_cb;
+        host.import = gui_import_cb;
         launch_gui_run(&host);
     }
 

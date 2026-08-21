@@ -25,6 +25,8 @@
 #include "trace.h"
 #include "mockserver.h"
 #include "sprite.h"
+#include "cartridge.h"
+#include "imports.h"
 #include "region.h"
 #include "appearance.h"
 #include "battle_anim.h"
@@ -216,6 +218,16 @@ static int usage(const char *argv0)
         "                    unavailable one is greyed out. No server\n"
         "  appearances       print the bodies a character can look like, with the\n"
         "                    reason each greyed row is not offered. No server\n"
+        "  imports [DIR...] [--found MANIFEST]\n"
+        "                    print what each content package takes out of a\n"
+        "                    cartridge and whether one has filled it; exits\n"
+        "                    non-zero when a package is short, and says in a\n"
+        "                    sentence what the game draws instead. No server\n"
+        "  cartridges [CODE] print the cartridge slots this client knows, what\n"
+        "                    each one serves a package, and the sentence a player\n"
+        "                    is told about the ones that serve nothing. With a\n"
+        "                    four-character game code it answers for that image\n"
+        "                    and exits non-zero when it cannot fill. No server\n"
         "  selftest          run the built-in codec/crypto known-answer checks\n"
         "                    (frame, CRC, HMAC, AES-CTR, ECDH) and exit; no server\n",
         MMO_CLIENT_NAME, MMO_CLIENT_VERSION, argv0);
@@ -6023,6 +6035,100 @@ static int cmd_regions(int argc, char **argv)
     return 0;
 }
 
+/* The cartridge registry: every image this client can be handed, what each one
+ * serves, and for the rest the sentence a player is told. With a code it
+ * answers for that one image -- which is how `tools/modport.sh` and a screen
+ * come to give the same answer instead of each keeping a list. Exits non-zero
+ * when the named code cannot fill a package, so a shell can branch on it.
+ * No server, no cartridge. */
+static int cmd_cartridges(int argc, char **argv)
+{
+    const MmoCartridge *c;
+    char why[192];
+    int i;
+
+    if (argc > 0 && argv[0][0] != '-') {
+        const char *code = argv[0];
+        if (strlen(code) != 4) {
+            fprintf(stderr, "cartridges: a game code is four characters\n");
+            return 2;
+        }
+        c = mmo_cartridge_by_code(code);
+        if (c)
+            printf("%s %s %s %s\n", c->code, c->slot,
+                   c->status == MMO_CART_READ ? "read" : "no-fill",
+                   c->kinds[0] ? c->kinds : "-");
+        if (mmo_cartridge_refusal(code, why, sizeof why) > 0) {
+            printf("%s\n", why);
+            return 1;
+        }
+        return 0;
+    }
+
+    for (i = 0; i < mmo_cartridge_count(); i++) {
+        c = mmo_cartridge_at(i);
+        printf("%-4s %-11s %-9s %s\n", c->code, c->slot,
+               c->status == MMO_CART_READ ? "serves" : "no-fill",
+               c->kinds[0] ? c->kinds : "-");
+        if (mmo_cartridge_refusal(c->code, why, sizeof why) > 0)
+            printf("               %s\n", why);
+    }
+    printf("only a slot this client has read may fill a package\n");
+    return 0;
+}
+
+/* What a content package wants out of a cartridge, and what it costs when
+ * nobody has one. A package that names lines it cannot serve looks exactly
+ * like a package that works -- an unclaimed member falls through to the
+ * player's own image -- so this is the one place that difference is said out
+ * loud. Exits non-zero when a package named here is short, so a launcher or a
+ * script can branch on it. No server, no cartridge. */
+static int cmd_imports(int argc, char **argv)
+{
+    MmoImportPackage pkg;
+    char why[256], have[256];
+    const char *manifest = "roms/cartridges.found";
+    int i, short_ = 0, read = 0;
+    const char *dirs[8];
+    int n = 0;
+
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--found") == 0 && i + 1 < argc) {
+            manifest = argv[++i];
+            continue;
+        }
+        if (argv[i][0] != '-' && n < 8)
+            dirs[n++] = argv[i];
+    }
+    if (n == 0)
+        dirs[n++] = "mods/imports";
+
+    for (i = 0; i < n; i++) {
+        if (mmo_imports_read(dirs[i], &pkg) != 0) {
+            fprintf(stderr, "imports: no port.recipe under %s\n", dirs[i]);
+            continue;
+        }
+        read++;
+        printf("%s: %d line(s)", dirs[i], pkg.lines);
+        if (pkg.code[0])
+            printf(" from %s", pkg.code);
+        if (pkg.filled)
+            printf(", filled by %s\n", pkg.filled_by);
+        else
+            printf(", unfilled\n");
+        have[0] = '\0';
+        mmo_imports_found(manifest, pkg.code, have, sizeof have);
+        if (mmo_imports_shortfall(&pkg, have, why, sizeof why) > 0) {
+            printf("    %s\n", why);
+            if (!pkg.filled && pkg.lines)
+                short_ = 1;
+        }
+    }
+    if (read == 0)
+        return 2;
+    return short_ ? 1 : 0;
+}
+
 /* Print the drawable-body catalog: what a player may pick, and for each of
  * the rest the sentence that says why not. No server. */
 static int cmd_appearances(int argc, char **argv)
@@ -6126,6 +6232,10 @@ int main(int argc, char **argv)
         return cmd_regions(argc - 2, argv + 2);
     if (strcmp(argv[1], "appearances") == 0)
         return cmd_appearances(argc - 2, argv + 2);
+    if (strcmp(argv[1], "imports") == 0)
+        return cmd_imports(argc - 2, argv + 2);
+    if (strcmp(argv[1], "cartridges") == 0)
+        return cmd_cartridges(argc - 2, argv + 2);
     if (strcmp(argv[1], "sprite") == 0)
         return cmd_sprite(argc - 2, argv + 2);
     if (strcmp(argv[1], "selftest") == 0)

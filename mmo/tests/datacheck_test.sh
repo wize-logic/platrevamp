@@ -4,7 +4,7 @@
 #
 # The first check is the live one and it is the point of the file: every tree
 # mmo/DATA_SOURCES declares must hold the same bytes in $ENGINE_DIR and in
-# decomp/pokeplatinum. Unlike the engine surface, this one has nothing that goes
+# the pokeplatinum tree codegen reads. Unlike the engine surface, this one has nothing that goes
 # legitimately stale -- the two checkouts either agree or the client is about to
 # draw a world the server is not computing -- so live divergence fails here
 # rather than waiting for someone to run a standalone target.
@@ -40,7 +40,7 @@ echo "the two pokeplatinum checkouts, compared and then pulled apart:"
 if sh "$TOOL" --engine "$ENGINE" --repo "$REPO" --root "$ROOT" --check >"$tmp/live" 2>&1; then
     say 0 "$(sed -n '1s/^datacheck: //p' "$tmp/live")"
 else
-    say 1 "the engine checkout and the decomp submodule hold the same data"
+    say 1 "the engine checkout and the tree codegen reads hold the same data"
     cat "$tmp/live"
 fi
 

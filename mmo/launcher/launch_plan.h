@@ -180,6 +180,38 @@ void mmo_launch_chan(char *out, size_t cap, long pid);
 void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
                       char *view, size_t vcap, char *rom, size_t rcap);
 
+/*
+ * Where a player's cartridges are, and what fills a package from them. Same
+ * shape as mmo_launch_paths: probe the two layouts rather than assume one, let
+ * the environment override, and leave a path EMPTY when there is nothing
+ * readable there so a missing folder stays missing instead of becoming a path
+ * that does not exist.
+ *
+ * `roms` is the folder a player drops images into (the repo's own `roms/`,
+ * which codegen's GBA images already use), `manifest` the `cartridges.found`
+ * a scan leaves in it, and `driver` the tool that fills a package from one.
+ * $PLATREVAMP_ROMS and $PLATREVAMP_IMPORT_DRIVER override.
+ */
+void mmo_launch_import_paths(const char *argv0, char *roms, size_t rcap,
+                             char *manifest, size_t mcap,
+                             char *driver, size_t dcap);
+
+enum {
+    MMO_LAUNCH_IMPORT_NONE = 0,  /* no package here to fill */
+    MMO_LAUNCH_IMPORT_FILLED,    /* a cartridge has filled it */
+    MMO_LAUNCH_IMPORT_READY,     /* unfilled, and the image is in the folder */
+    MMO_LAUNCH_IMPORT_MISSING    /* unfilled, and no image of it has been seen */
+};
+
+/*
+ * What the import row says. Writes a short value for the row itself and
+ * returns one of the four states above, so the caller can colour it and decide
+ * whether pressing enter has anything to do. SDL-free and cartridge-free: it
+ * reads the package's own two files and the manifest a scan wrote.
+ */
+int mmo_launch_import_state(const char *pkgdir, const char *manifest,
+                            char *value, size_t vcap);
+
 #define MMO_LAUNCH_MAX_ARGV 32
 #define MMO_LAUNCH_MAX_ENV  20
 #define MMO_LAUNCH_ARENA    4096

@@ -16,7 +16,26 @@
      for (i = 0; i < (7 + 1); i++) {
          if (CommSys_IsPlayerConnected(i)) {
              v0++;
-@@ -1738,6 +1745,16 @@
+@@ -1599,6 +1606,18 @@
+ 
+ BOOL CommSys_IsInitialized(void)
+ {
++    /* platrevamp: the Underground's top-screen map will not put the local
++     * player's own marker on itself unless this says yes (top_screen.c,
++     * UndergroundMap_FetchPlayerPositions), and no DS comm stack is up to say
++     * it. platrevamp_underground.c answers for exactly the stretch this client
++     * is down there, and stops the frame the climb starts -- the engine's own
++     * exit waits on this same answer turning false. */
++    extern int platrevamp_underground_comm_up(void);
++
++    if (platrevamp_underground_comm_up()) {
++        return TRUE;
++    }
++
+     if (sCommunicationSystem) {
+         if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
+             return TRUE;
+@@ -1738,6 +1757,16 @@
  
  u16 CommSys_CurNetId(void)
  {

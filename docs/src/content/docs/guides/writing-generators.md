@@ -13,7 +13,7 @@ This guide shows how to add a new generator.
 ## How it fits together
 
 ```
-decomp/pokeemerald/...           the raw C data (git submodule)
+pokeemerald/...                  the raw C data (a decomp tree)
         │  parsed by
         ▼
 codegen/src/generator/kotlin/    the generator (build-time only)
@@ -41,7 +41,7 @@ There are three ways to choose which decomp to read from:
   that one decomp instead of trying to merge them.
 - **Whatever the live client speaks:** for data the client indexes itself, like
   items. The retail client answers in the Gen 5 table no matter which region the
-  player is in, so `generateItem` reads `decomp/pokeblack` and the GBA numbering
+  player is in, so `generateItem` reads `codegen/items` and the GBA numbering
   never enters the picture.
 
 Rule of thumb: if the same thing (a move, a Pokémon) exists in both games, use a
@@ -52,7 +52,7 @@ is the one doing the lookup, follow the client.
 > **not implemented**. They use 3D maps and a different data format, so every
 > generator but the item one reads the GBA decomps (`pokeemerald`,
 > `pokefirered`). Item data is the exception: it comes from two JSON files
-> extracted from the Gen 5 decomp and committed under `decomp/pokeblack`, whose
+> extracted from the Gen 5 decomp and committed under `codegen/items`, whose
 > source repository is private and so cannot be a submodule.
 
 ## The pieces of a generator

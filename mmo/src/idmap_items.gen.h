@@ -2,7 +2,7 @@
  *
  * The item ids the MonMMO server and the pokeplatinum engine both have.
  * Both number items by position in the same Gen-5 order (the server mints
- * 5000 + the index of decomp/pokeblack/item_names.json, the engine numbers by
+ * 5000 + the index of codegen/items/item_names.json, the engine numbers by
  * generated/items.txt), so an id needs no translation -- only this check that
  * the item is in both worlds. Ids absent here are an engine slot the Gen-5
  * table blanked out, an engine id with no item data, or a Gen-5 item past the
