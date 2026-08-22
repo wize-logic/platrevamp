@@ -21,6 +21,7 @@
 
 #include "platform.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -350,8 +351,284 @@ void mmo_proc_bind_children(void)
     }
 }
 
-mmo_proc *mmo_proc_spawn(char *const argv[], char *const env[],
-                         const char *logpath)
+/*
+ * THE PE ENTRY POINT. Everything about this is about being early.
+ *
+ * The loader has mapped the image and its imports and made the main thread;
+ * the C runtime has not started, so there is no stdio, no heap and no locale
+ * here, and nothing below uses any -- kernel32 only, then a jump into the
+ * startup this replaced, which is named on the link line it replaced it from
+ * (mmo/Makefile.win) so the two cannot drift apart silently.
+ *
+ * ONE RESERVATION PER REGION, and that is the whole lesson of the first
+ * attempt. Asking for the console's addresses as a single block from ITCM to
+ * past OAM failed at the entry point on a machine where the two regions that
+ * actually matter may well have been free: a MEM_RESERVE is all-or-nothing, so
+ * one squatter anywhere in 96 MB refuses the lot, and an 8 MB thread stack in
+ * the empty space between the regions is enough. Held one at a time, a region
+ * is lost only to something sitting on that region.
+ *
+ * The table mirrors armrec_rt.h's, which this file may not include -- nothing
+ * here includes an engine header, and that rule is what lets <windows.h> be
+ * here at all. tests/windows_test.sh holds the two to each other instead.
+ */
+struct guest_region {
+    unsigned long base;
+    unsigned long size;
+    const char *name;
+};
+
+static const struct guest_region guest_regions[] = {
+    { 0x01FF8000UL, 0x00008000UL, "ITCM" },
+    { 0x02000000UL, 0x00400000UL, "main RAM" },
+    { 0x027E0000UL, 0x00020000UL, "shared work" },
+    { 0x02A00000UL, 0x00200000UL, "port window" },
+    { 0x03000000UL, 0x00010000UL, "WRAM" },
+    { 0x037F8000UL, 0x00018000UL, "ARM7 WRAM" },
+    { 0x04000000UL, 0x00100000UL, "I/O" },
+    { 0x05000000UL, 0x00001000UL, "palette" },
+    { 0x07000000UL, 0x00001000UL, "OAM" },
+    /* Not in armrec's fixed table, and just as fixed. VRAM is claimed by
+     * armrec_vram_init() right after that table, in one piece; the GBA slot is
+     * pc_main.c's, because CTRDG_Init probes it at boot whether or not a
+     * cartridge is modelled. Both were left out of the first version of this
+     * table and both then failed in turn -- the boot moved from "ITCM" to
+     * "VRAM at 0x06000000" and would have moved again. Every fixed address the
+     * process takes belongs here; there are no others (both trees grepped for
+     * VirtualAlloc at a literal and for MAP_FIXED). */
+    { 0x06000000UL, 0x01000000UL, "VRAM" },
+    { 0x08000000UL, 0x02010000UL, "GBA slot" },
+};
+
+#define GUEST_N ((int)(sizeof guest_regions / sizeof guest_regions[0]))
+
+static void *guest_held[GUEST_N];
+static int guest_entry_held = -1;
+static char guest_status[256] = "the entry point did not run";
+
+void __attribute__((noreturn)) platrevamp_pe_start(void);
+extern void mainCRTStartup(void);
+
+void __attribute__((noreturn)) platrevamp_pe_start(void)
+{
+    SYSTEM_INFO si;
+    unsigned long gran;
+    char lost[160];
+    int i, held = 0, nlost = 0;
+
+    GetSystemInfo(&si);
+    gran = (unsigned long)si.dwAllocationGranularity;
+    if (gran == 0)
+        gran = 0x10000UL;
+    lost[0] = '\0';
+
+    for (i = 0; i < GUEST_N; i++) {
+        /* A reservation is rounded down to the allocation granularity, so
+         * asking for an address inside a granule is asking for the granule --
+         * ITCM at 0x01FF8000 is half of one. Round both ends out and ask for
+         * what will actually be taken, rather than being handed it. */
+        unsigned long lo = guest_regions[i].base & ~(gran - 1);
+        unsigned long hi = (guest_regions[i].base + guest_regions[i].size
+                            + gran - 1) & ~(gran - 1);
+
+        guest_held[i] = VirtualAlloc((LPVOID)(uintptr_t)lo, (SIZE_T)(hi - lo),
+                                     MEM_RESERVE, PAGE_NOACCESS);
+        if (guest_held[i] != NULL) {
+            held++;
+        } else if (nlost < 3) {
+            /* Named, because which region was lost is the whole diagnosis: a
+             * region taken this early is taken by the loader or by something
+             * injected into the process, and no amount of being earlier wins
+             * against either. */
+            if (nlost > 0)
+                lstrcatA(lost, ", ");
+            lstrcatA(lost, guest_regions[i].name);
+            nlost++;
+        }
+    }
+
+    guest_entry_held = held;
+    if (held == GUEST_N)
+        wsprintfA(guest_status, "held all %d guest regions", GUEST_N);
+    else
+        wsprintfA(guest_status,
+                  "held %d of %d; %s was already taken before the runtime"
+                  " started (error %lu)", held, GUEST_N, lost,
+                  (unsigned long)GetLastError());
+
+    mainCRTStartup();
+    /* mainCRTStartup calls exit(); this is for the compiler, not the CPU. */
+    for (;;) { }
+}
+
+int mmo_plat_guest_release(void)
+{
+    SYSTEM_INFO si;
+    unsigned long gran;
+    int i, freed = 0;
+
+    GetSystemInfo(&si);
+    gran = (unsigned long)si.dwAllocationGranularity;
+    if (gran == 0)
+        gran = 0x10000UL;
+
+    for (i = 0; i < GUEST_N; i++) {
+        /* Whoever reserved it. The entry point above may have, or the parent
+         * may have done it through VirtualAllocEx while this process was still
+         * suspended -- in which case there is no pointer here to free, only an
+         * address that both sides compute the same way. Asking for the address
+         * covers both, and covers neither being true: MEM_RELEASE on something
+         * that is not a reservation of ours fails and changes nothing, so a
+         * region held by a stranger is not disturbed by this.
+         *
+         * MEM_RELEASE, not MEM_DECOMMIT: the engine reserves these addresses
+         * itself on the next line, and it cannot reserve inside a reservation
+         * that is still standing. */
+        void *at = guest_held[i] != NULL
+                 ? guest_held[i]
+                 : (void *)(uintptr_t)(guest_regions[i].base & ~(gran - 1));
+
+        if (VirtualFree(at, 0, MEM_RELEASE))
+            freed++;
+        guest_held[i] = NULL;
+    }
+
+    /*
+     * Say what was actually true, now that it can be known. The entry point
+     * cannot tell a stranger holding an address from the PARENT holding it for
+     * this process -- both refuse its VirtualAlloc identically -- so its own
+     * line reads as a failure in the case that is a success. This is the first
+     * moment the difference is visible: a region the entry point could not
+     * take and this release could free was held FOR us, by the process that
+     * started us, which is the whole design working.
+     */
+    if (freed == GUEST_N) {
+        if (guest_entry_held == GUEST_N)
+            wsprintfA(guest_status,
+                      "the entry point held all %d regions and handed them over",
+                      GUEST_N);
+        else if (guest_entry_held <= 0)
+            wsprintfA(guest_status,
+                      "the parent held all %d regions for this process and it"
+                      " took them over", GUEST_N);
+        else
+            wsprintfA(guest_status,
+                      "all %d regions handed over -- %d held here, the rest by"
+                      " the parent", GUEST_N, guest_entry_held);
+    } else {
+        wsprintfA(guest_status,
+                  "only %d of %d regions were held; the rest were never ours"
+                  " to hand over", freed, GUEST_N);
+    }
+    return freed > 0 ? 0 : -1;
+}
+
+const char *mmo_plat_guest_hold_status(void)
+{
+    return guest_status;
+}
+
+int mmo_plat_guest_claim_test(char *out, size_t cap)
+{
+    char lost[192];
+    int i, got = 0, nlost = 0;
+    void *p[GUEST_N];
+
+    lost[0] = '\0';
+    for (i = 0; i < GUEST_N; i++) {
+        /* MEM_RESERVE | MEM_COMMIT at the region's own base and size, which is
+         * armrec_mem_init()'s call with armrec's arguments. Anything weaker
+         * would pass where the engine fails. */
+        p[i] = VirtualAlloc((LPVOID)(uintptr_t)guest_regions[i].base,
+                            (SIZE_T)guest_regions[i].size,
+                            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (p[i] != NULL) {
+            got++;
+        } else if (nlost < 4) {
+            if (nlost > 0)
+                lstrcatA(lost, ", ");
+            lstrcatA(lost, guest_regions[i].name);
+            nlost++;
+        }
+    }
+    for (i = 0; i < GUEST_N; i++)
+        if (p[i] != NULL)
+            VirtualFree(p[i], 0, MEM_RELEASE);
+
+    if (got == GUEST_N)
+        snprintf(out, cap, "claimed all %d regions -- the game would boot here",
+                 GUEST_N);
+    else
+        snprintf(out, cap, "claimed %d of %d; %s refused -- the game dies here",
+                 got, GUEST_N, lost);
+    return got == GUEST_N ? 0 : -1;
+}
+
+/*
+ * RESERVE THE CONSOLE'S ADDRESSES INSIDE A CHILD THAT HAS NOT STARTED YET.
+ *
+ * This is the answer to a thing no amount of being early inside the process
+ * could beat. Measured on a Windows machine where the game would not boot:
+ * three nameless pagefile-backed sections -- 1.5 MB, 2 MB and 21 MB, the same
+ * sizes every run and a different base every run -- are mapped into EVERY
+ * 32-bit process on that host, and the 21 MB one lands across ITCM, main RAM
+ * and shared work. A 190 KB program that does nothing loses the same three
+ * regions, which is how we know it is the machine and not this binary.
+ *
+ * They are not there at CreateProcess time. A suspended child has its image
+ * and ntdll and nothing else: kernel32, the CRT and whatever the host injects
+ * all arrive when the initial thread runs. So the parent reserves the regions
+ * across the process boundary first, and the squatter is placed somewhere else
+ * because the address it wanted is taken. The child then releases them on the
+ * line before the engine claims them (mmo_plat_guest_release), and the
+ * handover never leaves the addresses free for anyone else.
+ *
+ * `note` gets a line for the child's own log, because the parent has no
+ * terminal and this is the only place the result would otherwise be seen.
+ */
+static int reserve_in_child(HANDLE proc, char *note, size_t ncap)
+{
+    SYSTEM_INFO si;
+    unsigned long gran;
+    char lost[160];
+    int i, held = 0, nlost = 0;
+
+    GetSystemInfo(&si);
+    gran = (unsigned long)si.dwAllocationGranularity;
+    if (gran == 0)
+        gran = 0x10000UL;
+    lost[0] = '\0';
+
+    for (i = 0; i < GUEST_N; i++) {
+        unsigned long lo = guest_regions[i].base & ~(gran - 1);
+        unsigned long hi = (guest_regions[i].base + guest_regions[i].size
+                            + gran - 1) & ~(gran - 1);
+
+        if (VirtualAllocEx(proc, (LPVOID)(uintptr_t)lo, (SIZE_T)(hi - lo),
+                           MEM_RESERVE, PAGE_NOACCESS) != NULL) {
+            held++;
+        } else if (nlost < 3) {
+            if (nlost > 0)
+                lstrcatA(lost, ", ");
+            lstrcatA(lost, guest_regions[i].name);
+            nlost++;
+        }
+    }
+
+    if (held == GUEST_N)
+        snprintf(note, ncap,
+                 "guest: all %d regions reserved in the child before it ran\r\n",
+                 GUEST_N);
+    else
+        snprintf(note, ncap,
+                 "guest: %d of %d reserved in the child before it ran;"
+                 " %s was already taken at process creation\r\n",
+                 held, GUEST_N, lost);
+    return held;
+}
+
+static mmo_proc *spawn_common(char *const argv[], char *const env[],
+                              const char *logpath, int guest)
 {
     char cmdline[4096];
     size_t len = 0;
@@ -412,8 +689,13 @@ mmo_proc *mmo_proc_spawn(char *const argv[], char *const env[],
     memset(&pi, 0, sizeof pi);
 
     block = env_block(env);
-    if (!CreateProcessA(argv[0], cmdline, NULL, NULL, TRUE, 0, block, NULL,
-                        &si, &pi)) {
+    /* Suspended when the child needs the console's addresses, so that the
+     * reservation below happens before the child has loaded anything that
+     * could be sitting on them. Not suspended otherwise: a window and a
+     * headless client have no fixed addresses to defend, and starting every
+     * child stopped would be a mechanism running where it is not needed. */
+    if (!CreateProcessA(argv[0], cmdline, NULL, NULL, TRUE,
+                        guest ? CREATE_SUSPENDED : 0, block, NULL, &si, &pi)) {
         fail("CreateProcess");
         free(block);
         if (log != INVALID_HANDLE_VALUE)
@@ -421,6 +703,20 @@ mmo_proc *mmo_proc_spawn(char *const argv[], char *const env[],
         return NULL;
     }
     free(block);
+
+    if (guest) {
+        char note[256];
+        DWORD wrote = 0;
+
+        reserve_in_child(pi.hProcess, note, sizeof note);
+        /* Into the child's own log, because that is where the rest of this
+         * boot is written and where anyone reading a failure will look. The
+         * parent is a window with no terminal; a printf here goes nowhere. */
+        if (log != INVALID_HANDLE_VALUE)
+            WriteFile(log, note, (DWORD)strlen(note), &wrote, NULL);
+        ResumeThread(pi.hThread);
+    }
+
     if (log != INVALID_HANDLE_VALUE)
         CloseHandle(log);
     CloseHandle(pi.hThread);
@@ -438,6 +734,18 @@ mmo_proc *mmo_proc_spawn(char *const argv[], char *const env[],
     p->id = pi.dwProcessId;
     p->code = -1;
     return p;
+}
+
+mmo_proc *mmo_proc_spawn(char *const argv[], char *const env[],
+                         const char *logpath)
+{
+    return spawn_common(argv, env, logpath, 0);
+}
+
+mmo_proc *mmo_proc_spawn_guest(char *const argv[], char *const env[],
+                               const char *logpath)
+{
+    return spawn_common(argv, env, logpath, 1);
 }
 
 int mmo_proc_exited(mmo_proc *p, int *code)
@@ -717,6 +1025,70 @@ int mmo_plat_pid_alive(unsigned pid)
     return alive;
 }
 
+/* MEM_MAPPED says a section is there and nothing about whose it is.
+ * GetMappedFileName answers that, in device form (\\Device\\HarddiskVolume3\\...),
+ * which is not a DOS path but does name the file, and naming it is the point.
+ * psapi is reached the way ws2_32 is -- by hand, at the moment of use -- so
+ * that a diagnostic cannot be the thing that adds a DLL to the link and moves
+ * the addresses it was written to explain. */
+static void map_backing(LPVOID base, char *out, size_t cap)
+{
+    HMODULE lib;
+    DWORD (WINAPI *p_get)(HANDLE, LPVOID, LPSTR, DWORD);
+
+    out[0] = '\0';
+    lib = LoadLibraryA("psapi.dll");
+    if (lib == NULL)
+        return;
+    *(FARPROC *)&p_get = GetProcAddress(lib, "GetMappedFileNameA");
+    if (p_get != NULL && p_get(GetCurrentProcess(), base, out, (DWORD)cap) == 0)
+        out[0] = '\0';
+    FreeLibrary(lib);
+}
+
+
+void mmo_plat_map_report(const char *why, unsigned long lo, unsigned long hi)
+{
+    SYSTEM_INFO si;
+    MEMORY_BASIC_INFORMATION mbi;
+    char file[MAX_PATH];
+    unsigned long at;
+
+    GetSystemInfo(&si);
+    printf("map-report: %s\n", why != NULL ? why : "address space");
+    printf("map-report: page 0x%lX granularity 0x%lX, %08lX..%08lX\n",
+           (unsigned long)si.dwPageSize,
+           (unsigned long)si.dwAllocationGranularity, lo, hi);
+
+    for (at = lo; at < hi; ) {
+        if (VirtualQuery((LPCVOID)(uintptr_t)at, &mbi, sizeof mbi) != sizeof mbi)
+            break;
+        /* Free space is the answer we hope for and says nothing; every other
+         * state is a competitor for the address and is printed. */
+        if (mbi.State != MEM_FREE) {
+            const char *kind = mbi.Type == MEM_IMAGE   ? "image"
+                             : mbi.Type == MEM_MAPPED  ? "mapped"
+                             : mbi.Type == MEM_PRIVATE ? "private"
+                                                       : "?";
+
+            file[0] = '\0';
+            if (mbi.Type == MEM_MAPPED || mbi.Type == MEM_IMAGE)
+                map_backing(mbi.AllocationBase, file, sizeof file);
+            printf("map-report:   %08lX +%08lX alloc=%08lX %-7s %s%s%s\n",
+                   (unsigned long)(uintptr_t)mbi.BaseAddress,
+                   (unsigned long)mbi.RegionSize,
+                   (unsigned long)(uintptr_t)mbi.AllocationBase,
+                   kind,
+                   mbi.State == MEM_COMMIT ? "committed" : "reserved",
+                   file[0] != '\0' ? "  " : "", file);
+        }
+        if (mbi.RegionSize == 0)
+            break;
+        at = (unsigned long)((uintptr_t)mbi.BaseAddress + mbi.RegionSize);
+    }
+    fflush(stdout);
+}
+
 #else /* !_WIN32 */
 
 /* ================================================================== */
@@ -916,6 +1288,17 @@ mmo_proc *mmo_proc_spawn(char *const argv[], char *const env[],
     }
     p->pid = pid;
     return p;
+}
+
+
+/* One spelling on this host. mmap places from the top of the address space
+ * down, so the console's addresses are free when the engine asks for them and
+ * there is nothing to defend them from -- the Windows half is where the two
+ * differ, and this is what keeps that difference out of the caller. */
+mmo_proc *mmo_proc_spawn_guest(char *const argv[], char *const env[],
+                               const char *logpath)
+{
+    return mmo_proc_spawn(argv, env, logpath);
 }
 
 int mmo_proc_exited(mmo_proc *p, int *code)
@@ -1128,6 +1511,111 @@ int mmo_plat_pid_alive(unsigned pid)
     if (pid == 0)
         return 0;
     return kill((pid_t)pid, 0) == 0 || errno == EPERM;
+}
+
+/* The same question, asked of /proc/self/maps, which already answers it in the
+ * form the Windows half has to assemble: a range, what it is, and the file
+ * behind it. Here it is a check rather than a diagnosis -- this host does not
+ * lose the race -- and it is written so that a person comparing the two hosts
+ * is comparing two answers and not one answer and one silence. */
+/* Nothing to hold. mmap places from the top of the address space down, so the
+ * console's addresses are free when the engine asks for them and have been on
+ * every Linux boot this client has ever had. Saying so costs two functions and
+ * keeps the caller free of the question. */
+int mmo_plat_guest_release(void)
+{
+    return 0;
+}
+
+const char *mmo_plat_guest_hold_status(void)
+{
+    return "not needed on this host";
+}
+
+int mmo_plat_guest_claim_test(char *out, size_t cap)
+{
+    /* MAP_FIXED_NOREPLACE, which is armrec's own call on this host: it fails
+     * rather than moving the mapping somewhere else, so a refusal here is the
+     * same refusal the engine would get. */
+    int i, got = 0, n = 0, nlost = 0;
+    void *p[11];
+    char lost[192];
+    static const struct { unsigned long base, size; const char *name; } r[11] = {
+        { 0x01FF8000UL, 0x00008000UL, "ITCM" },
+        { 0x02000000UL, 0x00400000UL, "main RAM" },
+        { 0x027E0000UL, 0x00020000UL, "shared work" },
+        { 0x02A00000UL, 0x00200000UL, "port window" },
+        { 0x03000000UL, 0x00010000UL, "WRAM" },
+        { 0x037F8000UL, 0x00018000UL, "ARM7 WRAM" },
+        { 0x04000000UL, 0x00100000UL, "I/O" },
+        { 0x05000000UL, 0x00001000UL, "palette" },
+        { 0x07000000UL, 0x00001000UL, "OAM" },
+        { 0x06000000UL, 0x01000000UL, "VRAM" },
+        { 0x08000000UL, 0x02010000UL, "GBA slot" },
+    };
+
+    lost[0] = '\0';
+
+    n = (int)(sizeof r / sizeof r[0]);
+    for (i = 0; i < n; i++) {
+        p[i] = mmap((void *)(uintptr_t)r[i].base, (size_t)r[i].size,
+                    PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p[i] == (void *)(uintptr_t)r[i].base) {
+            got++;
+            continue;
+        }
+        if (p[i] != MAP_FAILED)
+            munmap(p[i], (size_t)r[i].size);
+        if (nlost < 4) {
+            if (nlost > 0)
+                strncat(lost, ", ", sizeof lost - strlen(lost) - 1);
+            strncat(lost, r[i].name, sizeof lost - strlen(lost) - 1);
+            nlost++;
+        }
+    }
+    for (i = 0; i < n; i++)
+        if (p[i] == (void *)(uintptr_t)r[i].base)
+            munmap(p[i], (size_t)r[i].size);
+
+    /* Named, not counted. A -m32 ELF of this program loads at 0x08048000,
+     * which is inside the GBA slot, so a probe built for this host reports
+     * that one region lost to its own image -- true, expected, and completely
+     * misleading as a bare number. The fused binary links at 0x10000000 and
+     * does not collide. */
+    if (got == n)
+        snprintf(out, cap, "claimed all %d regions", n);
+    else
+        snprintf(out, cap, "claimed %d of %d; %s refused", got, n, lost);
+    return got == n ? 0 : -1;
+}
+
+void mmo_plat_map_report(const char *why, unsigned long lo, unsigned long hi)
+{
+    FILE *f;
+    char line[512];
+
+    printf("map-report: %s\n", why != NULL ? why : "address space");
+    printf("map-report: page %ld, %08lX..%08lX\n", sysconf(_SC_PAGESIZE), lo, hi);
+
+    f = fopen("/proc/self/maps", "r");
+    if (f == NULL) {
+        printf("map-report:   (no /proc/self/maps)\n");
+        fflush(stdout);
+        return;
+    }
+    while (fgets(line, sizeof line, f) != NULL) {
+        unsigned long a = 0, b = 0;
+
+        if (sscanf(line, "%lx-%lx", &a, &b) != 2)
+            continue;
+        if (b <= lo || a >= hi)
+            continue;
+        line[strcspn(line, "\n")] = '\0';
+        printf("map-report:   %s\n", line);
+    }
+    fclose(f);
+    fflush(stdout);
 }
 
 #endif /* _WIN32 */

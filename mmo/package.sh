@@ -18,6 +18,7 @@
 #     bin/SDL2.dll             Windows only -- the one library a -static exe
 #                              cannot absorb, and it goes beside the window
 #     rom/                     where the cartridge image goes -- EMPTY here
+#     mods/                    where content packages go -- EMPTY here
 #     README.md                what you must supply, and why it is not here
 #     LICENSE, LICENSE.GPL-3.0, MANIFEST, revision.txt
 #
@@ -119,7 +120,7 @@ done
 
 STAGE="$OUT/platrevamp-$VERSION"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/bin" "$STAGE/rom" "$STAGE/res/launcher" || exit 1
+mkdir -p "$STAGE/bin" "$STAGE/rom" "$STAGE/mods" "$STAGE/res/launcher" || exit 1
 cp "$ROOT/res/launcher/bg.png" "$STAGE/res/launcher/bg.png" || exit 1
 cp "$ROOT/res/launcher/wordmark.png" "$STAGE/res/launcher/wordmark.png" || exit 1
 cp "$ROOT/res/launcher/CREDITS" "$STAGE/res/launcher/CREDITS" || exit 1
@@ -170,6 +171,31 @@ If you keep it somewhere else, name it in the launcher's ROM field, or set
 EOF
 crlf "$STAGE/rom/PUT-THE-ROM-HERE.txt"
 
+# The other directory a player puts something in. The front door points
+# PC_MODS_DIR here with an absolute path, because the engine resolves a relative
+# one from the game's working directory and a package listed under a relative
+# path silently loads nothing -- which is how two Windows hand-offs went out
+# looking like a broken feature. The folder ships empty: what may go in it is
+# mmo/PACKAGE.md's question, and a package filled from the player's own
+# cartridge is theirs and stays on their machine.
+cat > "$STAGE/mods/PUT-PACKAGES-HERE.txt" <<EOF
+This directory is where runtime content packages go: one folder each, with a
+mod.toml inside it.
+
+Nothing is loaded until it is LISTED. Put a file called loadorder.txt beside
+this one, naming the folders you want, one per line:
+
+    goldenrod
+
+Blank lines and # comments are ignored, and the order is the order they
+override each other in. With no loadorder.txt the game loads none of them,
+which is what an untouched release does.
+
+The front door already points the game at this directory; you do not have to
+set anything.
+EOF
+crlf "$STAGE/mods/PUT-PACKAGES-HERE.txt"
+
 # The front door: one file, at the top, whose whole job is to start bin/ with
 # no arguments a person has to know. Both spellings pass their own arguments
 # through, so --play and --help work from either.
@@ -181,6 +207,12 @@ rem The front door -- double-click it. Everything it starts is beside it in
 rem bin\; the cartridge image goes in rom\ and is not supplied. --help lists
 rem the rest. `start` is what lets this console box close immediately instead
 rem of sitting behind the game for the whole session.
+rem
+rem PC_MODS_DIR is set here and not in the launcher's settings because it has to
+rem be ABSOLUTE -- the engine resolves a relative one from the game's working
+rem directory -- and a shipped settings file cannot know where it was unpacked.
+rem %~dp0 does know. A mods-dir set in the launcher still wins over this.
+set "PC_MODS_DIR=%~dp0mods"
 start "PlatRevamp" "%~dp0bin\platrevamp-launch.exe" %*
 EOF
 else
@@ -189,7 +221,13 @@ else
 #!/bin/sh
 # The front door. Everything it starts is beside it in bin/; the cartridge
 # image is in rom/ and is not supplied. --help lists the rest.
+#
+# PC_MODS_DIR is exported here rather than kept in the launcher's settings
+# because it has to be absolute -- the engine resolves a relative one from the
+# game's working directory -- and a shipped settings file cannot know where it
+# was unpacked. A mods-dir set in the launcher still wins over this.
 dir=$(cd "$(dirname "$0")" && pwd)
+PC_MODS_DIR="$dir/mods"; export PC_MODS_DIR
 exec "$dir/bin/platrevamp-launch" "$@"
 EOF
 fi
@@ -292,6 +330,18 @@ login server then tells the game where to connect; the person running the
 server sets that address (\`GAME_SERVER_PUBLIC_IPV4\`) and makes the account
 (\`create-user\`).
 
+## Content packages, if you have any
+
+\`mods${D}\` is where a package goes: one folder each, with a \`mod.toml\`
+inside it. Nothing loads until \`mods${D}loadorder.txt\` names the folder, one
+per line — the front door already points the game at that directory, so there
+is nothing to configure. \`mods${D}PUT-PACKAGES-HERE.txt\` says it again where
+you would look for it.
+
+The folder ships empty. A package converted from a cartridge is that
+cartridge's content and belongs to whoever owns it, so it stays on the machine
+that made it and never travels in a release.
+
 ## What your machine must have
 
 $MACHINE
@@ -335,6 +385,7 @@ EXPECTED=(
     "res/launcher/bg.png"
     "res/launcher/wordmark.png"
     "revision.txt"
+    "mods/PUT-PACKAGES-HERE.txt"
     "rom/PUT-THE-ROM-HERE.txt"
 )
 [[ "$HOST" == windows ]] && EXPECTED+=("bin/SDL2.dll")

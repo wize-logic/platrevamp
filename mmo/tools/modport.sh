@@ -24,7 +24,11 @@
 #              else, was "the sheet does not decode through this sprite path".
 #   Black      nothing. A species is not six members there and the sheets are
 #              compressed; mmo/tests/import_test.sh measures the shape.
-#   maps/text  refused by name, in the recipe loop. mmo/MAPFORMATS.md.
+#   map/music  ported by their own tools (tools/portmap.py, tools/portmusic.py)
+#              and named here so a recipe line points at them. A map needs a
+#              header id, a label and a bgm; the recipe grammar has no column
+#              for any of them yet.
+#   text       refused by name, in the recipe loop. mmo/MAPFORMATS.md.
 #
 # A DECOMP CHECKOUT IS NOT A SOURCE. Some of those games have one in this repo
 # and it feeds the server's tables; it is not a cartridge and it does not feed
@@ -128,35 +132,46 @@ while read -r want kind src dst rest; do
              "sound cannot be a member; see mmo/ASSETS.md" >&2
         exit 1 ;;
     music|sound|sdat)
-        # Refused on a measurement, not on a shrug. An SDAT is one container,
-        # not an archive of members: Platinum's holds 2133 sequences, 771 banks
-        # and 771 wave archives, HeartGold's 2379 / 778 / 778, and every
-        # reference between them is an INDEX INTO ITS OWN TABLES -- a sequence
-        # names its bank, a bank names up to four wave archives. So "port
-        # member N" has no meaning here. Carrying one track across means
-        # writing its bank and its waves in beside ours and renumbering the
-        # references, which is an SDAT writer, and nothing in this repository or
-        # the engine port is one. Replacing the whole container instead is
-        # possible and is not a port: the game asks for sequences by id, and
-        # HeartGold numbers them its own way, so every sound in Sinnoh would
-        # become whatever Johto had at that number. mmo/ASSETS.md has the
-        # measurement.
-        echo "modport: $RECIPE: '$kind' is refused rather than unported --" \
+        # NOT A RECIPE LINE, and no longer a refusal about the format. An SDAT
+        # is one container rather than an archive of members -- Platinum's holds
+        # 2133 sequences, 771 banks and 771 wave archives, HeartGold's 2379 /
+        # 778 / 778, and every reference between them is an INDEX INTO ITS OWN
+        # TABLES -- so "port member N" has no meaning and a track crosses only by
+        # writing its bank and waves in beside ours and renumbering. That is an
+        # SDAT writer, and since 2026-08-21 there is one: mmo/tools/portmusic.py.
+        # What is still missing is a way to SAY it here, because a track needs a
+        # destination sequence id that the recipe grammar has no column for. Run
+        # the tool directly until it does.
+        echo "modport: $RECIPE: '$kind' is not a kind this driver carries --" \
              "an SDAT is one container (2133 sequences / 771 banks / 771 wave" \
              "archives here, 2379 / 778 / 778 there) whose parts reference" \
-             "each other by index, so a track cannot be a member; see" \
-             "mmo/ASSETS.md" >&2
+             "each other by index, so a track is not a member;" \
+             "mmo/tools/portmusic.py writes one in, and mmo/ASSETS.md has the" \
+             "measurement" >&2
         exit 1 ;;
-    map|text)
-        # Not unimplemented -- refused. A foreign region's per-tile meanings and
-        # its script opcodes are numbered by the game they came from, and no
-        # source this repository can read names a single one of either, in
-        # any generation. MAPFORMATS.md is the measurement. A line that asked
-        # for one would produce a map that draws and lies about where the
-        # walls are, so it stops here rather than at the porter.
+    map)
+        # Same shape: the porter exists, the recipe grammar does not reach it.
+        # mmo/tools/portmap.py converts HeartGold maps into this game's field
+        # archives, translating every tile through mmo/TERRAIN_MAP -- which is
+        # what used to be missing and what MAPFORMATS.md refused on -- and
+        # carrying the buildings, the people and the doors with them. It needs a
+        # map header id, a place name and a BGM per map to be addressable, and a
+        # run takes SEVERAL maps at once because a package's members have to
+        # start at the image's counts and run without a gap. None of that is a
+        # column here. Scripts still do not cross, so a ported map is silent;
+        # that refusal is on its own page.
+        echo "modport: $RECIPE: '$kind' is not a kind this driver carries --" \
+             "mmo/tools/portmap.py ports one, and needs a header id, a label" \
+             "and a bgm that a recipe line has no column for; see" \
+             "mmo/MAPFORMATS.md" >&2
+        exit 1 ;;
+    text)
+        # Still refused on the measurement. A foreign region's script opcodes
+        # are numbered by the game they came from and no source this repository
+        # can read names one of them, in any generation; MAPFORMATS.md counts it.
         echo "modport: $RECIPE: '$kind' is refused rather than unported --" \
-             "a foreign region's tile meanings and script opcodes have no" \
-             "oracle in any source here; see mmo/MAPFORMATS.md" >&2
+             "a foreign region's script opcodes have no oracle in any source" \
+             "here; see mmo/MAPFORMATS.md" >&2
         exit 1 ;;
     esac
 done < "$RECIPE"

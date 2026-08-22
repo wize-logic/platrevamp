@@ -34,6 +34,15 @@ val ndsRegionSources =
 
 val mapRegionSources = regionSources + ndsRegionSources
 
+// Maps this game did not ship, which reached the CLIENT out of another cartridge and are registered
+// on the wire by hand in maps/PortedMaps.kt. What is generated here is only the walkable surface:
+// without it every tile of a ported map is one the server has no record of and therefore allows.
+// The list is short on purpose -- a name here costs about 3 KB of encoded plane per land data chunk
+// and buys nothing unless PortedMaps registers the map -- and a name PortedMaps expects but this
+// list leaves out is a compile error rather than a map that quietly cannot be checked.
+val portedMapSource = "pokeheartgold"
+val portedMaps = listOf("goldenrod", "goldenrod_pokecenter_1f")
+
 // Which checkout of a decompilation this build reads, per tree. The DS games are worked on
 // outside this repo -- $DECOMP_DIR holds their maintained checkouts, and pokeplatinum's is the
 // same tree the client's engine port lives in -- and every one of them is also
@@ -84,10 +93,21 @@ jteCodegen {
   register("maps") {
     mainClass.set("de.fiereu.platrevamp.codegen.maps.Main")
     inputDirs.from(mapRegionSources.values.map { decompDir(it) })
+    if (portedMaps.isNotEmpty()) {
+      inputDirs.from(decompDir(portedMapSource))
+      inputFiles.from(rootProject.layout.projectDirectory.file("mmo/MAPS"))
+      inputFiles.from(rootProject.layout.projectDirectory.file("mmo/TERRAIN_MAP"))
+    }
     extraArgs.set(
         mapRegionSources.map { (region, decomp) ->
           "$region|${decompDir(decomp).asFile.absolutePath}"
-        })
+        } +
+            if (portedMaps.isEmpty()) emptyList()
+            else
+                listOf(
+                    "ported|${decompDir(portedMapSource).asFile.absolutePath}" +
+                        "|${rootProject.layout.projectDirectory.dir("mmo").asFile.absolutePath}" +
+                        "|${portedMaps.joinToString(",")}"))
   }
   register("item") {
     mainClass.set("de.fiereu.platrevamp.codegen.item.Main")

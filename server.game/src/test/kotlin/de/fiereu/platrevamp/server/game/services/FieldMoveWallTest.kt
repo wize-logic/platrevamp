@@ -79,6 +79,13 @@ class FieldMoveWallTest :
       test("a rock face keeps the two ways it is climbed apart, and there are still 247") {
         val maps = MapManager()
         // Sinnoh is 270 terrain planes, and a map is a stretch of one, so count each plane once.
+        // The last two are not Sinnoh's: ported maps are registered in this region too, and since
+        // 2026-08-22 each carries the plane the client draws so that walking on it is checked
+        // rather than waved through. Goldenrod City is one and its Pokemon Center is the other.
+        // Neither has a rock face or a waterfall, so every count below is still Sinnoh's alone.
+        // Two of the waterfalls used to be Johto's, which was the fifth land-data section being
+        // read as the first tiles of the plane (mmo/MAPFORMATS.md) — a wrong tile has to show up
+        // as a wrong number somewhere, and this is where it did.
         val seen = java.util.IdentityHashMap<Any, Boolean>()
         var northSouth = 0
         var eastWest = 0
@@ -96,7 +103,7 @@ class FieldMoveWallTest :
             }
           }
         }
-        seen.size shouldBe 270
+        seen.size shouldBe 272
         northSouth shouldBe 200
         eastWest shouldBe 47
         northSouth + eastWest shouldBe 247

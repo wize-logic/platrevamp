@@ -31,9 +31,10 @@ Four licences share one folder and they are not interchangeable.
 | `bin/SDL2.dll`, Windows only | SDL2, zlib licence. A library, not game data | yes — the one library a `-static` exe cannot absorb, and the window does not open without it. zlib attaches its notice to *source* distribution and this is object code, but `CREDITS` names it anyway |
 | launcher `bg.png` / `wordmark.png` / `CREDITS` | public-domain Bierstadt scan; wordmark drawn here (DejaVu/Bitstream Vera); raygui is zlib, notice in CREDITS | yes — rights we hold or that require only a notice |
 | `revision.txt` | this repository's commit count (`git rev-list --count HEAD`) | yes — the front door reads it as the install revision |
+| `mods/PUT-PACKAGES-HERE.txt` | this repository | yes — the folder a player drops content packages into, and the note saying nothing loads until `loadorder.txt` names it. The folder ships EMPTY; what may go in it is the two rows below |
 | `rom/pokeplatinum.us.nds` | Nintendo's cartridge image, ~128 MB | **no** — the player builds it and drops it in `rom/` |
-| cooked overlay of an authored package (hub, bodies, a magenta placeholder species) | this repository | **may** — 21.3 is the unit that ships one; this tarball does not yet |
-| cooked overlay filled from a player ROM (`mods/imports`, a Gen 4/5 face, any NARC member the porter wrote) | the cartridge the player supplied | **no** — the import stays on the machine that filled it |
+| cooked overlay of an authored package (hub, bodies, a magenta placeholder species) | this repository | **may** — it goes in `mods/`; 21.3 is the unit that ships one, and this tarball does not yet |
+| cooked overlay filled from a player ROM (`mods/imports`, a ported Johto map, a Gen 4/5 face, any NARC member the porter wrote) | the cartridge the player supplied | **no** — the import stays on the machine that filled it. `mods/` is where the player puts their own; this script never fills it |
 | a Gen-5 (or any later) species face taken from a commercial image | Nintendo | **no** — the player who owns that cartridge imports it; this client refuses the id until an overlay the player built actually serves it |
 | the 31914 client's bytes, captures, decompiled tree | the retail client | **no** — `artifacts/`, `decompiled/` and `tools/` stay gitignored; ported *logic* is compiled into our programs and declared in `ORIGINS.md` |
 | corresponding source for the fused binary | this repository plus `$ENGINE_DIR` | **no** — the tarball is programs and text; source is the two git trees, not an attachment |

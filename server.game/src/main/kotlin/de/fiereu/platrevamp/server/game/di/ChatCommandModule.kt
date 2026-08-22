@@ -18,6 +18,7 @@ import de.fiereu.platrevamp.server.game.services.command.PosCommand
 import de.fiereu.platrevamp.server.game.services.command.QuestCommand
 import de.fiereu.platrevamp.server.game.services.command.ShopCommand
 import de.fiereu.platrevamp.server.game.services.command.StoryCommand
+import de.fiereu.platrevamp.server.game.services.command.WarpCommand
 import de.fiereu.platrevamp.server.game.services.command.SyncCommand
 import de.fiereu.platrevamp.server.game.services.command.TestBattleCommand
 import de.fiereu.platrevamp.server.game.services.command.UiCommand
@@ -40,6 +41,8 @@ interface ChatCommandModule {
   @Binds @IntoSet fun catchCommand(command: CatchCommand): ChatCommand
 
   @Binds @IntoSet fun storyCommand(command: StoryCommand): ChatCommand
+
+  @Binds @IntoSet fun warpCommand(command: WarpCommand): ChatCommand
 
   @Binds @IntoSet fun shopCommand(command: ShopCommand): ChatCommand
 

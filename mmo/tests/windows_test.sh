@@ -188,6 +188,76 @@ grep -q 'Makefile.win package' "$DOC" \
     && ok "WINDOWS.md says how the zip is built" \
     || bad "WINDOWS.md does not name the target that builds the zip"
 
+# ------------------------------------------------------- the guest regions
+# src/platform.c reserves the console's addresses at the PE entry point, and it
+# spells them out because it may not include an engine header -- that rule is
+# what lets <windows.h> live in that file. So the two tables are held to each
+# other here. A region added to armrec_rt.h and not to platform.c is not held,
+# and the game dies at boot on a machine where something takes it, which is a
+# failure nobody would trace back to a table.
+ARMREC="${ENGINE:-$HOME/decomp/pokeplatinum}/tools/armrec/armrec_rt.h"
+PLATC="$ROOT/src/platform.c"
+if [ ! -f "$ARMREC" ]; then
+    echo "  SKIP the guest region table (no armrec_rt.h at $ARMREC)"
+else
+    rfails=0
+    # base=size pairs as the engine defines them, for every region the entry
+    # point holds. ARM7 WRAM is spelled ARM_ARM7_WRAM_* and named differently
+    # on the two sides, so the address is what is compared, not the name.
+    for pair in ITCM:ARM_ITCM MAIN:ARM_MAIN_RAM SHARED:ARM_SHARED \
+                WRAM:ARM_WRAM ARM7:ARM_ARM7_WRAM IO:ARM_IO \
+                PAL:ARM_PALETTE OAM:ARM_OAM PORT:ARM_PORT_WINDOW; do
+        sym=${pair#*:}
+        b=$(sed -n "s/^#define ${sym}_BASE *0x\([0-9A-Fa-f]*\)u.*/\1/p" "$ARMREC" | head -1)
+        z=$(sed -n "s/^#define ${sym}_SIZE *0x\([0-9A-Fa-f]*\)u.*/\1/p" "$ARMREC" | head -1)
+        if [ -z "$b" ] || [ -z "$z" ]; then
+            bad "armrec_rt.h no longer defines ${sym}_BASE/_SIZE"
+            rfails=$((rfails + 1))
+            continue
+        fi
+        # platform.c writes them as eight upper-case digits with a UL suffix.
+        if ! tr -s ' ' < "$PLATC" | grep -qF "$(printf '{ 0x%08XUL, 0x%08XUL,' "0x$b" "0x$z")"; then
+            bad "platform.c does not hold ${sym} at 0x$b size 0x$z"
+            rfails=$((rfails + 1))
+        fi
+    done
+    # VRAM is spelled as a range, not a size, and it is claimed one step after
+    # the table above -- which is exactly how it came to be left out and to
+    # fail next. Computed here so the two spellings cannot disagree.
+    vb=$(sed -n 's/^#define ARM_VRAM_BASE *0x\([0-9A-Fa-f]*\)u.*/\1/p' "$ARMREC" | head -1)
+    ve=$(sed -n 's/^#define ARM_VRAM_END *0x\([0-9A-Fa-f]*\)u.*/\1/p' "$ARMREC" | head -1)
+    if [ -n "$vb" ] && [ -n "$ve" ]; then
+        vs=$(printf '%X' $(( 0x$ve - 0x$vb )))
+        if ! tr -s ' ' < "$PLATC" | grep -qF "$(printf '{ 0x%08XUL, 0x%08XUL,' "0x$vb" "0x$vs")"; then
+            bad "platform.c does not hold VRAM at 0x$vb size 0x$vs"
+            rfails=$((rfails + 1))
+        fi
+    else
+        bad "armrec_rt.h no longer defines ARM_VRAM_BASE/_END"
+        rfails=$((rfails + 1))
+    fi
+
+    # And the GBA slot, which is pc_main.c's rather than armrec's: CTRDG_Init
+    # probes it at boot whether or not a cartridge is modelled, so it is as
+    # fixed as any of them.
+    AGB="${ENGINE:-$HOME/decomp/pokeplatinum}/pc/src/pc_main.c"
+    if [ -f "$AGB" ]; then
+        ab=$(sed -n 's/.*want = (void \*)0x\([0-9A-Fa-f]*\)u.*/\1/p' "$AGB" | head -1)
+        al=$(sed -n 's/.*len = 0x\([0-9A-Fa-f]*\)u.*/\1/p' "$AGB" | head -1)
+        if [ -n "$ab" ] && [ -n "$al" ]; then
+            if ! tr -s ' ' < "$PLATC" | grep -qF "$(printf '{ 0x%08XUL, 0x%08XUL,' "0x$ab" "0x$al")"; then
+                bad "platform.c does not hold the GBA slot at 0x$ab size 0x$al"
+                rfails=$((rfails + 1))
+            fi
+        else
+            bad "pc_main.c no longer spells the GBA slot as a literal want/len"
+            rfails=$((rfails + 1))
+        fi
+    fi
+
+    [ "$rfails" -eq 0 ] && ok "the entry point holds every fixed address the process takes"
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "windows: all checks passed"
 else

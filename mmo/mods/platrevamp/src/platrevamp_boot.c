@@ -616,7 +616,7 @@ void platrevamp_save_session_prepare(void); /* platrevamp_save.c */
  * other boot. The handle is kept (not freed) so the per-frame pump has something
  * to drive. A session also drops PC_SAVE here: the card is first asked during
  * InitSystem, which is after this constructor and before platrevamp_boot_kind. */
-__attribute__((constructor)) static void platrevamp_announce(void)
+__attribute__((constructor(101))) static void platrevamp_announce(void)
 {
     /* The launcher points stdout at the playthrough log; without this the
      * trace sits in a stdio block until the buffer happens to fill, and the
@@ -640,9 +640,35 @@ __attribute__((constructor)) static void platrevamp_announce(void)
      * says so, so main()'s own call becomes a no-op and claiming first costs
      * one call.
      */
+    /*
+     * The priority on this constructor and the release below are one
+     * mechanism. 101 is the lowest a constructor may ask for, so this runs
+     * before every default-priority one -- and the engine registers one per
+     * translation unit through nitro/sinit.h, so "default priority" there
+     * means about a thousand of them in an order no one chose. The hold comes
+     * from earlier still, the PE entry point, because the offender measured on
+     * Windows allocates after the C runtime starts and before any constructor.
+     * Releasing here and claiming on the next line leaves nothing in between.
+     */
+    if (mmo_plat_guest_release() != 0)
+        printf("platrevamp: the guest range was not held: %s\n",
+               mmo_plat_guest_hold_status());
+
     if (armrec_mem_init() != 0) {
         printf("platrevamp: the guest memory map could not be claimed: %s\n",
                armrec_mem_strerror());
+        /*
+         * That message names the address that was refused and not the thing
+         * holding it, which is the whole of what makes this failure hard: it
+         * is the same line whether the offender is a thread stack, a section
+         * or a DLL, and only the last of those has ever been identified by
+         * reading. So the map is printed here, once, at the moment of the
+         * refusal -- ITCM at 0x01FF8000 through past OAM, which is the range
+         * the guest needs and the range a 32-bit host fills bottom-up.
+         */
+        printf("platrevamp: the entry point: %s\n", mmo_plat_guest_hold_status());
+        mmo_plat_map_report("the guest map was refused; who holds it:",
+                            0x00010000UL, 0x0B000000UL);
         return;
     }
 

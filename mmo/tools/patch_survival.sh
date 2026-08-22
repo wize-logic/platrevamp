@@ -96,6 +96,23 @@ overall_bad=0
 for p in $(find "$patches" -name '*.patch' | sort); do
     rel=${p#"$patches"/}
     file=${rel%.patch}
+    # A patch whose base is NOT IN THE ENGINE'S HISTORY AT ALL. That is a
+    # meson wrap under subprojects/ -- the engine's own Makefile says those
+    # "are meson wraps that a re-download would reset", so they are never
+    # committed and `git show <rev>:<file>` misses at every revision. Reporting
+    # that as "absent" and failing the gate says the patch rotted, which is a
+    # different and false thing: there is no history to rot against. The
+    # compile still applies it, and a hunk that stops landing there still fails
+    # loudly into the skip count. Counted separately and not gated.
+    if [ -z "$(git -C "$engine" log --all --format=%H -n 1 -- "$file" 2>/dev/null)" ]; then
+        if [ -f "$engine/$file" ]; then
+            printf '%s: unversioned (a meson wrap) -- the compile applies it, this cannot check it\n' "$file"
+        else
+            printf '  %-40s %s\n' "$file" "NOT IN THE ENGINE TREE"
+            overall_bad=$((overall_bad + 1))
+        fi
+        continue
+    fi
     if [ "$head_only" = 1 ]; then
         revs=$(git -C "$engine" rev-parse HEAD)
     else

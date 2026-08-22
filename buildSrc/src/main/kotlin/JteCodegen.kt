@@ -24,6 +24,13 @@ abstract class JteCodegenSpec @Inject constructor(private val specName: String) 
   abstract val templatesSubdir: Property<String>
   abstract val extraArgs: ListProperty<String>
   abstract val inputDirs: ConfigurableFileCollection
+
+  /**
+   * Individual files a generator reads, for the ones that are not a whole tree — a translation
+   * table beside the decomp it translates. Separate from [inputDirs] because Gradle types an
+   * up-to-date input as one or the other and rejects a file declared as a directory.
+   */
+  abstract val inputFiles: ConfigurableFileCollection
 }
 
 abstract class JteCodegenExtension @Inject constructor(objects: ObjectFactory) {
@@ -52,6 +59,7 @@ class JteCodegenPlugin : Plugin<Project> {
                   description = "Render ${spec.name} sources from the GBA decomp data via JTE"
                   dependsOn(project.tasks.named("${generator.name}Classes"))
                   spec.inputDirs.forEach { inputs.dir(it) }
+                  inputs.files(spec.inputFiles)
                   inputs.dir(templatesDir)
                   outputs.dir(outDir)
                   classpath = generator.runtimeClasspath

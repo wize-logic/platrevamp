@@ -15,9 +15,9 @@ static const MmoCartridge MMO_CARTRIDGES[MMO_CARTRIDGE_COUNT] = {
     { "CPUE", "platinum", "Platinum", MMO_CART_HOST, "", "POKEMON PL", "read 2026-08-16; the client's own image", 2 }, /* host */
     { "IPKE", "heartgold", "Heart Gold", MMO_CART_READ, "pokemon,item_icon,trainer", "POKEMON HG", "read 2026-08-16; a/0/0/4 six a species, a/0/1/8 two an item, a/0/5/8 five a class", 2 }, /* read */
     { "ADAE", "diamond", "Diamond", MMO_CART_READ, "pokemon", "POKEMON D", "read 2026-08-16; its sheets scramble back-to-front and are re-encoded on the way in (2026-08-21)", 1 }, /* read */
+    { "IPGE", "soulsilver", "SoulSilver", MMO_CART_READ, "pokemon,item_icon,trainer", "POKEMON SS", "read 2026-08-21; the HeartGold twin, and all three archives are byte-identical to it -- a second way to own the same art, not new art", 2 }, /* read */
+    { "APAE", "pearl", "Pearl", MMO_CART_READ, "pokemon", "POKEMON P", "read 2026-08-21; the Diamond twin, and its pokegra is byte-identical to it -- a second way to own the same art, not new art", 1 }, /* read */
     { "IRBO", "black", "Black", MMO_CART_REFUSES, "", "POKEMON B", "read 2026-08-16; a/0/0/4 is 14285 members, LZ-compressed", 0 }, /* refuses */
-    { "IPGE", "soulsilver", "SoulSilver", MMO_CART_UNREAD, "", "", "SoulSilver, the HeartGold twin", 0 }, /* unread */
-    { "APAE", "pearl", "Pearl", MMO_CART_UNREAD, "", "", "Pearl, the Diamond twin", 0 }, /* unread */
     { "IRAO", "white", "White", MMO_CART_UNREAD, "", "", "White, the Black twin", 0 }, /* unread */
     { "CPUJ", "platinum", "Platinum", MMO_CART_UNREAD, "", "", "Japanese Platinum", 0 }, /* unread */
     { "IPKJ", "heartgold", "Heart Gold", MMO_CART_UNREAD, "", "", "Japanese HeartGold", 0 }, /* unread */

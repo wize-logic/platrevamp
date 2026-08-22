@@ -77,7 +77,14 @@
  * mirrors so a later engine bump is a one-line change here. */
 #define MMO_SPECIES_MAX      493   /* SPECIES_ARCEUS: last species platinum draws */
 #define MMO_MOVE_MAX         467   /* MOVE_SHADOW_FORCE: last move either side has */
-#define MMO_MAP_HEADER_MAX   592   /* MAP_HEADER_ROCK_PEAK_RUINS: last real header */
+/* The last header the image itself carries is MAP_HEADER_ROCK_PEAK_RUINS at
+ * 592. A runtime package may append past it -- the hub does, and so does a
+ * ported map -- and those headers are answered by the game's own getters, so
+ * refusing them here would refuse a map the engine can draw. The bound is what
+ * the packet can address (two bytes) rather than what the image shipped with;
+ * a header with nothing behind it fails at load with the engine's own reason
+ * instead of a bounds message that would be wrong about why. */
+#define MMO_MAP_HEADER_MAX   0xFFFF
 #define MMO_ITEM_REGION      5     /* item wire ids arrive in the region-5 block */
 #define MMO_ITEM_REGION_MUL  1000  /* wire id = region*1000 + Gen-5 item index */
 

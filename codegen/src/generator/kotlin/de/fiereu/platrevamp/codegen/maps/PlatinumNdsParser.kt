@@ -161,10 +161,61 @@ class PlatinumNdsParser(
     require(names.firstOrNull() == "TILE_BEHAVIOR_NONE") {
       "${file.path} no longer starts at TILE_BEHAVIOR_NONE, so its order is not its value"
     }
+    val water = readWaterBehaviors(names.toSet())
     return List(256) { value ->
       val name = names.getOrNull(value) ?: return@List "TileBehavior.NORMAL"
-      PLATINUM_TILE_BEHAVIORS[name]?.let { "TileBehavior.$it" } ?: "TileBehavior.NORMAL"
+      PLATINUM_TILE_BEHAVIORS[name]?.let { "TileBehavior.$it" }
+          ?: if (name in water) "TileBehavior.SURFABLE_WATER" else "TileBehavior.NORMAL"
     }
+  }
+
+  /**
+   * Which behaviours the GAME calls water, read out of the table it reads.
+   *
+   * A tile a walker may not stand on and a surfer may is decided by `MapObject_IsOnWater`, and that
+   * function asks two things: `sTileBehaviorFlags[behavior] & TILE_BEHAVIOR_FLAG_SURFABLE`, and
+   * whether the behaviour is one of the three bridges over water — which are water only for
+   * somebody who is *under* them, and are walked across by everyone else. So the answer is the flag
+   * table minus those three, and nothing else in the cartridge decides it.
+   *
+   * This was a hand-written list of four names, and a list is not a table. Measured against the
+   * flag table over all 681,984 Sinnoh tiles it was wrong in both directions: it left
+   * `SHALLOW_WATER` in, which the game does **not** flag surfable, so the server refused **378**
+   * tiles the client walks straight across; and it left ten behaviours out, which costs Sinnoh
+   * nothing (no tile uses one) but costs a ported Johto map its whirlpools. Reading the flags is
+   * what makes the two halves agree by construction rather than by a list somebody keeps up.
+   *
+   * The named rows above still win, because they say more than "water": a waterfall is climbed in
+   * one direction and ridden in the other, and `SURFABLE_WATER` cannot express that.
+   */
+  private fun readWaterBehaviors(known: Set<String>): Set<String> {
+    val file = File(rootDir, "src/map_tile_behavior.c")
+    val text = file.readText()
+    val table =
+        Regex("""sTileBehaviorFlags\[]\s*=\s*\{(.*?)\n};""", RegexOption.DOT_MATCHES_ALL)
+            .find(text)
+            ?.groupValues
+            ?.get(1)
+    require(table != null) { "${file.path} has no sTileBehaviorFlags table" }
+    val surfable =
+        Regex("""\[(TILE_BEHAVIOR_\w+)]\s*=\s*([^,]+),""")
+            .findAll(table)
+            .filter { it.groupValues[2].contains("SURFABLE") }
+            .map { it.groupValues[1] }
+            .toSet()
+    require(surfable.isNotEmpty()) { "${file.path} flags no behaviour surfable" }
+    val bridges =
+        Regex(
+                """BOOL TileBehavior_IsBridgeOverWater\(u8 behavior\)\s*\{(.*?)\n}""",
+                RegexOption.DOT_MATCHES_ALL)
+            .find(text)
+            ?.groupValues
+            ?.get(1)
+            ?.let { Regex("""TILE_BEHAVIOR_\w+""").findAll(it).map { m -> m.value }.toSet() }
+    require(!bridges.isNullOrEmpty()) { "${file.path} has no TileBehavior_IsBridgeOverWater" }
+    val unknown = (surfable + bridges) - known
+    require(unknown.isEmpty()) { "${file.path} names behaviours the enum does not: $unknown" }
+    return surfable - bridges
   }
 
   private fun readTerrainChunks(offset: Int, size: Int): Map<String, ParsedTerrainChunk> {
@@ -791,13 +842,13 @@ class PlatinumNdsParser(
             "TILE_BEHAVIOR_WARP_SOUTH" to "SOUTH_ARROW_WARP",
             "TILE_BEHAVIOR_WARP_EAST" to "EAST_ARROW_WARP",
             "TILE_BEHAVIOR_WARP_WEST" to "WEST_ARROW_WARP",
-            // The HM walls. Sea, river and shallow water are all surfable and differ only in what
-            // swims in them, which the encounter tables already say. The two rock-climb faces stay
-            // apart: which way a wall is climbed is the question `PlayerAvatar_CanUseRockClimb`
-            // asks of the player's facing, and one name for both would answer it yes every time.
-            "TILE_BEHAVIOR_WATER_SEA" to "SURFABLE_WATER",
-            "TILE_BEHAVIOR_WATER_RIVER" to "SURFABLE_WATER",
-            "TILE_BEHAVIOR_SHALLOW_WATER" to "SURFABLE_WATER",
+            // The HM walls. WATER is no longer listed here at all -- `readWaterBehaviors` reads
+            // the game's own flag table, because a list of names was wrong in both directions and
+            // a table cannot be. What stays named is the behaviour that means MORE than water: a
+            // waterfall is ridden down and climbed up, which `SURFABLE_WATER` cannot say. The two
+            // rock-climb faces stay apart for the same reason -- which way a wall is climbed is
+            // the question `PlayerAvatar_CanUseRockClimb` asks of the player's facing, and one
+            // name for both would answer it yes every time.
             "TILE_BEHAVIOR_WATERFALL" to "WATERFALL",
             "TILE_BEHAVIOR_ROCK_CLIMB_N_S" to "ROCK_CLIMB_NORTH_SOUTH",
             "TILE_BEHAVIOR_ROCK_CLIMB_E_W" to "ROCK_CLIMB_EAST_WEST",

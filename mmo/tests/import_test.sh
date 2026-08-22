@@ -270,12 +270,12 @@ else
     echo "IPKE  music  route_29  route_201" > "$tmp/music/port.recipe"
     if "$ROOT/tools/modport.sh" "$ENGINE" "$tmp/music" "$SRC" \
             "$tmp/musicout" > "$tmp/music.log" 2>&1; then
-        bad "a music line is refused by name"
+        bad "a music line is turned down by name"
     elif grep -q "an SDAT is one container" "$tmp/music.log" \
             && [ ! -d "$tmp/musicout" ]; then
-        ok "a music line is refused by name, writing nothing"
+        ok "a music line is turned down by name, writing nothing"
     else
-        bad "a music line is refused by name, writing nothing"
+        bad "a music line is turned down by name, writing nothing"
         tail -2 "$tmp/music.log"
     fi
 

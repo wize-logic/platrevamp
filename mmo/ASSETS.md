@@ -400,6 +400,154 @@ Revolution bank.
 Phase 16.6 owns sound as presentation. This is only the question of where a
 foreign one could come from, and the answer for now is nowhere.
 
+### The writer exists now, and the wall moved — measured 2026-08-21
+
+"Nothing here and nothing in the engine port is an SDAT writer" was the whole
+of the first bullet, and it named a MISSING TOOL rather than a missing oracle —
+which is what always made this refusal different in kind from the script and
+Gen 5 ones beside it. `tools/portmusic.py` is that writer.
+
+It reads the destination SDAT whole, appends the transitive closure of one
+**named** sequence — the SSEQ, its bank, that bank's wave archives — renumbers
+the appended records' references, and writes the container back. **Nothing
+already in the destination moves**: every existing sequence, bank and wave
+archive keeps its number, so no sound in Sinnoh changes. That is precisely the
+distinction the second bullet drew, and it is now on the right side of it.
+
+Two things it is held to:
+
+* **Round trip.** Rebuilding Platinum's own SDAT with nothing added returns all
+  2,133 sequence records, 771 banks, 771 wave archives, every name and all
+  2,009 files byte-identical. (Deriving a record's length from the gap to the
+  next offset was tried first and is wrong for the LAST record of every kind,
+  where the span comes back thousands of bytes long; the sizes are named
+  instead, and GROUP is read from its own count.)
+* **The track carries its own instruments, and only the ones it plays.** This
+  took three attempts and the first two are worth keeping because they are two
+  different wrong answers. Carrying the source's whole `WAVE_ARC_BASIC` beside
+  the destination's is 431 KB and played SILENCE — no player heap takes it.
+  Reusing the destination's by NAME plays, and is a substitution: a bank's note
+  def is an *index* into that archive, and the two BASICs are byte-identical at
+  **4 of 158 indices**, so 76 of the 77 note defs Goldenrod's theme can reach
+  were sounding whatever Sinnoh keeps at that number. It was loud and it was not
+  the track.
+
+  What it does instead is a closure with an identity test in it. Walk the
+  sequence for the instruments it selects and the notes it plays on each — a
+  drum kit is one wave per note and a track that hits two of its twelve needs
+  two. A wave that is **byte-identical** to one in an archive the destination
+  also names is not carried: it is already resident and it is the same bytes, so
+  pointing at it is exact rather than approximate. Everything else is carried
+  into one archive of the track's own and the note defs are renumbered onto it.
+
+  Measured on the two Goldenrod tracks:
+
+  | | instruments | note defs | waves | already here | carried |
+  |---|---|---|---|---|---|
+  | `SEQ_GS_C_KOGANE` | 9 of 105 | 21 | 20 | 2 | 18, 48,468 B |
+  | `SEQ_GS_POKESEN` | 6 of 121 | 23 | 21 | 3 | 18, 49,696 B |
+
+  Against 431 KB for the whole archive, and against this game's own largest BGM
+  bank at 34,312 B of non-BASIC waves. **The size is a real bound, not a
+  preference:** the sound heap refused 133,584 B and 89,800 B and took 70,972 B,
+  so a closure that is merely correct is not enough — it has to be narrow.
+
+  And the fidelity is checkable rather than asserted. For every note the two
+  sequences play — 116 and 87 of them — the wave the ported bank resolves to is
+  **byte-identical to the wave the source game's own bank names**. Under the
+  substitution that was true of exactly one note in each.
+
+  The narrowing has a guard. The walk follows every track and every branch with
+  its own program and transpose, and reports whether every track ENDED rather
+  than stopping on a byte it does not know the length of; on a walk that did not
+  finish the porter widens back to every note def of every selected instrument
+  and says so, because narrowing on a partial answer is how a track loses a note
+  to silence.
+
+**What still refuses, and it is no longer the container.** The ported track is
+silent in game. `Sound_GetPlayerForSequence` gets NULL from
+`NNS_SndArcGetSeqParam(2133)` and returns 0xFF, which is neither `PLAYER_BGM`
+nor `PLAYER_FIELD`, so `Sound_PlayBGM` asserts. The reason is that the sound
+archive never reaches the mod filesystem: `sound_system.c` opens it by name
+through `NNS_SndArcInit("data/sound/pl_sound_data.sdat", ...)`, and **replacing
+that file with one whose magic is `XXXX` still plays normal audio** — the
+strongest possible evidence that nothing the package supplies is being read
+there. `modfs` registers the file (`1 files`); the sound path does not ask it.
+
+That step is taken. `NNS_SndArcInit` reached the archive with
+`FS_ConvertPathToFileID` + `FS_OpenFileFast`, and the fast path takes a file
+*id*, so a replaced file is invisible to it; `FS_OpenFile` is the one that asks
+`pc_modfs`. A mod patch swaps the two opens (`patches/subprojects/
+NitroSystem-071126.1/libraries/snd/src/sndarc.c.patch`), and with no
+replacement present `FS_OpenFile` is that same pair of calls, so a stock boot
+is unchanged.
+
+**Both Goldenrod tracks play, through the port's own audio lab:**
+
+    seq=2133 SEQ_GS_C_KOGANE_PORTED  peak 12746  voices_left=0  failures 0
+    seq=2134 SEQ_GS_POKESEN_PORTED   peak 22684  voices_left=0  failures 0
+
+against **silence** before the `sndarc.c` patch, and against "did not start"
+while the closure was too big for the sound heap.
+
+One thing still warns, and it is the engine's own assumption rather than the
+port's. `Sound_LoadSoundDataForFieldBGM` ends with
+
+```c
+u16 newBankID = Sound_GetBankIDFromSequenceID(*newFieldBGM);
+if (newBankID != BANK_BGM_FIELD_sbnk && newBankID != BANK_BGM_DUNGEON_sbnk) {
+    SoundSystem_LoadSequenceEx(seqID, NNS_SND_ARC_LOAD_WAVE);
+    GF_ASSERT(FALSE);
+}
+```
+
+— field music is assumed to come from one of exactly **two** banks, and a
+ported one is neither. Note that it loads the wave data first and asserts
+after, which is why the track sounds at all; under `PLATREVAMP_ASSERT=warn` it
+warns and plays on, and on an asserting build it would stop.
+
+### Field music may come from any bank now — 2026-08-22
+
+That check is widened, and it was the decision the note above said it would be:
+**a field track may live in a bank of its own.** `patches/src/sound.c.patch`
+takes both places the two-bank rule is written down.
+
+Reading the branch closely is what made it a small change rather than a risky
+one. The bank was already loaded, four lines earlier and for the field BGM
+whatever its number is; the two-bank test only chose whose WAVES to load — the
+field BGM's, or the sequence about to start — and those are the same archives
+whenever the field BGM *is* that sequence, which is every ordinary arrival on a
+map. So the else branch was right in both cases and the assert was the rule
+rather than a diagnosis. The patch loads the field BGM's waves unconditionally,
+and adds the load the retail branch could not need: a **different** sequence
+started over a ported bank — surf music, a jingle — has to bring its own waves,
+because Sinnoh's two banks share theirs and a carried bank holds only its own
+instruments.
+
+`Sound_Impl_ResumeAndSwitchFieldBGM` had the same shape with a worse
+consequence: its two-bank branch loaded waves **and the bank**, and its
+third-bank branch loaded only waves, so a ported track came back from a battle
+or a menu playing through whatever bank was resident. It now loads the bank in
+both cases.
+
+Measured through the port's own audio lab, which starts a sequence and reports
+what came out of the mixer:
+
+    seq=2133 (ported)         peak 22381  voices_left=0  failures 0
+    seq=1001 SILENCE_FIELD    peak 34     voices_left=0  failures 0
+
+and the engine assertion the map load used to raise is gone from the log.
+
+**What this does not fix**, because it is retail's design and not a bug:
+`Sound_Impl_PlayFieldBGM` starts a sequence through `bank(*newFieldBGM)`
+explicitly, which is how Sinnoh plays surf music over a town's bank. On a ported
+map that override names the carried bank, so a Sinnoh sequence started while
+standing there is played by a bank that holds one track's instruments and has
+had the other hundred cleared — it comes out thin or silent rather than wrong,
+which is the better of the two failures but still a failure. Fixing it properly
+means the heap holding two banks at once, which is a bigger change than a ported
+city justifies today.
+
 ## The scramble, and why Diamond drew noise — measured 2026-08-21
 
 Gen 4 sprite character data is not stored plainly, and the engine's own build
@@ -440,6 +588,39 @@ the failure this replaces.
 Diamond's status in `mmo/CARTRIDGES` moved from `extracts` to `read` on that
 measurement. Nothing else did: the porter still warns, and that warning is still
 a refusal for every image whose scramble this cannot account for.
+
+### The mode belongs to the archive, not the cartridge — measured 2026-08-21
+
+Two more Gen 4 images were handed to this repository, and measuring them moved
+the claim above from "the two Gen 4 games do not agree" to something narrower:
+
+| image | archive read | index 0 after decode | mode |
+|---|---|---|---|
+| Platinum | `pl_pokegra.narc` | 85.9% | **2** |
+| Platinum | `pokegra.narc` | 85.9% | **1** |
+| Diamond | `pokegra.narc` | 85.9% | 1 |
+| Pearl | `pokegra.narc` | 85.9% | 1 |
+| HeartGold | `a/0/0/4` | 87.3% | 2 |
+| SoulSilver | `a/0/0/4` | 87.3% | 2 |
+
+**Platinum carries both directions.** Beside its own `pl_pokegra.narc` it ships
+a DP-format `pokegra.narc`, and that one is mode 1 — the engine chooses between
+them on `preferDP` (`Pokemon_BuildSpriteTemplateDP`). So the direction is a
+property of the archive a fill reads, not of the game code, and a `sprite` row
+in `mmo/CARTRIDGES` is the mode of *the archive this porter reads for that
+slot*: `pokegra` for the DP pair, `a/0/0/4` for the HGSS pair.
+
+**And the twins carry no new art.** Pearl's `pokegra` is byte-identical to
+Diamond's across all 2,964 members, and SoulSilver's `a/0/0/4`, `a/0/1/8` and
+`a/0/5/8` are byte-identical to HeartGold's — 0 members differ in any of the
+four comparisons. Between the families it is a real difference: only 808 of
+2,964 members are shared. So reading Pearl and SoulSilver is worth doing because
+a player owns one cartridge and not the other, which is the same reason retail
+keeps a slot per build — it is **not** more content, and the rows say so.
+
+A fill proves it rather than asserting it: a package filled from Pearl is
+byte-identical to the same package filled from Diamond, all eighteen members,
+and Diamond's is the one `PC_LAB_SPRITE` already draws.
 
 ## The kinds a recipe can ask for, measured 2026-08-21
 
@@ -587,6 +768,69 @@ Gen 5 reader consumes those twenty members with Gen 5 code, not with a Gen 4
 sprite path: it is not evidence that the eight cell-and-animation members can be
 read by one. So the third obstacle is unchanged by anything measured in that
 program, and it is still the one the refusal is about.
+
+### The third obstacle, read properly — measured 2026-08-21
+
+"No decompiled Gen 4 source says how they are meant to be read" was true and
+vague. It is now specific. Reading species 1's whole block through the porter's
+own NARC reader and the port's LZ decoder:
+
+| member | what it is |
+|---|---|
+| +0 | LZ11 → 4,656 `RGCN`, **12x12 tiles, `tiled=0`**, 21 of 144 tiles non-blank |
+| +2 | LZ11 → 16,448 `RGCN`, 32x16 tiles, `tiled=1`, 108 of 512 non-blank |
+| +4 | `RECN` — 11 cells |
+| +5..+7 | `RNAN` (LZ11), `RCMN` 2 multi-cells, `RAMN` |
+| +8 | 544 bytes, unnamed |
+| +9..+17 | the same nine again, the other gender |
+| +18, +19 | `RLCN`, 72 bytes each — normal and shiny |
+
+Three things follow, and together they are the shape of the obstacle:
+
+* **Neither sheet is a picture.** Rendered as its own header describes it, the
+  96x96 still is Bulbasaur in recognisable pieces scattered across the canvas,
+  and the 256x128 animation sheet is the same in repeating column groups. Both
+  are OBJ tile pools. A Gen 4 sheet, by contrast, *is* the picture — which is
+  why one is six members and the other twenty.
+* **The still sheet's own header does not describe itself.** It declares a file
+  size of 8,240 bytes and carries 4,656. The decompression is not at fault: run
+  uncapped, LZ11 consumes all 565 input bytes and emits exactly 4,656, and
+  `dataSize` (4,608 = 144 tiles) agrees with the bytes present. The declared
+  size is the VRAM allocation, not the payload.
+* **The engine's own tool stops at the same place we do.** `nitrogfx` has a full
+  cell reader and an `ApplyCellsToImage` that is precisely this composition —
+  and `ReadNtrCell_CEBK` takes `mappingType` from `KBEC+0x10`, where Black's
+  cell bank says **4**, while `ApplyCellsToImage`'s switch handles 0, 1, 2 and 3.
+  The multi-cell parses cleanly (two entries of ten nodes, one per gender, each
+  node a `u16` cell index and a signed x/y), and the second one indexes cells
+  10..19 of a bank holding eleven — so a second bank is in play as well.
+
+Composing through the cell bank was tried across both pools, either order, and
+tile-index multipliers of 1, 2, 4 and 8; none assembles the sprite. So the
+refusal is unchanged, but it is now a named next step — resolve mapping type 4
+and the second cell bank — rather than an unread container.
+
+### The 80x80 "fit" is a window, not a resample — measured 2026-08-21
+
+One question hanging over Gen 5 art was what to do when a 96x96 sheet meets
+Platinum's 80x80 frame: crop, resample, or widen the engine. It is none of
+those. `CharacterSprite_LoadTiledData(narc, idx, heap, x, y, width, height,
+dest)` takes the stride from **the NCGR's own header** — `spriteWidth =
+characterData->W * TILE_WIDTH_4BPP` — and asserts only `W >= x + width`. An
+oversize sheet is legal, and what the engine pulls out of it is a `width x
+height` tile rect at a caller-chosen origin.
+
+What *is* fixed is the destination: `SUB_REGION_ORDER` carves the rect into six
+OBJ-legal pieces (64x64, two 16x32, two 32x16, 16x16) that sum to exactly the
+10x10 tiles of `MON_SPRITE_FRAME_WIDTH_TILES`, and `FRAME_0_REGION` /
+`FRAME_1_REGION` are `{0,0,10,10}` and `{10,0,10,10}` — which is also the whole
+reason a Gen 4 sheet is 20x10.
+
+So no engine change is needed to accept a bigger sheet, and there is no
+crop-versus-resample decision to make: there is an origin to choose. Whether a
+composed Gen 5 frame's content fits inside 80x80 is a measurement that can only
+be taken after the paragraph above is solved, because the pools are not the
+picture.
 
 `tests/import_test.sh` re-derives the count, the stride and the two member kinds
 from the cartridge on every run, so a claim here that stops being true fails.

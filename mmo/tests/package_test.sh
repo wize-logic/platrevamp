@@ -3,7 +3,7 @@
 #
 # The release is the one artifact nobody looks inside before handing it to
 # someone: a stray file in it is shipped, not noticed. So the claim under test
-# is an exact list — fourteen files on Linux, fifteen on Windows, and nothing
+# is an exact list — fifteen files on Linux, sixteen on Windows, and nothing
 # else — checked here against a list written independently of the one
 # package.sh stages from, so the two drifting apart is a failure rather than a
 # rename that agrees with itself. mmo/PACKAGE.md is the class allowlist; this
@@ -69,7 +69,7 @@ WANTED=$(printf '%s\n' \
     LICENSE LICENSE.GPL-3.0 MANIFEST README.md revision.txt \
     bin/platrevamp-client bin/platrevamp-launch bin/platrevamp-view bin/pokeplatinum \
     platrevamp res/launcher/CREDITS res/launcher/bg.png res/launcher/wordmark.png \
-    rom/PUT-THE-ROM-HERE.txt | sort)
+    mods/PUT-PACKAGES-HERE.txt rom/PUT-THE-ROM-HERE.txt | sort)
 ACTUAL=$(cd "$STAGE" && find . -type f -printf '%P\n' | sort)
 if [ "$WANTED" = "$ACTUAL" ]; then
     ok "the release holds exactly the files a release holds"
@@ -80,17 +80,22 @@ else
     diff -u "$TMP/wanted" "$TMP/actual" | sed 's/^/    /' || true
 fi
 
-# No game data. `rom/` is where a player puts theirs and it leaves here empty,
-# and nothing anywhere in the tree is a cartridge by name or by size.
+# No game data. `rom/` and `mods/` are where a player puts theirs and both leave
+# here empty but for the note saying what goes in them, and nothing anywhere in
+# the tree is a cartridge by name or by size.
 case "$(ls "$STAGE/rom")" in
     "PUT-THE-ROM-HERE.txt") ok "rom/ ships empty but for the note saying what goes in it" ;;
     *) bad "rom/ holds something: $(ls "$STAGE/rom" | tr '\n' ' ')" ;;
 esac
+case "$(ls "$STAGE/mods")" in
+    "PUT-PACKAGES-HERE.txt") ok "mods/ ships empty but for the note saying what goes in it" ;;
+    *) bad "mods/ holds something: $(ls "$STAGE/mods" | tr '\n' ' ')" ;;
+esac
 if find "$STAGE" \( -name '*.nds' -o -name '*.narc' -o -name '*.cooked' \
-        -o -path '*/mods/*' -o -size +64M \) | grep -q .; then
-    bad "the release carries cartridge data, a NARC, a cooked overlay, or a mods/ tree"
+        -o -name 'mod.toml' -o -size +64M \) | grep -q .; then
+    bad "the release carries cartridge data, a NARC, a cooked overlay, or a package"
 else
-    ok "and nothing in the release is a cartridge, a NARC, a cooked overlay, or mods/"
+    ok "and nothing in the release is a cartridge, a NARC, a cooked overlay or a package"
 fi
 
 # revision.txt is the commit count, a positive integer the front door can parse.
@@ -213,7 +218,7 @@ WWANTED=$(printf '%s\n' \
     bin/SDL2.dll bin/platrevamp-client.exe bin/platrevamp-launch.exe \
     bin/platrevamp-view.exe bin/pokeplatinum.exe \
     PlatRevamp.cmd res/launcher/CREDITS res/launcher/bg.png res/launcher/wordmark.png \
-    rom/PUT-THE-ROM-HERE.txt | sort)
+    mods/PUT-PACKAGES-HERE.txt rom/PUT-THE-ROM-HERE.txt | sort)
 WACTUAL=$(cd "$WSTAGE" && find . -type f -printf '%P\n' | sort)
 if [ "$WWANTED" = "$WACTUAL" ]; then
     ok "the Windows release holds exactly the files a Windows release holds"
@@ -272,6 +277,13 @@ case "$(ls "$WSTAGE/rom")" in
     "PUT-THE-ROM-HERE.txt") ok "rom/ ships empty here too" ;;
     *) bad "rom/ holds something: $(ls "$WSTAGE/rom" | tr '\n' ' ')" ;;
 esac
+case "$(ls "$WSTAGE/mods")" in
+    "PUT-PACKAGES-HERE.txt") ok "and so does mods/" ;;
+    *) bad "mods/ holds something: $(ls "$WSTAGE/mods" | tr '\n' ' ')" ;;
+esac
+grep -q 'PC_MODS_DIR=%~dp0mods' "$WSTAGE/PlatRevamp.cmd" \
+    && ok "the front door points the game at that mods/ with an absolute path" \
+    || bad "PlatRevamp.cmd does not set PC_MODS_DIR from %~dp0 -- a relative one loads nothing"
 
 # The zip is the directory, not a rearrangement of it -- the same claim the
 # tarball is held to, on the archive Explorer opens by double-clicking.

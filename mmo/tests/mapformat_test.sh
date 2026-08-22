@@ -37,6 +37,9 @@ ROOT=${1:?usage: mapformat_test.sh <mmo-root> [engine-dir]}
 REPO=$(CDPATH= cd -- "$ROOT/.." && pwd)
 ENGINE=${2:-${ENGINE_DIR:-$HOME/decomp/pokeplatinum}}
 SRC5="${PLATREVAMP_GEN5_ROM:-$ENGINE/../pokeblack/baserom.nds}"
+# The Gen 4 image the porter reads. HeartGold and SoulSilver share these
+# archives byte for byte, so either answers.
+SRC4="${PLATREVAMP_GEN4_ROM:-$REPO/roms/pokesoulsilver.nds}"
 PORTER="$ROOT/tools/modport.sh"
 
 DOC="$ROOT/MAPFORMATS.md"
@@ -103,22 +106,32 @@ same() {
     else bad "$1: the page says $3, the checkout says $2"; fi
 }
 
-# --- the answer, and the two kinds it refuses by name ---
+# --- the answer, and what each turned-down kind is turned down FOR ---
 #
-# A refusal that reads "not a kind this tool ports" is indistinguishable from a
-# gap somebody could close by writing more code. These two are not gaps.
-says "the answer is **no converter**" "the page answers the converter question"
-says "refuses those two kinds **by name**" "the page says the refusal is by name"
+# The page used to answer "no converter" and this checked that it kept saying
+# so. It converts now, and the thing worth guarding moved with it: a kind the
+# driver turns down has to say WHICH it is -- a refusal with a measurement
+# behind it, or a gap somebody could close by writing more code. Reading
+# "not a kind this tool ports" and being unable to tell them apart is the
+# failure this has always been about.
+says "answered again on 2026-08-21 with" "the page says the converter exists"
+says "Goldenrod City is in the game" "the page names the map that crossed"
+says "That is a gap and it is named as one" "the page separates a gap from a refusal"
 
-if grep -q '^    map|text)' "$PORTER"; then
-    ok "the porter driver refuses map and text as their own case"
+if grep -q '^    map)' "$PORTER" && grep -q '^    text)' "$PORTER"; then
+    ok "the porter driver answers for map and text separately"
 else
-    bad "tools/modport.sh no longer names map and text in its kind switch"
+    bad "tools/modport.sh no longer answers for map and text separately"
 fi
 if grep -q 'MAPFORMATS.md' "$PORTER"; then
-    ok "and the refusal points at the measurement"
+    ok "and both answers point at the measurement"
 else
-    bad "the refusal no longer cites MAPFORMATS.md"
+    bad "the porter no longer cites MAPFORMATS.md"
+fi
+if grep -q 'portmap.py' "$PORTER"; then
+    ok "and the map answer names the tool that does port one"
+else
+    bad "the map answer does not name tools/portmap.py"
 fi
 
 # The live half of that: a recipe line asking for a map is turned down. The
@@ -137,14 +150,271 @@ else
     printf 'IRBO  map  nimbasa  jubilife\n' > "$tmp/pkg/port.recipe"
     if sh "$PORTER" "$ENGINE" "$tmp/pkg" "$SRC5" "$tmp/out" \
             > "$tmp/log" 2>&1; then
-        bad "a map line is refused"
-    elif grep -q "refused rather than unported" "$tmp/log" \
+        bad "a map line is turned down"
+    elif grep -q "not a kind this driver carries" "$tmp/log" \
+            && grep -q "portmap.py" "$tmp/log" \
             && [ -z "$(ls -A "$tmp/out")" ]; then
-        ok "a map line is refused by name, writing nothing"
+        ok "a map line is turned down by name, naming the tool, writing nothing"
     else
-        bad "a map line is refused by name, writing nothing"
+        bad "a map line is turned down by name, naming the tool, writing nothing"
         tail -3 "$tmp/log"
     fi
+fi
+
+# --- which prop archive a map's ids index ---
+#
+# The page says nothing in the area record decides it and the area's own prop
+# texture set does. That is the claim a Pokemon Center full of gym walls came
+# from, so it is counted here rather than remembered.
+echo "the prop archive a map's ids index is what its texture set can dress:"
+if [ ! -f "$SRC4" ]; then
+    echo "  SKIP (no Gen 4 cartridge at $SRC4; set PLATREVAMP_GEN4_ROM)"
+elif ! command -v python3 > /dev/null 2>&1 || [ ! -f "$ENGINE/pc/modport.py" ]; then
+    echo "  SKIP (no python3 or no engine reader)"
+elif [ -z "$HG" ] || [ ! -d "$HG" ]; then
+    echo "  SKIP (no heartgold checkout)"
+else
+    arc=$(python3 - "$ENGINE" "$SRC4" "$HG" "$ROOT" <<'PYEOF'
+import re, struct, sys
+sys.path.insert(0, sys.argv[1] + "/pc")
+sys.path.insert(0, sys.argv[4] + "/tools")
+from pathlib import Path
+from modport import NitroRom
+import nsbtx, portmap
+
+rom = NitroRom(Path(sys.argv[2]))
+hg = sys.argv[3]
+land = rom.narc_members("a/0/6/5")
+mats = rom.narc_members("a/0/4/1")
+area = rom.narc_members("a/0/4/2")
+ptex = rom.narc_members("a/0/7/0")
+arcs = {"field": rom.narc_members("a/0/4/0"), "room": rom.narc_members("a/1/4/8")}
+ids = {}
+for m in re.finditer(r"#define\s+MAP_(\w+)\s+(\d+)", open(hg + "/include/constants/maps.h").read()):
+    ids.setdefault(m.group(1), int(m.group(2)))
+tally = {"field": 0, "room": 0, "both": 0, "neither": 0}
+for m in re.finditer(r"\[MAP_(\w+)\]\s*=\s*\{(.*?)\n\s*\}",
+                     open(hg + "/src/data/map_headers.h").read(), re.S):
+    name = m.group(1)
+    ab = re.search(r"\.areaDataBank\s*=\s*(\d+)", m.group(2))
+    mi = re.search(r"\.matrixId\s*=\s*NARC_map_matrix_map_matrix_(\d+)_", m.group(2))
+    if not ab or not mi or name not in ids:
+        continue
+    try:
+        mat = portmap.parse_matrix(mats[int(mi.group(1))])
+    except Exception:
+        continue
+    shared = int(mi.group(1)) == 0
+    chunks = {mat["land"][i] for i in range(mat["w"] * mat["h"])
+              if mat["land"][i] != 0xFFFF and (not shared or mat["hdrs"][i] == ids[name])}
+    placed = set()
+    for c in chunks:
+        if c < len(land):
+            placed |= set(portmap.prop_model_ids(land[c]))
+    bank = int(ab.group(1))
+    if not placed or bank >= len(area):
+        continue
+    f0 = struct.unpack("<4H", area[bank])[0]
+    if f0 >= len(ptex):
+        continue
+    have = set(nsbtx.read(ptex[f0])["textures"])
+    fits = []
+    for k, arr in arcs.items():
+        want = set()
+        for i in placed:
+            if i >= len(arr):
+                want = None
+                break
+            want |= nsbtx.model_texture_names(arr[i])
+        if want and not (want - have):
+            fits.append(k)
+    tally["both" if len(fits) == 2 else (fits[0] if fits else "neither")] += 1
+for k in ("field", "room", "both", "neither"):
+    print("%s %d" % (k, tally[k]))
+PYEOF
+    ) || arc=""
+    one=$(echo "$arc" | awk '/^field|^room/ {n+=$2} END {print n+0}')
+    amb=$(echo "$arc" | awk '/^both|^neither/ {n+=$2} END {print n+0}')
+    if [ -n "$one" ] && [ "$one" -ge 400 ] && [ "$amb" -le 5 ]; then
+        ok "$one maps are covered by exactly one archive and only $amb are ambiguous"
+    else
+        bad "the texture set no longer separates the two prop archives ($one clean, $amb ambiguous)"
+    fi
+fi
+
+# --- the land-data section order, re-derived out of the cartridge ---
+#
+# The page has been wrong about where the fifth section sits three times, and
+# each wrong answer was consistent with the test that had been applied to it.
+# This is the test that separates the last two, and it is the map's own events:
+# a warp event must stand on a warp tile. It needs a cartridge, so it SKIPs
+# without one -- but when it runs it is the whole claim.
+echo "the land-data section order is what the cartridge's own events say:"
+if [ ! -f "$SRC4" ]; then
+    echo "  SKIP (no Gen 4 cartridge at $SRC4; set PLATREVAMP_GEN4_ROM)"
+elif ! command -v python3 > /dev/null 2>&1 || [ ! -f "$ENGINE/pc/modport.py" ]; then
+    echo "  SKIP (no python3 or no engine reader)"
+elif [ -z "$HG" ] || [ ! -d "$HG" ]; then
+    echo "  SKIP (no heartgold checkout)"
+else
+    ord=$(python3 - "$ENGINE" "$SRC4" "$HG" "$ROOT" <<'PYEOF'
+import glob, json, os, re, struct, sys
+sys.path.insert(0, sys.argv[1] + "/pc")
+sys.path.insert(0, sys.argv[4] + "/tools")
+from pathlib import Path
+from modport import NitroRom
+import portmap
+
+rom = NitroRom(Path(sys.argv[2]))
+hg = sys.argv[3]
+land = rom.narc_members("a/0/6/5")
+mats = rom.narc_members("a/0/4/1")
+names, v = {}, 0
+for n, val in re.findall(r"(TILE_BEHAVIOR_\w+)\s*(?:=\s*(0x[0-9A-Fa-f]+|\d+))?\s*,",
+                         open(hg + "/include/constants/metatile_behavior.h").read()):
+    if val:
+        v = int(val, 0)
+    names[v] = n
+    v += 1
+warpish = {b for b, n in names.items()
+           if any(k in n for k in ("WARP", "DOOR", "STAIR", "ESCALATOR", "LADDER", "ENTRANCE"))}
+byev = {os.path.basename(p)[:-5]: p
+        for p in glob.glob(hg + "/files/fielddata/eventdata/zone_event/*.json")}
+
+
+def beh(mat, gx, gz, plus):
+    cx, cz = gx // 32, gz // 32
+    if cx >= mat["w"] or cz >= mat["h"]:
+        return None
+    cid = mat["land"][cz * mat["w"] + cx]
+    if cid == 0xFFFF or cid >= len(land):
+        return None
+    m = land[cid]
+    if struct.unpack_from("<I", m, 0)[0] != 0x800:
+        return None
+    fifth = struct.unpack_from("<H", m, 0x12)[0]
+    off = 0x14 + (fifth if plus else 0)
+    return struct.unpack_from("<H", m, off + 2 * ((gz % 32) * 32 + (gx % 32)))[0] & 0xFF
+
+
+hit = [0, 0]
+tot = 0
+for m in re.finditer(r"\[MAP_(\w+)\]\s*=\s*\{(.*?)\n\s*\}",
+                     open(hg + "/src/data/map_headers.h").read(), re.S):
+    mi = re.search(r"\.matrixId\s*=\s*NARC_map_matrix_map_matrix_(\d+)_", m.group(2))
+    ev = re.search(r"\.eventsBank\s*=\s*NARC_zone_event_(\w+)_bin", m.group(2))
+    if not mi or not ev or ev.group(1) not in byev:
+        continue
+    try:
+        mat = portmap.parse_matrix(mats[int(mi.group(1))])
+    except Exception:
+        continue
+    for w in json.load(open(byev[ev.group(1)])).get("warps", []):
+        a, b = beh(mat, w["x"], w["z"], False), beh(mat, w["x"], w["z"], True)
+        if a is None or b is None:
+            continue
+        tot += 1
+        hit[0] += a in warpish
+        hit[1] += b in warpish
+print("plain %d" % round(100 * hit[0] / tot))
+print("fifth %d" % round(100 * hit[1] / tot))
+PYEOF
+    ) || ord=""
+    plain=$(echo "$ord" | awk '/^plain/ {print $2}')
+    fifth=$(echo "$ord" | awk '/^fifth/ {print $2}')
+    if [ -n "$fifth" ] && [ "$fifth" -ge 95 ] && [ "$plain" -lt "$fifth" ]; then
+        ok "a warp lands on a warp tile ${fifth}% of the time behind the fifth section, ${plain}% before it"
+    else
+        bad "the terrain is no longer behind the fifth section (${plain}% vs ${fifth}%)"
+    fi
+fi
+
+# --- the events half, re-derived out of the two trees ---
+#
+# The page says the zone_event container needs no conversion because the two
+# games' four structs agree field for field, and that a movement type crosses
+# unchanged. Both are claims about headers a submodule bump moves, and both are
+# the kind of claim that is quietly wrong rather than loudly wrong: a field
+# added to one side does not fail to compile here, it shifts every coordinate a
+# ported person stands on.
+echo "the events half of the page is what the two trees say:"
+if [ ! -f "$PL_HEADERS" ] || [ ! -f "$HG_HEADERS" ]; then
+    echo "  SKIP (a checkout is missing)"
+elif ! command -v python3 > /dev/null 2>&1; then
+    echo "  SKIP (no python3)"
+else
+    ev=$(python3 - "$PL" "$HG" <<'PYEOF'
+import re, sys
+pl, hg = sys.argv[1], sys.argv[2]
+
+def fields(path, name):
+    text = open(path).read()
+    m = re.search(r"struct %s \{(.*?)\n\}" % name, text, re.S)
+    if not m:
+        return None
+    out = []
+    for line in m.group(1).splitlines():
+        line = line.split("//")[0].strip().rstrip(";")
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        ty = parts[0]
+        for nm in " ".join(parts[1:]).split(","):
+            nm = nm.strip()
+            if not nm:
+                continue
+            n = 1
+            arr = re.search(r"\[(\d+)\]", nm)
+            if arr:
+                n = int(arr.group(1))
+            out.append((ty, n))
+    return out
+
+W = {"u8": 1, "s8": 1, "u16": 2, "s16": 2, "u32": 4, "s32": 4, "int": 4,
+     "fx32": 4}
+pairs = [("BgEvent", 20), ("ObjectEvent", 32), ("WarpEvent", 12),
+         ("CoordEvent", 16)]
+same = 0
+for name, want in pairs:
+    a = fields(hg + "/include/map_events_internal.h", name)
+    b = fields(pl + "/include/map_header_data.h", name)
+    if a is None or b is None:
+        continue
+    wa = sum(W.get(t, 0) * n for t, n in a)
+    wb = sum(W.get(t, 0) * n for t, n in b)
+    # Platinum spells its padding out where HeartGold lets the compiler add it,
+    # so a record is compared at its aligned width rather than its written one.
+    wa += -wa % 4
+    wb += -wb % 4
+    if wa == wb == want:
+        same += 1
+print("structs %d" % same)
+
+mt = [l for l in open(pl + "/generated/movement_types.txt") if l.strip()]
+import json, glob
+worst = -1
+for f in glob.glob(hg + "/files/fielddata/eventdata/zone_event/*.json"):
+    for o in json.load(open(f)).get("objects", []):
+        worst = max(worst, o["movement"])
+print("movement %d" % (1 if worst < len(mt) else 0))
+
+def defs(path, prefix):
+    return {m.group(1) for m in
+            re.finditer(r"#define\s+%s(\w+)\s+\d+" % prefix,
+                        open(path).read())}
+sp = defs(hg + "/include/constants/sprites.h", "SPRITE_")
+mm = defs(hg + "/include/constants/mmodel.h", "MMODEL_")
+print("sprites %d" % len(sp & mm))
+PYEOF
+    ) || ev=""
+    same "the four event structs that agree at the same width" \
+        "$(echo "$ev" | awk '/^structs/ {print $2}')" 4
+    same "every Johto movement value inside Platinum's table" \
+        "$(echo "$ev" | awk '/^movement/ {print $2}')" 1
+    same "sprite ids with an mmodel member of the same name" \
+        "$(echo "$ev" | awk '/^sprites/ {print $2}')" 832
 fi
 
 # --- the Gen 5 numbers, re-derived out of the cartridge ---
@@ -276,15 +546,21 @@ grep -q 'define TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK *0xFF' "$PL_ATTRS" \
     && ok "the behaviour mask is still the low byte" \
     || bad "Platinum moved TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK off 0xFF"
 
-# Neither tree names a value. The moment one does, the page's "no oracle" is
-# wrong and the wall it describes has a door in it.
-if grep -rqs 'TERRAIN_ATTR[A-Z_]*_[A-Z]' "$PL_ATTRS" "$HG_ATTRS" \
-     --include='*.h' 2>/dev/null \
-   && grep -rqs 'enum.*[Tt]errain.*[Bb]ehavior' "$PL/include" "$HG/include"; then
-    bad "a terrain-behaviour enum now exists; the page says neither tree names one"
-else
-    ok "neither checkout names a terrain-behaviour value"
-fi
+# This used to be a tripwire waiting for a terrain-behaviour enum to appear,
+# because while neither tree named a value the page's "no oracle" held. Both
+# trees name them now -- check_enum above is that fact -- so what is left worth
+# holding is WHERE the names live: not beside the attribute layout, which is
+# why the wall looked solid for as long as it did.
+# A value name would be a bare TILE_BEHAVIOR_<something>; the one hit these
+# headers do have is TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK, which is layout.
+# Counted rather than grep -v'd: an inverted grep over an empty pipe exits 0
+# here and would pass for the wrong reason.
+strays=$(cat "$PL_ATTRS" "$HG_ATTRS" 2>/dev/null \
+         | grep -c 'TILE_BEHAVIOR_' || true)
+masks=$(cat "$PL_ATTRS" "$HG_ATTRS" 2>/dev/null \
+        | grep -c 'TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK' || true)
+same "behaviour names defined beside the attribute layout" \
+     "$((strays - masks))" "0"
 
 # --- land data: the header order the page prints, read back out of the loader ---
 order=$(sed -n '/LandDataHeader_Load(NARC/,/^}/p' "$PL_LAND" \
@@ -327,6 +603,106 @@ grep -q 'u16 eventsArchiveID;' "$PL/include/map_header.h" \
     && grep -q 'u16 eventsBank;' "$HG/include/map_header.h" \
     && ok "both map headers still carry an events bank" \
     || bad "a map header renamed its events bank; the 0x10 row is stale"
+
+# --- the three tables a map port reads besides TERRAIN_MAP ---
+#
+# Same gate, same reason: each is generated out of the HeartGold tree and read
+# by tools/portmap.py, and a checkout that renames a map, a sprite or a flag has
+# to show up here rather than in a ported map that spawns the wrong person.
+for table in MAPS:gen_maps.py SPRITES:gen_sprites.py MAPSCENES:gen_mapscenes.py
+do
+    name=${table%%:*}
+    tool=${table##*:}
+    if [ ! -f "$ROOT/$name" ]; then
+        bad "mmo/$name is missing; a map port reads it"
+    elif ! command -v python3 >/dev/null 2>&1; then
+        ok "$name left unchecked (no python3 to regenerate it with)"
+    elif [ -z "$HG" ] || [ ! -d "$HG" ]; then
+        echo "  SKIP ($name; no heartgold checkout)"
+    else
+        gen="${TMPDIR:-/tmp}/mapfmt.$name.$$"
+        if python3 "$ROOT/tools/$tool" "$HG" "$gen" >/dev/null 2>&1; then
+            if cmp -s "$ROOT/$name" "$gen"; then
+                ok "$name still matches the tree it was generated from"
+            else
+                bad "$name is stale; rerun tools/$tool"
+            fi
+        else
+            bad "tools/$tool refused"
+        fi
+        rm -f "$gen"
+    fi
+done
+
+# --- TERRAIN_MAP: the table that replaced "26 guesses" ---
+#
+# The committed table is what an import reads, so the check that matters is
+# that it still says what the two trees say. Regenerating it beside the
+# committed copy is the same gate ITEM_ICONS and TRAINER_GFX get: a decomp that
+# renames a behaviour has to show up here rather than in a converted map.
+TMAP="$ROOT/TERRAIN_MAP"
+if [ ! -f "$TMAP" ]; then
+    bad "mmo/TERRAIN_MAP is missing; the terrain verdict rests on it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    ok "TERRAIN_MAP left unchecked (no python3 to regenerate it with)"
+else
+    gen="${TMPDIR:-/tmp}/mapfmt.terrain.$$"
+    if python3 "$ROOT/tools/gen_terrain_map.py" "$PL" "$HG" "$gen" >/dev/null 2>&1
+    then
+        if cmp -s "$TMAP" "$gen"; then
+            ok "TERRAIN_MAP still matches the two trees it was generated from"
+        else
+            bad "TERRAIN_MAP is stale; rerun tools/gen_terrain_map.py"
+        fi
+    else
+        bad "tools/gen_terrain_map.py refused (an alias lost its evidence?)"
+    fi
+    rm -f "$gen"
+fi
+
+# Exactly one value is unsafe to carry, and it is the one the page names. This
+# is the whole difference between "a table exists" and "a map can cross": a
+# second unsafe row would be a new decision nobody has made.
+unsafe=$(awk '$3 == "hgonly-unsafe" { print $1 }' "$TMAP" 2>/dev/null | tr '\n' ' ')
+same "the values unsafe to carry across" "$(echo $unsafe)" "0x2C"
+
+# Every alias is justified by both trees naming the SAME number, so a row whose
+# two columns disagree means the generator's evidence moved.
+badalias=$(awk '$3 ~ /^alias-/ && $1 != $2 { print $1 }' "$TMAP" 2>/dev/null | wc -l | tr -d ' ')
+same "aliases that changed a tile's number" "$badalias" "0"
+
+# The table has to cover the maps it exists for. Reading Johto's land data is
+# the only check here that touches a cartridge's bytes, so it is skipped rather
+# than failed when the extracted filesystem is not on this machine.
+HG_LAND="$HG/files/a/0/6/5"
+if [ ! -f "$HG_LAND" ] || [ ! -f "$TMAP" ] || ! command -v python3 >/dev/null 2>&1
+then
+    ok "Johto coverage left unchecked (no extracted a/0/6/5 here)"
+else
+    miss=$(python3 - "$HG_LAND" "$TMAP" <<'EOF'
+import re, struct, sys
+from pathlib import Path
+d = Path(sys.argv[1]).read_bytes()
+off = struct.unpack_from("<H", d, 12)[0]
+n = struct.unpack_from("<H", d, off + 8)[0]
+ents = [struct.unpack_from("<II", d, off + 12 + i * 8) for i in range(n)]
+btnf = off + struct.unpack_from("<I", d, off + 4)[0]
+base = btnf + struct.unpack_from("<I", d, btnf + 4)[0] + 8
+have = {int(m.group(1), 16) for m in
+        (re.match(r"^0x([0-9A-F]{2})\s", l)
+         for l in Path(sys.argv[2]).read_text().splitlines()) if m}
+used = set()
+for s, e in ents:
+    ta = d[base + s + 0x14:base + s + 0x14 + 0x800]
+    if len(ta) < 0x800:
+        continue
+    for i in range(0, 0x800, 2):
+        used.add((ta[i] | (ta[i + 1] << 8)) & 0xFF)
+print(len(used - have))
+EOF
+)
+    same "Johto behaviour bytes with no row in TERRAIN_MAP" "$miss" "0"
+fi
 
 if [ "$fail" -eq 0 ]; then
     echo "mapformat: all checks passed"

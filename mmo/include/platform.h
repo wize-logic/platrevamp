@@ -133,6 +133,25 @@ mmo_proc *mmo_proc_spawn(char *const argv[], char *const env[],
                          const char *logpath);
 
 /*
+ * The same, for the one child that identity-maps a console.
+ *
+ * The game needs fixed addresses -- ITCM at 0x01FF8000, main RAM at
+ * 0x02000000 -- and on Windows it cannot be relied upon to get them: a host
+ * can have something that maps into every 32-bit process, before the entry
+ * point, on top of exactly those addresses. Nothing the child does is early
+ * enough, because the child does not exist yet when it happens.
+ *
+ * So the parent starts it suspended -- image and ntdll mapped, nothing loaded,
+ * no injection yet -- reserves the regions across the process boundary, and
+ * only then lets it run. The child releases them on the line before the engine
+ * claims them, so they are never free for anyone else to take. On POSIX this
+ * is mmo_proc_spawn under another name, because there the range is never
+ * contested.
+ */
+mmo_proc *mmo_proc_spawn_guest(char *const argv[], char *const env[],
+                               const char *logpath);
+
+/*
  * Has it finished? Never blocks. 1 when it has, with *code its exit status
  * (-1 when it was killed or the status cannot be told); 0 while it runs.
  * On POSIX this is also what reaps it, so ask through one owner.
@@ -267,5 +286,69 @@ int mmo_plat_backtrace(void **frames, int max);
 
 /* The last failure in this file, as text. Never NULL. */
 const char *mmo_plat_error(void);
+
+/*
+ * Every reservation the process holds between two addresses, printed to
+ * stdout, and where the host can say so, what BACKS each one.
+ *
+ * This exists for one failure. The engine identity-maps the console at fixed
+ * addresses -- ITCM at 0x01FF8000, main RAM at 0x02000000 -- so the guest map
+ * is not a request but a requirement, and on Windows it competes for those
+ * addresses with everything the process did before it. A 32-bit Windows
+ * process hands out mappings bottom-up from 0x00010000, which walks straight
+ * into 32 MB; Linux's mmap picks high addresses and never does. So the same
+ * code claims the map every time on one host and can lose the race on the
+ * other, and the error it loses with -- "VirtualAlloc failed for ITCM ...
+ * error 487" -- names the victim and not the offender.
+ *
+ * `why` heads the dump. Printing the region alone was tried and is not
+ * enough: knowing that 0x01FF8000 is taken does not say by what, and the two
+ * offenders found so far were a thread stack (from a DLL loaded at link time,
+ * see src/sockets.c) and a file section that no reading of this tree
+ * identifies. So a mapped region is resolved to its backing file where the
+ * host offers a way to ask, because that name is the whole answer.
+ */
+void mmo_plat_map_report(const char *why, unsigned long lo, unsigned long hi);
+
+/*
+ * The guest's address space, held from before the process has a C runtime and
+ * handed over the moment the engine wants it.
+ *
+ * The engine identity-maps the console at fixed addresses and cannot be talked
+ * out of them, so on Windows the only question is who reaches 0x01FF8000
+ * first. Measured on a failing machine: the range is free while the CRT is
+ * starting -- locale tables and heaps sit below 0x01000000 -- and a 21 MB
+ * pagefile-backed section lands across ITCM and main RAM after that and before
+ * the first constructor runs. Windows hands out addresses bottom-up, so the
+ * high base of that section is what dates it.
+ *
+ * So the range is reserved at the PE entry point, which is the earliest code
+ * in the process that is ours, and released immediately before the engine
+ * claims it. Nothing runs in between. On POSIX both are no-ops: mmap places
+ * mappings from the top and the range is never contested, which is why this
+ * whole mechanism has one host.
+ *
+ * mmo_plat_guest_release() returns 0 when it handed over a range it was
+ * holding, and -1 when there was nothing held -- the entry point never ran,
+ * or its reservation had already lost the race. The caller reports the
+ * difference rather than assuming, because "held it" and "never had it" fail
+ * in the same place and want different answers.
+ */
+int mmo_plat_guest_release(void);
+
+/* What the entry point managed, as text, for the line that reports it. */
+const char *mmo_plat_guest_hold_status(void);
+
+/*
+ * Claim the guest's regions the way the engine will, say how it went, and let
+ * them go again. Call it after mmo_plat_guest_release().
+ *
+ * This is the question the game answers by living or dying, asked by a program
+ * small enough to run in a second. The engine reserves and commits each region
+ * at a fixed address; so does this, one at a time, and it names the ones that
+ * were refused. A run that claims all of them is a run where the game boots,
+ * and finding that out should not cost 94 MB, a cartridge and a server.
+ */
+int mmo_plat_guest_claim_test(char *out, size_t cap);
 
 #endif /* MMO_PLATFORM_H */

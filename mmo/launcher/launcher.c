@@ -490,7 +490,7 @@ static int play(const mmo_launch_plan *p, struct ui *u)
     memset(&watch, 0, sizeof watch);
     watch.mem.fd = -1;
 
-    port = mmo_proc_spawn(p->port_argv, p->env, game_log_path());
+    port = mmo_proc_spawn_guest(p->port_argv, p->env, game_log_path());
     if (port == NULL) {
         say(u, 1, "could not start the game: %s", mmo_plat_error());
         return -1;

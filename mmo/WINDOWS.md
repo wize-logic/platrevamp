@@ -109,6 +109,59 @@ binary, so `mmo/ci.sh windows` gates on the link and says so plainly. A
 Windows session is a person's job, and its result belongs in the playtest
 log.
 
+## The console's addresses, and a host that takes them
+
+The engine identity-maps the console: ITCM at `0x01FF8000`, main RAM at
+`0x02000000`, and nine more fixed addresses after them. Those are not a
+preference the loader can talk it out of, and on Windows they are contested.
+The first Windows play session found the game exiting before its first frame
+with
+
+```
+pokeplatinum-pc: guest memory init failed:
+VirtualAlloc failed for ITCM at 0x01FF8000 (size 0x8000), error 487
+```
+
+That machine maps three nameless pagefile-backed sections — 1.5 MB, 2 MB and
+21 MB, the same sizes every run and a different base every run — into **every
+32-bit process on the host**, and the 21 MB one lands across ITCM, main RAM
+and shared work. A 190 KB program that does nothing loses exactly the same
+three regions, which is how the binary was ruled out; `tools/win_guest_probe.c`
+is that program, kept because the question recurs on any new host.
+
+Nothing inside the process can win the race. Not a constructor, not the PE
+entry point, which was tried and measured: the sections are there *before* the
+entry point, because the process does not exist yet when they are made. Linux
+never has the problem at all — `mmap` places from the top of the address space
+down, and the range stays empty.
+
+So the parent takes them. `mmo_proc_spawn_guest()` starts the game
+**suspended** — image and ntdll mapped, nothing loaded, nothing injected —
+reserves all eleven regions in the child with `VirtualAllocEx`, and only then
+resumes it. Whatever the host injects is placed elsewhere, because the address
+it wanted is taken. The child releases them on the line before the engine
+claims them (`mmo_plat_guest_release()`, from the boot constructor at priority
+101), so they are never free in between.
+
+**Eleven, not nine.** Two of them are not in armrec's fixed table and are just
+as fixed, and each was left out once and failed in turn:
+
+| | where it is claimed |
+|---|---|
+| the nine of `regions[]`, ITCM through the port window | `armrec_mem_init()` |
+| VRAM, `0x06000000`–`0x07000000` | `armrec_vram_init()`, one step later |
+| the GBA slot, `0x08000000` + 0x2010000 | `pc_main.c`, because `CTRDG_Init` probes it at boot |
+
+`tests/windows_test.sh` holds `src/platform.c`'s table to all three sources,
+because that file may not include an engine header — that rule is what lets
+`<windows.h>` live in it. VRAM is spelled as a range rather than a size there,
+which is how it slipped through the first time.
+
+When a region is lost anyway the boot prints the map: every reservation in the
+guest's range with its allocation base, kind, and backing file where the host
+will name one. That is what identified the offender as a section rather than a
+DLL or a thread stack, and it is worth reaching for first on a new machine.
+
 ## The zip
 
 ```bash

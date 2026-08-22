@@ -90,11 +90,31 @@ int cartridge_tests_run(void)
     CHECK(n > 0 && strstr(buf, "Black") != NULL,
           "Black is refused for its layout, naming the slot");
 
+    /* A twin serves what its pair serves, and that is measured rather than
+     * assumed: Pearl's pokegra and SoulSilver's three archives were opened
+     * here and are byte-identical to Diamond's and HeartGold's. So each row
+     * carries its pair's kinds AND its pair's scramble direction -- Pearl the
+     * back-to-front one, SoulSilver this game's. A twin whose row drifted off
+     * its pair would import art that draws as noise. */
+    c = mmo_cartridge_by_code("APAE");
+    CHECK(c && c->status == MMO_CART_READ && mmo_cartridge_serves(c, "pokemon"),
+          "Pearl fills a package, the way Diamond does");
+    CHECK(c && c->scramble == mmo_cartridge_by_code("ADAE")->scramble,
+          "and scrambles the way its twin does, not the way this game does");
+    c = mmo_cartridge_by_code("IPGE");
+    CHECK(c && c->status == MMO_CART_READ
+            && mmo_cartridge_serves(c, "pokemon")
+            && mmo_cartridge_serves(c, "item_icon")
+            && mmo_cartridge_serves(c, "trainer"),
+          "SoulSilver serves all three kinds HeartGold does");
+    CHECK(c && c->scramble == mmo_cartridge_by_code("IPKE")->scramble,
+          "and scrambles the way its twin does");
+
     /* The point of the table: a build we have never opened is still ours to
-     * name. IPGE is listed unread; IPKD is not listed at all and shares its
+     * name. IRAO is listed unread; IPKD is not listed at all and shares its
      * first three characters with HeartGold. */
-    n = mmo_cartridge_refusal("IPGE", buf, sizeof buf);
-    CHECK(n > 0 && strstr(buf, "SoulSilver") != NULL
+    n = mmo_cartridge_refusal("IRAO", buf, sizeof buf);
+    CHECK(n > 0 && strstr(buf, "White") != NULL
               && strstr(buf, "not a cartridge") == NULL,
           "an unread build names its slot instead of being a stranger");
 

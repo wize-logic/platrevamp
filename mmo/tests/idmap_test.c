@@ -147,8 +147,17 @@ int idmap_tests_run(void)
             "header 0 is a real map, not a trap");
         CHECK(mmo_id_map_header_from_server(3, 2, 80, &why_) == 592 && why_ == 0,
             "the last real header (592) maps");
-        CHECK(mmo_id_map_header_from_server(3, 2, 81, &why_) == -1 && why_ != 0,
-            "one past the last real header traps");
+        /* Past the last header the IMAGE carries is no longer a trap: a runtime
+         * package appends headers (the hub does, and so does a ported map) and
+         * the game's own getters answer for them, so refusing here would refuse
+         * a map the engine can draw. Goldenrod, ported out of HeartGold, is
+         * header 594 -- bank 2 map 82 -- and has to arrive. */
+        CHECK(mmo_id_map_header_from_server(3, 2, 81, &why_) == 593 && why_ == 0,
+            "a header past the image's own last one is carried, not refused");
+        CHECK(mmo_id_map_header_from_server(3, 2, 82, &why_) == 594 && why_ == 0,
+            "and an appended map's header (594) addresses as bank 2 map 82");
+        CHECK(mmo_id_map_header_from_server(3, 256, 0, &why_) == -1 && why_ != 0,
+            "what a byte cannot hold is still refused");
         CHECK(mmo_id_map_header_from_server(0, 4, 1, &why_) == -1 && why_ != 0,
             "a Kanto bank/map is not a platinum header and traps");
         CHECK(mmo_id_map_header_from_server(3, -1, 0, &why_) == -1 && why_ != 0,
