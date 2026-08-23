@@ -59,6 +59,7 @@ constructor(
     private val presenceService: PresenceService,
     private val storyPlayerService: StoryPlayerService,
     private val learnsets: LearnsetRegistry,
+    private val undergroundTalkService: UndergroundTalkService,
 ) {
 
   /**
@@ -157,6 +158,9 @@ constructor(
                   facing = stored.info.positionFacing,
               )
         } else {
+          // A conversation cannot outlive the cavern, and the other party's menu is waiting on a
+          // reply that is not coming.
+          undergroundTalkService.onLeftUnderground(characterId)
           null
         }
     presenceService.leave(session)

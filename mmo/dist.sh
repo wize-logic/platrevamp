@@ -29,6 +29,7 @@
 #   mmo/dist.sh --version V        # name them yourself (default: git describe)
 #   mmo/dist.sh --jobs N           # make -j (default: as many as there are cpus)
 #   mmo/dist.sh --keep             # leave the unpacked copies for a look
+#   mmo/dist.sh --loopback         # allow a loopback windows build (see below)
 #
 # THE SERVER IS PART OF THE BUILD. These two archives dial one address, and
 # there is no setting for it -- not in launcher.cfg, not on a command line, not
@@ -37,7 +38,11 @@
 #   SERVER_HOST=play.example.net SERVER_LOGIN_PORT=2106 mmo/dist.sh
 #
 # Unset, the Makefile's default is used, which in this tree is 127.0.0.1 -- a
-# release nobody but this machine can play. dist.sh says so before it builds.
+# release nobody but this machine can play. dist.sh says so before it builds,
+# and REFUSES the windows half outright, because on Windows loopback is the
+# player's own machine and the servers here are in WSL: the zip would end every
+# session at the login connect. --loopback is for the case where the servers
+# really do run on the machine the .exe does.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,6 +51,7 @@ OUT="$ROOT/build/dist"
 VERSION="${VERSION:-}"
 BUILD=1
 KEEP=0
+LOOPBACK_OK=0
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
@@ -58,6 +64,7 @@ while [[ $# -gt 0 ]]; do
         --jobs|-j)  JOBS="$2"; shift 2;;
         --no-build) BUILD=0; shift;;
         --keep)     KEEP=1; shift;;
+        --loopback) LOOPBACK_OK=1; shift;;
         -h|--help)  usage; exit 0;;
         *) printf 'dist: unknown option %s (try --help)\n' "$1" >&2; exit 2;;
     esac
@@ -112,6 +119,49 @@ pin_vars() {
     [[ -n "$SERVER_HOST" ]]       && printf ' SERVER_HOST=%s' "$SERVER_HOST"
     [[ -n "$SERVER_LOGIN_PORT" ]] && printf ' SERVER_LOGIN_PORT=%s' "$SERVER_LOGIN_PORT"
     [[ -n "$SERVER_GAME_PORT" ]]  && printf ' SERVER_GAME_PORT=%s' "$SERVER_GAME_PORT"
+}
+
+# The address a build actually pins: this script's environment when it carries
+# one, and mmo/Makefile's default when it does not -- read from the Makefile
+# rather than repeated here, so the two cannot drift apart.
+pin_host() {
+    if [[ -n "$SERVER_HOST" ]]; then
+        printf '%s' "$SERVER_HOST"
+    else
+        sed -n 's/^SERVER_HOST  *?= *//p' "$ROOT/Makefile" | head -1
+    fi
+}
+
+# An empty answer is "not known", not "loopback": a guard that fires on a
+# reading it failed to take would refuse builds that are fine.
+is_loopback() {  # is_loopback <host>
+    case "$1" in
+        127.*|localhost|localhost.*|::1|0.0.0.0) return 0;;
+        *) return 1;;
+    esac
+}
+
+# What the windows half would dial. With --no-build that is not this run's
+# environment at all but the pin already sitting in the tree about to be zipped,
+# which is the same broken hand-off by a quieter route.
+windows_pin_host() {
+    if [[ "$BUILD" -eq 1 ]]; then
+        pin_host
+    else
+        sed -n 's/^#define PLATREVAMP_PIN_HOST  *"\(.*\)"$/\1/p' \
+            "$ROOT/build/win/gen/endpoint_pin.h" 2>/dev/null | head -1
+    fi
+}
+
+# The address on the interface that carries the default route -- the one a
+# machine off this host reaches, and under WSL the one Windows reaches. A hint
+# for the message below, not a decision: a real release wants a name.
+reachable_hint() {
+    local dev ip
+    dev="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
+    ip="$(ip -4 -o addr show ${dev:+dev "$dev"} scope global 2>/dev/null |
+              awk '{split($4,a,"/"); print a[1]; exit}')"
+    printf '%s' "${ip:-play.example.net}"
 }
 
 build_host() {  # build_host <host>
@@ -239,6 +289,28 @@ if [[ "$BUILD" -eq 1 ]]; then
         say "  server: mmo/Makefile's SERVER_HOST -- set it here for a release"
     fi
 fi
+
+# Refused rather than warned about, because the failure it prevents does not
+# look like this decision: the player gets "the target machine actively refused
+# it" at the login connect, and SERVER_SETTABLE=0 has already compiled out every
+# override that could rescue the zip. Windows only -- a loopback linux release
+# dials the servers on the machine that unpacked it, which is this one -- and it
+# reads the tree's own pin under --no-build, where this run compiles nothing.
+if [[ "$LOOPBACK_OK" -eq 0 ]]; then
+    for host in "${HOSTS[@]}"; do
+        [[ "$host" == windows ]] || continue
+        if is_loopback "$(windows_pin_host)"; then
+            bad "the windows release would dial $(windows_pin_host), which on Windows is the"
+            bad "player's own machine and not this one. Every session would end at the"
+            bad "login connect, and a release has no override left to fix it with."
+            bad "Pin the address a Windows client can reach:"
+            bad "    SERVER_HOST=$(reachable_hint) mmo/dist.sh --host windows"
+            bad "--loopback builds it anyway (the servers are on that machine)."
+            exit 2
+        fi
+    done
+fi
+
 mkdir -p "$OUT" || exit 1
 
 for host in "${HOSTS[@]}"; do

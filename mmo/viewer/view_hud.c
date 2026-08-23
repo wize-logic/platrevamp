@@ -81,6 +81,13 @@ void view_hud_push(struct view_hud *h, uint32_t kind, int32_t arg)
     platrevamp_hud_push(h->page, kind, arg);
 }
 
+void view_hud_push_player(struct view_hud *h, int32_t verb, const char *name)
+{
+    if (h == NULL || h->page == NULL || name == NULL || name[0] == '\0')
+        return;
+    platrevamp_hud_push_player(h->page, verb, name);
+}
+
 void view_hud_dump(const struct view_hud *h, FILE *out)
 {
     const struct platrevamp_hud_snap *s;

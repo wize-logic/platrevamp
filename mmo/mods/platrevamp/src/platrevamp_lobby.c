@@ -107,6 +107,9 @@ typedef struct Lobby {
 
 mmo_creator *platrevamp_lobby_creator(void);
 void platrevamp_lobby_commit(void);
+void platrevamp_sky_setup(BgConfig *bgConfig, enum HeapID heapID);
+void platrevamp_sky_tick(BgConfig *bgConfig);
+void platrevamp_sky_teardown(BgConfig *bgConfig);
 int platrevamp_lobby_ready_to_field(void);
 void platrevamp_lobby_enter_field(SaveData *save);
 void platrevamp_lobby_set_active(int on);
@@ -422,6 +425,11 @@ static void Lobby_InitBgs(Lobby *lobby)
     LoadStandardWindowGraphics(lobby->bgConfig, BG_LAYER_SUB_0,
                                UNFOCUSED_FRAME_TILE, 2, STANDARD_WINDOW_SYSTEM,
                                lobby->heapID);
+
+    /* Everything above owns 4bpp palettes 0..3 and 14 and the first eight
+     * kilobytes of each engine's character memory; the sky takes what is left
+     * of both, on two layers behind these windows. */
+    platrevamp_sky_setup(lobby->bgConfig, lobby->heapID);
 }
 
 static void Lobby_InitSprites(Lobby *lobby)
@@ -544,6 +552,7 @@ static void Lobby_FreeBgs(Lobby *lobby)
 {
     if (lobby->bgConfig == NULL)
         return;
+    platrevamp_sky_teardown(lobby->bgConfig);
     Bg_FreeTilemapBuffer(lobby->bgConfig, BG_LAYER_SUB_0);
     Bg_FreeTilemapBuffer(lobby->bgConfig, BG_LAYER_MAIN_0);
     Heap_Free(lobby->bgConfig);
@@ -859,8 +868,11 @@ static void Lobby_SetupVisuals(Lobby *lobby)
     GXLayers_TurnBothDispOn();
     SetVBlankCallback(Lobby_VBlank, lobby);
     Sound_PlayEffect(SEQ_SE_DP_WIN_OPEN_sseq);
-    if (!Sound_IsSequencePlaying(SEQ_TITLE01_sseq))
-        Sound_PlayBGM(SEQ_TITLE01_sseq);
+    /* The title's own theme is a slow fanfare that was never meant to loop
+     * under a menu. The plaza's is the game's music for a room full of other
+     * players, which is what this screen is the door to. */
+    if (!Sound_IsSequencePlaying(SEQ_PL_WIFIUNION_sseq))
+        Sound_PlayBGM(SEQ_PL_WIFIUNION_sseq);
 }
 
 static void Lobby_TeardownVisuals(Lobby *lobby)
@@ -1016,6 +1028,7 @@ BOOL platrevamp_lobby_main(ApplicationManager *appMan, int *state)
         if (IsScreenFadeDone())
             lobby->state = LOBBY_HOLD;
         Lobby_CycleFocus(lobby);
+        platrevamp_sky_tick(lobby->bgConfig);
         return FALSE;
 
     case LOBBY_HOLD:
@@ -1024,6 +1037,7 @@ BOOL platrevamp_lobby_main(ApplicationManager *appMan, int *state)
         if (lobby->spriteMan != NULL)
             SpriteSystem_DrawSprites(lobby->spriteMan);
         Lobby_CycleFocus(lobby);
+        platrevamp_sky_tick(lobby->bgConfig);
         if (platrevamp_lobby_ready_to_field()) {
             StartScreenFade(FADE_BOTH_SCREENS, FADE_TYPE_BRIGHTNESS_OUT,
                             FADE_TYPE_BRIGHTNESS_OUT, COLOR_BLACK, 6, 1, lobby->heapID);

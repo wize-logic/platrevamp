@@ -95,22 +95,31 @@ int view_ui_fade(int alpha, int want, int step, int *started)
 }
 
 /* The one copy of the chat palette; the panel's SDL and raster twins both
- * had one before the box moved onto this layer. */
+ * had one before the box moved onto this layer.
+ *
+ * origin: retail | view_ui_chat_colour — the eleven colours are 31914's own
+ * (data/themes/default/ui/chat.xml maps each chat class to a font, and
+ * fonts.xml gives that font its tint): main #FFFFFF, main-orange #FF9900,
+ * main-lightgreen #66FF66, main-purple #FF99FF, main-teal #81ddf1,
+ * main-yellow #e2c57e, main-brown #ff8484, main-blue #AACFFF, main-battle
+ * #FFFF00, main-link #00e6b8. A notice has no class of its own in the map;
+ * it keeps the yellow this client already gave it, dimmed toward the
+ * channel colour so the two do not read as one. */
 uint32_t view_ui_chat_colour(uint32_t type)
 {
     switch (type) {
-    case PLATREVAMP_HUD_CHAT_NORMAL:  return 0xF0F0F0u;
-    case PLATREVAMP_HUD_CHAT_SHOUT:   return 0xFF8040u;
-    case PLATREVAMP_HUD_CHAT_WHISPER: return 0xF080F0u;
-    case PLATREVAMP_HUD_CHAT_TRADE:   return 0x40E0F0u;
-    case PLATREVAMP_HUD_CHAT_GLOBAL:  return 0xF0E040u;
-    case PLATREVAMP_HUD_CHAT_CHANNEL: return 0x40E080u;
-    case PLATREVAMP_HUD_CHAT_TEAM:    return 0x4080F0u;
-    case PLATREVAMP_HUD_CHAT_LINK:    return 0x40C0C0u;
-    case PLATREVAMP_HUD_CHAT_SYSTEM:  return 0xA0A0A8u;
-    case PLATREVAMP_HUD_CHAT_NOTICE:  return 0xFFD040u;
-    case PLATREVAMP_HUD_CHAT_BATTLE:  return 0xFF6060u;
-    default:                       return 0xC0C0C8u;
+    case PLATREVAMP_HUD_CHAT_NORMAL:  return 0xFFFFFFu;
+    case PLATREVAMP_HUD_CHAT_SHOUT:   return 0xFF9900u;
+    case PLATREVAMP_HUD_CHAT_WHISPER: return 0x66FF66u;
+    case PLATREVAMP_HUD_CHAT_TRADE:   return 0xFF99FFu;
+    case PLATREVAMP_HUD_CHAT_GLOBAL:  return 0x81DDF1u;
+    case PLATREVAMP_HUD_CHAT_CHANNEL: return 0xE2C57Eu;
+    case PLATREVAMP_HUD_CHAT_TEAM:    return 0xFF8484u;
+    case PLATREVAMP_HUD_CHAT_LINK:    return 0x00E6B8u;
+    case PLATREVAMP_HUD_CHAT_SYSTEM:  return 0xAACFFFu;
+    case PLATREVAMP_HUD_CHAT_NOTICE:  return 0xFFD800u;
+    case PLATREVAMP_HUD_CHAT_BATTLE:  return 0xFFFF00u;
+    default:                       return 0xCECECEu;
     }
 }
 
@@ -224,7 +233,7 @@ int view_ui_chat_hit(const struct view_ui_chat_layout *L, int x, int y)
 }
 
 int view_ui_chat_input_line(int composing, const char *compose,
-                            char *dst, size_t cap)
+                            const char *to, char *dst, size_t cap)
 {
     if (dst == NULL || cap == 0)
         return composing ? 1 : 0;
@@ -232,7 +241,12 @@ int view_ui_chat_input_line(int composing, const char *compose,
         snprintf(dst, cap, "Enter to chat");
         return 0;
     }
-    if (compose != NULL && compose[0] != '\0')
+    /* A whisper says who it is going to, the way retail's prefilled
+     * whisper line does. */
+    if (to != NULL && to[0] != '\0')
+        snprintf(dst, cap, "To %s: %s_", to,
+                 compose != NULL ? compose : "");
+    else if (compose != NULL && compose[0] != '\0')
         snprintf(dst, cap, "%s_", compose);
     else
         snprintf(dst, cap, "_");

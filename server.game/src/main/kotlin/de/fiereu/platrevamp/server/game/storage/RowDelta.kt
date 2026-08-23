@@ -2,6 +2,8 @@ package de.fiereu.platrevamp.server.game.storage
 
 import org.jooq.Condition
 import org.jooq.DSLContext
+import org.jooq.Field
+import org.jooq.InsertSetMoreStep
 import org.jooq.Table
 import org.jooq.UpdatableRecord
 import org.jooq.impl.DSL
@@ -31,7 +33,24 @@ fun <K, V, R : UpdatableRecord<R>> DSLContext.writeDelta(
   if (delta.changed.isEmpty()) return
   // resetTouchedOnNotNull() would drop a column set back to null, leaving it never cleared.
   val records = delta.changed.map { (key, row) -> record(key, row).apply { touched(true) } }
-  // A table that is only a primary key has nothing to set on a conflict.
-  val keyOnly = table.primaryKey?.fields?.size == table.fields().size
-  if (keyOnly) batchInsert(records).execute() else batchMerge(records).execute()
+  val key = table.primaryKey?.fields.orEmpty()
+  if (key.isEmpty()) {
+    batchInsert(records).execute()
+    return
+  }
+  // One INSERT arbitrating on the primary key, never batchMerge. jOOQ's MERGE matches on every
+  // unique key at once — for the pokemon table that is "id = t.id OR the owner/container/slot
+  // index" — so a monster moved onto a taken slot matches two rows and writes the mover's id onto
+  // both. That is a duplicate primary key, the flush fails, and because the cached state never
+  // changes the retry fails forever: every later write for the character is refused until a
+  // restart. A swap wedged a live session that way (PLAYTESTS, 2026-08-20).
+  var insert: InsertSetMoreStep<R> = insertInto(table).set(records.first())
+  for (r in records.drop(1)) insert = insert.newRecord().set(r)
+  val conflict = insert.onConflict(key)
+  // Nothing to update on a table that is only a primary key; the row is already what we would set.
+  val keyNames = key.map { it.name }.toSet()
+  val updatable: Map<Field<*>, Field<*>> =
+      table.fields().filterNot { it.name in keyNames }.associateWith { DSL.excluded(it) }
+  if (updatable.isEmpty()) conflict.doNothing().execute()
+  else conflict.doUpdate().set(updatable).execute()
 }

@@ -14,6 +14,10 @@
 #include "field_system.h"
 #include "field_task.h"
 #include "message_util.h"
+#include "party.h"
+#include "pokedex.h"
+#include "pokemon.h"
+#include "savedata.h"
 #include "string_gf.h"
 
 #include "../../../include/charcode.h"
@@ -26,6 +30,7 @@
 extern FieldSystem *pc_lab_field_system(void);
 extern int platrevamp_font_export(uint8_t *gfx, uint8_t *advance, unsigned max,
                                uint32_t *out_n);
+extern int platrevamp_apps_busy(void); /* platrevamp_apps.c */
 
 static struct platrevamp_hud_shm *g_hud;
 static uint32_t g_cmd_tail;
@@ -185,7 +190,40 @@ static void party_name(const platrevamp_party_mon *mon, char *dst, size_t cap)
     }
 }
 
-static void fill_party(struct platrevamp_hud_snap *s, const platrevamp_client *c)
+/* The maximum HP and the status the party strip draws.
+ *
+ * WHY THE ENGINE AND NOT THE WIRE. A party record carries level, nature,
+ * IVs and EVs and the current HP -- no maximum and no status byte. The
+ * engine's own seated party has both, computed by Pokemon_CalcStats with
+ * arithmetic identical to the server's, so this reads them back out of the
+ * Party the seat already wrote rather than recomputing anything. A slot the
+ * seat has not reached yet publishes a zero maximum, which the window draws
+ * as a full bar rather than an empty one. */
+static void fill_party_engine(struct platrevamp_hud_snap *s, const FieldSystem *fs)
+{
+    Party *party;
+    int i, n;
+
+    if (fs == NULL || fs->saveData == NULL)
+        return;
+    party = SaveData_GetParty(fs->saveData);
+    if (party == NULL)
+        return;
+    n = Party_GetCurrentCount(party);
+    if (n > (int)s->party_n)
+        n = (int)s->party_n;
+    for (i = 0; i < n; i++) {
+        Pokemon *mon = Party_GetPokemonBySlotIndex(party, i);
+
+        if (mon == NULL)
+            continue;
+        s->party[i].max_hp = Pokemon_GetValue(mon, MON_DATA_MAX_HP, NULL);
+        s->party[i].status = Pokemon_GetValue(mon, MON_DATA_STATUS, NULL);
+    }
+}
+
+static void fill_party(struct platrevamp_hud_snap *s, const platrevamp_client *c,
+                       const FieldSystem *fs)
 {
     const platrevamp_party *p;
     int i, n;
@@ -205,6 +243,30 @@ static void fill_party(struct platrevamp_hud_snap *s, const platrevamp_client *c
         s->party[i].level = (uint32_t)p->mon[i].level;
         s->party[i].hp = (uint32_t)p->mon[i].hp;
         s->party[i].egg = p->mon[i].egg ? 1u : 0u;
+    }
+    fill_party_engine(s, fs);
+}
+
+/* Retail's instance window (s2c 0xD3 / 0xD4). The triples are all the wire
+ * carries; the table that names them is not on it. */
+static void fill_objectives(struct platrevamp_hud_snap *s, const platrevamp_client *c)
+{
+    const platrevamp_objectives *o;
+    int i, n;
+
+    if (c == NULL)
+        return;
+    o = platrevamp_client_objectives(c);
+    if (o == NULL || !o->valid)
+        return;
+    n = o->count;
+    if (n > (int)PLATREVAMP_HUD_OBJECTIVE_N)
+        n = (int)PLATREVAMP_HUD_OBJECTIVE_N;
+    s->objective_n = (uint32_t)n;
+    for (i = 0; i < n; i++) {
+        s->objective[i].id = (int32_t)o->entry[i].id;
+        s->objective[i].value = (int32_t)o->entry[i].value;
+        s->objective[i].count = (int32_t)o->entry[i].count;
     }
 }
 
@@ -343,7 +405,7 @@ void platrevamp_hud_publish_plates(void)
 
 void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
                              const char *reason, const char *compose,
-                             int composing)
+                             int composing, const char *compose_to)
 {
     FieldSystem *fs = pc_lab_field_system();
     struct platrevamp_hud_snap snap;
@@ -358,15 +420,27 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
     snap.app = PLATREVAMP_HUD_APP_CHAT;
     snap.composing = composing ? 1u : 0u;
     put_str(snap.compose, sizeof snap.compose, compose);
+    put_str(snap.compose_to, sizeof snap.compose_to, compose_to);
     snap.font_ready = g_font_sent ? 1u : 0u;
-    snap.guest_busy = (fs != NULL && FieldSystem_IsRunningFieldMap(fs)
-                       && (fs->task != NULL || FieldSystem_HasChildProcess(fs)))
+    /* A screen this client asked the engine for counts too: while the bag is
+     * up there is no field map at all, so the two conditions below are both
+     * false and the window's own HUD would sit bright across it. */
+    snap.guest_busy = ((fs != NULL && FieldSystem_IsRunningFieldMap(fs)
+                        && (fs->task != NULL
+                            || FieldSystem_HasChildProcess(fs)))
+                       || platrevamp_apps_busy())
                       ? 1u : 0u;
+    /* A fresh character has no dex; retail disables the button, and the
+     * window needs the fact to draw the same refusal. */
+    snap.has_dex = (fs != NULL && fs->saveData != NULL &&
+                    Pokedex_IsObtained(SaveData_GetPokedex(fs->saveData)))
+                       ? 1u : 0u;
     fill_chat(&snap, c);
-    fill_party(&snap, c);
+    fill_party(&snap, c, fs);
     fill_friends(&snap, c);
     fill_guild(&snap, c);
     fill_map(&snap, c);
+    fill_objectives(&snap, c);
     fill_net(&snap, c, flags, reason);
     fill_plates(&snap);
     if (g_have_last && memcmp(&g_last, &snap, sizeof snap) == 0)
@@ -383,4 +457,13 @@ unsigned platrevamp_hud_take_cmds(uint32_t *dst, unsigned max)
     if (g_hud == NULL || dst == NULL || max == 0)
         return 0;
     return platrevamp_hud_read_cmds(g_hud, &g_cmd_tail, dst, max, &dropped);
+}
+
+/* The name a consumed CMD_PLAYER carried; "" with no page. The pointer is
+ * into the page's own slot: copy it before the ring can wrap. */
+const char *platrevamp_hud_cmd_name(int32_t arg)
+{
+    if (g_hud == NULL)
+        return "";
+    return platrevamp_hud_player_name(g_hud, arg);
 }

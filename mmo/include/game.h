@@ -140,6 +140,7 @@
 #define MMO_GAME_OP_DUEL_OUTCOME       0x51 /* s2c DuelInviteOutcome: what the answer was */
 #define MMO_GAME_OP_LINK_BATTLE_OPEN   0xC6 /* s2c LinkBattleOpen: seat a native link battle */
 #define MMO_GAME_OP_LINK_BATTLE_DATA   0xC7 /* bidi LinkBattleData: one relayed link blob */
+#define MMO_GAME_OP_UNDERGROUND_TALK   0xC9 /* bidi UndergroundTalk: A on a peer, and the talk */
 #define MMO_GAME_OP_BAG_DELTA          0xDD /* c2s BagDelta: the engine consumed or gained an item */
 #define MMO_GAME_OP_MONEY_DELTA        0xDE /* c2s MoneyDelta: the engine spent or earned cash */
 #define MMO_GAME_OP_POKEMON_RELEASE    0xDF /* c2s PokemonRelease: the box screen let a monster go */
@@ -2295,6 +2296,76 @@ int mmo_game_read_link_battle_data(const u8 *body, size_t n,
                                    mmo_link_battle_data *out);
 
 void mmo_game_write_link_battle_data(mmo_wbuf *w, int battle_id, int kind,
+                                     const u8 *data, int len);
+
+/* --- the Underground, and talking to someone in it ----------------------- *
+ *
+ * UndergroundTalk (bidi 0xC9): U8 kind, S64LE entity id, U16LE-counted bytes.
+ *
+ * The cavern is a link session with a map: every action down there is a comm
+ * command the console sends and receives back, and a console alone loops them
+ * to itself. The parts of the Underground that are about ANOTHER PERSON are the
+ * ones where that loop has to reach a second machine, and this is that reach.
+ *
+ * Two halves, and only the first is decided here. The PAIRING is retail's own
+ * arbitration by whichever console is net id 0 -- it recomputes the tile in
+ * front of whoever pressed A and broadcasts who is standing there
+ * (`UndergroundMan_ProcessInteractEvent`) -- and this server is that console,
+ * because it is the only party holding both positions. The CONVERSATION that
+ * opens is the two engines talking: a DATA blob is one of the engine's own
+ * commands, id byte and body, and neither this codec nor the server reads one.
+ *
+ * The values below are the engine's where the engine has one. A refusal is its
+ * `enum TalkResult`, so what arrives can be handed to the engine's own
+ * `UndergroundPlayer_ProcessTalkEvent` without translation. */
+
+/* A conversation's commands are small -- the widest is the trainer-case record
+ * exchange (command 82), an UndergroundRecord and a net id in front of it. 512
+ * is well past that and leaves the kind room to grow without truncating one. */
+#define MMO_UG_TALK_MAX 512
+
+/* Kinds. c2s, s2c or both, as named. */
+#define MMO_UG_TALK_REQUEST 0 /* c2s: A was pressed facing entity_id */
+#define MMO_UG_TALK_STATE   1 /* c2s: data[0] is this player's availability */
+#define MMO_UG_TALK_DATA    2 /* bidi: data[0] is a comm command id, rest its body */
+#define MMO_UG_TALK_RESULT  3 /* s2c: data[0] a TalkResult, data[1] a role */
+#define MMO_UG_TALK_END     4 /* bidi: the conversation is over */
+
+/* MMO_UG_TALK_END's body, where it has one. An orderly goodbye says nothing:
+ * the two menus have already announced it to each other through the relay, and
+ * the other screen is printing "OK, see you!" and waiting for its own A press,
+ * so telling it the peer had gone would cut that line off. The one end that has
+ * not been announced is a client refusing a pairing the server made from a
+ * report that was a round trip old. */
+#define MMO_UG_END_DONE    0
+#define MMO_UG_END_REFUSED 1
+
+/* MMO_UG_TALK_STATE's byte. The engine reads the first two off its own
+ * CommPlayerMan, which no other party can see. */
+#define MMO_UG_STATE_FREE   0
+#define MMO_UG_STATE_BUSY   1 /* a menu, a step in flight, a trap, or already talking */
+#define MMO_UG_STATE_MINING 2 /* inside the mining game, which has its own refusal */
+
+/* MMO_UG_TALK_RESULT's first byte: the engine's own enum TalkResult. */
+#define MMO_UG_TALK_SUCCESS 1
+#define MMO_UG_TALK_FAIL    2 /* "That person seems occupied." */
+#define MMO_UG_TALK_BUSY_MINING 4 /* "I'm digging right now!" */
+
+/* MMO_UG_TALK_RESULT's second byte: which end of a successful pairing we are. */
+#define MMO_UG_ROLE_INITIATOR 0 /* pressed A; runs UndergroundTalk_Start */
+#define MMO_UG_ROLE_RESPONDER 1 /* was faced; runs UndergroundTalkResponse_Start */
+
+typedef struct {
+    int kind;
+    s64 entity_id;
+    int len;
+    u8  data[MMO_UG_TALK_MAX];
+} mmo_underground_talk;
+
+int mmo_game_read_underground_talk(const u8 *body, size_t n,
+                                   mmo_underground_talk *out);
+
+void mmo_game_write_underground_talk(mmo_wbuf *w, int kind, s64 entity_id,
                                      const u8 *data, int len);
 
 /* --- matchmaking, tournaments and score boards --------------------------- *

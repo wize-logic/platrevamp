@@ -4,6 +4,7 @@
 - [Description](#description)
 - [Building](#building)
 - [Configuration](#configuration)
+- [Website](#website)
 - [Releases](#releases)
 - [Documentation](#wiki)
 - [License](LICENSE)
@@ -102,7 +103,10 @@ client can reach.
 
 ### First account
 
-A fresh login database has no users in it at all. Set `PLATREVAMP_ADMIN_USERNAME`
+A fresh login database has no users in it at all. The [website](#website) is how
+players get one; these two variables are how the first one gets made.
+
+Set `PLATREVAMP_ADMIN_USERNAME`
 and `PLATREVAMP_ADMIN_PASSWORD` and the server creates that account on startup,
 but only while the user table is still empty. It never touches an account that
 already exists, so changing either value later does nothing and is not a way to
@@ -120,6 +124,23 @@ Released archives ship no keys. Generate a pair with
 `./gradlew :keys:generateGame` and pass the private key to both servers through
 `PLATREVAMP_GAME_PRIVATE_KEY` (the PEM) or `PLATREVAMP_GAME_PRIVATE_KEY_FILE` (a path
 to it). Clients need a patched build carrying the matching public key.
+
+## Website
+
+`web/` is the public site: what PlatRevamp is, where to get the client, and a
+registration form, because the login protocol has no registration packet and an
+account has to come from somewhere. The pages are static and apache serves them;
+`server.web` is a small service on loopback that apache proxies `/api/` to, and
+it writes accounts through the same rules as `server.login create-user`.
+
+```bash
+sudo ./web/deploy.sh          # build, install under systemd, configure apache
+./gradlew :server.web:run     # or just serve the whole thing on :8088 locally
+```
+
+TLS is Cloudflare's: the origin speaks plain HTTP on port 80 behind a proxied
+DNS record. [`web/README.md`](web/README.md) covers the certificate, the origin
+firewall and the domain.
 
 ## Releases
 

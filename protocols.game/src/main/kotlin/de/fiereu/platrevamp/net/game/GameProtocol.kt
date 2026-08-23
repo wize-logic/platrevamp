@@ -628,6 +628,12 @@ object GameProtocol : Protocol() {
     // row.
     s2c<LinkBattleOpenPacket>(0xC6u, LinkBattleOpenPacketCodec)
     bidi<LinkBattleDataPacket>(0xC7u, LinkBattleDataPacketCodec)
+
+    // The last of the three, and the same rule again: 31914 has no Underground at all, so there is
+    // no retail shape to follow. Pressing A on another player down there, and the conversation it
+    // opens, are the engine's own -- this server is only the console that decides the pairing and
+    // the wire the two engines then talk over. `mmo/DIVERGENCE.md` carries the row.
+    bidi<UndergroundTalkPacket>(0xC9u, UndergroundTalkPacketCodec)
     c2s<BagDeltaPacket>(0xDDu, BagDeltaPacketCodec)
     c2s<MoneyDeltaPacket>(0xDEu, MoneyDeltaPacketCodec)
     c2s<PokemonReleasePacket>(0xDFu, PokemonReleasePacketCodec)

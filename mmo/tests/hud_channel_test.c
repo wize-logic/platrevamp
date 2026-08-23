@@ -73,16 +73,19 @@ static void test_layout(void)
           "the net block is state, latency, reason and battle");
     CHECK(sizeof(struct platrevamp_hud_plate) == 32u,
           "a plate row is an anchor and a 24-byte name");
-    CHECK(sizeof s == 15860u, "the snapshot is 15860 bytes, with no padding");
+    CHECK(sizeof(struct platrevamp_hud_objective) == 12u,
+          "an objective row is the wire's id, value and count");
+    CHECK(sizeof s == 16084u, "the snapshot is 16084 bytes, with no padding");
     CHECK(sizeof f == 65672u, "the atlas is 509 glyphs of 16x16 4bpp plus advances");
-    CHECK(sizeof h == 81812u,
-          "the page is header, snapshot, atlas and a 64-slot ring");
+    CHECK(sizeof h == 83572u,
+          "the page is header, snapshot, atlas, a 64-slot ring and its names");
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(writer) == 8 &&
           OFF(seq) == 12 && OFF(snap) == 16,
           "header words sit at 0, 4, 8, 12 and the snapshot at 16");
-    CHECK(OFF(font) == 15876u, "the atlas follows the snapshot");
-    CHECK(OFF(cmd_head) == 81548u && OFF(cmd) == 81556u,
-          "the command ring follows the atlas");
+    CHECK(OFF(font) == 16100u, "the atlas follows the snapshot");
+    CHECK(OFF(cmd_head) == 81772u && OFF(cmd) == 81780u &&
+              OFF(cmd_name) == 82036u,
+          "the command ring follows the atlas, its names behind it");
     CHECK((PLATREVAMP_HUD_CMD_SLOTS & (PLATREVAMP_HUD_CMD_SLOTS - 1u)) == 0,
           "the ring is a power of two");
     CHECK(sizeof h.cmd[0] == 4 && sizeof h.cmd_head == 4 && sizeof h.seq == 4,
@@ -90,6 +93,13 @@ static void test_layout(void)
     CHECK(PLATREVAMP_HUD_LOWER_POKETCH != PLATREVAMP_HUD_LOWER_GUEST &&
           PLATREVAMP_HUD_APP_N == 6u,
           "lower has two values and there are six apps");
+    /* The HUD bar's five engine-screen buttons ride one command kind. A
+     * screen id that collided with another kind would open the bag from a
+     * scroll, so both halves of the word are pinned here. */
+    CHECK(PLATREVAMP_HUD_CMD_SCREEN == 5u && PLATREVAMP_HUD_SCREEN_N == 7u &&
+          PLATREVAMP_HUD_SCREEN_BAG == 0 && PLATREVAMP_HUD_SCREEN_START == 5 &&
+          PLATREVAMP_HUD_SCREEN_SUMMARY == 6,
+          "the screen command is kind 5 and names seven engine screens");
 }
 
 static void test_publish_read(void)
@@ -170,6 +180,29 @@ static void test_ring(void)
           "falling a full ring behind skips the lost commands and says so");
 }
 
+static void test_player_cmd(void)
+{
+    struct platrevamp_hud_shm h;
+    uint32_t out[4] = { 0, 0, 0, 0 }, tail = 0;
+    unsigned n;
+    int32_t arg;
+
+    page_init(&h);
+    platrevamp_hud_push_player(&h, PLATREVAMP_HUD_ACT_WHISPER, "Lucas");
+    platrevamp_hud_push_player(&h, PLATREVAMP_HUD_ACT_FRIEND, "Dawn");
+    n = platrevamp_hud_read_cmds(&h, &tail, out, 4, NULL);
+    arg = platrevamp_hud_cmd_arg(out[0]);
+    CHECK(n == 2 &&
+          platrevamp_hud_cmd_kind(out[0]) == PLATREVAMP_HUD_CMD_PLAYER &&
+          platrevamp_hud_player_verb(arg) == PLATREVAMP_HUD_ACT_WHISPER &&
+          strcmp(platrevamp_hud_player_name(&h, arg), "Lucas") == 0,
+          "a player command carries its verb and its name");
+    arg = platrevamp_hud_cmd_arg(out[1]);
+    CHECK(platrevamp_hud_player_verb(arg) == PLATREVAMP_HUD_ACT_FRIEND &&
+          strcmp(platrevamp_hud_player_name(&h, arg), "Dawn") == 0,
+          "and two in a row keep their own names apart");
+}
+
 static void test_font_once(void)
 {
     struct platrevamp_hud_shm h;
@@ -223,6 +256,7 @@ int hud_channel_tests_run(void)
     test_layout();
     test_publish_read();
     test_ring();
+    test_player_cmd();
     test_font_once();
     test_chat_format();
     return failures;

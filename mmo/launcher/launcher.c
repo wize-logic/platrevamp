@@ -1019,7 +1019,7 @@ int main(int argc, char **argv)
             snprintf(u.set.mods, sizeof u.set.mods, "%s", pc);
     }
 
-    say(&u, 0, u.set.rom[0] == '\0' ? "no settings yet -- set ROM DIR to begin"
+    say(&u, 0, u.set.rom[0] == '\0' ? "no settings yet -- choose a ROM to begin"
                                     : "ready");
 
     if (script != NULL) {

@@ -177,10 +177,12 @@ static int usage(const char *argv0)
         "                    if left off); report the party and bag the server\n"
         "                    sends back\n"
         "  storage --user U --pass W \\\n"
-        "          [--deposit PARTY_SLOT | --withdraw PC_SLOT]\n"
+        "          [--deposit PARTY_SLOT | --withdraw PC_SLOT] [--to SLOT]\n"
         "                    join and report the server-owned party and PC; with a\n"
         "                    move, send it and report both containers again once\n"
-        "                    the server has sent them back\n"
+        "                    the server has sent them back. --to names the\n"
+        "                    destination slot (the first free one if left off); a\n"
+        "                    taken one is the swap the box screen draws\n"
         "  movelearn --user U --pass W [--slot N]\n"
         "                    join and answer the server's move offer: report the\n"
         "                    four moves the monster is choosing between, drop slot\n"
@@ -2094,7 +2096,8 @@ static int first_free_slot(const platrevamp_client *c, int container)
     return -1;
 }
 
-static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw)
+static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw,
+                         int to_slot)
 {
     platrevamp_client *c = platrevamp_client_new();
     if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
@@ -2146,7 +2149,10 @@ static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw
             int to_c = deposit >= 0 ? PLATREVAMP_CONTAINER_PC
                                     : PLATREVAMP_CONTAINER_PARTY;
             int from_s = deposit >= 0 ? deposit : withdraw;
-            int to_s = first_free_slot(c, to_c);
+            /* Named or the first free one. Naming a taken slot is the swap the
+             * box screen draws, and it is the gesture that once wedged the
+             * server's flusher, so it has to be drivable from here. */
+            int to_s = to_slot >= 0 ? to_slot : first_free_slot(c, to_c);
             if (to_s < 0) {
                 fprintf(stderr, "error: the destination container is full\n");
                 goto done;
@@ -2184,19 +2190,21 @@ static int cmd_storage(int argc, char **argv)
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
-    int deposit = -1, withdraw = -1;
+    int deposit = -1, withdraw = -1, to_slot = -1;
     for (int i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
         if (strcmp(argv[i], "--deposit") == 0 && has_next)
             deposit = atoi(argv[++i]);
         else if (strcmp(argv[i], "--withdraw") == 0 && has_next)
             withdraw = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--to") == 0 && has_next)
+            to_slot = atoi(argv[++i]);
     }
     if (deposit >= 0 && withdraw >= 0) {
         fprintf(stderr, "error: --deposit and --withdraw are one move each\n");
         return 1;
     }
-    return drive_storage(&cfg, deposit, withdraw);
+    return drive_storage(&cfg, deposit, withdraw, to_slot);
 }
 
 /* Join as a developer, open a mart via /shop, and optionally buy or sell. */

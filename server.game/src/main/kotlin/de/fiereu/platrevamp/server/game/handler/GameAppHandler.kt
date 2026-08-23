@@ -47,6 +47,7 @@ import de.fiereu.platrevamp.net.game.packets.SendChatCommandPacket
 import de.fiereu.platrevamp.net.game.packets.ShopSellRequestPacket
 import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
 import de.fiereu.platrevamp.net.game.packets.UnblockPlayerPacket
+import de.fiereu.platrevamp.net.game.packets.UndergroundTalkPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSubmitPacket
@@ -96,6 +97,7 @@ import de.fiereu.platrevamp.server.game.services.PokemonStorageService
 import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.SocialService
+import de.fiereu.platrevamp.server.game.services.UndergroundTalkService
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
@@ -124,6 +126,7 @@ constructor(
     private val mailService: MailService,
     private val battleService: BattleService,
     private val duelService: DuelService,
+    private val undergroundTalkService: UndergroundTalkService,
     private val chatService: ChatService,
     private val shopService: ShopService,
     private val itemUseService: ItemUseService,
@@ -221,6 +224,10 @@ constructor(
     on<InGameChallengeResponsePacket> { event -> duelService.onResponse(event) }
     on<LinkBattleDataPacket> { event -> duelService.onLinkData(event) }
 
+    // Pressing A on someone in the Underground, and the conversation it opens. This server is the
+    // console that decides the pairing; the conversation itself crosses unread.
+    on<UndergroundTalkPacket> { event -> undergroundTalkService.onPacket(event) }
+
     on<PokemonMovePacket> { event -> pokemonStorageService.onMove(event) }
 
     // The client sends an empty heartbeat packet.
@@ -242,6 +249,7 @@ constructor(
       // before the rollback, which would otherwise be overwritten by the party it persists.
       battleService.onDisconnect(session)
       duelService.onDisconnect(session)
+      undergroundTalkService.onDisconnect(session)
       // Undo the interrupted script here rather than leaving it to the coroutine's own cleanup,
       // which runs on another thread and would race the flush below.
       scriptRunner.rollBack(session, state, entityId = -1)

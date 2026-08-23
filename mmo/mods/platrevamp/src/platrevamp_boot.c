@@ -80,8 +80,12 @@ int platrevamp_hud_windowed(void);
 void platrevamp_hud_publish_plates(void);
 void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
                              const char *reason, const char *compose,
-                             int composing);
+                             int composing, const char *compose_to);
 unsigned platrevamp_hud_take_cmds(uint32_t *dst, unsigned max);
+const char *platrevamp_hud_cmd_name(int32_t arg);
+/* platrevamp_player.c: one player action by name, the same switch the guest's
+ * own tap-a-player menu runs. */
+void platrevamp_player_do(int act, const char *name);
 
 /* The rival's default name. Platinum's own, and the same constant the server
  * answered `bufferRivalName` with while it ran the cutscenes. */
@@ -124,6 +128,8 @@ extern void platrevamp_bag_mark_dirty(void);
 extern void platrevamp_bag_sync(SaveData *save, int bag_app_open);
 extern void platrevamp_bag_aim_cursor(FieldSystem *fs);
 extern void platrevamp_shop_mark_pending(void);
+extern void platrevamp_apps_request(int screen);   /* platrevamp_apps.c */
+extern void platrevamp_apps_pump(FieldSystem *fs);
 extern int platrevamp_shop_try_open(FieldSystem *fs);
 extern void platrevamp_bag_try_open(FieldSystem *fs);
 
@@ -187,6 +193,7 @@ extern int platrevamp_widget_try_open(FieldSystem *fs);
 /* platrevamp_debug.c: SELECT is the tester's door — warps to the Contest Hall
  * and the Underground, and the story flags either of them reads. */
 extern void platrevamp_debug_attach(platrevamp_client *c);
+extern void platrevamp_underground_attach(platrevamp_client *c);
 extern void platrevamp_debug_request_open(void);
 extern int platrevamp_debug_try_open(FieldSystem *fs);
 
@@ -549,8 +556,13 @@ static void platrevamp_render(uint64_t frame)
         return;
 
     /* The NET line, wherever the session stands: the poketch app that
-     * used to carry it on the field is gone with the poketch mods. */
-    if (g_client != NULL && g_started && g_hud_on) {
+     * used to carry it on the field is gone with the poketch mods. It is
+     * headless furniture — a run with nobody watching — so a windowed
+     * session never draws it, whatever PLATREVAMP_HUD says: the window's own
+     * UI is the home of session state, and two captions saying the same
+     * thing is one too many. */
+    if (g_client != NULL && g_started && g_hud_on
+        && !platrevamp_hud_windowed()) {
         platrevamp_status st = platrevamp_client_status(g_client);
         uint32_t *surf = pc_video_surface(pc_video_upper_engine());
         char line[40];
@@ -666,6 +678,7 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
     platrevamp_player_attach(g_client);
     platrevamp_widget_attach(g_client);
     platrevamp_debug_attach(g_client);
+    platrevamp_underground_attach(g_client);
 }
 
 /* A session is wanted when PLATREVAMP_SESSION says so. That is the play path:
@@ -1849,6 +1862,54 @@ static void apply_hud_cmds(void)
             if (g_client != NULL)
                 nlog = platrevamp_client_chat(g_client, ev, PLATREVAMP_CHAT_LOG);
             mmo_chatwin_scroll(&g_chat, arg, nlog);
+        } else if (kind == PLATREVAMP_HUD_CMD_SCREEN) {
+            /* Five of the window's HUD buttons name a screen this engine
+             * already draws. platrevamp_apps.c opens it on the next settled
+             * field; nothing is drawn here for it. */
+            platrevamp_apps_request(arg);
+        } else if (kind == PLATREVAMP_HUD_CMD_PLAYER) {
+            /* The window's frames raise retail's player menu; the pick runs
+             * through the same action layer as the guest's own. The window
+             * already confirmed anything retail confirms. */
+            char who[PLATREVAMP_HUD_NAME];
+
+            snprintf(who, sizeof who, "%s", platrevamp_hud_cmd_name(arg));
+            platrevamp_player_do(platrevamp_hud_player_verb(arg), who);
+        } else if (kind == PLATREVAMP_HUD_CMD_PARTY_MOVE) {
+            /* The strip's drag: one wire move, party to party, and the
+             * server's answer is the order the strip then draws. */
+            int from = arg & 0xFF, to = (arg >> 8) & 0xFF;
+
+            if (g_client != NULL &&
+                platrevamp_client_move_pokemon(g_client, PLATREVAMP_CONTAINER_PARTY,
+                                            from, PLATREVAMP_CONTAINER_PARTY,
+                                            to) == 0)
+                printf("platrevamp: party move %d -> %d\n", from, to);
+            else
+                printf("platrevamp: party move %d -> %d would not send\n",
+                       from, to);
+        } else if (kind == PLATREVAMP_HUD_CMD_LOGOUT) {
+            /* Back to character select: disconnect politely, then become a
+             * fresh boot of the same program (mmo_plat_exec_self — exec on
+             * POSIX, spawn-and-leave on Windows; either way the shared
+             * pages are reopened by name and the attached window rides
+             * straight through into the lobby's frames). The preset
+             * character is cleared so the fresh session pauses at the
+             * picker instead of rejoining as whoever just left. The
+             * platform calls live in platform.c: mod sources compile with
+             * the guest's own flags, where the host's headers are hidden
+             * (PC_HIDE_WIN32) and a <unistd.h> does not exist. */
+            printf("platrevamp: logout -- back to character select\n");
+            if (g_client != NULL)
+                platrevamp_client_disconnect(g_client);
+            mmo_plat_unsetenv("PLATREVAMP_CHARACTER");
+            mmo_plat_unsetenv("PLATREVAMP_BOOT_WORLD");
+            fflush(NULL);
+            mmo_plat_exec_self();
+            /* Only reached on failure; a dead session must not keep
+             * drawing a world nobody is connected to. */
+            fprintf(stderr, "platrevamp: logout exec failed; leaving\n");
+            exit(0);
         }
     }
 }
@@ -4579,6 +4640,22 @@ void platrevamp_mod_frame(void)
     status_page_publish();
     platrevamp_hud_open();
     apply_hud_cmds();
+    /* In a windowed session the engine's own start menu is a second copy of
+     * the window's UI — every screen it offered is on the HUD bar — so X on
+     * the settled field opens nothing. Only there: inside an engine screen
+     * X keeps whatever that screen makes of it, the Underground keeps its
+     * own X menu (traps, spheres, the radar — this client has no second
+     * copy of that one), and a headless run keeps the console's own menu,
+     * which is its only UI. */
+    if (platrevamp_hud_windowed() && !platrevamp_underground_active()) {
+        FieldSystem *fs = pc_lab_field_system();
+
+        if (fs != NULL && FieldSystem_IsRunningFieldMap(fs)
+            && !FieldSystem_HasChildProcess(fs)) {
+            gSystem.pressedKeys &= ~PAD_BUTTON_X;
+            gSystem.pressedKeysRepeatable &= ~PAD_BUTTON_X;
+        }
+    }
     {
         char typed[PLATREVAMP_HUD_TEXT];
         int composing = mmo_chatwin_composing(&g_chat);
@@ -4588,7 +4665,8 @@ void platrevamp_mod_frame(void)
         else
             typed[0] = '\0';
         platrevamp_hud_publish_now(g_client, g_status_flags, g_message,
-                                typed, composing);
+                                typed, composing,
+                                composing ? g_whisper_name : "");
     }
 
     /* A session that was live and is now over must not keep drawing a world
@@ -4625,6 +4703,9 @@ void platrevamp_mod_frame(void)
         platrevamp_bag_aim_cursor(fs);
         platrevamp_poketch_report(fs);
     }
+    /* Not under `settled`: this is also what notices a screen the window
+     * asked for closing again, and while one is up the field is not. */
+    platrevamp_apps_pump(fs);
     if (settled) {
         platrevamp_shop_try_open(fs);
         platrevamp_bag_try_open(fs);

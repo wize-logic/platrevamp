@@ -91,6 +91,9 @@
 #include "constants/heap.h"
 #include "constants/map_object.h"
 #include "underground/manager.h"
+#include "underground/mining.h"
+#include "underground/player.h"
+#include "underground/player_talk.h"
 #include "underground/secret_bases.h"
 #include "underground/top_screen.h"
 
@@ -120,8 +123,14 @@
 #include "start_menu.h"
 #include "system.h"   /* gSystem: the frame counter retail seeds from */
 #include "underground_map_transition.h"
+#include "charcode_util.h"
+#include "map_object_move.h"
+#include "trainer_info.h"
 #include "unk_02032798.h"
 #include "unk_02099500.h"
+
+#include "../../../include/charcode.h"
+#include "../../../include/client.h"
 
 /* The one overlay this file names. The engine's own declaration of it lives
  * beside its use in field_map_change.c:77; the symbol is the linker's. */
@@ -163,6 +172,12 @@ typedef struct {
  * being handed one. pc/src/pc_lab.c; platrevamp_boot.c names it the same way. */
 extern FieldSystem *pc_lab_field_system(void);
 
+/* player_talk.c, via mods/platrevamp/patches: whether either of the two talk menus
+ * is on the screen. The header does not carry it -- the engine never had to ask
+ * -- so it is named here beside its use, the way every other answer this file
+ * adds to the engine is named in the patch that calls it. */
+extern BOOL UndergroundTalk_IsActive(void);
+
 /* The pipe and the resources it carries, defined at the foot of this file
  * beside the reasoning for them. Named here because the descent and the climb
  * are the two things that switch them on and off. */
@@ -170,6 +185,13 @@ static int resources_up(FieldSystem *fs);
 static void resources_down(void);
 static void mirror_local_player(FieldSystem *fs);
 static void ug_pump(void);
+static void talk_on_send(int cmd, const void *data, int size);
+static void talk_pump(void);
+static void talk_tick(void);
+static void talk_close(int tell_server);
+static void talk_close_common(void);
+static int talk_availability(void);
+static TrainerInfo *talk_peer_trainer_info(int netId);
 
 /* Live between the moment the descent commits and the moment the climb
  * begins. Two engine answers hang off this, so it is set late (once the map
@@ -776,6 +798,19 @@ static int s_pipe;        /* the queue is live and the command table is up */
 
 /* One message, copied. The engine hands a pointer into its own stack or into a
  * static it is about to reuse, so nothing may be kept by reference. */
+/* How wide one command's body is. The fixed-size senders pass no length; the
+ * command table is what knows it. Asked before the queue rather than inside it
+ * because the relay to the other player needs the same answer. */
+static int ug_body_size(int cmd, const void *data, int size)
+{
+    if (size == 0 && data != NULL) {
+        size = CommCmd_PacketSizeOf(cmd);
+        if (size == PACKET_SIZE_VARIABLE)
+            size = 0;
+    }
+    return size;
+}
+
 static int ug_queue(int cmd, const void *data, int size)
 {
     UgMessage *m;
@@ -783,12 +818,7 @@ static int ug_queue(int cmd, const void *data, int size)
 
     if (!s_pipe)
         return 0;
-    if (size == 0 && data != NULL) {
-        /* The fixed-size senders pass no length; the table is what knows it. */
-        size = CommCmd_PacketSizeOf(cmd);
-        if (size == PACKET_SIZE_VARIABLE)
-            size = 0;
-    }
+    size = ug_body_size(cmd, data, size);
     if (size < 0 || size > UG_MSG_MAX) {
         printf("platrevamp: underground — command %d is %d bytes, past this"
                " queue's %d\n", cmd, size, UG_MSG_MAX);
@@ -846,10 +876,20 @@ TrainerInfo *platrevamp_ug_trainer_info(int netId)
 {
     FieldSystem *fs;
 
-    /* Only ours. Another player down here is the server's entity, not a comm
-     * slot, and the pieces of the Underground that name one are the pieces
-     * that do nothing yet. */
-    if (!s_pipe || netId != platrevamp_ug_net_id())
+    if (!s_pipe)
+        return NULL;
+    /* And who the other net id is, while a conversation is up: the person on
+     * the other end of it, built from the name and gender their spawn packet
+     * carried. Answered for as long as that copy exists rather than for as long
+     * as the conversation does, because retail's own way out of a menu whose
+     * peer has gone prints one more line with their name in it. */
+    {
+        TrainerInfo *peer = talk_peer_trainer_info(netId);
+
+        if (peer != NULL)
+            return peer;
+    }
+    if (netId != platrevamp_ug_net_id())
         return NULL;
 
     fs = pc_lab_field_system();
@@ -863,6 +903,12 @@ int platrevamp_ug_send(int cmd, const void *data, int size)
 {
     if (!s_pipe)
         return 0;
+    size = ug_body_size(cmd, data, size);
+    /* A conversation's own commands are the one thing down here with a second
+     * end. They still go round this client's queue -- our own handlers filter
+     * them out by net id, which is what retail's do with the copy the sender
+     * receives -- and the same bytes go to the other player. */
+    talk_on_send(cmd, data, size);
     return ug_queue(cmd, data, size);
 }
 
@@ -1005,6 +1051,613 @@ static void ug_queue_clear(void)
     s_q_head = 0;
     s_q_count = 0;
     s_q_dropped = 0;
+}
+
+/* ---- Talking to another player ----------------------------------------
+ *
+ * The half of the Underground that is about somebody else, and the only half
+ * whose commands have a second end.
+ *
+ * PRESSING A. Retail's answer is decided on whichever console is net id 0 in
+ * the group. `UndergroundMan_ProcessInteract` sends command 28 with the flags a
+ * trap wants; the group's server recomputes the tile in front of the sender,
+ * asks `CommPlayerMan_GetLinkNetIDAtLocation` who is standing there, and
+ * broadcasts command 30 -- a `TalkEvent` naming the two of them and one of
+ * three results.
+ *
+ * Here the PlatRevamp server is that console, because it is the only party that
+ * holds both players' positions, and the person in front of you is one of its
+ * entities rather than a comm slot. So the first half of
+ * `UndergroundMan_ProcessInteractEvent` is the one thing this file replaces:
+ * the patch beside it asks us when the comm slots hold nobody, we ask the
+ * server, and what comes back is turned into the same command 30 the group's
+ * server would have sent. `UndergroundPlayer_ProcessTalkEvent` then runs
+ * untouched -- the "I'm digging right now!" line, the "seems occupied" line,
+ * `UndergroundTalk_Start` for the one who pressed A,
+ * `UndergroundTalkResponse_Start` for the one who was faced, the Spiritomb
+ * counter and the people-met record.
+ *
+ * THE CONVERSATION ITSELF IS NOT REIMPLEMENTED. Every option on that menu --
+ * showing each other your Trainer Case, giving a good away, asking one of the
+ * questions and answering it, and saying goodbye -- is a pair of cooperating
+ * state machines in `src/underground/player_talk.c`, and they drive each other
+ * with five broadcast commands and nothing else:
+ *
+ *     75, 76   a state the other side is asked to move to
+ *     78       a good offered
+ *     80       a question index or an answer index
+ *     82       the sender's whole UndergroundRecord, for the case exchange
+ *
+ * So those five, and only those five, cross. They go out as this session sends
+ * them, byte for byte, and arrive in the peer's queue as if their own ring had
+ * looped -- the shape `platrevamp_link.c` already gives a link battle. Nothing
+ * here reads what a menu decided.
+ *
+ * THE ONE BYTE THAT IS REWRITTEN, and why it has to be. Every one of those five
+ * carries the net id of the player it is FOR, and each handler checks it
+ * against `CommSys_CurNetId()`. This client answers 0 for itself in the cavern
+ * (platrevamp_ug_net_id), the way a lone console does, so both ends of a
+ * conversation call themselves 0 and call the other person 1 -- and a message
+ * addressed to "1" would be ignored by the 0 who receives it. The alternative
+ * was for the server to hand out group net ids, and it was rejected because
+ * every other system down here is keyed to id 0 being this player: the mining
+ * radar, the traps, the sphere sparkles, the top-screen marker and the mirrored
+ * comm slot would all have had to move for the length of a chat. So the
+ * recipient byte is put into the reader's frame on arrival, at the offset that
+ * command carries it, and not one other byte is touched.
+ *
+ * WHAT THE PEER IS, AND IS NOT. The person you are talking to is net id 1 for
+ * as long as it lasts, and exactly two engine answers are widened to say so.
+ * `CommSys_IsPlayerConnected(1)` is true while it lasts -- which is also how
+ * both menus notice a peer who walks out, because retail's own
+ * `!CommSys_IsPlayerConnected(linkNetID)` branch is what tears them down and
+ * gives the field back. `CommInfo_TrainerInfo(1)` answers with a TrainerInfo
+ * built from the name and gender the spawn packet carried, because the cavern's
+ * own text asks for both (it picks male or female wording off the gender).
+ * Their comm player SLOT is deliberately left empty: it has no avatar of ours,
+ * and a slot marked active would put them in front of
+ * `CommPlayerMan_GetLinkNetIDAtLocation` as somebody a second A press could
+ * find with nothing behind them.
+ *
+ * WHAT STOPS THE PLAYER WALKING OFF. On a cartridge nothing has to: an
+ * underground player moves by receiving their own keypad back, the group's
+ * server stops sending it (`CommPlayerMan_SetMovementEnabled`), and the avatar
+ * stands still. Here the local player is walked by the overworld's own input
+ * path, so the field is paused instead -- on the frame the request goes out,
+ * the way retail stops the sender the moment the press is accepted -- and
+ * retail's own exits (`UndergroundTalk_Exit`, `UndergroundTalkResponse_Exit`
+ * and the refusal callbacks) are what give it back. Anything that leaves the
+ * field paused with no menu to give it back is undone on a timer.
+ */
+
+/* The net id the person we are talking to holds. One conversation at a time is
+ * retail's own rule -- `sCurrentTalkMenu` and `sCurrentResponseMenu` are single
+ * globals -- so one id is the whole model. */
+#define UG_TALK_PEER 1
+
+/* How long a paused field waits for something to open on it. Four seconds is
+ * far past any round trip this client would still call playable, and short
+ * enough that a server which stopped answering is a pause rather than a hang. */
+#define UG_TALK_WAIT 240
+
+/* How long the person we are talking to may be absent from this client's own
+ * entity model before the conversation is treated as over. They are paused too,
+ * so this is a disconnect or a warp the server has not told us about yet. */
+#define UG_TALK_GONE 60
+
+/* People greeted since the descent. Retail dedupes the people-met record on the
+ * group's net id, which is stable for a whole wireless session; ours is not --
+ * everyone we talk to is id 1 -- so the peers themselves are remembered
+ * instead. Sixteen is past what one trip through the cavern meets, and a
+ * seventeenth simply counts again. */
+#define UG_TALK_MET_MAX 16
+
+static platrevamp_client *s_talk_client;
+static int s_talk_live;      /* a conversation is seated and the peer is here */
+static int s_talk_menus;     /* the engine's own menus were up last frame */
+static int s_talk_wait;      /* frames left before a paused field is given back */
+static int s_talk_missing;   /* frames the peer has not been in the model */
+static int s_talk_told;      /* the server is the one that said this ended */
+static u32 s_talk_peer;      /* the peer's server entity id */
+static TrainerInfo *s_talk_info;  /* their name and gender, as the cavern asks */
+static int s_talk_reported;  /* the availability last sent; -1 is none */
+static u32 s_talk_met[UG_TALK_MET_MAX];
+static int s_talk_met_count;
+
+/* The session this cavern is in. platrevamp_boot.c hands it over beside the other
+ * attaches, so nothing below has to be given a client per call. */
+void platrevamp_underground_attach(platrevamp_client *c)
+{
+    s_talk_client = c;
+    s_talk_reported = -1;
+}
+
+/* The five that cross, and where each carries the recipient's net id. Both
+ * answers are read off the structs in src/underground/player_talk.c and
+ * src/underground/records.c. */
+static int talk_relayed(int cmd)
+{
+    return cmd == 75 || cmd == 76 || cmd == 78 || cmd == 80 || cmd == 82;
+}
+
+static int talk_recipient_at(int cmd)
+{
+    switch (cmd) {
+    case 75:
+    case 76:
+        return 0; /* TalkStateChangeRequest.targetNetID */
+    case 78:
+        return 0; /* Gift.recipientNetID */
+    case 80:
+        return 1; /* TalkMessage.recipientNetID */
+    case 82:
+        return 0; /* RecordBuffer.netID */
+    }
+    return -1;
+}
+
+/* One of ours, on its way to them. The command id rides in front of the body so
+ * the other end can hand it to the same table this one did. Called for every
+ * send while a conversation is up; everything that is not the conversation's
+ * own stays in this client, which is the whole of the rest of the Underground. */
+static void talk_on_send(int cmd, const void *data, int size)
+{
+    u8 blob[MMO_UG_TALK_MAX];
+
+    if (!s_talk_live || s_talk_client == NULL || !talk_relayed(cmd))
+        return;
+    if (size < 0 || size + 1 > (int)sizeof blob) {
+        printf("platrevamp: underground -- command %d is %d bytes, past what a"
+               " conversation carries\n", cmd, size);
+        return;
+    }
+    blob[0] = (u8)cmd;
+    if (size > 0) {
+        if (data != NULL)
+            memcpy(blob + 1, data, (size_t)size);
+        else
+            memset(blob + 1, 0, (size_t)size);
+    }
+    platrevamp_client_ug_talk_send(s_talk_client, MMO_UG_TALK_DATA,
+                                (s64)s_talk_peer, blob, size + 1);
+}
+
+/* And one of theirs, in our frame. See "the one byte that is rewritten". */
+static void talk_deliver(const mmo_underground_talk *msg)
+{
+    u8 body[MMO_UG_TALK_MAX];
+    int cmd, len, at;
+
+    if (msg->len < 1)
+        return;
+    cmd = msg->data[0];
+    len = msg->len - 1;
+    if (!talk_relayed(cmd)) {
+        printf("platrevamp: underground -- a conversation carried command %d,"
+               " which is not one of its own\n", cmd);
+        return;
+    }
+    if (len > 0)
+        memcpy(body, msg->data + 1, (size_t)len);
+    at = talk_recipient_at(cmd);
+    if (at >= 0 && at < len)
+        body[at] = (u8)platrevamp_ug_net_id();
+    ug_queue(cmd, len > 0 ? body : NULL, len);
+}
+
+/* The peer, as this client currently draws them. Everything a conversation
+ * needs to know about a person -- their tile, their name and which trainer they
+ * are drawn as -- is on the entity the spawn packet seated, so it is asked for
+ * rather than carried in a seat packet of its own. */
+static int talk_peer_now(platrevamp_event *out)
+{
+    if (s_talk_client == NULL || s_talk_peer == 0)
+        return 0;
+    return platrevamp_client_entity_by_id(s_talk_client, s_talk_peer, out);
+}
+
+/* Their TrainerInfo. The cavern's own text puts a name in it -- the greeting on
+ * the way in, the goodbye on the way out, the trainer case's header -- and
+ * picks the male or the female wording off the gender, so both have to be
+ * answers of the right shape. Ours is the template for everything else (the
+ * language, the game code, the badge mask), exactly as a link battle's is. */
+static void talk_seat_info(FieldSystem *fs, const platrevamp_event *peer)
+{
+    mmo_charcode buf[TRAINER_NAME_LEN + 4];
+    size_t k;
+    TrainerInfo *mine;
+
+    if (s_talk_info != NULL || fs == NULL || fs->saveData == NULL)
+        return;
+    mine = SaveData_GetTrainerInfo(fs->saveData);
+    if (mine == NULL)
+        return;
+    s_talk_info = TrainerInfo_New(HEAP_ID_UNDERGROUND);
+    if (s_talk_info == NULL) {
+        printf("platrevamp: underground -- no room for the other player's"
+               " trainer info\n");
+        return;
+    }
+    TrainerInfo_Copy(mine, s_talk_info);
+    for (k = 0; k < (size_t)(TRAINER_NAME_LEN + 4); k++)
+        buf[k] = MMO_CHAR_EOS;
+    mmo_utf8_to_charcode(peer->entity.name, buf, TRAINER_NAME_LEN + 1);
+    TrainerInfo_SetName(s_talk_info, buf);
+    TrainerInfo_SetGender(s_talk_info, peer->entity.gender ? 1 : 0);
+    TrainerInfo_SetID(s_talk_info, s_talk_peer);
+}
+
+/* Answered by CommInfo_TrainerInfo above, which sits in front of this block. */
+static TrainerInfo *talk_peer_trainer_info(int netId)
+{
+    return netId == UG_TALK_PEER ? s_talk_info : NULL;
+}
+
+static void talk_forget_info(void)
+{
+    if (s_talk_info == NULL)
+        return;
+    Heap_Free(s_talk_info);
+    s_talk_info = NULL;
+}
+
+/* Turn to face them. Retail does this through the comm slots -- the group's
+ * server sets each player's direction to the opposite of the other's
+ * (`CommPlayer_LookTowardsServer`) and each console's `CommPlayer_Move` applies
+ * it -- and neither half of that runs here: the local avatar is walked by the
+ * overworld and the peer is drawn from the entity stream. So each client turns
+ * the one avatar it owns, and the turn goes out as a turn, which is what puts
+ * it on every other screen as well.
+ *
+ * The one who pressed A is already looking at them; this is for the other. */
+static void talk_face_peer(FieldSystem *fs, const platrevamp_event *peer)
+{
+    int px, pz, dir;
+
+    if (fs == NULL || fs->playerAvatar == NULL)
+        return;
+    px = PlayerAvatar_GetXPos(fs->playerAvatar);
+    pz = PlayerAvatar_GetZPos(fs->playerAvatar);
+    for (dir = 0; dir < 4; dir++) {
+        if (px + MapObject_GetDxFromDir(dir) != peer->entity.x
+            || pz + MapObject_GetDzFromDir(dir) != peer->entity.z)
+            continue;
+        if (PlayerAvatar_GetFacingDir(fs->playerAvatar) == dir)
+            return;
+        PlayerAvatar_TryFace(fs->playerAvatar, dir);
+        if (s_talk_client != NULL)
+            platrevamp_client_send_face(s_talk_client, dir);
+        return;
+    }
+}
+
+/* Whether this peer has been greeted since the descent, remembering them if
+ * not. See UG_TALK_MET_MAX. */
+static int talk_already_met(u32 id)
+{
+    int i;
+
+    for (i = 0; i < s_talk_met_count; i++) {
+        if (s_talk_met[i] == id)
+            return 1;
+    }
+    if (s_talk_met_count < UG_TALK_MET_MAX)
+        s_talk_met[s_talk_met_count++] = id;
+    return 0;
+}
+
+/* Over, whichever end ended it. The menus are the engine's and have already
+ * taken themselves down; this drops what is ours. It never resumes the field --
+ * every path that closes a menu resumes it in the engine's own exit, and the
+ * two paths that do not have a menu resume it themselves. */
+static void talk_close(int tell_server)
+{
+    if (tell_server && s_talk_client != NULL && s_talk_peer != 0)
+        platrevamp_client_ug_talk_send(s_talk_client, MMO_UG_TALK_END,
+                                    (s64)s_talk_peer, NULL, 0);
+    talk_close_common();
+}
+
+/* The same, for a conversation this client will not have. The server's view of
+ * whether somebody can be talked to is a report they sent, so it is a round
+ * trip old, and the person who was faced may have opened a menu or started
+ * digging in the meantime. Retail has the same window and the same answer --
+ * the pairing simply does not happen -- but here the other player has already
+ * been told it did, so the end has to reach them rather than only the server.
+ * MMO_UG_END_REFUSED is that one byte. */
+static void talk_refuse(void)
+{
+    u8 byte = MMO_UG_END_REFUSED;
+
+    if (s_talk_client != NULL && s_talk_peer != 0)
+        platrevamp_client_ug_talk_send(s_talk_client, MMO_UG_TALK_END,
+                                    (s64)s_talk_peer, &byte, 1);
+    talk_close_common();
+}
+
+static void talk_close_common(void)
+{
+    if (s_talk_peer != 0)
+        printf("platrevamp: underground -- the conversation with entity %u"
+               " ended\n", (unsigned)s_talk_peer);
+    s_talk_live = 0;
+    s_talk_menus = 0;
+    s_talk_told = 0;
+    s_talk_wait = 0;
+    s_talk_missing = 0;
+    s_talk_peer = 0;
+    talk_forget_info();
+}
+
+/* The server's answer to an A press, turned back into the command the group's
+ * own server would have broadcast. The ids in it are ours: this client is
+ * always 0 and the other person always 1, and
+ * `UndergroundPlayer_ProcessTalkEvent` reads both against `CommSys_CurNetId()`
+ * to decide which of the two menus it is opening. */
+static void talk_result(const mmo_underground_talk *msg)
+{
+    FieldSystem *fs = pc_lab_field_system();
+    CommPlayerManager *man = CommPlayerMan_Get();
+    platrevamp_event peer;
+    TalkEvent ev;
+    int result = msg->len > 0 ? msg->data[0] : 0;
+    int role = msg->len > 1 ? msg->data[1] : MMO_UG_ROLE_INITIATOR;
+
+    if (result != MMO_UG_TALK_SUCCESS) {
+        /* A refusal is only ever sent to the one who pressed A. Retail prints
+         * it, pauses and resumes on its own callback. */
+        s_talk_wait = 0;
+        s_talk_peer = 0;
+        ev.result = (u8)result;
+        ev.netID = (u8)platrevamp_ug_net_id();
+        ev.talkTargetNetID = UG_TALK_PEER;
+        ug_queue(30, &ev, sizeof ev);
+        printf("platrevamp: underground -- the player at entity %u is %s\n",
+               (unsigned)msg->entity_id,
+               result == MMO_UG_TALK_BUSY_MINING ? "digging" : "occupied");
+        return;
+    }
+    if (s_talk_live)
+        return;
+
+    s_talk_peer = (u32)msg->entity_id;
+    if (role == MMO_UG_ROLE_RESPONDER
+        && talk_availability() != MMO_UG_STATE_FREE) {
+        printf("platrevamp: underground -- entity %u asked, and this player is"
+               " busy\n", (unsigned)s_talk_peer);
+        talk_refuse();
+        return;
+    }
+    if (!talk_peer_now(&peer)) {
+        /* They were beside us when the press went out and are not on this
+         * client's map now. Nothing has opened, so this is a clean refusal of
+         * our own rather than a menu with nobody on the other side. */
+        printf("platrevamp: underground -- entity %u is no longer here; the"
+               " conversation is dropped\n", (unsigned)s_talk_peer);
+        talk_close(1);
+        CommPlayerMan_ResumeFieldSystem();
+        return;
+    }
+
+    s_talk_live = 1;
+    s_talk_told = 0;
+    s_talk_menus = 0;
+    s_talk_missing = 0;
+    /* The same timer, now waiting on the menus rather than on the answer: a
+     * seat whose command 30 never reaches a screen must not leave a paused
+     * field behind it. `UndergroundTalk_IsActive` clears it. */
+    s_talk_wait = UG_TALK_WAIT;
+    talk_seat_info(fs, &peer);
+    if (role == MMO_UG_ROLE_RESPONDER)
+        talk_face_peer(fs, &peer);
+
+    /* Retail counts a person met once per wireless session and keeps the tally
+     * on the group's net id. Everyone here is net id 1, so the slot is set from
+     * what this descent has actually met and the engine's own gate does the
+     * rest (`UndergroundPlayer_ProcessTalkEvent`). */
+    if (man != NULL)
+        man->talkCount[UG_TALK_PEER] = (u8)talk_already_met(s_talk_peer);
+
+    /* Nobody walks off mid-conversation. Already true on the side that pressed
+     * A; this is the other one. */
+    CommPlayerMan_PauseFieldSystem();
+
+    ev.result = TALK_RESULT_SUCCESS;
+    ev.netID = (u8)(role == MMO_UG_ROLE_INITIATOR ? platrevamp_ug_net_id()
+                                                  : UG_TALK_PEER);
+    ev.talkTargetNetID = (u8)(role == MMO_UG_ROLE_INITIATOR
+                                  ? UG_TALK_PEER
+                                  : platrevamp_ug_net_id());
+    ug_queue(30, &ev, sizeof ev);
+    printf("platrevamp: underground -- talking to \"%s\" (entity %u); we %s\n",
+           peer.entity.name[0] != '\0' ? peer.entity.name : "?",
+           (unsigned)s_talk_peer,
+           role == MMO_UG_ROLE_INITIATOR ? "asked" : "were asked");
+}
+
+/* One frame of the second end of the pipe. Drained after the local queue, so
+ * what arrives is delivered on the next frame -- the round trip a DS ring
+ * would have had, and the same rule the rest of this file works to. */
+static void talk_pump(void)
+{
+    mmo_underground_talk msg;
+
+    if (s_talk_client == NULL)
+        return;
+    while (platrevamp_client_ug_talk_recv(s_talk_client, &msg)) {
+        switch (msg.kind) {
+        case MMO_UG_TALK_RESULT:
+            talk_result(&msg);
+            break;
+        case MMO_UG_TALK_DATA:
+            if (s_talk_live)
+                talk_deliver(&msg);
+            break;
+        case MMO_UG_TALK_END:
+            /* Not torn down from here. Saying the peer is gone is retail's own
+             * way out of both menus -- they erase their windows, run their exit
+             * callbacks and give the field back -- and doing it any other way
+             * would leave a message box on the screen. */
+            if (s_talk_live) {
+                s_talk_live = 0;
+                s_talk_told = 1;
+                printf("platrevamp: underground -- the other player left the"
+                       " conversation\n");
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+/* What this player is, in the answers the group's server would have read off
+ * its own CommPlayerMan before it paired anybody. Two of them are facts about a
+ * screen -- a menu is open, the mining game is up -- which no other machine can
+ * see, so this client is the one that reports them.
+ *
+ * origin: engine | UndergroundMan_ProcessInteractEvent's peer branch
+ * (underground/manager.c), transcribed: the same predicates in the same order,
+ * asked of this player rather than of a slot, with the mid-step one left out
+ * for the reason below. See ORIGINS.md */
+static int talk_availability(void)
+{
+    FieldSystem *fs;
+
+    if (!s_pipe || !s_down)
+        return -1;
+    if (s_talk_live || s_talk_wait > 0)
+        return MMO_UG_STATE_BUSY;
+    /* Asked before the field is, because the mining game takes the field map
+     * down and puts it back while it runs -- and it is the one state down here
+     * with a line of its own to answer with. */
+    if (Mining_IsPlayerMining(0))
+        return MMO_UG_STATE_MINING;
+    if (UndergroundPlayer_IsAffectedByTrap(0)
+        || SecretBases_IsPlayerMidBaseTransition(0)
+        || !CommPlayerMan_IsMovementEnabled(0)
+        || !CommPlayerMan_IsFieldSystemActive())
+        return MMO_UG_STATE_BUSY;
+    /* And anything else that has the screen: a bag, a menu, a battle, a
+     * transition. The engine has no single word for "busy", and this is the
+     * same set platrevamp_boot.c holds an A press to on the surface. */
+    fs = pc_lab_field_system();
+    if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs) || fs->task != NULL
+        || FieldSystem_HasChildProcess(fs))
+        return MMO_UG_STATE_BUSY;
+    return MMO_UG_STATE_FREE;
+}
+
+/* The one condition retail reads that is NOT reported: whether the target is
+ * halfway through a tile. A step is sixteen frames and cannot survive a round
+ * trip -- reporting it would be two packets a tile and an answer already stale
+ * by the time it decided anything -- so it is left where it can be asked
+ * honestly. The player who presses A is still held to their own step, by
+ * retail's own `UndergroundMan_ProcessInteract`, which returns before it sends
+ * anything while `CommPlayer_GetMovementTimer` is running. What this gives up
+ * is refusing somebody who was mid-stride when the press landed, and the
+ * conversation stops them both a frame later anyway. */
+
+static void talk_report_availability(void)
+{
+    int now = talk_availability();
+    u8 byte;
+
+    if (now < 0 || now == s_talk_reported || s_talk_client == NULL)
+        return;
+    byte = (u8)now;
+    if (platrevamp_client_ug_talk_send(s_talk_client, MMO_UG_TALK_STATE, 0,
+                                    &byte, 1) != 0)
+        return;
+    s_talk_reported = now;
+}
+
+/* A press of A on the tile a player is standing on, asked by the patch on
+ * `UndergroundMan_ProcessInteractEvent` at the point retail asks its own comm
+ * slots the same question. Returns 1 when the press has been spent on a person,
+ * and the engine stops there rather than going on to the traps, the mining
+ * walls and the storage PC that share that tile's A press. */
+int platrevamp_underground_talk_interact(int x, int z)
+{
+    u32 id;
+
+    if (!s_pipe || !s_down || s_talk_client == NULL)
+        return 0;
+    if (s_talk_live || s_talk_wait > 0)
+        return 0;
+    id = platrevamp_client_entity_at(s_talk_client, x, z);
+    if (id == 0)
+        return 0;
+    if (platrevamp_client_ug_talk_send(s_talk_client, MMO_UG_TALK_REQUEST,
+                                    (s64)id, NULL, 0) != 0) {
+        printf("platrevamp: underground -- A on the player at (%d,%d) and the"
+               " request would not send\n", x, z);
+        return 0;
+    }
+    s_talk_wait = UG_TALK_WAIT;
+    s_talk_peer = id;
+    /* Retail stops the sender on the frame the press is accepted, before it
+     * knows the answer, and so does this. */
+    CommPlayerMan_PauseFieldSystem();
+    printf("platrevamp: underground -- A on the player at (%d,%d), entity %u\n",
+           x, z, (unsigned)id);
+    return 1;
+}
+
+/* The conversation's own frame. Called from the cavern's tick, inside the guard
+ * that says the Underground's resources are up. */
+static void talk_tick(void)
+{
+    platrevamp_event peer;
+
+    talk_report_availability();
+
+    if (UndergroundTalk_IsActive()) {
+        s_talk_menus = 1;
+        s_talk_wait = 0;
+        /* The peer is paused too, so an absence is a disconnect or a warp this
+         * client has not been told about. Retail's own branch closes both
+         * windows once they stop being connected. */
+        if (s_talk_live) {
+            if (talk_peer_now(&peer)) {
+                s_talk_missing = 0;
+            } else if (++s_talk_missing > UG_TALK_GONE) {
+                printf("platrevamp: underground -- entity %u has gone; closing"
+                       " the conversation\n", (unsigned)s_talk_peer);
+                s_talk_live = 0;
+            }
+        }
+        return;
+    }
+    if (s_talk_menus) {
+        /* They were up and are not now: somebody said goodbye, or the peer went
+         * and retail's disconnect branch closed both windows. Only the first
+         * needs telling. */
+        talk_close(!s_talk_told);
+        return;
+    }
+    if (s_talk_wait > 0 && --s_talk_wait == 0) {
+        /* Either nothing came back about the press, or a seated conversation
+         * never put a menu on the screen. Both leave a paused field that
+         * nothing else is going to give back. */
+        printf("platrevamp: underground -- nothing opened for entity %u; the"
+               " field is yours again\n", (unsigned)s_talk_peer);
+        talk_close(s_talk_live);
+        CommPlayerMan_ResumeFieldSystem();
+    }
+}
+
+/* Whether a net id is somebody. Retail asks this of every one of the eight
+ * slots on the cavern's own frame, and both talk menus ask it of the person
+ * they are talking to -- which is what makes a peer who walks away, warps out
+ * or disconnects close both windows the way the cartridge does. */
+int platrevamp_ug_player_connected(int netId)
+{
+    if (!s_pipe)
+        return 0;
+    if (netId == platrevamp_ug_net_id())
+        return 1;
+    return s_talk_live && netId == UG_TALK_PEER;
 }
 
 /* Where the local player is, in the two slots the Underground asks. Every one
@@ -1186,6 +1839,10 @@ static int resources_up(FieldSystem *fs)
 
     seed_underground_save(fs);
     ug_queue_clear();
+    /* A fresh trip has greeted nobody and told the server nothing about
+     * itself. */
+    s_talk_met_count = 0;
+    s_talk_reported = -1;
     s_scramble = UG_MOVE_NORMAL;
     s_scramble_key = 0;
     s_scramble_timer = 0;
@@ -1213,6 +1870,9 @@ static void resources_down(void)
 {
     if (!s_pipe)
         return;
+    /* Before the heap the other player's trainer info was allocated from, and
+     * while there is still a session to tell. */
+    talk_close(1);
     s_pipe = 0;
     UndergroundMan_FreeAllResources();
     ug_queue_clear();
@@ -1362,13 +2022,16 @@ void platrevamp_underground_tick(int latency_ms)
         if (s_pipe) {
             mirror_local_player(fs);
             ug_pump();
+            /* The other end of the pipe, drained after this one so what
+             * arrives waits a frame the way a received ring's contents do. */
+            talk_pump();
             /* Neither of these guards its own manager, and both are the
              * Underground's -- so a descent whose resources would not allocate
              * walks a cavern with nothing in it rather than crashing on the
              * first frame. */
             UndergroundMan_Process();
             sub_02059524();
-
+            talk_tick();
         }
     }
 
@@ -1427,6 +2090,17 @@ void platrevamp_underground_forget(void)
     s_down = 0;
     s_running = 0;
     s_pipe = 0;
+    /* Dropped, not freed: the heap the other player's trainer info came from
+     * has already ceased with the field's. */
+    s_talk_live = 0;
+    s_talk_menus = 0;
+    s_talk_told = 0;
+    s_talk_wait = 0;
+    s_talk_missing = 0;
+    s_talk_peer = 0;
+    s_talk_info = NULL;
+    s_talk_reported = -1;
+    s_talk_met_count = 0;
     s_icon_up = 0;
     s_icon_bars = -1;
 }

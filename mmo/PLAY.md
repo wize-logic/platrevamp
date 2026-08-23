@@ -10,13 +10,15 @@ one, and it is how this path is checked without a person.
 
 ## Without a window
 
-The login server is on 2106. A scratch game for this path listens on 7778
-so it does not touch the shared 7777, whose seeded characters sit in
-different regions and cannot see each other.
+The login server is on 2106 and the game it advertises is 7777, which is
+what this tree compiles in. A scratch game for the headless check listens
+on 7778 instead, so it does not touch the shared 7777, whose seeded
+characters sit in different regions and cannot see each other; the suite
+names that one with `PLATREVAMP_GAMEPORT`.
 
 **The client has no `--host`.** Which server it dials is compiled in — see
 [the server is part of the build](#the-server-is-part-of-the-build) below —
-and this tree's default is exactly the pair above. A build from this tree
+and this tree's default is 2106 and 7777. A build from this tree
 (`SERVER_SETTABLE=1`, the default) still reads `PLATREVAMP_SERVER` and
 `PLATREVAMP_GAMEPORT`, which is how the two lines below aim at something else.
 
@@ -122,12 +124,54 @@ DELETE it. Delete asks once more, on a screen that opens on KEEP, and then
 the row is gone for good — the server does the deleting, and only for a
 session that has not selected a character yet.
 
-In a windowed session chat is the window's own box, bottom-left over the
+In a windowed session the in-game UI is the window's own, drawn over the
 picture in every layout and every screen the guest shows — walking, bag,
-battle ([UI.md](UI.md) is that layer's guide). Enter opens the line and the
-compose row shows it as it is typed; the wheel scrolls the log and a click
-on the box is the box's, not the pen's. F10 moves the window's UI between
-both screens, the top one and the bottom one. Walking, there IS no second
+battle ([UI.md](UI.md) is that layer's guide). It is retail's:
+
+* **the chat box**, bottom-left. Enter opens the line and the compose row
+  shows it as it is typed; the wheel scrolls the log and a click on the box
+  is the box's, not the pen's.
+* **the HUD bar**, bottom-right, with retail's ten buttons in retail's
+  order: Bag, Trainer, Community, PvP, Pokedex, Egg Incubators, Trade,
+  Mail, Gift Shop, Menu. Retail's own default keys reach them without the
+  pointer — **B** bag, **C** trainer, **N** pokedex, **D** the Menu popup,
+  **V** friends, **G** team, **I** incubators, **P** trade, **H** the FAQ.
+  Bag, Trainer, Pokedex and (from Menu) Party and Settings open the
+  *engine's* own screens — with their results: an item used from the bag
+  runs (the Explorer Kit descends), the party menu's Summary opens the
+  summary, moves teach, evolutions play. Community and Menu raise a popup;
+  Menu > Logout asks with retail's own sentence and goes back to character
+  select; the rest say why not, the way retail says it. A screen the
+  character cannot open yet — no dex, no party — draws its button with
+  retail's disabled art and a press answers with the sentence. The
+  engine's own start menu opens nothing in a windowed session (every
+  screen it offered is on this bar, so S on the field is a free key) —
+  except in the Underground, whose own X menu has no second copy here.
+* **the party strip**, right edge and vertically centred: six slots of
+  name, level, HP and a bar that goes green, orange, red and then the
+  fainted purple. Clicking a slot opens that Pokemon's own status page,
+  the way retail's slots answer, and closing it drops straight back to
+  the world; the strip's margin opens the engine party screen. **O**
+  folds the strip away and back.
+* **four frames** a HUD entry raises — Friends, Team, Nearby Players and
+  Instance Info. Drag one by its title bar, scroll it with the wheel, close
+  it with its button or with Esc. The Friends frame is retail's social
+  window: two tabs (Friends List, Block List), column headers, and an Add
+  Friend row — click the field, type the name, Enter sends it. **A click on
+  any row that names a player** — a friend, a team member, somebody nearby —
+  raises retail's player menu at the pointer: Challenge, Whisper, Trade,
+  Invite to Link, Add/Remove Friend, Block, Copy Name. Every entry acts
+  through the session's own wire (removal asks first, with retail's own
+  sentence); a whisper opens the compose row addressed "To name:".
+
+The window draws all of this with the retail client's own art and face when
+it is given a theme — `--theme DIR` (or `PLATREVAMP_THEME`, or a `theme/`
+folder beside the program, or `theme` in launcher.cfg), where DIR is an
+extracted retail client's `data/themes/default`. The art never ships with
+this client; without it the same UI draws itself from primitives.
+
+F10 moves the window's UI between both screens, the top one and the bottom
+one. Walking, there IS no second
 screen: the window draws nothing where the Poketch would be, so the world
 and the box are the whole picture. Bag and battle keep the engine's own
 bottom screen in a band beside the world. Headless, START still opens the
@@ -145,7 +189,10 @@ stage, Hearthome, or the Underground Man's house; *Story flags* browses and
 toggles every named flag and var by name (they report to the server like any
 other progress, so a toggle survives a relog); *Contest* starts a Super
 Contest or one practice round with a party Pokemon; *Underground* takes you
-down from any outdoor tile and back up to the exact tile you left. What the
+down from any outdoor tile and back up to the exact tile you left. Two players
+who are both down there can talk: press A facing the other one and the cavern's
+own conversation opens on both screens — show each other your Trainer Case, give
+a good away, ask one of the questions and answer it, say goodbye. What the
 Underground does not yet carry is in
 [ENGINE_LIMITS.md](ENGINE_LIMITS.md) §7b.
 

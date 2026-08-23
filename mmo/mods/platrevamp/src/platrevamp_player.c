@@ -262,10 +262,29 @@ static int paint_message(FieldSystem *fs, PlayerMenu *p, const char *text)
 
 extern void platrevamp_player_compose_whisper(const char *name);
 
+static void do_action_by(u32 act, const char *name, int is_friend);
+
+/* One action by name — the menu below and the window's frames (over
+ * PLATREVAMP_HUD_CMD_PLAYER) both land here, so there is one action layer
+ * however the player was picked. The verb numbering is the page's own
+ * (hud_channel.h PLATREVAMP_HUD_ACT_*), pinned equal to ACT_* below. */
+void platrevamp_player_do(int act, const char *name)
+{
+    int is_friend;
+
+    if (name == NULL || name[0] == '\0' || act < 0 || act > ACT_COPY)
+        return;
+    is_friend = s_client != NULL && platrevamp_client_is_friend(s_client, name);
+    do_action_by((u32)act, name, is_friend);
+}
+
 static void do_action(PlayerMenu *p, u32 act)
 {
-    const char *name = p->name;
+    do_action_by(act, p->name, p->is_friend);
+}
 
+static void do_action_by(u32 act, const char *name, int is_friend)
+{
     switch (act) {
     case ACT_WHISPER:
         printf("platrevamp: player whisper %s\n", name);
@@ -282,7 +301,7 @@ static void do_action(PlayerMenu *p, u32 act)
             printf("platrevamp: link invite would not send\n");
         break;
     case ACT_FRIEND:
-        if (p->is_friend) {
+        if (is_friend) {
             printf("platrevamp: player unfriend %s\n", name);
             if (s_client != NULL
                 && platrevamp_client_remove_friend(s_client, name) != 0)

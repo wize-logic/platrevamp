@@ -289,6 +289,32 @@ class CharacterRepositoryIT :
         loaded.skins shouldBe mapOf(SkinSlot.HAIR to Skin(SkinSlot.HAIR, 9u, 24u))
       }
 
+      // The box screen's commonest gesture, and the one that wedged a live session: a monster is
+      // dropped on a taken slot and its occupant takes the slot it left. Both rows change and each
+      // lands on the unique slot the other still holds. Written as a MERGE, jOOQ matches on every
+      // unique key at once and one source row updates two target rows to the same id.
+      test("saveChanges survives two monsters swapping slots") {
+        val stored = aggregate(userId = 99)
+        repository.insertAggregate(stored)
+        val fromParty = stored.pokemon.single()
+        val fromPc = stored.pcStorage.single()
+
+        val current =
+            stored.copy(
+                pokemon =
+                    mutableListOf(
+                        fromPc.copy(container = PokemonContainer.PARTY, containerSlot = 0)),
+                pcStorage =
+                    mutableListOf(
+                        fromParty.copy(container = PokemonContainer.PC, containerSlot = 0)),
+            )
+        repository.saveChanges(stored, current)
+
+        val loaded = repository.loadById(stored.info.id).shouldNotBeNull()
+        loaded.pokemon.single().id shouldBe fromPc.id
+        loaded.pcStorage.single().id shouldBe fromParty.id
+      }
+
       test("loadById returns null for an unknown id") {
         repository.loadById(entityIds.newCharacterId()).shouldBeNull()
       }

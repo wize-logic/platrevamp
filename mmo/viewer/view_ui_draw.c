@@ -30,9 +30,14 @@ static void glyph_free(struct view_ui_gpu *g)
 
 void view_ui_gpu_free(struct view_ui_gpu *g)
 {
+    int i;
+
     if (g == NULL)
         return;
     glyph_free(g);
+    for (i = 0; i < VIEW_UI_SHEET_N; i++)
+        if (g->sheet[i] != NULL)
+            SDL_DestroyTexture(g->sheet[i]);
     if (g->ft_face != NULL)
         FT_Done_Face((FT_Face)g->ft_face);
     if (g->ft_lib != NULL)
@@ -54,13 +59,22 @@ int view_ui_font_ready(struct view_ui_gpu *g, SDL_Renderer *ren, int px)
     if (g->ft_lib == NULL) {
         char path[512];
 
-        if (mmo_plat_ui_font(0, path, sizeof path) != 0)
-            return 0;
         if (FT_Init_FreeType(&lib) != 0)
             return 0;
         g->ft_lib = lib;
-        if (FT_New_Face(lib, path, 0, &face) != 0)
-            return 0;
+        /* The theme's face first — retail draws every one of these surfaces
+         * with it — and the platform's DejaVu when there is none or it will
+         * not open. */
+        face = NULL;
+        if (g->theme_font[0] != '\0' &&
+            FT_New_Face(lib, g->theme_font, 0, &face) != 0)
+            face = NULL;
+        if (face == NULL) {
+            if (mmo_plat_ui_font(0, path, sizeof path) != 0)
+                return 0;
+            if (FT_New_Face(lib, path, 0, &face) != 0)
+                return 0;
+        }
         g->ft_face = face;
     }
     face = (FT_Face)g->ft_face;
@@ -141,6 +155,111 @@ SDL_Color view_ui_col(uint32_t rgb)
     return view_ui_rgb((rgb >> 16) & 255u, (rgb >> 8) & 255u, rgb & 255u);
 }
 
+/* ------------------------------------------------------------------ */
+/* The theme                                                           */
+/* ------------------------------------------------------------------ */
+
+int view_ui_theme_up(struct view_ui_gpu *g, SDL_Renderer *ren,
+                     const char *dir)
+{
+    struct view_ui_theme t;
+    int i;
+
+    if (g == NULL || ren == NULL)
+        return 0;
+    if (!view_ui_theme_read(&t, dir))
+        return 0;
+    for (i = 0; i < VIEW_UI_SHEET_N; i++) {
+        SDL_Texture *tex =
+            SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888,
+                              SDL_TEXTUREACCESS_STATIC, t.sheet[i].w,
+                              t.sheet[i].h);
+
+        if (tex == NULL ||
+            SDL_UpdateTexture(tex, NULL, t.sheet[i].rgba,
+                              t.sheet[i].w * 4) != 0) {
+            fprintf(stderr, "platrevamp-view: theme: %s: %s\n",
+                    view_ui_sheet_file(i), SDL_GetError());
+            if (tex != NULL)
+                SDL_DestroyTexture(tex);
+            view_ui_theme_free(&t);
+            /* Half a theme is worse than none: free what was uploaded. */
+            for (i--; i >= 0; i--) {
+                SDL_DestroyTexture(g->sheet[i]);
+                g->sheet[i] = NULL;
+            }
+            return 0;
+        }
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        g->sheet[i] = tex;
+    }
+    view_ui_theme_free(&t);
+    if (view_ui_theme_font(dir, g->theme_font, sizeof g->theme_font)) {
+        /* Reload the glyph cache onto the theme's face, even if a frame
+         * already drew with DejaVu. */
+        if (g->ft_face != NULL) {
+            FT_Done_Face((FT_Face)g->ft_face);
+            g->ft_face = NULL;
+        }
+        if (g->ft_lib != NULL) {
+            FT_Done_FreeType((FT_Library)g->ft_lib);
+            g->ft_lib = NULL;
+        }
+        g->ready = 0;
+    }
+    g->themed = 1;
+    return 1;
+}
+
+int view_ui_th_mod(SDL_Renderer *ren, struct view_ui_gpu *g, int id,
+                   const struct platrevamp_rect *r, uint32_t rgb, unsigned a)
+{
+    struct view_ui_th_pair cells[VIEW_UI_TH_CELLS];
+    SDL_Texture *tex;
+    uint32_t tint;
+    unsigned tr, tg, tb, ta;
+    int i, n, sheet;
+
+    if (g == NULL || !g->themed)
+        return 0;
+    sheet = view_ui_theme_sheet(id);
+    if (sheet < 0 || g->sheet[sheet] == NULL)
+        return 0;
+    n = view_ui_theme_cells(id, r, g->px, cells);
+    if (n < 1)
+        return 1;   /* themed, nothing to put behind a degenerate rect */
+    tex = g->sheet[sheet];
+    tint = view_ui_theme_tint(id);
+    tr = ((tint >> 16) & 255u) * ((rgb >> 16) & 255u) / 255u;
+    tg = ((tint >> 8) & 255u) * ((rgb >> 8) & 255u) / 255u;
+    tb = (tint & 255u) * (rgb & 255u) / 255u;
+    ta = fade((tint >> 24) & 255u) * (a > 255u ? 255u : a) / 255u;
+    SDL_SetTextureColorMod(tex, (Uint8)tr, (Uint8)tg, (Uint8)tb);
+    SDL_SetTextureAlphaMod(tex, (Uint8)ta);
+    for (i = 0; i < n; i++) {
+        SDL_Rect src, dst;
+
+        src.x = cells[i].src.x;
+        src.y = cells[i].src.y;
+        src.w = cells[i].src.w;
+        src.h = cells[i].src.h;
+        dst.x = cells[i].dst.x;
+        dst.y = cells[i].dst.y;
+        dst.w = cells[i].dst.w;
+        dst.h = cells[i].dst.h;
+        SDL_RenderCopy(ren, tex, &src, &dst);
+    }
+    SDL_SetTextureColorMod(tex, 255, 255, 255);
+    SDL_SetTextureAlphaMod(tex, 255);
+    return 1;
+}
+
+int view_ui_th(SDL_Renderer *ren, struct view_ui_gpu *g, int id,
+               const struct platrevamp_rect *r)
+{
+    return view_ui_th_mod(ren, g, id, r, 0xFFFFFFu, 255u);
+}
+
 void view_ui_fill(SDL_Renderer *ren, int x, int y, int w, int h,
                   unsigned r, unsigned g, unsigned b, unsigned a)
 {
@@ -210,6 +329,57 @@ void view_ui_text(SDL_Renderer *ren, struct view_ui_gpu *g,
         }
         x += g->gadv[i];
     }
+}
+
+void view_ui_panel(SDL_Renderer *ren, const struct platrevamp_rect *r,
+                   uint32_t ground, uint32_t line)
+{
+    SDL_Color g = view_ui_col(ground), l = view_ui_col(line);
+
+    if (r == NULL || r->w < 1 || r->h < 1)
+        return;
+    view_ui_fill(ren, r->x, r->y, r->w, r->h, g.r, g.g, g.b, 255);
+    view_ui_border(ren, r->x, r->y, r->w, r->h, l.r, l.g, l.b);
+}
+
+void view_ui_clip_push(SDL_Renderer *ren, const struct platrevamp_rect *r,
+                       SDL_Rect *saved)
+{
+    SDL_Rect c;
+
+    if (saved != NULL)
+        SDL_RenderGetClipRect(ren, saved);
+    if (r == NULL)
+        return;
+    c.x = r->x;
+    c.y = r->y;
+    c.w = r->w > 0 ? r->w : 1;
+    c.h = r->h > 0 ? r->h : 1;
+    SDL_RenderSetClipRect(ren, &c);
+}
+
+void view_ui_clip_pop(SDL_Renderer *ren, const SDL_Rect *saved)
+{
+    if (saved != NULL && saved->w > 0 && saved->h > 0)
+        SDL_RenderSetClipRect(ren, saved);
+    else
+        SDL_RenderSetClipRect(ren, NULL);
+}
+
+void view_ui_text_in(SDL_Renderer *ren, struct view_ui_gpu *g,
+                     const struct platrevamp_rect *r, int pad, int align,
+                     const char *s, uint32_t rgb)
+{
+    int x, y;
+
+    if (r == NULL || s == NULL || s[0] == '\0' || !g->ready)
+        return;
+    y = r->y + (r->h - g->px) / 2;
+    if (align)
+        x = r->x + r->w - pad - view_ui_text_width(g, s);
+    else
+        x = r->x + pad;
+    view_ui_text(ren, g, x, y, s, view_ui_col(rgb));
 }
 
 int view_ui_measure_gpu(void *ctx, const char *s, int len)

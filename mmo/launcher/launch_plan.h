@@ -56,8 +56,15 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
 #define MMO_LAUNCH_SCALE_AUTO 0
 #define MMO_LAUNCH_SCALE_MAX  8
 #define MMO_LAUNCH_RS_MAX     4
-#define MMO_LAUNCH_HD3D_MAX   4
+/* The port itself rasterizes up to 4x (PC_VIEW_HD_MAX), but the front door
+ * stops at 3: at 4 the one Windows machine measured cannot hold half its
+ * frames AND draws a smeared 3D layer (a compose-side fault, still open), so
+ * the top step sold nothing but a broken picture. A hand-set PC_HD3D=4 in
+ * the environment still reaches the port for whoever is debugging that. */
+#define MMO_LAUNCH_HD3D_MAX   3
 #define MMO_LAUNCH_VIEWPORT   16
+#define MMO_LAUNCH_CAMERA_MIN 100
+#define MMO_LAUNCH_CAMERA_MAX 200
 
 /*
  * One session's settings. An empty string means "not chosen", and the plan
@@ -88,6 +95,9 @@ typedef struct {
     char feed_key[MMO_LAUNCH_PATH];     /* PEM public key the feeds are signed by */
     int  scale;                         /* 0 = auto, else 1..MMO_LAUNCH_SCALE_MAX */
     char viewport[MMO_LAUNCH_VIEWPORT]; /* auto, native, 16:9, 16:10, 4:3, or N */
+    int  camera;                        /* field camera distance, percent of
+                                         * retail's per-map value; 100..200,
+                                         * PLATREVAMP_CAMERA_DISTANCE when not 100 */
     int  render_scale;                  /* 1..MMO_LAUNCH_RS_MAX */
     int  hd3d;                          /* 1..MMO_LAUNCH_HD3D_MAX, PC_HD3D */
     int  pace;                          /* MMO_PACE_*, unlimited = PC_PACE=0 */
@@ -111,6 +121,10 @@ typedef struct {
      * (`platrevamp`) here is a boot error on the engine. */
     char mods[MMO_LAUNCH_TEXT];         /* package list, e.g. bodies,hub */
     char mods_dir[MMO_LAUNCH_PATH];     /* folder of packages; empty = omit */
+    /* The retail client's theme for the window's in-game UI: an extracted
+     * client's data/themes/default. The art never ships with this client
+     * (mmo/UI.md), so empty means the window's own primitive look. */
+    char theme[MMO_LAUNCH_PATH];        /* --theme for the window; empty = omit */
 } mmo_launch_settings;
 
 /* The window's own names for the cycled settings; NULL for an out-of-range id. */

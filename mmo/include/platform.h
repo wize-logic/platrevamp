@@ -183,6 +183,16 @@ void mmo_proc_bind_children(void);
 /* This executable's full path. 0 on success, -1 when it cannot be told. */
 int mmo_plat_exe_path(char *out, size_t cap);
 
+/* Drop one variable from this process's environment. */
+void mmo_plat_unsetenv(const char *name);
+
+/* Become a fresh boot of this same program — the guest's logout. The
+ * environment carries over; the shared pages are reopened by name, so an
+ * attached window rides through (exec on POSIX; spawn-and-leave on
+ * Windows, whose named sections live while the window holds them).
+ * Returns only on failure. */
+void mmo_plat_exec_self(void);
+
 /* The player's home directory: $HOME, or the profile directory on Windows. */
 int mmo_plat_home(char *out, size_t cap);
 
@@ -250,6 +260,22 @@ size_t mmo_plat_machine_id(char *out, size_t cap);
  * glyphs rather than refusing to draw.
  */
 int mmo_plat_ui_font(int bold, char *out, size_t cap);
+
+/*
+ * The host's own "open a file" window, where the host has one. `title` names
+ * it, `start_dir` is where it opens, and `filter_name`/`filter_glob` are the
+ * one kind it offers ("DS ROM", "*.nds"); any of them may be NULL. The chosen
+ * path lands in `out`.
+ *
+ * 0 chosen, 1 the person closed it without choosing, -1 there is no such
+ * window on this machine -- which is the ordinary answer on a Linux box with
+ * no desktop portal, and the caller then draws its own list rather than
+ * refusing to browse at all. Windows has GetOpenFileName and always answers;
+ * elsewhere this is zenity, its clones, or kdialog, run as a child.
+ */
+int mmo_plat_pick_file(const char *title, const char *start_dir,
+                       const char *filter_name, const char *filter_glob,
+                       char *out, size_t cap);
 
 /*
  * Fill `buf` with entropy the operating system stands behind. 0 on success,

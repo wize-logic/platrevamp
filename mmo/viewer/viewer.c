@@ -43,8 +43,12 @@
 #include "view_input.h"
 #include "view_status.h"
 #include "view_ui.h"
+#include "view_ui_bar.h"
 #include "view_ui_chat.h"
 #include "view_ui_draw.h"
+#include "view_ui_game.h"
+#include "view_ui_party.h"
+#include "view_ui_wins.h"
 
 #define VIEW_NAME    "PlatRevamp"
 #define VIEW_DEFAULT_CHANNEL "platrevamp"
@@ -71,6 +75,7 @@ struct view_opts {
     int wait_ms;              /* how long to wait for the game before giving up */
     int hud_dump;             /* print each hud snapshot to stderr */
     int ui_screen;            /* VIEW_UI_CANVAS_*: where the UI layer starts */
+    const char *theme;        /* --theme DIR: retail's art for the UI layer */
 };
 
 /* ------------------------------------------------------------------ */
@@ -94,7 +99,6 @@ struct viewer {
     SDL_Renderer *ren;
     SDL_Texture *tex[2];         /* [0] top screen, [1] touch screen */
     SDL_Texture *msg;            /* the message screen, when there is one */
-    SDL_Texture *banner;         /* the session-state strip, when there is one */
     struct view_status status;   /* where the game says its session stands */
     struct view_hud hud;         /* the game's hud page: chat, plates, state */
     SDL_Texture *plate_tex;      /* scratch for one nameplate at a time */
@@ -102,6 +106,12 @@ struct viewer {
     struct view_ui_gpu ui_gpu;   /* the one glyph cache every host UI draws with */
     struct view_ui_layer ui;     /* the whole-window UI layer (view_ui.h) */
     struct view_ui_chat ui_chat; /* its first element: the chat box */
+    /* Retail's in-game UI: the party strip on the right edge, the frames a
+     * HUD entry raises, and the bar itself, which is registered last so its
+     * popup is over everything. mmo/UI.md. */
+    struct view_ui_party ui_party;
+    struct view_ui_wins  ui_wins;
+    struct view_ui_bar   ui_bar;
     uint64_t status_changed_ms;  /* when it last said something different */
     int vsync;
     int src_w, src_h;            /* the last frame's published size */
@@ -383,7 +393,10 @@ static struct view_ui_frame viewer_ui_frame(struct viewer *vw,
     SDL_GetRendererOutputSize(vw->ren, &ww, &hh);
     f.win_w = ww;
     f.win_h = hh;
-    f.typing = typing;
+    /* A frame's editfield owns the keyboard the same way the typed-line
+     * page does: while either is set no element treats a letter as a
+     * chord. */
+    f.typing = typing || view_ui_wins_typing(&vw->ui_wins);
     platrevamp_view_screen_rects(&g, vw->src_w, vw->src_h, vw->sec, ww, hh,
                               rects);
     f.world = rects[0];
@@ -403,7 +416,7 @@ static void viewer_draw_ui(struct viewer *vw, int win_w, int win_h,
     memset(&f, 0, sizeof f);
     f.win_w = win_w;
     f.win_h = win_h;
-    f.typing = vw->hud.compose;
+    f.typing = vw->hud.compose || view_ui_wins_typing(&vw->ui_wins);
     f.world = rects[0];
     f.touch = rects[1];
     f.canvas = view_ui_canvas(vw->ui.canvas_mode, win_w, win_h,
@@ -578,8 +591,6 @@ static void viewer_close_video(struct viewer *vw)
     vw->mid = NULL;
     if (vw->msg != NULL) SDL_DestroyTexture(vw->msg);
     vw->msg = NULL;
-    if (vw->banner != NULL) SDL_DestroyTexture(vw->banner);
-    vw->banner = NULL;
     view_status_close(&vw->status);
     if (vw->plate_tex != NULL) {
         SDL_DestroyTexture(vw->plate_tex);
@@ -703,71 +714,13 @@ static void viewer_present_message(struct viewer *vw, const struct view_opts *o,
     SDL_RenderPresent(vw->ren);
 }
 
-/* ------------------------------------------------------------------ */
-/* The session, said over the picture                                  */
-/* ------------------------------------------------------------------ */
-
-/*
- * WHY THE WINDOW SAYS THIS AND NOT THE GAME. The connection state used to be
- * painted into the guest frame by the game itself, which put it in the
- * console's own pixels — inside every screenshot, inside every recording,
- * sharing a 256x192 upper screen with whatever the player was actually looking
- * at, and drawn with the game's debug font because that was all there was. It
- * is a property of the SESSION, not of the picture, so it belongs to the
- * program that owns the picture's frame instead: drawn over the composed
- * window, at the window's own resolution, and gone from the game's pixels
- * entirely.
- *
- * A strip rather than a dialog, because it appears while a player is trying to
- * play and the picture underneath is the thing they came for.
- */
-#define BANNER_W 240
-#define BANNER_H 26
-
-static void viewer_draw_status(struct viewer *vw)
-{
-    static uint32_t px[BANNER_W * BANNER_H];
-    char line[64], detail[PLATREVAMP_STATUS_REASON];
-    uint32_t colour = 0xFFFFFF;
-    SDL_Rect dst;
-    int win_w = 0, win_h = 0, s, i;
-    unsigned since;
-
-    since = (unsigned)(SDL_GetTicks64() - vw->status_changed_ms);
-    if (!view_status_banner(&vw->status, since, line, sizeof line,
-                            detail, sizeof detail, &colour))
-        return;
-
-    for (i = 0; i < BANNER_W * BANNER_H; i++) px[i] = 0x0C1014;
-    for (i = 0; i < BANNER_W; i++) {
-        px[i] = colour;
-        px[(size_t)(BANNER_H - 1) * BANNER_W + i] = colour;
-    }
-    platrevamp_font_draw_centred(px, BANNER_W, BANNER_H, BANNER_W / 2, 4, line, 2,
-                              colour);
-    if (detail[0] != '\0')
-        platrevamp_font_draw_centred(px, BANNER_W, BANNER_H, BANNER_W / 2, 17,
-                                  detail, 1, 0xB8C0C8);
-
-    if (vw->banner == NULL)
-        vw->banner = SDL_CreateTexture(vw->ren, SDL_PIXELFORMAT_XRGB8888,
-                                       SDL_TEXTUREACCESS_STREAMING,
-                                       BANNER_W, BANNER_H);
-    if (vw->banner == NULL) return;
-    SDL_UpdateTexture(vw->banner, NULL, px, BANNER_W * 4);
-
-    /* A whole number of source pixels, so the letters stay letters however the
-     * player has sized the window, and never wider than the window itself. */
-    SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
-    s = win_w / BANNER_W;
-    if (s < 1) s = 1;
-    if (s > 4) s = 4;
-    dst.w = BANNER_W * s;
-    dst.h = BANNER_H * s;
-    dst.x = (win_w - dst.w) / 2;
-    dst.y = 4 * s;
-    SDL_RenderCopy(vw->ren, vw->banner, NULL, &dst);
-}
+/* The session-state strip is gone from the picture entirely. It was the
+ * very first build's surface — CONNECTING / ONLINE / DISCONNECTED across
+ * the top — and every state it named has a better home now: the launcher
+ * reads the page while the session comes up, the UI layer owns the in-game
+ * picture, and a session that dies takes its process with it, which is the
+ * message screen's job to report. view_status still rides along for the
+ * facts the window does need (the Underground's screen swap). */
 
 /* ------------------------------------------------------------------ */
 /* Presenting a frame                                                  */
@@ -1028,7 +981,6 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
         viewer_draw_plates(vw, &src0, &dst[0], vw->src_w, vw->src_h, o->rs);
         viewer_blit_guest(vw, o, &src1, &dst[1]);
-        viewer_draw_status(vw);
         viewer_draw_ui(vw, win_w, win_h, rects);
         SDL_RenderPresent(vw->ren);
         return;
@@ -1126,7 +1078,6 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
     viewer_draw_plates(vw, &src0, &dst[0], sw, sh, o->rs);
     viewer_blit_guest(vw, o, &src1, &dst[1]);
-    viewer_draw_status(vw);
     viewer_draw_ui(vw, win_w, win_h, rects);
     SDL_RenderPresent(vw->ren);
 }
@@ -1379,6 +1330,11 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
             }
         }
 
+        /* Menu > Exit is the same door Esc opens: the session ends with
+         * the window, and the launcher is where the player lands. */
+        if (view_ui_bar_quit(&vw->ui_bar))
+            running = 0;
+
         /*
          * The window closes on its own when the game ends. Nothing here takes
          * the channel down, so the name going away is "the session is over"; a
@@ -1503,9 +1459,15 @@ static void usage(const char *argv0)
            "  --wait MS      how long to wait for the game before the window\n"
            "                 says it is not running; 0 waits forever\n"
            "                 (default 5000)\n"
-           "  --ui-screen S  where the window's own UI (the chat box) draws:\n"
+           "  --ui-screen S  where the window's own UI (the chat box, the\n"
+           "                 HUD bar, the party strip) draws:\n"
            "                 both (the default: the whole window), top or\n"
            "                 bottom; F10 cycles them at runtime\n"
+           "  --theme DIR    draw the in-game UI with the retail client's own\n"
+           "                 art and face: DIR is an extracted client's\n"
+           "                 data/themes/default (also PLATREVAMP_THEME, or a\n"
+           "                 theme/ folder beside this program); without one\n"
+           "                 the same UI draws from primitives\n"
            "  --bind PAD=KEY[,...]  rebind the keyboard; PAD is a, b, x, y,\n"
            "                 l, r, start, select, up, down, left or right and\n"
            "                 KEY is one of SDL's key names\n"
@@ -1527,8 +1489,16 @@ static void usage(const char *argv0)
            "click on it is the box's, not the pen's. F10 moves the window's\n"
            "UI between both screens, the top one and the bottom one.\n"
            "\n"
-           "The window opens whether or not the game is running and says which:\n"
-           "waiting, playing, or why there is no picture. A page whose version\n"
+           "The in-game UI is the retail client's. The HUD bar is bottom\n"
+           "right -- Bag, Trainer, Community, PvP, Pokedex, Egg Incubators,\n"
+           "Trade, Mail, Gift Shop, Menu -- on retail's own keys: B bag, C\n"
+           "trainer, N pokedex, D the Menu popup, V friends, G team, I\n"
+           "incubators, P trade, H the FAQ. The party strip is on the right\n"
+           "edge; O folds it away. A frame is dragged by its title bar and\n"
+           "closed with its button or with Esc.\n"
+           "\n"
+           "The window opens whether or not the game is running, and says why\n"
+           "when there is no picture. A page whose version\n"
            "is not this build's is refused on screen rather than drawn, because\n"
            "every field in it has moved and the picture would be skewed.\n",
            argv0);
@@ -1638,6 +1608,8 @@ int main(int argc, char **argv)
             }
         } else if (strcmp(a, "--hud-dump") == 0) {
             o.hud_dump = 1;
+        } else if (strcmp(a, "--theme") == 0 && i + 1 < argc) {
+            o.theme = argv[++i];
         } else {
             fprintf(stderr, "platrevamp-view: unknown option %s (try --help)\n", a);
             return 2;
@@ -1684,15 +1656,64 @@ int main(int argc, char **argv)
     view_ui_layer_init(&vw.ui);
     vw.ui.canvas_mode = o.ui_screen;
     view_ui_chat_init(&vw.ui_chat, &vw.hud);
+    view_ui_party_init(&vw.ui_party, &vw.hud);
+    view_ui_wins_init(&vw.ui_wins, &vw.hud);
+    view_ui_bar_init(&vw.ui_bar, &vw.hud, &vw.ui_wins);
     {
+        struct view_ui_element party = view_ui_party_element(&vw.ui_party);
         struct view_ui_element chat = view_ui_chat_element(&vw.ui_chat);
+        struct view_ui_element wins = view_ui_wins_element(&vw.ui_wins);
+        struct view_ui_element bar = view_ui_bar_element(&vw.ui_bar);
 
+        /* Back to front, and so events front to back: a frame dragged over
+         * the chat box is above it, and the bar and its popup are above
+         * everything, which is where a control strip belongs. */
+        view_ui_layer_add(&vw.ui, &party);
         view_ui_layer_add(&vw.ui, &chat);
+        view_ui_layer_add(&vw.ui, &wins);
+        view_ui_layer_add(&vw.ui, &bar);
     }
     if (viewer_open_video(&vw, &o) != 0) {
         viewer_close_video(&vw);
         SDL_Quit();
         return 1;
+    }
+    /* Retail's art for the UI layer: --theme, then PLATREVAMP_THEME, then a
+     * theme/ folder beside the program. The art is retail's and is not
+     * shipped, so an unpointed window simply keeps its primitive look —
+     * only a named theme that will not load is worth a line on stderr. */
+    {
+        char fallback[1024];
+        const char *dir = o.theme;
+
+        if (dir == NULL || dir[0] == '\0')
+            dir = getenv("PLATREVAMP_THEME");
+        if (dir == NULL || dir[0] == '\0') {
+            char exe[512];
+
+            fallback[0] = '\0';
+            if (mmo_plat_exe_path(exe, sizeof exe) == 0) {
+                char *slash = (char *)mmo_plat_last_sep(exe);
+                char probe[1024];
+                FILE *pf;
+
+                if (slash != NULL) {
+                    *slash = '\0';
+                    snprintf(fallback, sizeof fallback, "%s%stheme", exe,
+                             mmo_plat_sep());
+                    snprintf(probe, sizeof probe, "%s%s%s", fallback,
+                             mmo_plat_sep(), view_ui_sheet_file(0));
+                    pf = fopen(probe, "rb");
+                    if (pf == NULL)
+                        fallback[0] = '\0';
+                    else
+                        fclose(pf);
+                }
+            }
+            dir = fallback;
+        }
+        if (dir[0] != '\0')
+            view_ui_theme_up(&vw.ui_gpu, vw.ren, dir);
     }
     rc = viewer_run(&vw, &o, &in);
     viewer_close_video(&vw);

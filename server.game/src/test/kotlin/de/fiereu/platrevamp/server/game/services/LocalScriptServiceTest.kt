@@ -16,6 +16,7 @@ import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
+import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
@@ -55,6 +56,7 @@ class LocalScriptServiceTest :
                   ItemRegistry(),
               ),
               LearnsetRegistry(),
+              UndergroundTalkService(SessionRegistry()),
           )
 
       test("a reported flag and var are stored, and seat back as the same ids") {

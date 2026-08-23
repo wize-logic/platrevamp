@@ -257,6 +257,15 @@ struct platrevamp_client {
     int link_head;
     int link_count;
     int link_dropped;
+    /* The Underground's own second half, queued the same way and for the same
+     * reason: the cavern's menus are driven by an engine frame, not by the
+     * event queue, and a conversation's traffic is bursty (a whole trainer-case
+     * record crosses in one command). Nothing here is read by this client --
+     * the mod hands each blob to the engine's own command table. */
+    mmo_underground_talk ug_talk[PLATREVAMP_UG_TALK_QUEUE];
+    int ug_talk_head;
+    int ug_talk_count;
+    int ug_talk_dropped;
     /* The evolution the server is waiting on, held the same way. A second prompt
      * replaces the open one rather than queueing behind it: the game client's
      * evolution screen disposes of the one it is showing when a new one arrives. */
@@ -4799,6 +4808,26 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
 
+    /* One message of an underground conversation. Everything about the two
+     * menus is the engine's, so nothing here is read: the mod drains this queue
+     * on the cavern's own frame and hands each one to the engine's command
+     * table (or, for a RESULT, to its own TalkEvent). */
+    if (opcode == MMO_GAME_OP_UNDERGROUND_TALK) {
+        mmo_underground_talk msg;
+
+        if (mmo_game_read_underground_talk(c->gbuf, n, &msg) == 0) {
+            if (c->ug_talk_count < PLATREVAMP_UG_TALK_QUEUE) {
+                int slot = (c->ug_talk_head + c->ug_talk_count)
+                           % PLATREVAMP_UG_TALK_QUEUE;
+                c->ug_talk[slot] = msg;
+                c->ug_talk_count++;
+            } else {
+                c->ug_talk_dropped++;
+            }
+        }
+        return;
+    }
+
     if (opcode == MMO_GAME_OP_MOVE_LEARN_PROMPT) {
         mmo_move_learn ml;
         if (mmo_game_read_move_learn(c->gbuf, n, &ml) == 0) {
@@ -5111,6 +5140,9 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->link_head = 0;
     c->link_count = 0;
     c->link_dropped = 0;
+    c->ug_talk_head = 0;
+    c->ug_talk_count = 0;
+    c->ug_talk_dropped = 0;
     memset(&c->incubators, 0, sizeof c->incubators);
     memset(&c->forecast, 0, sizeof c->forecast);
     c->hatched_count = 0;
@@ -5411,6 +5443,88 @@ int platrevamp_client_link_dropped(const platrevamp_client *c)
     return c ? c->link_dropped : 0;
 }
 
+int platrevamp_client_ug_talk_send(platrevamp_client *c, int kind, s64 entity_id,
+                                const void *data, int len)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    if (len < 0 || len > MMO_UG_TALK_MAX || (len > 0 && data == NULL))
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_underground_talk(&body, kind, entity_id,
+                                    (const u8 *)data, len);
+    int rc = body.err
+                 ? (fail(c, "underground: could not frame UndergroundTalk"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_UNDERGROUND_TALK, body.data,
+                                    body.len,
+                                    "underground: could not send UndergroundTalk");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_ug_talk_recv(platrevamp_client *c, mmo_underground_talk *out)
+{
+    if (!c || out == NULL || c->ug_talk_count <= 0)
+        return 0;
+    *out = c->ug_talk[c->ug_talk_head];
+    c->ug_talk_head = (c->ug_talk_head + 1) % PLATREVAMP_UG_TALK_QUEUE;
+    c->ug_talk_count--;
+    return 1;
+}
+
+int platrevamp_client_ug_talk_dropped(const platrevamp_client *c)
+{
+    return c ? c->ug_talk_dropped : 0;
+}
+
+u32 platrevamp_client_entity_at(const platrevamp_client *c, int x, int z)
+{
+    if (!c)
+        return 0;
+    for (int i = 0; i < c->ent.cap; i++) {
+        const platrevamp_entity_slot *s = &c->ent.slots[i];
+
+        /* The rendered tile, not the target one: the question an A press asks
+         * is about the avatar the player is looking at, and a peer whose next
+         * step has been received but not yet drawn is still standing where the
+         * screen shows them. A slot on its way out is nobody. */
+        if (!s->used || s->pending_despawn || s->id == 0)
+            continue;
+        if (s->rx == x && s->rz == z)
+            return s->id;
+    }
+    return 0;
+}
+
+int platrevamp_client_entity_by_id(const platrevamp_client *c, u32 id,
+                                platrevamp_event *out)
+{
+    if (!c || !out || id == 0)
+        return 0;
+    for (int i = 0; i < c->ent.cap; i++) {
+        const platrevamp_entity_slot *s = &c->ent.slots[i];
+
+        if (!s->used || s->pending_despawn || s->id != id)
+            continue;
+        memset(out, 0, sizeof *out);
+        out->kind = PLATREVAMP_EV_ENTITY_SPAWN;
+        out->entity.slot = i;
+        out->entity.localid = PLATREVAMP_ENTITY_LOCALID_BASE + i;
+        out->entity.x = s->rx;
+        out->entity.z = s->rz;
+        out->entity.dir = s->rdir;
+        out->entity.gender = s->appearance.gender;
+        out->entity.version = s->appearance.version;
+        out->entity.has_body = s->appearance.has_body;
+        out->entity.gfx = s->appearance.gfx;
+        memcpy(out->entity.name, s->appearance.name, sizeof out->entity.name);
+        return 1;
+    }
+    return 0;
+}
+
 int platrevamp_client_send_bag_delta(platrevamp_client *c, int item, int delta)
 {
     if (!c || c->ph != P_IN_GAME || delta == 0)
@@ -5470,25 +5584,23 @@ static int container_slots(int container)
     return 0;
 }
 
-int platrevamp_client_move_pokemon(platrevamp_client *c, int from_container,
-                                int from_slot, int to_container, int to_slot)
+int platrevamp_client_move_pokemon_batch(platrevamp_client *c,
+                                      const mmo_pokemon_move *moves, int n)
 {
-    if (!c || c->ph != P_IN_GAME)
+    if (!c || c->ph != P_IN_GAME || moves == NULL)
         return -1;
-    if (from_slot < 0 || from_slot >= container_slots(from_container))
-        return -1;
-    if (to_slot < 0 || to_slot >= container_slots(to_container))
-        return -1;
-
-    mmo_pokemon_move mv;
-    mv.from_container = (u8)from_container;
-    mv.from_slot = (s16)from_slot;
-    mv.to_container = (u8)to_container;
-    mv.to_slot = (s16)to_slot;
+    for (int i = 0; i < n; i++) {
+        if (moves[i].from_slot < 0
+            || moves[i].from_slot >= container_slots(moves[i].from_container))
+            return -1;
+        if (moves[i].to_slot < 0
+            || moves[i].to_slot >= container_slots(moves[i].to_container))
+            return -1;
+    }
 
     mmo_wbuf body;
     mmo_wbuf_init(&body);
-    int rc = mmo_game_write_pokemon_move(&body, &mv, 1);
+    int rc = mmo_game_write_pokemon_move(&body, moves, n);
     if (rc == 0)
         rc = body.err
                  ? (fail(c, "storage: could not frame PokemonMovePacket"), -1)
@@ -5497,6 +5609,18 @@ int platrevamp_client_move_pokemon(platrevamp_client *c, int from_container,
                                     "storage: could not send PokemonMovePacket");
     mmo_wbuf_free(&body);
     return rc;
+}
+
+int platrevamp_client_move_pokemon(platrevamp_client *c, int from_container,
+                                int from_slot, int to_container, int to_slot)
+{
+    mmo_pokemon_move mv;
+
+    mv.from_container = (u8)from_container;
+    mv.from_slot = (s16)from_slot;
+    mv.to_container = (u8)to_container;
+    mv.to_slot = (s16)to_slot;
+    return platrevamp_client_move_pokemon_batch(c, &mv, 1);
 }
 
 platrevamp_battle_state platrevamp_client_battle_state(const platrevamp_client *c)

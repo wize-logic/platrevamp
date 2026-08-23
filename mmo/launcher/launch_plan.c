@@ -69,6 +69,7 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     s->session      = 1;
     s->scale        = MMO_LAUNCH_SCALE_AUTO;
     snprintf(s->viewport, sizeof s->viewport, "auto");
+    s->camera       = 100;
     s->render_scale = 2;
     s->hd3d         = 1;
     s->layout       = MMO_LAYOUT_FILL;
@@ -251,6 +252,9 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
                 rc = -1;
             }
         }
+        else if (strcmp(key, "camera-distance") == 0)
+            rc = int_field(&s->camera, v, MMO_LAUNCH_CAMERA_MIN,
+                           MMO_LAUNCH_CAMERA_MAX, line, key, err, errcap);
         else if (strcmp(key, "render-scale") == 0)
             rc = int_field(&s->render_scale, v, 1, MMO_LAUNCH_RS_MAX, line, key, err, errcap);
         else if (strcmp(key, "hd3d") == 0)
@@ -281,6 +285,9 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
         else if (strcmp(key, "mods-dir") == 0)
             rc = copy_field(s->mods_dir, sizeof s->mods_dir, v, line, key,
                             err, errcap);
+        else if (strcmp(key, "theme") == 0)
+            rc = copy_field(s->theme, sizeof s->theme, v, line, key, err,
+                            errcap);
         else {
             fail(err, errcap, line, "unknown setting", key);
             return -1;
@@ -337,6 +344,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
         addf(out, cap, &at, "scale %d\n", s->scale);
     addf(out, cap, &at, "viewport %s\n",
          s->viewport[0] != '\0' ? s->viewport : "auto");
+    addf(out, cap, &at, "camera-distance %d\n", s->camera);
     addf(out, cap, &at, "render-scale %d\n", s->render_scale);
     addf(out, cap, &at, "hd3d %d\n", s->hd3d);
     addf(out, cap, &at, "layout %s\n", layout_names[s->layout]);
@@ -351,6 +359,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "world %d\n", s->world);
     if (s->mods[0] != '\0')         addf(out, cap, &at, "mods %s\n", s->mods);
     if (s->mods_dir[0] != '\0')     addf(out, cap, &at, "mods-dir %s\n", s->mods_dir);
+    if (s->theme[0] != '\0')        addf(out, cap, &at, "theme %s\n", s->theme);
     return at;
 }
 
@@ -507,6 +516,7 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
     if (s->scale < MMO_LAUNCH_SCALE_AUTO || s->scale > MMO_LAUNCH_SCALE_MAX ||
         s->render_scale < 1 || s->render_scale > MMO_LAUNCH_RS_MAX ||
         s->hd3d < 1 || s->hd3d > MMO_LAUNCH_HD3D_MAX ||
+        s->camera < MMO_LAUNCH_CAMERA_MIN || s->camera > MMO_LAUNCH_CAMERA_MAX ||
         !viewport_ok(s->viewport) ||
         mmo_launch_layout_name(s->layout) == NULL ||
         mmo_launch_filter_name(s->filter) == NULL ||
@@ -831,6 +841,14 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         snprintf(buf, sizeof buf, "%d", s->hd3d);
         bad |= push_env(p, "PC_HD3D", buf);
     }
+    /* 100 is retail's own per-map camera distance and what the mod holds with
+     * nothing set; anything else stands the field camera farther out. */
+    if (s->camera != 100) {
+        char buf[8];
+
+        snprintf(buf, sizeof buf, "%d", s->camera);
+        bad |= push_env(p, "PLATREVAMP_CAMERA_DISTANCE", buf);
+    }
     /* The pacer is the port's default; only turning it off is worth a word. */
     if (s->pace == MMO_PACE_UNLIMITED)
         bad |= push_env(p, "PC_PACE", "0");
@@ -864,6 +882,10 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
     if (s->bind[0] != '\0') {
         bad |= push_arg(p->view_argv, &p->view_argc, p, "--bind");
         bad |= push_arg(p->view_argv, &p->view_argc, p, s->bind);
+    }
+    if (s->theme[0] != '\0') {
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "--theme");
+        bad |= push_arg(p->view_argv, &p->view_argc, p, s->theme);
     }
 
     if (bad != 0) {

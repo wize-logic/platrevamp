@@ -91,8 +91,11 @@ static void chat_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
     clip.h = L.box.h;
     SDL_RenderSetClipRect(ren, &clip);
 
-    view_ui_fill(ren, L.box.x, L.box.y, L.box.w, L.box.h, 18, 22, 28, 255);
-    view_ui_border(ren, L.box.x, L.box.y, L.box.w, L.box.h, 74, 85, 96);
+    if (!view_ui_th(ren, g, VIEW_UI_TH_PANEL, &L.box)) {
+        view_ui_fill(ren, L.box.x, L.box.y, L.box.w, L.box.h, 18, 22, 28,
+                     255);
+        view_ui_border(ren, L.box.x, L.box.y, L.box.w, L.box.h, 74, 85, 96);
+    }
 
     m = chat_rows(c, g, L.log.w, rows, tags);
     if (c->scroll > m - L.rows)
@@ -109,12 +112,15 @@ static void chat_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
         y += L.line_h;
     }
 
-    view_ui_chat_input_line((int)s->composing, s->compose, hint, sizeof hint);
-    view_ui_fill(ren, L.input.x, L.input.y, L.input.w, L.input.h,
-                 22, 26, 32, 255);
-    view_ui_border(ren, L.input.x, L.input.y, L.input.w, L.input.h,
-                   s->composing ? 106 : 74, s->composing ? 136 : 85,
-                   s->composing ? 155 : 96);
+    view_ui_chat_input_line((int)s->composing, s->compose, s->compose_to,
+                            hint, sizeof hint);
+    if (!view_ui_th(ren, g, VIEW_UI_TH_INPUT, &L.input)) {
+        view_ui_fill(ren, L.input.x, L.input.y, L.input.w, L.input.h,
+                     22, 26, 32, 255);
+        view_ui_border(ren, L.input.x, L.input.y, L.input.w, L.input.h,
+                       s->composing ? 106 : 74, s->composing ? 136 : 85,
+                       s->composing ? 155 : 96);
+    }
     view_ui_text(ren, g, L.input.x + 6,
                  L.input.y + (L.input.h - L.text_px) / 2, hint,
                  view_ui_col(s->composing ? VIEW_UI_COL_TEXT

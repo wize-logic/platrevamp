@@ -1,0 +1,189 @@
+/* platrevamp_apps.c — the engine's own screens, opened from the window's HUD bar.
+ *
+ * origin: engine | platrevamp_apps_pump — StartMenu_OpenApp (our start_menu.c
+ * patch): the start menu's own task started at APP_START with the menu list
+ * never built, so the application, its exit handler and the whole chain
+ * behind it — the bag running a used item's field task (the Explorer Kit's
+ * descent), the party menu opening the chosen monster's summary, evolution,
+ * mail — are the engine's own code, and an exit that would reopen the list
+ * fades the field back in and ends instead.
+ *
+ * WHY THIS FILE EXISTS. Retail's in-game HUD is ten buttons and five of them
+ * name a screen this engine already draws: Bag, Trainer, Pokedex, Party and
+ * Settings. Growing host copies of those would be five screens the engine has
+ * better, so the window asks (PLATREVAMP_HUD_CMD_SCREEN on the hud page) and this
+ * opens the engine's own.
+ *
+ * WHY NOT A PRIVATE SEQUENCE. The first build of this file ran its own
+ * fade / open / wait / restart-map machine and deliberately dropped the
+ * application's *result* — which read as a bag where the Explorer Kit does
+ * nothing and a party menu whose Summary closes it. The results ARE the
+ * screens; the engine's task is the half that knows what to do with them.
+ *
+ * A request that arrives mid-cutscene is held, not dropped: the field is
+ * unsettled for the whole of a Message, and a button press swallowed there
+ * reads as a broken button.
+ */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "field/field_system.h"
+#include "field_system.h"
+#include "field_task.h"
+#include "party.h"
+#include "pokedex.h"
+#include "save_player.h"
+#include "savedata.h"
+#include "start_menu.h"
+
+#include "../../../include/hud_channel.h"
+
+/* start_menu.c's patched direct entry; its app codes, in its order. */
+void StartMenu_OpenApp(FieldSystem *fieldSystem, int app, int slot);
+enum {
+    APPS_DIRECT_BAG = 0,
+    APPS_DIRECT_PARTY,
+    APPS_DIRECT_DEX,
+    APPS_DIRECT_TRAINER,
+    APPS_DIRECT_OPTIONS,
+    APPS_DIRECT_SUMMARY
+};
+
+static int s_want = -1;     /* the screen the window asked for */
+static int s_want_slot;     /* SUMMARY's party slot, from the argument */
+static int s_running;       /* a direct-opened sequence is still on its way */
+static int s_held_why = -1; /* why the last held request could not open */
+
+static const char *screen_name(int screen)
+{
+    switch (screen) {
+    case PLATREVAMP_HUD_SCREEN_BAG:     return "bag";
+    case PLATREVAMP_HUD_SCREEN_PARTY:   return "party";
+    case PLATREVAMP_HUD_SCREEN_DEX:     return "pokedex";
+    case PLATREVAMP_HUD_SCREEN_TRAINER: return "trainer card";
+    case PLATREVAMP_HUD_SCREEN_OPTIONS: return "options";
+    case PLATREVAMP_HUD_SCREEN_START:   return "start menu";
+    case PLATREVAMP_HUD_SCREEN_SUMMARY: return "summary";
+    default:                         return "?";
+    }
+}
+
+void platrevamp_apps_request(int arg)
+{
+    /* The low byte is the screen; SUMMARY carries its party slot above it
+     * (hud_channel.h). */
+    int screen = arg & 0xFF;
+    int slot = (arg >> 8) & 0xFF;
+
+    if (screen < 0 || screen >= PLATREVAMP_HUD_SCREEN_N) {
+        printf("platrevamp: hud asked for screen %d, which is not one\n", screen);
+        return;
+    }
+    /* The newest ask wins. Two presses while a cutscene runs should open one
+     * screen when it ends, not queue a pile of them. */
+    s_want = screen;
+    s_want_slot = slot;
+    printf("platrevamp: hud asked for the %s screen\n", screen_name(screen));
+}
+
+/* Nonzero while a screen this file opened is on the way up, up, or on the
+ * way down: the HUD is drawn over the guest and has to stand aside. */
+int platrevamp_apps_busy(void)
+{
+    return s_running || s_want >= 0;
+}
+
+static int direct_code(int screen)
+{
+    switch (screen) {
+    case PLATREVAMP_HUD_SCREEN_BAG:     return APPS_DIRECT_BAG;
+    case PLATREVAMP_HUD_SCREEN_PARTY:   return APPS_DIRECT_PARTY;
+    case PLATREVAMP_HUD_SCREEN_DEX:     return APPS_DIRECT_DEX;
+    case PLATREVAMP_HUD_SCREEN_TRAINER: return APPS_DIRECT_TRAINER;
+    case PLATREVAMP_HUD_SCREEN_OPTIONS: return APPS_DIRECT_OPTIONS;
+    case PLATREVAMP_HUD_SCREEN_SUMMARY: return APPS_DIRECT_SUMMARY;
+    default:                         return -1;
+    }
+}
+
+/* A screen this save cannot open yet is refused here, out loud: the window
+ * draws the button disabled off the page's own facts, but a command can
+ * still arrive (a stale click, a headless push), and the engine's own menu
+ * would simply not have offered the row. */
+static int refused(FieldSystem *fs, int screen)
+{
+    if (screen == PLATREVAMP_HUD_SCREEN_DEX &&
+        !Pokedex_IsObtained(SaveData_GetPokedex(fs->saveData))) {
+        printf("platrevamp: no pokedex on this save; the screen stays shut\n");
+        return 1;
+    }
+    if (screen == PLATREVAMP_HUD_SCREEN_PARTY ||
+        screen == PLATREVAMP_HUD_SCREEN_SUMMARY) {
+        Party *party = SaveData_GetParty(fs->saveData);
+        int need = screen == PLATREVAMP_HUD_SCREEN_SUMMARY ? s_want_slot + 1 : 1;
+
+        if (party == NULL || Party_GetCurrentCount(party) < need) {
+            printf("platrevamp: no party member there; the screen stays shut\n");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void platrevamp_apps_pump(FieldSystem *fs)
+{
+    if (fs == NULL)
+        return;
+
+    /* The sequence is over when the field map is back with no task on it —
+     * true after the plain close's fade-in, and after a used item's own
+     * field task (the descent, a surf) has run out too. */
+    if (s_running && FieldSystem_IsRunningFieldMap(fs) && fs->task == NULL)
+        s_running = 0;
+
+    if (s_want < 0)
+        return;
+
+    /* The engine's own start menu is a field task and cleans up after
+     * itself; the page keeps the command for compatibility. */
+    if (s_want == PLATREVAMP_HUD_SCREEN_START) {
+        if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
+            || FieldSystem_HasChildProcess(fs))
+            return;
+        StartMenu_Open(fs);
+        printf("platrevamp: start menu opened from the hud\n");
+        s_want = -1;
+        return;
+    }
+
+    /* The same three conditions every screen in this tree opens under: no
+     * field task (a line of dialog is one), the map running, and no other
+     * app already up. */
+    if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
+        || FieldSystem_HasChildProcess(fs)) {
+        int why = (fs->task != NULL ? 1 : 0)
+                  | (FieldSystem_IsRunningFieldMap(fs) ? 0 : 2)
+                  | (FieldSystem_HasChildProcess(fs) ? 4 : 0);
+
+        /* Said once per reason, not once per frame: a request held for a
+         * whole cutscene must not be a log of ten thousand lines, and one
+         * held forever must not be silent. */
+        if (why != s_held_why) {
+            s_held_why = why;
+            printf("platrevamp: the %s screen is waiting (task %d, map %d,"
+                   " app %d)\n", screen_name(s_want), (why & 1) ? 1 : 0,
+                   (why & 2) ? 0 : 1, (why & 4) ? 1 : 0);
+        }
+        return;
+    }
+    s_held_why = -1;
+    if (refused(fs, s_want)) {
+        s_want = -1;
+        return;
+    }
+    StartMenu_OpenApp(fs, direct_code(s_want), s_want_slot);
+    printf("platrevamp: %s screen opened from the hud\n", screen_name(s_want));
+    s_want = -1;
+    s_running = 1;
+}

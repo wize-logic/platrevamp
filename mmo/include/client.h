@@ -1577,6 +1577,15 @@ int platrevamp_client_use_item(platrevamp_client *c, u16 item_id,
 int platrevamp_client_move_pokemon(platrevamp_client *c, int from_container,
                                 int from_slot, int to_container, int to_slot);
 
+/* The same gesture, several pairs at once. One packet, applied in the order
+ * given, answered with one pair of containers — a box screen's whole shuffle
+ * costs the session one round trip instead of one per monster, and the server
+ * never sees a half-applied rearrangement. Refuses a batch the game client
+ * would not send: none, more than MMO_POKEMON_MOVE_MAX, or a pair naming one
+ * slot twice. Returns 0, or -1. */
+int platrevamp_client_move_pokemon_batch(platrevamp_client *c,
+                                      const mmo_pokemon_move *moves, int n);
+
 /* --- the battle scene ------------------------------------------------------ */
 
 /* Where the session stands between the overworld and a battle. The server owns
@@ -1729,6 +1738,63 @@ int platrevamp_client_link_recv(platrevamp_client *c, mmo_link_battle_data *out)
 /* Blobs the queue could not hold since the seat opened. Non-zero means the
  * fight this client is presenting is not the fight the other side computed. */
 int platrevamp_client_link_dropped(const platrevamp_client *c);
+
+/* --- the Underground, and talking to someone in it ------------------------- *
+ *
+ * Sinnoh's Underground is a link session with a map: every action down there is
+ * a comm command the engine sends and receives back, and a client alone in the
+ * cavern loops all of them to itself. What that loop cannot do is reach a
+ * second person, so the parts of the place that are ABOUT another person need a
+ * wire, and this is it.
+ *
+ * The shape is a link battle's, one step smaller. The pairing -- who is
+ * standing on the tile you pressed A at, and whether they can be talked to --
+ * is the server's, because it is the only party holding both positions and it
+ * is what the retail group's net id 0 decides. Everything the two conversations
+ * then say is the engines' own comm traffic, and it crosses verbatim: this
+ * client does not read a byte of a DATA blob any more than it reads a link
+ * battle's.
+ *
+ * The kinds, the availability values, the refusal codes and the roles are all
+ * MMO_UG_* in game.h; the refusals are the engine's own `enum TalkResult`, so
+ * what arrives can be handed straight to its `UndergroundPlayer_ProcessTalkEvent`.
+ */
+
+/* One conversation's traffic, queued because the cavern's menus run on an
+ * engine frame rather than on the event queue's clock. Deep enough for a whole
+ * trainer-case exchange and the state changes either side of it. */
+#define PLATREVAMP_UG_TALK_QUEUE 32
+
+/* Send one underground-talk message. `kind` is MMO_UG_TALK_*; `entity_id` is
+ * the player it is about (0 where the kind names nobody) and `data` its bytes.
+ * No-op returning -1 unless the session is IN_GAME, or on a length past
+ * MMO_UG_TALK_MAX; returns 0 on success, or -1 (tearing the session down) if
+ * the send failed. */
+int platrevamp_client_ug_talk_send(platrevamp_client *c, int kind, s64 entity_id,
+                                const void *data, int len);
+
+/* Take the next underground-talk message the server sent, oldest first.
+ * Returns 1 and fills `out`, or 0 when the queue is empty. */
+int platrevamp_client_ug_talk_recv(platrevamp_client *c, mmo_underground_talk *out);
+
+/* Messages the queue could not hold since the session started. Non-zero means a
+ * conversation this client is in has lost something the other side said. */
+int platrevamp_client_ug_talk_dropped(const platrevamp_client *c);
+
+/* The server entity standing on (x, z) of the map this client is on, or 0 when
+ * nobody is. The id is the one the spawn packet carried, which is the peer's
+ * character id -- the same value platrevamp_client_ug_talk_send() names a player
+ * by. Reads the reconcile model's *rendered* tiles, so it answers about the
+ * avatars actually drawn rather than about where the server last said they
+ * were, which is the question an A press asks. */
+u32 platrevamp_client_entity_at(const platrevamp_client *c, int x, int z);
+
+/* The live entity with this id, as a SPAWN-shaped event (the same shape
+ * platrevamp_client_live_entities fills): its rendered tile, its facing and the
+ * appearance the spawn packet carried. Returns 1 and fills `out`, or 0 when
+ * nothing on this map has that id. */
+int platrevamp_client_entity_by_id(const platrevamp_client *c, u32 id,
+                                platrevamp_event *out);
 
 /* --- move learn ------------------------------------------------------------ */
 

@@ -436,7 +436,9 @@ constructor(
         if (!mutate(characterId, apply)) return@withLock false
         if (flushLocked(characterId, allowEvict = false)) return@withLock true
         mutate(characterId, rollback)
-        dirtySince.remove(characterId)
+        // Left dirty on purpose. The rolled back state is still the one to persist, and anything
+        // else the character had waiting — a position, a story flag — was dirty before this call
+        // and clearing the marker here would drop it from the queue with nothing to bring it back.
         false
       }
 

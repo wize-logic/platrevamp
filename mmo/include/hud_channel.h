@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 #define PLATREVAMP_HUD_MAGIC   0x4F4D4855u /* 'OMHU' */
-#define PLATREVAMP_HUD_VERSION 4u
+#define PLATREVAMP_HUD_VERSION 6u
 #define PLATREVAMP_HUD_SUFFIX  ".hud"
 
 #define PLATREVAMP_HUD_LOWER_POKETCH 0u
@@ -87,6 +87,11 @@ extern "C" {
  * ceiling (ENGINE_LIMITS 15) with a little room; a plate past this many is not
  * drawn rather than drawn somewhere wrong. */
 #define PLATREVAMP_HUD_PLATE_N 16
+/* Objective rows for the instance window (s2c 0xD3/0xD4). Retail's own
+ * tracker is a table of a handful of rows; sixteen is past anything the
+ * store has been seen to hold, and a row past this many is dropped rather
+ * than drawn somewhere wrong. */
+#define PLATREVAMP_HUD_OBJECTIVE_N 16
 
 #define PLATREVAMP_HUD_GLYPHS      509u
 #define PLATREVAMP_HUD_CELL        16u
@@ -99,6 +104,51 @@ extern "C" {
 #define PLATREVAMP_HUD_CMD_SCROLL  2u
 #define PLATREVAMP_HUD_CMD_COMPOSE 3u
 #define PLATREVAMP_HUD_CMD_PANEL   4u
+/* Open one of the engine's own screens. The window's HUD bar is retail's
+ * (bottom right, ten buttons); five of those buttons name a screen the
+ * pokeplatinum port already draws, so the window asks for it rather than
+ * growing a second bag. The argument is one of PLATREVAMP_HUD_SCREEN_*. */
+#define PLATREVAMP_HUD_CMD_SCREEN  5u
+/* Act on a player by name — the window's frames raise retail's player menu
+ * (Challenge, Whisper, Trade, ...) and the pick runs through the guest's own
+ * action layer (platrevamp_player.c), which is the half that holds the wire.
+ * The argument packs the verb in bits 8.. and the name's slot in the low
+ * byte; the name rides cmd_name[slot], written by the window before the
+ * command word is published (same single-writer discipline: slot = the
+ * command's own ring position, so a name is never overwritten before its
+ * command has been consumed by a guest that is keeping up). */
+#define PLATREVAMP_HUD_CMD_PLAYER  6u
+/* Leave the game back to character select: the guest disconnects politely
+ * and re-execs itself with the preset character cleared, so the fresh boot
+ * pauses at the lobby. The window asked because retail's Menu > Logout
+ * goes exactly there. No argument. */
+#define PLATREVAMP_HUD_CMD_LOGOUT  7u
+/* Reorder the party: a slot dragged onto another on the strip, retail's own
+ * gesture. The argument packs from | to << 8; the guest sends the wire's
+ * one move (platrevamp_client_move_pokemon, party to party — an occupied
+ * destination swaps), and the party the server sends back is what the
+ * strip then draws. */
+#define PLATREVAMP_HUD_CMD_PARTY_MOVE 8u
+
+#define PLATREVAMP_HUD_ACT_CHALLENGE 0
+#define PLATREVAMP_HUD_ACT_WHISPER   1
+#define PLATREVAMP_HUD_ACT_TRADE     2
+#define PLATREVAMP_HUD_ACT_LINK      3
+#define PLATREVAMP_HUD_ACT_FRIEND    4  /* toggles: add when absent, else remove */
+#define PLATREVAMP_HUD_ACT_BLOCK     5
+#define PLATREVAMP_HUD_ACT_N         6
+
+#define PLATREVAMP_HUD_SCREEN_BAG     0
+#define PLATREVAMP_HUD_SCREEN_PARTY   1
+#define PLATREVAMP_HUD_SCREEN_DEX     2
+#define PLATREVAMP_HUD_SCREEN_TRAINER 3
+#define PLATREVAMP_HUD_SCREEN_OPTIONS 4
+#define PLATREVAMP_HUD_SCREEN_START   5
+/* One party member's status page, the slot in the argument's next byte
+ * (screen | slot << 8): the strip's slots are retail's, and a click on one
+ * is that monster, not the list. */
+#define PLATREVAMP_HUD_SCREEN_SUMMARY 6
+#define PLATREVAMP_HUD_SCREEN_N       7
 
 struct platrevamp_hud_chat {
     uint32_t type; /* PLATREVAMP_HUD_CHAT_* */
@@ -159,6 +209,15 @@ struct platrevamp_hud_plate {
     char     name[PLATREVAMP_HUD_NAME];
 };
 
+/* One row of retail's instance window: the id / value / count triple s2c
+ * 0xD3 and 0xD4 carry. The definition table those ids index (name, type,
+ * string id) is not on the wire, so the window shows the id. */
+struct platrevamp_hud_objective {
+    int32_t id;
+    int32_t value;
+    int32_t count;
+};
+
 struct platrevamp_hud_net {
     uint32_t state;       /* PLATREVAMP_ST_* from status_channel.h */
     int32_t  latency_ms;  /* < 0 = none */
@@ -174,11 +233,17 @@ struct platrevamp_hud_snap {
     uint32_t friends_n;
     uint32_t font_ready;
     uint32_t plate_n;
+    uint32_t objective_n;
     /* The guest has something of its own over the world -- a message, a menu,
      * a scene. The window's own panel stands aside while this is set: a
      * translucent chat overlay across a dialog box is two programs talking at
      * once, and the guest's is the one being answered. */
     uint32_t guest_busy;
+    /* This save owns a Pokedex. A fresh character does not, and retail
+     * disables the button rather than opening a screen that cannot exist;
+     * the window needs the fact to draw the same refusal. (The party's is
+     * party_n.) */
+    uint32_t has_dex;
     struct platrevamp_hud_chat   chat[PLATREVAMP_HUD_CHAT_N];
     struct platrevamp_hud_party  party[PLATREVAMP_HUD_PARTY_N];
     struct platrevamp_hud_person friends[PLATREVAMP_HUD_FRIEND_N];
@@ -186,8 +251,12 @@ struct platrevamp_hud_snap {
     struct platrevamp_hud_map    map;
     struct platrevamp_hud_net    net;
     struct platrevamp_hud_plate  plate[PLATREVAMP_HUD_PLATE_N];
+    struct platrevamp_hud_objective objective[PLATREVAMP_HUD_OBJECTIVE_N];
     uint32_t composing;
     char     compose[PLATREVAMP_HUD_TEXT];
+    /* The whisper's target while the open compose is one (retail's whisper
+     * prefills the chat line with its recipient); empty for plain chat. */
+    char     compose_to[PLATREVAMP_HUD_NAME];
 };
 
 struct platrevamp_hud_font {
@@ -207,6 +276,10 @@ struct platrevamp_hud_shm {
     volatile uint32_t cmd_head;
     uint32_t cmd_pad;
     uint32_t cmd[PLATREVAMP_HUD_CMD_SLOTS];
+    /* CMD_PLAYER's names, indexed by the slot byte of the command's own
+     * argument. Written by the window before the command word, so the
+     * ACQUIRE on cmd_head orders both. */
+    char     cmd_name[PLATREVAMP_HUD_CMD_SLOTS][PLATREVAMP_HUD_NAME];
 };
 
 static inline uint32_t platrevamp_hud_cmd(uint32_t kind, int32_t arg)
@@ -239,6 +312,39 @@ static inline void platrevamp_hud_push(struct platrevamp_hud_shm *h, uint32_t ki
     head = h->cmd_head;
     h->cmd[head % PLATREVAMP_HUD_CMD_SLOTS] = platrevamp_hud_cmd(kind, arg);
     __atomic_store_n(&h->cmd_head, head + 1u, __ATOMIC_RELEASE);
+}
+
+/* Push CMD_PLAYER: the verb and the name, which rides the slot the command
+ * itself lands in. */
+static inline void platrevamp_hud_push_player(struct platrevamp_hud_shm *h,
+                                           int32_t verb, const char *name)
+{
+    uint32_t head, slot;
+    unsigned i;
+
+    if (h == 0 || name == 0 || h->magic != PLATREVAMP_HUD_MAGIC ||
+        h->version != PLATREVAMP_HUD_VERSION)
+        return;
+    head = h->cmd_head;
+    slot = head % PLATREVAMP_HUD_CMD_SLOTS;
+    for (i = 0; i < PLATREVAMP_HUD_NAME - 1u && name[i] != '\0'; i++)
+        h->cmd_name[slot][i] = name[i];
+    h->cmd_name[slot][i] = '\0';
+    platrevamp_hud_push(h, PLATREVAMP_HUD_CMD_PLAYER,
+                     (int32_t)((uint32_t)verb << 8 | slot));
+}
+
+/* A consumed CMD_PLAYER's halves. The name pointer is into the page: copy
+ * it before the ring wraps. */
+static inline int32_t platrevamp_hud_player_verb(int32_t arg)
+{
+    return arg >> 8;
+}
+
+static inline const char *platrevamp_hud_player_name(
+    const struct platrevamp_hud_shm *h, int32_t arg)
+{
+    return h->cmd_name[((uint32_t)arg & 0xFFu) % PLATREVAMP_HUD_CMD_SLOTS];
 }
 
 static inline unsigned platrevamp_hud_read_cmds(const struct platrevamp_hud_shm *h,

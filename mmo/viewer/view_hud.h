@@ -49,6 +49,8 @@ void view_hud_close(struct view_hud *h);
 int view_hud_poll(struct view_hud *h);
 
 void view_hud_push(struct view_hud *h, uint32_t kind, int32_t arg);
+/* CMD_PLAYER with its name: retail's player menu acting through the guest. */
+void view_hud_push_player(struct view_hud *h, int32_t verb, const char *name);
 void view_hud_dump(const struct view_hud *h, FILE *out);
 
 /* A nameplate's box, in the pixels it will be drawn with: the ROM font's width

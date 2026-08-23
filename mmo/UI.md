@@ -1,12 +1,20 @@
 # The UI layer: building window UI that owes nothing to the DS
 
 The DS gave every screen of UI a second LCD to live on. A windowed client
-has one surface, and modern UI — a chat box, a hotbar, a friends flyout, a
-minimap — belongs to the window, not to a 256x192 screen the engine
+has one surface, and modern UI — a chat box, a HUD bar, a party strip, a
+friends window — belongs to the window, not to a 256x192 screen the engine
 composes. This page is the toolkit for that: where the layer sits, what an
 element is, which primitives it draws with, how it gets data and sends
 commands, and the checklist for adding one. The chat box
 (`viewer/view_ui_chat.c`) is the worked example; read it beside this page.
+
+**What is on the layer now is the retail client's in-game UI**, rebuilt:
+the HUD bar and its popups (`view_ui_bar.c`), the party strip
+(`view_ui_party.c`), the four frames a HUD entry raises
+(`view_ui_wins.c`), and the chat box. Their geometry, their labels and
+every retail number behind them are one SDL-free file,
+`viewer/view_ui_game.c`, which `tests/view_ui_test.c` holds. See "The
+retail in-game UI" below.
 
 **The rule going forward: new UI goes on this layer.** Not on the Poketch —
 the poketch mods are gone, the device runs vanilla, and the window hides
@@ -20,8 +28,11 @@ still ride the page).
 
 The window (`viewer/viewer.c`) presents each frame in this order: the world
 screen, the nameplates, the guest's second screen (drawn as nothing while
-it would be the Poketch), the status caption, **then the UI layer** — so an
-element is never painted under anything. Events run the other way: the
+it would be the Poketch), **then the UI layer** — so an element is never
+painted under anything. (The session-state caption that used to sit between
+them is gone: the launcher reads the page while a session comes up, and a
+session that dies takes its process with it, which the message screen
+reports.) Events run the other way: the
 typed-line page first (`view_input.c`, so a chat line is never a chord),
 **then the UI layer**, then the window's own keys, and last the pad/pen
 publish. An event an element claims is consumed — that claim is what makes
@@ -70,7 +81,10 @@ struct view_ui_element {
 
 Elements register once at startup (`view_ui_layer_add` in `viewer.c`'s
 `main`). The layer draws them back to front in registration order and
-offers events front to back, so the last element added is the topmost.
+offers events front to back, so the last element added is the topmost. The
+order is `party`, `chat`, `wins`, `bar`: a frame dragged over the chat box
+is above it, and the bar and its popup are above everything, which is where
+a control strip belongs.
 
 `struct view_ui_frame` is everything an element may know about the window:
 `win_w`/`win_h`, `canvas` (place against this), `world` and `touch` (where
@@ -93,12 +107,29 @@ only the part that puts pixels behind it touches SDL:
 | `view_ui_text_px` — type size for a canvas (16px at 1080, 12..20) | `view_ui_alpha` — the layer-wide fade multiplier |
 | `view_ui_wrap` — break a line at spaces, cut a too-wide word | `view_ui_measure_gpu` — `view_ui_wrap`'s measure over the glyph cache |
 | `view_ui_fade` — the alpha ramp (snap first, then step) | the element registry (`view_ui_layer_*`) |
-| the chat box's own layout and hit test | |
+| the chat box's own layout and hit test | `view_ui_panel` / `view_ui_clip_push` / `view_ui_text_in` — the three every element repeats |
+| **`view_ui_game.c`** — retail's bar, popups, frame chrome, the frames' tabs, columns and player menu, party strip and every label on them | |
+| **`view_ui_theme.c`** — retail's theme: the region table (which texels of which sheet), the patch-grid arithmetic, and the PNG reader the sheets come through | `view_ui_theme_up` / `view_ui_th` — the sheets as textures and the cell blit (fall back to the primitives when no theme is up) |
 
 An element follows the same split: its geometry goes in `view_ui.c` (or its
 own SDL-free file) with checks in the suite, its `draw`/`event` in an SDL
 file. A rectangle the pointer must land in is arithmetic the suite holds,
 not a picture somebody eyeballs.
+
+## The art: retail's own, loaded at runtime
+
+The theme PNGs are retail's and never enter this tree. The window loads
+them from an extracted retail client the player points it at — `--theme
+DIR`, `PLATREVAMP_THEME`, a `theme/` folder beside the program, or `theme` in
+launcher.cfg, where DIR is `data/themes/default`. `view_ui_theme.c` holds
+the ported *numbers*: which sheet each surface is cut from, every cell's
+xywh, the nine-patch splits and the tints (`origin: retail`, gfx.xml /
+gfx_ui.xml), plus the PNG reader (this client's own deflate.h under a
+filter pass) — all SDL-free and held by the suite. It also lends the glyph
+cache retail's face (res/fonts/NotoSansCJK-Medium.ttc). An element calls
+`view_ui_th(...)` first and paints its primitive look only when that
+returns 0, so a run with no theme is the same UI in flat colours — which is
+also what every headless pin sees.
 
 ## The palette and the manners
 
@@ -128,13 +159,28 @@ Manners, so ten elements still read as one program:
 Host UI draws state the *game* owns. The bus is the `.hud` shared page
 (`include/hud_channel.h`): the guest publishes a seqlocked snapshot every
 frame — chat lines, party, friends, guild, map, net, plates, the compose
-echo — and the window answers on a 64-slot command ring (`view_hud_push`;
-`PLATREVAMP_HUD_CMD_COMPOSE` and `_SCROLL` are the live kinds, `_APP` and
-`_PANEL` died with the panel and stay defined only so the page's version
-holds), which `platrevamp_boot.c`'s `apply_hud_cmds` consumes in the guest.
+echo and its whisper target, the instance window's objective rows — and the
+window answers on a 64-slot command ring (`view_hud_push`;
+`PLATREVAMP_HUD_CMD_COMPOSE`, `_SCROLL`, `_SCREEN` and `_PLAYER` are the live
+kinds, `_APP` and `_PANEL` died with the panel and stay defined only so the
+page's version holds), which `platrevamp_boot.c`'s `apply_hud_cmds` consumes
+in the guest. `_PLAYER` carries a verb and a name (the name rides the
+`cmd_name` slot the command itself lands in) and runs the guest's own
+player-action layer (`platrevamp_player.c`) — the same switch a tap on a
+player in the world runs, so Whisper, Trade, Challenge, Invite to Link,
+Add/Remove Friend and Block are one implementation with two front doors.
+Copy Name never crosses the page: the clipboard is the host's.
 Typed characters ride their own `.text` page; an element that wants a line
 of text asks with `CMD_COMPOSE 1` and the guest opens its field
 (`chatwin`/`osk`), echoing the line back in the next snapshots.
+
+The party strip needs a maximum HP and a status, and the wire carries
+neither: a party record is level, nature, IVs, EVs and the current HP. Both
+are read back out of the engine's *own* seated party
+(`Pokemon_GetValue(..., MON_DATA_MAX_HP)`) in `platrevamp_hud.c`, which is the
+only side that has them, and published as `party[].max_hp` / `.status`. A
+slot the seat has not reached publishes a zero maximum, which the strip
+draws as a full bar rather than an empty one.
 
 An element that needs data the snapshot does not carry extends
 `platrevamp_hud_snap` — fixed-width fields only (the game is -m32, the window
@@ -151,8 +197,9 @@ and presents guest pixels — never a skewed read. The frame page
    three verbs. Gate everything on the page being live
    (`hud->any`) — a headless run, a screenshot pin and a window with no
    game must all draw nothing.
-2. **Layout SDL-free**: placement/hit arithmetic in `view_ui.c` (or your
-   own SDL-free file added to `TESTOBJ`), placed against `f->canvas` with
+2. **Layout SDL-free**: placement/hit arithmetic in `view_ui.c`,
+   `view_ui_game.c` (retail's in-game UI lives there) or your own SDL-free
+   file added to `TESTOBJ`, placed against `f->canvas` with
    `view_ui_place`.
 3. **Register it**: `view_ui_layer_add` in `viewer.c`'s `main`, after the
    elements it should draw above.
@@ -164,10 +211,97 @@ and presents guest pixels — never a skewed read. The frame page
 6. **Say it**: keys and behaviour in the `usage()` text and in
    [PLAY.md](PLAY.md); a new setting in [SETTINGS.md](SETTINGS.md).
 
-Keys already spoken for: Esc (window / cancel field), F10 (UI canvas), F11
-(fullscreen), F12 (screenshot), Tab (held, fast-forward), Enter
-(chat / Start), Backspace (Select), the letter keys (the pad map), and
-every key while `f->typing` is set. A new chord picks something else.
+Keys already spoken for: Esc (a popup, then the frontmost frame, then the
+window / cancel field), F10 (UI canvas), F11 (fullscreen), F12
+(screenshot), Tab (held, fast-forward), Enter (chat / Start), Backspace
+(Select), Z X S A Q W (the pad map), B C D G H I N P V (the HUD bar and
+its popups, on 31914's own defaults), O (fold the party strip), and every
+key while `f->typing` is set. A new chord picks something else.
+
+## The retail in-game UI
+
+The layer's job as of this build is to be PokeMMO 31914's in-game UI, and
+`viewer/view_ui_game.c` is where every number in it comes from. That file
+carries the `origin: retail` marker and the derivation; the short version:
+
+| surface | retail | ours |
+|---|---|---|
+| the HUD bar | `f/x71`: bottom right, 630x42, ten `f/HU` buttons of textWidth + 35 floored at 66 by 32, gap 5, border 7 | `view_ui_bar.c` over `view_ui_bar_place` |
+| its ten labels and their order | strings 1100, 1101, 1126, 1161, 1 (a dex the en table has no string for), 1471, 8034, 2353, 1116, 1102 | `bar_items[]`, in that order |
+| its keys | `config/main.properties` `client.controls.gdx.*`, libGDX key codes: B bag, C trainer, N codex, D gamemenu, V friendlist, G team, I incubator, P tradelink, H faq | the `key` field of each item |
+| the three popups | `f/NA0.VD` (Community, five entries with `f/ON0.Ml0`'s submenu as its fifth row), `.M0` (PvP; its fifth entry is behind a feature flag and absent from a default session), `f/x71.r81` (Menu) | `menus[]` |
+| the frame chrome | `init.xml` `resizableframe`: 30px title bar, title inset 11, close button 24 in from the right at y 6 | `view_ui_frame_place` |
+| four frame sizes | `f/NA0.Kq` 470x320, `.oI1` 485x300, `f/Gx0` 550x370 | `wins[]` |
+| the social window's insides | `f/OA0` ("social-window", string 1649): tabs Friends List / Block List (1650, 1660), Add Friend and Block rows (1653, 1665), Player Name / Last Online / Block Date columns (1651, 1659, 1662) | `view_ui_win_body_place`, `view_ui_win_columns` |
+| the player menu on a row | `ON0.YC1` (strings 2250–2261), the entries the guest's action layer serves, in its order; a row click raises it at the pointer the way `f/tJ` does | `view_ui_player_place`, `player_items[]` |
+| the removal confirm | string 1654, over `ui-popup-warning` | `view_ui_player_confirm_text`, `view_ui_confirm_place` |
+| the party strip | `f/NA0` places `f/Qc` at width - w, height / 2 - h / 2; `party.xml` slots are 34x34 with green / orange / red / fainted purple | `view_ui_partybar_place`, `view_ui_hp_colour` |
+| the chat colours | `chat.xml` maps each class to a font, `fonts.xml` tints it | `view_ui_chat_colour` |
+
+Four things are deliberately **not** retail's:
+
+* **The art ships separately.** The theme PNGs stay retail's: the window
+  loads them at runtime from an extracted client (see "The art" above) and
+  draws flat primitives without one. The icon reel is still unused — a
+  button is its label either way, which is what retail's small HUD does by
+  dropping the label and keeping the icon, inverted.
+* **The pixels scale.** Retail's UI is fixed-pixel — 630x42 is 630x42 on a
+  4K monitor. Every retail number here is written at retail's own 12px font
+  size and carried across with `view_ui_scale()`, so the proportions hold
+  at 856x480 and at 4K. Where ten full labels will not fit beside the chat
+  box the bar prints short forms (`view_ui_bar_label`), which is what
+  retail's small HUD does by dropping the label and keeping the icon.
+* **The party strip is as long as the party.** Retail always builds six
+  slots and draws the empty ones as empty boxes, because its slots are
+  where a monster is dragged to reorder the party. This strip is a display
+  — a click on it opens the engine's party screen, which is the half that
+  can act on a monster — so five blank rectangles down the edge of the
+  window would be five rectangles that do nothing.
+* **A surface with no server on this side says so, in retail's own
+  sentence.** Gift Shop is 31914 string 3017 verbatim, Egg Incubators is
+  101802, and the rest take 3017's sentence with their own name as its
+  subject. That is retail behaviour, not a placeholder: 31914 prints
+  exactly those lines when a feature is off.
+
+### What is still retail's and is not here yet
+
+The bar, the popups, the party strip and the four frames — tabs, columns,
+acting rows, the player menu and its confirm — are the walking-around UI.
+Three parts of 31914's in-game furniture are not:
+
+* **The chat frame's own chrome.** Retail's `chatframe` has a top row of
+  channel tabs, a lock and a hide button, and a bottom row whose first
+  control picks the channel a line is *sent* to (`chat.xml`, `top` and
+  `bottom`). The box here is the log and the compose row. Tabs without
+  channel filtering, and a channel button with no mode on
+  `PLATREVAMP_HUD_CMD_COMPOSE`, would be chrome that does nothing; the mode
+  belongs on the page first.
+* **The item hotbar.** `client.controls.gdx.hotbar1..9` binds nine item
+  slots, and `client.hotbar.item_id1..9` remembers what is in them. It
+  needs a binding store and a use-item command from the window.
+* **The frames with no server on this side**: the GTL, matchmaking, the
+  tournament screens, the gift shop, customization and the mail composer.
+  Those are the entries the bar refuses out loud.
+
+### Which buttons are the engine's screens
+
+Five of retail's entries name a screen the pokeplatinum port already draws
+better than a host copy would: Bag, Trainer, Pokedex, Party and Settings.
+Those push `PLATREVAMP_HUD_CMD_SCREEN` with an `PLATREVAMP_HUD_SCREEN_*`, and
+`mods/platrevamp/src/platrevamp_apps.c` opens the engine's own on the next
+settled field. That file is **not** the start menu: it opens the app and
+lets the field resume, and it does not consume the app's result the way
+`StartMenu_Exit*` does — choosing Summary inside the party menu closes it
+rather than opening the summary. A screen this save cannot open yet is
+refused on both sides: the guest declines (a fresh character has no dex,
+and an empty party menu is a segfault, not an empty screen), and the
+window draws the button with retail's disabled art off the page's
+`has_dex` / `party_n` and answers a press with the sentence. The engine's
+own start menu still exists (`PLATREVAMP_HUD_SCREEN_START`), but in a
+windowed session X on the settled field opens nothing — every screen it
+offered is on this bar, and two UIs over one keypress is the panel mistake
+again. Inside an engine screen X keeps whatever that screen makes of it,
+and a headless run keeps the console's own menu, which is its only UI.
 
 ## What this replaced, for the record
 

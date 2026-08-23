@@ -15,13 +15,17 @@
 #include <SDL.h>
 
 #include "view_ui.h"
+#include "view_ui_theme.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* The window's one glyph cache: DejaVu through FreeType at one pixel size,
- * ASCII 32..127, each glyph an SDL texture tinted at draw time. */
+/* The window's one glyph cache: one face through FreeType at one pixel size,
+ * ASCII 32..127, each glyph an SDL texture tinted at draw time. The face is
+ * the theme's own (retail renders with it) when a theme loaded, DejaVu
+ * otherwise. The theme's sheets ride here too — this struct is the one draw
+ * context every element already receives. */
 struct view_ui_gpu {
     void        *ft_lib;
     void        *ft_face;
@@ -30,7 +34,25 @@ struct view_ui_gpu {
     int          px;
     int          ascent;
     int          ready;
+    SDL_Texture *sheet[VIEW_UI_SHEET_N];
+    int          themed;
+    char         theme_font[1024];
 };
+
+/* Load the theme under `dir` into textures (and note its face for the glyph
+ * cache). Nonzero when the window is themed; a miss says why on stderr and
+ * leaves every element on its primitive look. */
+int view_ui_theme_up(struct view_ui_gpu *g, SDL_Renderer *ren,
+                     const char *dir);
+
+/* Blit surface `id` (VIEW_UI_TH_*) over `r` with the theme's own tint and
+ * the layer alpha. Returns 0 — draw the primitive look instead — when no
+ * theme is up. `view_ui_th_mod` multiplies one more colour in (the fainted
+ * slot's purple wash). */
+int view_ui_th(SDL_Renderer *ren, struct view_ui_gpu *g, int id,
+               const struct platrevamp_rect *r);
+int view_ui_th_mod(SDL_Renderer *ren, struct view_ui_gpu *g, int id,
+                   const struct platrevamp_rect *r, uint32_t rgb, unsigned a);
 
 void view_ui_gpu_init(struct view_ui_gpu *g);
 void view_ui_gpu_free(struct view_ui_gpu *g);
@@ -54,6 +76,19 @@ void view_ui_border(SDL_Renderer *ren, int x, int y, int w, int h,
 int view_ui_text_width(const struct view_ui_gpu *g, const char *s);
 void view_ui_text(SDL_Renderer *ren, struct view_ui_gpu *g,
                   int x, int y, const char *s, SDL_Color col);
+
+/* The three every element repeats: a ground with a border in one call, a
+ * clip that can be put back, and one line of text laid inside a rect. They
+ * moved here when the fourth element wrote them for the fourth time. */
+void view_ui_panel(SDL_Renderer *ren, const struct platrevamp_rect *r,
+                   uint32_t ground, uint32_t line);
+void view_ui_clip_push(SDL_Renderer *ren, const struct platrevamp_rect *r,
+                       SDL_Rect *saved);
+void view_ui_clip_pop(SDL_Renderer *ren, const SDL_Rect *saved);
+/* Vertically centred in `r`, inset by `pad`; `align` 0 is left, 1 right. */
+void view_ui_text_in(SDL_Renderer *ren, struct view_ui_gpu *g,
+                     const struct platrevamp_rect *r, int pad, int align,
+                     const char *s, uint32_t rgb);
 
 /* view_ui_wrap's measure over this cache: pass the gpu as ctx. */
 int view_ui_measure_gpu(void *ctx, const char *s, int len);

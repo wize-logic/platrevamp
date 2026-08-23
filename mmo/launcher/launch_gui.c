@@ -67,14 +67,31 @@ static const char *const viewport_names[] = {
 };
 #define VIEWPORT_NAMED 5
 
+struct place {
+    char label[32];
+    char dir[MMO_LAUNCH_PATH];
+};
+
 struct browse {
     int  on;
+    int  back;                  /* the view to return to when it closes */
     char dir[MMO_LAUNCH_PATH];
     char names[BROWSE_MAX][BROWSE_NAME];
-    int  kind[BROWSE_MAX]; /* 0 use, 1 up, 2 dir, 3 file */
+    char *ptr[BROWSE_MAX];
+    int  kind[BROWSE_MAX];      /* 0 up, 1 dir, 2 file */
     int  n;
     int  scroll;
     int  active;
+    int  focus;
+    /* A second click on the row already under the cursor opens it, which is
+     * what every other file window on the machine does. */
+    double click_at;
+    int    click_row;
+    struct place places[4];
+    int    nplaces;
+    /* Whether this folder is one the game could start from, in words. */
+    char note[192];
+    int  note_ok;
 };
 
 static struct browse br;
@@ -114,25 +131,57 @@ static int join_path(char *out, size_t cap, const char *dir, const char *name)
     return snprintf(out, cap, "%s%s%s", dir, mmo_plat_sep(), name);
 }
 
+static int is_nds(const char *name)
+{
+    size_t L = strlen(name);
+
+    return L >= 4 && strcasecmp(name + L - 4, ".nds") == 0;
+}
+
+/* Folders first and then names, both without regard to case: a list in
+ * readdir order is a list nobody can find anything in. */
+static int name_before(const char *a, int ka, const char *b, int kb)
+{
+    if (ka != kb)
+        return ka < kb;
+    return strcasecmp(a, b) < 0;
+}
+
+/* What this folder means to the game, said in the words the check itself
+ * uses so the browse window and a refused launch never disagree. */
+static void browse_note(void)
+{
+    char romfile[MMO_LAUNCH_PATH];
+
+    if (mmo_launch_rom_file(br.dir, romfile, sizeof romfile) == 0) {
+        const char *base = mmo_plat_last_sep(romfile);
+
+        snprintf(br.note, sizeof br.note, "%s is here -- Use this folder",
+                 base != NULL ? base + 1 : romfile);
+        br.note_ok = 1;
+        return;
+    }
+    snprintf(br.note, sizeof br.note,
+             "no %s here -- open a folder, or pick a .nds below",
+             MMO_LAUNCH_ROM_NAME);
+    br.note_ok = 0;
+}
+
 static void browse_load(void)
 {
     DIR *d;
     struct dirent *de;
     struct stat st;
     char path[MMO_LAUNCH_PATH];
-    int n = 0;
+    int n = 0, i;
 
-    snprintf(br.names[n], BROWSE_NAME, "Use this folder");
-    br.kind[n++] = 0;
     if (!at_root(br.dir)) {
-        snprintf(br.names[n], BROWSE_NAME, "..");
-        br.kind[n++] = 1;
+        snprintf(br.names[n], BROWSE_NAME, "[ .. ]");
+        br.kind[n++] = 0;
     }
     d = opendir(br.dir);
     if (d != NULL) {
         while ((de = readdir(d)) != NULL && n < BROWSE_MAX) {
-            size_t L;
-
             if (de->d_name[0] == '.')
                 continue;
             if (join_path(path, sizeof path, br.dir, de->d_name) >= (int)sizeof path)
@@ -141,25 +190,107 @@ static void browse_load(void)
                 continue;
             if (S_ISDIR(st.st_mode)) {
                 snprintf(br.names[n], BROWSE_NAME, "%s/", de->d_name);
-                br.kind[n++] = 2;
+                br.kind[n++] = 1;
                 continue;
             }
-            if (!S_ISREG(st.st_mode))
-                continue;
-            L = strlen(de->d_name);
-            if (L < 4 || strcasecmp(de->d_name + L - 4, ".nds") != 0)
+            if (!S_ISREG(st.st_mode) || !is_nds(de->d_name))
                 continue;
             snprintf(br.names[n], BROWSE_NAME, "%s", de->d_name);
-            br.kind[n++] = 3;
+            br.kind[n++] = 2;
         }
         closedir(d);
     }
+    /* An insertion sort over at most BROWSE_MAX names, which is a folder
+     * listing and not a data structure worth more than this. */
+    for (i = 1; i < n; i++) {
+        char name[BROWSE_NAME];
+        int kind = br.kind[i];
+        int j = i - 1;
+
+        snprintf(name, sizeof name, "%s", br.names[i]);
+        while (j >= 0 && br.kind[j] != 0 &&
+               name_before(name, kind, br.names[j], br.kind[j])) {
+            snprintf(br.names[j + 1], BROWSE_NAME, "%s", br.names[j]);
+            br.kind[j + 1] = br.kind[j];
+            j--;
+        }
+        snprintf(br.names[j + 1], BROWSE_NAME, "%s", name);
+        br.kind[j + 1] = kind;
+    }
+    for (i = 0; i < n; i++)
+        br.ptr[i] = br.names[i];
     br.n = n;
-    br.active = 0;
+    br.active = -1;
+    br.focus = -1;
     br.scroll = 0;
+    br.click_row = -1;
+    /* If the image this build wants is in here, start on it: folders sort
+     * first, so the one file a player came for would otherwise be off the
+     * bottom of a long listing. */
+    for (i = 0; i < n; i++)
+        if (br.kind[i] == 2 && strcasecmp(br.names[i], MMO_LAUNCH_ROM_NAME) == 0)
+            br.active = i;
+    browse_note();
 }
 
-static void browse_open(const mmo_launch_settings *s)
+static void browse_go(const char *dir)
+{
+    snprintf(br.dir, sizeof br.dir, "%s", dir);
+    browse_load();
+}
+
+/* The two or three folders a player's cartridge is actually in, as buttons:
+ * their home, the roms folder this install drops images into, and the engine
+ * tree's own build output. Typing any of them is what this replaces. */
+static void browse_places(const mmo_launch_settings *s)
+{
+    struct stat st;
+    char buf[MMO_LAUNCH_PATH];
+    char manifest[MMO_LAUNCH_PATH];
+    char driver[MMO_LAUNCH_PATH];
+    const char *eng = getenv("ENGINE_DIR");
+    int n = 0;
+
+    if (mmo_plat_home(buf, sizeof buf) == 0 && stat(buf, &st) == 0) {
+        snprintf(br.places[n].label, sizeof br.places[n].label, "Home");
+        snprintf(br.places[n].dir, sizeof br.places[n].dir, "%s", buf);
+        n++;
+    }
+    {
+        char exe[MMO_LAUNCH_PATH];
+
+        if (mmo_plat_exe_path(exe, sizeof exe) != 0)
+            snprintf(exe, sizeof exe, "platrevamp-launch");
+        mmo_launch_import_paths(exe, buf, sizeof buf, manifest, sizeof manifest,
+                                driver, sizeof driver);
+    }
+    if (buf[0] != '\0' && stat(buf, &st) == 0 && S_ISDIR(st.st_mode)) {
+        snprintf(br.places[n].label, sizeof br.places[n].label, "Roms folder");
+        snprintf(br.places[n].dir, sizeof br.places[n].dir, "%s", buf);
+        n++;
+    }
+    if (eng != NULL && eng[0] != '\0') {
+        snprintf(buf, sizeof buf, "%s/build/rom", eng);
+        if (stat(buf, &st) == 0 && S_ISDIR(st.st_mode)) {
+            snprintf(br.places[n].label, sizeof br.places[n].label, "Engine build");
+            snprintf(br.places[n].dir, sizeof br.places[n].dir, "%s", buf);
+            n++;
+        }
+    }
+    if (s->rom[0] != '\0' && n < 4) {
+        snprintf(buf, sizeof buf, "%s", s->rom);
+        if (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode))
+            parent_dir(buf, sizeof buf);
+        if (buf[0] != '\0' && stat(buf, &st) == 0) {
+            snprintf(br.places[n].label, sizeof br.places[n].label, "Current");
+            snprintf(br.places[n].dir, sizeof br.places[n].dir, "%s", buf);
+            n++;
+        }
+    }
+    br.nplaces = n;
+}
+
+static void browse_open(const mmo_launch_settings *s, int back)
 {
     struct stat st;
     char home[MMO_LAUNCH_PATH];
@@ -184,9 +315,12 @@ static void browse_open(const mmo_launch_settings *s)
     if (br.dir[0] == '\0')
         snprintf(br.dir, sizeof br.dir, "%s", mmo_plat_sep());
     br.on = 1;
+    br.back = back;
+    browse_places(s);
     browse_load();
 }
 
+/* Enter a folder, or take a file as the ROM. */
 static void browse_pick(mmo_launch_settings *s, int idx)
 {
     char path[MMO_LAUNCH_PATH];
@@ -194,30 +328,86 @@ static void browse_pick(mmo_launch_settings *s, int idx)
     if (idx < 0 || idx >= br.n)
         return;
     if (br.kind[idx] == 0) {
-        snprintf(s->rom, sizeof s->rom, "%s", br.dir);
-        br.on = 0;
-        return;
-    }
-    if (br.kind[idx] == 1) {
         parent_dir(br.dir, sizeof br.dir);
         browse_load();
         return;
     }
-    if (br.kind[idx] == 2) {
+    if (br.kind[idx] == 1) {
         char name[BROWSE_NAME];
 
         snprintf(name, sizeof name, "%s", br.names[idx]);
         name[strlen(name) - 1] = '\0'; /* drop trailing / */
-        if (join_path(path, sizeof path, br.dir, name) < (int)sizeof path) {
-            snprintf(br.dir, sizeof br.dir, "%s", path);
-            browse_load();
-        }
+        if (join_path(path, sizeof path, br.dir, name) < (int)sizeof path)
+            browse_go(path);
         return;
     }
     if (join_path(path, sizeof path, br.dir, br.names[idx]) < (int)sizeof path) {
         snprintf(s->rom, sizeof s->rom, "%s", path);
         br.on = 0;
     }
+}
+
+/*
+ * One line about the ROM: what it is when it works, and what is wrong when it
+ * does not. The words are mmo_launch_check's own, so this line, the browse
+ * window and a refused launch never say three different things.
+ */
+static int rom_status(const mmo_launch_settings *s, char *out, size_t cap)
+{
+    char romfile[MMO_LAUNCH_PATH];
+    const char *base;
+    struct stat st;
+
+    if (s->rom[0] == '\0') {
+        snprintf(out, cap, "No ROM chosen yet");
+        return 0;
+    }
+    if (mmo_launch_rom_file(s->rom, romfile, sizeof romfile) != 0) {
+        if (stat(s->rom, &st) == 0 && S_ISDIR(st.st_mode))
+            snprintf(out, cap, "No %s in that folder", MMO_LAUNCH_ROM_NAME);
+        else
+            snprintf(out, cap, "That ROM cannot be read");
+        return 0;
+    }
+    base = mmo_plat_last_sep(romfile);
+    snprintf(out, cap, "ROM ready: %s", base != NULL ? base + 1 : romfile);
+    return 1;
+}
+
+/*
+ * The host's own file window first, this one only when the machine has
+ * none. On Windows that is always the system dialog; on a Linux desktop it
+ * is zenity or kdialog; on a bare box (this repo's own test host is one)
+ * there is nothing, and the list below is the whole answer rather than a
+ * Browse button that does nothing.
+ *
+ * Returns the view to show next.
+ */
+static int rom_browse(mmo_launch_settings *s, int back)
+{
+    char start[MMO_LAUNCH_PATH];
+    char chosen[MMO_LAUNCH_PATH];
+    struct stat st;
+    int rc;
+
+    start[0] = '\0';
+    if (s->rom[0] != '\0') {
+        snprintf(start, sizeof start, "%s", s->rom);
+        if (stat(start, &st) != 0 || !S_ISDIR(st.st_mode))
+            parent_dir(start, sizeof start);
+    }
+    rc = mmo_plat_pick_file("Choose a Nintendo DS ROM",
+                            start[0] != '\0' ? start : NULL,
+                            "Nintendo DS ROM", "*.nds",
+                            chosen, sizeof chosen);
+    if (rc == 0) {
+        snprintf(s->rom, sizeof s->rom, "%s", chosen);
+        return back;
+    }
+    if (rc == 1)
+        return back;
+    browse_open(s, back);
+    return VIEW_BROWSE;
 }
 
 static int find_res(char *out, size_t cap, const char *name)
@@ -305,6 +495,17 @@ static void style_login(void)
     GuiSetStyle(CHECKBOX, BASE_COLOR_PRESSED, 0x6a889bff);
     GuiSetStyle(CHECKBOX, BORDER_COLOR_NORMAL, 0x6a889bff);
     GuiSetStyle(CHECKBOX, BORDER_COLOR_FOCUSED, 0x81ddf1ff);
+    /* raygui's own disabled colours are a pale grey meant for a light theme,
+     * and a greyed-out button here came out brighter than a live one. */
+    GuiSetStyle(DEFAULT, BASE_COLOR_DISABLED, 0x232a31ff);
+    GuiSetStyle(DEFAULT, BORDER_COLOR_DISABLED, 0x3a444eff);
+    GuiSetStyle(DEFAULT, TEXT_COLOR_DISABLED, 0x77818bff);
+    /* A file list reads down its left edge; raygui centres rows by default,
+     * which turns a folder listing into a poem. */
+    GuiSetStyle(LISTVIEW, TEXT_ALIGNMENT, TEXT_ALIGN_LEFT);
+    GuiSetStyle(LISTVIEW, TEXT_PADDING, 10);
+    GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, 26);
+    GuiSetStyle(LISTVIEW, LIST_ITEMS_SPACING, 2);
     if (have_font)
         GuiSetFont(font_ui);
 }
@@ -404,6 +605,29 @@ static void label_left(Rectangle r, const char *s)
     GuiLabel(r, s);
 }
 
+/*
+ * A text box that says what it is for while it is empty. The words are the
+ * keyboard menu's own (launch_menu.c's value()), so a row means the same
+ * thing in both front doors. raygui has no placeholder of its own, so the
+ * grey is drawn over the empty box afterwards.
+ */
+static int hint_box(Rectangle r, char *text, int cap, bool *edit,
+                    const char *hint)
+{
+    int toggled = GuiTextBox(r, text, cap, *edit);
+
+    if (toggled)
+        *edit = !*edit;
+    if (text[0] == '\0' && !*edit) {
+        Font f = have_font ? font_ui : GetFontDefault();
+
+        DrawTextEx(f, hint,
+                   (Vector2){ r.x + 8.0f, r.y + (r.height - 14.0f) * 0.5f },
+                   14.0f, 1.0f, (Color){ 138, 146, 154, 255 });
+    }
+    return toggled;
+}
+
 /* The retail login face: logo, login-window, right-rail Settings / Exit. */
 static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
                                bool *edit, bool *remember, int *playing)
@@ -416,6 +640,9 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     Rectangle panel, user_l, pass_l, user_b, pass_b, login_b, rem_b;
     float col_w, gap, pad, top;
     int submitted = 0;
+    int browse = 0;
+    char rom_why[220];
+    int rom_ok = rom_status(s, rom_why, sizeof rom_why);
 
     /* Wordmark: retail logo widget is 484x143, centered, lifted above mid. */
     if (wordmark.id != 0) {
@@ -472,17 +699,29 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
 
     GuiLabel(user_l, "Username:");
     GuiLabel(pass_l, "Password:");
-    if (GuiTextBox(user_b, s->user, (int)sizeof s->user, edit[ED_USER]))
-        edit[ED_USER] = !edit[ED_USER];
+    hint_box(user_b, s->user, (int)sizeof s->user, &edit[ED_USER],
+             "account name");
     if (edit[ED_USER] && IsKeyPressed(KEY_TAB)) {
+        edit[ED_USER] = false;
+        edit[ED_PASS] = true;
+    }
+    if (edit[ED_USER] && IsKeyPressed(KEY_ENTER)) {
         edit[ED_USER] = false;
         edit[ED_PASS] = true;
     }
     if (password_box(pass_b, s->pass, (int)sizeof s->pass, &edit[ED_PASS]))
         submitted = 1;
     GuiCheckBox(rem_b, "Remember Me", remember);
-    if (GuiButton(login_b, "LOGIN"))
+    /* Nothing can start without a game to start, so the button says so
+     * rather than taking the press and failing a second later. */
+    if (!rom_ok)
+        GuiDisable();
+    if (GuiButton(login_b, rom_ok ? "LOGIN" : "NO ROM"))
         submitted = 1;
+    if (!rom_ok) {
+        GuiEnable();
+        submitted = 0;
+    }
 
     /* Right rail: retail CP1 buttons are 200x26, stacked from the bottom. */
     {
@@ -523,19 +762,35 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
             DrawTextEx(f, line, (Vector2){ panel.x, y }, 14.0f, 1.0f, c);
     }
 
+    /* The footer is the ROM, because a first run cannot start without one and
+     * a path in small grey type at the bottom of the window is not a thing
+     * anybody reads. Green when the game could start; a button when it could
+     * not, so choosing one never means finding Settings first. */
     {
-        char romline[540];
-        const char *rom = s->rom[0] != '\0' ? s->rom : "--";
+        const char *why = rom_why;
+        int ok = rom_ok;
         Font f = have_font ? font_ui : GetFontDefault();
+        float bh = 28.0f;
+        float by = (float)sh - bh - 10.0f;
+        Vector2 ts = MeasureTextEx(f, why, 15.0f, 1.0f);
+        float pill = ts.x + 24.0f + (ok ? 0.0f : 132.0f);
 
-        snprintf(romline, sizeof romline, "NDS: %s", rom);
+        DrawRectangleRounded((Rectangle){ 10.0f, by - 4.0f, pill, bh + 8.0f },
+                             0.35f, 6, (Color){ 20, 24, 28, 200 });
+        DrawTextEx(f, why, (Vector2){ 22.0f, by + (bh - ts.y) * 0.5f },
+                   15.0f, 1.0f,
+                   ok ? (Color){ 150, 222, 150, 255 }
+                      : (Color){ 240, 176, 150, 255 });
+        if (!ok && GuiButton((Rectangle){ ts.x + 30.0f, by, 120.0f, bh },
+                             "Choose ROM..."))
+            browse = 1;
         DrawTextEx(f, "Albert Bierstadt, Rocky Mountain Landscape, 1870. Public domain.",
-                   (Vector2){ 10.0f, (float)sh - 38.0f },
-                   12.0f, 1.0f, (Color){ 220, 220, 220, 200 });
-        DrawTextEx(f, romline, (Vector2){ 10.0f, (float)sh - 22.0f },
-                   12.0f, 1.0f, (Color){ 200, 200, 200, 220 });
+                   (Vector2){ 10.0f, by - 22.0f },
+                   12.0f, 1.0f, (Color){ 220, 220, 220, 190 });
     }
 
+    if (browse)
+        return rom_browse(s, VIEW_LOGIN);
     if (submitted)
         do_play(host, playing);
     return VIEW_LOGIN;
@@ -570,17 +825,28 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, session_opts, &s->session);
     y += 32;
     label_left((Rectangle){ lx, y, 120, 26 }, "Character");
-    if (GuiTextBox((Rectangle){ fx, y, fw, 26 }, s->character, (int)sizeof s->character, edit[ED_CHARACTER]))
-        edit[ED_CHARACTER] = !edit[ED_CHARACTER];
+    hint_box((Rectangle){ fx, y, fw, 26 }, s->character,
+             (int)sizeof s->character, &edit[ED_CHARACTER],
+             "(ask at the character list)");
     y += 32;
     label_left((Rectangle){ lx, y, 120, 26 }, "ROM");
-    if (GuiTextBox((Rectangle){ fx, y, fw - 92, 26 }, s->rom, (int)sizeof s->rom, edit[ED_ROM]))
-        edit[ED_ROM] = !edit[ED_ROM];
-    if (GuiButton((Rectangle){ fx + fw - 88, y, 88, 26 }, "Browse")) {
-        browse_open(s);
-        return VIEW_BROWSE;
+    hint_box((Rectangle){ fx, y, fw - 100, 26 }, s->rom, (int)sizeof s->rom,
+             &edit[ED_ROM], "(a folder with " MMO_LAUNCH_ROM_NAME ")");
+    if (GuiButton((Rectangle){ fx + fw - 96, y, 96, 26 }, "Browse..."))
+        return rom_browse(s, VIEW_SETTINGS);
+    y += 24;
+    /* Whether what is typed above is a game, said under the row rather than
+     * saved up for the moment LOGIN is pressed. */
+    {
+        char why[220];
+        int ok = rom_status(s, why, sizeof why);
+        Font f = have_font ? font_ui : GetFontDefault();
+
+        DrawTextEx(f, why, (Vector2){ fx + 2.0f, y }, 13.0f, 1.0f,
+                   ok ? (Color){ 150, 222, 150, 255 }
+                      : (Color){ 236, 170, 150, 255 });
     }
-    y += 32;
+    y += 22;
     /* A player's own second cartridge. The row says which one this install
      * wants and whether it is here, and the button appears only when there is
      * something to press -- a button that runs and reports nothing is what
@@ -602,12 +868,12 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
         y += 32;
     }
     label_left((Rectangle){ lx, y, 120, 26 }, "Save");
-    if (GuiTextBox((Rectangle){ fx, y, fw, 26 }, s->save, (int)sizeof s->save, edit[ED_SAVE]))
-        edit[ED_SAVE] = !edit[ED_SAVE];
+    hint_box((Rectangle){ fx, y, fw, 26 }, s->save, (int)sizeof s->save,
+             &edit[ED_SAVE], "(the port's own save file)");
     y += 32;
     label_left((Rectangle){ lx, y, 120, 26 }, "Key map");
-    if (GuiTextBox((Rectangle){ fx, y, fw, 26 }, s->bind, (int)sizeof s->bind, edit[ED_BIND]))
-        edit[ED_BIND] = !edit[ED_BIND];
+    hint_box((Rectangle){ fx, y, fw, 26 }, s->bind, (int)sizeof s->bind,
+             &edit[ED_BIND], "(the default keys)");
     y += 36;
     label_left((Rectangle){ lx, y, 120, 26 }, "Start in");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, start_opts, &s->world);
@@ -690,6 +956,17 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     }
     y += 32;
 
+    /* Retail's per-map distance is 100; farther out shows more world. */
+    {
+        int cam = s->camera;
+
+        label_left((Rectangle){ lx, y, 140, 26 }, "Camera dist %");
+        GuiSpinner((Rectangle){ fx, y, half, 26 }, NULL, &cam,
+                   MMO_LAUNCH_CAMERA_MIN, MMO_LAUNCH_CAMERA_MAX, false);
+        s->camera = cam;
+    }
+    y += 32;
+
     label_left((Rectangle){ lx, y, 140, 26 }, "Render scale");
     GuiSpinner((Rectangle){ fx, y, half, 26 }, NULL, &rs, 1,
                MMO_LAUNCH_RS_MAX, false);
@@ -729,38 +1006,160 @@ static int draw_browse(mmo_launch_settings *s)
 {
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = (float)sw - 80.0f, wh = (float)sh - 80.0f;
-    float wx = 40.0f, wy = 40.0f;
+    float ww = (float)sw - 120.0f, wh = (float)sh - 80.0f;
+    float wx = 60.0f, wy = 40.0f;
     Rectangle panel, box;
-    char list[4096];
-    int i, n = 0;
+    Font f = have_font ? font_ui : GetFontDefault();
+    float y;
+    int i, opened = -1;
 
-    if (ww < 320.0f)
+    if (ww < 480.0f)
         ww = (float)sw - 16.0f, wx = 8.0f;
-    if (wh < 240.0f)
+    if (wh < 300.0f)
         wh = (float)sh - 16.0f, wy = 8.0f;
     panel = (Rectangle){ wx, wy, ww, wh };
-    draw_frame(panel, "Choose a ROM");
-    GuiLabel((Rectangle){ wx + 20, wy + 48, ww - 40, 22 }, br.dir);
+    draw_frame(panel, "Choose your ROM");
 
-    list[0] = '\0';
-    for (i = 0; i < br.n; i++) {
-        int add = (int)strlen(br.names[i]) + 1;
+    y = wy + 48.0f;
 
-        if (n + add >= (int)sizeof list)
-            break;
-        if (n > 0)
-            list[n - 1] = ';';
-        memcpy(list + n, br.names[i], (size_t)add);
-        n += add;
+    /* Where it is, in one line that ellipsises from the FRONT: the end of a
+     * path is the part that tells a person where they are. */
+    {
+        const char *shown = br.dir;
+        char cut[MMO_LAUNCH_PATH + 4];
+        float room = ww - 40.0f;
+
+        if (MeasureTextEx(f, shown, 15.0f, 1.0f).x > room) {
+            size_t L = strlen(shown);
+            size_t drop = 0;
+
+            while (drop < L) {
+                snprintf(cut, sizeof cut, "...%s", shown + drop);
+                if (MeasureTextEx(f, cut, 15.0f, 1.0f).x <= room)
+                    break;
+                drop++;
+            }
+            shown = cut;
+        }
+        DrawTextEx(f, shown, (Vector2){ wx + 20.0f, y }, 15.0f, 1.0f,
+                   (Color){ 224, 224, 224, 255 });
     }
-    box = (Rectangle){ wx + 20, wy + 76, ww - 40, wh - 140 };
-    GuiListView(box, list, &br.scroll, &br.active);
-    if (GuiButton((Rectangle){ wx + 20, wy + wh - 48, 140, 32 }, "Open"))
-        browse_pick(s, br.active);
-    if (GuiButton((Rectangle){ wx + 172, wy + wh - 48, 120, 32 }, "Cancel"))
+    y += 24.0f;
+
+    /* The folders a cartridge is actually in, one press each. */
+    {
+        float bx = wx + 20.0f;
+
+        for (i = 0; i < br.nplaces; i++) {
+            float bwid = MeasureTextEx(f, br.places[i].label, 15.0f, 1.0f).x + 24.0f;
+
+            if (bx + bwid > wx + ww - 20.0f)
+                break;
+            if (GuiButton((Rectangle){ bx, y, bwid, 26 }, br.places[i].label))
+                browse_go(br.places[i].dir);
+            bx += bwid + 8.0f;
+        }
+    }
+    y += 34.0f;
+
+    box = (Rectangle){ wx + 20.0f, y, ww - 40.0f, wh - (y - wy) - 100.0f };
+    {
+        int before = br.active;
+
+        GuiListViewEx(box, br.ptr, br.n, &br.scroll, &br.active, &br.focus);
+
+        /* Double-click is what a file window does. raygui reports only which
+         * row is active AND clears it when the row already selected is
+         * pressed again -- which is exactly the press a double-click is made
+         * of -- so the row from before the call is the one that was hit. */
+        if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) &&
+            CheckCollisionPointRec(GetMousePosition(), box)) {
+            int row = br.active >= 0 ? br.active : before;
+            double now = GetTime();
+
+            if (row >= 0) {
+                if (row == br.click_row && now - br.click_at < 0.5)
+                    opened = row;
+                br.click_row = row;
+                br.click_at = now;
+                br.active = row;
+            }
+        }
+    }
+
+    /* And the keys, so the whole window works without the mouse. */
+    if (IsKeyPressed(KEY_DOWN) && br.n > 0)
+        br.active = br.active + 1 >= br.n ? br.n - 1 : br.active + 1;
+    if (IsKeyPressed(KEY_UP) && br.n > 0)
+        br.active = br.active <= 0 ? 0 : br.active - 1;
+    if (IsKeyPressed(KEY_ENTER) && br.active >= 0)
+        opened = br.active;
+    if (IsKeyPressed(KEY_BACKSPACE))
+        parent_dir(br.dir, sizeof br.dir), browse_load();
+    if (IsKeyPressed(KEY_ESCAPE))
         br.on = 0;
-    return br.on ? VIEW_BROWSE : VIEW_SETTINGS;
+    /* Keep the chosen row on screen when the keys moved it. The row pitch is
+     * the list's own, and raygui throws the scroll back to the top if it is
+     * ever past the last full page. */
+    if (br.active >= 0) {
+        int pitch = GuiGetStyle(LISTVIEW, LIST_ITEMS_HEIGHT)
+            + GuiGetStyle(LISTVIEW, LIST_ITEMS_SPACING);
+        int rows = pitch > 0 ? (int)box.height / pitch : 1;
+
+        if (rows < 1)
+            rows = 1;
+        if (rows > br.n)
+            rows = br.n;
+        if (br.active < br.scroll)
+            br.scroll = br.active;
+        else if (br.active >= br.scroll + rows)
+            br.scroll = br.active - rows + 1;
+        if (br.scroll > br.n - rows)
+            br.scroll = br.n - rows;
+        if (br.scroll < 0)
+            br.scroll = 0;
+    }
+
+    /* Whether this folder is one the game could start from. */
+    {
+        const char *keys = "Enter opens   Backspace goes up   Esc closes";
+        Vector2 ks = MeasureTextEx(f, keys, 13.0f, 1.0f);
+
+        DrawTextEx(f, br.note, (Vector2){ wx + 20.0f, wy + wh - 62.0f }, 14.0f,
+                   1.0f,
+                   br.note_ok ? (Color){ 150, 222, 150, 255 }
+                              : (Color){ 214, 200, 150, 255 });
+        DrawTextEx(f, keys,
+                   (Vector2){ wx + ww - 20.0f - ks.x, wy + wh - 61.0f }, 13.0f,
+                   1.0f, (Color){ 170, 178, 186, 255 });
+    }
+
+    {
+        float by = wy + wh - 40.0f;
+        int can_folder = br.note_ok;
+        int can_file = br.active >= 0 && br.active < br.n && br.kind[br.active] == 2;
+
+        if (!can_folder)
+            GuiDisable();
+        if (GuiButton((Rectangle){ wx + 20.0f, by, 150, 28 }, "Use this folder")) {
+            snprintf(s->rom, sizeof s->rom, "%s", br.dir);
+            br.on = 0;
+        }
+        if (!can_folder)
+            GuiEnable();
+        if (!can_file)
+            GuiDisable();
+        if (GuiButton((Rectangle){ wx + 178.0f, by, 130, 28 }, "Use this file"))
+            browse_pick(s, br.active);
+        if (!can_file)
+            GuiEnable();
+        if (GuiButton((Rectangle){ wx + ww - 120.0f, by, 100, 28 }, "Cancel"))
+            br.on = 0;
+    }
+
+    if (opened >= 0)
+        browse_pick(s, opened);
+    return br.on ? VIEW_BROWSE : br.back;
 }
 
 int launch_gui_run(struct launch_gui_host *host)
@@ -819,6 +1218,10 @@ int launch_gui_run(struct launch_gui_host *host)
                 view = VIEW_SETTINGS;
             else if (strcmp(shot_view, "graphics") == 0)
                 view = VIEW_GRAPHICS;
+            else if (strcmp(shot_view, "browse") == 0) {
+                browse_open(s, VIEW_LOGIN);
+                view = VIEW_BROWSE;
+            }
         }
     }
 

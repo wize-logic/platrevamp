@@ -140,19 +140,29 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 28 keys, unknown key refused rather than dropped:
+`launcher.cfg`, 29 keys, unknown key refused rather than dropped:
 `session`, `server`, `gameport`, `user`, `pass`, `character`, `rom`, `save`, `bind`,
-`audio-device`, `feed`, `feed-key`, `scale`, `viewport`, `render-scale`, `hd3d`,
-`pace`, `layout`,
+`audio-device`, `feed`, `feed-key`, `scale`, `viewport`, `camera-distance`,
+`render-scale`, `hd3d`, `pace`, `layout`,
 `filter`, `fit`, `fullscreen`, `audio`, `music`, `sfx`, `world`,
-`button-mode`, `mods`, `mods-dir`. scale is auto (the default: a 16:9 size
+`button-mode`, `mods`, `mods-dir`, `theme`. scale is auto (the default: a 16:9 size
 from the display table) or 1–8. viewport is auto (default, PC_ASPECT=auto),
 native, 16:9, 16:10, 4:3 or a width. auto follows the window's own shape as
 the player drags it — the 3D camera re-tunes each frame, out to 32:9 (684
 columns, the page's cap) and never taller than 4:3, because the DS's 192
 rows are fixed; a window outside that range letterboxes under `fit aspect`
-and fills under `fit stretch`. hd3d is 1–4 (default 1,
-PC_HD3D when not 1). pace is console (default) or unlimited
+and fills under `fit stretch`. camera-distance is 100–200 (default 100)
+and is the lever the fixed rows leave: a percent of retail's per-map field
+camera distance, travelling as `PLATREVAMP_CAMERA_DISTANCE` when not 100 into
+the patched `FieldCamera_Create`, which scales every map's distance and
+slides the far plane by the same span. The angles, fovs and near planes
+stay retail's, a cutscene's own absolute camera still lands where it was
+authored, and past 200 the camera would outrun the map blocks the field
+loads, which is why 200 is the ceiling. hd3d is 1–3 (default 1,
+PC_HD3D when not 1; the port itself rasterizes to 4, but the front door
+stops at 3 — the measured Windows machine cannot hold half its frames at
+4 and draws a smeared 3D layer there, a compose-side fault still open, so
+4 stays a hand-set PC_HD3D for whoever is debugging it). pace is console (default) or unlimited
 (PC_PACE=0, the port's pacer off). layout is fill (default), smart, stacked or
 wide. In every layout the second screen draws as nothing while the game
 would show the Poketch on it; bag, battle
@@ -183,7 +193,12 @@ empty (the default) loads none. `mods-dir` is the folder those packages
 live in (PC_MODS_DIR); when unset the front door adopts a mods/ folder next
 to the ROM if it exists, otherwise the mods/ next to the launcher (this
 tree's mmo/mods). Listing the compile-time plugin in `mods` is a boot
-error on the engine.
+error on the engine. `theme` is the retail client's own art for the
+window's in-game UI — an extracted client's `data/themes/default`, passed
+to the window as `--theme`; empty (the default) leaves the window checking
+`PLATREVAMP_THEME` and a `theme/` folder beside itself, and drawing its
+primitive look when nothing answers (mmo/UI.md, "The art"). The PNGs are
+retail's and never ship with this client.
 
 ## Profiles, which retail does not have either
 

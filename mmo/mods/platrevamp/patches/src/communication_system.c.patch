@@ -1,6 +1,6 @@
---- a/src/communication_system.c
-+++ b/src/communication_system.c
-@@ -1140,16 +1140,36 @@
+--- a/src/communication_system.c	2026-08-23 08:18:28.916503635 -0400
++++ b/src/communication_system.c	2026-08-23 08:19:09.937980848 -0400
+@@ -1148,16 +1148,36 @@
  
  void CommSys_RandomizePlayerMovement(void)
  {
@@ -37,7 +37,7 @@
      sCommunicationSystem->playerMovementState = MOVEMENT_STATE_NORMAL;
  }
  
-@@ -1305,8 +1325,25 @@
+@@ -1313,8 +1333,26 @@
      return FALSE;
  }
  
@@ -52,6 +52,7 @@
 +extern int platrevamp_ug_send(int cmd, const void *data, int size);
 +extern int platrevamp_ug_net_id(void);
 +extern int platrevamp_ug_queued(int cmd);
++extern int platrevamp_ug_player_connected(int netId);
 +extern void platrevamp_underground_set_movement_state(int state);
 +
  BOOL CommSys_SendDataHuge(int cmd, const void *data, int size)
@@ -63,7 +64,7 @@
      if (!CommSys_IsPlayerConnected(CommSys_CurNetId()) && !CommSys_IsAlone()) {
          return FALSE;
      }
-@@ -1324,6 +1361,10 @@
+@@ -1332,6 +1370,10 @@
  
  BOOL CommSys_SendData(int cmd, const void *data, int size)
  {
@@ -74,7 +75,7 @@
      if (!CommSys_IsPlayerConnected(CommSys_CurNetId()) && !CommSys_IsAlone()) {
          return FALSE;
      }
-@@ -1341,6 +1382,10 @@
+@@ -1349,6 +1391,10 @@
  
  BOOL CommSys_SendDataHugeServer(int cmd, const void *data, int size)
  {
@@ -85,7 +86,7 @@
      if (CommSys_CurNetId() != 0) {
          GF_ASSERT(FALSE);
          return FALSE;
-@@ -1367,6 +1412,10 @@
+@@ -1375,6 +1421,10 @@
  
  BOOL CommSys_SendDataServer(int cmd, const void *data, int size)
  {
@@ -96,7 +97,7 @@
      if (CommSys_CurNetId() != 0) {
          sub_020363BC();
  
-@@ -1399,6 +1448,12 @@
+@@ -1407,6 +1457,12 @@
  
  int CommSys_SendRingRemainingSize(void)
  {
@@ -109,20 +110,23 @@
      return CommRing_RemainingSize(&sCommunicationSystem->sendRing);
  }
  
-@@ -1537,6 +1592,12 @@
+@@ -1545,6 +1601,15 @@
  
  BOOL CommSys_IsPlayerConnected(u16 param0)
  {
 +    /* platrevamp: net id 0 is this client, and it is present. Asked by the
-+     * Underground's own per-frame sweep over the eight slots. */
++     * Underground's own per-frame sweep over the eight slots -- and, while a
++     * conversation is up, of the person on the other end of it: both talk menus
++     * ask this every frame, and answering FALSE is retail's own way of telling
++     * them a peer has walked out. mmo/mods/platrevamp/src/platrevamp_underground.c. */
 +    if (platrevamp_ug_comm_up()) {
-+        return param0 == 0;
++        return platrevamp_ug_player_connected(param0);
 +    }
 +
      if (!sCommunicationSystem) {
          return FALSE;
      }
-@@ -1578,8 +1639,15 @@
+@@ -1586,8 +1651,15 @@
  
  int CommSys_ConnectedCount(void)
  {
@@ -138,7 +142,7 @@
      for (i = 0; i < (7 + 1); i++) {
          if (CommSys_IsPlayerConnected(i)) {
              v0++;
-@@ -1591,6 +1659,18 @@
+@@ -1599,6 +1671,18 @@
  
  BOOL CommSys_IsInitialized(void)
  {
@@ -157,7 +161,7 @@
      if (sCommunicationSystem) {
          if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
              return TRUE;
-@@ -1602,11 +1682,27 @@
+@@ -1610,11 +1694,27 @@
  
  void CommSys_SetSendSpeed(u8 param0)
  {
@@ -185,7 +189,7 @@
      return sCommunicationSystem->recvSpeed[param0];
  }
  
-@@ -1649,6 +1745,11 @@
+@@ -1657,6 +1757,11 @@
  
  BOOL CommSys_WriteToQueueServer(int cmd, const void *data, int size)
  {
@@ -197,7 +201,7 @@
      if (CommSys_TransmissionType() == 1) {
          return CommQueue_Write(&sCommunicationSystem->commQueueManSend, cmd, (u8 *)data, size, 1, 0);
      } else {
-@@ -1658,6 +1759,10 @@
+@@ -1666,6 +1771,10 @@
  
  BOOL CommSys_WriteToQueue(int cmd, const void *data, int size)
  {
@@ -208,7 +212,7 @@
      return CommQueue_Write(&sCommunicationSystem->commQueueManSend, cmd, (u8 *)data, size, 0, 0);
  }
  
-@@ -1730,6 +1835,24 @@
+@@ -1738,6 +1847,24 @@
  
  u16 CommSys_CurNetId(void)
  {
@@ -233,7 +237,7 @@
      if (sCommunicationSystem) {
          if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
              int netId = NintendoWFC_GetNetID();
-@@ -1808,6 +1931,14 @@
+@@ -1816,6 +1943,14 @@
  
  BOOL CommSys_IsAlone(void)
  {
@@ -248,7 +252,7 @@
      if (sCommunicationSystem) {
          return sCommunicationSystem->unk_6AE;
      }
-@@ -1839,11 +1970,20 @@
+@@ -1847,11 +1982,20 @@
  
  BOOL CommSys_IsCmdQueuedServer(int cmd)
  {
@@ -269,7 +273,7 @@
      return CommQueueMan_IsCmdInQueue(&sCommunicationSystem->commQueueManSend, cmd);
  }
  
-@@ -1928,6 +2068,13 @@
+@@ -1936,6 +2080,13 @@
  
  BOOL sub_020363A0(void)
  {
@@ -283,7 +287,7 @@
      if (sCommunicationSystem->unk_6A9) {
          return TRUE;
      }
-@@ -1937,6 +2084,13 @@
+@@ -1945,6 +2096,13 @@
  
  void sub_020363BC(void)
  {

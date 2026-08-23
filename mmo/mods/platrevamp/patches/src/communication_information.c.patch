@@ -1,5 +1,5 @@
---- a/src/communication_information.c
-+++ b/src/communication_information.c
+--- a/src/communication_information.c	2026-08-23 08:18:28.984903631 -0400
++++ b/src/communication_information.c	2026-08-23 08:19:09.937980848 -0400
 @@ -113,6 +113,11 @@
  
  void CommInfo_SendPlayerInfo(void)
@@ -129,7 +129,22 @@
      }
  
      switch (sCommInfo->infoState[netId]) {
-@@ -483,6 +544,14 @@
+@@ -390,6 +451,14 @@
+ 
+ BOOL CommInfo_PlayerHasGiftPenalty(int netID)
+ {
++    /* platrevamp: likewise -- and the Underground's gift menu is the one place
++     * that reaches it, on the frame a good is chosen. The flag it wants is the
++     * DS's own anti-abuse mark, carried in a comm block this port never
++     * allocates, so nobody down here is under one. */
++    if (sCommInfo == NULL) {
++        return FALSE;
++    }
++
+     if (sCommInfo->infoState[netID] != INFO_STATE_EMPTY) {
+         return sCommInfo->playerInfo[netID].hasGiftPenalty;
+     }
+@@ -483,6 +552,14 @@
  
  void sub_020331B4(SaveData *saveData, int param1)
  {

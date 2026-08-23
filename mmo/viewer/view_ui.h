@@ -139,10 +139,11 @@ enum {
 int view_ui_chat_hit(const struct view_ui_chat_layout *L, int x, int y);
 
 /* The compose row's text: the typed line with a caret while composing,
- * the standing hint otherwise. `composing`/`compose` are the hud snapshot's
- * own fields. Returns nonzero while composing. */
+ * prefixed with its whisper target when the guest opened one, the standing
+ * hint otherwise. `composing`/`compose`/`to` are the hud snapshot's own
+ * fields (compose_to). Returns nonzero while composing. */
 int view_ui_chat_input_line(int composing, const char *compose,
-                            char *dst, size_t cap);
+                            const char *to, char *dst, size_t cap);
 
 #ifdef __cplusplus
 }

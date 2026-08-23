@@ -2897,6 +2897,44 @@ void mmo_game_write_link_battle_data(mmo_wbuf *w, int battle_id, int kind,
         mmo_put_bytes(w, data, (size_t)len);
 }
 
+int mmo_game_read_underground_talk(const u8 *body, size_t n,
+                                   mmo_underground_talk *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->kind = mmo_get_u8(&r);
+    out->entity_id = mmo_get_s64le(&r);
+    int len = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    /* Same rule as a link blob: half a comm command handed to the engine is a
+     * conversation that never happened, so a body past what the Underground
+     * can build is refused whole rather than cut. */
+    if (len > MMO_UG_TALK_MAX)
+        return -1;
+    mmo_get_bytes(&r, out->data, (size_t)len);
+    if (r.err)
+        return -1;
+    out->len = len;
+    return 0;
+}
+
+void mmo_game_write_underground_talk(mmo_wbuf *w, int kind, s64 entity_id,
+                                     const u8 *data, int len)
+{
+    if (len < 0)
+        len = 0;
+    if (len > MMO_UG_TALK_MAX)
+        len = MMO_UG_TALK_MAX;
+    mmo_put_u8(w, (u8)kind);
+    mmo_put_s64le(w, entity_id);
+    mmo_put_u16le(w, (u16)len);
+    if (len > 0)
+        mmo_put_bytes(w, data, (size_t)len);
+}
+
 int mmo_game_read_join_response(const u8 *body, size_t n, mmo_join_response *out)
 {
     mmo_rbuf r;

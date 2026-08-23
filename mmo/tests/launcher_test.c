@@ -110,6 +110,7 @@ static void check_defaults(void)
     CHECK(s.filter == MMO_FILTER_LINEAR, "linear filtering (sharp-bilinear)");
     CHECK(s.hd3d == 1 && strcmp(s.viewport, "auto") == 0,
           "hd3d 1 and viewport auto");
+    CHECK(s.camera == 100, "the camera at retail's own distance");
     CHECK(s.pace == MMO_PACE_CONSOLE &&
           strcmp(mmo_launch_pace_name(s.pace), "console") == 0 &&
           mmo_launch_pace_name(MMO_PACE_N) == NULL,
@@ -153,6 +154,7 @@ static void check_config(void)
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
     a.hd3d = 3;
+    a.camera = 130;
     a.pace = MMO_PACE_UNLIMITED;
     snprintf(a.viewport, sizeof a.viewport, "16:9");
     a.fullscreen = 1; a.audio = 0; a.world = 1;
@@ -190,6 +192,17 @@ static void check_config(void)
     CHECK(mmo_launch_parse("viewport 16:10\n", &b, err, sizeof err) == 0 &&
           strcmp(b.viewport, "16:10") == 0,
           "viewport 16:10 is one of the named ratios");
+    CHECK(mmo_launch_parse("camera-distance 130\n", &b, err, sizeof err) == 0 &&
+          b.camera == 130,
+          "camera-distance 130 stands the field camera farther out");
+    CHECK(mmo_launch_parse("camera-distance 90\n", &b, err, sizeof err) == -1,
+          "a camera nearer than retail's is refused");
+    CHECK(mmo_launch_parse("camera-distance 250\n", &b, err, sizeof err) == -1,
+          "and so is one past the far-plane budget");
+    CHECK(mmo_launch_parse("hd3d 3\n", &b, err, sizeof err) == 0 && b.hd3d == 3,
+          "hd3d 3 is the front door's top step");
+    CHECK(mmo_launch_parse("hd3d 4\n", &b, err, sizeof err) == -1,
+          "the port's 4x stays a hand-set PC_HD3D, not a setting");
     CHECK(mmo_launch_parse("filter bilinear\n", &b, err, sizeof err) == -1,
           "so is a filter the window does not have");
     CHECK(mmo_launch_parse("pace unlimited\n", &b, err, sizeof err) == 0 &&
@@ -419,6 +432,16 @@ static void check_plan(void)
           "PC_HD3D=2 is passed when the panel asks for it");
     CHECK(env_of(&p, "PC_PACE") == NULL,
           "PC_PACE is omitted at the console rate, which is the port's own");
+    CHECK(env_of(&p, "PLATREVAMP_CAMERA_DISTANCE") == NULL,
+          "the camera env is omitted at 100, which is retail's own distance");
+    s.camera = 130;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "a plan with the camera farther out is built");
+    v = env_of(&p, "PLATREVAMP_CAMERA_DISTANCE");
+    CHECK(v != NULL && strcmp(v, "130") == 0,
+          "PLATREVAMP_CAMERA_DISTANCE carries the percent to the mod");
+    s.camera = 100;
     s.pace = MMO_PACE_UNLIMITED;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
@@ -806,6 +829,23 @@ static void check_menu_keys(void)
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT);
     CHECK(strcmp(s.viewport, "auto") == 0,
           "and cycling steps it onto the named ring at auto");
+
+    m.sel = MMO_LAUNCH_R_CAMERA;
+    CHECK(s.camera == 100 &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_CAMERA, scratch,
+                                       sizeof scratch), "RETAIL") == 0,
+          "the camera row starts on retail's distance");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          s.camera == 110 &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_CAMERA, scratch,
+                                       sizeof scratch), "110%") == 0,
+          "right on CAMERA steps ten percent farther out");
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
+    CHECK(s.camera == 100, "left puts it back");
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
+    CHECK(s.camera == MMO_LAUNCH_CAMERA_MAX,
+          "and left again wraps to the ceiling");
+    s.camera = 100;
 
     m.sel = MMO_LAUNCH_R_HD3D;
     CHECK(s.hd3d == 1 &&

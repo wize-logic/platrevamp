@@ -23,6 +23,7 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "PACING",       MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
     { "VIEWPORT",     MMO_LAUNCH_ROW_CHOICE },
+    { "CAMERA",       MMO_LAUNCH_ROW_CHOICE },
     { "LAYOUT",       MMO_LAUNCH_ROW_CHOICE },
     { "RENDER SCALE", MMO_LAUNCH_ROW_CHOICE },
     { "3D DETAIL",    MMO_LAUNCH_ROW_CHOICE },
@@ -95,6 +96,14 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
         break;
     case MMO_LAUNCH_R_VIEWPORT:
         viewport_cycle(s, dir);
+        break;
+    case MMO_LAUNCH_R_CAMERA:
+        /* Ten-percent stops across the range, 100 first. A hand-typed odd
+         * percent from the config steps onto the nearest stop below it. */
+        s->camera = MMO_LAUNCH_CAMERA_MIN
+            + 10 * wrap((s->camera - MMO_LAUNCH_CAMERA_MIN) / 10,
+                        (MMO_LAUNCH_CAMERA_MAX - MMO_LAUNCH_CAMERA_MIN) / 10 + 1,
+                        dir);
         break;
     case MMO_LAUNCH_R_LAYOUT:
         s->layout = wrap(s->layout, MMO_LAYOUT_N, dir);
@@ -193,6 +202,10 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         return scratch;
     case MMO_LAUNCH_R_VIEWPORT:
         return s->viewport[0] != '\0' ? s->viewport : "auto";
+    case MMO_LAUNCH_R_CAMERA:
+        if (s->camera == 100) return "RETAIL";
+        snprintf(scratch, cap, "%d%%", s->camera);
+        return scratch;
     case MMO_LAUNCH_R_LAYOUT:
         return mmo_launch_layout_name(s->layout);
     case MMO_LAUNCH_R_RS:

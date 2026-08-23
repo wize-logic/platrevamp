@@ -87,16 +87,23 @@ A visible extra cancel row on the species menu is also unused. Retail
 
 | surface | why |
 |---|---|
-| `Gx0` / `instance-window` | retail's objective tracker (s2c 0xD3 / 0xD4). Theme name `instance-window`, string 7900, 550×370. The engine has no list of id / value / count |
+| `Gx0` / `instance-window` | retail's objective tracker (s2c 0xD3 / 0xD4). Theme name `instance-window`, string 7900, 550×370. The engine has no list of id / value / count. **Built**, on the window's UI layer (`viewer/view_ui_wins.c`), from the triples the `.hud` page now carries |
 | chat log | the engine never had one. Built as `src/chatwin.c`; windowed, the window's own box draws it over the picture (`viewer/view_ui_chat.c`, mmo/UI.md) and chatwin stays the headless guest's |
+| the HUD bar, its popups and the party strip | retail's in-game furniture (`f/x71`, `f/NA0`, `f/Qc`). The engine's start menu is a seven-row list on a DS screen, not a ten-button strip with popups over a window. **Built** as `viewer/view_ui_bar.c` and `viewer/view_ui_party.c` |
 | UTF-16 text field | the engine naming screen is 20 charcodes, and CreateCharacter is 32. Built as `src/entry.c` / `src/osk.c`, for the creator name, a chat line and the search box. The grid is the naming screen's, re-hosted; the overlay is not launched |
 | chat line | **not** new: it is that same field (`src/chatwin.c` / `src/entry.c` / `src/osk.c`). The line is 64 UTF-16 units, not the overlay's 19 |
 | nameplate | the engine never labelled an overworld body. Projected by `platrevamp_label.c` and painted by the window, in window pixels, off the `.hud` page — the guest surface is only painted when no window is attached, because from `--hd3d 2` the port re-composes the panel and discards host-surface paint over the world |
 
-Friends, guilds, matchmaking and the GTL are later surfaces and
-are new for the same reason `Gx0` is: the engine has no widget that
-is that screen. Mail is the engine letter. The link is the club
-list. Do not invent one of those here.
+Friends, guilds, matchmaking and the GTL are new for the same reason
+`Gx0` is: the engine has no widget that is that screen. Friends and the
+team window are **built** beside the instance window, on the same layer
+and out of the same page (`viewer/view_ui_wins.c`, mmo/UI.md) — as is
+retail's whole in-game HUD, whose bar routes Bag, Trainer, Pokedex, Party
+and Settings back into the engine's own screens rather than growing host
+copies of them (`mods/platrevamp/src/platrevamp_apps.c`). Matchmaking and the
+GTL are later surfaces and the bar prints retail's own "not available"
+line for them. Mail is the engine letter. The link is the club list. Do
+not invent one of those here.
 
 ## The kit
 

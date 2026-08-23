@@ -416,15 +416,28 @@ the generated Sinnoh set has always carried — so presence, movement and chat w
 there exactly as they do anywhere else, and two players see and follow each
 other with nothing added.
 
-**Not built, and not faked:** anything that is only *about* another person —
-talking, gifts, the flag game, being trapped by someone else. Those need the
-queue to carry a peer's commands as well as our own, which is the same shape
-`platrevamp_link.c` already gives a link battle. Three more hang off
-`CommPlayer_Move`, which the local player does not go through: stepping *onto* a
-trap does not spring it, walking into a secret base entrance does not open it,
-and a hurl trap's multi-tile slide does not play. The cavern's own scripts stay
-refused (its on-frame table reaches `ScrCmd_SetCommPlayerDir` before anything of
-the Underground's is up).
+**And talking to them is built too.** Pressing A on somebody down there is the
+first thing the queue had to carry a *peer's* commands for, and it is the same
+shape `platrevamp_link.c` gives a link battle. The pairing is retail's own
+arbitration by whichever console is net id 0 — recompute the tile in front of
+whoever pressed A, look up who is standing there, broadcast the answer to both
+(`UndergroundMan_ProcessInteractEvent`) — with this server as that console,
+because it is the only party holding both positions. The conversation that
+opens is not reimplemented at all: showing each other your Trainer Case, giving
+a good away, asking one of the questions and answering it, and saying goodbye
+are a pair of cooperating state machines in `src/underground/player_talk.c`
+that drive each other with five broadcast commands (75, 76, 78, 80, 82), and
+those five cross the wire byte for byte and arrive in the peer's queue as if
+their own ring had looped. One byte is rewritten on arrival — the recipient's
+net id, because both ends of a pairwise conversation call themselves 0 — and
+not one other.
+
+**Not built, and not faked:** the flag game, and being trapped by someone else.
+Three more hang off `CommPlayer_Move`, which the local player does not go
+through: stepping *onto* a trap does not spring it, walking into a secret base
+entrance does not open it, and a hurl trap's multi-tile slide does not play. The
+cavern's own scripts stay refused (its on-frame table reaches
+`ScrCmd_SetCommPlayerDir` before anything of the Underground's is up).
 
 ## 7c. A Super Contest needs no radio; a *link* contest does — **built / server-gated**
 
@@ -548,7 +561,7 @@ a 16:9 frame and a 4:3 frame occupy the same dest in the same window, and chat,
 party and a server-driven menu live in the panel and enlarge with it. 2D chrome in the extra columns would be a hook after the
 wide compose, or viewer-side, and is a different task. Interiors stop
 short of the extra columns (bedroom poly X 113–273). Outdoor geometry
-fills them; the cartridge field camera is unchanged (see §12).
+fills them; the cartridge field camera is the default stance (see §12).
 
 `tests/wide_margin_test.sh` is the check: it re-reads those bounds and boots
 both scenes.
@@ -610,17 +623,30 @@ and `4:3`:
   past what 16:9 asks for: the outdoor dump already reaches both published
   edges.
 
-**Decision.** Keep the **cartridge field camera**. Do not pull the camera
-back, do not widen its FOV, do not promise a longer draw distance. Outdoor
-geometry fills the extra columns the wide frustum already draws; interiors
-do not. Presenting those columns is 16.2's crop, not this.
+**Decision, reopened 2026-08-23 and resettled.** The cartridge field camera
+is the **default**, not the ceiling. The owner asked to see more world than
+the fixed 192 rows show, and the one lever those rows leave is distance, so
+`field_camera.c.patch` now scales the table's distance by
+`PLATREVAMP_CAMERA_DISTANCE` (the launcher's `camera-distance`, 100–200
+percent) at FieldCamera_Create, sliding the far plane by the same span.
+Everything else in the old decision stands: the angles, FOVs and near
+planes are not touched, no FOV is widened, and with the variable unset or
+100 the built camera is bit-for-bit the cartridge's. Measured on the same
+16:9 Twinleaf lab-warp: retail 109 black pixels of 65,280; **130% is 93,
+with 4 at the edges**; **200% is 851, with 659 at the edges** — the far
+corners begin to show world past the loaded map, which is why 200 is the
+ceiling rather than a taste. A cutscene's own absolute `Camera_SetDistance`
+still lands exactly where it was authored.
 
-`tests/camera_test.sh` is the check: it re-reads those bounds, refuses a
-field-camera patch, and lab-warps Twinleaf Town at 16:9.
+`tests/camera_test.sh` is the check: it re-reads those bounds, holds the
+patch to distance-and-far-plane-only, and lab-warps Twinleaf Town at 16:9
+twice — retail, and 200% expecting a farther camera that still fills the
+frame to within those measured margins.
 
-**What would reopen it:** a `field_camera.c.patch`, DEFAULT no longer 667
-units at 8.09°, the game camera no longer 4:3, land data no longer four
-32×32 chunks, or a 16:9 Twinleaf Town whose extra columns stay black.
+**What would reopen it:** DEFAULT no longer 667 units at 8.09°, the game
+camera no longer 4:3, land data no longer four 32×32 chunks, a 16:9
+Twinleaf Town whose extra columns stay black, or the patch reaching past
+distance and far plane into angle, FOV or near plane.
 
 ## 13. The game ticks once per VBlank; present is decoupled — **measured and decided**
 
@@ -764,9 +790,14 @@ there.** The crowd is not what does it. Measured 2026-08-19, tried as
 the launcher default on 2026-08-20, and taken back the same evening: a
 windowed session on Route 201 with one other player reported *157 of
 300 frames late and skipped* -- the port's own pacer saying it cannot
-draw half of them. The default is **1** (`PC_HD3D` unset); 2 to 4 stay
+draw half of them. The default is **1** (`PC_HD3D` unset); 2 and 3 stay
 one click away in the launcher's graphics panel, for a machine that can
-hold them. 16:9 with twelve is still 1.72× realtime at native 3D.
+hold them. The launcher stops at 3 (2026-08-23): at 4 the measured
+Windows machine dropped half its frames and drew a smeared 3D layer — a
+fault measured to sit downstream of the rasterizer (its threaded output
+matched a serial re-render pixel for pixel while the smear stayed on
+screen) and still open. The port itself still takes a hand-set
+`PC_HD3D=4`. 16:9 with twelve is still 1.72× realtime at native 3D.
 
 **HD costs the host surface, and that is not a performance question.**
 From `--hd3d 2` up the port re-composes the 256-column panel out of the

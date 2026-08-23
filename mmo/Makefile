@@ -40,8 +40,8 @@ LDLIBS ?= -lm
 # carries it XORed (include/obfstr.h) so that it is not printable in the binary.
 #
 # SERVER_GAME_PORT overrides the port the login server advertises; 0 takes the
-# advertisement instead. Login still advertises 7777 while the play-path game on
-# this machine is 7778, which is why 7778 is the value here.
+# advertisement instead. Login advertises 7777 and that is the game this client
+# dials, which is why 7777 is the value here.
 #
 # SERVER_SETTABLE is what separates this tree from a release. 1 compiles in the
 # PLATREVAMP_SERVER / PLATREVAMP_GAMEPORT overrides the suite drives the client with,
@@ -49,7 +49,7 @@ LDLIBS ?= -lm
 # with 0, and then those two names are not in the program at all.
 SERVER_HOST       ?= 127.0.0.1
 SERVER_LOGIN_PORT ?= 2106
-SERVER_GAME_PORT  ?= 7778
+SERVER_GAME_PORT  ?= 7777
 SERVER_SETTABLE   ?= 1
 
 # Written rather than passed as -D so that changing one of the four rebuilds
@@ -81,11 +81,17 @@ TESTSRC:= $(filter-out $(ROOT)/tests/view_drive.c,$(wildcard $(ROOT)/tests/*.c))
 # fourth: the host panel's page, layout and raster, the same way.
 # viewer/view_ui.c is the fifth: the UI layer's placement, wrapping and the
 # chat box's geometry, so a box the pointer must land in is arithmetic the
-# suite holds rather than a picture somebody eyeballs.
+# suite holds rather than a picture somebody eyeballs. viewer/view_ui_game.c
+# is the sixth and the largest: retail's in-game UI -- the HUD bar, its
+# popup menus, the frame chrome, the party strip and every label on them --
+# so the layout that says which of ten buttons a click hit is checked
+# without a display.
 TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC)) \
           $(BUILD)/obj/viewer/view_geom.o $(BUILD)/obj/viewer/view_status.o \
           $(BUILD)/obj/viewer/view_hud.o $(BUILD)/obj/viewer/view_font.o \
           $(BUILD)/obj/viewer/view_ui.o \
+          $(BUILD)/obj/viewer/view_ui_game.o \
+          $(BUILD)/obj/viewer/view_ui_theme.o \
           $(BUILD)/obj/launcher/launch_plan.o $(BUILD)/obj/launcher/launch_menu.o \
           $(BUILD)/obj/launcher/feed.o \
           $(BUILD)/obj/launcher/feed_verify.o
@@ -593,13 +599,19 @@ VIEWSRC := $(ROOT)/viewer/viewer.c $(ROOT)/viewer/view_geom.c \
            $(ROOT)/viewer/view_status.c $(ROOT)/viewer/view_hud.c \
            $(ROOT)/viewer/view_ui.c \
            $(ROOT)/viewer/view_ui_draw.c $(ROOT)/viewer/view_ui_chat.c \
+           $(ROOT)/viewer/view_ui_game.c $(ROOT)/viewer/view_ui_bar.c \
+           $(ROOT)/viewer/view_ui_wins.c $(ROOT)/viewer/view_ui_party.c \
+           $(ROOT)/viewer/view_ui_theme.c \
            $(ROOT)/src/charcode.c \
+           $(ROOT)/src/deflate.c \
            $(ROOT)/src/platform.c
 VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
            $(ROOT)/viewer/view_input.h $(ROOT)/viewer/view_status.h \
            $(ROOT)/viewer/view_hud.h \
            $(ROOT)/viewer/view_ui.h $(ROOT)/viewer/view_ui_draw.h \
-           $(ROOT)/viewer/view_ui_chat.h \
+           $(ROOT)/viewer/view_ui_chat.h $(ROOT)/viewer/view_ui_game.h \
+           $(ROOT)/viewer/view_ui_bar.h $(ROOT)/viewer/view_ui_wins.h \
+           $(ROOT)/viewer/view_ui_party.h $(ROOT)/viewer/view_ui_theme.h \
            $(ROOT)/include/view_channel.h $(ROOT)/include/text_channel.h \
            $(ROOT)/include/status_channel.h $(ROOT)/include/hud_channel.h \
            $(ROOT)/include/charcode.h $(ROOT)/include/platform.h

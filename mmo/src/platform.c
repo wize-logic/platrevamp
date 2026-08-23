@@ -56,6 +56,7 @@ static int put(char *out, size_t cap, const char *src)
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <process.h>
 
 static void fail(const char *what)
 {
@@ -1089,6 +1090,35 @@ void mmo_plat_map_report(const char *why, unsigned long lo, unsigned long hi)
     fflush(stdout);
 }
 
+void mmo_plat_unsetenv(const char *name)
+{
+    char buf[256];
+
+    if (name == NULL || name[0] == '\0')
+        return;
+    /* msvcrt's way of removing a variable: an empty assignment. */
+    snprintf(buf, sizeof buf, "%s=", name);
+    _putenv(buf);
+}
+
+void mmo_plat_exec_self(void)
+{
+    char exe[512];
+    const char *argv2[2];
+
+    if (mmo_plat_exe_path(exe, sizeof exe) != 0)
+        return;
+    argv2[0] = exe;
+    argv2[1] = NULL;
+    /* There is no exec on Windows: spawn the fresh copy and leave. The
+     * named sections live for as long as the window holds its handles, so
+     * the new process opens the same pages by name and the window rides
+     * through, the same arrangement the POSIX half gets from shm_open
+     * without O_EXCL. */
+    if (_spawnv(_P_NOWAIT, exe, argv2) != -1)
+        exit(0);
+}
+
 #else /* !_WIN32 */
 
 /* ================================================================== */
@@ -1618,6 +1648,28 @@ void mmo_plat_map_report(const char *why, unsigned long lo, unsigned long hi)
     fflush(stdout);
 }
 
+void mmo_plat_unsetenv(const char *name)
+{
+    if (name != NULL && name[0] != '\0')
+        unsetenv(name);
+}
+
+void mmo_plat_exec_self(void)
+{
+    char exe[512];
+    char *argv2[2];
+
+    if (mmo_plat_exe_path(exe, sizeof exe) != 0)
+        return;
+    argv2[0] = exe;
+    argv2[1] = NULL;
+    /* exec keeps the environment and skips atexit, so the shm pages are
+     * neither unlinked nor recreated — shm_open(O_CREAT) without O_EXCL
+     * reuses the same objects and an attached window rides through into
+     * the fresh boot's frames. */
+    execv(exe, argv2);
+}
+
 #endif /* _WIN32 */
 
 /* ------------------------------------------------------------------ */
@@ -1692,3 +1744,225 @@ int mmo_plat_ui_font(int bold, char *out, size_t cap)
 #endif
     return -1;
 }
+
+/* ------------------------------------------------------------------ */
+/* Choosing a file, which is a window on one host and a child on the   */
+/* other                                                               */
+/* ------------------------------------------------------------------ */
+
+#if defined(_WIN32)
+
+#include <commdlg.h>
+
+int mmo_plat_pick_file(const char *title, const char *start_dir,
+                       const char *filter_name, const char *filter_glob,
+                       char *out, size_t cap)
+{
+    OPENFILENAMEA ofn;
+    char chosen[1024];
+    char filter[256];
+    size_t at = 0;
+
+    if (out == NULL || cap == 0)
+        return -1;
+    chosen[0] = '\0';
+
+    /* The filter is one buffer of NUL-separated pairs ending in a second NUL,
+     * so it cannot be built with printf. */
+    if (filter_name != NULL && filter_glob != NULL) {
+        int n = snprintf(filter + at, sizeof filter - at, "%s (%s)",
+                         filter_name, filter_glob);
+
+        if (n < 0 || (size_t)n >= sizeof filter - at)
+            return -1;
+        at += (size_t)n + 1;
+        n = snprintf(filter + at, sizeof filter - at, "%s", filter_glob);
+        if (n < 0 || (size_t)n >= sizeof filter - at)
+            return -1;
+        at += (size_t)n + 1;
+    }
+    at += (size_t)snprintf(filter + at, sizeof filter - at,
+                           "All files (*.*)") + 1;
+    at += (size_t)snprintf(filter + at, sizeof filter - at, "*.*") + 1;
+    if (at >= sizeof filter)
+        return -1;
+    filter[at] = '\0';
+
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = NULL;
+    ofn.lpstrFilter = filter;
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = chosen;
+    ofn.nMaxFile = (DWORD)sizeof chosen;
+    ofn.lpstrTitle = title;
+    ofn.lpstrInitialDir = (start_dir != NULL && start_dir[0] != '\0')
+        ? start_dir : NULL;
+    /* NOCHANGEDIR because this process finds the game beside itself by a
+     * relative path, and a dialog that moved the working directory would
+     * quietly break the next launch. */
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+        | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameA(&ofn))
+        return 1;
+    return put(out, cap, chosen) == 0 ? 0 : -1;
+}
+
+#else /* !_WIN32 */
+
+/* Is there such a program on PATH? execvp would answer too, but only after
+ * the fork, and a caller has to know BEFORE it gives up its own window
+ * whether anything is going to appear. */
+static int have_prog(const char *name)
+{
+    const char *path = getenv("PATH");
+    char buf[1024];
+
+    if (path == NULL || path[0] == '\0')
+        return 0;
+    while (*path != '\0') {
+        const char *end = strchr(path, ':');
+        size_t len = end != NULL ? (size_t)(end - path) : strlen(path);
+
+        if (len > 0 && len + strlen(name) + 2 < sizeof buf) {
+            memcpy(buf, path, len);
+            buf[len] = '/';
+            memcpy(buf + len + 1, name, strlen(name) + 1);
+            if (access(buf, X_OK) == 0)
+                return 1;
+        }
+        if (end == NULL)
+            break;
+        path = end + 1;
+    }
+    return 0;
+}
+
+/* Run one picker and read the path off its stdout. Its exit status is the
+ * answer: zenity and kdialog both say 0 for a choice and 1 for a cancel. */
+static int run_picker(char *const argv[], char *out, size_t cap)
+{
+    int fds[2];
+    pid_t pid;
+    char buf[1024];
+    size_t at = 0;
+    int status = 0;
+
+    if (pipe(fds) != 0)
+        return -1;
+    pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], STDOUT_FILENO);
+        close(fds[1]);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(fds[1]);
+    for (;;) {
+        ssize_t n = read(fds[0], buf + at, sizeof buf - 1 - at);
+
+        if (n <= 0)
+            break;
+        at += (size_t)n;
+        if (at >= sizeof buf - 1)
+            break;
+    }
+    buf[at] = '\0';
+    close(fds[0]);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) == 127)
+        return -1;
+    while (at > 0 && (buf[at - 1] == '\n' || buf[at - 1] == '\r'))
+        buf[--at] = '\0';
+    if (WEXITSTATUS(status) != 0 || buf[0] == '\0')
+        return 1;
+    return put(out, cap, buf) == 0 ? 0 : -1;
+}
+
+int mmo_plat_pick_file(const char *title, const char *start_dir,
+                       const char *filter_name, const char *filter_glob,
+                       char *out, size_t cap)
+{
+    /* zenity is GNOME's, qarma and matedialog are its argument-compatible
+     * clones, and kdialog is KDE's with its own spelling. */
+    static const char *const zenity_like[] = {
+        "zenity", "qarma", "matedialog", "yad", NULL
+    };
+    char here[1024];
+    char filter[256];
+    char kfilter[128];
+    int i;
+
+    if (out == NULL || cap == 0)
+        return -1;
+    if (title == NULL || title[0] == '\0')
+        title = "Choose a file";
+
+    /* zenity opens IN the folder only when the name ends in a separator. */
+    if (start_dir != NULL && start_dir[0] != '\0')
+        snprintf(here, sizeof here, "%s/", start_dir);
+    else
+        here[0] = '\0';
+    if (filter_name != NULL && filter_glob != NULL) {
+        snprintf(filter, sizeof filter, "%s | %s", filter_name, filter_glob);
+        snprintf(kfilter, sizeof kfilter, "%s|%s", filter_glob, filter_name);
+    } else {
+        snprintf(filter, sizeof filter, "All files | *");
+        snprintf(kfilter, sizeof kfilter, "*|All files");
+    }
+
+    for (i = 0; zenity_like[i] != NULL; i++) {
+        char *argv[12];
+        int n = 0;
+
+        if (!have_prog(zenity_like[i]))
+            continue;
+        argv[n++] = (char *)zenity_like[i];
+        argv[n++] = (char *)"--file-selection";
+        argv[n++] = (char *)"--title";
+        argv[n++] = (char *)title;
+        if (here[0] != '\0') {
+            argv[n++] = (char *)"--filename";
+            argv[n++] = here;
+        }
+        argv[n++] = (char *)"--file-filter";
+        argv[n++] = filter;
+        argv[n++] = (char *)"--file-filter";
+        argv[n++] = (char *)"All files | *";
+        argv[n] = NULL;
+        {
+            int rc = run_picker(argv, out, cap);
+
+            if (rc >= 0)
+                return rc;
+        }
+    }
+    if (have_prog("kdialog")) {
+        char *argv[7];
+        int n = 0;
+
+        argv[n++] = (char *)"kdialog";
+        argv[n++] = (char *)"--title";
+        argv[n++] = (char *)title;
+        argv[n++] = (char *)"--getopenfilename";
+        argv[n++] = here[0] != '\0' ? here : (char *)".";
+        argv[n++] = kfilter;
+        argv[n] = NULL;
+        {
+            int rc = run_picker(argv, out, cap);
+
+            if (rc >= 0)
+                return rc;
+        }
+    }
+    return -1;
+}
+
+#endif /* _WIN32 */

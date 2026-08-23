@@ -1,18 +1,25 @@
 #!/bin/sh
-# camera_test.sh — the field camera stays the cartridge's.
+# camera_test.sh — the cartridge field camera is the default, and the one
+# lever past it is distance.
 #
 # Draw distance, FOV and framing were chosen for 256x192. A 16:9
 # publish already widens the frustum via the clip matrix (the centre
-# 256 columns stay the native picture). This is the check that we did
-# not replace that camera, and that outdoor geometry actually reaches
-# the extra columns the bedroom does not.
+# 256 columns stay the native picture), and PLATREVAMP_CAMERA_DISTANCE
+# (the launcher's camera-distance, 100..200 percent) stands the camera
+# farther from its target at FieldCamera_Create — distance and far
+# plane only, nothing else in the table. This is the check that the
+# default is still bit-for-bit the cartridge's, that the patch has not
+# grown past those two fields, and that outdoor geometry actually
+# reaches the extra columns the bedroom does not — at retail's stance
+# and at the 200 ceiling both.
 #
 # The static half re-reads the cartridge table, the 4-chunk load, the
 # first-respawn tile and the decision out of ENGINE_LIMITS.md. The live
-# half lab-warps to Twinleaf Town at --aspect 16:9 and classifies the
-# published page: extra columns lit on engine A, still black on B.
-# --dump-frames is refused beside --aspect, so the picture is read from
-# the view channel after the process exits.
+# half lab-warps to Twinleaf Town at --aspect 16:9, twice — retail and
+# 200% — and classifies the published pages: extra columns lit on
+# engine A, still black on B, and the far camera a different, still
+# nearly-full picture. --dump-frames is refused beside --aspect, so the
+# picture is read from the view channel after the process exits.
 #
 # SKIPs the engine-source half without a checkout, the live half without
 # a fused build, a ROM, or the lab settle script. The page half never
@@ -51,15 +58,32 @@ says() {
 }
 
 says "the page still keeps the cartridge camera" "cartridge field camera"
-says "the page still refuses a pulled-back camera" "Do not pull the camera back"
+says "the page still keeps retail as the default" \
+    "100 the built camera is bit-for-bit the cartridge's"
 says "the page still names the four-chunk load" "four 32"
 says "the page still files outdoor extra columns as filled" "Outdoor geometry fills them"
 
-if [ -f "$PATCHDIR/field_camera.c.patch" ]; then
-    bad "there is still no field-camera patch" \
-        "mods/platrevamp/patches/src/overlay005/field_camera.c.patch exists"
+# The patch is the distance lever and nothing else: it may scale the
+# distance and slide the far plane, and it may not reach the angles,
+# FOVs or near planes the old decision holds in place.
+CAMPATCH="$PATCHDIR/field_camera.c.patch"
+if [ ! -f "$CAMPATCH" ]; then
+    bad "the field-camera patch exists" "no $CAMPATCH"
 else
-    ok "there is still no field-camera patch"
+    ok "the field-camera patch exists"
+    if grep -Fq 'platrevamp_camera_distance_percent' "$CAMPATCH"; then
+        ok "and it is gated on the host's percent"
+    else
+        bad "and it is gated on the host's percent" \
+            "$CAMPATCH never calls platrevamp_camera_distance_percent"
+    fi
+    if grep -E '^\+' "$CAMPATCH" \
+       | grep -Eq '\.verticalFov =|\.cameraAngle =|\.nearPlaneDist =|FX32_CONST|F32_DEG_TO_IDX|Camera_SetFOV|Camera_SetAngle'; then
+        bad "and it touches only distance and far plane" \
+            "$CAMPATCH adds a line that reaches the angle, FOV or near plane"
+    else
+        ok "and it touches only distance and far plane"
+    fi
 fi
 
 if [ -z "$ENGINE" ] || [ ! -d "$ENGINE" ]; then
@@ -152,7 +176,8 @@ fi
 tmp=$(mktemp -d)
 TAG=$$
 VIEW="om-cam-${TAG}"
-trap 'rm -rf "$tmp"; rm -f /dev/shm/$VIEW /dev/shm/$VIEW.status' EXIT
+VIEW2="om-cam2-${TAG}"
+trap 'rm -rf "$tmp"; rm -f /dev/shm/$VIEW /dev/shm/$VIEW.status /dev/shm/$VIEW2 /dev/shm/$VIEW2.status' EXIT
 
 printf 'name SHORT\nmap %s 116 886 1\n' "$hdr" > "$tmp/town.lab"
 
@@ -251,7 +276,76 @@ else
     bad "a 16:9 Twinleaf Town left a view page" "no /dev/shm/$VIEW"
 fi
 
-rm -f "/dev/shm/$VIEW" "/dev/shm/$VIEW.status"
+# The same warp with the camera at the 200 ceiling: the launcher's whole
+# range must return, land on the same tile, and publish a DIFFERENT,
+# still nearly-full picture — farther out means more town in the same
+# 192 rows, not a frame going black past the loaded map. The black
+# bound is measured (2026-08-23): retail 109 dark pixels of 65,280,
+# 200% is 851; 2,000 is far past noise and far below a broken frame.
+env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 PLATREVAMP_CAMERA_DISTANCE=200 \
+    PC_ROM="$ROM" PC_SAVE="$tmp/far.sav" PC_PACE=0 \
+    PC_ASPECT=16:9 PC_VIEW="$VIEW2" PC_WIDE_DEBUG=1 \
+    PC_FRAMES=2500 PC_LAB="$tmp/town.lab" PC_LAB_AT=1800 \
+    PC_INPUT="$SETTLE" PC_LAB_MAPSCAN="$tmp/far.scan" \
+    "$FUSED" > "$tmp/far.log" 2>&1 && rc=0 || rc=$?
+
+if [ "$rc" -ne 0 ]; then
+    bad "the far camera still returns (exit $rc)" \
+        "$(tail -n 1 "$tmp/far.log")"
+elif ! grep -q 'player 116 886' "$tmp/far.scan" 2>/dev/null; then
+    bad "the far camera still stands at 116, 886" \
+        "mapscan player is not 116 886"
+elif [ ! -f "/dev/shm/$VIEW2" ] || [ ! -f "/dev/shm/$VIEW" ]; then
+    bad "the far camera left a view page beside retail's" \
+        "one of the two pages is missing"
+elif out=$(python3 - "/dev/shm/$VIEW" "/dev/shm/$VIEW2" <<'PY'
+import struct, sys
+
+VIEW_HDR = 4 * 10
+WIDE_MAX, HD_MAX, H, W = 684, 4, 192, 256
+
+def load(path):
+    buf = open(path, "rb").read()
+    magic, ver, _pub, _seq, frame, _hi, _up, width, height, _tw = \
+        struct.unpack_from("<10I", buf)
+    if magic != 0x50504C56:
+        print("bad-page %s" % path)
+        sys.exit(1)
+    return buf, width, height
+
+near, nw, nh = load(sys.argv[1])
+far, fw, fh = load(sys.argv[2])
+if (nw, nh) != (fw, fh):
+    print("shape-differs %dx%d vs %dx%d" % (nw, nh, fw, fh))
+    sys.exit(1)
+
+npix = fw * fh
+differs = black = 0
+for i in range(npix):
+    off = VIEW_HDR + i * 4
+    a = near[off:off + 3]
+    b = far[off:off + 3]
+    if a != b:
+        differs += 1
+    if b == b"\x00\x00\x00":
+        black += 1
+print("differs=%d black=%d of %d" % (differs, black, npix))
+if differs < npix // 4:
+    print("far-camera-changed-too-little")
+    sys.exit(1)
+if black > 2000:
+    print("far-camera-frame-going-black")
+    sys.exit(1)
+sys.exit(0)
+PY
+    ); then
+    ok "the 200% camera publishes a different, still nearly-full town"
+else
+    bad "the 200% camera publishes a different, still nearly-full town" "$out"
+fi
+
+rm -f "/dev/shm/$VIEW" "/dev/shm/$VIEW.status" \
+      "/dev/shm/$VIEW2" "/dev/shm/$VIEW2.status"
 
 if [ "$fail" -eq 0 ]; then
     echo "camera: all checks passed"
