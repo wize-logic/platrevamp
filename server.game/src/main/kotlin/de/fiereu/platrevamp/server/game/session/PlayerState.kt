@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.session
 
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.maps.NpcDef
+import de.fiereu.platrevamp.server.game.world.UndergroundExit
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -32,14 +33,14 @@ data class PlayerState(
     @field:Volatile var transportation: Byte = 0,
     /**
      * Whether Strength is on for this visit. The decomp's `FLAG_STRENGTH_ACTIVE`: set when the
-     * player uses the move, cleared on a map change, never stored. A boulder only slides while
-     * this is true.
+     * player uses the move, cleared on a map change, never stored. A boulder only slides while this
+     * is true.
      */
     @field:Volatile var strengthActive: Boolean = false,
     /**
      * Where this visit's Strength boulders sit, keyed by the map's local object id. Empty means
-     * every boulder is where the map put it. Cleared on a map change, the way the cartridge
-     * forgets a push.
+     * every boulder is where the map put it. Cleared on a map change, the way the cartridge forgets
+     * a push.
      */
     val boulderTiles: MutableMap<Int, Pair<Int, Int>> = ConcurrentHashMap(),
     /** Trusts one source tile after scripted movement. */
@@ -53,13 +54,19 @@ data class PlayerState(
     /** Maps the client already holds. A warp sends deleteCache, which empties this. */
     val loadedMaps: MutableSet<Int> = ConcurrentHashMap.newKeySet(),
     /**
-     * The npc walking behind this player, or null. Session-only: the decomp's
-     * `FLAG_HAS_PARTNER` is a save flag, but a disconnect mid-walk leaves the
-     * destination map's own object to finish the scene. The snapshot is the
-     * map npc at the moment they started following, so a later map can spawn
-     * them without looking them up on a list they are not on.
+     * The npc walking behind this player, or null. Session-only: the decomp's `FLAG_HAS_PARTNER` is
+     * a save flag, but a disconnect mid-walk leaves the destination map's own object to finish the
+     * scene. The snapshot is the map npc at the moment they started following, so a later map can
+     * spawn them without looking them up on a list they are not on.
      */
     @field:Volatile var partner: PartnerFollow? = null,
+    /**
+     * The surface tile this session descended into the Underground from, or null when it is not
+     * down there. Session-only, like the cartridge's own answer: retail saves before the descent
+     * and so resumes on the surface, and this is how a disconnect underground does the same —
+     * [de.fiereu.platrevamp.server.game.world.UndergroundMap] carries the reasoning.
+     */
+    @field:Volatile var undergroundExit: UndergroundExit? = null,
 )
 
 /** The npc setHasPartner named, kept so a map change can spawn them again. */

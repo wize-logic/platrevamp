@@ -5,9 +5,9 @@ import de.fiereu.bytecodec.*
 /**
  * The engine's own arithmetic spent or earned cash, and this is the record of it.
  *
- * A session's wallet is a display of the server's, and with the field scripts local, a mart's
- * clerk is the engine's own shop: its purchase takes the money through `TrainerInfo_TakeMoney` and
- * its sale pays through `TrainerInfo_GiveMoney`, neither of which the server would otherwise hear.
+ * A session's wallet is a display of the server's, and with the field scripts local, a mart's clerk
+ * is the engine's own shop: its purchase takes the money through `TrainerInfo_TakeMoney` and its
+ * sale pays through `TrainerInfo_GiveMoney`, neither of which the server would otherwise hear.
  * [delta] is signed: negative spends, positive earns. The server-shop RPC flow never arrives this
  * way; it pays inside its own exchange.
  *

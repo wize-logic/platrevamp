@@ -10,7 +10,7 @@
  *
  * The oracles are the two programs' own argument parsers: `--filter scale2x`
  * below a render scale of 2 is refused by viewer.c with exit 2, and the port
- * reads its session out of PLATREVAMP_SERVER / _USER / _PASS / _CHARACTER in
+ * reads its session out of PLATREVAMP_SESSION / _USER / _PASS / _CHARACTER in
  * mods/platrevamp/src/platrevamp_boot.c. The checks that matter here are that the
  * plan never composes what those two refuse, and never quietly drops what they
  * need.
@@ -92,7 +92,6 @@ static void good_settings(mmo_launch_settings *s)
 {
     mmo_launch_defaults(s);
     snprintf(s->rom, sizeof s->rom, "%s", readable_file());
-    snprintf(s->server, sizeof s->server, "127.0.0.1:2106");
     snprintf(s->user, sizeof s->user, "test");
     snprintf(s->pass, sizeof s->pass, "test");
 }
@@ -111,16 +110,18 @@ static void check_defaults(void)
     CHECK(s.filter == MMO_FILTER_LINEAR, "linear filtering (sharp-bilinear)");
     CHECK(s.hd3d == 1 && strcmp(s.viewport, "auto") == 0,
           "hd3d 1 and viewport auto");
+    CHECK(s.pace == MMO_PACE_CONSOLE &&
+          strcmp(mmo_launch_pace_name(s.pace), "console") == 0 &&
+          mmo_launch_pace_name(MMO_PACE_N) == NULL,
+          "frame pacing at the console's rate, as the port starts");
     CHECK(s.audio == 1, "sound on");
     CHECK(s.music == 100 && s.sfx == 100, "music and sfx at full scale");
     CHECK(s.rom[0] == '\0' && s.save[0] == '\0',
           "nothing is chosen for the player: no ROM, no save");
     CHECK(s.mods[0] == '\0' && s.mods_dir[0] == '\0',
           "and no content packages until they name some");
-    CHECK(strcmp(s.server, "127.0.0.1") == 0,
-          "the server is this machine, so Play is a session");
-    CHECK(strcmp(s.gameport, "7778") == 0,
-          "the game port is the play-path one, not the advertised 7777");
+    CHECK(s.session == 1,
+          "Play is a session; which server it is with is not a setting");
     CHECK(strcmp(mmo_launch_layout_name(MMO_LAYOUT_WIDE), "wide") == 0 &&
           strcmp(mmo_launch_layout_name(MMO_LAYOUT_FILL), "fill") == 0 &&
           strcmp(mmo_launch_filter_name(MMO_FILTER_SCALE2X), "scale2x") == 0 &&
@@ -152,6 +153,7 @@ static void check_config(void)
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
     a.hd3d = 3;
+    a.pace = MMO_PACE_UNLIMITED;
     snprintf(a.viewport, sizeof a.viewport, "16:9");
     a.fullscreen = 1; a.audio = 0; a.world = 1;
     a.music = 40; a.sfx = 80;
@@ -190,6 +192,11 @@ static void check_config(void)
           "viewport 16:10 is one of the named ratios");
     CHECK(mmo_launch_parse("filter bilinear\n", &b, err, sizeof err) == -1,
           "so is a filter the window does not have");
+    CHECK(mmo_launch_parse("pace unlimited\n", &b, err, sizeof err) == 0 &&
+          b.pace == MMO_PACE_UNLIMITED,
+          "pace unlimited turns the pacer off");
+    CHECK(mmo_launch_parse("pace fast\n", &b, err, sizeof err) == -1,
+          "a pace the port does not have is refused");
     CHECK(mmo_launch_parse("button-mode swap-xy\n", &b, err, sizeof err) == -1,
           "so is a button mode the game does not have");
     CHECK(mmo_launch_parse("layout wide", &b, err, sizeof err) == 0 &&
@@ -237,7 +244,7 @@ static void check_config_file(void)
     CHECK(mmo_launch_save(path, &a) == 0, "the settings are written");
     mmo_launch_defaults(&b);
     CHECK(mmo_launch_load(path, &b, err, sizeof err) == 0 && b.scale == 5 &&
-          strcmp(b.server, a.server) == 0,
+          b.session == a.session,
           "and read back from the file");
     {
         char nest[] = "/tmp/platrevamp-cfg-XXXXXX";
@@ -346,16 +353,12 @@ static void check_refusals(void)
         }
     }
 
+    /* There is no address to get wrong any more: the only thing left of that
+     * question is whether to play at all. */
     good_settings(&s);
-    snprintf(s.server, sizeof s.server, "127.0.0.1:notaport");
-    CHECK(mmo_launch_check(&s, err, sizeof err) == -1, "a port that is not a number");
-    snprintf(s.server, sizeof s.server, "127.0.0.1:70000");
-    CHECK(mmo_launch_check(&s, err, sizeof err) == -1, "a port past 65535");
-    snprintf(s.server, sizeof s.server, ":2106");
-    CHECK(mmo_launch_check(&s, err, sizeof err) == -1, "a port with no host");
-    snprintf(s.server, sizeof s.server, "login.example.com");
-    CHECK(mmo_launch_check(&s, err, sizeof err) == 0,
-          "a bare host is fine -- the client's own default port applies");
+    s.session = 2;
+    CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
+          "session is on or off, nothing else");
 
     good_settings(&s);
     s.user[0] = '\0';
@@ -363,14 +366,14 @@ static void check_refusals(void)
           "a password with no account name");
 
     good_settings(&s);
-    s.server[0] = '\0';
+    s.session = 0;
     CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
-          "an account with no server to log it in to");
+          "an account, with the session turned off");
 
     good_settings(&s);
-    s.server[0] = '\0'; s.user[0] = '\0'; s.pass[0] = '\0'; s.world = 1;
+    s.session = 0; s.user[0] = '\0'; s.pass[0] = '\0'; s.world = 1;
     CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
-          "booting into the world with no server to host it");
+          "booting into the world with no session to host it");
 
     /* viewer.c:1133 exits 2 on this pair. Catching it here is the difference
      * between a message in the launcher and a window that never appears. */
@@ -414,6 +417,15 @@ static void check_plan(void)
     v = env_of(&p, "PC_HD3D");
     CHECK(v != NULL && strcmp(v, "2") == 0,
           "PC_HD3D=2 is passed when the panel asks for it");
+    CHECK(env_of(&p, "PC_PACE") == NULL,
+          "PC_PACE is omitted at the console rate, which is the port's own");
+    s.pace = MMO_PACE_UNLIMITED;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "a plan at unlimited pace is built");
+    v = env_of(&p, "PC_PACE");
+    CHECK(v != NULL && strcmp(v, "0") == 0,
+          "PC_PACE=0 is passed when the pacer is turned off");
 
     good_settings(&s);
     snprintf(s.save, sizeof s.save, "/tmp/live.sav");
@@ -438,12 +450,12 @@ static void check_plan(void)
     v = env_of(&p, "PC_SAVE");
     CHECK(v != NULL && strcmp(v, "none") == 0,
           "a session forces PC_SAVE=none: the server's party is not a local file");
-    v = env_of(&p, "PLATREVAMP_SERVER");
-    CHECK(v != NULL && strcmp(v, "127.0.0.1:2106") == 0,
-          "PLATREVAMP_SERVER carries host and port together, as the port splits it");
-    v = env_of(&p, "PLATREVAMP_GAMEPORT");
-    CHECK(v != NULL && strcmp(v, "7778") == 0,
-          "PLATREVAMP_GAMEPORT is the play-path game, not the advertised 7777");
+    v = env_of(&p, "PLATREVAMP_SESSION");
+    CHECK(v != NULL && strcmp(v, "1") == 0,
+          "PLATREVAMP_SESSION says a session is wanted, and says nothing else");
+    CHECK(env_of(&p, "PLATREVAMP_SERVER") == NULL &&
+          env_of(&p, "PLATREVAMP_GAMEPORT") == NULL,
+          "and no address travels with it: the game dials the one it was built for");
     v = env_of(&p, "PLATREVAMP_USER");
     CHECK(v != NULL && strcmp(v, "test") == 0, "PLATREVAMP_USER is the account");
     v = env_of(&p, "PLATREVAMP_PASS");
@@ -509,10 +521,10 @@ static void check_plan(void)
 
     printf("what is not chosen is left out, not filled in:\n");
     good_settings(&s);
-    s.server[0] = '\0'; s.user[0] = '\0'; s.pass[0] = '\0';
+    s.session = 0; s.user[0] = '\0'; s.pass[0] = '\0';
     CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0,
           "a plan with no session at all");
-    CHECK(env_of(&p, "PLATREVAMP_SERVER") == NULL && env_of(&p, "PLATREVAMP_USER") == NULL &&
+    CHECK(env_of(&p, "PLATREVAMP_SESSION") == NULL && env_of(&p, "PLATREVAMP_USER") == NULL &&
           env_of(&p, "PLATREVAMP_PASS") == NULL,
           "no session variables, so the game boots as the plain port does");
     CHECK(env_of(&p, "PC_SAVE") == NULL,
@@ -539,7 +551,7 @@ static void check_plan(void)
           "a plan with a named save and no session");
     v = env_of(&p, "PC_SAVE");
     CHECK(v != NULL && strcmp(v, "/tmp/live.sav") == 0,
-          "without a server the named save is still the port's file");
+          "with the session off the named save is still the port's file");
 
     good_settings(&s);
     s.audio = 0;
@@ -743,16 +755,16 @@ static void check_menu_keys(void)
     good_settings(&s);
     mmo_launch_menu_init(&m, &s);
 
-    CHECK(m.sel == MMO_LAUNCH_R_SERVER && !m.editing,
-          "the menu starts on SERVER, not editing");
+    CHECK(m.sel == MMO_LAUNCH_R_SESSION && !m.editing,
+          "the menu starts on SESSION, not editing");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_DOWN) == MMO_LAUNCH_MENU_NONE &&
-          m.sel == MMO_LAUNCH_R_GAMEPORT,
+          m.sel == MMO_LAUNCH_R_USER,
           "down moves to the next row");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_UP) == MMO_LAUNCH_MENU_NONE &&
-          m.sel == MMO_LAUNCH_R_SERVER,
+          m.sel == MMO_LAUNCH_R_SESSION,
           "up moves back");
 
-    /* Wrap: up from SERVER is QUIT, the last row. */
+    /* Wrap: up from SESSION is QUIT, the last row. */
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_UP) == MMO_LAUNCH_MENU_NONE &&
           m.sel == MMO_LAUNCH_R_QUIT,
           "up from the first row wraps to QUIT");
@@ -768,6 +780,44 @@ static void check_menu_keys(void)
           s.scale == MMO_LAUNCH_SCALE_AUTO,
           "left puts it back");
 
+    m.sel = MMO_LAUNCH_R_PACE;
+    CHECK(s.pace == MMO_PACE_CONSOLE &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_PACE, scratch,
+                                       sizeof scratch),
+                 "CONSOLE RATE (60 FPS)") == 0,
+          "pacing starts at the console's rate");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          s.pace == MMO_PACE_UNLIMITED,
+          "right on PACING turns the pacer off");
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT);
+    CHECK(s.pace == MMO_PACE_CONSOLE, "and again wraps back");
+
+    m.sel = MMO_LAUNCH_R_VIEWPORT;
+    CHECK(strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_VIEWPORT, scratch,
+                                       sizeof scratch), "auto") == 0,
+          "the viewport row starts on auto");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          strcmp(s.viewport, "native") == 0,
+          "right on VIEWPORT steps to native");
+    snprintf(s.viewport, sizeof s.viewport, "512");
+    CHECK(strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_VIEWPORT, scratch,
+                                       sizeof scratch), "512") == 0,
+          "a hand-typed width from the config shows as itself");
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT);
+    CHECK(strcmp(s.viewport, "auto") == 0,
+          "and cycling steps it onto the named ring at auto");
+
+    m.sel = MMO_LAUNCH_R_HD3D;
+    CHECK(s.hd3d == 1 &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_HD3D, scratch,
+                                       sizeof scratch), "1X") == 0,
+          "3D detail starts at the console's resolution");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          s.hd3d == 2,
+          "right on 3D DETAIL doubles it");
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
+    CHECK(s.hd3d == 1, "left puts it back");
+
     m.sel = MMO_LAUNCH_R_AUDIO;
     CHECK(s.audio == 1 &&
           strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_AUDIO, scratch,
@@ -782,17 +832,22 @@ static void check_menu_keys(void)
           !m.editing,
           "enter on ROM DIR opens the file manager, not a typed field");
 
-    m.sel = MMO_LAUNCH_R_SERVER;
+    /* SESSION is a choice, not a field: there is no address to type into it. */
+    m.sel = MMO_LAUNCH_R_SESSION;
+    s.session = 1;
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          s.session == 0 &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_SESSION, scratch,
+                                       sizeof scratch),
+                 "OFF (THE PORT'S OWN GAME)") == 0,
+          "right turns the session off");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT) == MMO_LAUNCH_MENU_NONE &&
+          s.session == 1,
+          "and left puts it back online");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_NONE &&
-          m.editing,
-          "enter on SERVER opens the field");
-    /* The field opens holding what is already there; a person edits it. */
-    while (m.edit[0] != '\0')
-        mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_BACKSPACE);
-    mmo_launch_menu_text(&m, "192.0.2.1:2106");
-    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_NONE &&
-          !m.editing && strcmp(s.server, "192.0.2.1:2106") == 0,
-          "typing and enter writes the host");
+          !m.editing && s.session == 0,
+          "enter cycles it as well, and opens no field to type an address into");
+    s.session = 1;
 
     m.sel = MMO_LAUNCH_R_CHARACTER;
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER);

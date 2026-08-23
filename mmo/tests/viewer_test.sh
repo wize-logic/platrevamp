@@ -146,7 +146,6 @@ fi
 : > "$TMP/game.nds"
 {
     echo "rom $TMP/game.nds"
-    echo "server 127.0.0.1:2106"
     echo "user test"
     echo "scale 3"
 } > "$CFG/platrevamp/launcher.cfg"
@@ -154,7 +153,7 @@ fi
 if out=$("$LAUNCH" --print-plan 2>&1); then
     miss=""
     for want in "chan " "env PC_VIEW=" "env PC_ROM=$TMP/game.nds" \
-                "env PLATREVAMP_SERVER=127.0.0.1:2106" "env PC_MODS_DIR=" \
+                "env PLATREVAMP_SESSION=1" "env PC_MODS_DIR=" \
                 "port " "view "; do
         printf '%s\n' "$out" | grep -qF "$want" || miss="$miss [$want]"
     done

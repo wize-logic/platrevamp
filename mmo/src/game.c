@@ -1727,6 +1727,24 @@ int mmo_game_read_script_state(const u8 *body, size_t n,
     return 0;
 }
 
+/* KeepAlive (0xC2). `canJoin` is false here: the field belongs to the login
+ * server's own use of this packet and the game server echoes without reading
+ * it, so the only byte with meaning to us is the token behind it. */
+void mmo_game_write_keepalive(mmo_wbuf *w, u8 token)
+{
+    mmo_put_u8(w, 0);
+    mmo_put_u8(w, token);
+}
+
+int mmo_game_read_keepalive(const u8 *body, size_t n, u8 *out_token)
+{
+    if (body == NULL || n < 2)
+        return -1;
+    if (out_token != NULL)
+        *out_token = body[1];
+    return 0;
+}
+
 void mmo_game_write_script_warp(mmo_wbuf *w, s32 header, s16 x, s16 z,
                                 u8 wire_dir)
 {

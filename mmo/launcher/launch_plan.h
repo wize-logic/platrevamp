@@ -38,6 +38,11 @@ enum { MMO_LAYOUT_SMART = 0, MMO_LAYOUT_STACKED, MMO_LAYOUT_WIDE, MMO_LAYOUT_FIL
 enum { MMO_FILTER_NEAREST = 0, MMO_FILTER_LINEAR, MMO_FILTER_SCALE2X, MMO_FILTER_N };
 enum { MMO_FIT_ASPECT = 0, MMO_FIT_INTEGER, MMO_FIT_STRETCH, MMO_FIT_N };
 
+/* The port's frame pacing: the console's 60 fps, or as fast as the machine
+ * runs. Unlimited is PC_PACE=0; console is the port's default and travels as
+ * nothing at all. */
+enum { MMO_PACE_CONSOLE = 0, MMO_PACE_UNLIMITED, MMO_PACE_N };
+
 /*
  * What a pad button means, which on a DS was the only rebinding there was and
  * here is the one control setting the game itself used to keep. It is stored
@@ -58,14 +63,16 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
  * One session's settings. An empty string means "not chosen", and the plan
  * omits what was not chosen rather than substituting a value of its own: an
  * empty `save` leaves PC_SAVE unset so the port keeps its own default — unless
- * a `server` is set, in which case the plan forces `PC_SAVE=none` so a session
- * cannot write the server's party and position into a local file. An empty
- * `server` starts the game with no session at all, which is the boot the
- * port has always had.
+ * `session` is on, in which case the plan forces `PC_SAVE=none` so a session
+ * cannot write the server's party and position into a local file.
+ *
+ * THERE IS NO SERVER ADDRESS HERE. Which world this client belongs to is
+ * compiled into it (mmo/include/endpoint.h) and is not a preference, so there
+ * is no address field, no game-port field and no key for either. `session` is
+ * the whole of what is left of that question: on is the game, off is the
+ * port's own single-player boot.
  */
 typedef struct {
-    char server[MMO_LAUNCH_TEXT];       /* HOST or HOST:PORT of the login server */
-    char gameport[8];                   /* game-server port; empty = advertised */
     char user[MMO_LAUNCH_NAME];
     char pass[MMO_LAUNCH_NAME];
     char character[MMO_LAUNCH_NAME];    /* which character to join as; empty = first */
@@ -83,6 +90,7 @@ typedef struct {
     char viewport[MMO_LAUNCH_VIEWPORT]; /* auto, native, 16:9, 16:10, 4:3, or N */
     int  render_scale;                  /* 1..MMO_LAUNCH_RS_MAX */
     int  hd3d;                          /* 1..MMO_LAUNCH_HD3D_MAX, PC_HD3D */
+    int  pace;                          /* MMO_PACE_*, unlimited = PC_PACE=0 */
     int  layout;
     int  filter;
     int  fit;
@@ -91,6 +99,11 @@ typedef struct {
     int  audio;                         /* 0 emits --no-audio */
     int  music;                         /* 0..100, default 100; PLATREVAMP_MUSIC */
     int  sfx;                           /* 0..100, default 100; PLATREVAMP_SFX */
+    /* Whether Play joins the world at all. There is no address beside it and
+     * no port: WHICH server is compiled in (mmo/include/endpoint.h), so the
+     * only question the front door asks is online or not. Off is the port's
+     * own single-player boot, which is what `save` is for. Default on. */
+    int  session;
     int  world;                         /* boot straight into the connected map */
     /* Runtime content packages. The engine reads these as PC_MODS / PC_MODS_DIR
      * at boot (pc_modfs_boot). Empty means not chosen: the plan omits them,
@@ -104,6 +117,7 @@ typedef struct {
 const char *mmo_launch_layout_name(int layout);
 const char *mmo_launch_filter_name(int filter);
 const char *mmo_launch_fit_name(int fit);
+const char *mmo_launch_pace_name(int pace);
 const char *mmo_launch_button_mode_name(int mode);
 
 /* Everything unset, the window's own defaults for the rest. */

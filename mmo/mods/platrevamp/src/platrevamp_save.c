@@ -10,7 +10,7 @@
  *
  * The RAM save image still exists: every SaveData_Get* reads it.
  * A session mints a new one and seats the server's blocks into it.
- * A boot with no PLATREVAMP_SERVER is still the port's, and still
+ * A boot with no PLATREVAMP_SESSION is still the port's, and still
  * uses the named (or default) file.
  */
 
@@ -22,7 +22,7 @@
 
 void platrevamp_save_session_prepare(void)
 {
-    const char *server;
+    const char *session;
     const char *save;
     static int done;
 
@@ -30,8 +30,8 @@ void platrevamp_save_session_prepare(void)
         return;
     done = 1;
 
-    server = getenv("PLATREVAMP_SERVER");
-    if (server == NULL || server[0] == '\0')
+    session = getenv("PLATREVAMP_SESSION");
+    if (session == NULL || session[0] == '\0' || session[0] == '0')
         return;
 
     save = getenv("PC_SAVE");

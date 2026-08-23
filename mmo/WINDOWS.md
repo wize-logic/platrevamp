@@ -166,6 +166,7 @@ DLL or a thread stack, and it is worth reaching for first on a new machine.
 
 ```bash
 make -C mmo -f Makefile.win package    # after programs + fused
+make -C mmo dist                       # or: both hosts, built, zipped, checked
 ```
 
 `package.sh` builds both hosts' releases; `Makefile.win` sets

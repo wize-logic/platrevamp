@@ -122,9 +122,9 @@ constructor(
     // One tile short of the player, then facing them: the engine's own approach.
     val approach = List(seen.distance - 1) { seen.toward } + seen.facePlayer
     ctx.moveNpc(seen.npc.entityIdx, *approach.toTypedArray())
-    if (ctx.trainerBattle(seen.npc.trainerId) == BattleResult.VICTORY) {
-      if (seen.defeatedFlag.isNotEmpty()) ctx.setFlag(seen.defeatedFlag)
-    }
+    if (ctx.trainerBattle(seen.npc.trainerId) == BattleResult.VICTORY &&
+        seen.defeatedFlag.isNotEmpty())
+        ctx.setFlag(seen.defeatedFlag)
   }
 
   /** Whoever can see ([x], [y]) and has not been beaten, or null. */

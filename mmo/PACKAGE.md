@@ -19,6 +19,13 @@ same script; the host changes the `.exe` suffix, the one DLL, the front door
 and the archive format, and changes nothing about whose bytes may be in the
 folder. Anything below that is refused is refused on both.
 
+`make dist` (`dist.sh`) is the third door onto the same script: it builds both
+trees and writes both releases as zips -- `--archive` overrides the host's own
+format, and nothing else about the package changes -- then unpacks each one and
+starts it before it counts as written. Handing someone a release is the case
+this page exists for, and an archive nobody opened is how three of them went
+out broken.
+
 ## The four positions, as they actually sit
 
 Four licences share one folder and they are not interchangeable.
@@ -53,8 +60,11 @@ file, so nothing extra has to travel for it.
 1. **The cartridge image**, `rom/pokeplatinum.us.nds`, built from the
    pokeplatinum decompilation. The launcher and the game both look in
    `rom/` when nothing else names one.
-2. **A server.** Name the login host (port 2106). The login server then
-   advertises the game address (`GAME_SERVER_PUBLIC_IPV4`).
+2. **Nothing about the server.** The address is not the player's to name:
+   it is compiled into the programs (`SERVER_HOST`, `mmo/PLAY.md`), so a
+   package is a client for one world. Whoever runs `mmo/dist.sh` supplies
+   it, and the login server there advertises the game address
+   (`GAME_SERVER_PUBLIC_IPV4`).
 3. **32-bit libc and SDL2** on Linux, because `bin/pokeplatinum` is i386 and
    the window is SDL2. Missing the 32-bit loader looks like a missing file.
    On Windows, nothing: the exes are `-static` and the DLL is in the box, so

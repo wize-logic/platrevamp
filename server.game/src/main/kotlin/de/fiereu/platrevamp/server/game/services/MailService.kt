@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
+import de.fiereu.platrevamp.net.game.packets.MailComposeSendPacket
 import de.fiereu.platrevamp.net.game.packets.MailDeletePacket
 import de.fiereu.platrevamp.net.game.packets.MailDetail
 import de.fiereu.platrevamp.net.game.packets.MailDetailPacket
@@ -11,7 +12,6 @@ import de.fiereu.platrevamp.net.game.packets.MailPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.MailResultPacket
 import de.fiereu.platrevamp.net.game.packets.MailboxCountsPacket
 import de.fiereu.platrevamp.net.game.packets.MailboxPagePacket
-import de.fiereu.platrevamp.net.game.packets.MailComposeSendPacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore

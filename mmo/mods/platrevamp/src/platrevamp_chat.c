@@ -1,14 +1,17 @@
 /*
- * platrevamp_chat.c -- paint the chat window.
+ * platrevamp_chat.c -- paint the chat window, headless.
  *
- * The walking log lives on the Poketch (id 0, SUB_2, stock bezel).
- * Compose is the re-hosted engine keyboard in the same window; the log
- * moves to the host RGB strip on the upper screen while a line is
- * being typed. A battle, a map change and the lobby have no device,
- * so the framebuffer path still paints both the log and the keyboard.
+ * A windowed session never reaches this file: the window's own chat box
+ * (viewer/view_ui_chat.c, off the .hud page) is the chat UI there, and
+ * platrevamp_boot.c skips draw_chat entirely while a hud page is up. What is
+ * left here is the console's own picture for a run with no window — the
+ * log on the lower framebuffer while walking, moving to the upper strip
+ * while a line is being typed so it sits beside the keyboard draw_osk
+ * paints. The Poketch app that used to host the walking log is gone with
+ * the rest of the poketch mods; the vanilla watch runs under this paint.
  *
  * The 16-line ring and the ten-row layout live in chatwin.c. This file
- * binds them to the device and to the host surfaces.
+ * binds them to the host surfaces.
  */
 
 #include <nitro.h>
@@ -19,8 +22,6 @@
 #include "constants/charcode.h"
 
 #include "charcode.h"
-#include "field_system.h"
-#include "field_task.h"
 #include "font.h"
 #include "render_text.h"
 
@@ -29,11 +30,6 @@
 #include "../../../include/charcode.h"
 #include "../../../include/chatwin.h"
 #include "../../../include/osk.h"
-
-#include "platrevamp_poketch_app.h"
-
-/* pc/patches/src/field_system.c.patch — NULL when no map is loaded. */
-extern FieldSystem *pc_lab_field_system(void);
 
 typedef char platrevamp_chat_charcode_width_check[sizeof(mmo_charcode) == sizeof(charcode_t) ? 1 : -1];
 
@@ -48,100 +44,6 @@ extern int platrevamp_font_draw_latin1(uint32_t *surf, int x, int y, const char 
 
 #define LINE_H 14
 #define PAD_X  4
-#define CHAT_SNAP 16
-
-static mmo_chatwin *sWin;
-static const osk_state *sOsk;
-static mmo_chatwin_line sLine[CHAT_SNAP];
-static char sSender[CHAT_SNAP][32];
-static char sText[CHAT_SNAP][MMO_CHATWIN_LINE];
-static int sN;
-
-static int chat_on_device(void)
-{
-    FieldSystem *fs = pc_lab_field_system();
-
-    if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs))
-        return 0;
-    return FieldSystem_GetPoketchSystem() != NULL;
-}
-
-void platrevamp_chat_bind(mmo_chatwin *w, const mmo_chatwin_line *log, int n,
-                       const osk_state *osk)
-{
-    int i;
-
-    sWin = w;
-    sOsk = osk;
-    if (n < 0)
-        n = 0;
-    if (n > CHAT_SNAP)
-        n = CHAT_SNAP;
-    sN = n;
-    memset(sLine, 0, sizeof sLine);
-    memset(sSender, 0, sizeof sSender);
-    memset(sText, 0, sizeof sText);
-    if (log == NULL) {
-        sN = 0;
-        return;
-    }
-    for (i = 0; i < sN; i++) {
-        const char *who = log[i].sender != NULL ? log[i].sender : "";
-        const char *text = log[i].text != NULL ? log[i].text : "";
-        size_t k;
-
-        sLine[i].type = log[i].type;
-        for (k = 0; who[k] != '\0' && k < sizeof sSender[i] - 1; k++)
-            sSender[i][k] = who[k];
-        for (k = 0; text[k] != '\0' && k < sizeof sText[i] - 1; k++)
-            sText[i][k] = text[k];
-        sLine[i].sender = sSender[i];
-        sLine[i].text = sText[i];
-    }
-}
-
-static void fill_chat(platrevamp_poketch_rows *rows, void *ctx)
-{
-    mmo_chatwin_app app;
-    int i;
-
-    (void)ctx;
-    if (rows == NULL)
-        return;
-    memset(&app, 0, sizeof app);
-    mmo_chatwin_render_app(sWin, sLine, sN, &app, sOsk);
-    memset(rows, 0, sizeof(*rows));
-    for (i = 0; i < PLATREVAMP_POKETCH_ROWS && i < MMO_CHATWIN_APP_ROWS; i++) {
-        size_t n = 0;
-        while (app.line[i][n] != '\0' && n < PLATREVAMP_POKETCH_COLS) {
-            rows->line[i][n] = app.line[i][n];
-            n++;
-        }
-        rows->line[i][n] = '\0';
-    }
-}
-
-static void on_chat_button(u32 buttonID, u32 buttonState, void *ctx)
-{
-    (void)ctx;
-    (void)buttonState;
-    if (sWin == NULL)
-        return;
-    if (mmo_chatwin_composing(sWin))
-        return;
-    mmo_chatwin_scroll(sWin, buttonID == 0 ? 1 : -1, sN);
-}
-
-BOOL platrevamp_chat_poketch_new(void **app, PoketchSystem *poketchSys, BgConfig *bgConfig, u32 appID)
-{
-    BOOL ok = platrevamp_poketch_app_start(app, poketchSys, bgConfig, appID,
-                                        fill_chat, NULL, on_chat_button);
-
-    printf("platrevamp: poketch app %s (%u)\n", ok ? "started" : "failed", appID);
-    if (ok)
-        printf("platrevamp: poketch chat ready\n");
-    return ok;
-}
 
 static void FillRect(uint32_t *surf, int x, int y, int w, int h, uint32_t color)
 {
@@ -176,14 +78,9 @@ void platrevamp_chat_draw(const mmo_chatwin *w, const mmo_chatwin_line *log, int
     if (w == NULL || !mmo_chatwin_visible(w))
         return;
 
-    /* Composing on the device: the Poketch app owns the keyboard and
-     * the log is the upper strip. Composing with no device: this
-     * function still paints the log on the upper strip; draw_osk paints
-     * the keys. Walking: the device owns the log whenever the field
-     * is up; the framebuffer path stays for everything else. */
+    /* Walking, the log takes the lower screen; composing, it moves to the
+     * upper strip and draw_osk owns the lower one. */
     upper = mmo_chatwin_composing(w);
-    if (!upper && chat_on_device())
-        return;
     surf = pc_video_surface(upper ? pc_video_upper_engine()
                                   : (pc_video_upper_engine() == PC_VIDEO_MAIN
                                          ? PC_VIDEO_SUB

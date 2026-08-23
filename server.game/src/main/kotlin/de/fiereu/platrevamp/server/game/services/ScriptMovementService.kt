@@ -206,9 +206,8 @@ constructor(
   }
 
   /**
-   * The decomp's SetHasPartner plus SetMovementType FOLLOW_PLAYER. The npc stays
-   * on the map and the engine walks them; a hide flag still stops a second copy
-   * spawning when the player comes back.
+   * The decomp's SetHasPartner plus SetMovementType FOLLOW_PLAYER. The npc stays on the map and the
+   * engine walks them; a hide flag still stops a second copy spawning when the player comes back.
    */
   fun setHasPartner(session: SessionContext, state: PlayerState, localId: Int) {
     val charId = state.characterId ?: return
@@ -337,8 +336,7 @@ constructor(
   ) {
     if (steps.isEmpty()) return
     log.info {
-      "MOVE send entity=$entityId ${steps.size} step(s): " +
-          steps.joinToString(",") { it.name }
+      "MOVE send entity=$entityId ${steps.size} step(s): " + steps.joinToString(",") { it.name }
     }
     // Send each movement sequence in one packet.
     val actions = ByteArray(steps.size) { steps[it].action.toByte() }

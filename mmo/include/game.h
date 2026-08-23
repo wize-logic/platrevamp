@@ -323,6 +323,7 @@
  * BattleActionSelect is the turn intent that ends one. */
 #define MMO_GAME_OP_ENTITY_PRESENCE      0x0F /* s2c EntityPresence */
 #define MMO_GAME_OP_MAP_LOADED_ACK       0x33 /* c2s MapLoadedAck (empty = ready) */
+#define MMO_GAME_OP_KEEPALIVE            0xC2 /* bidi KeepAlive, echoed: this client's ping */
 #define MMO_GAME_OP_BATTLE_ACTION_SELECT 0x32 /* c2s BattleActionSelect */
 
 /* The ordered battle-event stream. Same numeric slots as the c2s acks above
@@ -1442,6 +1443,24 @@ int mmo_game_read_script_state(const u8 *body, size_t n,
                                int *out_nflags, int *out_flags_stored,
                                mmo_script_var *vars, int var_cap,
                                int *out_nvars, int *out_vars_stored);
+
+/* KeepAlive (0xC2), both ways: U8 canJoin, then the session blob to the end of
+ * the frame. The server echoes the frame back byte for byte and does nothing
+ * else with it (GameAppHandler), which is what makes it this client's clock:
+ * send one with a token in the blob, subtract the time when the same token
+ * comes back, and the number is the socket round trip plus this session's own
+ * mailbox depth -- which is the delay a player actually feels. Retail's other
+ * keepalive (c2s 0x20) is one-directional and measures nothing, so this is the
+ * only round trip on the wire that costs nothing to ask for.
+ *
+ * The blob is one byte here: a token wraps every 256 pings and only one is ever
+ * in flight, so a late answer is discarded on the mismatch rather than credited
+ * to the ping after it. */
+void mmo_game_write_keepalive(mmo_wbuf *w, u8 token);
+
+/* The token out of an echoed KeepAlive. Returns 0 and writes *out_token, or -1
+ * if the frame is too short to carry one. */
+int mmo_game_read_keepalive(const u8 *body, size_t n, u8 *out_token);
 
 /* ScriptWarpArrived (0xCC), c2s only: S32LE mapHeaderID, S16LE x, S16LE z,
  * U8 wire direction. The client has already changed map; this says where it

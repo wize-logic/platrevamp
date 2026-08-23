@@ -150,8 +150,7 @@ object GmPanelVariantPacketCodec : PacketCodec<GmPanelVariantPacket>() {
   private fun CodecScope<GmPanelVariantPacket>.readBlock(variant: Byte): GmPanelVariantPacket {
     val detail = variant == GmPanelVariantPacket.DETAIL
     val leadByte =
-        if (detail)
-            field(S8) { it.leadByte ?: throw MalformedPacketException("leadByte required") }
+        if (detail) field(S8) { it.leadByte ?: throw MalformedPacketException("leadByte required") }
         else null
     val shortA = field(S16LE) { it.shortA ?: throw MalformedPacketException("shortA required") }
     val shortB = field(S16LE) { it.shortB ?: throw MalformedPacketException("shortB required") }
@@ -159,10 +158,8 @@ object GmPanelVariantPacketCodec : PacketCodec<GmPanelVariantPacket>() {
     val byteA = field(S8) { it.byteA ?: throw MalformedPacketException("byteA required") }
     field(S8) { 0 }
     val intA = field(S32LE) { it.intA ?: throw MalformedPacketException("intA required") }
-    val flagA =
-        if (detail) field(U8) { if (it.flagA == true) 1 else 0 } == 1 else null
-    val flagB =
-        if (detail) field(U8) { if (it.flagB == true) 1 else 0 } == 1 else null
+    val flagA = if (detail) field(U8) { if (it.flagA == true) 1 else 0 } == 1 else null
+    val flagB = if (detail) field(U8) { if (it.flagB == true) 1 else 0 } == 1 else null
     val byteB = field(S8) { it.byteB ?: throw MalformedPacketException("byteB required") }
     val byteC = field(S8) { it.byteC ?: throw MalformedPacketException("byteC required") }
     val byteD = field(S8) { it.byteD ?: throw MalformedPacketException("byteD required") }

@@ -85,7 +85,27 @@ struct platrevamp_view_geom {
     int aspect;   /* enum platrevamp_view_aspect */
     int integer;  /* scale by whole source pixels only */
     int overlay;  /* fill: 1 poketch over the world, 0 screens apart */
+    /*
+     * The game has handed the player the two screens the other way round: the
+     * WORLD is on the touch screen and the other screen is a map of it. The
+     * Underground is the one place that happens (the status page says so; the
+     * frame page's upper_engine cannot, because the trainer case swaps those
+     * LCDs too). The layouts whose two rects mean "the one you play in" and
+     * "the one beside it" -- fill and smart -- put them the other way round
+     * for that stretch, and the panel moves to the far side so it is not where
+     * the poketch was a moment ago. Stacked and wide are the console's own
+     * arrangement and are left alone: their rects mean up and down.
+     */
+    int swapped;
 };
+
+/* Whether this geometry hands the large rect to the touch screen. */
+static inline int platrevamp_view_swaps_screens(const struct platrevamp_view_geom *g)
+{
+    return g != 0 && g->swapped
+        && (g->layout == PLATREVAMP_LAYOUT_FILL
+            || g->layout == PLATREVAMP_LAYOUT_SMART);
+}
 
 /*
  * Fit src into win preserving proportions, centred; integer mode snaps to whole

@@ -50,17 +50,17 @@ says() {
     fi
 }
 
-says "the page still publishes the column cap" "at most **342** columns"
+says "the page still publishes the column cap" "at most **684** columns"
 says "the page still publishes the 16:9 width" "16:9 asks for **340**"
 says "the page still names the sprite bound" "signed nine bits, **-256..255**"
 says "the page still files the extra columns as 3D-or-black" "3D-or-black"
 says "the page still refuses a copied 2D compositor" "Do not copy pc_gpu2d.c"
 
-if ! grep -q '#define PLATREVAMP_VIEW_WIDE_MAX 342u' "$VIEW_H"; then
-    bad "PLATREVAMP_VIEW_WIDE_MAX is still 342" \
-        "include/view_channel.h no longer defines 342u"
+if ! grep -q '#define PLATREVAMP_VIEW_WIDE_MAX 684u' "$VIEW_H"; then
+    bad "PLATREVAMP_VIEW_WIDE_MAX is still 684" \
+        "include/view_channel.h no longer defines 684u"
 else
-    ok "PLATREVAMP_VIEW_WIDE_MAX is still 342"
+    ok "PLATREVAMP_VIEW_WIDE_MAX is still 684"
 fi
 
 if grep -q 'if (px < 0 || px >= PC_VIDEO_WIDTH)' "$BOOT"; then
@@ -110,6 +110,19 @@ else
             bad "engine B's margins are still forced black" \
                 "$VIEWC no longer writes d1[x] = 0"
         fi
+        # The soft rasterizer's own ceiling. A surface narrower than the
+        # page's cap hands the compose rows it must refuse: black margins
+        # and a sheared 3D layer the frame a window asks past it -- which
+        # a maximized 16:9 monitor does (1920x1003 asks 368).
+        SOFT="$ENGINE/pc/hw/pc_gpu3d_soft.c"
+        if [ -f "$SOFT" ] \
+           && grep -Fq '((int)PC_VIEW_WIDE_MAX * PC_GPU3D_HD_MAX)' "$SOFT" \
+           && grep -Fq 'if (w > (int)PC_VIEW_WIDE_MAX) w = (int)PC_VIEW_WIDE_MAX;' "$SOFT"; then
+            ok "the soft rasterizer is sized and clamped at the page's cap"
+        else
+            bad "the soft rasterizer is sized and clamped at the page's cap" \
+                "$SOFT hardcodes a width instead of PC_VIEW_WIDE_MAX"
+        fi
     fi
 fi
 
@@ -138,15 +151,18 @@ tmp=$(mktemp -d)
 TAG=$$
 VIEW_A="om-wide-${TAG}-attr"
 VIEW_F="om-wide-${TAG}-field"
-trap 'rm -rf "$tmp"; rm -f /dev/shm/$VIEW_A /dev/shm/$VIEW_F /dev/shm/$VIEW_A.status /dev/shm/$VIEW_F.status' EXIT
+VIEW_X="om-wide-${TAG}-max"
+trap 'rm -rf "$tmp"; rm -f /dev/shm/$VIEW_A /dev/shm/$VIEW_F /dev/shm/$VIEW_X /dev/shm/$VIEW_A.status /dev/shm/$VIEW_F.status /dev/shm/$VIEW_X.status /dev/shm/$VIEW_A.hud /dev/shm/$VIEW_F.hud /dev/shm/$VIEW_X.hud' EXIT
 
 # One unpaced boot. The page outlives the process on Linux, so the
 # classifier reads it after the frame limit.
 boot() { # LOG VIEW [VAR=VALUE ...]
     _log=$1; _view=$2; shift 2
-    env "$@" \
-        PC_ROM="$ROM" PC_SAVE="$tmp/${_view}.sav" PC_PACE=0 \
+    # Caller vars LAST, so a boot may override the 16:9 default: env applies
+    # duplicates in order and the later assignment wins.
+    env PC_ROM="$ROM" PC_SAVE="$tmp/${_view}.sav" PC_PACE=0 \
         PC_ASPECT=16:9 PC_VIEW="$_view" PC_WIDE_DEBUG=1 \
+        "$@" \
         "$FUSED" > "$_log" 2>&1 && echo 0 || echo $?
 }
 
@@ -161,13 +177,13 @@ import struct, sys
 
 path, label, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 VIEW_HDR = 4 * 10
-WIDE_MAX, HD_MAX, H, W = 342, 2, 192, 256
+WIDE_MAX, HD_MAX, H, W = 684, 4, 192, 256
 VIEW_PLANE = WIDE_MAX * HD_MAX * H * HD_MAX * 4
 
 buf = open(path, "rb").read()
 magic, ver, _pub, seq, frame, _hi, _up, width, height, _tw = struct.unpack_from(
     "<10I", buf)
-if magic != 0x50504C56 or ver != 7:
+if magic != 0x50504C56 or ver != 1007:
     print("bad-page magic=%08x ver=%d" % (magic, ver))
     sys.exit(1)
 if width != 340 or height != 192:
@@ -247,7 +263,7 @@ fi
 
 echo "a 16:9 field opens the 3D gate and still cannot put 2D in the margins:"
 rc=$(boot "$tmp/field.log" "$VIEW_F" PC_FRAMES=300 \
-    PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_HUD=0)
+    PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_HUD=0)
 if [ "$rc" -ne 0 ]; then
     bad "a 16:9 field still returns (exit $rc)" "$(tail -n 1 "$tmp/field.log")"
 elif ! grep -q 'booting straight into the overworld' "$tmp/field.log"; then
@@ -269,8 +285,26 @@ else
     bad "a 16:9 field left a view page" "no /dev/shm/$VIEW_F"
 fi
 
-rm -f "/dev/shm/$VIEW_A" "/dev/shm/$VIEW_F" \
-    "/dev/shm/$VIEW_A.status" "/dev/shm/$VIEW_F.status"
+# A maximized 16:9 monitor asks past the engine's old 342 ceiling. The whole
+# chain has to follow: the frustum, the rasterizer's surface AND the published
+# frame at one width, or the compose refuses every wide row (black margins)
+# over a 3D layer projected for a surface it does not have (a sheared world).
+echo "a field past the old 342 ceiling rasterizes at the asked width:"
+rc=$(boot "$tmp/max.log" "$VIEW_X" PC_FRAMES=300 \
+    PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_HUD=0 \
+    PC_ASPECT=368)
+if [ "$rc" -ne 0 ]; then
+    bad "a 368-column field still returns (exit $rc)" "$(tail -n 1 "$tmp/max.log")"
+elif ! grep -q 'pc-wide: width=368 live=1' "$tmp/max.log"; then
+    bad "the rasterizer follows the page past 342" \
+        "no pc-wide: width=368 live=1 in the log -- the soft surface clamped"
+else
+    ok "a 368-column field publishes 368 with the 3D gate open"
+fi
+
+rm -f "/dev/shm/$VIEW_A" "/dev/shm/$VIEW_F" "/dev/shm/$VIEW_X" \
+    "/dev/shm/$VIEW_A.status" "/dev/shm/$VIEW_F.status" "/dev/shm/$VIEW_X.status" \
+    "/dev/shm/$VIEW_A.hud" "/dev/shm/$VIEW_F.hud" "/dev/shm/$VIEW_X.hud"
 
 if [ "$fail" -eq 0 ]; then
     echo "wide-margin: all checks passed"

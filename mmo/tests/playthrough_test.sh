@@ -35,6 +35,11 @@ CLIENT="${PLATREVAMP_PLAY_CLIENT:-$BUILD/platrevamp-client}"
 HOST="${PLATREVAMP_PLAY_HOST:-127.0.0.1}"
 PORT="${PLATREVAMP_PLAY_PORT:-2106}"
 GAMEPORT="${PLATREVAMP_PLAY_GAMEPORT:-7778}"
+
+# No --host on the client any more: the address is compiled in. A build from
+# this tree still reads these two so the suite can aim at a local server.
+export PLATREVAMP_SERVER="$HOST:$PORT"
+export PLATREVAMP_GAMEPORT="$GAMEPORT"
 USER="${PLATREVAMP_PLAY_USER:-admin}"
 PASS="${PLATREVAMP_PLAY_PASS:-admin}"
 CHAR="${PLATREVAMP_PLAY_CHAR:-Sinnoh}"
@@ -68,7 +73,7 @@ fi
 
 echo "the playthrough still works without a person:"
 
-out=$("$CLIENT" playthrough --host "$HOST" --port "$PORT" --gameport "$GAMEPORT" \
+out=$("$CLIENT" playthrough \
     --user "$USER" --pass "$PASS" --character "$CHAR" 2>&1) || rc=$?
 rc=${rc:-0}
 

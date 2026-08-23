@@ -37,7 +37,7 @@ static int failures;
 
 static void test_layout_is_abi_invariant(void)
 {
-    CHECK(sizeof(struct platrevamp_view_shm) == 8536152u, "page is 8536152 bytes");
+    CHECK(sizeof(struct platrevamp_view_shm) == 16941144u, "page is 16941144 bytes");
 
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(publisher) == 8,
         "header words sit at 0, 4, 8");
@@ -50,25 +50,26 @@ static void test_layout_is_abi_invariant(void)
 
     /* The input words start where the pixels end: 40 + two screens of the
      * widest frame at the highest internal resolution. */
-    CHECK(OFF(in_seq) == 8405032, "input channel starts at 8405032");
-    CHECK(OFF(in_keys) == 8405036 && OFF(in_touch) == 8405040
-            && OFF(in_touch_x) == 8405044 && OFF(in_touch_y) == 8405048,
+    CHECK(OFF(in_seq) == 16810024, "input channel starts at 16810024");
+    CHECK(OFF(in_keys) == 16810028 && OFF(in_touch) == 16810032
+            && OFF(in_touch_x) == 16810036 && OFF(in_touch_y) == 16810040,
         "keys and pen follow the input sequence");
-    CHECK(OFF(in_aspect_n) == 8405052 && OFF(in_aspect_d) == 8405056,
-        "the window's shape is a ratio at 8405052");
-    CHECK(OFF(in_viewer_pid) == 8405060 && OFF(in_quit) == 8405064,
+    CHECK(OFF(in_aspect_n) == 16810044 && OFF(in_aspect_d) == 16810048,
+        "the window's shape is a ratio at 16810044");
+    CHECK(OFF(in_viewer_pid) == 16810052 && OFF(in_quit) == 16810056,
         "who is watching, and whether they left");
-    CHECK(OFF(in_turbo) == 8405068, "the held speed key is last of the input");
-    CHECK(OFF(audio_rate) == 8405072 && OFF(audio_head) == 8405076
-            && OFF(audio) == 8405080,
-        "the audio ring closes the page at 8405080");
+    CHECK(OFF(in_turbo) == 16810060, "the held speed key is last of the input");
+    CHECK(OFF(audio_rate) == 16810064 && OFF(audio_head) == 16810068
+            && OFF(audio) == 16810072,
+        "the audio ring closes the page at 16810072");
 }
 
 static void test_pinned_constants(void)
 {
     CHECK(PLATREVAMP_VIEW_MAGIC == 0x50504C56u, "magic is 'PPLV'");
-    CHECK(PLATREVAMP_VIEW_VERSION == 7u, "channel version is pinned at 7");
-    CHECK(PLATREVAMP_VIEW_FRAME_WORDS == 1050624u,
+    CHECK(PLATREVAMP_VIEW_VERSION == 1007u,
+        "channel version is pinned at 1007: engine page 7, wider arrays");
+    CHECK(PLATREVAMP_VIEW_FRAME_WORDS == 2101248u,
         "a screen is the widest frame at the highest internal resolution");
     CHECK(PLATREVAMP_VIEW_AUDIO_RATE == 32728u,
         "the ring runs at the guest's own rate, not a round 32768");
@@ -88,7 +89,9 @@ static void test_aspect_width(void)
     CHECK(platrevamp_view_aspect_width(16, 9) == 340, "16:9 asks for 340 columns");
     CHECK(platrevamp_view_aspect_width(1920, 1080) == 340,
         "the same shape in pixels asks for the same columns");
-    CHECK(platrevamp_view_aspect_width(21, 9) == 342,
+    CHECK(platrevamp_view_aspect_width(21, 9) == 448,
+        "21:9 asks for 448 columns instead of stopping at 16:9");
+    CHECK(platrevamp_view_aspect_width(40, 9) == 684,
         "wider than the cap is the cap");
     CHECK((platrevamp_view_aspect_width(1000, 291) & 1) == 0,
         "the width is even, so the two margins match");

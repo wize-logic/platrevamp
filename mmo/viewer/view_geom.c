@@ -261,6 +261,7 @@ struct platrevamp_rect platrevamp_view_screen_rects(const struct platrevamp_view
     if (g->layout == PLATREVAMP_LAYOUT_FILL) {
         struct platrevamp_rect panel;
         int sw = src_w, sh = src_h;
+        int swap = platrevamp_view_swaps_screens(g);
 
         if (sw < 1) sw = 1;
         if (sh < 1) sh = 1;
@@ -268,16 +269,21 @@ struct platrevamp_rect platrevamp_view_screen_rects(const struct platrevamp_view
             r = platrevamp_view_fit(sw, sh, win_w, win_h, g->integer, g->aspect);
             dst[0] = r;
             platrevamp_view_fill_panel(win_w, win_h, sec, &panel);
+            if (swap) panel.x = win_w - panel.w - panel.x;
             platrevamp_view_fill_guest(&panel, &dst[1]);
             return r;
         }
         platrevamp_view_fill_split(win_w, win_h, sec, &panel);
+        if (swap) panel.x = win_w - panel.w - panel.x;
         platrevamp_view_fill_guest(&panel, &dst[1]);
         {
-            int world_w = panel.x;
+            /* The big rect takes what the panel left, on whichever side of it
+             * that is. */
+            int world_w = swap ? win_w - (panel.x + panel.w) : panel.x;
 
             if (world_w < 1) world_w = 1;
             r = platrevamp_view_fit(sw, sh, world_w, win_h, g->integer, g->aspect);
+            if (swap) r.x += panel.x + panel.w;
         }
         dst[0] = r;
         return r;
@@ -300,6 +306,13 @@ struct platrevamp_rect platrevamp_view_screen_rects(const struct platrevamp_view
 
         dst[0].x = r.x;      dst[0].y = r.y;                 dst[0].w = w0; dst[0].h = r.h;
         dst[1].x = r.x + w0; dst[1].y = r.y + (r.h - h1) / 2; dst[1].w = w1; dst[1].h = h1;
+
+        /* Swapped, the small one goes to the far side too, so it is not where
+         * the touch screen was a moment ago. */
+        if (platrevamp_view_swaps_screens(g)) {
+            dst[0].x = r.x + w1;
+            dst[1].x = r.x;
+        }
     } else if (g->layout == PLATREVAMP_LAYOUT_WIDE) {
         int w0 = r.w / 2;
 
@@ -319,22 +332,36 @@ int platrevamp_view_window_to_touch(const struct platrevamp_view_geom *g,
                                  int win_w, int win_h,
                                  int mx, int my, int *tx, int *ty)
 {
-    struct platrevamp_rect dst[2];
+    struct platrevamp_rect dst[2], touch, panel;
+    int swap = platrevamp_view_swaps_screens(g);
     int x, y, hds;
 
     if (src_h < PLATREVAMP_VIEW_H) src_h = PLATREVAMP_VIEW_H;
     /* Extra published columns are not on screen: the dest is the panel. */
     hds = src_h / PLATREVAMP_VIEW_H;
     if (hds < 1) hds = 1;
-    (void)src_w;
-    platrevamp_view_screen_rects(g, PLATREVAMP_VIEW_W * hds, src_h, sec,
-                             win_w, win_h, dst);
-    if (dst[1].w < 1 || dst[1].h < 1) return -1;
-    if (mx < dst[1].x || mx >= dst[1].x + dst[1].w ||
-        my < dst[1].y || my >= dst[1].y + dst[1].h)
+    if (src_w < PLATREVAMP_VIEW_W * hds) src_w = PLATREVAMP_VIEW_W * hds;
+    /* Swapped, the touch screen is the BIG rect, and that one is laid out from
+     * the whole published frame rather than from the panel's width. */
+    platrevamp_view_screen_rects(g, swap ? src_w : PLATREVAMP_VIEW_W * hds, src_h,
+                             sec, win_w, win_h, dst);
+    touch = swap ? dst[0] : dst[1];
+    /*
+     * ...and only the middle of that frame is the console's own 256 columns.
+     * A wide frame's extra columns are 3D-or-black beside the panel, and a pen
+     * mapped through them lands tiles away from where it was put down.
+     */
+    if (swap && g->layout == PLATREVAMP_LAYOUT_FILL && touch.w > 0 && src_w > 0) {
+        platrevamp_view_panel_src(src_w, src_h, 1, &panel);
+        touch.x += (int)(((long)panel.x * touch.w) / src_w);
+        touch.w = (int)(((long)panel.w * touch.w) / src_w);
+    }
+    if (touch.w < 1 || touch.h < 1) return -1;
+    if (mx < touch.x || mx >= touch.x + touch.w ||
+        my < touch.y || my >= touch.y + touch.h)
         return -1;
-    x = (int)(((long)(mx - dst[1].x) * PLATREVAMP_VIEW_W) / dst[1].w);
-    y = (int)(((long)(my - dst[1].y) * PLATREVAMP_VIEW_H) / dst[1].h);
+    x = (int)(((long)(mx - touch.x) * PLATREVAMP_VIEW_W) / touch.w);
+    y = (int)(((long)(my - touch.y) * PLATREVAMP_VIEW_H) / touch.h);
     if (x < 0) x = 0;
     if (x >= PLATREVAMP_VIEW_W) x = PLATREVAMP_VIEW_W - 1;
     if (y < 0) y = 0;

@@ -43,10 +43,10 @@ constructor(
    * **Not for a client that runs its own field scripts.** Its engine builds these from the map's
    * own `object_events` and drives them with the game's own movement types, so sending them again
    * puts a second copy of every one of them on the map — measured, in the Twinleaf player's house:
-   * a ghost rival in the bedroom, and a second mother spawned in the ground-floor doorway who
-   * never moved because nothing on this side was driving her any more, blocking the exit. The
-   * graphics could be wrong too, since the placement resolved here reads story flags the client's
-   * VM has moved past.
+   * a ghost rival in the bedroom, and a second mother spawned in the ground-floor doorway who never
+   * moved because nothing on this side was driving her any more, blocking the exit. The graphics
+   * could be wrong too, since the placement resolved here reads story flags the client's VM has
+   * moved past.
    *
    * Peers are unaffected: another player arrives through [PresenceService] and a `LoadEntity`, not
    * through this.
@@ -80,8 +80,8 @@ constructor(
   }
 
   /**
-   * The decomp's SetHasPartner plus SetMovementType FOLLOW_PLAYER. The flag is
-   * 0x2A with [FLAG_HAS_PARTNER]; the body is a 0x12 whose movement id is 48.
+   * The decomp's SetHasPartner plus SetMovementType FOLLOW_PLAYER. The flag is 0x2A with
+   * [FLAG_HAS_PARTNER]; the body is a 0x12 whose movement id is 48.
    */
   fun setHasPartner(ctx: SessionContext, regionId: Int, bankId: Int, mapId: Int, localId: Int) {
     val state = ctx.attributes[PLAYER_STATE] ?: return

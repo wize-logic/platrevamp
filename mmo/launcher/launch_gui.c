@@ -37,9 +37,7 @@
 #define BROWSE_NAME 256
 
 enum {
-    ED_SERVER = 0,
-    ED_GAMEPORT,
-    ED_USER,
+    ED_USER = 0,
     ED_PASS,
     ED_CHARACTER,
     ED_ROM,
@@ -60,6 +58,9 @@ static const char *const filter_opts = "nearest;linear;scale2x";
 static const char *const fit_opts    = "aspect;integer;stretch";
 static const char *const button_opts = "normal;start-is-x;l-is-a";
 static const char *const start_opts  = "the title screen;the world";
+/* Index 0 is off, so this indexes `session` directly. */
+static const char *const session_opts = "single player;online";
+static const char *const pace_opts   = "console rate (60 fps);unlimited";
 static const char *const scale_opts  = "auto;1x;2x;3x;4x;5x;6x;7x;8x";
 static const char *const viewport_names[] = {
     "auto", "native", "16:9", "16:10", "4:3"
@@ -563,13 +564,10 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     fw = ww - 174.0f;
     y = wy + 52.0f;
 
-    label_left((Rectangle){ lx, y, 120, 26 }, "Server");
-    if (GuiTextBox((Rectangle){ fx, y, fw, 26 }, s->server, (int)sizeof s->server, edit[ED_SERVER]))
-        edit[ED_SERVER] = !edit[ED_SERVER];
-    y += 32;
-    label_left((Rectangle){ lx, y, 120, 26 }, "Game port");
-    if (GuiTextBox((Rectangle){ fx, y, fw, 26 }, s->gameport, (int)sizeof s->gameport, edit[ED_GAMEPORT]))
-        edit[ED_GAMEPORT] = !edit[ED_GAMEPORT];
+    /* No address and no port: which server this client belongs to is compiled
+     * into it. All that is left of that row is whether to go there at all. */
+    label_left((Rectangle){ lx, y, 120, 26 }, "Session");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, session_opts, &s->session);
     y += 32;
     label_left((Rectangle){ lx, y, 120, 26 }, "Character");
     if (GuiTextBox((Rectangle){ fx, y, fw, 26 }, s->character, (int)sizeof s->character, edit[ED_CHARACTER]))
@@ -638,7 +636,7 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = 560.0f, wh = 424.0f;
+    float ww = 560.0f, wh = 456.0f;
     float wx, wy, y, lx, fx, fw, half;
     int rs, hd;
     Rectangle panel;
@@ -701,6 +699,9 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     GuiSpinner((Rectangle){ fx, y, half, 26 }, NULL, &hd, 1,
                MMO_LAUNCH_HD3D_MAX, false);
     s->hd3d = hd;
+    y += 32;
+    label_left((Rectangle){ lx, y, 140, 26 }, "Frame pacing");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, pace_opts, &s->pace);
     y += 32;
 
     label_left((Rectangle){ lx, y, 140, 26 }, "Layout");

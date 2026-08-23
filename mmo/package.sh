@@ -45,6 +45,7 @@
 #   mmo/package.sh --out DIR              # somewhere else
 #   mmo/package.sh --version V            # name it yourself (default: git describe)
 #   mmo/package.sh --build DIR            # take the binaries from another build tree
+#   mmo/package.sh --archive zip          # override the host's own archive format
 #   mmo/package.sh --no-archive           # leave the directory, skip the archive
 set -uo pipefail
 
@@ -53,7 +54,10 @@ BUILD=""
 OUT=""
 VERSION="${VERSION:-}"
 HOST="${HOST:-linux}"
-ARCHIVE=1
+# Empty means "whatever this host packages in", which is what `make package`
+# writes. dist.sh asks for zip on both, because handing someone two releases
+# means handing them two files that open the same way.
+FORMAT="${FORMAT:-}"
 
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
 
@@ -63,7 +67,8 @@ while [[ $# -gt 0 ]]; do
         --build)      BUILD="$2"; shift 2;;
         --out)        OUT="$2"; shift 2;;
         --version)    VERSION="$2"; shift 2;;
-        --no-archive) ARCHIVE=0; shift;;
+        --archive)    FORMAT="$2"; shift 2;;
+        --no-archive) FORMAT="none"; shift;;
         -h|--help)    usage; exit 0;;
         *) printf 'package: unknown option %s (try --help)\n' "$1" >&2; exit 2;;
     esac
@@ -75,9 +80,14 @@ done
 # called, what the archive is called, and the `make` that would have built the
 # thing that is missing.
 case "$HOST" in
-    linux)   EXE="";     PLATFORM="linux-x86_64"; MK="make -C mmo";;
-    windows) EXE=".exe"; PLATFORM="windows-x86";  MK="make -C mmo -f Makefile.win";;
+    linux)   EXE="";     PLATFORM="linux-x86_64"; MK="make -C mmo";                 NATIVE=tar.gz;;
+    windows) EXE=".exe"; PLATFORM="windows-x86";  MK="make -C mmo -f Makefile.win"; NATIVE=zip;;
     *) printf 'package: --host must be linux or windows, not %s\n' "$HOST" >&2; exit 2;;
+esac
+FORMAT="${FORMAT:-$NATIVE}"
+case "$FORMAT" in
+    tar.gz|zip|none) ;;
+    *) printf 'package: --archive must be zip, tar.gz or none, not %s\n' "$FORMAT" >&2; exit 2;;
 esac
 
 # Each host's build tree, because Makefile.win's BUILD is build/win and a
@@ -412,22 +422,28 @@ printf 'package: %s\n' "$STAGE"
 printf 'package: %s files, %s\n' "$(printf '%s\n' "${EXPECTED[@]}" | wc -l)" \
        "$(du -sh "$STAGE" | cut -f1)"
 
-# The archive is the directory and nothing else, in the form the host's own
-# file manager opens with no second program installed: tar.gz on Linux, and a
-# zip on Windows, where Explorer unpacks one by double-clicking it and unpacks
-# nothing else.
-if [[ "$ARCHIVE" -eq 1 ]]; then
-    if [[ "$HOST" == windows ]]; then
+# The archive is the directory and nothing else, by default in the form the
+# host's own file manager opens with no second program installed: tar.gz on
+# Linux, and a zip on Windows, where Explorer unpacks one by double-clicking it
+# and unpacks nothing else. --archive overrides that, because a zip is also the
+# one format BOTH desktops open, which is what dist.sh hands over.
+case "$FORMAT" in
+    zip)
         AR="$OUT/platrevamp-$VERSION-$PLATFORM.zip"
         rm -f "$AR"
         # -X so no uid, gid or Unix extra field travels: what Explorer gets
-        # is names, times and bytes. -9 because the 90 MB game compresses to
-        # under half, and this is written once and copied many times.
+        # is names, times and bytes. The execute bit is NOT one of those --
+        # it lives in the external attributes, which -X keeps, so a Linux zip
+        # still unpacks a runnable front door. -9 because the 90 MB game
+        # compresses to under half, and this is written once and copied many
+        # times.
         ( cd "$OUT" && zip -qrX9 "$AR" "platrevamp-$VERSION" ) || exit 1
-    else
+        ;;
+    tar.gz)
         AR="$OUT/platrevamp-$VERSION-$PLATFORM.tar.gz"
         rm -f "$AR"
         tar -czf "$AR" -C "$OUT" "platrevamp-$VERSION" || exit 1
-    fi
-    printf 'package: %s (%s)\n' "$AR" "$(du -h "$AR" | cut -f1)"
-fi
+        ;;
+    none) AR="";;
+esac
+[[ -z "$AR" ]] || printf 'package: %s (%s)\n' "$AR" "$(du -h "$AR" | cut -f1)"

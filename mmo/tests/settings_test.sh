@@ -219,6 +219,37 @@ else
     fi
 fi
 
+# ---------------------------------------------------------------- the server
+# The one thing on this page that is deliberately NOT a setting. The address a
+# client dials is compiled in, and compiled in obfuscated (include/obfstr.h), so
+# the two things to hold are that the front door offers no way to change it and
+# that the binary does not print it. The pin the build used is in the generated
+# header beside the objects, which is where the expected string comes from --
+# a check that hard-codes 127.0.0.1 would pass on a release for the wrong reason.
+echo "and the server is not one of them:"
+
+PINHDR="$BUILD/gen/endpoint_pin.h"
+CLIENTBIN="$BUILD/platrevamp-client"
+
+if [ ! -f "$PINHDR" ] || [ ! -x "$CLIENTBIN" ]; then
+    echo "  SKIP (no built client: run \`make -C mmo\`)"
+else
+    pinhost=$(sed -n 's/^#define PLATREVAMP_PIN_HOST  *"\(.*\)"$/\1/p' "$PINHDR")
+    if [ -z "$pinhost" ]; then
+        bad "the build says which server it is for"
+    elif strings "$CLIENTBIN" | grep -qF "$pinhost"; then
+        bad "the address is not printable in the client ($pinhost is)"
+    else
+        ok "the address the client dials is not printable in it"
+    fi
+
+    if "$CLIENTBIN" 2>&1 | grep -qe '--host' -e '--gameport'; then
+        bad "the client offers no way to be pointed at another server"
+    else
+        ok "the client offers no way to be pointed at another server"
+    fi
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "settings: all checks passed"
 else

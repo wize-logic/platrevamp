@@ -19,6 +19,7 @@ static const char *const layout_names[MMO_LAYOUT_N] = {
 };
 static const char *const filter_names[MMO_FILTER_N] = { "nearest", "linear", "scale2x" };
 static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "stretch" };
+static const char *const pace_names[MMO_PACE_N]     = { "console", "unlimited" };
 /* The game's own three, in its own order, spelled the way a config file is. */
 static const char *const button_names[MMO_BUTTON_N] = { "normal", "start-is-x", "l-is-a" };
 
@@ -35,6 +36,11 @@ const char *mmo_launch_filter_name(int filter)
 const char *mmo_launch_fit_name(int fit)
 {
     return (fit >= 0 && fit < MMO_FIT_N) ? fit_names[fit] : NULL;
+}
+
+const char *mmo_launch_pace_name(int pace)
+{
+    return (pace >= 0 && pace < MMO_PACE_N) ? pace_names[pace] : NULL;
 }
 
 const char *mmo_launch_button_mode_name(int mode)
@@ -57,13 +63,10 @@ void mmo_launch_defaults(mmo_launch_settings *s)
 {
     memset(s, 0, sizeof *s);
     /* The window's own defaults, so a config file that says nothing and no
-     * config file at all start the same game. The login server is this
-     * machine: Play is a session, not the port's single-player boot. Clear
-     * the field to start with no session. */
-    snprintf(s->server, sizeof s->server, "127.0.0.1");
-    /* Login still advertises 7777. The play-path game on this machine is
-     * 7778; PLATREVAMP_GAMEPORT overrides the advertisement. */
-    snprintf(s->gameport, sizeof s->gameport, "7778");
+     * config file at all start the same game. Play is a session, not the
+     * port's single-player boot; which server it is a session with is not
+     * asked, because the answer is compiled in. */
+    s->session      = 1;
     s->scale        = MMO_LAUNCH_SCALE_AUTO;
     snprintf(s->viewport, sizeof s->viewport, "auto");
     s->render_scale = 2;
@@ -202,10 +205,16 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
 
         /* A key with no value clears that setting, which is how a config says
          * "the port's own default" for a path it once held. */
-        if (strcmp(key, "server") == 0)
-            rc = copy_field(s->server, sizeof s->server, v, line, key, err, errcap);
+        if (strcmp(key, "session") == 0)
+            rc = int_field(&s->session, v, 0, 1, line, key, err, errcap);
+        /* Retired, and read as nothing rather than refused. Every launcher.cfg
+         * written before the address was compiled in carries these two, and an
+         * unknown key stops the front door dead -- which would turn "the server
+         * is no longer a setting" into "the game does not start". */
+        else if (strcmp(key, "server") == 0)
+            rc = 0;
         else if (strcmp(key, "gameport") == 0)
-            rc = copy_field(s->gameport, sizeof s->gameport, v, line, key, err, errcap);
+            rc = 0;
         else if (strcmp(key, "user") == 0)
             rc = copy_field(s->user, sizeof s->user, v, line, key, err, errcap);
         else if (strcmp(key, "pass") == 0)
@@ -262,6 +271,8 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = enum_field(&s->filter, filter_names, MMO_FILTER_N, v, line, key, err, errcap);
         else if (strcmp(key, "fit") == 0)
             rc = enum_field(&s->fit, fit_names, MMO_FIT_N, v, line, key, err, errcap);
+        else if (strcmp(key, "pace") == 0)
+            rc = enum_field(&s->pace, pace_names, MMO_PACE_N, v, line, key, err, errcap);
         else if (strcmp(key, "button-mode") == 0)
             rc = enum_field(&s->button_mode, button_names, MMO_BUTTON_N, v, line,
                             key, err, errcap);
@@ -310,8 +321,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "# bind PAD=KEY[,PAD=KEY...] rebinds the keyboard --\n");
     addf(out, cap, &at, "#   PAD is a, b, x, y, l, r, start, select or a direction,\n");
     addf(out, cap, &at, "#   KEY is one of SDL's key names (z, Return, Left Shift).\n");
-    if (s->server[0] != '\0')       addf(out, cap, &at, "server %s\n", s->server);
-    if (s->gameport[0] != '\0')     addf(out, cap, &at, "gameport %s\n", s->gameport);
+    addf(out, cap, &at, "session %d\n", s->session);
     if (s->user[0] != '\0')         addf(out, cap, &at, "user %s\n", s->user);
     if (s->pass[0] != '\0')         addf(out, cap, &at, "pass %s\n", s->pass);
     if (s->character[0] != '\0')    addf(out, cap, &at, "character %s\n", s->character);
@@ -332,6 +342,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "layout %s\n", layout_names[s->layout]);
     addf(out, cap, &at, "filter %s\n", filter_names[s->filter]);
     addf(out, cap, &at, "fit %s\n", fit_names[s->fit]);
+    addf(out, cap, &at, "pace %s\n", pace_names[s->pace]);
     addf(out, cap, &at, "button-mode %s\n", button_names[s->button_mode]);
     addf(out, cap, &at, "fullscreen %d\n", s->fullscreen);
     addf(out, cap, &at, "audio %d\n", s->audio);
@@ -429,28 +440,6 @@ int mmo_launch_save(const char *path, const mmo_launch_settings *s)
 /* Whether it can start                                                */
 /* ------------------------------------------------------------------ */
 
-/* The port takes HOST or HOST:PORT and splits on the last colon, so this
- * accepts exactly what it accepts and refuses a port it would read as zero. */
-static int server_ok(const char *server, char *err, size_t errcap)
-{
-    const char *colon = strrchr(server, ':');
-    char *end;
-    long port;
-
-    if (server[0] == ':' || (colon != NULL && colon == server)) {
-        fail(err, errcap, 0, "the server address has no host before its port", NULL);
-        return -1;
-    }
-    if (colon == NULL)
-        return 0;
-    port = strtol(colon + 1, &end, 10);
-    if (end == colon + 1 || *end != '\0' || port < 1 || port > 65535) {
-        fail(err, errcap, 0, "the server's port is not a port number", NULL);
-        return -1;
-    }
-    return 0;
-}
-
 int mmo_launch_rom_file(const char *path, char *out, size_t cap)
 {
     struct stat st;
@@ -488,23 +477,16 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
             fail(err, errcap, 0, "the ROM cannot be read:", s->rom);
         return -1;
     }
-    if (s->server[0] != '\0' && server_ok(s->server, err, errcap) != 0)
+    if (s->session != 0 && s->session != 1) {
+        fail(err, errcap, 0, "session is on or off, nothing else", NULL);
         return -1;
-    if (s->gameport[0] != '\0') {
-        char *end;
-        long port = strtol(s->gameport, &end, 10);
-
-        if (end == s->gameport || *end != '\0' || port < 1 || port > 65535) {
-            fail(err, errcap, 0, "the game port is not a port number", NULL);
-            return -1;
-        }
     }
     if (s->pass[0] != '\0' && s->user[0] == '\0') {
         fail(err, errcap, 0, "a password with no account name", NULL);
         return -1;
     }
-    if (s->user[0] != '\0' && s->server[0] == '\0') {
-        fail(err, errcap, 0, "an account with no server to log it in to", NULL);
+    if (s->user[0] != '\0' && !s->session) {
+        fail(err, errcap, 0, "an account, with the session turned off", NULL);
         return -1;
     }
     /* A feed with no key is a feed nobody vouched for, and a key with no feed
@@ -518,8 +500,8 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         fail(err, errcap, 0, "a feed key with no feed to check", NULL);
         return -1;
     }
-    if (s->world && s->server[0] == '\0') {
-        fail(err, errcap, 0, "booting into the world needs a server to host it", NULL);
+    if (s->world && !s->session) {
+        fail(err, errcap, 0, "booting into the world needs a session to host it", NULL);
         return -1;
     }
     if (s->scale < MMO_LAUNCH_SCALE_AUTO || s->scale > MMO_LAUNCH_SCALE_MAX ||
@@ -529,6 +511,7 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         mmo_launch_layout_name(s->layout) == NULL ||
         mmo_launch_filter_name(s->filter) == NULL ||
         mmo_launch_fit_name(s->fit) == NULL ||
+        mmo_launch_pace_name(s->pace) == NULL ||
         mmo_launch_button_mode_name(s->button_mode) == NULL) {
         fail(err, errcap, 0, "a display setting is out of range", NULL);
         return -1;
@@ -788,21 +771,22 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
     /* A session's party, position and flags are the server's. Writing them
      * into a local file would make the next boot look like a single-player
      * save of a game nobody played here. PC_SAVE=none is the port's own
-     * ephemeral mode. A named save is still used when there is no server. */
-    if (s->server[0] != '\0')
+     * ephemeral mode. A named save is still used with the session off. */
+    if (s->session)
         bad |= push_env(p, "PC_SAVE", "none");
     else if (s->save[0] != '\0')
         bad |= push_env(p, "PC_SAVE", s->save);
-    if (s->server[0] != '\0') {
-        bad |= push_env(p, "PLATREVAMP_SERVER", s->server);
+    if (s->session) {
+        /* Whether, not where. The address the game dials is compiled into it
+         * (mmo/include/endpoint.h), so this says only that a session is
+         * wanted -- there is nothing here for a player to point elsewhere. */
+        bad |= push_env(p, "PLATREVAMP_SESSION", "1");
         if (s->user[0] != '\0')
             bad |= push_env(p, "PLATREVAMP_USER", s->user);
         if (s->pass[0] != '\0')
             bad |= push_env(p, "PLATREVAMP_PASS", s->pass);
         if (s->character[0] != '\0')
             bad |= push_env(p, "PLATREVAMP_CHARACTER", s->character);
-        if (s->gameport[0] != '\0')
-            bad |= push_env(p, "PLATREVAMP_GAMEPORT", s->gameport);
         if (s->world)
             bad |= push_env(p, "PLATREVAMP_BOOT_WORLD", "1");
         /* A plan always starts a window, and the window draws the session's
@@ -847,6 +831,9 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         snprintf(buf, sizeof buf, "%d", s->hd3d);
         bad |= push_env(p, "PC_HD3D", buf);
     }
+    /* The pacer is the port's default; only turning it off is worth a word. */
+    if (s->pace == MMO_PACE_UNLIMITED)
+        bad |= push_env(p, "PC_PACE", "0");
 
     /* The window: the channel first, then the display settings. */
     bad |= push_arg(p->view_argv, &p->view_argc, p, view_exe);

@@ -20,6 +20,8 @@ import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.world.UndergroundExit
+import de.fiereu.platrevamp.server.game.world.UndergroundMap
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -140,6 +142,23 @@ constructor(
     log.debug {
       "Character $characterId walked itself to $regionId:$bank:$map (${msg.x}, ${msg.y})"
     }
+    // Descending is the one local warp whose ORIGIN the server has to keep: the way back up lives
+    // in a save block the client rebuilds from nothing on its next boot, so a session that ends
+    // underground would rejoin with no surface tile at all. UndergroundMap carries the reasoning.
+    state.undergroundExit =
+        if (UndergroundMap.isUnderground(regionId, bank, map)) {
+          state.undergroundExit
+              ?: UndergroundExit(
+                  regionId = stored.info.positionRegionId,
+                  bankId = stored.info.positionBankId,
+                  mapId = stored.info.positionMapId,
+                  x = stored.info.positionX,
+                  y = stored.info.positionY,
+                  facing = stored.info.positionFacing,
+              )
+        } else {
+          null
+        }
     presenceService.leave(session)
     characterStore.updateCharacter(
         stored.info.copy(
@@ -180,9 +199,8 @@ constructor(
     for (entry in event.packet.mons) {
       if (entry.level !in 1..100 || entry.xp < 0) continue
       val mon =
-          stored.pokemon.firstOrNull {
-            it.id == entry.id && it.container == PokemonContainer.PARTY
-          } ?: continue
+          stored.pokemon.firstOrNull { it.id == entry.id && it.container == PokemonContainer.PARTY }
+              ?: continue
       val moves =
           entry.moves.filter { it.id != 0 }.map { PokemonMove(it.id.toShort(), it.pp.toByte()) }
       characterStore.updatePokemon(
@@ -217,9 +235,9 @@ constructor(
 
   /**
    * The engine consumed or gained an item — a potion drunk, a ball thrown, an item tossed, a
-   * script's gift — through a bag this session keeps as a display of ours. The delta is signed;
-   * a consume that would take a stack below zero is refused whole, which also throws away a
-   * malicious negative flood at the same gate. The answering snapshot is what the display shows.
+   * script's gift — through a bag this session keeps as a display of ours. The delta is signed; a
+   * consume that would take a stack below zero is refused whole, which also throws away a malicious
+   * negative flood at the same gate. The answering snapshot is what the display shows.
    */
   suspend fun onBagDelta(event: PacketEvent<BagDeltaPacket>) {
     val session = event.session
@@ -234,7 +252,9 @@ constructor(
       }
       return
     }
-    log.info { "Character $characterId ${if (msg.delta < 0) "consumed" else "gained"} item ${msg.itemId} x${msg.delta}" }
+    log.info {
+      "Character $characterId ${if (msg.delta < 0) "consumed" else "gained"} item ${msg.itemId} x${msg.delta}"
+    }
     characterStore.getCharacter(characterId)?.let { fresh ->
       session.send(storyItemStacksPacket(fresh.items))
     }
@@ -320,10 +340,7 @@ constructor(
             msg.dexId,
             msg.level,
             moves,
-            msg.nickname.trim().take(10),
-            msg.hp,
-            container,
-            msg.slot)
+            StoryPlayerService.Grant(msg.nickname.trim().take(10), msg.hp, container, msg.slot))
     if (granted == null) {
       log.warn {
         "Character ${state.characterId} claims a scripted grant of dex ${msg.dexId}" +

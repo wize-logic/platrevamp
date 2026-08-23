@@ -106,7 +106,7 @@ echo "ENGINE_DIR=$ENGINE"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-env PLATREVAMP_ASSERT=warn PLATREVAMP_SERVER=127.0.0.1:1 \
+env PLATREVAMP_ASSERT=warn PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 \
     PC_ROM="$ROM" PC_SAVE="$tmp/run.sav" PC_FRAMES=200 PC_PACE=0 \
     PC_DUMP_FRAMES="$tmp/hud" PC_DUMP_FROM=200 \
     "$FUSED" > "$tmp/hud.log" 2>&1 && rc=0 || rc=$?

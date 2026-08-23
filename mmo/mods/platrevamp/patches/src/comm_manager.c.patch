@@ -1,0 +1,42 @@
+--- a/src/comm_manager.c
++++ b/src/comm_manager.c
+@@ -259,6 +259,15 @@
+  */
+ void CommManager_ResetUnderground(void)
+ {
++    /* platrevamp: the communication manager is the DS radio's, and this port never
++     * boots one -- but the Underground itself is up (the pipe in
++     * mmo/mods/platrevamp/src/platrevamp_underground.c), and its menus reach these
++     * three. A group that does not exist cannot be reset, paused or told not
++     * to connect, so each says so instead of writing through NULL. */
++    if (sCommMan == NULL) {
++        return;
++    }
++
+     CommSys_Reset();
+     sCommMan->retryConnectionAttempts = CommSys_CurNetId();
+     CommManager_SetTask(CommTask_ResetUnderground, 0);
+@@ -271,6 +280,11 @@
+  */
+ void CommManager_SetPauseUnderground(BOOL pause)
+ {
++    /* platrevamp: likewise. */
++    if (sCommMan == NULL) {
++        return;
++    }
++
+     sCommMan->pauseUnderground = pause;
+ }
+ 
+@@ -321,6 +335,11 @@
+  */
+ void CommManager_SetDoNotConnectUndergroundFlag(void)
+ {
++    /* platrevamp: likewise. */
++    if (sCommMan == NULL) {
++        return;
++    }
++
+     sCommMan->doNotConnectUnderground = TRUE;
+ }
+ 

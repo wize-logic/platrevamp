@@ -26,6 +26,13 @@ CLIENT="${PLATREVAMP_PLAY_CLIENT:-$BUILD/platrevamp-client}"
 HOST="${PLATREVAMP_PLAY_HOST:-127.0.0.1}"
 PORT="${PLATREVAMP_PLAY_PORT:-2106}"
 GAMEPORT="${PLATREVAMP_PLAY_GAMEPORT:-7778}"
+
+# The client has no --host: the server it dials is compiled in (mmo/Makefile's
+# SERVER_HOST). A build from this tree still honours these two so the suite can
+# aim at a local server; a release build (SERVER_SETTABLE=0) does not read them
+# at all, which is the point of them being here rather than on the command line.
+export PLATREVAMP_SERVER="$HOST:$PORT"
+export PLATREVAMP_GAMEPORT="$GAMEPORT"
 USER_A="${PLATREVAMP_PLAY_USER:-test}"
 PASS_A="${PLATREVAMP_PLAY_PASS:-test}"
 USER_B="${PLATREVAMP_PLAY_USER2:-admin}"
@@ -62,10 +69,10 @@ echo "the play path still works without a person:"
 # Create only when the name is missing. A second create with the same
 # name mints a duplicate row, and pair then refuses the name as ambiguous.
 ensure_char() { # USER PASS NAME GENDER
-    _probe=$("$CLIENT" join --host "$HOST" --port "$PORT" --gameport "$GAMEPORT" \
+    _probe=$("$CLIENT" join \
         --user "$1" --pass "$2" --character "$3" 2>&1) || true
     if printf '%s\n' "$_probe" | grep -qE 'no character named|no character yet'; then
-        _out=$("$CLIENT" create --host "$HOST" --port "$PORT" --gameport "$GAMEPORT" \
+        _out=$("$CLIENT" create \
             --user "$1" --pass "$2" --name "$3" --gender "$4" --region sinnoh 2>&1) || true
         if printf '%s\n' "$_out" | grep -q 'created'; then
             ok "create $3 as $1"
@@ -91,7 +98,7 @@ ensure_char "$USER_A" "$PASS_A" "$CHAR_A" female
 ensure_char "$USER_B" "$PASS_B" "$CHAR_B" male
 
 run_pair() {
-    "$CLIENT" pair --host "$HOST" --port "$PORT" --gameport "$GAMEPORT" \
+    "$CLIENT" pair \
         --user "$USER_A" --pass "$PASS_A" --user2 "$USER_B" --pass2 "$PASS_B" \
         --character "$CHAR_A" --character2 "$CHAR_B" 2>&1
 }

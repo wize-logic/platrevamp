@@ -23,10 +23,10 @@ private val log = KotlinLogging.logger {}
  *
  * Cut and Rock Smash clear an obstacle object and live in the field-move scripts alone. Surf,
  * Waterfall and Rock Climb move the avatar; Strength leaves a boulder on the map and makes it
- * pushable. The server owns the tile, the party and the badge, so it decides and then *tells*
- * the client. Surf rides as [EntityTransportationPacket]. Strength is the decomp's
- * `FLAG_STRENGTH_ACTIVE` — a visit-scoped flag, not a 0x28 bit (retail has none) — sent as a
- * live [StoryFlagUpdatePacket] and cleared on a map change.
+ * pushable. The server owns the tile, the party and the badge, so it decides and then *tells* the
+ * client. Surf rides as [EntityTransportationPacket]. Strength is the decomp's
+ * `FLAG_STRENGTH_ACTIVE` — a visit-scoped flag, not a 0x28 bit (retail has none) — sent as a live
+ * [StoryFlagUpdatePacket] and cleared on a map change.
  */
 @Singleton
 class FieldMoveService
@@ -80,15 +80,16 @@ constructor(
 
   /**
    * The decomp's `DoStrengthFunc FIELD_MOVE_FUNC_SET_ACTIVE`. Strength is visit-scoped: a map
-   * change forgets it, and nothing stores it. The client is told so the engine will slide a
-   * boulder the pad walks into; the server is still the end that moves one.
+   * change forgets it, and nothing stores it. The client is told so the engine will slide a boulder
+   * the pad walks into; the server is still the end that moves one.
    */
-  fun activateStrength(session: SessionContext, state: PlayerState) = setStrength(session, state, true)
+  fun activateStrength(session: SessionContext, state: PlayerState) =
+      setStrength(session, state, true)
 
   /**
-   * Forget Strength and this visit's boulder positions. The decomp clears `FLAG_STRENGTH_ACTIVE`
-   * on every map change (`field_map_change_flags.c`) and reloads objects from the map, so a
-   * push never survives a door.
+   * Forget Strength and this visit's boulder positions. The decomp clears `FLAG_STRENGTH_ACTIVE` on
+   * every map change (`field_map_change_flags.c`) and reloads objects from the map, so a push never
+   * survives a door.
    */
   fun onMapChange(session: SessionContext, state: PlayerState) {
     if (state.strengthActive) setStrength(session, state, false)
@@ -97,7 +98,9 @@ constructor(
 
   /** The Strength boulder standing on [x], [y] for this visit, or null. */
   fun boulderAt(state: PlayerState, map: MapDef, x: Int, y: Int): NpcDef? =
-      map.npcs.firstOrNull { it.script == STRENGTH_BOULDER_SCRIPT && boulderPos(state, it) == x to y }
+      map.npcs.firstOrNull {
+        it.script == STRENGTH_BOULDER_SCRIPT && boulderPos(state, it) == x to y
+      }
 
   /**
    * Slide the boulder on [toX], [toY] one tile along [into] if Strength is on and that tile can
@@ -218,8 +221,8 @@ constructor(
     /** Sinnoh's region id on the wire. */
     const val SINNOH_REGION: Byte = 3
     /**
-     * The decomp's `FLAG_STRENGTH_ACTIVE`. Sent live on 0x2A so the fused client can set the
-     * engine sysflag; not a persisted story flag.
+     * The decomp's `FLAG_STRENGTH_ACTIVE`. Sent live on 0x2A so the fused client can set the engine
+     * sysflag; not a persisted story flag.
      */
     const val FLAG_STRENGTH_ACTIVE = 2402
   }

@@ -112,12 +112,12 @@ constructor(
       try {
         for (script in scripts) script.run(ctx)
         finished = true
+        log.info { "SCRIPT end $label entity=$entityId ok" }
       } catch (e: CancellationException) {
         // The disconnect that cancelled this rolls back itself, in order with the battle flush
         // and the unload. Doing it here as well would race that and lose to the eviction.
         cancelled = true
         throw e
-        log.info { "SCRIPT end $label entity=$entityId ok" }
       } catch (e: NotImplementedError) {
         // The message is the stub's own `TODO("port <label>")`, which is how far the story got
         // and the only place that name reaches a log.

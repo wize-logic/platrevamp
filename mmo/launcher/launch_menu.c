@@ -12,8 +12,7 @@ struct launch_row {
 };
 
 static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
-    { "SERVER",       MMO_LAUNCH_ROW_TEXT   },
-    { "GAME PORT",    MMO_LAUNCH_ROW_TEXT   },
+    { "SESSION",      MMO_LAUNCH_ROW_CHOICE },
     { "ACCOUNT",      MMO_LAUNCH_ROW_TEXT   },
     { "PASSWORD",     MMO_LAUNCH_ROW_SECRET },
     { "CHARACTER",    MMO_LAUNCH_ROW_TEXT   },
@@ -21,9 +20,12 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "CARTRIDGE ART", MMO_LAUNCH_ROW_ACTION },
     { "SAVE",         MMO_LAUNCH_ROW_TEXT   },
     { "START IN",     MMO_LAUNCH_ROW_CHOICE },
+    { "PACING",       MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
+    { "VIEWPORT",     MMO_LAUNCH_ROW_CHOICE },
     { "LAYOUT",       MMO_LAUNCH_ROW_CHOICE },
     { "RENDER SCALE", MMO_LAUNCH_ROW_CHOICE },
+    { "3D DETAIL",    MMO_LAUNCH_ROW_CHOICE },
     { "FILTER",       MMO_LAUNCH_ROW_CHOICE },
     { "FIT",          MMO_LAUNCH_ROW_CHOICE },
     { "FULLSCREEN",   MMO_LAUNCH_ROW_CHOICE },
@@ -42,13 +44,32 @@ static int wrap(int v, int n, int dir)
     return v;
 }
 
+/* The named viewports, in the plan's own spelling. A hand-typed width from the
+ * config is shown as itself and steps onto this ring the first time the row is
+ * cycled. */
+static const char *const viewport_ring[] = {
+    "auto", "native", "16:9", "16:10", "4:3"
+};
+#define VIEWPORT_RING_N ((int)(sizeof viewport_ring / sizeof viewport_ring[0]))
+
+static void viewport_cycle(mmo_launch_settings *s, int dir)
+{
+    int i, at = -1;
+
+    for (i = 0; i < VIEWPORT_RING_N; i++)
+        if (strcmp(s->viewport, viewport_ring[i]) == 0)
+            at = i;
+    if (s->viewport[0] == '\0')
+        at = 0;
+    at = (at < 0) ? 0 : wrap(at, VIEWPORT_RING_N, dir);
+    snprintf(s->viewport, sizeof s->viewport, "%s", viewport_ring[at]);
+}
+
 static char *row_text(mmo_launch_menu *m, int r, size_t *cap)
 {
     mmo_launch_settings *s = m->set;
 
     switch (r) {
-    case MMO_LAUNCH_R_SERVER:    *cap = sizeof s->server;    return s->server;
-    case MMO_LAUNCH_R_GAMEPORT:  *cap = sizeof s->gameport;  return s->gameport;
     case MMO_LAUNCH_R_USER:      *cap = sizeof s->user;      return s->user;
     case MMO_LAUNCH_R_PASS:      *cap = sizeof s->pass;      return s->pass;
     case MMO_LAUNCH_R_CHARACTER: *cap = sizeof s->character; return s->character;
@@ -64,15 +85,25 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
     mmo_launch_settings *s = m->set;
 
     switch (r) {
+    case MMO_LAUNCH_R_SESSION:    s->session = !s->session; break;
     case MMO_LAUNCH_R_START:      s->world = !s->world; break;
+    case MMO_LAUNCH_R_PACE:
+        s->pace = wrap(s->pace, MMO_PACE_N, dir);
+        break;
     case MMO_LAUNCH_R_SCALE:
         s->scale = wrap(s->scale, MMO_LAUNCH_SCALE_MAX + 1, dir);
+        break;
+    case MMO_LAUNCH_R_VIEWPORT:
+        viewport_cycle(s, dir);
         break;
     case MMO_LAUNCH_R_LAYOUT:
         s->layout = wrap(s->layout, MMO_LAYOUT_N, dir);
         break;
     case MMO_LAUNCH_R_RS:
         s->render_scale = 1 + wrap(s->render_scale - 1, MMO_LAUNCH_RS_MAX, dir);
+        break;
+    case MMO_LAUNCH_R_HD3D:
+        s->hd3d = 1 + wrap(s->hd3d - 1, MMO_LAUNCH_HD3D_MAX, dir);
         break;
     case MMO_LAUNCH_R_FILTER:
         s->filter = wrap(s->filter, MMO_FILTER_N, dir);
@@ -132,10 +163,8 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     const mmo_launch_settings *s = m->set;
 
     switch (r) {
-    case MMO_LAUNCH_R_SERVER:
-        return s->server[0] != '\0' ? s->server : "(no session)";
-    case MMO_LAUNCH_R_GAMEPORT:
-        return s->gameport[0] != '\0' ? s->gameport : "(the advertised one)";
+    case MMO_LAUNCH_R_SESSION:
+        return s->session ? "ONLINE" : "OFF (THE PORT'S OWN GAME)";
     case MMO_LAUNCH_R_USER:
         return s->user[0] != '\0' ? s->user : "(none)";
     case MMO_LAUNCH_R_PASS:
@@ -155,14 +184,22 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         return s->bind[0] != '\0' ? s->bind : "(defaults)";
     case MMO_LAUNCH_R_START:
         return s->world ? "THE WORLD" : "THE TITLE SCREEN";
+    case MMO_LAUNCH_R_PACE:
+        return s->pace == MMO_PACE_UNLIMITED ? "UNLIMITED"
+                                             : "CONSOLE RATE (60 FPS)";
     case MMO_LAUNCH_R_SCALE:
         if (s->scale == MMO_LAUNCH_SCALE_AUTO) return "AUTO";
         snprintf(scratch, cap, "%dX", s->scale);
         return scratch;
+    case MMO_LAUNCH_R_VIEWPORT:
+        return s->viewport[0] != '\0' ? s->viewport : "auto";
     case MMO_LAUNCH_R_LAYOUT:
         return mmo_launch_layout_name(s->layout);
     case MMO_LAUNCH_R_RS:
         snprintf(scratch, cap, "%dX", s->render_scale);
+        return scratch;
+    case MMO_LAUNCH_R_HD3D:
+        snprintf(scratch, cap, "%dX", s->hd3d);
         return scratch;
     case MMO_LAUNCH_R_FILTER:
         return mmo_launch_filter_name(s->filter);

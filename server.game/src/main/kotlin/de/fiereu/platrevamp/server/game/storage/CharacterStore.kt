@@ -4,10 +4,10 @@ import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Pokemon
-import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.Skin
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.enums.SkinSlot
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -235,7 +235,8 @@ constructor(
       else
           mutateDurably(
               characterId,
-              // Copy instead of mutating in place, so flusher snapshots never see a half-updated list.
+              // Copy instead of mutating in place, so flusher snapshots never see a half-updated
+              // list.
               apply = { it.copy(pokemon = (it.pokemon + pokemon).toMutableList()) },
               rollback = {
                 it.copy(pokemon = it.pokemon.filter { m -> m.id != pokemon.id }.toMutableList())

@@ -23,8 +23,8 @@ constructor(
 
   /**
    * A line the player typed. A leading `/` is a server command and stays on this session.
-   * Everything else is delivered as ChatMessage to the sender and to everyone else listening
-   * on that channel.
+   * Everything else is delivered as ChatMessage to the sender and to everyone else listening on
+   * that channel.
    */
   suspend fun onSend(session: SessionContext, packet: ChatMessageSendPacket) {
     val raw = packet.message ?: packet.target

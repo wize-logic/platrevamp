@@ -59,8 +59,8 @@ class SinnohCheckpointsTest :
 
       test("the rival checkpoint is a fresh bedroom, so the four-tile trigger still matches") {
         val rival = SINNOH_CHECKPOINTS.single { it.name == "twinleaf-rival" }
-        rival.storyFlags.contains(SinnohFlags.FLAG_HIDE_TWINLEAF_TOWN_PLAYER_HOUSE_2F_RIVAL) shouldBe
-            true
+        rival.storyFlags.contains(
+            SinnohFlags.FLAG_HIDE_TWINLEAF_TOWN_PLAYER_HOUSE_2F_RIVAL) shouldBe true
         rival.storyVars.containsKey(SinnohVars.VAR_PLAYER_HOUSE_RIVAL_STATE) shouldBe false
       }
 
@@ -153,9 +153,18 @@ private fun faceBehavior(maps: MapManager, checkpoint: StoryCheckpoint): TileBeh
       ?.behavior
 }
 
-private data class Stand(val bank: Int, val map: Int, val x: Int, val y: Int, val facing: Direction)
+private data class Stand(
+    val bank: Int,
+    val map: Int,
+    val x: Int,
+    val y: Int,
+    val facing: Direction
+)
 
-private fun firstStand(maps: MapManager, want: TileBehavior): Triple<Int, Int, Triple<Int, Int, Direction>> {
+private fun firstStand(
+    maps: MapManager,
+    want: TileBehavior
+): Triple<Int, Int, Triple<Int, Int, Direction>> {
   for (bank in 0 until 60) {
     for (id in 0 until 256) {
       val map = maps.getMap(3, bank.toByte(), id.toByte()) ?: continue
@@ -190,8 +199,7 @@ private fun firstGrass(maps: MapManager): Triple<Int, Int, Pair<Int, Int>> {
   for (y in 832 until 864) {
     for (x in 96 until 160) {
       if (map.terrain?.headerAt(x, y) != header) continue
-      if (map.tileAt(x, y)?.behavior == TileBehavior.TALL_GRASS)
-          return Triple(1, 86, x to y)
+      if (map.tileAt(x, y)?.behavior == TileBehavior.TALL_GRASS) return Triple(1, 86, x to y)
     }
   }
   error("no tall grass on Route 201")

@@ -14,17 +14,27 @@ The login server is on 2106. A scratch game for this path listens on 7778
 so it does not touch the shared 7777, whose seeded characters sit in
 different regions and cannot see each other.
 
+**The client has no `--host`.** Which server it dials is compiled in — see
+[the server is part of the build](#the-server-is-part-of-the-build) below —
+and this tree's default is exactly the pair above. A build from this tree
+(`SERVER_SETTABLE=1`, the default) still reads `PLATREVAMP_SERVER` and
+`PLATREVAMP_GAMEPORT`, which is how the two lines below aim at something else.
+
 ```bash
 # one new character on an empty account, or a second on admin
-mmo/build/platrevamp-client create --host 127.0.0.1 --port 2106 --gameport 7778 \
+mmo/build/platrevamp-client create \
     --user test --pass test --name PathA --gender female --region sinnoh
 
 # two sessions, one map: they join, stand, walk, see each other, talk
 # test first — two handshakes in one process with admin first were
 # measured to get INVALID_PASSWORD on admin
-mmo/build/platrevamp-client pair --host 127.0.0.1 --port 2106 --gameport 7778 \
+mmo/build/platrevamp-client pair \
     --user test --pass test --user2 admin --pass2 admin \
     --character PathA --character2 PathB
+
+# somewhere else, in a build from this tree only
+PLATREVAMP_SERVER=10.0.0.5:2106 PLATREVAMP_GAMEPORT=7778 \
+    mmo/build/platrevamp-client join --user test --pass test
 ```
 
 `pair` prints each spawn, each observed step, then `A: chat play-path hello`
@@ -57,12 +67,11 @@ gate list is the specification for that, and nothing does it yet.
 
 ```bash
 # a sign: walk from the bedroom spawn to the Wii and press A
-mmo/build/platrevamp-client talk --host 127.0.0.1 --port 2106 --gameport 7778 \
-    --user admin --pass admin
+mmo/build/platrevamp-client talk --user admin --pass admin
 
 # a person: press A where the join put you, turning first
 mmo/build/platrevamp-client talk --here --face north \
-    --host 127.0.0.1 --port 2106 --gameport 7778 --user admin --pass admin
+    --user admin --pass admin
 ```
 
 The first ends `dialog: type 3` — a sign, which has no speaker. The second
@@ -96,11 +105,13 @@ Need the fused binary, the viewer, a 128 MiB cartridge image, and a login
 that advertises an address the other window can reach ([HOST.md](HOST.md)).
 
 ```bash
-./mmo/play.sh --server 127.0.0.1:2106 --gameport 7778 --pair
+./mmo/play.sh --online --pair
 ```
 
 That is two full clients, admin and test, distinct saves and channels.
-Or run `./mmo/play.sh --server HOST` twice. Or the launcher (`make -C mmo
+Or run `./mmo/play.sh --online` twice. `--server HOST[:PORT]` aims them
+somewhere other than the compiled-in address, and only a build from this
+tree reads it. Or the launcher (`make -C mmo
 launcher` → `mmo/build/platrevamp-launch`): the login screen, then Play. The
 title is the splash; A or Start opens character select, drawn with the
 engine's windows and font. An empty account is one row — NEW CHARACTER —
@@ -111,13 +122,19 @@ DELETE it. Delete asks once more, on a screen that opens on KEEP, and then
 the row is gone for good — the server does the deleting, and only for a
 session that has not selected a character yet.
 
-In a windowed session the walking log is the host panel on the Poketch
-overlay (Enter to chat; the footer shows the line as it is typed). Bag
-and battle keep the engine's own bottom screen in a band beside the
-world. Headless, START still opens the engine keyboard on the Poketch —
-the same 6x13 grid a nickname is drawn from, re-hosted so the field stays
-up. OK sends the line. A chat line is 64 glyphs;
-[ENGINE_LIMITS.md](ENGINE_LIMITS.md) has where that number comes from.
+In a windowed session chat is the window's own box, bottom-left over the
+picture in every layout and every screen the guest shows — walking, bag,
+battle ([UI.md](UI.md) is that layer's guide). Enter opens the line and the
+compose row shows it as it is typed; the wheel scrolls the log and a click
+on the box is the box's, not the pen's. F10 moves the window's UI between
+both screens, the top one and the bottom one. Walking, there IS no second
+screen: the window draws nothing where the Poketch would be, so the world
+and the box are the whole picture. Bag and battle keep the engine's own
+bottom screen in a band beside the world. Headless, START still opens the
+engine keyboard on the lower screen — the same 6x13 grid a nickname is
+drawn from, re-hosted so the field stays up. OK sends the line. A chat
+line is 64 glyphs; [ENGINE_LIMITS.md](ENGINE_LIMITS.md) has where that
+number comes from.
 
 What you should see: Twinleaf bedroom (region 3, map 159), the other
 player's name over their head, their step, and the line they typed.
@@ -145,3 +162,23 @@ Underground does not yet carry is in
 
 A person meeting another person in two windows is the bar after this
 page. The check above is what keeps the path from rotting until then.
+
+
+## The server is part of the build
+
+There is no server setting. A client dials one address, and that address is
+compiled into it rather than read from `launcher.cfg`, a flag or the
+environment — obfuscated on the way in (`mmo/include/obfstr.h`), so it is not
+printable in the binary either. It comes from four make variables:
+
+```bash
+make -C mmo SERVER_HOST=play.example.net SERVER_LOGIN_PORT=2106 \
+            SERVER_GAME_PORT=0 SERVER_SETTABLE=0 all viewer launcher fused
+```
+
+`SERVER_GAME_PORT=0` takes whatever the login server advertises; a number
+overrides it. `SERVER_SETTABLE` is the seam between this tree and a release:
+1 (the default here) compiles in the `PLATREVAMP_SERVER` / `PLATREVAMP_GAMEPORT`
+overrides that the suite and a local server need, and 0 compiles them out, so
+the shipped programs have no override to find and no variable name to try.
+`mmo/dist.sh` builds with 0 and takes `SERVER_HOST` from its own environment.

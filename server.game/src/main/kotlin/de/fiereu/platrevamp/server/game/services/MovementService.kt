@@ -336,13 +336,13 @@ constructor(
   }
 
   /**
-   * Whether a step lands somewhere the player can be, which is the collision bit, what the tile
-   * is, and — since Strength — whether a boulder is standing on it.
+   * Whether a step lands somewhere the player can be, which is the collision bit, what the tile is,
+   * and — since Strength — whether a boulder is standing on it.
    *
    * **Water carries no collision.** Sinnoh's surfable tiles all have the impassable bit clear,
-   * because on the cartridge it is the avatar's own state that keeps a walking player off them,
-   * and that state is the client's. So until this asked, every one of them was walkable on foot
-   * here: a player could stroll out to the middle of a lake and stand there.
+   * because on the cartridge it is the avatar's own state that keeps a walking player off them, and
+   * that state is the client's. So until this asked, every one of them was walkable on foot here: a
+   * player could stroll out to the middle of a lake and stand there.
    *
    * **A boulder is an object, not a tile.** Victory Road's 26 rocks sit on walkable floor, so
    * reading the tile alone let a player walk through every one of them. The engine blocks them

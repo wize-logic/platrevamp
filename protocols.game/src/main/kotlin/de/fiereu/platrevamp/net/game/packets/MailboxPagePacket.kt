@@ -15,10 +15,9 @@ import de.fiereu.bytecodec.imap
 import de.fiereu.bytecodec.listPrefixed
 
 /**
- * One `f/Xe0` as `f/tK0.bw(sent, false)` reads a list row. `recipientId`
- * is `EU1` (the addressee); `senderId` is `Xg0` (0 is system mail).
- * The sent flag drops the other party's name from the wire: inbox
- * carries the sender, sent carries the recipient.
+ * One `f/Xe0` as `f/tK0.bw(sent, false)` reads a list row. `recipientId` is `EU1` (the addressee);
+ * `senderId` is `Xg0` (0 is system mail). The sent flag drops the other party's name from the wire:
+ * inbox carries the sender, sent carries the recipient.
  */
 data class MailEntry(
     val mailId: Long,

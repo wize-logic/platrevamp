@@ -9,8 +9,7 @@ import de.fiereu.platrevamp.story.generated.sinnoh.SinnohVars
 private val TURTWIG = CheckpointMon(dexId = 387, level = 5, moveIds = listOf(33, 110))
 
 /** One Empoleon that knows every HM wall this server can still see. */
-private val WALL_WALKER =
-    CheckpointMon(dexId = 395, level = 40, moveIds = listOf(57, 70, 127, 431))
+private val WALL_WALKER = CheckpointMon(dexId = 395, level = 40, moveIds = listOf(57, 70, 127, 431))
 
 private val OPENING = SinnohFlags.initiallySet
 
@@ -127,7 +126,8 @@ val SINNOH_CHECKPOINTS: List<StoryCheckpoint> =
             x = 13,
             y = 5,
             facing = Direction.UP,
-            storyFlags = AFTER_STARTER - setOf(SinnohFlags.FLAG_HIDE_PASTORIA_CITY_GYM_CRASHER_WAKE),
+            storyFlags =
+                AFTER_STARTER - setOf(SinnohFlags.FLAG_HIDE_PASTORIA_CITY_GYM_CRASHER_WAKE),
             party = listOf(TURTWIG),
         ),
         StoryCheckpoint(

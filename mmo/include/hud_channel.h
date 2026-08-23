@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 #define PLATREVAMP_HUD_MAGIC   0x4F4D4855u /* 'OMHU' */
-#define PLATREVAMP_HUD_VERSION 3u
+#define PLATREVAMP_HUD_VERSION 4u
 #define PLATREVAMP_HUD_SUFFIX  ".hud"
 
 #define PLATREVAMP_HUD_LOWER_POKETCH 0u
@@ -70,7 +70,10 @@ extern "C" {
 #define PLATREVAMP_HUD_CHAT_BATTLE  18u
 
 #define PLATREVAMP_HUD_NAME    24
-#define PLATREVAMP_HUD_TEXT    80
+/* Holds the client's whole 128-byte chat line; at 80 the page was a third
+ * truncation on top of the wire's and the window could never show what the
+ * server actually said. */
+#define PLATREVAMP_HUD_TEXT    136
 #define PLATREVAMP_HUD_MOTD    128
 #define PLATREVAMP_HUD_TAG     8
 #define PLATREVAMP_HUD_REASON  128

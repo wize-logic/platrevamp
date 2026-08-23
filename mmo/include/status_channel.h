@@ -90,6 +90,17 @@ extern "C" {
  * separates "the server refused you" from "the server hung up on you", which
  * are the same state and very different sentences. */
 #define PLATREVAMP_STATUS_F_WAS_LIVE 0x2u
+/*
+ * The player is in the Underground, which is the one place this game hands the
+ * two screens to the player the other way round: the console's own display
+ * select is swapped, so the map takes the upper LCD and the WORLD is on the
+ * touch screen -- because down there the world is what you tap. A window that
+ * always makes the upper screen the big one therefore fills itself with the
+ * map and leaves the game in the panel. This is what says "for this stretch,
+ * the other way round", and it is a flag rather than a guess at the frame page
+ * because the trainer case and the hall of fame swap those LCDs too.
+ */
+#define PLATREVAMP_STATUS_F_UNDERGROUND 0x4u
 
 struct platrevamp_status_shm {
     uint32_t magic;

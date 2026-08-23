@@ -8,9 +8,12 @@ import de.fiereu.platrevamp.server.game.services.command.ChallengeCommand
 import de.fiereu.platrevamp.server.game.services.command.ChatCommand
 import de.fiereu.platrevamp.server.game.services.command.CompeteCommand
 import de.fiereu.platrevamp.server.game.services.command.DialogCommand
+import de.fiereu.platrevamp.server.game.services.command.FlagCommand
 import de.fiereu.platrevamp.server.game.services.command.GiftCommand
 import de.fiereu.platrevamp.server.game.services.command.GmCommand
+import de.fiereu.platrevamp.server.game.services.command.HandbookCommand
 import de.fiereu.platrevamp.server.game.services.command.HelpCommand
+import de.fiereu.platrevamp.server.game.services.command.KitCommand
 import de.fiereu.platrevamp.server.game.services.command.ListCommand
 import de.fiereu.platrevamp.server.game.services.command.MenuCommand
 import de.fiereu.platrevamp.server.game.services.command.MoveCommand
@@ -18,10 +21,10 @@ import de.fiereu.platrevamp.server.game.services.command.PosCommand
 import de.fiereu.platrevamp.server.game.services.command.QuestCommand
 import de.fiereu.platrevamp.server.game.services.command.ShopCommand
 import de.fiereu.platrevamp.server.game.services.command.StoryCommand
-import de.fiereu.platrevamp.server.game.services.command.WarpCommand
 import de.fiereu.platrevamp.server.game.services.command.SyncCommand
 import de.fiereu.platrevamp.server.game.services.command.TestBattleCommand
 import de.fiereu.platrevamp.server.game.services.command.UiCommand
+import de.fiereu.platrevamp.server.game.services.command.WarpCommand
 import de.fiereu.platrevamp.server.game.services.command.YesNoCommand
 
 /**
@@ -31,6 +34,8 @@ import de.fiereu.platrevamp.server.game.services.command.YesNoCommand
 @Module
 interface ChatCommandModule {
   @Binds @IntoSet fun helpCommand(command: HelpCommand): ChatCommand
+
+  @Binds @IntoSet fun handbookCommand(command: HandbookCommand): ChatCommand
 
   @Binds @IntoSet fun posCommand(command: PosCommand): ChatCommand
 
@@ -58,7 +63,11 @@ interface ChatCommandModule {
 
   @Binds @IntoSet fun questCommand(command: QuestCommand): ChatCommand
 
+  @Binds @IntoSet fun flagCommand(command: FlagCommand): ChatCommand
+
   @Binds @IntoSet fun giftCommand(command: GiftCommand): ChatCommand
+
+  @Binds @IntoSet fun kitCommand(command: KitCommand): ChatCommand
 
   @Binds @IntoSet fun uiCommand(command: UiCommand): ChatCommand
 

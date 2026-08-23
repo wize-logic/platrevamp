@@ -154,8 +154,7 @@ class CharacterRepositoryIT :
         repository.insertAggregate(second)
         repository.insertAggregate(first)
 
-        repository.loadByUser(80).map { it.info.id } shouldBe
-            listOf(first.info.id, second.info.id)
+        repository.loadByUser(80).map { it.info.id } shouldBe listOf(first.info.id, second.info.id)
       }
 
       test("saveChanges writes the character, pokemon, and items that changed") {

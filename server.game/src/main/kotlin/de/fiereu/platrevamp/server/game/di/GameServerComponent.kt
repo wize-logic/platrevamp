@@ -7,6 +7,7 @@ import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.server.game.db.DatabaseBootstrap
 import de.fiereu.platrevamp.server.game.handler.GameAppHandler
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
+import de.fiereu.platrevamp.server.game.storage.ChampionCharacterSeeder
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.DevCharacterSeeder
 import javax.inject.Provider
@@ -27,6 +28,8 @@ interface GameServerComponent {
   fun characterStore(): CharacterStore
 
   fun devCharacterSeeder(): DevCharacterSeeder
+
+  fun championCharacterSeeder(): ChampionCharacterSeeder
 
   @Component.Factory
   fun interface Factory {

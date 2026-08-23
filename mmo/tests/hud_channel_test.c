@@ -59,8 +59,8 @@ static void test_layout(void)
     struct platrevamp_hud_snap s;
     struct platrevamp_hud_font f;
 
-    CHECK(sizeof(struct platrevamp_hud_chat) == 108u,
-          "a chat row is type + 24-byte sender + 80-byte text");
+    CHECK(sizeof(struct platrevamp_hud_chat) == 164u,
+          "a chat row is type + 24-byte sender + 136-byte text");
     CHECK(sizeof(struct platrevamp_hud_party) == 48u,
           "a party row is a 24-byte name and six words");
     CHECK(sizeof(struct platrevamp_hud_person) == 28u,
@@ -73,15 +73,15 @@ static void test_layout(void)
           "the net block is state, latency, reason and battle");
     CHECK(sizeof(struct platrevamp_hud_plate) == 32u,
           "a plate row is an anchor and a 24-byte name");
-    CHECK(sizeof s == 12220u, "the snapshot is 12220 bytes, with no padding");
+    CHECK(sizeof s == 15860u, "the snapshot is 15860 bytes, with no padding");
     CHECK(sizeof f == 65672u, "the atlas is 509 glyphs of 16x16 4bpp plus advances");
-    CHECK(sizeof h == 78172u,
+    CHECK(sizeof h == 81812u,
           "the page is header, snapshot, atlas and a 64-slot ring");
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(writer) == 8 &&
           OFF(seq) == 12 && OFF(snap) == 16,
           "header words sit at 0, 4, 8, 12 and the snapshot at 16");
-    CHECK(OFF(font) == 12236u, "the atlas follows the snapshot");
-    CHECK(OFF(cmd_head) == 77908u && OFF(cmd) == 77916u,
+    CHECK(OFF(font) == 15876u, "the atlas follows the snapshot");
+    CHECK(OFF(cmd_head) == 81548u && OFF(cmd) == 81556u,
           "the command ring follows the atlas");
     CHECK((PLATREVAMP_HUD_CMD_SLOTS & (PLATREVAMP_HUD_CMD_SLOTS - 1u)) == 0,
           "the ring is a power of two");
@@ -193,26 +193,6 @@ static void test_font_once(void)
           "a snapshot publish does not clobber the atlas");
 }
 
-static void test_layout_curve(void)
-{
-    struct view_hud_layout L;
-
-    view_hud_layout(360, 240, &L);
-    CHECK(L.pad == VIEW_HUD_PAD &&
-          L.text_px == 12 && L.tab_h == 18 && L.footer_h == 20 &&
-          L.body_y == L.pad + L.tab_h + L.pad,
-          "an 8-pixel pad, 12px type, compact tabs and footer");
-    CHECK(L.tab_w * (int)PLATREVAMP_HUD_APP_N <= 360 - 2 * L.pad && L.tab_w > 0,
-          "six tabs fit inside the pad");
-    CHECK(view_hud_hit_tab(&L, 360, L.pad + L.tab_w / 2,
-                           L.pad + L.tab_h / 2) == 0 &&
-          view_hud_hit_tab(&L, 360, L.pad + L.tab_w * 6 - 1,
-                           L.pad + L.tab_h / 2) ==
-              (int)PLATREVAMP_HUD_APP_N - 1 &&
-          view_hud_hit_tab(&L, 360, L.pad, L.body_y + 4) < 0,
-          "a click in the rail names a tab, a click in the body names none");
-}
-
 static void test_chat_format(void)
 {
     struct platrevamp_hud_chat c;
@@ -236,53 +216,6 @@ static void test_chat_format(void)
           "a player line is sender: text, with no channel tag");
 }
 
-static void test_raster_paints(void)
-{
-    enum { W = 160, H = 120 };
-    static uint32_t px[W * H];
-    struct platrevamp_hud_snap s;
-    struct view_hud_draw d;
-
-    memset(&s, 0, sizeof s);
-    s.lower = PLATREVAMP_HUD_LOWER_POKETCH;
-    s.app = PLATREVAMP_HUD_APP_NET;
-    s.net.state = PLATREVAMP_ST_IN_GAME;
-    s.net.latency_ms = -1;
-    snprintf(s.net.battle, sizeof s.net.battle, "IN BATTLE");
-
-    memset(&d, 0, sizeof d);
-    d.snap = &s;
-    view_hud_raster(px, W, H, &d);
-    CHECK(px[(H / 2) * W + (W / 2)] != 0,
-          "a host panel paints its ground instead of staying blank");
-}
-
-static void test_compose_echo(void)
-{
-    enum { W = 240, H = 180 };
-    static uint32_t typed[W * H], empty[W * H];
-    struct platrevamp_hud_snap s;
-    struct view_hud_draw d;
-    int i, diff = 0;
-
-    memset(&s, 0, sizeof s);
-    s.lower = PLATREVAMP_HUD_LOWER_POKETCH;
-    s.app = PLATREVAMP_HUD_APP_CHAT;
-    s.composing = 1;
-    snprintf(s.compose, sizeof s.compose, "hello");
-    memset(&d, 0, sizeof d);
-    d.snap = &s;
-    view_hud_raster(typed, W, H, &d);
-
-    s.compose[0] = '\0';
-    view_hud_raster(empty, W, H, &d);
-    for (i = 0; i < W * H; i++)
-        if (typed[i] != empty[i])
-            diff++;
-    CHECK(diff > 0,
-          "the compose line paints the typed text, not a placeholder");
-}
-
 int hud_channel_tests_run(void)
 {
     printf("hud channel\n");
@@ -291,9 +224,6 @@ int hud_channel_tests_run(void)
     test_publish_read();
     test_ring();
     test_font_once();
-    test_layout_curve();
     test_chat_format();
-    test_raster_paints();
-    test_compose_echo();
     return failures;
 }

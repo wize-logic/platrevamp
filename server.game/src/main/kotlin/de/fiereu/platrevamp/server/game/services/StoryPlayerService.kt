@@ -37,6 +37,18 @@ constructor(
     private val items: ItemRegistry,
 ) {
 
+  /**
+   * Where a grant lands and what it looks like when it arrives. The decomp passes these to
+   * `GiveMon` one at a time, but every scripted grant bar one wants the defaults, so they travel
+   * together and the call sites that only name a species and a level stay one line.
+   */
+  data class Grant(
+      val nickname: String = "",
+      val hp: Int = -1,
+      val container: PokemonContainer = PokemonContainer.PARTY,
+      val slot: Int = -1,
+  )
+
   /** Gives a story Pokemon and syncs it. */
   suspend fun givePokemon(
       session: SessionContext,
@@ -44,11 +56,9 @@ constructor(
       dexId: Int,
       level: Int,
       moveIds: List<Int>,
-      nickname: String = "",
-      hp: Int = -1,
-      container: PokemonContainer = PokemonContainer.PARTY,
-      slot: Int = -1,
+      grant: Grant = Grant(),
   ): Pokemon? {
+    val (nickname, hp, container, slot) = grant
     val characterId = state.characterId ?: return null
     val stored = characters.getCharacter(characterId) ?: return null
     if (container == PokemonContainer.PARTY && stored.pokemon.size >= MAX_PARTY_SIZE) return null
@@ -152,7 +162,7 @@ constructor(
   /** The decomp's `CheckItem`: whether the bag holds at least [quantity] of [item]. */
   fun hasItem(state: PlayerState, item: ItemDef, quantity: Int): Boolean {
     val characterId = state.characterId ?: return false
-    val bag = characters.getCharacter(characterId)?.items ?: return false
+    val bag: Map<Int, Int> = characters.getCharacter(characterId)?.items ?: return false
     return (bag[items.idOf(item)] ?: 0) >= quantity
   }
 

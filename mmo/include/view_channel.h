@@ -54,8 +54,12 @@ extern "C" {
  * picture, which is the one failure this protocol names by name. Bumping this
  * number means rechecking the struct against the publisher's, and `make
  * viewcheck` is what turns a silent drift into a loud one.
+ *
+ * 1007 is the engine's page 7 with WIDE_MAX raised by this build's own header
+ * patch (mods/platrevamp/patches/pc/include/pc_view.h.patch); a vanilla 7 page
+ * has smaller pixel arrays and is refused on sight rather than read skewed.
  */
-#define PLATREVAMP_VIEW_VERSION 7u
+#define PLATREVAMP_VIEW_VERSION 1007u
 
 /* One DS screen, natively. */
 #define PLATREVAMP_VIEW_W 256
@@ -63,13 +67,14 @@ extern "C" {
 
 /*
  * Wide rendering: the most columns a screen may carry when the publisher widens
- * the 3D field of view (342 is 16:9 against 192 rows). Rows are PACKED AT THE
- * FRAME'S OWN `width`, so a native frame is byte-for-byte what this protocol
- * always carried and a wide one simply uses more of the array — and a reader
- * that ignores `width` reads a wide frame skewed, which is why the version
- * guard above is not optional.
+ * the 3D field of view (684 is 32:9 against 192 rows, wide enough for an
+ * adaptive aspect to follow any real window; the engine's own 342 stops at
+ * 16:9). Rows are PACKED AT THE FRAME'S OWN `width`, so a native frame is
+ * byte-for-byte what this protocol always carried and a wide one simply uses
+ * more of the array — and a reader that ignores `width` reads a wide frame
+ * skewed, which is why the version guard above is not optional.
  */
-#define PLATREVAMP_VIEW_WIDE_MAX 342u
+#define PLATREVAMP_VIEW_WIDE_MAX 684u
 
 /* Internal resolution: the 3D layer may be rasterized at this many times the
  * DS's pixel count on each axis, and `width`/`height` say what is in the page.

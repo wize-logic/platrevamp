@@ -14,7 +14,23 @@
      Heap_Create(HEAP_ID_SYSTEM, HEAP_ID_NETWORK_ICON, HEAP_SIZE_NETWORK_ICON);
  
      FieldSystem *fieldSystem = ApplicationManager_NewData(appMan, sizeof(FieldSystem), HEAP_ID_FIELD2);
-@@ -190,6 +193,11 @@
+@@ -180,6 +183,15 @@
+ {
+     FieldSystem *fieldSystem = ApplicationManager_Data(appMan);
+ 
++    /* Before anything is freed. The Underground's resources are the field's --
++     * they hold its saveData, its bgConfig and two SysTasks that read them
++     * every frame -- and a session that ends down there (a disconnect, the
++     * title) never runs the climb that would have taken them down. The network
++     * icon goes here too: its heap is destroyed at the foot of this function.
++     * mmo/mods/platrevamp/src/platrevamp_underground.c. */
++    extern void platrevamp_underground_field_leaving(void);
++    platrevamp_underground_field_leaving();
++
+     MapMatrix_Free(fieldSystem->mapMatrix);
+     MapHeaderData_Free(fieldSystem);
+     Heap_Free(fieldSystem->bagCursor);
+@@ -190,6 +202,11 @@
      Heap_Free(fieldSystem->processManager);
      ApplicationManager_FreeData(appMan);
      Heap_Destroy(HEAP_ID_NETWORK_ICON);
@@ -26,27 +42,34 @@
      Heap_Destroy(HEAP_ID_FIELD2);
      Heap_Destroy(HEAP_ID_FIELD3);
  }
-@@ -248,6 +256,23 @@
-         loadType = MAP_LOAD_TYPE_OVERWORLD;
-     }
+@@ -254,7 +271,29 @@
+             FieldInput_Process_Underground(&fieldInput, fieldSystem);
+         }
  
-+    /* platrevamp: an underground frame walks the player by reading this frame's
-+     * keypad back out of the DS comm system's received ring
-+     * (comm_player_manager.c, CommPlayer_Move -> sub_02035E84), and that ring
-+     * is not up in this port. Until it is answered, the Underground is walked
-+     * on the overworld's own input path -- the same redirect the line above
-+     * already makes for one map. The load type itself is untouched, so the
-+     * terrain, the field-effect renderers and the way back out all stay the
-+     * Underground's. mmo/mods/platrevamp/src/platrevamp_underground.c. */
-+    {
-+        extern int platrevamp_underground_walks_as_overworld(void);
+-        sub_0205805C(fieldSystem, processInput);
++        /* platrevamp: the line below walks an underground player by reading this
++         * frame's keypad back out of the DS comm system's received ring
++         * (comm_player_manager.c, CommPlayer_Move -> sub_02035E84), and that
++         * ring is not up in this port -- so it moves nobody. The keypad is
++         * taken straight to the avatar instead, which is the overworld's own
++         * step above. Everything else here is untouched, and deliberately so:
++         * FieldInput_Process_Underground is what opens the Underground menu,
++         * digs a sphere, touches a mining wall and reads the touch screen, and
++         * all of it works once its commands have somewhere to go
++         * (mmo/mods/platrevamp/src/platrevamp_underground.c). */
++        {
++            extern int platrevamp_underground_walks_as_overworld(void);
++            extern u16 platrevamp_underground_scramble(u16 keys);
 +
-+        if (loadType == MAP_LOAD_TYPE_UNDERGROUND
-+            && platrevamp_underground_walks_as_overworld()) {
-+            loadType = MAP_LOAD_TYPE_OVERWORLD;
++            sub_0205805C(fieldSystem, processInput);
++            if (processInput && platrevamp_underground_walks_as_overworld()) {
++                /* The Confuse and Reverse traps mangle the keys a player is
++                 * walked by rather than the avatar itself, and on a cartridge
++                 * they do it on the way out to the group. This is that same
++                 * point in this build's chain. */
++                PlayerAvatar_MoveMain(fieldSystem->playerAvatar, fieldSystem->landDataMan, -1, platrevamp_underground_scramble(fieldInput.pressedKeys), platrevamp_underground_scramble(fieldInput.heldKeys), 0);
++            }
 +        }
-+    }
-+
-     switch (loadType) {
-     case MAP_LOAD_TYPE_UNDERGROUND:
-         if (processInput && sub_02058C40()) {
+         break;
+ 
+     case MAP_LOAD_TYPE_COLOSSEUM:

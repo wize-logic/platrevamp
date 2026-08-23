@@ -115,7 +115,10 @@ int mmo_net_connect(mmo_net *n, const char *host, u16 port)
     int gai = mmo_sock_resolve(host, portstr, &res);
 
     if (gai != 0) {
-        snprintf(n->errmsg, sizeof n->errmsg, "resolve %s: %s", host,
+        /* The address is not repeated back. It is compiled in and obfuscated
+         * (endpoint.h), and a message shown on the failure screen is the one
+         * place a client would otherwise print it for anyone to read. */
+        snprintf(n->errmsg, sizeof n->errmsg, "could not look up the server: %s",
                  mmo_sock_resolve_error(gai));
         n->state = MMO_NET_ERROR;
         return -1;
@@ -149,8 +152,8 @@ int mmo_net_connect(mmo_net *n, const char *host, u16 port)
     }
 
     mmo_sock_free_resolved(res);
-    snprintf(n->errmsg, sizeof n->errmsg, "connect %s:%u: %s", host,
-             (unsigned)port, mmo_sock_strerror(mmo_sock_errno()));
+    snprintf(n->errmsg, sizeof n->errmsg, "could not reach the server: %s",
+             mmo_sock_strerror(mmo_sock_errno()));
     n->state = MMO_NET_ERROR;
     return -1;
 }

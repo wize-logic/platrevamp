@@ -2,9 +2,9 @@ package de.fiereu.platrevamp.server.game.handler
 
 import de.fiereu.platrevamp.net.game.packets.AddFriendPacket
 import de.fiereu.platrevamp.net.game.packets.BlockPlayerPacket
+import de.fiereu.platrevamp.net.game.packets.CancelSocialInteractionPacket
 import de.fiereu.platrevamp.net.game.packets.DeleteCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
-import de.fiereu.platrevamp.net.game.packets.CancelSocialInteractionPacket
 import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
 import de.fiereu.platrevamp.net.game.packets.LinkKickMemberPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket

@@ -1,6 +1,128 @@
 --- a/src/communication_system.c
 +++ b/src/communication_system.c
-@@ -1586,8 +1586,15 @@
+@@ -1140,16 +1140,36 @@
+ 
+ void CommSys_RandomizePlayerMovement(void)
+ {
++    /* The Confuse trap. On a cartridge this state mangles the keys on their way
++     * out to the group; here the local player is not walked by a keypad that
++     * has been anywhere, so the same mangle is kept and applied one step later
++     * (platrevamp_underground_scramble, and the field_system.c patch). */
++    if (platrevamp_ug_comm_up()) {
++        platrevamp_underground_set_movement_state(MOVEMENT_STATE_RANDOM);
++        return;
++    }
++
+     sCommunicationSystem->playerMovementState = MOVEMENT_STATE_RANDOM;
+ }
+ 
+ void CommSys_ReversePlayerMovement(void)
+ {
++    /* And the Reverse trap. */
++    if (platrevamp_ug_comm_up()) {
++        platrevamp_underground_set_movement_state(MOVEMENT_STATE_REVERSE);
++        return;
++    }
++
+     sCommunicationSystem->playerMovementState = MOVEMENT_STATE_REVERSE;
+ }
+ 
+ void CommSys_RevertPlayerMovementToNormal(void)
+ {
++    if (platrevamp_ug_comm_up()) {
++        platrevamp_underground_set_movement_state(MOVEMENT_STATE_NORMAL);
++        return;
++    }
++
+     sCommunicationSystem->playerMovementState = MOVEMENT_STATE_NORMAL;
+ }
+ 
+@@ -1305,8 +1325,25 @@
+     return FALSE;
+ }
+ 
++/* platrevamp: the Underground talks to itself. Every one of its own actions is a
++ * command sent over this system and delivered back through CommCmd_Callback --
++ * on one console, by the ring looping to itself. No CommunicationSystem is
++ * allocated in this port, so the four senders below hand the bytes to that
++ * loop directly instead. Above them nothing changes: the command table, the
++ * handlers and the ordering are the engine's.
++ * mmo/mods/platrevamp/src/platrevamp_underground.c. */
++extern int platrevamp_ug_comm_up(void);
++extern int platrevamp_ug_send(int cmd, const void *data, int size);
++extern int platrevamp_ug_net_id(void);
++extern int platrevamp_ug_queued(int cmd);
++extern void platrevamp_underground_set_movement_state(int state);
++
+ BOOL CommSys_SendDataHuge(int cmd, const void *data, int size)
+ {
++    if (platrevamp_ug_comm_up()) {
++        return platrevamp_ug_send(cmd, data, size);
++    }
++
+     if (!CommSys_IsPlayerConnected(CommSys_CurNetId()) && !CommSys_IsAlone()) {
+         return FALSE;
+     }
+@@ -1324,6 +1361,10 @@
+ 
+ BOOL CommSys_SendData(int cmd, const void *data, int size)
+ {
++    if (platrevamp_ug_comm_up()) {
++        return platrevamp_ug_send(cmd, data, size);
++    }
++
+     if (!CommSys_IsPlayerConnected(CommSys_CurNetId()) && !CommSys_IsAlone()) {
+         return FALSE;
+     }
+@@ -1341,6 +1382,10 @@
+ 
+ BOOL CommSys_SendDataHugeServer(int cmd, const void *data, int size)
+ {
++    if (platrevamp_ug_comm_up()) {
++        return platrevamp_ug_send(cmd, data, size);
++    }
++
+     if (CommSys_CurNetId() != 0) {
+         GF_ASSERT(FALSE);
+         return FALSE;
+@@ -1367,6 +1412,10 @@
+ 
+ BOOL CommSys_SendDataServer(int cmd, const void *data, int size)
+ {
++    if (platrevamp_ug_comm_up()) {
++        return platrevamp_ug_send(cmd, data, size);
++    }
++
+     if (CommSys_CurNetId() != 0) {
+         sub_020363BC();
+ 
+@@ -1399,6 +1448,12 @@
+ 
+ int CommSys_SendRingRemainingSize(void)
+ {
++    /* The queue is not a ring and does not run out the way one does; what a
++     * caller wants to hear is "there is room". */
++    if (platrevamp_ug_comm_up()) {
++        return 264;
++    }
++
+     return CommRing_RemainingSize(&sCommunicationSystem->sendRing);
+ }
+ 
+@@ -1537,6 +1592,12 @@
+ 
+ BOOL CommSys_IsPlayerConnected(u16 param0)
+ {
++    /* platrevamp: net id 0 is this client, and it is present. Asked by the
++     * Underground's own per-frame sweep over the eight slots. */
++    if (platrevamp_ug_comm_up()) {
++        return param0 == 0;
++    }
++
+     if (!sCommunicationSystem) {
+         return FALSE;
+     }
+@@ -1578,8 +1639,15 @@
  
  int CommSys_ConnectedCount(void)
  {
@@ -16,7 +138,7 @@
      for (i = 0; i < (7 + 1); i++) {
          if (CommSys_IsPlayerConnected(i)) {
              v0++;
-@@ -1599,6 +1606,18 @@
+@@ -1591,6 +1659,18 @@
  
  BOOL CommSys_IsInitialized(void)
  {
@@ -35,7 +157,58 @@
      if (sCommunicationSystem) {
          if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
              return TRUE;
-@@ -1738,6 +1757,16 @@
+@@ -1602,11 +1682,27 @@
+ 
+ void CommSys_SetSendSpeed(u8 param0)
+ {
++    /* platrevamp: the eight functions from here down are the ones the Underground
++     * and its player manager reach that read the CommunicationSystem without
++     * asking whether there is one -- on a cartridge there always is by the time
++     * they run. With the pipe up there is not, so each answers what a lone
++     * console's would have held. Nothing here invents behaviour; where an
++     * answer cannot be given honestly it is the neutral one and the limit is
++     * written down in mmo/mods/platrevamp/src/platrevamp_underground.c. */
++    if (platrevamp_ug_comm_up()) {
++        return; /* nobody is being sent a speed */
++    }
++
+     sCommunicationSystem->sendSpeed = param0;
+ }
+ 
+ u8 CommSys_RecvSpeed(int param0)
+ {
++    /* Walking. The same 2 CommPlayerMan_Init seats every slot with. */
++    if (platrevamp_ug_comm_up()) {
++        return 2;
++    }
++
+     return sCommunicationSystem->recvSpeed[param0];
+ }
+ 
+@@ -1649,6 +1745,11 @@
+ 
+ BOOL CommSys_WriteToQueueServer(int cmd, const void *data, int size)
+ {
++    /* A send by another name, so it goes the same way as the four above. */
++    if (platrevamp_ug_comm_up()) {
++        return platrevamp_ug_send(cmd, data, size);
++    }
++
+     if (CommSys_TransmissionType() == 1) {
+         return CommQueue_Write(&sCommunicationSystem->commQueueManSend, cmd, (u8 *)data, size, 1, 0);
+     } else {
+@@ -1658,6 +1759,10 @@
+ 
+ BOOL CommSys_WriteToQueue(int cmd, const void *data, int size)
+ {
++    if (platrevamp_ug_comm_up()) {
++        return platrevamp_ug_send(cmd, data, size);
++    }
++
+     return CommQueue_Write(&sCommunicationSystem->commQueueManSend, cmd, (u8 *)data, size, 0, 0);
+ }
+ 
+@@ -1730,6 +1835,24 @@
  
  u16 CommSys_CurNetId(void)
  {
@@ -49,6 +222,78 @@
 +        return (u16)platrevampNetId;
 +    }
 +
++    /* And underground, where the same is true for the same reason: the group is
++     * this session and the ids in it are ours to name. */
++    platrevampNetId = platrevamp_ug_net_id();
++
++    if (platrevampNetId >= 0) {
++        return (u16)platrevampNetId;
++    }
++
      if (sCommunicationSystem) {
          if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
              int netId = NintendoWFC_GetNetID();
+@@ -1808,6 +1931,14 @@
+ 
+ BOOL CommSys_IsAlone(void)
+ {
++    /* platrevamp: with the pipe up this client IS the group's server and the only
++     * machine in it, which is the answer a solo cartridge gives underground --
++     * and the one the Underground's own input gate (sub_02058C40) and error
++     * check both short-circuit on. */
++    if (platrevamp_ug_comm_up()) {
++        return TRUE;
++    }
++
+     if (sCommunicationSystem) {
+         return sCommunicationSystem->unk_6AE;
+     }
+@@ -1839,11 +1970,20 @@
+ 
+ BOOL CommSys_IsCmdQueuedServer(int cmd)
+ {
++    /* Asked before re-sending a periodic answer, so the queue IS the ring. */
++    if (platrevamp_ug_comm_up()) {
++        return platrevamp_ug_queued(cmd);
++    }
++
+     return CommQueueMan_IsCmdInQueue(&sCommunicationSystem->commQueueManSendServer, cmd);
+ }
+ 
+ BOOL CommSys_IsCmdQueued(int cmd)
+ {
++    if (platrevamp_ug_comm_up()) {
++        return platrevamp_ug_queued(cmd);
++    }
++
+     return CommQueueMan_IsCmdInQueue(&sCommunicationSystem->commQueueManSend, cmd);
+ }
+ 
+@@ -1928,6 +2068,13 @@
+ 
+ BOOL sub_020363A0(void)
+ {
++    /* "is the transport busy" -- asked on the Underground's own input frame,
++     * before it will accept an A press (field_control.c,
++     * FieldInput_Process_Underground). The queue never stalls, so it is not. */
++    if (platrevamp_ug_comm_up()) {
++        return FALSE;
++    }
++
+     if (sCommunicationSystem->unk_6A9) {
+         return TRUE;
+     }
+@@ -1937,6 +2084,13 @@
+ 
+ void sub_020363BC(void)
+ {
++    /* The transport's own "something went wrong" latch, reached from the send
++     * path's failure branch. There is no latch to set here, and CommSys_CheckError
++     * already answers FALSE while the pipe is up. */
++    if (platrevamp_ug_comm_up()) {
++        return;
++    }
++
+     sCommunicationSystem->unk_6B1 = 1;
+ }
+ 

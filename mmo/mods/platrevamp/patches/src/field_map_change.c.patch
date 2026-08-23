@@ -33,3 +33,23 @@
      FieldSystem_LoadObjects(fieldSystem);
  
      FieldOverworldState *fieldState = SaveData_GetFieldOverworldState(fieldSystem->saveData);
+@@ -1117,6 +1125,19 @@
+ 
+ void FieldTask_SetUndergroundMapChange(FieldSystem *fieldSystem)
+ {
++    /* platrevamp: the Underground's own menu answers GO UP through here, and the
++     * task it would start opens with CommManUnderground_ExitUnderground -- a
++     * write through the field communication manager the DS comm boot allocates
++     * and this port never does. The same door, on the climb this build already
++     * runs. mmo/mods/platrevamp/src/platrevamp_underground.c. */
++    {
++        extern int platrevamp_underground_menu_exit(FieldSystem *fs);
++
++        if (platrevamp_underground_menu_exit(fieldSystem)) {
++            return;
++        }
++    }
++
+     MapChangeUndergroundContext *ctx = MapChangeUndergroundContext_New(fieldSystem);
+ 
+     if (ctx == NULL) {

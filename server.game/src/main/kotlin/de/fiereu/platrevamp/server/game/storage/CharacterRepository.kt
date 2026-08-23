@@ -2,7 +2,6 @@ package de.fiereu.platrevamp.server.game.storage
 
 import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
-import io.github.oshai.kotlinlogging.KotlinLogging
 import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
@@ -24,6 +23,7 @@ import de.fiereu.platrevamp.db.game.tables.references.CHARACTER_ITEMS
 import de.fiereu.platrevamp.db.game.tables.references.CHARACTER_SKINS
 import de.fiereu.platrevamp.db.game.tables.references.CHARACTER_VARS
 import de.fiereu.platrevamp.db.game.tables.references.POKEMON
+import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Named
 import javax.inject.Singleton
@@ -45,8 +45,7 @@ interface CharacterRepository {
   suspend fun deleteById(userId: Int, id: Long): Boolean
 }
 
-@Singleton
-private val log = KotlinLogging.logger {}
+@Singleton private val log = KotlinLogging.logger {}
 
 class JooqCharacterRepository
 @Inject

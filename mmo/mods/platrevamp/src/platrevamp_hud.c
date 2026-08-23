@@ -14,8 +14,6 @@
 #include "field_system.h"
 #include "field_task.h"
 #include "message_util.h"
-#include "poketch.h"
-#include "savedata.h"
 #include "string_gf.h"
 
 #include "../../../include/charcode.h"
@@ -46,42 +44,6 @@ static void put_str(char *dst, size_t cap, const char *src)
         n++;
     }
     dst[n] = '\0';
-}
-
-static uint32_t app_from_poketch(enum PoketchAppID id)
-{
-    switch (id) {
-    case POKETCH_APPID_CALCULATOR:
-        return PLATREVAMP_HUD_APP_FRIENDS;
-    case POKETCH_APPID_MEMOPAD:
-        return PLATREVAMP_HUD_APP_GUILD;
-    case POKETCH_APPID_PEDOMETER:
-        return PLATREVAMP_HUD_APP_MAP;
-    case POKETCH_APPID_PARTYSTATUS:
-        return PLATREVAMP_HUD_APP_PARTY;
-    case POKETCH_APPID_FRIENDSHIPCHECKER:
-        return PLATREVAMP_HUD_APP_NET;
-    default:
-        return PLATREVAMP_HUD_APP_CHAT;
-    }
-}
-
-static enum PoketchAppID poketch_from_app(uint32_t app)
-{
-    switch (app) {
-    case PLATREVAMP_HUD_APP_FRIENDS:
-        return POKETCH_APPID_CALCULATOR;
-    case PLATREVAMP_HUD_APP_GUILD:
-        return POKETCH_APPID_MEMOPAD;
-    case PLATREVAMP_HUD_APP_MAP:
-        return POKETCH_APPID_PEDOMETER;
-    case PLATREVAMP_HUD_APP_PARTY:
-        return POKETCH_APPID_PARTYSTATUS;
-    case PLATREVAMP_HUD_APP_NET:
-        return POKETCH_APPID_FRIENDSHIPCHECKER;
-    default:
-        return POKETCH_APPID_DIGITALWATCH;
-    }
 }
 
 /* platrevamp_label.c: this frame's projected plates. */
@@ -147,18 +109,6 @@ static uint32_t lower_now(FieldSystem *fs)
     if (FieldSystem_GetPoketchSystem() == NULL)
         return PLATREVAMP_HUD_LOWER_GUEST;
     return PLATREVAMP_HUD_LOWER_POKETCH;
-}
-
-static uint32_t app_now(FieldSystem *fs)
-{
-    Poketch *poketch;
-
-    if (fs == NULL || fs->saveData == NULL)
-        return PLATREVAMP_HUD_APP_CHAT;
-    poketch = SaveData_GetPoketch(fs->saveData);
-    if (poketch == NULL)
-        return PLATREVAMP_HUD_APP_CHAT;
-    return app_from_poketch(Poketch_CurrentAppID(poketch));
 }
 
 static void fill_chat(struct platrevamp_hud_snap *s, const platrevamp_client *c)
@@ -403,7 +353,9 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
     maybe_font();
     memset(&snap, 0, sizeof snap);
     snap.lower = lower_now(fs);
-    snap.app = app_now(fs);
+    /* No app: the device is vanilla now, and the window's UI layer is the
+     * home of every host screen. The field is kept for the page layout. */
+    snap.app = PLATREVAMP_HUD_APP_CHAT;
     snap.composing = composing ? 1u : 0u;
     put_str(snap.compose, sizeof snap.compose, compose);
     snap.font_ready = g_font_sent ? 1u : 0u;
@@ -424,27 +376,6 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
     platrevamp_hud_publish(g_hud, &snap);
 }
 
-static void set_app(FieldSystem *fs, uint32_t app)
-{
-    Poketch *poketch;
-    enum PoketchAppID want;
-    int guard;
-
-    if (fs == NULL || fs->saveData == NULL)
-        return;
-    poketch = SaveData_GetPoketch(fs->saveData);
-    if (poketch == NULL)
-        return;
-    want = poketch_from_app(app);
-    if (!Poketch_IsAppRegistered(poketch, want))
-        return;
-    for (guard = 0; guard < POKETCH_APPID_MAX; guard++) {
-        if (Poketch_CurrentAppID(poketch) == want)
-            return;
-        Poketch_IncrementAppID(poketch);
-    }
-}
-
 unsigned platrevamp_hud_take_cmds(uint32_t *dst, unsigned max)
 {
     uint32_t dropped = 0;
@@ -452,9 +383,4 @@ unsigned platrevamp_hud_take_cmds(uint32_t *dst, unsigned max)
     if (g_hud == NULL || dst == NULL || max == 0)
         return 0;
     return platrevamp_hud_read_cmds(g_hud, &g_cmd_tail, dst, max, &dropped);
-}
-
-void platrevamp_hud_apply_app(uint32_t app)
-{
-    set_app(pc_lab_field_system(), app);
 }

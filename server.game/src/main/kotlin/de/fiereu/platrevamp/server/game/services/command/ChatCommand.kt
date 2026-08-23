@@ -30,7 +30,24 @@ class CommandContext(
   val characterId: Long
     get() = character.info.id
 
+  /**
+   * A notice, in as many messages as it needs. The client keeps 128 bytes of a chat line and drops
+   * the rest on the floor, so one long answer used to arrive cut mid-word with no sign anything was
+   * missing. Splitting at spaces here is the only place that can see the whole text.
+   */
   fun reply(message: String) {
-    session.send(notice(message))
+    var rest = message
+    while (rest.length > CHUNK) {
+      var cut = rest.lastIndexOf(' ', CHUNK)
+      if (cut <= 0) cut = CHUNK
+      session.send(notice(rest.substring(0, cut)))
+      rest = rest.substring(cut).trimStart()
+    }
+    if (rest.isNotEmpty()) session.send(notice(rest))
+  }
+
+  private companion object {
+    /** Under the client's 128-byte line, with room for the window's own framing. */
+    const val CHUNK = 120
   }
 }

@@ -1,7 +1,6 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
-import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.net.game.packets.CancelSocialInteractionPacket
 import de.fiereu.platrevamp.net.game.packets.EntityAppearanceInfo
 import de.fiereu.platrevamp.net.game.packets.EntityGroupMember

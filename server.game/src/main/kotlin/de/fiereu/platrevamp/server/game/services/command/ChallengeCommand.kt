@@ -37,7 +37,7 @@ constructor(
       ctx.reply("They are not in the world.")
       return
     }
-    val (foeId, foeSession) = resolved
+    val (_, foeSession) = resolved
     val foeState = foeSession.attributes[PLAYER_STATE]
     if (foeState == null) {
       ctx.reply("They are not in the world.")

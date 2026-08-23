@@ -10,7 +10,7 @@
 #
 # What it defends, measured on the fused build:
 #
-#   1. PLATREVAMP_SERVER, no BOOT_WORLD: NitroMain prints "session title"
+#   1. PLATREVAMP_SESSION, no BOOT_WORLD: NitroMain prints "session title"
 #      and does not print "booting straight into the overworld". The
 #      opening is skipped. A planted .sav is dropped (PC_SAVE=none)
 #      before the card is asked, so the file is neither loaded nor
@@ -18,17 +18,14 @@
 #   2. that same boot's frame 200 is not the copyright card a vanilla
 #      boot is still on at frame 200 (measured: Pokemon / Nintendo /
 #      GAME FREAK / ESRB). The pixels moved.
-#   3. no server: a plain boot is still the port's. No "session title".
-#   4. PLATREVAMP_BOOT_WORLD still skips to the field, even with a server,
+#   3. no session: a plain boot is still the port's. No "session title".
+#   4. PLATREVAMP_BOOT_WORLD still skips to the field, even with a session,
 #      so the save-lab boots keep working, and enables the Poketch so
 #      the lower screen is the device, not the unavailable ball. The
-#      walking chat log is seated on the digital watch (stock id 0);
-#      friends (name + online, eight rows) on the calculator (id 1);
-#      the guild glance (MOTD + who is on) on the memo pad (id 2);
-#      who is on this map (names from the crowd) on the pedometer (id 3);
-#      the party (name, level, current HP) on party status (id 4);
-#      the connection (status, last disconnect) on friendship checker (id 5);
-#      the roster is 0-5 in id order.
+#      device stays VANILLA: the six platrevamp apps that used to be seated
+#      on it are gone with the poketch mods (chat and the widget screens
+#      are the window's UI layer now, mmo/UI.md), so the boot must print
+#      "vanilla apps" and never "poketch take".
 #      PLATREVAMP_MAIL arms the engine mail viewer on that same boot.
 #      PLATREVAMP_UNION arms the communication club's join list.
 #   4b. PLATREVAMP_WIDGET arms the kit that draws a described screen: a
@@ -86,15 +83,15 @@ digest200() {
 
 echo "the session boot is our title, not the opening and not a local new save:"
 
-rc=$(boot "$tmp/session.log" "$tmp/session" PLATREVAMP_SERVER=127.0.0.1:1)
+rc=$(boot "$tmp/session.log" "$tmp/session" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1)
 if [ "$rc" -ne 0 ]; then
     bad "a session boot returns (exit $rc)"
     sed -n '$p' "$tmp/session.log"
 elif grep -q 'platrevamp: session title' "$tmp/session.log" \
         && ! grep -q 'booting straight into the overworld' "$tmp/session.log"; then
-    ok "PLATREVAMP_SERVER skips the opening and does not mint a local new save"
+    ok "PLATREVAMP_SESSION skips the opening and does not mint a local new save"
 else
-    bad "PLATREVAMP_SERVER skips the opening and does not mint a local new save"
+    bad "PLATREVAMP_SESSION skips the opening and does not mint a local new save"
     grep -E 'platrevamp:|booting' "$tmp/session.log" || true
 fi
 
@@ -103,7 +100,7 @@ fi
 printf 'PLANTED-PLAYER-SAV' > "$tmp/planted.sav"
 cp "$tmp/planted.sav" "$tmp/planted.orig"
 env PC_ROM="$ROM" PC_SAVE="$tmp/planted.sav" PC_FRAMES=80 PC_PACE=0 \
-    PLATREVAMP_SERVER=127.0.0.1:1 \
+    PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 \
     "$FUSED" > "$tmp/planted.log" 2>&1 && prc=0 || prc=$?
 if [ "$prc" -ne 0 ]; then
     bad "a session boot with a planted save returns (exit $prc)"
@@ -140,126 +137,30 @@ else
     ok "frame 200 of a session boot is not the copyright card a vanilla boot is still on"
 fi
 
-rc=$(boot "$tmp/world.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_MAIL=1 PLATREVAMP_UNION=1)
+rc=$(boot "$tmp/world.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_MAIL=1 PLATREVAMP_UNION=1)
 if [ "$rc" -ne 0 ]; then
     bad "BOOT_WORLD still returns (exit $rc)"
 elif grep -q 'booting straight into the overworld' "$tmp/world.log" \
         && ! grep -q 'platrevamp: session title' "$tmp/world.log"; then
-    ok "PLATREVAMP_BOOT_WORLD still skips to the field, even with a server"
+    ok "PLATREVAMP_BOOT_WORLD still skips to the field, even with a session"
 else
-    bad "PLATREVAMP_BOOT_WORLD still skips to the field, even with a server"
+    bad "PLATREVAMP_BOOT_WORLD still skips to the field, even with a session"
     grep -E 'platrevamp:|booting' "$tmp/world.log" || true
 fi
 
-if grep -q 'poketch enabled, 6 app(s)' "$tmp/world.log"; then
-    ok "BOOT_WORLD enables the Poketch before the field starts"
+if grep -q 'poketch enabled, vanilla apps' "$tmp/world.log"; then
+    ok "BOOT_WORLD enables the vanilla Poketch before the field starts"
 else
-    bad "BOOT_WORLD enables the Poketch before the field starts"
+    bad "BOOT_WORLD enables the vanilla Poketch before the field starts"
     grep -E 'poketch' "$tmp/world.log" || true
 fi
 
-if grep -q 'poketch roster 0,1,2,3,4,5' "$tmp/world.log" \
-        && grep -q 'poketch cycle 1,2,3,4,5,0' "$tmp/world.log"; then
-    ok "BOOT_WORLD registers the roster in id order"
+if ! grep -q 'poketch take' "$tmp/world.log" \
+        && ! grep -q 'poketch app started' "$tmp/world.log"; then
+    ok "no platrevamp app is seated on the device -- the poketch mods are gone"
 else
-    bad "BOOT_WORLD registers the roster in id order"
+    bad "no platrevamp app is seated on the device -- the poketch mods are gone"
     grep -E 'poketch' "$tmp/world.log" || true
-fi
-
-if grep -q 'poketch template ready' "$tmp/world.log"; then
-    ok "BOOT_WORLD links the Poketch app template"
-else
-    bad "BOOT_WORLD links the Poketch app template"
-    grep -E 'poketch' "$tmp/world.log" || true
-fi
-
-if grep -q 'poketch take chat (0)' "$tmp/world.log" \
-        && grep -q 'poketch app started (0)' "$tmp/world.log" \
-        && grep -q 'poketch chat ready' "$tmp/world.log"; then
-    ok "BOOT_WORLD seats the chat log on the digital watch"
-else
-    bad "BOOT_WORLD seats the chat log on the digital watch"
-    grep -E 'poketch' "$tmp/world.log" || true
-fi
-
-rc=$(boot "$tmp/party.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
-        PLATREVAMP_POKETCH=party)
-if [ "$rc" -ne 0 ]; then
-    bad "PLATREVAMP_POKETCH=party still returns (exit $rc)"
-elif grep -q 'poketch take party (4)' "$tmp/party.log" \
-        && grep -q 'poketch app started (4)' "$tmp/party.log" \
-        && grep -q 'poketch party ready' "$tmp/party.log" \
-        && grep -q 'poketch party row 0 \[PARTY\]' "$tmp/party.log" \
-        && grep -q 'poketch party row 9 \[NONE\]' "$tmp/party.log" \
-        && ! grep -q 'TEMPLATE' "$tmp/party.log"; then
-    ok "PLATREVAMP_POKETCH=party seats name, level and HP on party status"
-else
-    bad "PLATREVAMP_POKETCH=party seats name, level and HP on party status"
-    grep -E 'poketch' "$tmp/party.log" || true
-fi
-
-rc=$(boot "$tmp/friends.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
-        PLATREVAMP_POKETCH=friends)
-if [ "$rc" -ne 0 ]; then
-    bad "PLATREVAMP_POKETCH=friends still returns (exit $rc)"
-elif grep -q 'poketch take friends (1)' "$tmp/friends.log" \
-        && grep -q 'poketch app started (1)' "$tmp/friends.log" \
-        && grep -q 'poketch friends ready' "$tmp/friends.log" \
-        && grep -q 'poketch friends row 0 \[FRIENDS\]' "$tmp/friends.log" \
-        && grep -q 'poketch friends row 9 \[NONE\]' "$tmp/friends.log" \
-        && ! grep -q 'TEMPLATE' "$tmp/friends.log"; then
-    ok "PLATREVAMP_POKETCH=friends seats eight rows of name and online on calculator"
-else
-    bad "PLATREVAMP_POKETCH=friends seats eight rows of name and online on calculator"
-    grep -E 'poketch' "$tmp/friends.log" || true
-fi
-
-rc=$(boot "$tmp/guild.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
-        PLATREVAMP_POKETCH=guild)
-if [ "$rc" -ne 0 ]; then
-    bad "PLATREVAMP_POKETCH=guild still returns (exit $rc)"
-elif grep -q 'poketch take guild (2)' "$tmp/guild.log" \
-        && grep -q 'poketch app started (2)' "$tmp/guild.log" \
-        && grep -q 'poketch guild ready' "$tmp/guild.log" \
-        && grep -q 'poketch guild row 0 \[GUILD\]' "$tmp/guild.log" \
-        && grep -q 'poketch guild row 9 \[NONE\]' "$tmp/guild.log" \
-        && ! grep -q 'TEMPLATE' "$tmp/guild.log"; then
-    ok "PLATREVAMP_POKETCH=guild seats MOTD and who is on on memo pad"
-else
-    bad "PLATREVAMP_POKETCH=guild seats MOTD and who is on on memo pad"
-    grep -E 'poketch' "$tmp/guild.log" || true
-fi
-
-rc=$(boot "$tmp/map.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
-        PLATREVAMP_POKETCH=map)
-if [ "$rc" -ne 0 ]; then
-    bad "PLATREVAMP_POKETCH=map still returns (exit $rc)"
-elif grep -q 'poketch take map (3)' "$tmp/map.log" \
-        && grep -q 'poketch app started (3)' "$tmp/map.log" \
-        && grep -q 'poketch map ready' "$tmp/map.log" \
-        && grep -q 'poketch map row 0 \[HERE\]' "$tmp/map.log" \
-        && grep -q 'poketch map row 9 \[NONE\]' "$tmp/map.log" \
-        && ! grep -q 'TEMPLATE' "$tmp/map.log"; then
-    ok "PLATREVAMP_POKETCH=map seats who is on this map on pedometer"
-else
-    bad "PLATREVAMP_POKETCH=map seats who is on this map on pedometer"
-    grep -E 'poketch' "$tmp/map.log" || true
-fi
-
-rc=$(boot "$tmp/net.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
-        PLATREVAMP_POKETCH=net)
-if [ "$rc" -ne 0 ]; then
-    bad "PLATREVAMP_POKETCH=net still returns (exit $rc)"
-elif grep -q 'poketch take net (5)' "$tmp/net.log" \
-        && grep -q 'poketch app started (5)' "$tmp/net.log" \
-        && grep -q 'poketch net ready' "$tmp/net.log" \
-        && grep -q 'poketch net row 0 \[NET\]' "$tmp/net.log" \
-        && grep -q 'poketch net row 9 \[NONE\]' "$tmp/net.log" \
-        && ! grep -q 'TEMPLATE' "$tmp/net.log"; then
-    ok "PLATREVAMP_POKETCH=net seats the connection on friendship checker"
-else
-    bad "PLATREVAMP_POKETCH=net seats the connection on friendship checker"
-    grep -E 'poketch' "$tmp/net.log" || true
 fi
 
 if grep -q 'mail viewer armed' "$tmp/world.log"; then
@@ -276,7 +177,7 @@ else
     grep -E 'union' "$tmp/world.log" || true
 fi
 
-rc=$(boot "$tmp/widget.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+rc=$(boot "$tmp/widget.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
         PLATREVAMP_WIDGET=list)
 if [ "$rc" -ne 0 ]; then
     bad "an armed widget boot returns (exit $rc)"
@@ -295,7 +196,7 @@ fi
 # a window it did not allocate, so the exit status is half the check.
 printf '%s\n' '150 keys DOWN' '154 keys none' '162 keys DOWN' '166 keys none' \
     '174 keys A' '178 keys none' > "$tmp/pick.in"
-rc=$(boot "$tmp/pick.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+rc=$(boot "$tmp/pick.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
         PLATREVAMP_WIDGET=list PC_INPUT="$tmp/pick.in")
 if [ "$rc" -ne 0 ]; then
     bad "a pick on the scrolling list returns cleanly (exit $rc)"
@@ -309,7 +210,7 @@ else
 fi
 
 printf '%s\n' '160 keys B' '164 keys none' > "$tmp/cancel.in"
-rc=$(boot "$tmp/cancel.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+rc=$(boot "$tmp/cancel.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
         PLATREVAMP_WIDGET=1 PC_INPUT="$tmp/cancel.in")
 if [ "$rc" -ne 0 ]; then
     bad "B closes the grid without taking the heap with it (exit $rc)"
@@ -321,7 +222,7 @@ else
     grep -E 'widget' "$tmp/cancel.log" || true
 fi
 
-rc=$(boot "$tmp/chars.log" PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_FAKE_CHARS=1)
+rc=$(boot "$tmp/chars.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_FAKE_CHARS=1)
 if [ "$rc" -ne 0 ]; then
     bad "a character-select boot returns (exit $rc)"
     sed -n '$p' "$tmp/chars.log"

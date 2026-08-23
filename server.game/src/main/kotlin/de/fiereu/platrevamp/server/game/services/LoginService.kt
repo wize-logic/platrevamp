@@ -6,8 +6,8 @@ import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.CharacterPermissions
 import de.fiereu.platrevamp.common.auth.SessionTokenVerifier
 import de.fiereu.platrevamp.common.enums.CharacterGender
-import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.common.enums.ChatType
+import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Language
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.maps.MapManager
@@ -32,13 +32,15 @@ import de.fiereu.platrevamp.net.game.packets.SelectedCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.ViewScalePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleRatingBulkPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleStateBytePacket
+import de.fiereu.platrevamp.server.game.config.GameServerConfig
+import de.fiereu.platrevamp.server.game.script.Pokedex
 import de.fiereu.platrevamp.server.game.session.PENDING_MAP_LOAD
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PlayerState
-import de.fiereu.platrevamp.server.game.script.Pokedex
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.StoredCharacter
+import de.fiereu.platrevamp.server.game.world.UndergroundMap
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.LocalDateTime
 import javax.inject.Inject
@@ -240,7 +242,7 @@ constructor(
 
     worldStateService.send(ctx, stored)
 
-    val info = stored.info
+    val info = surfacedFromUnderground(stored.info)
     val now = LocalDateTime.now()
     val updatedInfo = info.copy(lastLogin = now)
     characterStore.updateCharacter(updatedInfo)
@@ -268,6 +270,43 @@ constructor(
     ctx.send(ObjectiveProgressBulkPacket(emptyList()))
     ctx.send(MenuPagePayloadPacket(menuType = 0, page = null))
     ctx.send(MenuPagePayloadPacket(menuType = 1, page = null))
+  }
+
+  /**
+   * Nobody joins standing in the Underground.
+   *
+   * The cartridge cannot save down there: it saves on the surface before it opens a hole, so a game
+   * that ends underground resumes at the hole. A session that ends cleanly is put back by
+   * [de.fiereu.platrevamp.server.game.handler.GameAppHandler], which still knows the tile it went down
+   * from — but a server that stopped while somebody was down there has no session left to ask, and
+   * the way out lives in a client save block the next boot rebuilds from what we send. So the join
+   * is the second net: the character comes up at the respawn their last Pokémon Center set, which
+   * is the same place a white out puts them.
+   */
+  private fun surfacedFromUnderground(info: CharacterInfo): CharacterInfo {
+    if (!UndergroundMap.isUnderground(
+        info.positionRegionId, info.positionBankId, info.positionMapId)) {
+      return info
+    }
+    val respawn = info.lastHealLocation
+    if (respawn == null) {
+      log.warn {
+        "Character ${info.id} was left in the Underground and has no respawn to come up at"
+      }
+      return info
+    }
+    log.info {
+      "Character ${info.id} was left in the Underground; coming up at" +
+          " ${respawn.regionId}:${respawn.bankId}:${respawn.mapId} (${respawn.x}, ${respawn.y})"
+    }
+    return info.copy(
+        positionRegionId = respawn.regionId,
+        positionBankId = respawn.bankId,
+        positionMapId = respawn.mapId,
+        positionX = respawn.x,
+        positionY = respawn.y,
+        positionFacing = Direction.DOWN,
+    )
   }
 
   private fun preloadMapAndJoin(

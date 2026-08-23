@@ -88,7 +88,7 @@ A visible extra cancel row on the species menu is also unused. Retail
 | surface | why |
 |---|---|
 | `Gx0` / `instance-window` | retail's objective tracker (s2c 0xD3 / 0xD4). Theme name `instance-window`, string 7900, 550×370. The engine has no list of id / value / count |
-| chat log | the engine never had one. Built as `src/chatwin.c` |
+| chat log | the engine never had one. Built as `src/chatwin.c`; windowed, the window's own box draws it over the picture (`viewer/view_ui_chat.c`, mmo/UI.md) and chatwin stays the headless guest's |
 | UTF-16 text field | the engine naming screen is 20 charcodes, and CreateCharacter is 32. Built as `src/entry.c` / `src/osk.c`, for the creator name, a chat line and the search box. The grid is the naming screen's, re-hosted; the overlay is not launched |
 | chat line | **not** new: it is that same field (`src/chatwin.c` / `src/entry.c` / `src/osk.c`). The line is 64 UTF-16 units, not the overlay's 19 |
 | nameplate | the engine never labelled an overworld body. Projected by `platrevamp_label.c` and painted by the window, in window pixels, off the `.hud` page — the guest surface is only painted when no window is attached, because from `--hd3d 2` the port re-composes the panel and discards host-surface paint over the world |

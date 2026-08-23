@@ -8,9 +8,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class GiftCommand
-@Inject
-constructor(private val storyPlayer: StoryPlayerService) : ChatCommand {
+class GiftCommand @Inject constructor(private val storyPlayer: StoryPlayerService) : ChatCommand {
   override val name = "gift"
   override val usage = "/gift [item] [count]"
   override val description = "gives an item by name (default: one Potion)"
@@ -36,9 +34,9 @@ constructor(private val storyPlayer: StoryPlayerService) : ChatCommand {
 
     /**
      * Every ItemDef the generated registry declares, keyed by its constant name with the
-     * underscores dropped ("POKE_BALL" -> "pokeball"), so the command names items the way a
-     * person types them. Reflection over the object's getters because the registry is generated
-     * as one val per item and carries no collection of itself.
+     * underscores dropped ("POKE_BALL" -> "pokeball"), so the command names items the way a person
+     * types them. Reflection over the object's getters because the registry is generated as one val
+     * per item and carries no collection of itself.
      */
     val byName: Map<String, ItemDef> by lazy {
       Items.javaClass.methods

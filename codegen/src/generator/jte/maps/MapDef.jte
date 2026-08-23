@@ -30,6 +30,7 @@ import de.fiereu.platrevamp.net.game.packets.MapData
 
 internal val ${objectName}: MapDef =
     MapDef(
+        name = "${map.getSourceName()}",
         regionId = ${map.getRegion()}.toByte(),
         bankId = ${map.getBank()}.toByte(),
         mapId = ${map.getIndex()}.toByte(),

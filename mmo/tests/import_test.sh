@@ -499,10 +499,24 @@ else
     cp "$SRC" "$lr/a-players-copy.nds"
     cp "$PKG/mod.toml" "$PKG/port.recipe" "$lp/"
     sh "$ROOT/tools/scan_cartridges.sh" "$lr" --quiet >/dev/null 2>&1
-    # Six downs is CARTRIDGE ART: SERVER, GAME PORT, ACCOUNT, PASSWORD,
-    # CHARACTER, ROM DIR, then it. A row added above this one moves the count,
-    # which is why the row order is named here rather than assumed.
-    printf 'down\ndown\ndown\ndown\ndown\ndown\nenter\n' > "$tmp/keys"
+    # One down per row above CARTRIDGE ART, counted out of the launcher's own
+    # row table rather than written down here. A hand-written count rots the
+    # moment a row is added or two are merged, and it rots silently: the
+    # script lands on a text row instead, Enter opens a field, and the
+    # launcher waits for typing that never comes -- for the whole of the
+    # suite's run, with an empty log.
+    downs=$(awk '
+        /^static const struct launch_row rows\[/ { on = 1; next }
+        on && /"CARTRIDGE ART"/                   { print n; exit }
+        on && /^[ \t]*\{ "/                       { n++ }
+    ' "$ROOT/launcher/launch_menu.c")
+    case "$downs" in
+        ''|*[!0-9]*) bad "the launcher still has a CARTRIDGE ART row"; downs=0;;
+    esac
+    : > "$tmp/keys"
+    i=0
+    while [ "$i" -lt "$downs" ]; do echo down >> "$tmp/keys"; i=$((i + 1)); done
+    echo enter >> "$tmp/keys"
     rc=0
     ENGINE_DIR="$ENGINE" PLATREVAMP_IMPORT_PKG="$lp" PLATREVAMP_ROMS="$lr" \
         PLATREVAMP_IMPORT_DRIVER="$ROOT/tools/modport.sh" \

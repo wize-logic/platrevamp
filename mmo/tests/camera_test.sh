@@ -187,13 +187,13 @@ import struct, sys
 
 path = sys.argv[1]
 VIEW_HDR = 4 * 10
-WIDE_MAX, HD_MAX, H, W = 342, 2, 192, 256
+WIDE_MAX, HD_MAX, H, W = 684, 4, 192, 256
 VIEW_PLANE = WIDE_MAX * HD_MAX * H * HD_MAX * 4
 
 buf = open(path, "rb").read()
 magic, ver, _pub, seq, frame, _hi, _up, width, height, _tw = struct.unpack_from(
     "<10I", buf)
-if magic != 0x50504C56 or ver != 7:
+if magic != 0x50504C56 or ver != 1007:
     print("bad-page magic=%08x ver=%d" % (magic, ver))
     sys.exit(1)
 if width != 340 or height != 192:

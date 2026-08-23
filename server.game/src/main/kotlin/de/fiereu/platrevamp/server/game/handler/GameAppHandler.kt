@@ -97,9 +97,11 @@ import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.SocialService
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.world.UndergroundMap
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -250,6 +252,7 @@ constructor(
       }
       guildService.announcePresence(charId, false)
       linkService.onDisconnect(charId)
+      surfaceIfUnderground(charId, state)
       sessionRegistry.unbindCharacter(charId)
       characterStore.unloadCharacterAsync(charId)
     }
@@ -261,5 +264,38 @@ constructor(
             sender = "",
         ),
     )
+  }
+
+  /**
+   * Put a character who is still in the Underground back on the tile they went down from.
+   *
+   * The cartridge saves on the surface before it opens a hole, so a game that ends underground
+   * resumes at the hole. This is that, and it is not a nicety: the way back up lives in the
+   * client's own save block, which the next boot rebuilds from what the server sends — and the
+   * server has no field for it. Left alone, closing the client underground is a character with no
+   * way out. [UndergroundMap] carries the whole reasoning.
+   */
+  private fun surfaceIfUnderground(charId: Long, state: PlayerState) {
+    val exit = state.undergroundExit ?: return
+    val info = characterStore.getCharacter(charId)?.info ?: return
+    if (!UndergroundMap.isUnderground(
+        info.positionRegionId, info.positionBankId, info.positionMapId)) {
+      return
+    }
+    characterStore.updateCharacter(
+        info.copy(
+            positionRegionId = exit.regionId,
+            positionBankId = exit.bankId,
+            positionMapId = exit.mapId,
+            positionX = exit.x,
+            positionY = exit.y,
+            positionFacing = exit.facing,
+        ))
+    characterStore.flushCharacterAsync(charId)
+    state.undergroundExit = null
+    log.info {
+      "Character $charId left the game underground; put back at" +
+          " ${exit.regionId}:${exit.bankId}:${exit.mapId} (${exit.x}, ${exit.y})"
+    }
   }
 }

@@ -170,7 +170,7 @@ stage_server() {
         plan "docker compose up -d login-db"
         plan "./gradlew :server.login:run &   # background; JAVA_HOME=a JDK 25"
         plan "wait for :$LOGIN_PORT (up to ${SERVER_TIMEOUT}s)"
-        plan "$CLIENT record --out <tmp> --host 127.0.0.1 --port $LOGIN_PORT --user $CI_USER --pass ****"
+        plan "PLATREVAMP_SERVER=127.0.0.1:$LOGIN_PORT $CLIENT record --out <tmp> --user $CI_USER --pass ****"
         return 0
     fi
 
@@ -195,8 +195,11 @@ stage_server() {
 
     local trace out rc
     trace="$(mktemp)"
-    plan "$CLIENT record --out $trace --host 127.0.0.1 --port $LOGIN_PORT --user $CI_USER --pass ****"
-    out="$("$CLIENT" record --out "$trace" --host 127.0.0.1 --port "$LOGIN_PORT" \
+    # The client has no --host: the server it dials is compiled in. A build from
+    # this tree still reads PLATREVAMP_SERVER, which is how CI aims it at the one it
+    # just stood up.
+    plan "PLATREVAMP_SERVER=127.0.0.1:$LOGIN_PORT $CLIENT record --out $trace --user $CI_USER --pass ****"
+    out="$(PLATREVAMP_SERVER="127.0.0.1:$LOGIN_PORT" "$CLIENT" record --out "$trace" \
             --user "$CI_USER" --pass "$CI_PASS" 2>&1)"
     rc=$?
     printf '%s\n' "$out"

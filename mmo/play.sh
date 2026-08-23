@@ -10,11 +10,17 @@
 # takes the port down when the window closes.
 #
 #   ./mmo/play.sh                       # boot to the port's own title, no session
-#   ./mmo/play.sh --server HOST[:PORT]  # PlatRevamp title, then join the game
-#   ./mmo/play.sh --server HOST --world # skip the title, into a connected map
+#   ./mmo/play.sh --online              # PlatRevamp title, then join the game
+#   ./mmo/play.sh --online --world      # skip the title, into a connected map
+#   ./mmo/play.sh --server HOST[:PORT]  # --online, but at a different address.
+#                                       # WHICH server a client dials is compiled
+#                                       # in (mmo/Makefile SERVER_HOST); this
+#                                       # only does anything in a build from this
+#                                       # tree, where SERVER_SETTABLE is 1
 #   ./mmo/play.sh --user U --pass P     # log that session in as U/P (dev: test/test, admin/admin)
 #   ./mmo/play.sh --character NAME      # pick that row; empty takes the first
-#   ./mmo/play.sh --gameport G          # override the advertised game port
+#   ./mmo/play.sh --gameport G          # override the game port (same seam as
+#                                       # --server: a development build only)
 #   ./mmo/play.sh --save FILE           # play a particular save
 #   ./mmo/play.sh --new                 # erase the default save first
 #   ./mmo/play.sh --rom FILE            # the ROM to memory-map ($PC_ROM otherwise)
@@ -28,8 +34,8 @@
 #
 #   ./mmo/play.sh --pair                # two full clients side by side, one
 #                                       # command: distinct channels, saves and
-#                                       # sessions (admin and test). --server
-#                                       # points both at one login server.
+#                                       # sessions (admin and test). Implies
+#                                       # --online: both join one server.
 #
 # Or run it twice from two terminals — the channel name is per-PID, so two
 # invocations never publish into one page. --pair just does that for you and
@@ -59,6 +65,7 @@ VIEWER="$ROOT/build/platrevamp-view"
 SAVE=""
 ROM="${PC_ROM:-}"
 SERVER=""
+SESSION=0
 USER_NAME=""
 PASS=""
 CHARACTER=""
@@ -79,7 +86,8 @@ usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --server)  SERVER="$2"; shift 2;;
+        --online)  SESSION=1; shift;;
+        --server)  SERVER="$2"; SESSION=1; shift 2;;
         --user)    USER_NAME="$2"; shift 2;;
         --pass)    PASS="$2"; shift 2;;
         --character) CHARACTER="$2"; shift 2;;
@@ -145,7 +153,7 @@ fill_envv() {
     envv=(PC_VIEW="$chan" PC_ROM="$ROM" PC_MODS_DIR="$MODS_DIR")
     [[ -n "$MODS_LIST" ]] && envv+=(PC_MODS="$MODS_LIST")
     [[ -n "${PC_MODFS:-}" ]] && envv+=(PC_MODFS="$PC_MODFS")
-    if [[ -n "$server" ]]; then
+    if [[ "$SESSION" -eq 1 ]]; then
         envv+=(PC_SAVE=none)
     else
         envv+=(PC_SAVE="$save")
@@ -153,6 +161,9 @@ fill_envv() {
     [[ "$PACE" -eq 0 ]] && envv+=(PC_PACE=0)
     [[ -n "$FRAMES" ]] && envv+=(PC_FRAMES="$FRAMES")
     [[ -n "$DUMP" ]]   && envv+=(PC_DUMP_FRAMES="$DUMP")
+    # Whether, not where: the address is the build's (mmo/include/endpoint.h).
+    # A named --server is only read by a build from this tree.
+    [[ "$SESSION" -eq 1 ]] && envv+=(PLATREVAMP_SESSION=1)
     [[ -n "$server" ]] && envv+=(PLATREVAMP_SERVER="$server")
     [[ -n "$user" ]]   && envv+=(PLATREVAMP_USER="$user")
     [[ -n "$pass" ]]   && envv+=(PLATREVAMP_PASS="$pass")
@@ -253,8 +264,11 @@ fi
 
 if [[ "$PAIR" -eq 1 ]]; then
     # Two full clients, side by side. Distinct channels, saves and accounts, one
-    # shared login server. The two viewers run in the foreground; closing one
-    # ends the session (cleanup kills both ports).
+    # shared login server -- a pair is always a session, because two clients that
+    # cannot see each other is not the thing being looked at.
+    # The two viewers run in the foreground; closing one ends the session
+    # (cleanup kills both ports).
+    SESSION=1
     CHAN_A="platrevamp-a-$$"; CHAN_B="platrevamp-b-$$"
     CHANS+=("$CHAN_A" "$CHAN_B")
     SAVE_A="$FUSED/live-a.sav"; SAVE_B="$FUSED/live-b.sav"
@@ -289,7 +303,10 @@ if [[ -n "$MODS_LIST" ]]; then
 else
     printf 'play: mods %s\n' "$MODS_DIR"
 fi
-[[ -n "$SERVER" ]] && printf 'play: session -> %s as %s\n' "$SERVER" "${USER_NAME:-test}"
+if [[ "$SESSION" -eq 1 ]]; then
+    printf 'play: session -> %s as %s\n' "${SERVER:-the built-in server}" \
+        "${USER_NAME:-test}"
+fi
 
 PID="$(run_client "$CHAN" "$SAVE" "$SERVER" "$USER_NAME" "$PASS")" || exit 1
 PIDS+=("$PID")

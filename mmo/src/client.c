@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/time.h>
 #include <time.h>
 
 #include "net.h"
@@ -29,6 +30,7 @@
 #include "session.h"
 #include "login.h"
 #include "handoff.h"
+#include "endpoint.h"
 #include "game.h"
 #include "entity.h"
 #include "idmap.h"
@@ -80,8 +82,11 @@ typedef struct {
 #define MMO_MAP_REG_MAX 32
 
 struct platrevamp_client {
-    /* configuration, copied on start */
-    char         host[256];
+    /* Configuration, copied on start. The server's address is NOT among it:
+     * endpoint.h holds the one this build dials, and it is decoded into a
+     * frame for the length of a connect and wiped after (see connect_login
+     * and connect_game_server). A client that never keeps it cannot leak it
+     * out of a core file either. */
     u16          login_port;
     u16          game_port;
     char         user[64];
@@ -115,6 +120,19 @@ struct platrevamp_client {
     mmo_gs_nodes       nodes;
     mmo_buf            acc;        /* frame accumulator across pumps */
     time_t             deadline;   /* wall-clock budget for the current wait */
+
+    /* The round-trip clock. One KeepAlive (0xC2) is in flight at a time, the
+     * server echoes it byte for byte, and the difference is what a player feels:
+     * the socket, plus however deep this session's mailbox was. Wall-clock is
+     * the only portable millisecond source this client has, so a sample that
+     * comes out negative or absurd (a clock step under us) is dropped rather
+     * than shown. Zero rtt_ms with pinged set means "asked, no answer yet";
+     * rtt_ms < 0 means nothing has been measured. */
+    s64  ping_sent_ms;
+    s64  ping_next_ms;
+    int  ping_rtt_ms;
+    u8   ping_token;
+    u8   ping_inflight;
 
     /* Carried from JoinResponse to the in-world terminal, where the JOINED event
      * is finally emitted. */
@@ -317,6 +335,18 @@ static void disconnected(platrevamp_client *c, const char *why)
 
 /* --- timers ------------------------------------------------------------ */
 
+/* Milliseconds since the epoch. gettimeofday is what the rest of this library
+ * already uses for a timestamp (session.c, main.c) and is the one call both
+ * hosts have; nothing here needs it to be monotonic, only to be the same clock
+ * either side of a round trip. */
+static s64 now_ms(void)
+{
+    struct timeval tv;
+
+    gettimeofday(&tv, NULL);
+    return (s64)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
 static void arm_deadline(platrevamp_client *c)
 {
     c->deadline = time(NULL) + c->timeout_s;
@@ -510,18 +540,80 @@ static int send_game_packet(platrevamp_client *c, u8 opcode,
     return 0;
 }
 
+/* How long a ping may go unanswered before it is written off. Past this the
+ * reading is "no answer", which the connection icon draws as its worst frame --
+ * an answer that arrives later is discarded on the token, so a link that
+ * recovers reads as recovered on the next round trip rather than crediting the
+ * old one. */
+#define MMO_PING_INTERVAL_MS 2000
+#define MMO_PING_TIMEOUT_MS  6000
+
+static void ping_tick(platrevamp_client *c)
+{
+    s64 now;
+
+    if (c->ph != P_IN_GAME) {
+        c->ping_inflight = 0;
+        return;
+    }
+
+    now = now_ms();
+    if (c->ping_inflight) {
+        if (now - c->ping_sent_ms < MMO_PING_TIMEOUT_MS)
+            return;
+        c->ping_inflight = 0;
+        c->ping_rtt_ms = MMO_PING_TIMEOUT_MS;
+    }
+    if (c->ping_next_ms != 0 && now < c->ping_next_ms)
+        return;
+
+    {
+        mmo_wbuf body;
+        int rc;
+
+        mmo_wbuf_init(&body);
+        c->ping_token++;
+        mmo_game_write_keepalive(&body, c->ping_token);
+        rc = body.err ? -1
+                      : send_game_packet(c, MMO_GAME_OP_KEEPALIVE, body.data,
+                                         body.len,
+                                         "ping: could not send KeepAlive");
+        mmo_wbuf_free(&body);
+        /* A ping that would not go out is not a session failure -- the socket's
+         * own error path already owns that -- so it is simply not counted. */
+        if (rc == 0) {
+            c->ping_sent_ms = now;
+            c->ping_inflight = 1;
+        }
+        c->ping_next_ms = now + MMO_PING_INTERVAL_MS;
+    }
+}
+
+int platrevamp_client_latency_ms(const platrevamp_client *c)
+{
+    if (c == NULL || c->ph != P_IN_GAME)
+        return -1;
+    return c->ping_rtt_ms;
+}
+
 /* Tear down the login socket and open the game socket for the advertised
- * target. --gameport still overrides the port; the host is what login
- * handed back, not the login host the caller typed. */
+ * target. The host is what login handed back; the login address is only the
+ * fallback for an advertisement that names none, which is why it is decoded
+ * here at all. The build's game port still overrides the advertised one. */
 static void connect_game_server(platrevamp_client *c)
 {
     char game_host[64];
+    char login_host[PLATREVAMP_ENDPOINT_HOST_MAX];
     char why[128];
+    int picked;
 
     mmo_net_close(&c->net);
     mmo_net_read_reset(&c->acc);
-    if (mmo_handoff_pick_host(&c->nodes, c->host, game_host, sizeof game_host,
-                              why, sizeof why) != 0) {
+    platrevamp_endpoint_host(login_host, sizeof login_host);
+    picked = mmo_handoff_pick_host(&c->nodes, login_host, game_host,
+                                   sizeof game_host, why, sizeof why);
+    platrevamp_endpoint_forget(login_host, sizeof login_host);
+    if (picked != 0) {
         fail(c, why[0] ? why : "handoff: no game-server address");
         return;
     }
@@ -3971,6 +4063,23 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
 
     apply_chat(c, opcode, n);
 
+    if (opcode == MMO_GAME_OP_KEEPALIVE) {
+        /* Our own ping, echoed. Only the token we are waiting on counts: a late
+         * answer to a written-off ping would otherwise be credited to the one
+         * after it and read as a link that never recovered. */
+        u8 token = 0;
+        if (c->ping_inflight
+            && mmo_game_read_keepalive(c->gbuf, n, &token) == 0
+            && token == c->ping_token) {
+            s64 rtt = now_ms() - c->ping_sent_ms;
+
+            c->ping_inflight = 0;
+            if (rtt >= 0 && rtt <= MMO_PING_TIMEOUT_MS)
+                c->ping_rtt_ms = (int)rtt;
+        }
+        return;
+    }
+
     if (opcode == MMO_GAME_OP_MAP_TRANSITION) {
         /* The map is changing under us: the server has already left the old map's
          * presence group, so forget its entities (and any queued events for them)
@@ -4925,11 +5034,11 @@ void platrevamp_client_free(platrevamp_client *c)
 /* Copy the caller's config into the client's own storage. */
 static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
 {
-    snprintf(c->host, sizeof c->host, "%s", cfg->host ? cfg->host : "127.0.0.1");
     snprintf(c->user, sizeof c->user, "%s", cfg->user ? cfg->user : "");
     snprintf(c->pass, sizeof c->pass, "%s", cfg->pass ? cfg->pass : "");
-    c->login_port = cfg->login_port ? cfg->login_port : 2106;
-    c->game_port = cfg->game_port;
+    /* Not the caller's to choose: this client has one server. */
+    c->login_port = platrevamp_endpoint_login_port();
+    c->game_port = platrevamp_endpoint_game_port();
     c->mode = cfg->mode;
     c->timeout_s = cfg->phase_timeout_s > 0 ? cfg->phase_timeout_s : 10;
     c->allow_undrawable_region = cfg->allow_undrawable_region;
@@ -4944,6 +5053,10 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->create_skin_mask = cfg->create_skin_mask;
     memcpy(c->create_skin_word, cfg->create_skin_word, sizeof c->create_skin_word);
     c->char_count_before = -1;
+    /* Nothing measured yet. Zero would read as a perfect link. */
+    c->ping_rtt_ms = -1;
+    c->ping_inflight = 0;
+    c->ping_next_ms = 0;
     snprintf(c->select_name, sizeof c->select_name,
              "%s", cfg->select_name ? cfg->select_name : "");
     c->select_index = cfg->select_index;
@@ -5015,9 +5128,17 @@ int platrevamp_client_start(platrevamp_client *c, const platrevamp_config *cfg)
     adopt_config(c, cfg);
     mmo_net_read_reset(&c->acc);
 
-    if (mmo_net_connect(&c->net, c->host, c->login_port) != 0) {
-        fail(c, c->net.errmsg[0] ? c->net.errmsg : "connect failed");
-        return -1;
+    {
+        char host[PLATREVAMP_ENDPOINT_HOST_MAX];
+        int rc;
+
+        platrevamp_endpoint_host(host, sizeof host);
+        rc = mmo_net_connect(&c->net, host, c->login_port);
+        platrevamp_endpoint_forget(host, sizeof host);
+        if (rc != 0) {
+            fail(c, c->net.errmsg[0] ? c->net.errmsg : "connect failed");
+            return -1;
+        }
     }
     c->ph = P_LOGIN_CONNECT;
     set_status(c, PLATREVAMP_CONNECTING);
@@ -6613,6 +6734,13 @@ void platrevamp_client_pump(platrevamp_client *c)
             fail(c, why);
         return;
     }
+
+    /* One ping every two seconds while a world session is up, and the next one
+     * only after the last has been answered or given up on. The interval is a
+     * status readout's, not a keepalive's -- nothing on this wire times out on
+     * silence -- so it is slow enough to cost nothing and quick enough that the
+     * icon moves within a couple of seconds of the link going bad. */
+    ping_tick(c);
 
     /* Consume every whole frame that has arrived, stepping the FSM per frame. */
     drain_rx(c);

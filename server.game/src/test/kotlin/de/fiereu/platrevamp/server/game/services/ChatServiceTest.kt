@@ -33,8 +33,7 @@ class ChatServiceTest :
           val registry = SessionRegistry()
           registry.bindCharacter(a, red)
           registry.bindCharacter(b, blue)
-          val chat =
-              ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
 
           chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "hello", message = null))
 
@@ -58,8 +57,7 @@ class ChatServiceTest :
           val registry = SessionRegistry()
           registry.bindCharacter(a, red)
           registry.bindCharacter(b, blue)
-          val chat =
-              ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
 
           chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "/help", message = null))
 
@@ -78,8 +76,7 @@ class ChatServiceTest :
           val registry = SessionRegistry()
           registry.bindCharacter(a, red)
           registry.bindCharacter(b, blue)
-          val chat =
-              ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
 
           chat.onSend(a, ChatMessageSendPacket(mode = 4, target = "Blue", message = "psst"))
 
@@ -102,8 +99,7 @@ class ChatServiceTest :
           val registry = SessionRegistry()
           registry.bindCharacter(a, red)
           registry.bindCharacter(b, blue)
-          val chat =
-              ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
 
           chat.onSend(a, ChatMessageSendPacket(mode = 4, target = "Missing", message = "hi"))
 

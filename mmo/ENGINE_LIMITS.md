@@ -201,27 +201,18 @@ who opens the numpad can leave it. Digits also live on the last row of
 upper and lower; that was already true of the overlay.
 
 The chat window itself (`src/chatwin.c`) is the 16-line ring plus that step.
-The walking log is a Poketch app on stock id 0 (title, eight body rows, footer,
-`TEXT_COLOR(1, 8, 4)` on `SUB_2`); compose is that same window, painting the
-engine grid, and the log moves to the host RGB strip on the upper screen so a
-battle, a map change and the lobby still show it. START opens the keyboard
-and OK / Enter sends. The
-lower screen itself is the engine Poketch (`mods/platrevamp/src/platrevamp_poketch.c`):
-a session enables the device before the field starts, so `ov5_021EA728` loads
-the Poketch overlay instead of the unavailable ball. Custom apps copy
-`platrevamp_poketch_app.c`: they own `BG_LAYER_SUB_2` only (the bezel is `SUB_0`,
-the curtain `SUB_1`), the window is tile (2, 2) 24x20 — pixel (16, 16) 192x160,
-the same rectangle `POKETCH_SCREEN_MIN/MAX` hit-tests — `TEXT_COLOR(1, 8, 4)`,
-and the palette is the player's (`PoketchGraphics_LoadActivePalette`). Ten
-rows at a 16 px pitch: a title, eight body rows, a footer. The roster is
-stock ids **0, 1, 2, 3, 4, 5** in that order — cycle order is app-id order,
-not the overlay-lookup table. The digital watch (id 0) is the walking chat
-log; the calculator (id 1) is eight rows of name and online state;
-the memo pad (id 2) is MOTD and who is on; the pedometer (id 3) is
-who is on this map, as names from the crowd; party status (id 4)
-is name, level and current HP from the server store; 5 is the
-connection. Add and remove stay a widget-layer list, not this
-screen. `tests/poketch_test.sh` is the check.
+Windowed, the log is the window's own chat box off the hud page (mmo/UI.md);
+headless, `platrevamp_chat.c` paints it on the lower host framebuffer while
+walking and moves it to the upper strip while composing, beside the engine
+grid the keyboard paints. START opens the keyboard and OK / Enter sends. The
+lower screen itself is the engine Poketch, vanilla
+(`mods/platrevamp/src/platrevamp_poketch.c`): a session enables the device before
+the field starts, so `ov5_021EA728` loads the Poketch overlay instead of the
+unavailable ball, and nothing is seated on it any more — the six platrevamp
+apps that used to be re-pointed onto the stock roster went with the poketch
+mods, and the window hides the second screen entirely whenever the guest
+says the device would be on it. `tests/poketch_test.sh` pins that
+arrangement.
 
 Which nibble of a decompressed glyph is the letter is **not** a constant, and
 that is the second thing a caller outside the printer system has to know:
@@ -355,10 +346,10 @@ Handled by a save-policy classification (`src/save_policy.c`): every block is
 sorted into device-local (settings and hardware config), server-owned
 (party, bag, money, flags, position — held in RAM only and re-seated from the
 server each session), or networked-service (trade and mystery-gift surfaces —
-inert). A session (`PLATREVAMP_SERVER` set) forces `PC_SAVE=none` before the
+inert). A session (`PLATREVAMP_SESSION` set) forces `PC_SAVE=none` before the
 card is asked (`mods/platrevamp/src/platrevamp_save.c`), so there is no player
 `.sav` to load or write; the backup chip is an erased RAM image and the
-server is the authority. A boot with no server is still the port's, and
+server is the authority. A boot with no session is still the port's, and
 still uses the named (or default) file.
 
 ## 7. The engine's own network stack is dead here — **handled**
@@ -384,7 +375,7 @@ symbols never reached. A thin `platrevamp_*` shim is the only bridge, so a trap
 names the shim rather than an unrecognized wireless symbol. Full detail: README,
 *The engine already has a presence system*.
 
-## 7b. The Underground is a wireless feature end to end — **partly built, and honest about which part**
+## 7b. The Underground is a round trip, not a radio — **built**
 
 Sinnoh's Underground is not a place with multiplayer bolted on; it is a link
 session with a map. `CommManUnderground_InitUnderground`
@@ -394,36 +385,46 @@ that surprises — **the local player walks by receiving a packet from
 themselves**. `src/field_system.c:252` sends an underground frame to
 `sub_0205805C`, which reaches `CommPlayer_Move`, which reads *this frame's
 keypad* out of the comm system's received ring (`sub_02035E84(netId)`,
-`src/comm_player_manager.c:731`). With no ring, nobody moves — not the peers,
-not you. The coupling is not thin either: `src/underground/comm_manager.c`
-alone names the comm layer **247** times, and `traps.c` **80**.
+`src/comm_player_manager.c:731`). The coupling is not thin either:
+`src/underground/comm_manager.c` alone names the comm layer **247** times, and
+`traps.c` **80**.
 
-**Built, as of 2026-08-21.** The descent and the climb: the hole animation, the
-BGM handover, the map change onto `MAP_HEADER_UNDERGROUND` at the cavern tile
-under wherever you were standing, the underground field-effect renderers, the
-top-screen radar map with your own marker on it, and the way back to the exact
-tile you left. The whole cavern is walkable.
-`mmo/mods/platrevamp/src/platrevamp_underground.c` is the state machine — the
-engine's own, with the "communications will be launched" prompt, the yes/no and
-the full save removed, because this client's save is the server's record and its
-group is the session.
+**And none of it needs a radio.** That was the finding of 2026-08-22, and it
+turned this row from a wall into a queue. Every action the Underground takes is
+a packet it sends to *itself*: the menu is `CommSys_SendMessage(27)`, an A press
+on a wall is `CommSys_SendDataFixedSize(28, &event)`, and digging, mining,
+trapping, base-building and every answer to any of them is another id in the
+same hundred-row table (`src/unk_02099500.c`, ids 22 and up). A console alone in
+the cavern sends all of them and receives all of them, because `CommSys_IsAlone`
+is true and the ring loops into `CommCmd_Callback`. What was missing was never
+eight players. It was one round trip.
 
-**Two narrow answers make that work**, both stacked as patches:
-`field_system.c` sends the underground frame down the *overworld* input path
-(the redirect its own switch already makes for `MAP_HEADER_BATTLE_TOWER`), and
-`CommSys_IsInitialized` says yes for the stretch we are down there so the top
-screen will draw the local marker. A third patch NULL-guards
-`UndergroundMan_GetQueuedMessage`, whose every branch asks a resource the comm
-boot allocates.
+**Built.** The descent and the climb (the hole animation, the BGM handover, the
+map change onto `MAP_HEADER_UNDERGROUND` at the cavern tile under wherever you
+were standing, the field-effect renderers, the top-screen radar with your marker
+on it, and the way back to the exact tile you left); the Explorer Kit, from the
+bag and from the Y button, going both ways; the Underground's own menu — traps,
+spheres, goods, treasures, the trainer card and GO UP; mining, spheres, traps,
+secret bases and the records, brought up with the map and taken down with it;
+and the connection icon, drawn off this client's own round trip rather than a
+signal strength. `mmo/mods/platrevamp/src/platrevamp_underground.c` is all of it, and
+carries the reasoning.
 
-**Not built, and not faked:** other players, mining spots, spheres, traps,
-secret bases, the Underground menu and the goods vendors. No resource of theirs
-is initialised, so nothing of theirs can half-draw; the cavern's own scripts are
-refused for the same reason (its on-frame table reaches
-`ScrCmd_SetCommPlayerDir` on the first frame, which dereferences the manager
-that was never allocated). **Planned:** the key/movement pipe answered from this
-server's wire, the way `platrevamp_link.c` already answers a link battle's — that
-is what unlocks all of the above at once.
+**Other players come from the server, not from the pipe.** The cavern is region
+3 bank 0 map 2 — a 480x480 map with its own terrain and its own vendors, which
+the generated Sinnoh set has always carried — so presence, movement and chat work
+there exactly as they do anywhere else, and two players see and follow each
+other with nothing added.
+
+**Not built, and not faked:** anything that is only *about* another person —
+talking, gifts, the flag game, being trapped by someone else. Those need the
+queue to carry a peer's commands as well as our own, which is the same shape
+`platrevamp_link.c` already gives a link battle. Three more hang off
+`CommPlayer_Move`, which the local player does not go through: stepping *onto* a
+trap does not spring it, walking into a secret base entrance does not open it,
+and a hurl trap's multi-tile slide does not play. The cavern's own scripts stay
+refused (its on-frame table reaches `ScrCmd_SetCommPlayerDir` before anything of
+the Underground's is up).
 
 ## 7c. A Super Contest needs no radio; a *link* contest does — **built / server-gated**
 
@@ -512,7 +513,9 @@ display-data gaps are entry 4's concern.
 
 ## 10. The wide margins are 3D-or-black — **measured and decided**
 
-A wide frame is at most **342** columns (`PLATREVAMP_VIEW_WIDE_MAX`); 16:9 asks for
+A wide frame is at most **684** columns (`PLATREVAMP_VIEW_WIDE_MAX`, raised from
+the engine's 342 by the mod's `pc_view.h` patch so an adaptive aspect can
+follow a window past 16:9, up to 32:9); 16:9 asks for
 **340**. Those extra columns exist only in the 3D layer. They are not a place
 the 2D engine can draw, and copying `pc_gpu2d.c` to compose more than 256
 columns does not change that.

@@ -29,7 +29,32 @@ class MapManager @Inject constructor() {
   fun getMap(regionId: Int, bankId: Int, mapId: Int): MapDef? =
       getMap(regionId.toByte(), bankId.toByte(), mapId.toByte())
 
+  /** The map called [name] exactly, or null. Case and separators are ignored. */
+  fun byName(name: String): MapDef? =
+      maps.values.firstOrNull { normalize(it.name) == normalize(name) }
+
+  /**
+   * Every map whose name contains [text], nearest match first: an exact name, then one that starts
+   * with it, then the rest, and alphabetically within each. Empty [text] matches every named map,
+   * which is how the handbook pages through them.
+   */
+  fun search(text: String): List<MapDef> {
+    val wanted = normalize(text)
+    return maps.values
+        .filter { it.name.isNotEmpty() && normalize(it.name).contains(wanted) }
+        .sortedWith(
+            compareBy(
+                {
+                  val n = normalize(it.name)
+                  if (n == wanted) 0 else if (n.startsWith(wanted)) 1 else 2
+                },
+                { it.name },
+            ))
+  }
+
   fun size(): Int = maps.size
+
+  private fun normalize(s: String) = s.filter { it.isLetterOrDigit() }.lowercase()
 
   fun createLoadMapPacket(
       map: MapDef,

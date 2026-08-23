@@ -61,8 +61,10 @@ class PoketchAppTest :
           flags.contains(PoketchApp.DIGITALWATCH.keyIn("sinnoh")) shouldBe false
           ctx.registerPoketchApp(PoketchApp.DOWSINGMACHINE)
           ctx.isPoketchAppRegistered(PoketchApp.DOWSINGMACHINE) shouldBe true
-          store.getCharacter(id)!!.storyFlags.contains(
-              PoketchApp.DOWSINGMACHINE.keyIn("sinnoh")) shouldBe true
+          store
+              .getCharacter(id)!!
+              .storyFlags
+              .contains(PoketchApp.DOWSINGMACHINE.keyIn("sinnoh")) shouldBe true
         }
       }
 

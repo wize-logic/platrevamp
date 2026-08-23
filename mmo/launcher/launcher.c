@@ -1,8 +1,10 @@
 /*
  * launcher.c — the front door.
  *
- * The window a player meets before a frame exists: which server, which account,
- * which ROM and save, how the picture is drawn, and then Play. It is a separate
+ * The window a player meets before a frame exists: which account, which ROM
+ * and save, how the picture is drawn, and then Play. Not which server -- that
+ * one is compiled into the client (mmo/include/endpoint.h), so there is no
+ * field for it here to get wrong. It is a separate
  * program from the window that presents the game because it is the thing that
  * *starts* that window — the port publishes a page and the viewer consumes it,
  * and a consumer that also spawns its own producer has no honest failure mode
@@ -48,7 +50,7 @@
 
 #define LAUNCH_NAME "PlatRevamp"
 #define UI_W 384
-#define UI_H 320
+#define UI_H 400
 
 /* ------------------------------------------------------------------ */
 /* The menu, plus the last session's sentence                          */
@@ -820,12 +822,13 @@ static void usage(const char *argv0)
 {
     printf("usage: %s [options]\n"
            "\n"
-           "The front door: server, account, ROM folder, save, how the picture\n"
-           "is drawn, and Play. Settings are remembered in a file (--config\n"
-           "says which); the ROM is not supplied by this build. ROM DIR is\n"
-           "the folder that holds pokeplatinum.us.nds, or the file itself.\n"
-           "An account is created on the login server (create-user), not from\n"
-           "this window.\n"
+           "The front door: account, ROM folder, save, how the picture is\n"
+           "drawn, and Play. The server is not among them -- this client is\n"
+           "built for one and dials it. Settings are remembered in a file\n"
+           "(--config says which); the ROM is not supplied by this build.\n"
+           "ROM DIR is the folder that holds pokeplatinum.us.nds, or the file\n"
+           "itself. An account is created on the login server (create-user),\n"
+           "not from this window.\n"
            "\n"
            "  --config PATH  the settings file (default:\n"
            "                 $XDG_CONFIG_HOME/platrevamp/launcher.cfg)\n"

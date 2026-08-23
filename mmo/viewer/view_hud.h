@@ -1,16 +1,19 @@
 /*
- * view_hud.h — the window's end of the host-drawn second screen.
+ * view_hud.h — the window's end of the game's hud page.
  *
- * The game says what the lower screen is, and the six apps' records, on
- * "<channel>.hud" (include/hud_channel.h). This attaches to that page, turns
- * the snapshot into a raster the window can present, and sends the command
- * ring the other way. SDL-free on purpose: the page, the layout fractions and
- * the raster are checked from the -m32 suite, the same split view_geom.c and
- * view_status.c are built on.
+ * The game says what its lower screen is, the chat log, the party, the
+ * nameplates and the session's state on "<channel>.hud"
+ * (include/hud_channel.h). This attaches to that page, polls the seqlocked
+ * snapshot, and sends the command ring the other way. What the window DRAWS
+ * from it lives on the UI layer (view_ui_chat.c and the elements after it)
+ * and in the nameplate blit; the panel this module once laid out over the
+ * Poketch band is gone with the poketch mods — the second screen simply
+ * hides while the guest would show the device there. SDL-free on purpose,
+ * the same split view_geom.c and view_status.c are built on.
  *
  * A run with no page is the common case — headless, a screenshot pin, a
- * window that opened before the game had a session — and it draws nothing,
- * so the fill layout keeps presenting guest pixels.
+ * window that opened before the game had a session — and nothing here
+ * activates.
  */
 
 #ifndef PLATREVAMP_VIEW_HUD_H
@@ -32,31 +35,10 @@ struct view_hud {
     mmo_shm  page_mem;
     int      any;
     int      have_font;
-    int      folded;
-    int      scroll;
-    int      compose;
+    int      compose;  /* the window's text field is open this frame */
     int      dump;
     struct platrevamp_hud_snap snap;
     struct platrevamp_hud_font font;
-};
-
-#define VIEW_HUD_PAD 8
-
-struct view_hud_layout {
-    int pad;
-    int tab_h;
-    int footer_h;
-    int body_y;
-    int body_h;
-    int tab_w;
-    int text_px; /* window pixels; tracks the panel, not the DS screen */
-};
-
-struct view_hud_draw {
-    const struct platrevamp_hud_snap *snap;
-    const struct platrevamp_hud_font *font;
-    int scroll;
-    int compose;
 };
 
 void view_hud_init(struct view_hud *h);
@@ -68,15 +50,6 @@ int view_hud_poll(struct view_hud *h);
 
 void view_hud_push(struct view_hud *h, uint32_t kind, int32_t arg);
 void view_hud_dump(const struct view_hud *h, FILE *out);
-
-void view_hud_layout(int w, int h, struct view_hud_layout *out);
-
-/* Tab index 0..5, or -1 when (x,y) is not in the rail. */
-int view_hud_hit_tab(const struct view_hud_layout *L, int w, int x, int y);
-
-/* Paint the panel into an ARGB8888 buffer of w x h. Transparent (0) outside
- * the rounded ground. */
-void view_hud_raster(uint32_t *px, int w, int h, const struct view_hud_draw *d);
 
 /* A nameplate's box, in the pixels it will be drawn with: the ROM font's width
  * for the name plus the border the guest paint used. VIEW_HUD_PLATE_H is that
@@ -92,7 +65,7 @@ int view_hud_plate_raster(uint32_t *px, int cap_w, int cap_h,
                           const struct platrevamp_hud_font *font,
                           const char *name, int scale, int *out_w, int *out_h);
 
-/* One chat row as the panel prints it. No brackets: the ROM font has none,
+/* One chat row as the window prints it. No brackets: the ROM font has none,
  * and "[NOTICE]" draws as "?NOTICE?". */
 void view_hud_format_chat(const struct platrevamp_hud_chat *c, char *dst, size_t cap);
 

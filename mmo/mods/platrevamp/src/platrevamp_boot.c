@@ -41,6 +41,7 @@
 #include "map_tile_behavior.h"  /* TileBehavior_IsDoor / IsWarpEntrance* */
 #include "terrain_collision_manager.h"
 #include "unk_020655F4.h"       /* MovementAction_GetDirFromAction */
+#include "generated/map_headers.h"      /* MAP_HEADER_UNDERGROUND */
 #include "generated/movement_actions.h" /* enum MovementAction */
 #include "constants/map_object.h"       /* DIR_* */
 #include "constants/player_avatar.h"    /* PLAYER_AVATAR_WALKING/SURFING */
@@ -81,7 +82,6 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
                              const char *reason, const char *compose,
                              int composing);
 unsigned platrevamp_hud_take_cmds(uint32_t *dst, unsigned max);
-void platrevamp_hud_apply_app(uint32_t app);
 
 /* The rival's default name. Platinum's own, and the same constant the server
  * answered `bufferRivalName` with while it ran the cutscenes. */
@@ -149,28 +149,10 @@ extern void platrevamp_script_move_pump(FieldSystem *fs,
                                      platrevamp_move_resolve resolve);
 extern int platrevamp_script_move_holds(s64 entity_id);
 
-/* platrevamp_chat.c: the chat log on the Poketch (walking) and the upper
- * compose strip (host framebuffer). */
-extern void platrevamp_chat_bind(mmo_chatwin *w, const mmo_chatwin_line *log, int n,
-                              const osk_state *osk);
+/* platrevamp_chat.c: the headless log and the upper compose strip (host
+ * framebuffer). Windowed, chat is the viewer's own box off the hud page. */
 extern void platrevamp_chat_draw(const mmo_chatwin *w, const mmo_chatwin_line *log,
                               int n, const osk_state *osk);
-
-/* platrevamp_friends.c: eight rows of name and online on CALCULATOR. */
-extern void platrevamp_friends_bind(const platrevamp_friends *f);
-
-/* platrevamp_guild.c: MOTD and who is on, on MEMOPAD. */
-extern void platrevamp_guild_bind(const platrevamp_guild *g);
-
-/* platrevamp_map.c: who is on this map, on PEDOMETER. */
-extern void platrevamp_map_bind(const platrevamp_event *evs, int n);
-
-/* platrevamp_net.c: status, last disconnect and battle hold, on FRIENDSHIPCHECKER. */
-extern void platrevamp_net_bind(const platrevamp_client *c, uint32_t flags,
-                             const char *reason);
-
-/* platrevamp_party.c: name, level and current HP on PARTYSTATUS. */
-extern void platrevamp_party_bind(const platrevamp_party *p);
 
 /* platrevamp_font.c: leave the glyph table hostile, under PLATREVAMP_GLYPH_CLOBBER.
  * Host-surface text (HUD, keyboard) is the ROM font, not a second 5x7. */
@@ -181,7 +163,8 @@ extern int platrevamp_font_draw_utf8(uint32_t *surf, int x, int y, const char *s
                                   uint32_t fg);
 extern int platrevamp_font_width_utf8(const char *s);
 
-/* platrevamp_poketch.c: the engine Poketch is the second screen. */
+/* platrevamp_poketch.c: the vanilla device is enabled and left alone; the
+ * window hides the second screen while the device would be on it. */
 extern void platrevamp_poketch_seat(SaveData *save);
 extern void platrevamp_poketch_report(FieldSystem *fs);
 
@@ -211,6 +194,8 @@ extern int platrevamp_debug_try_open(FieldSystem *fs);
  * file, so a field going away has to say so. */
 extern void platrevamp_underground_forget(void);
 extern int platrevamp_underground_active(void);
+extern void platrevamp_underground_tick(int latency_ms);
+extern void platrevamp_underground_note_step(int running);
 
 /* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
  * client's copy of that arithmetic to be checked against. Off unless asked for,
@@ -303,7 +288,6 @@ static int g_hud_on = 1;
 static osk_state g_osk;
 static int       g_osk_on;
 static mmo_entry_surface g_osk_surface = MMO_ENTRY_CHAT;
-static int chat_device_up(void);
 
 /* The character list / creator a person meets, drawn on the lobby
  * after the title. The title is only the splash. */
@@ -542,25 +526,14 @@ static void platrevamp_render(uint64_t frame)
     platrevamp_hud_publish_plates();
 
     if (g_osk_on || g_creator_osk
-        || (mmo_chatwin_composing(&g_chat) && !chat_device_up()
-            && !platrevamp_hud_windowed()))
+        || (mmo_chatwin_composing(&g_chat) && !platrevamp_hud_windowed()))
         draw_osk();
 
     if (!platrevamp_hud_windowed())
         draw_chat();
     if (g_client != NULL) {
-        const platrevamp_guild *g;
-        platrevamp_event live[PLATREVAMP_ENTITY_NETID_CEIL];
-        int n;
+        const platrevamp_guild *g = platrevamp_client_guild(g_client);
 
-        platrevamp_friends_bind(platrevamp_client_friends(g_client));
-        g = platrevamp_client_guild(g_client);
-        platrevamp_guild_bind(g);
-        n = platrevamp_client_live_entities(g_client, live,
-                                        PLATREVAMP_ENTITY_NETID_CEIL);
-        platrevamp_map_bind(live, n);
-        platrevamp_net_bind(g_client, g_status_flags, g_message);
-        platrevamp_party_bind(platrevamp_client_party(g_client));
         /* Join seeds 0x80 silently, so EV_GUILD is not the only
          * chance to ask for the log the glance shows. One request
          * until a page arrives or we leave. */
@@ -575,9 +548,9 @@ static void platrevamp_render(uint64_t frame)
     if (g_in_lobby)
         return;
 
-    /* The NET line is the no-field surface. A running field has the
-     * device, and the connection lives there. */
-    if (g_client != NULL && g_started && g_hud_on && !chat_device_up()) {
+    /* The NET line, wherever the session stands: the poketch app that
+     * used to carry it on the field is gone with the poketch mods. */
+    if (g_client != NULL && g_started && g_hud_on) {
         platrevamp_status st = platrevamp_client_status(g_client);
         uint32_t *surf = pc_video_surface(pc_video_upper_engine());
         char line[40];
@@ -695,14 +668,19 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
     platrevamp_debug_attach(g_client);
 }
 
-/* A session is configured when PLATREVAMP_SERVER names a host. That is the
- * play path: the window joins, the title says our name, and Continue /
- * New Game is not offered, because a session has no player save. */
+/* A session is wanted when PLATREVAMP_SESSION says so. That is the play path:
+ * the window joins, the title says our name, and Continue / New Game is not
+ * offered, because a session has no player save.
+ *
+ * It is a yes/no and nothing else. WHICH server is not asked here and is not
+ * asked anywhere -- the address is compiled into the netcode (endpoint.h) --
+ * so this is only the difference between playing and booting the port, which
+ * is what a frame dump and the engine checks still want. */
 static int session_configured(void)
 {
-    const char *s = getenv("PLATREVAMP_SERVER");
+    const char *s = getenv("PLATREVAMP_SESSION");
 
-    return s != NULL && s[0] != '\0';
+    return s != NULL && s[0] != '\0' && s[0] != '0';
 }
 
 /* Boot straight into a map, skipping the title and the Rowan intro.
@@ -777,6 +755,14 @@ int platrevamp_title_hold(void)
  * once it is true the title fades out and Title_Exit seats the field
  * (named character) or the lobby (the pick path). */
 static int g_seated;
+
+/* The pending seat came from a server warp (0xE_ MapTransition + LoadMap),
+ * not from a desync correction. A warp faded the screen out and told the
+ * engine a transition began, so it must end in a real map change even when
+ * the destination is the header — or the tile — the player already stands
+ * on; snapping leaves the transition half-done, the screen dark, and
+ * LandDataManager_Tick asserting on a target that teleported under it. */
+static int g_seat_reload;
 
 /* The join's character, written into the save the engine will show. Gender
  * has to land before FieldMapChange_CreateObjects reads it; the id is
@@ -1149,6 +1135,16 @@ int platrevamp_local_trainer_battles_enabled(void)
  * segfault on the frame we land. */
 static int script_would_be_underground(void)
 {
+    FieldSystem *fs = pc_lab_field_system();
+
+    /* Asked of the MAP, not of the descent. A session that ended underground is
+     * put back there by the server the moment it joins, and that arrival is a
+     * seat rather than a trip -- so the cavern's on-frame script reached
+     * ScrCmd_SetCommPlayerDir before anything of the Underground's was up, and
+     * the first frame after the map loaded was a segfault. */
+    if (fs != NULL && fs->location != NULL
+        && (int)fs->location->mapHeaderID == MAP_HEADER_UNDERGROUND)
+        return 1;
     return platrevamp_underground_active();
 }
 
@@ -1565,20 +1561,23 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
     running = (movementAction >= MOVEMENT_ACTION_RUN_NORTH
                && movementAction <= MOVEMENT_ACTION_RUN_EAST);
     printf("platrevamp: step from (%d,%d) dir %d run=%d\n", x, z, dir, running);
+    /* The Underground counts dwell off the comm slot's step timer, and nothing
+     * else down there knows a step started (platrevamp_underground.c). */
+    platrevamp_underground_note_step(running);
     if (g_client != NULL && g_seated)
         platrevamp_client_send_move(g_client, x, z, dir, running);
 }
 
-/* Kick off a session if PLATREVAMP_SERVER names one ("host" or "host:port").
- * Unset or empty is the default: no session starts and the per-frame pump is a
- * no-op on the idle client, so the game boots exactly as the vanilla port does.
+/* Kick off a session if PLATREVAMP_SESSION asks for one. Unset is the default: no
+ * session starts and the per-frame pump is a no-op on the idle client, so the
+ * game boots exactly as the vanilla port does.
  *
  * The session goes all the way to IN_GAME — login, the game-server handoff,
  * character select, JoinResponse and the world-state acks — one non-blocking
- * step per frame. PLATREVAMP_CHARACTER names the row and skips the in-engine
- * picker; empty / unset holds at the list so a person can pick or create.
- * PLATREVAMP_GAMEPORT overrides the port the login server advertised, the same
- * override the CLI's --gameport is. */
+ * step per frame. Where it goes is not a question this asks: the client dials
+ * the server this build was made for. PLATREVAMP_CHARACTER names the row and
+ * skips the in-engine picker; empty / unset holds at the list so a person can
+ * pick or create. */
 /* Copy an environment string into a static buffer, or fall back to a default.
  * The client keeps the pointer for the session's lifetime, so it cannot borrow
  * the volatile getenv() return. */
@@ -1650,12 +1649,21 @@ static void status_page_open(void)
 static void status_page_publish(void)
 {
     static uint32_t last_state = 0xFFFFFFFFu;
+    static uint32_t last_flags = 0xFFFFFFFFu;
     static char last_reason[PLATREVAMP_STATUS_REASON];
     uint32_t st;
     const char *reason;
 
     if (g_status == NULL || g_client == NULL || !g_started)
         return;
+
+    /* Not sticky, unlike the two flags above it: this one is where the player
+     * is standing, and the window lays the screens out the other way round for
+     * as long as it holds (see the flag's own comment). */
+    if (platrevamp_underground_active())
+        g_status_flags |= PLATREVAMP_STATUS_F_UNDERGROUND;
+    else
+        g_status_flags &= ~(uint32_t)PLATREVAMP_STATUS_F_UNDERGROUND;
 
     st = (uint32_t)platrevamp_client_status(g_client);
     if (st == PLATREVAMP_ST_AUTHED || st == PLATREVAMP_ST_REQUESTING_GAME ||
@@ -1668,43 +1676,28 @@ static void status_page_publish(void)
     reason = (st == PLATREVAMP_ST_FAILED || st == PLATREVAMP_ST_DISCONNECTED)
                  ? g_message : "";
 
-    if (st == last_state && strncmp(reason, last_reason, sizeof last_reason) == 0)
+    if (st == last_state && g_status_flags == last_flags
+        && strncmp(reason, last_reason, sizeof last_reason) == 0)
         return;
     last_state = st;
+    last_flags = g_status_flags;
     snprintf(last_reason, sizeof last_reason, "%s", reason);
     platrevamp_status_publish(g_status, st, g_status_flags, reason);
 }
 
 static void maybe_start_from_env(void)
 {
-    static char host[256];
     static char user[64];
     static char pass[64];
     static char character[64];
-    const char *s = getenv("PLATREVAMP_SERVER");
-    if (s == NULL || s[0] == '\0')
+
+    if (!session_configured())
         return;
-
-    size_t n = strlen(s);
-    if (n >= sizeof(host))
-        n = sizeof(host) - 1;
-    memcpy(host, s, n);
-    host[n] = '\0';
-
-    /* Split a trailing ":port"; a bare host keeps the client's default of 2106. */
-    u16 port = 0;
-    char *colon = strrchr(host, ':');
-    if (colon != NULL) {
-        *colon = '\0';
-        port = (u16)strtoul(colon + 1, NULL, 10);
-    }
 
     /* User and pass are overridable so two clients on one machine can hold two
      * distinct sessions; the default stays the dev "test" account. */
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.host = host;
-    cfg.login_port = port;
     cfg.user = env_or("PLATREVAMP_USER", "test", user, sizeof(user));
     cfg.pass = env_or("PLATREVAMP_PASS", "test", pass, sizeof(pass));
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
@@ -1724,18 +1717,13 @@ static void maybe_start_from_env(void)
             cfg.select_how = PLATREVAMP_SELECT_HOLD;
         }
     }
-    {
-        const char *gp = getenv("PLATREVAMP_GAMEPORT");
-
-        if (gp != NULL && gp[0] != '\0')
-            cfg.game_port = (u16)strtoul(gp, NULL, 10);
-    }
 
     if (platrevamp_client_start(g_client, &cfg) != 0) {
-        printf("platrevamp: could not start a session to %s\n", host);
+        printf("platrevamp: could not start a session\n");
     } else {
-        printf("platrevamp: connecting to %s (port %u) as %s\n",
-               host, port ? port : 2106, cfg.user);
+        /* Not where — the address is the build's, not this run's, and a log
+         * a player can post is the last place to spell it out. */
+        printf("platrevamp: connecting as %s\n", cfg.user);
     }
     /* The connect is under way (or already FAILED); either is a state worth
      * showing, so the HUD is live from here on. */
@@ -1844,9 +1832,7 @@ static void apply_hud_cmds(void)
         uint32_t kind = platrevamp_hud_cmd_kind(cmd[i]);
         int32_t arg = platrevamp_hud_cmd_arg(cmd[i]);
 
-        if (kind == PLATREVAMP_HUD_CMD_APP) {
-            platrevamp_hud_apply_app((uint32_t)arg);
-        } else if (kind == PLATREVAMP_HUD_CMD_COMPOSE) {
+        if (kind == PLATREVAMP_HUD_CMD_COMPOSE) {
             if (arg) {
                 mmo_chatwin_show(&g_chat);
                 if (!mmo_chatwin_composing(&g_chat))
@@ -1891,15 +1877,6 @@ static void drive_text_page(void)
  * in the same frame both land. Reading gSystem here — not in the renderer
  * — keeps the renderer a pure function of mod state, the same rule the
  * HUD follows. */
-static int chat_device_up(void)
-{
-    FieldSystem *fs = pc_lab_field_system();
-
-    if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs))
-        return 0;
-    return FieldSystem_GetPoketchSystem() != NULL;
-}
-
 static void osk_line_latin1(const osk_state *k, char *dst, size_t cap)
 {
     size_t i, n = 0, len;
@@ -2151,24 +2128,94 @@ static void drive_debug(void)
     platrevamp_debug_request_open();
 }
 
+/*
+ * One delivered line, broken to fit the window rather than cut off at its edge.
+ *
+ * Both chat surfaces take the same array -- the Poketch app writes 24 columns a
+ * row and the strip over the world draws until it runs out of pixels -- and
+ * neither of them wraps, so anything longer than a greeting simply stopped
+ * being readable. A server that answers a question in sentences (the handbook
+ * does) is unusable that way. So the wrap happens here, once, on the FORMATTED
+ * line: what comes out is one row per line the window can show, and everything
+ * downstream keeps counting rows the way it always has.
+ *
+ * Breaks at the last space that fits; a word longer than a row is cut, because
+ * the alternative is a row that overflows anyway.
+ */
+#define CHAT_WRAP_COLS MMO_CHATWIN_APP_COLS
+#define CHAT_WRAP_ROWS (PLATREVAMP_CHAT_LOG * 4)
+
+static int chat_wrap(char rows[][CHAT_WRAP_COLS + 1], int *types, int cap,
+                     int at, int type, const char *s)
+{
+    while (*s != '\0') {
+        int take, cut;
+
+        while (*s == ' ')
+            s++;
+        if (*s == '\0')
+            break;
+
+        take = 0;
+        while (s[take] != '\0' && take < CHAT_WRAP_COLS)
+            take++;
+        cut = take;
+        if (s[take] != '\0') {
+            int i;
+
+            for (i = take; i > 0; i--) {
+                if (s[i] == ' ') {
+                    cut = i;
+                    break;
+                }
+            }
+        }
+
+        if (at == cap) {
+            /* Full: the oldest row goes, because the newest is the one
+             * somebody is waiting to read. */
+            memmove(rows[0], rows[1], (size_t)(cap - 1) * (CHAT_WRAP_COLS + 1));
+            memmove(types, types + 1, (size_t)(cap - 1) * sizeof *types);
+            at--;
+        }
+        memcpy(rows[at], s, (size_t)cut);
+        rows[at][cut] = '\0';
+        types[at] = type;
+        at++;
+        s += cut;
+    }
+    return at;
+}
+
 static void draw_chat(void)
 {
     platrevamp_event ev[PLATREVAMP_CHAT_LOG];
-    mmo_chatwin_line line[PLATREVAMP_CHAT_LOG];
-    int n, i;
+    mmo_chatwin_line line[CHAT_WRAP_ROWS];
+    static char rows[CHAT_WRAP_ROWS][CHAT_WRAP_COLS + 1];
+    static int types[CHAT_WRAP_ROWS];
+    char text[256];
+    int n, i, m = 0;
 
     if (g_client == NULL)
         return;
     n = platrevamp_client_chat(g_client, ev, PLATREVAMP_CHAT_LOG);
     for (i = 0; i < n; i++) {
-        line[i].type = ev[i].chat.type;
-        line[i].sender = ev[i].chat.sender;
-        line[i].text = ev[i].chat.text;
+        mmo_chatwin_line one;
+
+        one.type = ev[i].chat.type;
+        one.sender = ev[i].chat.sender;
+        one.text = ev[i].chat.text;
+        mmo_chatwin_format(&one, text, sizeof text);
+        m = chat_wrap(rows, types, CHAT_WRAP_ROWS, m, one.type, text);
     }
-    platrevamp_chat_bind(&g_chat, line, n, &g_osk);
+    for (i = 0; i < m; i++) {
+        line[i].type = types[i];
+        line[i].sender = "";
+        line[i].text = rows[i];
+    }
     if (!mmo_chatwin_visible(&g_chat))
         return;
-    platrevamp_chat_draw(&g_chat, line, n, &g_osk);
+    platrevamp_chat_draw(&g_chat, line, m, &g_osk);
 }
 
 static void creator_take_list(void)
@@ -2581,6 +2628,18 @@ static int avatar_live(FieldSystem *fs, int slot)
         return 0;
     }
     return 1;
+}
+
+/* How many players are on this map besides us, as the server last said. The
+ * Underground scales what it buries by it (platrevamp_underground.c). */
+int platrevamp_live_peer_count(void)
+{
+    platrevamp_event evs[PLATREVAMP_ENTITY_NETID_CEIL];
+
+    if (g_client == NULL || !g_seated)
+        return 0;
+    return platrevamp_client_live_entities(g_client, evs,
+                                        PLATREVAMP_ENTITY_NETID_CEIL);
 }
 
 static int platrevamp_remote_at(FieldSystem *fs, int x, int z, char *name, int cap)
@@ -3233,6 +3292,10 @@ static void watch_rival_name(FieldSystem *fs)
     last = now;
 }
 
+/* How far the avatar may be moved without reloading the ground under it: half
+ * a land-data chunk, which is 32 tiles square. */
+#define SEAT_SNAP_TILES 16
+
 /* Load the server's map, or snap the avatar onto its tile if that map
  * is already up. Safe to call every frame: a map change in flight or
  * an already-applied seat is a no-op. */
@@ -3249,10 +3312,49 @@ static void try_apply_seat(FieldSystem *fs)
         saved = FieldOverworldState_GetPlayerLocation(
             SaveData_GetFieldOverworldState(fs->saveData));
         *saved = g_seat;
+        g_seat_reload = 0;
         pc_lab_start_map_change(fs, &g_seat);
         printf("platrevamp: loading header %d at (%d,%d)\n",
                (int)g_seat.mapHeaderID, g_seat.x, g_seat.z);
         return;
+    }
+
+    /*
+     * Same header is not the same ground. A DS overworld map is a stretch of a
+     * shared 960x960 plane, and the land data under it is streamed a chunk at a
+     * time around wherever the player is standing -- on a map change, which is
+     * the only thing that asks for it. Snapping the avatar hundreds of tiles
+     * across the same header therefore lands it on ground nobody has loaded:
+     * a black void with a shadow in it, and LandDataManager_Tick asserting on
+     * a tracked target that teleported, every frame for the rest of the trip.
+     * That is what /warp jubilife_city did from inside Jubilife and not from
+     * outside it.
+     *
+     * So a correction is snapped and a journey is a map change. The line
+     * between them is half a chunk: a desync is a tile or two, and anything
+     * the streamer would have to fetch for is not a desync.
+     */
+    {
+        int dx = PlayerAvatar_GetXPos(fs->playerAvatar) - g_seat.x;
+        int dz = PlayerAvatar_GetZPos(fs->playerAvatar) - g_seat.z;
+
+        if (dx < 0) dx = -dx;
+        if (dz < 0) dz = -dz;
+        /* A warp reloads even at distance zero: the server faded the screen
+         * and opened a transition, and only a map change closes both. */
+        if (g_seat_reload || dx > SEAT_SNAP_TILES || dz > SEAT_SNAP_TILES) {
+            if (!field_settled(fs))
+                return;
+            saved = FieldOverworldState_GetPlayerLocation(
+                SaveData_GetFieldOverworldState(fs->saveData));
+            *saved = g_seat;
+            g_seat_reload = 0;
+            pc_lab_start_map_change(fs, &g_seat);
+            printf("platrevamp: re-loading header %d at (%d,%d); %d,%d tiles"
+                   " from a warp or past the loaded land\n",
+                   (int)g_seat.mapHeaderID, g_seat.x, g_seat.z, dx, dz);
+            return;
+        }
     }
 
     if (fs->location->x != g_seat.x || fs->location->z != g_seat.z
@@ -4153,6 +4255,10 @@ void platrevamp_mod_frame(void)
 
     platrevamp_client_pump(g_client);
     platrevamp_script_state_tick(fs, g_client);
+    /* The Underground's connection icon, off this client's own round-trip
+     * clock. Driven every frame and not only while down there, because the
+     * frame the climb starts is the frame it has to go. */
+    platrevamp_underground_tick(platrevamp_client_latency_ms(g_client));
     watch_rival_name(fs);
 
     int settled = field_settled(fs);
@@ -4287,8 +4393,9 @@ void platrevamp_mod_frame(void)
             printf("platrevamp: warped to region %d bank %d map %d at (%d,%d) dir %d\n",
                    ev.warp.region, ev.warp.bank, ev.warp.map,
                    ev.warp.x, ev.warp.z, ev.warp.dir);
-            seat_from_server(ev.warp.region, ev.warp.bank, ev.warp.map,
-                             ev.warp.x, ev.warp.z, ev.warp.dir);
+            if (seat_from_server(ev.warp.region, ev.warp.bank, ev.warp.map,
+                                 ev.warp.x, ev.warp.z, ev.warp.dir))
+                g_seat_reload = 1;
             break;
         case PLATREVAMP_EV_ENCOUNTER: {
             int foe = ev.encounter.foe_species;
@@ -4405,7 +4512,6 @@ void platrevamp_mod_frame(void)
             printf("platrevamp: friends %d (%d online)%s\n",
                    ev.friends.count, ev.friends.online,
                    ev.friends.replace ? " (replace)" : "");
-            platrevamp_friends_bind(platrevamp_client_friends(g_client));
             break;
         case PLATREVAMP_EV_GUILD:
             printf("platrevamp: guild %s members %d (%d online)\n",
@@ -4413,7 +4519,6 @@ void platrevamp_mod_frame(void)
                        ? (ev.guild.name[0] ? ev.guild.name : "?")
                        : "none",
                    ev.guild.member_count, ev.guild.online);
-            platrevamp_guild_bind(platrevamp_client_guild(g_client));
             if (platrevamp_client_guild(g_client)->in_guild
                 && !platrevamp_client_guild(g_client)->log_valid)
                 (void)platrevamp_client_guild_log(g_client, 0);

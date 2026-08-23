@@ -48,8 +48,7 @@ class MailStore @Inject constructor() {
       inbox[charId]?.firstOrNull { it.id == mailId }
           ?: sent[charId]?.firstOrNull { it.id == mailId }
 
-  fun isInbox(charId: Long, mailId: Long): Boolean =
-      inbox[charId]?.any { it.id == mailId } == true
+  fun isInbox(charId: Long, mailId: Long): Boolean = inbox[charId]?.any { it.id == mailId } == true
 
   fun remove(charId: Long, mailId: Long): Boolean {
     val fromInbox = inbox[charId]?.removeAll { it.id == mailId } == true

@@ -15,6 +15,7 @@
 
 #include "mmo.h"
 #include "client.h"
+#include "endpoint.h"
 #include "game.h"
 #include "script.h"
 #include "selftest.h"
@@ -47,39 +48,38 @@ static int usage(const char *argv0)
         "%s %s\n"
         "usage: %s <command> [options]\n"
         "  version           print version and exit\n"
-        "  login --host H --port P --user U --pass W\n"
+        "  login --user U --pass W\n"
         "                    open an authenticated session and hold it\n"
-        "  join  --host H --port P --user U --pass W --gameport G \\\n"
+        "  join  --user U --pass W \\\n"
         "        [--character NAME | --index N | --region NAME]\n"
         "                    authenticate, take a game-server ticket, and join it.\n"
         "                    With more than one character, --character names one,\n"
         "                    --index takes that 0-based row of the ordered list,\n"
         "                    --region takes the unique character in that world.\n"
         "                    With none of those, join takes the first row.\n"
-        "  create --host H --port P --user U --pass W --gameport G \\\n"
+        "  create --user U --pass W \\\n"
         "         --name NAME [--gender male|female] [--region sinnoh] \\\n"
         "         [--body NAME] [--skin SLOT=TYPE:COLOR]...\n"
         "                    authenticate, join the game server, and submit a new\n"
         "                    character (name, gender, region, twelve-slot appearance).\n"
         "                    An empty character list is the starting state, not an error\n"
-        "  pair  --host H --port P --gameport G \\\n"
-        "        --user U --pass W --user2 U2 --pass2 W2 \\\n"
+        "  pair  --user U --pass W --user2 U2 --pass2 W2 \\\n"
         "        [--character NAME] [--character2 NAME]\n"
         "                    join two sessions at once and watch them see each\n"
         "                    other: refuse if they landed on different maps, then\n"
         "                    report each spawn, walk one player a tile and confirm\n"
         "                    the other observes the step, then send a chat line\n"
         "                    the other has to hear\n"
-        "  warp  --host H --port P --gameport G --user U --pass W \\\n"
+        "  warp  --user U --pass W \\\n"
         "        [--tx X --tz Z]\n"
         "                    join, walk to a warp tile (default 10,2 — the Pallet\n"
         "                    player's-house staircase) and report the server-driven\n"
         "                    map transition it triggers\n"
-        "  map   --host H --port P --gameport G --user U --pass W\n"
+        "  map   --user U --pass W\n"
         "                    join, report the server's scene (weather/lighting/type)\n"
         "                    for the map, and probe each edge for a seamless\n"
         "                    LoadMap-less connection crossing\n"
-        "  encounter --host H --port P --gameport G --user U --pass W \\\n"
+        "  encounter --user U --pass W \\\n"
         "            [--action run|move|item|switch] [--move ID] [--item ID] \\\n"
         "            [--slot N] [--target ID]\n"
         "                    join as a developer character and ask the server for a\n"
@@ -90,118 +90,117 @@ static int usage(const char *argv0)
         "                    --action switch waits for the prompt or a forced\n"
         "                    replacement (--slot). --slot with --action move names\n"
         "                    the replacement if the lead faints\n"
-        "  flags --host H --port P --gameport G --user U --pass W\n"
+        "  flags --user U --pass W\n"
         "                    join and report the server-owned progression store (the\n"
         "                    world-flag table, set story flags and story variables)\n"
         "                    the client reads but never writes\n"
-        "  playthrough --host H --port P --gameport G --user U --pass W \\\n"
+        "  playthrough --user U --pass W \\\n"
         "              [--character NAME]\n"
         "                    walk the Sinnoh mainline gates against a live game:\n"
         "                    rival, starter, first wild, each gym, each HM wall,\n"
         "                    the five rooms, the Hall of Fame. Prints each gate and\n"
         "                    the furthest one reached. Needs a developer character\n"
         "                    (the seeded Sinnoh one) so /story can jump\n"
-        "  shop  --host H --port P --gameport G --user U --pass W \\\n"
+        "  shop  --user U --pass W \\\n"
         "        [--buy ITEM QTY | --sell ITEM QTY]\n"
         "                    join as a developer, open a mart (/shop), and report\n"
         "                    the shelf; with --buy or --sell, send that intent and\n"
         "                    report the bag and cash the server sends back\n"
-        "  dialog --host H --port P --gameport G --user U --pass W\n"
+        "  dialog --user U --pass W\n"
         "                    join as a developer, ask for a dialog box (/dialog),\n"
         "                    reply, and report the lock the server released\n"
-        "  talk   --host H --port P --gameport G --user U --pass W \\\n"
+        "  talk   --user U --pass W \\\n"
         "         [--here] [--face north|south|west|east]\n"
         "                    join, walk to the Twinleaf bedroom Wii, press A\n"
         "                    (TileInteract), reply, and report the box.\n"
         "                    --here presses A on the tile the join placed the\n"
         "                    player on, turning to --face first, and expects a\n"
         "                    person to answer rather than a sign\n"
-        "  yesno --host H --port P --gameport G --user U --pass W\n"
+        "  yesno --user U --pass W\n"
         "                    join as a developer, ask for a yes/no prompt\n"
         "                    (/yesno), reply yes, and report the lock released\n"
-        "  menu  --host H --port P --gameport G --user U --pass W\n"
+        "  menu  --user U --pass W\n"
         "                    join as a developer, ask for a species menu\n"
         "                    (/menu), pick the first row, and report the lock\n"
-        "  list  --host H --port P --gameport G --user U --pass W\n"
+        "  list  --user U --pass W\n"
         "                    join as a developer, ask for a text list\n"
         "                    (/list), pick the first row, and report the lock\n"
-        "  move  --host H --port P --gameport G --user U --pass W\n"
+        "  move  --user U --pass W\n"
         "                    join as a developer, ask for a scripted facing\n"
         "                    sequence (/move), and report the bytes that arrived\n"
-        "  quest --host H --port P --gameport G --user U --pass W\n"
+        "  quest --user U --pass W\n"
         "                    join as a developer, ask for one objective\n"
         "                    (/quest), and report the store the server sent\n"
-        "  ui    --host H --port P --gameport G --user U --pass W\n"
+        "  ui    --user U --pass W\n"
         "                    join as a developer, report the HUD pages the\n"
         "                    join already sent, ask for a prompt (/ui), and\n"
         "                    report the store the server sent\n"
-        "  sync  --host H --port P --gameport G --user U --pass W\n"
+        "  sync  --user U --pass W\n"
         "                    join as a developer, report whether join pushed\n"
         "                    a digest or a transfer, ask for a known blob\n"
         "                    (/sync), and report the store after reassembly\n"
-        "  compete --host H --port P --gameport G --user U --pass W [--send]\n"
+        "  compete --user U --pass W [--send]\n"
         "                    join as a developer, ask for a rental offer, a\n"
         "                    tournament page, a bracket and a score board\n"
         "                    (/compete), and report the store they filled;\n"
         "                    with --send, first send every request of the group\n"
-        "  gm    --host H --port P --gameport G --user U --pass W [--send]\n"
+        "  gm    --user U --pass W [--send]\n"
         "                    join as a developer, ask for a staff lookup, a\n"
         "                    panel body and a panel row (/gm), and report the\n"
         "                    store they filled; with --send, first send the\n"
         "                    two staff requests of the group\n"
-        "  friends --host H --port P --gameport G --user U --pass W \\\n"
+        "  friends --user U --pass W \\\n"
         "          [--add NAME | --remove NAME]\n"
         "                    join and report the server-owned friends list;\n"
         "                    with --add or --remove, send that name and report\n"
         "                    the list the server sends back\n"
-        "  guild  --host H --port P --gameport G --user U --pass W \\\n"
+        "  guild  --user U --pass W \\\n"
         "         [--create NAME TAG | --invite NAME | --leave | --disband |\n"
         "          --motd TEXT | --rank ID N | --kick ID | --log]\n"
         "                    join and report the server-owned guild; with an\n"
         "                    action, send that packet and report what comes back\n"
-        "  mail   --host H --port P --gameport G --user U --pass W \\\n"
+        "  mail   --user U --pass W \\\n"
         "         [--sent | --send NAME --subject TEXT --body TEXT |\n"
         "          --read ID | --delete ID]\n"
         "                    join and report the server-owned mailbox; with an\n"
         "                    action, send that packet and report what comes back\n"
-        "  link   --host H --port P --gameport G --user U --pass W \\\n"
+        "  link   --user U --pass W \\\n"
         "         [--invite NAME | --leave | --kick ID | --captain ID]\n"
         "                    join and report the server-owned link; with an\n"
         "                    action, send that packet and report what comes back\n"
-        "  gift  --host H --port P --gameport G --user U --pass W\n"
+        "  gift  --user U --pass W\n"
         "                    join as a developer, ask for a Potion (/gift),\n"
         "                    and report the bag the server sent back\n"
-        "  use   --host H --port P --gameport G --user U --pass W \\\n"
+        "  use   --user U --pass W \\\n"
         "        --item ID [--slot N]\n"
         "                    join and use that bag item on a party member (slot 0\n"
         "                    if left off); report the party and bag the server\n"
         "                    sends back\n"
-        "  storage --host H --port P --gameport G --user U --pass W \\\n"
+        "  storage --user U --pass W \\\n"
         "          [--deposit PARTY_SLOT | --withdraw PC_SLOT]\n"
         "                    join and report the server-owned party and PC; with a\n"
         "                    move, send it and report both containers again once\n"
         "                    the server has sent them back\n"
-        "  movelearn --host H --port P --gameport G --user U --pass W [--slot N]\n"
+        "  movelearn --user U --pass W [--slot N]\n"
         "                    join and answer the server's move offer: report the\n"
         "                    four moves the monster is choosing between, drop slot\n"
         "                    N for the new move (or keep the moveset if left off),\n"
         "                    and report the party the server sends back\n"
-        "  breed --host H --port P --gameport G --user U --pass W \\\n"
+        "  breed --user U --pass W \\\n"
         "        [--own MONSTER --partner MONSTER [--gender -1|0|1]]\n"
         "                    join and report the server-owned incubator slots and\n"
         "                    any egg the party carries; with two parents, ask what\n"
         "                    they would produce and report the server's forecast\n"
-        "  evolve --host H --port P --gameport G --user U --pass W [--decline]\n"
+        "  evolve --user U --pass W [--decline]\n"
         "                    join and answer the server's evolution: report the\n"
         "                    monster and the species it becomes, let it through\n"
         "                    (or stop it with --decline, where the server allowed\n"
         "                    that), and report the party the server sends back\n"
-        "  script --script FILE [--mode login|join] [--host H --port P \\\n"
-        "         --gameport G --user U --pass W]\n"
+        "  script --script FILE [--mode login|join] [--user U --pass W]\n"
         "                    drive a headless, reproducible session from an action\n"
         "                    script (connect/await/frames/move/chat/disconnect);\n"
         "                    '-' reads the script from stdin\n"
-        "  record --out FILE [--host H --port P --user U --pass W]\n"
+        "  record --out FILE [--user U --pass W]\n"
         "                    capture a live login session (pinned client key) to a\n"
         "                    replayable trace of both the wire and cleartext layers\n"
         "  replay --trace FILE [--root pinned|mock]\n"
@@ -835,16 +834,10 @@ static void parse_opts(int argc, char **argv, platrevamp_config *cfg)
 {
     for (int i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
-        if (strcmp(argv[i], "--host") == 0 && has_next)
-            cfg->host = argv[++i];
-        else if (strcmp(argv[i], "--port") == 0 && has_next)
-            cfg->login_port = (u16)atoi(argv[++i]);
-        else if (strcmp(argv[i], "--user") == 0 && has_next)
+        if (strcmp(argv[i], "--user") == 0 && has_next)
             cfg->user = argv[++i];
         else if (strcmp(argv[i], "--pass") == 0 && has_next)
             cfg->pass = argv[++i];
-        else if (strcmp(argv[i], "--gameport") == 0 && has_next)
-            cfg->game_port = (u16)atoi(argv[++i]);
         else if (strcmp(argv[i], "--any-region") == 0)
             cfg->allow_undrawable_region = 1;
         else if (strcmp(argv[i], "--character") == 0 && has_next) {
@@ -869,10 +862,8 @@ static int cmd_login(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "test";
     cfg.pass = "test";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_LOGIN_HOLD;
     parse_opts(argc, argv, &cfg);
     return drive(&cfg);
@@ -882,10 +873,8 @@ static int cmd_join(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "test";
     cfg.pass = "test";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
     return drive(&cfg);
@@ -956,10 +945,8 @@ static int cmd_create(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "test";
     cfg.pass = "test";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_CREATE_CHAR;
     cfg.create_region = -1;
     cfg.create_skin_region = -1;
@@ -1329,21 +1316,13 @@ static int cmd_pair(int argc, char **argv)
     platrevamp_config a, b;
     memset(&a, 0, sizeof a);
     memset(&b, 0, sizeof b);
-    a.host = b.host = "127.0.0.1";
-    a.login_port = b.login_port = 2106;
     a.mode = b.mode = PLATREVAMP_MODE_GAME_JOIN;
     a.user = "admin"; a.pass = "admin";
     b.user = "test";  b.pass = "test";
 
     for (int i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
-        if (strcmp(argv[i], "--host") == 0 && has_next)
-            a.host = b.host = argv[++i];
-        else if (strcmp(argv[i], "--port") == 0 && has_next)
-            a.login_port = b.login_port = (u16)atoi(argv[++i]);
-        else if (strcmp(argv[i], "--gameport") == 0 && has_next)
-            a.game_port = b.game_port = (u16)atoi(argv[++i]);
-        else if (strcmp(argv[i], "--user") == 0 && has_next)
+        if (strcmp(argv[i], "--user") == 0 && has_next)
             a.user = argv[++i];
         else if (strcmp(argv[i], "--pass") == 0 && has_next)
             a.pass = argv[++i];
@@ -1495,10 +1474,8 @@ static int cmd_warp(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     int tx = 10, tz = 2;
     for (int i = 0; i < argc; i++) {
@@ -1654,10 +1631,8 @@ static int cmd_map(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
     return drive_map(&cfg);
@@ -1946,10 +1921,8 @@ static int cmd_encounter(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
@@ -2206,10 +2179,8 @@ static int cmd_storage(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "test";
     cfg.pass = "test";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
@@ -2357,10 +2328,8 @@ static int cmd_shop(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
@@ -2485,10 +2454,8 @@ static int cmd_prompt(int argc, char **argv, const char *cmd,
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
     return drive_prompt(&cfg, cmd, want_type, response);
@@ -2629,10 +2596,8 @@ static int cmd_talk(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     int here = 0;
     int face = 0; /* DIR_NORTH */
@@ -2742,10 +2707,8 @@ static int cmd_quest(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
     return drive_quest(&cfg);
@@ -2824,10 +2787,8 @@ static int cmd_ui(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
     return drive_ui(&cfg);
@@ -3017,10 +2978,8 @@ static int cmd_compete(int argc, char **argv)
     int i;
 
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     for (i = 0; i < argc; i++)
         if (strcmp(argv[i], "--send") == 0)
@@ -3170,10 +3129,8 @@ static int cmd_gm(int argc, char **argv)
     int i;
 
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     for (i = 0; i < argc; i++)
         if (strcmp(argv[i], "--send") == 0)
@@ -3186,10 +3143,8 @@ static int cmd_sync(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
     return drive_sync(&cfg);
@@ -3292,10 +3247,8 @@ static int cmd_friends(int argc, char **argv)
     int i;
 
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     for (i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
@@ -3459,10 +3412,8 @@ static int cmd_guild(int argc, char **argv)
     int i;
 
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     for (i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
@@ -3621,10 +3572,8 @@ static int cmd_mail(int argc, char **argv)
     int i;
 
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     for (i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
@@ -3768,10 +3717,8 @@ static int cmd_link(int argc, char **argv)
     int i;
 
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     for (i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
@@ -3856,10 +3803,8 @@ static int cmd_gift(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
     return drive_gift(&cfg);
@@ -3937,10 +3882,8 @@ static int cmd_move(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
     return drive_move(&cfg);
@@ -4046,10 +3989,8 @@ static int cmd_use(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
@@ -4183,10 +4124,8 @@ static int cmd_move_learn(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "test";
     cfg.pass = "test";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
@@ -4356,10 +4295,8 @@ static int cmd_breed(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "test";
     cfg.pass = "test";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
@@ -4485,10 +4422,8 @@ static int cmd_evolve(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "test";
     cfg.pass = "test";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
@@ -4504,10 +4439,8 @@ static int cmd_flags(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
     return drive_flags(&cfg);
@@ -4792,7 +4725,7 @@ static int drive_script(const platrevamp_config *cfg, const platrevamp_script *s
 
         switch (a->op) {
         case PLATREVAMP_SCRIPT_CONNECT:
-            printf("[%d] connect %s@%s\n", a->line, cfg->user, cfg->host);
+            printf("[%d] connect %s\n", a->line, cfg->user);
             /* Fresh session: forget the previous one's progress and tile. */
             st.status_seen = 0; st.terminal = 0; st.have_tile = 0; st.msg[0] = '\0';
             platrevamp_client_start(c, cfg);
@@ -5571,10 +5504,8 @@ static int cmd_playthrough(int argc, char **argv)
     platrevamp_config cfg;
 
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     cfg.select_name = "Sinnoh";
     cfg.select_how = PLATREVAMP_SELECT_NAME;
@@ -5586,10 +5517,8 @@ static int cmd_script(int argc, char **argv)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "admin";
     cfg.pass = "admin";
-    cfg.login_port = 2106;
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
 
     const char *path = NULL;
@@ -5695,14 +5624,13 @@ static int record_read_frame(mmo_net *n, mmo_buf *acc,
 
 static int cmd_record(int argc, char **argv)
 {
-    const char *host = "127.0.0.1", *user = "admin", *pass = "admin";
+    const char *user = "admin", *pass = "admin";
     const char *out = NULL;
-    u16 port = 2106;
+    char host[PLATREVAMP_ENDPOINT_HOST_MAX];
+    u16 port = platrevamp_endpoint_login_port();
     for (int i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
-        if (strcmp(argv[i], "--host") == 0 && has_next) host = argv[++i];
-        else if (strcmp(argv[i], "--port") == 0 && has_next) port = (u16)atoi(argv[++i]);
-        else if (strcmp(argv[i], "--user") == 0 && has_next) user = argv[++i];
+        if (strcmp(argv[i], "--user") == 0 && has_next) user = argv[++i];
         else if (strcmp(argv[i], "--pass") == 0 && has_next) pass = argv[++i];
         else if (strcmp(argv[i], "--out") == 0 && has_next) out = argv[++i];
     }
@@ -5717,16 +5645,20 @@ static int cmd_record(int argc, char **argv)
 
     mmo_trace tr;
     char label[64];
-    snprintf(label, sizeof label, "login %s@%s:%u", user, host, (unsigned)port);
+    /* The provenance line names the account and the port, not the address:
+     * a capture is a file that gets handed around. */
+    snprintf(label, sizeof label, "login %s@%u", user, (unsigned)port);
 
     mmo_net net;
     mmo_net_init(&net);
+    platrevamp_endpoint_host(host, sizeof host);
     if (mmo_net_connect(&net, host, port) != 0 || pump_until_connected(&net) != 0) {
-        fprintf(stderr, "record: could not connect to %s:%u: %s\n",
-                host, (unsigned)port, net.errmsg);
+        fprintf(stderr, "record: could not connect: %s\n", net.errmsg);
+        platrevamp_endpoint_forget(host, sizeof host);
         mmo_net_close(&net);
         return 1;
     }
+    platrevamp_endpoint_forget(host, sizeof host);
 
     int rc = 1;
     mmo_buf acc = {0};

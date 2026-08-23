@@ -1,6 +1,135 @@
 --- a/src/communication_information.c
 +++ b/src/communication_information.c
-@@ -483,6 +483,14 @@
+@@ -113,6 +113,11 @@
+ 
+ void CommInfo_SendPlayerInfo(void)
+ {
++    /* platrevamp: likewise. */
++    if (sCommInfo == NULL) {
++        return;
++    }
++
+     u16 netId = CommSys_CurNetId();
+     TrainerInfo *trainerInfo;
+     const u16 *v2;
+@@ -164,6 +169,11 @@
+ 
+ BOOL CommInfo_IsDataFinishedReading(void)
+ {
++    /* platrevamp: likewise. */
++    if (sCommInfo == NULL) {
++        return FALSE;
++    }
++
+     return sCommInfo->dataFinishedReading;
+ }
+ 
+@@ -215,6 +225,14 @@
+ 
+ BOOL CommInfo_ServerSendArray(void)
+ {
++    /* platrevamp: the communication information block is allocated by the DS comm
++     * boot, which this port never runs -- see the guard on sub_020331B4 below.
++     * The Underground reaches this one on its own frame, so it is answered
++     * rather than dereferenced. */
++    if (sCommInfo == NULL) {
++        return FALSE;
++    }
++
+     int netId;
+ 
+     if (!sCommInfo->dataRecvFlag) {
+@@ -249,37 +267,72 @@
+ 
+ void CommInfo_InitPlayer(int netId)
+ {
++    /* platrevamp: likewise. */
++    if (sCommInfo == NULL) {
++        return;
++    }
++
+     TrainerInfo_Init(sCommInfo->trainerInfo[netId]);
+     sCommInfo->infoState[netId] = INFO_STATE_EMPTY;
+ }
+ 
+ BOOL sub_02032DC4(int netId)
+ {
++    /* platrevamp: likewise. */
++    if (sCommInfo == NULL) {
++        return FALSE;
++    }
++
+     return sCommInfo->infoState[netId] == INFO_STATE_BEGIN_RECIEVE;
+ }
+ 
+ BOOL sub_02032DE0(int netId)
+ {
++    /* platrevamp: likewise. */
++    if (sCommInfo == NULL) {
++        return FALSE;
++    }
++
+     return sCommInfo->infoState[netId] == INFO_STATE_RECIEVE || sCommInfo->infoState[netId] == INFO_STATE_BEGIN_RECIEVE;
+ }
+ 
+ BOOL sub_02032E00(int netId)
+ {
++    /* platrevamp: likewise. */
++    if (sCommInfo == NULL) {
++        return FALSE;
++    }
++
+     return sCommInfo->infoState[netId] == INFO_STATE_RECIEVE;
+ }
+ 
+ void sub_02032E1C(int netId)
+ {
++    /* platrevamp: likewise. */
++    if (sCommInfo == NULL) {
++        return;
++    }
++
+     sCommInfo->infoState[netId] = INFO_STATE_RECIEVE;
+ }
+ 
+ void CommInfo_SetReceiveEnd(int netId)
+ {
++    /* platrevamp: likewise. */
++    if (sCommInfo == NULL) {
++        return;
++    }
++
+     sCommInfo->infoState[netId] = INFO_STATE_END_RECIEVE;
+ }
+ 
+ int CommInfo_NewNetworkId(void)
+ {
++    /* platrevamp: likewise. */
++    if (sCommInfo == NULL) {
++        return NETID_NONE;
++    }
++
+     int netId;
+ 
+     for (netId = 0; netId < MAX_CONNECTED_PLAYERS; netId++) {
+@@ -334,7 +387,15 @@
+ TrainerInfo *CommInfo_TrainerInfo(int netId)
+ {
+     if (!sCommInfo) {
+-        return NULL;
++        /* platrevamp: with no comm block there is still a player, and the
++         * Underground asks this to put a name in its own text -- the vendors'
++         * greeting is the first line down there that does, and it hands the
++         * answer straight to StringTemplate_SetPlayerName, which reads the
++         * name off it. The block's local slot is a copy of the save's trainer
++         * info (CommInfo_SendPlayerInfo above), so answer with the original. */
++        extern TrainerInfo *platrevamp_ug_trainer_info(int netId);
++
++        return platrevamp_ug_trainer_info(netId);
+     }
+ 
+     switch (sCommInfo->infoState[netId]) {
+@@ -483,6 +544,14 @@
  
  void sub_020331B4(SaveData *saveData, int param1)
  {

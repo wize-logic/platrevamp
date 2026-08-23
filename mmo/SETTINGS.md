@@ -30,10 +30,10 @@ is answered here:
 
 | retail group | keys | who owns the same question here |
 |---|---|---|
-| `client.ui.*` | 40 | the chat window is on the lower screen (START opens the field); its tabs, languages and filters are still later. `client.ui.login.{username,password,auto}` is `launcher.cfg`'s `user`/`pass`; Remember Me on the login face writes `pass`, and unchecking it forgets the password when the window closes |
+| `client.ui.*` | 40 | the chat window is the UI layer's box over the picture (Enter or START opens the line; `--ui-screen` and F10 say which screen it draws on); its tabs, languages and filters are still later. `client.ui.login.{username,password,auto}` is `launcher.cfg`'s `user`/`pass`; Remember Me on the login face writes `pass`, and unchecking it forgets the password when the window closes |
 | `client.graphics.*` | 32 | the window: `scale`, `render-scale`, `layout`, `filter`, `fit`, `fullscreen`. `scale` is of the 256-column panel; extra published columns do not take layout space. `max_visible_players` is the engine ceiling instead (`PLATREVAMP_CROWD_*`, 12 by measurement) and retail's default for it is **-1**, no limit at all |
 | `client.controls.*` | 31 | the window's key map — the table below. `controller_input_maps_gdx` has no counterpart: our gamepad map is positional and not rebindable |
-| `client.gui.*` | 25 | the HUD's own geometry. The chat frame lives on the lower screen while walking and as a strip on the upper screen while composing. `scale.guiscale` is the window's `scale` |
+| `client.gui.*` | 25 | the HUD's own geometry. The chat box hangs from its canvas's bottom-left corner and sizes itself from the canvas (mmo/UI.md); headless, the frame still lives on the lower screen while walking and as a strip on the upper screen while composing. `scale.guiscale` is the window's `scale` |
 | `client.hotbar.*` | 21 | nothing: there is no hotbar. **Phase 8** when the bag has one |
 | `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio`, `audio-device`, `music` and `sfx`. The last two are 0–100 (default 100) and scale the engine's sequence players — FIELD/BGM/ME versus SE/PV — through `Sound_SetPlayerVolume`. The engine's SOUND row is still stereo/mono. Retail defaults both volumes to 50 and also has a MIDI bank; we have no bank to choose |
 | `client.mobile.*`, `client.android.*` | 9 | nothing. There is no touch-only build |
@@ -42,7 +42,7 @@ is answered here:
 | `client.roms.*` | 5 | `launcher.cfg`'s `rom`: the cartridge file, or the folder that holds `pokeplatinum.us.nds`. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
 | `client.misc.*`, `client.mods.*` | 6 | `ignore_feed` is `launcher.cfg`'s `feed`/`feed-key` pair left unset — `FEED.md`. Runtime packages are `launcher.cfg`'s `mods` / `mods-dir` (`PC_MODS` / `PC_MODS_DIR`), not retail's zip-in-`data/mods/` |
 | `client.saved_credentials.*` | 3 | see below |
-| `force.{ls,gs,cs}.*`, `loginserver.network.client.*` | 8 | `launcher.cfg`'s `server` |
+| `force.{ls,gs,cs}.*`, `loginserver.network.client.*` | 8 | compiled in (mmo/src/endpoint.c) |
 | everything else | 14 | notifications, Discord presence, error reporting, caches, GPU profile, accessibility workarounds — none of which exists here |
 
 ## The key map
@@ -140,23 +140,38 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 26 keys, unknown key refused rather than dropped:
-`server`, `gameport`, `user`, `pass`, `character`, `rom`, `save`, `bind`,
+`launcher.cfg`, 28 keys, unknown key refused rather than dropped:
+`session`, `server`, `gameport`, `user`, `pass`, `character`, `rom`, `save`, `bind`,
 `audio-device`, `feed`, `feed-key`, `scale`, `viewport`, `render-scale`, `hd3d`,
-`layout`,
+`pace`, `layout`,
 `filter`, `fit`, `fullscreen`, `audio`, `music`, `sfx`, `world`,
 `button-mode`, `mods`, `mods-dir`. scale is auto (the default: a 16:9 size
 from the display table) or 1–8. viewport is auto (default, PC_ASPECT=auto),
-native, 16:9, 16:10, 4:3 or a width. hd3d is 1–4 (default 1,
-PC_HD3D when not 1). layout is fill (default), smart, stacked or
-wide. In fill, the Poketch is a fading overlay on the world; bag, battle
+native, 16:9, 16:10, 4:3 or a width. auto follows the window's own shape as
+the player drags it — the 3D camera re-tunes each frame, out to 32:9 (684
+columns, the page's cap) and never taller than 4:3, because the DS's 192
+rows are fixed; a window outside that range letterboxes under `fit aspect`
+and fills under `fit stretch`. hd3d is 1–4 (default 1,
+PC_HD3D when not 1). pace is console (default) or unlimited
+(PC_PACE=0, the port's pacer off). layout is fill (default), smart, stacked or
+wide. In every layout the second screen draws as nothing while the game
+would show the Poketch on it; bag, battle
 and the lobby put the second screen in a band of its own. An existing
 `launcher.cfg` is not rewritten when compiled defaults change — delete it
 or edit it. render-scale defaults to 2 and filter to linear. `music` and `sfx` are 0–100 (default 100) and travel as
-`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX` when they are not 100. `server`
-defaults to `127.0.0.1` (this machine's login). `gameport` defaults to
-7778 and is emitted as `PLATREVAMP_GAMEPORT`, because login still
-advertises 7777 and the play-path game on this machine is 7778. `rom` is
+`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX` when they are not 100. `session`
+is 1 (the default) or 0 and is the whole of what used to be `server` and
+`gameport`: WHICH server this client dials is compiled into it
+(mmo/PLAY.md, "the server is part of the build") and is not a setting, so
+the only question left is whether to go there. 1 emits `PLATREVAMP_SESSION=1`
+and forces `PC_SAVE=none`; 0 is the port's own single-player boot and is
+what `save` is for. `server` and `gameport` are the two retired keys: still
+accepted, read as nothing, so a `launcher.cfg` written before the change
+still opens rather than stopping the front door on an unknown key.
+`tests/settings_test.sh` reads the pin the build used out of
+`build/gen/endpoint_pin.h` and holds two things: that the address is not
+printable in the built client, and that the client's own usage offers no
+way to be pointed anywhere else. `rom` is
 a file or the folder that holds `pokeplatinum.us.nds`; the ROM DIR row
 opens a file manager rather than a typed field. `character` is the name of the character a join should
 pick; empty (the default) leaves the in-engine picker to offer the list,

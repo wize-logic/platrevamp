@@ -52,12 +52,12 @@ static size_t unhex(const char *hex, u8 *out, size_t cap)
     return n;
 }
 
-/* A login-hold config; host/ports are unused by attach_fd. */
+/* A login-hold config. There is no address in one: attach_fd is handed a
+ * socket, and a client that connects for itself dials the built-in server. */
 static platrevamp_config login_cfg(void)
 {
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.host = "127.0.0.1";
     cfg.user = "test";
     cfg.pass = "test";
     cfg.mode = PLATREVAMP_MODE_LOGIN_HOLD;

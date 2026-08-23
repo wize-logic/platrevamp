@@ -84,8 +84,12 @@ class ItemUseServiceTest :
 
           fx.hp(charId) shouldBe 21
           fx.held(charId, POTION) shouldBe 0
-          session.sent.filterIsInstance<PokemonContainerPacket>().single().pokemon.single().hp shouldBe
-              21
+          session.sent
+              .filterIsInstance<PokemonContainerPacket>()
+              .single()
+              .pokemon
+              .single()
+              .hp shouldBe 21
           val bag = session.sent.filterIsInstance<BattleSideAddPokemonPacket>().single()
           bag.pokemon.frontSpriteId shouldBe POTION.toShort()
           bag.pokemon.backSpriteId shouldBe 0

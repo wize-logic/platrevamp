@@ -40,9 +40,11 @@
 #include "view_font.h"
 #include "view_geom.h"
 #include "view_hud.h"
-#include "view_hud_draw.h"
 #include "view_input.h"
 #include "view_status.h"
+#include "view_ui.h"
+#include "view_ui_chat.h"
+#include "view_ui_draw.h"
 
 #define VIEW_NAME    "PlatRevamp"
 #define VIEW_DEFAULT_CHANNEL "platrevamp"
@@ -68,6 +70,7 @@ struct view_opts {
     const char *bind;         /* --bind PAD=KEY[,...], applied once SDL is up */
     int wait_ms;              /* how long to wait for the game before giving up */
     int hud_dump;             /* print each hud snapshot to stderr */
+    int ui_screen;            /* VIEW_UI_CANVAS_*: where the UI layer starts */
 };
 
 /* ------------------------------------------------------------------ */
@@ -93,10 +96,12 @@ struct viewer {
     SDL_Texture *msg;            /* the message screen, when there is one */
     SDL_Texture *banner;         /* the session-state strip, when there is one */
     struct view_status status;   /* where the game says its session stands */
-    struct view_hud hud;         /* host panel over the Poketch */
+    struct view_hud hud;         /* the game's hud page: chat, plates, state */
     SDL_Texture *plate_tex;      /* scratch for one nameplate at a time */
     int plate_tw, plate_th;
-    struct view_hud_gpu hud_gpu;
+    struct view_ui_gpu ui_gpu;   /* the one glyph cache every host UI draws with */
+    struct view_ui_layer ui;     /* the whole-window UI layer (view_ui.h) */
+    struct view_ui_chat ui_chat; /* its first element: the chat box */
     uint64_t status_changed_ms;  /* when it last said something different */
     int vsync;
     int src_w, src_h;            /* the last frame's published size */
@@ -323,13 +328,24 @@ static struct platrevamp_view_geom view_geom_of(const struct view_opts *o)
     g.aspect = o->aspect;
     g.integer = o->integer;
     g.overlay = 0;
+    g.swapped = 0;
     return g;
+}
+
+/* The one poketch behaviour kept: whenever the guest says its lower screen
+ * is the Poketch, this window draws no second screen at all — the world and
+ * the UI layer are the whole picture. The device itself still runs in the
+ * guest, vanilla, which is exactly how the guest knows to say so; a run
+ * with no hud page keeps the console's own two screens. */
+static int viewer_hides_second(const struct viewer *vw)
+{
+    return vw->hud.any &&
+           vw->hud.snap.lower == PLATREVAMP_HUD_LOWER_POKETCH;
 }
 
 static int viewer_poketch(const struct viewer *vw, const struct view_opts *o)
 {
-    return o->layout == PLATREVAMP_LAYOUT_FILL && vw->hud.any &&
-           vw->hud.snap.lower == PLATREVAMP_HUD_LOWER_POKETCH;
+    return o->layout == PLATREVAMP_LAYOUT_FILL && viewer_hides_second(vw);
 }
 
 static struct platrevamp_view_geom viewer_geom(const struct viewer *vw,
@@ -338,12 +354,61 @@ static struct platrevamp_view_geom viewer_geom(const struct viewer *vw,
     struct platrevamp_view_geom g = view_geom_of(o);
 
     g.overlay = viewer_poketch(vw, o);
+    /* The game says when it has handed the player the two screens the other
+     * way round; the Underground is the one place it does. */
+    g.swapped = (vw->status.flags & PLATREVAMP_STATUS_F_UNDERGROUND) != 0;
     return g;
 }
 
 static void view_sdl_rect(SDL_Rect *d, const struct platrevamp_rect *s)
 {
     d->x = s->x; d->y = s->y; d->w = s->w; d->h = s->h;
+}
+
+/* One frame of the window as the UI layer sees it: the canvas, the world
+ * rect from the same geometry the present uses, and whether a text field
+ * owns the keyboard. Elements follow every layout because this is
+ * recomputed rather than remembered. */
+static struct view_ui_frame viewer_ui_frame(struct viewer *vw,
+                                            const struct view_opts *o,
+                                            int typing)
+{
+    struct view_ui_frame f;
+    struct platrevamp_view_geom g = viewer_geom(vw, o);
+    struct platrevamp_rect rects[2];
+    int ww = 0, hh = 0;
+
+    memset(&f, 0, sizeof f);
+    memset(rects, 0, sizeof rects);
+    SDL_GetRendererOutputSize(vw->ren, &ww, &hh);
+    f.win_w = ww;
+    f.win_h = hh;
+    f.typing = typing;
+    platrevamp_view_screen_rects(&g, vw->src_w, vw->src_h, vw->sec, ww, hh,
+                              rects);
+    f.world = rects[0];
+    f.touch = rects[1];
+    f.canvas = view_ui_canvas(vw->ui.canvas_mode, ww, hh, &f.world, &f.touch);
+    return f;
+}
+
+/* The layer, last: over the world, the plates, the panel and the status
+ * caption, because it is the window's own UI and the window is on top of
+ * everything it presents. */
+static void viewer_draw_ui(struct viewer *vw, int win_w, int win_h,
+                           const struct platrevamp_rect rects[2])
+{
+    struct view_ui_frame f;
+
+    memset(&f, 0, sizeof f);
+    f.win_w = win_w;
+    f.win_h = win_h;
+    f.typing = vw->hud.compose;
+    f.world = rects[0];
+    f.touch = rects[1];
+    f.canvas = view_ui_canvas(vw->ui.canvas_mode, win_w, win_h,
+                              &f.world, &f.touch);
+    view_ui_layer_draw(&vw->ui, vw->ren, &vw->ui_gpu, &f);
 }
 
 /*
@@ -520,7 +585,7 @@ static void viewer_close_video(struct viewer *vw)
         SDL_DestroyTexture(vw->plate_tex);
         vw->plate_tex = NULL;
     }
-    view_hud_gpu_free(&vw->hud_gpu);
+    view_ui_gpu_free(&vw->ui_gpu);
     view_hud_close(&vw->hud);
     if (vw->ren != NULL) SDL_DestroyRenderer(vw->ren);
     if (vw->win != NULL) SDL_DestroyWindow(vw->win);
@@ -789,21 +854,14 @@ static void viewer_size_to_frame(struct viewer *vw, const struct view_opts *o,
 }
 
 static void viewer_blit_guest(struct viewer *vw, const struct view_opts *o,
-                              const SDL_Rect *src1, const SDL_Rect *dst1,
-                              int win_w, int win_h)
+                              const SDL_Rect *src1, const SDL_Rect *dst1)
 {
-    struct platrevamp_rect panel;
-
-    if (viewer_poketch(vw, o)) {
-        /* Not over the guest's own words. A field message or a menu is drawn on
-         * the world by the game, and the panel is translucent, so the two used
-         * to be legible only as a mess. */
-        if (!vw->hud.folded && !vw->hud.snap.guest_busy) {
-            platrevamp_view_fill_panel(win_w, win_h, vw->sec, &panel);
-            view_hud_present(vw->ren, &vw->hud, &vw->hud_gpu, &panel);
-        }
+    (void)o;
+    /* The Poketch is never shown: its rect stays the window's ground. The
+     * bag, a battle, the lobby — anything the guest actually puts on its
+     * lower screen — still gets the band. */
+    if (viewer_hides_second(vw))
         return;
-    }
     SDL_RenderCopy(vw->ren, vw->tex[1], src1, dst1);
 }
 
@@ -969,17 +1027,28 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         SDL_RenderClear(vw->ren);
         SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
         viewer_draw_plates(vw, &src0, &dst[0], vw->src_w, vw->src_h, o->rs);
-        viewer_blit_guest(vw, o, &src1, &dst[1], win_w, win_h);
+        viewer_blit_guest(vw, o, &src1, &dst[1]);
         viewer_draw_status(vw);
+        viewer_draw_ui(vw, win_w, win_h, rects);
         SDL_RenderPresent(vw->ren);
         return;
     }
     vw->presented++;
 
-    platrevamp_view_upscale(frame[upper ? 1 : 0], sw, sh,
-                         vw->scaled[0], vw->mid, o->rs, o->filter);
-    platrevamp_view_upscale(frame[upper ? 0 : 1], sw, sh,
-                         vw->scaled[1], vw->mid, o->rs, o->filter);
+    /*
+     * Which screen the big rect gets. Normally the console's upper one, which
+     * is where the game draws the world; swapped, the touch screen, because
+     * that is where the world is then (see platrevamp_view_geom.swapped).
+     */
+    {
+        int big = platrevamp_view_swaps_screens(&g) ? (upper ? 0 : 1)
+                                                 : (upper ? 1 : 0);
+
+        platrevamp_view_upscale(frame[big], sw, sh,
+                             vw->scaled[0], vw->mid, o->rs, o->filter);
+        platrevamp_view_upscale(frame[big ^ 1], sw, sh,
+                             vw->scaled[1], vw->mid, o->rs, o->filter);
+    }
     /* Into the corner of a texture sized for the widest frame; the rest of it
      * is stale and never drawn, because every copy names this rect. */
     {
@@ -1010,8 +1079,12 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
      */
     if (o->layout == PLATREVAMP_LAYOUT_SMART ||
         o->layout == PLATREVAMP_LAYOUT_FILL) {
-        int want = vw->shm->touch_wanted ? PLATREVAMP_VIEW_SEC_MAX
-                                         : PLATREVAMP_VIEW_SEC_MIN;
+        /* A hidden second screen never asks for room: the vanilla watch
+         * samples the pen, and growing a band nobody can see for it would
+         * shove the world around for nothing. */
+        int want = (vw->shm->touch_wanted && !viewer_hides_second(vw))
+                       ? PLATREVAMP_VIEW_SEC_MAX
+                       : PLATREVAMP_VIEW_SEC_MIN;
         int was = vw->sec;
 
         if (vw->sec < want) vw->sec += PLATREVAMP_VIEW_SEC_STEP;
@@ -1052,8 +1125,9 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     SDL_RenderClear(vw->ren);
     SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
     viewer_draw_plates(vw, &src0, &dst[0], sw, sh, o->rs);
-    viewer_blit_guest(vw, o, &src1, &dst[1], win_w, win_h);
+    viewer_blit_guest(vw, o, &src1, &dst[1]);
     viewer_draw_status(vw);
+    viewer_draw_ui(vw, win_w, win_h, rects);
     SDL_RenderPresent(vw->ren);
 }
 
@@ -1096,14 +1170,15 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
              * field is open Escape cancels the field rather than ending the
              * session, and a typed line is not a chord. */
             if (view_input_event(in, &ev)) continue;
-            if (o->layout == PLATREVAMP_LAYOUT_FILL) {
-                struct platrevamp_rect panel;
-                int ww = 0, hh = 0;
+            /* Then the UI layer, in every layout: a click or a wheel an
+             * element claims is the element's, never also a pen tap or a
+             * window chord — that claim is what makes the top screen
+             * clickable. */
+            {
+                struct view_ui_frame f =
+                    viewer_ui_frame(vw, o, view_input_typing(in));
 
-                SDL_GetRendererOutputSize(vw->ren, &ww, &hh);
-                platrevamp_view_fill_panel(ww, hh, vw->sec, &panel);
-                if (view_hud_event(&vw->hud, &ev, &panel))
-                    continue;
+                if (view_ui_layer_event(&vw->ui, &ev, &f)) continue;
             }
             switch (ev.type) {
             case SDL_QUIT:
@@ -1232,15 +1307,23 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                 SDL_GetRendererOutputSize(vw->ren, &in_w, &in_h);
                 view_input_publish(in, vw->shm, &g, vw->src_w, vw->src_h,
                                    vw->sec, in_w, in_h);
-                if (viewer_poketch(vw, o) && !vw->hud.folded) {
-                    struct platrevamp_rect panel;
+                /* No pen at all onto a hidden screen: with the Poketch's
+                 * rect drawn as nothing, a click there is a click on the
+                 * window's ground, not a blind tap on a watch. */
+                if (viewer_hides_second(vw)) {
+                    vw->shm->in_touch = 0;
+                    in->sent_touch = 0;
+                }
+                /* A pointer on a UI element is the element's in every
+                 * layout: no pen under the chat box, even where the world
+                 * rect is the touch screen (the Underground's swap). */
+                {
+                    struct view_ui_frame f =
+                        viewer_ui_frame(vw, o, view_input_typing(in));
                     int mx = 0, my = 0;
 
-                    vw->shm->in_turbo = 0;
-                    in->sent_turbo = 0;
-                    platrevamp_view_fill_panel(in_w, in_h, vw->sec, &panel);
                     SDL_GetMouseState(&mx, &my);
-                    if (view_hud_owns_pointer(&vw->hud, &panel, mx, my)) {
+                    if (view_ui_layer_owns_pointer(&vw->ui, &f, mx, my)) {
                         vw->shm->in_touch = 0;
                         in->sent_touch = 0;
                     }
@@ -1395,10 +1478,12 @@ static void usage(const char *argv0)
            "  --scale N      initial window scale, 1..8, or auto (the default:\n"
            "                 the largest 16:9 size that fits 90 percent of the display)\n"
            "  --size WxH     initial window in pixels; overrides --scale\n"
-           "  --layout MODE  fill (the default: poketch over the world, other\n"
+           "  --layout MODE  fill (the default: the world is the window, other\n"
            "                 screens a band of their own), smart (the game\n"
            "                 large, the touch screen beside it), stacked (the\n"
-           "                 console's own) or wide (side by side)\n"
+           "                 console's own) or wide (side by side); in every\n"
+           "                 layout the second screen draws as nothing while\n"
+           "                 the game would show the Poketch on it\n"
            "  --render-scale N  draw from an N-times-larger texture, 1..4\n"
            "                 (default 2)\n"
            "  --filter NAME  nearest, linear (the default; with render-scale\n"
@@ -1411,13 +1496,16 @@ static void usage(const char *argv0)
            "  --list-audio-devices  print this machine's devices, exit\n"
            "  --no-audio     open no audio device (also PLATREVAMP_VIEW_NO_AUDIO=1)\n"
            "  --shots DIR    where F12 screenshots go (default: here)\n"
-           "  --hud-dump     print each host-panel snapshot as it arrives\n"
+           "  --hud-dump     print each hud-page snapshot as it arrives\n"
            "  --shot PATH    write one composed frame as a binary PPM and\n"
            "                 exit; works under SDL_VIDEODRIVER=dummy, which\n"
            "                 is how a test reads this program's output\n"
            "  --wait MS      how long to wait for the game before the window\n"
            "                 says it is not running; 0 waits forever\n"
            "                 (default 5000)\n"
+           "  --ui-screen S  where the window's own UI (the chat box) draws:\n"
+           "                 both (the default: the whole window), top or\n"
+           "                 bottom; F10 cycles them at runtime\n"
            "  --bind PAD=KEY[,...]  rebind the keyboard; PAD is a, b, x, y,\n"
            "                 l, r, start, select, up, down, left or right and\n"
            "                 KEY is one of SDL's key names\n"
@@ -1434,8 +1522,10 @@ static void usage(const char *argv0)
            "writes a screenshot. While the game has a text field open the\n"
            "keyboard types into it instead — real characters, from your own\n"
            "layout — and Esc leaves the field rather than closing the window.\n"
-           "When the host panel is up, Tab cycles its apps, F9 folds it, and\n"
-           "the wheel scrolls; a click on the panel is the panel's, not the pen.\n"
+           "The chat box sits over the picture in every layout: Enter opens\n"
+           "the line (Enter sends, Esc closes), the wheel scrolls it, and a\n"
+           "click on it is the box's, not the pen's. F10 moves the window's\n"
+           "UI between both screens, the top one and the bottom one.\n"
            "\n"
            "The window opens whether or not the game is running and says which:\n"
            "waiting, playing, or why there is no picture. A page whose version\n"
@@ -1535,6 +1625,17 @@ int main(int argc, char **argv)
             o.shot = argv[++i];
         } else if (strcmp(a, "--wait") == 0 && i + 1 < argc) {
             o.wait_ms = atoi(argv[++i]);
+        } else if (strcmp(a, "--ui-screen") == 0 && i + 1 < argc) {
+            const char *m = argv[++i];
+
+            if (strcmp(m, "both") == 0)        o.ui_screen = VIEW_UI_CANVAS_BOTH;
+            else if (strcmp(m, "top") == 0)    o.ui_screen = VIEW_UI_CANVAS_TOP;
+            else if (strcmp(m, "bottom") == 0) o.ui_screen = VIEW_UI_CANVAS_BOTTOM;
+            else {
+                fprintf(stderr,
+                        "platrevamp-view: --ui-screen wants both, top or bottom\n");
+                return 2;
+            }
         } else if (strcmp(a, "--hud-dump") == 0) {
             o.hud_dump = 1;
         } else {
@@ -1576,8 +1677,18 @@ int main(int argc, char **argv)
     vw.page.fd = -1;
     view_status_init(&vw.status);
     view_hud_init(&vw.hud);
-    view_hud_gpu_init(&vw.hud_gpu);
+    view_ui_gpu_init(&vw.ui_gpu);
     vw.hud.dump = o.hud_dump;
+    /* The UI layer and its elements. Order is draw order, back to front;
+     * events walk it the other way. mmo/UI.md is the guide to adding one. */
+    view_ui_layer_init(&vw.ui);
+    vw.ui.canvas_mode = o.ui_screen;
+    view_ui_chat_init(&vw.ui_chat, &vw.hud);
+    {
+        struct view_ui_element chat = view_ui_chat_element(&vw.ui_chat);
+
+        view_ui_layer_add(&vw.ui, &chat);
+    }
     if (viewer_open_video(&vw, &o) != 0) {
         viewer_close_video(&vw);
         SDL_Quit();

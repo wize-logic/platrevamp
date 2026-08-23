@@ -10,11 +10,15 @@ way around building it.
 
 ## What the friend types
 
-They name the **login** server — host and port 2106 — in the launcher. After
-login the client dials the game address the login server advertised. That is
-not the login host, and it is not `127.0.0.1` unless you left the default
-alone. Leave the default alone and their game connect lands on *their*
-loopback and dies.
+Their account name and password. Not an address: the **login** server — host
+and port — is compiled into the build they were given (`mmo/PLAY.md`, "the
+server is part of the build"), so naming it is the operator's job and it is
+done once, when the release is built.
+
+After login the client dials the game address the login server advertised.
+That is not the login host, and it is not `127.0.0.1` unless you left the
+default alone. Leave the default alone and their game connect lands on
+*their* loopback and dies.
 
 ## Operator: stand it up
 
@@ -50,8 +54,12 @@ process restarted:
 ```
 
 Rejected: blank, longer than 32, whitespace in the name, a name that is
-already taken. Give them the name, the password, and the login address
-(`GAME_SERVER_PUBLIC_IPV4:2106`).
+already taken. Give them the name and the password. The login address
+(`GAME_SERVER_PUBLIC_IPV4:2106`) goes into the build, not into their hands:
+
+```bash
+SERVER_HOST=192.0.2.10 SERVER_LOGIN_PORT=2106 mmo/dist.sh
+```
 
 A second login on the same machine, when 2106 is already occupied:
 
@@ -100,15 +108,23 @@ Then:
 ./platrevamp
 ```
 
-Server field: the operator's login address, not `127.0.0.1`. Account: the
-name they were given. Play. An empty account opens the character list; New
-character is how a first session starts.
+There is no server field. The address a release dials is compiled into it
+(`mmo/PLAY.md`, "the server is part of the build"), so a player fills in the
+account they were given and presses Play. An empty account opens the
+character list; New character is how a first session starts.
 
-The headless client in `bin/platrevamp-client` does not need a ROM, a window,
-or SDL2. It is how to check the address without a display:
+Which means **the operator builds the release**, with their own address:
 
 ```bash
-bin/platrevamp-client join --host ADDRESS --port 2106 --user NAME --pass PASSWORD
+SERVER_HOST=ADDRESS SERVER_LOGIN_PORT=2106 mmo/dist.sh
+```
+
+The headless client in `bin/platrevamp-client` does not need a ROM, a window,
+or SDL2. It dials the same compiled-in address, and is how to check it
+without a display:
+
+```bash
+bin/platrevamp-client join --user NAME --pass PASSWORD
 ```
 
 A login that still advertises loopback ends with a sentence that names

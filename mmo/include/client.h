@@ -46,11 +46,12 @@ typedef enum {
     PLATREVAMP_MODE_CREATE_CHAR     /* join the game server, submit a character, stop */
 } platrevamp_mode;
 
-/* A session target. Strings are copied on start(); the caller need not keep them. */
+/* A session target. Strings are copied on start(); the caller need not keep
+ * them. There is no server address here. This client dials the one it was built
+ * with -- endpoint.h -- and a caller cannot point it anywhere else, which is
+ * why the field a caller would fill in does not exist rather than being
+ * ignored. */
 typedef struct {
-    const char  *host;            /* login-server host */
-    u16          login_port;      /* login TCP port; 0 -> 2106 */
-    u16          game_port;       /* game TCP port; 0 -> whatever the login server advertises */
     const char  *user;            /* account name (ASCII) */
     const char  *pass;            /* account password (ASCII, hashed before send) */
     platrevamp_mode mode;
@@ -1983,6 +1984,19 @@ int platrevamp_client_pick_character(platrevamp_client *c, int index);
 /* Object-event graphics id for the seated character: a catalog body if
  * the list row kept one, otherwise the gender trainer. */
 int platrevamp_client_body_gfx(const platrevamp_client *c);
+
+/* The last measured round trip to the game server, in milliseconds, or -1 when
+ * nothing has been measured yet (no world session, or the first ping still out).
+ *
+ * Measured on the KeepAlive (0xC2) the server echoes byte for byte, once every
+ * two seconds while a session is up: what comes back includes the socket and
+ * this session's own mailbox depth, which together are the delay a player feels.
+ * A ping with no answer inside six seconds reads as six seconds rather than as
+ * the last good number, so a link that has stopped answering says so.
+ *
+ * The Underground's connection icon is drawn from this (platrevamp_underground.c),
+ * and so is the Poketch NET app's footer. */
+int platrevamp_client_latency_ms(const platrevamp_client *c);
 
 /* What the server says the local player is riding, as MMO_TRANSPORT_* bits
  * (game.h). MMO_TRANSPORT_NONE until a spawn or an EntityTransportation says

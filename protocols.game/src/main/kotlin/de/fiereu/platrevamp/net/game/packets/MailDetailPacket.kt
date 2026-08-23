@@ -14,9 +14,8 @@ import de.fiereu.bytecodec.Utf16LeNullTerminated
 import de.fiereu.bytecodec.WriteBuffer
 
 /**
- * 31914 `f/Ts0.qP1`: a present byte, then the sent-box flag, then
- * `f/tK0.bw(sent, true)` — the list row plus the body and a U8
- * attachment count. Attachments are not seated; a non-zero count is
+ * 31914 `f/Ts0.qP1`: a present byte, then the sent-box flag, then `f/tK0.bw(sent, true)` — the list
+ * row plus the body and a U8 attachment count. Attachments are not seated; a non-zero count is
  * refused rather than guessed.
  */
 data class MailDetail(

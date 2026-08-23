@@ -19,10 +19,9 @@ object ShopItemCodec : PacketCodec<ShopItem>() {
 }
 
 /**
- * Opens or closes the mart. A close is the single byte [CLOSED]. An open is the
- * 31914 s2c 0x23 walk: kind, flags, currency kind, then the groups those flags
- * name, then a U16LE-prefixed list of [ShopItem]. Kind 3 (extra pair lists
- * instead of a price) is not written here.
+ * Opens or closes the mart. A close is the single byte [CLOSED]. An open is the 31914 s2c 0x23
+ * walk: kind, flags, currency kind, then the groups those flags name, then a U16LE-prefixed list of
+ * [ShopItem]. Kind 3 (extra pair lists instead of a price) is not written here.
  */
 data class ShopCatalogPacket(
     val kind: Byte,

@@ -97,9 +97,9 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/player_move.c` | `platrevamp_player_set_movement()` | a committed tile step or turn goes up; the pad does not |
 | `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()`, `platrevamp_local_field_scripts_enabled()`, `platrevamp_allow_local_warp()`, `platrevamp_on_field_interact()`, `platrevamp_maybe_strength_push()` | who decides a wild encounter, a trainer lock, a local warp, an A-press, and a Strength push |
 | `src/script_manager.c` | `platrevamp_allow_local_script()`, `platrevamp_allow_on_frame_script()` | who starts a FieldTask cutscene — and, since the Underground, whether a cavern script starts at all |
-| `src/field_map_change.c` | `platrevamp_map_object_capacity()`, `platrevamp_prepare_dynamic_map_features()` | how many people one map may hold, and the Distortion World / platform-lift overlay id the cut VM used to write |
+| `src/field_map_change.c` | `platrevamp_map_object_capacity()`, `platrevamp_prepare_dynamic_map_features()`, `platrevamp_underground_menu_exit()` | how many people one map may hold, the Distortion World / platform-lift overlay id the cut VM used to write, and the Underground menu's own GO UP |
 | `src/overlay005/fieldmap.c` | `platrevamp_texture_slot_capacity()`, `platrevamp_overworld_anim_capacity()`, `platrevamp_heap_size()`, `platrevamp_on_distortion_floor_change()` | how many appearances, how many animating objects, how big the field's own heap is, and a Distortion World floor change |
-| `src/field_system.c` | `platrevamp_heap_size()`, `platrevamp_field_heap_destroyed()`, `platrevamp_underground_walks_as_overworld()` | the other two field heaps, the moment their heap ceases, and which input path an underground frame takes |
+| `src/field_system.c` | `platrevamp_heap_size()`, `platrevamp_field_heap_destroyed()`, `platrevamp_underground_field_leaving()`, `platrevamp_underground_walks_as_overworld()`, `platrevamp_underground_scramble()` | the other two field heaps, the moment their heap ceases, the Underground taken down with the field it lives in, what walks an underground player, and the two traps that walk them somewhere else |
 | `src/system.c` | `platrevamp_heap_resize_templates()` | how much of the main arena the game's screens may have |
 | `src/map_object.c` | `platrevamp_map_object_deleting()` | a remote player's avatar, freed with the object it belongs to |
 | `src/resource_collection.c` | `platrevamp_texture_pool_full()` | a trap where the texture allocator's NULL was written through |
@@ -117,11 +117,15 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/battle/battle_controller.c` | `platrevamp_battle_emit()`, `BattleController_SendMessage()` | who supplies the message the battle scene draws from, and the pump's way into the same funnel |
 | `src/battle/battle_controller_player.c` | `platrevamp_battle_compute()` | whether the local arithmetic runs at all |
 | `src/battle/battle_io_command.c` | `platrevamp_battle_present()` | what the scene actually executed, as it executes it |
-| `src/applications/poketch/poketch_system.c` | `platrevamp_poketch_take()` | a stock app id we own is the template, not a 26th overlay |
-| `src/communication_system.c` | `platrevamp_link_battle_net_id()`, `_connected()`, `platrevamp_underground_comm_up()` | which net id a link battle runs under, how many of us there are, and that the Underground's top screen may draw the local marker |
+| `src/communication_system.c` | `platrevamp_link_battle_net_id()`, `_connected()`, `platrevamp_underground_comm_up()`, `platrevamp_ug_send()`, `platrevamp_ug_net_id()`, `platrevamp_ug_queued()`, `platrevamp_underground_set_movement_state()` | which net id a link battle runs under, how many of us there are, that the Underground's top screen may draw the local marker, and the pipe every one of the Underground's own commands goes round |
 | `src/communication_information.c` | an `sCommInfo` guard | a link battle result written into a record store the comm boot never made |
 | `src/unk_0207A6DC.c` | `platrevamp_link_battle_active()` | the comm command table is not registered for a battle whose transport is our own |
 | `src/underground/manager.c` | an `sUndergroundMan` guard | the top screen's per-frame message drain, on a cavern whose comm resources were never allocated |
+| `src/comm_player_manager.c` | `platrevamp_comm_player_is_local_mirror()` | the local player's comm slot is a copy of where their avatar is, not a source of movement |
+| `src/comm_manager.c` | three `sCommMan` guards | a group that does not exist cannot be reset, paused or told not to connect |
+| `src/wireless_manager.c` | four `sWirelessManager` guards | a radio that was never booted has no callbacks to register and no connection to pause |
+| `src/network_icon.c` | `platrevamp_network_icon_wanted()` | the Underground's connection icon, off this client's round trip rather than a signal strength — and its three asset names, which are the cartridge's and not this ROM's |
+| `src/item_use_functions.c` | `platrevamp_underground_item_menu()`, `_field()`, `_check()` | the Explorer Kit, from the bag and from the Y button, going both ways |
 
 `src/resource_collection.c`, `src/error_handling.c` and `src/heap.c` are worth
 the patch on their own terms: `ErrorHandling_AssertFail` and `AllocFail` are both
@@ -215,7 +219,7 @@ the packaging refuses to build one that does.
 
 The **save file** is for a single-player boot only: `$PC_SAVE` names it,
 defaulting to `<rom>.sav` beside the ROM, with a rolling `.sav.bak`;
-`PC_SAVE=none` runs ephemerally. A session (`PLATREVAMP_SERVER` set) forces
+`PC_SAVE=none` runs ephemerally. A session (`PLATREVAMP_SESSION` set) forces
 `PC_SAVE=none` inside the process before the card is asked, so a player
 `.sav` is neither loaded nor written. The engine still has a RAM save
 image — every accessor reads it — minted new and seated from the server.
