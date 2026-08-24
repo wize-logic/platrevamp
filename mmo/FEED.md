@@ -56,21 +56,61 @@ signature failure printed in hex is not.
 `--check-feed` runs exactly this and exits 0 or 1, with no display and no fork,
 which is how a run drives it.
 
-## What it does NOT do: fetch
+## The fetch, and why it speaks plain http
 
-**There is no download half and that is deliberate.** This build has no TLS
-stack, and an unauthenticated fetch that then writes over the game's own
-binaries is strictly worse than no fetch: it converts "the install is stale"
-into "the install is whatever the network said". Writing one anyway would have
-meant shipping a security-critical path with no way to test it this side of a
-real mirror.
+The download half is `launcher/fetch.c` (one HTTP GET over the client's own
+socket layer) and `launcher/update.c` (the sequencing). Its suite is
+`tests/update_test.sh`: feedgen signs a channel, a stock python server serves
+it, and the real binary updates a stale install — and is shown refusing an
+unsigned feed, a payload with the wrong bytes, and an https URL.
 
-So the launcher verifies and refuses, and something else fetches — which is
-also how retail splits it, the launcher being a separate program from the
-updater it downloads. When a fetch lands here it needs, in this order: a TLS
-implementation we can actually vendor, the mirror list as configuration rather
-than a literal, and a staging directory so a half-written install is never one
-the launcher would then agree to run.
+An earlier revision of this page refused to write a fetch at all, "until it
+can be done honestly", and named three preconditions. They are met, and the
+third dissolved the first:
+
+* **The mirror is configuration — and a release compiles it in.** A player
+  configures nothing: `make FEED_URL=... FEED_KEY=...` generates
+  `feed_pin.h` the way the server pin works (`endpoint_pin.h`), so the zip a
+  player unpacks already knows its channel and the key it verifies under,
+  and keeps its feed under `feed/` in the install root. `launcher.cfg`'s
+  `feed-url` / `feed` / `feed-key` rows override each for a tester (the
+  first two need each other at parse). The Makefile refuses a URL with no
+  key — a fetch nobody vouches for — and both empty, every working build's
+  default, means no fetch at all. `--update` runs just the fetch; Play runs
+  it before the gate, and a fetch that fails (server down, offline) is
+  reported and played through — the gate still holds whatever is on disk to
+  the local feed.
+* **Staging before install.** Both documents are verified against the pinned
+  key before either is parsed; every stale file lands in `update.staging/`
+  and is hashed against the signed inventory there; only when every download
+  has proven itself is anything moved into place. The verified documents are
+  written into the local feed dir last, so a crash mid-install leaves the old
+  feed refusing the mix. The launcher's own binary is swapped by rename
+  (`.old` beside it until the next run), so the running image survives.
+* **No TLS, on purpose rather than for lack of one.** The trust in an update
+  is the operator's signature and the sha256 the signed feed holds for every
+  file; the transport can only fail, not lie. TLS here would authenticate a
+  mirror we deliberately do not need to trust. So the fetch speaks plain
+  http and refuses an `https://` URL by name — behind a proxy that forces
+  https (Cloudflare's "Always Use HTTPS"), the update path gets a rule
+  exempting it, and the 3xx error says so.
+
+A replayed old-but-signed feed is the residual: it cannot corrupt an install,
+only hold it at the revision it names, and `min_revision` is the operator's
+lever against that.
+
+**Publishing is `mmo/publish.sh`.** One command from this tree to the folder
+a web server serves: it drives `dist.sh` with the channel URL and key baked
+into both releases, signs each staged install into its channel through
+`mmo/feedgen.sh` (two signed documents plus `files/<name>`, which any static
+server serves as-is), and lays out `DEST/linux`, `DEST/windows`, the two
+first-install zips and the public key. Each host bakes `<URL>/linux` or
+`<URL>/windows`, which is exactly where publish.sh puts that host's channel.
+Every file URL carries its own hash as a query string, so a caching proxy
+never serves yesterday's binary under today's feed: a new release asks for a
+name the cache has never seen. The private key is made once with
+`openssl genrsa -out feed_private.pem 3072` and never enters this repository
+or DEST; publish.sh derives the public half itself.
 
 **`revision.txt` is emitted.** `package.sh` writes the commit count
 (`git rev-list --count HEAD`) into the install root, which is what

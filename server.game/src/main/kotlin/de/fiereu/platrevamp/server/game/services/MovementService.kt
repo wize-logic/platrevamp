@@ -152,14 +152,26 @@ constructor(
           when (msg.direction) {
             Direction.LEFT -> targetMap.width - 1
             Direction.RIGHT -> 0
-            else -> (fromX - connection.unknown).coerceIn(0, targetMap.width - 1)
+            else -> fromX - connection.unknown
           }
       val entryY =
           when (msg.direction) {
             Direction.UP -> targetMap.height - 1
             Direction.DOWN -> 0
-            else -> (fromY - connection.unknown).coerceIn(0, targetMap.height - 1)
+            else -> fromY - connection.unknown
           }
+      // The entry used to be clamped to the target's bounds, and a clamped
+      // coordinate is a tile the connection never named — it has put players
+      // under the map. A crossing the data does not cover, or one that lands
+      // inside collision, is a wall instead: the player bumps the edge and
+      // stays somewhere they can move.
+      if (entryX !in 0 until targetMap.width ||
+          entryY !in 0 until targetMap.height ||
+          !isWalkable(targetMap, entryX, entryY, state, msg.direction)) {
+        log.debug { "EDGE: char=$charId refused at ($entryX, $entryY) on the far map" }
+        sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
+        return
+      }
       edgeTransition(ctx, charId, currentMap.regionId, connection, entryX.toByte(), entryY.toByte())
       return
     }

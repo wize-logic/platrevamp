@@ -27,10 +27,7 @@ enum {
 enum {
     MMO_LAUNCH_R_USER = 0,
     MMO_LAUNCH_R_PASS,
-    MMO_LAUNCH_R_CHARACTER,
     MMO_LAUNCH_R_ROM,
-    MMO_LAUNCH_R_IMPORT,
-    MMO_LAUNCH_R_START,
     MMO_LAUNCH_R_PACE,
     MMO_LAUNCH_R_SCALE,
     MMO_LAUNCH_R_VIEWPORT,
@@ -42,7 +39,6 @@ enum {
     MMO_LAUNCH_R_FIT,
     MMO_LAUNCH_R_FULLSCREEN,
     MMO_LAUNCH_R_AUDIO,
-    MMO_LAUNCH_R_BIND,
     MMO_LAUNCH_R_BUTTONS,
     MMO_LAUNCH_R_DISCORD,
     MMO_LAUNCH_R_PLAY,
@@ -64,31 +60,20 @@ enum {
     MMO_LAUNCH_MENU_NONE = 0,
     MMO_LAUNCH_MENU_PLAY,
     MMO_LAUNCH_MENU_QUIT,
-    MMO_LAUNCH_MENU_PICK_ROM,
-    MMO_LAUNCH_MENU_IMPORT
+    MMO_LAUNCH_MENU_PICK_ROM
 };
 
 typedef struct mmo_launch_menu {
     mmo_launch_settings *set;
-    /* What the import row says, and which of MMO_LAUNCH_IMPORT_* it is. The
-     * menu does not read the cartridge folder itself -- it is handed the
-     * answer, so the same rows can be pressed by the suite with no folder and
-     * no package on disk. */
-    char  import[64];
-    int   import_state;
     int   sel;
     int   editing;
-    char  edit[MMO_LAUNCH_BIND];
+    char  edit[MMO_LAUNCH_PATH];
     char  status[192];
     int   status_bad;
 } mmo_launch_menu;
 
 void mmo_launch_menu_init(mmo_launch_menu *m, mmo_launch_settings *s);
 
-/* Hand the menu what a scan and a package say, so the import row can show it.
- * `value`/`state` come from mmo_launch_import_state. Safe to call every frame. */
-void mmo_launch_menu_set_import(mmo_launch_menu *m, const char *value,
-                                int state);
 void mmo_launch_menu_say(mmo_launch_menu *m, int bad, const char *fmt, ...);
 
 int mmo_launch_menu_kind(int row);

@@ -97,6 +97,21 @@ else
     bad "confirm is Z and cancel is X, which is the retail client's way round"
 fi
 
+# The launcher's Controls panel shows defaults out of its own transcription of
+# that table (BIND_PADS), because it cannot link SDL to read the real one; a
+# default moved in the window must move there too or the panel shows a lie.
+# SDL key names and scancode names differ in shape ("Return" vs RETURN), so
+# both sides are compared uppercased.
+sed -n '/BIND_PADS\[MMO_LAUNCH_PADS\]/,/^};/p' "$PLAN" \
+    | sed -n 's/.*{ *"\([a-z]*\)", *"[^"]*", *"\([^"]*\)" *}.*/\1 \2/p' \
+    | tr 'a-z' 'A-Z' | sort > "$tmp/map.launcher"
+if [ -s "$tmp/map.launcher" ] && diff -q "$tmp/map.launcher" "$tmp/map.code" > /dev/null 2>&1; then
+    ok "the Controls panel's defaults are the window's ($(wc -l < "$tmp/map.launcher") pads)"
+else
+    bad "the Controls panel's defaults are the window's"
+    diff "$tmp/map.code" "$tmp/map.launcher" 2>&1 | sed 's/^/       /'
+fi
+
 # ---------------------------------------------------------------- button mode
 # Three names, spelled the same in the config file, in the game and on the page.
 sed -n 's/.*button_names\[MMO_BUTTON_N\] *= *{ *\(.*\) *};.*/\1/p' "$PLAN" \

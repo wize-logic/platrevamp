@@ -123,6 +123,87 @@ uint32_t view_ui_chat_colour(uint32_t type)
     }
 }
 
+/* origin: retail | the five tabs, their order and their filters are 31914's
+ * own shipped chat configuration (config/main.properties:
+ * client.ui.chat.tab.names = Local;Global;Trade;Whispers;Battle, and
+ * client.ui.chat.tab.hidden_chat_types = the wire types each tab does NOT
+ * show). A tab is held as the set it hides, so a type retail never listed
+ * shows everywhere rather than nowhere. `send` is the channel a line composed
+ * on that tab goes out on — retail's bottom-row channel picker follows the
+ * tab, and this is that rule with the picker itself elided. */
+#define CHAT_HIDE(t) (1u << (t))
+static const struct {
+    const char *label;
+    uint32_t hidden;
+    uint32_t send;
+} chat_tabs[VIEW_UI_CHAT_TABS] = {
+    { "Local",    CHAT_HIDE(PLATREVAMP_HUD_CHAT_GLOBAL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_BATTLE) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_TRADE),
+                  PLATREVAMP_HUD_CHAT_NORMAL },
+    { "Global",   CHAT_HIDE(PLATREVAMP_HUD_CHAT_CHANNEL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_BATTLE) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_NORMAL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_SHOUT) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_WHISPER) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_TRADE) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_LINK) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_TEAM) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_NOTICE),
+                  PLATREVAMP_HUD_CHAT_GLOBAL },
+    { "Trade",    CHAT_HIDE(PLATREVAMP_HUD_CHAT_CHANNEL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_GLOBAL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_BATTLE) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_NORMAL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_SHOUT) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_WHISPER) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_LINK) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_TEAM) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_NOTICE),
+                  PLATREVAMP_HUD_CHAT_TRADE },
+    { "Whispers", CHAT_HIDE(PLATREVAMP_HUD_CHAT_CHANNEL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_GLOBAL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_BATTLE) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_NORMAL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_SHOUT) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_TRADE) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_LINK) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_TEAM),
+                  PLATREVAMP_HUD_CHAT_WHISPER },
+    { "Battle",   CHAT_HIDE(PLATREVAMP_HUD_CHAT_CHANNEL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_SYSTEM) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_GLOBAL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_NORMAL) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_SHOUT) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_WHISPER) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_TRADE) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_LINK) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_TEAM) |
+                  CHAT_HIDE(PLATREVAMP_HUD_CHAT_NOTICE),
+                  PLATREVAMP_HUD_CHAT_BATTLE },
+};
+
+uint32_t view_ui_chat_tab_send_type(int tab)
+{
+    if (tab < 0 || tab >= VIEW_UI_CHAT_TABS)
+        return PLATREVAMP_HUD_CHAT_NORMAL;
+    return chat_tabs[tab].send;
+}
+
+const char *view_ui_chat_tab_label(int tab)
+{
+    if (tab < 0 || tab >= VIEW_UI_CHAT_TABS)
+        return NULL;
+    return chat_tabs[tab].label;
+}
+
+int view_ui_chat_tab_shows(int tab, uint32_t type)
+{
+    if (tab < 0 || tab >= VIEW_UI_CHAT_TABS || type >= 32u)
+        return 1;
+    return (chat_tabs[tab].hidden & (1u << type)) == 0;
+}
+
 int view_ui_wrap(view_ui_measure measure, void *ctx, int width, uint32_t tag,
                  const char *s, char rows[][VIEW_UI_ROW_LEN], uint32_t *tags,
                  int at, int cap)
@@ -161,7 +242,7 @@ void view_ui_chat_place(const struct platrevamp_rect *canvas,
 {
     struct platrevamp_rect c;
     int margin = 10, pad = 8;
-    int input_h, avail, want_h, box_w, box_h;
+    int input_h, tab_h, avail, want_h, box_w, box_h;
 
     if (out == NULL)
         return;
@@ -180,6 +261,9 @@ void view_ui_chat_place(const struct platrevamp_rect *canvas,
     out->text_px = view_ui_text_px(c.y + c.h);
     out->line_h = out->text_px + 6;
     input_h = out->text_px + 10;
+    /* The tab strip is compose-row tall, which lands on retail's own ratio
+     * (ui-tab.active is 26 of its 12px pixels). */
+    tab_h = input_h;
 
     box_w = view_ui_clampi(c.w * 35 / 100, 300, 620);
     if (box_w > c.w - 2 * margin)
@@ -193,24 +277,50 @@ void view_ui_chat_place(const struct platrevamp_rect *canvas,
     want_h = c.h * 28 / 100;
     if (want_h > avail)
         want_h = avail;
-    out->rows = view_ui_clampi((want_h - input_h - 3 * pad) / out->line_h,
-                               2, 14);
+    out->rows = view_ui_clampi(
+        (want_h - input_h - tab_h - 4 * pad) / out->line_h, 2, 14);
     /* A short canvas (the second-screen band) still deserves a readable
      * log: take at least four rows wherever four rows fit. */
     while (out->rows < 4 &&
-           (out->rows + 1) * out->line_h + input_h + 3 * pad <= avail)
+           (out->rows + 1) * out->line_h + input_h + tab_h + 4 * pad <= avail)
         out->rows++;
-    box_h = out->rows * out->line_h + input_h + 3 * pad;
+    box_h = out->rows * out->line_h + input_h + tab_h + 4 * pad;
     while (out->rows > 1 && box_h > avail) {
         out->rows--;
+        box_h = out->rows * out->line_h + input_h + tab_h + 4 * pad;
+    }
+    /* Still over at one row: the strip goes before the log does. */
+    if (box_h > avail) {
+        tab_h = 0;
         box_h = out->rows * out->line_h + input_h + 3 * pad;
     }
     if (box_h > c.h)
         box_h = c.h;
 
     out->box = view_ui_place(&c, VIEW_UI_BOTTOM_LEFT, margin, box_w, box_h);
+    if (tab_h > 0) {
+        int tw = (out->box.w - 2 * pad) / VIEW_UI_CHAT_TABS;
+        int tx = out->box.x + pad;
+        int i;
+
+        if (tw < 1)
+            tw = 1;
+        out->tabs = VIEW_UI_CHAT_TABS;
+        for (i = 0; i < VIEW_UI_CHAT_TABS; i++) {
+            out->tab[i].x = tx;
+            out->tab[i].y = out->box.y + pad;
+            out->tab[i].w = tw;
+            out->tab[i].h = tab_h;
+            tx += tw;
+        }
+        /* The last tab takes the remainder, so the strip spans the log. */
+        out->tab[VIEW_UI_CHAT_TABS - 1].w =
+            out->box.x + out->box.w - pad - out->tab[VIEW_UI_CHAT_TABS - 1].x;
+        if (out->tab[VIEW_UI_CHAT_TABS - 1].w < 1)
+            out->tab[VIEW_UI_CHAT_TABS - 1].w = 1;
+    }
     out->log.x = out->box.x + pad;
-    out->log.y = out->box.y + pad;
+    out->log.y = out->box.y + pad + (tab_h > 0 ? tab_h + pad : 0);
     out->log.w = out->box.w - 2 * pad;
     out->log.h = out->rows * out->line_h;
     out->input.x = out->box.x + pad;
@@ -232,8 +342,21 @@ int view_ui_chat_hit(const struct view_ui_chat_layout *L, int x, int y)
     return VIEW_UI_CHAT_HIT_NONE;
 }
 
+int view_ui_chat_tab_hit(const struct view_ui_chat_layout *L, int x, int y)
+{
+    int i;
+
+    if (L == NULL)
+        return -1;
+    for (i = 0; i < L->tabs && i < VIEW_UI_CHAT_TABS; i++)
+        if (view_ui_hit(&L->tab[i], x, y))
+            return i;
+    return -1;
+}
+
 int view_ui_chat_input_line(int composing, const char *compose,
-                            const char *to, char *dst, size_t cap)
+                            const char *to, const char *channel,
+                            char *dst, size_t cap)
 {
     if (dst == NULL || cap == 0)
         return composing ? 1 : 0;
@@ -242,9 +365,13 @@ int view_ui_chat_input_line(int composing, const char *compose,
         return 0;
     }
     /* A whisper says who it is going to, the way retail's prefilled
-     * whisper line does. */
+     * whisper line does; failing that, a non-default tab names the channel
+     * the line is about to go out on. */
     if (to != NULL && to[0] != '\0')
         snprintf(dst, cap, "To %s: %s_", to,
+                 compose != NULL ? compose : "");
+    else if (channel != NULL && channel[0] != '\0')
+        snprintf(dst, cap, "[%s] %s_", channel,
                  compose != NULL ? compose : "");
     else if (compose != NULL && compose[0] != '\0')
         snprintf(dst, cap, "%s_", compose);

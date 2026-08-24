@@ -237,6 +237,8 @@ carries the `origin: retail` marker and the derivation; the short version:
 | the removal confirm | string 1654, over `ui-popup-warning` | `view_ui_player_confirm_text`, `view_ui_confirm_place` |
 | the party strip | `f/NA0` places `f/Qc` at width - w, height / 2 - h / 2; `party.xml` slots are 34x34 with green / orange / red / fainted purple | `view_ui_partybar_place`, `view_ui_hp_colour` |
 | the chat colours | `chat.xml` maps each class to a font, `fonts.xml` tints it | `view_ui_chat_colour` |
+| the chat channel tabs | `config/main.properties`: `client.ui.chat.tab.names` Local;Global;Trade;Whispers;Battle, `client.ui.chat.tab.hidden_chat_types` the wire types each tab hides, Local the active default | `chat_tabs[]`, `view_ui_chat_tab_shows` |
+| the tab as the send channel | `chat.xml` `bottom`'s channel picker follows the active tab | `view_ui_chat_tab_send_type`, `PLATREVAMP_HUD_CMD_CHANNEL` |
 
 Four things are deliberately **not** retail's:
 
@@ -269,13 +271,16 @@ The bar, the popups, the party strip and the four frames — tabs, columns,
 acting rows, the player menu and its confirm — are the walking-around UI.
 Three parts of 31914's in-game furniture are not:
 
-* **The chat frame's own chrome.** Retail's `chatframe` has a top row of
-  channel tabs, a lock and a hide button, and a bottom row whose first
-  control picks the channel a line is *sent* to (`chat.xml`, `top` and
-  `bottom`). The box here is the log and the compose row. Tabs without
-  channel filtering, and a channel button with no mode on
-  `PLATREVAMP_HUD_CMD_COMPOSE`, would be chrome that does nothing; the mode
-  belongs on the page first.
+* **The rest of the chat frame's chrome.** The channel tabs are here now —
+  retail's five with retail's filters, across the top of the box, filtering
+  window-side because the whole log is in the snapshot — and each tab is
+  also the channel a composed line goes out on
+  (`view_ui_chat_tab_send_type`, told to the guest with
+  `PLATREVAMP_HUD_CMD_CHANNEL` ahead of every compose): Local is the map,
+  Global and Trade the whole server, Whispers a reply to the last
+  correspondent, Battle the current battle. Still retail's and not ours:
+  the lock and hide buttons, and a channel picker separate from the tab
+  (`chat.xml`, `bottom`'s first control).
 * **The item hotbar.** `client.controls.gdx.hotbar1..9` binds nine item
   slots, and `client.hotbar.item_id1..9` remembers what is in them. It
   needs a binding store and a use-item command from the window.

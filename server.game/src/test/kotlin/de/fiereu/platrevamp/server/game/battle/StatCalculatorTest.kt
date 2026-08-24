@@ -2,6 +2,10 @@ package de.fiereu.platrevamp.server.game.battle
 
 import de.fiereu.platrevamp.common.enums.PokemonNature
 import de.fiereu.platrevamp.common.enums.PokemonStat
+import de.fiereu.platrevamp.moves.MoveRegistry
+import de.fiereu.platrevamp.pokemon.LearnsetRegistry
+import de.fiereu.platrevamp.pokemon.SpeciesRegistry
+import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 
@@ -26,5 +30,19 @@ class StatCalculatorTest :
         StatCalculator.stat(49, 0, 0, 50, PokemonNature.ADAMANT, PokemonStat.ATTACK) shouldBe 59
         StatCalculator.stat(49, 0, 0, 50, PokemonNature.MODEST, PokemonStat.ATTACK) shouldBe 48
         StatCalculator.stat(49, 0, 0, 50, PokemonNature.MODEST, PokemonStat.DEFENSE) shouldBe 54
+      }
+
+      test("Shedinja's maximum is one, whatever the formula would say") {
+        val species = SpeciesRegistry()
+        val factory = WildMonFactory(species, MoveRegistry(), LearnsetRegistry(), EntityIdService())
+        val shedinja = species.get(292)!!
+
+        // The bare formula over base HP 1, which is what this used to publish.
+        StatCalculator.maxHp(shedinja.baseHp, 31, 252, 100) shouldBe 206
+
+        repeat(8) { i ->
+          val mon = factory.create(292, 100, BattleRng(seed = i.toLong()))!!
+          StatCalculator.computeAll(shedinja, mon).hp shouldBe 1
+        }
       }
     })

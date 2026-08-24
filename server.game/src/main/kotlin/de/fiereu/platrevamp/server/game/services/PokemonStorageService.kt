@@ -42,7 +42,12 @@ constructor(
     val session = event.session
     val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
     val moves = event.packet.moves
-    if (moves.isEmpty()) return
+    if (moves.isEmpty()) {
+      // The client never frames an empty batch, so one here is a bug worth a line in the log —
+      // and it returns before the resend below, which would otherwise leave no trace at all.
+      log.warn { "char=$charId sent an empty monster move batch" }
+      return
+    }
     if (battles.byChar(charId) != null) {
       log.warn { "char=$charId tried to move a monster while in battle" }
       resend(session, charId)

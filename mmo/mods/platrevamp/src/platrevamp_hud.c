@@ -31,6 +31,10 @@ extern FieldSystem *pc_lab_field_system(void);
 extern int platrevamp_font_export(uint8_t *gfx, uint8_t *advance, unsigned max,
                                uint32_t *out_n);
 extern int platrevamp_apps_busy(void); /* platrevamp_apps.c */
+/* platrevamp_encounter.c: which engine party slot a server record sits in, and
+ * whether the seated party is still the one the mirror describes. */
+extern int platrevamp_party_engine_slot(s64 id);
+extern int platrevamp_party_seat_is_current(const platrevamp_client *c);
 
 static struct platrevamp_hud_shm *g_hud;
 static uint32_t g_cmd_tail;
@@ -107,10 +111,17 @@ static void maybe_font(void)
 
 static uint32_t lower_now(FieldSystem *fs)
 {
-    if (fs == NULL || !FieldSystem_IsRunningFieldMap(fs))
+    if (fs == NULL)
         return PLATREVAMP_HUD_LOWER_GUEST;
     if (FieldSystem_HasChildProcess(fs))
         return PLATREVAMP_HUD_LOWER_GUEST;
+    /* Every engine screen that owns the two DS screens rides
+     * processManager->child (FieldSystem_StartChildProcess). A field that is
+     * down with no child is a map reload or an app's fade frames, and retail
+     * keeps the Poketch up through those -- reporting GUEST here made the
+     * window flash the second screen for the length of a warp's reload. */
+    if (!FieldSystem_IsRunningFieldMap(fs))
+        return PLATREVAMP_HUD_LOWER_POKETCH;
     if (FieldSystem_GetPoketchSystem() == NULL)
         return PLATREVAMP_HUD_LOWER_GUEST;
     return PLATREVAMP_HUD_LOWER_POKETCH;
@@ -190,19 +201,38 @@ static void party_name(const platrevamp_party_mon *mon, char *dst, size_t cap)
     }
 }
 
-/* The maximum HP and the status the party strip draws.
+/* What the party strip draws that the wire does not carry, and the current HP
+ * when the engine is the half that knows it.
  *
- * WHY THE ENGINE AND NOT THE WIRE. A party record carries level, nature,
- * IVs and EVs and the current HP -- no maximum and no status byte. The
- * engine's own seated party has both, computed by Pokemon_CalcStats with
- * arithmetic identical to the server's, so this reads them back out of the
- * Party the seat already wrote rather than recomputing anything. A slot the
- * seat has not reached yet publishes a zero maximum, which the window draws
+ * WHY THE ENGINE AND NOT THE WIRE. A party record carries level, nature, IVs
+ * and EVs and the current HP -- no maximum and no status byte. The engine's
+ * own seated party has both, computed by Pokemon_CalcStats from the record's
+ * own nature, IVs and EVs (platrevamp_encounter.c seat_build_mon) with arithmetic
+ * identical to the server's, so this reads them back out of the Party the seat
+ * already wrote rather than recomputing anything.
+ *
+ * AND WHY THE CURRENT HP TOO, SOMETIMES. The mirror only moves when the server
+ * sends a container, and in a session where this client runs the fights
+ * nothing about a fight reaches the server until it is over: the strip sat on
+ * the pre-battle HP for the whole of a battle, through a potion, through a
+ * level-up, and stepped once when the outcome report came back -- or never, if
+ * the report could not be carried. The engine holds the live copy of every
+ * monster it has been given, so while the seat is still the mirror's (nothing
+ * has arrived that the engine has not been handed) the engine's HP is the
+ * newer number and this publishes it. The moment the server does send a
+ * container that stops being true, and the mirror's own HP -- a Centre heal,
+ * a server-run battle -- shows immediately, without waiting for the reseat.
+ *
+ * PAIRED BY ID, NOT BY INDEX. The seat skips eggs and species this client
+ * cannot draw, so engine slot i is not server slot i; one egg in the first
+ * slot used to shift every card after it onto a neighbour's numbers. A slot
+ * the engine is not holding publishes a zero maximum, which the window draws
  * as a full bar rather than an empty one. */
-static void fill_party_engine(struct platrevamp_hud_snap *s, const FieldSystem *fs)
+static void fill_party_engine(struct platrevamp_hud_snap *s, const platrevamp_client *c,
+                              const platrevamp_party *p, const FieldSystem *fs)
 {
     Party *party;
-    int i, n;
+    int i, n, engine_live;
 
     if (fs == NULL || fs->saveData == NULL)
         return;
@@ -210,15 +240,20 @@ static void fill_party_engine(struct platrevamp_hud_snap *s, const FieldSystem *
     if (party == NULL)
         return;
     n = Party_GetCurrentCount(party);
-    if (n > (int)s->party_n)
-        n = (int)s->party_n;
-    for (i = 0; i < n; i++) {
-        Pokemon *mon = Party_GetPokemonBySlotIndex(party, i);
+    engine_live = platrevamp_party_seat_is_current(c);
+    for (i = 0; i < (int)s->party_n; i++) {
+        int slot = platrevamp_party_engine_slot(p->mon[i].id);
+        Pokemon *mon;
 
+        if (slot < 0 || slot >= n)
+            continue;
+        mon = Party_GetPokemonBySlotIndex(party, slot);
         if (mon == NULL)
             continue;
         s->party[i].max_hp = Pokemon_GetValue(mon, MON_DATA_MAX_HP, NULL);
         s->party[i].status = Pokemon_GetValue(mon, MON_DATA_STATUS, NULL);
+        if (engine_live)
+            s->party[i].hp = (uint32_t)Pokemon_GetValue(mon, MON_DATA_HP, NULL);
     }
 }
 
@@ -244,7 +279,7 @@ static void fill_party(struct platrevamp_hud_snap *s, const platrevamp_client *c
         s->party[i].hp = (uint32_t)p->mon[i].hp;
         s->party[i].egg = p->mon[i].egg ? 1u : 0u;
     }
-    fill_party_engine(s, fs);
+    fill_party_engine(s, c, p, fs);
 }
 
 /* Retail's instance window (s2c 0xD3 / 0xD4). The triples are all the wire

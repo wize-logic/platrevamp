@@ -9,9 +9,22 @@ the fused binary, measured at
 `~/decomp/pokeplatinum`: the zip is
 something you build for yourself and never something that gets uploaded.
 
+**The folder is the game and what the game opens, and nothing else.** A file
+is in it only if a program in it runs or reads that file — the three
+programs, the two pictures the launcher draws, `revision.txt` the feed reads,
+and the two empty directories the player fills. No README, no manifest, no
+credits file, no licence text, and not the headless client either: every one
+of those was a file a player had to be told to ignore on the way to the game,
+and every one of them is said better here, in the tree, where the person who
+needs it is already reading. The hashes are written *beside* the archive as
+`platrevamp-<version>-<platform>.sha256`, so what a folder is checked against is
+not a file the folder carries.
+
 `tests/package_test.sh` holds the exact file list independently of
-`package.sh`. This page holds the classes. A new kind of file is a decision
-here first, then a line in both lists.
+`package.sh` — seven files on Linux, eight on Windows — and checks the ones
+that left by name, so a re-added README or manifest says which it was rather
+than only moving a count. This page holds the classes. A new kind of file is
+a decision here first, then a line in both lists.
 
 There are two artifacts and one allowlist. `make package` writes the Linux
 tarball and `make -f Makefile.win package` writes the Windows zip, out of the
@@ -92,23 +105,27 @@ and the symbol table stays, which also leaves the names in a crash backtrace.
 
 ## The four positions, as they actually sit
 
-Four licences share one folder and they are not interchangeable.
+Four licences share one folder and they are not interchangeable. None of
+their texts is in the folder: the terms are named here and set out in full in
+the git trees the programs are built from.
 
 | what | whose | in the artifact? |
 |---|---|---|
-| `bin/platrevamp-client`, `bin/platrevamp-launch`, `bin/platrevamp-view`, and the front door (`platrevamp`, or `PlatRevamp.cmd` on Windows) | this repository, AGPLv3 (`LICENSE`) | yes — programs we compiled |
+| `bin/platrevamp-launch`, `bin/platrevamp-view`, and the front door (`platrevamp`, or `PlatRevamp.cmd` on Windows) | this repository, AGPLv3 | yes — programs we compiled, and the two that put the game on a screen |
 | `bin/pokeplatinum` | the pokeplatinum `pc/` port (GPLv3) fused with this repository (AGPLv3). GPLv3 §13 permits the combination | yes — it is the game; without it the folder does not run |
-| `LICENSE.GPL-3.0` | the GNU GPLv3 text, required to accompany the fused object code | yes |
-| `bin/SDL2.dll`, Windows only | SDL2, zlib licence. A library, not game data | yes — the one library a `-static` exe cannot absorb, and the window does not open without it. zlib attaches its notice to *source* distribution and this is object code, but `CREDITS` names it anyway |
-| launcher `bg.png` / `wordmark.png` / `CREDITS` | public-domain Bierstadt scan; wordmark drawn here (DejaVu/Bitstream Vera); raygui is zlib, notice in CREDITS | yes — rights we hold or that require only a notice |
-| `revision.txt` | this repository's commit count (`git rev-list --count HEAD`) | yes — the front door reads it as the install revision |
-| `mods/PUT-PACKAGES-HERE.txt` | this repository | yes — the folder a player drops content packages into, and the note saying nothing loads until `loadorder.txt` names it. The folder ships EMPTY; what may go in it is the two rows below |
+| `bin/platrevamp-client`, the netcode driven with no window | this repository, AGPLv3 | **no** — nothing in the folder starts it and no player runs it; it is a tool, and a tool belongs in a build tree |
+| the AGPLv3 and GPLv3 texts | the two licences the folder's object code is under | **no** — named on this page, in full in the two git trees |
+| `README.md`, `MANIFEST`, `res/launcher/CREDITS`, the `PUT-…-HERE.txt` notes | this repository | **no** — none of them is opened by a program in the folder. What they said is this page's, and the hashes are the `.sha256` beside the archive |
+| `bin/SDL2.dll`, Windows only | SDL2, zlib licence. A library, not game data | yes — the one library a `-static` exe cannot absorb, and the window does not open without it. zlib attaches its notice to *source* distribution and this is object code |
+| launcher `bg.png` / `wordmark.png` | public-domain Bierstadt scan; wordmark drawn here (DejaVu/Bitstream Vera); raygui is zlib, notice in the tree's `res/launcher/CREDITS` | yes — the launcher loads both at startup, and they are rights we hold or that require only a notice |
+| `revision.txt` | this repository's commit count (`git rev-list --count HEAD`) | yes — the launcher's feed reads it as the install revision |
+| `mods/` and `rom/` | this repository | yes, as two EMPTY directories — they are where the player puts their own, and each program looks in its own one. What may go in `mods/` is the two rows below |
 | `rom/pokeplatinum.us.nds` | Nintendo's cartridge image, ~128 MB | **no** — the player builds it and drops it in `rom/` |
 | cooked overlay of an authored package (hub, bodies, a magenta placeholder species) | this repository | **may** — it goes in `mods/`; 21.3 is the unit that ships one, and this tarball does not yet |
 | cooked overlay filled from a player ROM (`mods/imports`, a ported Johto map, a Gen 4/5 face, any NARC member the porter wrote) | the cartridge the player supplied | **no** — the import stays on the machine that filled it. `mods/` is where the player puts their own; this script never fills it |
 | a Gen-5 (or any later) species face taken from a commercial image | Nintendo | **no** — the player who owns that cartridge imports it; this client refuses the id until an overlay the player built actually serves it |
 | the 31914 client's bytes, captures, decompiled tree | the retail client | **no** — `artifacts/`, `decompiled/` and `tools/` stay gitignored; ported *logic* is compiled into our programs and declared in `ORIGINS.md` |
-| corresponding source for the fused binary | this repository plus `$ENGINE_DIR` | **no** — the tarball is programs and text; source is the two git trees, not an attachment |
+| corresponding source for the fused binary | this repository plus `$ENGINE_DIR` | **no** — the tarball is programs; source is the two git trees, not an attachment |
 
 The decomp checkout the server reads has no top-level licence.
 It is a data source for the server, not a file this artifact copies. The

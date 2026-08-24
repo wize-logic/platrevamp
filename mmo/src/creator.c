@@ -530,18 +530,24 @@ static void pretty_name(const char *in, char *out, size_t cap)
     out[i] = '\0';
 }
 
-int mmo_creator_get_row(const mmo_creator *c, int vis, mmo_creator_row *out)
+int mmo_creator_row_count(const mmo_creator *c)
 {
-    int idx;
+    if (!c || c->step == MMO_CREATOR_NAME || c->step == MMO_CREATOR_WAIT
+        || c->step == MMO_CREATOR_HIDDEN)
+        return 0;
+    return step_rows(c);
+}
+
+int mmo_creator_row_at(const mmo_creator *c, int idx, mmo_creator_row *out)
+{
     const mmo_region *r;
     const mmo_appearance *a;
     const mmo_character *ch;
     char look[24];
 
-    if (!c || !out || vis < 0 || vis >= mmo_creator_visible_count(c))
+    if (!c || !out || idx < 0 || idx >= mmo_creator_row_count(c))
         return 0;
     memset(out, 0, sizeof *out);
-    idx = c->scroll + vis;
     out->selected = (idx == c->cursor);
 
     switch (c->step) {
@@ -601,4 +607,11 @@ int mmo_creator_get_row(const mmo_creator *c, int vis, mmo_creator_row *out)
     default:
         return 0;
     }
+}
+
+int mmo_creator_get_row(const mmo_creator *c, int vis, mmo_creator_row *out)
+{
+    if (!c || vis < 0 || vis >= mmo_creator_visible_count(c))
+        return 0;
+    return mmo_creator_row_at(c, c->scroll + vis, out);
 }

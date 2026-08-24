@@ -130,6 +130,89 @@ static void test_chat_hit(void)
           "beside the box is nobody's");
 }
 
+static void test_chat_tabs(void)
+{
+    struct platrevamp_rect c = { 0, 0, 1920, 1080 };
+    struct view_ui_chat_layout L;
+    int i, inside = 1, above = 1;
+
+    view_ui_chat_place(&c, &L);
+    CHECK(L.tabs == VIEW_UI_CHAT_TABS,
+          "a full-size canvas carries the whole strip");
+    for (i = 0; i < L.tabs; i++) {
+        if (!rect_inside(&L.tab[i], &L.box))
+            inside = 0;
+        if (L.tab[i].y + L.tab[i].h > L.log.y)
+            above = 0;
+    }
+    CHECK(inside, "every tab is in the box");
+    CHECK(above, "the strip ends before the log begins");
+    CHECK(view_ui_chat_tab_hit(&L, L.tab[2].x + 2, L.tab[2].y + 2) == 2,
+          "a tab answers its own index");
+    CHECK(view_ui_chat_tab_hit(&L, L.log.x + 2, L.log.y + L.log.h - 2) == -1,
+          "the log is no tab");
+
+    /* Retail's own five, in retail's order (31914 config,
+     * client.ui.chat.tab.names). */
+    CHECK(strcmp(view_ui_chat_tab_label(0), "Local") == 0 &&
+              strcmp(view_ui_chat_tab_label(1), "Global") == 0 &&
+              strcmp(view_ui_chat_tab_label(2), "Trade") == 0 &&
+              strcmp(view_ui_chat_tab_label(3), "Whispers") == 0 &&
+              strcmp(view_ui_chat_tab_label(4), "Battle") == 0 &&
+              view_ui_chat_tab_label(5) == NULL,
+          "the tabs are retail's five");
+
+    /* The filters are retail's hidden_chat_types, held per tab. */
+    CHECK(view_ui_chat_tab_shows(0, PLATREVAMP_HUD_CHAT_NORMAL) &&
+              view_ui_chat_tab_shows(0, PLATREVAMP_HUD_CHAT_WHISPER) &&
+              view_ui_chat_tab_shows(0, PLATREVAMP_HUD_CHAT_TEAM) &&
+              !view_ui_chat_tab_shows(0, PLATREVAMP_HUD_CHAT_GLOBAL) &&
+              !view_ui_chat_tab_shows(0, PLATREVAMP_HUD_CHAT_TRADE) &&
+              !view_ui_chat_tab_shows(0, PLATREVAMP_HUD_CHAT_BATTLE),
+          "Local hides global, trade and battle");
+    CHECK(view_ui_chat_tab_shows(1, PLATREVAMP_HUD_CHAT_GLOBAL) &&
+              view_ui_chat_tab_shows(1, PLATREVAMP_HUD_CHAT_SYSTEM) &&
+              !view_ui_chat_tab_shows(1, PLATREVAMP_HUD_CHAT_NORMAL) &&
+              !view_ui_chat_tab_shows(1, PLATREVAMP_HUD_CHAT_NOTICE),
+          "Global is global plus system");
+    CHECK(view_ui_chat_tab_shows(2, PLATREVAMP_HUD_CHAT_TRADE) &&
+              view_ui_chat_tab_shows(2, PLATREVAMP_HUD_CHAT_SYSTEM) &&
+              !view_ui_chat_tab_shows(2, PLATREVAMP_HUD_CHAT_GLOBAL),
+          "Trade is trade plus system");
+    CHECK(view_ui_chat_tab_shows(3, PLATREVAMP_HUD_CHAT_WHISPER) &&
+              view_ui_chat_tab_shows(3, PLATREVAMP_HUD_CHAT_NOTICE) &&
+              !view_ui_chat_tab_shows(3, PLATREVAMP_HUD_CHAT_TRADE),
+          "Whispers keeps whispers and notices");
+    CHECK(view_ui_chat_tab_shows(4, PLATREVAMP_HUD_CHAT_BATTLE) &&
+              !view_ui_chat_tab_shows(4, PLATREVAMP_HUD_CHAT_SYSTEM) &&
+              !view_ui_chat_tab_shows(4, PLATREVAMP_HUD_CHAT_NORMAL),
+          "Battle is battle alone");
+    CHECK(view_ui_chat_tab_shows(2, 31u) && view_ui_chat_tab_shows(2, 99u),
+          "a type retail never listed shows everywhere");
+
+    /* Each tab is also the channel a composed line sends on — retail's
+     * channel picker follows the tab. */
+    CHECK(view_ui_chat_tab_send_type(0) == PLATREVAMP_HUD_CHAT_NORMAL &&
+              view_ui_chat_tab_send_type(1) == PLATREVAMP_HUD_CHAT_GLOBAL &&
+              view_ui_chat_tab_send_type(2) == PLATREVAMP_HUD_CHAT_TRADE &&
+              view_ui_chat_tab_send_type(3) == PLATREVAMP_HUD_CHAT_WHISPER &&
+              view_ui_chat_tab_send_type(4) == PLATREVAMP_HUD_CHAT_BATTLE,
+          "each tab sends on its own channel");
+    CHECK(view_ui_chat_tab_send_type(-1) == PLATREVAMP_HUD_CHAT_NORMAL &&
+              view_ui_chat_tab_send_type(5) == PLATREVAMP_HUD_CHAT_NORMAL,
+          "past the strip the send channel is local");
+
+    {
+        /* A canvas too short for chrome drops the strip before the log. */
+        struct platrevamp_rect s = { 0, 0, 64, 64 };
+
+        view_ui_chat_place(&s, &L);
+        CHECK(L.tabs == 0, "a tiny canvas has no strip");
+        CHECK(view_ui_chat_tab_hit(&L, 10, 10) == -1,
+              "no strip, no tab hit");
+    }
+}
+
 /* Six pixels a character: a fake face the wrap can be held against. */
 static int measure6(void *ctx, const char *s, int len)
 {
@@ -167,18 +250,29 @@ static void test_input_line(void)
 {
     char line[160];
 
-    CHECK(view_ui_chat_input_line(1, "hello", "", line, sizeof line) == 1 &&
+    CHECK(view_ui_chat_input_line(1, "hello", "", NULL, line,
+                                  sizeof line) == 1 &&
               strcmp(line, "hello_") == 0,
           "the compose line echoes the typed text with a caret");
-    CHECK(view_ui_chat_input_line(1, "", NULL, line, sizeof line) == 1 &&
+    CHECK(view_ui_chat_input_line(1, "", NULL, NULL, line, sizeof line) == 1 &&
               strcmp(line, "_") == 0,
           "an empty compose is the caret alone");
-    CHECK(view_ui_chat_input_line(0, "stale", "x", line, sizeof line) == 0 &&
+    CHECK(view_ui_chat_input_line(0, "stale", "x", "Trade", line,
+                                  sizeof line) == 0 &&
               strcmp(line, "Enter to chat") == 0,
           "not composing is the standing hint, whatever the buffer holds");
-    CHECK(view_ui_chat_input_line(1, "hi", "Dawn", line, sizeof line) == 1 &&
+    CHECK(view_ui_chat_input_line(1, "hi", "Dawn", NULL, line,
+                                  sizeof line) == 1 &&
               strcmp(line, "To Dawn: hi_") == 0,
           "a whisper compose says who it is going to");
+    CHECK(view_ui_chat_input_line(1, "wts", "", "Trade", line,
+                                  sizeof line) == 1 &&
+              strcmp(line, "[Trade] wts_") == 0,
+          "a non-default tab names the channel the line goes out on");
+    CHECK(view_ui_chat_input_line(1, "hi", "Dawn", "Whispers", line,
+                                  sizeof line) == 1 &&
+              strcmp(line, "To Dawn: hi_") == 0,
+          "a whisper target outranks the channel label");
 }
 
 static void test_fade(void)
@@ -877,6 +971,7 @@ int view_ui_tests_run(void)
     test_place();
     test_chat_place();
     test_chat_hit();
+    test_chat_tabs();
     test_wrap();
     test_input_line();
     test_fade();

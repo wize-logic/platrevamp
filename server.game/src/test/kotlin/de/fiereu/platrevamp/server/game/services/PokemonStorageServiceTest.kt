@@ -13,6 +13,7 @@ import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.PC_STORAGE_SIZE
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import io.kotest.core.spec.style.FunSpec
@@ -142,7 +143,10 @@ class PokemonStorageServiceTest :
         runTest {
           val fx = StorageFixture(this)
           val (session, id) = fx.trainer(party = 2, pc = emptyList())
-          fx.move(session, PokemonMove(PokemonContainer.PARTY, 0, PokemonContainer.PC, 660))
+          fx.move(
+              session,
+              PokemonMove(
+                  PokemonContainer.PARTY, 0, PokemonContainer.PC, PC_STORAGE_SIZE.toShort()))
           fx.party(id).map { it.id } shouldBe listOf(1L, 2L)
         }
       }

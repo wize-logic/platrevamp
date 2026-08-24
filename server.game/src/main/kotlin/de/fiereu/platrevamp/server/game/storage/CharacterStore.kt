@@ -41,12 +41,18 @@ private val FLUSH_DEBOUNCE = 10.seconds
 const val MONEY_MAX = 999_999
 
 /**
- * How many monsters the PC holds. That is the size the game client gives container 0, and the boxes
- * it draws are a view over one flat list rather than containers of their own. It lives here because
- * the seat that hands out a slot and the box screen that refuses one out of range have to agree:
- * two copies of this number are a monster seated where nothing can reach it.
+ * How many monsters the PC holds: the engine's eighteen boxes of thirty, which is what our client
+ * can actually draw and address. The boxes are a view over one flat list here rather than
+ * containers of their own, so a slot is `box * 30 + position`.
+ *
+ * It lives here because the seat that hands out a slot and the box screen that refuses one out of
+ * range have to agree: two copies of this number are a monster seated where nothing can reach it.
+ * It used to be 660 — the size retail's own client gives container 0 — and the 120 slots past the
+ * engine's boxes were exactly that, seatable by the server and invisible to the player. Growing the
+ * engine's boxes instead would change the save block and needs box names the message bank does not
+ * have; see `mmo/DIVERGENCE.md`.
  */
-const val PC_STORAGE_SIZE = 660
+const val PC_STORAGE_SIZE = 18 * 30
 
 data class StoredCharacter(
     val info: CharacterInfo,
@@ -556,7 +562,13 @@ constructor(
   fun unloadCharacterAsync(characterId: Long, unfinishedScript: StoredCharacter? = null) {
     pendingUnload.add(characterId)
     flushScope.launch {
-      if (unfinishedScript != null) rollBackTo(characterId, unfinishedScript)
+      if (unfinishedScript != null) {
+        // Said out loud because this undoes party, box, bag, cash and story state at once: a
+        // session that ends mid-script and loses a gesture to this rollback otherwise looks
+        // exactly like a packet that never arrived.
+        log.info { "Character $characterId disconnected mid-script; rolling back to its snapshot" }
+        rollBackTo(characterId, unfinishedScript)
+      }
       flush(characterId)
     }
   }

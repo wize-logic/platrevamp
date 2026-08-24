@@ -18,11 +18,15 @@
  * undo each other. The server answers with both containers, the mirrors
  * refresh, and the next seat rebuilds this table.
  *
- * What the box screen can do that this cannot say: RELEASE. A monster the
- * scan cannot see is never reported as one — the first acting version guessed
- * that and let go of a Shinx its player still had. A pass that loses anyone
- * says so, sends nothing, and puts the server's own layout back on screen, so
- * the worst a wrong belief costs is a rearrangement that snaps back.
+ * A RELEASE is never guessed from a disappearance — the first acting version
+ * did that and let go of a Shinx its player still had. It is reported only on
+ * the box screen's own word: the engine's release action ledgers the PID it
+ * removes (platrevamp_pc_note_release, called from the box_app_manager patch),
+ * and a lost monster whose PID is in that ledger is sent as a
+ * PokemonReleasePacket. A monster lost with no entry there is still a belief
+ * with nothing behind it: the pass says so, sends nothing, and puts the
+ * server's own layout back on screen, so the worst a wrong belief costs is a
+ * rearrangement that snaps back.
  */
 
 #include <stdio.h>
@@ -79,10 +83,83 @@ static struct {
 static int s_last_valid;
 
 /* Grants sent whose answering containers have not landed: their PIDs, so the
- * next reconcile does not grant the same capture twice. Cleared by the seats
- * that rebuild the table. */
+ * next reconcile does not grant the same capture twice, each tagged with the
+ * container the grant named. Only the seat of THAT container retires an
+ * entry, because only that seat is the grant's answer. The ledger used to be
+ * cleared by every seat, and the party seat at the start of the NEXT wild
+ * fight (platrevamp_encounter_start) is a seat too: a box catch fought past
+ * before its PC container landed was re-granted at every following battle's
+ * end, one extra copy per fight. */
 static u32 s_granted_pid[PLATREVAMP_PARTY_MAX + 8];
+static u8 s_granted_cont[PLATREVAMP_PARTY_MAX + 8];
 static int s_granted_n;
+
+/* Releases the box screen itself performed, by PID: the positive signal that
+ * a disappearance was chosen. Filled from the engine's release action (the
+ * box_app_manager patch) the moment the removal happens, consulted when the
+ * reconcile finds a tracked monster gone, and cleared with the grants by the
+ * seats that rebuild the table. */
+static u32 s_released_pid[PLATREVAMP_PARTY_MAX + 8];
+static int s_released_n;
+
+static int take_released(u32 pid)
+{
+    int i;
+
+    for (i = 0; i < s_released_n; i++) {
+        if (s_released_pid[i] == pid) {
+            s_released_pid[i] = s_released_pid[--s_released_n];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Called from the engine's box screen, with the BoxPokemon it is about to
+ * remove. A monster released before its answering containers ever landed has
+ * no id here yet; the ledger still takes its PID so the reconcile can at
+ * least say the loss was chosen rather than stand the whole pass down. */
+void platrevamp_pc_note_release(void *boxMon)
+{
+    u32 pid;
+
+    if (boxMon == NULL)
+        return;
+    pid = BoxPokemon_GetValue((BoxPokemon *)boxMon, MON_DATA_PERSONALITY,
+                              NULL);
+    if (s_released_n < (int)(sizeof s_released_pid / sizeof s_released_pid[0]))
+        s_released_pid[s_released_n++] = pid;
+    printf("platrevamp: box screen released pid %08x\n", (unsigned)pid);
+}
+
+/* The individual the engine rolled for one monster, as the wire carries it:
+ * the personality (the server reads a nature out of it, `personality % 25`),
+ * the six IVs packed five bits each in stat order, and the shiny bit -- gen 4
+ * derives that from the personality and the OT id rather than storing it, so
+ * it cannot survive the trip as anything but a flag. Read from a BoxPokemon
+ * so the party and the boxes answer the same way. */
+void platrevamp_pc_individual(void *boxMon, u32 *seed, u32 *iv_bits, int *shiny)
+{
+    BoxPokemon *bm = (BoxPokemon *)boxMon;
+    u32 pid, otid, bits = 0;
+    int s;
+
+    *seed = 0;
+    *iv_bits = 0;
+    *shiny = 0;
+    if (bm == NULL)
+        return;
+    pid = BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY, NULL);
+    otid = BoxPokemon_GetValue(bm, MON_DATA_OT_ID, NULL);
+    for (s = 0; s < 6; s++) {
+        u32 iv = BoxPokemon_GetValue(bm, MON_DATA_HP_IV + s, NULL);
+
+        bits |= (iv & 31) << (5 * s);
+    }
+    *seed = pid;
+    *iv_bits = bits;
+    *shiny = Pokemon_IsPersonalityShiny(otid, pid) ? 1 : 0;
+}
 
 static int already_granted(u32 pid)
 {
@@ -94,12 +171,15 @@ static int already_granted(u32 pid)
     return 0;
 }
 
-static void note_granted(u32 pid)
+static void note_granted(u32 pid, int cont)
 {
     if (already_granted(pid))
         return;
-    if (s_granted_n < (int)(sizeof s_granted_pid / sizeof s_granted_pid[0]))
-        s_granted_pid[s_granted_n++] = pid;
+    if (s_granted_n < (int)(sizeof s_granted_pid / sizeof s_granted_pid[0])) {
+        s_granted_pid[s_granted_n] = pid;
+        s_granted_cont[s_granted_n] = (u8)cont;
+        s_granted_n++;
+    }
 }
 
 /*
@@ -120,12 +200,16 @@ static void note_granted(u32 pid)
  * Party_AddPokemon, which appends, and it is only called here after that
  * returned success.
  */
-void platrevamp_pc_note_script_grant(FieldSystem *fs)
+void platrevamp_pc_note_script_grant(FieldSystem *fs, u32 *seed, u32 *iv_bits,
+                                  int *shiny)
 {
     Party *party;
     Pokemon *mon;
     int n;
 
+    *seed = 0;
+    *iv_bits = 0;
+    *shiny = 0;
     if (fs == NULL || fs->saveData == NULL)
         return;
     party = SaveData_GetParty(fs->saveData);
@@ -135,7 +219,11 @@ void platrevamp_pc_note_script_grant(FieldSystem *fs)
     mon = Party_GetPokemonBySlotIndex(party, n - 1);
     if (mon == NULL)
         return;
-    note_granted(Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL));
+    note_granted(Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL),
+                 PLATREVAMP_CONTAINER_PARTY);
+    /* The report that follows carries the monster the engine built, the same
+     * as a capture does: one grant path, one individual. */
+    platrevamp_pc_individual(Pokemon_GetBoxPokemon(mon), seed, iv_bits, shiny);
 }
 
 void platrevamp_pc_request_reconcile(void)
@@ -151,7 +239,19 @@ void platrevamp_pc_track_reset_container(int cont)
         if (s_track[i].cont != (u8)cont)
             s_track[n++] = s_track[i];
     s_track_n = n;
-    s_granted_n = 0; /* the answering containers have rebuilt this side */
+    /* Only this container's grants are answered by this seat. A grant aimed
+     * at the other container is still in flight — the party seat that opens
+     * every wild fight must not forget a box catch whose PC push has not
+     * landed, or the next battle's end grants the same capture again. */
+    for (i = 0, n = 0; i < s_granted_n; i++) {
+        if (s_granted_cont[i] != (u8)cont) {
+            s_granted_pid[n] = s_granted_pid[i];
+            s_granted_cont[n] = s_granted_cont[i];
+            n++;
+        }
+    }
+    s_granted_n = n;
+    s_released_n = 0;
 }
 
 void platrevamp_pc_track(u32 pid, s64 id, int cont, int slot)
@@ -183,44 +283,14 @@ int platrevamp_pc_id_for_pid(u32 pid, s64 *out)
     return 0;
 }
 
-/* Build one engine Pokemon from a mirror record. The same fidelity the party
- * seat has: exp, moveset, PP, HP, nickname. */
-static void build_mon(Pokemon *mon, const platrevamp_party_mon *m)
-{
-    int s;
-    int level = m->level < 1 ? 1 : m->level > 100 ? 100 : m->level;
-
-    Pokemon_Init(mon);
-    Pokemon_InitWith(mon, m->species, level, 32, FALSE, 0, 0, 0);
-    if (m->xp > 0) {
-        u32 exp = (u32)m->xp;
-        Pokemon_SetValue(mon, MON_DATA_EXPERIENCE, &exp);
-        Pokemon_CalcLevelAndStats(mon);
-    }
-    for (s = 0; s < 4; s++) {
-        if (m->move[s] != 0) {
-            Pokemon_ResetMoveSlot(mon, m->move[s], (u8)s);
-            if (m->move_pp[s] != 0) {
-                u8 pp = m->move_pp[s];
-                Pokemon_SetValue(mon, MON_DATA_MOVE1_PP + s, &pp);
-            }
-        }
-    }
-    if (m->hp >= 0) {
-        u32 maxhp = Pokemon_GetValue(mon, MON_DATA_MAX_HP, NULL);
-        u16 hp = (u16)(m->hp > (int)maxhp ? (int)maxhp : m->hp);
-        Pokemon_SetValue(mon, MON_DATA_HP, &hp);
-    }
-    if (m->nickname[0] != '\0') {
-        mmo_charcode nick[MON_NAME_LEN + 4];
-        size_t k;
-
-        for (k = 0; k < (size_t)(MON_NAME_LEN + 4); k++)
-            nick[k] = MMO_CHAR_EOS;
-        mmo_utf8_to_charcode(m->nickname, nick, MON_NAME_LEN + 1);
-        Pokemon_SetValue(mon, MON_DATA_NICKNAME_AND_FLAG, nick);
-    }
-}
+/* Build one engine Pokemon from a mirror record: the party seat's own
+ * builder (platrevamp_encounter.c), because a boxed monster is the same monster.
+ * The copy that used to live here rolled a fresh personality and fresh IVs,
+ * so a monster deposited in the morning came back out of the box with another
+ * nature and another set of IVs than the record it was built from -- and than
+ * the party seat gave the same record. */
+extern int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
+                                  const platrevamp_party_mon *m);
 
 /* Seat the engine PC from the storage mirror. Absolute, like every seat. */
 static void seat_pc(FieldSystem *fs, const platrevamp_storage *st)
@@ -241,15 +311,18 @@ static void seat_pc(FieldSystem *fs, const platrevamp_storage *st)
 
         if (m->species == 0)
             continue;
-        /* The server's PC is 660 slots and the engine's eighteen boxes are
-         * 540. A record past the end is simply not drawable — and it is not
+        /* The server's PC and the engine's eighteen boxes are both 540 slots
+         * now (PC_STORAGE_SIZE), so nothing should land here. A record past
+         * the end is left standing rather than dropped on the floor: one
+         * written before the two agreed is simply not drawable — and not
          * addressable either, so no pair this file emits can reach it and the
          * layout it can reason about is still whole. */
         if (m->slot < 0 || m->slot >= PC_ENGINE_SLOTS) {
             beyond++;
             continue;
         }
-        build_mon(mon, m);
+        if (!platrevamp_seat_build_mon(mon, fs->saveData, m))
+            continue;
         if (!PCBoxes_TryStoreBoxMonAt(pc, (u32)(m->slot / MAX_MONS_PER_BOX),
                                       (u32)(m->slot % MAX_MONS_PER_BOX),
                                       Pokemon_GetBoxPokemon(mon))) {
@@ -381,7 +454,7 @@ extern void platrevamp_party_rebind(FieldSystem *fs); /* platrevamp_encounter.c 
 /* After any menu closes, re-derive the layout and report what moved. */
 void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
 {
-    int i, j, sent = 0, lost = 0, over = 0;
+    int i, j, sent = 0, lost = 0, over = 0, released = 0;
     int cont, slot;
 
     if (fs == NULL || fs->saveData == NULL || c == NULL)
@@ -415,13 +488,36 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
         lost++;
     }
 
+    /* A loss the box screen owns up to is a release: said on the wire, then
+     * dropped from the table so the rest of the pass reasons over who is
+     * left. A send that fails leaves the entry lost, and the stand-down
+     * below puts the server's copy back on screen. */
+    for (i = 0; i < s_track_n;) {
+        if (s_now_cont[i] == CONT_LOST && take_released(s_track[i].pid)) {
+            if (platrevamp_client_send_pokemon_release(c, s_track[i].id) == 0) {
+                printf("platrevamp: released monster id %lld\n",
+                       (long long)s_track[i].id);
+                released++;
+                lost--;
+                s_track_n--;
+                s_track[i] = s_track[s_track_n];
+                s_now_cont[i] = s_now_cont[s_track_n];
+                s_now_slot[i] = s_now_slot[s_track_n];
+                continue;
+            }
+            printf("platrevamp: could not send release of monster id %lld\n",
+                   (long long)s_track[i].id);
+        }
+        i++;
+    }
+
     if (lost || s_layout_partial) {
-        /* NOT a release. A monster this scan cannot see is a belief with
-         * nothing behind it, and acting on that guess is what let go of a
-         * Shinx its player still had. Say which one and what the engine is
-         * really holding, send nothing, and ask for a reseat: the server's
-         * layout goes back on screen and a rearrangement snapping back is the
-         * whole cost of being wrong. */
+        /* NOT a release: the screen never owned up to this one. A monster
+         * the scan cannot see is a belief with nothing behind it, and acting
+         * on that guess is what let go of a Shinx its player still had. Say
+         * which one and what the engine is really holding, send nothing, and
+         * ask for a reseat: the server's layout goes back on screen and a
+         * rearrangement snapping back is the whole cost of being wrong. */
         for (i = 0; i < s_track_n; i++)
             if (s_now_cont[i] == CONT_LOST)
                 printf("platrevamp: box sync lost monster id %lld, last seen at"
@@ -518,6 +614,8 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
     {
         extern void platrevamp_script_grant_report(int species, int level, int hp,
                                                 int container, int slot,
+                                                u32 seed, u32 iv_bits,
+                                                int shiny,
                                                 const void *nick_charcodes);
         Party *party = SaveData_GetParty(fs->saveData);
         PCBoxes *pc = SaveData_GetPCBoxes(fs->saveData);
@@ -528,7 +626,8 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
             int in_party = i < n;
             int slot_now = in_party ? i : i - n;
             charcode_t nick[MON_NAME_LEN + 4];
-            u32 pid, species, level, hp;
+            u32 pid, species, level, hp, seed, iv_bits;
+            int shiny;
             s64 dummy;
             BoxPokemon *bm;
             Pokemon *pmon = NULL;
@@ -553,12 +652,17 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
             level = BoxPokemon_GetLevel(bm);
             hp = pmon != NULL ? Pokemon_GetValue(pmon, MON_DATA_HP, NULL) : 0;
             BoxPokemon_GetValue(bm, MON_DATA_NICKNAME, nick);
+            /* The monster the ball caught, not a species and a level for the
+             * server to roll a second one from: its nature, its IVs and its
+             * shiny bit travel with the report. */
+            platrevamp_pc_individual(bm, &seed, &iv_bits, &shiny);
             platrevamp_script_grant_report((int)species, (int)level,
                                         pmon != NULL ? (int)hp : -1,
                                         in_party ? PLATREVAMP_CONTAINER_PARTY
                                                  : PLATREVAMP_CONTAINER_PC,
-                                        slot_now, nick);
-            note_granted(pid);
+                                        slot_now, seed, iv_bits, shiny, nick);
+            note_granted(pid, in_party ? PLATREVAMP_CONTAINER_PARTY
+                                       : PLATREVAMP_CONTAINER_PC);
             granted++;
         }
         if (granted)
@@ -567,8 +671,8 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
 
     /* Only a send earns the hold: a pass that stood down wants the reseat it
      * just asked for to happen on the next tick, not three seconds later. */
-    if (sent)
+    if (sent || released)
         s_hold = 180; /* let the answering containers land before any reseat */
-    if (sent || lost || over)
+    if (sent || released || lost || over)
         platrevamp_party_rebind(fs);
 }

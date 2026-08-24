@@ -19,12 +19,11 @@
  * unverified document never reaches the parser, so a malformed-XML bug is not
  * reachable by an attacker who can only serve bytes.
  *
- * What this file does NOT do is fetch. There is no TLS in this build and an
- * unauthenticated fetch that then writes over the game's own binaries is worse
- * than no fetch at all, so the download half stays out until it can be done
- * honestly; see mmo/FEED.md. What is here is the half that decides: verify,
- * parse, compare against the install, and refuse to start a game the feed does
- * not vouch for, saying which file and why.
+ * What this file does NOT do is fetch. That is fetch.c and update.c, which
+ * stage every download and prove it against what this file verified before
+ * anything is installed; see mmo/FEED.md. What is here is the half that
+ * decides: verify, parse, compare against the install, and refuse to start a
+ * game the feed does not vouch for, saying which file and why.
  *
  * origin: retail | mmo_feed_file — the feed's own attribute set and the four
  * document names, which are the retail updater's

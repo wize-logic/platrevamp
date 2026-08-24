@@ -126,4 +126,10 @@ const char *mmo_creator_hint(const mmo_creator *c);
 int mmo_creator_visible_count(const mmo_creator *c);
 int mmo_creator_get_row(const mmo_creator *c, int vis, mmo_creator_row *out);
 
+/* The whole step, not the visible window: every row of the current step,
+ * addressed absolutely. A scrolling list widget owns its own window and
+ * wants the full list; the visible pair above stays for the suite. */
+int mmo_creator_row_count(const mmo_creator *c);
+int mmo_creator_row_at(const mmo_creator *c, int idx, mmo_creator_row *out);
+
 #endif /* PLATREVAMP_CREATOR_H */

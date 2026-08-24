@@ -3818,6 +3818,86 @@ static int cmd_gift(int argc, char **argv)
     return drive_gift(&cfg);
 }
 
+/* Join, send one chat line as given, print what comes back for a moment,
+ * leave. The line is how every dev command travels, so this is the generic
+ * driver the fixed verbs (gift, move, ...) each hard-code one use of. */
+static int drive_say(const platrevamp_config *cfg, const char *line)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int said_at = -1;
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                printf("saying: %s\n", line);
+                if (platrevamp_client_send_chat(c, line) != 0) {
+                    fprintf(stderr, "error: could not send the line\n");
+                    goto done;
+                }
+                said_at = f;
+                rc = 0;
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        /* a beat after the send, so the reply lines land in the output */
+        if (said_at >= 0 && f - said_at > 1500)
+            goto done;
+        usleep(2000);
+    }
+    fprintf(stderr, "error: never reached the world before the frame budget "
+                    "ran out\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_say(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    const char *line = NULL;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    /* The line is the first argument, before any --flag: a scan for "any
+     * non-dash word" reads a flag's own value as the line to say. */
+    if (argc > 0 && argv[0][0] != '-') {
+        line = argv[0];
+        argc--;
+        argv++;
+    }
+    parse_opts(argc, argv, &cfg);
+    if (line == NULL) {
+        fprintf(stderr, "usage: say \"<chat line>\" [--user U --pass P --character C]\n");
+        return 2;
+    }
+    return drive_say(&cfg, line);
+}
+
 /* Join as a developer and ask the server for a scripted facing. */
 static int drive_move(const platrevamp_config *cfg)
 {
@@ -6152,6 +6232,8 @@ int main(int argc, char **argv)
         return cmd_link(argc - 2, argv + 2);
     if (strcmp(argv[1], "gift") == 0)
         return cmd_gift(argc - 2, argv + 2);
+    if (strcmp(argv[1], "say") == 0)
+        return cmd_say(argc - 2, argv + 2);
     if (strcmp(argv[1], "use") == 0)
         return cmd_use(argc - 2, argv + 2);
     if (strcmp(argv[1], "storage") == 0)

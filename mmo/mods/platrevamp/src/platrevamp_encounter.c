@@ -14,14 +14,18 @@
 
 #include "constants/battle.h"
 #include "constants/heap.h"
+#include "constants/items.h"
 #include "encounter.h"
 #include "field/field_system.h"
 #include "field_battle_data_transfer.h"
 #include "field_system.h"
+#include "heap.h"
 #include "overlay006/wild_encounters.h"
 #include "party.h"
 #include "pokemon.h"
+#include "save_player.h"
 #include "savedata.h"
+#include "trainer_info.h"
 #include "unk_02054884.h"
 
 #include "../../../include/charcode.h"
@@ -30,6 +34,7 @@
 
 extern void platrevamp_script_gave_pokemon_named(int species, int level, int hp,
                                               const void *nick_charcodes); /* platrevamp_boot.c */
+extern u32 platrevamp_mon_personality(s64 id, int nature); /* platrevamp_link.c */
 
 /* Set when the engine consumed an item (platrevamp_bag.c) — the party may have
  * been healed by it; cleared by whichever report next carries the party. */
@@ -55,16 +60,125 @@ static int s_saw_child;
 static s64 s_slot_id[PLATREVAMP_PARTY_MAX];
 static int s_slots;
 
+/* The mirror the seated party was built from, and whether there has been a
+ * seat at all. The pair answers which half holds the newer party: while these
+ * match the mirror as it now stands, nothing has arrived from the server that
+ * the engine has not been given, so the ENGINE is the live copy -- a fight's
+ * damage, a potion, a level-up are all in it and in nothing else. The moment
+ * the server sends a container these stop matching, and the mirror is the
+ * newer half until the next settled frame reseats. */
+static platrevamp_party s_seated_from;
+static int s_seated;
+
 int platrevamp_encounter_scene_up(void)
 {
     return s_scene;
+}
+
+/* Build one seated party monster from one server record.
+ *
+ * WHY NOT Pokemon_GiveMonFromScript, WHICH THIS USED TO CALL. That door is a
+ * script's "here, have a Bidoof": it rolls a personality and rolls IVs
+ * (Pokemon_InitWith with INIT_IVS_RANDOM), because a script has no monster in
+ * mind. We do -- the record on the wire carries the nature, all six IVs and
+ * all six EVs (game.c read_monster), and those three are the inputs the HP
+ * stat is computed from at BOTH ends: the server's StatCalculator and the
+ * engine's Pokemon_CalcLevelAndStats run the same arithmetic. Rolling them
+ * meant the engine's MAX_HP belonged to a different monster of the same
+ * species and level -- so the party strip's "43 / 51" had a denominator
+ * nobody owned, the seat clamped the record's HP down to that wrong maximum,
+ * and the outcome report wrote the clamped value back to the server. A
+ * monster at full health lost HP every time the party was reseated.
+ *
+ * Everything else stays what GiveMonFromScript did: the same catch data off
+ * the player's own TrainerInfo (which is what keeps a seated monster the
+ * player's own and so obedient), the same Poke Ball, the same met terrain.
+ * Its SaveData_UpdateCatchRecords is deliberately not repeated -- a reseat is
+ * not a catch, and counting one on every server push was never right.
+ *
+ * The shiny bit is the one field of the record still not expressed. Gen 4 has
+ * no shiny flag -- it is a function of the personality and the OT id -- and
+ * here the personality is spoken for by the nature and the OT id has to stay
+ * the player's. The link seat (platrevamp_link.c), whose monsters are nobody's,
+ * spends the OT id on it instead. */
+int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
+                           const platrevamp_party_mon *m)
+{
+    int level = m->level;
+    int s;
+
+    if (level < 1)
+        level = 1;
+    if (level > 100)
+        level = 100;
+
+    Pokemon_Init(mon);
+    Pokemon_InitWith(mon, m->species, level, INIT_IVS_RANDOM, TRUE,
+                     platrevamp_mon_personality(m->id, m->nature), OTID_NOT_SET,
+                     0);
+    Pokemon_SetCatchData(mon, SaveData_GetTrainerInfo(save), ITEM_POKE_BALL, 0,
+                         TERRAIN_MAX, HEAP_ID_FIELD2);
+
+    /* The record's own progress, not a fresh roll: the fight this party is
+     * being built for adds experience ON TOP of what the server holds, and a
+     * mon rebuilt at the bottom of its level forgot every fight before this
+     * one. Same for the moveset a level-up chose and the HP the last fight
+     * left. */
+    if (m->xp > 0) {
+        u32 exp = (u32)m->xp;
+        Pokemon_SetValue(mon, MON_DATA_EXPERIENCE, &exp);
+    }
+    for (s = 0; s < 6; s++) {
+        u32 iv = m->iv[s] > 31 ? 31 : m->iv[s];
+        u32 ev = m->ev[s];
+
+        Pokemon_SetValue(mon, MON_DATA_HP_IV + s, &iv);
+        Pokemon_SetValue(mon, MON_DATA_HP_EV + s, &ev);
+    }
+    for (s = 0; s < 4; s++) {
+        if (m->move[s] != 0) {
+            Pokemon_ResetMoveSlot(mon, m->move[s], (u8)s);
+            if (m->move_pp[s] != 0) {
+                u8 pp = m->move_pp[s];
+                Pokemon_SetValue(mon, MON_DATA_MOVE1_PP + s, &pp);
+            }
+        }
+    }
+    /* The name its trainer typed. The record carried it all along (the
+     * database showed DEDE); this seat just never wrote it, so every screen
+     * fell back to the species name. AND_FLAG also sets hasNickname by
+     * comparing against the species name, which is what the summary screen
+     * shows the name from. */
+    if (m->nickname[0] != '\0') {
+        mmo_charcode nick[MON_NAME_LEN + 4];
+        size_t k;
+
+        for (k = 0; k < (size_t)(MON_NAME_LEN + 4); k++)
+            nick[k] = MMO_CHAR_EOS;
+        mmo_utf8_to_charcode(m->nickname, nick, MON_NAME_LEN + 1);
+        Pokemon_SetValue(mon, MON_DATA_NICKNAME_AND_FLAG, nick);
+    }
+
+    /* Last, over the experience and the IVs and EVs above, because every one
+     * of them moves a stat. Then the HP: the stat calculation writes a full
+     * bar, and the record's own current HP is what the overworld starts from.
+     * The clamp is a floor under a record the server and the engine somehow
+     * disagree about, not the everyday path -- with the record's own IVs and
+     * EVs seated above, the two maximums are the same number. */
+    Pokemon_CalcLevelAndStats(mon);
+    if (m->hp >= 0) {
+        u32 maxhp = Pokemon_GetValue(mon, MON_DATA_MAX_HP, NULL);
+        u16 hp = (u16)(m->hp > (int)maxhp ? (int)maxhp : m->hp);
+        Pokemon_SetValue(mon, MON_DATA_HP, &hp);
+    }
+    return 1;
 }
 
 static int seat_engine_party(SaveData *save, const platrevamp_party *p)
 {
     Party *party;
     Pokemon *mon;
-    int i, s, n;
+    int i, n;
 
     if (save == NULL || p == NULL || !p->valid)
         return 0;
@@ -74,65 +188,22 @@ static int seat_engine_party(SaveData *save, const platrevamp_party *p)
     }
     party = SaveData_GetParty(save);
     Party_Init(party);
+    mon = Pokemon_New(HEAP_ID_FIELD2);
+    if (mon == NULL)
+        return 0;
     n = 0;
     for (i = 0; i < p->count; i++) {
         const platrevamp_party_mon *m = &p->mon[i];
-        u16 species = m->species;
-        int level = m->level;
 
-        if (species == 0 || m->egg)
+        if (m->species == 0 || m->egg)
             continue;
-        if (level < 1)
-            level = 1;
-        if (level > 100)
-            level = 100;
-        if (!Pokemon_GiveMonFromScript(HEAP_ID_FIELD2, save, species, (u8)level,
-                                       0, 0, TERRAIN_MAX))
+        if (!platrevamp_seat_build_mon(mon, save, m))
             continue;
-        mon = Party_GetPokemonBySlotIndex(party, n);
-        if (mon != NULL) {
-            /* The record's own progress, not a fresh roll: the fight this
-             * party is being built for adds experience ON TOP of what the
-             * server holds, and a mon rebuilt at the bottom of its level
-             * forgot every fight before this one. Same for the moveset a
-             * level-up chose and the HP the last fight left. */
-            if (m->xp > 0) {
-                u32 exp = (u32)m->xp;
-                Pokemon_SetValue(mon, MON_DATA_EXPERIENCE, &exp);
-                Pokemon_CalcLevelAndStats(mon);
-            }
-            for (s = 0; s < 4; s++) {
-                if (m->move[s] != 0) {
-                    Pokemon_ResetMoveSlot(mon, m->move[s], (u8)s);
-                    if (m->move_pp[s] != 0) {
-                        u8 pp = m->move_pp[s];
-                        Pokemon_SetValue(mon, MON_DATA_MOVE1_PP + s, &pp);
-                    }
-                }
-            }
-            if (m->hp >= 0) {
-                u32 maxhp = Pokemon_GetValue(mon, MON_DATA_MAX_HP, NULL);
-                u16 hp = (u16)(m->hp > (int)maxhp ? (int)maxhp : m->hp);
-                Pokemon_SetValue(mon, MON_DATA_HP, &hp);
-            }
-            /* The name its trainer typed. The record carried it all along
-             * (the database showed DEDE); this seat just never wrote it, so
-             * every screen fell back to the species name. AND_FLAG also sets
-             * hasNickname by comparing against the species name, which is
-             * what the summary screen shows the name from. */
-            if (m->nickname[0] != '\0') {
-                mmo_charcode nick[MON_NAME_LEN + 4];
-                size_t k;
-
-                for (k = 0; k < (size_t)(MON_NAME_LEN + 4); k++)
-                    nick[k] = MMO_CHAR_EOS;
-                mmo_utf8_to_charcode(m->nickname, nick, MON_NAME_LEN + 1);
-                Pokemon_SetValue(mon, MON_DATA_NICKNAME_AND_FLAG, nick);
-            }
-        }
+        if (!Party_AddPokemon(party, mon))
+            continue;
         if (n < PLATREVAMP_PARTY_MAX) {
             s_slot_id[n] = m->id;
-            if (mon != NULL) {
+            {
                 extern void platrevamp_pc_track(u32 pid, s64 id, int cont, int slot);
                 platrevamp_pc_track(Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL),
                                  m->id, PLATREVAMP_CONTAINER_PARTY, n);
@@ -140,8 +211,44 @@ static int seat_engine_party(SaveData *save, const platrevamp_party *p)
         }
         n++;
     }
+    Heap_Free(mon);
     s_slots = n > PLATREVAMP_PARTY_MAX ? PLATREVAMP_PARTY_MAX : n;
+    /* What this seat was built from, so the window can tell which half of the
+     * pair holds the newer party (platrevamp_party_seat_is_current). */
+    s_seated_from = *p;
+    s_seated = 1;
     return n;
+}
+
+/* Which engine party slot holds server monster `id`, or -1 for one the engine
+ * is not holding. The seat skips eggs and species this client cannot draw, so
+ * engine slot i is not server slot i (see s_slot_id above) and anything
+ * pairing the two by index reads a neighbour's numbers: one egg in the first
+ * slot shifted every card after it by one. */
+int platrevamp_party_engine_slot(s64 id)
+{
+    int i;
+
+    if (id == 0)
+        return -1;
+    for (i = 0; i < s_slots; i++)
+        if (s_slot_id[i] == id)
+            return i;
+    return -1;
+}
+
+/* Whether the seated party was built from the mirror as it now stands -- that
+ * is, whether the engine is the live copy of these monsters. See s_seated. */
+int platrevamp_party_seat_is_current(const platrevamp_client *c)
+{
+    const platrevamp_party *p;
+
+    if (!s_seated || c == NULL)
+        return 0;
+    p = platrevamp_client_party(c);
+    if (p == NULL || !p->valid)
+        return 0;
+    return memcmp(&s_seated_from, p, sizeof s_seated_from) == 0;
 }
 
 /* After the box screen shuffled the containers, re-derive which server
@@ -378,7 +485,6 @@ void platrevamp_party_report_if_touched(FieldSystem *fs, platrevamp_client *c)
 void platrevamp_party_field_sync(FieldSystem *fs, const platrevamp_client *c)
 {
     extern int platrevamp_pc_moves_in_flight(void);
-    static platrevamp_party last;
     const platrevamp_party *p;
 
     if (fs == NULL || fs->saveData == NULL || c == NULL || s_scene)
@@ -418,11 +524,13 @@ void platrevamp_party_field_sync(FieldSystem *fs, const platrevamp_client *c)
         for (i = 0; i < p->count; i++)
             if (p->mon[i].species != 0 && !p->mon[i].egg)
                 want++;
-        if (memcmp(&last, p, sizeof last) == 0
+        if (s_seated && memcmp(&s_seated_from, p, sizeof s_seated_from) == 0
             && Party_GetCurrentCount(SaveData_GetParty(fs->saveData)) == want)
             return;
     }
-    last = *p;
+    /* The seat records what it was built from, so there is nothing to note
+     * here: a seat that fails leaves the pair as it was and this asks again
+     * on the next settled frame. */
     printf("platrevamp: field party seated (%d mon(s))\n",
            seat_engine_party(fs->saveData, p));
 }

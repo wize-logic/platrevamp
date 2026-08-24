@@ -129,6 +129,13 @@ extern "C" {
  * destination swaps), and the party the server sends back is what the
  * strip then draws. */
 #define PLATREVAMP_HUD_CMD_PARTY_MOVE 8u
+/* The channel a composed line sends on, as a wire chat type
+ * (PLATREVAMP_HUD_CHAT_*): the window's active tab picks it, retail's own rule
+ * that the tab you are reading is the channel you are speaking on. The guest
+ * holds the last one it was told, NORMAL until told anything, and the window
+ * re-sends it ahead of every CMD_COMPOSE so a guest that restarted mid-session
+ * still agrees with the tab on screen. */
+#define PLATREVAMP_HUD_CMD_CHANNEL 9u
 
 #define PLATREVAMP_HUD_ACT_CHALLENGE 0
 #define PLATREVAMP_HUD_ACT_WHISPER   1

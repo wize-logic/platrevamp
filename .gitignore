@@ -61,3 +61,8 @@ docker-compose.override.yml
 # has decided they are ignorable.
 /mmo/mods/imports/narc/
 /mmo/mods/imports/port.log
+
+# The operator's feed signing key. It signs every update players fetch;
+# it never enters the repository (mmo/publish.sh, mmo/FEED.md).
+feed_private.pem
+*feed_private*.pem

@@ -32,8 +32,8 @@ static int chat_live(const struct view_ui_chat *c)
            c->hud->snap.chat_n > 0;
 }
 
-/* Every delivered line, wrapped to `width`. Statics, not 55KB of stack:
- * one element draws at a time. */
+/* Every delivered line the shown tab does not hide, wrapped to `width`.
+ * Statics, not 55KB of stack: one element draws at a time. */
 static int chat_rows(const struct view_ui_chat *c, struct view_ui_gpu *g,
                      int width, char rows[][VIEW_UI_ROW_LEN], uint32_t *tags)
 {
@@ -42,6 +42,8 @@ static int chat_rows(const struct view_ui_chat *c, struct view_ui_gpu *g,
     int i, m = 0;
 
     for (i = 0; i < (int)s->chat_n && i < (int)PLATREVAMP_HUD_CHAT_N; i++) {
+        if (!view_ui_chat_tab_shows(c->tab, s->chat[i].type))
+            continue;
         view_hud_format_chat(&s->chat[i], line, sizeof line);
         m = view_ui_wrap(view_ui_measure_gpu, g, width, s->chat[i].type,
                          line, rows, tags, m, CHAT_ROW_N);
@@ -97,6 +99,26 @@ static void chat_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
         view_ui_border(ren, L.box.x, L.box.y, L.box.w, L.box.h, 74, 85, 96);
     }
 
+    /* The channel tabs, retail's chatframe top row (ui-tab art). */
+    for (i = 0; i < L.tabs; i++) {
+        const char *tl = view_ui_chat_tab_label(i);
+        int active = i == c->tab;
+        int tw = view_ui_text_width(g, tl);
+        int tx = L.tab[i].x + (L.tab[i].w - tw) / 2;
+
+        if (!view_ui_th(ren, g,
+                        active ? VIEW_UI_TH_TAB_ACTIVE : VIEW_UI_TH_TAB,
+                        &L.tab[i]))
+            view_ui_panel(ren, &L.tab[i],
+                          active ? VIEW_UI_COL_LINE : VIEW_UI_COL_FIELD,
+                          VIEW_UI_COL_LINE);
+        if (tx < L.tab[i].x)
+            tx = L.tab[i].x;
+        view_ui_text(ren, g, tx, L.tab[i].y + (L.tab[i].h - g->px) / 2, tl,
+                     view_ui_col(active ? VIEW_UI_COL_TEXT
+                                        : VIEW_UI_COL_DIM));
+    }
+
     m = chat_rows(c, g, L.log.w, rows, tags);
     if (c->scroll > m - L.rows)
         c->scroll = m - L.rows;
@@ -113,6 +135,8 @@ static void chat_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
     }
 
     view_ui_chat_input_line((int)s->composing, s->compose, s->compose_to,
+                            c->tab != 0 ? view_ui_chat_tab_label(c->tab)
+                                        : NULL,
                             hint, sizeof hint);
     if (!view_ui_th(ren, g, VIEW_UI_TH_INPUT, &L.input)) {
         view_ui_fill(ren, L.input.x, L.input.y, L.input.w, L.input.h,
@@ -134,6 +158,16 @@ static void chat_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
     view_ui_alpha(255);
 }
 
+/* Open compose on the active tab's channel. The channel rides ahead of the
+ * compose so a guest that restarted mid-session (its channel back at the
+ * default) still sends where the tab on screen says. */
+static void view_ui_chat_open_compose(struct view_ui_chat *c)
+{
+    view_hud_push(c->hud, PLATREVAMP_HUD_CMD_CHANNEL,
+                  (int32_t)view_ui_chat_tab_send_type(c->tab));
+    view_hud_push(c->hud, PLATREVAMP_HUD_CMD_COMPOSE, 1);
+}
+
 static int chat_event(void *state, const SDL_Event *ev,
                       const struct view_ui_frame *f)
 {
@@ -152,7 +186,7 @@ static int chat_event(void *state, const SDL_Event *ev,
         (ev->key.keysym.mod & KMOD_ALT) == 0 &&
         !f->typing && !c->hud->snap.composing &&
         c->hud->snap.net.state == PLATREVAMP_ST_IN_GAME) {
-        view_hud_push(c->hud, PLATREVAMP_HUD_CMD_COMPOSE, 1);
+        view_ui_chat_open_compose(c);
         return 1;
     }
 
@@ -176,26 +210,47 @@ static int chat_event(void *state, const SDL_Event *ev,
 
     if (ev->type == SDL_MOUSEBUTTONDOWN &&
         ev->button.button == SDL_BUTTON_LEFT) {
-        int hit = view_ui_chat_hit(&L, ev->button.x, ev->button.y);
+        int hit;
+        int t = view_ui_chat_tab_hit(&L, ev->button.x, ev->button.y);
+
+        /* A new tab snaps back to the tail: the scroll was a place in the
+         * old tab's rows, not this one's. It is also the channel the next
+         * composed line goes out on, so the guest is told now — retail's
+         * rule that the tab you are reading is the one you speak on. */
+        if (t >= 0) {
+            if (t != c->tab) {
+                c->tab = t;
+                c->scroll = 0;
+                view_hud_push(c->hud, PLATREVAMP_HUD_CMD_CHANNEL,
+                              (int32_t)view_ui_chat_tab_send_type(t));
+            }
+            return 1;
+        }
+        hit = view_ui_chat_hit(&L, ev->button.x, ev->button.y);
 
         if (hit == VIEW_UI_CHAT_HIT_INPUT && !c->hud->snap.composing &&
             c->hud->snap.net.state == PLATREVAMP_ST_IN_GAME)
-            view_hud_push(c->hud, PLATREVAMP_HUD_CMD_COMPOSE, 1);
+            view_ui_chat_open_compose(c);
         return hit != VIEW_UI_CHAT_HIT_NONE;
     }
     return 0;
 }
 
-static int chat_owns_pointer(void *state, const struct view_ui_frame *f,
-                             int mx, int my)
+int view_ui_chat_pointer_on(struct view_ui_chat *c,
+                            const struct view_ui_frame *f, int mx, int my)
 {
-    struct view_ui_chat *c = state;
     struct view_ui_chat_layout L;
 
     if (!chat_live(c))
         return 0;
     view_ui_chat_place(&f->canvas, &L);
     return view_ui_hit(&L.box, mx, my);
+}
+
+static int chat_owns_pointer(void *state, const struct view_ui_frame *f,
+                             int mx, int my)
+{
+    return view_ui_chat_pointer_on(state, f, mx, my);
 }
 
 struct view_ui_element view_ui_chat_element(struct view_ui_chat *c)

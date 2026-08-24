@@ -40,9 +40,7 @@
 enum {
     ED_USER = 0,
     ED_PASS,
-    ED_CHARACTER,
     ED_ROM,
-    ED_BIND,
     ED_N
 };
 
@@ -50,6 +48,7 @@ enum {
     VIEW_LOGIN = 0,
     VIEW_SETTINGS,
     VIEW_GRAPHICS,
+    VIEW_CONTROLS,
     VIEW_BROWSE
 };
 
@@ -57,7 +56,6 @@ static const char *const layout_opts = "smart;stacked;wide;fill";
 static const char *const filter_opts = "nearest;linear;scale2x";
 static const char *const fit_opts    = "aspect;integer;stretch";
 static const char *const button_opts = "normal;start-is-x;l-is-a";
-static const char *const start_opts  = "the title screen;the world";
 static const char *const pace_opts   = "console rate (60 fps);unlimited";
 static const char *const scale_opts  = "auto;1x;2x;3x;4x;5x;6x;7x;8x";
 static const char *const viewport_names[] = {
@@ -385,8 +383,6 @@ static void browse_places(const mmo_launch_settings *s)
 {
     struct stat st;
     char buf[MMO_LAUNCH_PATH];
-    char manifest[MMO_LAUNCH_PATH];
-    char driver[MMO_LAUNCH_PATH];
     const char *eng = getenv("ENGINE_DIR");
     int n = 0;
 
@@ -405,8 +401,7 @@ static void browse_places(const mmo_launch_settings *s)
 
         if (mmo_plat_exe_path(exe, sizeof exe) != 0)
             snprintf(exe, sizeof exe, "platrevamp-launch");
-        mmo_launch_import_paths(exe, buf, sizeof buf, manifest, sizeof manifest,
-                                driver, sizeof driver);
+        mmo_launch_roms_dir(exe, buf, sizeof buf);
     }
     if (buf[0] != '\0' && stat(buf, &st) == 0 && S_ISDIR(st.st_mode)) {
         snprintf(br.places[n].label, sizeof br.places[n].label, "Roms folder");
@@ -857,30 +852,29 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     if (password_box(pass_b, s->pass, (int)sizeof s->pass, &edit[ED_PASS]))
         submitted = 1;
     GuiCheckBox(rem_b, "Remember Me", remember);
-    /* Nothing can start without a game to start, so the button says so
-     * rather than taking the press and failing a second later. */
-    if (!rom_ok)
-        GuiDisable();
-    if (GuiButton(login_b, rom_ok ? "LOGIN" : "NO ROM"))
+    /* Nothing can start without a game to start, so the press that would
+     * have failed opens the picker instead: LOGIN with no ROM chosen IS
+     * choosing a ROM, and Enter in the password field does the same. */
+    if (GuiButton(login_b, rom_ok ? "LOGIN" : "CHOOSE ROM..."))
         submitted = 1;
-    if (!rom_ok) {
-        GuiEnable();
-        submitted = 0;
-    }
+    if (submitted && !rom_ok)
+        return rom_browse(s, VIEW_LOGIN);
 
     /* Right rail: retail CP1 buttons are 200x26, stacked from the bottom. */
     {
         float bw = 200.0f, bh = 26.0f;
         float bx = (float)sw - bw - 8.0f;
-        float by = (float)sh - (bh * 3.0f + 16.0f);
+        float by = (float)sh - (bh * 4.0f + 20.0f);
 
-        DrawRectangleRounded((Rectangle){ bx - 6.0f, by - 6.0f, bw + 12.0f, bh * 3.0f + 20.0f },
+        DrawRectangleRounded((Rectangle){ bx - 6.0f, by - 6.0f, bw + 12.0f, bh * 4.0f + 24.0f },
                              0.12f, 4, (Color){ 20, 24, 28, 200 });
         if (GuiButton((Rectangle){ bx, by, bw, bh }, "Settings"))
             return VIEW_SETTINGS;
         if (GuiButton((Rectangle){ bx, by + bh + 4.0f, bw, bh }, "Graphics"))
             return VIEW_GRAPHICS;
-        if (GuiButton((Rectangle){ bx, by + (bh + 4.0f) * 2.0f, bw, bh }, "Exit"))
+        if (GuiButton((Rectangle){ bx, by + (bh + 4.0f) * 2.0f, bw, bh }, "Controls"))
+            return VIEW_CONTROLS;
+        if (GuiButton((Rectangle){ bx, by + (bh + 4.0f) * 3.0f, bw, bh }, "Exit"))
             return -1;
     }
 
@@ -946,7 +940,7 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = 640.0f, wh = 400.0f;
+    float ww = 640.0f, wh = 208.0f;
     float wx, wy, y, lx, fx, fw;
     Rectangle panel;
 
@@ -967,12 +961,9 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     /* No address, no port and no on/off: which server this client belongs to is
      * compiled into it, and going there is what Play means. The row that used
      * to ask, and the save-file row that only meant anything with it answered
-     * "single player", are both gone. */
-    label_left((Rectangle){ lx, y, 120, 26 }, "Character");
-    hint_box((Rectangle){ fx, y, fw, 26 }, s->character,
-             (int)sizeof s->character, &edit[ED_CHARACTER],
-             "(ask at the character list)");
-    y += 32;
+     * "single player", are both gone. So is the row that named a character:
+     * the engine's own list is where one is chosen, made and deleted, and a
+     * name typed here was a second, staler answer to that question. */
     label_left((Rectangle){ lx, y, 120, 26 }, "ROM");
     hint_box((Rectangle){ fx, y, fw - 100, 26 }, s->rom, (int)sizeof s->rom,
              &edit[ED_ROM], "(a folder with " MMO_LAUNCH_ROM_NAME ")");
@@ -989,33 +980,6 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
                    : (Color){ 236, 170, 150, 255 });
     }
     y += 22;
-    /* A player's own second cartridge. The row says which one this install
-     * wants and whether it is here, and the button appears only when there is
-     * something to press -- a button that runs and reports nothing is what
-     * this replaces, which is a make line in a terminal. */
-    if (host->import_state != NULL) {
-        const char *v = host->import_value != NULL ? host->import_value : "";
-        int st = *host->import_state;
-
-        label_left((Rectangle){ lx, y, 120, 26 }, "Cartridge art");
-        if (st == MMO_LAUNCH_IMPORT_READY) {
-            GuiLabel((Rectangle){ fx, y + 2, fw - 92, 22 }, v);
-            if (GuiButton((Rectangle){ fx + fw - 88, y, 88, 26 }, "Import")) {
-                if (host->import != NULL)
-                    host->import(host->ctx);
-            }
-        } else {
-            GuiLabel((Rectangle){ fx, y + 2, fw, 22 }, v);
-        }
-        y += 32;
-    }
-    label_left((Rectangle){ lx, y, 120, 26 }, "Key map");
-    hint_box((Rectangle){ fx, y, fw, 26 }, s->bind, (int)sizeof s->bind,
-             &edit[ED_BIND], "(the default keys)");
-    y += 36;
-    label_left((Rectangle){ lx, y, 120, 26 }, "Start in");
-    GuiComboBox((Rectangle){ fx, y, fw, 26 }, start_opts, &s->world);
-    y += 32;
     {
         float half = (fw - 12.0f) * 0.5f;
         bool au = s->audio != 0;
@@ -1033,6 +997,8 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
 
     if (GuiButton((Rectangle){ wx + 24.0f, wy + wh - 44.0f, 120, 28 }, "Graphics"))
         return VIEW_GRAPHICS;
+    if (GuiButton((Rectangle){ wx + 152.0f, wy + wh - 44.0f, 120, 28 }, "Controls"))
+        return VIEW_CONTROLS;
     if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back"))
         return VIEW_LOGIN;
     return VIEW_SETTINGS;
@@ -1143,6 +1109,178 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back"))
         return from_settings ? VIEW_SETTINGS : VIEW_LOGIN;
     return VIEW_GRAPHICS;
+}
+
+/* ------------------------------------------------------------------ */
+/* Controls: the window's key map, rebound from the front door         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * raylib key -> the SDL scancode name the window's --bind resolves with
+ * SDL_GetScancodeFromName. The two libraries name the same physical keys, so
+ * this table is the bridge; a key outside it is refused with a line rather
+ * than bound to a name the window would then error the whole launch on.
+ */
+static const struct { int rl; const char *sdl; } RL_SDL[] = {
+    { KEY_SPACE, "Space" }, { KEY_ENTER, "Return" }, { KEY_TAB, "Tab" },
+    { KEY_BACKSPACE, "Backspace" },
+    { KEY_UP, "Up" }, { KEY_DOWN, "Down" },
+    { KEY_LEFT, "Left" }, { KEY_RIGHT, "Right" },
+    { KEY_INSERT, "Insert" }, { KEY_DELETE, "Delete" },
+    { KEY_HOME, "Home" }, { KEY_END, "End" },
+    { KEY_PAGE_UP, "PageUp" }, { KEY_PAGE_DOWN, "PageDown" },
+    { KEY_CAPS_LOCK, "CapsLock" },
+    { KEY_LEFT_SHIFT, "Left Shift" }, { KEY_RIGHT_SHIFT, "Right Shift" },
+    { KEY_LEFT_CONTROL, "Left Ctrl" }, { KEY_RIGHT_CONTROL, "Right Ctrl" },
+    { KEY_LEFT_ALT, "Left Alt" }, { KEY_RIGHT_ALT, "Right Alt" },
+    { KEY_APOSTROPHE, "'" }, { KEY_COMMA, "," }, { KEY_MINUS, "-" },
+    { KEY_PERIOD, "." }, { KEY_SLASH, "/" }, { KEY_SEMICOLON, ";" },
+    { KEY_EQUAL, "=" }, { KEY_LEFT_BRACKET, "[" },
+    { KEY_BACKSLASH, "\\" }, { KEY_RIGHT_BRACKET, "]" }, { KEY_GRAVE, "`" },
+    { KEY_KP_DECIMAL, "Keypad ." }, { KEY_KP_DIVIDE, "Keypad /" },
+    { KEY_KP_MULTIPLY, "Keypad *" }, { KEY_KP_SUBTRACT, "Keypad -" },
+    { KEY_KP_ADD, "Keypad +" }, { KEY_KP_ENTER, "Keypad Enter" },
+};
+
+static const char *rl_key_name(int k)
+{
+    static char buf[16];
+    int i;
+
+    if (k >= KEY_A && k <= KEY_Z) {
+        snprintf(buf, sizeof buf, "%c", 'A' + (k - KEY_A));
+        return buf;
+    }
+    if (k >= KEY_ZERO && k <= KEY_NINE) {
+        snprintf(buf, sizeof buf, "%c", '0' + (k - KEY_ZERO));
+        return buf;
+    }
+    if (k >= KEY_F1 && k <= KEY_F12) {
+        snprintf(buf, sizeof buf, "F%d", 1 + (k - KEY_F1));
+        return buf;
+    }
+    if (k >= KEY_KP_0 && k <= KEY_KP_9) {
+        snprintf(buf, sizeof buf, "Keypad %d", k - KEY_KP_0);
+        return buf;
+    }
+    for (i = 0; i < (int)(sizeof RL_SDL / sizeof RL_SDL[0]); i++)
+        if (RL_SDL[i].rl == k)
+            return RL_SDL[i].sdl;
+    return NULL;
+}
+
+static int  ctl_wait = -1;      /* the pad listening for its key, -1 none */
+static char ctl_note[96];
+
+static int draw_controls(struct launch_gui_host *host, int from_settings)
+{
+    mmo_launch_settings *s = host->set;
+    int sw = GetScreenWidth();
+    int sh = GetScreenHeight();
+    float ww = 640.0f, wh = 336.0f;
+    float wx, wy, y0, colw;
+    Rectangle panel;
+    int i;
+
+    if (ww > (float)sw - 24.0f)
+        ww = (float)sw - 24.0f;
+    if (wh > (float)sh - 24.0f)
+        wh = (float)sh - 24.0f;
+    wx = ((float)sw - ww) * 0.5f;
+    wy = ((float)sh - wh) * 0.5f;
+    panel = (Rectangle){ wx, wy, ww, wh };
+    draw_frame(panel, "Controls");
+
+    /* Two columns of six, the DS order reading down. Each row is the button,
+     * what the field does with it, and the key it answers to; the key IS the
+     * control, so clicking it is how it changes. */
+    y0 = wy + 52.0f;
+    colw = (ww - 60.0f) * 0.5f;
+    for (i = 0; i < MMO_LAUNCH_PADS; i++) {
+        float cx = wx + 24.0f + (float)(i / 6) * (colw + 12.0f);
+        float cy = y0 + (float)(i % 6) * 34.0f;
+        char cur[MMO_LAUNCH_TEXT], shown[MMO_LAUNCH_TEXT + 12];
+        int dup = 0, j;
+
+        mmo_launch_bind_get(s->bind, i, cur, sizeof cur);
+        for (j = 0; j < MMO_LAUNCH_PADS && !dup; j++) {
+            char other[MMO_LAUNCH_TEXT];
+
+            if (j != i &&
+                mmo_launch_bind_get(s->bind, j, other, sizeof other) == 0 &&
+                strcasecmp(other, cur) == 0)
+                dup = 1;
+        }
+        label_left((Rectangle){ cx, cy, colw - 134.0f, 26 },
+                   mmo_launch_pad_label(i));
+        if (ctl_wait == i)
+            snprintf(shown, sizeof shown, "press a key...");
+        else
+            snprintf(shown, sizeof shown, dup ? "%s (shared)" : "%s", cur);
+        if (GuiButton((Rectangle){ cx + colw - 130.0f, cy, 130, 26 }, shown)) {
+            ctl_wait = (ctl_wait == i) ? -1 : i;
+            ctl_note[0] = '\0';
+        }
+    }
+
+    /* The listening row takes the next key. Esc backs out; a key this table
+     * cannot name is refused with a line, never bound to a guess. */
+    if (ctl_wait >= 0) {
+        if (IsKeyPressed(KEY_ESCAPE)) {
+            ctl_wait = -1;
+        } else {
+            int k = GetKeyPressed();
+
+            if (k > 0) {
+                const char *name = rl_key_name(k);
+
+                if (name == NULL) {
+                    snprintf(ctl_note, sizeof ctl_note,
+                             "that key has no name here -- try another");
+                } else if (mmo_launch_bind_set(s->bind, sizeof s->bind,
+                                               ctl_wait, name) != 0) {
+                    snprintf(ctl_note, sizeof ctl_note,
+                             "that key cannot be bound");
+                } else {
+                    ctl_note[0] = '\0';
+                    ctl_wait = -1;
+                }
+            }
+        }
+    }
+
+    {
+        char line[160];
+        Color c = { 206, 206, 206, 255 };
+
+        if (ctl_wait >= 0)
+            snprintf(line, sizeof line, "press the key for %s (Esc cancels)",
+                     mmo_launch_pad_label(ctl_wait));
+        else if (ctl_note[0] != '\0')
+            snprintf(line, sizeof line, "%s", ctl_note);
+        else
+            snprintf(line, sizeof line,
+                     "click a key to change it; two rows sharing a key both fire");
+        if (ctl_note[0] != '\0' && ctl_wait < 0)
+            c = (Color){ 236, 170, 150, 255 };
+        text_at(0, line, wx + 24.0f, y0 + 6.0f * 34.0f + 6.0f, 15.0f, c);
+    }
+
+    /* Defaults erases the row, because empty IS the default map — there is
+     * no second copy to restore from. */
+    if (GuiButton((Rectangle){ wx + 24.0f, wy + wh - 44.0f, 120, 28 },
+                  "Defaults")) {
+        s->bind[0] = '\0';
+        ctl_wait = -1;
+        ctl_note[0] = '\0';
+    }
+    if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 },
+                  "Back")) {
+        ctl_wait = -1;
+        ctl_note[0] = '\0';
+        return from_settings ? VIEW_SETTINGS : VIEW_LOGIN;
+    }
+    return VIEW_CONTROLS;
 }
 
 static int draw_browse(mmo_launch_settings *s)
@@ -1310,6 +1448,7 @@ int launch_gui_run(struct launch_gui_host *host)
     int  playing = 0;
     int view = VIEW_LOGIN;
     int gfx_from_settings = 0;
+    int ctl_from_settings = 0;
     int shot_left = 0;
     const char *shot_path;
     Texture2D bg, wordmark;
@@ -1359,6 +1498,8 @@ int launch_gui_run(struct launch_gui_host *host)
                 view = VIEW_SETTINGS;
             else if (strcmp(shot_view, "graphics") == 0)
                 view = VIEW_GRAPHICS;
+            else if (strcmp(shot_view, "controls") == 0)
+                view = VIEW_CONTROLS;
             else if (strcmp(shot_view, "browse") == 0) {
                 browse_open(s, VIEW_LOGIN);
                 view = VIEW_BROWSE;
@@ -1368,18 +1509,8 @@ int launch_gui_run(struct launch_gui_host *host)
 
     while (!WindowShouldClose()) {
         int next;
-        static int poll_tick;
-
         if (br.on)
             view = VIEW_BROWSE;
-
-        /* Once a second, not once a frame: a cartridge dropped in with this
-         * window open should change the row without a restart, and reading
-         * two small files sixty times a second to notice it would be silly. */
-        if (host->import_poll != NULL && ++poll_tick >= 60) {
-            poll_tick = 0;
-            host->import_poll(host->ctx);
-        }
 
         BeginDrawing();
         if (bg.id != 0)
@@ -1395,11 +1526,15 @@ int launch_gui_run(struct launch_gui_host *host)
             next = draw_settings(host, edit);
         else if (view == VIEW_GRAPHICS)
             next = draw_graphics(host, gfx_from_settings);
+        else if (view == VIEW_CONTROLS)
+            next = draw_controls(host, ctl_from_settings);
         else
             next = launch_gui_logingui(host, wordmark, edit, &remember, &playing);
 
         if (next == VIEW_GRAPHICS && view != VIEW_GRAPHICS)
             gfx_from_settings = view == VIEW_SETTINGS;
+        if (next == VIEW_CONTROLS && view != VIEW_CONTROLS)
+            ctl_from_settings = view == VIEW_SETTINGS;
 
         EndDrawing();
         if (shot_left > 0 && --shot_left == 0) {

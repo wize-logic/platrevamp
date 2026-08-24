@@ -172,9 +172,23 @@ void mmo_game_write_face(mmo_wbuf *body, u8 wire_dir)
 
 void mmo_game_write_chat(mmo_wbuf *w, const char *text)
 {
-    /* ChatMessageSendPacketCodec: mode S8, target UTF-16LE-NUL. Mode 0 leaves off
-     * the separate message field; the server reads `message ?: target`, so the
+    mmo_game_write_chat_mode(w, MMO_CHAT_NORMAL, text);
+}
+
+void mmo_game_write_chat_mode(mmo_wbuf *w, int mode, const char *text)
+{
+    /* ChatMessageSendPacketCodec: mode S8, target UTF-16LE-NUL. Every mode but
+     * the whisper's (4, which mmo_game_write_whisper frames) leaves off the
+     * separate message field; the server reads `message ?: target`, so the
      * whole line rides in the target. */
+    mmo_put_u8(w, (u8)mode);
+    mmo_put_utf16_nt(w, text);
+}
+
+void mmo_game_write_battle_chat(mmo_wbuf *w, const char *text)
+{
+    /* BattleChatMessagePacketCodec: channelOrSlot S8, message UTF-16LE-NUL.
+     * The server finds the battle from the session, so the byte is 0. */
     mmo_put_u8(w, 0);
     mmo_put_utf16_nt(w, text);
 }
@@ -1765,7 +1779,8 @@ void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id)
 }
 
 void mmo_game_write_script_grant(mmo_wbuf *w, u16 dex, u8 level, s16 hp,
-                                 u8 container, s16 slot,
+                                 u8 container, s16 slot, u32 seed,
+                                 u32 iv_bits, u8 shiny,
                                  const u8 *nick_utf16le, size_t nick_bytes)
 {
     size_t i;
@@ -1775,6 +1790,9 @@ void mmo_game_write_script_grant(mmo_wbuf *w, u16 dex, u8 level, s16 hp,
     mmo_put_s16le(w, hp);
     mmo_put_u8(w, container);
     mmo_put_s16le(w, slot);
+    mmo_put_u32le(w, seed);
+    mmo_put_u32le(w, iv_bits);
+    mmo_put_u8(w, shiny ? 1 : 0);
     /* At most MON_NAME_LEN (10) code units, stopping at a NUL unit. */
     for (i = 0; nick_utf16le != NULL && i + 1 < nick_bytes && i < 2 * 10;
          i += 2) {

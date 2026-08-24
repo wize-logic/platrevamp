@@ -3436,6 +3436,27 @@ static void test_chat_decode(void)
               && w.data[11] == 'h' && w.data[13] == 'i',
           "a whisper is mode 4, target, then message");
     mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_chat_mode(&w, MMO_CHAT_TRADE, "wts");
+    CHECK(!w.err && w.len == 9 && w.data[0] == MMO_CHAT_TRADE
+              && w.data[1] == 'w' && w.data[3] == 't' && w.data[5] == 's'
+              && w.data[7] == 0 && w.data[8] == 0,
+          "a channel line is its mode byte, then the line as the target");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_chat(&w, "hi");
+    CHECK(!w.err && w.data[0] == MMO_CHAT_NORMAL,
+          "the plain writer is the local channel");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_battle_chat(&w, "gg");
+    CHECK(!w.err && w.len == 7 && w.data[0] == 0 && w.data[1] == 'g'
+              && w.data[3] == 'g' && w.data[5] == 0 && w.data[6] == 0,
+          "a battle line is slot 0, then the line");
+    mmo_wbuf_free(&w);
 }
 
 int game_tests_run(void)

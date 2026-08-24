@@ -3,13 +3,19 @@
 #
 # The release is the one artifact nobody looks inside before handing it to
 # someone: a stray file in it is shipped, not noticed. So the claim under test
-# is an exact list — fifteen files on Linux, sixteen on Windows, and nothing
+# is an exact list — seven files on Linux, eight on Windows, and nothing
 # else — checked here against a list written independently of the one
 # package.sh stages from, so the two drifting apart is a failure rather than a
 # rename that agrees with itself. mmo/PACKAGE.md is the class allowlist; this
 # file is the names, one list per host.
 #
-# The second claim is that the release carries no game data. That cannot be
+# Every one of those seven is a program or a file a program in the folder
+# opens. Nothing else is in it: no README, no manifest, no credits, no licence
+# text, no headless client. That is the second claim, and it is checked by
+# name, because each of those left a release one at a time and a re-added one
+# would otherwise only show up as a number that moved.
+#
+# The third claim is that the release carries no game data. That cannot be
 # proved by looking at what a correct run produced; it is proved by the empty
 # `rom/` and by nothing in the tree being the size or the name of a cartridge,
 # a NARC member, or a porter output.
@@ -50,7 +56,7 @@ else
     esac
 fi
 
-for f in fused/pokeplatinum platrevamp-view platrevamp-launch platrevamp-client; do
+for f in fused/pokeplatinum platrevamp-view platrevamp-launch; do
     printf 'stub\n' > "$BUILD/$f"
     chmod +x "$BUILD/$f"
 done
@@ -66,10 +72,9 @@ STAGE="$OUT/platrevamp-t"
 
 # The list, written here rather than read from the script that produced it.
 WANTED=$(printf '%s\n' \
-    LICENSE LICENSE.GPL-3.0 MANIFEST README.md revision.txt \
-    bin/platrevamp-client bin/platrevamp-launch bin/platrevamp-view bin/pokeplatinum \
-    platrevamp res/launcher/CREDITS res/launcher/bg.png res/launcher/wordmark.png \
-    mods/PUT-PACKAGES-HERE.txt rom/PUT-THE-ROM-HERE.txt | sort)
+    revision.txt \
+    bin/platrevamp-launch bin/platrevamp-view bin/pokeplatinum \
+    platrevamp res/launcher/bg.png res/launcher/wordmark.png | sort)
 ACTUAL=$(cd "$STAGE" && find . -type f -printf '%P\n' | sort)
 if [ "$WANTED" = "$ACTUAL" ]; then
     ok "the release holds exactly the files a release holds"
@@ -80,17 +85,18 @@ else
     diff -u "$TMP/wanted" "$TMP/actual" | sed 's/^/    /' || true
 fi
 
-# No game data. `rom/` and `mods/` are where a player puts theirs and both leave
-# here empty but for the note saying what goes in them, and nothing anywhere in
-# the tree is a cartridge by name or by size.
-case "$(ls "$STAGE/rom")" in
-    "PUT-THE-ROM-HERE.txt") ok "rom/ ships empty but for the note saying what goes in it" ;;
-    *) bad "rom/ holds something: $(ls "$STAGE/rom" | tr '\n' ' ')" ;;
-esac
-case "$(ls "$STAGE/mods")" in
-    "PUT-PACKAGES-HERE.txt") ok "mods/ ships empty but for the note saying what goes in it" ;;
-    *) bad "mods/ holds something: $(ls "$STAGE/mods" | tr '\n' ' ')" ;;
-esac
+# No game data. `rom/` and `mods/` are where a player puts theirs, they are in
+# the folder so that there is somewhere to put it, and both leave here empty --
+# and nothing anywhere in the tree is a cartridge by name or by size.
+for d in rom mods; do
+    if [ ! -d "$STAGE/$d" ]; then
+        bad "$d/ is not in the release -- a player has nowhere to put theirs"
+    elif [ -z "$(ls -A "$STAGE/$d")" ]; then
+        ok "$d/ is in the release and ships empty"
+    else
+        bad "$d/ holds something: $(ls -A "$STAGE/$d" | tr '\n' ' ')"
+    fi
+done
 if find "$STAGE" \( -name '*.nds' -o -name '*.narc' -o -name '*.cooked' \
         -o -name 'mod.toml' -o -size +64M \) | grep -q .; then
     bad "the release carries cartridge data, a NARC, a cooked overlay, or a package"
@@ -112,29 +118,31 @@ else
     bad "revision.txt is missing"
 fi
 
-# Both licence texts travel with the object code they cover.
-if grep -q 'GNU AFFERO GENERAL PUBLIC LICENSE' "$STAGE/LICENSE"; then
-    ok "LICENSE is the AGPLv3 this repository is under"
-else
-    bad "LICENSE is not the AGPLv3"
-fi
-if grep -q 'GNU GENERAL PUBLIC LICENSE' "$STAGE/LICENSE.GPL-3.0" &&
-   grep -q 'Version 3, 29 June 2007' "$STAGE/LICENSE.GPL-3.0"; then
-    ok "LICENSE.GPL-3.0 is the GPLv3 the fused game is under"
-else
-    bad "LICENSE.GPL-3.0 is not the GPLv3"
-fi
-
-# The manifest covers every file that is not the manifest, with a real hash.
-mfails=0
-for f in $ACTUAL; do
-    if [ "$f" != MANIFEST ]; then
-        want=$(sha256sum "$STAGE/$f" | cut -d' ' -f1)
-        grep -qF "$want  $f" "$STAGE/MANIFEST" || mfails=$((mfails + 1))
-    fi
+# Nothing in the folder that a program in the folder does not open. Named one
+# by one rather than left to the count above: each of these was taken out on
+# its own, and a re-added one should say which it was.
+byname=1
+for f in LICENSE LICENSE.GPL-3.0 README.md MANIFEST CREDITS \
+         res/launcher/CREDITS mods/PUT-PACKAGES-HERE.txt \
+         rom/PUT-THE-ROM-HERE.txt bin/platrevamp-client; do
+    [ -e "$STAGE/$f" ] && { bad "$f is back in the package"; byname=0; }
 done
-[ "$mfails" -eq 0 ] && ok "the manifest hashes every file in the release" \
-                    || bad "$mfails file(s) missing or wrong in the manifest"
+[ "$byname" -eq 1 ] && ok "no licence, readme, manifest, credits, note or headless client travels"
+
+# The hashes are beside the archive, not inside the folder, and they cover
+# every file in it.
+SUMS="$OUT/platrevamp-t-linux-x86_64.sha256"
+if [ ! -f "$SUMS" ]; then
+    bad "no platrevamp-t-linux-x86_64.sha256 beside the release"
+else
+    mfails=0
+    for f in $ACTUAL; do
+        want=$(sha256sum "$STAGE/$f" | cut -d' ' -f1)
+        grep -qF "$want  $f" "$SUMS" || mfails=$((mfails + 1))
+    done
+    [ "$mfails" -eq 0 ] && ok "the sha256 file beside the release hashes every file in it" \
+                        || bad "$mfails file(s) missing or wrong in the sha256 file"
+fi
 
 # The one thing a person is told to run has to start the front door.
 if [ -x "$STAGE/platrevamp" ] && grep -q 'bin/platrevamp-launch' "$STAGE/platrevamp"; then
@@ -143,22 +151,14 @@ else
     bad "the run script does not start the launcher"
 fi
 
-# And the README has to say what is not in the box, since the box will not.
-readme_says=1
-for phrase in 'pokeplatinum.us.nds' 'libc6:i386' 'libSDL2' 'GAME_SERVER_PUBLIC_IPV4' \
-              'LICENSE.GPL-3.0' 'local build' 'Gen 5'; do
-    grep -qF "$phrase" "$STAGE/README.md" || { bad "README never mentions $phrase"; readme_says=0; }
+# What is not in the box is said in the tree instead, since the box no longer
+# says anything: PACKAGE.md is the allowlist, and it is the page a reader is
+# sent to for the ROM, the licences and the local-build position.
+allow_says=1
+for phrase in 'may carry' 'Gen-5' 'pokeplatinum.us.nds' 'AGPLv3' 'GPLv3' 'does not publish'; do
+    grep -qF "$phrase" "$ROOT/PACKAGE.md" || { bad "PACKAGE.md never mentions $phrase"; allow_says=0; }
 done
-[ "$readme_says" -eq 1 ] && ok "the README names the ROM, libraries, address, both licences, and the local-build position"
-
-# The class allowlist lives in the tree, not in the tarball.
-if [ -f "$ROOT/PACKAGE.md" ] &&
-   grep -qF 'may carry' "$ROOT/PACKAGE.md" &&
-   grep -qF 'Gen-5' "$ROOT/PACKAGE.md"; then
-    ok "PACKAGE.md is the allowlist and names the Gen-5 refuse"
-else
-    bad "PACKAGE.md is missing or does not state the allowlist"
-fi
+[ "$allow_says" -eq 1 ] && ok "PACKAGE.md is the allowlist and names the ROM, both licences and the Gen-5 refuse"
 
 # The archive is the directory, not a rearrangement of it.
 "$PKG" --build "$BUILD" --out "$OUT" --version t >/dev/null 2>&1 || bad "the tarball was not written"
@@ -167,6 +167,14 @@ if tar xzf "$OUT/platrevamp-t-linux-x86_64.tar.gz" -C "$TMP/unpacked" 2>/dev/nul
     UNPACKED=$(cd "$TMP/unpacked/platrevamp-t" && find . -type f -printf '%P\n' | sort)
     [ "$UNPACKED" = "$WANTED" ] && ok "the tarball unpacks to that same release" \
                                || bad "the tarball is not what was staged"
+    # rom/ and mods/ hold no file now, so the archive is the only thing keeping
+    # them: an archiver that drops empty directories leaves a player with
+    # nowhere to put the cartridge and a game that looks for one anyway.
+    if [ -d "$TMP/unpacked/platrevamp-t/rom" ] && [ -d "$TMP/unpacked/platrevamp-t/mods" ]; then
+        ok "and the two empty directories survive it"
+    else
+        bad "the tarball dropped rom/ or mods/ for being empty"
+    fi
 else
     bad "the tarball did not unpack"
 fi
@@ -175,9 +183,9 @@ fi
 # The same script, the other host. One package.sh serves both, so what is
 # checked here is only what --host is allowed to change: the .exe names, the
 # DLL beside the window, the front door a person double-clicks, and a zip
-# instead of a tarball. Everything above -- the licences, the manifest, the
-# revision, the refusal of game data -- is the same code path and is not
-# re-proved. Stubs again: no mingw toolchain is needed to check a layout.
+# instead of a tarball. Everything above -- the hashes, the revision, the
+# refusal of game data -- is the same code path and is not re-proved. Stubs
+# again: no mingw toolchain is needed to check a layout.
 
 echo
 echo "package.sh --host windows builds the same release for the other host:"
@@ -185,7 +193,7 @@ echo "package.sh --host windows builds the same release for the other host:"
 WBUILD="$TMP/wbuild"
 WOUT="$TMP/wout"
 mkdir -p "$WBUILD/fused"
-for f in fused/pokeplatinum.exe platrevamp-view.exe platrevamp-launch.exe platrevamp-client.exe; do
+for f in fused/pokeplatinum.exe platrevamp-view.exe platrevamp-launch.exe; do
     printf 'stub\n' > "$WBUILD/$f"
 done
 
@@ -214,11 +222,10 @@ WSTAGE="$WOUT/platrevamp-t"
 # The list, written here rather than read from the script that produced it --
 # the same rule the Linux list above is held to.
 WWANTED=$(printf '%s\n' \
-    LICENSE LICENSE.GPL-3.0 MANIFEST README.md revision.txt \
-    bin/SDL2.dll bin/platrevamp-client.exe bin/platrevamp-launch.exe \
+    revision.txt \
+    bin/SDL2.dll bin/platrevamp-launch.exe \
     bin/platrevamp-view.exe bin/pokeplatinum.exe \
-    PlatRevamp.cmd res/launcher/CREDITS res/launcher/bg.png res/launcher/wordmark.png \
-    mods/PUT-PACKAGES-HERE.txt rom/PUT-THE-ROM-HERE.txt | sort)
+    PlatRevamp.cmd res/launcher/bg.png res/launcher/wordmark.png | sort)
 WACTUAL=$(cd "$WSTAGE" && find . -type f -printf '%P\n' | sort)
 if [ "$WWANTED" = "$WACTUAL" ]; then
     ok "the Windows release holds exactly the files a Windows release holds"
@@ -253,34 +260,33 @@ else
     bad "PlatRevamp.cmd is not CRLF throughout"
 fi
 
-# The README is the host's own, not the Linux one with the paths changed: what
-# a Windows machine needs is a different list, and an unsigned exe warning is
-# the first thing that happens to a player who unpacks this.
-wreadme=1
-for phrase in 'PlatRevamp.cmd' '%APPDATA%' 'bin\SDL2.dll' 'Windows protected your PC' \
-              'pokeplatinum.us.nds' 'GAME_SERVER_PUBLIC_IPV4' 'LICENSE.GPL-3.0' \
-              'local build' 'Gen 5'; do
-    grep -qF "$phrase" "$WSTAGE/README.md" || { bad "the Windows README never mentions $phrase"; wreadme=0; }
+# The Windows folder is the Linux one with the names changed and nothing added:
+# the same rule, so the same by-name check, plus the .exe spelling of the one
+# program that was taken out.
+wbyname=1
+for f in LICENSE LICENSE.GPL-3.0 README.md MANIFEST CREDITS \
+         res/launcher/CREDITS mods/PUT-PACKAGES-HERE.txt \
+         rom/PUT-THE-ROM-HERE.txt bin/platrevamp-client.exe; do
+    [ -e "$WSTAGE/$f" ] && { bad "$f is back in the Windows package"; wbyname=0; }
 done
-[ "$wreadme" -eq 1 ] && ok "the Windows README names the .cmd, the settings path, the DLL, and SmartScreen"
-grep -qF 'libc6:i386' "$WSTAGE/README.md" && bad "the Windows README asks for a Linux package" \
-                                          || ok "and asks for nothing a Linux machine installs"
+[ "$wbyname" -eq 1 ] && ok "nothing but the game and what it opens travels here either"
 
-# The manifest says which host it is for. Two archives of the same version
+# The sha256 file says which host it is for. Two archives of the same version
 # differ only inside, and this is the line that tells them apart.
-grep -q '^host windows-x86$' "$WSTAGE/MANIFEST" \
-    && ok "the manifest names the host it was built for" \
-    || bad "the manifest does not say host windows-x86"
+grep -q '^host windows-x86$' "$WOUT/platrevamp-t-windows-x86.sha256" \
+    && ok "the hashes name the host they were taken for" \
+    || bad "the sha256 file does not say host windows-x86"
 
 # And the same no-game-data claim, because this is the artifact that travels.
-case "$(ls "$WSTAGE/rom")" in
-    "PUT-THE-ROM-HERE.txt") ok "rom/ ships empty here too" ;;
-    *) bad "rom/ holds something: $(ls "$WSTAGE/rom" | tr '\n' ' ')" ;;
-esac
-case "$(ls "$WSTAGE/mods")" in
-    "PUT-PACKAGES-HERE.txt") ok "and so does mods/" ;;
-    *) bad "mods/ holds something: $(ls "$WSTAGE/mods" | tr '\n' ' ')" ;;
-esac
+for d in rom mods; do
+    if [ ! -d "$WSTAGE/$d" ]; then
+        bad "$d/ is not in the Windows release"
+    elif [ -z "$(ls -A "$WSTAGE/$d")" ]; then
+        ok "$d/ is in the Windows release and ships empty"
+    else
+        bad "$d/ holds something: $(ls -A "$WSTAGE/$d" | tr '\n' ' ')"
+    fi
+done
 grep -q 'PC_MODS_DIR=%~dp0mods' "$WSTAGE/PlatRevamp.cmd" \
     && ok "the front door points the game at that mods/ with an absolute path" \
     || bad "PlatRevamp.cmd does not set PC_MODS_DIR from %~dp0 -- a relative one loads nothing"
@@ -295,6 +301,11 @@ if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
         WUNPACKED=$(cd "$TMP/wunpacked/platrevamp-t" && find . -type f -printf '%P\n' | sort)
         [ "$WUNPACKED" = "$WWANTED" ] && ok "the zip unpacks to that same release" \
                                       || bad "the zip is not what was staged"
+        if [ -d "$TMP/wunpacked/platrevamp-t/rom" ] && [ -d "$TMP/wunpacked/platrevamp-t/mods" ]; then
+            ok "and the two empty directories survive it here too"
+        else
+            bad "the zip dropped rom/ or mods/ for being empty"
+        fi
     else
         bad "the zip did not unpack"
     fi

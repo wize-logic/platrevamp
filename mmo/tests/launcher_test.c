@@ -10,7 +10,7 @@
  *
  * The oracles are the two programs' own argument parsers: `--filter scale2x`
  * below a render scale of 2 is refused by viewer.c with exit 2, and the port
- * reads its session out of PLATREVAMP_SESSION / _USER / _PASS / _CHARACTER in
+ * reads its session out of PLATREVAMP_SESSION / _USER / _PASS in
  * mods/platrevamp/src/platrevamp_boot.c. The checks that matter here are that the
  * plan never composes what those two refuse, and never quietly drops what they
  * need.
@@ -147,15 +147,13 @@ static void check_config(void)
 
     printf("settings survive the file they are kept in:\n");
     good_settings(&a);
-    snprintf(a.bind, sizeof a.bind, "a=Return,b=Left Shift");
-    snprintf(a.character, sizeof a.character, "Lucas");
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
     a.hd3d = 3;
     a.camera = 130;
     a.pace = MMO_PACE_UNLIMITED;
     snprintf(a.viewport, sizeof a.viewport, "16:9");
-    a.fullscreen = 1; a.audio = 0; a.world = 1;
+    a.fullscreen = 1; a.audio = 0;
     a.discord = 0;
     a.music = 40; a.sfx = 80;
     a.button_mode = MMO_BUTTON_L_IS_A;
@@ -226,12 +224,51 @@ static void check_config(void)
      * before it went carries both, and neither may stop the front door. */
     CHECK(mmo_launch_parse("session 0\nsave /a/b.sav\n", &b, err, sizeof err) == 0,
           "session and save are retired keys, read as nothing rather than refused");
-    CHECK(mmo_launch_parse("character Dawn\n", &b, err, sizeof err) == 0 &&
-          strcmp(b.character, "Dawn") == 0,
-          "character names the one a join should pick");
-    CHECK(mmo_launch_parse("character\n", &b, err, sizeof err) == 0 &&
-          b.character[0] == '\0',
-          "and an empty value goes back to the first row");
+    /* The two that went with the character list. A launcher.cfg written while
+     * the front door still named a row carries both, and neither may stop it. */
+    CHECK(mmo_launch_parse("character Dawn\nworld 1\n", &b, err, sizeof err) == 0,
+          "character and world are retired too, read as nothing rather than refused");
+    /* The bind row came back live (2026-08-24): the launcher's Controls
+     * panel writes it, in the window's own --bind syntax, holding only what
+     * differs from the window's defaults. An old cfg's line still loads. */
+    CHECK(mmo_launch_parse("bind a=Return,b=Left Shift\n", &b, err, sizeof err) == 0 &&
+          strcmp(b.bind, "a=Return,b=Left Shift") == 0,
+          "bind is live again: the Controls panel's row, in --bind's syntax");
+    CHECK(mmo_launch_parse("bind q=Z\n", &b, err, sizeof err) != 0,
+          "a bind naming a button the pad does not have is refused");
+    CHECK(mmo_launch_parse("bind a\n", &b, err, sizeof err) != 0,
+          "a bind with no key is refused");
+    {
+        char spec[MMO_LAUNCH_BIND] = "";
+        char key[MMO_LAUNCH_TEXT];
+        int pad_a = 4;          /* the DS order: up down left right a b ... */
+
+        CHECK(strcmp(mmo_launch_pad_name(pad_a), "a") == 0 &&
+              mmo_launch_pad_name(MMO_LAUNCH_PADS) == NULL,
+              "the pad table is in the DS's order and NULL past its end");
+        CHECK(mmo_launch_bind_get("", pad_a, key, sizeof key) == 0 &&
+              strcmp(key, "Z") == 0,
+              "an empty spec answers the window's default");
+        CHECK(mmo_launch_bind_set(spec, sizeof spec, pad_a, "Return") == 0 &&
+              strcmp(spec, "a=Return") == 0,
+              "a rebind writes only the difference");
+        CHECK(mmo_launch_bind_get(spec, pad_a, key, sizeof key) == 0 &&
+              strcmp(key, "Return") == 0,
+              "and reads back as the current key");
+        CHECK(mmo_launch_bind_set(spec, sizeof spec, pad_a, "Z") == 0 &&
+              spec[0] == '\0',
+              "rebinding back to the default empties the row");
+        CHECK(mmo_launch_bind_set(spec, sizeof spec, pad_a, "Left Shift") == 0 &&
+              mmo_launch_bind_set(spec, sizeof spec, 10, "Space") == 0 &&
+              strcmp(spec, "a=Left Shift,start=Space") == 0,
+              "two rebinds hold two items, spaces in a key name and all");
+        CHECK(mmo_launch_bind_set(spec, sizeof spec, pad_a, "a,b") != 0 &&
+              mmo_launch_bind_set(spec, sizeof spec, pad_a, "a=b") != 0,
+              "a key holding the syntax's own separators is refused");
+        CHECK(mmo_launch_bind_get("a=Q,a=P", pad_a, key, sizeof key) == 0 &&
+              strcmp(key, "P") == 0,
+              "the last item to name a pad wins, the way the window reads it");
+    }
     CHECK(mmo_launch_parse("mods bodies,hub\nmods-dir /tmp/mods\n", &b, err,
                            sizeof err) == 0
           && strcmp(b.mods, "bodies,hub") == 0
@@ -258,10 +295,11 @@ static void check_config_file(void)
 
     good_settings(&a);
     a.scale = 5;
+    a.fullscreen = 1;
     CHECK(mmo_launch_save(path, &a) == 0, "the settings are written");
     mmo_launch_defaults(&b);
     CHECK(mmo_launch_load(path, &b, err, sizeof err) == 0 && b.scale == 5 &&
-          b.world == a.world,
+          b.fullscreen == a.fullscreen,
           "and read back from the file");
     {
         char nest[] = "/tmp/platrevamp-cfg-XXXXXX";
@@ -445,8 +483,7 @@ static void check_plan(void)
     good_settings(&s);
     s.scale = 3; s.render_scale = 2; s.layout = MMO_LAYOUT_WIDE;
     s.filter = MMO_FILTER_LINEAR; s.fit = MMO_FIT_INTEGER;
-    s.fullscreen = 1; s.world = 1;
-    snprintf(s.bind, sizeof s.bind, "a=Return");
+    s.fullscreen = 1;
 
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-1", 0, &p, err, sizeof err) == 0,
@@ -475,19 +512,9 @@ static void check_plan(void)
     v = env_of(&p, "PLATREVAMP_PASS");
     CHECK(v != NULL && strcmp(v, "test") == 0, "PLATREVAMP_PASS is its password");
     CHECK(env_of(&p, "PLATREVAMP_CHARACTER") == NULL,
-          "no PLATREVAMP_CHARACTER when none was named: the game shows the picker");
-    snprintf(s.character, sizeof s.character, "Dawn");
-    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
-                                "chan-1", 0, &p, err, sizeof err) == 0,
-          "a plan with a named character is built");
-    v = env_of(&p, "PLATREVAMP_CHARACTER");
-    CHECK(v != NULL && strcmp(v, "Dawn") == 0,
-          "PLATREVAMP_CHARACTER carries the name the join should pick");
-    s.character[0] = '\0';
-    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
-                                "chan-1", 0, &p, err, sizeof err) == 0,
-          "the plan is rebuilt without a character for the checks below");
-    CHECK(env_of(&p, "PLATREVAMP_BOOT_WORLD") != NULL, "PLATREVAMP_BOOT_WORLD when asked for");
+          "no plan names a character: the engine's own list is where one is picked");
+    CHECK(env_of(&p, "PLATREVAMP_BOOT_WORLD") == NULL,
+          "and no plan skips the title into a local field -- that is a seam, not a setting");
     /* The game reads its button mode from here and no longer from the save, so
      * this variable is the whole of that setting -- and it is stated even at
      * normal, because an omitted name leaves whatever the environment said. */
@@ -540,7 +567,6 @@ static void check_plan(void)
     CHECK(has_flag(p.view_argv, p.view_argc, "--filter", "linear"), "--filter");
     CHECK(has_flag(p.view_argv, p.view_argc, "--integer", NULL), "--integer");
     CHECK(has_flag(p.view_argv, p.view_argc, "--fullscreen", NULL), "--fullscreen");
-    CHECK(has_flag(p.view_argv, p.view_argc, "--bind", "a=Return"), "--bind, verbatim");
     CHECK(!has_flag(p.view_argv, p.view_argc, "--stretch", NULL),
           "and not --stretch: the fit is one choice, not two flags");
     CHECK(p.view_argv[p.view_argc] == NULL, "the window's argv is NULL-terminated too");
@@ -888,12 +914,12 @@ static void check_menu_keys(void)
           !m.editing,
           "enter on ROM DIR opens the file manager, not a typed field");
 
-    m.sel = MMO_LAUNCH_R_CHARACTER;
+    m.sel = MMO_LAUNCH_R_USER;
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER);
-    mmo_launch_menu_text(&m, "Sinnoh");
+    mmo_launch_menu_text(&m, "er");
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER);
-    CHECK(strcmp(s.character, "Sinnoh") == 0,
-          "the character row writes the name a join will pick");
+    CHECK(strcmp(s.user, "tester") == 0,
+          "a typed row opens on the value it holds and writes back what was typed");
 
     /* A script of the same keys: from the top, down to PLAY, enter. */
     mmo_launch_menu_init(&m, &s);
@@ -919,101 +945,5 @@ int launcher_tests_run(void)
     check_print();
     check_paths();
     check_menu_keys();
-    /* THE IMPORT ROW. The launcher is where a player is allowed to hold the
-     * terminal, so the row has to say what state the package is in and press
-     * only when there is something to press. The state is computed from a
-     * package's own two files and a scan's manifest -- no cartridge is opened
-     * here and none is needed. */
-    {
-        char dir[128], path[192], value[64];
-        FILE *f;
-        int state;
-
-        snprintf(dir, sizeof dir, "/tmp/platrevamp-import-test-%ld", (long)getpid());
-        mkdir(dir, 0700);
-
-        state = mmo_launch_import_state(dir, NULL, value, sizeof value);
-        CHECK(state == MMO_LAUNCH_IMPORT_NONE
-                  && strstr(value, "no package") != NULL,
-              "a directory with no recipe is not an unfilled package");
-
-        snprintf(path, sizeof path, "%s/port.recipe", dir);
-        f = fopen(path, "w");
-        if (f != NULL) {
-            fputs("# a recipe\n"
-                  "IPKE  pokemon    chikorita     turtwig\n"
-                  "IPKE  item_icon  red_apricorn  cherish_ball\n", f);
-            fclose(f);
-        }
-
-        state = mmo_launch_import_state(dir, "/nonexistent", value, sizeof value);
-        CHECK(state == MMO_LAUNCH_IMPORT_MISSING
-                  && strstr(value, "Heart Gold") != NULL,
-              "an unfilled package names the cartridge it needs");
-
-        snprintf(path, sizeof path, "%s/cartridges.found", dir);
-        f = fopen(path, "w");
-        if (f != NULL) {
-            fputs("# a scan\n"
-                  "read IPKE mygame.nds \"Heart Gold\" pokemon,item_icon\n", f);
-            fclose(f);
-        }
-        state = mmo_launch_import_state(dir, path, value, sizeof value);
-        CHECK(state == MMO_LAUNCH_IMPORT_READY
-                  && strstr(value, "FOUND") != NULL,
-              "and with the image in the folder it offers to import");
-
-        {
-            /* Only READY presses. The other states say what is in the way
-             * rather than starting something that cannot finish. */
-            mmo_launch_settings s2;
-            mmo_launch_menu m2;
-            int i, act;
-
-            mmo_launch_defaults(&s2);
-            mmo_launch_menu_init(&m2, &s2);
-            mmo_launch_menu_set_import(&m2, value, MMO_LAUNCH_IMPORT_READY);
-            for (i = 0; i < MMO_LAUNCH_R_IMPORT; i++)
-                mmo_launch_menu_key(&m2, MMO_LAUNCH_KEY_DOWN);
-            CHECK(strcmp(mmo_launch_menu_label(MMO_LAUNCH_R_IMPORT),
-                         "CARTRIDGE ART") == 0,
-                  "the front door has a row for a player's own cartridge");
-            act = mmo_launch_menu_key(&m2, MMO_LAUNCH_KEY_ENTER);
-            CHECK(act == MMO_LAUNCH_MENU_IMPORT,
-                  "enter on a ready row asks for the import");
-
-            mmo_launch_menu_set_import(&m2, "NEEDS Heart Gold",
-                                       MMO_LAUNCH_IMPORT_MISSING);
-            act = mmo_launch_menu_key(&m2, MMO_LAUNCH_KEY_ENTER);
-            CHECK(act == MMO_LAUNCH_MENU_NONE
-                      && strstr(m2.status, "roms folder") != NULL,
-                  "and on a row with no cartridge it says where to put one");
-
-            mmo_launch_menu_set_import(&m2, "Heart Gold, 2 line(s)",
-                                       MMO_LAUNCH_IMPORT_FILLED);
-            act = mmo_launch_menu_key(&m2, MMO_LAUNCH_KEY_ENTER);
-            CHECK(act == MMO_LAUNCH_MENU_NONE
-                      && strstr(m2.status, "already imported") != NULL,
-                  "and on a filled one it says so rather than filling twice");
-        }
-
-        snprintf(path, sizeof path, "%s/port.log", dir);
-        f = fopen(path, "w");
-        if (f != NULL) {
-            fputs("fill IPKE Heart Gold (english) POKEMON HG\n", f);
-            fclose(f);
-        }
-        snprintf(path, sizeof path, "%s/cartridges.found", dir);
-        state = mmo_launch_import_state(dir, path, value, sizeof value);
-        CHECK(state == MMO_LAUNCH_IMPORT_FILLED
-                  && strstr(value, "Heart Gold") != NULL,
-              "a filled package says which cartridge filled it");
-
-        snprintf(path, sizeof path, "%s/port.recipe", dir);   unlink(path);
-        snprintf(path, sizeof path, "%s/port.log", dir);      unlink(path);
-        snprintf(path, sizeof path, "%s/cartridges.found", dir); unlink(path);
-        rmdir(dir);
-    }
-
     return failures;
 }

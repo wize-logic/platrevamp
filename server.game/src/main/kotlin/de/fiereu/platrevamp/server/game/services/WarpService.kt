@@ -2,6 +2,8 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.TileBehavior
+import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.maps.WarpTile
 import de.fiereu.platrevamp.net.game.packets.MapTransitionAckPacket
@@ -94,20 +96,33 @@ constructor(
     if (shouldAutoStepOffWarp) {
       val destWarp = destMap.warps.find { it.x == offsetX && it.y == offsetY }
       if (destWarp != null) {
-        offsetX +=
-            when (warpFacing) {
-              Direction.LEFT -> -1
-              Direction.RIGHT -> 1
-              else -> 0
-            }
-        offsetY +=
-            when (warpFacing) {
-              Direction.UP -> -1
-              Direction.DOWN -> 1
-              else -> 0
-            }
-        offsetX = offsetX.coerceIn(0, destMap.width - 1)
-        offsetY = offsetY.coerceIn(0, destMap.height - 1)
+        val steppedX =
+            offsetX +
+                when (warpFacing) {
+                  Direction.LEFT -> -1
+                  Direction.RIGHT -> 1
+                  else -> 0
+                }
+        val steppedY =
+            offsetY +
+                when (warpFacing) {
+                  Direction.UP -> -1
+                  Direction.DOWN -> 1
+                  else -> 0
+                }
+        // The step is taken whole or not at all. This used to clamp the stepped
+        // coordinate to the map bounds, and a clamped coordinate is a tile the
+        // warp data never named — players landed inside collision, under the
+        // map, and because a warp writes the saved position they were stuck
+        // there on every login. The pad itself is always a real tile.
+        if (canStandAt(destMap, steppedX, steppedY, state?.isSurfing == true)) {
+          offsetX = steppedX
+          offsetY = steppedY
+        } else {
+          log.warn {
+            "WARP auto-step refused: ($steppedX,$steppedY) on ${destMap.bankId}:${destMap.mapId} is not standable, staying on the pad ($offsetX,$offsetY)"
+          }
+        }
       }
     }
 
@@ -151,6 +166,22 @@ constructor(
     if (state != null) awaitArrival(ctx, state, charId)
 
     log.info { "Player $charId warped to bank=${warp.targetBankId} map=${warp.targetMapId}" }
+  }
+
+  /**
+   * Whether a warp may put the player here: on the map, and on a tile that can be stood on. Mirrors
+   * MovementService.isWalkable minus the boulder check — no boulder shares a warp exit — because a
+   * warp that lands inside collision strands the character in the saved position.
+   */
+  private fun canStandAt(map: MapDef, x: Int, y: Int, surfing: Boolean): Boolean {
+    if (x !in 0 until map.width || y !in 0 until map.height) return false
+    val tile = map.tileAt(x, y) ?: return true
+    if (tile.blocksMovement()) return false
+    return when (tile.behavior) {
+      TileBehavior.SURFABLE_WATER -> surfing
+      TileBehavior.WATERFALL -> false
+      else -> true
+    }
   }
 
   /**

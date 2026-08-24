@@ -14,6 +14,17 @@ data class ComputedStats(
     val spd: Int,
 )
 
+/**
+ * Shedinja, whose maximum hit points are one whatever its level, IVs and EVs would otherwise come
+ * to. Wonder Guard is the point of the species and the single hit point is the other half of it, so
+ * the games write the number down rather than compute it. The client runs the engine that does
+ * (pokeplatinum Pokemon_CalcStats), so a maximum computed here from base HP 1 -- 206 at level 100
+ * -- is a ceiling the client will never agree with: everything on this side that fills a monster to
+ * its maximum (a wild spawn, a Centre, a level-up, a granted starter) would write that number onto
+ * a monster the engine holds at 1, and the party strip would draw "206 / 1".
+ */
+private const val SHEDINJA = 292
+
 /** Gen 3 stat formulas over base stats, IVs, EVs, level, and nature. */
 object StatCalculator {
 
@@ -43,7 +54,7 @@ object StatCalculator {
     val ivs = pokemon.iVs
     val evs = pokemon.eVs
     return ComputedStats(
-        hp = maxHp(species.baseHp, ivs.hp, evs.hp, level),
+        hp = if (species.id == SHEDINJA) 1 else maxHp(species.baseHp, ivs.hp, evs.hp, level),
         atk = stat(species.baseAttack, ivs.atk, evs.atk, level, nature, PokemonStat.ATTACK),
         def = stat(species.baseDefense, ivs.def, evs.def, level, nature, PokemonStat.DEFENSE),
         spAtk =

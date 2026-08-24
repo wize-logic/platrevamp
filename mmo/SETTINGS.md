@@ -48,8 +48,15 @@ is answered here:
 ## The key map
 
 `viewer/view_input.c` binds by SDL **scancode** — a physical key, so a binding
-survives a keyboard-layout change — and the window's `--bind PAD=KEY` (the front
-door's `bind` setting) replaces any of them.
+survives a keyboard-layout change — and the window's own `--bind PAD=KEY`
+replaces any of them. The map belongs to the window and only to the window.
+What the front door keeps since 2026-08-24 is the player's *overrides*: its
+Controls panel lists the twelve buttons, takes the next key pressed for the
+one clicked, and writes `launcher.cfg`'s `bind` row in `--bind`'s own syntax,
+holding only what differs from the window's defaults — so Defaults on that
+panel is simply the row erased, and an untouched map writes nothing. The
+panel's copy of the default keys is a transcription of the window's table and
+`tests/settings_test.sh` holds the two together.
 
 **The confirm and cancel keys are retail's, not the base port's.** 31914's own
 bindable-action table is 30 entries with a default libGDX keycode each, read out
@@ -115,7 +122,7 @@ left alone: three is what the game offers, so three is what the front door
 offers.
 
 **So the save stopped deciding it.** `PLATREVAMP_BUTTON_MODE` — written by the
-front door's `button-mode` setting, beside the key map — is the mode in force.
+front door's `button-mode` setting — is the mode in force.
 `mods/platrevamp/src/platrevamp_input.c` holds it; `mods/platrevamp/patches/src/game_options.c.patch`
 points the engine's three accessors at it, so `Options_ButtonMode` reports the
 host's answer, `Options_SetButtonMode` no longer writes the save's two bits, and
@@ -125,7 +132,7 @@ leaving the screen.
 
 The mode is kept rather than pinned to normal because the gamepad map is
 positional and not rebindable, so on a pad the DS-level modes are the only remap
-there is. On a keyboard it is redundant: bind the key to `a`.
+there is. On a keyboard it is redundant: bind the key to `a` in the window.
 
 **Measured, on the fused build, four scripted boots from one save** (start menu
 opened with X at frame 2900, one key at 3100, the frame at 3400 digested):
@@ -140,13 +147,18 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 31 keys — four of them retired and read as nothing, named at
+`launcher.cfg`, 32 keys — six of them retired and read as nothing, named at
 the end of this section — unknown key refused rather than dropped:
-`user`, `pass`, `character`, `rom`, `bind`,
-`audio-device`, `feed`, `feed-key`, `scale`, `viewport`, `camera-distance`,
+`user`, `pass`, `rom`,
+`audio-device`, `feed`, `feed-key`, `feed-url`, `scale`, `viewport`, `camera-distance`,
 `render-scale`, `hd3d`, `pace`, `layout`,
-`filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `world`,
-`button-mode`, `mods`, `mods-dir`, `theme`. scale is auto (the default: a 16:9 size
+`filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`,
+`button-mode`, `mods`, `mods-dir`, `theme`, `bind`. The `feed` trio is the update
+inventory: the directory of signed documents, the public key they verify
+under, and the http URL a Play fetches them (and stale files) from first.
+A release compiles all three in and a player sets none of them; each row
+overrides its compiled half for a tester — all of it in FEED.md. scale is
+auto (the default: a 16:9 size
 from the display table) or 1–8. viewport is auto (default, PC_ASPECT=auto),
 native, 16:9, 16:10, 4:3 or a width. auto follows the window's own shape as
 the player drags it — the 3D camera re-tunes each frame, out to 32:9 (684
@@ -193,11 +205,23 @@ session row at all any more: WHICH server this client dials is compiled
 into it (mmo/PLAY.md, "the server is part of the build") and WHETHER to
 dial it is not a question either, because the party, position and flags
 this client draws are the server's and there is no game here without them.
-Every plan emits `PLATREVAMP_SESSION=1` and `PC_SAVE=none`. `server`,
-`gameport`, `session` and `save` are the four retired keys: still accepted,
-read as nothing, so a `launcher.cfg` written before either change still
-opens rather than stopping the front door on an unknown key. A player who
-wants the pokeplatinum port's own single-player boot has the port's own
+Every plan emits `PLATREVAMP_SESSION=1` and `PC_SAVE=none`. There is no
+character row either: WHO a session plays is asked once, in the engine's own
+character list, where the row can be read beside the others, made or
+deleted. A name typed into the front door a week earlier is a second answer
+to that question and the two disagree the moment a character is renamed, so
+no plan emits `PLATREVAMP_CHARACTER` and the picker always opens. `world` went
+with it — a boot that skipped the title into a local field is a measurement
+seam, not a preference, and it keeps its environment variable
+(`PLATREVAMP_BOOT_WORLD`) and `mmo/play.sh`. `bind` went the same way once and
+came back live at the owner's ask (2026-08-24), on the terms that kept it out:
+it holds the window's own --bind string, written by the launcher's Controls
+panel, only what differs from the window's defaults — never a second table
+(see The key map, above). `server`, `gameport`, `session`,
+`save`, `character` and `world` are the six retired keys: still
+accepted, read as nothing, so a `launcher.cfg` written before any of those
+changes still opens rather than stopping the front door on an unknown key. A player
+who wants the pokeplatinum port's own single-player boot has the port's own
 front door for it (`mmo/play.sh`), which is where it always ran.
 `tests/settings_test.sh` reads the pin the build used out of
 `build/gen/endpoint_pin.h` and holds three things: that the address is not
@@ -209,12 +233,7 @@ generate theirs per machine, and a build that dials the right address with the
 wrong key fails at the last line of the handshake with everything else right
 (mmo/PACKAGE.md, "Which server a zip dials"). `rom` is
 a file or the folder that holds `pokeplatinum.us.nds`; the ROM DIR row
-opens a file manager rather than a typed field. `character` is the name of the character a join should
-pick; empty (the default) leaves the in-engine picker to offer the list,
-with a new-character row. The CHARACTER menu row writes it. The plan
-emits it as `PLATREVAMP_CHARACTER` when set, and the fused session then
-skips the picker and takes that row. The headless join with no name still
-takes the first row. `mods` is the runtime package list (PC_MODS);
+opens a file manager rather than a typed field. `mods` is the runtime package list (PC_MODS);
 empty (the default) loads none. `mods-dir` is the folder those packages
 live in (PC_MODS_DIR); when unset the front door adopts a mods/ folder next
 to the ROM if it exists, otherwise the mods/ next to the launcher (this

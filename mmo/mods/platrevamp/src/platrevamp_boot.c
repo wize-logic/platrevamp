@@ -320,7 +320,20 @@ static mmo_chatwin g_chat;
 /* Set for as long as the engine keyboard is up for a chat line, so START does
  * not toggle underneath it and nothing of ours paints over it. */
 static int         g_chat_entry;
+/* A defocused line. Clicking out of the box, Escape and START all put the
+ * field away without eating what was typed — the draft is poured back in
+ * the next time the field opens. Only a send clears it. */
+static uint16_t    g_chat_draft[OSK_MAX_TEXT];
+static size_t      g_chat_draft_len;
 static char        g_whisper_name[PLATREVAMP_ENTITY_NAME_MAX];
+/* The channel a composed line goes out on, a wire MMO_CHAT_* the window's
+ * active tab picks (PLATREVAMP_HUD_CMD_CHANNEL). NORMAL until told anything,
+ * which is also every headless session. */
+static int         g_chat_send_type = MMO_CHAT_NORMAL;
+/* Who the Whispers channel replies to: the last player whispered at or heard
+ * from. Empty until a whisper happens; a reply with nobody to go to is sent
+ * with an empty target so the server's own "Whisper who?" lands in the log. */
+static char        g_last_whisper[PLATREVAMP_ENTITY_NAME_MAX];
 
 /* The window's typing page, attached when it exists. The window creates it;
  * we never do — a headless boot has no typist and must not leave a page
@@ -362,6 +375,20 @@ static int g_testbattle_round;
 #define BATTLE_HOLD_RUN_FRAMES 120
 #define TESTBATTLE_ASK_DELAY   60
 #define TESTBATTLE_ROUNDS      2
+
+/* How many fights PLATREVAMP_TESTBATTLE asks for. A numeric value in the env
+ * var IS the round count, so a probe that wants one fight and a settled
+ * aftermath can say so; any other on-value keeps the two-round default. */
+static int testbattle_rounds(void)
+{
+    const char *t = getenv("PLATREVAMP_TESTBATTLE");
+    int n;
+
+    if (t == NULL)
+        return TESTBATTLE_ROUNDS;
+    n = atoi(t);
+    return n > 0 ? n : TESTBATTLE_ROUNDS;
+}
 
 /* Host-surface fill. The HUD and the no-device keyboard paint ROM-font glyphs
  * on top of these bars; the clip at PC_VIDEO_WIDTH is why they cannot reach a
@@ -1361,7 +1388,8 @@ int platrevamp_allow_on_frame_script(unsigned scriptID)
  * lake, and no grass encounter would ever roll because the server's party had
  * nothing alive in it. */
 void platrevamp_script_grant_report(int species, int level, int hp,
-                                 int container, int slot,
+                                 int container, int slot, u32 seed,
+                                 u32 iv_bits, int shiny,
                                  const void *nick_charcodes)
 {
     const char *why = NULL;
@@ -1389,20 +1417,26 @@ void platrevamp_script_grant_report(int species, int level, int hp,
            container == PLATREVAMP_CONTAINER_PARTY ? "party" : "pc", slot, dex,
            nick_bytes ? ", named" : "");
     platrevamp_client_send_script_grant(g_client, (int)dex, level, hp,
-                                     container, slot,
+                                     container, slot, seed, iv_bits, shiny,
                                      nick_bytes ? nick : NULL, nick_bytes);
 }
 
 void platrevamp_script_gave_pokemon(int species, int level)
 {
-    extern void platrevamp_pc_note_script_grant(FieldSystem *fs);
+    extern void platrevamp_pc_note_script_grant(FieldSystem *fs, u32 *seed,
+                                             u32 *iv_bits, int *shiny);
+    u32 seed, iv_bits;
+    int shiny;
 
     /* Told to the box sync before it goes out, or the settle at the end of the
      * scene sweeps the party, finds a monster in no table of its own, and
-     * grants the same starter a second time. */
-    platrevamp_pc_note_script_grant(pc_lab_field_system());
+     * grants the same starter a second time. It hands back the individual the
+     * engine just built, so a gift is reported the way a capture is. */
+    platrevamp_pc_note_script_grant(pc_lab_field_system(), &seed, &iv_bits,
+                                 &shiny);
     platrevamp_script_grant_report(species, level, -1,
-                                PLATREVAMP_CONTAINER_PARTY, -1, NULL);
+                                PLATREVAMP_CONTAINER_PARTY, -1, seed, iv_bits,
+                                shiny, NULL);
 }
 
 /* A local script gave the player the running shoes. They live in PlayerData,
@@ -1872,6 +1906,22 @@ static void text_page_want(int on)
     g_text->want = on ? 1u : 0u;
 }
 
+/* Close the compose field the way an MMO does: the line survives as a
+ * draft unless it was just sent, so a click on the world or an Escape
+ * does not eat a half-typed sentence. */
+static void chat_close_compose(int keep_draft)
+{
+    if (keep_draft) {
+        g_chat_draft_len = osk_text_len(&g_osk);
+        memcpy(g_chat_draft, g_osk.text,
+               g_chat_draft_len * sizeof g_chat_draft[0]);
+    } else
+        g_chat_draft_len = 0;
+    if (mmo_chatwin_composing(&g_chat))
+        mmo_chatwin_toggle_compose(&g_chat);
+    osk_reset(&g_osk);
+}
+
 static void apply_hud_cmds(void)
 {
     uint32_t cmd[16];
@@ -1889,9 +1939,17 @@ static void apply_hud_cmds(void)
                     mmo_chatwin_toggle_compose(&g_chat);
                 text_page_want(1);
             } else if (mmo_chatwin_composing(&g_chat)) {
-                mmo_chatwin_toggle_compose(&g_chat);
+                chat_close_compose(1);
                 text_page_want(0);
             }
+        } else if (kind == PLATREVAMP_HUD_CMD_CHANNEL) {
+            /* The window's active tab. Anything unrecognised falls back to
+             * the local channel rather than a byte the server never routes. */
+            if (arg == MMO_CHAT_GLOBAL || arg == MMO_CHAT_TRADE ||
+                arg == MMO_CHAT_WHISPER || arg == MMO_CHAT_BATTLE)
+                g_chat_send_type = (int)arg;
+            else
+                g_chat_send_type = MMO_CHAT_NORMAL;
         } else if (kind == PLATREVAMP_HUD_CMD_SCROLL) {
             platrevamp_event ev[PLATREVAMP_CHAT_LOG];
             int nlog = 0;
@@ -2036,34 +2094,64 @@ static void drive_osk(void)
         if (mmo_creator_needs_entry(&g_creator)) {
             if (!mmo_creator_set_name(&g_creator, line))
                 printf("platrevamp: character create: that name was not accepted\n");
-        } else if (mmo_chatwin_composing(&g_chat) && line[0] != '\0') {
+        } else if (mmo_chatwin_composing(&g_chat) && line[0] == '\0') {
+            /* Enter on an empty line puts the field away — the other half
+             * of Enter opening it. */
+            chat_close_compose(0);
+        } else if (mmo_chatwin_composing(&g_chat)) {
+            /* Where the line goes: a prefilled whisper target wins (the
+             * player-menu Whisper), then the window's active tab. The
+             * Whispers tab is a reply to the last correspondent; with none,
+             * the empty target is sent so the server's own "Whisper who?"
+             * answers in the log. A slash command is a command wherever it
+             * was typed. */
+            const char *wt = g_whisper_name[0] != '\0' ? g_whisper_name
+                             : g_chat_send_type == MMO_CHAT_WHISPER
+                                 ? g_last_whisper
+                                 : NULL;
             int rc;
 
             if (g_client == NULL)
                 rc = -1;
-            else if (g_whisper_name[0] != '\0')
-                rc = platrevamp_client_send_whisper(g_client, g_whisper_name, line);
+            else if (wt != NULL && line[0] != '/')
+                rc = platrevamp_client_send_whisper(g_client, wt, line);
+            else if (g_chat_send_type == MMO_CHAT_BATTLE && line[0] != '/')
+                rc = platrevamp_client_send_battle_chat(g_client, line);
             else
-                rc = platrevamp_client_send_chat(g_client, line);
+                rc = platrevamp_client_send_chat_mode(
+                    g_client,
+                    line[0] == '/' || g_chat_send_type == MMO_CHAT_WHISPER
+                        || g_chat_send_type == MMO_CHAT_BATTLE
+                        ? MMO_CHAT_NORMAL
+                        : g_chat_send_type,
+                    line);
             if (rc != 0)
                 printf("platrevamp: chat send failed\n");
-            else if (g_whisper_name[0] != '\0')
-                printf("platrevamp: whisper sent to %s \"%s\"\n",
-                       g_whisper_name, line);
-            else
-                printf("platrevamp: chat sent \"%s\"\n", line);
+            else if (wt != NULL && line[0] != '/') {
+                if (wt[0] != '\0') {
+                    printf("platrevamp: whisper sent to %s \"%s\"\n", wt, line);
+                    snprintf(g_last_whisper, sizeof g_last_whisper, "%s", wt);
+                } else
+                    printf("platrevamp: whisper with no one to reply to\n");
+            } else
+                printf("platrevamp: chat sent [%d] \"%s\"\n",
+                       line[0] == '/' || g_chat_send_type == MMO_CHAT_WHISPER
+                           ? MMO_CHAT_NORMAL
+                           : g_chat_send_type,
+                       line);
             g_whisper_name[0] = '\0';
+            /* A sent line goes back to the world, the way every MMO's
+             * Enter does; a line the wire refused stays as the draft. */
+            chat_close_compose(rc != 0);
         }
         osk_reset(&g_osk);
-        if (mmo_chatwin_composing(&g_chat))
-            mmo_entry_open(&g_osk, MMO_ENTRY_CHAT);
     } else if (osk_cancelled(&g_osk)) {
         printf("platrevamp: keyboard cancelled\n");
         g_whisper_name[0] = '\0';
         if (mmo_creator_needs_entry(&g_creator))
             mmo_creator_back(&g_creator);
         else if (mmo_chatwin_composing(&g_chat))
-            mmo_chatwin_toggle_compose(&g_chat);
+            chat_close_compose(1);
         osk_reset(&g_osk);
     }
 }
@@ -2182,11 +2270,15 @@ static void chat_sync_entry(void)
     }
 
     if (!g_chat_entry) {
+        size_t i;
+
         g_osk_surface = MMO_ENTRY_CHAT;
         if (!mmo_entry_open(&g_osk, MMO_ENTRY_CHAT)) {
             mmo_chatwin_toggle_compose(&g_chat);
             return;
         }
+        for (i = 0; i < g_chat_draft_len; i++)
+            osk_insert(&g_osk, g_chat_draft[i]);
         g_chat_entry = 1;
         printf("platrevamp: chat compose\n");
     }
@@ -2212,7 +2304,10 @@ static void drive_chat(void)
         return;
     if ((gSystem.pressedKeys & PAD_BUTTON_START) == 0)
         return;
-    mmo_chatwin_toggle_compose(&g_chat);
+    if (mmo_chatwin_composing(&g_chat))
+        chat_close_compose(1);
+    else
+        mmo_chatwin_toggle_compose(&g_chat);
     gSystem.pressedKeys &= ~PAD_BUTTON_START;
     gSystem.pressedKeysRepeatable &= ~PAD_BUTTON_START;
 }
@@ -2568,7 +2663,7 @@ static void drive_testbattle(void)
         return;
     g_testbattle_round++;
     printf("platrevamp: sending /testbattle (%d/%d)\n",
-           g_testbattle_round, TESTBATTLE_ROUNDS);
+           g_testbattle_round, testbattle_rounds());
 }
 
 /* -------------------------------------------------------------------------- *
@@ -4456,6 +4551,17 @@ void platrevamp_mod_frame(void)
         case PLATREVAMP_EV_CHAT:
             printf("platrevamp: chat [%d] %s: %s\n", ev.chat.type,
                    ev.chat.sender[0] ? ev.chat.sender : "-", ev.chat.text);
+            /* A whisper from someone else becomes who the Whispers channel
+             * replies to. The server echoes our own back with our id on it,
+             * so match on the id, not the name. */
+            if (ev.chat.type == MMO_CHAT_WHISPER && ev.chat.sender[0] != '\0') {
+                const platrevamp_world_state *ws =
+                    platrevamp_client_world_state(g_client);
+
+                if (ws == NULL || ev.chat.sender_id != ws->character_id)
+                    snprintf(g_last_whisper, sizeof g_last_whisper, "%s",
+                             ev.chat.sender);
+            }
             break;
         case PLATREVAMP_EV_FAILED:
             printf("platrevamp: session failed: %s\n", ev.message);
@@ -4587,7 +4693,7 @@ void platrevamp_mod_frame(void)
             g_battle_ran = 0;
             g_battle_hold_frames = 0;
             g_battle_wild = 0;
-            if (g_testbattle && g_testbattle_round < TESTBATTLE_ROUNDS)
+            if (g_testbattle && g_testbattle_round < testbattle_rounds())
                 g_testbattle_delay = TESTBATTLE_ASK_DELAY;
             break;
         case PLATREVAMP_EV_MONEY:

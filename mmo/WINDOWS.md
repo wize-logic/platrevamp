@@ -177,17 +177,24 @@ about 37 MB, holding one folder a person unzips anywhere they can write:
 ```
 platrevamp-<version>/
   PlatRevamp.cmd          double-click this
-  bin/                 the four programs, and SDL2.dll beside the window
+  bin/                 the three programs, and SDL2.dll beside the window
+  res/launcher/        the two pictures the launcher draws
   rom/                 EMPTY -- the player's cartridge image goes here
-  README.md            what to supply, what Windows will say, how to capture it
-  LICENSE, LICENSE.GPL-3.0, MANIFEST, revision.txt
+  mods/                EMPTY -- content packages go here
+  revision.txt         the install revision, which the launcher reads
 ```
+
+Eight files, and every one of them is a program or something a program in the
+folder opens: no README, no manifest, no credits, no licence text, no headless
+client. The hashes are the `.sha256` beside the zip, not a file inside it.
+What a player has to supply, and what the folder is licensed under, is
+`PACKAGE.md`'s and this page's.
 
 Nothing needs installing on the far machine: the exes are `-static` and the
 UCRT they call is Windows'. The costs are that nothing is code-signed, so the
-first run is a SmartScreen prompt, and that Defender scans a 90 MB exe once.
-Both are in the README, because the player meets them before they meet the
-game.
+first run is a SmartScreen prompt (**More info → Run anyway**), and that
+Defender scans a 90 MB exe once. The player meets both before they meet the
+game, so whoever hands the zip over says so with it.
 
 `PACKAGE.md` is the allowlist and it governs both artifacts: the host decides
 the `.exe` suffix, the DLL, the front door and the archive format, and decides

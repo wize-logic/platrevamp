@@ -10,7 +10,6 @@
 #include <unistd.h>
 
 #include "cartridge.h"
-#include "imports.h"
 #include "launch_plan.h"
 #include "platform.h"
 
@@ -46,6 +45,152 @@ const char *mmo_launch_pace_name(int pace)
 const char *mmo_launch_button_mode_name(int mode)
 {
     return (mode >= 0 && mode < MMO_BUTTON_N) ? button_names[mode] : NULL;
+}
+
+/*
+ * The twelve pad buttons, in the DS's own order. The names are --bind's, the
+ * defaults are the SDL key names of the window's VIEW_DEFAULT_MAP
+ * (viewer/view_input.c) transcribed once — tests/settings_test.sh holds the
+ * two tables together, so a default moved there fails here by name. The
+ * labels say what the engine's field actually reads on each button, because
+ * "X (start menu)" is a rebinding decision and "X" is a guess.
+ */
+static const struct { const char *name, *label, *def; }
+BIND_PADS[MMO_LAUNCH_PADS] = {
+    { "up",     "D-pad Up",            "Up"        },
+    { "down",   "D-pad Down",          "Down"      },
+    { "left",   "D-pad Left",          "Left"      },
+    { "right",  "D-pad Right",         "Right"     },
+    { "a",      "A (confirm)",         "Z"         },
+    { "b",      "B (cancel)",          "X"         },
+    { "x",      "X (start menu)",      "S"         },
+    { "y",      "Y (registered item)", "A"         },
+    { "l",      "L",                   "Q"         },
+    { "r",      "R",                   "W"         },
+    { "start",  "START (chat)",        "Return"    },
+    { "select", "SELECT (debug)",      "Backspace" },
+};
+
+const char *mmo_launch_pad_name(int pad)
+{
+    return (pad >= 0 && pad < MMO_LAUNCH_PADS) ? BIND_PADS[pad].name : NULL;
+}
+
+const char *mmo_launch_pad_label(int pad)
+{
+    return (pad >= 0 && pad < MMO_LAUNCH_PADS) ? BIND_PADS[pad].label : NULL;
+}
+
+const char *mmo_launch_pad_default(int pad)
+{
+    return (pad >= 0 && pad < MMO_LAUNCH_PADS) ? BIND_PADS[pad].def : NULL;
+}
+
+/*
+ * One spec item per call: the [start,end) span of the item at `*at`, with
+ * `*at` moved past it. Returns 1 with a span, 0 at the end. Commas separate;
+ * an item's key may hold anything but a comma, spaces included, which is how
+ * "start=Left Shift" travels.
+ */
+static int bind_item(const char *spec, size_t *at, size_t *from, size_t *to)
+{
+    size_t i = *at;
+
+    while (spec[i] == ',')
+        i++;
+    if (spec[i] == '\0')
+        return 0;
+    *from = i;
+    while (spec[i] != '\0' && spec[i] != ',')
+        i++;
+    *to = i;
+    *at = i;
+    return 1;
+}
+
+/* The pad an item names, and where its key begins; -1 for a shape or a name
+ * this table does not hold. */
+static int bind_item_pad(const char *spec, size_t from, size_t to, size_t *key)
+{
+    size_t eq, n;
+    int i;
+
+    for (eq = from; eq < to && spec[eq] != '='; eq++)
+        ;
+    if (eq >= to || eq + 1 >= to)
+        return -1;              /* no '=', or an empty key */
+    n = eq - from;
+    for (i = 0; i < MMO_LAUNCH_PADS; i++) {
+        if (strlen(BIND_PADS[i].name) == n &&
+            strncasecmp(spec + from, BIND_PADS[i].name, n) == 0) {
+            *key = eq + 1;
+            return i;
+        }
+    }
+    return -1;
+}
+
+int mmo_launch_bind_get(const char *spec, int pad, char *key, size_t cap)
+{
+    size_t at = 0, from, to, k;
+
+    if (pad < 0 || pad >= MMO_LAUNCH_PADS || key == NULL || cap == 0)
+        return -1;
+    snprintf(key, cap, "%s", BIND_PADS[pad].def);
+    if (spec == NULL)
+        return 0;
+    /* Every match, not the first: the window applies items in order, so the
+     * last one to name a pad is the one that holds. */
+    while (bind_item(spec, &at, &from, &to)) {
+        if (bind_item_pad(spec, from, to, &k) == pad)
+            snprintf(key, cap, "%.*s", (int)(to - k), spec + k);
+    }
+    return 0;
+}
+
+int mmo_launch_bind_set(char *spec, size_t cap, int pad, const char *key)
+{
+    char out[MMO_LAUNCH_BIND];
+    char cur[MMO_LAUNCH_TEXT];
+    size_t at = 0;
+    int i, n;
+
+    if (spec == NULL || pad < 0 || pad >= MMO_LAUNCH_PADS || key == NULL ||
+        key[0] == '\0' || strchr(key, ',') != NULL || strchr(key, '=') != NULL)
+        return -1;
+    /* Rebuilt whole, one item per pad, defaults dropped: the spec never
+     * grows with history and an all-defaults map is the empty string. */
+    out[0] = '\0';
+    for (i = 0; i < MMO_LAUNCH_PADS; i++) {
+        if (i == pad)
+            snprintf(cur, sizeof cur, "%s", key);
+        else
+            mmo_launch_bind_get(spec, i, cur, sizeof cur);
+        if (strcasecmp(cur, BIND_PADS[i].def) == 0)
+            continue;
+        at = strlen(out);
+        n = snprintf(out + at, sizeof out - at, "%s%s=%s",
+                     out[0] != '\0' ? "," : "", BIND_PADS[i].name, cur);
+        if (n < 0 || (size_t)n >= sizeof out - at)
+            return -1;
+    }
+    if (strlen(out) >= cap)
+        return -1;
+    strcpy(spec, out);
+    return 0;
+}
+
+int mmo_launch_bind_check(const char *spec)
+{
+    size_t at = 0, from, to, k;
+
+    if (spec == NULL)
+        return 0;
+    while (bind_item(spec, &at, &from, &to)) {
+        if (bind_item_pad(spec, from, to, &k) < 0)
+            return -1;
+    }
+    return 0;
 }
 
 static int name_index(const char *const *names, int n, const char *v)
@@ -169,7 +314,7 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
     int line = 0;
 
     while (*p != '\0') {
-        char buf[MMO_LAUNCH_PATH + MMO_LAUNCH_BIND];
+        char buf[MMO_LAUNCH_PATH * 2];
         char key[64];
         const char *nl = strchr(p, '\n');
         size_t len = (nl != NULL) ? (size_t)(nl - p) : strlen(p);
@@ -206,17 +351,35 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             v++;
 
         /* Retired, and read as nothing rather than refused. Every launcher.cfg
-         * written before the address was compiled in carries the first two, and
+         * written before the address was compiled in carries the first two,
          * every one written before the port's own boot was dropped carries the
-         * last two; an unknown key stops the front door dead, which would turn
-         * "that is no longer a setting" into "the game does not start".
+         * next two, and every one written while the front door still asked who
+         * to play as carries the next two, and every one written while the
+         * front door kept a key map of its own carries the last; an unknown
+         * key stops the front door dead, which would turn "that is no longer
+         * a setting" into "the game does not start".
          *
          * `session` and `save` went together. Off was the port's single-player
          * boot with a save file of its own, and this is a client whose party,
          * position and flags live on a server -- so the front door has one
          * answer to give and gives it. A key with no value still clears the
          * setting it names, which is how a config says "the port's own default"
-         * for a path it once held. */
+         * for a path it once held.
+         *
+         * `character` and `world` went together too. Both were ways past a
+         * screen: the first skipped the engine's character list by naming a row
+         * ahead of time, the second skipped the title into a local field. The
+         * list is where a character is chosen, made and deleted, so a name held
+         * out here is a stale copy of an answer that screen already has; and a
+         * boot with no session in it is a measurement, which is what
+         * PLATREVAMP_BOOT_WORLD and mmo/play.sh are for.
+         *
+         * `bind` was retired with them and is back, live, below — but as the
+         * window's own --bind string held for it, never a second table. The
+         * launcher's Controls panel writes it, keeps only what differs from
+         * the window's defaults, and the plan hands it over verbatim; the
+         * window still owns the map and still errors a key name it does not
+         * know. Reinstated at the owner's ask, 2026-08-24. */
         if (strcmp(key, "server") == 0)
             rc = 0;
         else if (strcmp(key, "gameport") == 0)
@@ -225,21 +388,33 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = 0;
         else if (strcmp(key, "save") == 0)
             rc = 0;
+        else if (strcmp(key, "character") == 0)
+            rc = 0;
+        else if (strcmp(key, "world") == 0)
+            rc = 0;
+        else if (strcmp(key, "bind") == 0) {
+            rc = copy_field(s->bind, sizeof s->bind, v, line, key, err,
+                            errcap);
+            if (rc == 0 && mmo_launch_bind_check(s->bind) != 0) {
+                fail(err, errcap, line, key,
+                     "wants PAD=KEY[,PAD=KEY...]; PAD is a, b, x, y, l, r, "
+                     "start, select, up, down, left or right");
+                rc = -1;
+            }
+        }
         else if (strcmp(key, "user") == 0)
             rc = copy_field(s->user, sizeof s->user, v, line, key, err, errcap);
         else if (strcmp(key, "pass") == 0)
             rc = copy_field(s->pass, sizeof s->pass, v, line, key, err, errcap);
-        else if (strcmp(key, "character") == 0)
-            rc = copy_field(s->character, sizeof s->character, v, line, key,
-                            err, errcap);
         else if (strcmp(key, "rom") == 0)
             rc = copy_field(s->rom, sizeof s->rom, v, line, key, err, errcap);
-        else if (strcmp(key, "bind") == 0)
-            rc = copy_field(s->bind, sizeof s->bind, v, line, key, err, errcap);
         else if (strcmp(key, "feed") == 0)
             rc = copy_field(s->feed, sizeof s->feed, v, line, key, err, errcap);
         else if (strcmp(key, "feed-key") == 0)
             rc = copy_field(s->feed_key, sizeof s->feed_key, v, line, key,
+                            err, errcap);
+        else if (strcmp(key, "feed-url") == 0)
+            rc = copy_field(s->feed_url, sizeof s->feed_url, v, line, key,
                             err, errcap);
         else if (strcmp(key, "audio-device") == 0)
             rc = copy_field(s->audio_device, sizeof s->audio_device, v, line,
@@ -276,8 +451,6 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = int_field(&s->music, v, 0, 100, line, key, err, errcap);
         else if (strcmp(key, "sfx") == 0)
             rc = int_field(&s->sfx, v, 0, 100, line, key, err, errcap);
-        else if (strcmp(key, "world") == 0)
-            rc = int_field(&s->world, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "layout") == 0)
             rc = enum_field(&s->layout, layout_names, MMO_LAYOUT_N, v, line, key, err, errcap);
         else if (strcmp(key, "filter") == 0)
@@ -334,17 +507,14 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
         return -1;
     out[0] = '\0';
     addf(out, cap, &at, "# platrevamp launcher settings; delete this file for defaults\n");
-    addf(out, cap, &at, "# bind PAD=KEY[,PAD=KEY...] rebinds the keyboard --\n");
-    addf(out, cap, &at, "#   PAD is a, b, x, y, l, r, start, select or a direction,\n");
-    addf(out, cap, &at, "#   KEY is one of SDL's key names (z, Return, Left Shift).\n");
     if (s->user[0] != '\0')         addf(out, cap, &at, "user %s\n", s->user);
     if (s->pass[0] != '\0')         addf(out, cap, &at, "pass %s\n", s->pass);
-    if (s->character[0] != '\0')    addf(out, cap, &at, "character %s\n", s->character);
     if (s->rom[0] != '\0')          addf(out, cap, &at, "rom %s\n", s->rom);
-    if (s->bind[0] != '\0')         addf(out, cap, &at, "bind %s\n", s->bind);
     if (s->audio_device[0] != '\0') addf(out, cap, &at, "audio-device %s\n", s->audio_device);
     if (s->feed[0] != '\0')         addf(out, cap, &at, "feed %s\n", s->feed);
     if (s->feed_key[0] != '\0')     addf(out, cap, &at, "feed-key %s\n", s->feed_key);
+    if (s->feed_url[0] != '\0')     addf(out, cap, &at, "feed-url %s\n", s->feed_url);
+    if (s->bind[0] != '\0')         addf(out, cap, &at, "bind %s\n", s->bind);
     if (s->scale == MMO_LAUNCH_SCALE_AUTO)
         addf(out, cap, &at, "scale auto\n");
     else
@@ -364,7 +534,6 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "discord %d\n", s->discord);
     addf(out, cap, &at, "music %d\n", s->music);
     addf(out, cap, &at, "sfx %d\n", s->sfx);
-    addf(out, cap, &at, "world %d\n", s->world);
     if (s->mods[0] != '\0')         addf(out, cap, &at, "mods %s\n", s->mods);
     if (s->mods_dir[0] != '\0')     addf(out, cap, &at, "mods-dir %s\n", s->mods_dir);
     if (s->theme[0] != '\0')        addf(out, cap, &at, "theme %s\n", s->theme);
@@ -509,6 +678,14 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         fail(err, errcap, 0, "a feed key with no feed to check", NULL);
         return -1;
     }
+    /* A URL with nowhere verified to land, or no key to verify with, is a
+     * fetch nobody would then hold the install to. */
+    if (s->feed_url[0] != '\0' &&
+        (s->feed[0] == '\0' || s->feed_key[0] == '\0')) {
+        fail(err, errcap, 0, "a feed URL needs both feed and feed-key set",
+             NULL);
+        return -1;
+    }
     if (s->scale < MMO_LAUNCH_SCALE_AUTO || s->scale > MMO_LAUNCH_SCALE_MAX ||
         s->render_scale < 1 || s->render_scale > MMO_LAUNCH_RS_MAX ||
         s->hd3d < 1 || s->hd3d > MMO_LAUNCH_HD3D_MAX ||
@@ -526,6 +703,10 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
      * player can still change it. */
     if (s->filter == MMO_FILTER_SCALE2X && s->render_scale < 2) {
         fail(err, errcap, 0, "scale2x wants a render scale of 2 or more", NULL);
+        return -1;
+    }
+    if (mmo_launch_bind_check(s->bind) != 0) {
+        fail(err, errcap, 0, "the bind row is not PAD=KEY[,PAD=KEY...]", NULL);
         return -1;
     }
     return 0;
@@ -568,64 +749,19 @@ static int probe_exe(char *out, size_t cap, const char *dir, const char *rest)
     return mmo_plat_is_executable(out);
 }
 
-void mmo_launch_import_paths(const char *argv0, char *roms, size_t rcap,
-                             char *manifest, size_t mcap,
-                             char *driver, size_t dcap)
+void mmo_launch_roms_dir(const char *argv0, char *roms, size_t rcap)
 {
     char dir[MMO_LAUNCH_PATH - 32];
-    const char *e;
+    const char *e = getenv("PLATREVAMP_ROMS");
 
-    exe_dir(argv0, dir, sizeof dir);
-
-    e = getenv("PLATREVAMP_ROMS");
-    if (e != NULL && e[0] != '\0')
+    if (e != NULL && e[0] != '\0') {
         snprintf(roms, rcap, "%s", e);
-    else if (!probe(roms, rcap, dir, "../../roms", R_OK) &&
-             !probe(roms, rcap, dir, "../roms", R_OK))
+        return;
+    }
+    exe_dir(argv0, dir, sizeof dir);
+    if (!probe(roms, rcap, dir, "../../roms", R_OK) &&
+        !probe(roms, rcap, dir, "../roms", R_OK))
         roms[0] = '\0';
-
-    if (roms[0] != '\0')
-        snprintf(manifest, mcap, "%s/cartridges.found", roms);
-    else
-        manifest[0] = '\0';
-
-    e = getenv("PLATREVAMP_IMPORT_DRIVER");
-    if (e != NULL && e[0] != '\0')
-        snprintf(driver, dcap, "%s", e);
-    else if (!probe(driver, dcap, dir, "../tools/modport.sh", X_OK) &&
-             !probe(driver, dcap, dir, "tools/modport.sh", X_OK))
-        driver[0] = '\0';
-}
-
-int mmo_launch_import_state(const char *pkgdir, const char *manifest,
-                            char *value, size_t vcap)
-{
-    MmoImportPackage pkg;
-    const MmoCartridge *cart;
-    char have[MMO_LAUNCH_PATH];
-
-    if (value != NULL && vcap > 0)
-        value[0] = '\0';
-    if (pkgdir == NULL || mmo_imports_read(pkgdir, &pkg) != 0) {
-        snprintf(value, vcap, "(no package)");
-        return MMO_LAUNCH_IMPORT_NONE;
-    }
-
-    cart = pkg.code[0] != '\0' ? mmo_cartridge_slot_of(pkg.code) : NULL;
-    if (pkg.filled) {
-        snprintf(value, vcap, "%s, %d line(s)",
-                 cart != NULL ? cart->name : pkg.filled_by, pkg.lines);
-        return MMO_LAUNCH_IMPORT_FILLED;
-    }
-    if (mmo_imports_found(manifest, pkg.code, have, sizeof have)) {
-        /* ASCII only: the window's font is loaded with the default charset,
-         * so an em dash draws as a box. */
-        snprintf(value, vcap, "%s FOUND, IMPORT IT",
-                 cart != NULL ? cart->name : pkg.code);
-        return MMO_LAUNCH_IMPORT_READY;
-    }
-    snprintf(value, vcap, "NEEDS %s", cart != NULL ? cart->name : pkg.code);
-    return MMO_LAUNCH_IMPORT_MISSING;
 }
 
 void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
@@ -697,7 +833,7 @@ static char *arena_str(mmo_launch_plan *p, const char *s)
 
 static char *arena_fmt(mmo_launch_plan *p, const char *fmt, ...)
 {
-    char buf[MMO_LAUNCH_PATH + MMO_LAUNCH_BIND];
+    char buf[MMO_LAUNCH_PATH * 2];
     va_list ap;
     int n;
 
@@ -806,10 +942,9 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         bad |= push_env(p, "PLATREVAMP_USER", s->user);
     if (s->pass[0] != '\0')
         bad |= push_env(p, "PLATREVAMP_PASS", s->pass);
-    if (s->character[0] != '\0')
-        bad |= push_env(p, "PLATREVAMP_CHARACTER", s->character);
-    if (s->world)
-        bad |= push_env(p, "PLATREVAMP_BOOT_WORLD", "1");
+    /* Who is not asked either, only that there is a session. The character
+     * list inside the game is the one place a row is chosen, made or deleted,
+     * so the front door names no row and the picker always opens. */
     /* A plan always starts a window, and the window draws the session's state
      * itself, at its own resolution and outside the game's pixels. The port's
      * in-frame overlay is the answer for a run with nobody watching — a frame
@@ -903,13 +1038,15 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         bad |= push_arg(p->view_argv, &p->view_argc, p, "--audio-device");
         bad |= push_arg(p->view_argv, &p->view_argc, p, s->audio_device);
     }
-    if (s->bind[0] != '\0') {
-        bad |= push_arg(p->view_argv, &p->view_argc, p, "--bind");
-        bad |= push_arg(p->view_argv, &p->view_argc, p, s->bind);
-    }
     if (s->theme[0] != '\0') {
         bad |= push_arg(p->view_argv, &p->view_argc, p, "--theme");
         bad |= push_arg(p->view_argv, &p->view_argc, p, s->theme);
+    }
+    /* The player's rebinds, verbatim, in the window's own syntax: the map is
+     * still the window's, this is the row it is handed. */
+    if (s->bind[0] != '\0') {
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "--bind");
+        bad |= push_arg(p->view_argv, &p->view_argc, p, s->bind);
     }
 
     if (bad != 0) {

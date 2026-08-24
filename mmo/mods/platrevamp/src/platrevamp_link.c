@@ -69,6 +69,7 @@
 #include "heap.h"
 #include "party.h"
 #include "pokemon.h"
+#include "save_player.h"
 #include "savedata.h"
 #include "struct_defs/trainer.h"
 #include "trainer_info.h"
@@ -279,23 +280,33 @@ static u32 link_mix(s64 id, u32 salt)
  *
  * `species` has already crossed the id map; a record the map cannot name is
  * refused by the caller rather than drawn as some other monster. */
+/* The personality one server record gets: derived from the record's own id,
+ * then bent to the nature the server holds, because Gen 4 reads the nature out
+ * of the personality (`personality % 25`) and the server's nature is the one
+ * the summary screen and the stat calculation have to agree on.
+ *
+ * Derived rather than rolled so the same record builds the same monster
+ * everywhere -- both halves of a link battle, and the field party seat in
+ * platrevamp_encounter.c, which takes this one too. A rolled personality made a
+ * monster a different gender and a different nature every time it was seated. */
+u32 platrevamp_mon_personality(s64 id, int nature)
+{
+    u32 pid = link_mix(id, 1);
+
+    if (nature < 0 || nature >= 25)
+        nature = 0;
+    return pid - (pid % 25) + (u32)nature;
+}
+
 static int link_build_mon(Pokemon *mon, const platrevamp_party_mon *m)
 {
     u32 pid, otid, otlo, x;
-    int nature, i;
+    int i;
 
     if (m->species == 0 || m->egg)
         return 0;
 
-    /* Personality: derived, then bent to the nature the server holds, because
-     * Gen 4 reads the nature out of the personality (`personality % 25`) and
-     * the server's nature is the one the summary screen and the stat
-     * calculation have to agree on. */
-    pid = link_mix(m->id, 1);
-    nature = m->nature;
-    if (nature < 0 || nature >= 25)
-        nature = 0;
-    pid = pid - (pid % 25) + (u32)nature;
+    pid = platrevamp_mon_personality(m->id, m->nature);
 
     /* OT id: derived, then bent to the shiny bit. Gen 4 has no shiny flag --
      * a monster is shiny when the two halves of the OT id and the two halves

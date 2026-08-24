@@ -40,10 +40,11 @@
 #include "platform.h"
 
 #include "feed.h"
+#include "feed_pin.h"
 #include "launch_gui.h"
-#include "imports.h"
 #include "launch_menu.h"
 #include "launch_plan.h"
+#include "update.h"
 #include "status_channel.h"
 #include "text_channel.h"
 #include "view_font.h"
@@ -78,6 +79,23 @@ static void say(struct ui *u, int bad, const char *fmt, ...)
 
 static int feed_gate(const mmo_launch_settings *s, const char *argv0,
                      const char *port_exe, char *msg, size_t cap);
+static int update_gate(const mmo_launch_settings *s, const char *argv0,
+                       void (*note)(void *ud, const char *line), void *ud,
+                       char *msg, size_t cap);
+
+/* One download's progress line, said where the caller lives: the status line
+ * of the menu, or stdout for the paths a person is not watching. */
+static void note_say(void *ud, const char *line)
+{
+    say(ud, 0, "%s", line);
+}
+
+static void note_print(void *ud, const char *line)
+{
+    (void)ud;
+    printf("platrevamp-launch: %s\n", line);
+    fflush(stdout);
+}
 
 /* ------------------------------------------------------------------ */
 /* Drawing                                                             */
@@ -129,7 +147,7 @@ static const char *fit_text(char *buf, size_t cap, const char *s, int budget)
 
 static void ui_draw(uint32_t *px, const struct ui *u)
 {
-    char scratch[MMO_LAUNCH_BIND + 8];   /* the longest field, plus a cursor */
+    char scratch[MMO_LAUNCH_PATH + 8];   /* the longest field, plus a cursor */
     char shown[VALUE_CHARS + 8];         /* what is left of it after fitting */
     char wide[LINE_CHARS + 8];           /* a line that runs the whole width */
     int i, y;
@@ -401,87 +419,6 @@ static void reap_on_signal(int sig)
  * started it with. The channel is named for this process, so removing it cannot
  * touch another session's page.
  */
-/* Where the cartridge folder and the fill driver are for this process, and
- * what the import row currently says. Recomputed rather than cached: a player
- * who drops a cartridge in while the launcher is open should see the row
- * change without restarting it. */
-static char g_roms[MMO_LAUNCH_PATH];
-static char g_manifest[MMO_LAUNCH_PATH];
-static char g_driver[MMO_LAUNCH_PATH];
-static char g_pkg[MMO_LAUNCH_PATH];
-
-static void import_refresh(struct ui *u)
-{
-    char value[64];
-    int state = mmo_launch_import_state(g_pkg, g_manifest, value, sizeof value);
-
-    mmo_launch_menu_set_import(&u->menu, value, state);
-}
-
-/* Fill the package from the cartridge the scan found, through the same driver
- * a terminal would run. Nothing here reads a cartridge or writes a member:
- * this is only about who is allowed to be holding the terminal. */
-static int import_run(struct ui *u, const char *argv0)
-{
-    MmoImportPackage pkg;
-    char *av[6];
-    char engine[MMO_LAUNCH_PATH];
-    char image[MMO_LAUNCH_PATH];
-    char found[MMO_LAUNCH_PATH];
-    const char *e;
-    mmo_proc *proc;
-    int status = 0;
-
-    if (g_driver[0] == '\0') {
-        say(u, 1, "no import tool beside this launcher");
-        return 1;
-    }
-    if (mmo_imports_read(g_pkg, &pkg) != 0) {
-        say(u, 1, "no content package at %s", g_pkg);
-        return 1;
-    }
-    e = getenv("ENGINE_DIR");
-    if (e == NULL || e[0] == '\0') {
-        say(u, 1, "set ENGINE_DIR: the porter that reads a cartridge is the "
-                  "engine's own");
-        return 1;
-    }
-    snprintf(engine, sizeof engine, "%s", e);
-
-    /* Which image, named by the scan rather than by this process: the porter
-     * is what identified it, and the row only offers to press when a readable
-     * one of the package's own code is in the folder. */
-    if (!mmo_imports_found(g_manifest, pkg.code, found, sizeof found)) {
-        say(u, 1, "no cartridge for this package in %s", g_roms);
-        return 1;
-    }
-    snprintf(image, sizeof image, "%s/%s", g_roms, found);
-
-    av[0] = g_driver;
-    av[1] = engine;
-    av[2] = g_pkg;
-    av[3] = image;
-    av[4] = NULL;
-
-    say(u, 0, "importing…");
-    proc = mmo_proc_spawn(av, NULL, NULL);
-    if (proc == NULL) {
-        say(u, 1, "could not run %s: %s", g_driver, mmo_plat_error());
-        return 1;
-    }
-    mmo_proc_wait(proc, &status);
-    mmo_proc_free(proc);
-
-    import_refresh(u);
-    if (status != 0) {
-        say(u, 1, "the import did not finish — run it in a terminal to see "
-                  "what it refused");
-        return 1;
-    }
-    say(u, 0, "imported: %s", u->menu.import);
-    return 0;
-}
-
 static int play(const mmo_launch_plan *p, struct ui *u)
 {
     struct sess_watch watch;
@@ -620,6 +557,13 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
 
     if (mmo_launch_save(cfg_path, &u->set) != 0)
         say(u, 1, "settings not saved to %s", cfg_path);
+    /* Fetch, then gate: a failed fetch is said and played through, because
+     * the gate below still holds whatever is on disk to the local feed. */
+    if (update_gate(&u->set, argv0, note_say, u, feed_msg,
+                    sizeof feed_msg) != 0)
+        say(u, 1, "%s", feed_msg);
+    else if (feed_msg[0] != '\0')
+        say(u, 0, "%s", feed_msg);
     if (feed_gate(&u->set, argv0, port_exe, feed_msg, sizeof feed_msg) != 0) {
         say(u, 1, "%s", feed_msg);
         return -1;
@@ -647,23 +591,6 @@ static int gui_play_cb(void *ctx)
     return start_play(a->u, a->cfg, a->argv0, a->port, a->view);
 }
 
-/* Read the folder and the package again. Cheap -- two small files -- and it is
- * what lets a player drop a cartridge in with the window open and see the row
- * change instead of being told to restart. */
-static void gui_import_poll_cb(void *ctx)
-{
-    struct gui_play_args *a = ctx;
-
-    import_refresh(a->u);
-}
-
-static int gui_import_cb(void *ctx)
-{
-    struct gui_play_args *a = ctx;
-
-    return import_run(a->u, a->argv0);
-}
-
 /* One line per key, the same names the usage string uses. `text ...` types
  * into an open field. PLAY and QUIT stop the file; anything else is applied
  * and the next line is read. */
@@ -671,7 +598,7 @@ static int apply_script(mmo_launch_menu *m, const char *path,
                         char *err, size_t errcap)
 {
     FILE *f;
-    char line[MMO_LAUNCH_BIND + 32];
+    char line[MMO_LAUNCH_PATH + 32];
     int last = MMO_LAUNCH_MENU_NONE, n = 0, rc;
 
     f = (strcmp(path, "-") == 0) ? stdin : fopen(path, "r");
@@ -751,6 +678,75 @@ static void relative_to(const char *root, const char *path, char *out, size_t ca
 }
 
 /*
+ * Whose signature the feed must carry: the launcher.cfg row when a tester
+ * set one, else the key compiled into this build (feed_pin.h, the endpoint
+ * pin's arrangement). Returns 0 with `key` filled, or -1 with the line a
+ * player is shown.
+ */
+static int load_feed_key(const mmo_launch_settings *s, mmo_rsa_pubkey *key,
+                         char *msg, size_t cap)
+{
+    char err[192];
+
+    if (s->feed_key[0] != '\0')
+        return mmo_update_load_key(s->feed_key, key, msg, cap);
+    if (mmo_rsa_pubkey_text(PLATREVAMP_PIN_FEED_KEY,
+                            strlen(PLATREVAMP_PIN_FEED_KEY), key,
+                            err, sizeof err) != 0) {
+        snprintf(msg, cap, "the compiled-in feed key is unusable: %.100s",
+                 err);
+        return -1;
+    }
+    return 0;
+}
+
+/* The feed directory an install is held to: the configured one, or `feed/`
+ * under the install root for a build with a compiled-in channel. */
+static void feed_dir(const mmo_launch_settings *s, const char *root,
+                     char *out, size_t cap)
+{
+    if (s->feed[0] != '\0')
+        snprintf(out, cap, "%s", s->feed);
+    else
+        snprintf(out, cap, "%s/feed", root);
+}
+
+/*
+ * The fetch before the gate: when a feed URL is configured — a launcher.cfg
+ * row, or the one compiled into a release — bring the install up to what the
+ * server publishes. A fetch that fails leaves the install as it was — the
+ * gate that follows still decides whether that is playable, so a dead mirror
+ * costs an update, never an offline session. Returns what mmo_update_run
+ * returned, with its line in `msg` either way.
+ */
+static int update_gate(const mmo_launch_settings *s, const char *argv0,
+                       void (*note)(void *ud, const char *line), void *ud,
+                       char *msg, size_t cap)
+{
+    static mmo_rsa_pubkey key;
+    char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8];
+    char self[MMO_FEED_NAME];
+    const char *url = s->feed_url[0] != '\0' ? s->feed_url
+                                             : PLATREVAMP_PIN_FEED_URL;
+    int self_updated = 0, i;
+
+    msg[0] = '\0';
+    if (url[0] == '\0')
+        return 0;
+    if (load_feed_key(s, &key, msg, cap) != 0)
+        return -1;
+    install_root(argv0, root, sizeof root);
+    feed_dir(s, root, dir, sizeof dir);
+    relative_to(root, argv0, self, sizeof self);
+    /* The feed names files with '/', whatever this path was spelled with. */
+    for (i = 0; self[i] != '\0'; i++)
+        if (self[i] == '\\')
+            self[i] = '/';
+    return mmo_update_run(url, dir, &key, root, self, note, ud,
+                          &self_updated, msg, cap);
+}
+
+/*
  * Verify the feed, hold the install to it, and say whether the game may start.
  * Returns 0 to go ahead — including when no feed is configured, which is the
  * build tree and any install nobody publishes updates for — and -1 to refuse,
@@ -768,46 +764,26 @@ static int feed_gate(const mmo_launch_settings *s, const char *argv0,
     static mmo_rsa_pubkey key;
     mmo_feed_main main_feed;
     mmo_feed_report report;
-    char root[MMO_LAUNCH_PATH], target[MMO_FEED_NAME], err[192];
-    char *pem;
-    long pemlen;
-    FILE *f;
+    char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8];
+    char target[MMO_FEED_NAME];
 
     msg[0] = '\0';
-    if (s->feed[0] == '\0')
+    /* A feed to hold the install to: the configured directory, or the one a
+     * compiled-in channel keeps under the install root. Neither means no
+     * check, which is the build tree and any install nobody publishes
+     * updates for. */
+    if (s->feed[0] == '\0' && PLATREVAMP_PIN_FEED_URL[0] == '\0')
         return 0;
 
-    f = fopen(s->feed_key, "rb");
-    if (f == NULL) {
-        snprintf(msg, cap, "the feed key %.400s cannot be read", s->feed_key);
+    if (load_feed_key(s, &key, msg, cap) != 0)
         return -1;
-    }
-    if (fseek(f, 0, SEEK_END) != 0 || (pemlen = ftell(f)) <= 0 ||
-        pemlen > 1 << 16 || fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        snprintf(msg, cap, "the feed key %.400s is not a key", s->feed_key);
-        return -1;
-    }
-    pem = malloc((size_t)pemlen);
-    if (pem == NULL || fread(pem, 1, (size_t)pemlen, f) != (size_t)pemlen) {
-        fclose(f);
-        free(pem);
-        snprintf(msg, cap, "the feed key %.400s cannot be read", s->feed_key);
-        return -1;
-    }
-    fclose(f);
-    if (mmo_rsa_pubkey_text(pem, (size_t)pemlen, &key, err, sizeof err) != 0) {
-        free(pem);
-        snprintf(msg, cap, "the feed key %.300s is unusable: %.100s", s->feed_key, err);
-        return -1;
-    }
-    free(pem);
 
-    if (mmo_feed_load(s->feed, &key, &main_feed, &upd, &report) != 0) {
+    install_root(argv0, root, sizeof root);
+    feed_dir(s, root, dir, sizeof dir);
+    if (mmo_feed_load(dir, &key, &main_feed, &upd, &report) != 0) {
         snprintf(msg, cap, "%s", report.message);
         return -1;
     }
-    install_root(argv0, root, sizeof root);
     relative_to(root, port_exe, target, sizeof target);
     if (mmo_feed_check(root, &main_feed, &upd, mmo_feed_os(), mmo_feed_arch(),
                        target, &report) != MMO_FEED_OK) {
@@ -846,6 +822,9 @@ static void usage(const char *argv0)
            "                 pressing those keys does, without a display.\n"
            "  --check-feed   verify the configured update feed, hold the\n"
            "                 install to it, print the verdict and exit\n"
+           "  --update       fetch the update the configured feed-url\n"
+           "                 publishes, prove it against the signed feed,\n"
+           "                 install it and exit; Play also does this first\n"
            "  --shot PATH    write the menu as a binary PPM and exit, so a\n"
            "                 run with no display can read this program\n"
            "  --port PATH    the game binary (also $PLATREVAMP_PORT)\n"
@@ -893,7 +872,7 @@ int main(int argc, char **argv)
     const char *script = NULL;
     struct ui u;
     char feed_msg[MMO_FEED_MESSAGE];
-    int print_plan = 0, play_now = 0, check_feed = 0, i, rc;
+    int print_plan = 0, play_now = 0, check_feed = 0, do_update = 0, i, rc;
     int script_act = MMO_LAUNCH_MENU_NONE;
 
     prefer_x11_on_wsl();
@@ -902,17 +881,6 @@ int main(int argc, char **argv)
     mmo_launch_menu_init(&u.menu, &u.set);
     mmo_launch_paths(argv[0], port_exe, sizeof port_exe,
                      view_exe, sizeof view_exe, rom_here, sizeof rom_here);
-    mmo_launch_import_paths(argv[0], g_roms, sizeof g_roms,
-                            g_manifest, sizeof g_manifest,
-                            g_driver, sizeof g_driver);
-    {
-        const char *e = getenv("PLATREVAMP_IMPORT_PKG");
-        if (e != NULL && e[0] != '\0')
-            snprintf(g_pkg, sizeof g_pkg, "%s", e);
-        else if (g_roms[0] != '\0')
-            snprintf(g_pkg, sizeof g_pkg, "%s/../mmo/mods/imports", g_roms);
-    }
-    import_refresh(&u);
 
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -926,6 +894,8 @@ int main(int argc, char **argv)
             play_now = 1;
         } else if (strcmp(a, "--check-feed") == 0) {
             check_feed = 1;
+        } else if (strcmp(a, "--update") == 0) {
+            do_update = 1;
         } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
             snprintf(cfg_path, sizeof cfg_path, "%s", argv[++i]);
         } else if (strcmp(a, "--shot") == 0 && i + 1 < argc) {
@@ -1033,6 +1003,18 @@ int main(int argc, char **argv)
         }
     }
 
+    if (do_update) {
+        if (u.set.feed_url[0] == '\0' && PLATREVAMP_PIN_FEED_URL[0] == '\0') {
+            printf("platrevamp-launch: no feed-url is configured, so there is "
+                   "nothing to fetch\n");
+            return 0;
+        }
+        rc = update_gate(&u.set, argv[0], note_print, NULL, feed_msg,
+                         sizeof feed_msg);
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", feed_msg);
+        return rc == 0 ? 0 : 1;
+    }
+
     if (check_feed) {
         rc = feed_gate(&u.set, argv[0], port_exe, feed_msg, sizeof feed_msg);
 
@@ -1066,6 +1048,11 @@ int main(int argc, char **argv)
 
         /* Before the plan, not after: a game that should not start should not
          * have a command line composed for it either. */
+        if (update_gate(&u.set, argv[0], note_print, NULL, feed_msg,
+                        sizeof feed_msg) != 0)
+            fprintf(stderr, "platrevamp-launch: %s\n", feed_msg);
+        else if (feed_msg[0] != '\0')
+            printf("platrevamp-launch: %s\n", feed_msg);
         if (feed_gate(&u.set, argv[0], port_exe, feed_msg, sizeof feed_msg) != 0) {
             fprintf(stderr, "platrevamp-launch: %s\n", feed_msg);
             return 1;
@@ -1076,12 +1063,6 @@ int main(int argc, char **argv)
             return 1;
         }
         rc = play(&plan, &u);
-        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", u.menu.status);
-        return rc == 0 ? 0 : 1;
-    }
-
-    if (script_act == MMO_LAUNCH_MENU_IMPORT) {
-        rc = import_run(&u, argv[0]);
         fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", u.menu.status);
         return rc == 0 ? 0 : 1;
     }
@@ -1124,10 +1105,6 @@ int main(int argc, char **argv)
         host.conn_colour = u.conn_colour;
         host.play = gui_play_cb;
         host.ctx = &gp;
-        host.import_value = u.menu.import;
-        host.import_state = &u.menu.import_state;
-        host.import_poll = gui_import_poll_cb;
-        host.import = gui_import_cb;
         launch_gui_run(&host);
     }
 

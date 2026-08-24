@@ -4,6 +4,7 @@ import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.enums.decompressIVs
 import de.fiereu.platrevamp.items.ItemDef
 import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.moves.MoveRegistry
@@ -46,7 +47,19 @@ constructor(
       val hp: Int = -1,
       val container: PokemonContainer = PokemonContainer.PARTY,
       val slot: Int = -1,
+      /**
+       * The monster the client already holds, when the grant is a record of one rather than a
+       * request for one. Null where the server is the one rolling it.
+       */
+      val individual: Individual? = null,
   )
+
+  /**
+   * An individual the engine rolled: its personality value, which is what a nature is read out of,
+   * its six IVs packed five bits each, and whether it came out shiny. A capture is reported with
+   * one, and re-rolling over it was the caught monster quietly becoming a different monster.
+   */
+  data class Individual(val seed: Int, val ivBits: Int, val isShiny: Boolean)
 
   /** Gives a story Pokemon and syncs it. */
   suspend fun givePokemon(
@@ -70,6 +83,11 @@ constructor(
             nickname = nickname.ifBlank { rolled.nickname },
             // The factory's hp is the rolled maximum; a capture keeps its battle damage.
             hp = if (hp in 1..rolled.hp.toInt()) hp.toShort() else rolled.hp,
+            // A reported individual is the monster that exists; the roll above only stands in for
+            // the fields it did not carry.
+            seed = grant.individual?.seed ?: rolled.seed,
+            iVs = grant.individual?.let { decompressIVs(it.ivBits) } ?: rolled.iVs,
+            isShiny = grant.individual?.isShiny ?: rolled.isShiny,
         )
     // Only tell the client about it once the database has it. Where it sits is the store's answer:
     // it takes the free slot inside the same update that writes the monster, so two grants that

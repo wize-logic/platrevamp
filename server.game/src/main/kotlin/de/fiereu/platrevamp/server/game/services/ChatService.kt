@@ -7,6 +7,7 @@ import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.ChatMessageSendPacket
 import de.fiereu.platrevamp.server.game.services.command.ChatCommandService
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import javax.inject.Inject
@@ -24,7 +25,9 @@ constructor(
   /**
    * A line the player typed. A leading `/` is a server command and stays on this session.
    * Everything else is delivered as ChatMessage to the sender and to everyone else listening on
-   * that channel.
+   * that channel: NORMAL is the local channel and reaches the sender's map, GLOBAL and TRADE are
+   * server-wide, a WHISPER reaches its one target. (BATTLE rides its own packet and is scoped by
+   * [BattleService.onBattleChat].)
    */
   suspend fun onSend(session: SessionContext, packet: ChatMessageSendPacket) {
     val raw = packet.message ?: packet.target
@@ -51,12 +54,19 @@ constructor(
     if (type == ChatType.WHISPER) {
       deliverWhisper(session, packet.target.trim(), outgoing)
     } else {
+      // The local channel is the sender's map; the named channels are the whole server.
+      val local = type == ChatType.NORMAL
       for (id in sessions.onlineCharacterIds()) {
         val ctx = sessions.getByCharacterId(id) ?: continue
-        if (ctx.channel.isActive) ctx.send(outgoing)
+        if (!ctx.channel.isActive) continue
+        if (local && !sameMap(state, ctx.attributes[PLAYER_STATE])) continue
+        ctx.send(outgoing)
       }
     }
   }
+
+  private fun sameMap(a: PlayerState, b: PlayerState?): Boolean =
+      b != null && a.regionId == b.regionId && a.bankId == b.bankId && a.mapId == b.mapId
 
   private fun deliverWhisper(from: SessionContext, name: String, packet: ChatMessagePacket) {
     if (name.isEmpty()) {

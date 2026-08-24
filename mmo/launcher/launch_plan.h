@@ -29,7 +29,8 @@ extern "C" {
 #define MMO_LAUNCH_PATH  512
 #define MMO_LAUNCH_TEXT  128
 #define MMO_LAUNCH_NAME   64
-#define MMO_LAUNCH_BIND  512
+#define MMO_LAUNCH_BIND  256
+#define MMO_LAUNCH_PADS   12
 
 /* The window's --layout, --filter and its two fitting flags, in the order the
  * menu cycles them. The names are the window's own spelling. */
@@ -45,10 +46,10 @@ enum { MMO_PACE_CONSOLE = 0, MMO_PACE_UNLIMITED, MMO_PACE_N };
 
 /*
  * What a pad button means, which on a DS was the only rebinding there was and
- * here is the one control setting the game itself used to keep. It is stored
- * beside the key map rather than in the save so that there is a single place a
- * player changes the controls; the game's own options row reports it and no
- * longer writes it. Only the gamepad still needs it — a keyboard rebinds.
+ * here is the one control setting the game itself used to keep. The front
+ * door holds it rather than the save so that a change survives the screen it
+ * was made on; the game's own options row reports it and no longer writes it.
+ * Only the gamepad still needs it — a keyboard rebinds in the window.
  */
 enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
        MMO_BUTTON_N };
@@ -77,13 +78,21 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
  * no `session` field and no `save` beside it. Every plan forces
  * `PC_SAVE=none`, because the party and position it would write down are the
  * server's.
+ *
+ * THERE IS NO CHARACTER FIELD AND NO WORLD FIELD EITHER. Which character a
+ * session plays is asked once, in the engine's own list, where the row can be
+ * read beside the others and a new one made; a name typed into the front door
+ * a week earlier is a second answer to that question, and the two disagree the
+ * moment a character is renamed or deleted. `world` was its neighbour -- a boot
+ * that skipped the title into a local field -- and skipping a title screen to
+ * reach a world this client does not hold is a measurement seam, not a
+ * preference, so it stays where the seams are (`PLATREVAMP_BOOT_WORLD`,
+ * `mmo/play.sh`).
  */
 typedef struct {
     char user[MMO_LAUNCH_NAME];
     char pass[MMO_LAUNCH_NAME];
-    char character[MMO_LAUNCH_NAME];    /* which character to join as; empty = first */
     char rom[MMO_LAUNCH_PATH];
-    char bind[MMO_LAUNCH_BIND];         /* --bind PAD=KEY[,...], passed through */
     char audio_device[MMO_LAUNCH_TEXT];
     /* Where the signed inventory lives and which key signs it. Both empty is
      * an install nobody publishes updates for, which is what a build tree is,
@@ -91,6 +100,10 @@ typedef struct {
      * read without a key is a feed nobody vouched for. */
     char feed[MMO_LAUNCH_PATH];         /* directory holding the four feed files */
     char feed_key[MMO_LAUNCH_PATH];     /* PEM public key the feeds are signed by */
+    char feed_url[MMO_LAUNCH_PATH];     /* http:// base the update is fetched from;
+                                         * empty = the install only checks, never
+                                         * fetches. Plain http on purpose: the
+                                         * signature is the trust (update.h). */
     int  scale;                         /* 0 = auto, else 1..MMO_LAUNCH_SCALE_MAX */
     char viewport[MMO_LAUNCH_VIEWPORT]; /* auto, native, 16:9, 16:10, 4:3, or N */
     int  camera;                        /* field camera distance, percent of
@@ -111,7 +124,6 @@ typedef struct {
     int  discord;
     int  music;                         /* 0..100, default 100; PLATREVAMP_MUSIC */
     int  sfx;                           /* 0..100, default 100; PLATREVAMP_SFX */
-    int  world;                         /* boot straight into the connected map */
     /* Runtime content packages. The engine reads these as PC_MODS / PC_MODS_DIR
      * at boot (pc_modfs_boot). Empty means not chosen: the plan omits them,
      * and an unset PC_MODS loads nothing. Listing the compile-time plugin
@@ -122,6 +134,12 @@ typedef struct {
      * client's data/themes/default. The art never ships with this client
      * (mmo/UI.md), so empty means the window's own primitive look. */
     char theme[MMO_LAUNCH_PATH];        /* --theme for the window; empty = omit */
+    /* The player's rebinds, in the window's own --bind syntax
+     * (`a=Z,start=Space`, SDL key names), holding ONLY what differs from the
+     * window's defaults. The map still belongs to the window — this is the
+     * row it is handed, written by the launcher's Controls panel. Empty is
+     * every key at its default. */
+    char bind[MMO_LAUNCH_BIND];
 } mmo_launch_settings;
 
 /* The window's own names for the cycled settings; NULL for an out-of-range id. */
@@ -130,6 +148,38 @@ const char *mmo_launch_filter_name(int filter);
 const char *mmo_launch_fit_name(int fit);
 const char *mmo_launch_pace_name(int pace);
 const char *mmo_launch_button_mode_name(int mode);
+
+/*
+ * The twelve pad buttons the window binds, indexed 0..MMO_LAUNCH_PADS-1 in
+ * the DS's own order. `name` is --bind's spelling ("a", "start"), `label` is
+ * what a player is shown ("A (confirm)"), `default` the SDL key name the
+ * window's own table holds — transcribed from viewer/view_input.c, and
+ * tests/settings_test.sh holds the two tables together. NULL past the end.
+ */
+const char *mmo_launch_pad_name(int pad);
+const char *mmo_launch_pad_label(int pad);
+const char *mmo_launch_pad_default(int pad);
+
+/*
+ * Read one pad's current key out of a bind spec — the default when the spec
+ * does not name it, the LAST item when it names it twice, which is how the
+ * window reads the same string. Returns 0, or -1 for a pad out of range.
+ */
+int mmo_launch_bind_get(const char *spec, int pad, char *key, size_t cap);
+
+/*
+ * Rebind one pad and rewrite the spec, keeping only what differs from the
+ * defaults — so a spec that says nothing but the defaults is the empty
+ * string, and the row disappears from the file. Returns 0, or -1 when it
+ * does not fit or the arguments are out of range.
+ */
+int mmo_launch_bind_set(char *spec, size_t cap, int pad, const char *key);
+
+/* Whether a spec is well-formed: PAD=KEY items joined by commas, every pad
+ * one of the twelve, every key non-empty. The key NAMES are SDL's and only
+ * the window can resolve them; a name it does not know fails the launch
+ * with the window's own message. Returns 0, or -1. */
+int mmo_launch_bind_check(const char *spec);
 
 /* Everything unset, the window's own defaults for the rest. */
 void mmo_launch_defaults(mmo_launch_settings *s);
@@ -189,6 +239,14 @@ void mmo_launch_chan(char *out, size_t cap, long pid);
 #define MMO_LAUNCH_ROM_NAME "pokeplatinum.us.nds"
 
 /*
+ * Where a player's cartridge images live: the repo's own `roms/` beside this
+ * program, which is also where codegen's GBA images already are. Written empty
+ * when there is no such folder. $PLATREVAMP_ROMS overrides. The file browser
+ * offers it as a place to look; nothing else reads it.
+ */
+void mmo_launch_roms_dir(const char *argv0, char *roms, size_t rcap);
+
+/*
  * Where the three files a launch needs are, given this program's own argv[0].
  * Two layouts have to work and they differ: a built tree, where the game sits
  * in `fused/` beside this binary, and an unpacked release, where the two
@@ -205,38 +263,6 @@ void mmo_launch_chan(char *out, size_t cap, long pid);
  */
 void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
                       char *view, size_t vcap, char *rom, size_t rcap);
-
-/*
- * Where a player's cartridges are, and what fills a package from them. Same
- * shape as mmo_launch_paths: probe the two layouts rather than assume one, let
- * the environment override, and leave a path EMPTY when there is nothing
- * readable there so a missing folder stays missing instead of becoming a path
- * that does not exist.
- *
- * `roms` is the folder a player drops images into (the repo's own `roms/`,
- * which codegen's GBA images already use), `manifest` the `cartridges.found`
- * a scan leaves in it, and `driver` the tool that fills a package from one.
- * $PLATREVAMP_ROMS and $PLATREVAMP_IMPORT_DRIVER override.
- */
-void mmo_launch_import_paths(const char *argv0, char *roms, size_t rcap,
-                             char *manifest, size_t mcap,
-                             char *driver, size_t dcap);
-
-enum {
-    MMO_LAUNCH_IMPORT_NONE = 0,  /* no package here to fill */
-    MMO_LAUNCH_IMPORT_FILLED,    /* a cartridge has filled it */
-    MMO_LAUNCH_IMPORT_READY,     /* unfilled, and the image is in the folder */
-    MMO_LAUNCH_IMPORT_MISSING    /* unfilled, and no image of it has been seen */
-};
-
-/*
- * What the import row says. Writes a short value for the row itself and
- * returns one of the four states above, so the caller can colour it and decide
- * whether pressing enter has anything to do. SDL-free and cartridge-free: it
- * reads the package's own two files and the manifest a scan wrote.
- */
-int mmo_launch_import_state(const char *pkgdir, const char *manifest,
-                            char *value, size_t vcap);
 
 #define MMO_LAUNCH_MAX_ARGV 32
 /* Eighteen names on the fullest plan, now that every panel setting is stated

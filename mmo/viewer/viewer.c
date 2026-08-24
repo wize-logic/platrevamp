@@ -29,6 +29,7 @@
 #include <SDL.h>
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -192,6 +193,43 @@ static enum attach_result viewer_attach(struct viewer *vw, const char *name)
 /* ------------------------------------------------------------------ */
 
 /*
+ * The sound path's own log, because this window's stderr goes nowhere a
+ * player can read on Windows. One file per run, beside the game's own log
+ * (%TEMP%, /tmp elsewhere; PLATREVAMP_VIEW_LOG_DIR overrides). What goes in
+ * it is the ring's arithmetic — backlog, drops, starves, trims — which is
+ * exactly the part of "the sound is late" that a shot cannot show.
+ */
+static FILE *audio_log;
+
+static void view_audio_log_open(void)
+{
+    const char *dir = getenv("PLATREVAMP_VIEW_LOG_DIR");
+    char path[1024];
+
+#ifdef _WIN32
+    if (dir == NULL || dir[0] == '\0') dir = getenv("TEMP");
+#else
+    if (dir == NULL || dir[0] == '\0') dir = "/tmp";
+#endif
+    if (dir == NULL || dir[0] == '\0') return;
+    snprintf(path, sizeof path, "%s/platrevamp-view.log", dir);
+    audio_log = fopen(path, "w");
+    if (audio_log != NULL) setvbuf(audio_log, NULL, _IOLBF, 0);
+}
+
+static void view_audio_logf(const char *fmt, ...)
+{
+    va_list ap;
+
+    if (audio_log == NULL) return;
+    fprintf(audio_log, "%8llu ", (unsigned long long)SDL_GetTicks64());
+    va_start(ap, fmt);
+    vfprintf(audio_log, fmt, ap);
+    va_end(ap);
+    fputc('\n', audio_log);
+}
+
+/*
  * The game mixes into the shared ring; this end hands it to SDL. The callback
  * must ALWAYS fill its buffer: a run momentarily behind gets silence, not a
  * fragment of the last second. The tail is ours and the game never reads it, so
@@ -202,6 +240,7 @@ struct view_audio {
     uint32_t tail;
     uint64_t dropped;
     uint64_t starved;
+    uint64_t trimmed;
 };
 
 static void view_audio_cb(void *arg, Uint8 *stream, int len)
@@ -261,6 +300,9 @@ static SDL_AudioDeviceID view_audio_open(struct view_audio *a,
     }
     fprintf(stderr, "platrevamp-view: audio at %d Hz%s%s\n", have.freq,
             device ? " on " : "", device ? device : "");
+    view_audio_logf("open: want %d Hz have %d Hz, %u-frame device buffer%s%s",
+                    want.freq, have.freq, (unsigned)have.samples,
+                    device ? " on " : "", device ? device : "");
     return dev;
 }
 
@@ -1170,6 +1212,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
     unsigned tick = 0, waited_ms = 0, shot_frames = 0;
     Uint64 next_tick = 0, t0 = SDL_GetTicks64();
 
+    view_audio_log_open();
     view_msg_lines(&msg, ATTACH_NO_CHANNEL, vw, o, scratch);
 
     while (running) {
@@ -1187,6 +1230,17 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
             {
                 struct view_ui_frame f =
                     viewer_ui_frame(vw, o, view_input_typing(in));
+
+                /* Focus follows the click: a left press anywhere off the
+                 * chat panel while a line is composing puts the field away
+                 * (the guest keeps the draft), and the press still lands
+                 * where it fell — a button both defocuses and acts. */
+                if (ev.type == SDL_MOUSEBUTTONDOWN &&
+                    ev.button.button == SDL_BUTTON_LEFT &&
+                    vw->hud.any && vw->hud.snap.composing &&
+                    !view_ui_chat_pointer_on(&vw->ui_chat, &f, ev.button.x,
+                                             ev.button.y))
+                    view_hud_push(&vw->hud, PLATREVAMP_HUD_CMD_COMPOSE, 0);
 
                 if (view_ui_layer_event(&vw->ui, &ev, &f)) continue;
             }
@@ -1294,6 +1348,8 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                     starved_seen = starved_now;
                     SDL_PauseAudioDevice(adev, 1);
                     audio_started = 0;
+                    view_audio_logf("starve: paused, %llu frames padded so far",
+                                    (unsigned long long)starved_now);
                 }
             }
             if (adev != 0 && !audio_started) {
@@ -1303,6 +1359,88 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                 if (head - audio.tail >= 6144u) {
                     SDL_PauseAudioDevice(adev, 0);
                     audio_started = 1;
+                    view_audio_logf("start: backlog %u frames (%llu ms)",
+                                    head - audio.tail,
+                                    (unsigned long long)(head - audio.tail)
+                                        * 1000u / PLATREVAMP_VIEW_AUDIO_RATE);
+                }
+            }
+            /*
+             * The governor. The game and the audio device share no clock: the
+             * paced game mixes a shade over 32,728 frames per wall second
+             * (measured +55/s on Windows), the device drains exactly its own
+             * rate, and a stall adds a burst on top. Nothing else ever takes
+             * frames OUT, so the backlog between them only climbs — ~1.7 ms
+             * of new latency a second — until it hits the ring's capacity,
+             * where the read helper pins playback exactly one full ring
+             * (one second) late for the rest of the run. The starve repair
+             * above never fires on the way up; this is the matching half
+             * that works from above. A few frames above the cushion, drop a
+             * frame or a few per pass — a 30 µs seam at most 60 times a
+             * second, beneath hearing. Grossly behind (a debugger, the
+             * pinned state), reland on the cushion in one move and say so
+             * in the log.
+             */
+            if (adev != 0 && audio_started) {
+                uint32_t head = __atomic_load_n(&vw->shm->audio_head,
+                                                __ATOMIC_ACQUIRE);
+                uint32_t backlog, skip = 0;
+
+                SDL_LockAudioDevice(adev);
+                backlog = head - audio.tail;
+                if (backlog > 16384u) {
+                    skip = backlog - 6144u;
+                } else if (backlog > 8192u) {
+                    skip = 1u + (backlog - 8192u) / 1024u;
+                    if (skip > 8u) skip = 8u;
+                }
+                audio.tail += skip;
+                audio.trimmed += skip;
+                SDL_UnlockAudioDevice(adev);
+                if (skip > 6144u)
+                    view_audio_logf("reskip: dropped %u frames to reland on "
+                                    "the cushion", skip);
+            }
+            /*
+             * The second-by-second ledger, and the drop alarm. `tail` and the
+             * counters belong to the callback thread, so they are read under
+             * the device lock; `backlog / rate` is the whole latency between a
+             * sound existing and a player hearing it, minus one device buffer.
+             */
+            if (adev != 0) {
+                static Uint64 audio_log_next;
+                static uint64_t dropped_seen;
+                Uint64 now_ms = SDL_GetTicks64();
+                uint32_t head = __atomic_load_n(&vw->shm->audio_head,
+                                                __ATOMIC_ACQUIRE);
+                uint32_t tail_now;
+                uint64_t dropped_now, starved_now, trimmed_now;
+
+                SDL_LockAudioDevice(adev);
+                tail_now = audio.tail;
+                dropped_now = audio.dropped;
+                starved_now = audio.starved;
+                trimmed_now = audio.trimmed;
+                SDL_UnlockAudioDevice(adev);
+                if (dropped_now != dropped_seen) {
+                    view_audio_logf("OVERRUN: dropped %llu frames; the ring "
+                                    "now plays a full second late",
+                                    (unsigned long long)(dropped_now
+                                                         - dropped_seen));
+                    dropped_seen = dropped_now;
+                }
+                if (now_ms >= audio_log_next) {
+                    audio_log_next = now_ms + 1000;
+                    view_audio_logf("ring: backlog %u frames (%llu ms) "
+                                    "dropped %llu starved %llu trimmed %llu "
+                                    "started %d",
+                                    head - tail_now,
+                                    (unsigned long long)(head - tail_now)
+                                        * 1000u / PLATREVAMP_VIEW_AUDIO_RATE,
+                                    (unsigned long long)dropped_now,
+                                    (unsigned long long)starved_now,
+                                    (unsigned long long)trimmed_now,
+                                    audio_started);
                 }
             }
 

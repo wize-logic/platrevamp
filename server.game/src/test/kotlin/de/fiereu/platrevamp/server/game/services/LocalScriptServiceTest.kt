@@ -3,7 +3,11 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.PacketEvent
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.IVs
+import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.enums.PokemonNature
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.common.enums.compress
 import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.maps.MapManager
@@ -15,6 +19,8 @@ import de.fiereu.platrevamp.net.game.packets.BattleOutcomePacket
 import de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket
 import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
+import de.fiereu.platrevamp.net.game.packets.PokemonReleasePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptFlagEntry
 import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
@@ -34,6 +40,7 @@ import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -451,6 +458,9 @@ class LocalScriptServiceTest :
                           hp = -1,
                           container = 1,
                           slot = -1,
+                          seed = 0,
+                          ivBits = 0,
+                          isShiny = false,
                           nickname = "",
                       ),
                       session,
@@ -458,6 +468,168 @@ class LocalScriptServiceTest :
             }
 
             store.getCharacter(id)!!.pokemon.size shouldBe 2
+          }
+        }
+
+        /**
+         * A capture is a monster the engine already rolled. Rolling a second one over it changed
+         * the nature the player saw the ball land on, its IVs, and — once in several thousand — the
+         * fact that it was shiny at all.
+         */
+        test("a reported capture keeps the individual the client rolled") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val ivs =
+                IVs().apply {
+                  hp = 31
+                  atk = 2
+                  def = 3
+                  spd = 4
+                  spAtk = 5
+                  spDef = 6
+                }
+
+            svc.onScriptGrant(
+                PacketEvent(
+                    ScriptGrantPacket(
+                        dexId = 387,
+                        level = 5,
+                        hp = -1,
+                        container = 1,
+                        slot = -1,
+                        seed = 0x1234_5678,
+                        ivBits = ivs.compress(),
+                        isShiny = true,
+                        nickname = "",
+                    ),
+                    session,
+                ))
+
+            val granted = store.getCharacter(id)!!.pokemon.single()
+            granted.seed shouldBe 0x1234_5678
+            granted.iVs.compress() shouldBe ivs.compress()
+            granted.isShiny.shouldBeTrue()
+            // The nature is read out of the seed, which is what makes carrying it worth the bytes.
+            granted.nature shouldBe PokemonNature.entries[0x1234_5678 % PokemonNature.entries.size]
+          }
+        }
+
+        /**
+         * The same capture told twice is one monster, not two. A client whose box sync re-swept an
+         * unanswered grant reported one extra copy per following battle; the engine rolls a fresh
+         * personality per capture, so a matching seed on a matching species is the same individual
+         * — refused, with the container sent back so the reporter converges.
+         */
+        test("a re-reported capture is refused and the container reseated") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val grant =
+                ScriptGrantPacket(
+                    dexId = 396,
+                    level = 2,
+                    hp = -1,
+                    container = 0,
+                    slot = 0,
+                    seed = 0x0BAD_F00D,
+                    ivBits = 0,
+                    isShiny = false,
+                    nickname = "STARLY",
+                )
+
+            svc.onScriptGrant(PacketEvent(grant, session))
+            store.getCharacter(id)!!.pcStorage.size shouldBe 1
+            session.sent.clear()
+
+            svc.onScriptGrant(PacketEvent(grant, session))
+
+            store.getCharacter(id)!!.pcStorage.size shouldBe 1
+            session.sent.filterIsInstance<PokemonContainerPacket>().map { it.container } shouldBe
+                listOf(PokemonContainer.PC)
+          }
+        }
+
+        /**
+         * The box screen let a monster go. The record loses it, and both containers come back so
+         * the screen shows the record — the round trip the session's next seat depends on.
+         */
+        test("a release removes the monster from the record and reseats both containers") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val kept = store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)!!
+            val boxed =
+                store.addPokemon(
+                    id,
+                    factory
+                        .create(396, 5, BattleRng(seed = 2))!!
+                        .copy(container = PokemonContainer.PC))!!
+
+            session.sent.clear()
+            svc.onPokemonRelease(PacketEvent(PokemonReleasePacket(boxed.id), session))
+
+            store.getCharacter(id)!!.pcStorage.size shouldBe 0
+            store.getCharacter(id)!!.pokemon.map { it.id } shouldBe listOf(kept.id)
+            session.sent.filterIsInstance<PokemonContainerPacket>().map { it.container } shouldBe
+                listOf(PokemonContainer.PARTY, PokemonContainer.PC)
+          }
+        }
+
+        test("a release that would empty the party is refused, and the screen still corrected") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val only = store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)!!
+
+            session.sent.clear()
+            svc.onPokemonRelease(PacketEvent(PokemonReleasePacket(only.id), session))
+
+            store.getCharacter(id)!!.pokemon.map { it.id } shouldBe listOf(only.id)
+            // The engine already played its goodbye, so the refusal has to reach the screen as
+            // the containers it must snap back to, not only the log.
+            session.sent.filterIsInstance<PokemonContainerPacket>().map { it.container } shouldBe
+                listOf(PokemonContainer.PARTY, PokemonContainer.PC)
+          }
+        }
+
+        test("a release from the party leaves the remaining slots contiguous") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val first = store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)!!
+            val middle = store.addPokemon(id, factory.create(396, 5, BattleRng(seed = 2))!!)!!
+            val last = store.addPokemon(id, factory.create(399, 4, BattleRng(seed = 3))!!)!!
+
+            svc.onPokemonRelease(PacketEvent(PokemonReleasePacket(middle.id), session))
+
+            val party = store.getCharacter(id)!!.pokemon
+            party.map { it.id } shouldBe listOf(first.id, last.id)
+            party.map { it.containerSlot } shouldBe listOf<Short>(0, 1)
           }
         }
       }

@@ -52,9 +52,11 @@ int appearance_tests_run(void)
               mmo_appearance_by_name("lass")->offered,
         "lass is offered");
     CHECK(mmo_appearance_by_name("cynthia") != NULL &&
-              !mmo_appearance_by_name("cynthia")->offered &&
-              mmo_appearance_by_name("cynthia")->drawable,
-        "cynthia is drawable and not offered");
+              mmo_appearance_by_name("cynthia")->offered,
+        "cynthia is offered");
+    CHECK(mmo_appearance_by_name("volkner") != NULL &&
+              mmo_appearance_by_name("volkner")->offered,
+        "a gym leader is offered too: nobody is fenced off");
     CHECK(mmo_appearance_by_name("no_such_body") == NULL,
         "an unknown name has no row");
     CHECK(!mmo_appearance_is_drawable(84),
@@ -73,7 +75,8 @@ int appearance_tests_run(void)
         if (a->offered && !a->drawable)
             failures++, printf("  FAIL offered row %s is not drawable\n", a->name);
     }
-    CHECK(offered >= 70, "the cheap wardrobe is the townspeople, not two models");
+    CHECK(offered == mmo_appearance_count(),
+        "every walking face is offered: the whole catalog is the wardrobe");
     CHECK(drawable == mmo_appearance_count(), "every catalog row is drawable");
     CHECK(mmo_appearance_at(-1) == NULL &&
               mmo_appearance_at(mmo_appearance_count()) == NULL,
@@ -116,15 +119,10 @@ int appearance_tests_run(void)
     CHECK(mmo_appearance_resolve(0, &skins) == MMO_APPEAR_GFX_PLAYER_M,
         "a cosmetic type below the body range is not a sprite");
 
-    /* A named character can be seated if a type names it, but is not offered. */
-    for (i = 0; i < mmo_appearance_count(); i++) {
-        if (mmo_appearance_at(i)->gfx == 138)
-            break;
-    }
-    CHECK(i < mmo_appearance_count() && !mmo_appearance_at(i)->offered,
-        "cynthia's row is not offered");
-    CHECK(mmo_appearance_body_type(i) < 0,
-        "apply_body refuses a row the creator does not offer");
+    /* Off the catalog there is still no body. */
+    CHECK(mmo_appearance_body_type(-1) < 0 &&
+              mmo_appearance_body_type(mmo_appearance_count()) < 0,
+        "apply_body refuses an index outside the catalog");
 
     if (failures) {
         printf("appearance: %d check(s) FAILED\n", failures);

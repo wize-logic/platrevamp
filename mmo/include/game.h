@@ -326,6 +326,7 @@
 #define MMO_GAME_OP_MAP_LOADED_ACK       0x33 /* c2s MapLoadedAck (empty = ready) */
 #define MMO_GAME_OP_KEEPALIVE            0xC2 /* bidi KeepAlive, echoed: this client's ping */
 #define MMO_GAME_OP_BATTLE_ACTION_SELECT 0x32 /* c2s BattleActionSelect */
+#define MMO_GAME_OP_BATTLE_CHAT_SEND     0x4B /* c2s BattleChatMessage */
 
 /* The ordered battle-event stream. Same numeric slots as the c2s acks above
  * are a different packet in each direction — 0x32/0x33 going up are the
@@ -1088,6 +1089,17 @@ void mmo_game_write_battle_run(mmo_wbuf *w);
  * chat-command dispatcher. */
 void mmo_game_write_chat(mmo_wbuf *w, const char *text);
 
+/* origin: retail | mmo_game_write_chat_mode — the same body with the channel
+ * byte the retail client's send-channel picker writes: MMO_CHAT_NORMAL for
+ * local, MMO_CHAT_GLOBAL / MMO_CHAT_TRADE for the server-wide channels. The
+ * whisper's mode 4 has its own frame (mmo_game_write_whisper). */
+void mmo_game_write_chat_mode(mmo_wbuf *w, int mode, const char *text);
+
+/* origin: retail | mmo_game_write_battle_chat — BattleChatMessagePacket (0x4B):
+ * channel/slot byte then the line; the server scopes it to the sender's
+ * battle. */
+void mmo_game_write_battle_chat(mmo_wbuf *w, const char *text);
+
 /* origin: retail | mmo_game_write_whisper — ChatMessageSendPacket mode 4,
  * target then message, the way ChatService.deliverWhisper reads it. */
 void mmo_game_write_whisper(mmo_wbuf *w, const char *name, const char *text);
@@ -1479,15 +1491,24 @@ void mmo_game_write_script_owner(mmo_wbuf *w, int client_runs_scripts);
 /* ScriptGrantPokemon (0xCE), c2s only: U16LE dex id, U8 level, S16LE current
  * HP (-1 = full; a catch carries its battle damage), U8 container (the
  * PokemonMovePacket's ids: 0 = the PC, 1 = the party), S16LE slot (-1 = the
- * server appends; a box catch names the box slot the engine chose), then a
- * null-terminated UTF-16LE nickname (empty = the species name; a catch
- * carries the name its trainer typed). A local script's GivePokemon or a
- * capture has already put the monster in the engine's containers; this tells
- * the server so the character's own — the ones battles and encounters are
- * decided from — carry it too. A record, not a request, like the rest of
- * the 0xCB block. */
+ * server appends; a box catch names the box slot the engine chose), S32LE
+ * seed, S32LE packed IVs and U8 shiny -- the individual the engine already
+ * rolled -- then a null-terminated UTF-16LE nickname (empty = the species
+ * name; a catch carries the name its trainer typed). A local script's
+ * GivePokemon or a capture has already put the monster in the engine's
+ * containers; this tells the server so the character's own -- the ones
+ * battles and encounters are decided from -- carry it too. A record, not a
+ * request, like the rest of the 0xCB block.
+ *
+ * `seed` is the engine's personality value, which is where a nature is read
+ * from (personality % 25, the server's own arithmetic), `iv_bits` the six IVs
+ * five bits each in stat order (hp, atk, def, speed, spAtk, spDef). A seed of
+ * 0 means the caller has no individual to report and the server rolls one;
+ * without them a caught monster was re-rolled into a different monster on its
+ * way into the database. */
 void mmo_game_write_script_grant(mmo_wbuf *w, u16 dex, u8 level, s16 hp,
-                                 u8 container, s16 slot,
+                                 u8 container, s16 slot, u32 seed,
+                                 u32 iv_bits, u8 shiny,
                                  const u8 *nick_utf16le, size_t nick_bytes);
 
 /* PokemonRelease (0xDF), c2s only: S64LE monster id. The box screen let this

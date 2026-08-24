@@ -151,7 +151,7 @@ include $(WROOT)/Makefile
 # there, this breaks loudly at the link and not quietly at boot.
 FUSEDVARS := MODS_DIR=$(ROOT)/mods MODS=platrevamp \
              EXTRA_OBJS='$(LIB) $(FUSED)/icon/pokeplatinum.res.o' \
-             LDLIBS='-lm -lws2_32 -lcomdlg32 -Wl,-e,_platrevamp_pe_start' \
+             LDLIBS='-lm -lws2_32 -lcomdlg32 -lwinpthread -Wl,-e,_platrevamp_pe_start' \
              PC_MODS_DIR=$(PC_MODS_DIR) $(if $(PC_MODS),PC_MODS=$(PC_MODS))
 
 .PHONY: winlibs programs
@@ -174,9 +174,19 @@ programs: $(TARGET) $(VIEWER) $(LAUNCHER) winabi
 # starts. The engine's checker reads the finished import tables -- the only
 # statement about this that cannot go stale.
 .PHONY: winabi
+# SKIPped, loudly, on an engine checkout that has no checker: the script is the
+# engine's and an engine that predates it is not a broken Windows build. A
+# silent pass would be worse than either -- "the checks passed" must never mean
+# "the checks were skipped" -- so the skip says which file it wanted.
+WINABI_CHECK := $(ENGINE)/pc/win_abi_check.py
 winabi: $(TARGET) $(VIEWER) $(LAUNCHER)
-	@for exe in $(TARGET) $(VIEWER) $(LAUNCHER); do \
-	    python3 $(ENGINE)/pc/win_abi_check.py \
+	@if [ ! -f $(WINABI_CHECK) ]; then \
+	    echo "winabi: SKIP -- no $(WINABI_CHECK) in this engine checkout;"; \
+	    echo "        the import tables of the three exes were NOT read."; \
+	    exit 0; \
+	fi; \
+	for exe in $(TARGET) $(VIEWER) $(LAUNCHER); do \
+	    python3 $(WINABI_CHECK) \
 	        --objdump $(MINGW_TOOLS)-objdump $$exe || exit 1; \
 	done
 
@@ -215,6 +225,6 @@ $(WINPROBE2): $(ROOT)/tools/win_guest_probe.c $(LIB)
 # package.sh's rule is about the cartridge and what comes out of it -- and its
 # licence (zlib) asks for nothing this build does not already do.
 $(VIEWER): $(BUILD)/SDL2.dll
-$(BUILD)/SDL2.dll:
+$(BUILD)/SDL2.dll: | $(WINDEPS)/.ok
 	@mkdir -p $(BUILD)
 	@cp -f $(SDL2_MINGW)/bin/SDL2.dll $@

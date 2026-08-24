@@ -47,6 +47,49 @@ class ChatServiceTest :
         }
       }
 
+      test("local chat reaches the sender's map and no further") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val red = store.createCharacter(1, "Red", CharacterGender.MALE, Region.SINNOH).info.id
+          val blue = store.createCharacter(2, "Blue", CharacterGender.FEMALE, Region.SINNOH).info.id
+          val green = store.createCharacter(3, "Green", CharacterGender.MALE, Region.SINNOH).info.id
+          val a = FakeSession(characterId = red, mapId = 3)
+          val sameMap = FakeSession(characterId = green, mapId = 3)
+          val elsewhere = FakeSession(characterId = blue, mapId = 16)
+          val registry = SessionRegistry()
+          registry.bindCharacter(a, red)
+          registry.bindCharacter(sameMap, green)
+          registry.bindCharacter(elsewhere, blue)
+          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+
+          chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "anyone here?", message = null))
+
+          a.lines().single().type shouldBe ChatType.NORMAL
+          sameMap.lines().single().message shouldBe "anyone here?"
+          elsewhere.lines() shouldBe emptyList()
+        }
+      }
+
+      test("the global and trade channels reach every map") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val red = store.createCharacter(1, "Red", CharacterGender.MALE, Region.SINNOH).info.id
+          val blue = store.createCharacter(2, "Blue", CharacterGender.FEMALE, Region.SINNOH).info.id
+          val a = FakeSession(characterId = red, mapId = 3)
+          val elsewhere = FakeSession(characterId = blue, mapId = 16)
+          val registry = SessionRegistry()
+          registry.bindCharacter(a, red)
+          registry.bindCharacter(elsewhere, blue)
+          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+
+          chat.onSend(a, ChatMessageSendPacket(mode = 6, target = "hello world", message = null))
+          chat.onSend(a, ChatMessageSendPacket(mode = 5, target = "wts pearls", message = null))
+
+          elsewhere.lines().map { it.type } shouldBe listOf(ChatType.GLOBAL, ChatType.TRADE)
+          elsewhere.lines().map { it.message } shouldBe listOf("hello world", "wts pearls")
+        }
+      }
+
       test("a slash command is not broadcast") {
         runTest {
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)

@@ -1309,6 +1309,18 @@ int platrevamp_client_send_face(platrevamp_client *c, int dir);
  * 0 on success, or -1 (tearing the session down) if the send failed. */
 int platrevamp_client_send_chat(platrevamp_client *c, const char *text);
 
+/* Send a chat line on a channel: `mode` is MMO_CHAT_NORMAL (the local map),
+ * MMO_CHAT_GLOBAL or MMO_CHAT_TRADE (server-wide). MMO_CHAT_WHISPER is
+ * refused — a whisper carries a target and goes through
+ * platrevamp_client_send_whisper. Otherwise platrevamp_client_send_chat exactly. */
+int platrevamp_client_send_chat_mode(platrevamp_client *c, int mode,
+                                  const char *text);
+
+/* Send a line into the current battle (BattleChatMessagePacket 0x4B). The
+ * server scopes it to the sender's battle and answers with a notice when
+ * there is none. No-op returning -1 unless IN_GAME and `text` is non-empty. */
+int platrevamp_client_send_battle_chat(platrevamp_client *c, const char *text);
+
 /* Report the local player's own spawn tile — the tile the server placed it on.
  * Seeded from the join's LocalPlayerState and overwritten by the self LoadEntity
  * when that packet arrives. `x`/`z` are the field axes (z is the server's y).
@@ -1403,7 +1415,9 @@ int platrevamp_client_block(platrevamp_client *c, const char *name);
 int platrevamp_client_trade_request(platrevamp_client *c, const char *name);
 
 /* Send a whisper (chat mode 4) to `name`. No-op returning -1 unless
- * IN_GAME and both strings are non-empty. */
+ * IN_GAME and `text` is non-empty. An empty `name` is sent as-is: the
+ * server answers it with its own "Whisper who?" notice, which is the
+ * feedback the chat box shows for a reply with nobody to go to. */
 int platrevamp_client_send_whisper(platrevamp_client *c, const char *name,
                                 const char *text);
 
@@ -1987,11 +2001,16 @@ int platrevamp_client_send_script_warp(platrevamp_client *c, int header, int x, 
 /* Report that a local script gave — or a ball caught — the player a monster.
  * `dex` is the server's dex id, `level` the level it arrived at, and the
  * nickname (UTF-16LE, `nick_bytes` bytes, may be NULL/0 for the species name)
- * is the name its trainer typed. The server rolls the same grant into the
- * character's own party, which is where battles and wild encounters are
- * decided from. Same contract as the warp report above. */
+ * is the name its trainer typed. `seed` is the engine's personality value and
+ * `iv_bits` its six IVs packed five bits each in stat order, so the server
+ * records the monster the player actually caught instead of rolling a second
+ * one over it; a seed of 0 is a caller with no individual to report. The
+ * server seats the grant into the character's own containers, which is where
+ * battles and wild encounters are decided from. Same contract as the warp
+ * report above. */
 int platrevamp_client_send_script_grant(platrevamp_client *c, int dex, int level,
                                      int hp, int container, int slot,
+                                     u32 seed, u32 iv_bits, int shiny,
                                      const uint8_t *nick_utf16le,
                                      size_t nick_bytes);
 

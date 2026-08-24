@@ -1,8 +1,8 @@
 /* platrevamp_lobby.c — character select / create as the engine's own menus.
  *
  * origin: engine | platrevamp_lobby_init — main_menu.c frames, focused-border
- * cycle and blue field; menu.c ColoredArrow + SE_CONFIRM_sseq_3; naming
- * screen for the name. The steps stay creator.h. */
+ * cycle and blue field; list_menu.c scrolling list + SE_CONFIRM_sseq_3;
+ * naming screen for the name. The steps stay creator.h. */
 
 #include <nitro.h>
 #include <stdio.h>
@@ -19,6 +19,7 @@
 #include "graphics.h"
 #include "gx_layers.h"
 #include "heap.h"
+#include "list_menu.h"
 #include "main.h"
 #include "menu.h"
 #include "overlay_manager.h"
@@ -91,9 +92,7 @@ typedef struct Lobby {
     Window cards[LOBBY_MAX_CARDS];
     int cardCount;
     StringList *choices;
-    String *rowStr[16];
-    int rowStrCount;
-    Menu *menu;
+    ListMenu *menu;
     NamingScreenArgs *namingArgs;
     ApplicationManager *namingApp;
     SaveData *saveData;
@@ -102,9 +101,17 @@ typedef struct Lobby {
     PaletteData *pltt;
     ManagedSprite *trainerSprite;
     int previewGfx;
+    int pendingGfx;
+    int pendingGender;
+    int mosaic;
     int viewScroll;
     int vramLive;
 } Lobby;
+
+/* origin: engine | LOBBY_MOSAIC_MAX — Transform's pixelation
+ * (BattleAnimScriptFunc_PixelatePokemonSprite): OBJ mosaic ramped a step a
+ * frame to 15, the art swapped at the peak, then ramped back down. */
+#define LOBBY_MOSAIC_MAX 15
 
 mmo_creator *platrevamp_lobby_creator(void);
 void platrevamp_lobby_commit(void);
@@ -279,6 +286,34 @@ static const struct {
     { 124, TRAINER_CLASS_GALACTIC_GRUNT_MALE },
     { 125, TRAINER_CLASS_GALACTIC_GRUNT_FEMALE },
     { 175, TRAINER_CLASS_MAID },
+    { 120, TRAINER_CLASS_GALACTIC_BOSS },
+    { 121, TRAINER_CLASS_COMMANDER_MARS },
+    { 122, TRAINER_CLASS_COMMANDER_SATURN },
+    { 123, TRAINER_CLASS_COMMANDER_JUPITER },
+    { 134, TRAINER_CLASS_ELITE_FOUR_AARON },
+    { 135, TRAINER_CLASS_ELITE_FOUR_BERTHA },
+    { 136, TRAINER_CLASS_ELITE_FOUR_FLINT },
+    { 137, TRAINER_CLASS_ELITE_FOUR_LUCIAN },
+    { 126, TRAINER_CLASS_LEADER_ROARK },
+    { 127, TRAINER_CLASS_LEADER_GARDENIA },
+    { 128, TRAINER_CLASS_LEADER_WAKE },
+    { 129, TRAINER_CLASS_LEADER_MAYLENE },
+    { 130, TRAINER_CLASS_LEADER_FANTINA },
+    { 131, TRAINER_CLASS_LEADER_CANDICE },
+    { 132, TRAINER_CLASS_LEADER_BYRON },
+    { 133, TRAINER_CLASS_LEADER_VOLKNER },
+    { 138, TRAINER_CLASS_CHAMPION_CYNTHIA },
+    { 141, TRAINER_CLASS_TRAINER_CHERYL },
+    { 142, TRAINER_CLASS_TRAINER_RILEY },
+    { 143, TRAINER_CLASS_TRAINER_MARLEY },
+    { 144, TRAINER_CLASS_TRAINER_BUCK },
+    { 145, TRAINER_CLASS_TRAINER_MIRA },
+    { 148, TRAINER_CLASS_RIVAL },
+    { 169, TRAINER_CLASS_TOWER_TYCOON },
+    { 215, TRAINER_CLASS_FACTORY_HEAD },
+    { 216, TRAINER_CLASS_HALL_MATRON },
+    { 217, TRAINER_CLASS_CASTLE_VALET },
+    { 218, TRAINER_CLASS_ARCADE_STAR },
 };
 
 static enum TrainerClass Lobby_ClassForGfx(int gfx, int gender)
@@ -362,14 +397,38 @@ static int Lobby_GfxAtAppearCursor(const mmo_creator *c)
 static void Lobby_SyncPreview(Lobby *lobby)
 {
     mmo_creator *c = platrevamp_lobby_creator();
-    int gfx = -1, gender = c->gender;
+    int gfx = -1;
 
     if (c->step == MMO_CREATOR_APPEAR)
         gfx = Lobby_GfxAtAppearCursor(c);
-    if (gfx < 0)
-        Lobby_HideSprite(lobby);
-    else
-        Lobby_ShowSprite(lobby, gfx, gender);
+    lobby->pendingGfx = gfx;
+    lobby->pendingGender = c->gender;
+}
+
+/* The portrait swap is Transform's pixelation: mosaic up a step a frame,
+ * the new front loaded at the peak, mosaic back down. A first face (or a
+ * bare hide) has nothing on screen to dissolve and just appears. */
+static void Lobby_TickPreview(Lobby *lobby)
+{
+    if (lobby->pendingGfx != lobby->previewGfx) {
+        if (lobby->trainerSprite == NULL) {
+            if (lobby->pendingGfx >= 0)
+                Lobby_ShowSprite(lobby, lobby->pendingGfx, lobby->pendingGender);
+            lobby->mosaic = 0;
+        } else if (lobby->mosaic < LOBBY_MOSAIC_MAX) {
+            lobby->mosaic++;
+        } else if (lobby->pendingGfx >= 0) {
+            Lobby_ShowSprite(lobby, lobby->pendingGfx, lobby->pendingGender);
+        } else {
+            Lobby_HideSprite(lobby);
+            lobby->mosaic = 0;
+        }
+    } else if (lobby->mosaic > 0) {
+        lobby->mosaic--;
+    }
+    if (lobby->trainerSprite != NULL)
+        ManagedSprite_SetMosaicFlag(lobby->trainerSprite, lobby->mosaic > 0);
+    G2_SetOBJMosaicSize(lobby->mosaic, lobby->mosaic);
 }
 
 static void Lobby_InitBgs(Lobby *lobby)
@@ -501,22 +560,14 @@ static void Lobby_FreeSprites(Lobby *lobby)
 
 static void Lobby_FreeMenu(Lobby *lobby)
 {
-    int i;
-
     if (lobby->menu != NULL) {
-        Menu_Free(lobby->menu, NULL);
+        ListMenu_Free(lobby->menu, NULL, NULL);
         lobby->menu = NULL;
     }
     if (lobby->choices != NULL) {
         StringList_Free(lobby->choices);
         lobby->choices = NULL;
     }
-    for (i = 0; i < lobby->rowStrCount; i++) {
-        if (lobby->rowStr[i] != NULL)
-            String_Free(lobby->rowStr[i]);
-        lobby->rowStr[i] = NULL;
-    }
-    lobby->rowStrCount = 0;
 }
 
 static void Lobby_FreeCards(Lobby *lobby)
@@ -743,35 +794,33 @@ static void Lobby_BuildMenu(Lobby *lobby)
 {
     mmo_creator *c = platrevamp_lobby_creator();
     mmo_creator_row row;
-    MenuTemplate tmpl;
-    int i, n;
+    ListMenuTemplate tmpl;
+    int i, n, lines;
 
     Lobby_FreeMenu(lobby);
     Lobby_FreeCards(lobby);
 
-    n = mmo_creator_visible_count(c);
+    n = mmo_creator_row_count(c);
     if (n <= 0)
         return;
-    if (n > 16)
-        n = 16;
     lobby->choices = StringList_New((u32)n, lobby->heapID);
     for (i = 0; i < n; i++) {
-        if (!mmo_creator_get_row(c, i, &row))
+        String *s;
+
+        if (!mmo_creator_row_at(c, i, &row))
             continue;
-        lobby->rowStr[lobby->rowStrCount] = Lobby_Latin1(lobby->heapID, row.text);
-        StringList_AddFromString(lobby->choices, lobby->rowStr[lobby->rowStrCount],
-                                 (u32)i);
-        lobby->rowStrCount++;
+        s = Lobby_Latin1(lobby->heapID, row.text);
+        StringList_AddFromString(lobby->choices, s, (u32)i);
+        String_Free(s);
     }
 
+    lines = n < MMO_CREATOR_VISIBLE ? n : MMO_CREATOR_VISIBLE;
     {
         u8 w = (c->step == MMO_CREATOR_APPEAR) ? LIST_CREATE_W : OPTION_WINDOW_WIDTH;
-        u8 h = (u8)TEXT_LINES_TILES(lobby->rowStrCount);
+        u8 h = (u8)TEXT_LINES_TILES(lines);
 
         if (h < 4)
             h = 4;
-        if (h > 16)
-            h = 16;
         if (Window_IsInUse(&lobby->list)) {
             Window_EraseStandardFrame(&lobby->list, TRUE);
             Window_ClearAndCopyToVRAM(&lobby->list);
@@ -786,15 +835,18 @@ static void Lobby_BuildMenu(Lobby *lobby)
     memset(&tmpl, 0, sizeof tmpl);
     tmpl.choices = lobby->choices;
     tmpl.window = &lobby->list;
+    tmpl.count = (u16)n;
+    tmpl.maxDisplay = (u16)lines;
+    tmpl.textXOffset = 8;
+    tmpl.cursorXOffset = 0;
+    tmpl.textColorFg = 1;
+    tmpl.textColorBg = 15;
+    tmpl.textColorShadow = 2;
+    tmpl.pagerMode = PAGER_MODE_LEFT_RIGHT_PAD;
     tmpl.fontID = FONT_SYSTEM;
-    tmpl.xSize = 1;
-    tmpl.ySize = (u8)lobby->rowStrCount;
-    tmpl.lineSpacing = 0;
-    tmpl.suppressCursor = 0;
-    tmpl.loopAround = 1;
-    lobby->menu = Menu_New(&tmpl, 8, 0, (u8)(c->cursor - c->scroll),
-                           lobby->heapID, PAD_BUTTON_B);
-    Window_CopyToVRAM(&lobby->list);
+    tmpl.cursorType = 0;
+    lobby->menu = ListMenu_New(&tmpl, (u16)c->scroll,
+                               (u16)(c->cursor - c->scroll), lobby->heapID);
 }
 
 static void Lobby_PaintCreate(Lobby *lobby)
@@ -887,6 +939,8 @@ static void Lobby_SetupVisuals(Lobby *lobby)
 static void Lobby_TeardownVisuals(Lobby *lobby)
 {
     SetVBlankCallback(NULL, NULL);
+    G2_SetOBJMosaicSize(0, 0);
+    lobby->mosaic = 0;
     Lobby_FreeSprites(lobby);
     Lobby_FreeWindows(lobby);
     Lobby_FreeBgs(lobby);
@@ -917,6 +971,15 @@ static void Lobby_InputSelect(Lobby *lobby)
     (void)lobby;
 }
 
+static void Lobby_SyncMenuCursor(Lobby *lobby, mmo_creator *c)
+{
+    u16 listPos = 0, cursorPos = 0;
+
+    ListMenu_GetListAndCursorPos(lobby->menu, &listPos, &cursorPos);
+    c->scroll = (int)listPos;
+    c->cursor = (int)(listPos + cursorPos);
+}
+
 static void Lobby_InputCreate(Lobby *lobby)
 {
     mmo_creator *c = platrevamp_lobby_creator();
@@ -925,22 +988,26 @@ static void Lobby_InputCreate(Lobby *lobby)
     if (lobby->menu == NULL)
         return;
     if (JOY_NEW(PAD_BUTTON_START)) {
-        c->cursor = c->scroll + Menu_GetCursorPos(lobby->menu);
+        Lobby_SyncMenuCursor(lobby, c);
         mmo_creator_confirm(c);
         if (mmo_creator_has_pick(c) || mmo_creator_ready(c)
             || mmo_creator_has_delete(c))
             platrevamp_lobby_commit();
         return;
     }
-    choice = Menu_ProcessInput(lobby->menu);
-    c->cursor = c->scroll + Menu_GetCursorPos(lobby->menu);
+    choice = ListMenu_ProcessInput(lobby->menu);
+    Lobby_SyncMenuCursor(lobby, c);
+    if (ListMenu_GetLastAction(lobby->menu) != LIST_MENU_ACTION_NONE)
+        Sound_PlayEffect(SE_CONFIRM_sseq_3);
     if (choice == (u32)MENU_NOTHING_CHOSEN)
         return;
     if (choice == (u32)MENU_CANCEL) {
+        Sound_PlayEffect(SE_CONFIRM_sseq_3);
         mmo_creator_back(c);
         return;
     }
-    c->cursor = c->scroll + (int)choice;
+    Sound_PlayEffect(SE_CONFIRM_sseq_3);
+    c->cursor = (int)choice;
     mmo_creator_confirm(c);
     if (mmo_creator_has_pick(c) || mmo_creator_ready(c)
         || mmo_creator_has_delete(c))
@@ -1012,6 +1079,7 @@ BOOL platrevamp_lobby_init(ApplicationManager *appMan, int *state)
     lobby->state = LOBBY_SETUP;
     lobby->drawnStep = -1;
     lobby->previewGfx = -1;
+    lobby->pendingGfx = -1;
     platrevamp_lobby_set_active(1);
     if (platrevamp_lobby_creator()->step == MMO_CREATOR_HIDDEN)
         mmo_creator_set_list(platrevamp_lobby_creator(), NULL);
@@ -1041,6 +1109,7 @@ BOOL platrevamp_lobby_main(ApplicationManager *appMan, int *state)
         return FALSE;
 
     case LOBBY_HOLD:
+        Lobby_TickPreview(lobby);
         if (lobby->trainerSprite != NULL)
             ManagedSprite_TickFrame(lobby->trainerSprite);
         if (lobby->spriteMan != NULL)

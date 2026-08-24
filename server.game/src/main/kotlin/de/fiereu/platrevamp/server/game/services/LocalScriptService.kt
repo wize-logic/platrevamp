@@ -428,7 +428,44 @@ constructor(
     val characterId = state.characterId ?: return
     val msg = event.packet
     if (msg.level !in 1..100) return
-    if (!budget.allow(characterId, GrantBudget.Kind.MONSTERS, 1)) return
+    if (!budget.allow(characterId, GrantBudget.Kind.MONSTERS, 1)) {
+      // The report is the only place this monster exists, so a refusal is a monster the player
+      // caught and will not find. Said out loud rather than dropped in silence.
+      log.warn {
+        "char=$characterId is past its monster allowance; the grant of dex ${msg.dexId}" +
+            " lv ${msg.level} was refused"
+      }
+      return
+    }
+    // A report of an individual the character already owns is the same catch told twice, not a
+    // second monster: the engine rolls a fresh personality per capture, so a matching seed on a
+    // matching species is a duplicate report (a client whose box sync re-swept an unanswered
+    // grant did exactly that, one copy per following battle). Refuse it and put the containers
+    // back on screen so the reporter converges on the row that already exists.
+    if (msg.seed != 0) {
+      val stored = characterStore.getCharacter(characterId)
+      val twin =
+          (stored?.pokemon.orEmpty() + stored?.pcStorage.orEmpty()).firstOrNull {
+            it.seed == msg.seed && it.dexId == msg.dexId
+          }
+      if (twin != null) {
+        log.warn {
+          "char=$characterId re-reported the grant of dex ${msg.dexId} seed ${msg.seed}" +
+              " (already monster ${twin.id}); refused"
+        }
+        session.send(
+            PokemonContainerPacket(
+                container = twin.container,
+                hasChange = true,
+                delete = false,
+                pokemon =
+                    (if (twin.container == PokemonContainer.PC) stored?.pcStorage
+                        else stored?.pokemon)
+                        .orEmpty(),
+            ))
+        return
+      }
+    }
     val moves = learnsets.initialMoveset(msg.dexId, msg.level).ifEmpty { listOf(TACKLE_ID) }
     val container = if (msg.container == 0) PokemonContainer.PC else PokemonContainer.PARTY
     val granted =
@@ -438,7 +475,15 @@ constructor(
             msg.dexId,
             msg.level,
             moves,
-            StoryPlayerService.Grant(msg.nickname.trim().take(10), msg.hp, container, msg.slot))
+            StoryPlayerService.Grant(
+                msg.nickname.trim().take(10),
+                msg.hp,
+                container,
+                msg.slot,
+                // A seed of zero is a report with no individual behind it; the server rolls one.
+                if (msg.seed != 0) StoryPlayerService.Individual(msg.seed, msg.ivBits, msg.isShiny)
+                else null,
+            ))
     if (granted == null) {
       log.warn {
         "Character ${state.characterId} claims a scripted grant of dex ${msg.dexId}" +

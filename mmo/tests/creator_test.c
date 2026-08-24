@@ -275,6 +275,34 @@ static void test_girl_default_body(void)
           "the default body is the girl's trainer");
 }
 
+/* The list widget owns its own scrolling and asks for any row by absolute
+ * index; the appearance step is the long one and offers the whole catalog. */
+static void test_appear_full_list(void)
+{
+    mmo_creator c;
+    mmo_creator_row row;
+    int n;
+
+    printf("the appearance step lists the whole catalog, absolutely addressed:\n");
+    mmo_creator_reset(&c);
+    mmo_creator_set_list(&c, NULL);
+    mmo_creator_confirm(&c);
+    mmo_creator_set_name(&c, "Rowan");
+    mmo_creator_confirm(&c);
+    mmo_creator_confirm(&c);
+    CHECK(c.step == MMO_CREATOR_APPEAR, "on the appearance step");
+    n = mmo_creator_row_count(&c);
+    CHECK(n == mmo_appearance_count(), "every catalog row is a list row");
+    CHECK(mmo_creator_visible_count(&c) == MMO_CREATOR_VISIBLE,
+          "the visible window is still eight rows");
+    CHECK(mmo_creator_row_at(&c, 0, &row) && row.selected,
+          "row 0 is the cursor's");
+    CHECK(mmo_creator_row_at(&c, n - 1, &row) && !row.selected
+              && row.text[0] != '\0',
+          "the last row reads without scrolling");
+    CHECK(!mmo_creator_row_at(&c, n, &row), "off the end is refused");
+}
+
 int creator_tests_run(void)
 {
     failures = 0;
@@ -286,6 +314,7 @@ int creator_tests_run(void)
     test_grey_region();
     test_back_and_name_cap();
     test_girl_default_body();
+    test_appear_full_list();
 
     if (failures)
         printf("creator: %d check(s) FAILED\n", failures);

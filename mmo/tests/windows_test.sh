@@ -171,16 +171,17 @@ grep -qi "SDL2.dll" "$DOC" \
     || bad "WINDOWS.md does not mention SDL2.dll, the one file that must travel"
 
 # ------------------------------------------------------------- the release
-# The zip carries SDL2.dll, so it carries SDL's notice, and the notice names a
-# version. A bumped pin with a stale CREDITS is a licence file that describes
-# a library nobody shipped -- cheap to catch here, invisible otherwise.
+# The zip carries SDL2.dll, and the tree's notice for it names a version. The
+# notice does not travel in the folder any more, but it is still what this
+# project says it ships: a bumped pin with a stale CREDITS describes a library
+# nobody built with -- cheap to catch here, invisible otherwise.
 sdlver=$(sed -n 's/^SDL2_VER=\(.*\)$/\1/p' "$ROOT/tools/win_deps.sh" | head -1)
 if [ -z "$sdlver" ]; then
     bad "tools/win_deps.sh no longer pins SDL2_VER"
 elif grep -qF "SDL2 $sdlver" "$ROOT/res/launcher/CREDITS"; then
     ok "CREDITS names the SDL2 the build fetches ($sdlver)"
 else
-    bad "CREDITS does not name SDL2 $sdlver -- the shipped DLL and its notice disagree"
+    bad "CREDITS does not name SDL2 $sdlver -- the shipped DLL and the tree's notice disagree"
 fi
 
 # And the doc has to still describe a Windows release that exists.

@@ -4,18 +4,22 @@ import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.BattleAction
+import de.fiereu.platrevamp.common.enums.ChatType
 import de.fiereu.platrevamp.common.enums.IVs
+import de.fiereu.platrevamp.common.enums.Language
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.items.ItemDef
 import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.moves.MoveRegistry
+import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.SocialListEntryAddPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleListEventDetail
 import de.fiereu.platrevamp.net.game.packets.battle.BattleListEventPacket
 import de.fiereu.platrevamp.net.game.packets.battle.moves.MOVE_LEARN_NO_SLOT
@@ -96,6 +100,35 @@ constructor(
 
   fun onBattlePacket(event: PacketEvent<*>) {
     log.info { "Battle packet ${event.packet::class.simpleName} received: ${event.packet}" }
+  }
+
+  /**
+   * A line typed on the battle channel. It is scoped to the sender's battle — both players of a
+   * player battle, the sender alone otherwise — and delivered as an ordinary [ChatMessagePacket] of
+   * type BATTLE, which is the type the client's Battle tab shows. Outside a battle the channel has
+   * nobody in it, and the server says so instead of dropping the line.
+   */
+  fun onBattleChat(event: PacketEvent<BattleChatMessagePacket>) {
+    val session = event.session
+    val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
+    val text = event.packet.message.trim()
+    if (text.isEmpty()) return
+    val battle = battles.byChar(charId)
+    if (battle == null) {
+      session.send(notice("You are not in a battle."))
+      return
+    }
+    val me = characterStore.getCharacter(charId) ?: return
+    val line =
+        ChatMessagePacket(
+            type = ChatType.BATTLE,
+            language = Language.EN,
+            message = text,
+            sender = me.info.name,
+            senderId = charId,
+        )
+    battle.session.send(line)
+    battle.foeSession?.takeIf { it.channel.isActive }?.send(line)
   }
 
   suspend fun onBattleAction(event: PacketEvent<BattleActionSelectPacket>) {
@@ -739,8 +772,12 @@ constructor(
             ?: characterStore.addPokemon(
                 battle.charId, offered.copy(container = PokemonContainer.PC))
     if (caught == null) {
-      log.error { "Could not persist the monster char=${battle.charId} just caught" }
-      endBattle(battle, BattleResult.CAUGHT)
+      // Nowhere to put it. The cartridge never lets the encounter start at all when the party and
+      // every box are full, so the nearest honest answer here is a refusal that leaves the battle
+      // standing — the old path ended the battle and the monster was simply gone.
+      log.warn { "char=${battle.charId} caught a monster with no room in the party or the box" }
+      emitter.sendNotice(battle, "There's no room for it: your party and your boxes are full.")
+      emitter.sendPrompt(battle)
       return
     }
     log.info {
@@ -760,6 +797,20 @@ constructor(
             detail = BattleListEventDetail(listType = 1, value = 1),
         ),
     )
+    // A box catch is the one outcome no other packet describes: the battle's end sends the party
+    // back and nothing sends the PC, so without this the monster sat in the database and nowhere
+    // on screen until the next join. The cartridge says so in the battle text too.
+    if (caught.container == PokemonContainer.PC) {
+      emitter.sendNotice(battle, "${battle.opponentMon().species.name} was transferred to a Box.")
+      battle.session.send(
+          PokemonContainerPacket(
+              container = PokemonContainer.PC,
+              hasChange = true,
+              delete = false,
+              pokemon = characterStore.getCharacter(battle.charId)?.pcStorage.orEmpty(),
+          ),
+      )
+    }
     Pokedex.markCaught(characterStore, battle.session, battle.charId, caught.dexId)
     endBattle(battle, BattleResult.CAUGHT)
   }

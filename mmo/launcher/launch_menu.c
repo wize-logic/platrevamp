@@ -14,10 +14,7 @@ struct launch_row {
 static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "ACCOUNT",      MMO_LAUNCH_ROW_TEXT   },
     { "PASSWORD",     MMO_LAUNCH_ROW_SECRET },
-    { "CHARACTER",    MMO_LAUNCH_ROW_TEXT   },
     { "ROM DIR",      MMO_LAUNCH_ROW_TEXT   },
-    { "CARTRIDGE ART", MMO_LAUNCH_ROW_ACTION },
-    { "START IN",     MMO_LAUNCH_ROW_CHOICE },
     { "PACING",       MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
     { "VIEWPORT",     MMO_LAUNCH_ROW_CHOICE },
@@ -29,7 +26,6 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "FIT",          MMO_LAUNCH_ROW_CHOICE },
     { "FULLSCREEN",   MMO_LAUNCH_ROW_CHOICE },
     { "SOUND",        MMO_LAUNCH_ROW_CHOICE },
-    { "KEY MAP",      MMO_LAUNCH_ROW_TEXT   },
     { "BUTTONS",      MMO_LAUNCH_ROW_CHOICE },
     { "DISCORD",      MMO_LAUNCH_ROW_CHOICE },
     { "PLAY",         MMO_LAUNCH_ROW_ACTION },
@@ -72,9 +68,7 @@ static char *row_text(mmo_launch_menu *m, int r, size_t *cap)
     switch (r) {
     case MMO_LAUNCH_R_USER:      *cap = sizeof s->user;      return s->user;
     case MMO_LAUNCH_R_PASS:      *cap = sizeof s->pass;      return s->pass;
-    case MMO_LAUNCH_R_CHARACTER: *cap = sizeof s->character; return s->character;
     case MMO_LAUNCH_R_ROM:       *cap = sizeof s->rom;       return s->rom;
-    case MMO_LAUNCH_R_BIND:      *cap = sizeof s->bind;      return s->bind;
     default:                     *cap = 0;                   return NULL;
     }
 }
@@ -84,7 +78,6 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
     mmo_launch_settings *s = m->set;
 
     switch (r) {
-    case MMO_LAUNCH_R_START:      s->world = !s->world; break;
     case MMO_LAUNCH_R_PACE:
         s->pace = wrap(s->pace, MMO_PACE_N, dir);
         break;
@@ -143,15 +136,6 @@ void mmo_launch_menu_say(mmo_launch_menu *m, int bad, const char *fmt, ...)
     m->status_bad = bad;
 }
 
-void mmo_launch_menu_set_import(mmo_launch_menu *m, const char *value,
-                                int state)
-{
-    if (m == NULL)
-        return;
-    snprintf(m->import, sizeof m->import, "%s", value != NULL ? value : "");
-    m->import_state = state;
-}
-
 int mmo_launch_menu_kind(int row)
 {
     if (row < 0 || row >= MMO_LAUNCH_R_COUNT) return -1;
@@ -177,16 +161,8 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         memset(scratch, '*', sizeof "********" - 1);
         scratch[sizeof "********" - 1] = '\0';
         return scratch;
-    case MMO_LAUNCH_R_CHARACTER:
-        return s->character[0] != '\0' ? s->character : "(the list)";
     case MMO_LAUNCH_R_ROM:
         return s->rom[0] != '\0' ? s->rom : "(folder with pokeplatinum.us.nds)";
-    case MMO_LAUNCH_R_IMPORT:
-        return m->import[0] != '\0' ? m->import : "(no package)";
-    case MMO_LAUNCH_R_BIND:
-        return s->bind[0] != '\0' ? s->bind : "(defaults)";
-    case MMO_LAUNCH_R_START:
-        return s->world ? "THE WORLD" : "THE TITLE SCREEN";
     case MMO_LAUNCH_R_PACE:
         return s->pace == MMO_PACE_UNLIMITED ? "UNLIMITED"
                                              : "CONSOLE RATE (60 FPS)";
@@ -276,24 +252,6 @@ int mmo_launch_menu_key(mmo_launch_menu *m, int key)
             return MMO_LAUNCH_MENU_PLAY;
         if (m->sel == MMO_LAUNCH_R_ROM)
             return MMO_LAUNCH_MENU_PICK_ROM;
-        if (m->sel == MMO_LAUNCH_R_IMPORT) {
-            /* Only READY has anything to do. The other three say what is in
-             * the way rather than starting something that cannot finish --
-             * a button that runs and reports nothing is the failure this row
-             * exists to remove. */
-            if (m->import_state == MMO_LAUNCH_IMPORT_READY)
-                return MMO_LAUNCH_MENU_IMPORT;
-            if (m->import_state == MMO_LAUNCH_IMPORT_FILLED)
-                mmo_launch_menu_say(m, 0,
-                                    "already imported: %s", m->import);
-            else if (m->import_state == MMO_LAUNCH_IMPORT_MISSING)
-                mmo_launch_menu_say(m, 1,
-                                    "%s — put the cartridge in the roms folder",
-                                    m->import);
-            else
-                mmo_launch_menu_say(m, 1, "no content package to fill");
-            return MMO_LAUNCH_MENU_NONE;
-        }
         if (rows[m->sel].kind == MMO_LAUNCH_ROW_TEXT ||
             rows[m->sel].kind == MMO_LAUNCH_ROW_SECRET) {
             size_t cap;
@@ -326,7 +284,7 @@ void mmo_launch_menu_text(mmo_launch_menu *m, const char *utf8)
 
 int mmo_launch_menu_line(mmo_launch_menu *m, const char *line)
 {
-    char buf[MMO_LAUNCH_BIND + 16];
+    char buf[MMO_LAUNCH_PATH + 16];
     size_t n;
     const char *p;
 

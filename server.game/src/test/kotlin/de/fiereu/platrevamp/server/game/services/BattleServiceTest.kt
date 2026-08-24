@@ -6,6 +6,7 @@ import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.BattleAction
 import de.fiereu.platrevamp.common.enums.CharacterGender
+import de.fiereu.platrevamp.common.enums.ChatType
 import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.GrowthRate
 import de.fiereu.platrevamp.common.enums.IVs
@@ -22,6 +23,7 @@ import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleBulkStatePacket
+import de.fiereu.platrevamp.net.game.packets.battle.BattleChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleEntityDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleEntityMoveEventPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleFieldStatePacket
@@ -46,6 +48,7 @@ import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.PC_STORAGE_SIZE
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.blackoutService
@@ -491,6 +494,55 @@ class BattleServiceTest :
           val stored = fx.store.getCharacter(charId).shouldNotBeNull()
           stored.pokemon.size shouldBe MAX_PARTY_SIZE
           stored.pcStorage.single().containerSlot shouldBe 0.toShort()
+          // The battle's end sends the party and nothing sends the PC, so without this the catch
+          // was in the database and nowhere on screen until the next join.
+          session.sent
+              .filterIsInstance<PokemonContainerPacket>()
+              .single { it.container == PokemonContainer.PC }
+              .pokemon
+              .single()
+              .id shouldBe stored.pcStorage.single().id
+          session.sent
+              .filterIsInstance<ChatMessagePacket>()
+              .map { it.message }
+              .any { it.contains("Box") }
+              .shouldBeTrue()
+        }
+      }
+
+      /**
+       * Six in the party and every box slot taken. The cartridge never lets that encounter start;
+       * ours ended the battle with the monster caught and then dropped on the floor, which is the
+       * one outcome a player cannot recover from.
+       */
+      test("a catch with no room anywhere is refused and the battle stands") {
+        runTest {
+          val fx = Fixture(this)
+          val (session, charId) = fx.playerWithParty()
+          repeat(MAX_PARTY_SIZE - 1) {
+            fx.store.addPokemon(charId, bulbasaur(charId, 5, 20, 0, listOf(TACKLE, 0, 0, 0)))
+          }
+          repeat(PC_STORAGE_SIZE) {
+            fx.store.addPokemon(
+                charId,
+                bulbasaur(charId, 5, 20, 0, listOf(TACKLE, 0, 0, 0))
+                    .copy(container = PokemonContainer.PC),
+            )
+          }
+          session.startBattle(fx.service)
+
+          session.act(fx.service, BattleAction.ITEM, 5004)
+
+          val stored = fx.store.getCharacter(charId).shouldNotBeNull()
+          stored.pokemon.size shouldBe MAX_PARTY_SIZE
+          stored.pcStorage.size shouldBe PC_STORAGE_SIZE
+          session.sent
+              .filterIsInstance<ChatMessagePacket>()
+              .map { it.message }
+              .any { it.contains("no room") }
+              .shouldBeTrue()
+          // Refused, not ended: the battle is still the one the player is standing in.
+          fx.registry.byChar(charId).shouldNotBeNull()
         }
       }
 
@@ -644,6 +696,54 @@ class BattleServiceTest :
           misty.sent.filterIsInstance<ChatMessagePacket>().any {
             it.message.contains("forfeit")
           } shouldBe true
+        }
+      }
+
+      test("battle chat reaches both players of a player battle") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (ash, ashId) = fx.playerWithParty(name = "Ash", userId = 1)
+          val (misty, _) = fx.playerWithParty(name = "Misty", userId = 2)
+          fx.service.startPlayerBattle(ash, misty)
+          ash.sent.clear()
+          misty.sent.clear()
+
+          fx.service.onBattleChat(PacketEvent(BattleChatMessagePacket(0, "gg"), ash))
+
+          val toAsh = ash.sent.filterIsInstance<ChatMessagePacket>().single()
+          toAsh.type shouldBe ChatType.BATTLE
+          toAsh.message shouldBe "gg"
+          toAsh.sender shouldBe "Ash"
+          toAsh.senderId shouldBe ashId
+          misty.sent.filterIsInstance<ChatMessagePacket>().single() shouldBe toAsh
+        }
+      }
+
+      test("battle chat in a wild battle echoes to the sender alone") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (session, _) = fx.playerWithParty()
+          session.startBattle(fx.service)
+          session.sent.clear()
+
+          fx.service.onBattleChat(PacketEvent(BattleChatMessagePacket(0, "here goes"), session))
+
+          val line = session.sent.filterIsInstance<ChatMessagePacket>().single()
+          line.type shouldBe ChatType.BATTLE
+          line.message shouldBe "here goes"
+        }
+      }
+
+      test("battle chat outside a battle is answered with a notice") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (session, _) = fx.playerWithParty()
+
+          fx.service.onBattleChat(PacketEvent(BattleChatMessagePacket(0, "hello?"), session))
+
+          val line = session.sent.filterIsInstance<ChatMessagePacket>().single()
+          line.type shouldBe ChatType.GAME_NOTIFICATIONS
+          line.message shouldBe "You are not in a battle."
         }
       }
     })

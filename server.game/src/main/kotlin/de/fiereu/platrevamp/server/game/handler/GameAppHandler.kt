@@ -212,7 +212,7 @@ constructor(
     on<BattleReadyPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleActionSubmitPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleTierSelectPacket> { event -> battleService.onBattlePacket(event) }
-    on<BattleChatMessagePacket> { event -> battleService.onBattlePacket(event) }
+    on<BattleChatMessagePacket> { event -> battleService.onBattleChat(event) }
     on<BattlePartySlotSelectPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleTargetPickPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleTransitionReadyPacket> { event -> battleService.onBattlePacket(event) }

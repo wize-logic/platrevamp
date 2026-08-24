@@ -11,10 +11,13 @@
 #   build/dist/platrevamp-<version>-linux-x86_64.zip
 #   build/dist/platrevamp-<version>-windows-x86.zip
 #
+# and the two .sha256 files beside them, which are where the hashes live: the
+# folder itself carries nothing but the game and what the game opens.
+#
 # AND THEN IT OPENS THEM.  Three Windows hand-offs went out broken because the
 # archive was written and never unpacked, so a zip is not finished here until it
 # has been unpacked into a temporary directory, checked file by file against the
-# MANIFEST inside it, and -- on the host that can run the programs -- started.
+# hashes beside it, and -- on the host that can run the programs -- started.
 # What cannot be run here is still read: a PE that is not 32-bit x86, or a
 # missing SDL2.dll, is a broken release whichever machine notices it.
 #
@@ -109,12 +112,34 @@ for h in "${HOSTS[@]}"; do
     esac
 done
 
-# One version string across both archives, resolved once. Two `git describe`
-# calls a minute apart can disagree (a commit lands between them), and a pair of
+# One version string across both archives, resolved once. Two git calls a
+# minute apart can disagree (a commit lands between them), and a pair of
 # releases whose names disagree is a pair nobody can tell came from one tree.
+#
+# A release is named by its revision -- r<commit count>, the same number
+# package.sh writes into revision.txt, the feed publishes, and the launcher
+# says out loud ("the install is current at revision N") -- so the name a
+# player downloads, the number support asks for and the number the channel
+# serves are one number. The commit hash is the operator's business and stays
+# out of a player's filename; a --debug build keeps `git describe`, which is
+# for the operator anyway.
+#
+# `-dirty` asks about the tree that made these bytes, and no decomp submodule
+# contributes one of them. `git describe --dirty` disagrees: it calls the tree
+# dirty for a gitlink the engine work moved ahead of, so a clean checkout names
+# every archive `-dirty`. Ask git status what changed instead, submodules aside.
 if [[ -z "$VERSION" ]]; then
-    VERSION="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null)"
-    VERSION="${VERSION:-dev}"
+    if [[ "$RELEASE" -eq 1 ]]; then
+        VERSION="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)"
+        VERSION="${VERSION:+r$VERSION}"
+    fi
+    if [[ -z "$VERSION" ]]; then
+        VERSION="$(git -C "$ROOT" describe --tags --always 2>/dev/null)"
+        VERSION="${VERSION:-dev}"
+    fi
+    if [[ -n "$(git -C "$ROOT" status --porcelain --ignore-submodules=all 2>/dev/null)" ]]; then
+        VERSION="$VERSION-dirty"
+    fi
 fi
 
 say()  { printf '\033[1mdist:\033[0m %s\n' "$1"; }
@@ -163,6 +188,15 @@ RELEASE_HOST="${RELEASE_HOST:-40.160.252.107}"
 # it -- `mmo/tools/rootkey.sh /path/to/game.public.pem` prints what to put here.
 RELEASE_ROOT_KEY="${RELEASE_ROOT_KEY:-04e8d987e1d50c421e5f9cf064a6babeb01a6681e227f4c43efcc925e601bdeb984606dffa41d6e901360fd8bb2a2b9c99bf8e7e63b79605079ba24fbe5b50ebd7}"
 SERVER_ROOT_KEY="${SERVER_ROOT_KEY:-}"
+# The update channel a release fetches from, compiled in beside the server pin
+# so a player configures nothing (mmo/FEED.md). RELEASE_FEED_URL is the channel
+# ROOT -- each host bakes <root>/linux or <root>/windows, the pair of
+# directories mmo/publish.sh writes -- and RELEASE_FEED_KEY is the operator's
+# PUBLIC key (a PEM path or the bare base64 SPKI). Empty, the default, builds
+# the pre-channel release: it checks a configured feed and never fetches. The
+# Makefile refuses a URL without a key. A --debug build bakes neither.
+RELEASE_FEED_URL="${RELEASE_FEED_URL:-}"
+RELEASE_FEED_KEY="${RELEASE_FEED_KEY:-}"
 
 pin_vars() {
     printf 'SERVER_SETTABLE=0'
@@ -244,26 +278,37 @@ build_dir() {  # build_dir <host>
 }
 
 build_host() {  # build_host <host>
-    local pin
+    local pin feed_url= feed_key=
     read -r -a pin <<<"$(pin_vars)"
+    if [[ "$RELEASE" -eq 1 && -n "$RELEASE_FEED_URL" ]]; then
+        feed_url="$RELEASE_FEED_URL/$1"
+        feed_key="$RELEASE_FEED_KEY"
+    fi
     case "$1" in
         linux)   make -C "$ROOT" -j"$JOBS" RELEASE=$RELEASE "${pin[@]}" \
+                      FEED_URL="$feed_url" FEED_KEY="$feed_key" \
                       all viewer launcher fused;;
         windows) make -C "$ROOT" -f Makefile.win -j"$JOBS" RELEASE=$RELEASE \
-                      "${pin[@]}" programs fused;;
+                      "${pin[@]}" FEED_URL="$feed_url" FEED_KEY="$feed_key" \
+                      programs fused;;
     esac
 }
 
 # ---------------------------------------------------------------- checking
 
-# Every file in the folder, against the hashes the folder carries. A MANIFEST
-# that agrees with a truncated copy of itself proves nothing, so this reads the
-# unpacked tree, not the staged one the manifest was written from.
-check_manifest() {  # check_manifest <unpacked dir>
-    local dir="$1" out
-    out="$(cd "$dir" && grep -E '^[0-9a-f]{64}  ' MANIFEST | sha256sum -c --quiet - 2>&1)"
+# Every file in the folder, against the hashes package.sh wrote beside the
+# archive. They are deliberately not in the folder -- a list that travels with
+# the tree it describes agrees with a truncated copy of itself -- and this reads
+# the unpacked tree, not the staged one they were taken from.
+check_hashes() {  # check_hashes <unpacked dir> <sums file>
+    local dir="$1" sums="$2" out
+    if [[ ! -f "$sums" ]]; then
+        bad "no $(basename "$sums") beside the archive -- nothing to check the tree against"
+        return 1
+    fi
+    out="$(cd "$dir" && grep -E '^[0-9a-f]{64}  ' "$sums" | sha256sum -c --quiet - 2>&1)"
     if [[ -n "$out" ]]; then
-        bad "the unpacked tree does not match its own MANIFEST:"
+        bad "the unpacked tree does not match the hashes beside its archive:"
         printf '%s\n' "$out" >&2
         return 1
     fi
@@ -280,14 +325,14 @@ check_binaries() {  # check_binaries <unpacked dir> <host>
     for f in pokeplatinum; do
         desc="$(file -b "$dir/bin/$f$exe")"
         case "$desc" in
-            *"$want"*80386*) ;;
+            *"$want"*80386*|*"$want"*i386*) ;;
             *) bad "bin/$f$exe is not 32-bit x86: $desc"; rc=1;;
         esac
     done
     # The window and the front door are 64-bit ELF on Linux (the host's SDL2 is)
     # and 32-bit PE on Windows, so only their existence and their format are
     # worth asserting here.
-    for f in platrevamp-view platrevamp-launch platrevamp-client; do
+    for f in platrevamp-view platrevamp-launch; do
         desc="$(file -b "$dir/bin/$f$exe")"
         case "$desc" in
             ELF*|PE32*) ;;
@@ -341,7 +386,7 @@ check_archive() {  # check_archive <zip> <host>
     top="$(find "$dir" -mindepth 1 -maxdepth 1 -type d | head -1)"
     [[ -d "$top" ]] || { bad "the zip has no folder in it"; return 1; }
 
-    check_manifest "$top" || rc=1
+    check_hashes "$top" "${ar%.zip}.sha256" || rc=1
     check_binaries "$top" "$host" || rc=1
     # An unpacked front door nobody can run is the failure that reads as "the
     # download is broken". zip keeps the mode bits in the external attributes,
@@ -510,6 +555,13 @@ for host in "${HOSTS[@]}"; do
         fails=$((fails + 1))
         continue
     }
+    # The hashes travel beside the zip, never inside it. Moving one without the
+    # other leaves a release nothing can be checked against.
+    mv -f "$WORK/pkg-$host/platrevamp-$VERSION-$platform.sha256" "${ar%.zip}.sha256" || {
+        bad "the $host hashes could not be moved to $OUT"
+        fails=$((fails + 1))
+        continue
+    }
 
     say "  checking $(basename "$ar")"
     if check_archive "$ar" "$host"; then
@@ -524,6 +576,7 @@ printf '\n'
 if [[ "${#ARCHIVES[@]}" -gt 0 ]]; then
     for ar in "${ARCHIVES[@]}"; do
         printf 'dist: %s (%s)\n' "$ar" "$(du -h "$ar" | cut -f1)"
+        printf 'dist: %s\n' "${ar%.zip}.sha256"
     done
 fi
 [[ "$KEEP" -eq 1 ]] && say "unpacked copies left in $WORK"

@@ -5326,6 +5326,7 @@ int platrevamp_client_send_pokemon_release(platrevamp_client *c, s64 id)
 
 int platrevamp_client_send_script_grant(platrevamp_client *c, int dex, int level,
                                      int hp, int container, int slot,
+                                     u32 seed, u32 iv_bits, int shiny,
                                      const uint8_t *nick_utf16le,
                                      size_t nick_bytes)
 {
@@ -5335,7 +5336,8 @@ int platrevamp_client_send_script_grant(platrevamp_client *c, int dex, int level
     mmo_wbuf body;
     mmo_wbuf_init(&body);
     mmo_game_write_script_grant(&body, (u16)dex, (u8)level, (s16)hp,
-                                (u8)container, (s16)slot,
+                                (u8)container, (s16)slot, seed, iv_bits,
+                                (u8)(shiny ? 1 : 0),
                                 nick_utf16le, nick_bytes);
     int rc = body.err
                  ? (fail(c, "script: could not frame ScriptGrantPokemon"), -1)
@@ -5559,16 +5561,42 @@ int platrevamp_client_send_money_delta(platrevamp_client *c, int delta)
 
 int platrevamp_client_send_chat(platrevamp_client *c, const char *text)
 {
+    return platrevamp_client_send_chat_mode(c, MMO_CHAT_NORMAL, text);
+}
+
+int platrevamp_client_send_chat_mode(platrevamp_client *c, int mode, const char *text)
+{
     if (!c || c->ph != P_IN_GAME || !text)
+        return -1;
+    /* The whisper's mode carries a target and has its own frame; refusing it
+     * here keeps this the channel path and platrevamp_client_send_whisper the
+     * addressed one. */
+    if (mode == MMO_CHAT_WHISPER)
         return -1;
 
     mmo_wbuf body;
     mmo_wbuf_init(&body);
-    mmo_game_write_chat(&body, text);
+    mmo_game_write_chat_mode(&body, mode, text);
     int rc = body.err
                  ? (fail(c, "chat: could not frame ChatMessageSendPacket"), -1)
                  : send_game_packet(c, MMO_GAME_OP_CHAT_SEND, body.data, body.len,
                                     "chat: could not send ChatMessageSendPacket");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_send_battle_chat(platrevamp_client *c, const char *text)
+{
+    if (!c || c->ph != P_IN_GAME || !text || !text[0])
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_battle_chat(&body, text);
+    int rc = body.err
+                 ? (fail(c, "battle chat: could not frame"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_BATTLE_CHAT_SEND, body.data,
+                                    body.len, "battle chat: could not send");
     mmo_wbuf_free(&body);
     return rc;
 }
@@ -5966,7 +5994,7 @@ int platrevamp_client_send_whisper(platrevamp_client *c, const char *name,
     mmo_wbuf body;
     int rc;
 
-    if (!c || c->ph != P_IN_GAME || !name || !name[0] || !text || !text[0])
+    if (!c || c->ph != P_IN_GAME || !name || !text || !text[0])
         return -1;
 
     mmo_wbuf_init(&body);

@@ -115,12 +115,20 @@ int view_ui_wrap(view_ui_measure measure, void *ctx, int width, uint32_t tag,
 /* The chat box                                                        */
 /* ------------------------------------------------------------------ */
 
+/* Retail's channel tabs across the top of the box: 31914's own shipped set
+ * (config/main.properties, client.ui.chat.tab.names). */
+#define VIEW_UI_CHAT_TABS 5
+
 /* The layer's first element: the log and the compose row, bottom-left,
  * whatever the guest's second screen is doing. */
 struct view_ui_chat_layout {
     struct platrevamp_rect box;   /* the whole element */
     struct platrevamp_rect log;   /* the wrapped rows */
     struct platrevamp_rect input; /* the compose row */
+    struct platrevamp_rect tab[VIEW_UI_CHAT_TABS]; /* the channel tabs */
+    int tabs;                  /* how many tab rects are placed; 0 = a canvas
+                                * too short for chrome dropped the strip
+                                * before dropping the log */
     int text_px;
     int line_h;
     int rows;                  /* how many log rows fit */
@@ -138,12 +146,30 @@ enum {
 
 int view_ui_chat_hit(const struct view_ui_chat_layout *L, int x, int y);
 
+/* Which channel tab (x,y) lands on, or -1. A tab click also answers
+ * VIEW_UI_CHAT_HIT_LOG above, so ask this first. */
+int view_ui_chat_tab_hit(const struct view_ui_chat_layout *L, int x, int y);
+
+/* Tab `tab`'s label, NULL past the strip. */
+const char *view_ui_chat_tab_label(int tab);
+
+/* Nonzero when tab `tab` shows a line of wire type `type`. */
+int view_ui_chat_tab_shows(int tab, uint32_t type);
+
+/* The wire chat type a line composed on tab `tab` sends on
+ * (PLATREVAMP_HUD_CHAT_*): retail's channel picker follows the tab. NORMAL for
+ * an out-of-range tab. The window tells the guest with
+ * PLATREVAMP_HUD_CMD_CHANNEL. */
+uint32_t view_ui_chat_tab_send_type(int tab);
+
 /* The compose row's text: the typed line with a caret while composing,
- * prefixed with its whisper target when the guest opened one, the standing
- * hint otherwise. `composing`/`compose`/`to` are the hud snapshot's own
- * fields (compose_to). Returns nonzero while composing. */
+ * prefixed with its whisper target when the guest opened one, else with
+ * `channel` (the active tab's label; pass NULL on the default tab), the
+ * standing hint otherwise. `composing`/`compose`/`to` are the hud snapshot's
+ * own fields (compose_to). Returns nonzero while composing. */
 int view_ui_chat_input_line(int composing, const char *compose,
-                            const char *to, char *dst, size_t cap);
+                            const char *to, const char *channel,
+                            char *dst, size_t cap);
 
 #ifdef __cplusplus
 }
