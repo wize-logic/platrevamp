@@ -103,9 +103,35 @@ constructor(
 
     ctx.attributes[PLAYER_STATE] = PlayerState(userId = userId)
     sessionRegistry.register(ctx)
+    displacePreviousSession(userId, ctx)
     log.info { "Session created for user $userId" }
 
     ctx.send(JoinResponsePacket.acceptNow(playtime = 1337, rewardPoints = 420, balance = 187))
+  }
+
+  /**
+   * One account, one client. A second join with the same account closes the first session instead
+   * of playing beside it: two clients on one character each hold their own copy of it, and the last
+   * one to be saved wins, which is how a character loses a day's play.
+   *
+   * The newcomer is the one that survives, not the one already playing. Refusing the new join reads
+   * better against somebody else's stolen password, but a client that dies without closing its
+   * socket keeps a session the server still believes in, and its owner would be locked out of their
+   * own account until that connection times out. Displacing self-heals; refusing does not.
+   */
+  private fun displacePreviousSession(userId: Int, ctx: SessionContext) {
+    val previous = sessionRegistry.claimUser(userId, ctx)
+    if (previous == null || previous === ctx) return
+    log.info { "User $userId joined from ${ctx.remoteAddress}; closing their older session" }
+    previous
+        .send(
+            ChatMessagePacket(
+                ChatType.GAME_NOTIFICATIONS,
+                Language.EN,
+                "This account was signed in from somewhere else.",
+                "",
+            ))
+        .addListener { previous.close { "account $userId signed in again" } }
   }
 
   // Closing is what keeps a refused peer from going on to send packets the handlers would
@@ -222,6 +248,15 @@ constructor(
     val state = ctx.attributes[PLAYER_STATE]
     if (state == null) {
       log.warn { "No session for channel" }
+      return
+    }
+    // One character per session. The way back to the character list is the client's own Logout,
+    // which disconnects; a second selection on a live session is either a client that lost its
+    // place or one asking for two characters at once, and the second would leave the first bound
+    // to this session, loaded, and answering to nobody.
+    val bound = state.characterId
+    if (bound != null) {
+      log.warn { "Session on character $bound asked to select $charId as well — refused" }
       return
     }
     val stored = characterStore.getOrLoadCharacter(charId)

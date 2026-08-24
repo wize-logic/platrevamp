@@ -915,11 +915,32 @@ static void viewer_draw_plates(struct viewer *vw, const SDL_Rect *src,
     }
 }
 
+/*
+ * PLATREVAMP_VIEW_TRACE=1: where a presented frame's own time goes, printed
+ * every 300 presents -- the seqlock copy out of the page, the CPU prescale,
+ * the texture upload, and the present with its vsync wait folded in. The
+ * engine's pc-pace answers for the game; this answers for the window, which
+ * is the half no engine trace can see, and the split is the point: a slow
+ * `present` is the display (vsync, the compositor), the other three are this
+ * process's own work and scale with the frame the page carries.
+ */
+static struct {
+    int on;                             /* -1 until the environment is read */
+    unsigned n;
+    double copy, scale, upload, present, worst;
+} view_trace = { -1, 0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+
+static double view_trace_ms(Uint64 from, Uint64 to)
+{
+    return (double)(to - from) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+}
+
 /* One frame: seqlock-copy, upscale, place, present. `frame` is the caller's
  * scratch so every path through this program shares the exact code. */
 static void viewer_present(struct viewer *vw, const struct view_opts *o,
                            uint32_t frame[2][PLATREVAMP_VIEW_FRAME_WORDS])
 {
+    Uint64 tt0 = 0, tt1 = 0, tt2 = 0, tt3 = 0, tt4 = 0;
     struct platrevamp_view_geom g = viewer_geom(vw, o);
     struct platrevamp_rect rects[2];
     SDL_Rect dst[2], src0, src1;
@@ -938,6 +959,13 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
      * outside would eventually pair one frame's width with another's rows,
      * which is not a stale picture but a sheared one.
      */
+    if (view_trace.on < 0) {
+        const char *e = getenv("PLATREVAMP_VIEW_TRACE");
+
+        view_trace.on = e != NULL && e[0] != '\0' && e[0] != '0';
+    }
+    if (view_trace.on) tt0 = SDL_GetPerformanceCounter();
+
     for (tries = 0; tries < 16; tries++) {
         s0 = vw->shm->seq;
         if (s0 & 1) { if (tries >= 2) view_sleep_ms(1); continue; }
@@ -986,6 +1014,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         return;
     }
     vw->presented++;
+    if (view_trace.on) tt1 = SDL_GetPerformanceCounter();
 
     /*
      * Which screen the big rect gets. Normally the console's upper one, which
@@ -1001,6 +1030,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         platrevamp_view_upscale(frame[big ^ 1], sw, sh,
                              vw->scaled[1], vw->mid, o->rs, o->filter);
     }
+    if (view_trace.on) tt2 = SDL_GetPerformanceCounter();
     /* Into the corner of a texture sized for the widest frame; the rest of it
      * is stale and never drawn, because every copy names this rect. */
     {
@@ -1010,6 +1040,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         SDL_UpdateTexture(vw->tex[1], &full, vw->scaled[1], sw * o->rs * 4);
         view_src_rects(o, sw, sh, &src0, &src1);
     }
+    if (view_trace.on) tt3 = SDL_GetPerformanceCounter();
 
     vw->src_w = sw;
     vw->src_h = sh;
@@ -1080,6 +1111,34 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     viewer_blit_guest(vw, o, &src1, &dst[1]);
     viewer_draw_ui(vw, win_w, win_h, rects);
     SDL_RenderPresent(vw->ren);
+
+    if (view_trace.on) {
+        double total;
+
+        tt4 = SDL_GetPerformanceCounter();
+        view_trace.copy    += view_trace_ms(tt0, tt1);
+        view_trace.scale   += view_trace_ms(tt1, tt2);
+        view_trace.upload  += view_trace_ms(tt2, tt3);
+        view_trace.present += view_trace_ms(tt3, tt4);
+        total = view_trace_ms(tt0, tt4);
+        if (total > view_trace.worst) view_trace.worst = total;
+        if (++view_trace.n >= 300u) {
+            double n = (double)view_trace.n;
+
+            fprintf(stderr, "platrevamp-view: %ux%u rs %d over %u presents:"
+                            " copy %.2f  prescale %.2f  upload %.2f"
+                            "  present %.2f ms (worst frame %.2f)\n",
+                    (unsigned)sw, (unsigned)sh, o->rs, view_trace.n,
+                    view_trace.copy / n, view_trace.scale / n,
+                    view_trace.upload / n, view_trace.present / n,
+                    view_trace.worst);
+            fflush(stderr);
+            view_trace.n = 0;
+            view_trace.copy = view_trace.scale = 0.0;
+            view_trace.upload = view_trace.present = 0.0;
+            view_trace.worst = 0.0;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1475,10 +1534,9 @@ static void usage(const char *argv0)
            "\n"
            "The game takes the arrow keys, X and Z (A and B), S and A (X and\n"
            "Y), Q and W (L and R), Enter (Start) and Backspace (Select); the\n"
-           "left mouse button is the stylus on the touch screen and Tab holds\n"
-           "fast-forward. A gamepad works if one is plugged in, positionally,\n"
-           "so confirm is where a thumb expects it rather than where the\n"
-           "letters match.\n"
+           "left mouse button is the stylus on the touch screen. A gamepad\n"
+           "works if one is plugged in, positionally, so confirm is where a\n"
+           "thumb expects it rather than where the letters match.\n"
            "\n"
            "Esc closes the window, F11 or Alt+Enter toggles fullscreen, F12\n"
            "writes a screenshot. While the game has a text field open the\n"

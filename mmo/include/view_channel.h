@@ -163,11 +163,11 @@ struct platrevamp_view_shm {
     volatile uint32_t in_viewer_pid;
     volatile uint32_t in_quit;
 
-    /* Fast-forward, held: 1 while the key is down, and the game skips its frame
-     * pacer for exactly that long. Deliberately not part of `in_seq`, which
-     * exists to tell a live player from a script — a held speed key is not a
-     * game input and gating it there would lose a button pressed in the same
-     * moment the key is released. It changes the speed and nothing else. */
+    /* Fast-forward, held. Nothing in this client writes it any more: the world
+     * is the server's and a client that ran its own frames faster only drew a
+     * session going at the usual speed. The word stays because the engine's own
+     * pc_view.h still declares it here and channel_drift.c compares the two
+     * structs field by field; it reads zero for the life of a run. */
     volatile uint32_t in_turbo;
 
     /* The ring above. Both fields are the publisher's; a reader's tail is its

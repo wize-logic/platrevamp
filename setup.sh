@@ -59,6 +59,11 @@ if [[ -r /etc/os-release ]]; then
     [[ "${ID:-}:${ID_LIKE:-}" == *debian* ]] && APT=1
 fi
 
+# $USER is not set by every way a machine is staged -- cloud-init, cron and
+# `sudo -u` all run this with it empty, and under `set -u` that is fatal rather
+# than merely wrong.
+ME="${USER:-$(id -un)}"
+
 SUDO=""
 if (( EUID != 0 )); then
     command -v sudo >/dev/null 2>&1 || die "not root and no sudo; cannot install anything"
@@ -155,24 +160,33 @@ fi
 # account is asked about rather than this process, because usermod does not
 # reach a shell that is already open -- a machine can be staged while the
 # session running this still cannot see the group.
-if (( EUID != 0 )) && ! id -nG "$USER" | tr ' ' '\n' | grep -qx docker; then
+if (( EUID != 0 )) && ! id -nG "$ME" | tr ' ' '\n' | grep -qx docker; then
     if (( CHECK )); then
-        todo "add $USER to the docker group"
+        todo "add $ME to the docker group"
     else
-        say "adding $USER to the docker group"
-        $SUDO usermod -aG docker "$USER"
+        say "adding $ME to the docker group"
+        $SUDO usermod -aG docker "$ME"
         warn "log out and back in before docker works in your own shells"
     fi
 fi
 
 # Whether THIS process can reach docker is a separate question, and when it
 # cannot the rest of the run borrows the group rather than asking for a logout
-# in the middle of it.
+# in the middle of it. sg comes from the login package, which a container or a
+# trimmed image can be without, so sudo is the second way of asking; the
+# databases keep their state in named volumes, so which user starts them makes
+# no difference to anything afterwards.
 DOCKER_SG=""
-(( EUID != 0 )) && ! id -nG | tr ' ' '\n' | grep -qx docker && DOCKER_SG=1
+if (( EUID != 0 )) && ! id -nG | tr ' ' '\n' | grep -qx docker; then
+    if command -v sg >/dev/null 2>&1; then DOCKER_SG=sg; else DOCKER_SG=sudo; fi
+fi
 # Run a compose command the way this run is able to.
 compose() {
-    if [[ -n "$DOCKER_SG" ]]; then sg docker -c "docker compose $*"; else docker compose "$@"; fi
+    case "$DOCKER_SG" in
+        sg)   sg docker -c "docker compose $*" ;;
+        sudo) $SUDO docker compose "$@" ;;
+        *)    docker compose "$@" ;;
+    esac
 }
 
 # -------------------------------------------------------------------- swap ---

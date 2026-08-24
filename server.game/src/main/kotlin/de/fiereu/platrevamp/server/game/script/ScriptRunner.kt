@@ -15,6 +15,7 @@ import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SNAPSHOT
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -56,13 +57,29 @@ constructor(
    * Undoes what a script wrote when it does not reach its end. Scenes advance their story var last,
    * so leaving the earlier writes in place would let the next login replay the scene on top of
    * them, granting its rewards twice.
+   *
+   * Suspends, because the undo has to be ordered against the script's own writes: a grant that was
+   * already inside a durable write when the script stopped must land before this puts back what it
+   * wrote, or the item survives while the var that records it does not — which is the replay this
+   * exists to prevent, with the reward handed out twice instead of once.
    */
-  fun rollBack(session: SessionContext, state: PlayerState, entityId: Long) {
+  suspend fun rollBack(session: SessionContext, state: PlayerState, entityId: Long) {
     val snapshot = session.attributes.remove(SCRIPT_SNAPSHOT) ?: return
     val charId = state.characterId ?: return
     log.info { "Rolling back the unfinished script for entity $entityId on character $charId" }
-    characterStore.restoreProgress(charId, snapshot)
+    characterStore.rollBackTo(charId, snapshot)
   }
+
+  /**
+   * Takes the snapshot of a script that is still running, for a caller that will undo it itself.
+   *
+   * The disconnect path is that caller. It cannot suspend, and it must not undo the script from one
+   * thread while the character is being written and evicted from another, so it hands the snapshot
+   * to [CharacterStore.unloadCharacterAsync] and the whole sequence — undo, write, evict — happens
+   * in order on one coroutine.
+   */
+  fun takeRollback(session: SessionContext): StoredCharacter? =
+      session.attributes.remove(SCRIPT_SNAPSHOT)
 
   /**
    * Runs [scripts] in order on one coroutine so they share the dialog lock, for example a map's

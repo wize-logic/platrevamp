@@ -8,20 +8,26 @@
 #include <string.h>
 #include <sys/time.h>
 
-/* The pinned server ROOT public key (uncompressed P-256 point), transcribed
- * from the key in the server's game.private.pem. Every ServerHello's signature
- * is checked against this before its ephemeral point is trusted. */
-const u8 mmo_root_pubkey[MMO_P256_POINT] = {
-    0x04,
-    0xf2, 0xf1, 0x5c, 0x9a, 0x2d, 0x16, 0xbe, 0x5b,
-    0xfe, 0xad, 0x53, 0x29, 0xaf, 0x7a, 0x9d, 0x18,
-    0x41, 0xe6, 0x84, 0x31, 0xd1, 0xe6, 0x80, 0x26,
-    0x1b, 0x31, 0xcd, 0xfc, 0x74, 0x61, 0xdf, 0xfc,
-    0xe4, 0xb2, 0x55, 0x95, 0x79, 0x15, 0xa5, 0x1e,
-    0xd7, 0x01, 0x47, 0x58, 0x3e, 0xcd, 0xc7, 0xc2,
-    0x43, 0xf3, 0x9c, 0x2f, 0x7d, 0x5f, 0x17, 0x2a,
-    0x69, 0x07, 0x31, 0x12, 0xe9, 0xd4, 0xb5, 0x6b,
-};
+/* The pinned server ROOT public key (uncompressed P-256 point). Every
+ * ServerHello's signature is checked against this before its ephemeral point is
+ * trusted, and there is no way to point a session at another one: a client
+ * belongs to the world it was built for.
+ *
+ * The bytes arrive from the build as endpoint_pin.h, beside the address, and
+ * are deliberately not defaulted here for the same reason endpoint.c does not
+ * default its host -- a build that cannot say whose signature it trusts should
+ * not silently pick. mmo/Makefile's SERVER_ROOT_KEY is where it is set and
+ * tools/rootkey.sh derives it from the server's own pem; the servers generate
+ * that keypair per machine, so this is the one line that has to move when a
+ * client is built for a server other than the one in this tree.
+ *
+ * Unlike the address it is not obfuscated: a public key is public, it is the
+ * one thing in the handshake that is safe to read out of the binary, and
+ * tests/settings_test.sh reads it back out of the client to prove the build's
+ * pin is the pin the program carries. */
+#include "endpoint_pin.h"
+
+const u8 mmo_root_pubkey[MMO_P256_POINT] = { PLATREVAMP_PIN_ROOT_KEY };
 
 /* ClientHello obfuscation keys (HandshakePackets.kt). */
 #define XOR_KEY_RANDOM    ((s64)0x2c9ca13689db65c8LL)
@@ -296,12 +302,18 @@ int mmo_session_on_server_hello(mmo_session *s,
     }
 
     /* The signature covers the 65-byte ephemeral point; verify it under the
-     * pinned root (or the caller's override) before trusting the point. */
+     * pinned root (or the caller's override) before trusting the point.
+     *
+     * The failure names the likely cause rather than only the mechanism: the
+     * key is compiled in (mmo/Makefile's SERVER_ROOT_KEY) and the servers
+     * generate theirs per machine, so a signature that will not verify is
+     * almost always this build meeting a server it was not built for -- and
+     * everything else about the session, the address included, is right. */
     const u8 *root = s->root_pub ? s->root_pub : mmo_root_pubkey;
     if (!mmo_p256_ecdsa_verify(root,
                                sh.ephemeral_pub, MMO_P256_POINT,
                                sh.signature, sh.siglen)) {
-        fail(s, "ServerHello signature does not verify under the pinned root key");
+        fail(s, "ServerHello signature does not verify: this client was built for another server");
         return -1;
     }
 

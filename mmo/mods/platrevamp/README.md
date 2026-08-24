@@ -387,7 +387,8 @@ its own `charcode_t` with per-glyph font lookup, never free ASCII. The
 viewer's input back-channel is no help either. Look at what it
 carries (`pc/include/pc_view.h`, the `in_*` fields the port samples every
 frame): the twelve DS keys, the pen (down, x, y), the window aspect, quit and a
-held turbo key. No characters. There is nowhere for a typed letter to go.
+turbo word this client stopped writing. No characters. There is nowhere for a
+typed letter to go.
 
 There are two ways to close that gap, and this client takes the first:
 

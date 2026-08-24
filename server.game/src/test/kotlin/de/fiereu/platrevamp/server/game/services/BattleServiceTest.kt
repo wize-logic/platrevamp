@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
+import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.BattleAction
@@ -468,6 +469,28 @@ class BattleServiceTest :
           val after = fx.store.getCharacter(charId).shouldNotBeNull().info.money
           after shouldBe 30040
           session.sent.filterIsInstance<LocalCharacterDeltaPacket>().single().money shouldBe after
+        }
+      }
+
+      /**
+       * The cartridge sends a catch to the box when the party is full. Appending a seventh party
+       * member instead made a monster the box screen cannot draw and cannot move out again — its
+       * slot is past the six the party addresses.
+       */
+      test("a catch with a full party goes to the box") {
+        runTest {
+          val fx = Fixture(this)
+          val (session, charId) = fx.playerWithParty()
+          repeat(MAX_PARTY_SIZE - 1) {
+            fx.store.addPokemon(charId, bulbasaur(charId, 5, 20, 0, listOf(TACKLE, 0, 0, 0)))
+          }
+          session.startBattle(fx.service)
+
+          session.act(fx.service, BattleAction.ITEM, 5004)
+
+          val stored = fx.store.getCharacter(charId).shouldNotBeNull()
+          stored.pokemon.size shouldBe MAX_PARTY_SIZE
+          stored.pcStorage.single().containerSlot shouldBe 0.toShort()
         }
       }
 

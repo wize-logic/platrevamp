@@ -297,6 +297,23 @@ void mmo_plat_sleep_us(unsigned us);
  */
 unsigned mmo_plat_pid(void);
 
+/*
+ * Seconds from an unspecified fixed point, counting forward and never
+ * backward. For pacing something against the wall clock -- how long since the
+ * last one, not what the date is.
+ *
+ * IT EXISTS BECAUSE time() IS NOT LIBC'S IN THE FUSED BINARY. The engine links
+ * the DS network library, which defines a time() of its own (the port's own
+ * pc_prelude.h says so, and says that on every non-Windows host the tree's
+ * definition wins over the C library's); inside the game it answers 0 for the
+ * whole run. Anything that timed itself with time() there would wait forever
+ * for a second that never arrives. clock_gettime and the performance counter
+ * have no such shadow. (On Windows this is QueryPerformanceCounter, not
+ * GetTickCount64: the 64-bit tick is a Vista import and the loader refuses
+ * the whole exe on XP over it.)
+ */
+long mmo_plat_seconds(void);
+
 /* 1 while that id still belongs to a live process — how a page's publisher or
  * reader is noticed to have gone away without saying so. */
 int mmo_plat_pid_alive(unsigned pid);

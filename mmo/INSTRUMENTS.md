@@ -31,6 +31,12 @@ the whole of the trick.
 | `make -C mmo portscope` | which engine sources this client changes | instant |
 | `make -C mmo portbattle` | start a fight from a cold boot via the port's battle lab | six kinds start, ~14 s parallel; one fight ~8 s |
 
+`PLATREVAMP_VIEW_TRACE=1` in the window's environment makes it print, every 300
+presents, where a presented frame's own time went — the seqlock copy out of
+the page, the CPU prescale, the texture upload, and the present with its
+vsync wait. The engine's `PC_TRACE_PACE` answers for the game; this answers
+for the window, which is the half no engine trace can see.
+
 `PORT_TESTS=`, `BENCH_FRAMES=`, `REACH_FRAMES=`, `DIFF_ARGS=`,
 `PORT_SAN_TESTS=`, `BATTLE=`, `BATTLE_AT=`, `BATTLE_FRAMES=` and `USE_ITEM=`
 narrow or redirect a run. No default any of those scripts owns is repeated

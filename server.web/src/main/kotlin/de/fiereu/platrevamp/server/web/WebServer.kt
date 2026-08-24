@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import kotlinx.coroutines.runBlocking
 
 private val log = KotlinLogging.logger {}
@@ -17,17 +18,28 @@ private val log = KotlinLogging.logger {}
  * with no script running at all.
  */
 class WebServer(
-    config: WebConfig,
+    private val config: WebConfig,
     private val registrations: RegistrationService,
     private val status: StatusProbe,
 ) {
   private val static = config.staticRoot?.let { StaticFiles(it.toAbsolutePath().normalize()) }
-  private val server = HttpServer.create(InetSocketAddress(config.host, config.port), BACKLOG)
+
+  /**
+   * How many registrations may be in the database at once. Everything else this server answers is a
+   * file or a counter it already holds; registering is the one path that waits on another process,
+   * so it is the one that can hold every worker thread at once and take the rest of the site down
+   * with it.
+   */
+  private val registering = Semaphore(config.concurrentRegistrations)
+
+  private val server: HttpServer
 
   val port: Int
     get() = server.address.port
 
   init {
+    limitRequestTime()
+    server = HttpServer.create(InetSocketAddress(config.host, config.port), BACKLOG)
     server.createContext("/", ::dispatch)
     server.executor =
         Executors.newFixedThreadPool(WORKERS) { runnable ->
@@ -64,6 +76,19 @@ class WebServer(
       html(exchange, 405, Pages.rejected("registration only accepts a form post"))
       return
     }
+    if (!registering.tryAcquire()) {
+      log.warn { "registration refused: ${config.concurrentRegistrations} already in flight" }
+      html(exchange, 429, Pages.rejected("too many people are registering, try again in a moment"))
+      return
+    }
+    try {
+      registerHeld(exchange)
+    } finally {
+      registering.release()
+    }
+  }
+
+  private fun registerHeld(exchange: HttpExchange) {
     val form = form(exchange)
     val username = form["username"].orEmpty()
     val outcome = runBlocking {
@@ -90,6 +115,22 @@ class WebServer(
       RegistrationService.Outcome.Failed ->
           html(exchange, 500, Pages.rejected("the account could not be saved, try again later"))
     }
+  }
+
+  /**
+   * Caps how long one request may take to arrive and to be read back. The default is no cap at all,
+   * so a caller that opens a connection and then dribbles a byte a minute keeps a worker thread for
+   * as long as it likes; eight of those and nothing else is served. These are read once, when the
+   * first HttpServer is created, and only set here if the operator has not chosen their own.
+   */
+  private fun limitRequestTime() {
+    setIfUnset("sun.net.httpserver.maxReqTime", "15")
+    setIfUnset("sun.net.httpserver.maxRspTime", "30")
+    setIfUnset("sun.net.httpserver.maxIdleConnections", "64")
+  }
+
+  private fun setIfUnset(key: String, value: String) {
+    if (System.getProperty(key) == null) System.setProperty(key, value)
   }
 
   private fun staticOrNotFound(exchange: HttpExchange) {

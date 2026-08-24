@@ -35,6 +35,16 @@ extern void platrevamp_script_gave_pokemon_named(int species, int level, int hp,
  * been healed by it; cleared by whichever report next carries the party. */
 static int s_party_touched;
 
+/* Settled frames an outcome this side cannot name yet is held for. Naming one
+ * costs a grant and the containers that answer it, which is a round trip; a
+ * party still unnameable after that is one no grant can name either, and
+ * holding the errand for ever would hide that instead of saying it. */
+#define OUTCOME_HELD_MAX 600
+/* A reconcile pass reads all 540 PC slots, so the ask that resolves the hold
+ * is paced rather than repeated every settled frame. */
+#define OUTCOME_ASK_EVERY 60
+static int s_outcome_held;
+
 static int s_scene;
 static int s_saw_child;
 
@@ -167,8 +177,12 @@ void platrevamp_party_rebind(FieldSystem *fs)
  * engine computed the battle, so the engine's party is the truth of it; the
  * server's part is to record it onto the same monsters (keyed by the ids
  * kept at seat time) or the exp and the level-ups die with this session —
- * which is what the first wild fights did. */
-static void report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
+ * which is what the first wild fights did.
+ *
+ * 1 when the party went out, or when there was never anything owed; 0 when
+ * this side is holding a fight it cannot name yet, and the caller must keep
+ * the errand rather than drop it. */
+static int report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
 {
     mmo_battle_mon_outcome out[PLATREVAMP_PARTY_MAX];
     Party *party;
@@ -176,12 +190,48 @@ static void report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
     const char *why;
     int i, s, n = 0;
 
-    if (fs == NULL || fs->saveData == NULL || c == NULL || s_slots <= 0)
-        return;
-    /* An in-battle item marks the party touched too; this report covers it,
-     * so the touched pass afterwards must not send the same rows again. */
-    s_party_touched = 0;
+    if (fs == NULL || fs->saveData == NULL || c == NULL)
+        return 1; /* nobody to tell: nothing is owed */
     party = SaveData_GetParty(fs->saveData);
+    if (Party_GetCurrentCount(party) == 0)
+        return 1; /* an empty party has no outcome to carry */
+    /* No slot carries a server id, so nothing has seated this party yet — a
+     * starter granted mid-scene and fought in the same scene is the case, and
+     * the fight was thrown away here. The identity table knows a monster the
+     * seat never covered, so ask it before giving up on the level-ups. */
+    if (s_slots <= 0)
+        platrevamp_party_rebind(fs);
+    /* A slot the identity table still cannot name, named from the record
+     * instead. The table is built by a seat and only by a seat, so a gift the
+     * script handed over mid-scene is in no table until the field settles —
+     * and the settle that would build one is also the settle that rebuilds the
+     * party, which is the fight gone. The mirror is the same monsters in the
+     * same order (the record IS what the script just gave), so the record
+     * standing in a slot names it: only where the two agree on how many they
+     * hold, only for a slot with no id, and only where the species matches. */
+    {
+        const platrevamp_party *p = platrevamp_client_party(c);
+        int live = 0, k, j;
+
+        if (p != NULL && p->valid) {
+            for (k = 0; k < p->count; k++)
+                if (p->mon[k].species != 0 && !p->mon[k].egg)
+                    live++;
+            for (k = 0, j = 0; k < p->count && j < s_slots; k++) {
+                if (p->mon[k].species == 0 || p->mon[k].egg)
+                    continue;
+                if (live == s_slots && s_slot_id[j] == 0) {
+                    Pokemon *held = Party_GetPokemonBySlotIndex(party, j);
+
+                    if (held != NULL
+                        && (u16)Pokemon_GetValue(held, MON_DATA_SPECIES, NULL)
+                               == p->mon[k].species)
+                        s_slot_id[j] = p->mon[k].id;
+                }
+                j++;
+            }
+        }
+    }
     for (i = 0; i < s_slots; i++) {
         if (s_slot_id[i] == 0)
             continue; /* a slot whose record the rebind could not name */
@@ -202,7 +252,10 @@ static void report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
         n++;
     }
     if (n == 0)
-        return;
+        return 0; /* held, not sent — the caller keeps the errand */
+    /* An in-battle item marks the party touched too; this report covers it,
+     * so the touched pass afterwards must not send the same rows again. */
+    s_party_touched = 0;
     if (platrevamp_client_send_battle_outcome(c, out, n) == 0) {
         for (i = 0; i < n; i++)
             printf("platrevamp: battle outcome mon %d: lv %d exp %d hp %d\n",
@@ -216,6 +269,7 @@ static void report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
         extern void platrevamp_pc_request_reconcile(void);
         platrevamp_pc_request_reconcile();
     }
+    return 1;
 }
 
 int platrevamp_encounter_start(FieldSystem *fs, const platrevamp_client *c,
@@ -282,13 +336,36 @@ void platrevamp_party_mark_touched(void)
 
 void platrevamp_party_report_if_touched(FieldSystem *fs, platrevamp_client *c)
 {
+    extern void platrevamp_pc_request_reconcile(void); /* platrevamp_pc.c */
+
     if (!s_party_touched || s_scene)
         return;
     if (fs == NULL || fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
         || FieldSystem_HasChildProcess(fs))
         return;
-    s_party_touched = 0;
-    report_battle_outcome(fs, c);
+    if (report_battle_outcome(fs, c)) {
+        /* Discharged: sent, or there was nothing owed — an empty party and a
+         * session that is not up both answer that way, and both must clear
+         * the flag or every settled frame asks the same question again. */
+        s_party_touched = 0;
+        s_outcome_held = 0;
+        return;
+    }
+    /* Held, not dropped. The errand IS the fight — the exp and the level-ups
+     * — and clearing the flag on a pass that said nothing threw a rival
+     * battle's level away with no line anywhere to say so. The reconcile's
+     * grant pass is what names a monster the seat never covered, and it grants
+     * one at the level the engine is holding, so ask for a pass and try again
+     * on the next settled frame. */
+    if (s_outcome_held % OUTCOME_ASK_EVERY == 0)
+        platrevamp_pc_request_reconcile();
+    if (++s_outcome_held >= OUTCOME_HELD_MAX) {
+        printf("platrevamp: no party record this side can name after %d settled"
+               " frames — the last fight's outcome is dropped\n",
+               OUTCOME_HELD_MAX);
+        s_party_touched = 0;
+        s_outcome_held = 0;
+    }
 }
 
 /* Keep the field save party a copy of the server's. The party menu, the bag's
@@ -311,7 +388,23 @@ void platrevamp_party_field_sync(FieldSystem *fs, const platrevamp_client *c)
     if (platrevamp_pc_moves_in_flight())
         return;
     if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
-        || FieldSystem_HasChildProcess(fs))
+        || FieldSystem_HasChildProcess(fs)) {
+        /* A child process over a running field is a battle or a menu, and
+         * either can move the party: the exp and the level-ups a fight just
+         * produced, a potion drunk in the bag, a slot reordered. From here
+         * until a report carries it, the ENGINE holds the newer party and the
+         * mirror is behind — remember that, so the seat below cannot undo it. */
+        if (FieldSystem_IsRunningFieldMap(fs) && FieldSystem_HasChildProcess(fs))
+            platrevamp_party_mark_touched();
+        return;
+    }
+    /* The seat rebuilds every member from the mirror, so running it over a
+     * fight the server has not been told about throws that fight away and the
+     * report that follows echoes the record back at itself: a level-up shown
+     * in the battle and gone by the overworld, and nothing of the party ever
+     * durable. The report runs before this on the same frame, so an errand
+     * still standing here is one that could not be carried — wait for it. */
+    if (s_party_touched)
         return;
     p = platrevamp_client_party(c);
     if (p == NULL || !p->valid)
@@ -355,7 +448,11 @@ void platrevamp_encounter_poll(FieldSystem *fs, platrevamp_client *c)
     s_scene = 0;
     s_saw_child = 0;
     printf("platrevamp: platinum battle ended\n");
-    report_battle_outcome(fs, c);
+    /* A pass that could not name the party is not a fight that did not
+     * happen: mark it and let the settled frames carry it, the same way a
+     * scene's end does. */
+    if (!report_battle_outcome(fs, c))
+        platrevamp_party_mark_touched();
     if (c != NULL
         && platrevamp_client_battle_state(c) == PLATREVAMP_BATTLE_ACTIVE)
         platrevamp_client_battle_run(c);

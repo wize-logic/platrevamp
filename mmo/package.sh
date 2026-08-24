@@ -47,6 +47,7 @@
 #   mmo/package.sh --build DIR            # take the binaries from another build tree
 #   mmo/package.sh --archive zip          # override the host's own archive format
 #   mmo/package.sh --no-archive           # leave the directory, skip the archive
+#   mmo/package.sh --strip                # drop the debug info from the copies
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,6 +59,7 @@ HOST="${HOST:-linux}"
 # writes. dist.sh asks for zip on both, because handing someone two releases
 # means handing them two files that open the same way.
 FORMAT="${FORMAT:-}"
+STRIP_DEBUG=0
 
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
 
@@ -69,6 +71,7 @@ while [[ $# -gt 0 ]]; do
         --version)    VERSION="$2"; shift 2;;
         --archive)    FORMAT="$2"; shift 2;;
         --no-archive) FORMAT="none"; shift;;
+        --strip)      STRIP_DEBUG=1; shift;;
         -h|--help)    usage; exit 0;;
         *) printf 'package: unknown option %s (try --help)\n' "$1" >&2; exit 2;;
     esac
@@ -80,8 +83,10 @@ done
 # called, what the archive is called, and the `make` that would have built the
 # thing that is missing.
 case "$HOST" in
-    linux)   EXE="";     PLATFORM="linux-x86_64"; MK="make -C mmo";                 NATIVE=tar.gz;;
-    windows) EXE=".exe"; PLATFORM="windows-x86";  MK="make -C mmo -f Makefile.win"; NATIVE=zip;;
+    linux)   EXE="";     PLATFORM="linux-x86_64"; MK="make -C mmo";                 NATIVE=tar.gz;
+             STRIP=strip;;
+    windows) EXE=".exe"; PLATFORM="windows-x86";  MK="make -C mmo -f Makefile.win"; NATIVE=zip;
+             STRIP=i686-w64-mingw32-strip;;
     *) printf 'package: --host must be linux or windows, not %s\n' "$HOST" >&2; exit 2;;
 esac
 FORMAT="${FORMAT:-$NATIVE}"
@@ -135,10 +140,25 @@ cp "$ROOT/res/launcher/bg.png" "$STAGE/res/launcher/bg.png" || exit 1
 cp "$ROOT/res/launcher/wordmark.png" "$STAGE/res/launcher/wordmark.png" || exit 1
 cp "$ROOT/res/launcher/CREDITS" "$STAGE/res/launcher/CREDITS" || exit 1
 
+# --strip-debug AND NOT -s. The DWARF is five sixths of the download and no
+# player reads it, but bin/pokeplatinum reads its OWN .symtab at runtime:
+# pc_sym.c resolves the overlay statics that a reload has to reset by name,
+# and pc/src/pc_sym.c says outright that the cost of the design is a binary
+# that is not stripped. --strip-debug drops the debugging sections and keeps
+# the symbol table, so the backtrace on a crash still has names in it too.
+# The copies are stripped, never the build tree, and this runs before the
+# MANIFEST is written so the hashes are of what the player unpacks.
 for spec in "${INPUTS[@]}"; do
     IFS='|' read -r src dst _how <<<"$spec"
     cp "$BUILD/$src" "$STAGE/$dst" || exit 1
     chmod +x "$STAGE/$dst"
+    if [[ "$STRIP_DEBUG" -eq 1 && "$dst" != */SDL2.dll ]]; then
+        if ! command -v "$STRIP" >/dev/null 2>&1; then
+            printf 'package: no %s -- cannot strip %s\n' "$STRIP" "$dst" >&2
+            exit 1
+        fi
+        "$STRIP" --strip-debug "$STAGE/$dst" || exit 1
+    fi
 done
 
 cp "$ROOT/../LICENSE" "$STAGE/LICENSE" || exit 1
@@ -261,17 +281,20 @@ Play. Settings are remembered in `%APPDATA%\platrevamp\launcher.cfg`.
 `PlatRevamp.cmd --play` starts the game on the settings already saved, without the
 menu; `PlatRevamp.cmd --help` lists the rest. The session log is
 `%TEMP%\platrevamp-client.log`.'
-MACHINE='* **Windows 10 or later.** Every program here is 32-bit x86, because the
+MACHINE='* **Windows XP SP3 or later.** Every program here is 32-bit x86, because the
   console'"'"'s struct layouts are what the game reproduces; 64-bit Windows runs
-  them unchanged. The C runtime they use (`api-ms-win-crt-*`) is part of
-  Windows itself.
+  them unchanged. They link the C runtime every Windows since 98 has shipped
+  (`msvcrt.dll`) and import nothing newer than XP — the build refuses to link
+  otherwise. One caveat that old: the launcher'"'"'s menu asks the graphics
+  driver for OpenGL 3.3, so on a very old GPU set the settings up once on
+  another machine and start with `PlatRevamp.cmd --play`, which skips the menu.
 * **Nothing to install.** The programs are statically linked, and `bin\SDL2.dll`
   — the one library that cannot be — travels beside the window. There is no
   redistributable to fetch and no installer to run: unzip it anywhere you can
   write, including a USB stick.
 * **Permission to run an unsigned program.** Nothing here is code-signed, so
   the first launch shows "Windows protected your PC". **More info → Run
-  anyway.** Defender also scans `bin\pokeplatinum.exe`, which is about 90 MB,
+  anyway.** Defender also scans `bin\pokeplatinum.exe`, which is about 10 MB,
   the first time it starts — that pause is the scan, not the game hanging.
 * **A display.** The window needs one. The game itself does not — it can render
   to PNGs with `PC_FRAMES` and `PC_DUMP_FRAMES`, and `bin\platrevamp-client.exe`

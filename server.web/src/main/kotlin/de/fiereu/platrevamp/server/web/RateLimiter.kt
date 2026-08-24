@@ -6,10 +6,16 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Fixed window counter, one window per key. Registration is the only thing anonymous traffic can
  * make this process write, so it is the only thing that is limited.
+ *
+ * [maxKeys] bounds the table itself. The key is usually a client address, and an address is
+ * whatever the request in front of us claimed, so the number of distinct keys an hour is also
+ * something a caller chooses. Past the cap a key we have never seen is refused rather than stored:
+ * a full table means somebody is spraying, and the window empties on its own.
  */
 class RateLimiter(
     private val limit: Int,
     private val window: Duration = Duration.ofHours(1),
+    private val maxKeys: Int = DEFAULT_MAX_KEYS,
     private val clock: () -> Long = System::nanoTime,
 ) {
   private data class Window(val startedAt: Long, val count: Int)
@@ -19,6 +25,10 @@ class RateLimiter(
   /** Counts one attempt against [key] and answers whether it is still under the limit. */
   fun allow(key: String): Boolean {
     val now = clock()
+    if (windows.size >= maxKeys && !windows.containsKey(key)) {
+      prune(now, force = true)
+      if (windows.size >= maxKeys && !windows.containsKey(key)) return false
+    }
     val updated =
         windows.compute(key) { _, current ->
           if (current == null || now - current.startedAt >= window.toNanos()) {
@@ -32,12 +42,13 @@ class RateLimiter(
   }
 
   /** Keeps the map from growing without bound when a lot of addresses each ask once. */
-  private fun prune(now: Long) {
-    if (windows.size < PRUNE_THRESHOLD) return
+  private fun prune(now: Long, force: Boolean = false) {
+    if (!force && windows.size < PRUNE_THRESHOLD) return
     windows.entries.removeIf { now - it.value.startedAt >= window.toNanos() }
   }
 
   private companion object {
     const val PRUNE_THRESHOLD = 4096
+    const val DEFAULT_MAX_KEYS = 100_000
   }
 }

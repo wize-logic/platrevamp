@@ -18,6 +18,22 @@ class RateLimiterTest :
         limiter.allow("a") shouldBe true
       }
 
+      test("a key never seen before is refused once the table is full") {
+        var now = 0L
+        val limiter = RateLimiter(10, Duration.ofHours(1), maxKeys = 2, clock = { now })
+
+        limiter.allow("a") shouldBe true
+        limiter.allow("b") shouldBe true
+        // Two addresses already hold the table, so a third is turned away rather than stored.
+        limiter.allow("c") shouldBe false
+        // The two that got in are still served.
+        limiter.allow("a") shouldBe true
+
+        // The window empties on its own, and the table with it.
+        now += Duration.ofHours(1).toNanos()
+        limiter.allow("c") shouldBe true
+      }
+
       test("keys are counted apart") {
         val limiter = RateLimiter(1, clock = { 0 })
 

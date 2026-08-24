@@ -161,7 +161,7 @@ one closes without this page being updated. It needs nothing but this repository
 
     c2s-server-missing 3E
     c2s-server-only B2 B4 B9 CB CC CD CE CF DD DE DF
-    s2c-server-missing 06 C9 E0 E1 E2 E3 E5 E6 E7 E8 E9 EB EC ED EE EF FD
+    s2c-server-missing 06 E0 E1 E2 E3 E5 E6 E7 E8 E9 EB EC ED EE EF FD
     s2c-server-only CB
 
 `c2s-server-only` are eleven opcodes `GameProtocol.kt` names that 31914's own

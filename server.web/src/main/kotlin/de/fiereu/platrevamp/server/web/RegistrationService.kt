@@ -13,7 +13,19 @@ private val log = KotlinLogging.logger {}
  */
 class RegistrationService(
     private val users: UserService,
+    /** Accounts one address may create in the window. */
     private val limiter: RateLimiter,
+    /**
+     * Requests one address may make in the window, whether or not they were accounts. Without it a
+     * caller who never sends anything valid is never counted at all, and posting rubbish forever is
+     * free.
+     */
+    private val attempts: RateLimiter = RateLimiter(ATTEMPTS_PER_ADDRESS),
+    /**
+     * Accounts everybody together may create in the window. The per-address limit is a limit on one
+     * machine; this is the one that still holds when the requests come from a thousand of them.
+     */
+    private val global: RateLimiter = RateLimiter(CREATIONS_TOTAL),
 ) {
   sealed interface Outcome {
     data class Created(val username: String) : Outcome
@@ -34,9 +46,13 @@ class RegistrationService(
       confirmation: String,
       remoteAddress: String,
   ): Outcome {
+    // Counted before the form is even looked at, so a caller cannot buy attempts by sending
+    // something that fails validation.
+    if (!attempts.allow(remoteAddress)) return Outcome.RateLimited
     policy(username, password, confirmation)?.let {
       return Outcome.Rejected(it)
     }
+    if (!global.allow(GLOBAL_KEY)) return Outcome.RateLimited
     if (!limiter.allow(remoteAddress)) return Outcome.RateLimited
     return try {
       when (val outcome = CreateAccount.create(users, username, password)) {
@@ -77,6 +93,9 @@ class RegistrationService(
     const val NAME_MIN = 3
     const val PASSWORD_MIN = 8
     const val PASSWORD_MAX = 128
+    const val ATTEMPTS_PER_ADDRESS = 20
+    const val CREATIONS_TOTAL = 120
+    private const val GLOBAL_KEY = "all"
     private val NAME = Regex("[A-Za-z0-9_-]+")
   }
 }

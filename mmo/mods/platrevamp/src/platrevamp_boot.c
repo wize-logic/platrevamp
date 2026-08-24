@@ -87,6 +87,11 @@ const char *platrevamp_hud_cmd_name(int32_t arg);
  * own tap-a-player menu runs. */
 void platrevamp_player_do(int act, const char *name);
 
+/* platrevamp_presence.c: the two lines Discord is shown -- where the player is and
+ * who they are -- when the front door turned it on. */
+void platrevamp_presence_tick(FieldSystem *fs, platrevamp_client *c);
+void platrevamp_presence_shutdown(void);
+
 /* The rival's default name. Platinum's own, and the same constant the server
  * answered `bufferRivalName` with while it ran the cutscenes. */
 #define PLATREVAMP_RIVAL_NAME "Barry"
@@ -670,6 +675,22 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
         MMO_CLIENT_NAME,
         MMO_CLIENT_VERSION,
         platrevamp_status_name(platrevamp_client_status(g_client)));
+    /* WHAT THIS RUN WAS ACTUALLY HANDED, because a display setting that does
+     * not seem to be doing anything is a question the log could not answer:
+     * the port only names --hd3d when the machine cannot keep up with it, so a
+     * run at the wrong internal resolution and a run at the right one read the
+     * same. Reported rather than acted on -- these belong to the port and the
+     * launcher, and this is the process that got them. */
+    {
+        const char *hd = getenv("PC_HD3D");
+        const char *asp = getenv("PC_ASPECT");
+        const char *pace = getenv("PC_PACE");
+
+        printf("platrevamp: host display — hd3d %s, aspect %s, pace %s\n",
+               hd != NULL && hd[0] != '\0' ? hd : "1 (unset)",
+               asp != NULL && asp[0] != '\0' ? asp : "native (unset)",
+               pace != NULL && pace[0] != '\0' ? pace : "1 (unset)");
+    }
     platrevamp_bag_attach(g_client);
     platrevamp_dialog_attach(g_client);
     platrevamp_script_move_attach(g_client);
@@ -1176,6 +1197,14 @@ int platrevamp_allow_local_warp(int header)
  * report_scene_position below). */
 static int g_scene_ran;
 
+/* The other half of the same settle: a local scene may also FIGHT, and the
+ * party it left behind is the server's to record. Kept apart from g_scene_ran
+ * because the two errands are discharged in different places — a scene that
+ * ended on a local warp has already had its position carried by the arrival
+ * report, and clearing one flag for both is what threw a rival battle's
+ * level-up away. */
+static int g_scene_fought;
+
 int platrevamp_allow_local_script(unsigned scriptID)
 {
     if (script_would_be_underground()) {
@@ -1185,6 +1214,7 @@ int platrevamp_allow_local_script(unsigned scriptID)
     if (platrevamp_local_field_scripts_enabled()) {
         printf("platrevamp: local script %u\n", scriptID);
         g_scene_ran = 1;
+        g_scene_fought = 1;
         return 1;
     }
     printf("platrevamp: refused local script %u\n", scriptID);
@@ -1312,6 +1342,7 @@ int platrevamp_allow_on_frame_script(unsigned scriptID)
     if (platrevamp_local_field_scripts_enabled()) {
         printf("platrevamp: on-frame script %u\n", scriptID);
         g_scene_ran = 1;
+        g_scene_fought = 1;
         return 1;
     }
     /* The var that would retire this table entry never moves, so the
@@ -1364,6 +1395,12 @@ void platrevamp_script_grant_report(int species, int level, int hp,
 
 void platrevamp_script_gave_pokemon(int species, int level)
 {
+    extern void platrevamp_pc_note_script_grant(FieldSystem *fs);
+
+    /* Told to the box sync before it goes out, or the settle at the end of the
+     * scene sweeps the party, finds a monster in no table of its own, and
+     * grants the same starter a second time. */
+    platrevamp_pc_note_script_grant(pc_lab_field_system());
     platrevamp_script_grant_report(species, level, -1,
                                 PLATREVAMP_CONTAINER_PARTY, -1, NULL);
 }
@@ -1904,6 +1941,10 @@ static void apply_hud_cmds(void)
                 platrevamp_client_disconnect(g_client);
             mmo_plat_unsetenv("PLATREVAMP_CHARACTER");
             mmo_plat_unsetenv("PLATREVAMP_BOOT_WORLD");
+            /* Hang up before the exec: the card must not outlive the session
+             * that put it there, and the process that replaces this one opens
+             * its own connection. */
+            platrevamp_presence_shutdown();
             fflush(NULL);
             mmo_plat_exec_self();
             /* Only reached on failure; a dead session must not keep
@@ -2847,16 +2888,27 @@ static void report_scene_position(FieldSystem *fs)
 {
     extern void platrevamp_party_mark_touched(void); /* platrevamp_encounter.c */
 
-    if (!g_scene_ran || g_client == NULL || !g_seated
-        || fs == NULL || fs->location == NULL || fs->playerAvatar == NULL)
+    if (g_client == NULL)
         return;
-    g_scene_ran = 0;
-    report_local_warp(fs, (int)fs->location->mapHeaderID);
+    if (g_scene_ran && g_seated
+        && fs != NULL && fs->location != NULL && fs->playerAvatar != NULL) {
+        g_scene_ran = 0;
+        report_local_warp(fs, (int)fs->location->mapHeaderID);
+    }
     /* A scene can also fight: the VM's own StartTrainerBattle never crosses
      * the wild-path scene tracker, so its exp went unreported until the next
      * wild fight happened to carry it. Every scene's end reports the party
-     * now — idempotent when nothing moved. */
-    platrevamp_party_mark_touched();
+     * now — idempotent when nothing moved.
+     *
+     * Asked of its own flag, and asked even when the position half above
+     * stood down. A scene that ended on a local warp has its position carried
+     * by the arrival report, which used to clear g_scene_ran and take this
+     * with it: the fight inside such a scene went unreported, and the next
+     * seat from the server's mirror put the party back the way it went in. */
+    if (g_scene_fought) {
+        g_scene_fought = 0;
+        platrevamp_party_mark_touched();
+    }
 }
 
 /* Fold a server (region, bank, map, tile) into g_seat. 0 if the map
@@ -4329,7 +4381,9 @@ void platrevamp_mod_frame(void)
         if (fs->location != NULL
             && (int)fs->location->mapHeaderID == g_pending_local_warp) {
             report_local_warp(fs, g_pending_local_warp);
-            g_scene_ran = 0; /* the report just carried the position */
+            /* The position only. g_scene_fought is the scene's OTHER errand
+             * and this arrival carries none of it — see report_scene_position. */
+            g_scene_ran = 0;
         }
         /* A settle on any other header means a server warp overtook this
          * one, and that arrival is the server's own doing — drop it. */
@@ -4638,6 +4692,10 @@ void platrevamp_mod_frame(void)
     /* After the events, so a failure's words are already in g_message when the
      * state that explains them is published. */
     status_page_publish();
+    /* Beside the status page because this is the point in the frame where what
+     * the session is doing has just been settled. It is off unless the front
+     * door turned it on, and it never blocks. */
+    platrevamp_presence_tick(fs, g_client);
     platrevamp_hud_open();
     apply_hud_cmds();
     /* In a windowed session the engine's own start menu is a second copy of

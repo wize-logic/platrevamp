@@ -12,13 +12,11 @@ struct launch_row {
 };
 
 static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
-    { "SESSION",      MMO_LAUNCH_ROW_CHOICE },
     { "ACCOUNT",      MMO_LAUNCH_ROW_TEXT   },
     { "PASSWORD",     MMO_LAUNCH_ROW_SECRET },
     { "CHARACTER",    MMO_LAUNCH_ROW_TEXT   },
     { "ROM DIR",      MMO_LAUNCH_ROW_TEXT   },
     { "CARTRIDGE ART", MMO_LAUNCH_ROW_ACTION },
-    { "SAVE",         MMO_LAUNCH_ROW_TEXT   },
     { "START IN",     MMO_LAUNCH_ROW_CHOICE },
     { "PACING",       MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
@@ -33,6 +31,7 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "SOUND",        MMO_LAUNCH_ROW_CHOICE },
     { "KEY MAP",      MMO_LAUNCH_ROW_TEXT   },
     { "BUTTONS",      MMO_LAUNCH_ROW_CHOICE },
+    { "DISCORD",      MMO_LAUNCH_ROW_CHOICE },
     { "PLAY",         MMO_LAUNCH_ROW_ACTION },
     { "QUIT",         MMO_LAUNCH_ROW_ACTION },
 };
@@ -75,7 +74,6 @@ static char *row_text(mmo_launch_menu *m, int r, size_t *cap)
     case MMO_LAUNCH_R_PASS:      *cap = sizeof s->pass;      return s->pass;
     case MMO_LAUNCH_R_CHARACTER: *cap = sizeof s->character; return s->character;
     case MMO_LAUNCH_R_ROM:       *cap = sizeof s->rom;       return s->rom;
-    case MMO_LAUNCH_R_SAVE:      *cap = sizeof s->save;      return s->save;
     case MMO_LAUNCH_R_BIND:      *cap = sizeof s->bind;      return s->bind;
     default:                     *cap = 0;                   return NULL;
     }
@@ -86,7 +84,6 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
     mmo_launch_settings *s = m->set;
 
     switch (r) {
-    case MMO_LAUNCH_R_SESSION:    s->session = !s->session; break;
     case MMO_LAUNCH_R_START:      s->world = !s->world; break;
     case MMO_LAUNCH_R_PACE:
         s->pace = wrap(s->pace, MMO_PACE_N, dir);
@@ -125,6 +122,7 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
         break;
     case MMO_LAUNCH_R_FULLSCREEN: s->fullscreen = !s->fullscreen; break;
     case MMO_LAUNCH_R_AUDIO:      s->audio = !s->audio; break;
+    case MMO_LAUNCH_R_DISCORD:    s->discord = !s->discord; break;
     default: break;
     }
 }
@@ -172,8 +170,6 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     const mmo_launch_settings *s = m->set;
 
     switch (r) {
-    case MMO_LAUNCH_R_SESSION:
-        return s->session ? "ONLINE" : "OFF (THE PORT'S OWN GAME)";
     case MMO_LAUNCH_R_USER:
         return s->user[0] != '\0' ? s->user : "(none)";
     case MMO_LAUNCH_R_PASS:
@@ -187,8 +183,6 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         return s->rom[0] != '\0' ? s->rom : "(folder with pokeplatinum.us.nds)";
     case MMO_LAUNCH_R_IMPORT:
         return m->import[0] != '\0' ? m->import : "(no package)";
-    case MMO_LAUNCH_R_SAVE:
-        return s->save[0] != '\0' ? s->save : "(the port's own)";
     case MMO_LAUNCH_R_BIND:
         return s->bind[0] != '\0' ? s->bind : "(defaults)";
     case MMO_LAUNCH_R_START:
@@ -224,6 +218,10 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         return s->fullscreen ? "ON" : "OFF";
     case MMO_LAUNCH_R_AUDIO:
         return s->audio ? "ON" : "OFF";
+    case MMO_LAUNCH_R_DISCORD:
+        /* What it says, rather than what it is called: the row is one line to
+         * a player and "ON" alone does not say what is being shown. */
+        return s->discord ? "WHERE I AM" : "OFF";
     default:
         return "";
     }

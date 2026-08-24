@@ -7,7 +7,50 @@
 
 ROOT   := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 ENGINE ?= $(HOME)/decomp/pokeplatinum
-BUILD  ?= $(ROOT)/build
+
+# ------------------------------------------------------------- the two builds
+#
+# RELEASE=0 is the working build: -O1 with debug info, which compiles fast and
+# gives every crash a line. It is not what a player should be handed. RELEASE=1
+# compiles our own code at -O2 with no debug info, and mmo/dist.sh turns it on
+# and strips the copies it stages -- a release is the only thing this
+# distinction is for. Most of what it buys is the download: the game alone is
+# 53 MB of DWARF and 10 MB of program.
+#
+# NDEBUG is deliberately NOT defined. The engine ships -DPM_KEEP_ASSERTS in
+# both builds, so a release that quietly dropped its own checks would disagree
+# with the half of the program that keeps them; and one dimension of difference
+# (the optimizer) is one thing to suspect when a release-only bug turns up.
+# THE ENGINE IS NOT COMPILED HARDER, and that is a measurement, not an
+# oversight. -O2 there (the engine's own `OPT` knob, and its `make o2`) was
+# built and benched on 2026-08-23: 9000 frames of the recorded replay, three
+# runs each, 583.9 / 578.2 / 587.6 fps at the engine's -O1 against
+# 576.2 / 588.1 / 583.7 at -O2 -- one distribution, no difference. The reason
+# is in pc/Makefile: pc/hw, the two hardware models, is already -O3 -msse2,
+# and the bench puts 76% of a frame inside them (3D rasterize 33%, 2D compose
+# 43%). What -O2 would reach is the 14% "elsewhere", which did not move.
+# So the release keeps the configuration the engine's own suite is run against
+# every day rather than paying a divergence for nothing. ENGINE_OPT is still
+# wired through FUSEDVARS for anyone who wants to try it again --
+# `make -C mmo fused RELEASE=1 ENGINE_OPT=-O2` -- and porttest was clean at
+# -O2 on this tree, so it is a measurement that could change, not a hazard.
+#
+# A SECOND BUILD DIRECTORY, because none of these flags is a prerequisite of
+# anything: built into one tree, a release object would be reused by the next
+# working build and the other way round, and neither would say so. The engine
+# separates its own detectors the same way. It also keeps a dist run from
+# leaving the tree you play from compiled with SERVER_SETTABLE=0.
+RELEASE ?= 0
+RELDIR   = $(if $(filter 1,$(RELEASE)),-release)
+ifeq ($(RELEASE),1)
+  OPTFLAGS   ?= -O2
+  VIEWOPT    ?= -O2
+else
+  OPTFLAGS   ?= -O1 -g
+  VIEWOPT    ?= -O2 -g
+endif
+
+BUILD  ?= $(ROOT)/build$(RELDIR)
 # ?= throughout this block, so Makefile.win can set what genuinely differs on
 # the other toolchain and inherit the rest. pokediamond wrote its Windows
 # makefile as a copy and pays for every pipeline fix twice; the port learned
@@ -28,7 +71,7 @@ STD    ?= -std=gnu99 -fms-extensions -fno-strict-aliasing -fwrapv -fcommon
 # -MMD -MP emits a .d beside every object listing the headers it read, so editing
 # a header rebuilds what included it. Without this an edited struct leaves stale
 # objects linked against the new one, and the tests report field-by-field garbage.
-CFLAGS ?= $(ABI) -O1 -g $(STD) -MMD -MP -Wall -Wextra -Wno-unused-parameter -I$(ROOT)/include -I$(BUILD)/gen
+CFLAGS ?= $(ABI) $(OPTFLAGS) $(STD) -MMD -MP -Wall -Wextra -Wno-unused-parameter -I$(ROOT)/include -I$(BUILD)/gen
 LDFLAGS?= $(ABI) -no-pie
 LDLIBS ?= -lm
 
@@ -47,13 +90,26 @@ LDLIBS ?= -lm
 # PLATREVAMP_SERVER / PLATREVAMP_GAMEPORT overrides the suite drives the client with,
 # and that a session against a local server needs. mmo/dist.sh builds releases
 # with 0, and then those two names are not in the program at all.
+#
+# SERVER_ROOT_KEY is the other half of the same fact: whose signature this
+# client will accept for a ServerHello. The server's keypair is generated per
+# machine (keys/build.gradle.kts) and gitignored, so a client built here trusts
+# the servers here and nothing else -- and a build pointed at another server has
+# to be given that server's key too, or every session of it ends at the last
+# line of the handshake. A pem (public or private) or the uncompressed point as
+# hex; tools/rootkey.sh turns either into the bytes. The default below is this
+# tree's own server.game/src/main/resources/game.public.pem, transcribed once so
+# that a checkout with no keys generated yet still builds a client the committed
+# capture fixtures verify against. mmo/dist.sh pins the live server's key for a
+# release, next to the live address.
 SERVER_HOST       ?= 127.0.0.1
 SERVER_LOGIN_PORT ?= 2106
 SERVER_GAME_PORT  ?= 7777
 SERVER_SETTABLE   ?= 1
+SERVER_ROOT_KEY   ?= 04f2f15c9a2d16be5bfead5329af7a9d1841e68431d1e680261b31cdfc7461dffce4b255957915a51ed70147583ecdc7c243f39c2f7d5f172a69073112e9d4b56b
 
-# Written rather than passed as -D so that changing one of the four rebuilds
-# exactly the object that carries it: a -D that make cannot see is a stale
+# Written rather than passed as -D so that changing one of the five rebuilds
+# exactly the objects that carry it: a -D that make cannot see is a stale
 # endpoint.o pointing at the previous server.
 PIN := $(BUILD)/gen/endpoint_pin.h
 
@@ -118,7 +174,8 @@ FORCE:
 
 $(PIN): FORCE
 	@mkdir -p $(dir $@)
-	@printf '%s\n' \
+	@key="$$($(ROOT)/tools/rootkey.sh '$(SERVER_ROOT_KEY)')" || exit 1; \
+	printf '%s\n' \
 	  '/* generated by mmo/Makefile -- do not edit, do not commit */' \
 	  '#ifndef PLATREVAMP_ENDPOINT_PIN_H' \
 	  '#define PLATREVAMP_ENDPOINT_PIN_H' \
@@ -126,10 +183,12 @@ $(PIN): FORCE
 	  '#define PLATREVAMP_PIN_LOGIN_PORT $(SERVER_LOGIN_PORT)' \
 	  '#define PLATREVAMP_PIN_GAME_PORT  $(SERVER_GAME_PORT)' \
 	  '#define PLATREVAMP_PIN_SETTABLE   $(SERVER_SETTABLE)' \
+	  "#define PLATREVAMP_PIN_ROOT_KEY   $$key" \
 	  '#endif' > $@.new
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv -f $@.new $@; fi
 
 $(BUILD)/obj/endpoint.o: $(PIN)
+$(BUILD)/obj/session.o: $(PIN)
 
 $(BUILD)/obj/%.o: $(ROOT)/src/%.c
 	@mkdir -p $(dir $@)
@@ -616,7 +675,7 @@ VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
            $(ROOT)/include/status_channel.h $(ROOT)/include/hud_channel.h \
            $(ROOT)/include/charcode.h $(ROOT)/include/platform.h
 SDL2_CONFIG ?= sdl2-config
-VIEWFLAGS ?= -O2 -g -std=gnu99 -Wall -Wextra -Wno-unused-parameter \
+VIEWFLAGS ?= $(VIEWOPT) -std=gnu99 -Wall -Wextra -Wno-unused-parameter \
              -I$(ROOT)/include -I$(ROOT)/viewer -I$(ROOT)/src
 # Where the three libraries come from, named once so the PE build can say the
 # same thing about a mingw prefix (tools/win_deps.sh) instead of pkg-config.
@@ -653,6 +712,7 @@ LAUNCHER  ?= $(BUILD)/platrevamp-launch$(EXE)
 LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/launch_plan.c \
              $(ROOT)/launcher/launch_menu.c \
+             $(ROOT)/launcher/xp_stat_compat.c \
              $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
              $(ROOT)/src/crypto.c $(ROOT)/src/platform.c \
              $(ROOT)/src/cartridge.c $(ROOT)/src/imports.c \
@@ -727,8 +787,13 @@ ENGINE_MAKEFILE ?= $(ENGINE)/pc/Makefile
 # invoked with these vars) looks in this repo's mods/, not pc/mods. An unset
 # PC_MODS still loads nothing — listing platrevamp there is a boot error.
 PC_MODS_DIR ?= $(ROOT)/mods
+# ENGINE_OPT lives here and not on the `fused` rule so that every rule which
+# builds into a fused tree carries it: `portbench` rebuilds before it measures,
+# and a bench that quietly recompiled the release tree at the engine's default
+# would report the working build's frame time under the release build's name.
 FUSEDVARS := MODS_DIR=$(ROOT)/mods MODS=platrevamp EXTRA_OBJS=$(LIB) \
-             PC_MODS_DIR=$(PC_MODS_DIR) $(if $(PC_MODS),PC_MODS=$(PC_MODS))
+             PC_MODS_DIR=$(PC_MODS_DIR) $(if $(PC_MODS),PC_MODS=$(PC_MODS)) \
+             $(if $(ENGINE_OPT),OPT=$(ENGINE_OPT))
 # Not a prerequisite of the window: a machine with no SDL2 can still build and
 # run the port headless (play.sh --dump-frames), and `make viewer` is what
 # play.sh names when the window is missing.
@@ -895,9 +960,12 @@ port_guard = if [ ! -x $(1)/pokeplatinum ]; then \
 # which a modded build cannot answer (INSTRUMENTS.md says why, and the answer is
 # not "it is broken"). Name tests to run fewer:
 #     make -C mmo porttest PORT_TESTS=corpus
+# `fast_forward` is not among them: this client no longer publishes the word
+# that station drives, so it would be measuring the engine's pacer through a
+# key nothing here presses.
 PORT_TESTS ?= determinism mi_selftest png_decode widescreen hd3d view_channel \
               session save_durable save_lab battle_math clock_rollover corpus \
-              fast_forward polys cli state_digest sym selftest
+              polys cli state_digest sym selftest
 
 # Run out of the view rather than out of the engine, and with no PC_BIN: under
 # the view the suite's own default binary IS the fused build, and everything it
@@ -1045,7 +1113,8 @@ import:
 # package` is the Windows one.
 PACKAGE_HOST ?= linux
 package:
-	@$(ROOT)/package.sh --host $(PACKAGE_HOST) --build $(BUILD)
+	@$(ROOT)/package.sh --host $(PACKAGE_HOST) --build $(BUILD) \
+	    $(if $(filter 1,$(RELEASE)),--strip)
 
 # Both releases at once, as two zips, each one unpacked and started before it
 # counts as written. This is the target for handing the client to a person;

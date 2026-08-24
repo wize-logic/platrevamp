@@ -26,6 +26,70 @@ starts it before it counts as written. Handing someone a release is the case
 this page exists for, and an archive nobody opened is how three of them went
 out broken.
 
+## Which server a zip dials, and whose signature it trusts
+
+Neither build takes the Makefile's `127.0.0.1`, because on Windows loopback is
+the *player's* machine and that zip ends every session at the login connect.
+With no `SERVER_HOST` in the environment the two profiles want two different
+answers and get them:
+
+| | dials | trusts | why |
+|---|---|---|---|
+| `--release` (default) | `40.160.252.107`, `RELEASE_HOST` in dist.sh | `RELEASE_ROOT_KEY`, the live server's own | it is for players |
+| `--debug` | this machine's default-route address (under WSL2, the one Windows reaches) | `SERVER_ROOT_KEY` in mmo/Makefile, this tree's own | it is for testing against the servers in this WSL |
+
+The detected address moves across reboots, so a debug run says it out loud; when
+none can be read the run skips the windows half and still writes the linux zip,
+an explicit `--host windows` is refused instead, and `--loopback` builds it
+anyway (dist.sh's header has the reasoning).
+
+The key is the second half because the servers generate their keypair per
+machine (`keys/build.gradle.kts`, gitignored), so the live server's is not the
+one this tree carries and a client that pins the wrong one gets no further than
+
+    session failed: ServerHello signature does not verify: this client was
+    built for another server
+
+with the address, the ports and the account all correct -- which is a whole
+release spent on a line nobody can act on. So a release pins both, `dist.sh`
+prints both, and a build that dials a machine other than this one while trusting
+this tree's key is warned about by name. `mmo/tools/rootkey.sh` turns a server's
+`game.public.pem` (or `game.private.pem`, or a hex point) into the bytes for
+either variable. When the live server moves or rotates its key, the two lines
+that move with it are `RELEASE_HOST` and `RELEASE_ROOT_KEY` in `mmo/dist.sh`.
+
+## What a release is compiled like
+
+`RELEASE=1`, which `dist.sh` sets and `make package RELEASE=1` honours. Our own
+four programs compile at `-O2` with no debug info instead of the working build's
+`-O1 -g`.
+
+The game does not. Compiling the engine harder was tried and benched --
+9000 frames of the recorded replay, three runs each -- and `-O1` and `-O2` came
+out one distribution: 583.9 / 578.2 / 587.6 fps against 576.2 / 588.1 / 583.7.
+Its `pc/hw` (the two hardware models) is already `-O3 -msse2` and the bench puts
+three quarters of a frame inside them, so `-O2` over the remaining fraction had
+nothing to reach. The release therefore keeps the configuration the engine's own
+suite is run against, and `ENGINE_OPT=-O2` stays available for anyone who wants
+to measure it again on a different scene.
+
+`NDEBUG` is never defined: the engine ships `-DPM_KEEP_ASSERTS` either way, so a
+release that dropped its own checks would disagree with half of the program it
+is part of.
+
+A release builds in a tree of its own (`build-release`, `build/win-release`).
+None of these flags is a prerequisite of anything, so one tree would let a
+release object be reused by the next working build without either saying so --
+and it keeps a `dist` run from leaving the binaries you play with locally
+compiled with the server pinned and `SERVER_SETTABLE=0`.
+
+The staged copies are then `strip --strip-debug`'d, which is most of the
+download: the Linux game goes from 53 MB to 10. Not `-s`. `bin/pokeplatinum`
+reads its OWN `.symtab` at runtime -- `pc/src/pc_sym.c` resolves the overlay
+statics that a reload has to reset by name, and says outright that the cost of
+that design is a binary which is not stripped -- so the debugging sections go
+and the symbol table stays, which also leaves the names in a crash backtrace.
+
 ## The four positions, as they actually sit
 
 Four licences share one folder and they are not interchangeable.

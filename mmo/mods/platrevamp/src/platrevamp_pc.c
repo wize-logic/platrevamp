@@ -84,6 +84,60 @@ static int s_last_valid;
 static u32 s_granted_pid[PLATREVAMP_PARTY_MAX + 8];
 static int s_granted_n;
 
+static int already_granted(u32 pid)
+{
+    int i;
+
+    for (i = 0; i < s_granted_n; i++)
+        if (s_granted_pid[i] == pid)
+            return 1;
+    return 0;
+}
+
+static void note_granted(u32 pid)
+{
+    if (already_granted(pid))
+        return;
+    if (s_granted_n < (int)(sizeof s_granted_pid / sizeof s_granted_pid[0]))
+        s_granted_pid[s_granted_n++] = pid;
+}
+
+/*
+ * A scripted gift is already spoken for. The sweep at the end of the reconcile
+ * grants anyone standing in a container it does not recognise, which is the
+ * only report a capture gets -- but a gift reports itself the moment the
+ * script hands it over (platrevamp_boot.c, platrevamp_script_gave_pokemon), because
+ * a battle is seated from the party the SERVER holds and a starter that waited
+ * for the settle could not fight with what it had just been given.
+ *
+ * Both, and nothing between them, is two grants for one monster: the sweep
+ * runs before either seat (platrevamp_boot.c), so the party still holds the
+ * engine's own copy and its PID is in no table yet. That is the player leaving
+ * the lake with two starters. The gift's PID goes in the same ledger the sweep
+ * keeps, and the seat that follows clears it.
+ *
+ * The monster is the last party slot: Pokemon_GiveMonFromScript adds through
+ * Party_AddPokemon, which appends, and it is only called here after that
+ * returned success.
+ */
+void platrevamp_pc_note_script_grant(FieldSystem *fs)
+{
+    Party *party;
+    Pokemon *mon;
+    int n;
+
+    if (fs == NULL || fs->saveData == NULL)
+        return;
+    party = SaveData_GetParty(fs->saveData);
+    n = Party_GetCurrentCount(party);
+    if (n <= 0)
+        return;
+    mon = Party_GetPokemonBySlotIndex(party, n - 1);
+    if (mon == NULL)
+        return;
+    note_granted(Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL));
+}
+
 void platrevamp_pc_request_reconcile(void)
 {
     s_asked = 1;
@@ -493,10 +547,7 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
             pid = BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY, NULL);
             if (platrevamp_pc_id_for_pid(pid, &dummy))
                 continue;
-            for (j = 0; j < s_granted_n; j++)
-                if (s_granted_pid[j] == pid)
-                    break;
-            if (j < s_granted_n)
+            if (already_granted(pid))
                 continue;
             species = BoxPokemon_GetValue(bm, MON_DATA_SPECIES, NULL);
             level = BoxPokemon_GetLevel(bm);
@@ -507,8 +558,7 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
                                         in_party ? PLATREVAMP_CONTAINER_PARTY
                                                  : PLATREVAMP_CONTAINER_PC,
                                         slot_now, nick);
-            if (s_granted_n < (int)(sizeof s_granted_pid / sizeof s_granted_pid[0]))
-                s_granted_pid[s_granted_n++] = pid;
+            note_granted(pid);
             granted++;
         }
         if (granted)

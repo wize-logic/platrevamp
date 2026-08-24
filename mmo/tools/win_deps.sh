@@ -22,6 +22,11 @@
 set -euo pipefail
 
 MINGW=${MINGW:-i686-w64-mingw32}
+# The same compiler Makefile.win pins, for the one dependency built here:
+# configure resolves $MINGW-gcc off $PATH, where brew's UCRT-linking mingw
+# can shadow the msvcrt one, and a freetype built that way drags the whole
+# window onto a C library Windows XP does not have.
+MINGW_CC=${MINGW_CC:-/usr/bin/$MINGW-gcc-win32}
 DEST=${1:-$(cd "$(dirname "$0")/.." && pwd)/build/win/deps}
 CACHE=$DEST/cache
 
@@ -102,7 +107,7 @@ freetype() {
     tar -xzf "$CACHE/freetype-$FREETYPE_VER.tar.gz" -C "$DEST/freetype-build" --strip-components=1
     (
         cd "$DEST/freetype-build"
-        ./configure --host="$MINGW" --prefix="$out" \
+        ./configure --host="$MINGW" CC="$MINGW_CC" --prefix="$out" \
             --enable-static --disable-shared \
             --with-zlib=no --with-bzip2=no --with-png=no \
             --with-harfbuzz=no --with-brotli=no >configure.log 2>&1

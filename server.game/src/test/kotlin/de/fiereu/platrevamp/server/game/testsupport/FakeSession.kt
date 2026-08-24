@@ -40,19 +40,21 @@ class MapAttributes : SessionAttributes {
 /** A [SessionContext] that records everything sent to it, for asserting propagation. */
 class FakeSession(
     characterId: Long? = null,
+    userId: Int = 0,
     regionId: Int = 1,
     bankId: Int = 51,
     mapId: Int = 3,
     facing: Direction = Direction.DOWN,
 ) : SessionContext {
   val sent: MutableList<Any> = Collections.synchronizedList(mutableListOf())
+  val closeReasons: MutableList<String> = Collections.synchronizedList(mutableListOf())
   private val ch = EmbeddedChannel()
   override val attributes = MapAttributes()
 
   init {
     attributes[PLAYER_STATE] =
         PlayerState(
-            userId = 0,
+            userId = userId,
             characterId = characterId,
             regionId = regionId,
             bankId = bankId,
@@ -76,7 +78,9 @@ class FakeSession(
     return ch.newSucceededFuture()
   }
 
-  override fun close(reason: () -> String) {}
+  override fun close(reason: () -> String) {
+    closeReasons += reason()
+  }
 
   override fun onPhase(phase: SessionPhase, listener: () -> Unit) {}
 }

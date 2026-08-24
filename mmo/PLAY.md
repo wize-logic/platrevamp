@@ -216,11 +216,13 @@ page. The check above is what keeps the path from rotting until then.
 There is no server setting. A client dials one address, and that address is
 compiled into it rather than read from `launcher.cfg`, a flag or the
 environment — obfuscated on the way in (`mmo/include/obfstr.h`), so it is not
-printable in the binary either. It comes from four make variables:
+printable in the binary either. It comes from five make variables:
 
 ```bash
 make -C mmo SERVER_HOST=play.example.net SERVER_LOGIN_PORT=2106 \
-            SERVER_GAME_PORT=0 SERVER_SETTABLE=0 all viewer launcher fused
+            SERVER_GAME_PORT=0 SERVER_SETTABLE=0 \
+            SERVER_ROOT_KEY=/path/to/game.public.pem \
+            all viewer launcher fused
 ```
 
 `SERVER_GAME_PORT=0` takes whatever the login server advertises; a number
@@ -229,3 +231,14 @@ overrides it. `SERVER_SETTABLE` is the seam between this tree and a release:
 overrides that the suite and a local server need, and 0 compiles them out, so
 the shipped programs have no override to find and no variable name to try.
 `mmo/dist.sh` builds with 0 and takes `SERVER_HOST` from its own environment.
+
+`SERVER_ROOT_KEY` is the same fact from the other side: whose ServerHello
+signature the client will accept. The servers generate their keypair per
+machine (`keys/build.gradle.kts`) and gitignore it, so pointing a build at
+another server means giving it that server's `game.public.pem` too —
+`mmo/tools/rootkey.sh` turns a pem or a hex point into the bytes, and the
+default is this tree's own key. Get it wrong and the address, the ports and
+the account are all right while every session stops at
+
+    session failed: ServerHello signature does not verify: this client was
+    built for another server

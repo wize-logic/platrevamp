@@ -35,6 +35,7 @@ tasks.named<JavaExec>("run") {
           "PLATREVAMP_SESSION_SECRET",
           "PLATREVAMP_ADMIN_USERNAME",
           "PLATREVAMP_ADMIN_PASSWORD",
+          "LOGIN_HOST",
           "LOGIN_PORT",
           "GAME_SERVER_PUBLIC_IPV4",
           "GAME_SERVER_PUBLIC_IPV6",

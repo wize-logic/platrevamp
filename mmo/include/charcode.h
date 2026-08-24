@@ -64,6 +64,15 @@ mmo_charcode_result mmo_utf16le_to_charcode(const uint8_t *src, size_t src_bytes
 mmo_charcode_result mmo_charcode_to_utf16le(const mmo_charcode *src,
                                             uint8_t *dst, size_t dst_cap_bytes);
 
+/* Encode an EOS-terminated engine charcode string as NUL-terminated UTF-8.
+ * dst_cap counts bytes, the terminator included; dst is terminated whenever
+ * dst_cap > 0. `written` counts code points, not bytes. This is the direction a
+ * host string takes -- a location name out of the engine's own message bank on
+ * its way to something outside the game (mmo/src/presence.c) -- and it is the
+ * pair of mmo_utf8_to_charcode below. */
+mmo_charcode_result mmo_charcode_to_utf8(const mmo_charcode *src, char *dst,
+                                         size_t dst_cap);
+
 /* As above, from a NUL-terminated UTF-8 string. This is the entry point for
  * text that reaches the client as host bytes rather than off the wire — a
  * configured player name, a command line. A malformed sequence is one unmapped

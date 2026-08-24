@@ -30,41 +30,73 @@
 #   mmo/dist.sh --jobs N           # make -j (default: as many as there are cpus)
 #   mmo/dist.sh --keep             # leave the unpacked copies for a look
 #   mmo/dist.sh --loopback         # allow a loopback windows build (see below)
+#   mmo/dist.sh --release          # optimized, stripped, the live server -- default
+#   mmo/dist.sh --debug            # -O1 -g, unstripped, this machine's address
+#
+# WHAT A RELEASE IS COMPILED LIKE. RELEASE=1: our own four programs at -O2 with
+# no debug info, in a build tree of its own so a release object and a working
+# one are never confused for each other -- and so a dist run stops leaving the
+# binaries you play with locally pinned to one server. The game keeps the
+# engine's own -O1; mmo/Makefile carries the bench that says why (its
+# rasterizer is already -O3 and is three quarters of a frame, so -O2 over the
+# rest measured as nothing).
+#
+# Most of what a player gets out of this is the download. The staged copies are
+# --strip-debug'd, which takes the game from 53 MB to 10; not -s, because it
+# reads its own symbol table at runtime. --debug packages the working tree
+# instead, for reproducing a crash a player reported.
 #
 # THE SERVER IS PART OF THE BUILD. These two archives dial one address, and
 # there is no setting for it -- not in launcher.cfg, not on a command line, not
 # in the environment. It is compiled in (obfuscated, mmo/src/endpoint.c) from:
 #
-#   SERVER_HOST=play.example.net SERVER_LOGIN_PORT=2106 mmo/dist.sh
+#   SERVER_HOST=play.example.net SERVER_LOGIN_PORT=2106 \
+#       SERVER_ROOT_KEY=/path/to/game.public.pem mmo/dist.sh
 #
-# Unset, the Makefile's default is used, which in this tree is 127.0.0.1 -- a
-# release nobody but this machine can play. dist.sh says so before it builds,
-# and REFUSES the windows half outright, because on Windows loopback is the
-# player's own machine and the servers here are in WSL: the zip would end every
-# session at the login connect. --loopback is for the case where the servers
-# really do run on the machine the .exe does.
+# SERVER_ROOT_KEY is the same fact from the other side -- whose ServerHello
+# signature the client accepts -- and it has to travel with the address, because
+# the servers generate their keypair per machine. A zip with the right address
+# and the wrong key gets a player to the title screen and no further.
+#
+# Unset, the two builds want two different answers and get them. A RELEASE is
+# for players, so it pins the live server, RELEASE_HOST below. A --debug build
+# is for this machine, so it pins the address this machine carries on its
+# default route -- under WSL2 the one Windows reaches -- which is what makes a
+# debug zip playable against the servers in this WSL. Neither takes the
+# Makefile's own 127.0.0.1: on Windows loopback is the PLAYER's machine, not
+# this one, and that zip ends every session at the login connect.
+#
+# The detected address moves across reboots, so a debug run says it out loud.
+# When none can be read at all, that run SKIPS the windows half out loud and
+# still writes the linux zip; an explicit `--host windows` on a loopback pin
+# REFUSES instead, and --loopback builds it anyway, for the case where the
+# servers really do run on the machine the .exe does.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOSTS=(linux windows)
+HOSTS_CHOSEN=0
 OUT="$ROOT/build/dist"
 VERSION="${VERSION:-}"
 BUILD=1
 KEEP=0
 LOOPBACK_OK=0
+RELEASE=1
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --host)     HOSTS=("$2"); shift 2;;
+        --host)     HOSTS=("$2"); HOSTS_CHOSEN=1; shift 2;;
         --out)      OUT="$2"; shift 2;;
         --version)  VERSION="$2"; shift 2;;
         --jobs|-j)  JOBS="$2"; shift 2;;
         --no-build) BUILD=0; shift;;
         --keep)     KEEP=1; shift;;
         --loopback) LOOPBACK_OK=1; shift;;
+        --release)  RELEASE=1; shift;;
+        --debug)    RELEASE=0; shift;;
         -h|--help)  usage; exit 0;;
         *) printf 'dist: unknown option %s (try --help)\n' "$1" >&2; exit 2;;
     esac
@@ -113,12 +145,32 @@ ARCHIVES=()
 SERVER_HOST="${SERVER_HOST:-}"
 SERVER_LOGIN_PORT="${SERVER_LOGIN_PORT:-}"
 SERVER_GAME_PORT="${SERVER_GAME_PORT:-}"
+# Where players play. A release with no SERVER_HOST in the environment is for
+# them and pins this; it is deliberately NOT mmo/Makefile's default, because a
+# plain `make` in this tree should still dial the servers in this WSL. When the
+# live server moves, this line is the one that moves with it.
+RELEASE_HOST="${RELEASE_HOST:-40.160.252.107}"
+# And whose ServerHello it will accept. The servers generate their keypair per
+# machine and it is gitignored, so the live server's is NOT the one in this tree
+# and a release built with the tree's own key ends every session at the last
+# line of the handshake: "ServerHello signature does not verify: this client was
+# built for another server", with nothing else on either side wrong. A pem or the uncompressed
+# point as hex, same as mmo/Makefile's SERVER_ROOT_KEY.
+#
+# The bytes below were read off the live server's own handshakes (four of them,
+# by ECDSA public-key recovery, which gives two candidates per signature and one
+# key in every set). When the live server's key is rotated, this line moves with
+# it -- `mmo/tools/rootkey.sh /path/to/game.public.pem` prints what to put here.
+RELEASE_ROOT_KEY="${RELEASE_ROOT_KEY:-04e8d987e1d50c421e5f9cf064a6babeb01a6681e227f4c43efcc925e601bdeb984606dffa41d6e901360fd8bb2a2b9c99bf8e7e63b79605079ba24fbe5b50ebd7}"
+SERVER_ROOT_KEY="${SERVER_ROOT_KEY:-}"
 
 pin_vars() {
     printf 'SERVER_SETTABLE=0'
     [[ -n "$SERVER_HOST" ]]       && printf ' SERVER_HOST=%s' "$SERVER_HOST"
     [[ -n "$SERVER_LOGIN_PORT" ]] && printf ' SERVER_LOGIN_PORT=%s' "$SERVER_LOGIN_PORT"
     [[ -n "$SERVER_GAME_PORT" ]]  && printf ' SERVER_GAME_PORT=%s' "$SERVER_GAME_PORT"
+    [[ -n "$SERVER_ROOT_KEY" ]]   && printf ' SERVER_ROOT_KEY=%s' "$SERVER_ROOT_KEY"
+    return 0
 }
 
 # The address a build actually pins: this script's environment when it carries
@@ -130,6 +182,23 @@ pin_host() {
     else
         sed -n 's/^SERVER_HOST  *?= *//p' "$ROOT/Makefile" | head -1
     fi
+}
+
+# The root key a build pins, and the tree's own -- read from the Makefile for
+# the same reason pin_host is, so the default cannot be repeated here wrongly.
+# Both go through rootkey.sh before they are compared, because either may be
+# written as a pem path or as hex and only the bytes decide.
+pin_root_key() {
+    if [[ -n "$SERVER_ROOT_KEY" ]]; then
+        printf '%s' "$SERVER_ROOT_KEY"
+    else
+        sed -n 's/^SERVER_ROOT_KEY  *?= *//p' "$ROOT/Makefile" | head -1
+    fi
+}
+
+rootkey_bytes() {  # rootkey_bytes <pem-or-hex>
+    [[ -n "$1" ]] || return 1
+    "$ROOT/tools/rootkey.sh" "$1" 2>/dev/null
 }
 
 # An empty answer is "not known", not "loopback": a guard that fires on a
@@ -149,7 +218,7 @@ windows_pin_host() {
         pin_host
     else
         sed -n 's/^#define PLATREVAMP_PIN_HOST  *"\(.*\)"$/\1/p' \
-            "$ROOT/build/win/gen/endpoint_pin.h" 2>/dev/null | head -1
+            "$(build_dir windows)/gen/endpoint_pin.h" 2>/dev/null | head -1
     fi
 }
 
@@ -164,12 +233,24 @@ reachable_hint() {
     printf '%s' "${ip:-play.example.net}"
 }
 
+# Where a host's programs land. RELEASE=1 is a tree of its own (mmo/Makefile
+# says why), so this has to be asked rather than assumed -- package.sh's own
+# default is the working tree.
+build_dir() {  # build_dir <host>
+    local d="$ROOT/build"
+    [[ "$1" == windows ]] && d="$d/win"
+    [[ "$RELEASE" -eq 1 ]] && d="$d-release"
+    printf '%s' "$d"
+}
+
 build_host() {  # build_host <host>
     local pin
     read -r -a pin <<<"$(pin_vars)"
     case "$1" in
-        linux)   make -C "$ROOT" -j"$JOBS" "${pin[@]}" all viewer launcher fused;;
-        windows) make -C "$ROOT" -f Makefile.win -j"$JOBS" "${pin[@]}" programs fused;;
+        linux)   make -C "$ROOT" -j"$JOBS" RELEASE=$RELEASE "${pin[@]}" \
+                      all viewer launcher fused;;
+        windows) make -C "$ROOT" -f Makefile.win -j"$JOBS" RELEASE=$RELEASE \
+                      "${pin[@]}" programs fused;;
     esac
 }
 
@@ -279,14 +360,79 @@ check_archive() {  # check_archive <zip> <host>
 # ---------------------------------------------------------------- the run
 
 say "platrevamp $VERSION -> $OUT"
+if [[ "$RELEASE" -eq 1 ]]; then
+    say "  release build (our programs at -O2, debug info stripped)"
+else
+    warn "  debug build (-O1 with debug info, nothing stripped)"
+fi
+# Which server a zip is a client for, decided once, here. A release goes to the
+# live one; a debug build goes to this machine, detected now rather than
+# remembered because WSL2 hands out a new address across reboots. Not gated on
+# the Makefile's default being loopback for the release half: a release is for
+# players whatever this tree happens to be configured to dial.
+if [[ "$BUILD" -eq 1 && -z "$SERVER_ROOT_KEY" && "$RELEASE" -eq 1 ]]; then
+    SERVER_ROOT_KEY="$RELEASE_ROOT_KEY"
+fi
+if [[ "$BUILD" -eq 1 && -z "$SERVER_HOST" ]]; then
+    if [[ "$RELEASE" -eq 1 ]]; then
+        SERVER_HOST="$RELEASE_HOST"
+    elif is_loopback "$(pin_host)"; then
+        DETECTED="$(reachable_hint)"
+        if [[ "$DETECTED" != play.example.net ]]; then
+            SERVER_HOST="$DETECTED"
+        fi
+    fi
+fi
 # Said out loud because it cannot be changed afterwards: a zip is a client for
 # one server, and a release built with the tree's loopback default is a release
 # nobody can play.
 if [[ "$BUILD" -eq 1 ]]; then
-    if [[ -n "$SERVER_HOST" ]]; then
+    if [[ -n "${DETECTED:-}" && "$SERVER_HOST" == "${DETECTED:-}" ]]; then
+        say "  server $SERVER_HOST (this machine's current address; it moves"
+        say "  across reboots, which is why a release does not use it)"
+    elif [[ "$RELEASE" -eq 1 && "$SERVER_HOST" == "$RELEASE_HOST" ]]; then
+        say "  server $SERVER_HOST (the live one; compiled in, no setting for it)"
+    elif [[ -n "$SERVER_HOST" ]]; then
         say "  server $SERVER_HOST (compiled in, no setting for it)"
     else
         say "  server: mmo/Makefile's SERVER_HOST -- set it here for a release"
+    fi
+
+    # The other half of the same fact, and the one with no symptom until a
+    # player is at the title screen: the key is what decides whether the
+    # handshake completes, and a build can dial the right address while
+    # trusting the wrong signer.
+    pinned="$(rootkey_bytes "$(pin_root_key)")"
+    tree="$(rootkey_bytes "$(sed -n 's/^SERVER_ROOT_KEY  *?= *//p' "$ROOT/Makefile" | head -1)")"
+    pinhex="${pinned//0x/}"; pinhex="${pinhex//,/}"
+    dials="${SERVER_HOST:-$(pin_host)}"
+    if [[ -z "$pinned" ]]; then
+        bad "the root key this build would pin cannot be read:"
+        bad "    $(pin_root_key)"
+        bad "mmo/tools/rootkey.sh takes a pem or the uncompressed point as hex."
+        exit 2
+    elif [[ "$pinned" != "$tree" ]]; then
+        if [[ "$RELEASE" -eq 1 && "$SERVER_ROOT_KEY" == "$RELEASE_ROOT_KEY" ]]; then
+            say "  trusting ${pinhex:0:16}... (the live server's root key)"
+        else
+            say "  trusting ${pinhex:0:16}... (compiled in, no setting for it)"
+        fi
+    elif is_loopback "$dials" || [[ "$dials" == "${DETECTED:-}" ||
+                                    "$dials" == "$(reachable_hint)" ]]; then
+        # This tree's key and this machine's address: the servers it dials are
+        # the ones that generated that key, which is the whole debug case.
+        say "  trusting ${pinhex:0:16}... (this tree's own servers)"
+    else
+        # Not a refusal: it is the one thing here that cannot be checked without
+        # asking the server, and a second server of our own, built from this
+        # tree, is a real thing to want. Said in full, because the failure it
+        # warns about names nothing a player or a log can act on -- the client
+        # says only that the signature does not verify, while the address, the
+        # ports and the login are every one of them right.
+        warn "  this build dials $dials but trusts THIS TREE'S key. Unless that"
+        warn "  server serves with server.game/src/main/resources/game.private.pem,"
+        warn "  every session of it ends at the handshake. Pin that server's key:"
+        warn "      SERVER_ROOT_KEY=<its game.public.pem> $0 ..."
     fi
 fi
 
@@ -296,17 +442,34 @@ fi
 # override that could rescue the zip. Windows only -- a loopback linux release
 # dials the servers on the machine that unpacked it, which is this one -- and it
 # reads the tree's own pin under --no-build, where this run compiles nothing.
+#
+# Refusal is for a windows half somebody ASKED for. The bare default asked for
+# "whatever this tree can release", and on a loopback tree that is the linux
+# zip alone, so the windows half is dropped out loud and the run goes on --
+# a no-arg dist.sh always builds something, and never a broken something.
 if [[ "$LOOPBACK_OK" -eq 0 ]]; then
     for host in "${HOSTS[@]}"; do
         [[ "$host" == windows ]] || continue
         if is_loopback "$(windows_pin_host)"; then
-            bad "the windows release would dial $(windows_pin_host), which on Windows is the"
-            bad "player's own machine and not this one. Every session would end at the"
-            bad "login connect, and a release has no override left to fix it with."
-            bad "Pin the address a Windows client can reach:"
-            bad "    SERVER_HOST=$(reachable_hint) mmo/dist.sh --host windows"
-            bad "--loopback builds it anyway (the servers are on that machine)."
-            exit 2
+            if [[ "$HOSTS_CHOSEN" -eq 1 ]]; then
+                bad "the windows release would dial $(windows_pin_host), which on Windows is the"
+                bad "player's own machine and not this one. Every session would end at the"
+                bad "login connect, and a release has no override left to fix it with."
+                bad "Pin the address a Windows client can reach:"
+                bad "    SERVER_HOST=$(reachable_hint) mmo/dist.sh --host windows"
+                bad "--loopback builds it anyway (the servers are on that machine)."
+                exit 2
+            fi
+            warn "windows: skipped -- it would dial $(windows_pin_host), which on Windows"
+            warn "is the player's own machine, not this one. For that zip, pin an"
+            warn "address a Windows client can reach:"
+            warn "    SERVER_HOST=$(reachable_hint) mmo/dist.sh --host windows"
+            warn "(--loopback builds it anyway; the linux half continues below)"
+            NEXT_HOSTS=()
+            for h in "${HOSTS[@]}"; do
+                [[ "$h" == windows ]] || NEXT_HOSTS+=("$h")
+            done
+            HOSTS=("${NEXT_HOSTS[@]}")
         fi
     done
 fi
@@ -331,6 +494,8 @@ for host in "${HOSTS[@]}"; do
     # in $OUT is the two zips and nothing else.
     say "  packaging"
     if ! "$ROOT/package.sh" --host "$host" --archive zip \
+                            --build "$(build_dir "$host")" \
+                            $([[ "$RELEASE" -eq 1 ]] && printf -- --strip) \
                             --out "$WORK/pkg-$host" --version "$VERSION"; then
         bad "the $host package was not written"
         fails=$((fails + 1))

@@ -243,6 +243,24 @@ else
         ok "the address the client dials is not printable in it"
     fi
 
+    # The key is the opposite case to the address: public by nature, so it is
+    # NOT obfuscated, and the check is that the bytes the build pinned are the
+    # bytes the program carries. A client built for one server with another
+    # server's key fails at the last line of the handshake and nowhere else,
+    # which is a whole release wasted, so the pin is read back out of .rodata
+    # rather than trusted because the header said so.
+    pinkey=$(sed -n 's/^#define PLATREVAMP_PIN_ROOT_KEY  *//p' "$PINHDR" |
+                 tr -d ' ,' | sed 's/0x//g')
+    if [ -z "$pinkey" ]; then
+        bad "the build says which root key it trusts"
+    elif [ "${#pinkey}" -ne 130 ]; then
+        bad "the pinned root key is 65 bytes (it is $((${#pinkey} / 2)))"
+    elif od -An -tx1 -v "$CLIENTBIN" | tr -d ' \n' | grep -qF "$pinkey"; then
+        ok "the client carries the root key the build pinned"
+    else
+        bad "the client carries the root key the build pinned (${pinkey%${pinkey#????????}}... is not in it)"
+    fi
+
     if "$CLIENTBIN" 2>&1 | grep -qe '--host' -e '--gameport'; then
         bad "the client offers no way to be pointed at another server"
     else

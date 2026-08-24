@@ -15,6 +15,7 @@
 #include "launch_plan.h"
 
 #include <dirent.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +42,6 @@ enum {
     ED_PASS,
     ED_CHARACTER,
     ED_ROM,
-    ED_SAVE,
     ED_BIND,
     ED_N
 };
@@ -58,8 +58,6 @@ static const char *const filter_opts = "nearest;linear;scale2x";
 static const char *const fit_opts    = "aspect;integer;stretch";
 static const char *const button_opts = "normal;start-is-x;l-is-a";
 static const char *const start_opts  = "the title screen;the world";
-/* Index 0 is off, so this indexes `session` directly. */
-static const char *const session_opts = "single player;online";
 static const char *const pace_opts   = "console rate (60 fps);unlimited";
 static const char *const scale_opts  = "auto;1x;2x;3x;4x;5x;6x;7x;8x";
 static const char *const viewport_names[] = {
@@ -87,7 +85,7 @@ struct browse {
      * what every other file window on the machine does. */
     double click_at;
     int    click_row;
-    struct place places[4];
+    struct place places[5];
     int    nplaces;
     /* Whether this folder is one the game could start from, in words. */
     char note[192];
@@ -95,9 +93,126 @@ struct browse {
 };
 
 static struct browse br;
-static Font font_ui;
-static Font font_title;
-static int  have_font;
+
+/*
+ * A bitmap face only looks like itself at the size it was baked at. One
+ * 16px atlas drawn at 12 for the picture credit and 13 for an error is a
+ * smear -- the two lines nobody can afford to squint at -- and one 22px
+ * atlas stretched to 42 blurs the wordmark fallback with it. So bake an
+ * atlas per size the window actually asks for, on demand, and keep it for
+ * the run. Eight sizes is more than this face has.
+ */
+#define FONT_CACHE_MAX 8
+
+static char  font_face[2][512];
+static Font  font_bake[2][FONT_CACHE_MAX];
+static int   font_bake_px[2][FONT_CACHE_MAX];
+static int   font_bake_n[2];
+static float font_scale = 1.0f;
+static int   have_font;
+
+/*
+ * Two faces at one nominal size are not one size on the page. DejaVu, which
+ * this window was laid out against, puts a capital at 0.64 of the em; Segoe
+ * UI, which is what Windows hands us, puts it at 0.53. Same 15, a fifth
+ * smaller, and the lines that were already the smallest are the ones that
+ * lose it. So measure the face and ask for the pixels that give the letter
+ * the height the layout meant, never fewer.
+ */
+#define FACE_CAP 0.64f
+
+static void face_metrics(void)
+{
+    Font probe;
+    float cap;
+
+    font_scale = 1.0f;
+    if (!have_font)
+        return;
+    probe = LoadFontEx(font_face[0], 64, NULL, 0);
+    if (probe.texture.id == 0)
+        return;
+    cap = probe.recs[GetGlyphIndex(probe, 'H')].height / 64.0f;
+    UnloadFont(probe);
+    if (cap > 0.05f && cap < FACE_CAP) {
+        font_scale = FACE_CAP / cap;
+        /* A face this far from the layout's is a face we have measured
+         * wrong; growing the type past a quarter would break rows before it
+         * fixed anything. */
+        if (font_scale > 1.25f)
+            font_scale = 1.25f;
+    }
+}
+
+/* The nominal size a caller asks for, in the pixels this face needs to draw
+ * it that big. */
+static int ui_px(float size)
+{
+    return (int)(size * font_scale + 0.5f);
+}
+
+static Font ui_font(int bold, int px)
+{
+    Font f;
+    int i;
+
+    if (!have_font)
+        return GetFontDefault();
+    if (bold != 0 && font_face[1][0] == '\0')
+        bold = 0;
+    for (i = 0; i < font_bake_n[bold]; i++)
+        if (font_bake_px[bold][i] == px)
+            return font_bake[bold][i];
+    if (font_bake_n[bold] >= FONT_CACHE_MAX)
+        return font_bake[bold][0];
+    f = LoadFontEx(font_face[bold], px, NULL, 0);
+    if (f.texture.id == 0)
+        return font_bake_n[bold] > 0 ? font_bake[bold][0] : GetFontDefault();
+    /* Drawn one atlas texel to one pixel, so point sampling is the sharp
+     * choice here; bilinear would only put the blur back. */
+    SetTextureFilter(f.texture, TEXTURE_FILTER_POINT);
+    i = font_bake_n[bold]++;
+    font_bake_px[bold][i] = px;
+    font_bake[bold][i] = f;
+    return f;
+}
+
+/*
+ * Every line of text in this window goes through these three, so the atlas
+ * that was baked and the size it is drawn at can never come apart -- which
+ * is the bug this whole arrangement exists to close. `size` is nominal: the
+ * face correction and the bake are theirs to do.
+ */
+static Vector2 text_dim(int bold, const char *s, float size)
+{
+    int px = ui_px(size);
+
+    return MeasureTextEx(ui_font(bold, px), s, (float)px, 1.0f);
+}
+
+/* Glyphs land on whole pixels or they sample between two of them, which is
+ * the other half of a soft line of small type. */
+static void text_at(int bold, const char *s, float x, float y, float size,
+                    Color c)
+{
+    int px = ui_px(size);
+
+    DrawTextEx(ui_font(bold, px), s,
+               (Vector2){ floorf(x + 0.5f), floorf(y + 0.5f) }, (float)px,
+               1.0f, c);
+}
+
+/* Over the picture a colour is not enough on its own: a bright sky takes a
+ * pale grey line with it. One dark pixel behind the glyphs is what keeps a
+ * credit or an error readable wherever the art happens to be light. */
+static void text_over_art(int bold, const char *s, float x, float y,
+                          float size, Color c)
+{
+    Color sh = { 0, 0, 0, (unsigned char)(c.a > 200 ? 200 : c.a) };
+
+    text_at(bold, s, x + 1.0f, y + 1.0f, size, sh);
+    text_at(bold, s, x, y, size, c);
+}
 
 /* The top of the tree, where ".." has nowhere left to go: "/" here, and a
  * drive letter's own root ("C:\\") on Windows. */
@@ -145,6 +260,30 @@ static int name_before(const char *a, int ka, const char *b, int kb)
     if (ka != kb)
         return ka < kb;
     return strcasecmp(a, b) < 0;
+}
+
+/*
+ * The `rom/` the game program resolves on its own, as a folder. This is the
+ * one place a cartridge has to be for a launch to work without naming it, so
+ * it is where Browse starts and the first place it offers.
+ */
+static int game_rom_dir(char *out, size_t cap)
+{
+    char exe[MMO_LAUNCH_PATH];
+    char port[MMO_LAUNCH_PATH], view[MMO_LAUNCH_PATH];
+    char rom[MMO_LAUNCH_PATH];
+    struct stat st;
+
+    if (mmo_plat_exe_path(exe, sizeof exe) != 0)
+        snprintf(exe, sizeof exe, "platrevamp-launch");
+    mmo_launch_paths(exe, port, sizeof port, view, sizeof view,
+                     rom, sizeof rom);
+    if (rom[0] == '\0')
+        return -1;
+    snprintf(out, cap, "%s", rom);
+    parent_dir(out, cap);
+    return out[0] != '\0' && stat(out, &st) == 0 && S_ISDIR(st.st_mode)
+        ? 0 : -1;
 }
 
 /* What this folder means to the game, said in the words the check itself
@@ -256,6 +395,11 @@ static void browse_places(const mmo_launch_settings *s)
         snprintf(br.places[n].dir, sizeof br.places[n].dir, "%s", buf);
         n++;
     }
+    if (game_rom_dir(buf, sizeof buf) == 0) {
+        snprintf(br.places[n].label, sizeof br.places[n].label, "Game rom");
+        snprintf(br.places[n].dir, sizeof br.places[n].dir, "%s", buf);
+        n++;
+    }
     {
         char exe[MMO_LAUNCH_PATH];
 
@@ -277,11 +421,18 @@ static void browse_places(const mmo_launch_settings *s)
             n++;
         }
     }
-    if (s->rom[0] != '\0' && n < 4) {
+    if (s->rom[0] != '\0' && n < (int)(sizeof br.places / sizeof br.places[0])) {
+        int i, dup = 0;
+
         snprintf(buf, sizeof buf, "%s", s->rom);
         if (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode))
             parent_dir(buf, sizeof buf);
-        if (buf[0] != '\0' && stat(buf, &st) == 0) {
+        /* The chosen ROM usually IS the game's own rom/, and two buttons on
+         * the same folder is a row that reads as a mistake. */
+        for (i = 0; i < n; i++)
+            if (strcmp(br.places[i].dir, buf) == 0)
+                dup = 1;
+        if (!dup && buf[0] != '\0' && stat(buf, &st) == 0) {
             snprintf(br.places[n].label, sizeof br.places[n].label, "Current");
             snprintf(br.places[n].dir, sizeof br.places[n].dir, "%s", buf);
             n++;
@@ -305,6 +456,8 @@ static void browse_open(const mmo_launch_settings *s, int back)
             parent_dir(br.dir, sizeof br.dir);
         }
     }
+    if (br.dir[0] == '\0' && game_rom_dir(br.dir, sizeof br.dir) != 0)
+        br.dir[0] = '\0';
     if (br.dir[0] == '\0' && eng != NULL && eng[0] != '\0') {
         snprintf(br.dir, sizeof br.dir, "%s/build/rom", eng);
         if (stat(br.dir, &st) != 0)
@@ -468,7 +621,7 @@ static void cover_texture(Texture2D tex, int sw, int sh)
 static void style_login(void)
 {
     GuiSetStyle(DEFAULT, BACKGROUND_COLOR, 0x1c2228ff);
-    GuiSetStyle(DEFAULT, TEXT_SIZE, 16);
+    GuiSetStyle(DEFAULT, TEXT_SIZE, ui_px(16.0f));
     GuiSetStyle(DEFAULT, TEXT_SPACING, 1);
     GuiSetStyle(DEFAULT, TEXT_COLOR_NORMAL, 0xf2f2f2ff);
     GuiSetStyle(DEFAULT, TEXT_COLOR_FOCUSED, 0xffffffff);
@@ -506,8 +659,10 @@ static void style_login(void)
     GuiSetStyle(LISTVIEW, TEXT_PADDING, 10);
     GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, 26);
     GuiSetStyle(LISTVIEW, LIST_ITEMS_SPACING, 2);
+    /* raygui draws its widgets at TEXT_SIZE and nothing else, so its face is
+     * the atlas baked at exactly that. */
     if (have_font)
-        GuiSetFont(font_ui);
+        GuiSetFont(ui_font(0, GuiGetStyle(DEFAULT, TEXT_SIZE)));
 }
 
 static void draw_frame(Rectangle r, const char *title)
@@ -516,12 +671,10 @@ static void draw_frame(Rectangle r, const char *title)
     DrawRectangleRoundedLinesEx(r, 0.03f, 6, 1.5f, (Color){ 74, 85, 96, 255 });
     if (title != NULL && title[0] != '\0') {
         float size = 18.0f;
-        Font f = have_font ? font_title : GetFontDefault();
-        Vector2 ts = MeasureTextEx(f, title, size, 1.0f);
+        Vector2 ts = text_dim(1, title, size);
 
-        DrawTextEx(f, title,
-                   (Vector2){ r.x + (r.width - ts.x) * 0.5f, r.y + 14.0f },
-                   size, 1.0f, WHITE);
+        text_at(1, title, r.x + (r.width - ts.x) * 0.5f, r.y + 14.0f,
+                size, WHITE);
     }
 }
 
@@ -531,7 +684,6 @@ static int password_box(Rectangle r, char *pass, int cap, bool *edit)
     Vector2 mouse = GetMousePosition();
     char shown[128];
     int n, ch;
-    Font f = have_font ? font_ui : GetFontDefault();
     Color border;
 
     if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON))
@@ -566,11 +718,10 @@ static int password_box(Rectangle r, char *pass, int cap, bool *edit)
     border = *edit ? (Color){ 106, 136, 155, 255 } : (Color){ 74, 85, 96, 255 };
     DrawRectangleRec(r, (Color){ 22, 26, 32, 255 });
     DrawRectangleLinesEx(r, 1.0f, border);
-    DrawTextEx(f, shown,
-               (Vector2){ r.x + 8.0f, r.y + (r.height - 16.0f) * 0.5f },
-               16.0f, 1.0f, WHITE);
+    text_at(0, shown, r.x + 8.0f, r.y + (r.height - 16.0f) * 0.5f,
+            16.0f, WHITE);
     if (*edit && (((int)(GetTime() * 2.0)) & 1)) {
-        Vector2 tw = MeasureTextEx(f, shown, 16.0f, 1.0f);
+        Vector2 tw = text_dim(0, shown, 16.0f);
 
         DrawRectangle((int)(r.x + 8.0f + tw.x), (int)(r.y + 6.0f),
                       1, (int)(r.height - 12.0f), WHITE);
@@ -619,11 +770,8 @@ static int hint_box(Rectangle r, char *text, int cap, bool *edit,
     if (toggled)
         *edit = !*edit;
     if (text[0] == '\0' && !*edit) {
-        Font f = have_font ? font_ui : GetFontDefault();
-
-        DrawTextEx(f, hint,
-                   (Vector2){ r.x + 8.0f, r.y + (r.height - 14.0f) * 0.5f },
-                   14.0f, 1.0f, (Color){ 138, 146, 154, 255 });
+        text_at(0, hint, r.x + 8.0f, r.y + (r.height - 14.0f) * 0.5f,
+                14.0f, (Color){ 138, 146, 154, 255 });
     }
     return toggled;
 }
@@ -662,14 +810,11 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
                        (Vector2){ 0, 0 }, 0.0f, WHITE);
     } else {
         const char *t = "PLATREVAMP";
-        Font f = have_font ? font_title : GetFontDefault();
-        Vector2 ts = MeasureTextEx(f, t, 42.0f, 1.0f);
+        Vector2 ts = text_dim(1, t, 42.0f);
 
         logo_y = (float)sh * 0.18f;
         logo_h = 56.0f;
-        DrawTextEx(f, t,
-                   (Vector2){ ((float)sw - ts.x) * 0.5f, logo_y },
-                   42.0f, 1.0f, WHITE);
+        text_over_art(1, t, ((float)sw - ts.x) * 0.5f, logo_y, 42.0f, WHITE);
     }
 
     /* login-window: min 300x150, dialog padding 60,20,20,20, two columns. */
@@ -744,7 +889,6 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
         Color c = (host->status_bad != NULL && *host->status_bad)
             ? (Color){ 240, 153, 153, 255 }
             : (Color){ 206, 206, 206, 255 };
-        Font f = have_font ? font_ui : GetFontDefault();
         float y = panel.y + panel.height + 10.0f;
 
         if (host->conn != NULL && host->conn[0] != '\0') {
@@ -754,12 +898,11 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
                 (unsigned char)(host->conn_colour & 0xFF), 255
             };
 
-            DrawTextEx(f, host->conn,
-                       (Vector2){ panel.x, y }, 14.0f, 1.0f, cc);
-            y += 18.0f;
+            text_over_art(0, host->conn, panel.x, y, 15.0f, cc);
+            y += 19.0f;
         }
         if (line[0] != '\0')
-            DrawTextEx(f, line, (Vector2){ panel.x, y }, 14.0f, 1.0f, c);
+            text_over_art(0, line, panel.x, y, 15.0f, c);
     }
 
     /* The footer is the ROM, because a first run cannot start without one and
@@ -769,24 +912,26 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     {
         const char *why = rom_why;
         int ok = rom_ok;
-        Font f = have_font ? font_ui : GetFontDefault();
         float bh = 28.0f;
         float by = (float)sh - bh - 10.0f;
-        Vector2 ts = MeasureTextEx(f, why, 15.0f, 1.0f);
+        Vector2 ts = text_dim(0, why, 15.0f);
         float pill = ts.x + 24.0f + (ok ? 0.0f : 132.0f);
 
         DrawRectangleRounded((Rectangle){ 10.0f, by - 4.0f, pill, bh + 8.0f },
                              0.35f, 6, (Color){ 20, 24, 28, 200 });
-        DrawTextEx(f, why, (Vector2){ 22.0f, by + (bh - ts.y) * 0.5f },
-                   15.0f, 1.0f,
-                   ok ? (Color){ 150, 222, 150, 255 }
-                      : (Color){ 240, 176, 150, 255 });
+        text_at(0, why, 22.0f, by + (bh - ts.y) * 0.5f, 15.0f,
+                ok ? (Color){ 150, 222, 150, 255 }
+                   : (Color){ 240, 176, 150, 255 });
         if (!ok && GuiButton((Rectangle){ ts.x + 30.0f, by, 120.0f, bh },
                              "Choose ROM..."))
             browse = 1;
-        DrawTextEx(f, "Albert Bierstadt, Rocky Mountain Landscape, 1870. Public domain.",
-                   (Vector2){ 10.0f, by - 22.0f },
-                   12.0f, 1.0f, (Color){ 220, 220, 220, 190 });
+        {
+            const char *cr = "Albert Bierstadt, Rocky Mountain Landscape, "
+                             "1870. Public domain.";
+
+            text_over_art(0, cr, 12.0f, by - 26.0f, 15.0f,
+                          (Color){ 232, 232, 232, 255 });
+        }
     }
 
     if (browse)
@@ -819,11 +964,10 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     fw = ww - 174.0f;
     y = wy + 52.0f;
 
-    /* No address and no port: which server this client belongs to is compiled
-     * into it. All that is left of that row is whether to go there at all. */
-    label_left((Rectangle){ lx, y, 120, 26 }, "Session");
-    GuiComboBox((Rectangle){ fx, y, fw, 26 }, session_opts, &s->session);
-    y += 32;
+    /* No address, no port and no on/off: which server this client belongs to is
+     * compiled into it, and going there is what Play means. The row that used
+     * to ask, and the save-file row that only meant anything with it answered
+     * "single player", are both gone. */
     label_left((Rectangle){ lx, y, 120, 26 }, "Character");
     hint_box((Rectangle){ fx, y, fw, 26 }, s->character,
              (int)sizeof s->character, &edit[ED_CHARACTER],
@@ -840,11 +984,9 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     {
         char why[220];
         int ok = rom_status(s, why, sizeof why);
-        Font f = have_font ? font_ui : GetFontDefault();
-
-        DrawTextEx(f, why, (Vector2){ fx + 2.0f, y }, 13.0f, 1.0f,
-                   ok ? (Color){ 150, 222, 150, 255 }
-                      : (Color){ 236, 170, 150, 255 });
+        text_at(0, why, fx + 2.0f, y, 15.0f,
+                ok ? (Color){ 150, 222, 150, 255 }
+                   : (Color){ 236, 170, 150, 255 });
     }
     y += 22;
     /* A player's own second cartridge. The row says which one this install
@@ -867,10 +1009,6 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
         }
         y += 32;
     }
-    label_left((Rectangle){ lx, y, 120, 26 }, "Save");
-    hint_box((Rectangle){ fx, y, fw, 26 }, s->save, (int)sizeof s->save,
-             &edit[ED_SAVE], "(the port's own save file)");
-    y += 32;
     label_left((Rectangle){ lx, y, 120, 26 }, "Key map");
     hint_box((Rectangle){ fx, y, fw, 26 }, s->bind, (int)sizeof s->bind,
              &edit[ED_BIND], "(the default keys)");
@@ -881,11 +1019,16 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     {
         float half = (fw - 12.0f) * 0.5f;
         bool au = s->audio != 0;
+        bool dc = s->discord != 0;
 
         label_left((Rectangle){ lx, y, 120, 26 }, "Buttons");
         GuiComboBox((Rectangle){ fx, y, half, 26 }, button_opts, &s->button_mode);
         GuiCheckBox((Rectangle){ fx + half + 12.0f, y + 2, 22, 22 }, "Sound", &au);
+        /* Beside Sound rather than on a row of its own: this panel's last row
+         * sits 30 pixels above the buttons along the bottom. */
+        GuiCheckBox((Rectangle){ fx + half + 122.0f, y + 2, 22, 22 }, "Discord", &dc);
         s->audio = au;
+        s->discord = dc;
     }
 
     if (GuiButton((Rectangle){ wx + 24.0f, wy + wh - 44.0f, 120, 28 }, "Graphics"))
@@ -1009,7 +1152,6 @@ static int draw_browse(mmo_launch_settings *s)
     float ww = (float)sw - 120.0f, wh = (float)sh - 80.0f;
     float wx = 60.0f, wy = 40.0f;
     Rectangle panel, box;
-    Font f = have_font ? font_ui : GetFontDefault();
     float y;
     int i, opened = -1;
 
@@ -1029,20 +1171,20 @@ static int draw_browse(mmo_launch_settings *s)
         char cut[MMO_LAUNCH_PATH + 4];
         float room = ww - 40.0f;
 
-        if (MeasureTextEx(f, shown, 15.0f, 1.0f).x > room) {
+        if (text_dim(0, shown, 15.0f).x > room) {
             size_t L = strlen(shown);
             size_t drop = 0;
 
             while (drop < L) {
                 snprintf(cut, sizeof cut, "...%s", shown + drop);
-                if (MeasureTextEx(f, cut, 15.0f, 1.0f).x <= room)
+                if (text_dim(0, cut, 15.0f).x <= room)
                     break;
                 drop++;
             }
             shown = cut;
         }
-        DrawTextEx(f, shown, (Vector2){ wx + 20.0f, y }, 15.0f, 1.0f,
-                   (Color){ 224, 224, 224, 255 });
+        text_at(0, shown, wx + 20.0f, y, 15.0f,
+                (Color){ 224, 224, 224, 255 });
     }
     y += 24.0f;
 
@@ -1051,7 +1193,7 @@ static int draw_browse(mmo_launch_settings *s)
         float bx = wx + 20.0f;
 
         for (i = 0; i < br.nplaces; i++) {
-            float bwid = MeasureTextEx(f, br.places[i].label, 15.0f, 1.0f).x + 24.0f;
+            float bwid = text_dim(0, br.places[i].label, 15.0f).x + 24.0f;
 
             if (bx + bwid > wx + ww - 20.0f)
                 break;
@@ -1123,15 +1265,13 @@ static int draw_browse(mmo_launch_settings *s)
     /* Whether this folder is one the game could start from. */
     {
         const char *keys = "Enter opens   Backspace goes up   Esc closes";
-        Vector2 ks = MeasureTextEx(f, keys, 13.0f, 1.0f);
+        Vector2 ks = text_dim(0, keys, 15.0f);
 
-        DrawTextEx(f, br.note, (Vector2){ wx + 20.0f, wy + wh - 62.0f }, 14.0f,
-                   1.0f,
-                   br.note_ok ? (Color){ 150, 222, 150, 255 }
-                              : (Color){ 214, 200, 150, 255 });
-        DrawTextEx(f, keys,
-                   (Vector2){ wx + ww - 20.0f - ks.x, wy + wh - 61.0f }, 13.0f,
-                   1.0f, (Color){ 170, 178, 186, 255 });
+        text_at(0, br.note, wx + 20.0f, wy + wh - 62.0f, 15.0f,
+                br.note_ok ? (Color){ 150, 222, 150, 255 }
+                           : (Color){ 214, 200, 150, 255 });
+        text_at(0, keys, wx + ww - 20.0f - ks.x, wy + wh - 61.0f, 15.0f,
+                (Color){ 170, 178, 186, 255 });
     }
 
     {
@@ -1189,17 +1329,18 @@ int launch_gui_run(struct launch_gui_host *host)
      * distribution ships it, the system UI face on Windows. Without one the
      * built-in raylib font draws, which is legible and plain. */
     have_font = 0;
-    {
-        char face[512], bold[512];
-
-        if (mmo_plat_ui_font(0, face, sizeof face) == 0) {
-            font_ui = LoadFontEx(face, 16, NULL, 0);
-            if (mmo_plat_ui_font(1, bold, sizeof bold) != 0)
-                snprintf(bold, sizeof bold, "%s", face);
-            font_title = LoadFontEx(bold, 22, NULL, 0);
-            if (font_ui.texture.id != 0)
-                have_font = 1;
-        }
+    font_bake_n[0] = font_bake_n[1] = 0;
+    font_face[0][0] = font_face[1][0] = '\0';
+    if (mmo_plat_ui_font(0, font_face[0], sizeof font_face[0]) == 0) {
+        if (mmo_plat_ui_font(1, font_face[1], sizeof font_face[1]) != 0)
+            snprintf(font_face[1], sizeof font_face[1], "%s", font_face[0]);
+        have_font = 1;
+        /* One bake up front says whether the face on this machine loads at
+         * all; style_login() below is what hands raygui its own. */
+        face_metrics();
+        ui_font(0, ui_px(16.0f));
+        if (font_bake_n[0] == 0)
+            have_font = 0;
     }
     style_login();
     bg = load_res("bg.png");
@@ -1277,9 +1418,13 @@ int launch_gui_run(struct launch_gui_host *host)
         UnloadTexture(bg);
     if (wordmark.id != 0)
         UnloadTexture(wordmark);
-    if (have_font) {
-        UnloadFont(font_ui);
-        UnloadFont(font_title);
+    {
+        int b, i;
+
+        for (b = 0; b < 2; b++)
+            for (i = 0; i < font_bake_n[b]; i++)
+                UnloadFont(font_bake[b][i]);
+        font_bake_n[0] = font_bake_n[1] = 0;
     }
     CloseWindow();
     return 0;

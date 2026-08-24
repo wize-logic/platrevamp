@@ -157,7 +157,7 @@ constructor(
     onSuspend<ScriptGrantPacket> { event -> localScriptService.onScriptGrant(event) }
     on<BattleOutcomePacket> { event -> localScriptService.onBattleOutcome(event) }
     onSuspend<BagDeltaPacket> { event -> localScriptService.onBagDelta(event) }
-    on<MoneyDeltaPacket> { event -> localScriptService.onMoneyDelta(event) }
+    onSuspend<MoneyDeltaPacket> { event -> localScriptService.onMoneyDelta(event) }
     onSuspend<PokemonReleasePacket> { event -> localScriptService.onPokemonRelease(event) }
 
     onSuspend<EntityInteractPacket> { event -> interactionService.onEntityInteract(event) }
@@ -251,8 +251,11 @@ constructor(
       duelService.onDisconnect(session)
       undergroundTalkService.onDisconnect(session)
       // Undo the interrupted script here rather than leaving it to the coroutine's own cleanup,
-      // which runs on another thread and would race the flush below.
-      scriptRunner.rollBack(session, state, entityId = -1)
+      // which runs on another thread and would race the flush below. The undo itself is handed to
+      // the store with the unload, so that it, the last write and the eviction happen in that
+      // order on one coroutine — a rollback that lands after the write saves a scene's rewards
+      // without the story var that says they were given, and the next login gives them again.
+      val unfinishedScript = scriptRunner.takeRollback(session)
       state.inDialog = false
       presenceService.leave(session)
       characterStore.getCharacter(charId)?.info?.name?.let { name ->
@@ -261,9 +264,10 @@ constructor(
       guildService.announcePresence(charId, false)
       linkService.onDisconnect(charId)
       surfaceIfUnderground(charId, state)
-      sessionRegistry.unbindCharacter(charId)
-      characterStore.unloadCharacterAsync(charId)
+      sessionRegistry.unbindCharacter(charId, session)
+      characterStore.unloadCharacterAsync(charId, unfinishedScript)
     }
+    sessionRegistry.unregister(session)
     multiplayerService.broadcastMessage(
         ChatMessagePacket(
             type = ChatType.GAME_NOTIFICATIONS,

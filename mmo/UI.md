@@ -213,10 +213,10 @@ and presents guest pixels — never a skewed read. The frame page
 
 Keys already spoken for: Esc (a popup, then the frontmost frame, then the
 window / cancel field), F10 (UI canvas), F11 (fullscreen), F12
-(screenshot), Tab (held, fast-forward), Enter (chat / Start), Backspace
-(Select), Z X S A Q W (the pad map), B C D G H I N P V (the HUD bar and
-its popups, on 31914's own defaults), O (fold the party strip), and every
-key while `f->typing` is set. A new chord picks something else.
+(screenshot), Enter (chat / Start), Backspace (Select), Z X S A Q W (the
+pad map), B C D G H I N P V (the HUD bar and its popups, on 31914's own
+defaults), O (fold the party strip), and every key while `f->typing` is
+set. A new chord picks something else.
 
 ## The retail in-game UI
 

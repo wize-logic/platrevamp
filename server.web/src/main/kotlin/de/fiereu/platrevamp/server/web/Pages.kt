@@ -37,7 +37,7 @@ object Pages {
         <a class="brand" href="/"><span class="mark"></span>PlatRevamp DS</a>
         <nav>
           <a href="/">Home</a>
-          <a href="/download.html">Download</a>
+          <a href="https://github.com/wize-logic/platrevamp">Download</a>
           <a class="cta" href="/register.html">Play free</a>
         </nav>
       </header>
@@ -58,11 +58,9 @@ object Pages {
           """
           <div class="card ok">
             <h1>You're in, ${escape(username)}.</h1>
-            <p>That trainer name's yours now. Grab the client, sign in with it, and you'll start
-              out in Sinnoh with everyone else who's online.</p>
-            <p class="muted">Type it however you like when you sign in. Capitals don't
-              matter.</p>
-            <p><a class="button" href="/download.html">Get the client &rarr;</a></p>
+            <p>That name is yours. Get the client and sign in.</p>
+            <p class="muted">Capitals don't matter when you sign in.</p>
+            <p><a class="button" href="https://github.com/wize-logic/platrevamp">Get the client &rarr;</a></p>
           </div>
           """
               .trimIndent())
@@ -81,12 +79,12 @@ object Pages {
 
   fun notFound(): String =
       page(
-          "Lost",
+          "Page not found",
           """
           <div class="card">
-            <h1>You've wandered off the map</h1>
-            <p>There's no page here. The way back is one click away.</p>
-            <p><a class="button" href="/">Head home</a></p>
+            <h1>Page not found</h1>
+            <p>There's no page here.</p>
+            <p><a class="button" href="/">Home</a></p>
           </div>
           """
               .trimIndent())

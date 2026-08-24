@@ -336,7 +336,7 @@ void view_input_publish(struct view_input *in, struct platrevamp_view_shm *shm,
                         const struct platrevamp_view_geom *g, int src_w, int src_h,
                         int sec, int win_w, int win_h)
 {
-    int nkeys = 0, alt, turbo, touch_on, tx, ty, typing;
+    int nkeys = 0, alt, touch_on, tx, ty, typing;
     const Uint8 *state;
     uint32_t keys;
 
@@ -362,22 +362,14 @@ void view_input_publish(struct view_input *in, struct platrevamp_view_shm *shm,
          | view_controller_to_pad(in->gc);
 
     /*
-     * Fast-forward, held: Tab, or either shoulder trigger on a gamepad. Level
-     * read like everything else here — an event-tracked hold is a key stuck
-     * down the moment the window loses focus mid-press. Published on its own
-     * word rather than folded into in_seq, because it is not a game input and
-     * must not decide whether a script has been overridden.
+     * NOTHING PUBLISHES `in_turbo`. Tab and the shoulder triggers used to hold
+     * the game's frame pacer open for as long as they were down; a client whose
+     * world is on a server cannot run its own frames faster than the server
+     * sends them, so the key bought a sped-up picture of a session going at the
+     * same speed it always did. The page keeps the word because the engine's
+     * own pc_view.h still declares it and the two structs are compared field by
+     * field (viewer/channel_drift.c), so it stays at zero for the run.
      */
-    turbo = (!typing && SDL_SCANCODE_TAB < nkeys && state[SDL_SCANCODE_TAB])
-         || (in->gc != NULL
-             && (SDL_GameControllerGetAxis(in->gc,
-                     SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16384
-              || SDL_GameControllerGetAxis(in->gc,
-                     SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16384));
-    if (turbo != in->sent_turbo) {
-        shm->in_turbo = (uint32_t)turbo;
-        in->sent_turbo = turbo;
-    }
 
     touch_on = 0;
     tx = in->sent_tx;

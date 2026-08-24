@@ -11,17 +11,12 @@ import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.PC_STORAGE_SIZE
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
-
-/**
- * The PC holds 660 monsters. That is the size the game client gives container 0, and the boxes it
- * draws are a view over one flat list rather than containers of their own.
- */
-const val PC_STORAGE_SIZE = 660
 
 /** One record per packet is capped at a byte, so a full PC crosses in several. */
 private const val RECORDS_PER_PACKET = 255

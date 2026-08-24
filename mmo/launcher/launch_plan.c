@@ -63,10 +63,10 @@ void mmo_launch_defaults(mmo_launch_settings *s)
 {
     memset(s, 0, sizeof *s);
     /* The window's own defaults, so a config file that says nothing and no
-     * config file at all start the same game. Play is a session, not the
-     * port's single-player boot; which server it is a session with is not
-     * asked, because the answer is compiled in. */
-    s->session      = 1;
+     * config file at all start the same game. Play is a session and nothing
+     * else: which server it is a session with is not asked, because the answer
+     * is compiled in, and whether to have one is not asked either, because a
+     * client whose world is on a server has no game without it. */
     s->scale        = MMO_LAUNCH_SCALE_AUTO;
     snprintf(s->viewport, sizeof s->viewport, "auto");
     s->camera       = 100;
@@ -76,6 +76,7 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     s->filter       = MMO_FILTER_LINEAR;
     s->fit          = MMO_FIT_ASPECT;
     s->audio        = 1;
+    s->discord      = 1;
     s->music        = 100;
     s->sfx          = 100;
 }
@@ -204,17 +205,25 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
         while (*v == ' ' || *v == '\t')
             v++;
 
-        /* A key with no value clears that setting, which is how a config says
-         * "the port's own default" for a path it once held. */
-        if (strcmp(key, "session") == 0)
-            rc = int_field(&s->session, v, 0, 1, line, key, err, errcap);
         /* Retired, and read as nothing rather than refused. Every launcher.cfg
-         * written before the address was compiled in carries these two, and an
-         * unknown key stops the front door dead -- which would turn "the server
-         * is no longer a setting" into "the game does not start". */
-        else if (strcmp(key, "server") == 0)
+         * written before the address was compiled in carries the first two, and
+         * every one written before the port's own boot was dropped carries the
+         * last two; an unknown key stops the front door dead, which would turn
+         * "that is no longer a setting" into "the game does not start".
+         *
+         * `session` and `save` went together. Off was the port's single-player
+         * boot with a save file of its own, and this is a client whose party,
+         * position and flags live on a server -- so the front door has one
+         * answer to give and gives it. A key with no value still clears the
+         * setting it names, which is how a config says "the port's own default"
+         * for a path it once held. */
+        if (strcmp(key, "server") == 0)
             rc = 0;
         else if (strcmp(key, "gameport") == 0)
+            rc = 0;
+        else if (strcmp(key, "session") == 0)
+            rc = 0;
+        else if (strcmp(key, "save") == 0)
             rc = 0;
         else if (strcmp(key, "user") == 0)
             rc = copy_field(s->user, sizeof s->user, v, line, key, err, errcap);
@@ -225,8 +234,6 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
                             err, errcap);
         else if (strcmp(key, "rom") == 0)
             rc = copy_field(s->rom, sizeof s->rom, v, line, key, err, errcap);
-        else if (strcmp(key, "save") == 0)
-            rc = copy_field(s->save, sizeof s->save, v, line, key, err, errcap);
         else if (strcmp(key, "bind") == 0)
             rc = copy_field(s->bind, sizeof s->bind, v, line, key, err, errcap);
         else if (strcmp(key, "feed") == 0)
@@ -263,6 +270,8 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = int_field(&s->fullscreen, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "audio") == 0)
             rc = int_field(&s->audio, v, 0, 1, line, key, err, errcap);
+        else if (strcmp(key, "discord") == 0)
+            rc = int_field(&s->discord, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "music") == 0)
             rc = int_field(&s->music, v, 0, 100, line, key, err, errcap);
         else if (strcmp(key, "sfx") == 0)
@@ -328,12 +337,10 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "# bind PAD=KEY[,PAD=KEY...] rebinds the keyboard --\n");
     addf(out, cap, &at, "#   PAD is a, b, x, y, l, r, start, select or a direction,\n");
     addf(out, cap, &at, "#   KEY is one of SDL's key names (z, Return, Left Shift).\n");
-    addf(out, cap, &at, "session %d\n", s->session);
     if (s->user[0] != '\0')         addf(out, cap, &at, "user %s\n", s->user);
     if (s->pass[0] != '\0')         addf(out, cap, &at, "pass %s\n", s->pass);
     if (s->character[0] != '\0')    addf(out, cap, &at, "character %s\n", s->character);
     if (s->rom[0] != '\0')          addf(out, cap, &at, "rom %s\n", s->rom);
-    if (s->save[0] != '\0')         addf(out, cap, &at, "save %s\n", s->save);
     if (s->bind[0] != '\0')         addf(out, cap, &at, "bind %s\n", s->bind);
     if (s->audio_device[0] != '\0') addf(out, cap, &at, "audio-device %s\n", s->audio_device);
     if (s->feed[0] != '\0')         addf(out, cap, &at, "feed %s\n", s->feed);
@@ -354,6 +361,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "button-mode %s\n", button_names[s->button_mode]);
     addf(out, cap, &at, "fullscreen %d\n", s->fullscreen);
     addf(out, cap, &at, "audio %d\n", s->audio);
+    addf(out, cap, &at, "discord %d\n", s->discord);
     addf(out, cap, &at, "music %d\n", s->music);
     addf(out, cap, &at, "sfx %d\n", s->sfx);
     addf(out, cap, &at, "world %d\n", s->world);
@@ -486,16 +494,8 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
             fail(err, errcap, 0, "the ROM cannot be read:", s->rom);
         return -1;
     }
-    if (s->session != 0 && s->session != 1) {
-        fail(err, errcap, 0, "session is on or off, nothing else", NULL);
-        return -1;
-    }
     if (s->pass[0] != '\0' && s->user[0] == '\0') {
         fail(err, errcap, 0, "a password with no account name", NULL);
-        return -1;
-    }
-    if (s->user[0] != '\0' && !s->session) {
-        fail(err, errcap, 0, "an account, with the session turned off", NULL);
         return -1;
     }
     /* A feed with no key is a feed nobody vouched for, and a key with no feed
@@ -507,10 +507,6 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
     }
     if (s->feed_key[0] != '\0' && s->feed[0] == '\0') {
         fail(err, errcap, 0, "a feed key with no feed to check", NULL);
-        return -1;
-    }
-    if (s->world && !s->session) {
-        fail(err, errcap, 0, "booting into the world needs a session to host it", NULL);
         return -1;
     }
     if (s->scale < MMO_LAUNCH_SCALE_AUTO || s->scale > MMO_LAUNCH_SCALE_MAX ||
@@ -659,8 +655,26 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
     else
         probe_exe(view, vcap, dir, "platrevamp-view");
 
-    if (!probe(rom, rcap, dir, "../rom/" MMO_LAUNCH_ROM_NAME, R_OK))
-        rom[0] = '\0';
+    /* The cartridge lives where the GAME looks for it, not where the
+     * launcher happens to sit: `../rom` from the game program, which is the
+     * `rom/` beside `bin/` in a release and the one beside the fused binary
+     * in a built tree. The launcher's own `../rom` stays as the fallback for
+     * a layout that puts the two in different places. */
+    {
+        char gdir[MMO_LAUNCH_PATH - 32];
+        char up[MMO_LAUNCH_PATH - 32];
+
+        /* Two steps up from the game program rather than one plus `..`, so
+         * the path this hands the player to look at is the folder they were
+         * told to fill and not a walk through `fused/..`. */
+        exe_dir(port, gdir, sizeof gdir);
+        exe_dir(gdir, up, sizeof up);
+        if (!probe(rom, rcap, up, "rom/" MMO_LAUNCH_ROM_NAME, R_OK)) {
+            exe_dir(dir, up, sizeof up);
+            if (!probe(rom, rcap, up, "rom/" MMO_LAUNCH_ROM_NAME, R_OK))
+                rom[0] = '\0';
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -780,53 +794,61 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         bad |= push_env(p, "PC_MODS", s->mods);
     /* A session's party, position and flags are the server's. Writing them
      * into a local file would make the next boot look like a single-player
-     * save of a game nobody played here. PC_SAVE=none is the port's own
-     * ephemeral mode. A named save is still used with the session off. */
-    if (s->session)
-        bad |= push_env(p, "PC_SAVE", "none");
-    else if (s->save[0] != '\0')
-        bad |= push_env(p, "PC_SAVE", s->save);
-    if (s->session) {
-        /* Whether, not where. The address the game dials is compiled into it
-         * (mmo/include/endpoint.h), so this says only that a session is
-         * wanted -- there is nothing here for a player to point elsewhere. */
-        bad |= push_env(p, "PLATREVAMP_SESSION", "1");
-        if (s->user[0] != '\0')
-            bad |= push_env(p, "PLATREVAMP_USER", s->user);
-        if (s->pass[0] != '\0')
-            bad |= push_env(p, "PLATREVAMP_PASS", s->pass);
-        if (s->character[0] != '\0')
-            bad |= push_env(p, "PLATREVAMP_CHARACTER", s->character);
-        if (s->world)
-            bad |= push_env(p, "PLATREVAMP_BOOT_WORLD", "1");
-        /* A plan always starts a window, and the window draws the session's
-         * state itself, at its own resolution and outside the game's pixels.
-         * The port's in-frame overlay is the answer for a run with nobody
-         * watching — a frame dump, a scripted boot — so it stays on by default
-         * and is turned off exactly here, where a better surface is known to
-         * exist. Two captions saying the same thing is one too many. */
-        bad |= push_env(p, "PLATREVAMP_HUD", "0");
-    }
+     * save of a game nobody played here, so every plan runs the port in its own
+     * ephemeral mode and there is no longer a row that names a save file. */
+    bad |= push_env(p, "PC_SAVE", "none");
+    /* Whether is not asked either, only who. The address the game dials is
+     * compiled into it (mmo/include/endpoint.h) and a Play that did not join it
+     * would be the engine port with our client sitting silent inside it, which
+     * is not what this front door is for. */
+    bad |= push_env(p, "PLATREVAMP_SESSION", "1");
+    if (s->user[0] != '\0')
+        bad |= push_env(p, "PLATREVAMP_USER", s->user);
+    if (s->pass[0] != '\0')
+        bad |= push_env(p, "PLATREVAMP_PASS", s->pass);
+    if (s->character[0] != '\0')
+        bad |= push_env(p, "PLATREVAMP_CHARACTER", s->character);
+    if (s->world)
+        bad |= push_env(p, "PLATREVAMP_BOOT_WORLD", "1");
+    /* A plan always starts a window, and the window draws the session's state
+     * itself, at its own resolution and outside the game's pixels. The port's
+     * in-frame overlay is the answer for a run with nobody watching — a frame
+     * dump, a scripted boot — so it stays on by default and is turned off
+     * exactly here, where a better surface is known to exist. Two captions
+     * saying the same thing is one too many. */
+    bad |= push_env(p, "PLATREVAMP_HUD", "0");
 
-    /* Normal is the game's own default and the value it holds with nothing set,
-     * so it is omitted rather than stated — the same rule every other unchosen
-     * setting follows. */
-    if (s->button_mode != MMO_BUTTON_NORMAL)
-        bad |= push_env(p, "PLATREVAMP_BUTTON_MODE", button_names[s->button_mode]);
-
-    /* 100 is the scale the mixer already holds with nothing set. */
-    if (s->music != 100) {
+    /*
+     * EVERY SETTING THE PANEL OWNS IS STATED, INCLUDING THE ONE THAT MATCHES
+     * THE DEFAULT.
+     *
+     * These used to be omitted when they agreed with what the game holds with
+     * nothing set — true of the game, and untrue of the process it is started
+     * in. An omitted name is not "the default": it is whatever the environment
+     * already said. So a `PC_HD3D=4` exported for one debugging run went on
+     * deciding the internal resolution for every launch after it, a panel back
+     * at 1 could not take it back, and nothing anywhere said which of the two
+     * the game had. The row that had this right all along is PC_ASPECT below,
+     * and its reason was always the general one.
+     *
+     * A value wanted for one run still travels the way it always did: set it
+     * beside a port started directly (mmo/play.sh), which is what the port's
+     * own front door is for. Through this one the panel decides.
+     */
+    bad |= push_env(p, "PLATREVAMP_BUTTON_MODE", button_names[s->button_mode]);
+    {
         char buf[8];
 
+        /* 100 is the scale the mixer holds with nothing set. */
         snprintf(buf, sizeof buf, "%d", s->music);
         bad |= push_env(p, "PLATREVAMP_MUSIC", buf);
-    }
-    if (s->sfx != 100) {
-        char buf[8];
-
         snprintf(buf, sizeof buf, "%d", s->sfx);
         bad |= push_env(p, "PLATREVAMP_SFX", buf);
     }
+    /* Stated either way, for the reason above: a name left out is not the
+     * default, it is whatever the environment already said, and a panel that
+     * turned presence off could not take it back. */
+    bad |= push_env(p, "PLATREVAMP_DISCORD", s->discord ? "1" : "0");
 
     /* The viewport the window reports into is what the port renders. auto is
      * the default and is stated so a leftover PC_ASPECT in the environment
@@ -835,23 +857,17 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         bad |= push_env(p, "PC_ASPECT", "auto");
     else if (strcmp(s->viewport, "native") != 0)
         bad |= push_env(p, "PC_ASPECT", s->viewport);
-    if (s->hd3d != 1) {
+    {
         char buf[8];
 
         snprintf(buf, sizeof buf, "%d", s->hd3d);
         bad |= push_env(p, "PC_HD3D", buf);
-    }
-    /* 100 is retail's own per-map camera distance and what the mod holds with
-     * nothing set; anything else stands the field camera farther out. */
-    if (s->camera != 100) {
-        char buf[8];
-
+        /* 100 is retail's own per-map camera distance; anything else stands
+         * the field camera farther out. */
         snprintf(buf, sizeof buf, "%d", s->camera);
         bad |= push_env(p, "PLATREVAMP_CAMERA_DISTANCE", buf);
     }
-    /* The pacer is the port's default; only turning it off is worth a word. */
-    if (s->pace == MMO_PACE_UNLIMITED)
-        bad |= push_env(p, "PC_PACE", "0");
+    bad |= push_env(p, "PC_PACE", s->pace == MMO_PACE_UNLIMITED ? "0" : "1");
 
     /* The window: the channel first, then the display settings. */
     bad |= push_arg(p->view_argv, &p->view_argc, p, view_exe);
@@ -864,7 +880,15 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
     bad |= push_arg(p->view_argv, &p->view_argc, p, "--layout");
     bad |= push_arg(p->view_argv, &p->view_argc, p, layout_names[s->layout]);
     bad |= push_arg(p->view_argv, &p->view_argc, p, "--render-scale");
-    bad |= push_argf(p->view_argv, &p->view_argc, p, "%d", s->render_scale);
+    /* At hd3d 2..4 the page's frame already carries the engine's sub-pixels,
+     * so the window's CPU prescale would only re-replicate them: milliseconds
+     * a frame and a texture upload four times the size, for the picture the
+     * GPU's own sampling of the un-prescaled frame already produces. scale2x
+     * is the one filter with an opinion of its own, so it keeps its scale. */
+    if (s->hd3d > 1 && s->filter != MMO_FILTER_SCALE2X)
+        bad |= push_arg(p->view_argv, &p->view_argc, p, "1");
+    else
+        bad |= push_argf(p->view_argv, &p->view_argc, p, "%d", s->render_scale);
     bad |= push_arg(p->view_argv, &p->view_argc, p, "--filter");
     bad |= push_arg(p->view_argv, &p->view_argc, p, filter_names[s->filter]);
     if (s->fit == MMO_FIT_INTEGER)

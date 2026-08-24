@@ -68,23 +68,21 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
 
 /*
  * One session's settings. An empty string means "not chosen", and the plan
- * omits what was not chosen rather than substituting a value of its own: an
- * empty `save` leaves PC_SAVE unset so the port keeps its own default — unless
- * `session` is on, in which case the plan forces `PC_SAVE=none` so a session
- * cannot write the server's party and position into a local file.
+ * omits what was not chosen rather than substituting a value of its own.
  *
- * THERE IS NO SERVER ADDRESS HERE. Which world this client belongs to is
- * compiled into it (mmo/include/endpoint.h) and is not a preference, so there
- * is no address field, no game-port field and no key for either. `session` is
- * the whole of what is left of that question: on is the game, off is the
- * port's own single-player boot.
+ * THERE IS NO SERVER ADDRESS HERE, AND NO WAY TO NOT HAVE ONE. Which world
+ * this client belongs to is compiled into it (mmo/include/endpoint.h) and is
+ * not a preference, so there is no address field, no game-port field and no
+ * key for either; whether to join it is not a preference either, so there is
+ * no `session` field and no `save` beside it. Every plan forces
+ * `PC_SAVE=none`, because the party and position it would write down are the
+ * server's.
  */
 typedef struct {
     char user[MMO_LAUNCH_NAME];
     char pass[MMO_LAUNCH_NAME];
     char character[MMO_LAUNCH_NAME];    /* which character to join as; empty = first */
     char rom[MMO_LAUNCH_PATH];
-    char save[MMO_LAUNCH_PATH];
     char bind[MMO_LAUNCH_BIND];         /* --bind PAD=KEY[,...], passed through */
     char audio_device[MMO_LAUNCH_TEXT];
     /* Where the signed inventory lives and which key signs it. Both empty is
@@ -107,13 +105,12 @@ typedef struct {
     int  button_mode;
     int  fullscreen;
     int  audio;                         /* 0 emits --no-audio */
+    /* Whether Discord is told where the player is and who they are. On by
+     * default, the way a game with a presence line normally ships; the game
+     * reads it as PLATREVAMP_DISCORD and opens nothing without it. */
+    int  discord;
     int  music;                         /* 0..100, default 100; PLATREVAMP_MUSIC */
     int  sfx;                           /* 0..100, default 100; PLATREVAMP_SFX */
-    /* Whether Play joins the world at all. There is no address beside it and
-     * no port: WHICH server is compiled in (mmo/include/endpoint.h), so the
-     * only question the front door asks is online or not. Off is the port's
-     * own single-player boot, which is what `save` is for. Default on. */
-    int  session;
     int  world;                         /* boot straight into the connected map */
     /* Runtime content packages. The engine reads these as PC_MODS / PC_MODS_DIR
      * at boot (pc_modfs_boot). Empty means not chosen: the plan omits them,
@@ -200,8 +197,9 @@ void mmo_launch_chan(char *out, size_t cap, long pid);
  * either. Nothing is searched for on $PATH: launching some other pokeplatinum a
  * player happens to have installed is the failure that avoids.
  *
- * `rom` is the game's own default — `<exedir>/../rom/` + the name above, which
- * is what the game resolves when $PC_ROM is unset — and is left EMPTY when
+ * `rom` is the game's own default — `../rom/` from the GAME program plus the
+ * name above, which is what the game itself resolves when $PC_ROM is unset,
+ * falling back to `../rom/` from this program — and is left EMPTY when
  * there is no readable file there, so an unnamed ROM stays an unnamed ROM for
  * mmo_launch_check to refuse rather than becoming a path that does not exist.
  */
@@ -241,7 +239,10 @@ int mmo_launch_import_state(const char *pkgdir, const char *manifest,
                             char *value, size_t vcap);
 
 #define MMO_LAUNCH_MAX_ARGV 32
-#define MMO_LAUNCH_MAX_ENV  20
+/* Eighteen names on the fullest plan, now that every panel setting is stated
+ * rather than left to whatever the environment already said. Room for a few
+ * more, because a plan that runs out refuses to start the game at all. */
+#define MMO_LAUNCH_MAX_ENV  24
 #define MMO_LAUNCH_ARENA    4096
 
 /*

@@ -54,11 +54,27 @@
 WROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 
 MINGW ?= i686-w64-mingw32
-CC    := $(MINGW)-gcc
-AR    := $(MINGW)-ar
+# Not whichever compiler is first on $PATH. The engine's pc/Makefile.win says
+# why in full; the short form is that brew's mingw links the C library out of
+# api-ms-win-crt-*.dll (a Windows 10 component: Windows 7 needs a
+# redistributable, XP refuses the exe before main) and its posix thread model
+# drags in winpthread, whose clock imports GetTickCount64 -- a Vista symbol
+# and the same loader refusal. The -win32 variant links msvcrt.dll, which
+# every Windows since 98 has, and this client calls no pthread anywhere.
+# `make -f Makefile.win winabi` reads the finished import tables, which is
+# the only statement about this that cannot go stale.
+MINGW_TOOLS ?= /usr/bin/$(MINGW)
+MINGW_CC    ?= $(MINGW_TOOLS)-gcc-win32
+CC    := $(MINGW_CC)
+AR    := $(MINGW_TOOLS)-ar
+
+ifeq ($(shell command -v $(MINGW_CC) 2>/dev/null),)
+$(error no $(MINGW_CC); install mingw-w64 (Debian/Ubuntu: gcc-mingw-w64-i686) \
+ or set MINGW_CC to a msvcrt-linking cross compiler)
+endif
 
 EXE   := .exe
-BUILD ?= $(WROOT)/build/win
+BUILD ?= $(WROOT)/build/win$(if $(filter 1,$(RELEASE)),-release)
 
 # The one thing the release differs by. package.sh is the same script on both
 # hosts -- same layout, same allowlist, same manifest -- and this picks the
@@ -70,8 +86,8 @@ PACKAGE_HOST := windows
 ABI := -mno-ms-bitfields -mno-align-double
 
 # -static so a player's machine needs nothing installed: the exe carries
-# libgcc and winpthread. SDL2.dll is the one library that cannot be absorbed,
-# and `dist` below is where it is copied.
+# libgcc (the win32 thread model has no winpthread to carry). SDL2.dll is the
+# one library that cannot be absorbed, and `dist` below is where it is copied.
 LDFLAGS := $(ABI) -static
 # ws2_32 is the socket layer this client's src/sockets.c calls; on Linux those
 # symbols are glibc's and need no naming. comdlg32 is the system's own
@@ -86,7 +102,12 @@ LDLIBS  := -lm -lws2_32 -lcomdlg32
 # they do by the time a recipe runs -- winlibs below is an order-only
 # prerequisite of both windows. A `:=` here would bake in the empty answer and
 # report "SDL2 not found" on the build that had just fetched it.
-WINDEPS    ?= $(BUILD)/deps
+# Under the working tree's build/win even when BUILD is the release one: these
+# are toolchain artifacts (a cross-built freetype, an unpacked raylib), not
+# something a build profile changes. Anchored to $(BUILD) instead, every new
+# tree re-fetches and cross-builds all three before it can compile anything,
+# which is a first release build that fails on a fresh checkout for no reason.
+WINDEPS    ?= $(WROOT)/build/win/deps
 SDL2_MINGW  = $(shell cat $(WINDEPS)/.sdl2-prefix 2>/dev/null)
 RAYLIB_DIR ?= $(WINDEPS)/raylib
 FREETYPE   ?= $(WINDEPS)/freetype
@@ -144,8 +165,20 @@ $(WINDEPS)/.ok:
 
 # The three programs a player is given, which is what "it builds for Windows"
 # means. The game is `fused` and needs the engine checkout as well.
-programs: $(TARGET) $(VIEWER) $(LAUNCHER)
+programs: $(TARGET) $(VIEWER) $(LAUNCHER) winabi
 	@echo "windows: ok -- $(TARGET), $(VIEWER), $(LAUNCHER)"
+
+# Every shipped exe must import its C library from msvcrt.dll and nothing
+# that arrived after Windows XP: the loader resolves every import before
+# main() runs, so one post-XP name in one of them is a machine where nothing
+# starts. The engine's checker reads the finished import tables -- the only
+# statement about this that cannot go stale.
+.PHONY: winabi
+winabi: $(TARGET) $(VIEWER) $(LAUNCHER)
+	@for exe in $(TARGET) $(VIEWER) $(LAUNCHER); do \
+	    python3 $(ENGINE)/pc/win_abi_check.py \
+	        --objdump $(MINGW_TOOLS)-objdump $$exe || exit 1; \
+	done
 
 $(VIEWER) $(LAUNCHER): | $(WINDEPS)/.ok
 

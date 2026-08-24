@@ -192,9 +192,10 @@ fi
 
 # The same keys a person presses, without a display: --script feeds the
 # handler the window's event loop calls. Reset to scale 2 so the right
-# arrow is a real change. The count is rows, so it moves when a row is
-# added: SERVER..START IN is eight downs since CARTRIDGE ART joined them
-# between ROM DIR and SAVE, and SCALE is the ninth.
+# arrow is a real change. The count is rows, so it is read out of the
+# launcher's own row table rather than written down here -- a hand-written
+# count rots silently the moment a row is added or dropped, landing the
+# script on a text row where Enter opens a field nobody types into.
 {
     echo "rom $TMP/game.nds"
     echo "server 127.0.0.1:2106"
@@ -202,7 +203,18 @@ fi
     echo "scale 2"
 } > "$CFG/platrevamp/launcher.cfg"
 timeout 60 "$LAUNCH" --shot "$TMP/menu2b.ppm" >"$TMP/lout" 2>&1 || true
-printf 'down\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\nright\n' > "$TMP/keys.txt"
+downs=$(awk '
+    /^static const struct launch_row rows\[/ { on = 1; next }
+    on && /"SCALE"/                            { print n; exit }
+    on && /^[ \t]*\{ "/                        { n++ }
+' "$ROOT/launcher/launch_menu.c")
+case "$downs" in
+    ''|*[!0-9]*) bad "the launcher still has a SCALE row"; downs=0;;
+esac
+: > "$TMP/keys.txt"
+i=0
+while [ "$i" -lt "$downs" ]; do echo down >> "$TMP/keys.txt"; i=$((i + 1)); done
+echo right >> "$TMP/keys.txt"
 if timeout 60 "$LAUNCH" --script "$TMP/keys.txt" --shot "$TMP/menu3.ppm" \
         >"$TMP/lout" 2>&1 \
    && [ -s "$TMP/menu3.ppm" ] && [ -s "$TMP/menu2b.ppm" ] \

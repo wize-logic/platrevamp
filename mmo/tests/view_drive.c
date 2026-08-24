@@ -368,20 +368,17 @@ static int cmd_input(const char *name)
     CHECK(v->in_keys == 0, "Alt+Enter does not leak Start");
     keys_clear();
 
-    /* Fast-forward is not a game input: it travels on its own word and must
-     * not bump the counter that decides whether a script has been overridden. */
+    /* Fast-forward is gone: Tab holds nothing open any more, and the word it
+     * used to travel on stays at zero however long the key is held. */
     view_input_publish(&in, v, &g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H, sec,
                        DRIVE_WIN_W, DRIVE_WIN_H);
     seq = v->in_seq;
     key_hold(SDL_SCANCODE_TAB, 1);
     view_input_publish(&in, v, &g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H, sec,
                        DRIVE_WIN_W, DRIVE_WIN_H);
-    CHECK(v->in_turbo == 1 && v->in_seq == seq,
-          "turbo is published on its own word, without bumping in_seq");
+    CHECK(v->in_turbo == 0 && v->in_seq == seq,
+          "Tab publishes nothing at all -- no speed word, no input");
     key_hold(SDL_SCANCODE_TAB, 0);
-    view_input_publish(&in, v, &g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H, sec,
-                       DRIVE_WIN_W, DRIVE_WIN_H);
-    CHECK(v->in_turbo == 0, "and released the same way");
 
     /* A rebound key, and the default it replaced. */
     CHECK(view_input_bind(&in, "a=k") == 0, "--bind a=k is understood");

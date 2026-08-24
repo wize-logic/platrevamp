@@ -3,6 +3,7 @@ package de.fiereu.platrevamp.server.game.storage
 import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.HealLocation
+import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.Skin
 import de.fiereu.platrevamp.common.enums.CharacterGender
@@ -32,6 +33,20 @@ private val log = KotlinLogging.logger {}
 
 private val FLUSH_TICK = 5.seconds
 private val FLUSH_DEBOUNCE = 10.seconds
+
+/**
+ * The most cash a character can hold, which is the engine's own `MONEY_MAX`. The wallet is a
+ * six-digit field on both screens that draw it, so a balance past this has nowhere to be shown.
+ */
+const val MONEY_MAX = 999_999
+
+/**
+ * How many monsters the PC holds. That is the size the game client gives container 0, and the boxes
+ * it draws are a view over one flat list rather than containers of their own. It lives here because
+ * the seat that hands out a slot and the box screen that refuses one out of range have to agree:
+ * two copies of this number are a monster seated where nothing can reach it.
+ */
+const val PC_STORAGE_SIZE = 660
 
 data class StoredCharacter(
     val info: CharacterInfo,
@@ -222,26 +237,61 @@ constructor(
     }
   }
 
-  /** False when the monster could not be written, in which case the party is left as it was. */
-  suspend fun addPokemon(characterId: Long, pokemon: Pokemon): Boolean =
-      if (pokemon.container == PokemonContainer.PC)
-          mutateDurably(
-              characterId,
-              apply = { it.copy(pcStorage = (it.pcStorage + pokemon).toMutableList()) },
-              rollback = {
-                it.copy(pcStorage = it.pcStorage.filter { m -> m.id != pokemon.id }.toMutableList())
-              },
-          )
-      else
-          mutateDurably(
-              characterId,
+  /**
+   * Seats one monster in the container [pokemon] names, and answers with it as it was seated.
+   *
+   * The seat is the store's, not the caller's: the party's six places and the box's free slots are
+   * both read and taken inside the one update that writes the monster, because a caller that reads
+   * them first and writes after is two concurrent grants agreeing on the same free slot. A party
+   * with no room and a box with none are both refused with null rather than seated anyway — the
+   * seventh party member the catch path used to append could not be drawn, and could not be moved
+   * out again either, since slot 6 is past what the box screen will address.
+   *
+   * [preferredSlot] is honoured for a box seat when it is free, which is how a catch keeps the slot
+   * the engine already showed; anything else takes the first free one.
+   */
+  suspend fun addPokemon(
+      characterId: Long,
+      pokemon: Pokemon,
+      preferredSlot: Int? = null,
+  ): Pokemon? {
+    var seated: Pokemon? = null
+    val written =
+        mutateDurably(
+            characterId,
+            apply = { stored ->
+              val monster = seat(stored, pokemon, preferredSlot) ?: return@mutateDurably null
+              seated = monster
               // Copy instead of mutating in place, so flusher snapshots never see a half-updated
               // list.
-              apply = { it.copy(pokemon = (it.pokemon + pokemon).toMutableList()) },
-              rollback = {
-                it.copy(pokemon = it.pokemon.filter { m -> m.id != pokemon.id }.toMutableList())
-              },
-          )
+              if (monster.container == PokemonContainer.PC)
+                  stored.copy(pcStorage = (stored.pcStorage + monster).toMutableList())
+              else stored.copy(pokemon = (stored.pokemon + monster).toMutableList())
+            },
+            rollback = { stored ->
+              stored.copy(
+                  pokemon = stored.pokemon.filter { m -> m.id != pokemon.id }.toMutableList(),
+                  pcStorage = stored.pcStorage.filter { m -> m.id != pokemon.id }.toMutableList(),
+              )
+            },
+        )
+    return if (written) seated else null
+  }
+
+  /** The slot [pokemon] goes in, or null when its container is full. */
+  private fun seat(stored: StoredCharacter, pokemon: Pokemon, preferredSlot: Int?): Pokemon? {
+    if (pokemon.container == PokemonContainer.PC) {
+      val taken: Set<Int> = stored.pcStorage.mapTo(mutableSetOf()) { it.containerSlot.toInt() }
+      val slot =
+          preferredSlot?.takeIf { it in 0 until PC_STORAGE_SIZE && it !in taken }
+              ?: (0 until PC_STORAGE_SIZE).firstOrNull { it !in taken }
+              ?: return null
+      return pokemon.copy(container = PokemonContainer.PC, containerSlot = slot.toShort())
+    }
+    if (stored.pokemon.size >= MAX_PARTY_SIZE) return null
+    return pokemon.copy(
+        container = PokemonContainer.PARTY, containerSlot = stored.pokemon.size.toShort())
+  }
 
   /**
    * Remove one monster the box screen released, from whichever container holds it. Refused when it
@@ -308,15 +358,33 @@ constructor(
         stored.copy(pokemon = party.toMutableList(), pcStorage = pc.toMutableList())
       }
 
-  /** False when the change could not be written, in which case the balance is left as it was. */
-  suspend fun addMoney(characterId: Long, amount: Int): Boolean =
-      mutateDurably(
-          characterId,
-          apply = { it.copy(info = it.info.copy(money = it.info.money + amount)) },
-          // Undo the delta rather than restoring a snapshot, so a concurrent edit to another field
-          // of the same character survives.
-          rollback = { it.copy(info = it.info.copy(money = it.info.money - amount)) },
-      )
+  /**
+   * Applies a signed cash delta and answers whether the balance now holds it.
+   *
+   * The delta is applied to the balance as it stands inside the update, never to one the caller
+   * read first: a spend and an earning that overlap must both land, and a caller that computes the
+   * new total itself hands back a stale one that pays the spend again. A spend the balance cannot
+   * cover is refused whole (false), which is also the race the affordability check in front of a
+   * purchase cannot win on its own. An earning past [MONEY_MAX] is clamped and still counts as
+   * applied, because a full wallet is not a failed payment.
+   */
+  suspend fun addMoney(characterId: Long, amount: Int): Boolean {
+    var applied = 0
+    return mutateDurably(
+        characterId,
+        apply = { stored ->
+          val before = stored.info.money
+          val target = before.toLong() + amount
+          if (target < 0) return@mutateDurably null
+          val after = target.coerceAtMost(MONEY_MAX.toLong()).toInt()
+          applied = after - before
+          if (after == before) stored else stored.copy(info = stored.info.copy(money = after))
+        },
+        // Undo what was applied rather than restoring a snapshot, so a concurrent edit to another
+        // field of the same character survives — and so a clamped earning gives back what it took.
+        rollback = { it.copy(info = it.info.copy(money = it.info.money - applied)) },
+    )
+  }
 
   /** Add (or remove with a negative amount) one persisted bag stack. */
   /** False when the bag would go negative, or when the change could not be written. */
@@ -395,9 +463,42 @@ constructor(
     }
   }
 
-  /** Puts a character back to a [snapshot] taken earlier. */
-  fun restoreProgress(characterId: Long, snapshot: StoredCharacter) {
-    mutate(characterId) { snapshot }
+  /**
+   * Undoes what an unfinished script wrote, from a [snapshot] taken before it started.
+   *
+   * What comes back is everything a scene grants — party, box, bag, cash and story state — and not
+   * where the character is standing. A rollback exists so that a scene which stopped before its own
+   * story var was advanced cannot be replayed on top of the rewards it already handed out; the tile
+   * the player is on has nothing to do with that, and putting an old one back would undo the warp
+   * the scene itself performed, or the surfacing a disconnect underground depends on.
+   *
+   * Suspends because it takes the character's write lock: a durable write the script had already
+   * started must land before this replaces what it wrote, not after.
+   */
+  suspend fun rollBackTo(characterId: Long, snapshot: StoredCharacter) {
+    lockFor(characterId).withLock {
+      mutate(characterId) { stored ->
+        stored.copy(
+            info =
+                snapshot.info.copy(
+                    positionRegionId = stored.info.positionRegionId,
+                    positionBankId = stored.info.positionBankId,
+                    positionMapId = stored.info.positionMapId,
+                    positionX = stored.info.positionX,
+                    positionY = stored.info.positionY,
+                    positionFacing = stored.info.positionFacing,
+                    lastHealLocation = stored.info.lastHealLocation,
+                    dynamicWarp = stored.info.dynamicWarp,
+                    lastLogin = stored.info.lastLogin,
+                ),
+            pokemon = snapshot.pokemon.toMutableList(),
+            pcStorage = snapshot.pcStorage.toMutableList(),
+            items = snapshot.items.toMutableMap(),
+            storyFlags = snapshot.storyFlags.toMutableSet(),
+            storyVars = snapshot.storyVars.toMutableMap(),
+        )
+      }
+    }
   }
 
   fun startPeriodicFlush() {
@@ -446,10 +547,18 @@ constructor(
    * Persist the character and drop it from the cache once the write succeeded. While the save keeps
    * failing the character stays cached and dirty, and the periodic flusher finishes the eviction on
    * its next successful write. Loading the character again cancels the unload.
+   *
+   * [unfinishedScript] is the snapshot of a script that was still running when the session ended,
+   * undone here rather than by the caller so that the order is fixed: the rollback, then the write,
+   * then the eviction. A rollback raced against its own flush is a scene whose rewards were saved
+   * and whose story var was not, which the next login grants again.
    */
-  fun unloadCharacterAsync(characterId: Long) {
+  fun unloadCharacterAsync(characterId: Long, unfinishedScript: StoredCharacter? = null) {
     pendingUnload.add(characterId)
-    flushScope.launch { flush(characterId) }
+    flushScope.launch {
+      if (unfinishedScript != null) rollBackTo(characterId, unfinishedScript)
+      flush(characterId)
+    }
   }
 
   suspend fun flushAll() {

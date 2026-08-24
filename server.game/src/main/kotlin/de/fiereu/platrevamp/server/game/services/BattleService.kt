@@ -720,21 +720,33 @@ constructor(
       return
     }
     val stored = characterStore.getCharacter(battle.charId) ?: return
-    val nextSlot = ((stored.pokemon.maxOfOrNull { it.containerSlot } ?: -1) + 1).toShort()
-    val caught =
+    val offered =
         battle
             .opponentMon()
             .source
             .copy(
                 ownerId = battle.charId,
                 container = PokemonContainer.PARTY,
-                containerSlot = nextSlot,
                 ot = stored.info.name,
                 hp = battle.opponentMon().currentHp.toShort(),
                 moves = battle.opponentMon().moves.map { PokemonMove(it.id, it.pp) },
                 caughtAt = LocalDateTime.now(),
             )
-    log.info { "Caught wild ${battle.opponentMon().species.name} for char=${battle.charId}" }
+    // A full party sends the catch to the box, the way the cartridge does. The store seats it
+    // either way, so the record and the packets below name the same slot.
+    val caught =
+        characterStore.addPokemon(battle.charId, offered)
+            ?: characterStore.addPokemon(
+                battle.charId, offered.copy(container = PokemonContainer.PC))
+    if (caught == null) {
+      log.error { "Could not persist the monster char=${battle.charId} just caught" }
+      endBattle(battle, BattleResult.CAUGHT)
+      return
+    }
+    log.info {
+      "Caught wild ${battle.opponentMon().species.name} for char=${battle.charId}" +
+          if (caught.container == PokemonContainer.PC) ", sent to the box (party full)" else ""
+    }
     // The caught monster is sent as a full 148-byte record on opcode 0x14 before the ball-throw
     // event, so the client can resolve the monster when the throw lands.
     battle.session.send(SocialListEntryAddPacket(caught))
@@ -748,11 +760,7 @@ constructor(
             detail = BattleListEventDetail(listType = 1, value = 1),
         ),
     )
-    if (!characterStore.addPokemon(battle.charId, caught)) {
-      log.error { "Could not persist the monster char=${battle.charId} just caught" }
-    } else {
-      Pokedex.markCaught(characterStore, battle.session, battle.charId, caught.dexId)
-    }
+    Pokedex.markCaught(characterStore, battle.session, battle.charId, caught.dexId)
     endBattle(battle, BattleResult.CAUGHT)
   }
 

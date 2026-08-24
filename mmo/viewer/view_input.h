@@ -41,7 +41,7 @@ struct view_input {
 
     /* What was last published, so an idle window writes nothing. */
     uint32_t sent_keys;
-    int sent_turbo, sent_touch, sent_tx, sent_ty;
+    int sent_touch, sent_tx, sent_ty;
 
     /* The text page: ours to create, the client's to ask for. */
     struct platrevamp_text_shm *text;

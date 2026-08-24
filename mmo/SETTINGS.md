@@ -43,7 +43,7 @@ is answered here:
 | `client.misc.*`, `client.mods.*` | 6 | `ignore_feed` is `launcher.cfg`'s `feed`/`feed-key` pair left unset — `FEED.md`. Runtime packages are `launcher.cfg`'s `mods` / `mods-dir` (`PC_MODS` / `PC_MODS_DIR`), not retail's zip-in-`data/mods/` |
 | `client.saved_credentials.*` | 3 | see below |
 | `force.{ls,gs,cs}.*`, `loginserver.network.client.*` | 8 | compiled in (mmo/src/endpoint.c) |
-| everything else | 14 | notifications, Discord presence, error reporting, caches, GPU profile, accessibility workarounds — none of which exists here |
+| everything else | 14 | **Discord presence is `launcher.cfg`'s `discord`** (default on): where the player is and who they are, and nothing else — `mmo/src/presence.c` for the wire and `mods/platrevamp/src/platrevamp_presence.c` for the two facts. Notifications, error reporting, caches, GPU profile and the accessibility workarounds are the other thirteen, and none of those exists here |
 
 ## The key map
 
@@ -140,11 +140,12 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 29 keys, unknown key refused rather than dropped:
-`session`, `server`, `gameport`, `user`, `pass`, `character`, `rom`, `save`, `bind`,
+`launcher.cfg`, 31 keys — four of them retired and read as nothing, named at
+the end of this section — unknown key refused rather than dropped:
+`user`, `pass`, `character`, `rom`, `bind`,
 `audio-device`, `feed`, `feed-key`, `scale`, `viewport`, `camera-distance`,
 `render-scale`, `hd3d`, `pace`, `layout`,
-`filter`, `fit`, `fullscreen`, `audio`, `music`, `sfx`, `world`,
+`filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `world`,
 `button-mode`, `mods`, `mods-dir`, `theme`. scale is auto (the default: a 16:9 size
 from the display table) or 1–8. viewport is auto (default, PC_ASPECT=auto),
 native, 16:9, 16:10, 4:3 or a width. auto follows the window's own shape as
@@ -158,30 +159,55 @@ the patched `FieldCamera_Create`, which scales every map's distance and
 slides the far plane by the same span. The angles, fovs and near planes
 stay retail's, a cutscene's own absolute camera still lands where it was
 authored, and past 200 the camera would outrun the map blocks the field
-loads, which is why 200 is the ceiling. hd3d is 1–3 (default 1,
-PC_HD3D when not 1; the port itself rasterizes to 4, but the front door
-stops at 3 — the measured Windows machine cannot hold half its frames at
-4 and draws a smeared 3D layer there, a compose-side fault still open, so
-4 stays a hand-set PC_HD3D for whoever is debugging it). pace is console (default) or unlimited
-(PC_PACE=0, the port's pacer off). layout is fill (default), smart, stacked or
+loads, which is why 200 is the ceiling. hd3d is 1–3 (default 1, travelling
+as PC_HD3D; the port itself rasterizes to 4, but the front door stops at 3
+— the measured Windows machine cannot hold half its frames at 4 and draws
+a smeared 3D layer there, a compose-side fault still open, so 4 is reached
+by setting PC_HD3D beside a port started directly, `mmo/play.sh`, and not
+through this door). pace is console (default) or unlimited
+(PC_PACE, the port's pacer). layout is fill (default), smart, stacked or
 wide. In every layout the second screen draws as nothing while the game
 would show the Poketch on it; bag, battle
 and the lobby put the second screen in a band of its own. An existing
 `launcher.cfg` is not rewritten when compiled defaults change — delete it
 or edit it. render-scale defaults to 2 and filter to linear. `music` and `sfx` are 0–100 (default 100) and travel as
-`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX` when they are not 100. `session`
-is 1 (the default) or 0 and is the whole of what used to be `server` and
-`gameport`: WHICH server this client dials is compiled into it
-(mmo/PLAY.md, "the server is part of the build") and is not a setting, so
-the only question left is whether to go there. 1 emits `PLATREVAMP_SESSION=1`
-and forces `PC_SAVE=none`; 0 is the port's own single-player boot and is
-what `save` is for. `server` and `gameport` are the two retired keys: still
-accepted, read as nothing, so a `launcher.cfg` written before the change
-still opens rather than stopping the front door on an unknown key.
+`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`. `discord` is 0 or 1 (default 1) and travels
+as `PLATREVAMP_DISCORD`: the game's own connection to a Discord running on the
+same machine, showing the location and the character name while a session is
+in the world and clearing when it is not. The game opens nothing without it,
+which is why every headless run and the whole suite are silent. The
+application id is not a setting — it is the game's identity, compiled in
+beside the button that opens https://mmods.net/ (`mmo/include/presence.h`) —
+and where the socket is can be overridden with `PLATREVAMP_DISCORD_IPC`, which is
+how a WSL session reaches the Discord running on the Windows side.
+
+Every one of those names is put in the game's environment on every launch,
+including where the value is the one the game would hold anyway. An omitted
+name is not the default — it is whatever the environment already said, so a
+`PC_HD3D` exported for one debugging run would go on deciding the internal
+resolution for every launch after it and a panel back at 1 could not take it
+back. The game also names what it was handed in its opening lines
+(`platrevamp: host display — hd3d …`), so a setting that seems to be doing
+nothing is a question the log answers rather than a guess. There is no
+session row at all any more: WHICH server this client dials is compiled
+into it (mmo/PLAY.md, "the server is part of the build") and WHETHER to
+dial it is not a question either, because the party, position and flags
+this client draws are the server's and there is no game here without them.
+Every plan emits `PLATREVAMP_SESSION=1` and `PC_SAVE=none`. `server`,
+`gameport`, `session` and `save` are the four retired keys: still accepted,
+read as nothing, so a `launcher.cfg` written before either change still
+opens rather than stopping the front door on an unknown key. A player who
+wants the pokeplatinum port's own single-player boot has the port's own
+front door for it (`mmo/play.sh`), which is where it always ran.
 `tests/settings_test.sh` reads the pin the build used out of
-`build/gen/endpoint_pin.h` and holds two things: that the address is not
-printable in the built client, and that the client's own usage offers no
-way to be pointed anywhere else. `rom` is
+`build/gen/endpoint_pin.h` and holds three things: that the address is not
+printable in the built client, that the root public key the build pinned is
+the one the client's own bytes carry, and that the client's usage offers no
+way to be pointed anywhere else. The key is the other half of "which server":
+a client accepts a ServerHello signed by one keypair and no other, the servers
+generate theirs per machine, and a build that dials the right address with the
+wrong key fails at the last line of the handshake with everything else right
+(mmo/PACKAGE.md, "Which server a zip dials"). `rom` is
 a file or the folder that holds `pokeplatinum.us.nds`; the ROM DIR row
 opens a file manager rather than a typed field. `character` is the name of the character a join should
 pick; empty (the default) leaves the in-engine picker to offer the list,
@@ -195,7 +221,7 @@ to the ROM if it exists, otherwise the mods/ next to the launcher (this
 tree's mmo/mods). Listing the compile-time plugin in `mods` is a boot
 error on the engine. `theme` is the retail client's own art for the
 window's in-game UI — an extracted client's `data/themes/default`, passed
-to the window as `--theme`; empty (the default) leaves the window checking
+to the window as its theme flag; empty (the default) leaves the window checking
 `PLATREVAMP_THEME` and a `theme/` folder beside itself, and drawing its
 primitive look when nothing answers (mmo/UI.md, "The art"). The PNGs are
 retail's and never ship with this client.

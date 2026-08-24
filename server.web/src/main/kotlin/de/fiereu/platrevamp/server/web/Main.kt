@@ -29,7 +29,12 @@ fun main() {
   val server =
       WebServer(
           config,
-          RegistrationService(users, RateLimiter(config.registrationsPerHour)),
+          RegistrationService(
+              users,
+              limiter = RateLimiter(config.registrationsPerHour),
+              attempts = RateLimiter(config.registrationAttemptsPerHour),
+              global = RateLimiter(config.registrationsPerHourTotal),
+          ),
           StatusProbe(config.loginPort, config.gamePort))
   Runtime.getRuntime()
       .addShutdownHook(

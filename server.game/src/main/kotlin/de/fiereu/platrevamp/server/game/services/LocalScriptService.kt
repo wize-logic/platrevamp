@@ -5,6 +5,7 @@ import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.BagDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.BattleOutcomePacket
@@ -17,9 +18,12 @@ import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
+import de.fiereu.platrevamp.pokemon.SpeciesRegistry
+import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import de.fiereu.platrevamp.server.game.world.UndergroundExit
 import de.fiereu.platrevamp.server.game.world.UndergroundMap
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -48,6 +52,14 @@ private val log = KotlinLogging.logger {}
  * bytecode this server's generator already reads can yield, per script id, the set of flags, vars
  * and destinations that script is permitted to touch, and an arriving claim can be held to it. The
  * key shape below is chosen so that check can be added without moving the store.
+ *
+ * The reports that carry **value** — an item, a coin, a monster, a battle's outcome — are trusted
+ * the same way and cannot be, because a claim of one is a claim on the world every other player
+ * shares. Until the allowance above exists they are held to what honest play looks like instead:
+ * every gain is counted against [GrantBudget], a monster's level and hp may only move the way a
+ * fight moves them, an item id has to be an item, and a spend goes through the store's own delta so
+ * it cannot be undone by a stale total. None of that makes a claim true. It bounds what an untrue
+ * one is worth, and leaves the character's name in the log when it is refused.
  */
 @Singleton
 class LocalScriptService
@@ -60,6 +72,9 @@ constructor(
     private val storyPlayerService: StoryPlayerService,
     private val learnsets: LearnsetRegistry,
     private val undergroundTalkService: UndergroundTalkService,
+    private val items: ItemRegistry,
+    private val species: SpeciesRegistry,
+    private val budget: GrantBudget,
 ) {
 
   /**
@@ -70,9 +85,25 @@ constructor(
    */
   fun onScriptOwnership(event: PacketEvent<ClientScriptOwnershipPacket>) {
     val runs = event.packet.clientRunsFieldScripts
+    // Asked and answered once, in front of the request that starts the map's entry script. A
+    // second answer is not a session changing its mind — nothing in a client sends this twice —
+    // it is the one packet that decides whether the value reports below are listened to at all,
+    // so it must not be something that can be turned on for a moment and off again.
+    val already = event.session.attributes[CLIENT_RUNS_SCRIPTS]
+    if (already != null) {
+      if (already != runs) {
+        log.warn {
+          "Session already said its field scripts are ${owner(already)}; refusing the change" +
+              " to ${owner(runs)}"
+        }
+      }
+      return
+    }
     event.session.attributes[CLIENT_RUNS_SCRIPTS] = runs
-    log.debug { "Session says its field scripts are ${if (runs) "its own" else "the server's"}" }
+    log.debug { "Session says its field scripts are ${owner(runs)}" }
   }
+
+  private fun owner(clientRuns: Boolean) = if (clientRuns) "its own" else "the server's"
 
   /** A report of what the client's VM wrote. Recorded, never answered. */
   fun onScriptState(event: PacketEvent<ScriptStatePacket>) {
@@ -200,21 +231,58 @@ constructor(
     val characterId = state.characterId ?: return
     val stored = characterStore.getCharacter(characterId) ?: return
     var written = 0
+    // What each row said against what was held. A report whose every number matches the record is
+    // the client reading a party it has already reseated from this server rather than the one the
+    // fight left — the shape that loses a level-up — and it is indistinguishable here from the
+    // idempotent report a closed menu sends, so it is written down rather than refused.
+    val said = mutableListOf<String>()
+    var moved = 0
     for (entry in event.packet.mons) {
       if (entry.level !in 1..100 || entry.xp < 0) continue
       val mon =
           stored.pokemon.firstOrNull { it.id == entry.id && it.container == PokemonContainer.PARTY }
               ?: continue
+      // A fight is the one thing that moves these numbers, and it moves them one way. A report
+      // that takes a monster backwards is not an outcome, and one that takes it up by more levels
+      // than a fight can give is not either — both are a client writing a party rather than
+      // recording one.
+      if (entry.level < mon.level || entry.xp < mon.xp) {
+        log.warn {
+          "char=$characterId reports monster ${entry.id} at level ${entry.level}/xp ${entry.xp}," +
+              " below the stored ${mon.level}/${mon.xp} — refused"
+        }
+        continue
+      }
+      if (entry.level - mon.level > budget.levelsPerOutcome) {
+        log.warn {
+          "char=$characterId reports monster ${entry.id} jumping ${mon.level} -> ${entry.level}" +
+              " in one battle — refused"
+        }
+        continue
+      }
       val moves =
           entry.moves.filter { it.id != 0 }.map { PokemonMove(it.id.toShort(), it.pp.toByte()) }
-      characterStore.updatePokemon(
-          characterId,
+      val grown =
           mon.copy(
               level = entry.level.toByte(),
               xp = entry.xp,
-              hp = entry.hp.coerceAtLeast(0).toShort(),
               moves = moves.ifEmpty { mon.moves },
-          ))
+          )
+      // Hit points are the engine's arithmetic, but the ceiling is the server's stat calculation:
+      // an hp past the maximum for the level being reported is a monster that cannot be knocked
+      // out, which is not something a battle can produce.
+      val maxHp = species.get(grown.dexId)?.let { StatCalculator.computeAll(it, grown).hp }
+      val hp = entry.hp.coerceIn(0, maxHp ?: entry.hp.coerceAtLeast(0)).toShort()
+      characterStore.updatePokemon(characterId, grown.copy(hp = hp))
+      said +=
+          "${entry.id} lv ${mon.level}->${entry.level} xp ${mon.xp}->${entry.xp}" +
+              " hp ${mon.hp}->$hp pp ${mon.moves.joinToString(",") { "${it.pp}" }}" +
+              "->${grown.moves.joinToString(",") { "${it.pp}" }}"
+      if (entry.level.toByte() != mon.level ||
+          entry.xp != mon.xp ||
+          hp != mon.hp ||
+          grown.moves != mon.moves)
+          moved++
       written++
     }
     if (written > 0) {
@@ -233,7 +301,11 @@ constructor(
                 pokemon = fresh.pokemon.filter { it.container == PokemonContainer.PARTY },
             ))
       }
-      log.info { "Character $characterId recorded a battle outcome for $written monster(s)" }
+      log.info {
+        "Character $characterId recorded a battle outcome for $written monster(s)" +
+            (if (moved == 0) " — nothing moved" else "") +
+            ": ${said.joinToString("; ")}"
+      }
     }
   }
 
@@ -250,6 +322,13 @@ constructor(
     val characterId = state.characterId ?: return
     val msg = event.packet
     if (msg.delta == 0 || msg.delta !in -99..99) return
+    // An id no registry knows is a row the bag would carry and no screen could name. It is also
+    // what a client sending numbers rather than items looks like.
+    if (items.get(msg.itemId) == null) {
+      log.warn { "Character $characterId reports item ${msg.itemId}, which is not an item" }
+      return
+    }
+    if (!budget.allow(characterId, GrantBudget.Kind.ITEMS, msg.delta)) return
     if (!characterStore.addItem(characterId, msg.itemId, msg.delta)) {
       log.warn {
         "Character $characterId reports item ${msg.itemId} x${msg.delta} the bag cannot take"
@@ -301,20 +380,33 @@ constructor(
 
   /**
    * The engine spent or earned cash — a mart purchase or sale through the engine's own shop, a
-   * script's reward — against a wallet this session keeps as a display of ours. Clamped to the
-   * engine's own bounds; the answering delta is what the display then shows.
+   * script's reward — against a wallet this session keeps as a display of ours.
+   *
+   * Applied as a delta on the balance the store holds, inside the store's own update: earnings and
+   * spends from two places at once both have to land, and a wallet total worked out here from a
+   * balance read a moment ago undoes whatever was spent in between. Earnings are held to
+   * [GrantBudget]; spends are not, and a spend the balance cannot cover is refused and corrected on
+   * screen. The answering delta is what the display then shows.
    */
-  fun onMoneyDelta(event: PacketEvent<MoneyDeltaPacket>) {
+  suspend fun onMoneyDelta(event: PacketEvent<MoneyDeltaPacket>) {
     val session = event.session
     if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
     val state = session.attributes[PLAYER_STATE] ?: return
     val characterId = state.characterId ?: return
     val msg = event.packet
     if (msg.delta == 0 || msg.delta !in -MONEY_MAX..MONEY_MAX) return
-    val stored = characterStore.getCharacter(characterId) ?: return
-    val after = (stored.info.money + msg.delta).coerceIn(0, MONEY_MAX)
-    characterStore.updateCharacter(stored.info.copy(money = after))
-    characterStore.flushCharacterAsync(characterId)
+    if (!budget.allow(characterId, GrantBudget.Kind.MONEY, msg.delta)) return
+    // Through the store's own delta, never a total computed from a balance read here first: a
+    // stale total lands on top of whatever was spent in between and pays the spend back, which is
+    // a free guild, a free mart run, and a wallet that grows by standing still.
+    if (!characterStore.addMoney(characterId, msg.delta)) {
+      log.warn { "Character $characterId reports spending ${-msg.delta} it does not have" }
+      characterStore.getCharacter(characterId)?.let {
+        session.send(LocalCharacterDeltaPacket(money = it.info.money))
+      }
+      return
+    }
+    val after = characterStore.getCharacter(characterId)?.info?.money ?: return
     log.info {
       "Character $characterId ${if (msg.delta < 0) "spent" else "earned"} ${
         if (msg.delta < 0) -msg.delta else msg.delta
@@ -333,8 +425,10 @@ constructor(
     val session = event.session
     if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
     val state = session.attributes[PLAYER_STATE] ?: return
+    val characterId = state.characterId ?: return
     val msg = event.packet
     if (msg.level !in 1..100) return
+    if (!budget.allow(characterId, GrantBudget.Kind.MONSTERS, 1)) return
     val moves = learnsets.initialMoveset(msg.dexId, msg.level).ifEmpty { listOf(TACKLE_ID) }
     val container = if (msg.container == 0) PokemonContainer.PC else PokemonContainer.PARTY
     val granted =
@@ -360,9 +454,6 @@ constructor(
 
 // The fallback a species with no learnset entry can still attack with.
 private const val TACKLE_ID = 33
-
-// The engine's own MONEY_MAX.
-private const val MONEY_MAX = 999999
 
 /**
  * The key a local-VM flag or var is stored under: `region/vm/flag/N` and `region/vm/var/N`.

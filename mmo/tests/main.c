@@ -37,6 +37,7 @@ int hud_channel_tests_run(void);
 int view_ui_tests_run(void);
 int launcher_tests_run(void);
 int feed_tests_run(void);
+int presence_tests_run(void);
 int display_tests_run(void);
 int sprite_tests_run(void);
 int region_tests_run(void);
@@ -100,6 +101,7 @@ int main(void)
     failures += view_ui_tests_run();
     failures += launcher_tests_run();
     failures += feed_tests_run();
+    failures += presence_tests_run();
 
     if (failures) {
         printf("suite: %d check(s) FAILED\n", failures);

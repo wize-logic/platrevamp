@@ -1005,6 +1005,28 @@ unsigned mmo_plat_pid(void)
     return (unsigned)GetCurrentProcessId();
 }
 
+long mmo_plat_seconds(void)
+{
+    /* QueryPerformanceCounter rather than GetTickCount64: the 64-bit tick
+     * arrived with Vista, and importing it is a loader refusal on XP before
+     * main() runs, while the performance counter has been there since
+     * Windows 2000. Same contract either way: monotonic seconds from an
+     * arbitrary epoch, and every caller takes differences. The lazily
+     * cached frequency is identical in every thread, so the unsynchronized
+     * write is benign even torn on this 32-bit build. */
+    static LONGLONG freq;
+    LARGE_INTEGER n;
+
+    if (freq == 0) {
+        LARGE_INTEGER f;
+
+        QueryPerformanceFrequency(&f);
+        freq = f.QuadPart != 0 ? f.QuadPart : 1;
+    }
+    QueryPerformanceCounter(&n);
+    return (long)(n.QuadPart / freq);
+}
+
 int mmo_plat_backtrace(void **frames, int max)
 {
     return (int)RtlCaptureStackBackTrace(1, (ULONG)max, frames, NULL);
@@ -1514,6 +1536,15 @@ void mmo_plat_sleep_us(unsigned us)
 unsigned mmo_plat_pid(void)
 {
     return (unsigned)getpid();
+}
+
+long mmo_plat_seconds(void)
+{
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (long)ts.tv_sec;
 }
 
 /* One frame deeper than glibc reports, so both hosts agree that frame 0 is

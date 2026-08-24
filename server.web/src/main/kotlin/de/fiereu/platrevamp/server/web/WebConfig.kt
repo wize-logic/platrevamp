@@ -19,6 +19,12 @@ data class WebConfig(
     val loginPort: Int = 2106,
     val gamePort: Int = 7777,
     val registrationsPerHour: Int = 5,
+    /** Registration requests one address may make an hour, valid or not. */
+    val registrationAttemptsPerHour: Int = RegistrationService.ATTEMPTS_PER_ADDRESS,
+    /** Accounts everybody together may create an hour. */
+    val registrationsPerHourTotal: Int = RegistrationService.CREATIONS_TOTAL,
+    /** Registrations allowed in the database at once; the rest are turned away straight away. */
+    val concurrentRegistrations: Int = 4,
 ) {
   companion object {
     fun fromEnvironment(env: (String) -> String? = System::getenv): WebConfig {
@@ -48,6 +54,13 @@ data class WebConfig(
           loginPort = int("LOGIN_PORT", 2106),
           gamePort = int("GAME_SERVER_PORT", 7777),
           registrationsPerHour = int("PLATREVAMP_WEB_REGISTRATIONS_PER_HOUR", 5),
+          registrationAttemptsPerHour =
+              int(
+                  "PLATREVAMP_WEB_REGISTRATION_ATTEMPTS_PER_HOUR",
+                  RegistrationService.ATTEMPTS_PER_ADDRESS),
+          registrationsPerHourTotal =
+              int("PLATREVAMP_WEB_REGISTRATIONS_PER_HOUR_TOTAL", RegistrationService.CREATIONS_TOTAL),
+          concurrentRegistrations = int("PLATREVAMP_WEB_CONCURRENT_REGISTRATIONS", 4),
       )
     }
   }

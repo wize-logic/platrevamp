@@ -58,7 +58,8 @@ static void test_layout_is_abi_invariant(void)
         "the window's shape is a ratio at 16810044");
     CHECK(OFF(in_viewer_pid) == 16810052 && OFF(in_quit) == 16810056,
         "who is watching, and whether they left");
-    CHECK(OFF(in_turbo) == 16810060, "the held speed key is last of the input");
+    CHECK(OFF(in_turbo) == 16810060,
+        "the retired speed word still closes the input, so the page keeps its shape");
     CHECK(OFF(audio_rate) == 16810064 && OFF(audio_head) == 16810068
             && OFF(audio) == 16810072,
         "the audio ring closes the page at 16810072");

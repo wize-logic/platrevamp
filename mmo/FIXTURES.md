@@ -77,7 +77,7 @@ finds them.
 | tests/session_test.c | CLIENT_HELLO_FRAME | transport | 19 bytes, opcode 0x00, framed — the shape retail sends; the body is our own derivation |
 | tests/session_test.c | test_client_ready | transport | opcode 0x02 and the length-prefixed P-256 point |
 | tests/session_test.c | test_derive | provisional | the tripleHash KDF and its AES-CTR seeds, from the server's implementation |
-| tests/session_test.c | SERVER_HELLO_BODY | provisional | a live ServerHello from our login server; the signature check under the pinned root is real, the field layout is the server's |
+| tests/session_test.c | SERVER_HELLO_BODY | provisional | a live ServerHello from our login server; the signature check under the pinned root is real, the field layout is the server's. The pin is the build's `SERVER_ROOT_KEY`, so a suite built for another server's key fails this row by design — build the tests with the default |
 | tests/login_test.c | LOGIN_REQ_HEAD_HEX | retail | the head of login/c2s/11/login_request_31914.bin — the username, with manualLogin the client's own value |
 | tests/login_test.c | LOGIN_REQ_TAIL_HEX | retail | the tail of the same capture from the method tag on, including both revisions and the os byte |
 | tests/handoff_test.c | handoff_tests_run | provisional | built from the server's GameServerList/GameServerNodes codecs |

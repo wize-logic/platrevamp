@@ -32,6 +32,7 @@
 #include "save_player.h"
 #include "savedata.h"
 #include "screen_fade.h"
+#include "sound.h"
 #include "sound_playback.h"
 #include "string_gf.h"
 #include "string_list.h"
@@ -867,12 +868,20 @@ static void Lobby_SetupVisuals(Lobby *lobby)
     GXLayers_EngineBToggleLayers(GX_PLANEMASK_BG0, 1);
     GXLayers_TurnBothDispOn();
     SetVBlankCallback(Lobby_VBlank, lobby);
-    Sound_PlayEffect(SEQ_SE_DP_WIN_OPEN_sseq);
     /* The title's own theme is a slow fanfare that was never meant to loop
      * under a menu. The plaza's is the game's music for a room full of other
-     * players, which is what this screen is the door to. */
-    if (!Sound_IsSequencePlaying(SEQ_PL_WIFIUNION_sseq))
-        Sound_PlayBGM(SEQ_PL_WIFIUNION_sseq);
+     * players, which is what this screen is the door to.
+     *
+     * It takes a scene to get there, not a bare Sound_PlayBGM. The scene is
+     * what rewinds the sound heap, stops whatever the title left running and
+     * brings up the sound effects this screen asks for -- scene 17 is the one
+     * retail's own Wi-Fi lobby uses, and it loads the field group our cursor
+     * and window blips live in. The title also leaves the extra BGM channels
+     * and its reverb behind, so hand those back first. */
+    Sound_ConfigureBGMChannelsAndReverb(SOUND_CHANNEL_CONFIG_DEFAULT);
+    Sound_SetSceneAndPlayBGM(SOUND_SCENE_17, SEQ_PL_WIFIUNION_sseq, 1);
+    Sound_PlayEffect(SEQ_SE_DP_WIN_OPEN_sseq);
+    printf("platrevamp: lobby bgm %d\n", (int)Sound_GetCurrentBGM());
 }
 
 static void Lobby_TeardownVisuals(Lobby *lobby)

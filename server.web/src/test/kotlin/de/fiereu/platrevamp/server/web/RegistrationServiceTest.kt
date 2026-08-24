@@ -14,8 +14,16 @@ private fun sha1Hex(value: String) =
 
 class RegistrationServiceTest :
     FunSpec({
-      fun service(perHour: Int = 5) =
-          InMemoryUserStore().let { it to RegistrationService(it, RateLimiter(perHour)) }
+      fun service(perHour: Int = 5, attemptsPerHour: Int = 100, total: Int = 1000) =
+          InMemoryUserStore().let {
+            it to
+                RegistrationService(
+                    it,
+                    limiter = RateLimiter(perHour),
+                    attempts = RateLimiter(attemptsPerHour),
+                    global = RateLimiter(total),
+                )
+          }
 
       test("a filled in form creates the account the client can then log in with") {
         val (store, service) = service()
@@ -82,5 +90,30 @@ class RegistrationServiceTest :
         service
             .register("five", "password-5", "password-5", "203.0.113.5")
             .shouldBeInstanceOf<RegistrationService.Outcome.Created>()
+      }
+
+      test("forms that are never valid still run the address out of attempts") {
+        val (_, service) = service(attemptsPerHour = 3)
+
+        repeat(3) { service.register("", "", "", "203.0.113.5") }
+
+        // Nothing above was an account, and the address is still done for the hour.
+        service.register("valid", "password-9", "password-9", "203.0.113.5") shouldBe
+            RegistrationService.Outcome.RateLimited
+        service
+            .register("valid", "password-9", "password-9", "198.51.100.7")
+            .shouldBeInstanceOf<RegistrationService.Outcome.Created>()
+      }
+
+      test("the whole site only creates so many accounts an hour, whoever asks") {
+        val (_, service) = service(total = 1)
+
+        service
+            .register("first", "password-1", "password-1", "203.0.113.5")
+            .shouldBeInstanceOf<RegistrationService.Outcome.Created>()
+
+        // A different address, well inside its own allowance, and the site has still had enough.
+        service.register("second", "password-2", "password-2", "198.51.100.7") shouldBe
+            RegistrationService.Outcome.RateLimited
       }
     })

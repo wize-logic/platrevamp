@@ -171,11 +171,9 @@ main > section:last-child .shell {
   margin: 0.6rem 0 0.8rem;
 }
 
-.hero h1 .glow {
-  background: linear-gradient(100deg, var(--gold), var(--aqua) 60%, var(--violet));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+.hero .tagline {
+  margin: 2rem 0 0;
+  color: var(--muted);
 }
 
 .hero .lede {

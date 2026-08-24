@@ -5,15 +5,25 @@ import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.items.ItemRegistry
+import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.moves.MoveRegistry
+import de.fiereu.platrevamp.net.game.packets.BagDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.BattleOutcomeMon
+import de.fiereu.platrevamp.net.game.packets.BattleOutcomeMove
+import de.fiereu.platrevamp.net.game.packets.BattleOutcomePacket
 import de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket
+import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptFlagEntry
+import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptVarEntry
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
+import de.fiereu.platrevamp.server.game.battle.BattleRng
+import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
@@ -40,7 +50,29 @@ import kotlinx.coroutines.test.runTest
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocalScriptServiceTest :
     FunSpec({
-      fun service(store: CharacterStore, maps: MapManager) =
+      /** The item the bag reports move around, by the id this build's registry gives it. */
+      val potion = ItemRegistry().idOf(Items.POTION)
+
+      fun budget(
+          moneyGained: Int = 1_000_000,
+          itemsGained: Int = 2_000,
+          monstersGranted: Int = 20,
+      ) =
+          GrantBudget(
+              GrantBudget.Limits(
+                  moneyGained = moneyGained,
+                  itemsGained = itemsGained,
+                  monstersGranted = monstersGranted,
+              ),
+          ) {
+            0L
+          }
+
+      fun service(
+          store: CharacterStore,
+          maps: MapManager,
+          budget: GrantBudget = budget(),
+      ) =
           LocalScriptService(
               StoryService(store),
               store,
@@ -57,6 +89,9 @@ class LocalScriptServiceTest :
               ),
               LearnsetRegistry(),
               UndergroundTalkService(SessionRegistry()),
+              ItemRegistry(),
+              SpeciesRegistry(),
+              budget,
           )
 
       test("a reported flag and var are stored, and seat back as the same ids") {
@@ -184,9 +219,246 @@ class LocalScriptServiceTest :
 
           svc.onScriptOwnership(PacketEvent(ClientScriptOwnershipPacket(true), session))
           session.attributes[CLIENT_RUNS_SCRIPTS] shouldBe true
+        }
+      }
+
+      /**
+       * The answer decides whether this session's value reports are listened to at all, so it is
+       * asked once and cannot be taken back — otherwise it is a switch a client flips on for the
+       * length of a claim and off again afterwards.
+       */
+      test("the first answer stands and a later one is refused") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          val session = FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158)
+          val svc = service(store, MapManager())
 
           svc.onScriptOwnership(PacketEvent(ClientScriptOwnershipPacket(false), session))
+          svc.onScriptOwnership(PacketEvent(ClientScriptOwnershipPacket(true), session))
+
           session.attributes[CLIENT_RUNS_SCRIPTS] shouldBe false
+        }
+      }
+
+      /**
+       * The reports that carry value cannot be verified — the scene that made them ran on the
+       * client and this server was told afterwards. What can be done is to bound them, and to
+       * refuse the ones that describe something no scene and no fight could have produced. These
+       * are those bounds.
+       */
+      context("a report that carries value") {
+        fun playing(store: CharacterStore, id: Long) =
+            FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158).also {
+              it.attributes[CLIENT_RUNS_SCRIPTS] = true
+            }
+
+        test("an item id that is not an item is refused") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+
+            service(store, MapManager())
+                .onBagDelta(PacketEvent(BagDeltaPacket(itemId = 60_000, delta = 99), session))
+
+            store.getCharacter(id)!!.items[60_000] shouldBe null
+          }
+        }
+
+        test("items stop arriving once the allowance for the window is gone") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager(), budget(itemsGained = 200))
+
+            repeat(4) {
+              svc.onBagDelta(PacketEvent(BagDeltaPacket(itemId = potion, delta = 99), session))
+            }
+
+            // Two landed; the third crossed the line and was refused whole, and so was the one
+            // after it — asking again inside the window does not hand back the difference.
+            store.getCharacter(id)!!.items[potion] shouldBe 198
+          }
+        }
+
+        test("a consumed item costs no allowance, so a long session can keep using its bag") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager(), budget(itemsGained = 100))
+            store.addItem(id, potion, 99)
+
+            repeat(10) {
+              svc.onBagDelta(PacketEvent(BagDeltaPacket(itemId = potion, delta = -9), session))
+            }
+            svc.onBagDelta(PacketEvent(BagDeltaPacket(itemId = potion, delta = 9), session))
+
+            store.getCharacter(id)!!.items[potion] shouldBe 18
+          }
+        }
+
+        /**
+         * The report is a delta applied to the balance the store holds, never a total worked out
+         * from one read a moment before. A stale total lands on top of whatever was spent in
+         * between and pays it back.
+         */
+        test("a purchase that overlaps an earning is not paid back by it") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val before = store.getCharacter(id)!!.info.money
+
+            // What founding a guild or buying through the server's own shop does, while the
+            // client's own arithmetic reports a coin earned somewhere else.
+            store.addMoney(id, -5_000)
+            svc.onMoneyDelta(PacketEvent(MoneyDeltaPacket(delta = 1), session))
+
+            store.getCharacter(id)!!.info.money shouldBe before - 5_000 + 1
+          }
+        }
+
+        test("a spend the wallet cannot cover is refused and corrected on screen") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val held = store.getCharacter(id)!!.info.money
+
+            service(store, MapManager())
+                .onMoneyDelta(PacketEvent(MoneyDeltaPacket(delta = -(held + 1)), session))
+
+            store.getCharacter(id)!!.info.money shouldBe held
+            session.sent.filterIsInstance<LocalCharacterDeltaPacket>().last().money shouldBe held
+          }
+        }
+
+        test("earnings stop at the allowance for the window") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager(), budget(moneyGained = 10_000))
+            val before = store.getCharacter(id)!!.info.money
+
+            svc.onMoneyDelta(PacketEvent(MoneyDeltaPacket(delta = 10_000), session))
+            svc.onMoneyDelta(PacketEvent(MoneyDeltaPacket(delta = 10_000), session))
+
+            store.getCharacter(id)!!.info.money shouldBe before + 10_000
+          }
+        }
+
+        /**
+         * A fight moves a monster's level, experience and hit points, and it moves them one way. A
+         * report that takes any of them backwards, or forwards further than a fight can, is a
+         * client writing a party rather than recording one.
+         */
+        test("a battle outcome may only move a monster the way a fight moves it") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val seated = store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)!!
+
+            fun report(level: Int, xp: Int, hp: Int) =
+                svc.onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    seated.id,
+                                    level,
+                                    xp,
+                                    hp,
+                                    List(4) { BattleOutcomeMove(0, 0) }))),
+                        session,
+                    ))
+
+            // A level and an experience total below the record: refused.
+            report(level = 19, xp = seated.xp, hp = 1)
+            store.getCharacter(id)!!.pokemon.single().level shouldBe 20
+
+            // A jump no single fight produces: refused.
+            report(level = 100, xp = seated.xp + 1, hp = 1)
+            store.getCharacter(id)!!.pokemon.single().level shouldBe 20
+
+            // A fight's worth of growth: recorded.
+            report(level = 22, xp = seated.xp + 500, hp = 3)
+            store.getCharacter(id)!!.pokemon.single().level shouldBe 22
+          }
+        }
+
+        test("an outcome cannot leave a monster with more hit points than it has") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val seated = store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)!!
+
+            service(store, MapManager())
+                .onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    seated.id,
+                                    seated.level.toInt(),
+                                    seated.xp,
+                                    hp = 30_000,
+                                    moves = List(4) { BattleOutcomeMove(0, 0) }))),
+                        session,
+                    ))
+
+            val after = store.getCharacter(id)!!.pokemon.single()
+            val definition = SpeciesRegistry().get(after.dexId)!!
+            after.hp shouldBe StatCalculator.computeAll(definition, after).hp.toShort()
+          }
+        }
+
+        test("a monster stops being granted once the allowance is gone") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager(), budget(monstersGranted = 2))
+
+            repeat(4) {
+              svc.onScriptGrant(
+                  PacketEvent(
+                      ScriptGrantPacket(
+                          dexId = 387,
+                          level = 5,
+                          hp = -1,
+                          container = 1,
+                          slot = -1,
+                          nickname = "",
+                      ),
+                      session,
+                  ))
+            }
+
+            store.getCharacter(id)!!.pokemon.size shouldBe 2
+          }
         }
       }
 

@@ -8,10 +8,6 @@
 <stop offset="0%" stop-color="#ffc94a"/>
 <stop offset="70%" stop-color="#ff7a59"/>
 </linearGradient>
-<linearGradient id="glow" x1="0%" y1="0%" x2="100%" y2="0%">
-<stop offset="0%" stop-color="#ffc94a"/>
-<stop offset="100%" stop-color="#4fe3c1"/>
-</linearGradient>
 </defs>
 
 <rect width="1200" height="630" fill="url(#sky)"/>
@@ -44,7 +40,7 @@
 <text x="600" y="290" text-anchor="middle" font-family="Arial, Helvetica, sans-serif"
       font-size="72" font-weight="800" letter-spacing="4" fill="#f3f6ff">PLATREVAMP DS</text>
 <text x="600" y="360" text-anchor="middle" font-family="Arial, Helvetica, sans-serif"
-      font-size="40" font-weight="700" fill="url(#glow)">Sinnoh, together.</text>
+      font-size="40" font-weight="700" fill="#f3f6ff">Get started now.</text>
 <text x="600" y="410" text-anchor="middle" font-family="Arial, Helvetica, sans-serif"
-      font-size="24" fill="#a6b1cf">Free forever &#183; No account fees &#183; Open source</text>
+      font-size="24" fill="#a6b1cf">Free &#183; Open source</text>
 </svg>

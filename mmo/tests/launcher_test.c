@@ -117,12 +117,11 @@ static void check_defaults(void)
           "frame pacing at the console's rate, as the port starts");
     CHECK(s.audio == 1, "sound on");
     CHECK(s.music == 100 && s.sfx == 100, "music and sfx at full scale");
-    CHECK(s.rom[0] == '\0' && s.save[0] == '\0',
-          "nothing is chosen for the player: no ROM, no save");
+    CHECK(s.rom[0] == '\0', "nothing is chosen for the player: no ROM");
     CHECK(s.mods[0] == '\0' && s.mods_dir[0] == '\0',
           "and no content packages until they name some");
-    CHECK(s.session == 1,
-          "Play is a session; which server it is with is not a setting");
+    CHECK(s.discord == 1,
+          "presence is on out of the box, and one row turns it off");
     CHECK(strcmp(mmo_launch_layout_name(MMO_LAYOUT_WIDE), "wide") == 0 &&
           strcmp(mmo_launch_layout_name(MMO_LAYOUT_FILL), "fill") == 0 &&
           strcmp(mmo_launch_filter_name(MMO_FILTER_SCALE2X), "scale2x") == 0 &&
@@ -148,7 +147,6 @@ static void check_config(void)
 
     printf("settings survive the file they are kept in:\n");
     good_settings(&a);
-    snprintf(a.save, sizeof a.save, "/tmp/a save with spaces.sav");
     snprintf(a.bind, sizeof a.bind, "a=Return,b=Left Shift");
     snprintf(a.character, sizeof a.character, "Lucas");
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
@@ -158,6 +156,7 @@ static void check_config(void)
     a.pace = MMO_PACE_UNLIMITED;
     snprintf(a.viewport, sizeof a.viewport, "16:9");
     a.fullscreen = 1; a.audio = 0; a.world = 1;
+    a.discord = 0;
     a.music = 40; a.sfx = 80;
     a.button_mode = MMO_BUTTON_L_IS_A;
     snprintf(a.audio_device, sizeof a.audio_device, "Speakers");
@@ -217,11 +216,16 @@ static void check_config(void)
           "a last line with no newline is still a setting");
 
     mmo_launch_defaults(&b);
-    CHECK(mmo_launch_parse("save /a/b c/d.sav\n", &b, err, sizeof err) == 0 &&
-          strcmp(b.save, "/a/b c/d.sav") == 0,
+    CHECK(mmo_launch_parse("mods-dir /a/b c/d\n", &b, err, sizeof err) == 0 &&
+          strcmp(b.mods_dir, "/a/b c/d") == 0,
           "a value keeps its spaces: paths have them");
-    CHECK(mmo_launch_parse("save\n", &b, err, sizeof err) == 0 && b.save[0] == '\0',
-          "a key with no value clears it back to the port's own default");
+    CHECK(mmo_launch_parse("mods-dir\n", &b, err, sizeof err) == 0 &&
+          b.mods_dir[0] == '\0',
+          "a key with no value clears it back to the engine's own default");
+    /* The two the single-player boot took with it. A launcher.cfg written
+     * before it went carries both, and neither may stop the front door. */
+    CHECK(mmo_launch_parse("session 0\nsave /a/b.sav\n", &b, err, sizeof err) == 0,
+          "session and save are retired keys, read as nothing rather than refused");
     CHECK(mmo_launch_parse("character Dawn\n", &b, err, sizeof err) == 0 &&
           strcmp(b.character, "Dawn") == 0,
           "character names the one a join should pick");
@@ -257,7 +261,7 @@ static void check_config_file(void)
     CHECK(mmo_launch_save(path, &a) == 0, "the settings are written");
     mmo_launch_defaults(&b);
     CHECK(mmo_launch_load(path, &b, err, sizeof err) == 0 && b.scale == 5 &&
-          b.session == a.session,
+          b.world == a.world,
           "and read back from the file");
     {
         char nest[] = "/tmp/platrevamp-cfg-XXXXXX";
@@ -366,27 +370,10 @@ static void check_refusals(void)
         }
     }
 
-    /* There is no address to get wrong any more: the only thing left of that
-     * question is whether to play at all. */
-    good_settings(&s);
-    s.session = 2;
-    CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
-          "session is on or off, nothing else");
-
     good_settings(&s);
     s.user[0] = '\0';
     CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
           "a password with no account name");
-
-    good_settings(&s);
-    s.session = 0;
-    CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
-          "an account, with the session turned off");
-
-    good_settings(&s);
-    s.session = 0; s.user[0] = '\0'; s.pass[0] = '\0'; s.world = 1;
-    CHECK(mmo_launch_check(&s, err, sizeof err) == -1,
-          "booting into the world with no session to host it");
 
     /* viewer.c:1133 exits 2 on this pair. Catching it here is the difference
      * between a message in the launcher and a window that never appears. */
@@ -421,8 +408,9 @@ static void check_plan(void)
     v = env_of(&p, "PC_ASPECT");
     CHECK(v != NULL && strcmp(v, "auto") == 0,
           "PC_ASPECT=auto so the world follows the window");
-    CHECK(env_of(&p, "PC_HD3D") == NULL,
-          "PC_HD3D is omitted at the default, which is the port's own");
+    v = env_of(&p, "PC_HD3D");
+    CHECK(v != NULL && strcmp(v, "1") == 0,
+          "PC_HD3D=1 is STATED at the default, so a hand-set one cannot win");
     s.hd3d = 2;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
@@ -430,10 +418,14 @@ static void check_plan(void)
     v = env_of(&p, "PC_HD3D");
     CHECK(v != NULL && strcmp(v, "2") == 0,
           "PC_HD3D=2 is passed when the panel asks for it");
-    CHECK(env_of(&p, "PC_PACE") == NULL,
-          "PC_PACE is omitted at the console rate, which is the port's own");
-    CHECK(env_of(&p, "PLATREVAMP_CAMERA_DISTANCE") == NULL,
-          "the camera env is omitted at 100, which is retail's own distance");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "1"),
+          "and the window's prescale stands down: the frame already"
+          " carries the engine's sub-pixels");
+    v = env_of(&p, "PC_PACE");
+    CHECK(v != NULL && strcmp(v, "1") == 0, "PC_PACE=1 at the console rate");
+    v = env_of(&p, "PLATREVAMP_CAMERA_DISTANCE");
+    CHECK(v != NULL && strcmp(v, "100") == 0,
+          "the camera env states 100, which is retail's own distance");
     s.camera = 130;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
@@ -451,7 +443,6 @@ static void check_plan(void)
           "PC_PACE=0 is passed when the pacer is turned off");
 
     good_settings(&s);
-    snprintf(s.save, sizeof s.save, "/tmp/live.sav");
     s.scale = 3; s.render_scale = 2; s.layout = MMO_LAYOUT_WIDE;
     s.filter = MMO_FILTER_LINEAR; s.fit = MMO_FIT_INTEGER;
     s.fullscreen = 1; s.world = 1;
@@ -472,7 +463,7 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, s.rom) == 0, "PC_ROM is the chosen ROM");
     v = env_of(&p, "PC_SAVE");
     CHECK(v != NULL && strcmp(v, "none") == 0,
-          "a session forces PC_SAVE=none: the server's party is not a local file");
+          "every plan forces PC_SAVE=none: the server's party is not a local file");
     v = env_of(&p, "PLATREVAMP_SESSION");
     CHECK(v != NULL && strcmp(v, "1") == 0,
           "PLATREVAMP_SESSION says a session is wanted, and says nothing else");
@@ -498,12 +489,24 @@ static void check_plan(void)
           "the plan is rebuilt without a character for the checks below");
     CHECK(env_of(&p, "PLATREVAMP_BOOT_WORLD") != NULL, "PLATREVAMP_BOOT_WORLD when asked for");
     /* The game reads its button mode from here and no longer from the save, so
-     * this variable is the whole of that setting: absent means normal, which is
-     * what the game does with nothing set. */
-    CHECK(env_of(&p, "PLATREVAMP_BUTTON_MODE") == NULL,
-          "no PLATREVAMP_BUTTON_MODE for the mode the game already defaults to");
-    CHECK(env_of(&p, "PLATREVAMP_MUSIC") == NULL && env_of(&p, "PLATREVAMP_SFX") == NULL,
-          "no mixer env at the scale the game already defaults to");
+     * this variable is the whole of that setting -- and it is stated even at
+     * normal, because an omitted name leaves whatever the environment said. */
+    v = env_of(&p, "PLATREVAMP_BUTTON_MODE");
+    CHECK(v != NULL && strcmp(v, "normal") == 0,
+          "PLATREVAMP_BUTTON_MODE=normal is stated rather than left out");
+    CHECK(env_of(&p, "PLATREVAMP_MUSIC") != NULL && env_of(&p, "PLATREVAMP_SFX") != NULL,
+          "and the mixer scales are stated at 100 for the same reason");
+    v = env_of(&p, "PLATREVAMP_DISCORD");
+    CHECK(v != NULL && strcmp(v, "1") == 0,
+          "PLATREVAMP_DISCORD=1 is what turns the presence line on");
+    s.discord = 0;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-1", 0, &p, err, sizeof err) == 0,
+          "a plan with presence turned off is built");
+    v = env_of(&p, "PLATREVAMP_DISCORD");
+    CHECK(v != NULL && strcmp(v, "0") == 0,
+          "and off is stated, so a leftover 1 in the environment cannot win");
+    s.discord = 1;
     s.button_mode = MMO_BUTTON_L_IS_A;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-1", 0, &p, err, sizeof err) == 0,
@@ -544,14 +547,20 @@ static void check_plan(void)
 
     printf("what is not chosen is left out, not filled in:\n");
     good_settings(&s);
-    s.session = 0; s.user[0] = '\0'; s.pass[0] = '\0';
+    s.user[0] = '\0'; s.pass[0] = '\0';
     CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0,
-          "a plan with no session at all");
-    CHECK(env_of(&p, "PLATREVAMP_SESSION") == NULL && env_of(&p, "PLATREVAMP_USER") == NULL &&
-          env_of(&p, "PLATREVAMP_PASS") == NULL,
-          "no session variables, so the game boots as the plain port does");
-    CHECK(env_of(&p, "PC_SAVE") == NULL,
-          "no PC_SAVE either: an unchosen save is the port's own, not one we invent");
+          "a plan with no account typed in yet");
+    CHECK(env_of(&p, "PLATREVAMP_USER") == NULL && env_of(&p, "PLATREVAMP_PASS") == NULL,
+          "no account variables, so the game asks for one itself");
+    {
+        const char *sess = env_of(&p, "PLATREVAMP_SESSION");
+        const char *sav = env_of(&p, "PC_SAVE");
+
+        CHECK(sess != NULL && strcmp(sess, "1") == 0 &&
+              sav != NULL && strcmp(sav, "none") == 0,
+              "the session and the ephemeral save are not settings: they are "
+              "in every plan");
+    }
     CHECK(env_of(&p, "PC_MODS") == NULL && env_of(&p, "PC_MODS_DIR") == NULL,
           "no content packages when none were named");
 
@@ -568,13 +577,6 @@ static void check_plan(void)
           "PC_MODS is the package list, not invented");
     s.mods[0] = '\0';
     s.mods_dir[0] = '\0';
-
-    snprintf(s.save, sizeof s.save, "/tmp/live.sav");
-    CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0,
-          "a plan with a named save and no session");
-    v = env_of(&p, "PC_SAVE");
-    CHECK(v != NULL && strcmp(v, "/tmp/live.sav") == 0,
-          "with the session off the named save is still the port's file");
 
     good_settings(&s);
     s.audio = 0;
@@ -715,7 +717,7 @@ static void check_paths(void)
           "and the ROM in the directory it told the player to use");
 
     /* The built tree: tree/build/{fused/pokeplatinum,platrevamp-view}, and its own
-     * root, because `rom/` is resolved from the LAUNCHER's directory and a tree
+     * root, because `rom/` is resolved from the GAME's directory and a tree
      * sharing the release's would be the release's ROM found by accident. */
     snprintf(path, sizeof path, "%s/tree", dir);
     mkdir(path, 0755);
@@ -734,6 +736,19 @@ static void check_paths(void)
     CHECK(strcmp(p, want) == 0, "a built tree still finds the game under fused/");
     CHECK(r[0] == '\0',
           "and reports no ROM rather than a path with nothing at it");
+
+    /* The cartridge belongs where the GAME reads it from, which under fused/
+     * is not the folder beside the launcher. A tree that has one there is a
+     * tree that can start, so the default has to name it. */
+    snprintf(path, sizeof path, "%s/tree/build/rom", dir);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/tree/build/rom/%s", dir, MMO_LAUNCH_ROM_NAME);
+    mkfile(path, 0644);
+    mmo_launch_paths(argv0, p, sizeof p, v, sizeof v, r, sizeof r);
+    CHECK(r[0] != '\0' && access(r, R_OK) == 0,
+          "the default ROM is the rom/ the game itself resolves, not the launcher's");
+    snprintf(path, sizeof path, "%s/tree/build/rom/%s", dir, MMO_LAUNCH_ROM_NAME);
+    remove(path);
 
     /* Neither layout has a game: the built tree's path is what gets named,
      * because that is the one an unbuilt tree fixes with a make. */
@@ -758,6 +773,7 @@ static void check_paths(void)
     snprintf(path, sizeof path, "%s/bin/platrevamp-view", dir);   remove(path);
     snprintf(path, sizeof path, "%s/tree/build/fused/pokeplatinum", dir); remove(path);
     snprintf(path, sizeof path, "%s/tree/build/platrevamp-view", dir); remove(path);
+    snprintf(path, sizeof path, "%s/tree/build/rom", dir); rmdir(path);
     snprintf(path, sizeof path, "%s/tree/build/fused", dir); rmdir(path);
     snprintf(path, sizeof path, "%s/tree/build", dir);  rmdir(path);
     snprintf(path, sizeof path, "%s/tree", dir);        rmdir(path);
@@ -778,16 +794,16 @@ static void check_menu_keys(void)
     good_settings(&s);
     mmo_launch_menu_init(&m, &s);
 
-    CHECK(m.sel == MMO_LAUNCH_R_SESSION && !m.editing,
-          "the menu starts on SESSION, not editing");
+    CHECK(m.sel == MMO_LAUNCH_R_USER && !m.editing,
+          "the menu starts on ACCOUNT, not editing");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_DOWN) == MMO_LAUNCH_MENU_NONE &&
-          m.sel == MMO_LAUNCH_R_USER,
+          m.sel == MMO_LAUNCH_R_PASS,
           "down moves to the next row");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_UP) == MMO_LAUNCH_MENU_NONE &&
-          m.sel == MMO_LAUNCH_R_SESSION,
+          m.sel == MMO_LAUNCH_R_USER,
           "up moves back");
 
-    /* Wrap: up from SESSION is QUIT, the last row. */
+    /* Wrap: up from ACCOUNT is QUIT, the last row. */
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_UP) == MMO_LAUNCH_MENU_NONE &&
           m.sel == MMO_LAUNCH_R_QUIT,
           "up from the first row wraps to QUIT");
@@ -871,23 +887,6 @@ static void check_menu_keys(void)
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_PICK_ROM &&
           !m.editing,
           "enter on ROM DIR opens the file manager, not a typed field");
-
-    /* SESSION is a choice, not a field: there is no address to type into it. */
-    m.sel = MMO_LAUNCH_R_SESSION;
-    s.session = 1;
-    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
-          s.session == 0 &&
-          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_SESSION, scratch,
-                                       sizeof scratch),
-                 "OFF (THE PORT'S OWN GAME)") == 0,
-          "right turns the session off");
-    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT) == MMO_LAUNCH_MENU_NONE &&
-          s.session == 1,
-          "and left puts it back online");
-    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_NONE &&
-          !m.editing && s.session == 0,
-          "enter cycles it as well, and opens no field to type an address into");
-    s.session = 1;
 
     m.sel = MMO_LAUNCH_R_CHARACTER;
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER);

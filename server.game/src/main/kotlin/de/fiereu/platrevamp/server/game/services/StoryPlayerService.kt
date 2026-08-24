@@ -1,7 +1,6 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.SessionContext
-import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.PokemonContainer
@@ -61,32 +60,21 @@ constructor(
     val (nickname, hp, container, slot) = grant
     val characterId = state.characterId ?: return null
     val stored = characters.getCharacter(characterId) ?: return null
-    if (container == PokemonContainer.PARTY && stored.pokemon.size >= MAX_PARTY_SIZE) return null
-    // A box grant sits where the engine put it, or the first free slot when that is taken.
-    val pcSlot: Int =
-        if (container == PokemonContainer.PC) {
-          val taken = stored.pcStorage.map { it.containerSlot.toInt() }.toSet()
-          when {
-            slot in 0 until PC_SLOTS && slot !in taken -> slot
-            else -> (0 until PC_SLOTS).firstOrNull { it !in taken } ?: return null
-          }
-        } else -1
     val rolled = pokemonFactory.create(dexId, level, BattleRng()) ?: return null
-    val pokemon =
+    val offered =
         rolled.copy(
             ownerId = characterId,
             container = container,
-            containerSlot =
-                if (container == PokemonContainer.PC) pcSlot.toShort()
-                else stored.pokemon.size.toShort(),
             ot = stored.info.name,
             moves = paddedMoves(moveIds),
             nickname = nickname.ifBlank { rolled.nickname },
             // The factory's hp is the rolled maximum; a capture keeps its battle damage.
             hp = if (hp in 1..rolled.hp.toInt()) hp.toShort() else rolled.hp,
         )
-    // Only tell the client about it once the database has it.
-    if (!characters.addPokemon(characterId, pokemon)) return null
+    // Only tell the client about it once the database has it. Where it sits is the store's answer:
+    // it takes the free slot inside the same update that writes the monster, so two grants that
+    // arrive together cannot both be told the same one is free.
+    val pokemon = characters.addPokemon(characterId, offered, preferredSlot = slot) ?: return null
     Pokedex.markCaught(characters, session, characterId, dexId)
     // Send the granted Pokemon's full record.
     session.send(SocialListEntryAddPacket(pokemon))
@@ -112,17 +100,15 @@ constructor(
   suspend fun giveEgg(session: SessionContext, state: PlayerState, dexId: Int): Pokemon? {
     val characterId = state.characterId ?: return null
     val stored = characters.getCharacter(characterId) ?: return null
-    if (stored.pokemon.size >= MAX_PARTY_SIZE) return null
     val rolled = pokemonFactory.create(dexId, EGG_HATCH_LEVEL, BattleRng()) ?: return null
-    val egg =
+    val offered =
         rolled.copy(
             ownerId = characterId,
             container = PokemonContainer.PARTY,
-            containerSlot = stored.pokemon.size.toShort(),
             ot = stored.info.name,
             isEgg = true,
         )
-    if (!characters.addPokemon(characterId, egg)) return null
+    val egg = characters.addPokemon(characterId, offered) ?: return null
     session.send(SocialListEntryAddPacket(egg))
     session.send(
         PokemonContainerPacket(
@@ -217,8 +203,6 @@ constructor(
     const val MAX_MOVES = 4
     const val EGG_HATCH_LEVEL = 1
     const val SPECIES_GIRATINA = 487
-    /** The game client's storage size, PokemonStorageService's bound too. */
-    const val PC_SLOTS = 660
   }
 }
 
