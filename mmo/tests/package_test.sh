@@ -68,7 +68,9 @@ if ! out=$("$PKG" --build "$BUILD" --out "$OUT" --version t --no-archive 2>&1); 
 fi
 ok "a complete build tree is packaged"
 
-STAGE="$OUT/platrevamp-t"
+# The folder is plain platrevamp whatever the version: an auto-updating install
+# keeps its folder, so the name must not claim a revision.
+STAGE="$OUT/platrevamp"
 
 # The list, written here rather than read from the script that produced it.
 WANTED=$(printf '%s\n' \
@@ -87,8 +89,10 @@ fi
 
 # No game data. `rom/` and `mods/` are where a player puts theirs, they are in
 # the folder so that there is somewhere to put it, and both leave here empty --
-# and nothing anywhere in the tree is a cartridge by name or by size.
-for d in rom mods; do
+# and nothing anywhere in the tree is a cartridge by name or by size. `logs/`
+# is the same shape from the other side: the programs fill it, and a release
+# that shipped one log in it would be shipping somebody else's session.
+for d in rom mods logs; do
     if [ ! -d "$STAGE/$d" ]; then
         bad "$d/ is not in the release -- a player has nowhere to put theirs"
     elif [ -z "$(ls -A "$STAGE/$d")" ]; then
@@ -164,16 +168,19 @@ done
 "$PKG" --build "$BUILD" --out "$OUT" --version t >/dev/null 2>&1 || bad "the tarball was not written"
 mkdir -p "$TMP/unpacked"
 if tar xzf "$OUT/platrevamp-t-linux-x86_64.tar.gz" -C "$TMP/unpacked" 2>/dev/null; then
-    UNPACKED=$(cd "$TMP/unpacked/platrevamp-t" && find . -type f -printf '%P\n' | sort)
+    UNPACKED=$(cd "$TMP/unpacked/platrevamp" && find . -type f -printf '%P\n' | sort)
     [ "$UNPACKED" = "$WANTED" ] && ok "the tarball unpacks to that same release" \
                                || bad "the tarball is not what was staged"
-    # rom/ and mods/ hold no file now, so the archive is the only thing keeping
-    # them: an archiver that drops empty directories leaves a player with
-    # nowhere to put the cartridge and a game that looks for one anyway.
-    if [ -d "$TMP/unpacked/platrevamp-t/rom" ] && [ -d "$TMP/unpacked/platrevamp-t/mods" ]; then
-        ok "and the two empty directories survive it"
+    # rom/, mods/ and logs/ hold no file now, so the archive is the only thing
+    # keeping them: an archiver that drops empty directories leaves a player
+    # with nowhere to put the cartridge and a game that looks for one anyway.
+    # logs/ is the one the programs would remake on their own, and it is held
+    # to the same rule so that a fresh unzip already shows where to look.
+    if [ -d "$TMP/unpacked/platrevamp/rom" ] && [ -d "$TMP/unpacked/platrevamp/mods" ] &&
+       [ -d "$TMP/unpacked/platrevamp/logs" ]; then
+        ok "and the three empty directories survive it"
     else
-        bad "the tarball dropped rom/ or mods/ for being empty"
+        bad "the tarball dropped rom/, mods/ or logs/ for being empty"
     fi
 else
     bad "the tarball did not unpack"
@@ -217,7 +224,7 @@ if ! out=$("$PKG" --host windows --build "$WBUILD" --out "$WOUT" --version t --n
 fi
 ok "a complete Windows build tree is packaged"
 
-WSTAGE="$WOUT/platrevamp-t"
+WSTAGE="$WOUT/platrevamp"
 
 # The list, written here rather than read from the script that produced it --
 # the same rule the Linux list above is held to.
@@ -278,7 +285,7 @@ grep -q '^host windows-x86$' "$WOUT/platrevamp-t-windows-x86.sha256" \
     || bad "the sha256 file does not say host windows-x86"
 
 # And the same no-game-data claim, because this is the artifact that travels.
-for d in rom mods; do
+for d in rom mods logs; do
     if [ ! -d "$WSTAGE/$d" ]; then
         bad "$d/ is not in the Windows release"
     elif [ -z "$(ls -A "$WSTAGE/$d")" ]; then
@@ -298,13 +305,15 @@ if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
         || bad "the zip was not written"
     mkdir -p "$TMP/wunpacked"
     if unzip -q "$WOUT/platrevamp-t-windows-x86.zip" -d "$TMP/wunpacked" 2>/dev/null; then
-        WUNPACKED=$(cd "$TMP/wunpacked/platrevamp-t" && find . -type f -printf '%P\n' | sort)
+        WUNPACKED=$(cd "$TMP/wunpacked/platrevamp" && find . -type f -printf '%P\n' | sort)
         [ "$WUNPACKED" = "$WWANTED" ] && ok "the zip unpacks to that same release" \
                                       || bad "the zip is not what was staged"
-        if [ -d "$TMP/wunpacked/platrevamp-t/rom" ] && [ -d "$TMP/wunpacked/platrevamp-t/mods" ]; then
-            ok "and the two empty directories survive it here too"
+        if [ -d "$TMP/wunpacked/platrevamp/rom" ] &&
+           [ -d "$TMP/wunpacked/platrevamp/mods" ] &&
+           [ -d "$TMP/wunpacked/platrevamp/logs" ]; then
+            ok "and the three empty directories survive it here too"
         else
-            bad "the zip dropped rom/ or mods/ for being empty"
+            bad "the zip dropped rom/, mods/ or logs/ for being empty"
         fi
     else
         bad "the zip did not unpack"

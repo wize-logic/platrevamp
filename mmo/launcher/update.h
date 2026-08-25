@@ -38,7 +38,9 @@ int mmo_update_load_key(const char *path, mmo_rsa_pubkey *key,
  * this launcher's own binary as the feed would name it ("" when it lives
  * outside the install): that one is swapped through a rename so the running
  * program keeps its image, and `*self_updated` says it happened. `note`,
- * when given, hears one line per download.
+ * when given, hears one line per download; `tick`, when given, hears the
+ * same line again at every whole percent of a file's bytes — it is what a
+ * window redraws on, so a launcher does not look hung under a download.
  *
  * On success the verified feed documents are written into `feed_dir`, so
  * the gate that follows holds the install to what was just fetched. Returns
@@ -47,7 +49,8 @@ int mmo_update_load_key(const char *path, mmo_rsa_pubkey *key,
 int mmo_update_run(const char *url, const char *feed_dir,
                    const mmo_rsa_pubkey *key, const char *root,
                    const char *self_rel,
-                   void (*note)(void *ud, const char *line), void *ud,
+                   void (*note)(void *ud, const char *line),
+                   void (*tick)(void *ud, const char *line), void *ud,
                    int *self_updated, char *msg, size_t msgcap);
 
 #ifdef __cplusplus

@@ -27,6 +27,7 @@
 #include "mockserver.h"
 #include "sprite.h"
 #include "cartridge.h"
+#include "platform.h"
 #include "imports.h"
 #include "region.h"
 #include "appearance.h"
@@ -3610,6 +3611,525 @@ static int cmd_mail(int argc, char **argv)
     return drive_mail(&cfg, act, name, subject, body, mail_id);
 }
 
+/* --- gtl: the global trade link, driven headless -----------------------------
+ *
+ * One session against the shelf: open it (0xA5 -> 0xDC), then either search a
+ * page and print the rows, list a party monster or an item stack, take a
+ * listing back, buy one, or ask for the trade log. Every verb ends on the
+ * packet that answers it, so a server that never answers is a loud timeout
+ * rather than a green exit. */
+enum {
+    GTL_ACT_SEARCH = 0,
+    GTL_ACT_LIST_MON,
+    GTL_ACT_LIST_ITEM,
+    GTL_ACT_CANCEL,
+    GTL_ACT_BUY,
+    GTL_ACT_CLAIM,
+    GTL_ACT_PRICE,
+    GTL_ACT_LOG,
+};
+
+static void print_gtl_page(const platrevamp_gtl *g)
+{
+    printf("page %d of kind %d: %d row(s), %d match(es)\n",
+           g->page, g->kind, g->count, (int)g->total);
+    for (int i = 0; i < g->count; i++) {
+        const platrevamp_gtl_row *r = &g->row[i];
+        if (r->have_mon)
+            printf("  #%lld  %s dex %u lv %d  $%d",
+                   (long long)r->listing_id,
+                   r->mon.nickname[0] ? r->mon.nickname : "(species)",
+                   r->mon.dex_id, r->mon.level, (int)r->price);
+        else
+            printf("  #%lld  item %u x%d  $%d",
+                   (long long)r->listing_id, r->item_id, r->quantity,
+                   (int)r->price);
+        if (g->kind == MMO_GTL_KIND_OWN)
+            printf("  [state %d, %d up, %d unclaimed]", r->own_state,
+                   r->own_remaining, r->own_unclaimed);
+        printf("\n");
+    }
+    for (int i = 0; i < g->quote_count; i++)
+        printf("  quote: item %u from $%d\n", g->quote[i].item_id,
+               (int)g->quote[i].price);
+}
+
+static int drive_gtl(const platrevamp_config *cfg, int act, int kind, int sort,
+                     int page, const mmo_gtl_search *filter, int slot,
+                     u16 item_id, s32 quantity, s32 price, s64 listing_id)
+{
+    platrevamp_client *c = platrevamp_client_new();
+    if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int opened = 0;   /* the 0xDC arrived */
+    int acted = 0;    /* the verb went out */
+    int settle = 0;   /* frames left to let a purchase's notices land */
+
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                printf("in the world; opening the trade link\n");
+                if (platrevamp_client_gtl_open(c) != 0) {
+                    fprintf(stderr, "error: could not open the session\n");
+                    goto done;
+                }
+                break;
+            case PLATREVAMP_EV_GTL: {
+                const platrevamp_gtl *g = platrevamp_client_gtl(c);
+                if (!opened && g->session_open) {
+                    opened = 1;
+                    printf("the shelf is open\n");
+                    break;
+                }
+                if (ev.gtl.opcode == MMO_GAME_OP_GTL_SEARCH_PAGE) {
+                    print_gtl_page(g);
+                    if (act == GTL_ACT_SEARCH) { rc = 0; goto done; }
+                }
+                if (ev.gtl.opcode == MMO_GAME_OP_GTL_LOG && act == GTL_ACT_LOG) {
+                    printf("trade log: %d row(s)\n", g->log.count);
+                    for (int i = 0; i < g->log.count; i++) {
+                        const mmo_gtl_log_row *lr = &g->log.rows[i];
+                        printf("  %s %s %d x%d for $%d at %d\n",
+                               lr->bought ? "bought" : "sold",
+                               (lr->type & 1) ? "item" : "mon", lr->what,
+                               lr->amount, (int)lr->total, (int)lr->epoch);
+                    }
+                    rc = 0;
+                    goto done;
+                }
+                if (ev.gtl.opcode == MMO_GAME_OP_GTL_RESULT) {
+                    printf("result: code %d a %lld b %d\n", g->result.code,
+                           (long long)g->result.a, (int)g->result.b);
+                    /* The session open answers with a sold-notice of its
+                     * own (20/21); only the verb's own answer ends the
+                     * run. */
+                    if (acted && g->result.code != MMO_GTL_R_SOLD_ONE &&
+                        g->result.code != MMO_GTL_R_SOLD_MANY &&
+                        (act == GTL_ACT_CLAIM || act == GTL_ACT_PRICE)) {
+                        rc = 0;
+                        goto done;
+                    }
+                }
+                break;
+            }
+            case PLATREVAMP_EV_PARTY:
+            case PLATREVAMP_EV_STORAGE:
+                if (acted && settle == 0)
+                    settle = 200; /* let the notices behind the resend land */
+                break;
+            default:
+                break;
+            }
+        }
+
+        if (opened && !acted) {
+            acted = 1;
+            if (act == GTL_ACT_SEARCH) {
+                printf("asking for page %d\n", page);
+                if (platrevamp_client_gtl_search(c, kind, sort, page, filter) !=
+                    0) {
+                    fprintf(stderr, "error: could not send the search\n");
+                    goto done;
+                }
+            } else if (act == GTL_ACT_LIST_MON) {
+                const platrevamp_party *p = platrevamp_client_party(c);
+                if (slot < 0 || slot >= p->count) {
+                    fprintf(stderr, "error: no party monster in slot %d\n", slot);
+                    goto done;
+                }
+                printf("listing %s (slot %d) for $%d\n",
+                       p->mon[slot].nickname[0] ? p->mon[slot].nickname : "?",
+                       slot, (int)price);
+                if (platrevamp_client_gtl_list_mon(c, p->mon[slot].id, price) != 0) {
+                    fprintf(stderr, "error: could not send the listing\n");
+                    goto done;
+                }
+                settle = 400;
+            } else if (act == GTL_ACT_LIST_ITEM) {
+                printf("listing item %u x%d for $%d\n", item_id, (int)quantity,
+                       (int)price);
+                if (platrevamp_client_gtl_list_item(c, item_id, quantity, price) !=
+                    0) {
+                    fprintf(stderr, "error: could not send the listing\n");
+                    goto done;
+                }
+                settle = 400;
+            } else if (act == GTL_ACT_CANCEL) {
+                printf("taking back #%lld\n", (long long)listing_id);
+                if (platrevamp_client_gtl_cancel(c, listing_id) != 0) {
+                    fprintf(stderr, "error: could not send the take-back\n");
+                    goto done;
+                }
+                settle = 400;
+            } else if (act == GTL_ACT_BUY) {
+                printf("buying %d of #%lld\n", (int)quantity,
+                       (long long)listing_id);
+                if (platrevamp_client_gtl_buy(c, listing_id, quantity) != 0) {
+                    fprintf(stderr, "error: could not send the purchase\n");
+                    goto done;
+                }
+                settle = 400;
+            } else if (act == GTL_ACT_CLAIM) {
+                printf("claiming #%lld\n", (long long)listing_id);
+                if (platrevamp_client_gtl_claim(c, &listing_id, 1) != 0) {
+                    fprintf(stderr, "error: could not send the claim\n");
+                    goto done;
+                }
+            } else if (act == GTL_ACT_PRICE) {
+                printf("repricing #%lld to $%d\n", (long long)listing_id,
+                       (int)price);
+                if (platrevamp_client_gtl_price(c, listing_id, price) != 0) {
+                    fprintf(stderr,
+                            "error: could not send the price change\n");
+                    goto done;
+                }
+            } else if (act == GTL_ACT_LOG) {
+                printf("asking for the trade log\n");
+                if (platrevamp_client_gtl_log(c) != 0) {
+                    fprintf(stderr, "error: could not ask for the log\n");
+                    goto done;
+                }
+            }
+        }
+
+        /* The mutating verbs have no single answering packet: the server
+         * replies with notices and resends. Let those land, then show the
+         * shelf's own page as the proof. */
+        if (settle > 0 && --settle == 0) {
+            print_party(platrevamp_client_party(c));
+            rc = 0;
+            goto done;
+        }
+
+        mmo_plat_sleep_us(2000);
+    }
+    fprintf(stderr,
+            "error: the shelf never answered before the frame budget ran out\n");
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    return rc;
+}
+
+static int cmd_gtl(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    mmo_gtl_search filter = { 0, -1, -1, -1, -1, -1, -1 };
+    int act = GTL_ACT_SEARCH;
+    int kind = MMO_GTL_KIND_POKEMON;
+    int sort = MMO_GTL_SORT_NEWEST;
+    int page = 0;
+    int slot = -1;
+    u16 item_id = 0;
+    s32 quantity = 1;
+    s32 price = 0;
+    s64 listing_id = 0;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--items") == 0)
+            kind = MMO_GTL_KIND_ITEM;
+        else if (strcmp(argv[i], "--own") == 0)
+            kind = MMO_GTL_KIND_OWN;
+        else if (strcmp(argv[i], "--page") == 0 && has_next)
+            page = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--species") == 0 && has_next)
+            filter.species = (u16)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--minlvl") == 0 && has_next)
+            filter.min_level = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--maxlvl") == 0 && has_next)
+            filter.max_level = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--shiny") == 0)
+            filter.shiny = 1;
+        else if (strcmp(argv[i], "--nature") == 0 && has_next)
+            filter.nature = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--minprice") == 0 && has_next)
+            filter.min_price = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--maxprice") == 0 && has_next)
+            filter.max_price = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--list-mon") == 0 && has_next) {
+            act = GTL_ACT_LIST_MON;
+            slot = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--list-item") == 0 && has_next) {
+            act = GTL_ACT_LIST_ITEM;
+            item_id = (u16)atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--qty") == 0 && has_next)
+            quantity = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--price") == 0 && has_next)
+            price = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--cancel") == 0 && has_next) {
+            act = GTL_ACT_CANCEL;
+            listing_id = (s64)strtoll(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--buy") == 0 && has_next) {
+            act = GTL_ACT_BUY;
+            listing_id = (s64)strtoll(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--claim") == 0 && has_next) {
+            act = GTL_ACT_CLAIM;
+            listing_id = (s64)strtoll(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--reprice") == 0 && has_next) {
+            act = GTL_ACT_PRICE;
+            listing_id = (s64)strtoll(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--sort") == 0 && has_next)
+            sort = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--log") == 0)
+            act = GTL_ACT_LOG;
+    }
+    if (act == GTL_ACT_PRICE && price < 1) {
+        fprintf(stderr, "error: a reprice needs --price\n");
+        return 1;
+    }
+    if ((act == GTL_ACT_LIST_MON || act == GTL_ACT_LIST_ITEM) && price < 1) {
+        fprintf(stderr, "error: a listing needs --price\n");
+        return 1;
+    }
+    parse_opts(argc, argv, &cfg);
+    return drive_gtl(&cfg, act, kind, sort, page, &filter, slot, item_id,
+                     quantity, price, listing_id);
+}
+
+/* --- trade: two sessions swap their lead monsters ----------------------------
+ *
+ * The whole face-to-face flow, end to end: A asks by name, B hears the offer
+ * and accepts, both pick slot 0, both see the other's record, both confirm,
+ * and the settlement comes back as each side's party resend. The exit is the
+ * check 18.7 wants a machine to make: each side must now lead with what the
+ * other led with, and neither may have gained or lost a member. */
+typedef struct {
+    const char *tag;
+    platrevamp_client *c;
+    int joined;
+    int open;         /* the table opened */
+    int picked;       /* our slot went up */
+    int saw_peer;     /* the peer's record arrived */
+    int confirmed;
+    int done;         /* the 0x6A DONE arrived */
+    int settled;      /* the party resend after it */
+    int before_count;
+    s64 before_lead;  /* monster id of slot 0 before the trade — the id, not
+                       * the dex, because both dev checkpoints lead with the
+                       * same species and a dex check would pass untraded */
+    s64 after_lead;
+    int after_count;
+} trade_side;
+
+static void trade_drain(trade_side *s, trade_side *peer)
+{
+    platrevamp_event ev;
+    while (platrevamp_client_poll_event(s->c, &ev)) {
+        switch (ev.kind) {
+        case PLATREVAMP_EV_STATUS:
+            printf("%s -> %s\n", s->tag, platrevamp_status_name(ev.status));
+            break;
+        case PLATREVAMP_EV_CHAT:
+            print_chat_line(s->tag, &ev);
+            break;
+        case PLATREVAMP_EV_JOINED:
+            /* The party container can land after this event; the pick below
+             * waits for it rather than reading an empty store. */
+            s->joined = 1;
+            printf("%s in the world\n", s->tag);
+            break;
+        case PLATREVAMP_EV_DUEL_INVITE:
+            if (ev.duel.request_type == 1) {
+                printf("%s hears %s's trade offer; accepting\n", s->tag,
+                       ev.duel.name);
+                platrevamp_client_trade_action(s->c, MMO_TRADE_ACTION_ACCEPT);
+            }
+            break;
+        case PLATREVAMP_EV_TRADE:
+            if (ev.trade.state == MMO_TRADE_STATE_OPEN) {
+                s->open = 1;
+                printf("%s at the table with %s\n", s->tag, ev.trade.peer);
+            } else if (ev.trade.entry) {
+                s->saw_peer = 1;
+                printf("%s sees the offer: dex %u lv %d\n", s->tag,
+                       platrevamp_client_trade(s->c)->peer_mon.dex_id,
+                       platrevamp_client_trade(s->c)->peer_mon.level);
+            } else if (ev.trade.state == MMO_TRADE_STATE_DONE) {
+                s->done = 1;
+                if (s->after_count > 0 && !s->settled) {
+                    s->settled = 1;
+                    printf("%s now leads with monster %lld of %d\n", s->tag,
+                           (long long)s->after_lead, s->after_count);
+                }
+                printf("%s: the trade is written\n", s->tag);
+            } else if (ev.trade.state == MMO_TRADE_STATE_CANCELLED) {
+                printf("%s: the trade was cancelled\n", s->tag);
+            }
+            break;
+        case PLATREVAMP_EV_PARTY: {
+            /* The settlement's resend lands BEFORE the DONE state, so the
+             * latest party is kept on every resend and read once DONE says
+             * the swap is written. */
+            const platrevamp_party *p = platrevamp_client_party(s->c);
+            s->after_count = p->count;
+            s->after_lead = p->count > 0 ? p->mon[0].id : 0;
+            if (s->done && !s->settled) {
+                s->settled = 1;
+                printf("%s now leads with monster %lld (dex %u) of %d\n",
+                       s->tag, (long long)s->after_lead,
+                       p->count > 0 ? p->mon[0].dex_id : 0, s->after_count);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    (void)peer;
+}
+
+static int drive_trade(const platrevamp_config *ca, const platrevamp_config *cb)
+{
+    trade_side a, b;
+    memset(&a, 0, sizeof a);
+    memset(&b, 0, sizeof b);
+    a.tag = "A";
+    b.tag = "B";
+    a.c = platrevamp_client_new();
+    b.c = platrevamp_client_new();
+    if (!a.c || !b.c) {
+        fprintf(stderr, "error: out of memory\n");
+        platrevamp_client_free(a.c);
+        platrevamp_client_free(b.c);
+        return 1;
+    }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    int rc = 1;
+    int b_started = 0;
+    int asked = 0;
+
+    /* Two handshakes in the same millisecond against one login process can
+     * collide; B starts once A is in the world. */
+    platrevamp_client_start(a.c, ca);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(a.c);
+        if (b_started)
+            platrevamp_client_pump(b.c);
+        trade_drain(&a, &b);
+        if (b_started)
+            trade_drain(&b, &a);
+
+        if (!b_started && a.joined) {
+            platrevamp_client_start(b.c, cb);
+            b_started = 1;
+        }
+        if (!asked && a.joined && b.joined) {
+            asked = 1;
+            printf("A asks %s to trade\n", cb->select_name);
+            if (platrevamp_client_trade_request(a.c, cb->select_name) != 0) {
+                fprintf(stderr, "error: could not send the request\n");
+                goto done;
+            }
+        }
+        trade_side *sides[2] = { &a, &b };
+        for (int s = 0; s < 2; s++) {
+            trade_side *t = sides[s];
+            const platrevamp_party *p = platrevamp_client_party(t->c);
+            if (t->open && !t->picked && p->count > 0) {
+                t->picked = 1;
+                t->before_count = p->count;
+                t->before_lead = p->mon[0].id;
+                printf("%s offers monster %lld (dex %u) of %d\n", t->tag,
+                       (long long)t->before_lead, p->mon[0].dex_id,
+                       t->before_count);
+                platrevamp_client_trade_select(t->c, 0);
+            }
+        }
+        if (a.picked && a.saw_peer && !a.confirmed) {
+            a.confirmed = 1;
+            platrevamp_client_trade_action(a.c, MMO_TRADE_ACTION_CONFIRM);
+        }
+        if (b.picked && b.saw_peer && !b.confirmed) {
+            b.confirmed = 1;
+            platrevamp_client_trade_action(b.c, MMO_TRADE_ACTION_CONFIRM);
+        }
+        if (a.settled && b.settled) {
+            if (a.after_lead == b.before_lead &&
+                b.after_lead == a.before_lead &&
+                a.after_count == a.before_count &&
+                b.after_count == b.before_count) {
+                printf("trade verified: the leads crossed and nobody "
+                       "gained or lost a monster\n");
+                rc = 0;
+            } else {
+                fprintf(stderr,
+                        "error: the parties do not mirror the trade "
+                        "(A %lld->%lld of %d->%d, B %lld->%lld of %d->%d)\n",
+                        (long long)a.before_lead, (long long)a.after_lead,
+                        a.before_count, a.after_count,
+                        (long long)b.before_lead, (long long)b.after_lead,
+                        b.before_count, b.after_count);
+            }
+            goto done;
+        }
+
+        mmo_plat_sleep_us(2000);
+    }
+    fprintf(stderr,
+            "error: the trade never settled before the frame budget ran out\n");
+done:
+    platrevamp_client_disconnect(a.c);
+    platrevamp_client_disconnect(b.c);
+    platrevamp_client_free(a.c);
+    platrevamp_client_free(b.c);
+    return rc;
+}
+
+static int cmd_trade(int argc, char **argv)
+{
+    platrevamp_config a, b;
+    memset(&a, 0, sizeof a);
+    memset(&b, 0, sizeof b);
+    a.mode = b.mode = PLATREVAMP_MODE_GAME_JOIN;
+    a.user = "admin"; a.pass = "admin";
+    b.user = "test";  b.pass = "test";
+
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--user") == 0 && has_next)
+            a.user = argv[++i];
+        else if (strcmp(argv[i], "--pass") == 0 && has_next)
+            a.pass = argv[++i];
+        else if (strcmp(argv[i], "--user2") == 0 && has_next)
+            b.user = argv[++i];
+        else if (strcmp(argv[i], "--pass2") == 0 && has_next)
+            b.pass = argv[++i];
+        else if (strcmp(argv[i], "--character") == 0 && has_next) {
+            a.select_name = argv[++i];
+            set_select_how(&a, PLATREVAMP_SELECT_NAME);
+        } else if (strcmp(argv[i], "--character2") == 0 && has_next) {
+            b.select_name = argv[++i];
+            set_select_how(&b, PLATREVAMP_SELECT_NAME);
+        }
+    }
+    if (!b.select_name) {
+        fprintf(stderr, "error: trade needs --character2, the name A asks\n");
+        return 1;
+    }
+    return drive_trade(&a, &b);
+}
+
 enum {
     LINK_ACT_NONE = 0,
     LINK_ACT_INVITE,
@@ -4584,6 +5104,8 @@ static const char *ev_kind_name(platrevamp_event_kind k)
     case PLATREVAMP_EV_SYNC:           return "sync";
     case PLATREVAMP_EV_COMPETE:        return "compete";
     case PLATREVAMP_EV_GM:             return "gm";
+    case PLATREVAMP_EV_TRADE:          return "trade";
+    case PLATREVAMP_EV_GTL:            return "gtl";
     }
     return "?";
 }
@@ -6173,6 +6695,8 @@ static int cmd_appearances(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    mmo_plat_crash_install("cli");
+
     if (argc < 2)
         return usage(argv[0]);
 
@@ -6228,6 +6752,10 @@ int main(int argc, char **argv)
         return cmd_guild(argc - 2, argv + 2);
     if (strcmp(argv[1], "mail") == 0)
         return cmd_mail(argc - 2, argv + 2);
+    if (strcmp(argv[1], "gtl") == 0)
+        return cmd_gtl(argc - 2, argv + 2);
+    if (strcmp(argv[1], "trade") == 0)
+        return cmd_trade(argc - 2, argv + 2);
     if (strcmp(argv[1], "link") == 0)
         return cmd_link(argc - 2, argv + 2);
     if (strcmp(argv[1], "gift") == 0)

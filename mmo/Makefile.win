@@ -53,6 +53,16 @@
 
 WROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 
+# Every PE link embeds a TimeDateStamp, so two builds of one tree hash
+# differently, the feed calls binaries that did not change stale, and a
+# repair re-downloads ~14 MB the player already has. SOURCE_DATE_EPOCH is
+# the reproducible-builds lever binutils honours for that stamp; the
+# commit's own time keeps it meaningful, and EXPORTING it here reaches our
+# three links and the engine's own (`fused` runs pc/Makefile.win in this
+# environment) without touching either file's flags. Measured on this
+# host's binutils 2.46: two links under one epoch are byte-identical.
+export SOURCE_DATE_EPOCH ?= $(or $(shell git -C $(WROOT) log -1 --format=%ct 2>/dev/null),0)
+
 MINGW ?= i686-w64-mingw32
 # Not whichever compiler is first on $PATH. The engine's pc/Makefile.win says
 # why in full; the short form is that brew's mingw links the C library out of
@@ -138,6 +148,35 @@ ENGINE_MAKEFILE  = $(ENGINE)/pc/Makefile.win
 FUSED           := $(BUILD)/fused
 
 include $(WROOT)/Makefile
+
+# The ebp chain is how a stack is walked on 32-bit Windows, and here it is
+# load-bearing rather than a debugging nicety: src/platform.c's
+# mmo_plat_backtrace follows the saved-ebp links itself, and every line of
+# stack in a crash log comes from that walk. At -O2 gcc takes ebp as a general
+# register on i386, which leaves nothing to follow -- a release built without
+# this writes crash logs with no stack in them, on Windows and under wine
+# alike.
+#
+# It cannot be handed to ntdll instead. RtlCaptureStackBackTrace is the call
+# that does this on Windows, and wine's own ntdll is compiled without frame
+# pointers, so on i386 it starts the walk from the ebp ITS frame holds and
+# dereferences a scratch register: `movl (%ebp),%edx` with ebp=6, a SEGV in
+# any program that asks, whatever this file compiles ours with. That is what
+# mmo/dist.sh's `wine bin/platrevamp-launch.exe --help` check was refusing the
+# whole windows half of a release over -- a crash handler warming up before
+# main() had looked at argv -- and why platform.c walks the chain this flag
+# leaves behind.
+#
+# Appended rather than assigned, and after the include: RELEASE picks the
+# optimisation level above and this is the same flag either way. Both knobs,
+# because our three programs come from two of them -- the client and the
+# archive through CFLAGS/OPTFLAGS, the window and the front door through
+# VIEWFLAGS/VIEWOPT. The engine's own objects are compiled by pc/Makefile.win
+# and keep its flags, so a walk that climbs out of our code into theirs stops
+# there: one frame short rather than one crash, which is what the bounds check
+# around the read is for.
+OPTFLAGS += -fno-omit-frame-pointer
+VIEWOPT  += -fno-omit-frame-pointer
 
 # EXTRA_OBJS names the icon object as well as our archive, because a command
 # line assignment beats the `+=` the engine's Makefile.win uses to add it --

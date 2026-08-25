@@ -80,7 +80,9 @@ What each host actually does:
 | stop a child | `SIGTERM` | `TerminateProcess`, plus a job object so a killed launcher takes both halves with it |
 | sockets | glibc's, reached through `dlopen` to dodge the DS stack's weak symbols | winsock directly — i386 PE decorates a stdcall import (`_socket@12`), so the two never collide |
 | settings | `$XDG_CONFIG_HOME/platrevamp` | `%APPDATA%\platrevamp` |
-| the session log | `$TMPDIR/platrevamp-client.log` | `%TEMP%\platrevamp-client.log` |
+| the logs folder | `logs/` beside the install | `logs\` beside the install |
+| where that falls back to | `~/.config/platrevamp/logs`, then `$TMPDIR` | `%APPDATA%\platrevamp\logs`, then `%TEMP%` |
+| a crash | `sigaction` on an alternate stack | `SetUnhandledExceptionFilter` |
 | the UI face | DejaVu where a distribution ships it | the system face (`segoeui.ttf`, then `arial.ttf`) |
 
 ## The three libraries

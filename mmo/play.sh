@@ -17,7 +17,8 @@
 #                                       # in (mmo/Makefile SERVER_HOST); this
 #                                       # only does anything in a build from this
 #                                       # tree, where SERVER_SETTABLE is 1
-#   ./mmo/play.sh --user U --pass P     # log that session in as U/P (dev: test/test, admin/admin)
+#   ./mmo/play.sh --user U --pass P     # log that session in as U/P (an account you made; the
+#                                       # server seeds none)
 #   ./mmo/play.sh --character NAME      # pick that row; empty takes the first
 #   ./mmo/play.sh --gameport G          # override the game port (same seam as
 #                                       # --server: a development build only)

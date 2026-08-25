@@ -28,6 +28,11 @@ struct launch_gui_host {
  * has one focused surface. No-op if this process never opened a window. */
 void launch_gui_hide_for_session(void);
 
+/* One repaint from inside a blocking update: the current progress line on
+ * the login art, throttled to 20 Hz. A no-op with no window open, so the
+ * CLI paths can share the callers that call it. */
+void launch_gui_progress(const char *line);
+
 int launch_gui_run(struct launch_gui_host *host);
 
 #ifdef __cplusplus

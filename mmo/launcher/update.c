@@ -221,6 +221,30 @@ bad:
     return -1;
 }
 
+/* One download's progress, spoken at every whole percent and no oftener:
+ * the listener redraws a window per call, and a call per packet would turn
+ * a 60 Hz vsync into the download's clock. */
+struct dl_tick {
+    void (*tick)(void *ud, const char *line);
+    void *ud;
+    const char *name;
+    int at, of, lastpct;
+};
+
+static void dl_tick(void *ud, long got, long total)
+{
+    struct dl_tick *t = ud;
+    char line[MMO_FEED_NAME + 96];
+    int pct = total > 0 ? (int)(got * 100 / total) : 0;
+
+    if (t->tick == NULL || pct == t->lastpct)
+        return;
+    t->lastpct = pct;
+    snprintf(line, sizeof line, "downloading %d of %d: %s -- %d%%",
+             t->at, t->of, t->name, pct);
+    t->tick(t->ud, line);
+}
+
 static int write_whole(const char *path, const void *data, size_t n)
 {
     FILE *f = fopen(path, "wb");
@@ -235,7 +259,8 @@ static int write_whole(const char *path, const void *data, size_t n)
 int mmo_update_run(const char *url, const char *feed_dir,
                    const mmo_rsa_pubkey *key, const char *root,
                    const char *self_rel,
-                   void (*note)(void *ud, const char *line), void *ud,
+                   void (*note)(void *ud, const char *line),
+                   void (*tick)(void *ud, const char *line), void *ud,
                    int *self_updated, char *msg, size_t msgcap)
 {
     /* ~190 KB of inventory: static, never a stack frame. Single-threaded,
@@ -247,9 +272,10 @@ int mmo_update_run(const char *url, const char *feed_dir,
     char host[MMO_FETCH_HOST], port[16], base[MMO_FETCH_PATH];
     char path[MMO_LAUNCH_PATH + MMO_FEED_NAME];
     char stage[MMO_LAUNCH_PATH + MMO_FEED_NAME];
+    char forcefile[MMO_LAUNCH_PATH + 16];
     char line[MMO_FEED_NAME + 128], err[MMO_FETCH_ERR], have[65];
     long got;
-    int i, w, wants = 0, done;
+    int i, w, wants = 0, done, force;
 
     if (self_updated != NULL)
         *self_updated = 0;
@@ -264,6 +290,14 @@ int mmo_update_run(const char *url, const char *feed_dir,
         remove(path);
     }
 
+    /* `.forceupdate` beside the install — the retail updater's own trigger —
+     * turns this run into a full repair: the hash shortcut below is skipped,
+     * so every file the feed vouches for is fetched and proven again. The
+     * trigger is removed only after the repair succeeds, so a repair that
+     * failed repairs again next Play. */
+    snprintf(forcefile, sizeof forcefile, "%s/.forceupdate", root);
+    force = access(forcefile, F_OK) == 0;
+
     if (mmo_fetch_split(url, host, sizeof host, port, sizeof port,
                         base, sizeof base, err, sizeof err) != 0)
         return fail(msg, msgcap, "%.400s", err, NULL);
@@ -271,9 +305,13 @@ int mmo_update_run(const char *url, const char *feed_dir,
                    msgcap) != 0)
         return -1;
 
+    if (force && note != NULL)
+        note(ud, ".forceupdate is beside the install -- every file will be "
+                 "fetched again");
+
     /* What this install is missing or holding wrong, by the retail rules the
      * gate also lives by; a file the feed vouches for and the disk already
-     * matches is not downloaded again. */
+     * matches is not downloaded again — unless this is a forced repair. */
     for (i = 0; i < upd.n; i++) {
         const mmo_feed_file *f = &upd.f[i];
         int exists;
@@ -283,7 +321,7 @@ int mmo_update_run(const char *url, const char *feed_dir,
         if (!mmo_feed_should_download(f, exists, mmo_feed_os(),
                                       mmo_feed_arch()))
             continue;
-        if (exists && strcasecmp(have, f->sha256) == 0)
+        if (!force && exists && strcasecmp(have, f->sha256) == 0)
             continue;
         want[wants++] = i;
     }
@@ -298,7 +336,8 @@ int mmo_update_run(const char *url, const char *feed_dir,
     mmo_plat_mkdir(stage);
     for (w = 0; w < wants; w++) {
         const mmo_feed_file *f = &upd.f[want[w]];
-        char esc[3 * MMO_FEED_NAME], url[MMO_FETCH_PATH + sizeof esc + 80];
+        char esc[3 * MMO_FEED_NAME], fileurl[MMO_FETCH_PATH + sizeof esc + 80];
+        struct dl_tick t = { tick, ud, f->name, w + 1, wants, -1 };
 
         if (note != NULL) {
             snprintf(line, sizeof line, "downloading %d of %d: %s (%ld KB)",
@@ -307,10 +346,11 @@ int mmo_update_run(const char *url, const char *feed_dir,
             note(ud, line);
         }
         url_escape(f->name, esc, sizeof esc);
-        snprintf(url, sizeof url, "%s/files/%s?%s", base, esc, f->sha256);
+        snprintf(fileurl, sizeof fileurl, "%s/files/%s?%s", base, esc,
+                 f->sha256);
         snprintf(stage, sizeof stage, "%s/update.staging/f%d", root, w);
-        got = mmo_fetch_file(host, port, url, stage, f->size, err,
-                             sizeof err);
+        got = mmo_fetch_file(host, port, fileurl, stage, f->size,
+                             dl_tick, &t, err, sizeof err);
         if (got < 0) {
             docs_free(&docs);
             return fail(msg, msgcap, "%.200s cannot be fetched: %.250s",
@@ -381,6 +421,10 @@ install_feed:
     if (done != 0)
         return fail(msg, msgcap, "the feed cannot be written into %.300s",
                     feed_dir, NULL);
+
+    /* The trigger is spent only now, with the repair proven and installed. */
+    if (force)
+        remove(forcefile);
 
     if (wants == 0)
         snprintf(msg, msgcap, "the install is current at revision %d",

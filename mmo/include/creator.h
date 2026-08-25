@@ -64,6 +64,7 @@ typedef struct {
     int               submitted;  /* 1 once A on the body finished the creator */
     int               acting;     /* list index the action menu is about, or -1 */
     int               deleting;   /* 1 once the delete confirmation was taken */
+    char              refused[64]; /* why the last create came back, or empty */
 } mmo_creator;
 
 void mmo_creator_reset(mmo_creator *c);
@@ -95,6 +96,13 @@ int mmo_creator_set_name(mmo_creator *c, const char *latin1);
 
 /* Hide the screens (a pick or a create has gone on the wire). */
 void mmo_creator_begin_wait(mmo_creator *c);
+
+/* The create that was submitted was refused, with [why] a sentence a player
+ * reads. The list that came back is already seated by mmo_creator_set_list;
+ * this holds the reason as the hint over it, with the cursor on NEW CHARACTER,
+ * until the next thing the player does on the list. Called with an empty or
+ * null [why] it does nothing. */
+void mmo_creator_refuse(mmo_creator *c, const char *why);
 
 /* 1 when an existing list row has been chosen. */
 int mmo_creator_has_pick(const mmo_creator *c);

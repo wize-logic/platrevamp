@@ -111,9 +111,13 @@ static void party_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
 
     SDL_GetMouseState(&mx, &my);
     want = view_ui_hit(&L.box, mx, my) ? 240 : 176;
+    /* All the way out, not a wash: during a trade or a battle the guest's
+     * second screen is the interaction surface, and the strip sits on it. */
     if (s->guest_busy)
-        want = 64;
+        want = 0;
     p->alpha = view_ui_fade(p->alpha, want, 12, &p->faded);
+    if (p->alpha == 0)
+        return;
     view_ui_alpha((unsigned)p->alpha);
 
     SDL_GetRenderDrawBlendMode(ren, &old);
@@ -166,6 +170,13 @@ static int party_event(void *state, const SDL_Event *ev,
 
     if (p == NULL || p->hud == NULL || !p->hud->any || ev == NULL)
         return 0;
+    /* A faded-out strip must not eat the click that was aimed at the
+     * guest's screen under it; a drag in flight is simply dropped. */
+    if (p->hud->snap.guest_busy) {
+        p->dragging = 0;
+        p->press_slot = -1;
+        return 0;
+    }
 
     /* O folds the strip away and back. Retail's own party frame has a lock
      * and a hide button in its title bar; this client's strip has no title
@@ -241,6 +252,8 @@ static int party_owns_pointer(void *state, const struct view_ui_frame *f,
     struct view_ui_partybar_layout L;
 
     if (!party_live(p))
+        return 0;
+    if (p->hud->snap.guest_busy)
         return 0;
     if (p->press_slot >= 0)
         return 1;

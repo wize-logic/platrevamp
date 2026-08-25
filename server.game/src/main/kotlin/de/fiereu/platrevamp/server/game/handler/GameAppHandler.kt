@@ -14,6 +14,7 @@ import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.ChatMessageSendPacket
 import de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket
 import de.fiereu.platrevamp.net.game.packets.CreateCharacterPacket
+import de.fiereu.platrevamp.net.game.packets.CreateMarketListingPacket
 import de.fiereu.platrevamp.net.game.packets.DeleteCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.DialogChoicePacket
 import de.fiereu.platrevamp.net.game.packets.DialogOptionPacket
@@ -30,6 +31,8 @@ import de.fiereu.platrevamp.net.game.packets.MailDeletePacket
 import de.fiereu.platrevamp.net.game.packets.MailDetailRequestPacket
 import de.fiereu.platrevamp.net.game.packets.MailPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
+import de.fiereu.platrevamp.net.game.packets.MarketListingsRequestPacket
+import de.fiereu.platrevamp.net.game.packets.MarketSearchFilterPacket
 import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.NullPacket
@@ -45,7 +48,11 @@ import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.net.game.packets.SelectCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.SendChatCommandPacket
 import de.fiereu.platrevamp.net.game.packets.ShopSellRequestPacket
+import de.fiereu.platrevamp.net.game.packets.StringCommandPacket
 import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
+import de.fiereu.platrevamp.net.game.packets.TradeActionPacket
+import de.fiereu.platrevamp.net.game.packets.TradeCommPacket
+import de.fiereu.platrevamp.net.game.packets.TradeSelectMonPacket
 import de.fiereu.platrevamp.net.game.packets.UnblockPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.UndergroundTalkPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionPacket
@@ -69,6 +76,21 @@ import de.fiereu.platrevamp.net.game.packets.battle.BattleTransitionReadyPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleUseItemPacket
 import de.fiereu.platrevamp.net.game.packets.battle.moves.MoveLearnReplyPacket
 import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionResponsePacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlClaimPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlConfirmPurchasePacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlCreateListingPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlListingActionPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlListingCancelPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlListingSearchPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlListingsPageRequestPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlMarketListingsRequestPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlOpenSessionPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlPriceChangePacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlPurchaseListingPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlPurchasePacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlSearchFilterPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlSearchPageRequestPacket
+import de.fiereu.platrevamp.net.game.packets.gtl.GtlTradeLogRequestPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildCreatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildDisbandPacket
@@ -84,6 +106,7 @@ import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.ChatService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.DuelService
+import de.fiereu.platrevamp.server.game.services.GtlService
 import de.fiereu.platrevamp.server.game.services.GuildService
 import de.fiereu.platrevamp.server.game.services.InteractionService
 import de.fiereu.platrevamp.server.game.services.ItemUseService
@@ -97,6 +120,7 @@ import de.fiereu.platrevamp.server.game.services.PokemonStorageService
 import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.SocialService
+import de.fiereu.platrevamp.server.game.services.TradeService
 import de.fiereu.platrevamp.server.game.services.UndergroundTalkService
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PlayerState
@@ -126,6 +150,8 @@ constructor(
     private val mailService: MailService,
     private val battleService: BattleService,
     private val duelService: DuelService,
+    private val tradeService: TradeService,
+    private val gtlService: GtlService,
     private val undergroundTalkService: UndergroundTalkService,
     private val chatService: ChatService,
     private val shopService: ShopService,
@@ -224,6 +250,34 @@ constructor(
     on<InGameChallengeResponsePacket> { event -> duelService.onResponse(event) }
     on<LinkBattleDataPacket> { event -> duelService.onLinkData(event) }
 
+    // A trade is the same shape as a challenge: an offer by name, a two-sided table, and nothing
+    // moves before both sides confirm the pair as it stands.
+    on<StringCommandPacket> { event -> tradeService.onRequest(event) }
+    onSuspend<TradeActionPacket> { event -> tradeService.onAction(event) }
+    on<TradeSelectMonPacket> { event -> tradeService.onSelect(event) }
+    on<TradeCommPacket> { event -> tradeService.onComm(event) }
+
+    // The global trade link. Everything that moves money or monsters suspends on the durable
+    // store; the rest are reads of the shelf.
+    onSuspend<GtlOpenSessionPacket> { event -> gtlService.onOpenSession(event) }
+    onSuspend<GtlListingsPageRequestPacket> { event -> gtlService.onListingsPage(event) }
+    onSuspend<GtlSearchPageRequestPacket> { event -> gtlService.onSearchPage(event) }
+    on<GtlCreateListingPacket> { event -> gtlService.onLegacyCreate(event) }
+    onSuspend<GtlConfirmPurchasePacket> { event -> gtlService.onConfirmPurchase(event) }
+    onSuspend<GtlPurchaseListingPacket> { event -> gtlService.onPurchaseListing(event) }
+    onSuspend<GtlPurchasePacket> { event -> gtlService.onPurchase(event) }
+    onSuspend<GtlListingCancelPacket> { event -> gtlService.onListingCancel(event) }
+    onSuspend<GtlClaimPacket> { event -> gtlService.onClaim(event) }
+    onSuspend<GtlPriceChangePacket> { event -> gtlService.onPriceChange(event) }
+    onSuspend<GtlListingSearchPacket> { event -> gtlService.onListingSearch(event) }
+    onSuspend<GtlTradeLogRequestPacket> { event -> gtlService.onTradeLog(event) }
+    on<GtlMarketListingsRequestPacket> { event -> gtlService.onMarketListings(event) }
+    on<GtlSearchFilterPacket> { event -> gtlService.onSearchFilter(event) }
+    on<GtlListingActionPacket> { event -> gtlService.onListingAction(event) }
+    on<MarketListingsRequestPacket> { event -> gtlService.onMarketBoard(event) }
+    on<MarketSearchFilterPacket> { event -> gtlService.onMarketSearch(event) }
+    onSuspend<CreateMarketListingPacket> { event -> gtlService.onCreateListing(event) }
+
     // Pressing A on someone in the Underground, and the conversation it opens. This server is the
     // console that decides the pairing; the conversation itself crosses unread.
     on<UndergroundTalkPacket> { event -> undergroundTalkService.onPacket(event) }
@@ -249,6 +303,7 @@ constructor(
       // before the rollback, which would otherwise be overwritten by the party it persists.
       battleService.onDisconnect(session)
       duelService.onDisconnect(session)
+      tradeService.onDisconnect(session)
       undergroundTalkService.onDisconnect(session)
       // Undo the interrupted script here rather than leaving it to the coroutine's own cleanup,
       // which runs on another thread and would race the flush below. The undo itself is handed to

@@ -56,8 +56,7 @@ static const struct view_ui_item bar_items[VIEW_UI_BAR_N] = {
       NULL },
     { "Egg Incubators", "Eggs", 'i', VIEW_UI_ACT_NOTICE, 0,
       "The Egg Incubator has not been unlocked yet." },
-    { "Trade",   "GTL",  'p', VIEW_UI_ACT_NOTICE, 0,
-      "The Global Trade Link is not available at this time." },
+    { "Trade",   "GTL",  'p', VIEW_UI_ACT_WINDOW, VIEW_UI_WIN_GTL, NULL },
     { "Mail",    "Mail",   0, VIEW_UI_ACT_NOTICE, 0, NULL },
     { "Gift Shop", "Shop", 0, VIEW_UI_ACT_NOTICE, 0,
       "Gift shop is not available at this time." },
@@ -111,10 +110,13 @@ static const struct view_ui_menu_def menus[VIEW_UI_MENU_N] = {
  * its list to a frame this decompile does not resolve, so it takes the
  * friends window's shape, which is the same kind of list. */
 static const struct view_ui_win_def wins[VIEW_UI_WIN_N] = {
-    { "Friends",        470, 320 },
-    { "Team",           485, 300 },
-    { "Nearby Players", 470, 320 },
-    { "Instance Info",  550, 370 }
+    { "Friends",           470, 320 },
+    { "Team",              485, 300 },
+    { "Nearby Players",    470, 320 },
+    { "Instance Info",     550, 370 },
+    /* Retail's broker-window: minWidth 900, minHeight 605 (broker.xml).
+     * The body is view_ui_gtl.c's; only the frame is the family's. */
+    { "Global Trade Link", 900, 605 }
 };
 
 const struct view_ui_item *view_ui_bar_item(int i)
@@ -554,25 +556,25 @@ int view_ui_frame_row(const struct view_ui_frame_layout *L, int x, int y)
 /* 31914's own labels: the social window's two tabs (strings 1650, 1660),
  * its action rows (1653, 1665) and the column headers (1651, 1659, 1662).
  * A window with no entry for a part simply does not grow that part. */
-static const char *const social_tabs[VIEW_UI_WIN_TABS] = {
-    "Friends List", "Block List"
-};
-static const char *const social_actions[VIEW_UI_WIN_TABS] = {
-    "Add Friend", "Block"
-};
+static const char *const social_tabs[] = { "Friends List", "Block List" };
+static const char *const social_actions[] = { "Add Friend", "Block" };
 
 const char *view_ui_win_tab_label(int id, int tab)
 {
-    if (id != VIEW_UI_WIN_FRIENDS || tab < 0 || tab >= VIEW_UI_WIN_TABS)
+    if (tab < 0)
         return NULL;
-    return social_tabs[tab];
+    if (id == VIEW_UI_WIN_FRIENDS && tab < 2)
+        return social_tabs[tab];
+    return NULL;
 }
 
 const char *view_ui_win_action_label(int id, int tab)
 {
-    if (id != VIEW_UI_WIN_FRIENDS || tab < 0 || tab >= VIEW_UI_WIN_TABS)
+    if (tab < 0)
         return NULL;
-    return social_actions[tab];
+    if (id == VIEW_UI_WIN_FRIENDS && tab < 2)
+        return social_actions[tab];
+    return NULL;
 }
 
 void view_ui_win_columns(int id, int tab, const char **left,
@@ -629,14 +631,20 @@ void view_ui_win_body_place(const struct view_ui_frame_layout *L, int id,
     if (view_ui_win_tab_label(id, 0) != NULL) {
         int tab_h = view_ui_scale(VIEW_UI_TAB_H, L->text_px);
         int gap = 1, x = area.x;
-        int tw = (area.w - (VIEW_UI_WIN_TABS - 1) * gap) / VIEW_UI_WIN_TABS;
+        int tn = 0, tw;
 
+        /* Each frame grows exactly its own tabs: the social window's two,
+         * the GTL's three. */
+        while (tn < VIEW_UI_WIN_TABS &&
+               view_ui_win_tab_label(id, tn) != NULL)
+            tn++;
+        tw = (area.w - (tn - 1) * gap) / tn;
         if (tab_h > bottom - y)
             tab_h = bottom - y;
         if (tw < 1)
             tw = 1;
-        out->tab_n = VIEW_UI_WIN_TABS;
-        for (i = 0; i < VIEW_UI_WIN_TABS; i++) {
+        out->tab_n = tn;
+        for (i = 0; i < tn; i++) {
             out->tab[i].x = x;
             out->tab[i].y = y;
             out->tab[i].w = tw;

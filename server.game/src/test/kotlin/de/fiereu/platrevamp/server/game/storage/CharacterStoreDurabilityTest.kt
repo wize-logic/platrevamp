@@ -201,6 +201,8 @@ private class GatedRepository(
 
   override suspend fun insertAggregate(stored: StoredCharacter) = delegate.insertAggregate(stored)
 
+  override suspend fun nameTaken(name: String) = delegate.nameTaken(name)
+
   override suspend fun deleteById(userId: Int, id: Long) = delegate.deleteById(userId, id)
 
   override suspend fun saveChanges(previous: StoredCharacter?, current: StoredCharacter) {

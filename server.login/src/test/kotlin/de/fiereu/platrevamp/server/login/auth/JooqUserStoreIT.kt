@@ -29,23 +29,26 @@ class JooqUserStoreIT :
 
       afterSpec { container.stop() }
 
-      test("the seed migration provides admin and test") {
-        store.getUserId("admin") shouldBe 1
-        store.getUserId("test") shouldBe 2
+      test("the dev migration seeds no account") {
+        store.getUserId("admin") shouldBe null
+        store.getUserId("test") shouldBe null
       }
 
       test("authenticate succeeds with the hashed password") {
-        val result = store.authenticate("admin", sha1Hex("admin"))
+        val id = store.addUser("Bruno", "rocks")
+        val result = store.authenticate("bruno", sha1Hex("rocks"))
         result.state shouldBe LoginState.AUTHED
-        result.userId shouldBe 1
+        result.userId shouldBe id
       }
 
       test("authenticate is case-insensitive on username") {
-        store.authenticate("ADMIN", sha1Hex("admin")).state shouldBe LoginState.AUTHED
+        store.addUser("Casey", "pw")
+        store.authenticate("CASEY", sha1Hex("pw")).state shouldBe LoginState.AUTHED
       }
 
       test("authenticate fails for a wrong password") {
-        store.authenticate("admin", sha1Hex("nope")).state shouldBe LoginState.INVALID_PASSWORD
+        store.addUser("Dawn", "right")
+        store.authenticate("dawn", sha1Hex("nope")).state shouldBe LoginState.INVALID_PASSWORD
       }
 
       test("authenticate fails for an unknown user") {
@@ -65,8 +68,9 @@ class JooqUserStoreIT :
         store.authenticate("zoe", sha1Hex("secret")).userId shouldBe created.userId
       }
 
-      test("CreateAccount refuses a name the seed already holds") {
-        CreateAccount.create(store, "admin", "whatever") shouldBe
-            CreateAccount.Outcome.Rejected("account 'admin' already exists")
+      test("CreateAccount refuses a name someone already registered") {
+        CreateAccount.create(store, "Yara", "first")
+        CreateAccount.create(store, "yara", "whatever") shouldBe
+            CreateAccount.Outcome.Rejected("account 'yara' already exists")
       }
     })

@@ -134,9 +134,12 @@ static void chat_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
         y += L.line_h;
     }
 
+    /* The prefix is the guest's own word on where the line goes
+     * (snap.send_type), not this window's tab: a channel switch shows up
+     * here only once the guest has taken it, so the prefix cannot promise
+     * a channel the send will not use. */
     view_ui_chat_input_line((int)s->composing, s->compose, s->compose_to,
-                            c->tab != 0 ? view_ui_chat_tab_label(c->tab)
-                                        : NULL,
+                            view_ui_chat_type_label(s->send_type),
                             hint, sizeof hint);
     if (!view_ui_th(ren, g, VIEW_UI_TH_INPUT, &L.input)) {
         view_ui_fill(ren, L.input.x, L.input.y, L.input.w, L.input.h,

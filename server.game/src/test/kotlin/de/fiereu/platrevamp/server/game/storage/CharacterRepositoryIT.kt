@@ -71,13 +71,14 @@ class CharacterRepositoryIT :
               caughtAt = now(),
           )
 
-      // Each test uses its own userId. User 1 belongs to the seeded dev character.
+      // Each test uses its own userId. User 1 belongs to the seeded dev character. The name carries
+      // the id because a name is unique across the table, and two of these can be a pair.
       fun aggregate(userId: Int): StoredCharacter {
         val id = entityIds.newCharacterId()
         val info =
             CharacterInfo(
                 id = id,
-                name = "Ash",
+                name = "Ash$id",
                 namePrefix = "",
                 userId = userId,
                 rivalSex = 1,
@@ -227,6 +228,35 @@ class CharacterRepositoryIT :
         loaded.items.shouldBeEmpty()
         loaded.storyFlags shouldBe setOf("b")
         loaded.storyVars.shouldBeEmpty()
+      }
+
+      test("a traded monster survives both sides' flushes") {
+        // The trade shape: A's flush hands its monster's row to A and deletes its outgoing one;
+        // B's flush then runs holding a 'removed' id whose row already belongs to A. A removal
+        // that deletes by id alone erases A's traded-in monster here — the half-lost trade a
+        // round-trip through one character can never see.
+        val a = aggregate(userId = 90)
+        val b = aggregate(userId = 91)
+        repository.insertAggregate(a)
+        repository.insertAggregate(b)
+        val aMon = a.pokemon.single()
+        val bMon = b.pokemon.single()
+
+        val aAfter =
+            a.copy(
+                pokemon =
+                    mutableListOf(
+                        bMon.copy(ownerId = a.info.id, containerSlot = aMon.containerSlot)))
+        val bAfter =
+            b.copy(
+                pokemon =
+                    mutableListOf(
+                        aMon.copy(ownerId = b.info.id, containerSlot = bMon.containerSlot)))
+        repository.saveChanges(a, aAfter)
+        repository.saveChanges(b, bAfter)
+
+        repository.loadById(a.info.id).shouldNotBeNull().pokemon.single().id shouldBe bMon.id
+        repository.loadById(b.info.id).shouldNotBeNull().pokemon.single().id shouldBe aMon.id
       }
 
       test("saveChanges clears a dynamic warp") {

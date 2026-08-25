@@ -278,15 +278,21 @@ Three parts of 31914's in-game furniture are not:
   (`view_ui_chat_tab_send_type`, told to the guest with
   `PLATREVAMP_HUD_CMD_CHANNEL` ahead of every compose): Local is the map,
   Global and Trade the whole server, Whispers a reply to the last
-  correspondent, Battle the current battle. Still retail's and not ours:
+  correspondent, Battle the current battle. The input line's channel
+  prefix (`[Trade]` and the rest) is drawn from `snap.send_type` — the
+  guest's word on where the line will actually go — not from the window's
+  tab, so it changes when the guest takes the switch and can never promise
+  a channel the send will not use. Still retail's and not ours:
   the lock and hide buttons, and a channel picker separate from the tab
   (`chat.xml`, `bottom`'s first control).
 * **The item hotbar.** `client.controls.gdx.hotbar1..9` binds nine item
   slots, and `client.hotbar.item_id1..9` remembers what is in them. It
   needs a binding store and a use-item command from the window.
-* **The frames with no server on this side**: the GTL, matchmaking, the
+* **The frames with no server on this side**: matchmaking, the
   tournament screens, the gift shop, customization and the mail composer.
-  Those are the entries the bar refuses out loud.
+  Those are the entries the bar refuses out loud. The GTL left this list
+  on 2026-08-24: its button pushes `PLATREVAMP_HUD_SCREEN_GTL` and the
+  guest's own list screen (`mods/platrevamp/src/platrevamp_gtl.c`) answers.
 
 ### Which buttons are the engine's screens
 

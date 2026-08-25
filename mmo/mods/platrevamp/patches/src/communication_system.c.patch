@@ -1,5 +1,5 @@
---- a/src/communication_system.c	2026-08-23 08:18:28.916503635 -0400
-+++ b/src/communication_system.c	2026-08-23 08:19:09.937980848 -0400
+--- a/src/communication_system.c
++++ b/src/communication_system.c
 @@ -1148,16 +1148,36 @@
  
  void CommSys_RandomizePlayerMovement(void)
@@ -273,7 +273,20 @@
      return CommQueueMan_IsCmdInQueue(&sCommunicationSystem->commQueueManSend, cmd);
  }
  
-@@ -1936,6 +2080,13 @@
+@@ -1904,6 +2048,12 @@
+ {
+     int i;
+ 
++    /* platrevamp: the trade scene throttles the Wi-Fi ring through here. There
++     * is no ring and no comm block on this port, and nothing to slow down. */
++    if (sCommunicationSystem == NULL) {
++        return;
++    }
++
+     if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
+         if (sCommunicationSystem->unk_65C == param0) {
+             return;
+@@ -1936,6 +2086,13 @@
  
  BOOL sub_020363A0(void)
  {
@@ -287,7 +300,7 @@
      if (sCommunicationSystem->unk_6A9) {
          return TRUE;
      }
-@@ -1945,6 +2096,13 @@
+@@ -1945,6 +2102,13 @@
  
  void sub_020363BC(void)
  {

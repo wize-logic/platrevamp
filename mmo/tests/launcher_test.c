@@ -191,9 +191,16 @@ static void check_config(void)
           "viewport 16:10 is one of the named ratios");
     CHECK(mmo_launch_parse("camera-distance 130\n", &b, err, sizeof err) == 0 &&
           b.camera == 130,
-          "camera-distance 130 stands the field camera farther out");
+          "camera-distance 130 stands the field camera as far out as it goes");
     CHECK(mmo_launch_parse("camera-distance 90\n", &b, err, sizeof err) == -1,
           "a camera nearer than retail's is refused");
+    /* 200 was the ceiling until 2026-08-24 and is measured to show the far
+     * corners of a map the field has not loaded (ENGINE_LIMITS.md). A config
+     * carried over from a build that allowed it is refused, not clamped: a
+     * setting that silently means something else is worse than one that says
+     * it is out of range. */
+    CHECK(mmo_launch_parse("camera-distance 200\n", &b, err, sizeof err) == -1,
+          "and so is the 200 that used to be the ceiling");
     CHECK(mmo_launch_parse("camera-distance 250\n", &b, err, sizeof err) == -1,
           "and so is one past the far-plane budget");
     CHECK(mmo_launch_parse("hd3d 3\n", &b, err, sizeof err) == 0 && b.hd3d == 3,

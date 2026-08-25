@@ -462,6 +462,49 @@ running contest's own internal states; handing one to `Contest_Init` picks the
 other branch of the rival filter (`src/unk_02094EDC.c:412`), which then cannot
 find four eligible rivals for the rank and asserts before a frame is drawn.
 
+## 7d. The GTS is an HTTP client; the trade table is a radio screen — **measured and decided**
+
+Measured 2026-08-24 for the trade link (Phase 18.6). Two different walls, and
+they got two different answers.
+
+**The GTS application** (`src/gts_application/`, 13 files, ~9,600 lines) is the
+single most reusable multiplayer surface in the engine, for an unusual reason:
+retail's GTS was already a client/server HTTP application, not a radio one.
+Nine of its ten screens never touch the network; the whole wire surface is 15
+functions in `networking.c`, POSTing fixed-size structs
+(`GTSPokemonListing`, 292 bytes — confirmed by disassembly of the fused
+object) and reading them back by response length. It bottoms out in six DWC
+GHTTP symbols plus the GameSpy `ghttp*` layer, all weak traps here, behind a
+`WiFiList_HasValidLogin` gate and a 958-line WFC connect screen. All of it
+compiles and links in the fused build already; none of it is pinned by
+`ENGINE_SURFACE`.
+
+**Decided:** not repointed. The screens are barter-shaped — a listing is a
+species/gender/level *criteria* pair, "what I have for what I want", with no
+price anywhere in `GTSPokemonListing` — and the shelf this server keeps is
+priced listings, retail-MMO-shaped. Repointing them would mean shimming the
+transport *and* redesigning what every screen shows, which is more than
+building the list the data actually looks like. The GTL's windowed face is
+retail's broker window, drawn by the viewer (`viewer/view_ui_gtl.c`) over the
+hud page; the guest's own list screen (`mods/platrevamp/src/platrevamp_gtl.c`)
+remains the windowless face. Owner-blessed 2026-08-24.
+What would reopen it: wanting the deposit/search charpad flow itself, whose
+pickers are genuinely good and genuinely detachable.
+
+**The direct trade table** (`overlay088`, ~2,600 lines, plus `overlay095`'s
+trade animation) is a comm screen, but a light one: 14 comm call sites against
+the Underground's 247 — the whole exchange is commands 22 (a whole party), 28
+(the Pal Pad), 29, 32, one variable single-byte command, and three
+`CommTiming` sync barriers (19, 80, 81). That is the same shape 7b already
+seated for the Underground: a pipe answering `CommSys_Send*` into the local
+queue, with the server as the second end. **Decided (owner, 2026-08-24): a
+player trade is this scene** — the two engines run retail's own table and
+animation between them, the way link battles run, and the server writes the
+swap only from both sides' mirrored reports. The seating is planned work; the
+wire and the settlement under it are built and proven headless
+(`platrevamp-client trade`), and the window meanwhile can only answer or decline
+an offer.
+
 ## 8. Regions are data for a different interpreter — **measured and answered: no converter**
 
 Sinnoh is this engine's own region and needs no cross-decomp data. Kanto and
@@ -627,21 +670,24 @@ and `4:3`:
 is the **default**, not the ceiling. The owner asked to see more world than
 the fixed 192 rows show, and the one lever those rows leave is distance, so
 `field_camera.c.patch` now scales the table's distance by
-`PLATREVAMP_CAMERA_DISTANCE` (the launcher's `camera-distance`, 100–200
+`PLATREVAMP_CAMERA_DISTANCE` (the launcher's `camera-distance`, 100–130
 percent) at FieldCamera_Create, sliding the far plane by the same span.
 Everything else in the old decision stands: the angles, FOVs and near
 planes are not touched, no FOV is widened, and with the variable unset or
 100 the built camera is bit-for-bit the cartridge's. Measured on the same
 16:9 Twinleaf lab-warp: retail 109 black pixels of 65,280; **130% is 93,
 with 4 at the edges**; **200% is 851, with 659 at the edges** — the far
-corners begin to show world past the loaded map, which is why 200 is the
-ceiling rather than a taste. A cutscene's own absolute `Camera_SetDistance`
+corners begin to show world past the loaded map. The ceiling is **130**
+(narrowed from 200 on 2026-08-24, the owner's call): it is the farthest
+stance the measurement above finds no darker than the cartridge's own, and
+everything between it and 200 trades world for corners that are not
+there. A cutscene's own absolute `Camera_SetDistance`
 still lands exactly where it was authored.
 
 `tests/camera_test.sh` is the check: it re-reads those bounds, holds the
 patch to distance-and-far-plane-only, and lab-warps Twinleaf Town at 16:9
-twice — retail, and 200% expecting a farther camera that still fills the
-frame to within those measured margins.
+twice — retail, and the 130% ceiling, expecting a farther camera that still
+fills the frame to within those measured margins.
 
 **What would reopen it:** DEFAULT no longer 667 units at 8.09°, the game
 camera no longer 4:3, land data no longer four 32×32 chunks, a 16:9

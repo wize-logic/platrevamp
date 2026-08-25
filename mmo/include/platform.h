@@ -204,6 +204,52 @@ int mmo_plat_config_home(char *out, size_t cap);
  * trailing separator. */
 int mmo_plat_temp_dir(char *out, size_t cap);
 
+/*
+ * Where every log this client writes belongs: `logs/` beside the install, so a
+ * player who is asked for one opens the folder they unpacked the game into and
+ * finds all of it in one place. Created on first use -- an install that
+ * auto-updated from a build before this one has no such folder, and a feed
+ * cannot carry an empty directory, so nothing but this makes it.
+ *
+ * $PLATREVAMP_LOGS overrides. Where the install cannot be written to (unpacked
+ * under Program Files), the settings directory takes it instead, and the
+ * scratch directory above is the last resort -- which is where all of this
+ * used to go. No trailing separator. -1 only when even that fails.
+ */
+int mmo_plat_log_dir(char *out, size_t cap);
+
+/* The same, with one file name joined onto it. */
+int mmo_plat_log_path(const char *name, char *out, size_t cap);
+
+/*
+ * The local wall clock as `YYYY-MM-DD HH:MM:SS`. NOT time(): the fused binary
+ * links the DS network library, whose own time() answers 0 for the whole run
+ * (see mmo_plat_seconds below), so anything in the game that dated a file with
+ * it would date it 1970.
+ */
+void mmo_plat_stamp(char *out, size_t cap);
+
+/*
+ * Leave a crash report in the logs folder rather than dying silently: a
+ * signal on one host, an unhandled structured exception on the other, and one
+ * file either way naming the reason, the faulting address and the return
+ * addresses above it. `program` is what the file is named for.
+ *
+ * Called once, as early as a program can manage — everything the handler needs
+ * is resolved here, because a process that is already crashing cannot be asked
+ * to allocate or to look anything up. The process still dies exactly as it
+ * would have: the report is written and the default handler takes it from
+ * there. 0 when armed.
+ */
+int mmo_plat_crash_install(const char *program);
+
+/*
+ * Show `path` to the player in whatever this host calls its file manager --
+ * how the front door hands over the logs folder rather than reciting a path at
+ * someone who then has to type it. 0 when something was opened.
+ */
+int mmo_plat_open_folder(const char *path);
+
 /* The path separator this host writes, as a string: "/" or "\\". Every path
  * this client builds is read back by the same host, so one is enough. */
 const char *mmo_plat_sep(void);

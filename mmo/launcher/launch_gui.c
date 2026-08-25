@@ -999,6 +999,16 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
         return VIEW_GRAPHICS;
     if (GuiButton((Rectangle){ wx + 152.0f, wy + wh - 44.0f, 120, 28 }, "Controls"))
         return VIEW_CONTROLS;
+    /* The folder every log in this client is written into, opened in the
+     * player's own file manager. Being asked for a log should not be being
+     * asked to find a path: this is the whole of what "send me your logs"
+     * costs a player now. */
+    if (GuiButton((Rectangle){ wx + 280.0f, wy + wh - 44.0f, 120, 28 }, "Logs")) {
+        char logs[MMO_LAUNCH_PATH];
+
+        if (mmo_plat_log_dir(logs, sizeof logs) == 0)
+            mmo_plat_open_folder(logs);
+    }
     if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back"))
         return VIEW_LOGIN;
     return VIEW_SETTINGS;
@@ -1171,6 +1181,50 @@ static const char *rl_key_name(int k)
 
 static int  ctl_wait = -1;      /* the pad listening for its key, -1 none */
 static char ctl_note[96];
+
+/* The login art, at file scope so a frame pumped mid-update draws the same
+ * face the menu does. Loaded and unloaded by launch_gui_run. */
+static Texture2D gui_bg;
+
+/*
+ * One frame of "the launcher is doing something", drawn from inside the
+ * blocking update: do_play runs the Play callback outside Begin/EndDrawing,
+ * so pumping a whole frame here is legal — and it is what keeps the window
+ * repainting (and, on Windows, out of "Not Responding") while a download
+ * runs. Throttled by wall clock so a fast download is not slowed to the
+ * vsync: a skipped frame only delays the next line by 50 ms.
+ */
+void launch_gui_progress(const char *line)
+{
+    static double last;
+    double now;
+    int sw, sh;
+    Rectangle panel;
+
+    if (!IsWindowReady())
+        return;
+    now = GetTime();
+    if (now - last < 0.05)
+        return;
+    last = now;
+    sw = GetScreenWidth();
+    sh = GetScreenHeight();
+    BeginDrawing();
+    if (gui_bg.id != 0)
+        cover_texture(gui_bg, sw, sh);
+    else
+        ClearBackground((Color){ 18, 28, 36, 255 });
+    DrawRectangle(0, 0, sw, sh, (Color){ 0, 0, 0, 70 });
+    panel = (Rectangle){ ((float)sw - 560.0f) * 0.5f,
+                         ((float)sh - 128.0f) * 0.5f, 560.0f, 128.0f };
+    draw_frame(panel, "Updating");
+    text_at(0, line, panel.x + 24.0f, panel.y + 56.0f, 15.0f,
+            (Color){ 224, 224, 224, 255 });
+    text_at(0, "the game starts when this finishes",
+            panel.x + 24.0f, panel.y + 84.0f, 15.0f,
+            (Color){ 150, 160, 170, 255 });
+    EndDrawing();
+}
 
 static int draw_controls(struct launch_gui_host *host, int from_settings)
 {
@@ -1451,7 +1505,7 @@ int launch_gui_run(struct launch_gui_host *host)
     int ctl_from_settings = 0;
     int shot_left = 0;
     const char *shot_path;
-    Texture2D bg, wordmark;
+    Texture2D wordmark;
 
     if (host == NULL || host->set == NULL)
         return 1;
@@ -1482,10 +1536,10 @@ int launch_gui_run(struct launch_gui_host *host)
             have_font = 0;
     }
     style_login();
-    bg = load_res("bg.png");
+    gui_bg = load_res("bg.png");
     wordmark = load_res("wordmark.png");
-    if (bg.id != 0)
-        SetTextureFilter(bg, TEXTURE_FILTER_BILINEAR);
+    if (gui_bg.id != 0)
+        SetTextureFilter(gui_bg, TEXTURE_FILTER_BILINEAR);
     if (wordmark.id != 0)
         SetTextureFilter(wordmark, TEXTURE_FILTER_BILINEAR);
     shot_path = getenv("PLATREVAMP_LAUNCH_SHOT");
@@ -1513,8 +1567,8 @@ int launch_gui_run(struct launch_gui_host *host)
             view = VIEW_BROWSE;
 
         BeginDrawing();
-        if (bg.id != 0)
-            cover_texture(bg, GetScreenWidth(), GetScreenHeight());
+        if (gui_bg.id != 0)
+            cover_texture(gui_bg, GetScreenWidth(), GetScreenHeight());
         else
             ClearBackground((Color){ 18, 28, 36, 255 });
         DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(),
@@ -1549,8 +1603,8 @@ int launch_gui_run(struct launch_gui_host *host)
     if (!remember)
         s->pass[0] = '\0';
 
-    if (bg.id != 0)
-        UnloadTexture(bg);
+    if (gui_bg.id != 0)
+        UnloadTexture(gui_bg);
     if (wordmark.id != 0)
         UnloadTexture(wordmark);
     {

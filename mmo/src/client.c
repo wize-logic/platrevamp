@@ -252,6 +252,15 @@ struct platrevamp_client {
      * (one message per battle frame) rather than on the event queue's. */
     mmo_duel_invite duel;
     int have_duel;
+    /* The trade table and the trade link shelf, each the last word the server
+     * sent. The goods never live in either: a settled trade or a bought
+     * monster arrives as a container resend, a bought stack as a bag update. */
+    platrevamp_trade trade;
+    mmo_trade_comm trade_comm[PLATREVAMP_TRADE_COMM_QUEUE];
+    int trade_comm_head;
+    int trade_comm_count;
+    int trade_comm_dropped;
+    platrevamp_gtl gtl;
     platrevamp_link_battle link_battle;
     mmo_link_battle_data link_blob[PLATREVAMP_LINK_QUEUE];
     int link_head;
@@ -943,13 +952,21 @@ static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t 
 
     if (c->ph == P_GAME_CREATE) {
         if (ref.count <= c->char_count_before) {
-            const char *why = !mmo_region_is_selectable(c->create_region < 0
-                                                            ? mmo_region_default()
-                                                            : c->create_region)
-                                  ? "create: the server did not add a character in that region"
-                                  : "create: the server did not add a character";
+            /* A refused create is answered with the unchanged list: the packet
+             * carries no field for a reason, so the reason is inferred here.
+             * A client that greys out the regions nothing can draw only ever
+             * trips the one rule left, which is a name some other character
+             * already answers to. */
+            int region_ok = mmo_region_is_selectable(c->create_region < 0
+                                                         ? mmo_region_default()
+                                                         : c->create_region);
+            const char *why = region_ok
+                                  ? "create: that name is already taken"
+                                  : "create: the server did not add a character in that region";
             if (c->select_how == PLATREVAMP_SELECT_HOLD) {
-                snprintf(c->create_error, sizeof c->create_error, "%s", why);
+                snprintf(c->create_error, sizeof c->create_error, "%s",
+                         region_ok ? "That name is already taken."
+                                   : "No character can be made in that region.");
                 c->ph = P_GAME_PICK;
                 fire_characters(c, &ref);
                 return;
@@ -4745,6 +4762,189 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
 
+    /* The peer's offered record (s2c 0x52). A new pick unmakes both
+     * confirmations, mirroring the server's own rule: what was agreed to is a
+     * pair of monsters, and either one changing unmakes the agreement. */
+    if (opcode == MMO_GAME_OP_TRADE_ENTRY) {
+        mmo_monster mon;
+        if (mmo_game_read_monster(c->gbuf, n, &mon) == 0) {
+            seat_mon(&c->trade.peer_mon, &mon);
+            c->trade.have_peer_mon = 1;
+            c->trade.peer_confirmed = 0;
+            c->trade.self_confirmed = 0;
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_TRADE);
+            if (e) {
+                e->trade.state = 0;
+                e->trade.entry = 1;
+                snprintf(e->trade.peer, sizeof e->trade.peer, "%s",
+                         c->trade.peer);
+            }
+        }
+        return;
+    }
+
+    /* Where the trade table stands (s2c 0x6A, ours). An OPEN reseats the
+     * whole store; DONE and CANCELLED close it, and the party resend that
+     * follows a DONE is the truth of what was traded. */
+    if (opcode == MMO_GAME_OP_TRADE_STATE) {
+        mmo_trade_state st;
+        if (mmo_game_read_trade_state(c->gbuf, n, &st) == 0) {
+            if (st.state == MMO_TRADE_STATE_OPEN) {
+                memset(&c->trade, 0, sizeof c->trade);
+                c->trade.open = 1;
+                c->trade.self_slot = -1;
+                c->trade.role = st.role;
+                c->trade.peer_gender = st.peer_gender;
+                snprintf(c->trade.peer, sizeof c->trade.peer, "%s", st.peer);
+                /* A fresh table starts with an empty relay queue: nothing
+                 * from a previous scene may leak into this one. */
+                c->trade_comm_head = 0;
+                c->trade_comm_count = 0;
+                c->trade_comm_dropped = 0;
+            } else if (st.state == MMO_TRADE_STATE_PEER_OK) {
+                c->trade.peer_confirmed = 1;
+            } else if (st.state == MMO_TRADE_STATE_DONE) {
+                /* The table survives a settlement — retail's scene walks
+                 * straight back to it — so only the agreement resets. */
+                c->trade.self_slot = -1;
+                c->trade.self_confirmed = 0;
+                c->trade.peer_confirmed = 0;
+                c->trade.have_peer_mon = 0;
+            } else if (st.state == MMO_TRADE_STATE_CANCELLED) {
+                c->trade.open = 0;
+            }
+            c->trade.last_state = st.state;
+            /* A trade offer answered or overtaken is no longer pending. */
+            if (c->have_duel && c->duel.request_type == 1 &&
+                st.state != MMO_TRADE_STATE_PEER_OK)
+                c->have_duel = 0;
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_TRADE);
+            if (e) {
+                e->trade.state = st.state;
+                e->trade.entry = 0;
+                snprintf(e->trade.peer, sizeof e->trade.peer, "%s",
+                         st.peer[0] != '\0' ? st.peer : c->trade.peer);
+            }
+        }
+        return;
+    }
+
+    /* One relayed message of the engine's trade scene (bidi 0xBF). Queued,
+     * not evented: the scene drains it on its own frame, the way a link
+     * battle's blobs are drained. */
+    if (opcode == MMO_GAME_OP_TRADE_COMM) {
+        mmo_trade_comm msg;
+        if (mmo_game_read_trade_comm(c->gbuf, n, &msg) == 0) {
+            if (c->trade_comm_count >= PLATREVAMP_TRADE_COMM_QUEUE) {
+                c->trade_comm_dropped++;
+            } else {
+                int at = (c->trade_comm_head + c->trade_comm_count) %
+                         PLATREVAMP_TRADE_COMM_QUEUE;
+                c->trade_comm[at] = msg;
+                c->trade_comm_count++;
+            }
+        }
+        return;
+    }
+
+    /* The trade link session opened (s2c 0xDC). The flags are retail category
+     * switches with nothing here to switch; the arrival is the meaning. */
+    if (opcode == MMO_GAME_OP_GTL_FLAGS) {
+        mmo_gtl_flags flags;
+        if (mmo_game_read_gtl_flags(c->gbuf, n, &flags) == 0) {
+            c->gtl.session_open = 1;
+            c->gtl.session_ts = flags.timestamp_ms;
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_GTL);
+            if (e) {
+                e->gtl.opcode = opcode;
+                e->gtl.rows = c->gtl.count;
+                e->gtl.total = c->gtl.total;
+            }
+        }
+        return;
+    }
+
+    /* One page of the shelf (s2c 0x9B). The rows replace the held page
+     * whole; a monster row is seated the way a party record is, so what the
+     * board shows is what a trade would deliver. */
+    if (opcode == MMO_GAME_OP_GTL_SEARCH_PAGE) {
+        mmo_gtl_page page;
+        if (mmo_game_read_gtl_page(c->gbuf, n, &page) == 0) {
+            c->gtl.request_id = page.request_id;
+            c->gtl.kind = page.kind;
+            c->gtl.page = page.page;
+            c->gtl.total = page.total;
+            c->gtl.count = page.count;
+            for (int i = 0; i < page.count; i++) {
+                const mmo_gtl_row *src = &page.rows[i];
+                platrevamp_gtl_row *dst = &c->gtl.row[i];
+                memset(dst, 0, sizeof *dst);
+                dst->listing_id = src->listing_id;
+                dst->kind = src->kind;
+                dst->price = src->price;
+                dst->listed_at = src->listed_at;
+                dst->expires_at = src->expires_at;
+                dst->quantity = src->quantity;
+                dst->item_id = src->item_id;
+                dst->have_mon = src->have_mon;
+                if (src->have_mon) {
+                    seat_mon(&dst->mon, &src->mon);
+                    for (int s = 0; s < MMO_MON_STATS; s++)
+                        dst->stats[s] = src->stats[s];
+                }
+                dst->own_state = src->own_state;
+                dst->own_remaining = src->own_remaining;
+                dst->own_unclaimed = src->own_unclaimed;
+            }
+            c->gtl.quote_count = page.quote_count;
+            for (int i = 0; i < page.quote_count; i++) {
+                c->gtl.quote[i].item_id = page.quotes[i].item_id;
+                c->gtl.quote[i].price = page.quotes[i].price;
+            }
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_GTL);
+            if (e) {
+                e->gtl.opcode = opcode;
+                e->gtl.rows = page.count;
+                e->gtl.total = page.total;
+            }
+        }
+        return;
+    }
+
+    /* The trade log came back (s2c 0x5E): this character's fills, newest
+     * first, held whole for the window. */
+    if (opcode == MMO_GAME_OP_GTL_LOG) {
+        mmo_gtl_log log;
+        if (mmo_game_read_gtl_log(c->gbuf, n, &log) == 0) {
+            c->gtl.log = log;
+            c->gtl.log_rows = log.count;
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_GTL);
+            if (e) {
+                e->gtl.opcode = opcode;
+                e->gtl.rows = log.count;
+                e->gtl.total = c->gtl.total;
+            }
+        }
+        return;
+    }
+
+    /* One shelf verb's answer (s2c 0xAF, ours). The store keeps the last
+     * one and bumps a sequence so the window can toast each exactly once. */
+    if (opcode == MMO_GAME_OP_GTL_RESULT) {
+        mmo_gtl_result result;
+        if (mmo_game_read_gtl_result(c->gbuf, n, &result) == 0) {
+            c->gtl.result = result;
+            c->gtl.result_seq++;
+            platrevamp_event *e = evq_push(c, PLATREVAMP_EV_GTL);
+            if (e) {
+                e->gtl.opcode = opcode;
+                e->gtl.rows = result.code;
+                e->gtl.total = result.b;
+            }
+        }
+        return;
+    }
+
     /* The server seated a native link battle. The party on the wire is the
      * OPPONENT's; this client's own is the one it already holds. */
     if (opcode == MMO_GAME_OP_LINK_BATTLE_OPEN) {
@@ -5136,6 +5336,13 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->have_evolution = 0;
     memset(&c->duel, 0, sizeof c->duel);
     c->have_duel = 0;
+    memset(&c->trade, 0, sizeof c->trade);
+    c->trade.self_slot = -1;
+    c->trade_comm_head = 0;
+    c->trade_comm_count = 0;
+    c->trade_comm_dropped = 0;
+    memset(&c->gtl, 0, sizeof c->gtl);
+    c->gtl.log_rows = -1;
     memset(&c->link_battle, 0, sizeof c->link_battle);
     c->link_head = 0;
     c->link_count = 0;
@@ -5986,6 +6193,281 @@ int platrevamp_client_trade_request(platrevamp_client *c, const char *name)
                                 body.len, "trade: could not send request");
     mmo_wbuf_free(&body);
     return rc;
+}
+
+const platrevamp_trade *platrevamp_client_trade(const platrevamp_client *c)
+{
+    static const platrevamp_trade none = { 0, 0, "", -1, 0, 0, 0, { 0 } };
+    return c != NULL ? &c->trade : &none;
+}
+
+int platrevamp_client_trade_action(platrevamp_client *c, int action)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    /* The server does not echo a confirm back to its sender, so this side of
+     * the agreement is written here. Everything else the 0x6A answers say. */
+    if (action == MMO_TRADE_ACTION_CONFIRM && c->trade.open)
+        c->trade.self_confirmed = 1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_trade_action(&body, action);
+    rc = body.err
+             ? (fail(c, "trade: could not frame action"), -1)
+             : send_game_packet(c, MMO_GAME_OP_TRADE_ACTION, body.data,
+                                body.len, "trade: could not send action");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_trade_select(platrevamp_client *c, int slot)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || !c->trade.open || slot < 0 ||
+        slot >= PLATREVAMP_PARTY_MAX)
+        return -1;
+
+    c->trade.self_slot = slot;
+    c->trade.self_confirmed = 0;
+    c->trade.peer_confirmed = 0;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_trade_select(&body, slot);
+    rc = body.err
+             ? (fail(c, "trade: could not frame the pick"), -1)
+             : send_game_packet(c, MMO_GAME_OP_TRADE_SELECT, body.data,
+                                body.len, "trade: could not send the pick");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_trade_comm_send(platrevamp_client *c, int channel, int cmd,
+                                   const void *data, int len)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || len < 0 || len > MMO_TRADE_COMM_MAX)
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_trade_comm(&body, channel, cmd, data, len);
+    rc = body.err
+             ? (fail(c, "trade: could not frame scene traffic"), -1)
+             : send_game_packet(c, MMO_GAME_OP_TRADE_COMM, body.data,
+                                body.len, "trade: could not send scene traffic");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_trade_comm_recv(platrevamp_client *c, mmo_trade_comm *out)
+{
+    if (!c || c->trade_comm_count < 1)
+        return 0;
+    *out = c->trade_comm[c->trade_comm_head];
+    c->trade_comm_head = (c->trade_comm_head + 1) % PLATREVAMP_TRADE_COMM_QUEUE;
+    c->trade_comm_count--;
+    return 1;
+}
+
+int platrevamp_client_trade_comm_dropped(const platrevamp_client *c)
+{
+    return c != NULL ? c->trade_comm_dropped : 0;
+}
+
+const platrevamp_gtl *platrevamp_client_gtl(const platrevamp_client *c)
+{
+    static const platrevamp_gtl none = { 0 };
+    return c != NULL ? &c->gtl : &none;
+}
+
+int platrevamp_client_gtl_open(platrevamp_client *c)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_gtl_open(&body, c->gtl.session_ts);
+    rc = body.err
+             ? (fail(c, "gtl: could not frame the open"), -1)
+             : send_game_packet(c, MMO_GAME_OP_GTL_OPEN, body.data, body.len,
+                                "gtl: could not send the open");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_gtl_search(platrevamp_client *c, int kind, int sort, int page,
+                              const mmo_gtl_search *filter)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || page < 0)
+        return -1;
+    if (kind != MMO_GTL_KIND_POKEMON && kind != MMO_GTL_KIND_ITEM &&
+        kind != MMO_GTL_KIND_OWN)
+        return -1;
+    if (sort < MMO_GTL_SORT_NEWEST || sort > MMO_GTL_SORT_PRICE_DESC)
+        return -1;
+
+    c->gtl.next_request++;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_gtl_search_req(&body, c->gtl.next_request & 0x7F, kind,
+                                  sort, page, filter);
+    rc = body.err
+             ? (fail(c, "gtl: could not frame the search"), -1)
+             : send_game_packet(c, MMO_GAME_OP_GTL_SEARCH_REQ, body.data,
+                                body.len, "gtl: could not send the search");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_gtl_list_mon(platrevamp_client *c, s64 mon_id, s32 price)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || price < 1 || price > 999999)
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_gtl_create_mon(&body, mon_id, price);
+    rc = body.err
+             ? (fail(c, "gtl: could not frame the listing"), -1)
+             : send_game_packet(c, MMO_GAME_OP_GTL_CREATE, body.data,
+                                body.len, "gtl: could not send the listing");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_gtl_list_item(platrevamp_client *c, u16 item_id, s32 quantity,
+                                 s32 price)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || quantity < 1 || price < 1 ||
+        price > 999999)
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_gtl_create_item(&body, item_id, quantity, price);
+    rc = body.err
+             ? (fail(c, "gtl: could not frame the listing"), -1)
+             : send_game_packet(c, MMO_GAME_OP_GTL_CREATE, body.data,
+                                body.len, "gtl: could not send the listing");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_gtl_cancel(platrevamp_client *c, s64 listing_id)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_gtl_cancel(&body, listing_id);
+    rc = body.err
+             ? (fail(c, "gtl: could not frame the take-back"), -1)
+             : send_game_packet(c, MMO_GAME_OP_GTL_CANCEL, body.data,
+                                body.len, "gtl: could not send the take-back");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_gtl_buy(platrevamp_client *c, s64 listing_id, int quantity)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || quantity < 1)
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_gtl_buy(&body, listing_id, quantity);
+    rc = body.err
+             ? (fail(c, "gtl: could not frame the purchase"), -1)
+             : send_game_packet(c, MMO_GAME_OP_GTL_BUY, body.data, body.len,
+                                "gtl: could not send the purchase");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_gtl_claim(platrevamp_client *c, const s64 *listing_ids,
+                             int count)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || !listing_ids || count < 1 || count > 255)
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_gtl_claim(&body, listing_ids, count);
+    rc = body.err
+             ? (fail(c, "gtl: could not frame the claim"), -1)
+             : send_game_packet(c, MMO_GAME_OP_GTL_CLAIM, body.data, body.len,
+                                "gtl: could not send the claim");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_gtl_price(platrevamp_client *c, s64 listing_id, s32 new_price)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || new_price < 1 || new_price > 999999)
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_gtl_price(&body, listing_id, new_price);
+    rc = body.err
+             ? (fail(c, "gtl: could not frame the price change"), -1)
+             : send_game_packet(c, MMO_GAME_OP_GTL_PRICE, body.data, body.len,
+                                "gtl: could not send the price change");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_gtl_market(platrevamp_client *c, u16 item_id, int quantity,
+                              s32 budget)
+{
+    mmo_wbuf body;
+    int rc;
+
+    if (!c || c->ph != P_IN_GAME || quantity < 1 || budget < 1)
+        return -1;
+
+    mmo_wbuf_init(&body);
+    mmo_game_write_gtl_market_buy(&body, item_id, quantity, budget);
+    rc = body.err
+             ? (fail(c, "gtl: could not frame the market buy"), -1)
+             : send_game_packet(c, MMO_GAME_OP_GTL_MARKET, body.data, body.len,
+                                "gtl: could not send the market buy");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_gtl_log(platrevamp_client *c)
+{
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    return send_game_packet(c, MMO_GAME_OP_GTL_LOG_REQ, NULL, 0,
+                            "gtl: could not ask for the log");
 }
 
 int platrevamp_client_send_whisper(platrevamp_client *c, const char *name,

@@ -151,7 +151,6 @@ main > section:last-child .shell {
 .hero {
   position: relative;
   overflow: hidden;
-  border-bottom: 1px solid var(--edge);
   background:
     radial-gradient(1200px 520px at 50% -10%, #2a3a7a 0%, rgba(18, 26, 53, 0) 65%),
     linear-gradient(180deg, var(--night-2), var(--night));

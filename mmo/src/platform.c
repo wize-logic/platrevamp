@@ -19,8 +19,16 @@
  * session before it was written down.
  */
 
+/* dl_iterate_phdr, which is how the POSIX half asks where this program was
+ * loaded (crash_image_base). glibc hides it behind this and nothing else in
+ * here wants a GNU variant of anything. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
+
 #include "platform.h"
 
+#include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +56,48 @@ static int put(char *out, size_t cap, const char *src)
     return 0;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* A crash, written down                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Three programs die three ways and a player can only be asked for a folder,
+ * so all three leave the same file behind: `logs/crash-<program>-<when>.log`,
+ * beside the session trace that led up to it.
+ *
+ * The catching is the only part that differs — a signal on one host, a
+ * structured exception on the other — so that is all each half below carries.
+ * What the file SAYS is assembled once, near the bottom of this file, because
+ * a report written twice is a report that disagrees with itself.
+ *
+ * Everything a handler needs is decided at install time and kept here: a
+ * process that is already crashing does not allocate, does not call stdio and
+ * does not resolve a path.
+ */
+static char crash_file[1024];      /* where the report goes; empty until armed */
+static char crash_prog[64];
+static char crash_exe[512];
+static char crash_when[32];        /* wall clock at install, for the header */
+static long crash_started;         /* mmo_plat_seconds() at install */
+/*
+ * Where this program was loaded. The game is -no-pie and the Windows exes are
+ * --disable-dynamicbase, so it is 0 there and a frame is already the binary's
+ * own address -- but the launcher and the window are ordinary native builds,
+ * and a PIE's run-time addresses mean nothing to addr2line. Taken once at
+ * install, where looking it up is allowed to be slow, and subtracted from
+ * every frame so that one command resolves a report from any of the four
+ * programs.
+ */
+static unsigned long crash_base;
+
+static unsigned long crash_image_base(void);
+
+static void crash_report(const char *reason, unsigned long code,
+                         unsigned long at, void **frames, int depth);
+static void crash_emit(const char *buf, size_t n);
+static int  crash_arm(void);
+
 #if defined(_WIN32)
 
 /* ================================================================== */
@@ -57,6 +107,7 @@ static int put(char *out, size_t cap, const char *src)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <process.h>
+#include <signal.h>
 
 static void fail(const char *what)
 {
@@ -1027,9 +1078,67 @@ long mmo_plat_seconds(void)
     return (long)(n.QuadPart / freq);
 }
 
+/*
+ * The ebp chain, walked here rather than by ntdll. RtlCaptureStackBackTrace is
+ * the obvious call and it cannot be used: on i386 it starts from the ebp its
+ * OWN frame holds, and wine's ntdll is compiled without frame pointers, so the
+ * first thing it dereferences is a scratch register -- `movl (%ebp),%edx` with
+ * ebp=6, a SEGV in every program that asks, before this one's main() has
+ * looked at argv. A twelve-line mingw program reproduces it; nothing on our
+ * side of the call can prevent it. Windows' own implementation does what is
+ * below instead, which is why this is a re-implementation and not a
+ * workaround: bounds first, then the read.
+ *
+ * The bounds are the thread's own stack, read from the TIB at fs:[4] and
+ * fs:[8] -- no import, so nothing for the XP loader to refuse (the calls that
+ * answer this directly, GetCurrentThreadStackLimits among them, arrived in
+ * Windows 8). Every read is inside that range, so a frame chain that is
+ * garbage costs frames and never a fault.
+ *
+ * It reports what the ebp chain has: -fno-omit-frame-pointer (mmo/Makefile.win
+ * says why it is on) puts our own functions in it, and the engine's objects
+ * and the C runtime's are compiled without it -- a walk that climbs out of our
+ * code into theirs stops there, one frame short rather than one crash.
+ *
+ * Frame 0 is whoever called this and not this function itself, which is the
+ * contract the POSIX half keeps by dropping glibc's first frame: [ebp+4] is
+ * this function's own return address, so the first thing recorded is already
+ * in the caller.
+ */
 int mmo_plat_backtrace(void **frames, int max)
 {
+#if defined(__i386__)
+    uintptr_t base  = (uintptr_t)__readfsdword(0x04);  /* TIB StackBase  */
+    uintptr_t limit = (uintptr_t)__readfsdword(0x08);  /* TIB StackLimit */
+    uintptr_t fp = (uintptr_t)__builtin_frame_address(0);
+    int n = 0;
+
+    if (max <= 0 || base <= limit)
+        return 0;
+    while (n < max) {
+        uintptr_t next, ret;
+
+        /* Both words have to be inside the stack, and a frame pointer is
+         * aligned. This is the whole of the safety: past it, the two reads
+         * cannot fault. */
+        if (fp < limit || fp > base - 2 * sizeof(uintptr_t) ||
+            (fp & (sizeof(uintptr_t) - 1)) != 0)
+            break;
+        next = ((const uintptr_t *)fp)[0];
+        ret  = ((const uintptr_t *)fp)[1];
+        if (ret == 0)
+            break;
+        frames[n++] = (void *)ret;
+        /* A chain climbs. Anything else is a frame that was not one, and
+         * following it is how a walk loops forever. */
+        if (next <= fp)
+            break;
+        fp = next;
+    }
+    return n;
+#else
     return (int)RtlCaptureStackBackTrace(1, (ULONG)max, frames, NULL);
+#endif
 }
 
 int mmo_plat_pid_alive(unsigned pid)
@@ -1141,6 +1250,135 @@ void mmo_plat_exec_self(void)
         exit(0);
 }
 
+
+void mmo_plat_stamp(char *out, size_t cap)
+{
+    SYSTEMTIME t;
+
+    if (out == NULL || cap == 0)
+        return;
+    GetLocalTime(&t);
+    snprintf(out, cap, "%04u-%02u-%02u %02u:%02u:%02u",
+             (unsigned)t.wYear, (unsigned)t.wMonth, (unsigned)t.wDay,
+             (unsigned)t.wHour, (unsigned)t.wMinute, (unsigned)t.wSecond);
+}
+
+/* Appended and closed each time: the file is opened for the first time by the
+ * crash that writes it, so a run that ends well leaves nothing behind. */
+static void crash_emit(const char *buf, size_t n)
+{
+    HANDLE h;
+    DWORD wrote = 0;
+
+    if (crash_file[0] == '\0')
+        return;
+    h = CreateFileA(crash_file, FILE_APPEND_DATA, FILE_SHARE_READ, NULL,
+                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    WriteFile(h, buf, (DWORD)n, &wrote, NULL);
+    CloseHandle(h);
+}
+
+/* The ones with a name worth printing. Everything else is its own number,
+ * which is what a person searching for it has anyway. */
+static const char *crash_exception_name(unsigned long code)
+{
+    switch (code) {
+    case EXCEPTION_ACCESS_VIOLATION:      return "access violation";
+    case EXCEPTION_STACK_OVERFLOW:        return "stack overflow";
+    case EXCEPTION_ILLEGAL_INSTRUCTION:   return "illegal instruction";
+    case EXCEPTION_PRIV_INSTRUCTION:      return "privileged instruction";
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:    return "integer divide by zero";
+    case EXCEPTION_FLT_DIVIDE_BY_ZERO:    return "float divide by zero";
+    case EXCEPTION_IN_PAGE_ERROR:         return "in-page error";
+    case EXCEPTION_DATATYPE_MISALIGNMENT: return "misaligned access";
+    case EXCEPTION_ARRAY_BOUNDS_EXCEEDED: return "array bounds exceeded";
+    case EXCEPTION_NONCONTINUABLE_EXCEPTION: return "noncontinuable exception";
+    default:                              return "exception";
+    }
+}
+
+static LPTOP_LEVEL_EXCEPTION_FILTER crash_prev;
+
+/*
+ * The filter runs on the faulting thread and on its stack, so the frames
+ * captured here are the ones that led to the fault with the dispatcher's own
+ * on top of them. That is why there is no dbghelp in this file: the exe is
+ * linked --disable-dynamicbase, so the addresses below are the ones addr2line
+ * resolves against the unstripped build, and a stack walk would buy nothing
+ * but a DLL loaded into a process that is already dying.
+ */
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep)
+{
+    void *frames[24];
+    unsigned long code = 0, at = 0;
+    int depth;
+
+    if (ep != NULL && ep->ExceptionRecord != NULL) {
+        code = (unsigned long)ep->ExceptionRecord->ExceptionCode;
+        at = (unsigned long)(uintptr_t)ep->ExceptionRecord->ExceptionAddress;
+    }
+    depth = mmo_plat_backtrace(frames, (int)(sizeof frames / sizeof frames[0]));
+    crash_report(crash_exception_name(code), code, at, frames, depth);
+    if (crash_prev != NULL)
+        return crash_prev(ep);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/* abort() and the assertions above it never reach the filter -- the CRT turns
+ * them into a signal and stops. This is the same report from that path. */
+static void crash_crt_signal(int sig)
+{
+    void *frames[24];
+    int depth = mmo_plat_backtrace(frames,
+                                   (int)(sizeof frames / sizeof frames[0]));
+
+    crash_report(sig == SIGABRT ? "abort" : "signal", (unsigned long)sig, 0,
+                 frames, depth);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+/*
+ * The player's own file manager, on the folder we want them to look in.
+ * shell32 is reached by hand for the reason everything else in this file is:
+ * an import is resolved before main(), and this archive is linked into a game
+ * that must claim the console's addresses first.
+ */
+int mmo_plat_open_folder(const char *path)
+{
+    typedef HINSTANCE (WINAPI *shell_exec)(HWND, LPCSTR, LPCSTR, LPCSTR,
+                                           LPCSTR, INT);
+    shell_exec p_exec;
+    HMODULE lib;
+    int ok;
+
+    if (path == NULL || path[0] == '\0')
+        return -1;
+    lib = LoadLibraryA("shell32.dll");
+    if (lib == NULL)
+        return -1;
+    *(FARPROC *)&p_exec = GetProcAddress(lib, "ShellExecuteA");
+    ok = p_exec != NULL &&
+         (uintptr_t)p_exec(NULL, "open", path, NULL, NULL, SW_SHOWNORMAL) > 32;
+    FreeLibrary(lib);
+    return ok ? 0 : -1;
+}
+
+/* A module handle IS the load address on this host. */
+static unsigned long crash_image_base(void)
+{
+    return (unsigned long)(uintptr_t)GetModuleHandleA(NULL);
+}
+
+static int crash_arm(void)
+{
+    crash_prev = SetUnhandledExceptionFilter(crash_filter);
+    signal(SIGABRT, crash_crt_signal);
+    return 0;
+}
+
 #else /* !_WIN32 */
 
 /* ================================================================== */
@@ -1150,6 +1388,7 @@ void mmo_plat_exec_self(void)
 #include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <link.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -1701,7 +1940,519 @@ void mmo_plat_exec_self(void)
     execv(exe, argv2);
 }
 
+
+void mmo_plat_stamp(char *out, size_t cap)
+{
+    struct timespec ts;
+    struct tm tm;
+
+    if (out == NULL || cap == 0)
+        return;
+    out[0] = '\0';
+    /* CLOCK_REALTIME rather than time(): the DS network library the fused
+     * binary links defines a time() of its own that answers 0 for the whole
+     * run (platform.h says so about mmo_plat_seconds), and a crash report
+     * stamped 1970 is a crash report nobody can line up with a session. */
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+        return;
+    if (localtime_r(&ts.tv_sec, &tm) == NULL)
+        return;
+    snprintf(out, cap, "%04d-%02d-%02d %02d:%02d:%02d",
+             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+             tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
+/* open/write/close and nothing else: every call here is on the list of what a
+ * signal handler may do, which stdio is not. */
+static void crash_emit(const char *buf, size_t n)
+{
+    int fd;
+
+    if (crash_file[0] == '\0')
+        return;
+    fd = open(crash_file, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0)
+        return;
+    while (n > 0) {
+        ssize_t wrote = write(fd, buf, n);
+
+        if (wrote <= 0)
+            break;
+        buf += wrote;
+        n -= (size_t)wrote;
+    }
+    close(fd);
+}
+
+static const char *crash_signal_name(int sig)
+{
+    switch (sig) {
+    case SIGSEGV: return "SIGSEGV (bad address)";
+    case SIGBUS:  return "SIGBUS (bad access)";
+    case SIGILL:  return "SIGILL (illegal instruction)";
+    case SIGFPE:  return "SIGFPE (arithmetic)";
+    case SIGABRT: return "SIGABRT (abort or a failed assertion)";
+    default:      return "signal";
+    }
+}
+
+/* What was catching these before us, one slot per signal below. The engine
+ * installs handlers of its own in main() -- after the constructor this client
+ * arms itself from -- and its fault handler both diagnoses the guest and
+ * decides that a guest-address fault is fatal. Replacing it would lose that;
+ * being replaced by it would lose the report. So the report is written first
+ * and the previous handler is then called, and the process dies its way. */
+static struct { int sig; struct sigaction sa; } crash_prev_sa[5];
+static int crash_prev_n;
+
+/* What held `sig` before we did, or NULL. */
+static const struct sigaction *crash_prev_for(int sig)
+{
+    int i;
+
+    for (i = 0; i < crash_prev_n; i++) {
+        if (crash_prev_sa[i].sig == sig)
+            return &crash_prev_sa[i].sa;
+    }
+    return NULL;
+}
+
+static void crash_signal(int sig, siginfo_t *si, void *ctx)
+{
+    static volatile sig_atomic_t inside;
+    void *frames[24];
+    int depth;
+    /* A fault inside the handler would loop here forever. One report is what
+     * the folder is for. */
+    if (inside)
+        _exit(128 + sig);
+    inside = 1;
+
+    depth = mmo_plat_backtrace(frames, (int)(sizeof frames / sizeof frames[0]));
+    crash_report(crash_signal_name(sig), (unsigned long)sig,
+                 (unsigned long)(uintptr_t)(si != NULL ? si->si_addr : NULL),
+                 frames, depth);
+
+    /* Whoever had THIS signal before we did, if it was anyone: the engine's
+     * fault handler prints the guest diagnosis and exits, and that line is
+     * worth as much as this file is. */
+    {
+        const struct sigaction *prev = crash_prev_for(sig);
+
+        if (prev != NULL && prev->sa_handler != SIG_DFL &&
+            prev->sa_handler != SIG_IGN) {
+            if ((prev->sa_flags & SA_SIGINFO) != 0) {
+                if (prev->sa_sigaction != NULL &&
+                    prev->sa_sigaction != crash_signal)
+                    prev->sa_sigaction(sig, si, ctx);
+            } else if (prev->sa_handler != NULL) {
+                prev->sa_handler(sig);
+            }
+        }
+    }
+
+    /* Die the way it would have without us: the default disposition, so the
+     * exit status, the core and anything watching the process all still say
+     * what happened. The signal is blocked while its own handler runs, so
+     * raise() alone would only queue it -- and the _exit below would then beat
+     * it to the process, turning a death by SIGSEGV into a plain exit status
+     * that no parent, shell or crash reporter would recognise. */
+    {
+        sigset_t only;
+
+        signal(sig, SIG_DFL);
+        sigemptyset(&only);
+        sigaddset(&only, sig);
+        sigprocmask(SIG_UNBLOCK, &only, NULL);
+        raise(sig);
+    }
+    _exit(128 + sig);
+}
+
+/*
+ * The same, through whatever this desktop calls its file manager. Two forks,
+ * so the launcher is never left with a child to reap: the middle process exits
+ * at once and init inherits the one that matters.
+ */
+int mmo_plat_open_folder(const char *path)
+{
+    pid_t mid;
+
+    if (path == NULL || path[0] == '\0')
+        return -1;
+    mid = fork();
+    if (mid < 0)
+        return -1;
+    if (mid == 0) {
+        if (fork() == 0) {
+            execlp("xdg-open", "xdg-open", path, (char *)NULL);
+            execlp("open", "open", path, (char *)NULL);   /* the other desktop */
+            _exit(127);
+        }
+        _exit(0);
+    }
+    waitpid(mid, NULL, 0);
+    return 0;
+}
+
+/* The first object the loader lists is the program itself, and its dlpi_addr
+ * is what was added to every address in it. Zero for a -no-pie build, which is
+ * the game. */
+static int crash_first_object(struct dl_phdr_info *info, size_t size, void *ud)
+{
+    (void)size;
+    *(unsigned long *)ud = (unsigned long)info->dlpi_addr;
+    return 1;                              /* stop: the first one is ours */
+}
+
+static unsigned long crash_image_base(void)
+{
+    unsigned long base = 0;
+
+    dl_iterate_phdr(crash_first_object, &base);
+    return base;
+}
+
+static int crash_arm(void)
+{
+    /* A stack overflow is the one crash a handler on the overflowed stack
+     * cannot report, and the engine recurses through the field's tasks. 64K
+     * of BSS is the price of hearing about it. SIGSTKSZ is not a constant on
+     * current glibc, so this does not ask for it. */
+    static char altstack[65536];
+    static const int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+    struct sigaction sa;
+    stack_t ss;
+    size_t i;
+
+    ss.ss_sp = altstack;
+    ss.ss_size = sizeof altstack;
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = crash_signal;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    for (i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
+        struct sigaction old;
+        int slot;
+
+        memset(&old, 0, sizeof old);
+        if (sigaction(sigs[i], &sa, &old) != 0)
+            continue;
+        /* Ours already, from an earlier arming: keeping it would make the
+         * chain above call this function again, and it would lose the handler
+         * this slot is actually for. */
+        if ((old.sa_flags & SA_SIGINFO) != 0 && old.sa_sigaction == crash_signal)
+            continue;
+        for (slot = 0; slot < crash_prev_n; slot++) {
+            if (crash_prev_sa[slot].sig == sigs[i])
+                break;
+        }
+        if (slot == crash_prev_n &&
+            crash_prev_n < (int)(sizeof crash_prev_sa / sizeof crash_prev_sa[0]))
+            crash_prev_sa[crash_prev_n++].sig = sigs[i];
+        if (slot < (int)(sizeof crash_prev_sa / sizeof crash_prev_sa[0]))
+            crash_prev_sa[slot].sa = old;
+    }
+    return 0;
+}
+
 #endif /* _WIN32 */
+
+/* ------------------------------------------------------------------ */
+/* Where the logs go                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Both questions at once: does the directory exist, and does it take a file we
+ * create? A release unpacked under Program Files answers yes to the first and
+ * no to the second, and only the second one matters to a log.
+ */
+static int dir_takes_a_file(const char *dir)
+{
+    char probe[1024];
+    FILE *f;
+
+    if (dir[0] == '\0' || mmo_plat_mkdir(dir) != 0)
+        return 0;
+    snprintf(probe, sizeof probe, "%s%s.writable", dir, mmo_plat_sep());
+    f = fopen(probe, "ab");
+    if (f == NULL)
+        return 0;
+    fclose(f);
+    remove(probe);
+    return 1;
+}
+
+/*
+ * The install root, from this program's own path. The launcher and the window
+ * live in `bin/`; the game is in `bin/` in a release and in `fused/` in a built
+ * tree. Dropping either leaves the directory that holds `rom/`, `mods/` and
+ * `revision.txt`, which is what all three programs have to agree on -- and they
+ * do agree, because each one strips its own last component and lands on the
+ * same place. A built tree has neither, so it is simply the build directory.
+ */
+static void log_install_root(char *out, size_t cap)
+{
+    char exe[512];
+    char *slash;
+
+    out[0] = '\0';
+    if (mmo_plat_exe_path(exe, sizeof exe) != 0)
+        return;
+    slash = (char *)mmo_plat_last_sep(exe);
+    if (slash == NULL)
+        return;
+    *slash = '\0';
+    slash = (char *)mmo_plat_last_sep(exe);
+    if (slash != NULL &&
+        (strcmp(slash + 1, "bin") == 0 || strcmp(slash + 1, "fused") == 0))
+        *slash = '\0';
+    put(out, cap, exe);
+}
+
+int mmo_plat_log_dir(char *out, size_t cap)
+{
+    static char cached[1200];
+    char dir[1200], root[1024];
+    const char *e;
+
+    if (cached[0] != '\0')
+        return put(out, cap, cached);
+
+    /* Told outright. The suite points a run at a scratch directory this way,
+     * and so does a player whose install is somewhere read-only. */
+    e = getenv("PLATREVAMP_LOGS");
+    if (e != NULL && e[0] != '\0') {
+        snprintf(dir, sizeof dir, "%s", e);
+        if (dir_takes_a_file(dir))
+            goto found;
+    }
+
+    /* Beside the install, which is the whole point: a player who is asked for
+     * a log opens the folder the game was unpacked into and it is there. */
+    log_install_root(root, sizeof root);
+    if (root[0] != '\0') {
+        snprintf(dir, sizeof dir, "%s%slogs", root, mmo_plat_sep());
+        if (dir_takes_a_file(dir))
+            goto found;
+    }
+
+    /* An install under Program Files cannot be written to. A log the player
+     * has to be talked through finding still beats one that never opens. */
+    if (mmo_plat_config_home(root, sizeof root) == 0) {
+        snprintf(dir, sizeof dir, "%s%splatrevamp", root, mmo_plat_sep());
+        mmo_plat_mkdir(dir);
+        snprintf(dir, sizeof dir, "%s%splatrevamp%slogs", root, mmo_plat_sep(),
+                 mmo_plat_sep());
+        if (dir_takes_a_file(dir))
+            goto found;
+    }
+
+    /* Where every one of these used to go. */
+    if (mmo_plat_temp_dir(root, sizeof root) == 0) {
+        snprintf(dir, sizeof dir, "%s", root);
+        if (dir_takes_a_file(dir))
+            goto found;
+    }
+    return -1;
+
+found:
+    if (put(cached, sizeof cached, dir) != 0)
+        return -1;
+    return put(out, cap, cached);
+}
+
+int mmo_plat_log_path(const char *name, char *out, size_t cap)
+{
+    char dir[1200];
+
+    if (name == NULL || name[0] == '\0')
+        return -1;
+    if (mmo_plat_log_dir(dir, sizeof dir) != 0)
+        return -1;
+    if (strlen(dir) + strlen(name) + 2 > cap)
+        return -1;
+    snprintf(out, cap, "%s%s%s", dir, mmo_plat_sep(), name);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* What a crash report says                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Assembled by hand into one buffer and written with one call, because this
+ * runs inside a signal handler on one host and inside an exception filter on
+ * the other, and snprintf is allowed in neither.
+ */
+static size_t crash_str(char *buf, size_t cap, size_t at, const char *s)
+{
+    if (s == NULL)
+        s = "";
+    while (*s != '\0' && at + 1 < cap)
+        buf[at++] = *s++;
+    return at;
+}
+
+static size_t crash_num(char *buf, size_t cap, size_t at, unsigned long v,
+                        int hex, int pad)
+{
+    char digits[24];
+    int n = 0;
+
+    do {
+        unsigned long d = hex ? (v & 0xf) : (v % 10);
+
+        digits[n++] = (char)(d < 10 ? '0' + d : 'a' + (d - 10));
+        v = hex ? (v >> 4) : (v / 10);
+    } while (v != 0 && n < (int)sizeof digits);
+    while (n < pad && n < (int)sizeof digits)
+        digits[n++] = '0';
+    if (hex)
+        at = crash_str(buf, cap, at, "0x");
+    while (n > 0 && at + 1 < cap)
+        buf[at++] = digits[--n];
+    return at;
+}
+
+static void crash_report(const char *reason, unsigned long code,
+                         unsigned long at, void **frames, int depth)
+{
+    char buf[2048];
+    size_t n = 0;
+    int i;
+
+    n = crash_str(buf, sizeof buf, n, "==== platrevamp crash ====\n program  ");
+    n = crash_str(buf, sizeof buf, n, crash_prog);
+    n = crash_str(buf, sizeof buf, n, " (pid ");
+    n = crash_num(buf, sizeof buf, n, (unsigned long)mmo_plat_pid(), 0, 0);
+    n = crash_str(buf, sizeof buf, n, ")\n started  ");
+    n = crash_str(buf, sizeof buf, n, crash_when);
+    n = crash_str(buf, sizeof buf, n, "\n ran for  ");
+    n = crash_num(buf, sizeof buf, n,
+                  (unsigned long)(mmo_plat_seconds() - crash_started), 0, 0);
+    n = crash_str(buf, sizeof buf, n, "s\n reason   ");
+    n = crash_str(buf, sizeof buf, n, reason);
+    n = crash_str(buf, sizeof buf, n, " (");
+    n = crash_num(buf, sizeof buf, n, code, 1, 0);
+    n = crash_str(buf, sizeof buf, n, ") at ");
+    n = crash_num(buf, sizeof buf, n, at, 1, 8);
+    n = crash_str(buf, sizeof buf, n, "\n binary   ");
+    n = crash_str(buf, sizeof buf, n, crash_exe);
+    n = crash_str(buf, sizeof buf, n, "\n frames  ");
+    for (i = 0; i < depth; i++) {
+        unsigned long f = (unsigned long)(uintptr_t)frames[i];
+
+        n = crash_str(buf, sizeof buf, n, " ");
+        n = crash_num(buf, sizeof buf, n, f - crash_base, 1, 8);
+    }
+    /* The one line that turns the addresses above into places in the source.
+     * The shipped binaries keep their symbol table -- mmo/package.sh strips
+     * debugging sections and never the symbols -- so this answers even for a
+     * release a player is running. */
+    n = crash_str(buf, sizeof buf, n, "\n resolve  addr2line -e <binary> <frames>\n"
+                                      " send     this file and the other logs "
+                                      "in this folder\n\n");
+    if (n >= sizeof buf)
+        n = sizeof buf - 1;
+    crash_emit(buf, n);
+}
+
+/*
+ * Old reports, dropped oldest first. The stamp is in the name and it is
+ * written widest-first, so the names sort chronologically and this needs no
+ * timestamps off the filesystem -- which is as well, since the answer a
+ * player sends should not depend on how their archiver set the mtimes.
+ */
+static void crash_keep_newest(int keep)
+{
+    static char names[64][96];
+    char dir[1200], path[1200 + sizeof names[0] + 8];
+    DIR *d;
+    struct dirent *de;
+    size_t dirlen;
+    int n = 0, i, j;
+
+    if (mmo_plat_log_dir(dir, sizeof dir) != 0)
+        return;
+    d = opendir(dir);
+    if (d == NULL)
+        return;
+    while ((de = readdir(d)) != NULL && n < (int)(sizeof names / sizeof names[0])) {
+        size_t len = strlen(de->d_name);
+
+        if (strncmp(de->d_name, "crash-", 6) == 0 && len < sizeof names[0])
+            memcpy(names[n++], de->d_name, len + 1);
+    }
+    closedir(d);
+    dirlen = strlen(dir);
+    if (n <= keep)
+        return;
+    for (i = 1; i < n; i++) {
+        char hold[sizeof names[0]];
+
+        memcpy(hold, names[i], sizeof hold);
+        for (j = i; j > 0 && strcmp(names[j - 1], hold) > 0; j--)
+            memcpy(names[j], names[j - 1], sizeof hold);
+        memcpy(names[j], hold, sizeof hold);
+    }
+    for (i = 0; i < n - keep; i++) {
+        memcpy(path, dir, dirlen);
+        path[dirlen] = mmo_plat_sep()[0];
+        memcpy(path + dirlen + 1, names[i], strlen(names[i]) + 1);
+        remove(path);
+    }
+}
+
+int mmo_plat_crash_install(const char *program)
+{
+    char name[160], compact[24];
+    void *warm[4];
+    size_t i, at = 0;
+
+    /* Called again with the path already resolved means one thing: something
+     * else has taken these signals since (the engine installs its own in
+     * main(), after the constructor the game arms from). Take them back, keep
+     * whatever was there, and leave the file name alone -- it is stamped with
+     * when the process started, not with when this was last called. */
+    if (crash_file[0] != '\0')
+        return crash_arm();
+    if (program == NULL || program[0] == '\0')
+        program = "platrevamp";
+    put(crash_prog, sizeof crash_prog, program);
+    if (mmo_plat_exe_path(crash_exe, sizeof crash_exe) != 0)
+        put(crash_exe, sizeof crash_exe, "unknown");
+    mmo_plat_stamp(crash_when, sizeof crash_when);
+
+    /* The stamp again, as a file name: digits only, with the date and the time
+     * kept apart. Names in this form sort into the order they happened, which
+     * is what the pruning above leans on. */
+    for (i = 0; crash_when[i] != '\0' && at + 1 < sizeof compact; i++) {
+        if (crash_when[i] >= '0' && crash_when[i] <= '9')
+            compact[at++] = crash_when[i];
+        else if (crash_when[i] == ' ')
+            compact[at++] = '-';
+    }
+    compact[at] = '\0';
+    snprintf(name, sizeof name, "crash-%s-%s-%u.log", crash_prog, compact,
+             mmo_plat_pid());
+    if (mmo_plat_log_path(name, crash_file, sizeof crash_file) != 0) {
+        crash_file[0] = '\0';
+        return -1;
+    }
+    crash_started = mmo_plat_seconds();
+    crash_base = crash_image_base();
+
+    /* Taken once now, where it is allowed to be slow: glibc resolves the
+     * unwinder lazily, and a handler is the worst place in the program to be
+     * loading a library. */
+    mmo_plat_backtrace(warm, (int)(sizeof warm / sizeof warm[0]));
+    crash_keep_newest(10);
+    return crash_arm();
+}
 
 /* ------------------------------------------------------------------ */
 /* The UI face, which is a list on both hosts                          */

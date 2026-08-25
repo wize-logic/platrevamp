@@ -38,6 +38,7 @@ import de.fiereu.platrevamp.server.game.session.PENDING_MAP_LOAD
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
+import de.fiereu.platrevamp.server.game.storage.CharacterNameTakenException
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import de.fiereu.platrevamp.server.game.world.UndergroundMap
@@ -177,18 +178,29 @@ constructor(
       return
     }
     val appearance = event.packet.appearance
+    // One name, one player: a name is how the world addresses somebody, so a second character
+    // answering to it makes a whisper, a trade and a friend row ambiguous. The refusal has the same
+    // shape as the region one -- the packet carries no field for a reason, so the reply is the
+    // unchanged list and the client says which name was refused.
     val created =
-        characterStore.createCharacter(
-            state.userId,
-            name,
-            gender,
-            startingRegion,
-            skins = appearance.toMap(),
-            skinRegionSelectionIndex = appearance.regionSelectionIndex,
-        )
+        try {
+          characterStore.createCharacter(
+              state.userId,
+              name,
+              gender,
+              startingRegion,
+              skins = appearance.toMap(),
+              skinRegionSelectionIndex = appearance.regionSelectionIndex,
+          )
+        } catch (taken: CharacterNameTakenException) {
+          log.warn { "Rejected character '${taken.name}' for userId=${state.userId}: name taken" }
+          ctx.send(buildCharacterList(state.userId))
+          return
+        }
     // A dev-seeded server is a workbench: every character made on one carries the developer
     // commands, because the person testing recreates their character many times an hour and a
-    // permission that dies with each one is no permission at all. Mirrors DevCharacterSeeder.
+    // permission that dies with each one is no permission at all. This is the whole of what
+    // db.seedDev does now -- nothing is seeded ahead of a real login any more.
     if (config.db.seedDev) {
       characterStore.updateCharacter(
           created.info.copy(

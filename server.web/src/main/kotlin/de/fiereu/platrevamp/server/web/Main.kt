@@ -35,7 +35,7 @@ fun main() {
               attempts = RateLimiter(config.registrationAttemptsPerHour),
               global = RateLimiter(config.registrationsPerHourTotal),
           ),
-          StatusProbe(config.loginPort, config.gamePort))
+          StatusProbe(config.loginHost, config.loginPort, config.gameHost, config.gamePort))
   Runtime.getRuntime()
       .addShutdownHook(
           Thread {

@@ -610,7 +610,48 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
     /* Anything standing in a container this table does not know is a monster
      * the server has no record of — a capture, party or forced to a box. It
      * is granted where it sits, with the ledger keeping a grant from firing
-     * twice before the answering containers rebuild the table. */
+     * twice before the answering containers rebuild the table.
+     *
+     * EXCEPT around a trade. A settled trade puts the received monster in
+     * the engine party twice over: once as the scene's own copy (untracked —
+     * the scene wrote it, not the seat) and once as the server's record in
+     * the party mirror, waiting for the reseat. Granting the scene's copy
+     * minted a duplicate of what the peer sent, one per chair. A capture is
+     * the other way round — the ENGINE gained a member and the mirror has
+     * not — so the two holds below never touch it: no grant runs while a
+     * trade table is open or its scene is up, and none while the mirror
+     * carries a party member this table has never seated (the incoming
+     * monster between its resend and its reseat). A held pass re-arms and
+     * finds everything tracked once the reseat has married the two. */
+    {
+        extern int platrevamp_trade_scene_up(void);
+        const platrevamp_party *mirror = platrevamp_client_party(c);
+        int held = 0;
+
+        if (platrevamp_trade_scene_up() || platrevamp_client_trade(c)->open)
+            held = 1;
+        if (!held && mirror != NULL && mirror->valid) {
+            for (i = 0; i < mirror->count && !held; i++) {
+                int t, known = 0;
+
+                if (mirror->mon[i].species == 0 || mirror->mon[i].egg)
+                    continue;
+                for (t = 0; t < s_track_n; t++)
+                    if (s_track[t].id == mirror->mon[i].id) {
+                        known = 1;
+                        break;
+                    }
+                if (!known)
+                    held = 1;
+            }
+        }
+        if (held) {
+            printf("platrevamp: box sync holds its grants -- an incoming"
+                   " monster has not been seated yet\n");
+            s_asked = 1;
+            goto tail;
+        }
+    }
     {
         extern void platrevamp_script_grant_report(int species, int level, int hp,
                                                 int container, int slot,
@@ -669,6 +710,7 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
             sent++;
     }
 
+tail:
     /* Only a send earns the hold: a pass that stood down wants the reseat it
      * just asked for to happen on the next tick, not three seconds later. */
     if (sent || released)

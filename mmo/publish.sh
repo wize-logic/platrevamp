@@ -131,8 +131,19 @@ openssl rsa -in "$KEY" -pubout -out "$WORK/feed-key.pem" 2>/dev/null \
 # channel baked in; --keep leaves the staged install trees under our own
 # TMPDIR, which is where feedgen reads them from.
 say "building and packaging through dist.sh"
-distargs=(--keep)
-[[ -n "$VERSION" ]] && distargs+=(--version "$VERSION")
+# Resolved here and passed down, because the staged folder is plain `platrevamp`
+# now (a folder that names a revision lies as soon as the install updates) and
+# so no longer carries the version to read back. Same rule dist.sh applies: a
+# release is r<commit count>, -dirty when the tree is.
+if [[ -z "$VERSION" ]]; then
+    VERSION="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)"
+    VERSION="${VERSION:+r$VERSION}"
+    VERSION="${VERSION:-dev}"
+    if [[ -n "$(git -C "$ROOT" status --porcelain --ignore-submodules=all 2>/dev/null)" ]]; then
+        VERSION="$VERSION-dirty"
+    fi
+fi
+distargs=(--keep --version "$VERSION")
 [[ -n "$JOBS" ]] && distargs+=(--jobs "$JOBS")
 [[ ${#HOSTS[@]} -eq 1 ]] && distargs+=(--host "${HOSTS[0]}")
 if ! TMPDIR="$WORK" RELEASE_FEED_URL="$URL" \
@@ -142,14 +153,12 @@ if ! TMPDIR="$WORK" RELEASE_FEED_URL="$URL" \
     exit 1
 fi
 
-VERSION=""
 for host in "${HOSTS[@]}"; do
-    staged=("$WORK"/platrevamp-dist-*/pkg-"$host"/platrevamp-*/)
+    staged=("$WORK"/platrevamp-dist-*/pkg-"$host"/platrevamp/)
     if [[ ! -d "${staged[0]}" ]]; then
         bad "no staged $host install under $WORK -- dist.sh did not leave one"
         exit 1
     fi
-    v="$(basename "${staged[0]%/}")"; VERSION="${v#platrevamp-}"
     say "signing the $host channel"
     if ! "$ROOT/feedgen.sh" "${staged[0]%/}" "$KEY" "$WORK/chan-$host" \
             --min-revision "$MINREV" > /dev/null; then

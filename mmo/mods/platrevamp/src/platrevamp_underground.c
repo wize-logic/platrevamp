@@ -854,13 +854,26 @@ static int ug_queue(int cmd, const void *data, int size)
 /* The six the patch on communication_system.c calls. Every one of them answers
  * TRUE the way the engine's own does when the ring took the bytes, because the
  * callers treat FALSE as "try again next frame" and would spin. */
+/* The trade scene borrows this whole shim family: its pipe and the
+ * cavern's are never up together, and the patches on the comm stack ask
+ * these first, so routing here keeps the engine seam one seam.
+ * mmo/mods/platrevamp/src/platrevamp_trade.c. */
+extern int platrevamp_trade_pipe_up(void);
+extern int platrevamp_trade_net_id(void);
+extern int platrevamp_trade_send(int cmd, const void *data, int size);
+extern int platrevamp_trade_queued(int cmd);
+extern int platrevamp_trade_player_connected(int netId);
+extern TrainerInfo *platrevamp_trade_trainer_info(int netId);
+
 int platrevamp_ug_comm_up(void)
 {
-    return s_pipe;
+    return s_pipe || platrevamp_trade_pipe_up();
 }
 
 int platrevamp_ug_net_id(void)
 {
+    if (platrevamp_trade_pipe_up())
+        return platrevamp_trade_net_id();
     return s_pipe ? 0 : -1;
 }
 
@@ -876,6 +889,8 @@ TrainerInfo *platrevamp_ug_trainer_info(int netId)
 {
     FieldSystem *fs;
 
+    if (platrevamp_trade_pipe_up())
+        return platrevamp_trade_trainer_info(netId);
     if (!s_pipe)
         return NULL;
     /* And who the other net id is, while a conversation is up: the person on
@@ -901,6 +916,8 @@ TrainerInfo *platrevamp_ug_trainer_info(int netId)
 
 int platrevamp_ug_send(int cmd, const void *data, int size)
 {
+    if (platrevamp_trade_pipe_up())
+        return platrevamp_trade_send(cmd, data, size);
     if (!s_pipe)
         return 0;
     size = ug_body_size(cmd, data, size);
@@ -1004,6 +1021,8 @@ int platrevamp_ug_queued(int cmd)
 {
     int i;
 
+    if (platrevamp_trade_pipe_up())
+        return platrevamp_trade_queued(cmd);
     if (!s_pipe)
         return 0;
     for (i = 0; i < s_q_count; i++) {
@@ -1653,6 +1672,8 @@ static void talk_tick(void)
  * or disconnects close both windows the way the cartridge does. */
 int platrevamp_ug_player_connected(int netId)
 {
+    if (platrevamp_trade_pipe_up())
+        return platrevamp_trade_player_connected(netId);
     if (!s_pipe)
         return 0;
     if (netId == platrevamp_ug_net_id())

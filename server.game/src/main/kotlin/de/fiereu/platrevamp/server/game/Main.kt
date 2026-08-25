@@ -17,10 +17,6 @@ fun main() {
   component.databaseBootstrap().migrate()
   val characterStore = component.characterStore()
   characterStore.startPeriodicFlush()
-  runBlocking {
-    component.devCharacterSeeder().seed()
-    component.championCharacterSeeder().seed()
-  }
   Runtime.getRuntime()
       .addShutdownHook(
           Thread {

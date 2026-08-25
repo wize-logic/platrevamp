@@ -236,6 +236,13 @@ int platrevamp_link_sync_start(int syncNo)
 {
     u8 tag;
 
+    /* The trade scene's barriers are the pipe's (platrevamp_trade.c). */
+    {
+        extern int platrevamp_trade_sync_start(int syncNo);
+
+        if (platrevamp_trade_sync_start(syncNo))
+            return 1;
+    }
     if (!s_active)
         return 0;
     s_sync_mine = syncNo;
@@ -251,6 +258,13 @@ int platrevamp_link_sync_start(int syncNo)
 /* 1 / 0 when this barrier is ours, -1 when it is not. */
 int platrevamp_link_sync_state(int syncState)
 {
+    {
+        extern int platrevamp_trade_sync_state(int syncState);
+        int tradeSync = platrevamp_trade_sync_state(syncState);
+
+        if (tradeSync >= 0)
+            return tradeSync;
+    }
     if (!s_active)
         return -1;
     if (s_peer_gone)
@@ -479,6 +493,13 @@ static void link_reset(void)
     s_sync_peer = -1;
     s_sync_state = -1;
     s_peer_gone = 0;
+}
+
+/* The encounter task is up: the guest owns both screens (the battle draws
+ * on both), and the window's panels stand aside while it does. */
+int platrevamp_link_scene_up(void)
+{
+    return s_scene;
 }
 
 /* The server seated a link battle. Build both parties and open the engine's

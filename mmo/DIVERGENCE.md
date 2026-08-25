@@ -235,6 +235,56 @@ ROM the way retail reads it, against a decompilation of that ROM the server
 already has as a submodule), and it costs a fifth commercial cartridge. That is a
 content and licence decision, still not a code one.
 
+## Where the wire had no measured retail answer, and ours is written down
+
+The trade cluster (group 15 of the packet sweep) is registered end to end in
+31914's protocol, but several of its bodies were never captured with meaning.
+Both ends of this wire are ours, so the gaps are filled by definition rather
+than by measurement, and this is the list of what was defined (2026-08-24):
+
+* **The trade session state rides s2c 0x6A**, a slot 31914 leaves empty on the
+  s2c side. Retail's trade screen speaks only 0x50/0x52 (SURFACES.md row
+  `Dt0`), so where its session state travels is unmeasured; ours is one state
+  byte (open / peer-confirmed / cancelled / done) and a name.
+* **TradeActionPacket's byte (c2s 0x50)** has no measured values. Ours: 0
+  cancel, 1 accept, 2 confirm. A re-pick (c2s 0x52) clears both confirmations
+  on both ends — that rule is ours too.
+* **Creating a listing is retail's own c2s 0x9A** (`bb`: S8 kind, S64LE
+  subject id, S32LE unit price, S16LE quantity) since 2026-08-24; the 0xE1
+  tail this register used to define is retired — retail's 0xE1 is a
+  template search, and this server now ignores it.
+* **Claim rides c2s 0x54 and a price change c2s 0x55** — ours. Retail's
+  claim (0x9E `Op`) and reprice (0xE3 `Xc`) sit on opcodes this registry
+  already spends on battle packets, so the shapes are retail's (a U8-counted
+  S64LE id list; an S64LE id and S32LE new price) on slots of ours.
+* **Every shelf verb answers on s2c 0xAF** — ours; retail's result codes ride
+  its 0x9C. The body is S8 code + S64LE + S32LE, the code map is retail's
+  `kE0` (1 listed, 4 bought, 7 canceled, 8 unsettled, 9 repriced, 10
+  cooldown, 11 claimed, 12 floor, 13 funds, 15 room, 20/21 sold, 22 no
+  lower), and the two wide fields fill the sentence's blanks.
+* **The GTL economics are a constants pair**, not wire: fee = unitPrice/40
+  floored at $100 and capped at $50,000 (times quantity, never refunded),
+  price floors $3 (items) / $100 (monsters), a 10-minute reprice cooldown,
+  16 standing listings, 7-day duration. Server (`GtlService`) and window
+  (`view_ui_gtl.c`) each state them; retail carries them on s2c 0xF3, which
+  this server does not send.
+* **Own-listings rows on a 0x9B page** were never captured non-empty. Ours
+  are the self-describing row codec plus a tail retail never showed: S8
+  state (0 active / 1 sold / 2 closed), S16LE units still up, S16LE sold
+  units whose money waits for Claim.
+* **The 0xFE board row** (`TradeListing`) is an aggregate whose fields no
+  capture names. Ours is one row per listing: the type id names the species
+  or item, and the single entry carries price, quantity, and the listing id
+  in its wide field.
+* **The trade log's reply (s2c 0x5E)** is empty in the one capture. Ours is
+  one SceneObjectState per fill: the object id is the sale's, the type packs
+  direction and kind (0 sold-monster, 1 sold-item, 2 bought-monster, 3
+  bought-item), frame 0 is what / how many (or the level) / the whole
+  fill's money / the direction flag, and frame 1's wide field is the moment
+  in unix seconds.
+* **The 0xDC flag bytes** are 822 category switches this server zeroes; only
+  the packet's arrival means anything to this client.
+
 ## The anchors
 
 These were re-read against this repository by `tests/divergence_test.sh` until

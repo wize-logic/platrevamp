@@ -2915,6 +2915,343 @@ void mmo_game_write_link_battle_data(mmo_wbuf *w, int battle_id, int kind,
         mmo_put_bytes(w, data, (size_t)len);
 }
 
+/* origin: spec | trade state — our s2c 0x6A; retail's trade screen has no
+ * session-state packet, so the layout is this project's (DIVERGENCE.md). */
+int mmo_game_read_trade_state(const u8 *body, size_t n, mmo_trade_state *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->state = (s8)mmo_get_u8(&r);
+    out->role = (s8)mmo_get_u8(&r);
+    out->peer_gender = (s8)mmo_get_u8(&r);
+    mmo_get_utf16_nt(&r, out->peer, sizeof out->peer);
+    return r.err ? -1 : 0;
+}
+
+/* origin: spec | trade comm — our bidi 0xBF; the shape mirrors the link
+ * battle's 0xC7 with a channel byte in front (DIVERGENCE.md). */
+int mmo_game_read_trade_comm(const u8 *body, size_t n, mmo_trade_comm *out)
+{
+    mmo_rbuf r;
+    size_t len;
+
+    mmo_rbuf_init(&r, body, n);
+    memset(out, 0, sizeof *out);
+    out->channel = mmo_get_u8(&r);
+    out->cmd = mmo_get_s16le(&r);
+    len = mmo_get_u16le(&r);
+    if (r.err || len > MMO_TRADE_COMM_MAX)
+        return -1;
+    mmo_get_bytes(&r, out->data, len);
+    if (r.err || r.pos != r.len)
+        return -1;
+    out->len = (int)len;
+    return 0;
+}
+
+void mmo_game_write_trade_comm(mmo_wbuf *w, int channel, int cmd,
+                               const u8 *data, int len)
+{
+    if (len < 0)
+        len = 0;
+    if (len > MMO_TRADE_COMM_MAX)
+        len = MMO_TRADE_COMM_MAX;
+    mmo_put_u8(w, (u8)channel);
+    mmo_put_s16le(w, (s16)cmd);
+    mmo_put_u16le(w, (u16)len);
+    if (len > 0)
+        mmo_put_bytes(w, data, (size_t)len);
+}
+
+/* origin: retail | TradeActionPacket (c2s 0x50) — one S8, from f/Dt0. The
+ * values the byte takes are ours; retail's are unmeasured. */
+void mmo_game_write_trade_action(mmo_wbuf *w, int action)
+{
+    mmo_put_u8(w, (u8)action);
+}
+
+/* origin: retail | TradeSelectMonPacket (c2s 0x52) — one S32LE, from f/Dt0. */
+void mmo_game_write_trade_select(mmo_wbuf *w, int slot)
+{
+    mmo_put_s32le(w, (s32)slot);
+}
+
+/* origin: retail | GtlOpenSessionPacket (c2s 0xA5) — S8 entry kind, S64LE
+ * timestamp. A first open sends 0; a reopen echoes 0xDC's timestamp. */
+void mmo_game_write_gtl_open(mmo_wbuf *w, s64 session_ts)
+{
+    mmo_put_u8(w, 0);
+    mmo_put_s64le(w, session_ts);
+}
+
+/* The GtlFilterKind ids this client emits. The server ignores the rest. */
+#define GTL_FILTER_SPECIES   0
+#define GTL_FILTER_NATURE    2
+#define GTL_FILTER_MIN_LEVEL 3
+#define GTL_FILTER_MAX_LEVEL 4
+#define GTL_FILTER_SHINY     8
+#define GTL_FILTER_MIN_PRICE 9
+#define GTL_FILTER_MAX_PRICE 10
+
+/* origin: retail | GtlSearchPageRequestPacket (c2s 0x9B) — S8 request id, U8
+ * list kind, S8 category (this server reads it as the sort order), S16LE
+ * page, then a U8-counted filter list. Each filter is its kind byte and a
+ * fixed payload; species is the one self-sized kind (U16LE count, S16LE
+ * ids). */
+void mmo_game_write_gtl_search_req(mmo_wbuf *w, int request_id, int kind,
+                                   int sort, int page,
+                                   const mmo_gtl_search *filter)
+{
+    static const mmo_gtl_search none = { 0, -1, -1, -1, -1, -1, -1 };
+    const mmo_gtl_search *f = filter != NULL ? filter : &none;
+    int count = (f->species != 0) + (f->min_level >= 0) + (f->max_level >= 0) +
+                (f->shiny >= 0) + (f->nature >= 0) + (f->min_price >= 0) +
+                (f->max_price >= 0);
+
+    mmo_put_u8(w, (u8)request_id);
+    mmo_put_u8(w, (u8)kind);
+    mmo_put_u8(w, (u8)sort);
+    mmo_put_s16le(w, (s16)page);
+    mmo_put_u8(w, (u8)count);
+    if (f->species != 0) {
+        mmo_put_u8(w, GTL_FILTER_SPECIES);
+        mmo_put_u16le(w, 1);
+        mmo_put_s16le(w, (s16)f->species);
+    }
+    if (f->min_level >= 0) {
+        mmo_put_u8(w, GTL_FILTER_MIN_LEVEL);
+        mmo_put_u8(w, (u8)f->min_level);
+    }
+    if (f->max_level >= 0) {
+        mmo_put_u8(w, GTL_FILTER_MAX_LEVEL);
+        mmo_put_u8(w, (u8)f->max_level);
+    }
+    if (f->shiny >= 0) {
+        mmo_put_u8(w, GTL_FILTER_SHINY);
+        mmo_put_u8(w, (u8)(f->shiny ? 1 : 0));
+    }
+    if (f->nature >= 0) {
+        mmo_put_u8(w, GTL_FILTER_NATURE);
+        mmo_put_u8(w, (u8)f->nature);
+    }
+    if (f->min_price >= 0) {
+        mmo_put_u8(w, GTL_FILTER_MIN_PRICE);
+        mmo_put_s32le(w, f->min_price);
+    }
+    if (f->max_price >= 0) {
+        mmo_put_u8(w, GTL_FILTER_MAX_PRICE);
+        mmo_put_s32le(w, f->max_price);
+    }
+}
+
+/* origin: retail | CreateMarketListingPacket (c2s 0x9A) — S8 kind, S64LE
+ * entity id (the monster's own id, or the item's type id), S32LE unit price,
+ * S16LE quantity. A monster is always one unit. */
+void mmo_game_write_gtl_create_mon(mmo_wbuf *w, s64 mon_id, s32 price)
+{
+    mmo_put_u8(w, MMO_GTL_KIND_POKEMON);
+    mmo_put_s64le(w, mon_id);
+    mmo_put_s32le(w, price);
+    mmo_put_s16le(w, 1);
+}
+
+void mmo_game_write_gtl_create_item(mmo_wbuf *w, u16 item_id, s32 quantity,
+                                    s32 price)
+{
+    mmo_put_u8(w, MMO_GTL_KIND_ITEM);
+    mmo_put_s64le(w, (s64)item_id);
+    mmo_put_s32le(w, price);
+    mmo_put_s16le(w, (s16)quantity);
+}
+
+/* origin: retail | GtlListingCancelPacket (c2s 0xA1) — the listing id as a
+ * UTF-16 string, the one string-keyed id in the cluster. */
+void mmo_game_write_gtl_cancel(mmo_wbuf *w, s64 listing_id)
+{
+    char text[24];
+    snprintf(text, sizeof text, "%lld", (long long)listing_id);
+    mmo_put_utf16_nt(w, text);
+}
+
+/* origin: retail | GtlConfirmPurchasePacket (c2s 0x9C) — S64LE listing id,
+ * S16LE quantity. An item listing fills by the unit; a monster is one. */
+void mmo_game_write_gtl_buy(mmo_wbuf *w, s64 listing_id, int quantity)
+{
+    mmo_put_s64le(w, listing_id);
+    mmo_put_s16le(w, (s16)quantity);
+}
+
+/* origin: spec | GtlClaimPacket (c2s 0x54, ours; retail's claim shape) — a
+ * U8-counted list of listing ids whose settled money the seller collects. */
+void mmo_game_write_gtl_claim(mmo_wbuf *w, const s64 *listing_ids, int count)
+{
+    mmo_put_u8(w, (u8)count);
+    for (int i = 0; i < count; i++)
+        mmo_put_s64le(w, listing_ids[i]);
+}
+
+/* origin: spec | GtlPriceChangePacket (c2s 0x55, ours; retail's shape) —
+ * S64LE listing id, S32LE new price. Only lowering is ever accepted. */
+void mmo_game_write_gtl_price(mmo_wbuf *w, s64 listing_id, s32 new_price)
+{
+    mmo_put_s64le(w, listing_id);
+    mmo_put_s32le(w, new_price);
+}
+
+/* origin: retail | CategoryFlagsPacket (s2c 0xDC) — U8 entry kind, S64LE
+ * timestamp, U16LE-counted flag bytes, from the 31914 capture. The bytes are
+ * skipped; their arrival is the session opening. */
+int mmo_game_read_gtl_flags(const u8 *body, size_t n, mmo_gtl_flags *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->entry_kind = mmo_get_u8(&r);
+    out->timestamp_ms = mmo_get_s64le(&r);
+    out->flag_count = mmo_get_u16le(&r);
+    for (int i = 0; i < out->flag_count && !r.err; i++)
+        mmo_get_u8(&r);
+    return r.err ? -1 : 0;
+}
+
+/* origin: retail | GtlSearchPagePacket (s2c 0x9B) — header, kind-dispatched
+ * rows, and an item page's trailing quote strip, walked the way the client's
+ * own reader walks them. A monster row is a whole record: one byte wrong and
+ * every row after it desyncs, which is why the row count is capped and a
+ * trailing byte is refused. */
+int mmo_game_read_gtl_page(const u8 *body, size_t n, mmo_gtl_page *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->request_id = (s8)mmo_get_u8(&r);
+    out->kind = mmo_get_u8(&r);
+    out->page = mmo_get_s16le(&r);
+    out->total = mmo_get_s32le(&r);
+    int count = mmo_get_u8(&r);
+    if (r.err || count > MMO_GTL_PAGE_ROWS)
+        return -1;
+    for (int i = 0; i < count; i++) {
+        mmo_gtl_row *row = &out->rows[i];
+        row->listing_id = mmo_get_s64le(&r);
+        row->kind = mmo_get_u8(&r);
+        row->price = mmo_get_s32le(&r);
+        row->listed_at = mmo_get_s32le(&r);
+        row->expires_at = mmo_get_s32le(&r);
+        row->quantity = mmo_get_s16le(&r);
+        if (r.err)
+            return -1;
+        if (row->kind == MMO_GTL_KIND_ITEM) {
+            row->item_id = (u16)mmo_get_s16le(&r);
+            row->item_state = (s8)mmo_get_u8(&r);
+        } else {
+            row->have_mon = mmo_get_u8(&r) == 1;
+            if (row->have_mon) {
+                if (read_monster(&r, &row->mon) != 0)
+                    return -1;
+                for (int s = 0; s < MMO_MON_STATS; s++)
+                    row->stats[s] = mmo_get_s16le(&r);
+            }
+        }
+        if (out->kind == MMO_GTL_KIND_OWN) {
+            row->own_state = (s8)mmo_get_u8(&r);
+            row->own_remaining = mmo_get_s16le(&r);
+            row->own_unclaimed = mmo_get_s16le(&r);
+        }
+        if (r.err)
+            return -1;
+    }
+    out->count = count;
+    if (out->kind == MMO_GTL_KIND_ITEM) {
+        int quotes = mmo_get_u8(&r);
+        if (r.err || quotes > MMO_GTL_PAGE_ROWS)
+            return -1;
+        for (int i = 0; i < quotes; i++) {
+            out->quotes[i].item_id = (u16)mmo_get_s16le(&r);
+            out->quotes[i].price = mmo_get_s32le(&r);
+        }
+        out->quote_count = quotes;
+    }
+    if (r.err || r.pos != r.len)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | GtlPurchasePacket (c2s 0xA3) — S8 kind, S16LE item id,
+ * S16LE quantity, S32LE total price, S8 particle (-1 none). The server fills
+ * the count from the cheapest listings whose asks fit the total. */
+void mmo_game_write_gtl_market_buy(mmo_wbuf *w, u16 item_id, int quantity,
+                                   s32 budget)
+{
+    mmo_put_u8(w, MMO_GTL_KIND_ITEM);
+    mmo_put_s16le(w, (s16)item_id);
+    mmo_put_s16le(w, (s16)quantity);
+    mmo_put_s32le(w, budget);
+    mmo_put_u8(w, 0xFF);
+}
+
+/* origin: spec | GtlResultPacket (s2c 0xAF, ours) — S8 code, S64LE a, S32LE
+ * b. Retail answers the same verbs with a bare code its client maps to toast
+ * strings; the two extra fields carry the blanks some of those strings have. */
+int mmo_game_read_gtl_result(const u8 *body, size_t n, mmo_gtl_result *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    out->code = (s8)mmo_get_u8(&r);
+    out->a = mmo_get_s64le(&r);
+    out->b = mmo_get_s32le(&r);
+    if (r.err || r.pos != r.len)
+        return -1;
+    return 0;
+}
+
+/* origin: retail | SceneObjectStatesPacket (s2c 0x5E) as the trade log. The
+ * frame meaning is this server's (DIVERGENCE.md): frame 0 is what, how many
+ * (or the level), the whole fill's money and the direction flag; frame 1's
+ * third field is the moment. Extra frames cross at their own width so a
+ * fuller server does not desync this reader. */
+int mmo_game_read_gtl_log(const u8 *body, size_t n, mmo_gtl_log *out)
+{
+    mmo_rbuf r;
+    mmo_rbuf_init(&r, body, n);
+
+    memset(out, 0, sizeof *out);
+    int objects = mmo_get_u8(&r);
+    for (int i = 0; i < objects && !r.err; i++) {
+        mmo_gtl_log_row scratch;
+        mmo_gtl_log_row *row =
+            i < MMO_GTL_LOG_ROWS ? &out->rows[i] : &scratch;
+        memset(row, 0, sizeof *row);
+        row->sale_id = mmo_get_s64le(&r);
+        row->type = mmo_get_u8(&r);
+        int frames = mmo_get_u8(&r);
+        for (int f = 0; f < frames && !r.err; f++) {
+            s16 a = mmo_get_s16le(&r);
+            s16 b = mmo_get_s16le(&r);
+            s32 c = mmo_get_s32le(&r);
+            int flag = mmo_get_u8(&r) != 0;
+            if (f == 0) {
+                row->what = a;
+                row->amount = b;
+                row->total = c;
+                row->bought = flag;
+            } else if (f == 1) {
+                row->epoch = c;
+            }
+        }
+    }
+    if (r.err)
+        return -1;
+    out->count = objects < MMO_GTL_LOG_ROWS ? objects : MMO_GTL_LOG_ROWS;
+    return 0;
+}
+
 int mmo_game_read_underground_talk(const u8 *body, size_t n,
                                    mmo_underground_talk *out)
 {

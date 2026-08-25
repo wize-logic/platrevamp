@@ -20,6 +20,9 @@ class FakeCharacterRepository : CharacterRepository {
     saved[stored.info.id] = stored
   }
 
+  override suspend fun nameTaken(name: String): Boolean =
+      saved.values.any { it.info.name.equals(name, ignoreCase = true) }
+
   override suspend fun saveChanges(previous: StoredCharacter?, current: StoredCharacter) {
     if (failNextSave) {
       failNextSave = false

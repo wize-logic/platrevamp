@@ -59,6 +59,7 @@ enum {
 enum {
     CONFIRM_NONE = 0,
     CONFIRM_CHALLENGE,
+    CONFIRM_TRADE,
     CONFIRM_UNFRIEND
 };
 
@@ -383,6 +384,19 @@ static BOOL player_task(FieldTask *task)
             task->state = 3;
             break;
         }
+        if (choice == (u32)ACT_TRADE) {
+            /* An offer stands in front of the other player for a minute; a
+             * question mark on this side first, exactly as the challenge
+             * gets one, so a slip of the pointer never asks anyone anything. */
+            snprintf(line, sizeof line, "Offer %s a trade?", p->name);
+            p->confirm = CONFIRM_TRADE;
+            if (!start_confirm(fs, p) || !paint_message(fs, p, line)) {
+                player_free(p);
+                return TRUE;
+            }
+            task->state = 3;
+            break;
+        }
         if (choice == (u32)ACT_FRIEND && p->is_friend) {
             snprintf(line, sizeof line, "Remove %s?", p->name);
             p->confirm = CONFIRM_UNFRIEND;
@@ -410,6 +424,8 @@ static BOOL player_task(FieldTask *task)
         if (choice == (u32)MENU_YES) {
             if (p->confirm == CONFIRM_CHALLENGE)
                 do_action(p, ACT_CHALLENGE);
+            else if (p->confirm == CONFIRM_TRADE)
+                do_action(p, ACT_TRADE);
             else if (p->confirm == CONFIRM_UNFRIEND)
                 do_action(p, ACT_FRIEND);
         } else {

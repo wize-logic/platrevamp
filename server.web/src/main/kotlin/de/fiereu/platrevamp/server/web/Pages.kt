@@ -38,7 +38,8 @@ object Pages {
         <nav>
           <a href="/">Home</a>
           <a href="https://github.com/wize-logic/platrevamp">Download</a>
-          <a class="cta" href="/register.html">Play free</a>
+          <a class="only-wide" href="https://github.com/wize-logic/platrevamp">Source</a>
+          <a class="cta" href="/register.html">Play now</a>
         </nav>
       </header>
       <main class="shell narrow">

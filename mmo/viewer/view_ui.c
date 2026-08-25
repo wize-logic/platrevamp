@@ -197,6 +197,22 @@ const char *view_ui_chat_tab_label(int tab)
     return chat_tabs[tab].label;
 }
 
+/* The label for a send channel, keyed by the channel itself rather than a
+ * tab: the input-line prefix names the channel the guest says it will send
+ * on, which is not always the tab this window last clicked. NULL for the
+ * default channel (and anything unknown), so Local composes bare. */
+const char *view_ui_chat_type_label(uint32_t type)
+{
+    int i;
+
+    if (type == PLATREVAMP_HUD_CHAT_NORMAL)
+        return NULL;
+    for (i = 0; i < VIEW_UI_CHAT_TABS; i++)
+        if (chat_tabs[i].send == type)
+            return chat_tabs[i].label;
+    return NULL;
+}
+
 int view_ui_chat_tab_shows(int tab, uint32_t type)
 {
     if (tab < 0 || tab >= VIEW_UI_CHAT_TABS || type >= 32u)

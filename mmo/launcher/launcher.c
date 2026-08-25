@@ -67,6 +67,40 @@ struct ui {
     uint32_t conn_colour;
 };
 
+/*
+ * Everything this window has ever told a player is one line at the bottom of
+ * it, replaced by the next one and gone when the window closes -- which is
+ * exactly the shape of "it said something about the server and then it shut".
+ * The same line goes to the front door's own log beside the game's, so a
+ * refused update, a missing cartridge and a session that dropped are all still
+ * there afterwards.
+ */
+static const char *launch_log_path(void);
+
+static void say_logged(const char *line, int bad)
+{
+    static FILE *f;
+    static int tried;
+
+    if (!tried) {
+        const char *path = launch_log_path();
+
+        tried = 1;
+        if (path != NULL) {
+            char when[32];
+
+            f = fopen(path, "ab");
+            if (f != NULL) {
+                setvbuf(f, NULL, _IOLBF, 0);
+                mmo_plat_stamp(when, sizeof when);
+                fprintf(f, "\n==== launcher %s ====\n", when);
+            }
+        }
+    }
+    if (f != NULL)
+        fprintf(f, "%s%s\n", bad ? "! " : "  ", line);
+}
+
 static void say(struct ui *u, int bad, const char *fmt, ...)
 {
     va_list ap;
@@ -75,19 +109,25 @@ static void say(struct ui *u, int bad, const char *fmt, ...)
     vsnprintf(u->menu.status, sizeof u->menu.status, fmt, ap);
     va_end(ap);
     u->menu.status_bad = bad;
+    say_logged(u->menu.status, bad);
 }
 
 static int feed_gate(const mmo_launch_settings *s, const char *argv0,
                      const char *port_exe, char *msg, size_t cap);
 static int update_gate(const mmo_launch_settings *s, const char *argv0,
-                       void (*note)(void *ud, const char *line), void *ud,
+                       void (*note)(void *ud, const char *line),
+                       void (*tick)(void *ud, const char *line), void *ud,
                        char *msg, size_t cap);
 
 /* One download's progress line, said where the caller lives: the status line
- * of the menu, or stdout for the paths a person is not watching. */
+ * of the menu, or stdout for the paths a person is not watching. The menu's
+ * variant also pumps a frame (launch_gui_progress), because the update runs
+ * inside the Play press and a window that stops drawing under a download
+ * reads as a launcher that stopped working. */
 static void note_say(void *ud, const char *line)
 {
     say(ud, 0, "%s", line);
+    launch_gui_progress(line);
 }
 
 static void note_print(void *ud, const char *line)
@@ -267,20 +307,70 @@ static int ui_write_shot(const struct ui *u, const char *path)
  * started from a menu has no terminal to keep that; the file is the
  * playthrough's trace. Appended, never truncated, so the session before the
  * crash is still there — and each session opens with its own dated line.
+ *
+ * In `logs/` beside the install, with everything else this client writes, so
+ * that being asked for a log is one folder and not three temp-directory paths
+ * a player has to be talked through finding (platform.h).
  */
-#define GAME_LOG_NAME "platrevamp-client.log"
+#define GAME_LOG_NAME   "platrevamp-client.log"
+#define VIEW_LOG_NAME   "platrevamp-view.out.log"
+#define LAUNCH_LOG_NAME "platrevamp-launch.log"
+
+static const char *log_named(char *path, size_t cap, const char *name)
+{
+    if (path[0] != '\0')
+        return path;
+    if (mmo_plat_log_path(name, path, cap) != 0)
+        return NULL;
+    return path;
+}
 
 static const char *game_log_path(void)
 {
     static char path[MMO_LAUNCH_PATH];
-    char dir[MMO_LAUNCH_PATH - 32];
 
-    if (path[0] != '\0')
-        return path;
-    if (mmo_plat_temp_dir(dir, sizeof dir) != 0)
-        return NULL;
-    snprintf(path, sizeof path, "%s%s%s", dir, mmo_plat_sep(), GAME_LOG_NAME);
-    return path;
+    return log_named(path, sizeof path, GAME_LOG_NAME);
+}
+
+/*
+ * The window's own prints. It has no terminal either, and on Windows its
+ * stderr went to a handle nobody owned — which is where a theme that failed to
+ * load, a page this build is too old to read, and every gamepad complaint were
+ * going. The audio ledger the window writes itself lands in the same folder.
+ */
+static const char *view_log_path(void)
+{
+    static char path[MMO_LAUNCH_PATH];
+
+    return log_named(path, sizeof path, VIEW_LOG_NAME);
+}
+
+/* This program's own, whose first line say_logged writes (above). */
+static const char *launch_log_path(void)
+{
+    static char path[MMO_LAUNCH_PATH];
+
+    return log_named(path, sizeof path, LAUNCH_LOG_NAME);
+}
+
+/*
+ * A trace that is appended to for the life of an install is a trace nobody can
+ * send. One generation is kept: at 16 MB the file becomes `.1` and the next
+ * session starts a fresh one, so what a player attaches is this session and
+ * the one before it rather than every session they have ever played.
+ */
+#define LOG_ROTATE_AT (16L * 1024 * 1024)
+
+static void log_rotate(const char *path)
+{
+    char old[MMO_LAUNCH_PATH + 4];
+    struct stat st;
+
+    if (path == NULL || stat(path, &st) != 0 || (long)st.st_size < LOG_ROTATE_AT)
+        return;
+    snprintf(old, sizeof old, "%s.1", path);
+    remove(old);
+    rename(path, old);
 }
 
 /*
@@ -462,7 +552,7 @@ static int play(const mmo_launch_plan *p, struct ui *u)
         return -1;
     }
 
-    view = mmo_proc_spawn(p->view_argv, NULL, NULL);
+    view = mmo_proc_spawn(p->view_argv, NULL, view_log_path());
     if (view == NULL) {
         say(u, 1, "could not open the window: %s", mmo_plat_error());
         mmo_proc_stop(port);
@@ -559,7 +649,7 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         say(u, 1, "settings not saved to %s", cfg_path);
     /* Fetch, then gate: a failed fetch is said and played through, because
      * the gate below still holds whatever is on disk to the local feed. */
-    if (update_gate(&u->set, argv0, note_say, u, feed_msg,
+    if (update_gate(&u->set, argv0, note_say, note_say, u, feed_msg,
                     sizeof feed_msg) != 0)
         say(u, 1, "%s", feed_msg);
     else if (feed_msg[0] != '\0')
@@ -720,7 +810,8 @@ static void feed_dir(const mmo_launch_settings *s, const char *root,
  * returned, with its line in `msg` either way.
  */
 static int update_gate(const mmo_launch_settings *s, const char *argv0,
-                       void (*note)(void *ud, const char *line), void *ud,
+                       void (*note)(void *ud, const char *line),
+                       void (*tick)(void *ud, const char *line), void *ud,
                        char *msg, size_t cap)
 {
     static mmo_rsa_pubkey key;
@@ -731,8 +822,20 @@ static int update_gate(const mmo_launch_settings *s, const char *argv0,
     int self_updated = 0, i;
 
     msg[0] = '\0';
-    if (url[0] == '\0')
+    if (url[0] == '\0') {
+        char probe[MMO_LAUNCH_PATH + 16];
+
+        /* A .forceupdate with nowhere to fetch from deserves a sentence,
+         * not silence. The usual way here is a copied working-tree build,
+         * whose compiled-in channel is empty. */
+        install_root(argv0, root, sizeof root);
+        snprintf(probe, sizeof probe, "%s/.forceupdate", root);
+        if (access(probe, F_OK) == 0)
+            snprintf(msg, cap, ".forceupdate is beside the install, but this "
+                               "build has no update URL -- none compiled in, "
+                               "no feed-url row -- so nothing can be fetched");
         return 0;
+    }
     if (load_feed_key(s, &key, msg, cap) != 0)
         return -1;
     install_root(argv0, root, sizeof root);
@@ -742,7 +845,7 @@ static int update_gate(const mmo_launch_settings *s, const char *argv0,
     for (i = 0; self[i] != '\0'; i++)
         if (self[i] == '\\')
             self[i] = '/';
-    return mmo_update_run(url, dir, &key, root, self, note, ud,
+    return mmo_update_run(url, dir, &key, root, self, note, tick, ud,
                           &self_updated, msg, cap);
 }
 
@@ -876,6 +979,24 @@ int main(int argc, char **argv)
     int script_act = MMO_LAUNCH_MENU_NONE;
 
     prefer_x11_on_wsl();
+    /* Resolved once, here, and handed to both children: the game and the
+     * window each resolve their own if they are started by hand, and this is
+     * what keeps a session from writing into two different folders when the
+     * three programs are not where each other expects. The folder is made by
+     * the asking, so the first launch of an install that never had one gets
+     * it. */
+    {
+        char logs[MMO_LAUNCH_PATH];
+
+        if (mmo_plat_log_dir(logs, sizeof logs) == 0)
+            mmo_plat_setenv("PLATREVAMP_LOGS", logs, 1);
+    }
+    /* Before anything is written to them, so a session never has its own first
+     * line rolled out from under it. */
+    log_rotate(game_log_path());
+    log_rotate(view_log_path());
+    log_rotate(launch_log_path());
+    mmo_plat_crash_install("launcher");
     memset(&u, 0, sizeof u);
     mmo_launch_defaults(&u.set);
     mmo_launch_menu_init(&u.menu, &u.set);
@@ -1004,13 +1125,11 @@ int main(int argc, char **argv)
     }
 
     if (do_update) {
-        if (u.set.feed_url[0] == '\0' && PLATREVAMP_PIN_FEED_URL[0] == '\0') {
-            printf("platrevamp-launch: no feed-url is configured, so there is "
-                   "nothing to fetch\n");
-            return 0;
-        }
-        rc = update_gate(&u.set, argv[0], note_print, NULL, feed_msg,
+        rc = update_gate(&u.set, argv[0], note_print, NULL, NULL, feed_msg,
                          sizeof feed_msg);
+        if (feed_msg[0] == '\0')
+            snprintf(feed_msg, sizeof feed_msg,
+                     "no feed-url is configured, so there is nothing to fetch");
         fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", feed_msg);
         return rc == 0 ? 0 : 1;
     }
@@ -1048,7 +1167,7 @@ int main(int argc, char **argv)
 
         /* Before the plan, not after: a game that should not start should not
          * have a command line composed for it either. */
-        if (update_gate(&u.set, argv[0], note_print, NULL, feed_msg,
+        if (update_gate(&u.set, argv[0], note_print, NULL, NULL, feed_msg,
                         sizeof feed_msg) != 0)
             fprintf(stderr, "platrevamp-launch: %s\n", feed_msg);
         else if (feed_msg[0] != '\0')

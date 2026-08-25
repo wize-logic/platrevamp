@@ -164,14 +164,14 @@ native, 16:9, 16:10, 4:3 or a width. auto follows the window's own shape as
 the player drags it — the 3D camera re-tunes each frame, out to 32:9 (684
 columns, the page's cap) and never taller than 4:3, because the DS's 192
 rows are fixed; a window outside that range letterboxes under `fit aspect`
-and fills under `fit stretch`. camera-distance is 100–200 (default 100)
+and fills under `fit stretch`. camera-distance is 100–130 (default 100)
 and is the lever the fixed rows leave: a percent of retail's per-map field
 camera distance, travelling as `PLATREVAMP_CAMERA_DISTANCE` when not 100 into
 the patched `FieldCamera_Create`, which scales every map's distance and
 slides the far plane by the same span. The angles, fovs and near planes
 stay retail's, a cutscene's own absolute camera still lands where it was
-authored, and past 200 the camera would outrun the map blocks the field
-loads, which is why 200 is the ceiling. hd3d is 1–3 (default 1, travelling
+authored, and past 130 the camera begins to outrun the map blocks the field
+loads, which is why 130 is the ceiling. hd3d is 1–3 (default 1, travelling
 as PC_HD3D; the port itself rasterizes to 4, but the front door stops at 3
 — the measured Windows machine cannot hold half its frames at 4 and draws
 a smeared 3D layer there, a compose-side fault still open, so 4 is reached

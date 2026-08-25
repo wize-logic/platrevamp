@@ -39,9 +39,14 @@ install -d -o root -g root -m 0755 /opt/platrevamp "$docroot"
 install -d -o root -g root -m 0750 /etc/platrevamp
 
 echo "==> static site -> $docroot"
-rsync -a --delete "$here/public/" "$docroot/"
-chown -R root:root "$docroot"
-chmod -R a+rX "$docroot"
+# --delete would otherwise take mmo/publish.sh's update channel with it: the
+# channel is published into this same document root, is not in web/public, and
+# belongs to whoever builds releases rather than to root. Excluded from the
+# sync AND from the ownership sweep, so deploying the site cannot unpublish the
+# game.
+rsync -a --delete --exclude '/updates/' "$here/public/" "$docroot/"
+find "$docroot" -path "$docroot/updates" -prune -o -exec chown root:root {} +
+find "$docroot" -path "$docroot/updates" -prune -o -exec chmod a+rX {} +
 
 echo "==> service -> $appdir"
 rm -rf "$appdir"
@@ -56,7 +61,10 @@ if [ ! -f "$envfile" ]; then
     echo "PLATREVAMP_WEB_HOST=127.0.0.1"
     echo "PLATREVAMP_WEB_PORT=8088"
     if [ -f "$repo/.env" ]; then
-      grep -E '^(LOGIN_DB_|LOGIN_PORT=|GAME_SERVER_PORT=)' "$repo/.env" || true
+      # LOGIN_HOST/GAME_HOST as well as the ports: they bind those servers to one
+      # interface, and the status panel probes whatever they name. Without them
+      # it probes loopback, which a server bound to the public address refuses.
+      grep -E '^(LOGIN_DB_|LOGIN_HOST=|GAME_HOST=|LOGIN_PORT=|GAME_SERVER_PORT=)' "$repo/.env" || true
     else
       echo "LOGIN_DB_HOST=localhost"
       echo "LOGIN_DB_PORT=20011"

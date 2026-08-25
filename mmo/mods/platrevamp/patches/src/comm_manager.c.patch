@@ -1,6 +1,6 @@
 --- a/src/comm_manager.c
 +++ b/src/comm_manager.c
-@@ -259,6 +259,15 @@
+@@ -267,6 +267,15 @@
   */
  void CommManager_ResetUnderground(void)
  {
@@ -16,7 +16,7 @@
      CommSys_Reset();
      sCommMan->retryConnectionAttempts = CommSys_CurNetId();
      CommManager_SetTask(CommTask_ResetUnderground, 0);
-@@ -271,6 +280,11 @@
+@@ -279,6 +288,11 @@
   */
  void CommManager_SetPauseUnderground(BOOL pause)
  {
@@ -28,7 +28,7 @@
      sCommMan->pauseUnderground = pause;
  }
  
-@@ -321,6 +335,11 @@
+@@ -329,6 +343,11 @@
   */
  void CommManager_SetDoNotConnectUndergroundFlag(void)
  {
@@ -40,3 +40,21 @@
      sCommMan->doNotConnectUnderground = TRUE;
  }
  
+@@ -3139,6 +3158,17 @@
+  */
+ BOOL CommManager_SetCommError(int error)
+ {
++    /* platrevamp: the trade scene's own watchdog lands here when the other side
++     * goes quiet mid-handshake. Retail soft-resets to the save point; this
++     * port hands the scene a polite exit instead (platrevamp_trade.c). */
++    {
++        extern int platrevamp_trade_comm_error(int error);
++
++        if (platrevamp_trade_comm_error(error)) {
++            return TRUE;
++        }
++    }
++
+     if (sCommMan) {
+         sCommMan->commError = error;
+         CommSys_StartShutdown();

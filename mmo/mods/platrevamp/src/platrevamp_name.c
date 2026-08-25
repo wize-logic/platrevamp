@@ -252,6 +252,32 @@ void platrevamp_trainer_name_set(TrainerInfo *info, const charcode_t *name)
     Report(info, len);
 }
 
+/* The record's OT field is seven glyphs plus the terminator; the wide name
+ * that is right on every screen is too wide for it, and an unterminated OT
+ * asserts in the first String_Concat that prints one (the summary screen).
+ * Called from AssignTrainerInfoToBoxPokemon (patch): the display keeps the
+ * wide name, the RECORD takes the seven the cartridge field can carry. */
+void platrevamp_trainer_name_clamp_record(String *name)
+{
+    charcode_t buf[TRAINER_NAME_LEN + 1];
+    u32 len;
+
+    if (name == NULL) {
+        return;
+    }
+
+    len = String_Length(name);
+
+    if (len <= TRAINER_NAME_LEN) {
+        return;
+    }
+
+    memcpy(buf, String_GetData(name), TRAINER_NAME_LEN * sizeof(charcode_t));
+    buf[TRAINER_NAME_LEN] = CHAR_EOS;
+    String_Clear(name);
+    String_CopyChars(name, buf);
+}
+
 /* Called from TrainerInfo_SetNameFromString, whose String_ToChars refuses --
  * loudly, and leaving the old name in place -- for anything over seven glyphs. */
 void platrevamp_trainer_name_set_from_string(TrainerInfo *info, const String *name)

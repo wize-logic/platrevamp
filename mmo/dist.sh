@@ -192,11 +192,18 @@ SERVER_ROOT_KEY="${SERVER_ROOT_KEY:-}"
 # so a player configures nothing (mmo/FEED.md). RELEASE_FEED_URL is the channel
 # ROOT -- each host bakes <root>/linux or <root>/windows, the pair of
 # directories mmo/publish.sh writes -- and RELEASE_FEED_KEY is the operator's
-# PUBLIC key (a PEM path or the bare base64 SPKI). Empty, the default, builds
-# the pre-channel release: it checks a configured feed and never fetches. The
-# Makefile refuses a URL without a key. A --debug build bakes neither.
-RELEASE_FEED_URL="${RELEASE_FEED_URL:-}"
-RELEASE_FEED_KEY="${RELEASE_FEED_KEY:-}"
+# PUBLIC key (a PEM path or the bare base64 SPKI). The defaults are the live
+# channel and the committed copy of its public key (mmo/feed-key.pem, the
+# same bytes the channel serves at /feed-key.pem), the exact arrangement
+# RELEASE_HOST has: a release built here auto-updates from the live server
+# unless told otherwise. A zip built by hand with these empty went to a
+# Desktop and sat there "ignoring" its .forceupdate, which is what taught us
+# the default has to be the channel and the empty case has to say so. Set
+# RELEASE_FEED_URL= (empty) for a release that never fetches; the warning
+# below names what that costs. The Makefile refuses a URL without a key. A
+# --debug build bakes neither.
+RELEASE_FEED_URL="${RELEASE_FEED_URL:-http://mmods.net/updates}"
+RELEASE_FEED_KEY="${RELEASE_FEED_KEY:-$ROOT/feed-key.pem}"
 
 pin_vars() {
     printf 'SERVER_SETTABLE=0'
@@ -520,6 +527,18 @@ if [[ "$LOOPBACK_OK" -eq 0 ]]; then
 fi
 
 mkdir -p "$OUT" || exit 1
+
+# The channel is announced the way the server pin is, and its ABSENCE even
+# more so: a release with no channel never auto-updates and a .forceupdate
+# beside it does nothing, which is invisible until somebody stands at a
+# Desktop wondering why.
+if [[ "$RELEASE" -eq 1 ]]; then
+    if [[ -n "$RELEASE_FEED_URL" ]]; then
+        say "updating from $RELEASE_FEED_URL/<host> (the compiled-in channel)"
+    else
+        warn "NO update channel: these releases will never auto-update"
+    fi
+fi
 
 for host in "${HOSTS[@]}"; do
     say "--- $host"

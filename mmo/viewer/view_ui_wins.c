@@ -5,8 +5,10 @@
  * action layer the guest's own tap-a-player menu runs. */
 
 #include "view_ui_wins.h"
+#include "view_ui_gtl.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "status_channel.h"
@@ -76,11 +78,19 @@ void view_ui_wins_toggle(struct view_ui_wins *w, int id)
     w->w[id].scroll = 0;
     w->w[id].sel = -1;
     raise_win(w, id);
+    /* The broker draws the guest's held page; opening it asks for the
+     * first tab's page so there is one to hold. */
+    if (id == VIEW_UI_WIN_GTL)
+        view_ui_gtl_open(w->hud);
 }
 
 int view_ui_wins_typing(const struct view_ui_wins *w)
 {
-    return w != NULL && w->field.win >= 0;
+    if (w == NULL)
+        return 0;
+    if (w->w[VIEW_UI_WIN_GTL].open && view_ui_gtl_typing())
+        return 1;
+    return w->field.win >= 0;
 }
 
 /* Up while the session is in the world. A frame outliving the session would
@@ -276,6 +286,14 @@ static void ctx_pick(struct view_ui_wins *w, int i)
         /* Copy Name is the window's own verb: the clipboard is the host's,
          * which is the one half the guest cannot reach. */
         SDL_SetClipboardText(w->ctx.who);
+    } else if (it->act == PLATREVAMP_HUD_ACT_TRADE) {
+        /* An offer stands in front of the other player for a minute; a
+         * question on this side first, the way the challenge asks. */
+        w->confirm.act = it->act;
+        w->confirm.gtl = 0;
+        snprintf(w->confirm.who, sizeof w->confirm.who, "%s", w->ctx.who);
+        snprintf(w->confirm.line, sizeof w->confirm.line,
+                 "Offer %s a trade?", w->ctx.who);
     } else if (it->confirm && w->ctx.is_friend) {
         w->confirm.act = it->act;
         snprintf(w->confirm.who, sizeof w->confirm.who, "%s", w->ctx.who);
@@ -392,6 +410,13 @@ static void draw_one(struct view_ui_wins *w, int id, SDL_Renderer *ren,
                              c.r, c.g, c.b, 255);
             }
         }
+    }
+
+    /* The broker's body is its own module; only the chrome is shared. */
+    if (id == VIEW_UI_WIN_GTL) {
+        view_ui_gtl_draw(ren, g, &L, w->hud, mx, my);
+        view_ui_clip_pop(ren, &saved);
+        return;
     }
 
     /* The social window's two tabs (ui-tab art, retail's own two titles). */
@@ -520,7 +545,10 @@ static void draw_confirm(struct view_ui_wins *w, SDL_Renderer *ren,
 
     if (w->confirm.act < 0)
         return;
-    view_ui_player_confirm_text(w->confirm.who, text, sizeof text);
+    if (w->confirm.line[0] != '\0')
+        snprintf(text, sizeof text, "%s", w->confirm.line);
+    else
+        view_ui_player_confirm_text(w->confirm.who, text, sizeof text);
     view_ui_confirm_place(&f->canvas, view_ui_text_width(g, text) / 2, &C);
     view_ui_clip_push(ren, &C.box, &saved);
     if (!view_ui_th(ren, g, VIEW_UI_TH_WARN, &C.box))
@@ -608,25 +636,44 @@ static int confirm_event(struct view_ui_wins *w, const SDL_Event *ev,
 
         if (k == SDLK_ESCAPE || k == SDLK_n) {
             w->confirm.act = -1;
+            w->confirm.gtl = 0;
+            w->confirm.line[0] = '\0';
             return 1;
         }
         if (k == SDLK_y || k == SDLK_RETURN) {
-            view_hud_push_player(w->hud, w->confirm.act, w->confirm.who);
+            if (w->confirm.gtl)
+                view_hud_push(w->hud, PLATREVAMP_HUD_CMD_GTL,
+                              (int32_t)w->confirm.gtl_arg);
+            else
+                view_hud_push_player(w->hud, w->confirm.act, w->confirm.who);
             w->confirm.act = -1;
+            w->confirm.gtl = 0;
+            w->confirm.line[0] = '\0';
             return 1;
         }
         return 1; /* modal: no chord underneath */
     }
     if (ev->type == SDL_MOUSEBUTTONDOWN &&
         ev->button.button == SDL_BUTTON_LEFT) {
-        view_ui_player_confirm_text(w->confirm.who, text, sizeof text);
+        if (w->confirm.line[0] != '\0')
+            snprintf(text, sizeof text, "%s", w->confirm.line);
+        else
+            view_ui_player_confirm_text(w->confirm.who, text, sizeof text);
         view_ui_confirm_place(&f->canvas, 0, &C);
-        if (view_ui_hit(&C.yes, ev->button.x, ev->button.y))
-            view_hud_push_player(w->hud, w->confirm.act, w->confirm.who);
+        if (view_ui_hit(&C.yes, ev->button.x, ev->button.y)) {
+            if (w->confirm.gtl)
+                view_hud_push(w->hud, PLATREVAMP_HUD_CMD_GTL,
+                              (int32_t)w->confirm.gtl_arg);
+            else
+                view_hud_push_player(w->hud, w->confirm.act, w->confirm.who);
+        }
         if (view_ui_hit(&C.yes, ev->button.x, ev->button.y) ||
             view_ui_hit(&C.no, ev->button.x, ev->button.y) ||
-            !view_ui_hit(&C.box, ev->button.x, ev->button.y))
+            !view_ui_hit(&C.box, ev->button.x, ev->button.y)) {
             w->confirm.act = -1;
+            w->confirm.gtl = 0;
+            w->confirm.line[0] = '\0';
+        }
         return 1;
     }
     return ev->type == SDL_MOUSEBUTTONUP || ev->type == SDL_MOUSEWHEEL;
@@ -726,6 +773,16 @@ static int wins_event(void *state, const SDL_Event *ev,
         return 1;
     if (field_event(w, ev))
         return 1;
+    if (w->w[VIEW_UI_WIN_GTL].open &&
+        (ev->type == SDL_KEYDOWN || ev->type == SDL_TEXTINPUT)) {
+        struct view_ui_frame_layout GL;
+
+        view_ui_frame_place(&f->canvas, VIEW_UI_WIN_GTL,
+                            w->w[VIEW_UI_WIN_GTL].drag_x,
+                            w->w[VIEW_UI_WIN_GTL].drag_y, &GL);
+        if (view_ui_gtl_event(ev, &GL, w->hud))
+            return 1;
+    }
 
     if (ev->type == SDL_MOUSEMOTION && w->dragging >= 0) {
         w->w[w->dragging].drag_x += ev->motion.xrel;
@@ -773,6 +830,18 @@ static int wins_event(void *state, const SDL_Event *ev,
                 !view_ui_hit(&L.box, ev->button.x, ev->button.y))
                 continue;
             raise_win(w, id);
+            if (id == VIEW_UI_WIN_GTL) {
+                if (hit == VIEW_UI_FRAME_HIT_CLOSE) {
+                    w->w[id].open = 0;
+                    return 1;
+                }
+                if (hit == VIEW_UI_FRAME_HIT_TITLE) {
+                    w->dragging = id;
+                    return 1;
+                }
+                view_ui_gtl_event(ev, &L, w->hud);
+                return 1;
+            }
             tab = w->w[id].tab;
             view_ui_win_body_place(&L, id, tab, &B);
             if (w->field.win >= 0 &&

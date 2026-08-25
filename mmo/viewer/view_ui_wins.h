@@ -63,10 +63,16 @@ struct view_ui_wins {
         int len;
         char text[PLATREVAMP_HUD_NAME];
     } field;
-    /* Retail's confirm (string 1654) before an act that removes. -1: none. */
+    /* Retail's confirm (string 1654) before an act that removes. -1: none.
+     * `line`, when set, is shown verbatim instead of the remove string —
+     * the trade offer and the GTL borrow the popup that way. `gtl` set
+     * means Yes pushes CMD_GTL with `gtl_arg` instead of a player act. */
     struct {
         int act;
+        int gtl;
+        uint32_t gtl_arg;
         char who[PLATREVAMP_HUD_NAME];
+        char line[PLATREVAMP_HUD_NAME * 2];
     } confirm;
 };
 

@@ -10,13 +10,19 @@ import java.nio.file.Path
  * state it touches.
  */
 data class WebConfig(
-    val host: String = "127.0.0.1",
+    val host: String = LOOPBACK,
     val port: Int = 8088,
     val db: DbConfig = DbConfig(),
     /** Serves the static site itself when set. Unset in production, where apache serves it. */
     val staticRoot: Path? = null,
-    /** Ports the status panel probes, on this same machine. */
+    /**
+     * Where the status panel probes the two servers. The default is the loopback a server that
+     * binds every interface answers on; LOGIN_HOST and GAME_HOST override it exactly as they
+     * override what those servers bind, because a server bound to one address answers only there.
+     */
+    val loginHost: String = LOOPBACK,
     val loginPort: Int = 2106,
+    val gameHost: String = LOOPBACK,
     val gamePort: Int = 7777,
     val registrationsPerHour: Int = 5,
     /** Registration requests one address may make an hour, valid or not. */
@@ -27,6 +33,9 @@ data class WebConfig(
     val concurrentRegistrations: Int = 4,
 ) {
   companion object {
+    /** What a server that binds every interface answers on, and so what to probe by default. */
+    const val LOOPBACK = "127.0.0.1"
+
     fun fromEnvironment(env: (String) -> String? = System::getenv): WebConfig {
       fun int(key: String, fallback: Int) =
           env(key)?.trim()?.takeIf(String::isNotEmpty)?.toInt() ?: fallback
@@ -39,7 +48,7 @@ data class WebConfig(
       }
 
       return WebConfig(
-          host = string("PLATREVAMP_WEB_HOST", "127.0.0.1"),
+          host = string("PLATREVAMP_WEB_HOST", LOOPBACK),
           port = int("PLATREVAMP_WEB_PORT", 8088),
           db =
               DbConfig(
@@ -51,7 +60,9 @@ data class WebConfig(
                   poolSize = int("LOGIN_DB_POOL_SIZE", 4),
               ),
           staticRoot = root,
+          loginHost = string("LOGIN_HOST", LOOPBACK),
           loginPort = int("LOGIN_PORT", 2106),
+          gameHost = string("GAME_HOST", LOOPBACK),
           gamePort = int("GAME_SERVER_PORT", 7777),
           registrationsPerHour = int("PLATREVAMP_WEB_REGISTRATIONS_PER_HOUR", 5),
           registrationAttemptsPerHour =

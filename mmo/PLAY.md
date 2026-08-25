@@ -46,6 +46,25 @@ and B hearing it. The last line is
 ok: two clients on one map saw each other spawn, walk and talk
 ```
 
+Two more drives ride the same rig. `trade` runs the whole face-to-face
+flow — A asks by name, B accepts, both pick slot 0, both confirm — and
+exits 0 only when the leads crossed **by monster id** and neither party
+grew or shrank (both dev checkpoints lead with the same species, so a
+dex check would pass untraded):
+
+```bash
+mmo/build/platrevamp-client trade \
+    --user tradeA --pass trady --character TradeAli \
+    --user2 tradeB --pass2 trady --character2 TradeBea
+```
+
+`gtl` is the trade link with one session: no flags searches a page and
+prints the rows; `--items`/`--own` switch the shelf, `--species`
+`--minlvl` `--maxlvl` `--shiny` `--minprice` `--maxprice` narrow it,
+`--list-mon <slot> --price N` and `--list-item <wire-id> --qty N
+--price N` put things up, `--buy <id>` and `--cancel <id>` take them
+down, `--log` asks for the (empty) history.
+
 `make -f mmo/Makefile test` runs that path when 2106 and 7778 are
 listening, and SKIPs when they are not. It creates `PathA` on test and
 `PathB` on admin if they are missing. A second create of the same name
@@ -195,6 +214,35 @@ own conversation opens on both screens — show each other your Trainer Case, gi
 a good away, ask one of the questions and answer it, say goodbye. What the
 Underground does not yet carry is in
 [ENGINE_LIMITS.md](ENGINE_LIMITS.md) §7b.
+
+## When it goes wrong
+
+Everything this client writes down is in `logs/` beside the install — the
+same folder for all four programs, made the first time one of them runs:
+
+| file | what it is |
+|---|---|
+| `platrevamp-client.log` | the game's own trace: every seat, spawn, correction and scene. Appended across sessions, each opening with a dated line, and rolled to `.1` at 16 MB |
+| `platrevamp-view.out.log` | what the window printed — a theme that would not load, a page this build is too old to read, a gamepad it did not recognise |
+| `platrevamp-view.log` | the sound ring's arithmetic: backlog, drops, starves, trims |
+| `platrevamp-launch.log` | every line the front door put on its status bar — a refused update, a cartridge it could not find, the session that dropped — which the window otherwise loses when it closes |
+| `crash-<program>-<when>-<pid>.log` | written by a crash, naming the signal or exception, the faulting address and the return addresses above it. The ten newest are kept |
+
+The launcher's Settings panel has a **Logs** button that opens that folder,
+which is the whole of what "send me your logs" should cost a player.
+`$PLATREVAMP_LOGS` moves it; an install somewhere unwritable falls back to the
+settings directory and then to the scratch directory.
+
+A crash report's `frames` are the binary's own addresses — the load base is
+already subtracted — so
+
+```bash
+addr2line -e mmo/build/fused/pokeplatinum 0x004a1c30 0x004a2118
+```
+
+turns them into places in the source. The shipped binaries keep their symbol
+table (`package.sh` strips debugging sections and never the symbols), so this
+answers for a release a player is running as well as for a build here.
 
 ## What still is not this path
 

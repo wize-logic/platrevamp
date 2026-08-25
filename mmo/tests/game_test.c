@@ -3459,6 +3459,332 @@ static void test_chat_decode(void)
     mmo_wbuf_free(&w);
 }
 
+/* provenance: spec | test_trade_codecs — the two c2s bodies follow
+ * TradeActionPacket / TradeSelectMonPacket (f/Dt0); the state body is our own
+ * s2c 0x6A (state byte then a name), matched to TradeStatePacketCodec */
+static void test_trade_codecs(void)
+{
+    printf("the direct trade's three small bodies:\n");
+
+    mmo_wbuf w;
+    mmo_wbuf_init(&w);
+    mmo_game_write_trade_action(&w, MMO_TRADE_ACTION_CONFIRM);
+    CHECK(!w.err && w.len == 1 && w.data[0] == 0x02,
+          "a trade action is its one byte");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_trade_select(&w, 3);
+    static const u8 sel[4] = { 0x03, 0x00, 0x00, 0x00 };
+    CHECK(!w.err && w.len == 4 && memcmp(w.data, sel, 4) == 0,
+          "a pick is its slot as a little-endian word");
+    mmo_wbuf_free(&w);
+
+    static const u8 open_state[] = {
+        0x01, 0x01, 0x01, 'B', 0x00, 'l', 0x00, 'u', 0x00, 'e', 0x00,
+        0x00, 0x00,
+    };
+    mmo_trade_state st;
+    CHECK(mmo_game_read_trade_state(open_state, sizeof open_state, &st) == 0 &&
+              st.state == MMO_TRADE_STATE_OPEN && st.role == 1 &&
+              st.peer_gender == 1 && strcmp(st.peer, "Blue") == 0,
+          "an OPEN carries the chair, the peer's gender and name");
+
+    static const u8 gone[] = { 0x03, 0x00, 0x00, 0x00, 0x00 };
+    CHECK(mmo_game_read_trade_state(gone, sizeof gone, &st) == 0 &&
+              st.state == MMO_TRADE_STATE_CANCELLED && st.peer[0] == '\0',
+          "a CANCELLED carries an empty name");
+
+    CHECK(mmo_game_read_trade_state(open_state, 2, &st) == -1,
+          "a truncated state body is refused");
+
+    /* The scene's relayed traffic: channel, command, counted bytes. */
+    mmo_wbuf w2;
+    mmo_wbuf_init(&w2);
+    static const u8 blob[3] = { 0xAA, 0xBB, 0xCC };
+    mmo_game_write_trade_comm(&w2, MMO_TRADE_CHANNEL_COMMAND, 22, blob, 3);
+    static const u8 comm_body[] = { 0x00, 0x16, 0x00, 0x03, 0x00,
+                                    0xAA, 0xBB, 0xCC };
+    CHECK(!w2.err && w2.len == sizeof comm_body &&
+              memcmp(w2.data, comm_body, sizeof comm_body) == 0,
+          "a relayed command is its id and counted bytes");
+    mmo_trade_comm msg;
+    CHECK(mmo_game_read_trade_comm(comm_body, sizeof comm_body, &msg) == 0 &&
+              msg.channel == MMO_TRADE_CHANNEL_COMMAND && msg.cmd == 22 &&
+              msg.len == 3 && msg.data[2] == 0xCC,
+          "and reads back whole");
+    CHECK(mmo_game_read_trade_comm(comm_body, sizeof comm_body - 1, &msg) ==
+              -1,
+          "a byte short is refused");
+    u8 trailing2[sizeof comm_body + 1];
+    memcpy(trailing2, comm_body, sizeof comm_body);
+    trailing2[sizeof comm_body] = 0x00;
+    CHECK(mmo_game_read_trade_comm(trailing2, sizeof trailing2, &msg) == -1,
+          "a trailing byte is refused");
+    mmo_wbuf_free(&w2);
+
+    mmo_wbuf_init(&w2);
+    mmo_game_write_trade_comm(&w2, MMO_TRADE_CHANNEL_SYNC, 19, NULL, 0);
+    static const u8 sync_body[] = { 0x01, 0x13, 0x00, 0x00, 0x00 };
+    CHECK(!w2.err && w2.len == sizeof sync_body &&
+              memcmp(w2.data, sync_body, sizeof sync_body) == 0,
+          "a sync marker is its number and no bytes");
+    mmo_wbuf_free(&w2);
+}
+
+/* provenance: spec | test_gtl_codecs — request and page bodies follow
+ * GtlSearchPageRequestPacketCodec / GtlSearchPagePacketCodec and their
+ * fixtures (c2s/9b, s2c/9b); the create tail is ours (DIVERGENCE.md). The
+ * monster record inside the page is the committed 0x13 capture, so the row
+ * walk is the same walk the party container pins. */
+static void test_gtl_codecs(void)
+{
+    printf("the trade link's requests and pages:\n");
+
+    mmo_wbuf w;
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_open(&w, 0x0123456789ABCDEFLL);
+    static const u8 open_body[9] = {
+        0x00, 0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01,
+    };
+    CHECK(!w.err && w.len == 9 && memcmp(w.data, open_body, 9) == 0,
+          "the session open is the kind byte and the echoed timestamp");
+    mmo_wbuf_free(&w);
+
+    /* An unfiltered own-listings request is the 6-byte header the retail
+     * capture shows. */
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_search_req(&w, 3, MMO_GTL_KIND_OWN,
+                                  MMO_GTL_SORT_NEWEST, 2, NULL);
+    static const u8 own_req[6] = { 0x03, 0x02, 0x00, 0x02, 0x00, 0x00 };
+    CHECK(!w.err && w.len == 6 && memcmp(w.data, own_req, 6) == 0,
+          "an unfiltered request is the six-byte header");
+    mmo_wbuf_free(&w);
+
+    /* The category byte is the sort order on this server. */
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_search_req(&w, 3, MMO_GTL_KIND_ITEM,
+                                  MMO_GTL_SORT_PRICE_DESC, 0, NULL);
+    CHECK(!w.err && w.len == 6 && w.data[2] == 0x03,
+          "the sort order rides the category byte");
+    mmo_wbuf_free(&w);
+
+    /* A species and a price ceiling: the two filter shapes (self-sized and
+     * fixed) in one list. */
+    mmo_gtl_search filter = { 132, -1, -1, -1, -1, -1, 5000 };
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_search_req(&w, 1, MMO_GTL_KIND_POKEMON,
+                                  MMO_GTL_SORT_NEWEST, 0, &filter);
+    static const u8 filtered[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x02,
+        0x00, 0x01, 0x00, 0x84, 0x00,
+        0x0a, 0x88, 0x13, 0x00, 0x00,
+    };
+    CHECK(!w.err && w.len == sizeof filtered &&
+              memcmp(w.data, filtered, sizeof filtered) == 0,
+          "a species filter self-sizes and a price filter is fixed");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_create_mon(&w, 0x2001291A52099000LL, 4999);
+    static const u8 mon_create[] = {
+        0x00, 0x00, 0x90, 0x09, 0x52, 0x1a, 0x29, 0x01, 0x20,
+        0x87, 0x13, 0x00, 0x00, 0x01, 0x00,
+    };
+    CHECK(!w.err && w.len == sizeof mon_create &&
+              memcmp(w.data, mon_create, sizeof mon_create) == 0,
+          "a monster listing is kind, id, unit price, one unit");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_create_item(&w, 17, 3, 900);
+    static const u8 item_create[] = {
+        0x01, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x84, 0x03, 0x00, 0x00, 0x03, 0x00,
+    };
+    CHECK(!w.err && w.len == sizeof item_create &&
+              memcmp(w.data, item_create, sizeof item_create) == 0,
+          "an item listing is kind, item id, unit price, quantity");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_cancel(&w, 12345);
+    static const u8 cancel_body[] = {
+        '1', 0x00, '2', 0x00, '3', 0x00, '4', 0x00, '5', 0x00, 0x00, 0x00,
+    };
+    CHECK(!w.err && w.len == sizeof cancel_body &&
+              memcmp(w.data, cancel_body, sizeof cancel_body) == 0,
+          "a take-back names its listing in decimal");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_buy(&w, 7, 3);
+    CHECK(!w.err && w.len == 10 && w.data[0] == 0x07 && w.data[8] == 0x03,
+          "a purchase is the id and the unit count");
+    mmo_wbuf_free(&w);
+
+    static const s64 claim_ids[2] = { 7, 9 };
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_claim(&w, claim_ids, 2);
+    CHECK(!w.err && w.len == 17 && w.data[0] == 0x02 && w.data[1] == 0x07 &&
+              w.data[9] == 0x09,
+          "a claim is a counted list of listing ids");
+    mmo_wbuf_free(&w);
+
+    mmo_wbuf_init(&w);
+    mmo_game_write_gtl_price(&w, 7, 4000);
+    CHECK(!w.err && w.len == 12 && w.data[0] == 0x07 && w.data[8] == 0xa0 &&
+              w.data[9] == 0x0f,
+          "a price change is the id and the new price");
+    mmo_wbuf_free(&w);
+
+    /* One shelf verb's answer: code, then the two blanks. */
+    static const u8 result_body[] = {
+        0x0b, 0x88, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00,
+    };
+    mmo_gtl_result result;
+    CHECK(mmo_game_read_gtl_result(result_body, sizeof result_body,
+                                   &result) == 0 &&
+              result.code == MMO_GTL_R_CLAIMED && result.a == 5000 &&
+              result.b == 2,
+          "a result is its code and the two blanks");
+    CHECK(mmo_game_read_gtl_result(result_body, sizeof result_body - 1,
+                                   &result) == -1,
+          "a short result is refused");
+
+    /* The session answer: entry kind, timestamp, counted flag bytes. */
+    static const u8 flags_body[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0xaa, 0xbb, 0xcc,
+    };
+    mmo_gtl_flags flags;
+    CHECK(mmo_game_read_gtl_flags(flags_body, sizeof flags_body, &flags) == 0 &&
+              flags.entry_kind == 1 && flags.flag_count == 3,
+          "the category flags are counted and crossed");
+    CHECK(mmo_game_read_gtl_flags(flags_body, sizeof flags_body - 1, &flags) ==
+              -1,
+          "a flag byte short is refused");
+
+    /* An item page: one row, one quote. */
+    static const u8 item_page[] = {
+        0x03, 0x01, 0x00, 0x00, 0x49, 0x00, 0x00, 0x00, 0x01,
+        /* row: listing 9, kind item, price 1900, listed 100, expires 200,
+         * qty 2, item 1111, state 0 */
+        0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x6c, 0x07, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0xc8, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x57, 0x04, 0x00,
+        /* one quote: item 1111 at 1900 */
+        0x01, 0x57, 0x04, 0x6c, 0x07, 0x00, 0x00,
+    };
+    mmo_gtl_page page;
+    CHECK(mmo_game_read_gtl_page(item_page, sizeof item_page, &page) == 0,
+          "an item page with its quote strip decodes");
+    CHECK(page.request_id == 3 && page.kind == MMO_GTL_KIND_ITEM &&
+              page.total == 0x49 && page.count == 1,
+          "the header is the request's echo and the total");
+    CHECK(page.rows[0].listing_id == 9 && page.rows[0].price == 1900 &&
+              page.rows[0].quantity == 2 && page.rows[0].item_id == 1111,
+          "the item row carries id, price, quantity and item");
+    CHECK(page.quote_count == 1 && page.quotes[0].item_id == 1111 &&
+              page.quotes[0].price == 1900,
+          "the quote strip follows an item page");
+
+    u8 trailing[sizeof item_page + 1];
+    memcpy(trailing, item_page, sizeof item_page);
+    trailing[sizeof item_page] = 0x00;
+    CHECK(mmo_game_read_gtl_page(trailing, sizeof trailing, &page) == -1,
+          "a trailing byte is refused");
+
+    /* A monster page. The record is the committed 0x13 capture, so the row
+     * walk is the party container's walk. */
+    static const u8 rec[] = {
+        0x00, 0xc0, 0x0a, 0x0f, 0xef, 0x29, 0x01, 0x20, 0x00, 0x00, 0x00, 0x90,
+        0x09, 0x52, 0x1a, 0x29, 0x01, 0x20, 0x00, 0x90, 0x09, 0x52, 0x1a, 0x29,
+        0x01, 0x20, 0x01, 0x00, 0x00, 0x01, 0x00, 0xb7, 0xd3, 0x3b, 0x82, 0x00,
+        0x90, 0x09, 0x52, 0x1a, 0x29, 0x01, 0x20, 0x50, 0x00, 0x6c, 0x00, 0x61,
+        0x00, 0x79, 0x00, 0x65, 0x00, 0x72, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x07, 0x18, 0x00, 0x00, 0x00, 0xfb, 0x00, 0x00, 0x00, 0x00, 0x32,
+        0x00, 0x21, 0x00, 0x2d, 0x00, 0x49, 0x00, 0x00, 0x00, 0x16, 0x28, 0x0a,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x05, 0x02,
+        0xff, 0xff, 0xff, 0xff, 0x03, 0x00, 0x96, 0xa7, 0xe5, 0x12, 0x00, 0x00,
+        0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x0d, 0x7f,
+        0x6a, 0x00, 0x00, 0xff, 0xff, 0x00,
+    };
+    u8 mon_page[9 + 23 + 1 + sizeof rec + 12];
+    u8 *p = mon_page;
+    *p++ = 0x01; *p++ = 0x00;                   /* request 1, kind pokemon */
+    *p++ = 0x00; *p++ = 0x00;                   /* page 0 */
+    *p++ = 0x01; *p++ = 0x00; *p++ = 0x00; *p++ = 0x00; /* total 1 */
+    *p++ = 0x01;                                /* one row */
+    *p++ = 0x2a; *p++ = 0x00; *p++ = 0x00; *p++ = 0x00; /* listing 42 */
+    *p++ = 0x00; *p++ = 0x00; *p++ = 0x00; *p++ = 0x00;
+    *p++ = 0x00;                                /* row kind pokemon */
+    *p++ = 0x88; *p++ = 0x13; *p++ = 0x00; *p++ = 0x00; /* price 5000 */
+    *p++ = 0x64; *p++ = 0x00; *p++ = 0x00; *p++ = 0x00; /* listed 100 */
+    *p++ = 0xc8; *p++ = 0x00; *p++ = 0x00; *p++ = 0x00; /* expires 200 */
+    *p++ = 0x01; *p++ = 0x00;                   /* quantity 1 */
+    *p++ = 0x01;                                /* a record follows */
+    memcpy(p, rec, sizeof rec);
+    p += sizeof rec;
+    for (int s = 0; s < 6; s++) {               /* stats 24,20,21,22,23,25 */
+        *p++ = (u8)(24 + s);
+        *p++ = 0x00;
+    }
+    CHECK(mmo_game_read_gtl_page(mon_page, (size_t)(p - mon_page), &page) == 0,
+          "a monster page walks its record to the last byte");
+    CHECK(page.rows[0].listing_id == 42 && page.rows[0].price == 5000 &&
+              page.rows[0].have_mon && page.rows[0].mon.dex_id == 1 &&
+              page.rows[0].mon.level == 7 &&
+              strcmp(page.rows[0].mon.ot, "Player") == 0,
+          "the row's monster is the record the party container pins");
+    CHECK(page.rows[0].stats[0] == 24 && page.rows[0].stats[5] == 29,
+          "the six-stat strip follows the record");
+    CHECK(page.quote_count == 0, "no quote strip on a monster page");
+
+    /* An own page's rows carry the standing tail: state, remaining,
+     * unclaimed. */
+    static const u8 own_page[] = {
+        0x05, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        /* the same item row as above... */
+        0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x6c, 0x07, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0xc8, 0x00, 0x00, 0x00,
+        0x05, 0x00, 0x57, 0x04, 0x00,
+        /* ...then the tail: active, 2 up, 3 unclaimed. */
+        0x00, 0x02, 0x00, 0x03, 0x00,
+    };
+    CHECK(mmo_game_read_gtl_page(own_page, sizeof own_page, &page) == 0 &&
+              page.kind == MMO_GTL_KIND_OWN &&
+              page.rows[0].own_state == MMO_GTL_ST_ACTIVE &&
+              page.rows[0].own_remaining == 2 &&
+              page.rows[0].own_unclaimed == 3,
+          "an own row tells where the listing stands");
+    CHECK(mmo_game_read_gtl_page(own_page, sizeof own_page - 1, &page) == -1,
+          "an own row without its tail is refused");
+
+    /* The trade log: an empty reply, then a full fill with its moment. */
+    static const u8 empty_log[1] = { 0x00 };
+    mmo_gtl_log log;
+    CHECK(mmo_game_read_gtl_log(empty_log, 1, &log) == 0 && log.count == 0,
+          "the captured empty trade log reads as zero rows");
+    static const u8 one_log[] = {
+        0x01, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x02,
+        /* frame 0: item 17, qty 3, $2700, bought */
+        0x11, 0x00, 0x03, 0x00, 0x8c, 0x0a, 0x00, 0x00, 0x01,
+        /* frame 1: the moment */
+        0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00,
+    };
+    CHECK(mmo_game_read_gtl_log(one_log, sizeof one_log, &log) == 0 &&
+              log.count == 1 && log.rows[0].sale_id == 7 &&
+              log.rows[0].type == 3 && log.rows[0].what == 17 &&
+              log.rows[0].amount == 3 && log.rows[0].total == 2700 &&
+              log.rows[0].bought == 1 && log.rows[0].epoch == 100,
+          "a fill's two frames land in one log row");
+    CHECK(mmo_game_read_gtl_log(one_log, sizeof one_log - 2, &log) == -1,
+          "a truncated log is refused");
+}
+
 int game_tests_run(void)
 {
     failures = 0;
@@ -3508,6 +3834,8 @@ int game_tests_run(void)
     test_breeding_codecs();
     test_evolution_codecs();
     test_chat_decode();
+    test_trade_codecs();
+    test_gtl_codecs();
 
     if (failures)
         printf("game: %d check(s) FAILED\n", failures);

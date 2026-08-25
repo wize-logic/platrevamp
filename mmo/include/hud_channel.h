@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 #define PLATREVAMP_HUD_MAGIC   0x4F4D4855u /* 'OMHU' */
-#define PLATREVAMP_HUD_VERSION 6u
+#define PLATREVAMP_HUD_VERSION 9u
 #define PLATREVAMP_HUD_SUFFIX  ".hud"
 
 #define PLATREVAMP_HUD_LOWER_POKETCH 0u
@@ -137,6 +137,26 @@ extern "C" {
  * still agrees with the tab on screen. */
 #define PLATREVAMP_HUD_CMD_CHANNEL 9u
 
+/* The trade link, from the window's own GTL frame. The verb rides the low
+ * byte; what rides above it is the verb's own. Anything too wide for the
+ * 24-bit argument — a price, a unit count, a filter set, a species name —
+ * rides `cmd_gtl`, written by the window before the command word is
+ * published (the ACQUIRE on cmd_head orders both, the same discipline as
+ * cmd_name). The guest answers by refreshing snap.gtl, which is the only
+ * reply channel there is. */
+#define PLATREVAMP_HUD_CMD_GTL 10u
+
+#define PLATREVAMP_HUD_GTL_ASK       0 /* arg: kind<<8 | sort<<12 | page<<16 */
+#define PLATREVAMP_HUD_GTL_BUY       1 /* arg: row<<8 — cmd_gtl.qty units of it */
+#define PLATREVAMP_HUD_GTL_BACK      2 /* arg: row<<8 — take that own row back */
+#define PLATREVAMP_HUD_GTL_SELL      3 /* arg: party slot<<8 — cmd_gtl.price */
+#define PLATREVAMP_HUD_GTL_SELL_ITEM 4 /* arg: bag row<<8 — cmd_gtl.qty+price */
+#define PLATREVAMP_HUD_GTL_CLAIM     5 /* arg: row<<8; row 255 = whole page */
+#define PLATREVAMP_HUD_GTL_REPRICE   6 /* arg: row<<8 — cmd_gtl.price */
+#define PLATREVAMP_HUD_GTL_LOG       7 /* ask for the trade log */
+#define PLATREVAMP_HUD_GTL_MARKET    8 /* arg: quote row<<8 — cmd_gtl.qty, .price
+                                     * the whole-purchase budget */
+
 #define PLATREVAMP_HUD_ACT_CHALLENGE 0
 #define PLATREVAMP_HUD_ACT_WHISPER   1
 #define PLATREVAMP_HUD_ACT_TRADE     2
@@ -155,7 +175,10 @@ extern "C" {
  * (screen | slot << 8): the strip's slots are retail's, and a click on one
  * is that monster, not the list. */
 #define PLATREVAMP_HUD_SCREEN_SUMMARY 6
-#define PLATREVAMP_HUD_SCREEN_N       7
+/* The global trade link. Not an engine app: the guest's own list screen
+ * (platrevamp_gtl.c) opens on the next settled field. */
+#define PLATREVAMP_HUD_SCREEN_GTL     7
+#define PLATREVAMP_HUD_SCREEN_N       8
 
 struct platrevamp_hud_chat {
     uint32_t type; /* PLATREVAMP_HUD_CHAT_* */
@@ -232,6 +255,94 @@ struct platrevamp_hud_net {
     char     battle[PLATREVAMP_HUD_BATTLE];
 };
 
+/* One page of the trade link's shelf, as the guest's client store holds it
+ * (platrevamp_client_gtl). The window draws rows and answers clicks by row
+ * index; the guest resolves an index against this same store, so the two
+ * sides can never name different listings. Names are resolved on the guest
+ * — the engine's own message banks are the only place they exist. */
+#define PLATREVAMP_HUD_GTL_ROWS  10
+#define PLATREVAMP_HUD_GTL_LOG_N 30
+#define PLATREVAMP_HUD_GTL_NONE  255u /* nature/level "not carried" marker */
+
+struct platrevamp_hud_gtl_row {
+    uint32_t kind;     /* 0 a monster, 1 an item stack */
+    uint32_t price;    /* the unit price */
+    uint32_t quantity;
+    char     label[PLATREVAMP_HUD_NAME]; /* the species' or the item's name */
+    uint32_t species;  /* engine species id; 0 none */
+    uint32_t level;
+    uint32_t nature;   /* 0..24; PLATREVAMP_HUD_GTL_NONE when not carried */
+    uint32_t shiny;
+    uint8_t  iv[8];    /* hp,atk,def,speed,spatk,spdef + two pad bytes */
+    uint32_t listed_at;  /* unix seconds */
+    uint32_t expires_at;
+    uint32_t own_state;     /* own pages: 0 active, 1 sold, 2 closed */
+    uint32_t own_remaining; /* own pages: units still up */
+    uint32_t own_unclaimed; /* own pages: sold units awaiting Claim */
+};
+
+/* The item page's quote strip: the cheapest ask per item — the window's
+ * Item Market tab. */
+struct platrevamp_hud_gtl_quote {
+    uint32_t item;     /* server item id (what a MARKET buy names) */
+    uint32_t price;
+    char     label[PLATREVAMP_HUD_NAME];
+};
+
+/* One trade-log fill. type packs direction and kind: 0 sold a monster,
+ * 1 sold an item stack, 2 bought a monster, 3 bought an item stack. */
+struct platrevamp_hud_gtl_logrow {
+    uint32_t type;
+    uint32_t amount;   /* item fills the quantity; monster fills the level */
+    uint32_t total;    /* what the whole fill went for */
+    uint32_t epoch;    /* when, unix seconds */
+    char     label[PLATREVAMP_HUD_NAME]; /* what sold or arrived, by name */
+};
+
+struct platrevamp_hud_gtl {
+    uint32_t open;     /* the session answered (0xDC) */
+    uint32_t kind;     /* the held page's kind (0 mon, 1 item, 2 own) */
+    uint32_t page;
+    uint32_t total;    /* matches behind the held page */
+    uint32_t row_n;
+    struct platrevamp_hud_gtl_row row[PLATREVAMP_HUD_GTL_ROWS];
+    uint32_t quote_n;
+    struct platrevamp_hud_gtl_quote quote[PLATREVAMP_HUD_GTL_ROWS];
+    uint32_t log_n;
+    struct platrevamp_hud_gtl_logrow log[PLATREVAMP_HUD_GTL_LOG_N];
+    /* The last shelf answer (s2c 0xAF). The window toasts each exactly once
+     * by watching the sequence; the code map is game.h MMO_GTL_R_*. */
+    int32_t  result_code;
+    int32_t  result_a;
+    int32_t  result_b;
+    uint32_t result_seq;
+};
+
+/* The bag, for the create-listing picker. */
+#define PLATREVAMP_HUD_BAG_N 64
+
+struct platrevamp_hud_bag {
+    uint32_t item;     /* server item id */
+    uint32_t count;
+    char     label[PLATREVAMP_HUD_NAME];
+};
+
+/* CMD_GTL's wide arguments: filters for ASK, amounts for the money verbs.
+ * One slot, window-written; the guest reads it when it consumes the verb,
+ * and two asks in one frame keep the later one, which is also the page the
+ * window wants. Unset filters are -1 (species: the empty string). */
+struct platrevamp_hud_gtl_ask {
+    char    species[PLATREVAMP_HUD_NAME]; /* species NAME text; resolved on the guest */
+    int32_t min_level;
+    int32_t max_level;
+    int32_t shiny;      /* -1 unset, else 0/1 */
+    int32_t nature;     /* -1 unset, 0..24 */
+    int32_t min_price;
+    int32_t max_price;
+    int32_t price;      /* SELL/SELL_ITEM/REPRICE unit price; MARKET budget */
+    int32_t qty;        /* BUY/SELL_ITEM/MARKET unit count */
+};
+
 struct platrevamp_hud_snap {
     uint32_t lower;      /* PLATREVAMP_HUD_LOWER_* */
     uint32_t app;        /* PLATREVAMP_HUD_APP_* */
@@ -259,11 +370,22 @@ struct platrevamp_hud_snap {
     struct platrevamp_hud_net    net;
     struct platrevamp_hud_plate  plate[PLATREVAMP_HUD_PLATE_N];
     struct platrevamp_hud_objective objective[PLATREVAMP_HUD_OBJECTIVE_N];
+    struct platrevamp_hud_gtl    gtl;
+    /* The wallet and the bag, for the GTL's create picker and buy math. */
+    uint32_t money;
+    uint32_t bag_n;
+    struct platrevamp_hud_bag    bag[PLATREVAMP_HUD_BAG_N];
     uint32_t composing;
     char     compose[PLATREVAMP_HUD_TEXT];
     /* The whisper's target while the open compose is one (retail's whisper
      * prefills the chat line with its recipient); empty for plain chat. */
     char     compose_to[PLATREVAMP_HUD_NAME];
+    /* The channel the next composed line actually goes out on, as the guest
+     * holds it (PLATREVAMP_HUD_CHAT_*). The window's input-line prefix draws
+     * from THIS, not from its own tab, so the prefix on screen can never
+     * promise a channel the guest is not going to use: a CMD_CHANNEL the
+     * guest dropped simply never shows up here. */
+    uint32_t send_type;
 };
 
 struct platrevamp_hud_font {
@@ -287,7 +409,23 @@ struct platrevamp_hud_shm {
      * argument. Written by the window before the command word, so the
      * ACQUIRE on cmd_head orders both. */
     char     cmd_name[PLATREVAMP_HUD_CMD_SLOTS][PLATREVAMP_HUD_NAME];
+    /* CMD_GTL's wide arguments, same ordering discipline. */
+    struct platrevamp_hud_gtl_ask cmd_gtl;
 };
+
+/* Zero an ask to "no filters, no amounts": -1 everywhere, empty species. */
+static inline void platrevamp_hud_gtl_ask_clear(struct platrevamp_hud_gtl_ask *a)
+{
+    memset(a, 0, sizeof *a);
+    a->min_level = -1;
+    a->max_level = -1;
+    a->shiny = -1;
+    a->nature = -1;
+    a->min_price = -1;
+    a->max_price = -1;
+    a->price = -1;
+    a->qty = 1;
+}
 
 static inline uint32_t platrevamp_hud_cmd(uint32_t kind, int32_t arg)
 {

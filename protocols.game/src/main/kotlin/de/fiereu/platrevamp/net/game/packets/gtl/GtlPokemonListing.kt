@@ -12,4 +12,5 @@ data class GtlPokemonListing(
     val pokemon: Pokemon?,
     /** The battle stats the board shows, in EV wire order hp, atk, def, spd, spAtk, spDef. */
     val stats: List<Short>,
+    override val own: GtlOwnInfo? = null,
 ) : GtlSearchListing

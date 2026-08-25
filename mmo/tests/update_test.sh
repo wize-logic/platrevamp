@@ -126,6 +126,19 @@ else
     bad "a second update says the install is current"
 fi
 
+# .forceupdate beside the install turns the next update into a full repair:
+# every file fetched and proven again, current or not, and the trigger is
+# spent only when that succeeds.
+touch "$tmp/root/.forceupdate"
+if run --update > "$tmp/force.log" 2>&1 \
+   && grep -q "updated 3 files" "$tmp/force.log" \
+   && [ ! -f "$tmp/root/.forceupdate" ]; then
+    ok "a .forceupdate repairs a current install and is spent by success"
+else
+    bad "a .forceupdate repairs a current install and is spent by success"
+    sed 's/^/       /' "$tmp/force.log"
+fi
+
 # The gate cannot be held to bin/game (the launch target is the packaged game
 # binary, which this fixture does not stage), so only the update half runs
 # here; feed_test.c and the gate's own suite hold the rest.
@@ -179,6 +192,20 @@ else
         bad "an https URL is refused by name (wrong reason)"
         sed 's/^/       /' "$tmp/https.log"
     fi
+fi
+
+# A .forceupdate that has nowhere to fetch from is said out loud, because a
+# copied working-tree build has no channel and silence there reads as the
+# trigger being broken rather than the build being unpinned.
+rm -rf "$tmp/root3"
+mkdir -p "$tmp/root3"
+touch "$tmp/root3/.forceupdate"
+printf 'rom %s\n' "$tmp/rom.nds" > "$tmp/plain.cfg"
+if PLATREVAMP_ROOT="$tmp/root3" "$LAUNCHER" --config "$tmp/plain.cfg" --update \
+       2>&1 | grep -q "no update URL"; then
+    ok "a .forceupdate with no channel configured is named, not ignored"
+else
+    bad "a .forceupdate with no channel configured is named, not ignored"
 fi
 
 # ------------------------------------------------- the compiled-in channel

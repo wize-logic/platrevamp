@@ -147,6 +147,24 @@
 #define MMO_GAME_OP_OBJECTIVE_BULK     0xD3 /* s2c f/uV1: replace the objective store */
 #define MMO_GAME_OP_OBJECTIVE          0xD4 /* s2c f/Q60: one objective upsert */
 #define MMO_GAME_OP_TRADE_REQUEST      0x51 /* c2s f/Lpt8: one utf16 name */
+#define MMO_GAME_OP_TRADE_ACTION       0x50 /* c2s f/Dt0: one action byte */
+#define MMO_GAME_OP_TRADE_SELECT       0x52 /* c2s f/Dt0: one party slot */
+#define MMO_GAME_OP_TRADE_ENTRY        0x52 /* s2c f/Dt0: the peer's offered record */
+#define MMO_GAME_OP_TRADE_STATE        0x6A /* s2c ours: where the trade table stands */
+#define MMO_GAME_OP_TRADE_COMM         0xBF /* bidi ours: the trade scene's relayed traffic */
+#define MMO_GAME_OP_GTL_OPEN           0xA5 /* c2s GtlOpenSession: kind then timestamp */
+#define MMO_GAME_OP_GTL_FLAGS          0xDC /* s2c CategoryFlags: the session answer */
+#define MMO_GAME_OP_GTL_SEARCH_REQ     0x9B /* c2s GtlSearchPageRequest */
+#define MMO_GAME_OP_GTL_SEARCH_PAGE    0x9B /* s2c GtlSearchPage: rows and quotes */
+#define MMO_GAME_OP_GTL_CREATE         0x9A /* c2s CreateMarketListing */
+#define MMO_GAME_OP_GTL_CANCEL         0xA1 /* c2s GtlListingCancel: id in decimal */
+#define MMO_GAME_OP_GTL_BUY            0x9C /* c2s GtlConfirmPurchase */
+#define MMO_GAME_OP_GTL_CLAIM          0x54 /* c2s ours: claim settled listing money */
+#define MMO_GAME_OP_GTL_PRICE          0x55 /* c2s ours: lower a listing's price */
+#define MMO_GAME_OP_GTL_RESULT         0xAF /* s2c ours: one shelf verb's answer */
+#define MMO_GAME_OP_GTL_MARKET         0xA3 /* c2s GtlPurchase: fill cheapest-first */
+#define MMO_GAME_OP_GTL_LOG_REQ        0x9F /* c2s GtlTradeLogRequest: empty */
+#define MMO_GAME_OP_GTL_LOG            0x5E /* s2c SceneObjectStates: the trade log */
 #define MMO_GAME_OP_BLOCK              0x60 /* c2s f/Um1: name then reason "--" */
 #define MMO_GAME_OP_FRIEND_ADD         0x62 /* c2s f/Wp0: add a friend by name */
 #define MMO_GAME_OP_FRIEND_REMOVE      0x63 /* c2s f/yR: remove a friend by name */
@@ -2318,6 +2336,225 @@ int mmo_game_read_link_battle_data(const u8 *body, size_t n,
 
 void mmo_game_write_link_battle_data(mmo_wbuf *w, int battle_id, int kind,
                                      const u8 *data, int len);
+
+/* --- the direct trade ---------------------------------------------------- *
+ *
+ * Retail's trade screen speaks three opcodes: the request by name (0x51,
+ * already above), an action byte up (0x50) and a slot up / a record down
+ * (0x52). What the action byte's values mean is unmeasured, so they are ours,
+ * matched to the server (DIVERGENCE.md): cancel walks away at any point,
+ * accept answers a standing offer, confirm locks the pair as it stands. The
+ * session's own state has no retail packet at all; it rides our s2c 0x6A. */
+#define MMO_TRADE_ACTION_CANCEL  0
+#define MMO_TRADE_ACTION_ACCEPT  1
+#define MMO_TRADE_ACTION_CONFIRM 2
+
+/* TradeState (s2c 0x6A, ours): S8 state, S8 role, S8 peer gender, then a
+ * name only OPEN and DONE fill. The role is the comm net id this engine
+ * answers while the trade scene runs (0 for the chair whose ask opened the
+ * table), and the gender picks the sprite the other side is drawn as — the
+ * same field the link battle's open carries. */
+#define MMO_TRADE_STATE_OPEN      1 /* both agreed; the table is open */
+#define MMO_TRADE_STATE_PEER_OK   2 /* the peer confirmed the standing pair */
+#define MMO_TRADE_STATE_CANCELLED 3 /* declined, cancelled, lapsed, or gone */
+#define MMO_TRADE_STATE_DONE      4 /* the swap is written; the party follows */
+
+typedef struct {
+    int  state;
+    int  role;        /* 0 or 1: this side's net id at the table */
+    int  peer_gender; /* 0 male, 1 female */
+    char peer[MMO_MON_NAME];
+} mmo_trade_state;
+
+int mmo_game_read_trade_state(const u8 *body, size_t n, mmo_trade_state *out);
+
+void mmo_game_write_trade_action(mmo_wbuf *w, int action);
+
+/* TradeSelectMon (c2s 0x52): S32LE party slot. The peer's pick arrives as a
+ * bare monster record on s2c 0x52 — mmo_game_read_monster reads it. */
+void mmo_game_write_trade_select(mmo_wbuf *w, int slot);
+
+/* TradeComm (bidi 0xBF, ours): U8 channel, S16LE command, U16LE-counted
+ * bytes. One relayed message of the engine's own trade scene — a comm
+ * command (channel 0) or a timing-sync marker (channel 1, the sync number in
+ * `cmd`). The body crosses unread, exactly as a link battle's blobs do; the
+ * ceiling holds the scene's biggest send (a whole party, 236 * 6 + 8) with
+ * room for the Pal Pad block behind it. */
+#define MMO_TRADE_COMM_MAX 4096
+
+#define MMO_TRADE_CHANNEL_COMMAND 0
+#define MMO_TRADE_CHANNEL_SYNC    1
+
+typedef struct {
+    int channel;
+    int cmd;
+    int len;
+    u8  data[MMO_TRADE_COMM_MAX];
+} mmo_trade_comm;
+
+int mmo_game_read_trade_comm(const u8 *body, size_t n, mmo_trade_comm *out);
+
+void mmo_game_write_trade_comm(mmo_wbuf *w, int channel, int cmd,
+                               const u8 *data, int len);
+
+/* --- the global trade link ----------------------------------------------- *
+ *
+ * The shelf. A session opens with 0xA5 and is answered by 0xDC; pages of the
+ * shelf are asked for and answered on 0x9B; listing, taking back and buying
+ * are 0x9A / 0xA1 / 0x9C. Item stacks sell by the unit, a sale's money parks
+ * on the row until 0x54 claims it, 0x55 lowers a standing price, and every
+ * verb is answered by an 0xAF result code (DIVERGENCE.md carries the ours
+ * rows: 0x54/0x55/0xAF and the own-page row tail). */
+#define MMO_GTL_KIND_POKEMON 0
+#define MMO_GTL_KIND_ITEM    1
+#define MMO_GTL_KIND_OWN     2
+
+/* Where an own listing stands (the own-page row tail's state byte). */
+#define MMO_GTL_ST_ACTIVE 0
+#define MMO_GTL_ST_SOLD   1
+#define MMO_GTL_ST_CLOSED 2
+
+/* Retail pages ten rows at a time; the captures never carry more. */
+#define MMO_GTL_PAGE_ROWS 10
+
+/* What a monster search narrows by. Zero species and -1 elsewhere mean "not
+ * set"; species cross the wire in the server's own id space, so map with
+ * mmo_id_species_to_server before filling one in. */
+typedef struct {
+    u16 species;    /* 0 = no species filter */
+    int min_level;  /* -1 = unset */
+    int max_level;  /* -1 = unset */
+    int shiny;      /* -1 = unset, else 0 or 1 */
+    int nature;     /* -1 = unset, else 0..24 */
+    s32 min_price;  /* -1 = unset */
+    s32 max_price;  /* -1 = unset */
+} mmo_gtl_search;
+
+/* How a search page is ordered: the request's category byte. */
+#define MMO_GTL_SORT_NEWEST     0
+#define MMO_GTL_SORT_OLDEST     1
+#define MMO_GTL_SORT_PRICE_ASC  2
+#define MMO_GTL_SORT_PRICE_DESC 3
+
+void mmo_game_write_gtl_open(mmo_wbuf *w, s64 session_ts);
+void mmo_game_write_gtl_search_req(mmo_wbuf *w, int request_id, int kind,
+                                   int sort, int page,
+                                   const mmo_gtl_search *filter);
+void mmo_game_write_gtl_create_mon(mmo_wbuf *w, s64 mon_id, s32 price);
+void mmo_game_write_gtl_create_item(mmo_wbuf *w, u16 item_id, s32 quantity,
+                                    s32 price);
+void mmo_game_write_gtl_cancel(mmo_wbuf *w, s64 listing_id);
+void mmo_game_write_gtl_buy(mmo_wbuf *w, s64 listing_id, int quantity);
+void mmo_game_write_gtl_claim(mmo_wbuf *w, const s64 *listing_ids, int count);
+void mmo_game_write_gtl_price(mmo_wbuf *w, s64 listing_id, s32 new_price);
+void mmo_game_write_gtl_market_buy(mmo_wbuf *w, u16 item_id, int quantity,
+                                   s32 budget);
+
+/* CategoryFlags (s2c 0xDC): U8 entry kind, S64LE timestamp, U16LE-counted flag
+ * bytes. The flags are retail category switches this client has no categories
+ * for; only their arrival means anything — the session is open. */
+typedef struct {
+    int entry_kind;
+    s64 timestamp_ms;
+    int flag_count;
+} mmo_gtl_flags;
+
+int mmo_game_read_gtl_flags(const u8 *body, size_t n, mmo_gtl_flags *out);
+
+/* One search-page row. Every row names its own kind: an item row is two fixed
+ * fields, a monster row is a whole record plus the six-stat strip the board
+ * shows (EV wire order: hp, atk, def, spd, spAtk, spDef — and stats[0] repeats
+ * the record's own hp). */
+typedef struct {
+    s64 listing_id;
+    int kind;         /* MMO_GTL_KIND_POKEMON or _ITEM: the row's own byte */
+    s32 price;
+    s32 listed_at;    /* unix seconds */
+    s32 expires_at;   /* unix seconds */
+    int quantity;
+    u16 item_id;      /* item rows */
+    int item_state;   /* item rows */
+    int have_mon;     /* monster rows: the record flag byte */
+    mmo_monster mon;  /* monster rows, when have_mon */
+    s16 stats[MMO_MON_STATS];
+    /* Own-page rows only (the page kind is OWN): where the listing stands. */
+    int own_state;     /* MMO_GTL_ST_* */
+    int own_remaining; /* units still up for sale */
+    int own_unclaimed; /* sold units whose money waits for Claim */
+} mmo_gtl_row;
+
+/* GtlSearchPage (s2c 0x9B): S8 request id (echoed), U8 page kind, S16LE page,
+ * S32LE total matches, U8-counted rows, then — only when the PAGE kind is
+ * ITEM — a U8-counted quote strip of (S16LE item, S32LE price). A count past
+ * MMO_GTL_PAGE_ROWS is refused: the server pages by ten, and a monster row
+ * mis-walked would desync every row after it. */
+typedef struct {
+    int request_id;
+    int kind;        /* the page's kind byte, MMO_GTL_KIND_* */
+    int page;
+    s32 total;
+    int count;
+    mmo_gtl_row rows[MMO_GTL_PAGE_ROWS];
+    int quote_count;
+    struct {
+        u16 item_id;
+        s32 price;
+    } quotes[MMO_GTL_PAGE_ROWS];
+} mmo_gtl_page;
+
+int mmo_game_read_gtl_page(const u8 *body, size_t n, mmo_gtl_page *out);
+
+/* GtlResult (s2c 0xAF, ours): one shelf verb's answer. The code names the
+ * toast the window shows; `a` and `b` fill its blanks where the code has any
+ * (a sold-notice carries what and for how much, a refusal the floor). */
+#define MMO_GTL_R_LISTED         1
+#define MMO_GTL_R_CAP            2
+#define MMO_GTL_R_BOUGHT         4
+#define MMO_GTL_R_GONE           5
+#define MMO_GTL_R_OWN            6
+#define MMO_GTL_R_CANCELED       7
+#define MMO_GTL_R_UNSETTLED      8
+#define MMO_GTL_R_PRICE_CHANGED  9
+#define MMO_GTL_R_PRICE_COOLDOWN 10
+#define MMO_GTL_R_CLAIMED        11
+#define MMO_GTL_R_MIN_PRICE      12
+#define MMO_GTL_R_NO_FUNDS       13
+#define MMO_GTL_R_NO_ROOM        15
+#define MMO_GTL_R_SOLD_ONE       20
+#define MMO_GTL_R_SOLD_MANY      21
+#define MMO_GTL_R_PRICE_FLOOR    22
+
+typedef struct {
+    int code;
+    s64 a;
+    s32 b;
+} mmo_gtl_result;
+
+int mmo_game_read_gtl_result(const u8 *body, size_t n, mmo_gtl_result *out);
+
+/* One trade-log fill. The type packs direction and kind: 0 sold a monster,
+ * 1 sold an item stack, 2 bought a monster, 3 bought an item stack. */
+typedef struct {
+    s64 sale_id;
+    int type;
+    int what;     /* dex or item id, the row's frame A */
+    int amount;   /* item rows the quantity, monster rows the level */
+    s32 total;    /* what the whole fill went for */
+    int bought;   /* the frame flag: this character was the buyer */
+    s32 epoch;    /* when, unix seconds */
+} mmo_gtl_log_row;
+
+#define MMO_GTL_LOG_ROWS 30
+
+typedef struct {
+    int count;
+    mmo_gtl_log_row rows[MMO_GTL_LOG_ROWS];
+} mmo_gtl_log;
+
+/* SceneObjectStates (s2c 0x5E) as the trade log's answer: per fill, frame 0
+ * carries what/amount/total/direction and frame 1 the moment (DIVERGENCE.md).
+ * Rows past MMO_GTL_LOG_ROWS are walked and dropped. */
+int mmo_game_read_gtl_log(const u8 *body, size_t n, mmo_gtl_log *out);
 
 /* --- the Underground, and talking to someone in it ----------------------- *
  *

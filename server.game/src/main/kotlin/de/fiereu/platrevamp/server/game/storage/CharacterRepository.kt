@@ -30,6 +30,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.jooq.DSLContext
+import org.jooq.impl.DSL
 
 interface CharacterRepository {
   suspend fun loadByUser(userId: Int): List<StoredCharacter>
@@ -37,6 +38,9 @@ interface CharacterRepository {
   suspend fun loadById(id: Long): StoredCharacter?
 
   suspend fun insertAggregate(stored: StoredCharacter)
+
+  /** Whether any character already answers to [name], ignoring case. */
+  suspend fun nameTaken(name: String): Boolean
 
   /** A null [previous] writes every row. */
   suspend fun saveChanges(previous: StoredCharacter?, current: StoredCharacter)
@@ -72,6 +76,13 @@ constructor(
   override suspend fun insertAggregate(stored: StoredCharacter) =
       withContext(dispatcher) { dsl.transaction { cfg -> insert(cfg.dsl(), stored) } }
 
+  // lower(name) is what the unique index is on, so this reads it rather than scanning the table.
+  override suspend fun nameTaken(name: String): Boolean =
+      withContext(dispatcher) {
+        dsl.fetchExists(
+            dsl.selectFrom(CHARACTERS).where(DSL.lower(CHARACTERS.NAME).eq(name.lowercase())))
+      }
+
   override suspend fun saveChanges(previous: StoredCharacter?, current: StoredCharacter) =
       withContext(dispatcher) {
         dsl.transaction { cfg -> writeChanges(cfg.dsl(), previous, current) }
@@ -105,7 +116,11 @@ constructor(
     tx.writeDelta(
         POKEMON,
         monsterDelta,
-        { POKEMON.ID.eq(it) },
+        // A removal may only delete a row this character still owns. A trade re-owns the row
+        // instead of removing it: side A's flush hands its monster's row to A before side B's
+        // flush runs, and B's removal of that same id must then touch nothing — an unguarded
+        // delete here erased the traded-in monster the moment its old owner saved.
+        { POKEMON.ID.eq(it).and(POKEMON.OWNER_ID.eq(id)) },
         { _, monster -> monster.toRecord() },
     )
     tx.writeDelta(

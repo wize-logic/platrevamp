@@ -45,11 +45,15 @@ long mmo_fetch_buf(const char *host, const char *port, const char *path,
 
 /*
  * The same GET, streamed into the file at `dest`, which is truncated first.
- * `cap` bounds the body. Returns the body's length, or -1 with the reason in
- * `err` and the file removed.
+ * `cap` bounds the body. `tick`, when given, hears every arrival as (bytes
+ * so far, expected total) — it is for a progress line, so a caller throttles
+ * its own drawing, not this. Returns the body's length, or -1 with the
+ * reason in `err` and the file removed.
  */
 long mmo_fetch_file(const char *host, const char *port, const char *path,
-                    const char *dest, long cap, char *err, size_t errcap);
+                    const char *dest, long cap,
+                    void (*tick)(void *ud, long got, long total), void *tickud,
+                    char *err, size_t errcap);
 
 #ifdef __cplusplus
 }

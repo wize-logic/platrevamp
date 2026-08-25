@@ -80,7 +80,8 @@ int platrevamp_hud_windowed(void);
 void platrevamp_hud_publish_plates(void);
 void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
                              const char *reason, const char *compose,
-                             int composing, const char *compose_to);
+                             int composing, const char *compose_to,
+                             uint32_t send_type);
 unsigned platrevamp_hud_take_cmds(uint32_t *dst, unsigned max);
 const char *platrevamp_hud_cmd_name(int32_t arg);
 /* platrevamp_player.c: one player action by name, the same switch the guest's
@@ -189,6 +190,16 @@ extern void platrevamp_mail_pump(FieldSystem *fs);
 extern void platrevamp_union_attach(platrevamp_client *c);
 extern void platrevamp_union_mark_pending(void);
 extern int platrevamp_union_try_open(FieldSystem *fs);
+extern void platrevamp_trade_attach(platrevamp_client *c);
+extern void platrevamp_trade_offer(const char *name);
+extern void platrevamp_trade_pump(FieldSystem *fs);
+extern void platrevamp_trade_tick(void);
+extern void platrevamp_gtl_attach(platrevamp_client *c);
+extern void platrevamp_gtl_mark_pending(void);
+extern int platrevamp_gtl_local_command(const char *line);
+extern int platrevamp_gtl_try_open(FieldSystem *fs);
+extern void platrevamp_gtl_window_cmd(unsigned arg);
+extern void platrevamp_gtl_tick(void);
 extern void platrevamp_player_attach(platrevamp_client *c);
 extern int platrevamp_player_try_open(FieldSystem *fs, const char *name);
 extern void platrevamp_widget_attach(platrevamp_client *c);
@@ -515,6 +526,10 @@ static int g_duel_asked;
 /* PLATREVAMP_DUEL=<name>, and the frames to wait after a join before sending it. */
 static const char *g_duel_target;
 static int g_duel_delay = -1;
+
+/* PLATREVAMP_TRADE_WITH=<name>: the trade's own env door, the same shape. */
+static const char *g_trade_target;
+static int g_trade_delay = -1;
 #define DUEL_ASK_DELAY 120
 
 static void duel_answered(int yes)
@@ -640,6 +655,12 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
      * line that explains a crash is the one still buffered when it dies. */
     setvbuf(stdout, NULL, _IOLBF, 0);
 
+    /* Before the guest map is claimed, which is the earliest failure this
+     * program has and one a player has never been able to report: a window
+     * that closed. The report lands in the logs folder beside the trace above
+     * (platform.h). */
+    mmo_plat_crash_install("client");
+
     /*
      * THE GUEST'S ADDRESSES ARE CLAIMED BEFORE THIS FILE ALLOCATES ANYTHING.
      *
@@ -723,6 +744,8 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
     platrevamp_script_move_attach(g_client);
     platrevamp_mail_attach(g_client);
     platrevamp_union_attach(g_client);
+    platrevamp_trade_attach(g_client);
+    platrevamp_gtl_attach(g_client);
     platrevamp_player_attach(g_client);
     platrevamp_widget_attach(g_client);
     platrevamp_debug_attach(g_client);
@@ -1960,8 +1983,17 @@ static void apply_hud_cmds(void)
         } else if (kind == PLATREVAMP_HUD_CMD_SCREEN) {
             /* Five of the window's HUD buttons name a screen this engine
              * already draws. platrevamp_apps.c opens it on the next settled
-             * field; nothing is drawn here for it. */
-            platrevamp_apps_request(arg);
+             * field; nothing is drawn here for it. The trade link is ours,
+             * not an engine app, so its id turns aside here. */
+            if ((arg & 0xFFu) == PLATREVAMP_HUD_SCREEN_GTL)
+                platrevamp_gtl_mark_pending();
+            else
+                platrevamp_apps_request(arg);
+        } else if (kind == PLATREVAMP_HUD_CMD_GTL) {
+            /* The window's own GTL frame: page asks, buys, take-backs and
+             * the sell verb, resolved against the client store the page
+             * was published from. */
+            platrevamp_gtl_window_cmd(arg);
         } else if (kind == PLATREVAMP_HUD_CMD_PLAYER) {
             /* The window's frames raise retail's player menu; the pick runs
              * through the same action layer as the guest's own. The window
@@ -2098,6 +2130,10 @@ static void drive_osk(void)
             /* Enter on an empty line puts the field away — the other half
              * of Enter opening it. */
             chat_close_compose(0);
+        } else if (mmo_chatwin_composing(&g_chat) && line[0] == '/'
+                   && platrevamp_gtl_local_command(line)) {
+            /* /gtl, /sell and /sellitem are the trade link's own verbs;
+             * nothing goes up the wire for the line itself. */
         } else if (mmo_chatwin_composing(&g_chat)) {
             /* Where the line goes: a prefilled whisper target wins (the
              * player-menu Whisper), then the window's active tab. The
@@ -2425,8 +2461,10 @@ static void creator_take_list(void)
     list = platrevamp_client_characters(g_client);
     mmo_creator_set_list(&g_creator, list);
     err = platrevamp_client_create_error(g_client);
-    if (err != NULL && err[0] != '\0')
-        printf("platrevamp: character create: refused\n");
+    if (err != NULL && err[0] != '\0') {
+        printf("platrevamp: character create: refused: %s\n", err);
+        mmo_creator_refuse(&g_creator, err);
+    }
     err = platrevamp_client_delete_error(g_client);
     if (err != NULL && err[0] != '\0')
         printf("platrevamp: character delete: refused\n");
@@ -2643,6 +2681,22 @@ static void drive_duel_cmd(void)
         return;
     g_duel_delay = -1;
     printf("platrevamp: sending %s\n", line);
+}
+
+static void drive_trade_cmd(void)
+{
+    if (g_trade_target == NULL || g_trade_delay < 0)
+        return;
+    if (g_trade_delay > 0) {
+        g_trade_delay--;
+        return;
+    }
+    if (!g_seated)
+        return;
+    if (platrevamp_client_trade_request(g_client, g_trade_target) != 0)
+        return;
+    g_trade_delay = -1;
+    printf("platrevamp: offering %s a trade\n", g_trade_target);
 }
 
 static void drive_testbattle(void)
@@ -4242,7 +4296,23 @@ static void drive_fake_crowd(FieldSystem *fs)
 void platrevamp_mod_frame(void)
 {
     static int primed;
+    static int rearmed;
     static int was_settled;
+
+    /*
+     * The engine takes SIGSEGV, SIGBUS, SIGILL and SIGFPE for itself in
+     * main() -- after the constructor above armed us -- so by the first frame
+     * the crash report is no longer installed. Take them back here, once. The
+     * handler keeps whatever it displaces and calls it after writing the file,
+     * so the port's own guest diagnosis (pc_main.c: which region the address
+     * was in, its backtrace, its exit status) still happens; the only
+     * difference is that a player now has a file to send as well as a window
+     * that closed.
+     */
+    if (!rearmed) {
+        rearmed = 1;
+        mmo_plat_crash_install("client");
+    }
 
     platrevamp_sprite_bind_overlay();
     platrevamp_sprite_dump_once();
@@ -4324,6 +4394,15 @@ void platrevamp_mod_frame(void)
             if (d != NULL && d[0] != '\0') {
                 g_duel_target = d;
                 printf("platrevamp: will challenge %s after join\n", d);
+            }
+        }
+
+        {
+            const char *t = getenv("PLATREVAMP_TRADE_WITH");
+
+            if (t != NULL && t[0] != '\0') {
+                g_trade_target = t;
+                printf("platrevamp: will offer %s a trade after join\n", t);
             }
         }
 
@@ -4533,6 +4612,8 @@ void platrevamp_mod_frame(void)
                 g_testbattle_delay = TESTBATTLE_ASK_DELAY;
             if (g_duel_target != NULL)
                 g_duel_delay = DUEL_ASK_DELAY;
+            if (g_trade_target != NULL)
+                g_trade_delay = DUEL_ASK_DELAY;
             mmo_creator_reset(&g_creator);
             mmo_chatwin_show(&g_chat);
             printf("platrevamp: chat window on the poketch\n");
@@ -4661,10 +4742,29 @@ void platrevamp_mod_frame(void)
             }
             break;
         case PLATREVAMP_EV_DUEL_INVITE:
+            /* The retail invite carries both kinds of request; type 1 is a
+             * trade offer and takes the trade's own question. */
+            if (ev.duel.request_type == 1) {
+                printf("platrevamp: %s wants to trade\n", ev.duel.name);
+                platrevamp_trade_offer(ev.duel.name);
+                break;
+            }
             printf("platrevamp: %s wants to battle\n", ev.duel.name);
             snprintf(g_duel_name, sizeof g_duel_name, "%s", ev.duel.name);
             g_duel_offered = 1;
             g_duel_asked = 0;
+            break;
+        case PLATREVAMP_EV_TRADE:
+            if (ev.trade.entry)
+                printf("platrevamp: trade offer shown: dex %u\n",
+                       platrevamp_client_trade(g_client)->peer_mon.dex_id);
+            else
+                printf("platrevamp: trade state %d (%s)\n", ev.trade.state,
+                       ev.trade.peer[0] ? ev.trade.peer : "-");
+            break;
+        case PLATREVAMP_EV_GTL:
+            printf("platrevamp: gtl answered op 0x%02x, %d row(s) of %d\n",
+                   ev.gtl.opcode, ev.gtl.rows, (int)ev.gtl.total);
             break;
         case PLATREVAMP_EV_DUEL_OUTCOME:
             printf("platrevamp: the challenge was %s\n",
@@ -4790,6 +4890,7 @@ void platrevamp_mod_frame(void)
     drive_testbattle();
     drive_shop_cmd();
     drive_duel_cmd();
+    drive_trade_cmd();
     drive_dialog_cmd();
     drive_yesno_cmd();
     drive_menu_cmd();
@@ -4804,6 +4905,11 @@ void platrevamp_mod_frame(void)
     platrevamp_presence_tick(fs, g_client);
     platrevamp_hud_open();
     apply_hud_cmds();
+    /* A page the window asked for goes out once the session can carry it. */
+    platrevamp_gtl_tick();
+    /* The trade scene's wire: relayed commands and barrier markers drain
+     * whether or not the field is settled. */
+    platrevamp_trade_tick();
     /* In a windowed session the engine's own start menu is a second copy of
      * the window's UI — every screen it offered is on the HUD bar — so X on
      * the settled field opens nothing. Only there: inside an engine screen
@@ -4830,7 +4936,8 @@ void platrevamp_mod_frame(void)
             typed[0] = '\0';
         platrevamp_hud_publish_now(g_client, g_status_flags, g_message,
                                 typed, composing,
-                                composing ? g_whisper_name : "");
+                                composing ? g_whisper_name : "",
+                                (uint32_t)g_chat_send_type);
     }
 
     /* A session that was live and is now over must not keep drawing a world
@@ -4875,9 +4982,11 @@ void platrevamp_mod_frame(void)
         platrevamp_bag_try_open(fs);
         platrevamp_dialog_try_open(fs);
         drive_duel_offer(fs);
+        platrevamp_trade_pump(fs);
         platrevamp_mail_try_open(fs);
         platrevamp_mail_pump(fs);
         platrevamp_union_try_open(fs);
+        platrevamp_gtl_try_open(fs);
         platrevamp_widget_try_open(fs);
         platrevamp_debug_try_open(fs);
     }

@@ -100,10 +100,14 @@ team window are **built** beside the instance window, on the same layer
 and out of the same page (`viewer/view_ui_wins.c`, mmo/UI.md) — as is
 retail's whole in-game HUD, whose bar routes Bag, Trainer, Pokedex, Party
 and Settings back into the engine's own screens rather than growing host
-copies of them (`mods/platrevamp/src/platrevamp_apps.c`). Matchmaking and the
-GTL are later surfaces and the bar prints retail's own "not available"
-line for them. Mail is the engine letter. The link is the club list. Do
-not invent one of those here.
+copies of them (`mods/platrevamp/src/platrevamp_apps.c`). The GTL is **built**
+(`mods/platrevamp/src/platrevamp_gtl.c`): the bar's Trade button and `/gtl`
+open a guest-side list of the shelf — browse, buy with a second press,
+take back — with `/sell` and `/sellitem` as the listing verbs, because
+the chat line is the typing surface a price needs. Matchmaking is still
+a later surface and the bar prints retail's own "not available" line for
+it. Mail is the engine letter. The link is the club list. Do not invent
+one of those here.
 
 ## The kit
 

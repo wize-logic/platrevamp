@@ -185,6 +185,7 @@ enum view_ui_win_id {
     VIEW_UI_WIN_TEAM,
     VIEW_UI_WIN_NEARBY,
     VIEW_UI_WIN_INSTANCE,
+    VIEW_UI_WIN_GTL,
     VIEW_UI_WIN_N
 };
 
@@ -236,7 +237,9 @@ int view_ui_frame_row(const struct view_ui_frame_layout *L, int x, int y);
 #define VIEW_UI_HEADER_H 20
 #define VIEW_UI_ACTION_H 26
 
-#define VIEW_UI_WIN_TABS 2
+/* The widest tab strip any frame grows (the GTL's three); the social
+ * window's two still lay out from its own label count. */
+#define VIEW_UI_WIN_TABS 3
 
 /* What a frame's body is furnished with. Zero-size rects for the parts a
  * window does not have (the instance list has no tabs and no action row). */

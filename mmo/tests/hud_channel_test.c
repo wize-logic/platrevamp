@@ -75,17 +75,19 @@ static void test_layout(void)
           "a plate row is an anchor and a 24-byte name");
     CHECK(sizeof(struct platrevamp_hud_objective) == 12u,
           "an objective row is the wire's id, value and count");
-    CHECK(sizeof s == 16084u, "the snapshot is 16084 bytes, with no padding");
+    CHECK(sizeof s == 20508u, "the snapshot is 20508 bytes, with no padding");
     CHECK(sizeof f == 65672u, "the atlas is 509 glyphs of 16x16 4bpp plus advances");
-    CHECK(sizeof h == 83572u,
-          "the page is header, snapshot, atlas, a 64-slot ring and its names");
+    CHECK(sizeof h == 88052u,
+          "the page is header, snapshot, atlas, a 64-slot ring, its names "
+          "and the GTL's wide arguments");
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(writer) == 8 &&
           OFF(seq) == 12 && OFF(snap) == 16,
           "header words sit at 0, 4, 8, 12 and the snapshot at 16");
-    CHECK(OFF(font) == 16100u, "the atlas follows the snapshot");
-    CHECK(OFF(cmd_head) == 81772u && OFF(cmd) == 81780u &&
-              OFF(cmd_name) == 82036u,
-          "the command ring follows the atlas, its names behind it");
+    CHECK(OFF(font) == 20524u, "the atlas follows the snapshot");
+    CHECK(OFF(cmd_head) == 86196u && OFF(cmd) == 86204u &&
+              OFF(cmd_name) == 86460u && OFF(cmd_gtl) == 87996u,
+          "the command ring follows the atlas, its names and the GTL "
+          "arguments behind it");
     CHECK((PLATREVAMP_HUD_CMD_SLOTS & (PLATREVAMP_HUD_CMD_SLOTS - 1u)) == 0,
           "the ring is a power of two");
     CHECK(sizeof h.cmd[0] == 4 && sizeof h.cmd_head == 4 && sizeof h.seq == 4,
@@ -96,10 +98,10 @@ static void test_layout(void)
     /* The HUD bar's five engine-screen buttons ride one command kind. A
      * screen id that collided with another kind would open the bag from a
      * scroll, so both halves of the word are pinned here. */
-    CHECK(PLATREVAMP_HUD_CMD_SCREEN == 5u && PLATREVAMP_HUD_SCREEN_N == 7u &&
+    CHECK(PLATREVAMP_HUD_CMD_SCREEN == 5u && PLATREVAMP_HUD_SCREEN_N == 8u &&
           PLATREVAMP_HUD_SCREEN_BAG == 0 && PLATREVAMP_HUD_SCREEN_START == 5 &&
-          PLATREVAMP_HUD_SCREEN_SUMMARY == 6,
-          "the screen command is kind 5 and names seven engine screens");
+          PLATREVAMP_HUD_SCREEN_SUMMARY == 6 && PLATREVAMP_HUD_SCREEN_GTL == 7,
+          "the screen command is kind 5 and names eight screens, one ours");
 }
 
 static void test_publish_read(void)
@@ -119,6 +121,7 @@ static void test_publish_read(void)
     in.net.latency_ms = -1;
     in.composing = 1;
     snprintf(in.compose, sizeof in.compose, "hello");
+    in.send_type = PLATREVAMP_HUD_CHAT_TRADE;
 
     platrevamp_hud_publish(&h, &in);
     CHECK(platrevamp_hud_read(&h, &out) &&
@@ -129,7 +132,8 @@ static void test_publish_read(void)
           strcmp(out.chat[0].text, "welcome to Sinnoh") == 0 &&
           out.net.state == PLATREVAMP_ST_IN_GAME &&
           out.composing == 1 &&
-          strcmp(out.compose, "hello") == 0,
+          strcmp(out.compose, "hello") == 0 &&
+          out.send_type == PLATREVAMP_HUD_CHAT_TRADE,
           "a published snapshot reads back as itself");
     CHECK((h.seq & 1u) == 0, "the lock is left even");
 

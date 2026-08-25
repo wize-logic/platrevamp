@@ -198,6 +198,7 @@ void mmo_creator_set_list(mmo_creator *c, const mmo_character_list *list)
     c->deleting = 0;
     c->creating = 0;
     c->submitted = 0;
+    c->refused[0] = '\0';
     if (c->name[0] != '\0') {
         for (i = 0; i < c->list.held; i++) {
             if (strcasecmp(c->list.entry[i].name, c->name) == 0) {
@@ -269,6 +270,7 @@ int mmo_creator_confirm(mmo_creator *c)
 
     switch (c->step) {
     case MMO_CREATOR_SELECT:
+        c->refused[0] = '\0';
         if (c->cursor < c->list.held) {
             /* Not the pick itself: a character is also the one thing on this
              * screen that can be destroyed, so the row opens a menu and PLAY
@@ -397,6 +399,24 @@ void mmo_creator_begin_wait(mmo_creator *c)
     c->scroll = 0;
 }
 
+void mmo_creator_refuse(mmo_creator *c, const char *why)
+{
+    size_t n;
+
+    if (!c || !why || why[0] == '\0')
+        return;
+    n = strlen(why);
+    if (n >= sizeof c->refused)
+        n = sizeof c->refused - 1;
+    memcpy(c->refused, why, n);
+    c->refused[n] = '\0';
+    /* The reason is read on the list the refusal put the player back on, and
+     * not on the name step: the lobby hands that step straight to the engine's
+     * naming screen, which has nowhere to print a sentence of ours. The cursor
+     * sits on NEW CHARACTER, which is where the answer to it is. */
+    set_step(c, MMO_CREATOR_SELECT, c->list.held);
+}
+
 int mmo_creator_has_pick(const mmo_creator *c)
 {
     return c && c->pick >= 0 && c->pick < c->list.held;
@@ -478,6 +498,8 @@ const char *mmo_creator_hint(const mmo_creator *c)
         return "";
     switch (c->step) {
     case MMO_CREATOR_SELECT:
+        if (c->refused[0])
+            return c->refused;
         return c->list.held ? "A TO CHOOSE   NEW CHARACTER TO CREATE" : "A  NEW CHARACTER";
     case MMO_CREATOR_ACTION:
         return "A TO CHOOSE   B GOES BACK";

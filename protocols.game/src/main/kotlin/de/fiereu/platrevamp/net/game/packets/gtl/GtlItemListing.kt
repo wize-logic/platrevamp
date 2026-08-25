@@ -9,4 +9,5 @@ data class GtlItemListing(
     val itemId: Short,
     /** Zero in every captured row. */
     val itemState: Byte,
+    override val own: GtlOwnInfo? = null,
 ) : GtlSearchListing

@@ -5,18 +5,18 @@
 # Draw distance, FOV and framing were chosen for 256x192. A 16:9
 # publish already widens the frustum via the clip matrix (the centre
 # 256 columns stay the native picture), and PLATREVAMP_CAMERA_DISTANCE
-# (the launcher's camera-distance, 100..200 percent) stands the camera
+# (the launcher's camera-distance, 100..130 percent) stands the camera
 # farther from its target at FieldCamera_Create — distance and far
 # plane only, nothing else in the table. This is the check that the
 # default is still bit-for-bit the cartridge's, that the patch has not
 # grown past those two fields, and that outdoor geometry actually
 # reaches the extra columns the bedroom does not — at retail's stance
-# and at the 200 ceiling both.
+# and at the 130 ceiling both.
 #
 # The static half re-reads the cartridge table, the 4-chunk load, the
 # first-respawn tile and the decision out of ENGINE_LIMITS.md. The live
 # half lab-warps to Twinleaf Town at --aspect 16:9, twice — retail and
-# 200% — and classifies the published pages: extra columns lit on
+# the 130% ceiling — and classifies the published pages: extra columns lit on
 # engine A, still black on B, and the far camera a different, still
 # nearly-full picture. --dump-frames is refused beside --aspect, so the
 # picture is read from the view channel after the process exits.
@@ -276,13 +276,14 @@ else
     bad "a 16:9 Twinleaf Town left a view page" "no /dev/shm/$VIEW"
 fi
 
-# The same warp with the camera at the 200 ceiling: the launcher's whole
+# The same warp with the camera at the 130 ceiling: the launcher's whole
 # range must return, land on the same tile, and publish a DIFFERENT,
 # still nearly-full picture — farther out means more town in the same
 # 192 rows, not a frame going black past the loaded map. The black
 # bound is measured (2026-08-23): retail 109 dark pixels of 65,280,
-# 200% is 851; 2,000 is far past noise and far below a broken frame.
-env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 PLATREVAMP_CAMERA_DISTANCE=200 \
+# 130% is 93 and the 200% this ceiling replaced was 851; 2,000 is far
+# past noise and far below a broken frame.
+env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 PLATREVAMP_CAMERA_DISTANCE=130 \
     PC_ROM="$ROM" PC_SAVE="$tmp/far.sav" PC_PACE=0 \
     PC_ASPECT=16:9 PC_VIEW="$VIEW2" PC_WIDE_DEBUG=1 \
     PC_FRAMES=2500 PC_LAB="$tmp/town.lab" PC_LAB_AT=1800 \
@@ -339,9 +340,9 @@ if black > 2000:
 sys.exit(0)
 PY
     ); then
-    ok "the 200% camera publishes a different, still nearly-full town"
+    ok "the 130% camera publishes a different, still nearly-full town"
 else
-    bad "the 200% camera publishes a different, still nearly-full town" "$out"
+    bad "the 130% camera publishes a different, still nearly-full town" "$out"
 fi
 
 rm -f "/dev/shm/$VIEW" "/dev/shm/$VIEW.status" \

@@ -153,6 +153,11 @@ int view_ui_chat_tab_hit(const struct view_ui_chat_layout *L, int x, int y);
 /* Tab `tab`'s label, NULL past the strip. */
 const char *view_ui_chat_tab_label(int tab);
 
+/* The label for send channel `type` (PLATREVAMP_HUD_CHAT_*), NULL for NORMAL
+ * and anything no tab sends on. This is the input-line prefix's key: the
+ * prefix names the channel the guest published, not the tab on screen. */
+const char *view_ui_chat_type_label(uint32_t type);
+
 /* Nonzero when tab `tab` shows a line of wire type `type`. */
 int view_ui_chat_tab_shows(int tab, uint32_t type);
 
@@ -164,9 +169,10 @@ uint32_t view_ui_chat_tab_send_type(int tab);
 
 /* The compose row's text: the typed line with a caret while composing,
  * prefixed with its whisper target when the guest opened one, else with
- * `channel` (the active tab's label; pass NULL on the default tab), the
- * standing hint otherwise. `composing`/`compose`/`to` are the hud snapshot's
- * own fields (compose_to). Returns nonzero while composing. */
+ * `channel` (the guest's published send channel's label; NULL on the
+ * default channel), the standing hint otherwise. `composing`/`compose`/`to`
+ * are the hud snapshot's own fields (compose_to). Returns nonzero while
+ * composing. */
 int view_ui_chat_input_line(int composing, const char *compose,
                             const char *to, const char *channel,
                             char *dst, size_t cap);

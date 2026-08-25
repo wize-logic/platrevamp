@@ -368,7 +368,23 @@ typedef enum {
     /* The link battle ended, from this side's point of view: either
      * the peer left (a 0xC7 of kind LEAVE) or this client reported
      * its own result. The seat is already cleared when this fires. */
-    PLATREVAMP_EV_LINK_BATTLE_END
+    PLATREVAMP_EV_LINK_BATTLE_END,
+
+    /* The direct trade moved: the table opened, the peer's offered
+     * record arrived (s2c 0x52), the peer confirmed, the swap was
+     * written, or the whole thing was cancelled (s2c 0x6A). The
+     * store the client holds has already been updated — read it
+     * with platrevamp_client_trade(). An invitation is not this
+     * event: it arrives as PLATREVAMP_EV_DUEL_INVITE with
+     * .duel.request_type 1, answered with
+     * platrevamp_client_trade_action(). */
+    PLATREVAMP_EV_TRADE,
+
+    /* The global trade link answered: the session opened (s2c
+     * 0xDC), a search page arrived (s2c 0x9B) or the trade log
+     * came back (s2c 0x5E). The store the client holds has
+     * already been updated — read it with platrevamp_client_gtl(). */
+    PLATREVAMP_EV_GTL
 } platrevamp_event_kind;
 
 typedef struct {
@@ -624,6 +640,16 @@ typedef struct {
         int count;                    /* opponent party members stored */
         char peer_name[PLATREVAMP_ENTITY_NAME_MAX];
     } link_battle;                    /* valid for PLATREVAMP_EV_LINK_BATTLE */
+    struct {
+        int state;                    /* MMO_TRADE_STATE_*, or 0 for an entry */
+        int entry;                    /* 1 when the peer's record arrived */
+        char peer[PLATREVAMP_ENTITY_NAME_MAX];
+    } trade;                          /* valid for PLATREVAMP_EV_TRADE */
+    struct {
+        int opcode;                   /* the s2c that updated the store */
+        int rows;                     /* rows on the held page */
+        s32 total;                    /* matches behind that page */
+    } gtl;                            /* valid for PLATREVAMP_EV_GTL */
 } platrevamp_event;
 
 /* The server's authoritative overworld state, consumed from the select/resync
@@ -1752,6 +1778,150 @@ int platrevamp_client_link_recv(platrevamp_client *c, mmo_link_battle_data *out)
 /* Blobs the queue could not hold since the seat opened. Non-zero means the
  * fight this client is presenting is not the fight the other side computed. */
 int platrevamp_client_link_dropped(const platrevamp_client *c);
+
+/* --- the direct trade ------------------------------------------------------ *
+ *
+ * The same shape as a challenge: an offer by name (platrevamp_client_trade_request
+ * above), a two-sided table, and nothing moves before both sides confirm the
+ * pair as it stands. The offer arrives as PLATREVAMP_EV_DUEL_INVITE with
+ * request_type 1; everything after the accept is PLATREVAMP_EV_TRADE. The swap
+ * itself never lives here — the server resends the party (0x13), and the party
+ * store is the truth of what was traded. */
+typedef struct {
+    int open;                  /* 1 while the table is open */
+    int last_state;            /* the last s2c 0x6A state, MMO_TRADE_STATE_* */
+    int role;                  /* this side's net id at the table, 0 or 1 */
+    int peer_gender;           /* 0 male, 1 female: the sprite the peer wears */
+    char peer[PLATREVAMP_ENTITY_NAME_MAX];
+    int self_slot;             /* the party slot this side offered, -1 none */
+    int self_confirmed;        /* this side locked the standing pair */
+    int peer_confirmed;        /* the peer locked it (cleared by any re-pick) */
+    int have_peer_mon;
+    platrevamp_party_mon peer_mon; /* the peer's offer, id-mapped like the party */
+} platrevamp_trade;
+
+/* The trade table this client holds. Never NULL; `open` is 0 outside a trade.
+ * The pointer is owned by the client and stays live until the next start(). */
+const platrevamp_trade *platrevamp_client_trade(const platrevamp_client *c);
+
+/* One trade action (c2s 0x50): MMO_TRADE_ACTION_ACCEPT answers a standing
+ * offer, _CONFIRM locks the pair as it stands, _CANCEL walks away from either.
+ * No-op returning -1 unless IN_GAME; returns 0 on success, or -1 (tearing the
+ * session down) if the send failed. */
+int platrevamp_client_trade_action(platrevamp_client *c, int action);
+
+/* Offer the party monster in `slot` (c2s 0x52). Re-picking is allowed until
+ * both sides confirm, and any re-pick clears both confirmations. No-op
+ * returning -1 unless IN_GAME with the table open and 0 <= slot < 6. */
+int platrevamp_client_trade_select(platrevamp_client *c, int slot);
+
+/* The engine trade scene's own traffic (bidi 0xBF): send one message to the
+ * other chair, and take the next one the server relayed, oldest first. The
+ * bytes cross unread — their meaning belongs to the two engines, exactly as
+ * a link battle's blobs do. recv returns 1 with a message, 0 when the queue
+ * is empty. The queue is bounded like the link battle's; what it could not
+ * hold is counted by platrevamp_client_trade_comm_dropped. */
+#define PLATREVAMP_TRADE_COMM_QUEUE 64
+
+int platrevamp_client_trade_comm_send(platrevamp_client *c, int channel, int cmd,
+                                   const void *data, int len);
+int platrevamp_client_trade_comm_recv(platrevamp_client *c, mmo_trade_comm *out);
+int platrevamp_client_trade_comm_dropped(const platrevamp_client *c);
+
+/* --- the global trade link ------------------------------------------------- *
+ *
+ * The shelf: anonymous listings of monsters and item stacks anyone can search
+ * and buy. Open a session, ask for pages, list, take back, buy; every answer
+ * lands in the one store below and fires PLATREVAMP_EV_GTL. The goods themselves
+ * never live here either — a bought monster arrives as a party or PC resend,
+ * a bought stack as a bag update, money as the usual 0x0C delta. */
+typedef struct {
+    s64 listing_id;
+    int kind;                 /* MMO_GTL_KIND_POKEMON or _ITEM */
+    s32 price;
+    s32 listed_at;            /* unix seconds */
+    s32 expires_at;           /* unix seconds */
+    int quantity;
+    u16 item_id;              /* item rows: the server's item id space */
+    int have_mon;
+    platrevamp_party_mon mon;    /* monster rows, id-mapped like the party */
+    s16 stats[6];             /* hp, atk, def, spd, spAtk, spDef */
+    int own_state;            /* own pages: MMO_GTL_ST_* */
+    int own_remaining;        /* own pages: units still up */
+    int own_unclaimed;        /* own pages: sold units awaiting Claim */
+} platrevamp_gtl_row;
+
+typedef struct {
+    int session_open;         /* 1 once a 0xDC has arrived */
+    s64 session_ts;           /* its timestamp, echoed on a reopen */
+    int request_id;           /* the page below answers this request */
+    int kind;                 /* MMO_GTL_KIND_* of the held page */
+    int page;
+    s32 total;                /* matches behind the held page */
+    int count;
+    platrevamp_gtl_row row[MMO_GTL_PAGE_ROWS];
+    int quote_count;          /* item pages: the cheapest ask per item */
+    struct {
+        u16 item_id;
+        s32 price;
+    } quote[MMO_GTL_PAGE_ROWS];
+    int log_rows;             /* the last trade log's row count, -1 before one */
+    mmo_gtl_log log;          /* the last trade log's rows */
+    mmo_gtl_result result;    /* the last 0xAF answer */
+    int result_seq;           /* bumps on every 0xAF; 0 before the first */
+    int next_request;         /* the request id counter the searches spend */
+} platrevamp_gtl;
+
+/* The shelf as this client last saw it. Never NULL; `session_open` is 0 until
+ * a 0xDC arrives. The pointer is owned by the client and stays live until the
+ * next start(). */
+const platrevamp_gtl *platrevamp_client_gtl(const platrevamp_client *c);
+
+/* Open (or reopen) a trade link session (c2s 0xA5). The 0xDC that answers
+ * fires PLATREVAMP_EV_GTL and also pays out anything this character sold while
+ * away. No-op returning -1 unless IN_GAME. */
+int platrevamp_client_gtl_open(platrevamp_client *c);
+
+/* Ask for one page (c2s 0x9B). `kind` is MMO_GTL_KIND_*, `sort` is
+ * MMO_GTL_SORT_*; `filter` narrows a monster search and may be NULL. The
+ * species in a filter is the server's own id space — map an engine species
+ * with mmo_id_species_to_server first. No-op returning -1 unless IN_GAME. */
+int platrevamp_client_gtl_search(platrevamp_client *c, int kind, int sort, int page,
+                              const mmo_gtl_search *filter);
+
+/* Put a party or PC monster up by its id (c2s 0x9A). The monster leaves the
+ * party or box when the server accepts — the resend says so. No-op returning
+ * -1 unless IN_GAME or when price is outside 1..999999. */
+int platrevamp_client_gtl_list_mon(platrevamp_client *c, s64 mon_id, s32 price);
+
+/* Put an item stack up (c2s 0x9A). `item_id` is the server's id space. */
+int platrevamp_client_gtl_list_item(platrevamp_client *c, u16 item_id, s32 quantity,
+                                 s32 price);
+
+/* Take an own listing back (c2s 0xA1). A listing with unclaimed money on it
+ * refuses with MMO_GTL_R_UNSETTLED — claim first. */
+int platrevamp_client_gtl_cancel(platrevamp_client *c, s64 listing_id);
+
+/* Buy `quantity` units of a listing (c2s 0x9C). A monster is one unit. */
+int platrevamp_client_gtl_buy(platrevamp_client *c, s64 listing_id, int quantity);
+
+/* Claim the settled money on the named listings (c2s 0x54). The 0xAF that
+ * answers carries the total collected. */
+int platrevamp_client_gtl_claim(platrevamp_client *c, const s64 *listing_ids,
+                             int count);
+
+/* Lower a standing listing's price (c2s 0x55). Raising is refused, and a
+ * second change inside the server's cooldown answers PRICE_COOLDOWN. */
+int platrevamp_client_gtl_price(platrevamp_client *c, s64 listing_id, s32 new_price);
+
+/* Buy `quantity` of an item across listings, cheapest first (c2s 0xA3).
+ * `budget` caps the whole spend; the 0xAF answer carries what was filled. */
+int platrevamp_client_gtl_market(platrevamp_client *c, u16 item_id, int quantity,
+                              s32 budget);
+
+/* Ask for the trade log (c2s 0x9F). The 0x5E that answers fires
+ * PLATREVAMP_EV_GTL and sets `log_rows`. */
+int platrevamp_client_gtl_log(platrevamp_client *c);
 
 /* --- the Underground, and talking to someone in it ------------------------- *
  *

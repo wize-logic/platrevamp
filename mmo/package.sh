@@ -8,7 +8,9 @@
 # else's machine there is no tree and no Makefile, so this lays them out in the
 # one arrangement where each program's OWN default lookup finds the next:
 #
-#   platrevamp-<version>/
+#   platrevamp/                   plain, no version: the folder outlives every
+#                              auto-update, so the name must not claim one --
+#                              the archive's name and revision.txt carry it
 #     platrevamp                  run this          (Windows: PlatRevamp.cmd)
 #     bin/platrevamp-launch       the front door -- finds the two below beside it
 #     bin/platrevamp-view         the window
@@ -50,8 +52,8 @@
 # archive as `platrevamp-<version>-<platform>.sha256`, so what a tree is checked
 # against is not a file that tree carries and could be rewritten with.
 #
-#   mmo/package.sh                        # build/dist/platrevamp-<version>/ + .tar.gz
-#   mmo/package.sh --host windows         # build/win/dist/platrevamp-<version>/ + .zip
+#   mmo/package.sh                        # build/dist/platrevamp/ + versioned .tar.gz
+#   mmo/package.sh --host windows         # build/win/dist/platrevamp/ + versioned .zip
 #   mmo/package.sh --out DIR              # somewhere else
 #   mmo/package.sh --version V            # name it yourself (default: git describe)
 #   mmo/package.sh --build DIR            # take the binaries from another build tree
@@ -153,9 +155,22 @@ done
 # the player fills, and each program already looks in its own one. A note in
 # either saying so was one more file to read past on the way to the game, and
 # mmo/PACKAGE.md is where what may go in them is decided.
-STAGE="$OUT/platrevamp-$VERSION"
+#
+# `logs/` is the third and is the one the PROGRAMS fill: the session trace, the
+# window's ledger and a crash report all land there, so that being asked for a
+# log is one folder to zip. It is a signpost and nothing more -- the folder is
+# made at run time by whichever program starts first (mmo_plat_log_dir), which
+# it has to be, because a feed lists files and cannot carry an empty directory,
+# so an install that auto-updates into this build would otherwise never get
+# one.
+# The folder is plain `platrevamp`: the version lives in the archive's NAME, in
+# revision.txt and in the launcher's own line, never in the directory — an
+# install that auto-updates keeps its folder for years, and a folder that
+# says r701 around an r950 install is a lie nothing can correct.
+STAGE="$OUT/platrevamp"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/bin" "$STAGE/rom" "$STAGE/mods" "$STAGE/res/launcher" || exit 1
+mkdir -p "$STAGE/bin" "$STAGE/rom" "$STAGE/mods" "$STAGE/logs" \
+         "$STAGE/res/launcher" || exit 1
 cp "$ROOT/res/launcher/bg.png" "$STAGE/res/launcher/bg.png" || exit 1
 cp "$ROOT/res/launcher/wordmark.png" "$STAGE/res/launcher/wordmark.png" || exit 1
 
@@ -308,12 +323,12 @@ case "$FORMAT" in
         # still unpacks a runnable front door. -9 because the 90 MB game
         # compresses to under half, and this is written once and copied many
         # times.
-        ( cd "$OUT" && zip -qrX9 "$AR" "platrevamp-$VERSION" ) || exit 1
+        ( cd "$OUT" && zip -qrX9 "$AR" "platrevamp" ) || exit 1
         ;;
     tar.gz)
         AR="$OUT/platrevamp-$VERSION-$PLATFORM.tar.gz"
         rm -f "$AR"
-        tar -czf "$AR" -C "$OUT" "platrevamp-$VERSION" || exit 1
+        tar -czf "$AR" -C "$OUT" "platrevamp" || exit 1
         ;;
     none) AR="";;
 esac

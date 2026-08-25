@@ -110,6 +110,8 @@ static int mem_sink(void *ud, const void *data, size_t n)
 struct filesink {
     FILE *f;
     long  cap, at;
+    void (*tick)(void *ud, long got, long total);
+    void  *tickud;
 };
 
 static int file_sink(void *ud, const void *data, size_t n)
@@ -121,6 +123,8 @@ static int file_sink(void *ud, const void *data, size_t n)
     if (fwrite(data, 1, n, s->f) != n)
         return -1;
     s->at += (long)n;
+    if (s->tick != NULL)
+        s->tick(s->tickud, s->at, s->cap);
     return 0;
 }
 
@@ -450,7 +454,9 @@ long mmo_fetch_buf(const char *host, const char *port, const char *path,
 }
 
 long mmo_fetch_file(const char *host, const char *port, const char *path,
-                    const char *dest, long cap, char *err, size_t errcap)
+                    const char *dest, long cap,
+                    void (*tick)(void *ud, long got, long total), void *tickud,
+                    char *err, size_t errcap)
 {
     struct filesink s;
     long n;
@@ -460,6 +466,8 @@ long mmo_fetch_file(const char *host, const char *port, const char *path,
         return fail(err, errcap, "%.300s cannot be written", dest, NULL);
     s.cap = cap;
     s.at = 0;
+    s.tick = tick;
+    s.tickud = tickud;
     n = fetch(host, port, path, file_sink, &s, err, errcap);
     if (fclose(s.f) != 0 && n >= 0)
         n = fail(err, errcap, "%.300s cannot be written", dest, NULL);

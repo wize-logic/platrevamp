@@ -661,6 +661,7 @@ VIEWSRC := $(ROOT)/viewer/viewer.c $(ROOT)/viewer/view_geom.c \
            $(ROOT)/viewer/view_ui_draw.c $(ROOT)/viewer/view_ui_chat.c \
            $(ROOT)/viewer/view_ui_game.c $(ROOT)/viewer/view_ui_bar.c \
            $(ROOT)/viewer/view_ui_wins.c $(ROOT)/viewer/view_ui_party.c \
+           $(ROOT)/viewer/view_ui_gtl.c \
            $(ROOT)/viewer/view_ui_theme.c \
            $(ROOT)/src/charcode.c \
            $(ROOT)/src/deflate.c \
@@ -671,7 +672,8 @@ VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
            $(ROOT)/viewer/view_ui.h $(ROOT)/viewer/view_ui_draw.h \
            $(ROOT)/viewer/view_ui_chat.h $(ROOT)/viewer/view_ui_game.h \
            $(ROOT)/viewer/view_ui_bar.h $(ROOT)/viewer/view_ui_wins.h \
-           $(ROOT)/viewer/view_ui_party.h $(ROOT)/viewer/view_ui_theme.h \
+           $(ROOT)/viewer/view_ui_party.h $(ROOT)/viewer/view_ui_gtl.h \
+           $(ROOT)/viewer/view_ui_theme.h \
            $(ROOT)/include/view_channel.h $(ROOT)/include/text_channel.h \
            $(ROOT)/include/status_channel.h $(ROOT)/include/hud_channel.h \
            $(ROOT)/include/charcode.h $(ROOT)/include/platform.h

@@ -298,7 +298,14 @@ object GameProtocol : Protocol() {
 
     s2c<PartyMemberLeavePacket>(0x69u, PartyMemberLeavePacketCodec)
 
+    // Ours: the shelf's claim and price-change verbs, and its result answers. Retail
+    // spends these verbs' own opcodes on battle packets in this registry, so the slots
+    // are ours (DIVERGENCE.md).
+    c2s<GtlClaimPacket>(0x54u, GtlClaimPacketCodec)
+    c2s<GtlPriceChangePacket>(0x55u, GtlPriceChangePacketCodec)
+
     c2s<InstanceReadyCheckPacket>(0x6Au, InstanceReadyCheckPacketCodec)
+    s2c<TradeStatePacket>(0x6Au, TradeStatePacketCodec)
 
     c2s<CancelMatchmakingSearchPacket>(0x6Bu, CancelMatchmakingSearchPacketCodec)
     s2c<BattleSidePacket>(0x6Bu, BattleSidePacketCodec)
@@ -459,6 +466,8 @@ object GameProtocol : Protocol() {
     s2c<HighScoreBoardPacket>(0xA4u, HighScoreBoardPacketCodec)
 
     c2s<GtlOpenSessionPacket>(0xA5u, GtlOpenSessionPacketCodec)
+
+    s2c<GtlResultPacket>(0xAFu, GtlResultPacketCodec)
     s2c<WorldNoticeSlotPacket>(0xA5u, WorldNoticeSlotPacketCodec)
 
     c2s<DataDigestSyncResponsePacket>(0xA6u, DataDigestSyncResponsePacketCodec)
@@ -512,6 +521,10 @@ object GameProtocol : Protocol() {
     s2c<WorldEntityStateResetPacket>(0xBDu, WorldEntityStateResetPacketCodec)
 
     s2c<WorldOverlayObjectSetPacket>(0xBEu, WorldOverlayObjectSetPacketCodec)
+
+    // Ours: the engine trade scene's relayed comm traffic, both ways (see TradeCommPacket).
+    c2s<TradeCommPacket>(0xBFu, TradeCommPacketCodec)
+    s2c<TradeCommPacket>(0xBFu, TradeCommPacketCodec)
 
     s2c<MapTileAnimationTogglePacket>(0xC0u, MapTileAnimationTogglePacketCodec)
 

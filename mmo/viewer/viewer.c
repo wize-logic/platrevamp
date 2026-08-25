@@ -194,25 +194,25 @@ static enum attach_result viewer_attach(struct viewer *vw, const char *name)
 
 /*
  * The sound path's own log, because this window's stderr goes nowhere a
- * player can read on Windows. One file per run, beside the game's own log
- * (%TEMP%, /tmp elsewhere; PLATREVAMP_VIEW_LOG_DIR overrides). What goes in
- * it is the ring's arithmetic — backlog, drops, starves, trims — which is
- * exactly the part of "the sound is late" that a shot cannot show.
+ * player can read on Windows. One file per run, in `logs/` beside the
+ * install with the game's own log and everything else this client writes
+ * (platform.h; PLATREVAMP_VIEW_LOG_DIR still overrides just this one). What
+ * goes in it is the ring's arithmetic — backlog, drops, starves, trims —
+ * which is exactly the part of "the sound is late" that a shot cannot show.
  */
 static FILE *audio_log;
 
 static void view_audio_log_open(void)
 {
     const char *dir = getenv("PLATREVAMP_VIEW_LOG_DIR");
-    char path[1024];
+    char resolved[1024];
+    char path[1200];
 
-#ifdef _WIN32
-    if (dir == NULL || dir[0] == '\0') dir = getenv("TEMP");
-#else
-    if (dir == NULL || dir[0] == '\0') dir = "/tmp";
-#endif
-    if (dir == NULL || dir[0] == '\0') return;
-    snprintf(path, sizeof path, "%s/platrevamp-view.log", dir);
+    if (dir == NULL || dir[0] == '\0') {
+        if (mmo_plat_log_dir(resolved, sizeof resolved) != 0) return;
+        dir = resolved;
+    }
+    snprintf(path, sizeof path, "%s%splatrevamp-view.log", dir, mmo_plat_sep());
     audio_log = fopen(path, "w");
     if (audio_log != NULL) setvbuf(audio_log, NULL, _IOLBF, 0);
 }
@@ -1706,6 +1706,8 @@ int main(int argc, char **argv)
     struct view_input in;
     struct viewer vw;
     int i, want_list = 0, rc;
+
+    mmo_plat_crash_install("view");
 
     o.name = VIEW_DEFAULT_CHANNEL;
     o.scale = PLATREVAMP_VIEW_SCALE_AUTO;

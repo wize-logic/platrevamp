@@ -10,25 +10,28 @@
  * farther from its target.
  *
  * PLATREVAMP_CAMERA_DISTANCE is that stance, as a percent of retail's own
- * per-map distance: 100 is retail, 130 is a third farther out, 200 is the
- * ceiling. The launcher writes it from its `camera-distance` setting; the
+ * per-map distance: 100 is retail and 130 is the ceiling, a third farther
+ * out. The launcher writes it from its `camera-distance` setting; the
  * patched FieldCamera_Create scales every row's distance (and slides the far
  * plane by the same span) at map load. Nothing else moves: the angles, fovs
  * and near planes stay retail's, and a cutscene's own absolute
  * Camera_SetDistance still lands exactly where it was authored.
  *
- * The range is 100..200 rather than open-ended in both directions: below 100
- * shows less world than the game was drawn for, and past 200 the camera can
- * outrun the map blocks the field has actually loaded, which reads as the
- * world ending in black. A value outside the range is refused loudly and the
- * game keeps retail's camera, the same posture as PLATREVAMP_BUTTON_MODE.
+ * The range is 100..130 rather than open-ended in both directions: below 100
+ * shows less world than the game was drawn for, and past 130 the camera
+ * starts to outrun the map blocks the field has actually loaded, which reads
+ * as the world ending in black at the corners. 130 is where the measurement
+ * says it still does not (ENGINE_LIMITS.md: 93 dark pixels of 65,280 against
+ * retail's own 109, with 4 at the edges; 200 was 851, with 659 at the edges).
+ * A value outside the range is refused loudly and the game keeps retail's
+ * camera, the same posture as PLATREVAMP_BUTTON_MODE.
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 
 #define PLATREVAMP_CAMERA_MIN 100
-#define PLATREVAMP_CAMERA_MAX 200
+#define PLATREVAMP_CAMERA_MAX 130
 
 int platrevamp_camera_distance_percent(void)
 {

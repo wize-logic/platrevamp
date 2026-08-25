@@ -273,6 +273,21 @@ static void test_input_line(void)
                                   sizeof line) == 1 &&
               strcmp(line, "To Dawn: hi_") == 0,
           "a whisper target outranks the channel label");
+
+    /* The prefix's key is the guest's published channel, so the label
+     * lookup is by channel, not by tab. */
+    CHECK(view_ui_chat_type_label(PLATREVAMP_HUD_CHAT_NORMAL) == NULL,
+          "the default channel composes bare");
+    CHECK(view_ui_chat_type_label(PLATREVAMP_HUD_CHAT_TRADE) != NULL &&
+              strcmp(view_ui_chat_type_label(PLATREVAMP_HUD_CHAT_TRADE),
+                     "Trade") == 0,
+          "the trade channel names the Trade tab");
+    CHECK(view_ui_chat_type_label(PLATREVAMP_HUD_CHAT_WHISPER) != NULL &&
+              strcmp(view_ui_chat_type_label(PLATREVAMP_HUD_CHAT_WHISPER),
+                     "Whispers") == 0,
+          "the whisper channel names the Whispers tab");
+    CHECK(view_ui_chat_type_label(PLATREVAMP_HUD_CHAT_SYSTEM) == NULL,
+          "a channel no tab sends on has no label");
 }
 
 static void test_fade(void)

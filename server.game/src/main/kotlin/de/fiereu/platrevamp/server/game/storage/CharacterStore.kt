@@ -67,6 +67,14 @@ data class StoredCharacter(
 )
 
 /**
+ * Refusal of a name some other character already answers to. It is thrown rather than returned
+ * because every caller wants the character it asked for, and a name already spoken for is the one
+ * ordinary way it does not get one.
+ */
+class CharacterNameTakenException(val name: String) :
+    IllegalStateException("character name '$name' is already taken")
+
+/**
  * Write-through cache over [CharacterRepository]. Memory is the live version and the database
  * mirrors it. Aggregates enter the database on creation and are written back when marked dirty:
  * after a debounce by the periodic flusher, or immediately through [flushCharacterAsync] on events
@@ -92,8 +100,15 @@ constructor(
   private val dirtySince = ConcurrentHashMap<Long, Long>()
   private val pendingUnload = ConcurrentHashMap.newKeySet<Long>()
   private val flushLocks = ConcurrentHashMap<Long, Mutex>()
+  // Held across the whole of a creation: without it two accounts submitting the same name
+  // at once both read it free and both insert. The database's unique index is the backstop
+  // for a second server process, but only one of these ever runs against a game database.
+  private val nameLock = Mutex()
 
-  /** Create a character at its region's new-game start. Party, PC and bag stay empty. */
+  /**
+   * Create a character at its region's new-game start. Party, PC and bag stay empty. Throws
+   * [CharacterNameTakenException] when [name] is already in use, whoever owns it.
+   */
   suspend fun createCharacter(
       userId: Int,
       name: String,
@@ -101,6 +116,26 @@ constructor(
       startingRegion: Region,
       skins: Map<SkinSlot, Skin> = emptyMap(),
       skinRegionSelectionIndex: Int = 0,
+  ): StoredCharacter =
+      nameLock.withLock {
+        if (isNameTaken(name)) throw CharacterNameTakenException(name)
+        insertNewCharacter(name, gender, startingRegion, userId, skins, skinRegionSelectionIndex)
+      }
+
+  /**
+   * Whether [name] belongs to a character already, ignoring case. Cached characters are only the
+   * connected ones, so the database answers for everybody else.
+   */
+  suspend fun isNameTaken(name: String): Boolean =
+      findCachedByName(name) != null || repository.nameTaken(name)
+
+  private suspend fun insertNewCharacter(
+      name: String,
+      gender: CharacterGender,
+      startingRegion: Region,
+      userId: Int,
+      skins: Map<SkinSlot, Skin>,
+      skinRegionSelectionIndex: Int,
   ): StoredCharacter {
     val female = gender == CharacterGender.FEMALE
     val start = NewGameStarts.forRegion(startingRegion, female)
@@ -255,6 +290,13 @@ constructor(
    *
    * [preferredSlot] is honoured for a box seat when it is free, which is how a catch keeps the slot
    * the engine already showed; anything else takes the first free one.
+   *
+   * The owner is overwritten with this character's, the same rule [swapPartyMonster] states: the
+   * caller decides identity, never seating. A GTL purchase handed the listing's record in with the
+   * seller's owner still on it — the row then flushed under the seller (vanishing from the buyer on
+   * the next load, and haunting the seller's box), and the slot chosen against the buyer's
+   * containers collided with the seller's own (owner, container, slot) uniqueness, which refused
+   * every later delivery as "no room".
    */
   suspend fun addPokemon(
       characterId: Long,
@@ -262,11 +304,12 @@ constructor(
       preferredSlot: Int? = null,
   ): Pokemon? {
     var seated: Pokemon? = null
+    val owned = pokemon.copy(ownerId = characterId)
     val written =
         mutateDurably(
             characterId,
             apply = { stored ->
-              val monster = seat(stored, pokemon, preferredSlot) ?: return@mutateDurably null
+              val monster = seat(stored, owned, preferredSlot) ?: return@mutateDurably null
               seated = monster
               // Copy instead of mutating in place, so flusher snapshots never see a half-updated
               // list.
@@ -338,6 +381,53 @@ constructor(
           }
         },
     )
+  }
+
+  /**
+   * One half of a trade: the party monster [outgoingId] leaves and [incoming] takes its exact slot,
+   * in a single durable write. Answers with the monster that left, or null when [outgoingId] is not
+   * in the party — a box move between selection and settlement is a refusal here, not a guess. The
+   * party never has a hole in it, because the swap is in place; that is also why a one-monster
+   * party can trade where it could never release.
+   *
+   * [incoming] is seated as handed in except for its place: owner, container and slot are
+   * overwritten with this character's, so the caller only decides identity, never seating.
+   */
+  suspend fun swapPartyMonster(characterId: Long, outgoingId: Long, incoming: Pokemon): Pokemon? {
+    var removed: Pokemon? = null
+    val written =
+        mutateDurably(
+            characterId,
+            apply = { stored ->
+              val out = stored.pokemon.firstOrNull { it.id == outgoingId }
+              if (out == null || stored.pokemon.any { it.id == incoming.id }) {
+                return@mutateDurably null
+              }
+              removed = out
+              val seated =
+                  incoming.copy(
+                      ownerId = characterId,
+                      container = PokemonContainer.PARTY,
+                      containerSlot = out.containerSlot,
+                  )
+              stored.copy(
+                  pokemon =
+                      stored.pokemon
+                          .map { if (it.id == outgoingId) seated else it }
+                          .toMutableList())
+            },
+            rollback = { stored ->
+              val back = removed
+              if (back == null) stored
+              else
+                  stored.copy(
+                      pokemon =
+                          stored.pokemon
+                              .map { if (it.id == incoming.id) back else it }
+                              .toMutableList())
+            },
+        )
+    return if (written) removed else null
   }
 
   /** Replace one party monster by id, for example after a battle changed hp, xp, or level. */

@@ -99,6 +99,13 @@ A replayed old-but-signed feed is the residual: it cannot corrupt an install,
 only hold it at the revision it names, and `min_revision` is the operator's
 lever against that.
 
+**`.forceupdate` beside the install is a full repair** — the retail updater's
+own trigger, honoured on both hosts. With it present the hash shortcut is
+skipped, so every file the feed vouches for is fetched and proven again,
+current or not; the file is removed only after the repair succeeds, so a
+failed one repairs again next Play. It is how an operator re-pulls a channel
+end to end without staling a file by hand.
+
 **Publishing is `mmo/publish.sh`.** One command from this tree to the folder
 a web server serves: it drives `dist.sh` with the channel URL and key baked
 into both releases, signs each staged install into its channel through

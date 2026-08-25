@@ -13,6 +13,7 @@
 #include "field/field_system.h"
 #include "field_system.h"
 #include "field_task.h"
+#include "item.h"
 #include "message_util.h"
 #include "party.h"
 #include "pokedex.h"
@@ -22,6 +23,8 @@
 
 #include "../../../include/charcode.h"
 #include "../../../include/client.h"
+#include "../../../include/game.h"
+#include "../../../include/idmap.h"
 #include "../../../include/hud_channel.h"
 #include "../../../include/platform.h"
 #include "../../../include/region.h"
@@ -31,6 +34,9 @@ extern FieldSystem *pc_lab_field_system(void);
 extern int platrevamp_font_export(uint8_t *gfx, uint8_t *advance, unsigned max,
                                uint32_t *out_n);
 extern int platrevamp_apps_busy(void); /* platrevamp_apps.c */
+/* platrevamp_trade.c / platrevamp_link.c: a comm scene owns both screens. */
+extern int platrevamp_trade_scene_up(void);
+extern int platrevamp_link_scene_up(void);
 /* platrevamp_encounter.c: which engine party slot a server record sits in, and
  * whether the seated party is still the one the mirror describes. */
 extern int platrevamp_party_engine_slot(s64 id);
@@ -62,6 +68,12 @@ extern int platrevamp_label_plate_at(int i, int *x, int *y, const char **name);
 int platrevamp_hud_windowed(void)
 {
     return g_hud != NULL;
+}
+
+/* CMD_GTL's wide arguments, as the window last wrote them. NULL headless. */
+const struct platrevamp_hud_gtl_ask *platrevamp_hud_gtl_args(void)
+{
+    return g_hud != NULL ? &g_hud->cmd_gtl : NULL;
 }
 
 static mmo_shm g_hud_page = MMO_SHM_INIT;
@@ -114,6 +126,12 @@ static uint32_t lower_now(FieldSystem *fs)
     if (fs == NULL)
         return PLATREVAMP_HUD_LOWER_GUEST;
     if (FieldSystem_HasChildProcess(fs))
+        return PLATREVAMP_HUD_LOWER_GUEST;
+    /* A comm scene between its applications (the trade sequence swapping
+     * table for animation, an encounter winding the map back up) has no
+     * child for a few frames but still owns both screens; without this the
+     * second screen collapsed and re-opened mid-scene. */
+    if (platrevamp_trade_scene_up() || platrevamp_link_scene_up())
         return PLATREVAMP_HUD_LOWER_GUEST;
     /* Every engine screen that owns the two DS screens rides
      * processManager->child (FieldSystem_StartChildProcess). A field that is
@@ -305,6 +323,165 @@ static void fill_objectives(struct platrevamp_hud_snap *s, const platrevamp_clie
     }
 }
 
+/* An item's display name, out of the engine's own bank, by its SERVER id.
+ * Falls back to "Item <wire id>" for a stack the engine cannot name. */
+static void item_label(u16 server_item, char *dst, size_t cap)
+{
+    const char *why;
+    u16 engine_item = mmo_id_item_from_server(server_item, &why);
+
+    if (dst == NULL || cap == 0)
+        return;
+    dst[0] = '\0';
+    if (engine_item != 0) {
+        String *str = String_Init(24, HEAP_ID_SYSTEM);
+
+        if (str != NULL) {
+            Item_LoadName(str, engine_item, HEAP_ID_SYSTEM);
+            latin1_from_string(str, dst, cap);
+            String_Free(str);
+        }
+    }
+    if (dst[0] == '\0')
+        snprintf(dst, cap, "Item %u", (unsigned)server_item);
+}
+
+/* A species' display name by its SERVER dex id, same fallback shape. */
+static void species_label(u16 dex, char *dst, size_t cap)
+{
+    const char *why;
+    u16 engine_species = mmo_id_species_from_server(dex, &why);
+
+    if (dst == NULL || cap == 0)
+        return;
+    dst[0] = '\0';
+    if (engine_species != 0) {
+        String *str = MessageUtil_SpeciesName(engine_species, HEAP_ID_SYSTEM);
+
+        if (str != NULL) {
+            latin1_from_string(str, dst, cap);
+            String_Free(str);
+        }
+    }
+    if (dst[0] == '\0')
+        snprintf(dst, cap, "No.%u", (unsigned)dex);
+}
+
+static void fill_gtl(struct platrevamp_hud_snap *s, const platrevamp_client *c)
+{
+    const platrevamp_gtl *g;
+    int i, n;
+
+    if (c == NULL)
+        return;
+    g = platrevamp_client_gtl(c);
+    if (g == NULL)
+        return;
+    s->gtl.open = g->session_open ? 1u : 0u;
+    s->gtl.kind = (uint32_t)g->kind;
+    s->gtl.page = (uint32_t)g->page;
+    s->gtl.total = g->total > 0 ? (uint32_t)g->total : 0u;
+    n = g->count;
+    if (n > (int)PLATREVAMP_HUD_GTL_ROWS)
+        n = (int)PLATREVAMP_HUD_GTL_ROWS;
+    s->gtl.row_n = (uint32_t)n;
+    for (i = 0; i < n; i++) {
+        const platrevamp_gtl_row *r = &g->row[i];
+        struct platrevamp_hud_gtl_row *d = &s->gtl.row[i];
+
+        d->kind = r->kind == MMO_GTL_KIND_ITEM ? 1u : 0u;
+        d->price = r->price > 0 ? (uint32_t)r->price : 0u;
+        d->quantity = r->quantity > 0 ? (uint32_t)r->quantity : 0u;
+        d->listed_at = r->listed_at > 0 ? (uint32_t)r->listed_at : 0u;
+        d->expires_at = r->expires_at > 0 ? (uint32_t)r->expires_at : 0u;
+        d->own_state = (uint32_t)r->own_state;
+        d->own_remaining =
+            r->own_remaining > 0 ? (uint32_t)r->own_remaining : 0u;
+        d->own_unclaimed =
+            r->own_unclaimed > 0 ? (uint32_t)r->own_unclaimed : 0u;
+        d->nature = PLATREVAMP_HUD_GTL_NONE;
+        if (r->have_mon) {
+            int v;
+
+            if (r->mon.nickname[0] != '\0')
+                put_str(d->label, sizeof d->label, r->mon.nickname);
+            else
+                species_label(r->mon.dex_id, d->label, sizeof d->label);
+            d->species = r->mon.species;
+            d->level = (uint32_t)r->mon.level;
+            d->nature = (uint32_t)r->mon.nature;
+            d->shiny = r->mon.shiny ? 1u : 0u;
+            for (v = 0; v < 6; v++)
+                d->iv[v] = r->mon.iv[v];
+        } else
+            item_label(r->item_id, d->label, sizeof d->label);
+    }
+    n = g->quote_count;
+    if (n > (int)PLATREVAMP_HUD_GTL_ROWS)
+        n = (int)PLATREVAMP_HUD_GTL_ROWS;
+    s->gtl.quote_n = (uint32_t)n;
+    for (i = 0; i < n; i++) {
+        s->gtl.quote[i].item = (uint32_t)g->quote[i].item_id;
+        s->gtl.quote[i].price =
+            g->quote[i].price > 0 ? (uint32_t)g->quote[i].price : 0u;
+        item_label(g->quote[i].item_id, s->gtl.quote[i].label,
+                   sizeof s->gtl.quote[i].label);
+    }
+    n = g->log.count;
+    if (n > (int)PLATREVAMP_HUD_GTL_LOG_N)
+        n = (int)PLATREVAMP_HUD_GTL_LOG_N;
+    s->gtl.log_n = (uint32_t)n;
+    for (i = 0; i < n; i++) {
+        const mmo_gtl_log_row *lr = &g->log.rows[i];
+        struct platrevamp_hud_gtl_logrow *d = &s->gtl.log[i];
+
+        d->type = (uint32_t)(lr->type & 3);
+        d->amount = lr->amount > 0 ? (uint32_t)lr->amount : 0u;
+        d->total = lr->total > 0 ? (uint32_t)lr->total : 0u;
+        d->epoch = lr->epoch > 0 ? (uint32_t)lr->epoch : 0u;
+        if (lr->type & 1)
+            item_label((u16)lr->what, d->label, sizeof d->label);
+        else
+            species_label((u16)lr->what, d->label, sizeof d->label);
+    }
+    s->gtl.result_code = (int32_t)g->result.code;
+    s->gtl.result_a = (int32_t)g->result.a;
+    s->gtl.result_b = (int32_t)g->result.b;
+    s->gtl.result_seq = (uint32_t)g->result_seq;
+    /* A result naming a species or an item resolves here too: the window
+     * has no banks, so the guest swaps the id blank for the name by writing
+     * it into the matching row label when it can... the window formats the
+     * toast from code+a+b and looks names up in the page it already shows. */
+}
+
+/* The wallet and the bag, for the GTL create picker and the buy math. */
+static void fill_bag(struct platrevamp_hud_snap *s, const platrevamp_client *c)
+{
+    const platrevamp_bag *b;
+    const platrevamp_world_state *w;
+    int i, n;
+
+    if (c == NULL)
+        return;
+    w = platrevamp_client_world_state(c);
+    if (w != NULL && w->valid && w->money > 0)
+        s->money = (uint32_t)w->money;
+    b = platrevamp_client_bag(c);
+    if (b == NULL || !b->valid)
+        return;
+    n = b->count;
+    if (n > (int)PLATREVAMP_HUD_BAG_N)
+        n = (int)PLATREVAMP_HUD_BAG_N;
+    s->bag_n = (uint32_t)n;
+    for (i = 0; i < n; i++) {
+        s->bag[i].item = (uint32_t)b->stack[i].item_id;
+        s->bag[i].count =
+            b->stack[i].quantity > 0 ? (uint32_t)b->stack[i].quantity : 0u;
+        item_label(b->stack[i].item_id, s->bag[i].label,
+                   sizeof s->bag[i].label);
+    }
+}
+
 static void fill_friends(struct platrevamp_hud_snap *s, const platrevamp_client *c)
 {
     const platrevamp_friends *f;
@@ -440,7 +617,8 @@ void platrevamp_hud_publish_plates(void)
 
 void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
                              const char *reason, const char *compose,
-                             int composing, const char *compose_to)
+                             int composing, const char *compose_to,
+                             uint32_t send_type)
 {
     FieldSystem *fs = pc_lab_field_system();
     struct platrevamp_hud_snap snap;
@@ -456,14 +634,20 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
     snap.composing = composing ? 1u : 0u;
     put_str(snap.compose, sizeof snap.compose, compose);
     put_str(snap.compose_to, sizeof snap.compose_to, compose_to);
+    snap.send_type = send_type;
     snap.font_ready = g_font_sent ? 1u : 0u;
-    /* A screen this client asked the engine for counts too: while the bag is
-     * up there is no field map at all, so the two conditions below are both
-     * false and the window's own HUD would sit bright across it. */
-    snap.guest_busy = ((fs != NULL && FieldSystem_IsRunningFieldMap(fs)
+    /* Busy is "the guest has the player's attention": a dialog or menu on
+     * a running map, any child application (their map is torn down, which
+     * is why IsRunningFieldMap must NOT gate this — the trade and battle
+     * scenes ran with the panels sitting bright on top of them), a screen
+     * this client asked the engine for, or a comm scene between its
+     * applications. */
+    snap.guest_busy = ((fs != NULL
                         && (fs->task != NULL
                             || FieldSystem_HasChildProcess(fs)))
-                       || platrevamp_apps_busy())
+                       || platrevamp_apps_busy()
+                       || platrevamp_trade_scene_up()
+                       || platrevamp_link_scene_up())
                       ? 1u : 0u;
     /* A fresh character has no dex; retail disables the button, and the
      * window needs the fact to draw the same refusal. */
@@ -476,6 +660,8 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
     fill_guild(&snap, c);
     fill_map(&snap, c);
     fill_objectives(&snap, c);
+    fill_gtl(&snap, c);
+    fill_bag(&snap, c);
     fill_net(&snap, c, flags, reason);
     fill_plates(&snap);
     if (g_have_last && memcmp(&g_last, &snap, sizeof snap) == 0)

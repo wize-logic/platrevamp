@@ -65,7 +65,7 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
 #define MMO_LAUNCH_HD3D_MAX   3
 #define MMO_LAUNCH_VIEWPORT   16
 #define MMO_LAUNCH_CAMERA_MIN 100
-#define MMO_LAUNCH_CAMERA_MAX 200
+#define MMO_LAUNCH_CAMERA_MAX 130
 
 /*
  * One session's settings. An empty string means "not chosen", and the plan
@@ -107,7 +107,7 @@ typedef struct {
     int  scale;                         /* 0 = auto, else 1..MMO_LAUNCH_SCALE_MAX */
     char viewport[MMO_LAUNCH_VIEWPORT]; /* auto, native, 16:9, 16:10, 4:3, or N */
     int  camera;                        /* field camera distance, percent of
-                                         * retail's per-map value; 100..200,
+                                         * retail's per-map value; 100..130,
                                          * PLATREVAMP_CAMERA_DISTANCE when not 100 */
     int  render_scale;                  /* 1..MMO_LAUNCH_RS_MAX */
     int  hd3d;                          /* 1..MMO_LAUNCH_HD3D_MAX, PC_HD3D */

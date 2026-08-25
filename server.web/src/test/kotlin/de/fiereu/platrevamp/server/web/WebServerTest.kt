@@ -45,7 +45,13 @@ class WebServerTest :
             WebServer(
                 WebConfig(port = 0, staticRoot = root),
                 RegistrationService(store, RateLimiter(5)),
-                StatusProbe(1, 2, clock = { 0 }, reachable = { it == 1 }))
+                StatusProbe(
+                    "login.test",
+                    1,
+                    "game.test",
+                    2,
+                    clock = { 0 },
+                    reachable = { _, port -> port == 1 }))
         server.start()
       }
 
