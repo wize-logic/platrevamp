@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The whole of the Java side of this app, and there is no Java in it.
+
+  android.app.NativeActivity is the framework's own activity: it loads the
+  library named below and calls ANativeActivity_onCreate in it, so the
+  surface, the input queue and the lifecycle all arrive in C. hasCode="false"
+  says the same thing to the packager, which is that this APK carries no
+  classes.dex and aapt2 should not expect one.
+
+  targetSdkVersion is 28 deliberately and it is the one number here worth
+  arguing about: it is the last level before scoped storage, which is Phase
+  5's problem and not this one's. Raising it is a decision that belongs with
+  the cartridge delivery task, not with the surface.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="org.platrevamp.handheld"
+          android:versionCode="1"
+          android:versionName="0.1">
+
+  <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+  <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+  <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+
+  <uses-permission android:name="android.permission.INTERNET" />
+
+  <application android:label="PlatRevamp"
+               android:hasCode="false"
+               android:allowBackup="false">
+    <activity android:name="android.app.NativeActivity"
+              android:label="PlatRevamp"
+              android:launchMode="singleTask"
+              android:exported="true"
+              android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode">
+      <!-- The .so this loads: lib/armeabi-v7a/libpokeplatinum.so, which is
+           the engine, this client and the code beside this file, fused. -->
+      <meta-data android:name="android.app.lib_name" android:value="pokeplatinum" />
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

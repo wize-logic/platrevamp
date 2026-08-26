@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 #define PLATREVAMP_HUD_MAGIC   0x4F4D4855u /* 'OMHU' */
-#define PLATREVAMP_HUD_VERSION 9u
+#define PLATREVAMP_HUD_VERSION 10u
 #define PLATREVAMP_HUD_SUFFIX  ".hud"
 
 #define PLATREVAMP_HUD_LOWER_POKETCH 0u
@@ -156,6 +156,20 @@ extern "C" {
 #define PLATREVAMP_HUD_GTL_LOG       7 /* ask for the trade log */
 #define PLATREVAMP_HUD_GTL_MARKET    8 /* arg: quote row<<8 — cmd_gtl.qty, .price
                                      * the whole-purchase budget */
+
+/* The mailbox, from the window's own Mail frame. Verb in the low byte, the
+ * verb's own argument above it; a compose carries three strings too wide for
+ * that, so they ride `cmd_mail`, written before the command word the way
+ * cmd_gtl is. The guest answers by refreshing snap.mail. */
+#define PLATREVAMP_HUD_CMD_MAIL 11u
+
+#define PLATREVAMP_HUD_MAIL_ASK     0 /* arg: sent<<8 | page<<16 — ask for a page */
+#define PLATREVAMP_HUD_MAIL_READ    1 /* arg: row<<8 — open that row's letter */
+#define PLATREVAMP_HUD_MAIL_DELETE  2 /* arg: row<<8 */
+#define PLATREVAMP_HUD_MAIL_SEND    3 /* cmd_mail carries to / subject / body */
+/* Open the letter on the engine's own stationery (applications/mail.c),
+ * which is the screen the game already draws. arg: row<<8. */
+#define PLATREVAMP_HUD_MAIL_PAPER   4
 
 #define PLATREVAMP_HUD_ACT_CHALLENGE 0
 #define PLATREVAMP_HUD_ACT_WHISPER   1
@@ -318,6 +332,54 @@ struct platrevamp_hud_gtl {
     uint32_t result_seq;
 };
 
+/* The mailbox, as the guest's client store holds it (platrevamp_client_mail).
+ * Ten rows to a page because that is retail's own pager -- f/rV0 is a
+ * Cp0(10, 8): ten rows, eight page buttons -- so a page here and a page on
+ * the wire are the same thing. The window draws rows and answers clicks by
+ * row index; the guest resolves an index against the same held page. */
+#define PLATREVAMP_HUD_MAIL_ROWS    10
+#define PLATREVAMP_HUD_MAIL_SUBJECT 48
+#define PLATREVAMP_HUD_MAIL_BODY    2048
+
+struct platrevamp_hud_mail_row {
+    uint32_t id_lo;    /* the letter's id, split so the -m32 game and the */
+    uint32_t id_hi;    /* 64-bit window lay the struct out the same way */
+    char     who[PLATREVAMP_HUD_NAME];  /* sender on the inbox, recipient on sent */
+    char     subject[PLATREVAMP_HUD_MAIL_SUBJECT];
+    uint32_t epoch;    /* when it was sent, unix seconds */
+    uint32_t unread;
+};
+
+struct platrevamp_hud_mail {
+    uint32_t valid;       /* a mail packet has arrived */
+    uint32_t inbox;       /* whole-box counts, not this page's */
+    uint32_t unread;      /* what raises the bar's mail badge */
+    uint32_t sent;
+    uint32_t listed_sent; /* which box the held page is */
+    uint32_t page;
+    uint32_t row_n;
+    struct platrevamp_hud_mail_row row[PLATREVAMP_HUD_MAIL_ROWS];
+    /* The letter that is open, if one is. `open_id` zero: none. */
+    uint32_t open_id_lo;
+    uint32_t open_id_hi;
+    uint32_t open_sent;
+    uint32_t open_epoch;
+    char     open_who[PLATREVAMP_HUD_NAME];
+    char     open_subject[PLATREVAMP_HUD_MAIL_SUBJECT];
+    char     open_body[PLATREVAMP_HUD_MAIL_BODY];
+    /* The last compose answer (s2c 0x96). The window toasts each exactly
+     * once by watching the sequence; the codes are retail's sj1.Y90. */
+    int32_t  result_code;
+    uint32_t result_seq;
+};
+
+/* CMD_MAIL_SEND's three strings, the same ordering discipline as cmd_gtl. */
+struct platrevamp_hud_mail_send {
+    char to[PLATREVAMP_HUD_NAME];
+    char subject[PLATREVAMP_HUD_MAIL_SUBJECT];
+    char body[PLATREVAMP_HUD_MAIL_BODY];
+};
+
 /* The bag, for the create-listing picker. */
 #define PLATREVAMP_HUD_BAG_N 64
 
@@ -371,6 +433,7 @@ struct platrevamp_hud_snap {
     struct platrevamp_hud_plate  plate[PLATREVAMP_HUD_PLATE_N];
     struct platrevamp_hud_objective objective[PLATREVAMP_HUD_OBJECTIVE_N];
     struct platrevamp_hud_gtl    gtl;
+    struct platrevamp_hud_mail   mail;
     /* The wallet and the bag, for the GTL's create picker and buy math. */
     uint32_t money;
     uint32_t bag_n;
@@ -411,6 +474,8 @@ struct platrevamp_hud_shm {
     char     cmd_name[PLATREVAMP_HUD_CMD_SLOTS][PLATREVAMP_HUD_NAME];
     /* CMD_GTL's wide arguments, same ordering discipline. */
     struct platrevamp_hud_gtl_ask cmd_gtl;
+    /* CMD_MAIL_SEND's three strings, same discipline again. */
+    struct platrevamp_hud_mail_send cmd_mail;
 };
 
 /* Zero an ask to "no filters, no amounts": -1 everywhere, empty species. */

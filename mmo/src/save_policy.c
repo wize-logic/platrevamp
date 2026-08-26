@@ -15,10 +15,15 @@
  * block wrongly called LOCAL would let a forged local value stand, which is the
  * exploit this whole split exists to close.
  *
- * The SERVER vs SERVICE line has no persist/seat consequence today — both are
- * kept off the local disk — and only starts to matter when Phase 4's WorldState
- * seats the SERVER blocks; that is where a misplaced SERVICE block would first
- * be observable, and where it should be reclassified if it is. */
+ * The SERVER vs SERVICE line began with no persist/seat consequence — both are
+ * kept off the local disk — and it acquires one block at a time as each SERVER
+ * block gets a wire that seats and reports it. Most have had one for a while
+ * (PARTY, BAG, VARS_FLAGS, PC_BOXES and their kin); IMAGE_CLIPS, POFFINS,
+ * SEAL_CASE and LINK_CONTEST_RECORDS got theirs from
+ * mods/platrevamp/src/platrevamp_save_blocks.c, which carries a whole block on the
+ * script-state op. A SERVER block with no such wire is still a promise this
+ * table is making and the wire has not kept, and it is where a misplaced
+ * SERVICE block would first be observable. */
 
 #include <stdio.h>
 

@@ -186,6 +186,7 @@ enum view_ui_win_id {
     VIEW_UI_WIN_NEARBY,
     VIEW_UI_WIN_INSTANCE,
     VIEW_UI_WIN_GTL,
+    VIEW_UI_WIN_MAIL,
     VIEW_UI_WIN_N
 };
 

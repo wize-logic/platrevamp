@@ -1120,13 +1120,17 @@ static void seat_script_state(platrevamp_client *c, size_t n)
      * that pumps the socket, and nothing keeps a pointer past this function. */
     static mmo_script_flag flags[MMO_SCRIPT_FLAG_MAX];
     static mmo_script_var vars[MMO_SCRIPT_VAR_MAX];
+    mmo_save_block blocks[MMO_SAVE_BLOCK_MAX];
     int nflags = 0, fstored = 0, nvars = 0, vstored = 0;
+    int nblocks = 0, bstored = 0;
 
     if (mmo_game_read_script_state(c->gbuf, n,
                                    flags, (int)(sizeof flags / sizeof flags[0]),
                                    &nflags, &fstored,
                                    vars, (int)(sizeof vars / sizeof vars[0]),
-                                   &nvars, &vstored) != 0)
+                                   &nvars, &vstored,
+                                   blocks, MMO_SAVE_BLOCK_MAX,
+                                   &nblocks, &bstored) != 0)
         return;
 
     unsigned seq = c->script_state.seq + 1;
@@ -1135,6 +1139,27 @@ static void seat_script_state(platrevamp_client *c, size_t n)
     c->script_state.seated = 1;
     c->script_state.seq = seq;
     c->script_state.out_of_range = (nflags - fstored) + (nvars - vstored);
+
+    /* The blocks are copied out of the frame here: the reader left them
+     * pointing into `c->gbuf`, which the next packet reuses, and the field this
+     * seats into does not exist yet -- a seat lands ahead of the map. A block
+     * too wide for the holder is dropped and counted rather than truncated,
+     * because half a fashion case is not a fashion case. */
+    c->script_state.blocks_dropped = nblocks - bstored;
+    for (int i = 0; i < bstored; i++) {
+        int at = c->script_state.block_count;
+
+        if (blocks[i].len > MMO_SAVE_BLOCK_BYTES) {
+            c->script_state.blocks_dropped++;
+            continue;
+        }
+        c->script_state.block[at].id = blocks[i].id;
+        c->script_state.block[at].len = blocks[i].len;
+        if (blocks[i].len > 0)
+            memcpy(c->script_state.block[at].data, blocks[i].data,
+                   (size_t)blocks[i].len);
+        c->script_state.block_count++;
+    }
 
     for (int i = 0; i < fstored; i++) {
         int id = flags[i].id;
@@ -1223,6 +1248,10 @@ static void seat_mon(platrevamp_party_mon *d, const mmo_monster *m)
         d->ev[i] = m->ev[i];
         d->iv[i] = m->iv[i];
     }
+    for (int i = 0; i < MMO_MON_CONDITIONS; i++)
+        d->cond[i] = m->cond[i];
+    d->sheen = m->sheen;
+    d->ribbons_super = m->ribbons_super;
     d->nature = m->nature;
     d->friendship = m->friendship;
     d->form = m->form;
@@ -2640,6 +2669,7 @@ static int seat_mail_result(platrevamp_client *c, size_t n)
     }
     m->valid = 1;
     m->result = (int)code;
+    m->result_seq++;
     return 1;
 }
 
@@ -2659,8 +2689,10 @@ static int seat_mail_detail(platrevamp_client *c, size_t n)
     }
     m->valid = 1;
     m->have_detail = present;
-    if (present)
+    if (present) {
         m->detail = one;
+        m->detail_sent = sent ? 1 : 0;
+    }
     return 1;
 }
 
@@ -5553,17 +5585,19 @@ int platrevamp_client_send_face(platrevamp_client *c, int dir)
  * them. */
 int platrevamp_client_send_script_state(platrevamp_client *c,
                                      const mmo_script_flag *flags, int nflags,
-                                     const mmo_script_var *vars, int nvars)
+                                     const mmo_script_var *vars, int nvars,
+                                     const mmo_save_block *blocks, int nblocks)
 {
     if (!c || c->ph != P_IN_GAME)
         return -1;
-    if (nflags <= 0 && nvars <= 0)
+    if (nflags <= 0 && nvars <= 0 && nblocks <= 0)
         return 0;
 
     mmo_wbuf body;
     mmo_wbuf_init(&body);
     int rc;
-    if (mmo_game_write_script_state(&body, flags, nflags, vars, nvars) != 0)
+    if (mmo_game_write_script_state(&body, flags, nflags, vars, nvars,
+                                    blocks, nblocks) != 0)
         rc = (fail(c, "script: could not frame ScriptState"), -1);
     else
         rc = send_game_packet(c, MMO_GAME_OP_SCRIPT_STATE, body.data, body.len,

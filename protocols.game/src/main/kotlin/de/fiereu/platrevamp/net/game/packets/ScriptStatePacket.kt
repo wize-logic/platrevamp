@@ -19,8 +19,30 @@ data class ScriptVarEntry(
 )
 
 /**
+ * One save block of the game's, carried whole and as opaque bytes.
+ *
+ * [id] is the engine's own `SaveTableEntryID`. The bytes are the engine's struct and neither end
+ * reads a field of them: a fashion case is a bitfield of what a player owns and a poffin case is a
+ * hundred eight-byte rows, and there is nothing for the two ends to negotiate about either. The
+ * server's whole job is to hold them and hand them back.
+ *
+ * These exist because a handful of blocks the client's save policy calls server-owned had no wire
+ * op at all, so what the game wrote into them lived for one session — a contest ribbon's accessory,
+ * a cooked poffin, a link contest's placement board.
+ */
+data class SaveBlockEntry(
+    val id: Int,
+    val data: ByteArray,
+) {
+  override fun equals(other: Any?): Boolean =
+      other is SaveBlockEntry && id == other.id && data.contentEquals(other.data)
+
+  override fun hashCode(): Int = id * 31 + data.contentHashCode()
+}
+
+/**
  * The state the client's own script VM reads and writes: the engine's `VarsFlags` save block, sent
- * as a sparse list either way.
+ * as a sparse list either way, and the whole save blocks that hang off the same ownership.
  *
  * This packet is not retail's. 31914's server runs the cutscene and its client only ever replies to
  * a box, so there is no opcode there for either direction of this — see `mmo/DIVERGENCE.md`. Here
@@ -36,6 +58,12 @@ data class ScriptVarEntry(
 data class ScriptStatePacket(
     val flags: List<ScriptFlagEntry>,
     val vars: List<ScriptVarEntry>,
+    /**
+     * Save blocks, on the same terms as the two lists above: absolute coming down, only what
+     * changed going up. Empty by default so a body that ends before the block count still decodes
+     * as the seat it is.
+     */
+    val blocks: List<SaveBlockEntry> = emptyList(),
 )
 
 private val ScriptFlagEntryCodec: Codec<ScriptFlagEntry> =
@@ -56,10 +84,20 @@ private val ScriptVarEntryCodec: Codec<ScriptVarEntry> =
       }
     }
 
+private val SaveBlockEntryCodec: Codec<SaveBlockEntry> =
+    object : PacketCodec<SaveBlockEntry>() {
+      override fun CodecScope<SaveBlockEntry>.body(): SaveBlockEntry {
+        val id = field(U8) { it.id }
+        val data = field(bytesPrefixed(U16LE)) { it.data }
+        return SaveBlockEntry(id, data)
+      }
+    }
+
 object ScriptStatePacketCodec : PacketCodec<ScriptStatePacket>() {
   override fun CodecScope<ScriptStatePacket>.body(): ScriptStatePacket {
     val flags = field(ScriptFlagEntryCodec.listPrefixed(U16LE)) { it.flags }
     val vars = field(ScriptVarEntryCodec.listPrefixed(U16LE)) { it.vars }
-    return ScriptStatePacket(flags, vars)
+    val blocks = field(SaveBlockEntryCodec.listPrefixed(U8)) { it.blocks }
+    return ScriptStatePacket(flags, vars, blocks)
   }
 }

@@ -13,6 +13,10 @@ import de.fiereu.platrevamp.server.game.storage.CharacterRepository
 import de.fiereu.platrevamp.server.game.storage.GtlRepository
 import de.fiereu.platrevamp.server.game.storage.JooqCharacterRepository
 import de.fiereu.platrevamp.server.game.storage.JooqGtlRepository
+import de.fiereu.platrevamp.server.game.storage.JooqMailRepository
+import de.fiereu.platrevamp.server.game.storage.JooqSaveBlockRepository
+import de.fiereu.platrevamp.server.game.storage.MailRepository
+import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
 import de.fiereu.platrevamp.server.game.world.interest.InterestPolicy
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
 import io.netty.channel.EventLoopGroup
@@ -67,6 +71,12 @@ object GameServerModule {
   fun characterRepository(impl: JooqCharacterRepository): CharacterRepository = impl
 
   @Provides @Singleton fun gtlRepository(impl: JooqGtlRepository): GtlRepository = impl
+
+  @Provides @Singleton fun mailRepository(impl: JooqMailRepository): MailRepository = impl
+
+  @Provides
+  @Singleton
+  fun saveBlockRepository(impl: JooqSaveBlockRepository): SaveBlockRepository = impl
 
   // Never touch the database while building the Dagger graph. The explicit
   // migrate() call in main() is the fail-fast connection check.

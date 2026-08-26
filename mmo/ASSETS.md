@@ -861,6 +861,95 @@ reason and a pointer back here.
 `mmo/CARTRIDGES` records which cartridge serves which kind, so a line asking a
 slot for one it does not serve stops before the image is opened.
 
+### Followers are the part of `mmodel` that is a function of a named id
+
+**2026-08-26, measured against IPGE and `pokeheartgold` at HEAD. `mmo/FOLLOWERS`
+is the table, `tools/gen_followers.py` writes it, `tests/import_test.sh` gates
+it both ways.**
+
+The `mmodel` refusal above turns on the destination half: nothing we can read
+says which of Platinum's 470 members answers for one of HeartGold's 863, because
+Platinum reaches its own through a lookup in undecompiled overlay 5. A follower
+does not need that answer. It is **appended**, with an `OBJ_EVENT_GFX` id of its
+own, exactly as a ported person already is — so the question is only which
+member draws which species, and HeartGold wrote that down as arithmetic:
+`FollowMon_GetSpriteID` is `SPRITE_FOLLOWER_MON_BULBASAUR` plus
+`sModelIndexLUT[species]`, plus the form or the female bit. **This does not
+retire the `mmodel` kind**, which is still refused for the reason above; it
+carves out the one part of that archive whose members a readable tree names.
+
+**The arithmetic tiles its own range, which is the first oracle.** Over all 493
+species the three tables emit **566** sprite ids covering **428..993** with no
+gap and no id twice, and that set is exactly the set `constants/sprites.h` and
+`constants/mmodel.h` agree on a member for. 481 species own one sprite, 12 own a
+second for the female, and 11 own one per alternate form (Arceus owns 18).
+
+**The oracle a carried person gets cannot fire here.** A person's member is
+trusted because its TEX0 names its palette after the sprite; every follower
+calls its palettes `tsure_poke0` and `tsure_poke1`, so the name says nothing
+about which Pokemon it is. Two measurements replace it:
+
+* **The shape is an identity.** A follower member is an NSBTX of exactly 8
+  textures, all square, all one size, 4bpp, with exactly those two palettes.
+  **572 of the archive's 863 pass** and every one is follower art: the 566 the
+  tables reach plus members 201..206, the `SPRITE_FOLLOWER_MON` and `_2`..`_6`
+  spare slots (three 32x32, three 64x64) no species maps to. A 573rd would mean
+  the shape had stopped being specific, so the count is checked and not assumed.
+* **The cartridge's own size flag agrees with the art.**
+  `fielddata/tsurepoke/tp_param` (`a/1/4/1`) is 566 four-byte records, one per
+  follower sprite, and byte 1 is what `FollowMon_GetSizeParamBySpecies` reads to
+  keep a big Pokemon out of a small room. It is set for exactly the **31**
+  sprites whose textures are 64x64 and clear for exactly the **535** that are
+  32x32. 566 for 566, no disagreements.
+
+Sizes: a 32x32 member is 4,544 bytes and a 64x64 one 16,832, so the whole set is
+about 2.9 MB — an append, and nothing here is committed, like every other
+cartridge byte.
+
+**A follower is 8 frames where a Sinnoh person is 16, and that is the work the
+table does not do.** Platinum's own overworld Pokemon (Monferno, Machop) are 16
+textures on `BILLBOARD_FRAME_SEQ_GENERIC_WALK`; a follower is 8, four facings of
+a two-frame cycle. That sequence is **data in the same archive** rather than
+something to re-derive: HeartGold's members 280..296 are billboard gfx sequences
+in the format `src/billboard_gfx_sequence.c` reads, member 280 is Platinum's own
+`generic_walk.bin` step for step (which is what says the format crosses), and
+member **294** is the follower's. `--verify` finds it by its shape rather than
+by its index, and refuses if the archive does not hold exactly one.
+
+Worth recording for later: member 293 ships a **non-zero `plttIdx` list**, so
+per-step palette selection is used in shipped data. That is what makes the shiny
+coat a palette index on a sequence rather than a second archive, whenever the
+wire carries enough to ask for one.
+
+**The refusals are reached on purpose.** `--break person|notbtx|sizeflag|
+nosequence|stray` doctors the image in memory so each check above is seen to
+fire, the same argument `tests/datacheck_test.sh` makes about its own tool.
+
+**The fill is `tools/portfollow.py`, and it is not a recipe line.** A
+`port.recipe` line is a PAIRING — this item's icon onto that item's — and a
+follower fill is not one: there is no Sinnoh follower for a Johto one to land
+on, all 566 cross at once because appended members must run without a gap, and
+what a species gets is a graphics id that did not exist before. That is the same
+shape as a map and a music track, and it gets the same answer: its own tool,
+with `modport.sh` refusing the kind by name and pointing here. A filled package
+is 568 mmodel members (566 art, two sequences) and about 3 MB of the player's
+own cartridge, uncommitted like every other ported byte.
+
+Followers land at graphics id **1024** and up rather than at `portmap.py`'s 276.
+Ported and authored people grow upward from 276 a few at a time; a fill that
+takes 566 ids in one go — 1,132 with the shiny band — would put the whole of
+that growth room inside one package's block. 1024 is clear of it and below 4096,
+where the engine starts giving an id a meaning of its own.
+
+**The shiny coat crosses now, ahead of any wire that can ask for one.** It is
+the same 566 members read through a second sequence whose per-step palette bytes
+are 1 instead of 0, so it costs 68 bytes and a second band of graphics ids, and
+`LoadEntityPacket` still carries a dex id and no more. That the engine honours
+the palette index at all is measured rather than assumed: two otherwise
+identical headless boots of the same Bulbasaur, one on each band, differ in
+**71 pixels** confined to a 13x9 box at the peer's tile, a sample of which goes
+from `(69,158,85)` to `(117,158,52)`.
+
 ## Where a translation table lives, decided 2026-08-21
 
 Two Gen 4 games hold the same kinds of resource and number them differently, so

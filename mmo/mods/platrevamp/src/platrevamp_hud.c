@@ -76,6 +76,12 @@ const struct platrevamp_hud_gtl_ask *platrevamp_hud_gtl_args(void)
     return g_hud != NULL ? &g_hud->cmd_gtl : NULL;
 }
 
+/* CMD_MAIL_SEND's three strings, likewise. NULL headless. */
+const struct platrevamp_hud_mail_send *platrevamp_hud_mail_args(void)
+{
+    return g_hud != NULL ? &g_hud->cmd_mail : NULL;
+}
+
 static mmo_shm g_hud_page = MMO_SHM_INIT;
 
 void platrevamp_hud_open(void)
@@ -455,6 +461,61 @@ static void fill_gtl(struct platrevamp_hud_snap *s, const platrevamp_client *c)
 }
 
 /* The wallet and the bag, for the GTL create picker and the buy math. */
+/* The mailbox. The held page is whichever box the last 0x97 was, so the
+ * window's tab and this flag are the same fact; a row's own id rides in two
+ * halves because the game is -m32 and the window is not. */
+static void fill_mail(struct platrevamp_hud_snap *s, const platrevamp_client *c)
+{
+    const platrevamp_mail *m;
+    int i, n;
+
+    if (c == NULL)
+        return;
+    m = platrevamp_client_mail(c);
+    if (m == NULL)
+        return;
+    s->mail.valid = m->valid ? 1u : 0u;
+    s->mail.inbox = m->inbox > 0 ? (uint32_t)m->inbox : 0u;
+    s->mail.unread = m->inbox_seen > 0 ? (uint32_t)m->inbox_seen : 0u;
+    s->mail.sent = m->sent > 0 ? (uint32_t)m->sent : 0u;
+    s->mail.listed_sent = m->listed_sent ? 1u : 0u;
+    s->mail.page = m->page > 0 ? (uint32_t)m->page : 0u;
+    n = m->count;
+    if (n > (int)PLATREVAMP_HUD_MAIL_ROWS)
+        n = (int)PLATREVAMP_HUD_MAIL_ROWS;
+    s->mail.row_n = (uint32_t)n;
+    for (i = 0; i < n; i++) {
+        const mmo_mail *e = &m->entry[i];
+        struct platrevamp_hud_mail_row *d = &s->mail.row[i];
+        const char *who = m->listed_sent ? e->recipient : e->sender;
+
+        d->id_lo = (uint32_t)((u64)e->mail_id & 0xFFFFFFFFu);
+        d->id_hi = (uint32_t)(((u64)e->mail_id >> 32) & 0xFFFFFFFFu);
+        if (who[0] == '\0' && e->sender_id == 0)
+            who = "SYSTEM";
+        put_str(d->who, sizeof d->who, who);
+        put_str(d->subject, sizeof d->subject, e->subject);
+        d->epoch = e->sent_at > 0 ? (uint32_t)e->sent_at : 0u;
+        d->unread = e->unread ? 1u : 0u;
+    }
+    if (m->have_detail && m->detail.mail_id != 0) {
+        const mmo_mail *e = &m->detail;
+        const char *who = m->detail_sent ? e->recipient : e->sender;
+
+        s->mail.open_id_lo = (uint32_t)((u64)e->mail_id & 0xFFFFFFFFu);
+        s->mail.open_id_hi = (uint32_t)(((u64)e->mail_id >> 32) & 0xFFFFFFFFu);
+        s->mail.open_sent = m->detail_sent ? 1u : 0u;
+        s->mail.open_epoch = e->sent_at > 0 ? (uint32_t)e->sent_at : 0u;
+        if (who[0] == '\0' && e->sender_id == 0)
+            who = "SYSTEM";
+        put_str(s->mail.open_who, sizeof s->mail.open_who, who);
+        put_str(s->mail.open_subject, sizeof s->mail.open_subject, e->subject);
+        put_str(s->mail.open_body, sizeof s->mail.open_body, e->body);
+    }
+    s->mail.result_code = (int32_t)m->result;
+    s->mail.result_seq = (uint32_t)m->result_seq;
+}
+
 static void fill_bag(struct platrevamp_hud_snap *s, const platrevamp_client *c)
 {
     const platrevamp_bag *b;
@@ -661,6 +722,7 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
     fill_map(&snap, c);
     fill_objectives(&snap, c);
     fill_gtl(&snap, c);
+    fill_mail(&snap, c);
     fill_bag(&snap, c);
     fill_net(&snap, c, flags, reason);
     fill_plates(&snap);

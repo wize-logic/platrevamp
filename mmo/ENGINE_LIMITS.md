@@ -455,6 +455,37 @@ the same dead stack as above. **Server-gated**, and deliberately not faked — a
 link contest run against three engine-generated rivals would look like it worked
 and be a lie about what the server is doing.
 
+**The surface, measured 2026-08-26 rather than guessed from the mode name.**
+`src/unk_02095AF0.c:47` registers the contest's own sixteen-entry command table
+through `CommCmd_Init`, based at command 22; fourteen are live (22–37, of which
+24 and 25 come from the round overlays, `ov17_0224F18C.c:146` and
+`ov17_0224CFB8.c:546`). The barriers are `CommTiming` sync numbers 0, 2, 3, 4,
+5–18 (the comm task `sub_02093C6C`) and 19–26 (the lobby script). The widest
+single message is the Chatot cry at 1,005 bytes, and 1024 is the engine's own
+ceiling on one: `sub_02095B04` asserts it and reassembles into
+`Contest.unk_969[4][1024]`. **Two, three or four real players all work** —
+`Contest_SetUpLinkContest` sets `npcCount = CONTEST_NUM_PARTICIPANTS -
+connectionCount` and the engine fills the rest — so a queue need not wait for a
+fourth.
+
+**A link contest awards no ribbon**, which reorders what depends on what.
+`Contest_EndContest`'s ribbon branch is under `isLinkContest == FALSE`; the link
+mode's stake is `LinkContestRecords`, two game-record counters and a journal
+entry. So the rank ladder is the *official* contest against the engine's own
+rivals, and the link contest is a separate board — which is why the persistence
+below is the feature and this wall is the topping.
+
+**What a contest writes is kept now** (2026-08-26, `fc5d78a` and `21fe22d`).
+The five contest conditions, sheen and the twenty Super Contest ribbon bits are
+fields of the monster record — the conditions and sheen in bytes the record has
+always carried, the ribbons in one entry of its trailing list — and the fashion
+case, the winner portraits, the poffin case, the ball capsules and the link
+contest board are whole save blocks on the script-state op
+(`mods/platrevamp/src/platrevamp_save_blocks.c`). Before that the ribbon lasted one
+session, and since the party menu refuses a contest rank above the number of
+that type's ribbons a monster holds (`applications/party_menu/main.c:1149`),
+every character restarted at Normal rank however many contests they won.
+
 One measured trap, since it cost a run: `NewContest` accepts only four
 competition types (`CONTEST_COMPETITION_LINK_OR_OFFICIAL` and the three
 `PRACTICE_` ones). The bare `_VISUAL` / `_DANCE` / `_ACTING` values are the

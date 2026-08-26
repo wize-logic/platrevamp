@@ -135,6 +135,29 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
         Pokemon_SetValue(mon, MON_DATA_HP_IV + s, &iv);
         Pokemon_SetValue(mon, MON_DATA_HP_EV + s, &ev);
     }
+    /* The contest half of the record, and the ribbons are the load-bearing
+     * part of it: the party menu counts the ribbons a monster holds of the
+     * chosen contest type and refuses any rank above that count, so a monster
+     * seated without them can only ever enter Normal rank however many
+     * contests it has won. The conditions and sheen are what the visual and
+     * dance rounds score on. All twenty ribbon bits are written rather than
+     * only the set ones -- Pokemon_Init above left them clear, so this says
+     * the same thing either way, and it says it without depending on that. */
+    for (s = 0; s < MMO_MON_CONDITIONS; s++) {
+        u8 cond = m->cond[s];
+
+        Pokemon_SetValue(mon, MON_DATA_COOL + s, &cond);
+    }
+    {
+        u8 sheen = m->sheen;
+
+        Pokemon_SetValue(mon, MON_DATA_SHEEN, &sheen);
+    }
+    for (s = 0; s < MMO_MON_CONDITIONS * MMO_MON_RIBBON_RANKS; s++) {
+        u8 on = (u8)((m->ribbons_super >> s) & 1);
+
+        Pokemon_SetValue(mon, MON_DATA_SUPER_COOL_RIBBON + s, &on);
+    }
     for (s = 0; s < 4; s++) {
         if (m->move[s] != 0) {
             Pokemon_ResetMoveSlot(mon, m->move[s], (u8)s);
@@ -355,6 +378,18 @@ static int report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
             why = NULL;
             out[n].move[s] = ds_move ? mmo_id_move_to_server(ds_move, &why) : 0;
             out[n].pp[s] = (u8)Pokemon_GetValue(mon, MON_DATA_MOVE1_PP + s, NULL);
+        }
+        /* What a contest or a poffin left behind. Read on every report, not
+         * only after a contest: this side cannot tell which scene ran, and
+         * sending the values the engine currently holds is right for both --
+         * a fight leaves them exactly as they were seated. */
+        for (s = 0; s < MMO_MON_CONDITIONS; s++)
+            out[n].cond[s] = (u8)Pokemon_GetValue(mon, MON_DATA_COOL + s, NULL);
+        out[n].sheen = (u8)Pokemon_GetValue(mon, MON_DATA_SHEEN, NULL);
+        out[n].ribbons_super = 0;
+        for (s = 0; s < MMO_MON_CONDITIONS * MMO_MON_RIBBON_RANKS; s++) {
+            if (Pokemon_GetValue(mon, MON_DATA_SUPER_COOL_RIBBON + s, NULL))
+                out[n].ribbons_super |= (u64)1 << s;
         }
         n++;
     }

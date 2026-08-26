@@ -1,0 +1,1576 @@
+/*
+ * mmo_android_main.c -- the app, from C.
+ *
+ * NativeActivity hands the framework's lifecycle to a native library and
+ * native_app_glue turns that into a thread with a loop in it, which is where
+ * android_main() below runs. Nothing here is Java and nothing here calls
+ * into Java: the surface is an ANativeWindow, the context is EGL, and the
+ * events arrive on a pipe the glue owns.
+ *
+ * WHAT THIS FILE IS RESPONSIBLE FOR: having a surface, keeping it while the
+ * activity is alive, giving it up when it is not, and answering how fast the
+ * device can present. The picture that goes on it is the next task's.
+ *
+ * THE PROBE. The port maps guest memory at fixed addresses -- 0x01FF8000 to
+ * 0x07001000, ITCM to VRAM -- and an app is the one process nothing had
+ * proven that in: a PIE executable and a dlopen'd shared object both mapped
+ * it on this device, but an app process is forked from the zygote and
+ * inherits its mappings, which is a different question. So the first thing
+ * this does after the surface is up is call the port's own armrec_mem_init()
+ * and write to every region, and say so in the log. Weakly, so this file
+ * still links into an APK with no engine in it.
+ */
+
+#include <EGL/egl.h>
+#include <GLES2/gl2.h>
+#include <android/input.h>
+#include <dlfcn.h>
+#include <android/keycodes.h>
+#include <aaudio/AAudio.h>
+#include <android/log.h>
+#include <android/native_window.h>
+#include <android/window.h>   /* AWINDOW_FLAG_FULLSCREEN */
+#include <errno.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <android_native_app_glue.h>
+
+#include "view_channel.h"   /* our own copy of the frame page */
+
+#define TAG "platrevamp"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+/* The port's memory model, when this library has the port in it. */
+extern int armrec_mem_init(void) __attribute__((weak));
+extern const char *armrec_mem_strerror(void) __attribute__((weak));
+extern int armrec_region_count(void) __attribute__((weak));
+extern int armrec_region_at(int i, uint32_t *base, uint32_t *size,
+                            const char **name) __attribute__((weak));
+
+struct mmo_egl {
+    EGLDisplay dpy;
+    EGLSurface surf;
+    EGLContext ctx;
+    int32_t w, h;
+};
+
+static struct mmo_egl g_egl = { EGL_NO_DISPLAY, EGL_NO_SURFACE,
+                                EGL_NO_CONTEXT, 0, 0 };
+static int g_probe_done;
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/*
+ * ANSWER 4.2's LAST QUESTION, INSIDE A REAL APP PROCESS.
+ *
+ * Mapped is not the same as usable, so every region gets its first and last
+ * byte written and read back -- the same check the standalone probe makes,
+ * for the same reason.
+ */
+static void probe_guest_map(void)
+{
+    int i, n, bad = 0;
+
+    if (g_probe_done) {
+        return;
+    }
+    g_probe_done = 1;
+    if (armrec_mem_init == NULL) {
+        LOGI("guest map: no engine in this library, nothing to map");
+        return;
+    }
+    if (armrec_mem_init() != 0) {
+        LOGE("guest map: FAILED -- %s",
+             armrec_mem_strerror ? armrec_mem_strerror() : "?");
+        LOGE("guest map: an app process needs the slab after all");
+        return;
+    }
+    n = armrec_region_count ? armrec_region_count() : 0;
+    for (i = 0; i < n; i++) {
+        uint32_t base = 0, size = 0;
+        const char *name = NULL;
+        volatile uint8_t *p;
+        int ok;
+
+        if (!armrec_region_at(i, &base, &size, &name)) {
+            continue;
+        }
+        /* NON-DESTRUCTIVE, and that is not fussiness: this runs before the
+         * engine boots, over regions the engine is about to use -- I/O
+         * registers among them -- so what it writes it puts back. */
+        p = (volatile uint8_t *)(uintptr_t)base;
+        {
+            uint8_t was0 = p[0], wasN = p[size - 1];
+
+            p[0] = 0x5A;
+            p[size - 1] = 0xA5;
+            ok = (p[0] == 0x5A && p[size - 1] == 0xA5);
+            p[0] = was0;
+            p[size - 1] = wasN;
+        }
+        if (!ok) {
+            LOGE("guest map: %08X + %06X %-20s MAPPED BUT NOT WRITABLE",
+                 base, size, name ? name : "?");
+            bad = 1;
+        } else {
+            LOGI("guest map: %08X + %06X %-20s ok", base, size,
+                 name ? name : "?");
+        }
+    }
+    LOGI("guest map: %d regions, %s", n,
+         bad ? "A REGION IS NOT USABLE"
+             : "all identity-mapped and writable INSIDE AN APP PROCESS");
+}
+
+static void egl_down(void)
+{
+    if (g_egl.dpy == EGL_NO_DISPLAY) {
+        return;
+    }
+    eglMakeCurrent(g_egl.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (g_egl.ctx != EGL_NO_CONTEXT) {
+        eglDestroyContext(g_egl.dpy, g_egl.ctx);
+    }
+    if (g_egl.surf != EGL_NO_SURFACE) {
+        eglDestroySurface(g_egl.dpy, g_egl.surf);
+    }
+    eglTerminate(g_egl.dpy);
+    g_egl.dpy = EGL_NO_DISPLAY;
+    g_egl.surf = EGL_NO_SURFACE;
+    g_egl.ctx = EGL_NO_CONTEXT;
+    g_egl.w = g_egl.h = 0;
+}
+
+static int egl_up(ANativeWindow *win)
+{
+    /* ES2 is the floor this asks for: the Mali-G57 in the RG556 is an ES3.2
+     * part, and the layer this will eventually draw needs nothing ES2 does
+     * not have. A device that cannot give ES2 cannot run this at all. */
+    const EGLint want[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,
+        EGL_RED_SIZE,   8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE,  8,
+        EGL_DEPTH_SIZE, 0,
+        EGL_NONE
+    };
+    const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    EGLConfig cfg;
+    EGLint n = 0, fmt = 0;
+
+    egl_down();
+    g_egl.dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (g_egl.dpy == EGL_NO_DISPLAY || !eglInitialize(g_egl.dpy, NULL, NULL)) {
+        LOGE("egl: no display");
+        return -1;
+    }
+    if (!eglChooseConfig(g_egl.dpy, want, &cfg, 1, &n) || n < 1) {
+        LOGE("egl: no ES2 config with an 8888 window");
+        return -1;
+    }
+    /*
+     * The window's buffers have to be in the format the config picked, and
+     * the framework will not do it for us: ANativeWindow_setBuffersGeometry
+     * with the config's EGL_NATIVE_VISUAL_ID is the handshake. Skipping it
+     * is the classic first-EGL-app bug -- it works on the device you wrote
+     * it on and shows a black surface on the next one.
+     */
+    eglGetConfigAttrib(g_egl.dpy, cfg, EGL_NATIVE_VISUAL_ID, &fmt);
+    ANativeWindow_setBuffersGeometry(win, 0, 0, fmt);
+
+    g_egl.surf = eglCreateWindowSurface(g_egl.dpy, cfg, win, NULL);
+    if (g_egl.surf == EGL_NO_SURFACE) {
+        LOGE("egl: no window surface (0x%x)", eglGetError());
+        return -1;
+    }
+    g_egl.ctx = eglCreateContext(g_egl.dpy, cfg, EGL_NO_CONTEXT, ctx_attr);
+    if (g_egl.ctx == EGL_NO_CONTEXT) {
+        LOGE("egl: no context (0x%x)", eglGetError());
+        return -1;
+    }
+    if (!eglMakeCurrent(g_egl.dpy, g_egl.surf, g_egl.surf, g_egl.ctx)) {
+        LOGE("egl: cannot make current (0x%x)", eglGetError());
+        return -1;
+    }
+    eglQuerySurface(g_egl.dpy, g_egl.surf, EGL_WIDTH, &g_egl.w);
+    eglQuerySurface(g_egl.dpy, g_egl.surf, EGL_HEIGHT, &g_egl.h);
+    LOGI("egl: surface %dx%d, %s", g_egl.w, g_egl.h,
+         (const char *)glGetString(GL_RENDERER));
+    return 0;
+}
+
+/* ===================================================================== game
+ *
+ * THE ENGINE RUNS ON A THREAD AND THE SURFACE PRESENTS WHAT IT PUBLISHES,
+ * which is the desktop's own arrangement with the process boundary taken out.
+ * On a desktop the game is one process publishing frames into a shared page
+ * and the viewer is another reading it; an app is one process, so the page is
+ * an allocation inside it (the engine's pc_view_local_page) and the two sides
+ * are two threads. Nothing about the protocol changes: same magic, same
+ * version, same seqlock, same input words.
+ *
+ * The engine's own main() is what starts the game -- it does the whole
+ * start-up order and ends in NitroMain, which never returns -- so this does
+ * not reimplement any of it. It sets the environment main() reads and calls
+ * it.
+ */
+
+/*
+ * EVERYTHING THE ENGINE PRINTS, WHERE SOMEBODY CAN READ IT.
+ *
+ * An app's stdout and stderr go to /dev/null. The port says a great deal down
+ * both -- the ROM it opened, the sound driver coming up, every trap message,
+ * and the fault handler's whole report -- and losing all of it is the
+ * difference between a diagnosis and a guess. So the two descriptors become a
+ * pipe and a thread copies it into the log, line by line.
+ *
+ * Line by line and not buffer by buffer, because logcat's unit is a line and
+ * a report split mid-sentence across two entries is what makes people stop
+ * reading logs.
+ */
+static void *log_pump(void *arg)
+{
+    int fd = (int)(intptr_t)arg;
+    char line[512];
+    size_t used = 0;
+
+    for (;;) {
+        char c;
+        ssize_t n = read(fd, &c, 1);
+
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (c == '\n' || used == sizeof line - 1) {
+            line[used] = '\0';
+            if (used > 0) {
+                __android_log_write(ANDROID_LOG_INFO, "platrevamp.engine", line);
+            }
+            used = 0;
+            if (c != '\n') {
+                line[used++] = c;
+            }
+        } else if (c != '\r') {
+            line[used++] = c;
+        }
+    }
+    return NULL;
+}
+
+static void log_capture_stdio(void)
+{
+    int fds[2];
+    pthread_t t;
+
+    if (pipe(fds) != 0) {
+        return;
+    }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    dup2(fds[1], STDOUT_FILENO);
+    dup2(fds[1], STDERR_FILENO);
+    close(fds[1]);
+    if (pthread_create(&t, NULL, log_pump, (void *)(intptr_t)fds[0]) == 0) {
+        pthread_detach(t);
+    }
+}
+
+/* The engine, when this library has one. Weak so an APK without it still
+ * runs the surface. */
+extern int main(int argc, char **argv) __attribute__((weak));
+extern void *pc_view_local_page(const char *name, size_t *size)
+    __attribute__((weak));
+
+#define VIEW_CHAN "platrevamp"
+
+static struct platrevamp_view_shm *g_page;
+static pthread_t g_engine;
+static int g_engine_started;
+static char g_rom[512];
+static char g_savedir[512];
+
+/*
+ * WHERE THE CARTRIDGE IS, and this is the first half of 4.6's answer rather
+ * than a development shortcut. externalDataPath is the app's OWN directory on
+ * external storage -- /sdcard/Android/data/<pkg>/files -- which needs no
+ * permission from the app and no All Files Access, and which a person can
+ * reach with any file manager or `adb push`. internalDataPath is the fallback
+ * and is where saves and the log go.
+ */
+static int find_rom(struct android_app *app)
+{
+    static const char *kNames[] = {
+        "pokeplatinum.us.nds", "platinum.nds", "rom.nds", NULL
+    };
+    const char *dirs[2];
+    int d, i;
+
+    dirs[0] = app->activity->externalDataPath;
+    dirs[1] = app->activity->internalDataPath;
+    for (d = 0; d < 2; d++) {
+        if (dirs[d] == NULL) {
+            continue;
+        }
+        for (i = 0; kNames[i] != NULL; i++) {
+            snprintf(g_rom, sizeof g_rom, "%s/%s", dirs[d], kNames[i]);
+            if (access(g_rom, R_OK) == 0) {
+                LOGI("rom: %s", g_rom);
+                return 0;
+            }
+        }
+        LOGI("rom: nothing named pokeplatinum.us.nds in %s", dirs[d]);
+    }
+    g_rom[0] = '\0';
+    return -1;
+}
+
+/*
+ * KNOBS, FROM THE DEVICE, WITHOUT A REBUILD.
+ *
+ * The port is driven almost entirely by PC_* environment variables and an app
+ * has no command line, so a file in the app's own external directory is the
+ * command line: one KEY=VALUE a line, blank lines and # comments ignored.
+ * `adb push` or any file manager can put one there.
+ *
+ * Applied BEFORE the defaults below, and the defaults use setenv(..., 0), so
+ * anything the file names wins -- which is the point. PC_VIEW is the exception
+ * and is forced, because this process is the only reader and the name is not
+ * a preference.
+ */
+static void engine_env_file(const char *dir)
+{
+    char path[512];
+    char line[512];
+    FILE *f;
+
+    if (dir == NULL) {
+        return;
+    }
+    snprintf(path, sizeof path, "%s/platrevamp.env", dir);
+    f = fopen(path, "r");
+    if (f == NULL) {
+        return;
+    }
+    LOGI("env: reading %s", path);
+    while (fgets(line, sizeof line, f) != NULL) {
+        char *eq, *nl;
+
+        nl = strchr(line, '\n');
+        if (nl != NULL) {
+            *nl = '\0';
+        }
+        if (line[0] == '#' || line[0] == '\0') {
+            continue;
+        }
+        eq = strchr(line, '=');
+        if (eq == NULL) {
+            continue;
+        }
+        *eq = '\0';
+        setenv(line, eq + 1, 1);
+        LOGI("env: %s=%s", line, eq + 1);
+    }
+    fclose(f);
+}
+
+static void *engine_thread(void *arg)
+{
+    char arg0[] = "pokeplatinum";
+    char *argv[2];
+
+    (void)arg;
+    argv[0] = arg0;
+    argv[1] = NULL;
+    LOGI("engine: entering main()");
+    log_capture_stdio();
+    main(1, argv);
+    LOGE("engine: main() returned -- the game has stopped");
+    return NULL;
+}
+
+/*
+ * WHERE IS IT STUCK? -- and the answer has to come from the ENGINE's thread.
+ *
+ * The port has a boot watchdog of its own: PC_BOOT_WATCHDOG=N arms alarm(N)
+ * and its SIGALRM handler prints the program counter and a stack. On a
+ * process with one thread that is the whole story. Here it is not: a signal
+ * from alarm() goes to whichever thread the kernel picks, and the first time
+ * this was tried it picked the glue thread and printed a stack sitting in
+ * epoll_wait -- true, and about the wrong thread.
+ *
+ * pthread_kill names the thread. So PC_ANDROID_STALLDUMP=N waits N seconds
+ * and, if the engine still has not published a frame, delivers SIGALRM to the
+ * engine thread, where the port's own handler runs on the stack that is
+ * actually stuck. Set PC_BOOT_WATCHDOG to something large in the same file so
+ * the handler is installed but alarm() never beats this to it.
+ */
+static void *stall_watch(void *arg)
+{
+    int secs = (int)(intptr_t)arg;
+    struct platrevamp_view_shm *p;
+    struct timespec ts;
+
+    ts.tv_sec = secs;
+    ts.tv_nsec = 0;
+    nanosleep(&ts, NULL);
+    p = pc_view_local_page != NULL ? pc_view_local_page(VIEW_CHAN, NULL) : NULL;
+    if (p != NULL && p->seq != 0) {
+        LOGI("stall: %u frames published by %ds, nothing to report", p->seq,
+             secs);
+        return NULL;
+    }
+    LOGE("stall: no frame published in %ds -- asking the engine thread where"
+         " it is", secs);
+    pthread_kill(g_engine, SIGALRM);
+    return NULL;
+}
+
+static void engine_start(struct android_app *app)
+{
+    if (g_engine_started || main == NULL) {
+        if (main == NULL) {
+            LOGI("engine: no game in this library");
+        }
+        return;
+    }
+    if (find_rom(app) != 0) {
+        LOGE("engine: no cartridge. Put one at");
+        LOGE("engine:   %s/pokeplatinum.us.nds",
+             app->activity->externalDataPath
+                 ? app->activity->externalDataPath : "(no external dir)");
+        LOGE("engine: the surface stays up so this is readable rather than a"
+             " crash.");
+        return;
+    }
+    snprintf(g_savedir, sizeof g_savedir, "%s/save.bin",
+             app->activity->internalDataPath);
+
+    engine_env_file(app->activity->externalDataPath);
+    engine_env_file(app->activity->internalDataPath);
+
+    setenv("PC_ROM", g_rom, 0);
+    setenv("PC_SAVE", g_savedir, 0);
+    /* Paced by the game's own clock, not by this thread's swap: the two are
+     * separate on purpose, so a dropped picture never slows the game down. */
+    setenv("PC_PACE", "1", 0);
+    setenv("PC_VIEW", VIEW_CHAN, 1);
+
+    g_engine_started = 1;
+    if (pthread_create(&g_engine, NULL, engine_thread, app) != 0) {
+        LOGE("engine: pthread_create failed");
+        g_engine_started = 0;
+        return;
+    }
+    if (getenv("PC_ANDROID_STALLDUMP") != NULL) {
+        pthread_t t;
+        intptr_t secs = atoi(getenv("PC_ANDROID_STALLDUMP"));
+
+        if (secs > 0 && pthread_create(&t, NULL, stall_watch, (void *)secs) == 0) {
+            pthread_detach(t);
+        }
+    }
+}
+
+/* The page appears when the engine has published once; until then, NULL. */
+static struct platrevamp_view_shm *page(void)
+{
+    if (g_page == NULL && pc_view_local_page != NULL) {
+        struct platrevamp_view_shm *p = pc_view_local_page(VIEW_CHAN, NULL);
+
+        if (p != NULL && p->magic == PLATREVAMP_VIEW_MAGIC) {
+            if (p->version != PLATREVAMP_VIEW_VERSION) {
+                LOGE("page: version %u, this viewer speaks %u", p->version,
+                     PLATREVAMP_VIEW_VERSION);
+                return NULL;
+            }
+            g_page = p;
+            /* Say a viewer is here, or the game treats every frame as a
+             * headless one and a scripted run stays scripted. */
+            p->in_viewer_pid = (uint32_t)getpid();
+            p->in_quit = 0;
+            LOGI("page: attached, %ux%u", p->width, p->height);
+        }
+    }
+    return g_page;
+}
+
+/* ==================================================================== pixels
+ *
+ * Two textures, one per DS screen, and a quad each. Nearest filtering and an
+ * integer scale: a DS pixel is a square of device pixels or it is wrong.
+ *
+ * The page holds 0x00RRGGBB in a uint32_t, which on a little-endian machine
+ * is the bytes B,G,R,0 -- so GL_RGBA reads it channel-swapped and the shader
+ * puts it back with .bgr. Uploading is one glTexSubImage2D per screen per
+ * published frame; a frame the game did not republish is not re-uploaded.
+ */
+static GLuint g_tex[2];
+static GLuint g_prog;
+static GLint g_uPos, g_uTex;
+static uint32_t g_seen_seq;
+static uint32_t g_tex_w, g_tex_h;
+
+static const char kVert[] =
+    "attribute vec2 a_pos;\n"
+    "attribute vec2 a_uv;\n"
+    "uniform vec4 u_rect;\n"   /* x, y, w, h in clip space */
+    "varying vec2 v_uv;\n"
+    "void main() {\n"
+    "  v_uv = a_uv;\n"
+    "  gl_Position = vec4(u_rect.xy + a_pos * u_rect.zw, 0.0, 1.0);\n"
+    "}\n";
+
+static const char kFrag[] =
+    "precision mediump float;\n"
+    "varying vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "void main() {\n"
+    "  gl_FragColor = vec4(texture2D(u_tex, v_uv).bgr, 1.0);\n"
+    "}\n";
+
+static GLuint compile(GLenum type, const char *src)
+{
+    GLuint s = glCreateShader(type);
+    GLint ok = 0;
+
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        glGetShaderInfoLog(s, sizeof log, NULL, log);
+        LOGE("gl: shader: %s", log);
+    }
+    return s;
+}
+
+static void gl_up(void)
+{
+    int i;
+
+    g_prog = glCreateProgram();
+    glAttachShader(g_prog, compile(GL_VERTEX_SHADER, kVert));
+    glAttachShader(g_prog, compile(GL_FRAGMENT_SHADER, kFrag));
+    glBindAttribLocation(g_prog, 0, "a_pos");
+    glBindAttribLocation(g_prog, 1, "a_uv");
+    glLinkProgram(g_prog);
+    g_uPos = glGetUniformLocation(g_prog, "u_rect");
+    g_uTex = glGetUniformLocation(g_prog, "u_tex");
+
+    glGenTextures(2, g_tex);
+    for (i = 0; i < 2; i++) {
+        glBindTexture(GL_TEXTURE_2D, g_tex[i]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    g_tex_w = g_tex_h = 0;
+    g_seen_seq = 0;
+}
+
+/*
+ * WHERE THE TWO SCREENS GO. 4.7.
+ *
+ * The panel is 1920x1080 LANDSCAPE and asking for portrait does not change it
+ * (SETTLED 12), so the console's stacked pair is the wrong shape for this
+ * glass: two DS screens above one another are 4:6, and a 16:9 surface that
+ * fits them can only use a seventh of itself. Measured on the device before
+ * this task: the game drew into 510x766 of 1920x1080, 18.8% of the area.
+ *
+ * The scale is an INTEGER in every layout, because a DS pixel is a square of
+ * device pixels or it is wrong, and the filter stays NEAREST for the same
+ * reason. Three fit:
+ *
+ *   stack   both at 2x, one above the other       512x768   18.8% of the glass
+ *   side    both at 3x, side by side             1536x576   42.7%
+ *   big     upper at 5x beside lower at 2x       1792x960   82.9%
+ *
+ * `big` is the default, and the reason is that a player looks at the upper
+ * screen. Platinum draws the world there and puts the Poketch, the bag and
+ * the menus on the lower one, so equal screens spend half the glass on the
+ * half nobody watches. `big` gives the upper screen 1280x960 -- 1.67x `side`
+ * linearly, 2.5x what was here -- and leaves the lower at 512x384, which is
+ * not a demotion: it is exactly the size BOTH screens were before this task.
+ *
+ * THE LOSERS, for the record. `side` is the layout the plan expected to win
+ * and it is the balanced one, equal screens at 768x576; it stays selectable
+ * because a player who lives on the touch screen may want it big, and it
+ * costs the upper screen 40% of its width to get there. `stack` keeps the
+ * console's own arrangement and that is its entire case -- it is here so a
+ * player who wants it does not need a rebuild.
+ *
+ * `PLATREVAMP_LAYOUT=big|side|stack` picks, and platrevamp.env is where an app that
+ * has no command line reads it from.
+ *
+ * THE SCALES ARE SEARCHED, NOT WRITTEN DOWN, because the frame is not always
+ * 256x192 -- --hd3d widens it, and a hardcoded 5 would then not fit.
+ */
+enum { LAYOUT_BIG = 0, LAYOUT_SIDE, LAYOUT_STACK };
+
+struct layout {
+    int x[2], y[2], w[2], h[2];    /* [0] the upper screen, [1] the lower */
+};
+
+static int layout_mode(void)
+{
+    static int mode = -1;
+    const char *s;
+
+    if (mode >= 0) {
+        return mode;
+    }
+    mode = LAYOUT_BIG;
+    s = getenv("PLATREVAMP_LAYOUT");
+    if (s != NULL) {
+        if (strcmp(s, "side") == 0) {
+            mode = LAYOUT_SIDE;
+        } else if (strcmp(s, "stack") == 0) {
+            mode = LAYOUT_STACK;
+        } else if (strcmp(s, "big") != 0) {
+            LOGI("layout: PLATREVAMP_LAYOUT=%s is not big|side|stack, using big",
+                 s);
+        }
+    }
+    LOGI("layout: %s", mode == LAYOUT_BIG ? "big" :
+                       mode == LAYOUT_SIDE ? "side" : "stack");
+    return mode;
+}
+
+/* Both screens in surface pixels, y measured DOWN from the top edge -- which
+ * is the touch events' own convention, so the pen can use these rects as they
+ * are. */
+static void layout_rects(int sw, int sh, uint32_t fw, uint32_t fh,
+                         struct layout *out)
+{
+    int w = (int)fw, h = (int)fh;
+    int st = 1, sb = 1;
+
+    memset(out, 0, sizeof(*out));
+    if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) {
+        return;
+    }
+
+    switch (layout_mode()) {
+    case LAYOUT_STACK:
+        while ((st + 1) * w <= sw && (st + 1) * h * 2 <= sh) {
+            st++;
+        }
+        sb = st;
+        out->w[0] = out->w[1] = st * w;
+        out->h[0] = out->h[1] = st * h;
+        out->x[0] = out->x[1] = (sw - st * w) / 2;
+        out->y[0] = (sh - st * h * 2) / 2;
+        out->y[1] = out->y[0] + st * h;
+        return;
+
+    case LAYOUT_SIDE:
+        while ((st + 1) * w * 2 <= sw && (st + 1) * h <= sh) {
+            st++;
+        }
+        sb = st;
+        break;
+
+    default:
+        /* The largest upper that still leaves room for a lower beside it,
+         * then the largest lower that fits in what is left. */
+        while ((st + 1) * w + w <= sw && (st + 1) * h <= sh) {
+            st++;
+        }
+        while ((sb + 1) <= st && st * w + (sb + 1) * w <= sw
+               && (sb + 1) * h <= sh) {
+            sb++;
+        }
+        break;
+    }
+
+    /* Side by side: the upper on the left, the lower -- the touch screen --
+     * on the right, under the hand that reaches for it. Each is centred
+     * vertically in its own right, which keeps a small lower screen level
+     * with the middle of a large upper one rather than hung off its top. */
+    out->w[0] = st * w;
+    out->h[0] = st * h;
+    out->w[1] = sb * w;
+    out->h[1] = sb * h;
+    out->x[0] = (sw - (st + sb) * w) / 2;
+    out->x[1] = out->x[0] + st * w;
+    out->y[0] = (sh - out->h[0]) / 2;
+    out->y[1] = (sh - out->h[1]) / 2;
+}
+
+static void draw_screen(int which, float cx, float cy, float cw, float ch)
+{
+    static const GLfloat pos[] = { 0,0, 1,0, 0,1, 1,1 };
+    static const GLfloat uv[]  = { 0,1, 1,1, 0,0, 1,0 };
+    GLfloat rect[4];
+
+    /* a_pos is 0..1; u_rect maps it to a clip-space box. */
+    rect[0] = cx; rect[1] = cy; rect[2] = cw; rect[3] = ch;
+    glUniform4fv(g_uPos, 1, rect);
+    glBindTexture(GL_TEXTURE_2D, g_tex[which]);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uv);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+/* Is there a frame to draw at all? Asked before the clear, so a run with no
+ * cartridge shows the moving colour rather than a black rectangle that looks
+ * exactly like a hang. */
+static int present_game_ready(void)
+{
+    struct platrevamp_view_shm *p = page();
+
+    return p != NULL && p->seq != 0 && p->width != 0 && p->height != 0;
+}
+
+/* Returns 1 if it drew the game, 0 if there was nothing to draw. */
+static int present_game(void)
+{
+    struct platrevamp_view_shm *p = page();
+    uint32_t seq, w, h;
+    struct layout lay;
+    int i;
+
+    if (p == NULL) {
+        return 0;
+    }
+    seq = __atomic_load_n(&p->seq, __ATOMIC_ACQUIRE);
+    w = p->width;
+    h = p->height;
+    if (w == 0 || h == 0 || w > PLATREVAMP_VIEW_WIDE_MAX * PLATREVAMP_VIEW_HD_MAX) {
+        return 0;
+    }
+
+    glUseProgram(g_prog);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glActiveTexture(GL_TEXTURE0);
+    glUniform1i(g_uTex, 0);
+
+    if (w != g_tex_w || h != g_tex_h) {
+        for (i = 0; i < 2; i++) {
+            glBindTexture(GL_TEXTURE_2D, g_tex[i]);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        }
+        g_tex_w = w;
+        g_tex_h = h;
+        g_seen_seq = 0;
+        LOGI("page: frame is now %ux%u", w, h);
+    }
+    if (seq != g_seen_seq) {
+        for (i = 0; i < 2; i++) {
+            glBindTexture(GL_TEXTURE_2D, g_tex[i]);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)w, (GLsizei)h,
+                            GL_RGBA, GL_UNSIGNED_BYTE, (const void *)p->pix[i]);
+        }
+        g_seen_seq = seq;
+    }
+
+    layout_rects(g_egl.w, g_egl.h, w, h, &lay);
+    /* upper_engine says which of the two the console is showing on top, so it
+     * decides which TEXTURE goes in the upper POSITION -- the geometry above
+     * does not care which is which. */
+    for (i = 0; i < 2; i++) {
+        float cx = (float)lay.x[i] / (float)g_egl.w * 2.0f - 1.0f;
+        float cy = 1.0f
+                   - (float)(lay.y[i] + lay.h[i]) / (float)g_egl.h * 2.0f;
+        float cw = (float)lay.w[i] / (float)g_egl.w * 2.0f;
+        float ch = (float)lay.h[i] / (float)g_egl.h * 2.0f;
+
+        if (lay.w[i] <= 0 || lay.h[i] <= 0) {
+            continue;
+        }
+        draw_screen(p->upper_engine ? 1 - i : i, cx, cy, cw, ch);
+    }
+    return 1;
+}
+
+/* ===================================================================== input
+ *
+ * BUTTONS. The RG556's own controls arrive as a gamepad -- the device
+ * enumerates as "Xbox Wireless Controller" and its key layout
+ * (/vendor/usr/keylayout/Vendor_484b_Product_1101.kl) is the Xbox 360 one, so
+ * the face buttons come through as BUTTON_A/B/X/Y in XBOX POSITIONS: A at the
+ * bottom, B at the right, X at the left, Y at the top. A DS has A at the right
+ * and B at the bottom, so the mapping below is by POSITION and not by letter,
+ * which is what makes the button under a player's thumb the right one whatever
+ * is printed on it.
+ *
+ * The D-pad is NOT keycodes on this device: it is the HAT_X/HAT_Y axes of a
+ * joystick motion event. Both are handled -- the keycodes because other
+ * devices do send them, the hat because this one does.
+ *
+ * L2/R2 and the right stick are deliberately LEFT FREE. A DS has no second
+ * pair of shoulders and no second stick, and inventing a use for them here
+ * would be a control this port has to keep explaining. They are logged, so
+ * the day one is wanted the codes are already written down.
+ */
+static uint32_t g_keys;          /* the DS mask, as the buttons hold it */
+static uint32_t g_hat;           /* the DS mask, as the hat holds it */
+/*
+ * PC_ANDROID_KEYLOG=1: name every code and every pen position.
+ *
+ * Read on first use and not at start-up, because the file that sets it
+ * (platrevamp.env) is read when the engine starts, which is after android_main
+ * has begun -- reading it early meant the knob in that file never arrived.
+ */
+static int key_log(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        const char *e = getenv("PC_ANDROID_KEYLOG");
+
+        v = (e != NULL && *e != '\0' && *e != '0') ? 1 : 0;
+    }
+    return v;
+}
+
+/*
+ * MEASURED ON THE OWNER'S RG556, 2026-08-26, by pressing each face button in
+ * a known order with the codes logged. The answer was neither reading this
+ * code used to guess between:
+ *
+ *   top    BUTTON_X (99)        right  BUTTON_A (96)
+ *   left   BUTTON_Y (100)       bottom BUTTON_B (97)
+ *
+ * That is the NINTENDO arrangement -- A on the right, B at the bottom -- and
+ * it is what an Anbernic handheld would sensibly do, because the letters are
+ * printed on the buttons and a player expects the letter they press to be the
+ * letter the game gets. It is not what a device calling itself an "Xbox
+ * Wireless Controller" and shipping the Xbox 360 key layout implies, which is
+ * why guessing got it wrong on all four.
+ *
+ * A DS is laid out the same way, so the map is letter for letter, and the
+ * fewest surprises come from leaving it that way.
+ *
+ * IT IS A SETTING, NOT THE HARDWARE. GammaOS ships an `abxy` quick-setting
+ * whose whole job is to swap this pair, so what was measured is how the
+ * owner's device is configured today and not a fact about the device. That is
+ * why PC_ANDROID_FACE exists rather than a constant: =xbox gives the other
+ * arrangement, for that toggle flipped or for an Xbox-labelled pad plugged
+ * into one of these, where the letters would otherwise all be one position
+ * out.
+ */
+static int face_xbox(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        const char *e = getenv("PC_ANDROID_FACE");
+
+        v = (e != NULL && e[0] == 'x') ? 1 : 0;
+    }
+    return v;
+}
+
+static uint32_t ds_key_for(int32_t code)
+{
+    switch (code) {
+    /* By position. On this device the letters already agree with a DS's, so
+     * the default is the identity; on an Xbox-labelled pad they do not. */
+    case AKEYCODE_BUTTON_A:      return face_xbox() ? PLATREVAMP_VIEW_KEY_B
+                                                    : PLATREVAMP_VIEW_KEY_A;
+    case AKEYCODE_BUTTON_B:      return face_xbox() ? PLATREVAMP_VIEW_KEY_A
+                                                    : PLATREVAMP_VIEW_KEY_B;
+    case AKEYCODE_BUTTON_X:      return face_xbox() ? PLATREVAMP_VIEW_KEY_Y
+                                                    : PLATREVAMP_VIEW_KEY_X;
+    case AKEYCODE_BUTTON_Y:      return face_xbox() ? PLATREVAMP_VIEW_KEY_X
+                                                    : PLATREVAMP_VIEW_KEY_Y;
+    case AKEYCODE_BUTTON_L1:     return PLATREVAMP_VIEW_KEY_L;
+    case AKEYCODE_BUTTON_R1:     return PLATREVAMP_VIEW_KEY_R;
+    case AKEYCODE_BUTTON_START:  return PLATREVAMP_VIEW_KEY_START;
+    case AKEYCODE_BUTTON_SELECT: return PLATREVAMP_VIEW_KEY_SELECT;
+    /*
+     * L2, R2 AND THE RIGHT STICK ARE LEFT FREE, and that is a decision rather
+     * than an omission: a DS has neither, and inventing a use for them here
+     * is a control this port would have to keep explaining.
+     *
+     * They were briefly mapped to START and SELECT on a false premise. A
+     * press session appeared to show that one of the two small buttons never
+     * reached the app -- it seemed to produce a touch at the screen's corner
+     * instead of a keycode. It does not: raw kernel events show the left one
+     * sending BTN_SELECT and the right one BTN_START, both arriving as
+     * keycodes 109 and 108, and the corner touch was a finger resting on the
+     * glass while hunting for buttons that are barely labelled. Nothing
+     * intercepts anything.
+     *
+     * L2 and R2 do send a keycode AND an analogue axis, so whoever maps them
+     * one day gets both spellings. The right stick idles noisily -- about 5%
+     * of full scale on Z -- which is well under the half deflection anything
+     * here reacts to.
+     */
+    case AKEYCODE_DPAD_UP:       return PLATREVAMP_VIEW_KEY_UP;
+    case AKEYCODE_DPAD_DOWN:     return PLATREVAMP_VIEW_KEY_DOWN;
+    case AKEYCODE_DPAD_LEFT:     return PLATREVAMP_VIEW_KEY_LEFT;
+    case AKEYCODE_DPAD_RIGHT:    return PLATREVAMP_VIEW_KEY_RIGHT;
+    /* A keyboard, because a device with one is a device somebody is
+     * developing on and these cost nothing. */
+    case AKEYCODE_Z:             return PLATREVAMP_VIEW_KEY_B;
+    case AKEYCODE_X:             return PLATREVAMP_VIEW_KEY_A;
+    case AKEYCODE_A:             return PLATREVAMP_VIEW_KEY_Y;
+    case AKEYCODE_S:             return PLATREVAMP_VIEW_KEY_X;
+    case AKEYCODE_Q:             return PLATREVAMP_VIEW_KEY_L;
+    case AKEYCODE_W:             return PLATREVAMP_VIEW_KEY_R;
+    case AKEYCODE_ENTER:         return PLATREVAMP_VIEW_KEY_START;
+    case AKEYCODE_SHIFT_RIGHT:   return PLATREVAMP_VIEW_KEY_SELECT;
+    default:                     return 0;
+    }
+}
+
+static const char *ds_key_name(uint32_t m)
+{
+    switch (m) {
+    case PLATREVAMP_VIEW_KEY_A: return "A";
+    case PLATREVAMP_VIEW_KEY_B: return "B";
+    case PLATREVAMP_VIEW_KEY_X: return "X";
+    case PLATREVAMP_VIEW_KEY_Y: return "Y";
+    case PLATREVAMP_VIEW_KEY_L: return "L";
+    case PLATREVAMP_VIEW_KEY_R: return "R";
+    case PLATREVAMP_VIEW_KEY_START: return "START";
+    case PLATREVAMP_VIEW_KEY_SELECT: return "SELECT";
+    case PLATREVAMP_VIEW_KEY_UP: return "UP";
+    case PLATREVAMP_VIEW_KEY_DOWN: return "DOWN";
+    case PLATREVAMP_VIEW_KEY_LEFT: return "LEFT";
+    case PLATREVAMP_VIEW_KEY_RIGHT: return "RIGHT";
+    default: return "-";
+    }
+}
+
+/* The page is the only place input lives; in_seq is what tells the game a
+ * viewer has ever spoken. */
+static void push_input(void)
+{
+    struct platrevamp_view_shm *p = page();
+
+    if (p == NULL) {
+        return;
+    }
+    p->in_keys = g_keys | g_hat;
+    __atomic_add_fetch(&p->in_seq, 1, __ATOMIC_RELEASE);
+}
+
+static void push_touch(int down, int x, int y)
+{
+    struct platrevamp_view_shm *p = page();
+
+    if (p == NULL) {
+        return;
+    }
+    if (down) {
+        p->in_touch_x = (uint32_t)x;
+        p->in_touch_y = (uint32_t)y;
+    }
+    p->in_touch = down ? 1u : 0u;
+    __atomic_add_fetch(&p->in_seq, 1, __ATOMIC_RELEASE);
+}
+
+/*
+ * THE PEN. The lower screen's quad is where the glass is the DS's touch
+ * panel, so a finger anywhere else is not a pen-down at all -- which is what
+ * makes the room around the game usable by 4.7 for a HUD without every tap on
+ * it walking the player into a wall.
+ */
+static int touch_to_ds(float sx, float sy, int *dx, int *dy)
+{
+    struct platrevamp_view_shm *p = page();
+    uint32_t w, h;
+    struct layout lay;
+    int qw, qh, x0, y0;
+
+    if (p == NULL) {
+        return 0;
+    }
+    w = p->width;
+    h = p->height;
+    if (w == 0 || h == 0) {
+        return 0;
+    }
+    /* The lower screen's rect IS the touch panel, wherever the layout put it
+     * and whatever scale it got -- which is why this asks the layout rather
+     * than repeating its arithmetic. */
+    layout_rects(g_egl.w, g_egl.h, w, h, &lay);
+    x0 = lay.x[1];
+    y0 = lay.y[1];
+    qw = lay.w[1];
+    qh = lay.h[1];
+
+    if (qw <= 0 || qh <= 0
+        || sx < x0 || sx >= x0 + qw || sy < y0 || sy >= y0 + qh) {
+        return 0;
+    }
+    /* The pen's coordinates are the DS's own 256x192, whatever the frame's
+     * width is this frame -- a wide frame is a wider FRUSTUM, not a wider
+     * touch panel. */
+    *dx = (int)(((sx - x0) / (float)qw) * (float)PLATREVAMP_VIEW_W);
+    *dy = (int)(((sy - y0) / (float)qh) * (float)PLATREVAMP_VIEW_H);
+    if (*dx < 0) *dx = 0;
+    if (*dx > PLATREVAMP_VIEW_W - 1) *dx = PLATREVAMP_VIEW_W - 1;
+    if (*dy < 0) *dy = 0;
+    if (*dy > PLATREVAMP_VIEW_H - 1) *dy = PLATREVAMP_VIEW_H - 1;
+    return 1;
+}
+
+/*
+ * EVERY AXIS THAT MOVED, when the log is on.
+ *
+ * The d-pad on this device is not keycodes -- it is HAT_X/HAT_Y -- and the
+ * sticks and triggers are axes too, so a probe that logs only key events sees
+ * nothing when somebody pushes the d-pad. This names each axis that has left
+ * its rest position since the last line, which turns a stream of sixty motion
+ * events a second into one line per thing a person actually did.
+ */
+static void log_axes(AInputEvent *ev)
+{
+    static const struct { int32_t axis; const char *name; } kAxes[] = {
+        { AMOTION_EVENT_AXIS_HAT_X,    "HAT_X (d-pad left/right)" },
+        { AMOTION_EVENT_AXIS_HAT_Y,    "HAT_Y (d-pad up/down)" },
+        { AMOTION_EVENT_AXIS_X,        "X (left stick)" },
+        { AMOTION_EVENT_AXIS_Y,        "Y (left stick)" },
+        { AMOTION_EVENT_AXIS_Z,        "Z (right stick or a trigger)" },
+        { AMOTION_EVENT_AXIS_RZ,       "RZ (right stick or a trigger)" },
+        { AMOTION_EVENT_AXIS_RX,       "RX" },
+        { AMOTION_EVENT_AXIS_RY,       "RY" },
+        { AMOTION_EVENT_AXIS_LTRIGGER, "LTRIGGER" },
+        { AMOTION_EVENT_AXIS_RTRIGGER, "RTRIGGER" },
+        { AMOTION_EVENT_AXIS_BRAKE,    "BRAKE (often L2)" },
+        { AMOTION_EVENT_AXIS_GAS,      "GAS (often R2)" },
+    };
+    static float last[sizeof kAxes / sizeof kAxes[0]];
+    unsigned i;
+
+    for (i = 0; i < sizeof kAxes / sizeof kAxes[0]; i++) {
+        float v = AMotionEvent_getAxisValue(ev, kAxes[i].axis, 0);
+
+        /* A quarter deflection, so stick noise never speaks and a real push
+         * always does. */
+        if (v > -0.25f && v < 0.25f) {
+            v = 0.0f;
+        }
+        if (v != last[i]) {
+            LOGI("axis: %-28s %+.2f", kAxes[i].name, (double)v);
+            last[i] = v;
+        }
+    }
+}
+
+static int32_t on_input(struct android_app *app, AInputEvent *ev)
+{
+    int32_t type = AInputEvent_getType(ev);
+    int32_t src = AInputEvent_getSource(ev);
+
+    (void)app;
+    if (type == AINPUT_EVENT_TYPE_KEY) {
+        int32_t code = AKeyEvent_getKeyCode(ev);
+        int32_t act = AKeyEvent_getAction(ev);
+        uint32_t m = ds_key_for(code);
+
+        if (key_log()) {
+            /* Named as well as numbered, because the question a press answers
+             * is "which button did I just hold", and a bare keycode does not
+             * say. Hold each face button once with this on. */
+            LOGI("key: code %d %s -> DS %s", code,
+                 act == AKEY_EVENT_ACTION_DOWN ? "down" : "up", ds_key_name(m));
+        }
+        if (code == AKEYCODE_BACK) {
+            return 0;               /* let the framework close the activity */
+        }
+        if (m == 0) {
+            return 0;
+        }
+        if (act == AKEY_EVENT_ACTION_DOWN) {
+            g_keys |= m;
+        } else if (act == AKEY_EVENT_ACTION_UP) {
+            g_keys &= ~m;
+        }
+        push_input();
+        return 1;
+    }
+
+    if (type == AINPUT_EVENT_TYPE_MOTION) {
+        if ((src & AINPUT_SOURCE_CLASS_JOYSTICK) != 0) {
+            float hx = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_HAT_X, 0);
+            float hy = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_HAT_Y, 0);
+            float lx = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_X, 0);
+            float ly = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_Y, 0);
+            uint32_t was = g_hat;
+
+            if (key_log()) {
+                log_axes(ev);
+            }
+
+            /* The stick answers the d-pad, past half deflection. A DS has no
+             * analogue anything, so there is nothing finer to report. */
+            if (hx < -0.5f || lx < -0.5f) g_hat = (g_hat & ~PLATREVAMP_VIEW_KEY_RIGHT) | PLATREVAMP_VIEW_KEY_LEFT;
+            else if (hx > 0.5f || lx > 0.5f) g_hat = (g_hat & ~PLATREVAMP_VIEW_KEY_LEFT) | PLATREVAMP_VIEW_KEY_RIGHT;
+            else g_hat &= ~(PLATREVAMP_VIEW_KEY_LEFT | PLATREVAMP_VIEW_KEY_RIGHT);
+
+            if (hy < -0.5f || ly < -0.5f) g_hat = (g_hat & ~PLATREVAMP_VIEW_KEY_DOWN) | PLATREVAMP_VIEW_KEY_UP;
+            else if (hy > 0.5f || ly > 0.5f) g_hat = (g_hat & ~PLATREVAMP_VIEW_KEY_UP) | PLATREVAMP_VIEW_KEY_DOWN;
+            else g_hat &= ~(PLATREVAMP_VIEW_KEY_UP | PLATREVAMP_VIEW_KEY_DOWN);
+
+            if (g_hat != was) {
+                push_input();
+            }
+            return 1;
+        }
+        if ((src & AINPUT_SOURCE_CLASS_POINTER) != 0) {
+            int32_t act = AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
+            float sx = AMotionEvent_getX(ev, 0);
+            float sy = AMotionEvent_getY(ev, 0);
+            int dx, dy;
+
+            if (act == AMOTION_EVENT_ACTION_UP
+                || act == AMOTION_EVENT_ACTION_CANCEL) {
+                push_touch(0, 0, 0);
+                if (key_log()) {
+                    LOGI("pen: up");
+                }
+                return 1;
+            }
+            if (touch_to_ds(sx, sy, &dx, &dy)) {
+                push_touch(1, dx, dy);
+                if (key_log()) {
+                    LOGI("pen: screen %.0f,%.0f -> DS %d,%d", sx, sy, dx, dy);
+                }
+            } else if (act == AMOTION_EVENT_ACTION_DOWN) {
+                /* Outside the lower screen: not a pen press at all. The room
+                 * around the game has to stay usable without walking the
+                 * player into a wall. */
+                push_touch(0, 0, 0);
+                if (key_log()) {
+                    LOGI("pen: screen %.0f,%.0f is outside the lower screen,"
+                         " ignored", sx, sy);
+                }
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+
+/* ====================================================================== sound
+ *
+ * AAudio, pulling from the page's own ring.
+ *
+ * The game writes stereo 16-bit frames into the page at 32,728 Hz -- the DS's
+ * own rate, 33,513,982/1024 -- and a reader keeps its own tail, so a reader
+ * that stalls costs the game nothing and one that falls a full ring behind
+ * skips itself forward. That is the desktop viewer's arrangement and none of
+ * it changes here; what changes is the sink.
+ *
+ * THE RATE IS THE WHOLE QUESTION. AAudio will hand back a stream at the
+ * device's rate whatever is asked for, so this asks for 32,728, reads back
+ * what it got, and resamples only if they differ. On this device they do:
+ * 48,000 out, 32,728 in. Linear interpolation, which is what the desktop's
+ * SDL path does for the same ratio, and the cost is measured rather than
+ * assumed (`sound:` in the log, every ten seconds).
+ *
+ * STARVATION IS PADDED WITH SILENCE AND COUNTED, never waited on: an audio
+ * callback that does not fill its buffer is a click, and one that blocks is a
+ * dropout. The count is what says whether the game is keeping up.
+ */
+#define AA_IN_RATE  PLATREVAMP_VIEW_AUDIO_RATE
+
+static AAudioStream *g_aa;
+static uint32_t g_aa_tail;
+static int32_t  g_aa_rate;
+static uint64_t g_aa_starved, g_aa_dropped, g_aa_frames;
+static double   g_aa_pos;            /* fractional position between two
+                                        input frames, when resampling */
+static uint32_t g_aa_cushion;        /* frames to stay behind the writer */
+static uint64_t g_aa_rebuffers;
+static int16_t  g_aa_prev[2];
+static int      g_aa_have_prev;
+
+/*
+ * Pull `want` input frames out of the ring, padding with silence.
+ *
+ * THE CUSHION IS WHY THIS READS BEHIND THE WRITER. The game makes one frame's
+ * audio per video frame and this callback asks for a burst every 20 ms; the
+ * two are not in step, so a reader that starts level with the writer runs out
+ * on almost every callback. Starting a couple of bursts behind gives the
+ * writer that much slack and costs that much latency, and no more -- a large
+ * cushion is its own bug, which this port has had before.
+ *
+ * AND IT REBUFFERS. A reader that starves and limps on stays starved: it is
+ * still level with the writer next time. Coming up empty resets the tail to
+ * the cushion, which is one gap instead of a run of them, and the count says
+ * how often that happened.
+ */
+static void aa_resync(void)
+{
+    uint32_t head = __atomic_load_n(&g_page->audio_head, __ATOMIC_ACQUIRE);
+
+    g_aa_tail = head - (head < g_aa_cushion ? head : g_aa_cushion);
+}
+
+static unsigned aa_pull(int16_t *dst, unsigned want)
+{
+    uint32_t lost = 0;
+    unsigned got;
+
+    got = platrevamp_view_audio_read(g_page, &g_aa_tail, dst, want, &lost);
+    g_aa_dropped += lost;
+    if (got < want) {
+        g_aa_starved += want - got;
+        memset(dst + (size_t)got * 2, 0,
+               (size_t)(want - got) * 2 * sizeof(int16_t));
+        if (got == 0) {
+            g_aa_rebuffers++;
+            aa_resync();
+        }
+    }
+    return got;
+}
+
+static aaudio_data_callback_result_t aa_cb(AAudioStream *stream, void *user,
+                                           void *audioData, int32_t numFrames)
+{
+    int16_t *out = audioData;
+
+    (void)stream;
+    (void)user;
+    if (g_page == NULL || numFrames <= 0) {
+        memset(audioData, 0, (size_t)numFrames * 2 * sizeof(int16_t));
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+    g_aa_frames += (uint64_t)numFrames;
+
+    if (g_aa_rate == (int32_t)AA_IN_RATE) {
+        aa_pull(out, (unsigned)numFrames);
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+
+    {
+        /* One input frame per step of AA_IN_RATE/out_rate, interpolated. The
+         * scratch is sized for the worst case this can be asked for. */
+        static int16_t scratch[2048 * 2];
+        const double step = (double)AA_IN_RATE / (double)g_aa_rate;
+        unsigned need, i;
+        double pos = g_aa_pos;
+
+        need = (unsigned)(pos + step * (double)numFrames) + 2;
+        if (need > sizeof scratch / (2 * sizeof scratch[0])) {
+            need = (unsigned)(sizeof scratch / (2 * sizeof scratch[0]));
+        }
+        aa_pull(scratch, need);
+
+        for (i = 0; i < (unsigned)numFrames; i++) {
+            unsigned k = (unsigned)pos;
+            double f = pos - (double)k;
+            const int16_t *a, *b;
+
+            if (k + 1 >= need) {
+                k = need >= 2 ? need - 2 : 0;
+                f = 0.0;
+            }
+            a = &scratch[(size_t)k * 2];
+            b = &scratch[(size_t)(k + 1) * 2];
+            out[i * 2 + 0] = (int16_t)(a[0] + (b[0] - a[0]) * f);
+            out[i * 2 + 1] = (int16_t)(a[1] + (b[1] - a[1]) * f);
+            pos += step;
+        }
+        /* Carry the fraction, drop the whole frames consumed. */
+        g_aa_pos = pos - (double)(unsigned)pos;
+        (void)g_aa_prev;
+        (void)g_aa_have_prev;
+    }
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+static void audio_stop(void)
+{
+    if (g_aa != NULL) {
+        AAudioStream_requestStop(g_aa);
+        AAudioStream_close(g_aa);
+        g_aa = NULL;
+    }
+}
+
+static void audio_start(void)
+{
+    AAudioStreamBuilder *b = NULL;
+    aaudio_result_t r;
+
+    if (g_aa != NULL || g_page == NULL) {
+        return;
+    }
+    /* audio_rate is 0 until the game has published once, which is how a reader
+     * learns whether this game makes sound at all. */
+    if (g_page->audio_rate == 0) {
+        return;
+    }
+    r = AAudio_createStreamBuilder(&b);
+    if (r != AAUDIO_OK) {
+        LOGE("sound: no stream builder (%s)", AAudio_convertResultToText(r));
+        return;
+    }
+    AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setChannelCount(b, 2);
+    AAudioStreamBuilder_setSampleRate(b, (int32_t)AA_IN_RATE);
+    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    /* setUsage arrived at API 28 and the floor here is 26, which is where
+     * AAudio itself arrived. Its default usage is media, which is the right
+     * answer for a game anyway -- it ducks and routes the same way. */
+    AAudioStreamBuilder_setDataCallback(b, aa_cb, NULL);
+
+    r = AAudioStreamBuilder_openStream(b, &g_aa);
+    AAudioStreamBuilder_delete(b);
+    if (r != AAUDIO_OK) {
+        LOGE("sound: cannot open a stream (%s); the picture still works",
+             AAudio_convertResultToText(r));
+        g_aa = NULL;
+        return;
+    }
+    g_aa_rate = AAudioStream_getSampleRate(g_aa);
+    /*
+     * HOW FAR BEHIND THE WRITER TO READ, in milliseconds, and it is a real
+     * trade rather than a constant to tune away. The game does not make audio
+     * at a steady rate: the mixer makes one video frame's worth per video
+     * frame, and a frame that takes longer makes none for that long. Measured
+     * on this device the game's own publish rate swings between about 38 and
+     * 60 a second while averaging near 60, so a cushion under that swing is a
+     * click every time the game has a slow frame.
+     *
+     * It is latency, so it is not free, and a large one was its own bug in
+     * this port's history. PC_ANDROID_AUDIO_MS moves it without a rebuild.
+     */
+    {
+        const char *ms = getenv("PC_ANDROID_AUDIO_MS");
+        unsigned want_ms = (ms != NULL && *ms != '\0') ? (unsigned)atoi(ms) : 100u;
+
+        if (want_ms < 10u) want_ms = 10u;
+        if (want_ms > 500u) want_ms = 500u;
+        g_aa_cushion = (uint32_t)((uint64_t)AA_IN_RATE * want_ms / 1000u);
+    }
+    if (g_aa_cushion == 0 || g_aa_cushion > PLATREVAMP_VIEW_AUDIO_FRAMES / 4u) {
+        g_aa_cushion = 2048u;
+    }
+    aa_resync();
+    g_aa_pos = 0.0;
+    LOGI("sound: %d Hz out, %u Hz in%s, %d-frame burst, %u-frame cushion"
+         " (%.0f ms)", g_aa_rate, (unsigned)AA_IN_RATE,
+         g_aa_rate == (int32_t)AA_IN_RATE ? " (no resampling)" : " (resampled)",
+         (int)AAudioStream_getFramesPerBurst(g_aa), g_aa_cushion,
+         1000.0 * (double)g_aa_cushion / (double)AA_IN_RATE);
+    r = AAudioStream_requestStart(g_aa);
+    if (r != AAUDIO_OK) {
+        LOGE("sound: cannot start (%s)", AAudio_convertResultToText(r));
+        audio_stop();
+    }
+}
+
+static void audio_report(void)
+{
+    static uint64_t last_frames;
+    int32_t xruns;
+
+    if (g_aa == NULL) {
+        return;
+    }
+    xruns = AAudioStream_getXRunCount(g_aa);
+    LOGI("sound: %llu frames out, %llu padded with silence, %llu dropped"
+         " behind, %llu rebuffer(s), %d underrun(s) the device counted",
+         (unsigned long long)(g_aa_frames - last_frames),
+         (unsigned long long)g_aa_starved, (unsigned long long)g_aa_dropped,
+         (unsigned long long)g_aa_rebuffers, (int)xruns);
+    last_frames = g_aa_frames;
+}
+
+static void on_cmd(struct android_app *app, int32_t cmd)
+{
+    switch (cmd) {
+    case APP_CMD_INIT_WINDOW:
+        if (app->window != NULL && egl_up(app->window) == 0) {
+            probe_guest_map();
+            gl_up();
+            engine_start(app);
+        }
+        break;
+    case APP_CMD_TERM_WINDOW:
+        /* The surface is gone the moment this returns -- a home press, or
+         * the far side of a rotation the activity did not keep. */
+        egl_down();
+        break;
+    case APP_CMD_PAUSE:
+        /* A backgrounded game that keeps playing is a game somebody hears
+         * from another app. The engine keeps running: it is a session on a
+         * server and stopping it is a disconnection. */
+        audio_stop();
+        break;
+    case APP_CMD_RESUME:
+        audio_start();
+        break;
+    case APP_CMD_WINDOW_RESIZED:
+    case APP_CMD_CONFIG_CHANGED:
+        if (g_egl.dpy != EGL_NO_DISPLAY) {
+            EGLint w = 0, h = 0;
+            eglQuerySurface(g_egl.dpy, g_egl.surf, EGL_WIDTH, &w);
+            eglQuerySurface(g_egl.dpy, g_egl.surf, EGL_HEIGHT, &h);
+            if (w != g_egl.w || h != g_egl.h) {
+                g_egl.w = w;
+                g_egl.h = h;
+                LOGI("egl: surface now %dx%d", w, h);
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void android_main(struct android_app *app)
+{
+    uint64_t t0 = now_ns(), last = t0;
+    unsigned frames = 0, presented = 0, seconds = 0;
+    uint32_t last_seq = 0;
+
+    app->onAppCmd = on_cmd;
+    app->onInputEvent = on_input;
+    /*
+     * THE NAVIGATION BAR OVERLAYS THE BOTTOM OF THE SURFACE. 4.3 measured
+     * mAppBounds at 1920x1003 against an EGL surface of 1920x1080 -- 77 rows
+     * the system draws over. A game takes the whole panel rather than laying
+     * itself out inside 1003, so ask for it here, before the first frame.
+     */
+    ANativeActivity_setWindowFlags(app->activity, AWINDOW_FLAG_FULLSCREEN, 0);
+    {
+        /* The load base, because every address in a stall report or a crash is
+         * relative to it and an app's /proc/self/maps is readable by nobody
+         * else. addr2line against build/android/fused/libpokeplatinum.so takes
+         * (address - base) straight to a line. */
+        Dl_info info;
+
+        if (dladdr((void *)(uintptr_t)android_main, &info) != 0) {
+            LOGI("android_main: up, pid %d, lib base %p", getpid(),
+                 info.dli_fbase);
+        } else {
+            LOGI("android_main: up, pid %d", getpid());
+        }
+    }
+
+    for (;;) {
+        int events = 0;
+        struct android_poll_source *src = NULL;
+        /*
+         * Block only when there is nothing to draw. With a surface up this
+         * polls with no timeout and the pacing comes from eglSwapBuffers,
+         * which is what makes "the device's rate" the device's and not a
+         * number written here.
+         */
+        int timeout = (g_egl.dpy == EGL_NO_DISPLAY) ? -1 : 0;
+
+        while (ALooper_pollOnce(timeout, NULL, &events, (void **)&src) >= 0) {
+            if (src != NULL) {
+                src->process(app, src);
+            }
+            if (app->destroyRequested != 0) {
+                LOGI("android_main: %u frames, %u presented", frames,
+                     presented);
+                audio_stop();
+                egl_down();
+                return;
+            }
+            timeout = 0;
+        }
+
+        if (g_egl.dpy == EGL_NO_DISPLAY) {
+            continue;
+        }
+
+        /*
+         * A CLEAR THAT MOVES. A still colour cannot tell a surface that is
+         * presenting from one that froze three seconds ago, and that is the
+         * exact failure this task is about, so the clear cycles slowly and a
+         * person can see it is alive from across the room.
+         */
+        glViewport(0, 0, g_egl.w, g_egl.h);
+        if (present_game_ready()) {
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            present_game();
+        } else {
+            /* NO GAME YET -- no cartridge, or the engine has not published a
+             * first frame. A still colour cannot tell a surface that is
+             * presenting from one that froze, so this one moves. */
+            double t = (double)(now_ns() - t0) / 1e9;
+            float r = (float)(0.5 + 0.5 * sin(t * 1.1));
+            float g = (float)(0.5 + 0.5 * sin(t * 1.7 + 2.0));
+            float b = (float)(0.5 + 0.5 * sin(t * 2.3 + 4.0));
+
+            glClearColor(r * 0.35f, g * 0.35f, b * 0.45f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        frames++;
+        if (eglSwapBuffers(g_egl.dpy, g_egl.surf)) {
+            presented++;
+        } else {
+            EGLint e = eglGetError();
+            LOGW("egl: swap failed 0x%x", e);
+            if (e == EGL_BAD_SURFACE || e == EGL_CONTEXT_LOST) {
+                egl_down();
+            }
+        }
+
+        {
+            uint64_t now = now_ns();
+            if (now - last >= 1000000000ull) {
+                /*
+                 * TWO RATES, AND THEY ARE NOT THE SAME NUMBER. The surface
+                 * presents at the panel's rate whether or not the game made a
+                 * new picture; the game publishes at its own. A gap between
+                 * them is a game that is not keeping up, and it shows up in
+                 * the sound long before it shows up in the picture -- the
+                 * mixer makes one frame's audio per game frame, so a game at
+                 * 56 fps makes 7% too little of it.
+                 */
+                uint32_t seq = (g_page != NULL) ? g_page->seq : 0;
+                double secs = (double)(now - last) / 1e9;
+
+                /*
+                 * touch_wanted is the game saying, from inside its own
+                 * process, that it has the SDK's touch auto-sampling running
+                 * -- which nothing outside one can see. It is what says when
+                 * the pen is worth trying, and 4.8's player wants to know.
+                 */
+                LOGI("surface: %u presented in %.2f s -- %.1f fps, %dx%d;"
+                     " game published %.1f fps; pen %s",
+                     presented, secs, presented / secs, g_egl.w, g_egl.h,
+                     (double)(seq - last_seq) / secs,
+                     (g_page != NULL && g_page->touch_wanted)
+                         ? "WANTED" : "not asked for");
+                last_seq = seq;
+                presented = 0;
+                last = now;
+                audio_start();          /* no-op once it is up */
+                if (++seconds % 10 == 0) {
+                    audio_report();
+                }
+            }
+        }
+    }
+}

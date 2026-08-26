@@ -1,9 +1,11 @@
 package de.fiereu.platrevamp.net.game.packets
 
 import de.fiereu.bytecodec.*
+import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.ContestType
 
 /**
- * What an engine-run battle left each party member as.
+ * What an engine-run scene left each party member as.
  *
  * The fused client draws and computes its fights with the game's own battle system, and the party
  * it fights with is rebuilt from this server's records at each battle — so the experience, the
@@ -25,6 +27,14 @@ data class BattleOutcomeMon(
     val xp: Int,
     val hp: Int,
     val moves: List<BattleOutcomeMove>,
+    /**
+     * What a contest or a Poffin left on this monster. A battle leaves all three exactly as they
+     * were seated, so the client sends what the engine currently holds on every report rather than
+     * trying to say which scene ran.
+     */
+    val conditions: ContestConditions = ContestConditions.NONE,
+    val sheen: Int = 0,
+    val superContestRibbons: Long = 0L,
 )
 
 data class BattleOutcomePacket(
@@ -46,6 +56,9 @@ private val BattleOutcomeMonCodec =
         val p3 = field(U8) { it.moves[2].pp }
         val m4 = field(U16LE) { it.moves[3].id }
         val p4 = field(U8) { it.moves[3].pp }
+        val conditions = ContestType.entries.map { t -> field(U8) { it.conditions[t] and 0xFF } }
+        val sheen = field(U8) { it.sheen and 0xFF }
+        val superContestRibbons = field(S64LE) { it.superContestRibbons }
         return BattleOutcomeMon(
             id,
             level,
@@ -57,6 +70,9 @@ private val BattleOutcomeMonCodec =
                 BattleOutcomeMove(m3, p3),
                 BattleOutcomeMove(m4, p4),
             ),
+            conditions = ContestConditions.ofList(conditions),
+            sheen = sheen,
+            superContestRibbons = superContestRibbons,
         )
       }
     }

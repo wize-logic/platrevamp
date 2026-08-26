@@ -1,6 +1,8 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
+import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.MAX_CONTEST_STAT
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.PokemonContainer
@@ -25,6 +27,7 @@ import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
+import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
 import de.fiereu.platrevamp.server.game.world.UndergroundExit
 import de.fiereu.platrevamp.server.game.world.UndergroundMap
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -32,6 +35,13 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
+
+/**
+ * The widest save block this server will store, matching the client's own `MMO_SAVE_BLOCK_BYTES`.
+ * It is a sanity bound on a blob, not a schema: the real check is on the client, which refuses a
+ * seat whose length disagrees with what its own build says the block is.
+ */
+private const val MAX_SAVE_BLOCK_BYTES = 8192
 
 /**
  * The record of a cutscene the client ran.
@@ -76,6 +86,7 @@ constructor(
     private val items: ItemRegistry,
     private val species: SpeciesRegistry,
     private val budget: GrantBudget,
+    private val saveBlockRepository: SaveBlockRepository,
 ) {
 
   /**
@@ -107,7 +118,7 @@ constructor(
   private fun owner(clientRuns: Boolean) = if (clientRuns) "its own" else "the server's"
 
   /** A report of what the client's VM wrote. Recorded, never answered. */
-  fun onScriptState(event: PacketEvent<ScriptStatePacket>) {
+  suspend fun onScriptState(event: PacketEvent<ScriptStatePacket>) {
     val state = event.session.attributes[PLAYER_STATE] ?: return
     val characterId = state.characterId ?: return
     val regionId = state.regionId.toByte()
@@ -124,9 +135,26 @@ constructor(
           VmStoryKeys.variable(regionId, v.id.toInt() and 0xFFFF),
           v.value.toInt() and 0xFFFF)
     }
-    if (msg.flags.isNotEmpty() || msg.vars.isNotEmpty()) {
+    // Whole save blocks, recorded as the bytes they arrived as. Nothing here reads inside one and
+    // nothing should: the block is the game's struct, and the id is the game's own save table id.
+    // A block that is empty or absurdly wide is dropped rather than stored, because the only thing
+    // this server can check about a blob is that it is a plausible one.
+    val blocks =
+        msg.blocks
+            .filter { it.data.isNotEmpty() && it.data.size <= MAX_SAVE_BLOCK_BYTES }
+            .associate { it.id to it.data }
+    if (blocks.size != msg.blocks.size) {
+      log.warn {
+        "char=$characterId sent ${msg.blocks.size - blocks.size} save block(s) this server will" +
+            " not store (empty, or past $MAX_SAVE_BLOCK_BYTES bytes)"
+      }
+    }
+    if (blocks.isNotEmpty()) saveBlockRepository.save(characterId, blocks)
+
+    if (msg.flags.isNotEmpty() || msg.vars.isNotEmpty() || blocks.isNotEmpty()) {
       log.debug {
-        "Character $characterId ran a local script: ${msg.flags.size} flag(s), ${msg.vars.size} var(s)"
+        "Character $characterId ran a local script: ${msg.flags.size} flag(s)," +
+            " ${msg.vars.size} var(s), ${blocks.size} save block(s)"
       }
     }
   }
@@ -263,11 +291,47 @@ constructor(
       }
       val moves =
           entry.moves.filter { it.id != 0 }.map { PokemonMove(it.id.toShort(), it.pp.toByte()) }
+      // The contest half of the same report. All three only ever go up: a Poffin adds to a
+      // condition and a contest adds a ribbon, and nothing in the game takes either away. So the
+      // stored value is the floor rather than the reported one being taken on trust -- which also
+      // makes a report that raced a reseat harmless instead of a regression.
+      val conditions =
+          ContestConditions(
+              cool =
+                  maxOf(mon.conditions.cool, entry.conditions.cool.coerceIn(0, MAX_CONTEST_STAT)),
+              beauty =
+                  maxOf(
+                      mon.conditions.beauty, entry.conditions.beauty.coerceIn(0, MAX_CONTEST_STAT)),
+              cute =
+                  maxOf(mon.conditions.cute, entry.conditions.cute.coerceIn(0, MAX_CONTEST_STAT)),
+              smart =
+                  maxOf(mon.conditions.smart, entry.conditions.smart.coerceIn(0, MAX_CONTEST_STAT)),
+              tough =
+                  maxOf(mon.conditions.tough, entry.conditions.tough.coerceIn(0, MAX_CONTEST_STAT)),
+          )
+      val sheen = maxOf(mon.sheen, entry.sheen.coerceIn(0, MAX_CONTEST_STAT))
+      // A contest awards exactly one ribbon, so exactly one new bit may appear. More than that is
+      // not a contest that happened; the ribbon is the rank gate, so a client that could set the
+      // mask outright could enter Master rank on a monster that has never competed.
+      val newRibbons = entry.superContestRibbons and mon.superContestRibbons.inv()
+      val superContestRibbons =
+          if (java.lang.Long.bitCount(newRibbons) > 1) {
+            log.warn {
+              "char=$characterId reports monster ${entry.id} winning" +
+                  " ${java.lang.Long.bitCount(newRibbons)} ribbons at once — none taken"
+            }
+            mon.superContestRibbons
+          } else {
+            mon.superContestRibbons or newRibbons
+          }
       val grown =
           mon.copy(
               level = entry.level.toByte(),
               xp = entry.xp,
               moves = moves.ifEmpty { mon.moves },
+              conditions = conditions,
+              sheen = sheen,
+              superContestRibbons = superContestRibbons,
           )
       // Hit points are the engine's arithmetic, but the ceiling is the server's stat calculation:
       // an hp past the maximum for the level being reported is a monster that cannot be knocked
@@ -282,7 +346,10 @@ constructor(
       if (entry.level.toByte() != mon.level ||
           entry.xp != mon.xp ||
           hp != mon.hp ||
-          grown.moves != mon.moves)
+          grown.moves != mon.moves ||
+          grown.conditions != mon.conditions ||
+          grown.sheen != mon.sheen ||
+          grown.superContestRibbons != mon.superContestRibbons)
           moved++
       written++
     }

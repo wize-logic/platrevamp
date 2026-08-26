@@ -75,19 +75,27 @@ static void test_layout(void)
           "a plate row is an anchor and a 24-byte name");
     CHECK(sizeof(struct platrevamp_hud_objective) == 12u,
           "an objective row is the wire's id, value and count");
-    CHECK(sizeof s == 20508u, "the snapshot is 20508 bytes, with no padding");
+    CHECK(sizeof(struct platrevamp_hud_mail_row) == 88u,
+          "a mail row is a split id, a 24-byte name, a 48-byte subject, "
+          "the date and the unread bit");
+    CHECK(sizeof(struct platrevamp_hud_mail) == 3052u,
+          "the mail block is the counts, ten rows and the open letter");
+    CHECK(sizeof(struct platrevamp_hud_mail_send) == 2120u,
+          "a compose is a name, a 48-byte subject and a 2048-byte body");
+    CHECK(sizeof s == 23560u, "the snapshot is 23560 bytes, with no padding");
     CHECK(sizeof f == 65672u, "the atlas is 509 glyphs of 16x16 4bpp plus advances");
-    CHECK(sizeof h == 88052u,
+    CHECK(sizeof h == 93224u,
           "the page is header, snapshot, atlas, a 64-slot ring, its names "
-          "and the GTL's wide arguments");
+          "and the GTL's and the mailbox's wide arguments");
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(writer) == 8 &&
           OFF(seq) == 12 && OFF(snap) == 16,
           "header words sit at 0, 4, 8, 12 and the snapshot at 16");
-    CHECK(OFF(font) == 20524u, "the atlas follows the snapshot");
-    CHECK(OFF(cmd_head) == 86196u && OFF(cmd) == 86204u &&
-              OFF(cmd_name) == 86460u && OFF(cmd_gtl) == 87996u,
-          "the command ring follows the atlas, its names and the GTL "
-          "arguments behind it");
+    CHECK(OFF(font) == 23576u, "the atlas follows the snapshot");
+    CHECK(OFF(cmd_head) == 89248u && OFF(cmd) == 89256u &&
+              OFF(cmd_name) == 89512u && OFF(cmd_gtl) == 91048u &&
+              OFF(cmd_mail) == 91104u,
+          "the command ring follows the atlas, its names and the two sets "
+          "of wide arguments behind it");
     CHECK((PLATREVAMP_HUD_CMD_SLOTS & (PLATREVAMP_HUD_CMD_SLOTS - 1u)) == 0,
           "the ring is a power of two");
     CHECK(sizeof h.cmd[0] == 4 && sizeof h.cmd_head == 4 && sizeof h.seq == 4,
@@ -102,6 +110,18 @@ static void test_layout(void)
           PLATREVAMP_HUD_SCREEN_BAG == 0 && PLATREVAMP_HUD_SCREEN_START == 5 &&
           PLATREVAMP_HUD_SCREEN_SUMMARY == 6 && PLATREVAMP_HUD_SCREEN_GTL == 7,
           "the screen command is kind 5 and names eight screens, one ours");
+    /* The mailbox's verbs share a word with a row index, so a verb that
+     * collided with another kind would delete a letter on a page ask. */
+    CHECK(PLATREVAMP_HUD_CMD_MAIL == 11u && PLATREVAMP_HUD_CMD_MAIL !=
+              PLATREVAMP_HUD_CMD_GTL &&
+          PLATREVAMP_HUD_MAIL_ASK == 0 && PLATREVAMP_HUD_MAIL_READ == 1 &&
+          PLATREVAMP_HUD_MAIL_DELETE == 2 && PLATREVAMP_HUD_MAIL_SEND == 3 &&
+          PLATREVAMP_HUD_MAIL_PAPER == 4,
+          "the mail command is kind 11 and carries five verbs");
+    /* Retail's own pager is a Cp0(10, 8), so a page here is ten rows -- the
+     * same ten the server slices. */
+    CHECK(PLATREVAMP_HUD_MAIL_ROWS == 10,
+          "a mailbox page is retail's ten rows");
 }
 
 static void test_publish_read(void)

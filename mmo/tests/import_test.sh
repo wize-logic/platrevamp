@@ -73,6 +73,10 @@ CLIENT="$BUILD/platrevamp-client"
 ROM="${PC_ROM:-$ENGINE/build/rom/pokeplatinum.us.nds}"
 SRC="${PLATREVAMP_IMPORT_ROM:-$ENGINE/../pokeheartgold/build/heartgold.us/pokeheartgold.us.nds}"
 SRC5="${PLATREVAMP_GEN5_ROM:-$ENGINE/../pokeblack/baserom.nds}"
+# The follower table's cartridge half wants any HGSS image; SoulSilver's map and
+# overworld archives are byte-identical to HeartGold's (mmo/CARTRIDGES), and it
+# is the one this repo has beside it. Same variable mapformat_test.sh uses.
+SRC4="${PLATREVAMP_GEN4_ROM:-$(CDPATH= cd -- "$ROOT/.." && pwd)/roms/pokesoulsilver.nds}"
 GEN5_NARC=a/0/0/4
 NARC=poketool/pokegra/pl_pokegra.narc
 
@@ -198,6 +202,253 @@ elif python3 "$ROOT/tools/gen_trainer_gfx.py" "$ENGINE" \
     fi
 else
     echo "  SKIP (cannot regenerate the trainer table: $(tail -1 "$tmp/trgen.log"))"
+fi
+
+# The follower table is the same gate again, and then one more: its second and
+# third oracles live in the cartridge rather than in a checkout, so the
+# regeneration half runs for anybody and the cartridge half needs an image.
+#
+# Followers are why this table exists at all. The check that makes a carried
+# person trustworthy -- the member's TEX0 names its palette after the sprite --
+# says nothing about a follower, because all 566 of them call their palettes
+# `tsure_poke0` and `tsure_poke1`. What replaces it is the member's shape and
+# HeartGold's own size flag, and both are measured here rather than asserted.
+hg4=$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null || true)
+if [ ! -f "$ROOT/FOLLOWERS" ]; then
+    bad "mmo/FOLLOWERS is committed beside the recipe that reads it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to regenerate the follower table)"
+elif [ -z "$hg4" ] || [ ! -d "$hg4" ]; then
+    echo "  SKIP (no heartgold checkout to regenerate the follower table)"
+elif python3 "$ROOT/tools/gen_followers.py" "$hg4" \
+        "$tmp/FOLLOWERS" > "$tmp/folgen.log" 2>&1; then
+    if cmp -s "$tmp/FOLLOWERS" "$ROOT/FOLLOWERS"; then
+        ok "the committed follower table is what its tree generates"
+    else
+        bad "the committed follower table is what its tree generates"
+        echo "       regenerate: python3 mmo/tools/gen_followers.py"
+    fi
+else
+    bad "tools/gen_followers.py refused"
+    echo "       $(tail -1 "$tmp/folgen.log")"
+fi
+
+# The same table again as the three arrays the running client does arithmetic
+# on. Generated from the checkout rather than from mmo/FOLLOWERS, so the two
+# artifacts can be compared instead of one inheriting the other's mistakes --
+# and stale is what this catches, since nothing about a .gen.h says it is old.
+if [ ! -f "$ROOT/src/follower_index.gen.h" ]; then
+    bad "src/follower_index.gen.h is committed beside the code that reads it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to regenerate the follower header)"
+elif [ -z "$hg4" ] || [ ! -d "$hg4" ]; then
+    echo "  SKIP (no heartgold checkout to regenerate the follower header)"
+elif python3 "$ROOT/tools/gen_followers.py" --header "$tmp/follower_index.gen.h" \
+        "$hg4" > "$tmp/folhdr.log" 2>&1; then
+    if cmp -s "$tmp/follower_index.gen.h" "$ROOT/src/follower_index.gen.h"; then
+        ok "the committed follower header is what its tree generates"
+    else
+        bad "the committed follower header is what its tree generates"
+        echo "       regenerate: python3 mmo/tools/gen_followers.py --header"
+    fi
+else
+    bad "tools/gen_followers.py --header refused"
+    echo "       $(tail -1 "$tmp/folhdr.log")"
+fi
+
+# THE BAND HAS TWO OWNERS AND THEY HAVE TO AGREE. The porter allocates graphics
+# ids from FOLLOWER_GFX_BASE and the client resolves a species to one with
+# MMO_FOLLOWER_GFX_BASE. They are the same number written in two languages, and
+# nothing about either file would say so if one moved: the client would simply
+# ask for a graphics id the package never planted, and every follower would
+# quietly draw as nothing at all.
+if [ ! -f "$ROOT/src/follower_index.gen.h" ] \
+        || [ ! -f "$ROOT/tools/portfollow.py" ]; then
+    :
+else
+    py_base=$(sed -n 's/^FOLLOWER_GFX_BASE = \([0-9]*\).*/\1/p' \
+        "$ROOT/tools/portfollow.py" | head -1)
+    c_base=$(sed -n 's/^#define MMO_FOLLOWER_GFX_BASE *\([0-9]*\).*/\1/p' \
+        "$ROOT/src/follower_index.gen.h" | head -1)
+    if [ -z "$py_base" ] || [ -z "$c_base" ]; then
+        bad "the follower band's base is readable from both sides"
+        echo "       porter '$py_base', client '$c_base'"
+    elif [ "$py_base" = "$c_base" ]; then
+        ok "the porter and the client put the follower band at the same id ($c_base)"
+    else
+        bad "the porter and the client put the follower band at the same id"
+        echo "       portfollow.py says $py_base, follower_index.gen.h says $c_base"
+    fi
+fi
+
+# The cartridge half. A clean image agrees three ways; then each refusal is
+# reached on purpose, because a check nothing ever trips is a check nobody has
+# seen work -- the argument datacheck_test.sh already makes about its own tool.
+if [ ! -f "$ROOT/FOLLOWERS" ] || ! command -v python3 >/dev/null 2>&1; then
+    :
+elif [ -z "$hg4" ] || [ ! -d "$hg4" ]; then
+    :
+elif [ ! -f "$SRC4" ]; then
+    echo "  SKIP (no Gen 4 cartridge at $SRC4; set PLATREVAMP_GEN4_ROM)"
+elif python3 "$ROOT/tools/gen_followers.py" --verify "$SRC4" "$hg4" \
+        > "$tmp/folver.log" 2>&1; then
+    ok "the follower art and the cartridge's own size flag agree ($(
+        sed -n 's/.*sprites, \([0-9]*\) small and \([0-9]*\) large.*/\1 small, \2 large/p' \
+        "$tmp/folver.log" | head -1))"
+    if grep -q 'walk sequence is mmodel member' "$tmp/folver.log"; then
+        ok "the follower walk sequence is one member and the image has it"
+    else
+        bad "the follower walk sequence was not found in the image"
+    fi
+    for kind in person notbtx sizeflag nosequence stray; do
+        if python3 "$ROOT/tools/gen_followers.py" --verify "$SRC4" "$hg4" \
+                --break "$kind" > "$tmp/folbrk.log" 2>&1; then
+            ok "--break $kind is refused"
+        else
+            bad "--break $kind was NOT refused; that check is not working"
+            echo "       $(tail -1 "$tmp/folbrk.log")"
+        fi
+    done
+else
+    bad "the follower table disagrees with the cartridge"
+    sed -n '1,4p' "$tmp/folver.log" | sed 's/^/       /'
+fi
+
+# The follower fill. It is not a recipe line and never will be -- a line is a
+# pairing and this is a bulk carry -- so what is checked is the tool: that it
+# refuses what it should, that what it writes is the cartridge's own bytes at
+# the indices its own tables name, and that the whole 568-member package loads.
+# The last one is not a formality: it is what found PC_MODFS_MAX_GFX still set
+# for a world without shiny coats in it.
+echo "the follower fill carries a cartridge's whole overworld Pokemon set:"
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to run the follower porter)"
+elif [ -z "$hg4" ] || [ ! -d "$hg4" ]; then
+    echo "  SKIP (no heartgold checkout for the follower table)"
+elif [ ! -f "$SRC4" ]; then
+    echo "  SKIP (no Gen 4 cartridge at $SRC4; set PLATREVAMP_GEN4_ROM)"
+else
+    # A decomp checkout is not a source, and the refusal has to come before
+    # anything is written -- the same door modport.sh guards.
+    if python3 "$ROOT/tools/portfollow.py" --rom "$hg4" --pkg "$tmp/nope" \
+            > "$tmp/folrefuse.log" 2>&1; then
+        bad "a decompilation checkout is refused as a follower source"
+    elif grep -q 'not a source' "$tmp/folrefuse.log" && [ ! -d "$tmp/nope" ]
+    then
+        ok "a decompilation checkout is refused by name, writing nothing"
+    else
+        bad "a decompilation checkout is refused by name, writing nothing"
+        tail -1 "$tmp/folrefuse.log" | sed 's/^/       /'
+    fi
+
+    if python3 "$ROOT/tools/portfollow.py" --rom "$SRC4" \
+            --pkg "$tmp/followers" --heartgold "$hg4" \
+            > "$tmp/folfill.log" 2>&1; then
+        ok "the porter fills a package ($(sed -n '1s/portfollow: //p' "$tmp/folfill.log"))"
+    else
+        bad "the porter fills a package"
+        tail -2 "$tmp/folfill.log" | sed 's/^/       /'
+    fi
+
+    # Every member the tables name is the cartridge's own bytes, and the shiny
+    # sequence is the walk with its palette run rewritten and nothing else.
+    if python3 - "$ROOT" "$SRC4" "$tmp/followers" > "$tmp/folback.log" 2>&1 \
+            <<'PY'
+import struct, sys
+from pathlib import Path
+
+root, rom_path, pkg = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+sys.path.insert(0, str(root / "tools"))
+import importlib.util                                        # noqa: E402
+spec = importlib.util.spec_from_file_location(
+    "gf", root / "tools" / "gen_followers.py")
+gf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gf)
+sys.path.insert(0, str(gf._engine_pc()))
+from modport import NitroRom                                 # noqa: E402
+
+mm = NitroRom(Path(rom_path)).narc_members(gf.SRC_MMODEL)
+narc = pkg / ".cooked/narc/data/mmodel/mmodel.narc"
+gfx = [l.split() for l in
+       (pkg / ".cooked/generated/billboard_gfx.txt").read_text().split("\n") if l]
+seq = [l.split() for l in
+       (pkg / ".cooked/generated/billboard_seq.txt").read_text().split("\n") if l]
+
+members = sorted(int(p.name) for p in narc.iterdir())
+if members != list(range(members[0], members[0] + len(members))):
+    raise SystemExit("the appended members have a hole in them")
+
+# Every planted member is a member of the cartridge, byte for byte.
+carried = {int(r[1]) for r in gfx}
+for m in carried:
+    blob = (narc / str(m)).read_bytes()
+    if blob not in mm:
+        raise SystemExit("planted member %d is not any member of the image" % m)
+
+# The two sequences: one carried, one the same with its palette run set to 1.
+if len(seq) != 2:
+    raise SystemExit("expected a walk and a shiny sequence, got %d" % len(seq))
+walk = (narc / seq[0][1]).read_bytes()
+shiny = (narc / seq[1][1]).read_bytes()
+n = struct.unpack_from("<I", walk, 0)[0]
+if len(walk) != len(shiny) or walk[:4 + 3 * n] != shiny[:4 + 3 * n]:
+    raise SystemExit("the shiny sequence changed more than its palette run")
+if set(walk[4 + 3 * n:4 + 4 * n]) != {0} or set(shiny[4 + 3 * n:4 + 4 * n]) != {1}:
+    raise SystemExit("the palette runs are not all-0 and all-1")
+
+# Two gfx rows per member exactly when the shiny band is on, and the shiny row
+# is the normal one plus the count, on the same member and the other sequence.
+half = len(gfx) // 2
+for i in range(half):
+    a, b = gfx[i], gfx[i + half]
+    if a[1] != b[1] or a[2] != b[2] or a[3] == b[3]:
+        raise SystemExit("row %s and its shiny %s do not pair" % (a, b))
+    if int(b[0]) - int(a[0]) != half:
+        raise SystemExit("the shiny band is not the normal band plus %d" % half)
+
+print("%d members, %d gfx rows, %d carried, sequences %s and %s"
+      % (len(members), len(gfx), len(carried), seq[0][0], seq[1][0]))
+PY
+    then
+        ok "every planted member is the cartridge's own bytes ($(cat "$tmp/folback.log"))"
+    else
+        bad "every planted member is the cartridge's own bytes"
+        tail -2 "$tmp/folback.log" | sed 's/^/       /'
+    fi
+
+    # And the whole thing loads. 568 members and 1,132 cooked rows is a bigger
+    # package than anything else in this repo hands the port.
+    if [ ! -x "$FUSED" ] || [ ! -f "$ROM" ] \
+            || [ ! -f "$ENGINE/pc/replays/lab-settle.txt" ]; then
+        echo "  SKIP (no fused build, Platinum image or settle replay to load it with)"
+    else
+        printf 'name SHORT\n' > "$tmp/fol.lab"
+        rc=0
+        # Two of them, one from each band: a sequence is only built when a row
+        # asks for it, so a lone normal follower would leave the shiny one
+        # untouched and this would be measuring nothing.
+        env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 PLATREVAMP_LABELS=0 \
+            PLATREVAMP_FAKE_CROWD=2 PLATREVAMP_FAKE_GFX=1024,1590 \
+            PC_MODS_DIR="$tmp" PC_MODS=followers \
+            PC_ROM="$ROM" PC_SAVE="$tmp/fol.sav" PC_LAB="$tmp/fol.lab" \
+            PC_LAB_AT=1800 PC_FRAMES=1800 PC_PACE=0 \
+            PC_INPUT="$ENGINE/pc/replays/lab-settle.txt" \
+            "$FUSED" > "$tmp/folboot.log" 2>&1 || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            bad "the whole filled package loads (exit $rc)"
+            tail -2 "$tmp/folboot.log" | sed 's/^/       /'
+        elif grep -q '568 members' "$tmp/folboot.log" \
+                && grep -q 'cooked billboard sequence 64' "$tmp/folboot.log" \
+                && grep -q 'cooked billboard sequence 65' "$tmp/folboot.log"
+        then
+            ok "the fused build loads all 568 members and both sequences"
+        else
+            bad "the fused build loads all 568 members and both sequences"
+            grep -h 'modfs:\|cooked billboard' "$tmp/folboot.log" | head -3 \
+                | sed 's/^/       /'
+        fi
+    fi
 fi
 
 echo "a player's cartridge fills it, and the wrong one does not:"

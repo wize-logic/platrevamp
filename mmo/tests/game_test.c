@@ -3065,6 +3065,77 @@ static void test_monster_detail_fields(void)
           m[0].ability_slot == MMO_ABILITY_SLOT_HIDDEN &&
           (m[0].rarity & MMO_RARITY_HIDDEN_ABILITY),
           "with the bit set the hidden slot stands");
+
+    /* The contest half of the record. Six of the nine bytes after the EVs have
+     * names: the game client's own reader keeps five of them, indexed by its
+     * contest-type enum, and discards the sixth — which is where Gen 4 puts
+     * sheen. This capture pins the offsets: the EVs end at 98, so the five
+     * conditions are 99..103 and sheen is 104, and the three bytes the reader
+     * keeps but nothing explains are 105..107, the 4/5/2 every capture carries.
+     * All zero here, which is what a monster that has never entered a contest
+     * looks like. */
+    CHECK(recA[105] == 4 && recA[106] == 5 && recA[107] == 2,
+          "the three unnamed bytes sit where this reading says they do");
+    CHECK(m[0].cond[0] == 0 && m[0].cond[4] == 0 && m[0].sheen == 0,
+          "an unentered monster has no conditions and no sheen");
+
+    u8 conds[sizeof body];
+    memcpy(conds, body, sizeof body);
+    for (int i = 0; i < MMO_MON_CONDITIONS; i++)
+        conds[3 + 99 + i] = (u8)(10 * (i + 1));
+    conds[3 + 104] = 200;
+    CHECK(mmo_game_read_pokemon_container(conds, sizeof conds, &ct, m, 1) == 0 &&
+          m[0].cond[0] == 10 && m[0].cond[1] == 20 && m[0].cond[2] == 30 &&
+          m[0].cond[3] == 40 && m[0].cond[4] == 50 && m[0].sheen == 200,
+          "the five conditions read in contest-type order, then sheen");
+    CHECK(m[0].form == 0 && m[0].iv_bits == 0x12e5a796,
+          "and the fields after them are still where they were");
+
+    /* The ribbon mask has no field of its own, so it rides the record's
+     * trailing list as a tag/length/value entry (game.h). Cool at Great rank is
+     * type 0 rank 1, and Tough at Master is type 4 rank 3. */
+    static const u8 ribbon_tail[] = {
+        MMO_MON_TLV_RIBBONS_SUPER, 8,
+        0x02, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    u8 ribboned[sizeof body + sizeof ribbon_tail];
+    memcpy(ribboned, body, sizeof body);
+    ribboned[sizeof body - 1] = (u8)sizeof ribbon_tail;
+    memcpy(ribboned + sizeof body, ribbon_tail, sizeof ribbon_tail);
+    CHECK(mmo_game_read_pokemon_container(ribboned, sizeof ribboned, &ct, m, 1) == 0 &&
+          ct.trailing == 0,
+          "a record carrying a ribbon entry still ends where the client ends it");
+    CHECK(m[0].ribbons_super == (MMO_MON_RIBBON_BIT(0, 1) | MMO_MON_RIBBON_BIT(4, 3)),
+          "the ribbon mask reads back as the bits that were set");
+
+    /* A tag this build does not know is stepped over by its length, so a newer
+     * server can add one without stranding an older client — and the entry
+     * after it still reads. */
+    static const u8 mixed_tail[] = {
+        99, 3, 0xAA, 0xBB, 0xCC,
+        MMO_MON_TLV_RIBBONS_SUPER, 8,
+        0x02, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    u8 mixed[sizeof body + sizeof mixed_tail];
+    memcpy(mixed, body, sizeof body);
+    mixed[sizeof body - 1] = (u8)sizeof mixed_tail;
+    memcpy(mixed + sizeof body, mixed_tail, sizeof mixed_tail);
+    CHECK(mmo_game_read_pokemon_container(mixed, sizeof mixed, &ct, m, 1) == 0 &&
+          ct.trailing == 0 &&
+          m[0].ribbons_super == (MMO_MON_RIBBON_BIT(0, 1) | MMO_MON_RIBBON_BIT(4, 3)),
+          "an unknown entry is crossed by its length, not read as the end");
+
+    /* An entry that claims more than the list holds is a malformed record, not a
+     * short read to shrug at: the next record in the container would start at
+     * the wrong offset, which is the failure the whole walk exists to catch. */
+    u8 lying[sizeof body + 3];
+    memcpy(lying, body, sizeof body);
+    lying[sizeof body - 1] = 3;
+    lying[sizeof body + 0] = MMO_MON_TLV_RIBBONS_SUPER;
+    lying[sizeof body + 1] = 8;             /* eight bytes, one byte left */
+    lying[sizeof body + 2] = 0x02;
+    CHECK(mmo_game_read_pokemon_container(lying, sizeof lying, &ct, m, 1) == -1,
+          "an entry longer than the list it sits in is refused");
 }
 
 /* provenance: retail | test_pokemon_move_encode — byte-identical to the writer in

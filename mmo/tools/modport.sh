@@ -28,6 +28,11 @@
 #              and named here so a recipe line points at them. A map needs a
 #              header id, a label and a bgm; the recipe grammar has no column
 #              for any of them yet.
+#   follower   the same shape again: tools/portfollow.py, since 2026-08-26. A
+#              recipe line is a PAIRING and a follower fill is not one -- there
+#              is no Sinnoh follower for a Johto one to land on, all 566 cross
+#              at once because appended members must run without a gap, and
+#              what a species gets is a graphics id that did not exist before.
 #   text       refused by name, in the recipe loop. mmo/MAPFORMATS.md.
 #
 # A DECOMP CHECKOUT IS NOT A SOURCE. Some of those games have one in this repo
@@ -164,6 +169,21 @@ while read -r want kind src dst rest; do
              "mmo/tools/portmap.py ports one, and needs a header id, a label" \
              "and a bgm that a recipe line has no column for; see" \
              "mmo/MAPFORMATS.md" >&2
+        exit 1 ;;
+    follower|follow_mon|tsurepoke)
+        # Same shape as map and music: the porter exists, the grammar does not
+        # reach it. A recipe line is a PAIRING -- this item's icon onto that
+        # item's -- and a follower fill is not one. There is no Sinnoh follower
+        # for a Johto one to land on, the whole set crosses at once because
+        # appended members have to run without a gap, and what a species gets is
+        # a graphics id that did not exist before. mmo/tools/portfollow.py does
+        # it, checking the three oracles mmo/ASSETS.md measures before it writes
+        # a byte.
+        echo "modport: $RECIPE: '$kind' is not a kind this driver carries --" \
+             "a follower is appended with a graphics id of its own rather than" \
+             "landing on one of this game's, and all 566 cross at once;" \
+             "mmo/tools/portfollow.py fills a package with them, and" \
+             "mmo/ASSETS.md has the measurement" >&2
         exit 1 ;;
     text)
         # Still refused on the measurement. A foreign region's script opcodes

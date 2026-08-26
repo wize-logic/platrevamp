@@ -232,6 +232,7 @@ carries the `origin: retail` marker and the derivation; the short version:
 | the three popups | `f/NA0.VD` (Community, five entries with `f/ON0.Ml0`'s submenu as its fifth row), `.M0` (PvP; its fifth entry is behind a feature flag and absent from a default session), `f/x71.r81` (Menu) | `menus[]` |
 | the frame chrome | `init.xml` `resizableframe`: 30px title bar, title inset 11, close button 24 in from the right at y 6 | `view_ui_frame_place` |
 | four frame sizes | `f/NA0.Kq` 470x320, `.oI1` 485x300, `f/Gx0` 550x370 | `wins[]` |
+| the mailbox | `f/kW0` the box and `f/rQ0` the screen: two boxes, a `Cp0(10, 8)` pager (ten rows, eight page buttons), Sender / Subject / Date columns, a Recipient / Subject / Body form that becomes `f/Ap1`, strings 5827..5848, string 5903 before a send, and an answer per result byte (5800 + `sj1.Y90`) | `view_ui_mail.c` |
 | the social window's insides | `f/OA0` ("social-window", string 1649): tabs Friends List / Block List (1650, 1660), Add Friend and Block rows (1653, 1665), Player Name / Last Online / Block Date columns (1651, 1659, 1662) | `view_ui_win_body_place`, `view_ui_win_columns` |
 | the player menu on a row | `ON0.YC1` (strings 2250–2261), the entries the guest's action layer serves, in its order; a row click raises it at the pointer the way `f/tJ` does | `view_ui_player_place`, `player_items[]` |
 | the removal confirm | string 1654, over `ui-popup-warning` | `view_ui_player_confirm_text`, `view_ui_confirm_place` |
@@ -289,10 +290,14 @@ Three parts of 31914's in-game furniture are not:
   slots, and `client.hotbar.item_id1..9` remembers what is in them. It
   needs a binding store and a use-item command from the window.
 * **The frames with no server on this side**: matchmaking, the
-  tournament screens, the gift shop, customization and the mail composer.
-  Those are the entries the bar refuses out loud. The GTL left this list
-  on 2026-08-24: its button pushes `PLATREVAMP_HUD_SCREEN_GTL` and the
-  guest's own list screen (`mods/platrevamp/src/platrevamp_gtl.c`) answers.
+  tournament screens, the gift shop and customization. Those are the
+  entries the bar refuses out loud. The GTL left this list on 2026-08-24:
+  its button pushes `PLATREVAMP_HUD_SCREEN_GTL` and the guest's own list
+  screen (`mods/platrevamp/src/platrevamp_gtl.c`) answers. Mail left it on
+  2026-08-26: the Mail button raises `VIEW_UI_WIN_MAIL`, whose body is
+  `view_ui_mail.c` and whose verbs are `PLATREVAMP_HUD_CMD_MAIL`. The
+  engine's own mail app is still the second screen there -- the letter on
+  stationery -- but it opens only when the reader asks for it.
 
 ### Which buttons are the engine's screens
 

@@ -38,6 +38,7 @@ int text_channel_tests_run(void);
 int status_channel_tests_run(void);
 int hud_channel_tests_run(void);
 int view_ui_tests_run(void);
+int follower_tests_run(void);
 int launcher_tests_run(void);
 int logdir_tests_run(void);
 int feed_tests_run(void);
@@ -132,6 +133,7 @@ int main(void)
     failures += status_channel_tests_run();
     failures += hud_channel_tests_run();
     failures += view_ui_tests_run();
+    failures += follower_tests_run();
     failures += launcher_tests_run();
     failures += logdir_tests_run();
     failures += feed_tests_run();

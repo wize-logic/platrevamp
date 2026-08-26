@@ -248,17 +248,21 @@ static void test_script_state_roundtrip(void)
     };
     mmo_wbuf w;
     mmo_wbuf_init(&w);
-    CHECK(mmo_game_write_script_state(&w, wf, 3, wv, 2) == 0, "ScriptState frames");
+    CHECK(mmo_game_write_script_state(&w, wf, 3, wv, 2, NULL, 0) == 0, "ScriptState frames");
     /* 2 + 3*3 + 2 + 2*4 = 21 bytes, and the counts lead each list. */
-    CHECK(w.len == 21, "ScriptState body is the declared length");
+    /* 2 + 3*3 + 2 + 2*4 + 1 = 22 bytes: the counts lead each list, and the
+     * block list's own count is the last byte. */
+    CHECK(w.len == 22, "ScriptState body is the declared length");
     CHECK(w.data[0] == 3 && w.data[1] == 0, "flag count leads little-endian");
 
     mmo_script_flag rf[8];
     mmo_script_var rv[8];
     int nf = -1, fs = -1, nv = -1, vs = -1;
+    int nb = -1, bs = -1;
     CHECK(mmo_game_read_script_state(w.data, w.len, rf, 8, &nf, &fs,
-                                     rv, 8, &nv, &vs) == 0,
+                                     rv, 8, &nv, &vs, NULL, 0, &nb, &bs) == 0,
           "ScriptState decodes");
+    CHECK(nb == 0 && bs == 0, "a frame carrying no save block says so");
     CHECK(nf == 3 && fs == 3 && nv == 2 && vs == 2, "every row survives");
     CHECK(rf[1].id == 2408 && rf[1].on == 1, "a set flag round-trips");
     CHECK(rf[2].id == MMO_SCRIPT_FLAG_MAX - 1 && rf[2].on == 0,
@@ -274,35 +278,99 @@ static void test_script_state_roundtrip(void)
 static void test_script_state_traps(void)
 {
     const u8 truncated[] = { 0x02, 0x00, 0x01, 0x00, 0x01 }; /* says 2, carries 1 */
-    int nf = 0, fs = 0, nv = 0, vs = 0;
+    int nf = 0, fs = 0, nv = 0, vs = 0, nb = 0, bs = 0;
     CHECK(mmo_game_read_script_state(truncated, sizeof truncated, NULL, 0,
-                                     &nf, &fs, NULL, 0, &nv, &vs) == -1,
+                                     &nf, &fs, NULL, 0, &nv, &vs,
+                                     NULL, 0, &nb, &bs) == -1,
           "a body that ends inside its flag list is refused");
 
     const u8 no_vars[] = { 0x00, 0x00 }; /* flag count only: vars never start */
     CHECK(mmo_game_read_script_state(no_vars, sizeof no_vars, NULL, 0,
-                                     &nf, &fs, NULL, 0, &nv, &vs) == -1,
+                                     &nf, &fs, NULL, 0, &nv, &vs,
+                                     NULL, 0, &nb, &bs) == -1,
           "a body that ends before the var count is refused");
 
+    /* Four bytes and no block count: the shape this op had before it carried
+     * save blocks. It is a seat with no blocks, not a malformed frame. */
     const u8 empty[] = { 0x00, 0x00, 0x00, 0x00 };
     CHECK(mmo_game_read_script_state(empty, sizeof empty, NULL, 0,
-                                     &nf, &fs, NULL, 0, &nv, &vs) == 0
-              && nf == 0 && nv == 0,
+                                     &nf, &fs, NULL, 0, &nv, &vs,
+                                     NULL, 0, &nb, &bs) == 0
+              && nf == 0 && nv == 0 && nb == 0,
           "an empty seat is a seat, not an error");
 
     mmo_wbuf w;
     mmo_wbuf_init(&w);
     const mmo_script_flag wf[3] = { { 1, 1 }, { 2, 1 }, { 3, 1 } };
-    (void)mmo_game_write_script_state(&w, wf, 3, NULL, 0);
+    (void)mmo_game_write_script_state(&w, wf, 3, NULL, 0, NULL, 0);
     mmo_script_flag one[1];
     CHECK(mmo_game_read_script_state(w.data, w.len, one, 1, &nf, &fs,
-                                     NULL, 0, &nv, &vs) == 0
+                                     NULL, 0, &nv, &vs, NULL, 0, &nb, &bs) == 0
               && nf == 3 && fs == 1,
           "a short buffer keeps one row and still reports three");
     mmo_wbuf_free(&w);
 
-    CHECK(mmo_game_write_script_state(&w, NULL, 1, NULL, 0) == -1,
+    CHECK(mmo_game_write_script_state(&w, NULL, 1, NULL, 0, NULL, 0) == -1,
           "a count with no rows behind it is refused");
+}
+
+/* The save blocks the same op carries: whole, opaque, and keyed by the engine's
+ * own save table id. Nothing here reads inside one — the point of the list is
+ * that neither end has to. */
+static void test_script_state_save_blocks(void)
+{
+    static const u8 fashion[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01 };
+    static const u8 poffins[] = { 0x11, 0x22 };
+    const mmo_save_block wb[2] = {
+        { 14, (int)sizeof fashion, fashion },   /* IMAGE_CLIPS */
+        { 16, (int)sizeof poffins, poffins },   /* POFFINS */
+    };
+    mmo_save_block rb[4];
+    int nf = 0, fs = 0, nv = 0, vs = 0, nb = 0, bs = 0;
+    mmo_wbuf w;
+
+    mmo_wbuf_init(&w);
+    CHECK(mmo_game_write_script_state(&w, NULL, 0, NULL, 0, wb, 2) == 0,
+          "a frame of nothing but save blocks frames");
+    /* 2 + 2 + 1 + (1 + 2 + 6) + (1 + 2 + 2) = 19 */
+    CHECK(w.len == 19, "the block list is a count, then id/length/bytes each");
+    CHECK(mmo_game_read_script_state(w.data, w.len, NULL, 0, &nf, &fs,
+                                     NULL, 0, &nv, &vs, rb, 4, &nb, &bs) == 0
+              && nb == 2 && bs == 2,
+          "both blocks decode");
+    CHECK(rb[0].id == 14 && rb[0].len == (int)sizeof fashion
+              && memcmp(rb[0].data, fashion, sizeof fashion) == 0,
+          "a block's bytes cross unchanged");
+    CHECK(rb[1].id == 16 && rb[1].len == 2, "and so does the one after it");
+    mmo_wbuf_free(&w);
+
+    /* A caller with less room than the wire brought must still learn how much
+     * it missed, the same way the flag list works. */
+    mmo_wbuf_init(&w);
+    (void)mmo_game_write_script_state(&w, NULL, 0, NULL, 0, wb, 2);
+    CHECK(mmo_game_read_script_state(w.data, w.len, NULL, 0, &nf, &fs,
+                                     NULL, 0, &nv, &vs, rb, 1, &nb, &bs) == 0
+              && nb == 2 && bs == 1,
+          "a short block buffer keeps one and still reports two");
+    mmo_wbuf_free(&w);
+
+    /* A block list whose last entry runs off the end of the body is refused:
+     * the frame is not what it says it is, and a seat built from half of it
+     * would write half a save block. */
+    static const u8 lying[] = { 0x00, 0x00, 0x00, 0x00, 0x01, 0x0E, 0x08, 0x00, 0x01 };
+    CHECK(mmo_game_read_script_state(lying, sizeof lying, NULL, 0, &nf, &fs,
+                                     NULL, 0, &nv, &vs, rb, 4, &nb, &bs) == -1,
+          "a block that claims more bytes than the body holds is refused");
+
+    /* The writer refuses what the reader would have to: a block past the wire's
+     * own width, and a count with no rows behind it. */
+    const mmo_save_block wide = { 14, MMO_SAVE_BLOCK_BYTES + 1, fashion };
+    mmo_wbuf_init(&w);
+    CHECK(mmo_game_write_script_state(&w, NULL, 0, NULL, 0, &wide, 1) == -1,
+          "a block past the wire's width is refused before it is framed");
+    CHECK(mmo_game_write_script_state(&w, NULL, 0, NULL, 0, NULL, 1) == -1,
+          "a block count with no blocks behind it is refused");
+    mmo_wbuf_free(&w);
 }
 
 int story_tests_run(void)
@@ -315,6 +383,7 @@ int story_tests_run(void)
     test_store_queries();
     test_script_state_roundtrip();
     test_script_state_traps();
+    test_script_state_save_blocks();
     if (failures)
         printf("story: %d check(s) FAILED\n", failures);
     else

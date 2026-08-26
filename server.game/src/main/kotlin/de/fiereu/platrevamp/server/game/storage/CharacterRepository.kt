@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.server.game.storage
 
 import de.fiereu.platrevamp.common.CharacterInfo
+import de.fiereu.platrevamp.common.ContestConditions
 import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Pokemon
@@ -42,6 +43,12 @@ interface CharacterRepository {
   /** Whether any character already answers to [name], ignoring case. */
   suspend fun nameTaken(name: String): Boolean
 
+  /**
+   * The id and stored spelling of whoever answers to [name], ignoring case, without loading the
+   * whole aggregate. Null when nobody does. Mail addresses an offline player this way.
+   */
+  suspend fun findIdByName(name: String): Pair<Long, String>?
+
   /** A null [previous] writes every row. */
   suspend fun saveChanges(previous: StoredCharacter?, current: StoredCharacter)
 
@@ -81,6 +88,15 @@ constructor(
       withContext(dispatcher) {
         dsl.fetchExists(
             dsl.selectFrom(CHARACTERS).where(DSL.lower(CHARACTERS.NAME).eq(name.lowercase())))
+      }
+
+  override suspend fun findIdByName(name: String): Pair<Long, String>? =
+      withContext(dispatcher) {
+        dsl.select(CHARACTERS.ID, CHARACTERS.NAME)
+            .from(CHARACTERS)
+            .where(DSL.lower(CHARACTERS.NAME).eq(name.lowercase()))
+            .fetchOne()
+            ?.let { it.value1()!! to it.value2()!! }
       }
 
   override suspend fun saveChanges(previous: StoredCharacter?, current: StoredCharacter) =
@@ -396,6 +412,13 @@ constructor(
           isRaidEncounter = isRaidEncounter,
           isEgg = isEgg,
           caughtAt = caughtAt,
+          condCool = conditions.cool.toShort(),
+          condBeauty = conditions.beauty.toShort(),
+          condCute = conditions.cute.toShort(),
+          condSmart = conditions.smart.toShort(),
+          condTough = conditions.tough.toShort(),
+          sheen = sheen.toShort(),
+          superContestRibbons = superContestRibbons,
       )
 
   private fun PokemonRecord.toPokemon(): Pokemon =
@@ -428,6 +451,16 @@ constructor(
           isRaidEncounter = isRaidEncounter ?: false,
           isEgg = isEgg ?: false,
           caughtAt = caughtAt,
+          conditions =
+              ContestConditions(
+                  cool = (condCool ?: 0).toInt(),
+                  beauty = (condBeauty ?: 0).toInt(),
+                  cute = (condCute ?: 0).toInt(),
+                  smart = (condSmart ?: 0).toInt(),
+                  tough = (condTough ?: 0).toInt(),
+              ),
+          sheen = (sheen ?: 0).toInt(),
+          superContestRibbons = superContestRibbons ?: 0L,
       )
 
   private fun PokemonRecord.hydrateEvs(): EVs =

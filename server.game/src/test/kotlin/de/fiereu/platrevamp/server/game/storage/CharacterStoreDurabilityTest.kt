@@ -203,6 +203,8 @@ private class GatedRepository(
 
   override suspend fun nameTaken(name: String) = delegate.nameTaken(name)
 
+  override suspend fun findIdByName(name: String) = delegate.findIdByName(name)
+
   override suspend fun deleteById(userId: Int, id: Long) = delegate.deleteById(userId, id)
 
   override suspend fun saveChanges(previous: StoredCharacter?, current: StoredCharacter) {

@@ -215,6 +215,23 @@ a good away, ask one of the questions and answer it, say goodbye. What the
 Underground does not yet carry is in
 [ENGINE_LIMITS.md](ENGINE_LIMITS.md) §7b.
 
+**A contest counts now.** The Contest Hall in Hearthome takes a Pokemon
+through the visual, dance and acting rounds, and what it leaves behind
+survives the session: the ribbon on the winner, the accessory a first win
+pays, the portrait in the hall's gallery. That matters more than it sounds,
+because the ribbon is the ladder — the registration desk offers a rank only
+when the Pokemon already holds that many ribbons of the type, so Great,
+Ultra and Master are earned one contest at a time and were unreachable while
+nothing kept them.
+
+**Raising a Pokemon for one means Poffins**, which are the only thing in the
+game that moves a contest condition. Cook them at the Poffin House, one door
+from the Contest Hall: it wants the Poffin Case and a berry, and the berry's
+flavour picks the condition — spicy for Cool, dry for Beauty, sweet for
+Cute, bitter for Smart, sour for Tough. Nothing plants or sells berries yet,
+so for now the developer `/shop` carries the case and one berry of each
+flavour. Link contests are still `ENGINE_LIMITS.md` §7c.
+
 ## When it goes wrong
 
 Everything this client writes down is in `logs/` beside the install — the

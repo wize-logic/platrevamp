@@ -1673,12 +1673,25 @@ int mmo_game_read_local_player_state(const u8 *body, size_t n,
  * what a local script just changed. */
 int mmo_game_write_script_state(mmo_wbuf *w,
                                 const mmo_script_flag *flags, int nflags,
-                                const mmo_script_var *vars, int nvars)
+                                const mmo_script_var *vars, int nvars,
+                                const mmo_save_block *blocks, int nblocks)
 {
     if (nflags < 0 || nflags > 0xffff || nvars < 0 || nvars > 0xffff)
         return -1;
     if ((nflags > 0 && flags == NULL) || (nvars > 0 && vars == NULL))
         return -1;
+    if (nblocks < 0 || nblocks > MMO_SAVE_BLOCK_MAX)
+        return -1;
+    if (nblocks > 0 && blocks == NULL)
+        return -1;
+    for (int i = 0; i < nblocks; i++) {
+        if (blocks[i].len < 0 || blocks[i].len > MMO_SAVE_BLOCK_BYTES)
+            return -1;
+        if (blocks[i].len > 0 && blocks[i].data == NULL)
+            return -1;
+        if (blocks[i].id < 0 || blocks[i].id > 0xff)
+            return -1;
+    }
 
     mmo_put_u16le(w, (u16)nflags);
     for (int i = 0; i < nflags; i++) {
@@ -1690,6 +1703,13 @@ int mmo_game_write_script_state(mmo_wbuf *w,
         mmo_put_u16le(w, vars[i].id);
         mmo_put_u16le(w, vars[i].value);
     }
+    mmo_put_u8(w, (u8)nblocks);
+    for (int i = 0; i < nblocks; i++) {
+        mmo_put_u8(w, (u8)blocks[i].id);
+        mmo_put_u16le(w, (u16)blocks[i].len);
+        for (int k = 0; k < blocks[i].len; k++)
+            mmo_put_u8(w, blocks[i].data[k]);
+    }
     return w->err ? -1 : 0;
 }
 
@@ -1697,7 +1717,9 @@ int mmo_game_read_script_state(const u8 *body, size_t n,
                                mmo_script_flag *flags, int flag_cap,
                                int *out_nflags, int *out_flags_stored,
                                mmo_script_var *vars, int var_cap,
-                               int *out_nvars, int *out_vars_stored)
+                               int *out_nvars, int *out_vars_stored,
+                               mmo_save_block *blocks, int block_cap,
+                               int *out_nblocks, int *out_blocks_stored)
 {
     mmo_rbuf r;
     mmo_rbuf_init(&r, body, n);
@@ -1734,10 +1756,43 @@ int mmo_game_read_script_state(const u8 *body, size_t n,
         }
     }
 
+    /* The block list. A body that stops before it is an older frame, not a
+     * malformed one -- there is no third count to read and nothing carried a
+     * block, which is exactly what an empty list means. */
+    int nblocks = 0, bstored = 0;
+
+    if (mmo_rbuf_remaining(&r) > 0) {
+        nblocks = mmo_get_u8(&r);
+        if (r.err)
+            return -1;
+        for (int i = 0; i < nblocks; i++) {
+            int id = mmo_get_u8(&r);
+            int len = mmo_get_u16le(&r);
+            const u8 *at;
+
+            if (r.err || len < 0 || len > MMO_SAVE_BLOCK_BYTES)
+                return -1;
+            if (mmo_rbuf_remaining(&r) < (size_t)len)
+                return -1;
+            /* The bytes stay where they are and the entry points at them, so a
+             * seat copies them out before the buffer is reused. */
+            at = body + r.pos;
+            r.pos += (size_t)len;
+            if (blocks != NULL && bstored < block_cap) {
+                blocks[bstored].id = id;
+                blocks[bstored].len = len;
+                blocks[bstored].data = at;
+                bstored++;
+            }
+        }
+    }
+
     if (out_nflags)       *out_nflags = nflags;
     if (out_flags_stored) *out_flags_stored = fstored;
     if (out_nvars)        *out_nvars = nvars;
     if (out_vars_stored)  *out_vars_stored = vstored;
+    if (out_nblocks)      *out_nblocks = nblocks;
+    if (out_blocks_stored) *out_blocks_stored = bstored;
     return 0;
 }
 
@@ -1855,6 +1910,10 @@ void mmo_game_write_battle_outcome(mmo_wbuf *w,
             mmo_put_u16le(w, mons[i].move[s]);
             mmo_put_u8(w, mons[i].pp[s]);
         }
+        for (s = 0; s < MMO_MON_CONDITIONS; s++)
+            mmo_put_u8(w, mons[i].cond[s]);
+        mmo_put_u8(w, mons[i].sheen);
+        mmo_put_s64le(w, (s64)mons[i].ribbons_super);
     }
 }
 
@@ -2509,7 +2568,16 @@ static int read_monster(mmo_rbuf *r, mmo_monster *out)
         mmo_get_s16le(r);                 /* a second per-move word */
     for (int i = 0; i < MMO_MON_STATS; i++)
         out->ev[i] = mmo_get_u8(r);
-    for (int i = 0; i < 9; i++)
+    /* Six of the nine bytes here have names, read out of the game client's own
+     * reader: it keeps five, indexed by its contest-type enum, and discards the
+     * sixth. Those five are the contest conditions and the sixth is sheen —
+     * exactly where Gen 4's own block A puts them, after the same six EVs. The
+     * remaining three are kept by that reader and mean nothing established, so
+     * they stay crossed at their width like every other unnamed field. */
+    for (int i = 0; i < MMO_MON_CONDITIONS; i++)
+        out->cond[i] = mmo_get_u8(r);
+    out->sheen = mmo_get_u8(r);
+    for (int i = 0; i < 3; i++)
         mmo_get_u8(r);
     mmo_get_s32le(r);
     mmo_get_u8(r);
@@ -2525,11 +2593,33 @@ static int read_monster(mmo_rbuf *r, mmo_monster *out)
     out->egg = (mmo_get_u16le(r) & 1) != 0;
     mmo_get_u8(r);                        /* an optional id, absent when negative */
     mmo_get_u8(r);
-    int tail = mmo_get_u8(r);             /* a trailing byte list, empty in captures */
+    /* The trailing byte list, empty in every capture and this client's one
+     * extension point (game.h). It is walked as tag/length/value so that a tag
+     * this build does not know is stepped over rather than ending the walk — a
+     * record must always be crossed to its true end, whatever it carries. A
+     * truncated entry is a malformed record, not a short read to shrug at: the
+     * next record in the container would start at the wrong offset. */
+    int tail = mmo_get_u8(r);
     if (tail > MMO_MON_TAIL_MAX)
         return -1;
-    for (int i = 0; i < tail; i++)
-        mmo_get_u8(r);
+    while (tail > 0) {
+        int tag, len;
+
+        if (tail < 2)
+            return -1;
+        tag = mmo_get_u8(r);
+        len = mmo_get_u8(r);
+        tail -= 2;
+        if (len > tail)
+            return -1;
+        tail -= len;
+        if (tag == MMO_MON_TLV_RIBBONS_SUPER && len == 8) {
+            out->ribbons_super = (u64)mmo_get_s64le(r);
+            continue;
+        }
+        for (int i = 0; i < len; i++)
+            mmo_get_u8(r);
+    }
     if (r->err)
         return -1;
 

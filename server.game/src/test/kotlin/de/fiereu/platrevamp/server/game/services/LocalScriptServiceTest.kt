@@ -36,6 +36,7 @@ import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.InMemorySaveBlockRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
@@ -100,6 +101,7 @@ class LocalScriptServiceTest :
               ItemRegistry(),
               SpeciesRegistry(),
               budget,
+              InMemorySaveBlockRepository(),
           )
 
       test("a reported flag and var are stored, and seat back as the same ids") {

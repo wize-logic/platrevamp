@@ -1467,20 +1467,54 @@ int mmo_game_read_story_flag(const u8 *body, size_t n,
 typedef struct { u16 id; u8 on; } mmo_script_flag;
 typedef struct { u16 id; u16 value; } mmo_script_var;
 
+/* A save block whose working copy is the client's and whose record is the
+ * server's, carried on the same op and in the same direction as the two lists
+ * above: absolute coming down, only-what-changed going up.
+ *
+ * It crosses as opaque bytes. The engine's own struct IS the format and neither
+ * end reads a field of it, which is the point: a fashion case is a bitfield of
+ * what a player owns and a poffin case is a hundred eight-byte rows, and there
+ * is nothing for the two ends to negotiate about either. The id is the engine's
+ * SaveTableEntryID, the same numbering `mmo/include/save_policy.h` mirrors and
+ * pins.
+ *
+ * These blocks are why the save policy's SERVER class was, until now, a promise
+ * the wire did not keep: the policy said the server owned them and nothing ever
+ * seated or reported one, so a contest ribbon's accessory, a cooked poffin and a
+ * link contest's record all lasted exactly one session. */
+#define MMO_SAVE_BLOCK_MAX   6      /* blocks one frame may carry */
+/* The widest block this client will sync. 8192 rather than a tighter number
+ * because the engine's own biggest candidate is the battle frontier's, measured
+ * at 5,672 bytes in this build (`BattleFrontierSave_Size`), of which about 350
+ * are live in a game with no Nintendo WFC -- the rest is a wifi-tower record
+ * that is permanently zero here. A blob of zeros is the best case for the
+ * frame compression this op already goes through, so the dead width costs
+ * almost nothing on the wire, and one cap that already fits is worth more than
+ * a per-block table or a projection that would put engine struct offsets on the
+ * wire. The length check is what does the real work either way: a seat whose
+ * length disagrees with this build's own is refused, not half-written. */
+#define MMO_SAVE_BLOCK_BYTES 8192
+
+typedef struct { int id; int len; const u8 *data; } mmo_save_block;
+
 /* Frame a ScriptState body. Returns 0, or -1 if the buffer overflowed. */
 int mmo_game_write_script_state(mmo_wbuf *w,
                                 const mmo_script_flag *flags, int nflags,
-                                const mmo_script_var *vars, int nvars);
+                                const mmo_script_var *vars, int nvars,
+                                const mmo_save_block *blocks, int nblocks);
 
-/* Read one. `flags`/`vars` may be NULL to count without storing; the counts on
- * the wire land in *out_nflags / *out_nvars even when more arrived than fit,
- * and *out_flags_stored / *out_vars_stored say how many were kept. Returns 0,
- * or -1 on a malformed frame. */
+/* Read one. `flags`/`vars`/`blocks` may be NULL to count without storing; the
+ * counts on the wire land in *out_n* even when more arrived than fit, and
+ * *out_*_stored says how many were kept. A stored block's `data` points into
+ * `body`, so a caller that keeps one copies it out. Returns 0, or -1 on a
+ * malformed frame. */
 int mmo_game_read_script_state(const u8 *body, size_t n,
                                mmo_script_flag *flags, int flag_cap,
                                int *out_nflags, int *out_flags_stored,
                                mmo_script_var *vars, int var_cap,
-                               int *out_nvars, int *out_vars_stored);
+                               int *out_nvars, int *out_vars_stored,
+                               mmo_save_block *blocks, int block_cap,
+                               int *out_nblocks, int *out_blocks_stored);
 
 /* KeepAlive (0xC2), both ways: U8 canJoin, then the session blob to the end of
  * the frame. The server echoes the frame back byte for byte and does nothing
@@ -1542,11 +1576,51 @@ void mmo_game_write_script_grant(mmo_wbuf *w, u16 dex, u8 level, s16 hp,
  * block. */
 void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id);
 
-/* BattleOutcome (0xCF), c2s only: what an engine-run battle left each party
+/* Contest conditions. Five of them, one per contest type, in the engine's own
+ * `enum PokemonContestType` order (cool, beauty, cute, smart, tough) — so an
+ * index here is a contest type and reaches `MON_DATA_COOL + i` directly.
+ *
+ * These are not this project's invention on the wire: the record has carried
+ * them all along. The game client's own reader keeps five bytes here indexed by
+ * its five-value contest-type enum, and discards the sixth — which is the byte
+ * Gen 4 gives sheen. So the six below are fields the format already has, and
+ * writing them costs no divergence; what the reader's enum calls type 0 is not
+ * recoverable from that build (it ships no strings for the types), so the order
+ * is this project's, taken from the engine's own, and DIVERGENCE.md says so. */
+#define MMO_MON_CONDITIONS 5
+
+/* Super Contest ribbons: a bit per (type, rank) pair, laid out exactly as the
+ * engine lays out `BoxPokemon` block C's `ribbonsDS2`, so the mask crosses
+ * unchanged and a bit is `MON_DATA_SUPER_COOL_RIBBON + n`. Four ranks per type
+ * (normal, great, ultra, master) and five types is twenty bits of the sixty-four.
+ */
+#define MMO_MON_RIBBON_RANKS 4
+#define MMO_MON_RIBBON_BIT(type, rank) \
+    ((u64)1 << ((unsigned)(type) * MMO_MON_RIBBON_RANKS + (unsigned)(rank)))
+
+/* The record's trailing byte list — the one extension point it has. The game
+ * client reads it as a list of one-byte enum values and this server has never
+ * written an entry, so this client writes a tag/length/value stream there
+ * instead: one entry is a tag byte, a length byte, then that many bytes. An
+ * unknown tag is skipped by its length rather than ending the walk, so a newer
+ * server can add one without stranding an older client. DIVERGENCE.md carries
+ * the row. */
+#define MMO_MON_TLV_RIBBONS_SUPER 1  /* 8 bytes, little-endian: the mask above */
+
+/* BattleOutcome (0xCF), c2s only: what an engine-run scene left each party
  * member as. U8 count, then per monster: S64LE server monster id, U8 level,
- * S32LE experience, S16LE current HP, then four move slots of U16LE server
- * move id (0 = empty) and U8 current PP. A record like the rest of the
- * block: the engine's party already reads this way when it is sent. */
+ * S32LE experience, S16LE current HP, four move slots of U16LE server move id
+ * (0 = empty) and U8 current PP, then five U8 contest conditions, a U8 sheen
+ * and an S64LE Super Contest ribbon mask. A record like the rest of the block:
+ * the engine's party already reads this way when it is sent.
+ *
+ * A battle is not the only scene that writes a party member. A contest ends by
+ * putting a ribbon on the monster that won and by moving nothing else, and a
+ * poffin fed from the bag raises a condition and sheen — both of them engine
+ * arithmetic on the engine's own party, with the same problem the exp from a
+ * fight had: it exists inside the session and dies with it. So the tail here
+ * carries them, and the op keeps its name because what it means has not
+ * changed — this is still the record of what a scene left behind. */
 typedef struct {
     s64 id;
     u8  level;
@@ -1554,6 +1628,9 @@ typedef struct {
     s16 hp;
     u16 move[4];
     u8  pp[4];
+    u8  cond[MMO_MON_CONDITIONS]; /* contest conditions, in contest-type order */
+    u8  sheen;
+    u64 ribbons_super;            /* see MMO_MON_RIBBON_BIT */
 } mmo_battle_mon_outcome;
 
 void mmo_game_write_battle_outcome(mmo_wbuf *w,
@@ -2194,6 +2271,7 @@ void mmo_game_write_item_use(mmo_wbuf *w, u16 item_id, s64 target,
  * as slot 0. This is the bit set of container bytes it trusts. */
 #define MMO_ABILITY_SLOT_HIDDEN   2
 #define MMO_CONTAINER_HIDDEN_OK   0x9210u  /* containers 4, 9, 12 and 15 */
+
 /* Trainer and nickname buffers. The engine's own name cap is 7 characters; the
  * wire is not bounded by that, so a longer name is truncated here rather than
  * refused. */
@@ -2219,6 +2297,9 @@ typedef struct {
     u8  move_pp_up[MMO_MON_MOVES]; /* PP Ups applied, 0..3 (two bits per slot) */
     u8  ev[MMO_MON_STATS];       /* effort, in the stat order above */
     u8  iv[MMO_MON_STATS];       /* the word below, unpacked, same stat order */
+    u8  cond[MMO_MON_CONDITIONS]; /* contest conditions, in contest-type order */
+    u8  sheen;                   /* poffin saturation; the one byte retail drops */
+    u64 ribbons_super;           /* Super Contest ribbons; see MMO_MON_RIBBON_BIT */
     s32 iv_bits;                 /* packed 30-bit word, six 5-bit stats */
     int nature;                  /* 0..24, derived from `seed` (not on the wire) */
     int ability_slot;            /* 0, 1, or MMO_ABILITY_SLOT_HIDDEN */

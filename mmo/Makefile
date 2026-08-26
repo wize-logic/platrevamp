@@ -332,6 +332,16 @@ status:
 # always a defect. It also reads codegen/build.gradle.kts, so a generator that
 # starts reading the DS decomp fails until the trees it reads are declared.
 #
+# modwarn_test.sh compiles every mod source with the two warning classes the
+# port's own -w hides, and only those two. -w is right for the engine sources
+# that flag is really aimed at and wrong for ours: a call written above its
+# definition with no prototype in scope is an implicit int() here and a hard
+# error on the NDK's clang, so the fused build, the whole of this suite and a
+# live headless drive can all be green while the Android build refuses it. That
+# is not hypothetical -- it shipped on 2026-08-26 and had to be fixed after.
+# Nothing is built; each file goes to /dev/null on the command line `make -n`
+# says the fused build would have used, so the check cannot drift from it.
+#
 # surfaces_test.sh is the nineteenth and watches a page rather than the code:
 # SURFACES.md maps the retail client's screens onto the opcodes each one speaks,
 # and everything on it is frozen except the two lists of opcodes only one side
@@ -607,6 +617,7 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/datacheck_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/tablediff_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/surfaces_test.sh $(ROOT)
+	@$(ROOT)/tests/modwarn_test.sh $(ROOT)
 	@$(ROOT)/tests/battle_cmd_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/anim_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/battle_lab_test.sh $(ROOT) $(BUILD) $(ENGINE)
@@ -623,6 +634,8 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/screenshot_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/mapformat_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/overlay_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/billboard_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/follower_field_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/import_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/windows_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/arm_test.sh $(ROOT) $(ENGINE)
@@ -682,7 +695,7 @@ VIEWSRC := $(ROOT)/viewer/viewer.c $(ROOT)/viewer/view_geom.c \
            $(ROOT)/viewer/view_ui_draw.c $(ROOT)/viewer/view_ui_chat.c \
            $(ROOT)/viewer/view_ui_game.c $(ROOT)/viewer/view_ui_bar.c \
            $(ROOT)/viewer/view_ui_wins.c $(ROOT)/viewer/view_ui_party.c \
-           $(ROOT)/viewer/view_ui_gtl.c \
+           $(ROOT)/viewer/view_ui_gtl.c $(ROOT)/viewer/view_ui_mail.c \
            $(ROOT)/viewer/view_ui_theme.c \
            $(ROOT)/src/charcode.c \
            $(ROOT)/src/deflate.c \
@@ -694,6 +707,7 @@ VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
            $(ROOT)/viewer/view_ui_chat.h $(ROOT)/viewer/view_ui_game.h \
            $(ROOT)/viewer/view_ui_bar.h $(ROOT)/viewer/view_ui_wins.h \
            $(ROOT)/viewer/view_ui_party.h $(ROOT)/viewer/view_ui_gtl.h \
+           $(ROOT)/viewer/view_ui_mail.h \
            $(ROOT)/viewer/view_ui_theme.h \
            $(ROOT)/include/view_channel.h $(ROOT)/include/text_channel.h \
            $(ROOT)/include/status_channel.h $(ROOT)/include/hud_channel.h \
@@ -883,6 +897,8 @@ test: $(if $(SDL2_OK),$(VIEWER) $(LAUNCHER) $(VIEWDRIVE))
 # ours from sources under mmo/, so nothing in this file compiles a program out
 # of $(ENGINE) any more.
 FUSED ?= $(BUILD)/fused
+# What the engine's makefile calls what it builds. An app loads a library.
+FUSED_NAME ?= pokeplatinum$(EXE)
 # Which of the engine's two makefiles this build drives. They are one pipeline:
 # pc/Makefile.win is pc/Makefile retargeted at i686-w64-mingw32, and everything
 # above is parameterized so this is the only name that has to change.
@@ -901,7 +917,14 @@ PC_MODS_DIR ?= $(ROOT)/mods
 # builds into a fused tree carries it: `portbench` rebuilds before it measures,
 # and a bench that quietly recompiled the release tree at the engine's default
 # would report the working build's frame time under the release build's name.
-FUSEDVARS := MODS_DIR=$(ROOT)/mods MODS=platrevamp EXTRA_OBJS=$(LIB) \
+# EXTRA_FUSED_OBJS is a toolchain's hook onto the same link: the Android
+# build puts its NativeActivity entry point there, because a .so the
+# framework loads needs one and the desktop link must not have it.
+EXTRA_FUSED_OBJS ?=
+# Deferred, not immediate: a toolchain file includes this one and then adds to
+# EXTRA_FUSED_OBJS, which a := would have expanded away before it got there.
+FUSEDVARS = MODS_DIR=$(ROOT)/mods MODS=platrevamp \
+             EXTRA_OBJS='$(LIB) $(EXTRA_FUSED_OBJS)' \
              PC_MODS_DIR=$(PC_MODS_DIR) $(if $(PC_MODS),PC_MODS=$(PC_MODS)) \
              $(if $(ENGINE_OPT),OPT=$(ENGINE_OPT))
 # Not a prerequisite of the window: a machine with no SDL2 can still build and
@@ -911,7 +934,7 @@ fused: $(LIB)
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) enginecheck
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) patchcheck
 	$(MAKE) -f $(ENGINE_MAKEFILE) -j$$(nproc) BUILD=$(FUSED) $(FUSEDVARS)
-	@echo "fused: ok ($(FUSED)/pokeplatinum$(EXE))"
+	@echo "fused: ok ($(FUSED)/$(FUSED_NAME))"
 
 # Engine drift guard: the fused build stacks this client onto engine sources
 # that advance in the engine repo next door, so it is authored against one known

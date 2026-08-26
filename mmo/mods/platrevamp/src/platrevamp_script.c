@@ -95,6 +95,11 @@ static void shadow_sync(const VarsFlags *vf)
 
 void platrevamp_script_state_reset(void)
 {
+    /* The save blocks this op also carries are reset with it: they share the
+     * seat generation, so a half-reset pair would seat one and not the other. */
+    extern void platrevamp_save_blocks_reset(void);
+
+    platrevamp_save_blocks_reset();
     memset(s_shadow_flags, 0, sizeof s_shadow_flags);
     memset(s_shadow_vars, 0, sizeof s_shadow_vars);
     s_watching = 0;
@@ -168,8 +173,15 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
     VarsFlags *vf;
     mmo_script_flag flags[REPORT_FLAGS_MAX];
     mmo_script_var vars[REPORT_VARS_MAX];
-    int nflags = 0, nvars = 0;
+    mmo_save_block blocks[MMO_SAVE_BLOCK_MAX];
+    int nflags = 0, nvars = 0, nblocks = 0;
     int i, bit;
+
+    /* The save blocks this op also carries (platrevamp_save_blocks.c). They share
+     * this tick because they share the packet: one clock, one frame. */
+    extern int platrevamp_save_blocks_collect(void *fs, platrevamp_client *c,
+                                           mmo_save_block *out, int cap);
+    extern void platrevamp_save_blocks_commit(void *fs);
 
     if (c == NULL || fs == NULL || fs->saveData == NULL)
         return;
@@ -237,10 +249,14 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
         nvars++;
     }
 
-    if (nflags == 0 && nvars == 0)
+    nblocks = platrevamp_save_blocks_collect(fs, c, blocks, MMO_SAVE_BLOCK_MAX);
+
+    if (nflags == 0 && nvars == 0 && nblocks == 0)
         return;
-    if (platrevamp_client_send_script_state(c, flags, nflags, vars, nvars) != 0)
+    if (platrevamp_client_send_script_state(c, flags, nflags, vars, nvars,
+                                         blocks, nblocks) != 0)
         return;
+    platrevamp_save_blocks_commit(fs);
     s_reported += nflags + nvars;
     /* Name the first of each, so a report that should not have happened can be
      * traced to an id without a second build. */

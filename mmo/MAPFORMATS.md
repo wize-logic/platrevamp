@@ -470,6 +470,16 @@ have by cloning the youngster's renderer and reading the NSBTX named in
 `.cooked/generated/billboard_gfx.txt`. That is the path an authored person
 already takes; a ported one takes it too.
 
+**Since 2026-08-26 a row may also name its own renderer**, because a person is
+not the only thing that can be appended. A `billboard_gfx.txt` row is
+`<gfx> <nsbtx> [model] [seq]`, and a row that names the last two gets a
+billboard model and a frame sequence of its own instead of the youngster's — a
+follower Pokemon is 8 frames and two palettes where a person is 16 and one, and
+31 of them are 64x64. A two-column row still means exactly what it meant, which
+is what keeps every package written before those columns drawing unchanged, and
+`tests/billboard_test.sh` measures both against the rasterizer's own polygon
+list rather than against a log line.
+
 **`mmo/SPRITES` is the lookup and the cartridge is the check.** HeartGold's own
 headers name the sprite ids (`constants/sprites.h`, 917) and the archive members
 (`constants/mmodel.h`, 847), and 832 names appear in both. That is one oracle. The

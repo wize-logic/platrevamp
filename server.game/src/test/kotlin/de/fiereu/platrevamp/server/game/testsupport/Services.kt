@@ -43,7 +43,8 @@ import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.storage.GuildStore
-import de.fiereu.platrevamp.server.game.storage.MailStore
+import de.fiereu.platrevamp.server.game.storage.InMemoryMailRepository
+import de.fiereu.platrevamp.server.game.storage.InMemorySaveBlockRepository
 import de.fiereu.platrevamp.server.game.storage.SocialStore
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
@@ -140,7 +141,7 @@ fun loginService(
       MultiplayerService(sessions),
       SocialService(SocialStore(), sessions, store),
       GuildService(GuildStore(), store, sessions),
-      MailService(MailStore(), store, sessions),
+      MailService(InMemoryMailRepository(), store, sessions),
       sessions,
       mapManager,
       store,
@@ -153,6 +154,7 @@ fun loginService(
       ),
       SessionTokenVerifier("a test secret".toByteArray()),
       WorldStateService(),
+      InMemorySaveBlockRepository(),
       fieldMoveService(store, mapManager, presence),
       GameServerConfig(
           host = "127.0.0.1",

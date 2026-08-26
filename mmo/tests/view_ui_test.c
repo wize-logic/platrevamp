@@ -535,9 +535,15 @@ static void test_notice_text(void)
     view_ui_notice_text(it, buf, sizeof buf);
     CHECK(strcmp(buf, "Gift shop is not available at this time.") == 0,
           "a surface retail has a sentence for keeps retail's sentence");
-    view_ui_notice_text(view_ui_bar_item(VIEW_UI_BAR_MAIL), buf, sizeof buf);
-    CHECK(strcmp(buf, "Mail is not available at this time.") == 0,
+    /* Mail is a window now; the generated sentence is still what a surface
+     * with no text of its own gets, so a menu row stands in for it. */
+    view_ui_notice_text(&view_ui_menu_def(VIEW_UI_MENU_PVP)->item[2], buf,
+                        sizeof buf);
+    CHECK(strcmp(buf, "Tournaments is not available at this time.") == 0,
           "and one it does not takes its own name as the subject");
+    CHECK(view_ui_bar_item(VIEW_UI_BAR_MAIL)->act == VIEW_UI_ACT_WINDOW &&
+              view_ui_bar_item(VIEW_UI_BAR_MAIL)->arg == VIEW_UI_WIN_MAIL,
+          "the Mail button raises the mailbox rather than refusing");
     view_ui_notice_text(NULL, buf, sizeof buf);
     CHECK(strcmp(buf, "You cannot do that now.") == 0,
           "nothing at all is retail's own refusal");

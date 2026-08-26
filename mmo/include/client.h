@@ -756,6 +756,16 @@ typedef struct {
     int vars_set;                                     /* non-zero vars */
     int out_of_range;                                 /* ids the seat could not hold */
     int running_shoes;                                /* synthetic flag 3000, see below */
+    /* Save blocks seated whole (game.h, mmo_save_block). Held by value because
+     * the frame they arrived in is reused before the field this seats into
+     * exists: a seat lands in the join burst, ahead of the map. */
+    int block_count;
+    struct {
+        int id;                                       /* engine SaveTableEntryID */
+        int len;
+        u8  data[MMO_SAVE_BLOCK_BYTES];
+    } block[MMO_SAVE_BLOCK_MAX];
+    int blocks_dropped;                               /* past the caps above */
 } platrevamp_script_state;
 
 /* Synthetic flag ids: state the engine keeps OUTSIDE VarsFlags (PlayerData
@@ -806,6 +816,16 @@ typedef struct {
      * modifier — so nothing here recomputes them and the two cannot drift. */
     u8  ev[6];
     u8  iv[6];
+    /* What a contest scores on. The five conditions are in contest-type order
+     * (cool, beauty, cute, smart, tough), so an index reaches `MON_DATA_COOL + i`
+     * directly; `sheen` is how saturated with poffins the monster is, and the
+     * ribbon mask is the engine's own `ribbonsDS2` layout, one bit per (type,
+     * rank) pair. The mask is what decides which contest rank this monster may
+     * enter, so it is not decoration: the party menu counts the bits of a type
+     * and refuses a rank above that count. */
+    u8  cond[MMO_MON_CONDITIONS];
+    u8  sheen;
+    u64 ribbons_super;
     int nature;               /* 0..24, engine nature ids (identical numbering) */
     int friendship;           /* 0..255 */
     int form;                 /* alternate forme id, 0 for the ordinary one */
@@ -1133,7 +1153,11 @@ typedef struct {
     int dropped;
     int malformed;
     int result;               /* last 0x96 code; -1 if none */
+    /* Climbs on every 0x96. A window watches it so one answer is shown
+     * once, rather than for as long as the code sits in `result`. */
+    unsigned result_seq;
     int have_detail;
+    int detail_sent;          /* 1 when the open letter came from the sent box */
     mmo_mail detail;
     mmo_mail entry[PLATREVAMP_MAIL_MAX];
 } platrevamp_mail;
@@ -2153,16 +2177,20 @@ int platrevamp_client_breeding_preview(platrevamp_client *c, s64 own_id,
 int platrevamp_client_breeding_submit(platrevamp_client *c, int session, s64 own_id,
                                    s64 partner_id, int gender, int item_key);
 
-/* Report what a local script just wrote. `flags` and `vars` are the changes
- * only -- an empty pair sends nothing and returns 0. This is a statement, not a
- * request: the write has already landed in the client's own save block, and the
- * server's answer is to record it.
+/* Report what a local script just wrote. `flags`, `vars` and `blocks` are the
+ * changes only -- an empty set sends nothing and returns 0. This is a statement,
+ * not a request: the write has already landed in the client's own save block,
+ * and the server's answer is to record it.
+ *
+ * A block goes whole or not at all; there is no delta inside one, because the
+ * engine's struct is the format and nothing on either end reads a field of it.
  *
  * No-op returning -1 unless IN_GAME. Returns 0 on success, or -1 (tearing the
  * session down) if the send failed. */
 int platrevamp_client_send_script_state(platrevamp_client *c,
                                      const mmo_script_flag *flags, int nflags,
-                                     const mmo_script_var *vars, int nvars);
+                                     const mmo_script_var *vars, int nvars,
+                                     const mmo_save_block *blocks, int nblocks);
 
 /* Report that a local script (or a local door) has already changed map.
  * `header` is the engine map header id, `dir` an engine DIR_*. The server moves

@@ -35,6 +35,16 @@ data class Pokemon(
     val isEgg: Boolean = false,
     /** Alternate forme. 0 is the ordinary one; Giratina Origin is 1. */
     val form: Int = 0,
+    /** What a Super Contest scores this monster on. Raised by Poffins and nothing else. */
+    val conditions: ContestConditions = ContestConditions.NONE,
+    /** How saturated with Poffins the monster is; it caps how much more they can raise. */
+    val sheen: Int = 0,
+    /**
+     * Super Contest ribbons, a bit per (type, rank) pair — see [superContestRibbonBit]. Not a
+     * trophy: the contest hall refuses a rank above the number of that type's ribbons the monster
+     * already holds, so this is the whole of a player's contest progression.
+     */
+    val superContestRibbons: Long = 0L,
 ) {
   // seed is an unsigned 32-bit value on the wire, so mask before the modulo to avoid a negative
   // index when the high bit is set.

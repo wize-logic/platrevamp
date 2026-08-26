@@ -173,20 +173,16 @@ FUSED          := $(BUILD)/fused
 
 include $(AROOT)/Makefile
 
-# EXTRA_OBJS names the divide-by-zero wrapper as well as our archive. The
-# engine's pc/Makefile.arm adds that object with `+=`, and a command line
-# assignment beats a `+=` in the makefile -- so passing only the archive would
-# silently drop the wrappers, and a division by zero would raise SIGFPE
-# somewhere in the middle of a battle instead of answering a/0 == a the way
-# the cartridge does. Makefile.win carries the same paragraph about its icon.
-# Both are files, so both may stand as prerequisites of the link.
-#
-# The -Wl,--wrap flags that make the wrapper reachable are in the engine's
-# LDFLAGS and are not repeated here; nothing this file passes replaces them.
-FUSEDVARS := MODS_DIR=$(ROOT)/mods MODS=platrevamp \
-             EXTRA_OBJS='$(LIB) $(FUSED)/pc_div0_wrap.o' \
-             PC_MODS_DIR=$(PC_MODS_DIR) $(if $(PC_MODS),PC_MODS=$(PC_MODS)) \
-             $(if $(ENGINE_OPT),OPT=$(ENGINE_OPT))
+# THE DIVIDE-BY-ZERO WRAPPER USED TO BE NAMED HERE, and it no longer has to
+# be. EXTRA_OBJS is how this file hands the engine our archive, and a variable
+# set on make's command line beats a `+=` in the makefile -- so naming only the
+# archive silently dropped pc_div0_wrap.o, and a division by zero would raise
+# SIGFPE in the middle of a battle instead of answering a/0 == a the way the
+# cartridge does. This file used to work around that by naming the object
+# itself. The engine's pc/Makefile.arm now says `override EXTRA_OBJS +=`, which
+# is the fix rather than the workaround: naming it here as well would put the
+# same object on the link twice. The -Wl,--wrap flags that make it reachable
+# are in the engine's LDFLAGS and nothing passed from here replaces them.
 
 # ---------------------------------------------------------- the stack walk
 #

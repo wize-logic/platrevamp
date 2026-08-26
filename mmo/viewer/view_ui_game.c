@@ -57,7 +57,7 @@ static const struct view_ui_item bar_items[VIEW_UI_BAR_N] = {
     { "Egg Incubators", "Eggs", 'i', VIEW_UI_ACT_NOTICE, 0,
       "The Egg Incubator has not been unlocked yet." },
     { "Trade",   "GTL",  'p', VIEW_UI_ACT_WINDOW, VIEW_UI_WIN_GTL, NULL },
-    { "Mail",    "Mail",   0, VIEW_UI_ACT_NOTICE, 0, NULL },
+    { "Mail",    "Mail",   0, VIEW_UI_ACT_WINDOW, VIEW_UI_WIN_MAIL, NULL },
     { "Gift Shop", "Shop", 0, VIEW_UI_ACT_NOTICE, 0,
       "Gift shop is not available at this time." },
     { "Menu",    "Menu", 'd', VIEW_UI_ACT_MENU, VIEW_UI_MENU_GAME, NULL }
@@ -116,7 +116,12 @@ static const struct view_ui_win_def wins[VIEW_UI_WIN_N] = {
     { "Instance Info",     550, 370 },
     /* Retail's broker-window: minWidth 900, minHeight 605 (broker.xml).
      * The body is view_ui_gtl.c's; only the frame is the family's. */
-    { "Global Trade Link", 900, 605 }
+    { "Global Trade Link", 900, 605 },
+    /* Mail is built in code (f/kW0, f/rQ0), not from a theme xml, so this
+     * size is ours: retail's own table is 420 of columns (135 sender, 135
+     * subject, 90 date, 60), and the reader and the Recipient / Subject /
+     * Body form need the height. The body is view_ui_mail.c's. */
+    { "Mail", 660, 520 }
 };
 
 const struct view_ui_item *view_ui_bar_item(int i)

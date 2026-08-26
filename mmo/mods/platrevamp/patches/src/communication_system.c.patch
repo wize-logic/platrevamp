@@ -1,7 +1,28 @@
 --- a/src/communication_system.c
 +++ b/src/communication_system.c
-@@ -1148,16 +1148,36 @@
+@@ -1146,18 +1146,57 @@
+     sCommunicationSystem->sendHeldKeys += newHeldKeys;
+ }
  
++/* platrevamp: the Underground talks to itself. Every one of its own actions is a
++ * command sent over this system and delivered back through CommCmd_Callback --
++ * on one console, by the ring looping to itself. No CommunicationSystem is
++ * allocated in this port, so the four senders below hand the bytes to that
++ * loop directly instead. Above them nothing changes: the command table, the
++ * handlers and the ordering are the engine's.
++ * mmo/mods/platrevamp/src/platrevamp_underground.c.
++ *
++ * Declared up here rather than beside those senders, because the first CALL is
++ * further up the file than they are. An implicit declaration whose return type
++ * then disagrees with the real one is a warning on gcc and a hard error on
++ * clang, which is how the Android build found it. */
++extern int platrevamp_ug_comm_up(void);
++extern int platrevamp_ug_send(int cmd, const void *data, int size);
++extern int platrevamp_ug_net_id(void);
++extern int platrevamp_ug_queued(int cmd);
++extern int platrevamp_ug_player_connected(int netId);
++extern void platrevamp_underground_set_movement_state(int state);
++
  void CommSys_RandomizePlayerMovement(void)
  {
 +    /* The Confuse trap. On a cartridge this state mangles the keys on their way
@@ -37,24 +58,8 @@
      sCommunicationSystem->playerMovementState = MOVEMENT_STATE_NORMAL;
  }
  
-@@ -1313,8 +1333,26 @@
-     return FALSE;
- }
+@@ -1315,6 +1354,10 @@
  
-+/* platrevamp: the Underground talks to itself. Every one of its own actions is a
-+ * command sent over this system and delivered back through CommCmd_Callback --
-+ * on one console, by the ring looping to itself. No CommunicationSystem is
-+ * allocated in this port, so the four senders below hand the bytes to that
-+ * loop directly instead. Above them nothing changes: the command table, the
-+ * handlers and the ordering are the engine's.
-+ * mmo/mods/platrevamp/src/platrevamp_underground.c. */
-+extern int platrevamp_ug_comm_up(void);
-+extern int platrevamp_ug_send(int cmd, const void *data, int size);
-+extern int platrevamp_ug_net_id(void);
-+extern int platrevamp_ug_queued(int cmd);
-+extern int platrevamp_ug_player_connected(int netId);
-+extern void platrevamp_underground_set_movement_state(int state);
-+
  BOOL CommSys_SendDataHuge(int cmd, const void *data, int size)
  {
 +    if (platrevamp_ug_comm_up()) {
@@ -64,7 +69,7 @@
      if (!CommSys_IsPlayerConnected(CommSys_CurNetId()) && !CommSys_IsAlone()) {
          return FALSE;
      }
-@@ -1332,6 +1370,10 @@
+@@ -1332,6 +1375,10 @@
  
  BOOL CommSys_SendData(int cmd, const void *data, int size)
  {
@@ -75,7 +80,7 @@
      if (!CommSys_IsPlayerConnected(CommSys_CurNetId()) && !CommSys_IsAlone()) {
          return FALSE;
      }
-@@ -1349,6 +1391,10 @@
+@@ -1349,6 +1396,10 @@
  
  BOOL CommSys_SendDataHugeServer(int cmd, const void *data, int size)
  {
@@ -86,7 +91,7 @@
      if (CommSys_CurNetId() != 0) {
          GF_ASSERT(FALSE);
          return FALSE;
-@@ -1375,6 +1421,10 @@
+@@ -1375,6 +1426,10 @@
  
  BOOL CommSys_SendDataServer(int cmd, const void *data, int size)
  {
@@ -97,7 +102,7 @@
      if (CommSys_CurNetId() != 0) {
          sub_020363BC();
  
-@@ -1407,6 +1457,12 @@
+@@ -1407,6 +1462,12 @@
  
  int CommSys_SendRingRemainingSize(void)
  {
@@ -110,7 +115,7 @@
      return CommRing_RemainingSize(&sCommunicationSystem->sendRing);
  }
  
-@@ -1545,6 +1601,15 @@
+@@ -1545,6 +1606,15 @@
  
  BOOL CommSys_IsPlayerConnected(u16 param0)
  {
@@ -126,7 +131,7 @@
      if (!sCommunicationSystem) {
          return FALSE;
      }
-@@ -1586,8 +1651,15 @@
+@@ -1586,8 +1656,15 @@
  
  int CommSys_ConnectedCount(void)
  {
@@ -142,7 +147,7 @@
      for (i = 0; i < (7 + 1); i++) {
          if (CommSys_IsPlayerConnected(i)) {
              v0++;
-@@ -1599,6 +1671,18 @@
+@@ -1599,6 +1676,18 @@
  
  BOOL CommSys_IsInitialized(void)
  {
@@ -161,7 +166,7 @@
      if (sCommunicationSystem) {
          if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
              return TRUE;
-@@ -1610,11 +1694,27 @@
+@@ -1610,11 +1699,27 @@
  
  void CommSys_SetSendSpeed(u8 param0)
  {
@@ -189,7 +194,7 @@
      return sCommunicationSystem->recvSpeed[param0];
  }
  
-@@ -1657,6 +1757,11 @@
+@@ -1657,6 +1762,11 @@
  
  BOOL CommSys_WriteToQueueServer(int cmd, const void *data, int size)
  {
@@ -201,7 +206,7 @@
      if (CommSys_TransmissionType() == 1) {
          return CommQueue_Write(&sCommunicationSystem->commQueueManSend, cmd, (u8 *)data, size, 1, 0);
      } else {
-@@ -1666,6 +1771,10 @@
+@@ -1666,6 +1776,10 @@
  
  BOOL CommSys_WriteToQueue(int cmd, const void *data, int size)
  {
@@ -212,7 +217,7 @@
      return CommQueue_Write(&sCommunicationSystem->commQueueManSend, cmd, (u8 *)data, size, 0, 0);
  }
  
-@@ -1738,6 +1847,24 @@
+@@ -1738,6 +1852,24 @@
  
  u16 CommSys_CurNetId(void)
  {
@@ -237,7 +242,7 @@
      if (sCommunicationSystem) {
          if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
              int netId = NintendoWFC_GetNetID();
-@@ -1816,6 +1943,14 @@
+@@ -1816,6 +1948,14 @@
  
  BOOL CommSys_IsAlone(void)
  {
@@ -252,7 +257,7 @@
      if (sCommunicationSystem) {
          return sCommunicationSystem->unk_6AE;
      }
-@@ -1847,11 +1982,20 @@
+@@ -1847,11 +1987,20 @@
  
  BOOL CommSys_IsCmdQueuedServer(int cmd)
  {
@@ -273,7 +278,7 @@
      return CommQueueMan_IsCmdInQueue(&sCommunicationSystem->commQueueManSend, cmd);
  }
  
-@@ -1904,6 +2048,12 @@
+@@ -1904,6 +2053,12 @@
  {
      int i;
  
@@ -286,7 +291,7 @@
      if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
          if (sCommunicationSystem->unk_65C == param0) {
              return;
-@@ -1936,6 +2086,13 @@
+@@ -1936,6 +2091,13 @@
  
  BOOL sub_020363A0(void)
  {
@@ -300,7 +305,7 @@
      if (sCommunicationSystem->unk_6A9) {
          return TRUE;
      }
-@@ -1945,6 +2102,13 @@
+@@ -1945,6 +2107,13 @@
  
  void sub_020363BC(void)
  {

@@ -154,7 +154,15 @@ int mmo_shm_is_one_process(void)
     if (g_one_process < 0) {
         const char *e = getenv("PLATREVAMP_ONE_PROCESS");
 
+#if defined(__ANDROID__)
+        /* Not a default so much as the only thing there is: an app is one
+         * process and bionic has no POSIX shared memory to offer a second
+         * one. The environment can still turn it OFF, which is a way to
+         * watch every page call fail loudly rather than a supported mode. */
+        g_one_process = (e != NULL && e[0] == '0') ? 0 : 1;
+#else
         g_one_process = (e != NULL && e[0] != '\0' && e[0] != '0') ? 1 : 0;
+#endif
     }
     return g_one_process;
 }
@@ -1710,6 +1718,53 @@ static int shm_os_size_matches(const mmo_shm *m, size_t want)
     return have == 0 || have == want;
 }
 
+/*
+ * bionic HAS NO POSIX SHARED MEMORY -- no shm_open, no shm_unlink -- and that
+ * is not a gap to work around. An Android app is one process, so there is no
+ * second process to share a page with; the one-process page above is the
+ * answer and mmo_shm_is_one_process() defaults to it there, so nothing below
+ * this line is ever reached on that host. It is written out rather than
+ * #ifdef'd around the four call sites so that a build which somehow DID reach
+ * it says what happened instead of failing to link.
+ */
+#if defined(__ANDROID__)
+
+static int shm_os_create(mmo_shm *m, const char *name, size_t size)
+{
+    (void)name; (void)size;
+    if (m != NULL) { memset(m, 0, sizeof *m); m->fd = -1; }
+    snprintf(plat_err, sizeof plat_err,
+             "this host has no POSIX shared memory; the page is in-process here");
+    return -1;
+}
+
+static int shm_os_attach(mmo_shm *m, const char *name, size_t size, int writable)
+{
+    (void)name; (void)size; (void)writable;
+    if (m != NULL) { memset(m, 0, sizeof *m); m->fd = -1; }
+    snprintf(plat_err, sizeof plat_err,
+             "this host has no POSIX shared memory; the page is in-process here");
+    return -1;
+}
+
+static int  shm_os_exists(const char *name)     { (void)name; return 0; }
+static int  shm_os_orphaned(const mmo_shm *m)   { (void)m;    return 0; }
+static void shm_os_unlink(const char *name)     { (void)name; }
+
+static void shm_os_close(mmo_shm *m)
+{
+    if (m == NULL)
+        return;
+    if (m->addr != NULL)
+        munmap(m->addr, m->size);
+    if (m->fd >= 0)
+        close(m->fd);
+    memset(m, 0, sizeof *m);
+    m->fd = -1;
+}
+
+#else
+
 static int shm_os_create(mmo_shm *m, const char *name, size_t size)
 {
     void *p;
@@ -1804,6 +1859,8 @@ static void shm_os_unlink(const char *name)
     if (name != NULL && name[0] != '\0')
         shm_unlink(name);
 }
+
+#endif /* __ANDROID__ */
 
 /* ------------------------------------------------------------------ */
 /* Child processes                                                     */
@@ -2107,6 +2164,59 @@ long mmo_plat_seconds(void)
 /* One frame deeper than glibc reports, so both hosts agree that frame 0 is
  * whoever called this and not this function itself: RtlCaptureStackBackTrace
  * is asked to skip its own caller, and here the same frame is dropped. */
+#if defined(__ANDROID__)
+
+/*
+ * bionic HAS NO backtrace(): there is no <execinfo.h> on this libc. What it
+ * does have is the unwinder itself, which is what glibc's backtrace() is a
+ * wrapper over -- so this is the same walk with the wrapper written out.
+ *
+ * A crash log is the only channel a player on a handheld has, and one with no
+ * addresses in it is a report nobody can act on. The same argument put
+ * -funwind-tables in the ARM builds; here it is a dozen lines of unwinder.
+ */
+#include <unwind.h>
+
+struct bt_state {
+    void **frames;
+    int    max;
+    int    n;
+    int    skip;     /* this function's own frame, so frame 0 is the caller */
+};
+
+static _Unwind_Reason_Code bt_step(struct _Unwind_Context *ctx, void *arg)
+{
+    struct bt_state *st = arg;
+    uintptr_t pc = (uintptr_t)_Unwind_GetIP(ctx);
+
+    if (pc == 0)
+        return _URC_END_OF_STACK;
+    if (st->skip > 0) {
+        st->skip--;
+        return _URC_NO_REASON;
+    }
+    if (st->n >= st->max)
+        return _URC_END_OF_STACK;
+    st->frames[st->n++] = (void *)pc;
+    return _URC_NO_REASON;
+}
+
+int mmo_plat_backtrace(void **frames, int max)
+{
+    struct bt_state st;
+
+    if (frames == NULL || max <= 0)
+        return 0;
+    st.frames = frames;
+    st.max = max;
+    st.n = 0;
+    st.skip = 1;              /* drop this function, as the glibc half does */
+    _Unwind_Backtrace(bt_step, &st);
+    return st.n;
+}
+
+#else
+
 int mmo_plat_backtrace(void **frames, int max)
 {
     void *raw[64];
@@ -2123,6 +2233,8 @@ int mmo_plat_backtrace(void **frames, int max)
         frames[i - 1] = raw[i];
     return n - 1;
 }
+
+#endif /* __ANDROID__ */
 
 int mmo_plat_pid_alive(unsigned pid)
 {

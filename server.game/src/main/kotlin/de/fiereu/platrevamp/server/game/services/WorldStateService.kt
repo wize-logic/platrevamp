@@ -37,7 +37,12 @@ class WorldStateService @Inject constructor() {
    * Set [fullVars] when this is a resync rather than a login, so vars that dropped back to 0 are
    * sent as 0 instead of being left off and read as their old value.
    */
-  fun send(ctx: SessionContext, stored: StoredCharacter, fullVars: Boolean = false) {
+  fun send(
+      ctx: SessionContext,
+      stored: StoredCharacter,
+      fullVars: Boolean = false,
+      saveBlocks: Map<Int, ByteArray> = emptyMap(),
+  ) {
     // The table must land before any monster or follower is built. Without it the table stays null
     // and the client crashes constructing a party monster that reads a flag.
     ctx.send(WorldFlagTableResetPacket(WORLD_FLAG_GROUPS))
@@ -47,7 +52,7 @@ class WorldStateService @Inject constructor() {
     // ahead of the map: the scene the engine builds on arrival is the one this progress earned.
     ctx.send(
         StoryClientState.scriptState(
-            stored.info.positionRegionId, stored.storyFlags, stored.storyVars))
+            stored.info.positionRegionId, stored.storyFlags, stored.storyVars, saveBlocks))
 
     val containers =
         mapOf(

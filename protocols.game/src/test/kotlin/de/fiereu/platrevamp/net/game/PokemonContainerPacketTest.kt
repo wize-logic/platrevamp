@@ -1,10 +1,15 @@
 package de.fiereu.platrevamp.net.game
 
+import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.ContestRank
+import de.fiereu.platrevamp.common.ContestType
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.superContestRibbonBit
+import de.fiereu.platrevamp.common.superContestRibbonCount
 import de.fiereu.platrevamp.common.test.decodeBytes
 import de.fiereu.platrevamp.common.test.encodeToBytes
 import de.fiereu.platrevamp.common.test.fixture
@@ -100,6 +105,53 @@ class PokemonContainerPacketTest :
         roundTripped.isRaidEncounter shouldBe true
         roundTripped.isEgg shouldBe true
         roundTripped.form shouldBe 1
+      }
+
+      test("contest conditions and sheen ride the bytes the record already had") {
+        val mon = PokemonContainerPacketCodec.decodeBytes(bytes()).pokemon.single()
+        // A monster that has never entered a contest reads as zeroes, and the captured bytes it
+        // came from are unchanged by writing it back — the whole point of using fields the record
+        // already carries rather than adding any.
+        mon.conditions shouldBe ContestConditions.NONE
+        mon.sheen shouldBe 0
+        mon.superContestRibbons shouldBe 0L
+
+        // Distinct per-type values catch a wrong order the way the EV test does.
+        val entered =
+            mon.copy(
+                conditions =
+                    ContestConditions(cool = 10, beauty = 20, cute = 30, smart = 40, tough = 50),
+                sheen = 200,
+            )
+        val roundTripped = PokemonCodec.decodeBytes(PokemonCodec.encodeToBytes(entered))
+        roundTripped.conditions.cool shouldBe 10
+        roundTripped.conditions.beauty shouldBe 20
+        roundTripped.conditions.cute shouldBe 30
+        roundTripped.conditions.smart shouldBe 40
+        roundTripped.conditions.tough shouldBe 50
+        roundTripped.sheen shouldBe 200
+        // The bytes are the record's own, so a contest-entered monster is exactly as long as one
+        // that has never competed.
+        PokemonCodec.encodeToBytes(entered).size shouldBe PokemonCodec.encodeToBytes(mon).size
+      }
+
+      test("super contest ribbons ride the record's trailing list") {
+        val mon = PokemonContainerPacketCodec.decodeBytes(bytes()).pokemon.single()
+        val mask =
+            superContestRibbonBit(ContestType.COOL, ContestRank.GREAT) or
+                superContestRibbonBit(ContestType.TOUGH, ContestRank.MASTER)
+        val decorated = mon.copy(superContestRibbons = mask)
+        val bytes = PokemonCodec.encodeToBytes(decorated)
+        val roundTripped = PokemonCodec.decodeBytes(bytes)
+        roundTripped.superContestRibbons shouldBe mask
+        // The rank gate reads the mask this way: one Cool ribbon lets this monster enter Great.
+        superContestRibbonCount(mask, ContestType.COOL) shouldBe 1
+        superContestRibbonCount(mask, ContestType.CUTE) shouldBe 0
+
+        // The mask has no field of its own, so a monster carrying one is ten bytes longer — and a
+        // monster carrying none writes no entry at all, which is what keeps every record this
+        // server has ever sent byte-for-byte what it was.
+        bytes.size shouldBe PokemonCodec.encodeToBytes(mon).size + 10
       }
 
       test("a two-monster party container round-trips") {

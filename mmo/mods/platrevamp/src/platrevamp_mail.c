@@ -1,16 +1,23 @@
-/* platrevamp_mail.c — the engine mail app is a display of the server mailbox.
+/* platrevamp_mail.c — the mailbox's two screens, and the verbs behind them.
  *
- * The store lives in platrevamp_client_mail(). This file is the screen half:
- * open the game's own mail viewer (applications/mail.c) on a letter and
- * print the subject and body into the three sentence windows. Those
- * windows already take a String; the engine fills them from Easy Chat
- * word ids, which cannot hold a free-text letter. The hook is only that
- * fill. Compose stays off this screen — the writer produces Easy Chat,
- * and a send is three utf16 strings.
+ * The store lives in platrevamp_client_mail(). The window's Mail frame is the
+ * box itself -- list, letter, compose -- and it acts through
+ * platrevamp_mail_window_cmd(); this file turns those verbs into wire calls
+ * against that same store, so a row the window drew and a row the guest
+ * sends about are always the same letter.
  *
- * PLATREVAMP_MAIL=1 opens the first inbox letter once the field is idle.
- * A boot with no session still opens, on a local letter, so the screen
- * can be measured without a mailbox.
+ * The engine's own mail app (applications/mail.c) is the second screen: the
+ * letter on stationery, which is a thing the game already draws and we do
+ * not. It opens only when it is asked for -- the frame's stationery verb, or
+ * PLATREVAMP_MAIL=1 on a headless boot. A letter arriving never opens it, which
+ * it used to: an unbidden child app over the field at every login is not a
+ * mailbox, it is an interruption.
+ *
+ * The one engine patch is MailViewer_PrintText's fill. Those windows take a
+ * String and the engine fills them from Easy Chat word ids, which cannot
+ * hold a free-text letter; the hook paints the subject and body instead.
+ * Compose is not on that screen either -- the engine writer produces Easy
+ * Chat, and a send is three utf16 strings.
  */
 
 #include <stdio.h>
@@ -33,11 +40,18 @@
 
 #include "../../../include/charcode.h"
 #include "../../../include/client.h"
+#include "../../../include/hud_channel.h"
 
 typedef char platrevamp_mail_charcode_width_check[
     sizeof(mmo_charcode) == sizeof(charcode_t) ? 1 : -1];
 
 extern const ApplicationManagerTemplate gMailAppArgsTemplate;
+extern const struct platrevamp_hud_mail_send *platrevamp_hud_mail_args(void);
+
+/* Defined below, and called by platrevamp_mail_attach above it. Without this the
+ * call is an implicit int(), which the definition then conflicts with -- a
+ * warning on gcc and an error on the NDK's clang, so the android build stops. */
+void platrevamp_mail_request(s64 mail_id);
 
 #define MAIL_SENTENCE_PX (26 * 8)
 #define MAIL_LINE_H      16
@@ -48,7 +62,8 @@ static MailAppArgs *s_args;
 static int s_armed;
 static int s_opened;
 static int s_show;
-static int s_pending;
+static int s_pending;   /* the stationery was asked for; open when settled */
+static s64 s_want_id;   /* which letter it was asked for; 0 = the first */
 static s64 s_asked_id;
 static char s_subject[MMO_MAIL_SUBJECT_MAX + 1];
 static char s_body[MMO_MAIL_BODY_MAX + 1];
@@ -89,13 +104,31 @@ static void set_mail_name(Mail *mail, const char *name)
 
 static const mmo_mail *pick_letter(const platrevamp_mail *box)
 {
+    int i;
+
     if (box == NULL || !box->valid)
         return NULL;
+    if (s_want_id != 0) {
+        if (box->have_detail && box->detail.mail_id == s_want_id)
+            return &box->detail;
+        for (i = 0; i < box->count; i++)
+            if (box->entry[i].mail_id == s_want_id)
+                return &box->entry[i];
+        return NULL;
+    }
     if (box->have_detail && box->detail.mail_id != 0)
         return &box->detail;
     if (box->count > 0)
         return &box->entry[0];
     return NULL;
+}
+
+/* The row the window means, against the page the window was drawn from. */
+static const mmo_mail *row_letter(const platrevamp_mail *box, int row)
+{
+    if (box == NULL || !box->valid || row < 0 || row >= box->count)
+        return NULL;
+    return &box->entry[row];
 }
 
 static const char *letter_name(const platrevamp_mail *box, const mmo_mail *letter)
@@ -214,18 +247,26 @@ void platrevamp_mail_attach(platrevamp_client *c)
     s_opened = 0;
     s_show = 0;
     s_pending = 0;
+    s_want_id = 0;
     s_asked_id = 0;
     hold_text(NULL, NULL);
     s_show = 0;
     if (want_open() && !s_armed) {
         s_armed = 1;
+        platrevamp_mail_request(0);
         printf("platrevamp: mail viewer armed\n");
     }
 }
 
-void platrevamp_mail_mark_pending(void)
+/* Ask for the stationery screen. `mail_id` zero is "whatever is first",
+ * which is what PLATREVAMP_MAIL=1 means on a headless boot. Asking again after
+ * the screen has been put down opens it again. */
+void platrevamp_mail_request(s64 mail_id)
 {
+    s_want_id = mail_id;
     s_pending = 1;
+    s_opened = 0;
+    s_asked_id = 0;
 }
 
 void platrevamp_mail_pump(FieldSystem *fs)
@@ -237,6 +278,7 @@ void platrevamp_mail_pump(FieldSystem *fs)
     MailAppArgs_Free(s_args);
     s_args = NULL;
     s_show = 0;
+    s_want_id = 0;
     printf("platrevamp: mail viewer closed\n");
 }
 
@@ -251,7 +293,7 @@ int platrevamp_mail_try_open(FieldSystem *fs)
 
     if (fs == NULL)
         return 0;
-    if (!want_open() && !s_pending)
+    if (!s_pending)
         return 0;
     if (s_opened)
         return 0;
@@ -266,6 +308,7 @@ int platrevamp_mail_try_open(FieldSystem *fs)
     if (box != NULL && box->valid && letter == NULL) {
         printf("platrevamp: mail inbox empty, not opening the viewer\n");
         s_pending = 0;
+        s_want_id = 0;
         s_opened = 1;
         return 0;
     }
@@ -316,4 +359,77 @@ int platrevamp_mail_try_open(FieldSystem *fs)
                kind, (long long)letter->mail_id);
     }
     return 1;
+}
+
+/* One command from the window's Mail frame (PLATREVAMP_HUD_CMD_MAIL). Row verbs
+ * resolve against the same held page the snapshot was published from, so the
+ * window and the guest can never name different letters; a compose's three
+ * strings ride the page's cmd_mail slot, written before the command word. */
+void platrevamp_mail_window_cmd(unsigned arg)
+{
+    const struct platrevamp_hud_mail_send *wide = platrevamp_hud_mail_args();
+    unsigned verb = arg & 0xFFu;
+    int row = (int)((arg >> 8) & 0xFFu);
+    const platrevamp_mail *box;
+    const mmo_mail *letter;
+
+    if (s_client == NULL)
+        return;
+    box = platrevamp_client_mail(s_client);
+    switch (verb) {
+    case PLATREVAMP_HUD_MAIL_ASK: {
+        int sent = (int)((arg >> 8) & 0xFFu);
+        int page = (int)((arg >> 16) & 0xFFu);
+
+        printf("platrevamp: mail window asks %s page %d\n",
+               sent ? "sent" : "inbox", page);
+        platrevamp_client_mail_page(s_client, (s16)page, sent);
+        return;
+    }
+    case PLATREVAMP_HUD_MAIL_READ:
+        letter = row_letter(box, row);
+        if (letter == NULL) {
+            printf("platrevamp: mail row %d is off the page\n", row);
+            return;
+        }
+        printf("platrevamp: mail window opens %lld\n", (long long)letter->mail_id);
+        platrevamp_client_mail_read(s_client, letter->mail_id);
+        return;
+    case PLATREVAMP_HUD_MAIL_DELETE:
+        letter = row_letter(box, row);
+        if (letter == NULL) {
+            printf("platrevamp: mail row %d is off the page\n", row);
+            return;
+        }
+        printf("platrevamp: mail window deletes %lld\n",
+               (long long)letter->mail_id);
+        platrevamp_client_mail_delete(s_client, letter->mail_id, box->page);
+        return;
+    case PLATREVAMP_HUD_MAIL_SEND: {
+        struct platrevamp_hud_mail_send m;
+
+        if (wide == NULL)
+            return;
+        memcpy(&m, wide, sizeof m);
+        m.to[sizeof m.to - 1] = '\0';
+        m.subject[sizeof m.subject - 1] = '\0';
+        m.body[sizeof m.body - 1] = '\0';
+        printf("platrevamp: mail window sends to '%s'\n", m.to);
+        platrevamp_client_mail_send(s_client, m.to, m.subject, m.body);
+        return;
+    }
+    case PLATREVAMP_HUD_MAIL_PAPER:
+        letter = row_letter(box, row);
+        if (letter == NULL) {
+            printf("platrevamp: mail row %d is off the page\n", row);
+            return;
+        }
+        platrevamp_mail_request(letter->mail_id);
+        printf("platrevamp: mail stationery asked for %lld\n",
+               (long long)letter->mail_id);
+        return;
+    default:
+        printf("platrevamp: mail verb %u is not one of ours\n", verb);
+        return;
+    }
 }

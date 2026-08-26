@@ -1,9 +1,59 @@
 package de.fiereu.platrevamp.net.game.codecs
 
 import de.fiereu.bytecodec.*
+import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.ContestType
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.*
+
+/**
+ * The record's trailing list is the only place a field can be added to it. The game client reads it
+ * as a list of one-byte enum values and this server has never written an entry, so this project
+ * writes a tag/length/value stream there: one entry is a tag byte, a length byte, then that many
+ * bytes. An unknown tag is stepped over by its length rather than ending the walk.
+ *
+ * Only what has nowhere else to sit goes here. The conditions and sheen do not — the record already
+ * has bytes for those. The ribbon mask is a 64-bit value with no hole to fill, so it does.
+ */
+private const val TAIL_TAG_SUPER_CONTEST_RIBBONS = 1
+
+/**
+ * A monster with no ribbons writes no tail at all, so every record this server has ever sent stays
+ * byte-for-byte what it was.
+ */
+private fun encodeTail(p: Pokemon): ByteArray {
+  if (p.superContestRibbons == 0L) return ByteArray(0)
+  val out = ByteArray(2 + Long.SIZE_BYTES)
+  out[0] = TAIL_TAG_SUPER_CONTEST_RIBBONS.toByte()
+  out[1] = Long.SIZE_BYTES.toByte()
+  var bits = p.superContestRibbons
+  for (i in 0 until Long.SIZE_BYTES) {
+    out[2 + i] = (bits and 0xFF).toByte()
+    bits = bits ushr 8
+  }
+  return out
+}
+
+private fun decodeSuperContestRibbons(tail: ByteArray): Long {
+  var at = 0
+  while (at + 2 <= tail.size) {
+    val tag = tail[at].toInt() and 0xFF
+    val len = tail[at + 1].toInt() and 0xFF
+    at += 2
+    // A truncated entry means the tail is not what it claims; believe none of it rather than half.
+    if (at + len > tail.size) return 0L
+    if (tag == TAIL_TAG_SUPER_CONTEST_RIBBONS && len == Long.SIZE_BYTES) {
+      var bits = 0L
+      for (i in Long.SIZE_BYTES - 1 downTo 0) {
+        bits = (bits shl 8) or (tail[at + i].toLong() and 0xFF)
+      }
+      return bits
+    }
+    at += len
+  }
+  return 0L
+}
 
 private fun packRarity(p: Pokemon): Int =
     (if (p.isShiny) PokemonRarityFlag.SHINY.mask else 0) or
@@ -90,8 +140,15 @@ object PokemonCodec : PacketCodec<Pokemon>() {
     val evSpd = field(U8) { it.eVs.spd and 0xFF }
     val evSpAtk = field(U8) { it.eVs.spAtk and 0xFF }
     val evSpDef = field(U8) { it.eVs.spDef and 0xFF }
-    repeat(5) { field(U8) { 0 } }
-    field(U8) { 0 } // read and discarded by the client
+    // The five contest conditions, one per ContestType in ordinal order. These are not this
+    // project's addition to the record: the game client's own reader keeps five bytes here,
+    // indexed by its five-value contest-type enum, and Gen 4 puts the same five immediately after
+    // the same six EVs. Which type that reader calls 0 is not recoverable from the frozen build
+    // (it ships no strings for them), so the order is the game's own and DIVERGENCE.md says so.
+    val conditions = ContestType.entries.map { t -> field(U8) { it.conditions[t] and 0xFF } }
+    // Sheen: the one byte in this run the client reads and throws away. Written anyway, because
+    // nothing else claims the position and this project's own client wants it.
+    val sheen = field(U8) { it.sheen and 0xFF }
     field(U8) { 4 }
     field(U8) { 5 }
     field(U8) { 2 }
@@ -114,7 +171,7 @@ object PokemonCodec : PacketCodec<Pokemon>() {
     val eggBits = field(U16LE) { if (it.isEgg) 1 else 0 }
     field(U8) { 0xFF } // an optional id, absent when negative
     field(U8) { 0xFF }
-    field(U8) { 0 } // a trailing U8-counted list, empty in every capture
+    val tail = field(bytesPrefixed(U8), ::encodeTail)
     return Pokemon(
         id = id,
         ownerId = ownerId,
@@ -139,6 +196,9 @@ object PokemonCodec : PacketCodec<Pokemon>() {
         caughtAt = caughtAt,
         isEgg = (eggBits and 1) != 0,
         form = form,
+        conditions = ContestConditions.ofList(conditions),
+        sheen = sheen,
+        superContestRibbons = decodeSuperContestRibbons(tail),
     )
   }
 }

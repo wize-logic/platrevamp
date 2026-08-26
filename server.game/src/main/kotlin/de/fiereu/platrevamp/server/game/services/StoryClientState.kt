@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.platrevamp.net.game.packets.PlayerVariableEntry
+import de.fiereu.platrevamp.net.game.packets.SaveBlockEntry
 import de.fiereu.platrevamp.net.game.packets.ScriptFlagEntry
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptVarEntry
@@ -72,6 +73,7 @@ internal object StoryClientState {
       regionId: Byte,
       flags: Collection<String>,
       vars: Map<String, Int>,
+      saveBlocks: Map<Int, ByteArray> = emptyMap(),
   ): ScriptStatePacket =
       ScriptStatePacket(
           flags
@@ -85,6 +87,9 @@ internal object StoryClientState {
               .filter { it.second != 0 }
               .sortedBy { it.first }
               .map { (id, value) -> ScriptVarEntry(id.toShort(), value.toShort()) },
+          // Whole save blocks, in id order so a seat is the same bytes twice running. A block the
+          // store does not hold is left off, and the client keeps whatever its own fresh save has.
+          saveBlocks.entries.sortedBy { it.key }.map { SaveBlockEntry(it.key, it.value) },
       )
 
   private fun flagId(regionId: Byte, key: String): Int? =

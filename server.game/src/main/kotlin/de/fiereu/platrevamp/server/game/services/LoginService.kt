@@ -40,6 +40,7 @@ import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterNameTakenException
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
 import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import de.fiereu.platrevamp.server.game.world.UndergroundMap
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -69,6 +70,7 @@ constructor(
     private val mapScriptService: MapScriptService,
     private val tokenVerifier: SessionTokenVerifier,
     private val worldStateService: WorldStateService,
+    private val saveBlockRepository: SaveBlockRepository,
     private val fieldMoveService: FieldMoveService,
     private val config: GameServerConfig,
 ) {
@@ -287,7 +289,11 @@ constructor(
     guildService.announcePresence(charId, true)
     log.info { "Player selected character '${stored.info.name}' (id=$charId)" }
 
-    worldStateService.send(ctx, stored)
+    // The game's own save blocks (the fashion case, the poffin case, the ball capsules, the link
+    // contest board) ride the same seat as the script VM's state, because the client applies both
+    // on one generation: a frame that seated one and not the other would leave the two disagreeing
+    // about which join they belong to.
+    worldStateService.send(ctx, stored, saveBlocks = saveBlockRepository.load(charId))
 
     val info = surfacedFromUnderground(stored.info)
     val now = LocalDateTime.now()
@@ -394,7 +400,7 @@ constructor(
         ))
   }
 
-  fun onRequestPlayer(event: PacketEvent<RequestPlayerPacket>) {
+  suspend fun onRequestPlayer(event: PacketEvent<RequestPlayerPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE]
     if (state == null) {

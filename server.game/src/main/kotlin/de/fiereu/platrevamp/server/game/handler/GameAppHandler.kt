@@ -179,7 +179,7 @@ constructor(
     // The client's own script VM ran a scene; these two are its record, not a
     // request (LocalScriptService).
     on<ClientScriptOwnershipPacket> { event -> localScriptService.onScriptOwnership(event) }
-    on<ScriptStatePacket> { event -> localScriptService.onScriptState(event) }
+    onSuspend<ScriptStatePacket> { event -> localScriptService.onScriptState(event) }
     on<ScriptWarpArrivedPacket> { event -> localScriptService.onScriptWarpArrived(event) }
     onSuspend<ScriptGrantPacket> { event -> localScriptService.onScriptGrant(event) }
     on<BattleOutcomePacket> { event -> localScriptService.onBattleOutcome(event) }
@@ -220,10 +220,10 @@ constructor(
       guildService.onActivityLogPageRequest(event)
     }
 
-    on<MailComposeSendPacket> { event -> mailService.onCompose(event) }
-    on<MailPageRequestPacket> { event -> mailService.onPageRequest(event) }
-    on<MailDetailRequestPacket> { event -> mailService.onDetailRequest(event) }
-    on<MailDeletePacket> { event -> mailService.onDelete(event) }
+    onSuspend<MailComposeSendPacket> { event -> mailService.onCompose(event) }
+    onSuspend<MailPageRequestPacket> { event -> mailService.onPageRequest(event) }
+    onSuspend<MailDetailRequestPacket> { event -> mailService.onDetailRequest(event) }
+    onSuspend<MailDeletePacket> { event -> mailService.onDelete(event) }
 
     onSuspend<MoveLearnReplyPacket> { event -> battleService.onMoveLearnReply(event) }
     on<BattlePartySwitchPacket> { event -> battleService.onBattlePacket(event) }

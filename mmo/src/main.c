@@ -384,7 +384,10 @@ static void print_mail(const platrevamp_mail *m)
         printf("mail: no snapshot received\n");
         return;
     }
-    printf("mail: inbox %d sent %d%s%s", m->inbox, m->sent,
+    /* The middle count is what raises retail's mail badge (f/gz reads it),
+     * so it is worth seeing from here as well as the two box sizes. */
+    printf("mail: inbox %d unread %d sent %d%s%s", m->inbox, m->inbox_seen,
+           m->sent,
            m->dropped ? " [entries dropped for want of room]" : "",
            m->malformed ? " [a packet failed to decode]" : "");
     if (m->result >= 0)
@@ -783,6 +786,24 @@ static int drive(const platrevamp_config *cfg)
                     if (ws->party_count == 0 && ws->item_count == 0)
                         printf("starter: none (a new character starts empty; "
                                "grass will not start a battle)\n");
+                }
+                /* The save blocks the seat carried. The engine is what applies
+                 * them, so a headless join is the only place they can be seen
+                 * at all -- without this line the whole of the seat's third
+                 * list is invisible outside a windowed session. */
+                {
+                    const platrevamp_script_state *st =
+                        platrevamp_client_script_state(c);
+
+                    if (st != NULL && st->seated) {
+                        printf("save blocks: %d seated", st->block_count);
+                        for (int b = 0; b < st->block_count; b++)
+                            printf("%s %d (%d bytes)", b ? "," : ":",
+                                   st->block[b].id, st->block[b].len);
+                        if (st->blocks_dropped)
+                            printf(", %d dropped", st->blocks_dropped);
+                        printf("\n");
+                    }
                 }
                 print_party(platrevamp_client_party(c));
                 print_bag(platrevamp_client_bag(c));
@@ -3539,6 +3560,24 @@ static int drive_mail(const platrevamp_config *cfg, int act, const char *name,
                     if (act == MAIL_ACT_READ
                         && !platrevamp_client_mail(c)->have_detail)
                         break;
+                    /* A page ask answers 0x98 then 0x97 as well, and the
+                     * counts land first: leaving on them printed the inbox
+                     * that was already held and never the sent box. */
+                    if (act == MAIL_ACT_SENT
+                        && !platrevamp_client_mail(c)->listed_sent)
+                        break;
+                    /* Same for a delete: the counts are already right while
+                     * the held page still lists the letter that went. */
+                    if (act == MAIL_ACT_DELETE) {
+                        const platrevamp_mail *m = platrevamp_client_mail(c);
+                        int still = 0, k;
+
+                        for (k = 0; k < m->count; k++)
+                            if (m->entry[k].mail_id == mail_id)
+                                still = 1;
+                        if (still)
+                            break;
+                    }
                     saw = 1;
                     rc = 0;
                     goto done;

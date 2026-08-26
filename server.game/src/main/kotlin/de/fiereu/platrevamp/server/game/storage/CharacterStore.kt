@@ -193,6 +193,14 @@ constructor(
   fun findCachedByName(name: String): StoredCharacter? =
       characters.values.firstOrNull { it.info.name.equals(name, ignoreCase = true) }
 
+  /**
+   * The id and stored spelling of whoever answers to [name], ignoring case. The cache holds only
+   * the connected characters, so the database answers for everybody else -- which is how mail
+   * reaches a player who is not online.
+   */
+  suspend fun findIdByName(name: String): Pair<Long, String>? =
+      findCachedByName(name)?.let { it.info.id to it.info.name } ?: repository.findIdByName(name)
+
   /** Like [getCharacter] but falls back to the database when the cache has no entry. */
   suspend fun getOrLoadCharacter(id: Long): StoredCharacter? {
     pendingUnload.remove(id)

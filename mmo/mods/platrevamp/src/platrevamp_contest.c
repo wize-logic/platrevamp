@@ -29,11 +29,18 @@
  *
  * WHAT THE CONTEST WRITES, AND WHO KEEPS IT. `Contest_EndContest` records the
  * placement in the save's contest records, puts a ribbon on the Pokemon that
- * won, and sets FLAG_CONTEST_MASTER_* on a Master-rank win. The flag is the
- * script VM's own block, so platrevamp_script.c's shadow diff reports it to the
- * server within half a second like any other progress. The ribbon and the
- * records are save blocks that have no wire op yet, so they are this
- * session's only -- named in mmo/DIVERGENCE.md rather than papered over.
+ * won, and sets FLAG_CONTEST_MASTER_* on a Master-rank win. All three are kept
+ * now, each by the wire that already suits it:
+ *
+ *   the flag     the script VM's own block, reported by platrevamp_script.c's
+ *                shadow diff within half a second like any other progress
+ *   the ribbon   a field of the monster record, seated by platrevamp_encounter.c
+ *                and reported on the outcome op -- and not decoration: the
+ *                party menu counts a monster's ribbons of the chosen type and
+ *                refuses any rank above that count, so before this every
+ *                character restarted at Normal rank however many they won
+ *   the records  a whole save block, seated and diffed by
+ *                platrevamp_save_blocks.c beside the fashion case and the poffins
  */
 
 #include <stdio.h>

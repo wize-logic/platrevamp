@@ -6,6 +6,7 @@
 
 #include "view_ui_wins.h"
 #include "view_ui_gtl.h"
+#include "view_ui_mail.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,6 +83,9 @@ void view_ui_wins_toggle(struct view_ui_wins *w, int id)
      * first tab's page so there is one to hold. */
     if (id == VIEW_UI_WIN_GTL)
         view_ui_gtl_open(w->hud);
+    /* The mailbox likewise: the table is the guest's held page. */
+    if (id == VIEW_UI_WIN_MAIL)
+        view_ui_mail_open(w->hud);
 }
 
 int view_ui_wins_typing(const struct view_ui_wins *w)
@@ -89,6 +93,8 @@ int view_ui_wins_typing(const struct view_ui_wins *w)
     if (w == NULL)
         return 0;
     if (w->w[VIEW_UI_WIN_GTL].open && view_ui_gtl_typing())
+        return 1;
+    if (w->w[VIEW_UI_WIN_MAIL].open && view_ui_mail_typing())
         return 1;
     return w->field.win >= 0;
 }
@@ -412,9 +418,15 @@ static void draw_one(struct view_ui_wins *w, int id, SDL_Renderer *ren,
         }
     }
 
-    /* The broker's body is its own module; only the chrome is shared. */
+    /* The broker's body is its own module; only the chrome is shared. The
+     * mailbox is the second of those. */
     if (id == VIEW_UI_WIN_GTL) {
         view_ui_gtl_draw(ren, g, &L, w->hud, mx, my);
+        view_ui_clip_pop(ren, &saved);
+        return;
+    }
+    if (id == VIEW_UI_WIN_MAIL) {
+        view_ui_mail_draw(ren, g, &L, w->hud, mx, my);
         view_ui_clip_pop(ren, &saved);
         return;
     }
@@ -783,6 +795,16 @@ static int wins_event(void *state, const SDL_Event *ev,
         if (view_ui_gtl_event(ev, &GL, w->hud))
             return 1;
     }
+    if (w->w[VIEW_UI_WIN_MAIL].open &&
+        (ev->type == SDL_KEYDOWN || ev->type == SDL_TEXTINPUT)) {
+        struct view_ui_frame_layout ML;
+
+        view_ui_frame_place(&f->canvas, VIEW_UI_WIN_MAIL,
+                            w->w[VIEW_UI_WIN_MAIL].drag_x,
+                            w->w[VIEW_UI_WIN_MAIL].drag_y, &ML);
+        if (view_ui_mail_event(ev, &ML, w->hud))
+            return 1;
+    }
 
     if (ev->type == SDL_MOUSEMOTION && w->dragging >= 0) {
         w->w[w->dragging].drag_x += ev->motion.xrel;
@@ -830,7 +852,7 @@ static int wins_event(void *state, const SDL_Event *ev,
                 !view_ui_hit(&L.box, ev->button.x, ev->button.y))
                 continue;
             raise_win(w, id);
-            if (id == VIEW_UI_WIN_GTL) {
+            if (id == VIEW_UI_WIN_GTL || id == VIEW_UI_WIN_MAIL) {
                 if (hit == VIEW_UI_FRAME_HIT_CLOSE) {
                     w->w[id].open = 0;
                     return 1;
@@ -839,7 +861,10 @@ static int wins_event(void *state, const SDL_Event *ev,
                     w->dragging = id;
                     return 1;
                 }
-                view_ui_gtl_event(ev, &L, w->hud);
+                if (id == VIEW_UI_WIN_GTL)
+                    view_ui_gtl_event(ev, &L, w->hud);
+                else
+                    view_ui_mail_event(ev, &L, w->hud);
                 return 1;
             }
             tab = w->w[id].tab;

@@ -101,6 +101,10 @@ void platrevamp_presence_shutdown(void);
  * the server's seat written into VarsFlags, and what the VM writes reported
  * back. No header of its own; three rows are cheaper than a fourth file. */
 void platrevamp_script_state_reset(void);
+/* platrevamp_follow.c. fs is a FieldSystem*; fieldReady is this file's own
+ * field_ready_for_peers, so there is one definition of settled in the build. */
+void platrevamp_follow_tick(void *fieldSystemVoid, int fieldReady);
+void platrevamp_follow_reset(void);
 void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c);
 
 FS_EXTERN_OVERLAY(game_start);
@@ -182,7 +186,8 @@ extern void platrevamp_poketch_report(FieldSystem *fs);
 
 /* platrevamp_mail.c: the engine mail app is a display of the server mailbox. */
 extern void platrevamp_mail_attach(platrevamp_client *c);
-extern void platrevamp_mail_mark_pending(void);
+extern void platrevamp_mail_request(s64 mail_id);
+extern void platrevamp_mail_window_cmd(unsigned arg);
 extern int platrevamp_mail_try_open(FieldSystem *fs);
 extern void platrevamp_mail_pump(FieldSystem *fs);
 
@@ -1476,7 +1481,8 @@ void platrevamp_running_shoes_given(void)
         return;
     row.id = MMO_SCRIPT_FLAG_RUNNING_SHOES;
     row.on = 1;
-    if (platrevamp_client_send_script_state(g_client, &row, 1, NULL, 0) == 0)
+    if (platrevamp_client_send_script_state(g_client, &row, 1, NULL, 0,
+                                         NULL, 0) == 0)
         printf("platrevamp: running shoes given — telling the server\n");
 }
 
@@ -1847,6 +1853,7 @@ static void maybe_start_from_env(void)
     /* The connect is under way (or already FAILED); either is a state worth
      * showing, so the HUD is live from here on. */
     platrevamp_script_state_reset();
+    platrevamp_follow_reset();
     g_started = 1;
     g_status_flags |= PLATREVAMP_STATUS_F_SESSION;
     status_page_open();
@@ -2001,6 +2008,11 @@ static void apply_hud_cmds(void)
                 platrevamp_gtl_mark_pending();
             else
                 platrevamp_apps_request(arg);
+        } else if (kind == PLATREVAMP_HUD_CMD_MAIL) {
+            /* The window's own Mail frame: page asks, opens, deletes and
+             * the compose, resolved against the client store the page was
+             * published from. */
+            platrevamp_mail_window_cmd(arg);
         } else if (kind == PLATREVAMP_HUD_CMD_GTL) {
             /* The window's own GTL frame: page asks, buys, take-backs and
              * the sell verb, resolved against the client store the page
@@ -4857,11 +4869,11 @@ void platrevamp_mod_frame(void)
                 (void)platrevamp_client_guild_log(g_client, 0);
             break;
         case PLATREVAMP_EV_MAIL:
+            /* News only. The mailbox is a screen the player opens; an
+             * arriving letter raises the window's own badge (snap.mail
+             * carries the unread count) and nothing else. */
             printf("platrevamp: mail inbox %d sent %d\n",
                    ev.mail.inbox, ev.mail.outbox);
-            platrevamp_mail_mark_pending();
-            if (settled)
-                platrevamp_mail_try_open(fs);
             break;
         case PLATREVAMP_EV_LINK:
             printf("platrevamp: link %s members %d\n",
@@ -4979,6 +4991,16 @@ void platrevamp_mod_frame(void)
     apply_local_strength(fs);
     apply_local_partner(fs);
     apply_npcs(fs);
+    /* Beside the npcs, and on the WEAKER of the two settled tests on purpose.
+     * `g_seated` is what a peer waits for, because a peer is placed at a tile
+     * the server named and a warp's arrival burst is settled on the map we are
+     * still leaving. A follower is neither: it belongs to our own party and is
+     * placed on our own tile, which is inside the loaded quadrants whatever map
+     * we are standing on, and a follower seated a moment before a map change is
+     * simply re-seated after it. Gating it on the seat would also tie a local
+     * thing to a server that has nothing to say about it, which is what made it
+     * untestable without one. */
+    platrevamp_follow_tick(fs, field_settled(fs));
 
     if (fs != NULL && fs->saveData != NULL
         && FieldSystem_IsRunningFieldMap(fs)) {

@@ -289,6 +289,53 @@ else
     fi
 fi
 
+# ------------------------------------------------------- and the other ARM
+#
+# armeabi-v7a is the same 32-bit instruction set as armhf and a different C
+# library, a different float ABI and a different kind of object -- so it is
+# checked here rather than in a file of its own: one target, two hosts, and a
+# suite that does not grow a line per toolchain.
+#
+# What can be said without a device is what can be said about a cross build:
+# that it compiles and links at all, that the product is the shape an app can
+# load, and that the three sentences Makefile.android makes about bionic are
+# true of this bionic. SKIPs with the command that fixes it when the NDK is
+# not unpacked -- a machine without one is not a broken tree.
+MKAND="$ROOT/Makefile.android"
+if [ ! -f "$MKAND" ]; then
+    echo "  SKIP the Android build (no $MKAND)"
+else
+    ANDCC=$(make -s -f "$MKAND" -C "$ROOT" print-CC 2>/dev/null || true)
+    if [ -z "$ANDCC" ] || ! command -v "$ANDCC" >/dev/null 2>&1; then
+        echo "  SKIP the Android build (no NDK -- unpack one under"
+        echo "       \$HOME/.local/opt/android-ndk-r27c, or set NDK)"
+    else
+        out=$(make -f "$MKAND" -C "$ROOT" status 2>&1 || true)
+        if printf '%s\n' "$out" | grep -q '^link: ok'; then
+            n=$(printf '%s\n' "$out" | sed -n 's/^C files compiled: *\([0-9]*\).*/\1/p')
+            ok "the client cross-links for Android ($n files)"
+        else
+            bad "the Android link failed:"
+            printf '%s\n' "$out" | grep -E 'error:|undefined' | head -5 | sed 's/^/       /'
+        fi
+        if out=$(make -s -f "$MKAND" -C "$ROOT" androidabi 2>&1); then
+            ok "$(printf '%s\n' "$out" | sed -n 's/^androidabi: ok -- //p')"
+        else
+            bad "the Android object is not what it claims:"
+            printf '%s\n' "$out" | sed 's/^/       /'
+        fi
+        # time_t four bytes, off_t eight, a 64-bit integer four-aligned and an
+        # enum four -- compiled rather than asserted, since there is no device
+        # here to run anything on.
+        if make -s -f "$MKAND" -C "$ROOT" bionic >/dev/null 2>&1; then
+            ok "and bionic agrees: time_t 4, off_t 8, s64 4-aligned, enum 4"
+        else
+            bad "bionic does not lay out what Makefile.android says it does:"
+            make -s -f "$MKAND" -C "$ROOT" bionic 2>&1 | grep -E "error|static_assert|negative" | head -4 | sed 's/^/       /'
+        fi
+    fi
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "arm: all checks passed"
 else
