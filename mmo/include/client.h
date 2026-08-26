@@ -893,6 +893,12 @@ typedef struct {
     int untranslatable;       /* stacks whose item id has no engine id */
     int dropped;              /* stacks past PLATREVAMP_BAG_MAX the client could not hold */
     int malformed;            /* bag packets the client could not read */
+    /* The Y-registered key item as a wire id, 0 for none; seated by s2c 0xDD
+     * behind the bag it points into. registered_valid says the seat arrived
+     * at all, so a session against an older server leaves the engine's own
+     * register alone instead of clearing it every join. */
+    u16 registered_item;
+    int registered_valid;
     platrevamp_bag_stack stack[PLATREVAMP_BAG_MAX];
 } platrevamp_bag;
 
@@ -2205,6 +2211,11 @@ int platrevamp_client_send_bag_delta(platrevamp_client *c, int item, int delta);
  * (delta > 0) cash. The server moves its record and answers with the money
  * line the display then shows. Same contract as above. */
 int platrevamp_client_send_money_delta(platrevamp_client *c, int delta);
+
+/* Report that the bag screen registered the wire item id `item` to Y, or
+ * cleared it (item 0). A statement like the bag delta above: the engine's
+ * own register already moved, the server's part is to record it. */
+int platrevamp_client_send_registered_item(platrevamp_client *c, int item);
 
 /* 1 if the story flag `flag_id` (a region-scoped GBA id) is set, else 0. */
 int platrevamp_story_flag_is_set(const platrevamp_story_store *s, int flag_id);

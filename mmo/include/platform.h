@@ -50,9 +50,38 @@ typedef struct {
     int    fd;                    /* POSIX descriptor, -1 elsewhere */
     void  *handle;                /* Windows section handle, NULL elsewhere */
     char   name[MMO_PLAT_NAME];   /* as the caller spelled it */
+    int    inproc;                /* one-process page: slot + 1, else 0 */
 } mmo_shm;
 
-#define MMO_SHM_INIT { NULL, 0, -1, NULL, { 0 } }
+#define MMO_SHM_INIT { NULL, 0, -1, NULL, { 0 }, 0 }
+
+/* ------------------------------------------------------------------ */
+/* One process, one page                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The desktop runs three programs meeting in a POSIX shared page. An Android
+ * app is ONE process: there is no /dev/shm, a process is one ABI, and the
+ * window is a surface the framework hands this program rather than another
+ * program's. The page stays and becomes a plain allocation inside that one
+ * address space — Makefile.win already made this call in the other direction,
+ * so the page is the design and not a workaround.
+ *
+ * Turned on, mmo_shm_create() registers a name against an allocation and
+ * mmo_shm_attach() under the same name hands back THE SAME memory. Every
+ * publisher and every reader in this tree keeps the code it has: the frame
+ * protocol, the magic, the sequence counters and the orphan check all mean
+ * what they meant, because the only thing that changed is who owns the bytes.
+ *
+ * Off by default. `on` < 0 reads PLATREVAMP_ONE_PROCESS from the environment
+ * instead, which is how the suite drives the same binary both ways; anything
+ * else is the answer. Decide before the first page is made — a session that
+ * switched halfway would have one publisher in each world.
+ */
+void mmo_shm_one_process(int on);
+
+/* Which way it is set, after the environment has been consulted. */
+int mmo_shm_is_one_process(void);
 
 /*
  * Publish: make the page (or take over one of this name that already exists)
@@ -274,6 +303,30 @@ int mmo_plat_is_executable(const char *path);
 /* mkdir, with the mode POSIX wants and Windows has no use for. 0 on success,
  * and 0 when the directory is already there. */
 int mmo_plat_mkdir(const char *path);
+
+/*
+ * Rename `from` onto `to`, replacing `to` if it is already there. 0 or -1.
+ *
+ * This exists because plain rename() does not do that on Windows: the C
+ * runtime refuses when the destination exists, where POSIX quietly replaces
+ * it. Every write-beside-then-rename in this tree is that shape, so a save
+ * that works on the machine the tests run on can fail on every machine a
+ * player has, and fail silently, from the second time onward. Use this
+ * instead of rename() for any file that gets written more than once.
+ */
+int mmo_plat_rename_over(const char *from, const char *to);
+
+/*
+ * Create or truncate `path` so that only this user can read it, before
+ * anything is written to it. 0 or -1.
+ *
+ * For the files that hold a credential. On POSIX the config directory is
+ * usually group and world readable, so the mode has to be set on the file and
+ * it has to be set at creation: a chmod after the write leaves a window where
+ * the secret is readable. Windows already keeps the profile to its owner, so
+ * this only has to make sure the file is there.
+ */
+int mmo_plat_private_file(const char *path);
 
 /* Set a variable in THIS process's environment, leaving an existing one alone
  * unless `overwrite`. What a child is given is mmo_proc_spawn()'s `env`; this

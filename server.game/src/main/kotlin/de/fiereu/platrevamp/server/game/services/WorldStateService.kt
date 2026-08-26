@@ -6,6 +6,7 @@ import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.utils.hexToBytes
 import de.fiereu.platrevamp.net.game.packets.LocalPlayerStatePacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
+import de.fiereu.platrevamp.net.game.packets.RegisteredItemPacket
 import de.fiereu.platrevamp.net.game.packets.WorldFlagTableResetPacket
 import de.fiereu.platrevamp.server.game.script.Badge
 import de.fiereu.platrevamp.server.game.script.Pokedex
@@ -71,6 +72,10 @@ class WorldStateService @Inject constructor() {
     // The real server sends the bag stacks interleaved with the containers, so the client has the
     // items before entering the world.
     ctx.send(storyItemStacksPacket(stored.items))
+
+    // The registered key item rides behind the bag it points into. Absolute like the script
+    // seat: sent even when it is none, so a client holding a stale register clears it.
+    ctx.send(RegisteredItemPacket(stored.info.registeredItem.toInt()))
   }
 
   /**

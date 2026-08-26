@@ -140,6 +140,23 @@ INPUTS=(
 if [[ "$HOST" == windows ]]; then
     INPUTS+=("SDL2.dll|bin/SDL2.dll|$MK viewer")
 fi
+# And raylib is the same thing on the other host: the front door links it
+# shared, its soname is not one a Linux machine already has, and without it in
+# the package the launcher stops at the loader with no window and one line of
+# terminal. It sits beside the binaries because that is where their runpath
+# looks ($ORIGIN, mmo/Makefile), so no script and no environment variable is
+# involved and an update cannot undo it. Named by the soname the launcher was
+# linked against rather than a fixed version.
+if [[ "$HOST" == linux ]]; then
+    # Whatever soname the launcher was linked against, which the Makefile
+    # staged beside it. Falling back to a name rather than refusing here, so
+    # an incomplete tree is reported by the loop below with everything else
+    # it is missing -- a release with no game is the louder failure and has
+    # to be the one a person reads first.
+    raylib_so="$(cd "$BUILD" 2>/dev/null && ls libraylib.so.* 2>/dev/null | head -1)"
+    raylib_so="${raylib_so:-libraylib.so.600}"
+    INPUTS+=("$raylib_so|bin/$raylib_so|$MK launcher")
+fi
 
 missing=0
 for spec in "${INPUTS[@]}"; do
@@ -185,7 +202,9 @@ cp "$ROOT/res/launcher/wordmark.png" "$STAGE/res/launcher/wordmark.png" || exit 
 for spec in "${INPUTS[@]}"; do
     IFS='|' read -r src dst _how <<<"$spec"
     cp "$BUILD/$src" "$STAGE/$dst" || exit 1
-    chmod +x "$STAGE/$dst"
+    # Writable as well as runnable: a copy of a library the package manager
+    # installed read-only arrives read-only, and strip cannot open it.
+    chmod u+w,+x "$STAGE/$dst"
     if [[ "$STRIP_DEBUG" -eq 1 && "$dst" != */SDL2.dll ]]; then
         if ! command -v "$STRIP" >/dev/null 2>&1; then
             printf 'package: no %s -- cannot strip %s\n' "$STRIP" "$dst" >&2
@@ -230,6 +249,25 @@ rem be ABSOLUTE -- the engine resolves a relative one from the game's working
 rem directory -- and a shipped settings file cannot know where it was unpacked.
 rem %~dp0 does know. A mods-dir set in the launcher still wins over this.
 set "PC_MODS_DIR=%~dp0mods"
+rem Say what is wrong before Windows says it worse. Double-clicking this from
+rem inside the .zip runs it out of a temporary folder that holds only this
+rem file, so bin\ is not there and Windows answers with a "cannot find" box
+rem naming a path the player never typed. The same box appears when a virus
+rem scanner has quarantined the game. Both are worth a sentence.
+if not exist "%~dp0bin\platrevamp-launch.exe" (
+    echo.
+    echo   PlatRevamp is not unpacked.
+    echo.
+    echo   bin\platrevamp-launch.exe is not beside this file. If you started
+    echo   this from inside the .zip, extract the whole platrevamp folder
+    echo   somewhere first and run PlatRevamp.cmd from there.
+    echo.
+    echo   If you did extract it, check whether your virus scanner has
+    echo   removed bin\platrevamp-launch.exe or bin\pokeplatinum.exe.
+    echo.
+    pause
+    exit /b 1
+)
 start "PlatRevamp" "%~dp0bin\platrevamp-launch.exe" %*
 EOF
 else
@@ -266,6 +304,10 @@ EXPECTED=(
     "revision.txt"
 )
 [[ "$HOST" == windows ]] && EXPECTED+=("bin/SDL2.dll")
+# Named by the soname the launcher was linked against, the same string
+# INPUTS carried it in under, so the guard still checks a fixed list
+# rather than waving a whole directory through.
+[[ "$HOST" == linux ]] && EXPECTED+=("bin/$raylib_so")
 
 actual="$(cd "$STAGE" && find . -type f -printf '%P\n' | sort)"
 wanted="$(printf '%s\n' "${EXPECTED[@]}" | sort)"

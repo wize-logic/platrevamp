@@ -95,6 +95,10 @@ PACKAGE_HOST := windows
 # model, so no -fno-pie. The two -mno- flags are the ABI (see the header).
 ABI := -mno-ms-bitfields -mno-align-double
 
+# What this build calls itself, in every line `abicheck` prints. Three
+# makefiles build this client for three ABIs; the verdict has to say which.
+ABI_NAME := windows-x86-32
+
 # -static so a player's machine needs nothing installed: the exe carries
 # libgcc (the win32 thread model has no winpthread to carry). SDL2.dll is the
 # one library that cannot be absorbed, and `dist` below is where it is copied.

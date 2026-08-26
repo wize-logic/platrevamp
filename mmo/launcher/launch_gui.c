@@ -13,6 +13,8 @@
 #include "launch_gui.h"
 
 #include "launch_plan.h"
+#include "token.h"
+#include "soundcompose.h"
 
 #include <dirent.h>
 #include <math.h>
@@ -41,6 +43,8 @@ enum {
     ED_USER = 0,
     ED_PASS,
     ED_ROM,
+    ED_ROM_HG,
+    ED_ROM_BW,
     ED_N
 };
 
@@ -56,6 +60,9 @@ static const char *const layout_opts = "smart;stacked;wide;fill";
 static const char *const filter_opts = "nearest;linear;scale2x";
 static const char *const fit_opts    = "aspect;integer;stretch";
 static const char *const button_opts = "normal;start-is-x;l-is-a";
+/* The launch_plan soundtrack enum, in its order, spelled the way the
+ * cartridges are named on the box (mmo/CARTRIDGES' slot names). */
+static const char *const soundtrack_opts = "Platinum;Heart Gold;Black & White";
 static const char *const pace_opts   = "console rate (60 fps);unlimited";
 static const char *const scale_opts  = "auto;1x;2x;3x;4x;5x;6x;7x;8x";
 static const char *const viewport_names[] = {
@@ -558,6 +565,33 @@ static int rom_browse(mmo_launch_settings *s, int back)
     return VIEW_BROWSE;
 }
 
+/* The two other cartridge slots' Browse. No list-window fallback here:
+ * that window is built around the Platinum row, and a box with no file
+ * dialog still takes a typed path. */
+static void slot_browse(mmo_launch_settings *s, int slot)
+{
+    char start[MMO_LAUNCH_PATH];
+    char chosen[MMO_LAUNCH_PATH];
+    char *dst = slot == 1 ? s->rom_hg : s->rom_bw;
+    struct stat st;
+    int rc;
+
+    start[0] = '\0';
+    if (dst[0] != '\0')
+        snprintf(start, sizeof start, "%s", dst);
+    else if (s->rom[0] != '\0')
+        snprintf(start, sizeof start, "%s", s->rom);
+    if (start[0] != '\0' && (stat(start, &st) != 0 || !S_ISDIR(st.st_mode)))
+        parent_dir(start, sizeof start);
+    rc = mmo_plat_pick_file(slot == 1 ? "Choose your Heart Gold cartridge"
+                                      : "Choose your Black or White cartridge",
+                            start[0] != '\0' ? start : NULL,
+                            "Nintendo DS ROM", "*.nds",
+                            chosen, sizeof chosen);
+    if (rc == 0)
+        snprintf(dst, sizeof s->rom_hg, "%s", chosen);
+}
+
 static int find_res(char *out, size_t cap, const char *name)
 {
     char exe[512];
@@ -772,6 +806,35 @@ static int hint_box(Rectangle r, char *text, int cap, bool *edit,
 }
 
 /* The retail login face: logo, login-window, right-rail Settings / Exit. */
+/*
+ * Whose saved sign-in is on this device, or NULL for none.
+ *
+ * Re-read rather than cached for the session, because a session that just
+ * ended may have minted one and the front door is still the same process; a
+ * quarter of a second is often enough for that and rare enough not to open a
+ * file on every frame. `forget` is the sign-out, which has to be seen at once.
+ */
+static const char *saved_signin(int forget)
+{
+    static char who[MMO_TOKEN_NAME];
+    static double checked;
+    static int present;
+    double now = GetTime();
+
+    if (forget) {
+        mmo_token_clear();
+        present = 0;
+        who[0] = '\0';
+        checked = now;
+        return NULL;
+    }
+    if (checked == 0.0 || now - checked > 0.25) {
+        checked = now;
+        present = mmo_token_who(who, sizeof who);
+    }
+    return present ? who : NULL;
+}
+
 static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
                                bool *edit, bool *remember, int *playing)
 {
@@ -786,6 +849,11 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     int browse = 0;
     char rom_why[220];
     int rom_ok = rom_status(s, rom_why, sizeof rom_why);
+    /* Only when it is this account's: a token minted for somebody else is not
+     * a sign-in this player is about to get, so announcing one would be a
+     * promise the server would then refuse. */
+    const char *who = saved_signin(0);
+    int saved = who != NULL && s->user[0] != '\0' && mmo_token_name_is(who, s->user);
 
     /* Wordmark: retail logo widget is 484x143, centered, lifted above mid. */
     if (wordmark.id != 0) {
@@ -814,7 +882,7 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
 
     /* login-window: min 300x150, dialog padding 60,20,20,20, two columns. */
     ww = 440.0f;
-    wh = 214.0f;
+    wh = saved ? 268.0f : 214.0f;
     if (ww > (float)sw - 40.0f)
         ww = (float)sw - 40.0f;
     wx = ((float)sw - ww) * 0.5f;
@@ -841,17 +909,43 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     GuiLabel(pass_l, "Password:");
     hint_box(user_b, s->user, (int)sizeof s->user, &edit[ED_USER],
              "account name");
-    if (edit[ED_USER] && IsKeyPressed(KEY_TAB)) {
-        edit[ED_USER] = false;
-        edit[ED_PASS] = true;
+    if (saved) {
+        /*
+         * THE FORM IS GONE, NOT IGNORED. A box that still takes a password
+         * while a saved sign-in is being used is the confusing part: either it
+         * does nothing, or it quietly overrides the thing the panel below says
+         * is happening. So there is no box, the label answers the question a
+         * player will actually ask of the empty space, and Sign out is the way
+         * back to it. Typing another name in the box beside it does the same,
+         * because a saved sign-in belongs to one account.
+         */
+        edit[ED_PASS] = false;
+        s->pass[0] = '\0';
+        text_at(0, "not needed", pass_b.x + 2.0f,
+                pass_b.y + (pass_b.height - 15.0f) * 0.5f, 15.0f,
+                (Color){ 146, 154, 162, 255 });
+        /* Nothing to tab to, so the name field's Enter is the press. */
+        if (edit[ED_USER] && IsKeyPressed(KEY_ENTER)) {
+            edit[ED_USER] = false;
+            submitted = 1;
+        }
+        if (edit[ED_USER] && IsKeyPressed(KEY_TAB))
+            edit[ED_USER] = false;
+    } else {
+        if (edit[ED_USER] && IsKeyPressed(KEY_TAB)) {
+            edit[ED_USER] = false;
+            edit[ED_PASS] = true;
+        }
+        if (edit[ED_USER] && IsKeyPressed(KEY_ENTER)) {
+            edit[ED_USER] = false;
+            edit[ED_PASS] = true;
+        }
+        if (password_box(pass_b, s->pass, (int)sizeof s->pass, &edit[ED_PASS]))
+            submitted = 1;
     }
-    if (edit[ED_USER] && IsKeyPressed(KEY_ENTER)) {
-        edit[ED_USER] = false;
-        edit[ED_PASS] = true;
-    }
-    if (password_box(pass_b, s->pass, (int)sizeof s->pass, &edit[ED_PASS]))
-        submitted = 1;
-    GuiCheckBox(rem_b, "Remember Me", remember);
+    /* The name only. The password used to be written beside it as plain text
+     * and is not written anywhere now, so the box must not promise otherwise. */
+    GuiCheckBox(rem_b, "Remember My Name", remember);
     /* Nothing can start without a game to start, so the press that would
      * have failed opens the picker instead: LOGIN with no ROM chosen IS
      * choosing a ROM, and Enter in the password field does the same. */
@@ -859,6 +953,43 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
         submitted = 1;
     if (submitted && !rom_ok)
         return rom_browse(s, VIEW_LOGIN);
+
+    /*
+     * WHY THIS IS HERE AT ALL. With a saved sign-in the player presses LOGIN
+     * on an empty password box and is let straight in, and a login window that
+     * does that without a word reads as broken authentication rather than as a
+     * session being resumed. So it says whose session it is, says the thing a
+     * player actually wants to know -- that no password of theirs is sitting
+     * on this disk -- and offers the one thing they can do about a credential
+     * they cannot see, which is end it.
+     *
+     * It follows the box rather than sitting still: type a password and this
+     * says the typed one wins, because that is what the client does with it.
+     */
+    if (saved) {
+        Rectangle note = { wx + pad, wy + top + 112.0f,
+                           ww - pad * 2.0f, 50.0f };
+        Rectangle out_b = { note.x + note.width - 86.0f, note.y + 13.0f,
+                            78.0f, 24.0f };
+        char line[MMO_TOKEN_NAME + 40];
+
+        DrawRectangleRounded(note, 0.18f, 6, (Color){ 26, 34, 30, 255 });
+        DrawRectangleRoundedLinesEx(note, 0.18f, 6, 1.0f,
+                                    (Color){ 58, 92, 74, 255 });
+        /* Capped: a long account name would otherwise run under the Sign out
+         * button rather than stopping before it. */
+        snprintf(line, sizeof line, "Signed in as %.24s", who);
+        text_at(0, line, note.x + 12.0f, note.y + 9.0f, 15.0f,
+                (Color){ 150, 222, 150, 255 });
+        text_at(0, "No password is stored on this device.",
+                note.x + 12.0f, note.y + 27.0f, 14.0f,
+                (Color){ 146, 154, 162, 255 });
+        /* No sentence needed underneath: the green block goes, the panel
+         * closes up and the box turns into an ordinary empty one, which is
+         * the whole of what signing out means. */
+        if (GuiButton(out_b, "Sign out"))
+            saved_signin(1);
+    }
 
     /* Right rail: retail CP1 buttons are 200x26, stacked from the bottom. */
     {
@@ -940,7 +1071,7 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = 640.0f, wh = 208.0f;
+    float ww = 640.0f, wh = 348.0f;
     float wx, wy, y, lx, fx, fw;
     Rectangle panel;
 
@@ -963,21 +1094,55 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
      * to ask, and the save-file row that only meant anything with it answered
      * "single player", are both gone. So is the row that named a character:
      * the engine's own list is where one is chosen, made and deleted, and a
-     * name typed here was a second, staler answer to that question. */
-    label_left((Rectangle){ lx, y, 120, 26 }, "ROM");
+     * name typed here was a second, staler answer to that question.
+     *
+     * The cartridges are the retail arrangement: every one a labelled slot
+     * of its own. Platinum is the game; the other two feed the soundtrack
+     * row below, and each says under its row what was read there -- the
+     * same words Play's compose uses. */
+    label_left((Rectangle){ lx, y, 120, 26 }, "Platinum");
     hint_box((Rectangle){ fx, y, fw - 100, 26 }, s->rom, (int)sizeof s->rom,
              &edit[ED_ROM], "(a folder with " MMO_LAUNCH_ROM_NAME ")");
     if (GuiButton((Rectangle){ fx + fw - 96, y, 96, 26 }, "Browse..."))
         return rom_browse(s, VIEW_SETTINGS);
     y += 24;
-    /* Whether what is typed above is a game, said under the row rather than
-     * saved up for the moment LOGIN is pressed. */
     {
         char why[220];
         int ok = rom_status(s, why, sizeof why);
+
         text_at(0, why, fx + 2.0f, y, 15.0f,
                 ok ? (Color){ 150, 222, 150, 255 }
                    : (Color){ 236, 170, 150, 255 });
+    }
+    y += 22;
+    label_left((Rectangle){ lx, y, 120, 26 }, "Heart Gold");
+    hint_box((Rectangle){ fx, y, fw - 100, 26 }, s->rom_hg,
+             (int)sizeof s->rom_hg, &edit[ED_ROM_HG], "(optional)");
+    if (GuiButton((Rectangle){ fx + fw - 96, y, 96, 26 }, "Browse..."))
+        slot_browse(s, 1);
+    y += 24;
+    {
+        char why[160];
+        int ok = mmo_sound_slot_status(s, 1, NULL, 0, why, sizeof why);
+
+        text_at(0, why, fx + 2.0f, y, 15.0f,
+                ok ? (Color){ 150, 222, 150, 255 }
+                   : (Color){ 200, 200, 170, 255 });
+    }
+    y += 22;
+    label_left((Rectangle){ lx, y, 120, 26 }, "Black / White");
+    hint_box((Rectangle){ fx, y, fw - 100, 26 }, s->rom_bw,
+             (int)sizeof s->rom_bw, &edit[ED_ROM_BW], "(optional)");
+    if (GuiButton((Rectangle){ fx + fw - 96, y, 96, 26 }, "Browse..."))
+        slot_browse(s, 2);
+    y += 24;
+    {
+        char why[160];
+        int ok = mmo_sound_slot_status(s, 2, NULL, 0, why, sizeof why);
+
+        text_at(0, why, fx + 2.0f, y, 15.0f,
+                ok ? (Color){ 150, 222, 150, 255 }
+                   : (Color){ 200, 200, 170, 255 });
     }
     y += 22;
     {
@@ -994,6 +1159,14 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
         s->audio = au;
         s->discord = dc;
     }
+    y += 30;
+    /* Whose sound Sinnoh plays, the composed packages behind mmo/SOUNDTRACKS
+     * and mmo/SOUNDFONTS. The choice is checked at Play, which refuses by
+     * name if the named package has not been composed into the install's
+     * mods folder. The instruments follow the tracks: pinning a font away
+     * from its own soundtrack is not finished and has no row here. */
+    label_left((Rectangle){ lx, y, 120, 26 }, "Soundtrack");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, soundtrack_opts, &s->soundtrack);
 
     if (GuiButton((Rectangle){ wx + 24.0f, wy + wh - 44.0f, 120, 28 }, "Graphics"))
         return VIEW_GRAPHICS;
@@ -1076,14 +1249,6 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     y += 32;
 
     /* Retail's per-map distance is 100; farther out shows more world. */
-    {
-        int cam = s->camera;
-
-        label_left((Rectangle){ lx, y, 140, 26 }, "Camera dist %");
-        GuiSpinner((Rectangle){ fx, y, half, 26 }, NULL, &cam,
-                   MMO_LAUNCH_CAMERA_MIN, MMO_LAUNCH_CAMERA_MAX, false);
-        s->camera = cam;
-    }
     y += 32;
 
     label_left((Rectangle){ lx, y, 140, 26 }, "Render scale");

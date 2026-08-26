@@ -62,6 +62,16 @@ docker-compose.override.yml
 /mmo/mods/imports/narc/
 /mmo/mods/imports/port.log
 
+# The composed sound packages: one per soundtrack/soundfont pair
+# (sound_<tracks>_<font>, slugs pt/hg/bw), each tracking only its mod.toml.
+# `make -C mmo soundtrack` fills replace/ and the two manifests from the
+# player's own images (tools/soundtrack.py, tools/soundfont.py; the rows in
+# SOUNDTRACKS and SOUNDFONTS). One family, one tool, so one pattern set
+# instead of the usual per-package lines.
+/mmo/mods/sound_*_*/replace/
+/mmo/mods/sound_*_*/replaced.txt
+/mmo/mods/sound_*_*/music.txt
+
 # The operator's feed signing key. It signs every update players fetch;
 # it never enters the repository (mmo/publish.sh, mmo/FEED.md).
 feed_private.pem

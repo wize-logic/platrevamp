@@ -1801,12 +1801,24 @@ static void maybe_start_from_env(void)
     if (!session_configured())
         return;
 
-    /* User and pass are overridable so two clients on one machine can hold two
-     * distinct sessions; the default stays the dev "test" account. */
+    /*
+     * The account is whoever started this process, and NOBODY when nothing
+     * did. Two clients on one machine hold two sessions by being started with
+     * two names.
+     *
+     * NO PASSWORD IS NOT A MISSING SETTING. It is how a session asks for the
+     * saved sign-in (token.h): the front door clears the box to say exactly
+     * that, and the client reaches for the stored token only when nothing was
+     * typed. Standing a dev "test" in for the empty string made every launch
+     * from that door a password login carrying a password nobody typed -- the
+     * token was minted, kept, never sent, and the player was told their name
+     * or password was not accepted while the window above said they were
+     * signed in.
+     */
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.user = env_or("PLATREVAMP_USER", "test", user, sizeof(user));
-    cfg.pass = env_or("PLATREVAMP_PASS", "test", pass, sizeof(pass));
+    cfg.user = env_or("PLATREVAMP_USER", "", user, sizeof(user));
+    cfg.pass = env_or("PLATREVAMP_PASS", "", pass, sizeof(pass));
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     /* This binary carries the engine's script VM, so say so: the server will
      * not start the same cutscene from its own corpus. A build told to leave

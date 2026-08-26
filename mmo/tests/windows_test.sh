@@ -99,37 +99,98 @@ done
 
 # --------------------------------------------------------------- the seam
 #
-# third_party/ is vendored and not ours to hold to this. tests/ drives Linux
+# WHAT THE SEAM IS FOR is that the game half of this client -- mods/platrevamp,
+# compiled by the ENGINE's build rather than by ours -- never sees a host
+# decision. Two separate hazards live under that one sentence, and the two
+# checks below are one each:
+#
+#   * The engine's Windows build UNDEFINES _WIN32 (pc_prelude.h, via
+#     PC_HIDE_WIN32). So a header the game half includes -- which is every
+#     header in include/ -- that branches on _WIN32 does not fail to compile:
+#     it compiles the POSIX half into the Windows game, silently and always.
+#     Same for a mod source.
+#
+#   * sockets.h pulls winsock2.h, whose SOCKET collides with the DS wifi
+#     tree's. Reaching the game half through ANY header is what would do it.
+#
+# third_party/ is vendored and not ours to hold to this; tests/ drives Linux
 # binaries and never ships.
-# A preprocessor line, not a mention: platform.h EXPLAINS the macro it must
-# never test, and a comment saying so is the opposite of a leak.
+#
+# OUR OWN PROGRAMS ARE A DIFFERENT QUESTION, and this used to conflate them.
+# src/*.c, launcher/ and viewer/ are compiled by our own makefiles, where
+# _WIN32 means what it says and the DS stack is not in the translation unit,
+# so a host branch there is legal. It is still not free -- the reason
+# platform.h exists is that a decision made in six places is made in six
+# places -- so the third check keeps the ones that exist NAMED, and a new one
+# fails until somebody writes down why it could not go behind platform.h.
+
+# 1. Nothing the engine compiles, and no header it includes, may decide.
 leak=$(cd "$ROOT" && grep -rlE "^[[:space:]]*#.*_WIN32" --include=*.c --include=*.h \
-         src include launcher viewer mods 2>/dev/null |
-       grep -v "^src/platform.c$" | grep -v "^src/sockets.c$" |
-       grep -v "^include/sockets.h$" || true)
+         include mods 2>/dev/null | grep -v "^include/sockets.h$" || true)
 if [ -z "$leak" ]; then
-    ok "nothing outside the two seam files decides which host it is on"
+    ok "no header and no mod source decides which host it is on"
 else
-    bad "these decide the host for themselves: $(echo $leak | tr '\n' ' ')"
+    bad "the game half can see a host decision in: $(echo $leak | tr '\n' ' ')"
 fi
 
-# platform.h is included by game translation units, where the engine's Windows
-# build has already undefined _WIN32 (pc_prelude.h, PC_HIDE_WIN32). A header
-# that branched on it would compile the POSIX half into the Windows game.
+# platform.h is the header every game translation unit includes, so it is the
+# one this matters most for. Named separately because the message is the
+# reason, and a list of one file does not carry it.
 grep -qE "^[[:space:]]*#.*_WIN32" "$PLATH" \
     && bad "$PLATH branches on _WIN32 -- the game half cannot see that macro" \
     || ok "platform.h declares the same surface on every host"
 
-# sockets.h pulls winsock2.h, whose SOCKET collides with the DS wifi tree's.
-users=$(cd "$ROOT" && grep -rl '#include "sockets.h"' --include=*.c --include=*.h \
-          src include launcher viewer mods 2>/dev/null || true)
-expected="src/handoff.c
-src/net.c
-src/sockets.c"
-if [ "$(printf '%s\n' "$users" | sort)" = "$expected" ]; then
-    ok "only the netcode includes sockets.h"
+# 2. sockets.h, which may be included by our own .c files and by nothing else.
+#    A .h anywhere, or anything under mods/, puts winsock in a game TU.
+sockh=$(cd "$ROOT" && grep -rl '#include "sockets.h"' --include=*.h \
+          include src launcher viewer mods 2>/dev/null |
+        grep -v "^include/sockets.h$" || true)
+sockm=$(cd "$ROOT" && grep -rl '#include "sockets.h"' --include=*.c \
+          mods 2>/dev/null || true)
+if [ -z "$sockh" ] && [ -z "$sockm" ]; then
+    ok "sockets.h is reachable from no header and no mod source"
 else
-    bad "sockets.h reached $(echo $users | tr '\n' ' ') -- winsock in a game TU collides with the DS stack's SOCKET"
+    bad "sockets.h reached $(echo $sockh $sockm | tr '\n' ' ') -- winsock in a game TU collides with the DS stack's SOCKET"
+fi
+
+# 3. The host branches our own programs do carry, named. Each one is a place
+#    platform.h could not reach, and the list is short on purpose:
+#
+#      src/platform.c        the seam itself
+#      src/sockets.c         the other seam
+#      src/presence.c        the rich-presence IPC is a named pipe on one host
+#                            and a unix socket on the other, and there is no
+#                            third caller for platform.h to serve
+#      launcher/fetch.c      HTTP over the same two socket stacks
+#      launcher/update.c     chmod +x, which Windows does not have at all
+#      launcher/xp_stat_compat.c  a whole file that exists only on Windows
+#      viewer/view_ui_gtl.c  localtime_r, which msvcrt spells differently
+#
+#    An exact set, not a floor: a file that stops branching should leave this
+#    list, because a list that names files which no longer do is a list nobody
+#    can read a rule off.
+branch=$(cd "$ROOT" && { grep -rlE "^[[:space:]]*#.*_WIN32" --include=*.c \
+           src launcher viewer 2>/dev/null || true
+         grep -rl '#include "sockets.h"' --include=*.c \
+           src launcher viewer 2>/dev/null || true; } | sort -u)
+expected="launcher/fetch.c
+launcher/update.c
+launcher/xp_stat_compat.c
+src/handoff.c
+src/net.c
+src/platform.c
+src/presence.c
+src/sockets.c
+viewer/view_ui_gtl.c"
+if [ "$branch" = "$expected" ]; then
+    ok "the host branches outside the seam are the nine this file names"
+else
+    bad "the host-branching files moved:"
+    printf '%s\n' "$expected" > "${TMPDIR:-/tmp}/win_seam_want.$$"
+    printf '%s\n' "$branch"   > "${TMPDIR:-/tmp}/win_seam_have.$$"
+    diff "${TMPDIR:-/tmp}/win_seam_want.$$" "${TMPDIR:-/tmp}/win_seam_have.$$" |
+        sed 's/^/       /'
+    rm -f "${TMPDIR:-/tmp}/win_seam_want.$$" "${TMPDIR:-/tmp}/win_seam_have.$$"
 fi
 
 # ---------------------------------------------------------------- the link

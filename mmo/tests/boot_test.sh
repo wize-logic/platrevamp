@@ -137,6 +137,31 @@ else
     ok "frame 200 of a session boot is not the copyright card a vanilla boot is still on"
 fi
 
+# The same boot with the three-process page collapsed into one process.
+#
+# An Android app is one process -- no /dev/shm, one ABI, and the window is a
+# surface the framework hands this program rather than another program's -- so
+# the page becomes a plain allocation inside that one address space. The claim
+# worth checking is not that it starts but that it is the SAME PICTURE: frame
+# 200's digest, against the boot above. A page that behaved almost the same
+# would draw almost the same, and almost is what a digest is for.
+#
+# The suite's own view_channel checks hold the page contract itself under both
+# settings; this holds the game running on top of it.
+rc=$(boot "$tmp/oneproc.log" "$tmp/oneproc" PLATREVAMP_SESSION=1 \
+     PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_ONE_PROCESS=1)
+one=$(digest200 "$tmp/oneproc")
+if [ "$rc" -ne 0 ]; then
+    bad "a one-process boot returns (exit $rc)"
+    sed -n '$p' "$tmp/oneproc.log"
+elif [ -z "$one" ] || [ -z "$sess" ]; then
+    bad "both boots drew frame 200 (session '$sess', one-process '$one')"
+elif [ "$one" = "$sess" ]; then
+    ok "collapsing the page into one process draws the same frame 200"
+else
+    bad "the one-process page changed the picture: $sess vs $one"
+fi
+
 rc=$(boot "$tmp/world.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_MAIL=1 PLATREVAMP_UNION=1)
 if [ "$rc" -ne 0 ]; then
     bad "BOOT_WORLD still returns (exit $rc)"

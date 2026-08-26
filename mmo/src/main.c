@@ -6332,7 +6332,10 @@ static int cmd_record(int argc, char **argv)
     mmo_sha1_hex(pass, strlen(pass), pwhex);
     mmo_wbuf reqbody;
     mmo_wbuf_init(&reqbody);
-    mmo_login_write_request(&reqbody, user, pwhex);
+    /* Not asking to be remembered: this is recording a trace, and a recording
+     * that earns a token would write one over the player's own and put a
+     * credentials packet into the tape that a replay cannot answer. */
+    mmo_login_write_request(&reqbody, user, pwhex, 0);
 
     u8 reqclear[MMO_TRACE_MAX_FRAME];
     reqclear[0] = MMO_LOGIN_OP_REQUEST;

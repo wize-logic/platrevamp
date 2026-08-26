@@ -35,7 +35,7 @@ is answered here:
 | `client.controls.*` | 31 | the window's key map — the table below. `controller_input_maps_gdx` has no counterpart: our gamepad map is positional and not rebindable |
 | `client.gui.*` | 25 | the HUD's own geometry. The chat box hangs from its canvas's bottom-left corner and sizes itself from the canvas (mmo/UI.md); headless, the frame still lives on the lower screen while walking and as a strip on the upper screen while composing. `scale.guiscale` is the window's `scale` |
 | `client.hotbar.*` | 21 | nothing: there is no hotbar. **Phase 8** when the bag has one |
-| `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio`, `audio-device`, `music` and `sfx`. The last two are 0–100 (default 100) and scale the engine's sequence players — FIELD/BGM/ME versus SE/PV — through `Sound_SetPlayerVolume`. The engine's SOUND row is still stereo/mono. Retail defaults both volumes to 50 and also has a MIDI bank; we have no bank to choose |
+| `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio`, `audio-device`, `music` and `sfx`. The last two are 0–100 (default 100) and scale the engine's sequence players — FIELD/BGM/ME versus SE/PV — through `Sound_SetPlayerVolume`. The engine's SOUND row is still stereo/mono. Retail defaults both volumes to 50 and also has a MIDI bank (a Java-synth GS/XG choice for its Gen 3 music, `client.sound_engine.midi.*`); our bank to choose is `soundtrack` — whose cartridge's music Sinnoh plays, composed per track rather than synthesized |
 | `client.mobile.*`, `client.android.*` | 9 | nothing. There is no touch-only build |
 | `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports |
 | `client.gameplay.*` | 6 | `textspeed` is the engine's TEXT SPEED row (retail's scale is 0–4 with a default of 4; the engine's is three values); the rest are behaviours nothing here has |
@@ -147,13 +147,13 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 32 keys — six of them retired and read as nothing, named at
-the end of this section — unknown key refused rather than dropped:
-`user`, `pass`, `rom`,
+`launcher.cfg`, 36 keys, nine of them retired and read as nothing, named
+at the end of this section — unknown key refused rather than dropped:
+`user`, `rom`, `rom-hg`, `rom-bw`,
 `audio-device`, `feed`, `feed-key`, `feed-url`, `scale`, `viewport`, `camera-distance`,
 `render-scale`, `hd3d`, `pace`, `layout`,
-`filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`,
-`button-mode`, `mods`, `mods-dir`, `theme`, `bind`. The `feed` trio is the update
+`filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `soundtrack`,
+`soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`. The `feed` trio is the update
 inventory: the directory of signed documents, the public key they verify
 under, and the http URL a Play fetches them (and stale files) from first.
 A release compiles all three in and a player sets none of them; each row
@@ -164,14 +164,16 @@ native, 16:9, 16:10, 4:3 or a width. auto follows the window's own shape as
 the player drags it — the 3D camera re-tunes each frame, out to 32:9 (684
 columns, the page's cap) and never taller than 4:3, because the DS's 192
 rows are fixed; a window outside that range letterboxes under `fit aspect`
-and fills under `fit stretch`. camera-distance is 100–130 (default 100)
-and is the lever the fixed rows leave: a percent of retail's per-map field
-camera distance, travelling as `PLATREVAMP_CAMERA_DISTANCE` when not 100 into
-the patched `FieldCamera_Create`, which scales every map's distance and
-slides the far plane by the same span. The angles, fovs and near planes
-stay retail's, a cutscene's own absolute camera still lands where it was
-authored, and past 130 the camera begins to outrun the map blocks the field
-loads, which is why 130 is the ceiling. hd3d is 1–3 (default 1, travelling
+and fills under `fit stretch`. The field camera stands at **130** percent of
+retail's per-map distance, in every session, and is no longer a setting: the
+`camera-distance` row is retired and there is no panel row for it. It travels
+as `PLATREVAMP_CAMERA_DISTANCE` into the patched `FieldCamera_Create`, which
+scales every map's distance and slides the far plane by the same span. The
+angles, fovs and near planes stay retail's and a cutscene's own absolute
+camera still lands where it was authored. It is fixed because being a choice
+went wrong twice: 200 outran the map blocks the field loads, and narrowing
+the ceiling to 130 afterwards refused every config that still said 200,
+which stopped the front door starting at all. hd3d is 1 to 3 (default 1, travelling
 as PC_HD3D; the port itself rasterizes to 4, but the front door stops at 3
 — the measured Windows machine cannot hold half its frames at 4 and draws
 a smeared 3D layer there, a compose-side fault still open, so 4 is reached
@@ -183,7 +185,34 @@ would show the Poketch on it; bag, battle
 and the lobby put the second screen in a band of its own. An existing
 `launcher.cfg` is not rewritten when compiled defaults change — delete it
 or edit it. render-scale defaults to 2 and filter to linear. `music` and `sfx` are 0–100 (default 100) and travel as
-`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`. `discord` is 0 or 1 (default 1) and travels
+`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`. `soundtrack` is platinum (default), heartgold
+or blackwhite: whose TRACKS Sinnoh plays, instruments included. `soundfont`
+would pin the INSTRUMENTS away from their own soundtrack and is **held at
+follow**: that pass does not play correctly yet, so the front door has no row
+for it and the key is read and ignored, which keeps a config written while the
+choice existed from stopping the front door. The next save writes the file
+without the row. Any
+pair other than platinum-with-platinum names a composed package
+(sound_<tracks>_<font>; `make -C mmo soundtrack` composes all eight from
+the player's own cartridges, mmo/SOUNDTRACKS mapping the tracks and
+mmo/SOUNDFONTS the instruments), appended to `PC_MODS` so its one claim
+replaces the sound archive; naming a pair that is not composed refuses at
+Play, by name, because the claim walk would fall back to Platinum without
+saying so. Sound effects stay Platinum's; the beeps and jingles that live
+inside the music banks follow the font, which is the point. Both are rows
+on the launcher's Settings face — and a pair that is not composed yet is
+COMPOSED AT PLAY, in the launcher, from the player's own cartridges: the
+Heart Gold or Black/White image is found beside the Platinum one (the ROM
+row's folder, scanned by header code) or named outright by `rom-hg` /
+`rom-bw`, the composed package lands in the install's mods folder stamped
+with the tables' own hash, and a missing cartridge refuses by slot name
+with the face still standing. `make -C mmo soundtrack` remains the dev
+door onto the same engine, and tests/soundtrack_test.sh holds the two
+implementations to identical rendering, sequence by sequence. A `mods-dir`
+row whose folder is not there any more reads as unset -- the install's own
+mods folder -- rather than taking Play with it: old installs wrote their
+own absolute path into the row and deleting one left it behind. The row is
+kept, since a folder on an unplugged drive comes back. `discord` is 0 or 1 (default 1) and travels
 as `PLATREVAMP_DISCORD`: the game's own connection to a Discord running on the
 same machine, showing the location and the character name while a session is
 in the world and clearing when it is not. The game opens nothing without it,
@@ -218,9 +247,12 @@ came back live at the owner's ask (2026-08-24), on the terms that kept it out:
 it holds the window's own --bind string, written by the launcher's Controls
 panel, only what differs from the window's defaults — never a second table
 (see The key map, above). `server`, `gameport`, `session`,
-`save`, `character` and `world` are the six retired keys: still
-accepted, read as nothing, so a `launcher.cfg` written before any of those
-changes still opens rather than stopping the front door on an unknown key. A player
+`save`, `character`, `world`, `pass`, `soundfont` and `camera-distance` are
+the nine retired keys: still
+accepted, read as nothing (`pass` is also scrubbed from the file on read,
+since the client signs in with a token now), so a `launcher.cfg` written
+before any of those changes still opens rather than stopping the front
+door on an unknown key. A player
 who wants the pokeplatinum port's own single-player boot has the port's own
 front door for it (`mmo/play.sh`), which is where it always ran.
 `tests/settings_test.sh` reads the pin the build used out of

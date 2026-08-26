@@ -248,46 +248,85 @@ const char *mmo_sock_strerror(int err)
 /* POSIX                                                               */
 /* ================================================================== */
 
-#include <dlfcn.h>
 #include <stdlib.h>
+#include <sys/syscall.h>
 
-/* Real glibc socket-family entry points, resolved by name from libc.so.6.
- * sockets.h says why this is here and why the Windows half needs nothing
- * like it. */
-static int     (*libc_socket)(int, int, int);
-static int     (*libc_connect)(int, const struct sockaddr *, socklen_t);
-static ssize_t (*libc_recv)(int, void *, size_t, int);
-static ssize_t (*libc_send)(int, const void *, size_t, int);
-static int     (*libc_getsockopt)(int, int, int, void *, socklen_t *);
-static int     (*libc_setsockopt)(int, int, int, const void *, socklen_t);
+/*
+ * THE SIX ENTRY POINTS THE DS STACK SHADOWS, TAKEN AS SYSCALLS.
+ *
+ * sockets.h says why a plain socket() cannot be called here: the fused
+ * engine+client binary links the DS wireless stack, which contributes WEAK
+ * definitions of socket, connect, recv, send, getsockopt and setsockopt.
+ * Those satisfy the link, glibc's strong versions are never pulled in, and a
+ * call dispatches into an uninitialised DS stack and faults.
+ *
+ * THIS USED TO DLOPEN libc.so.6 AND RESOLVE THE SIX BY NAME, WHICH IS WRONG
+ * IN A STATIC BINARY AND WRONG SILENTLY. Measured on this host, i386 and
+ * armhf alike: in a -static program dlopen("libc.so.6") SUCCEEDS and maps a
+ * SECOND, independent copy of glibc. dlsym then hands back that copy's recv,
+ * which is a working recv -- it sets ITS errno, in ITS thread-local storage,
+ * and ours never moves. So a non-blocking recv that returns -1/EAGAIN reads
+ * here as -1 with errno 0, the session decides the link is gone, and it
+ * closes a socket that had nothing wrong with it. Every handshake and every
+ * presence exchange fails, and nothing in the program says why.
+ *
+ * A syscall has neither problem. `syscall` is not a name the DS stack has any
+ * reason to define, so nothing can shadow it; there is one libc in the
+ * process and its errno is the one this file reads; and it is the same six
+ * calls a static, a dynamic, a fused and an Android build all make, so there
+ * is one code path to be right rather than four to keep in step.
+ *
+ * recv and send are recvfrom and sendto with no address, which is what the C
+ * library does with them too -- Linux has no separate recv/send syscall.
+ * These numbers have been on every architecture since 4.3 (2015); the two
+ * handhelds run 5.4 and 6.x.
+ */
+#if !defined(SYS_socket) || !defined(SYS_connect) || !defined(SYS_recvfrom) || \
+    !defined(SYS_sendto) || !defined(SYS_getsockopt) || !defined(SYS_setsockopt)
+#error "no individual socket syscalls on this target; see the note above"
+#endif
 
+/* Nothing to ready on this host. Kept because the Windows half genuinely has
+ * something to do here (WSAStartup) and every caller asks both the same way. */
 int mmo_sock_ready(void)
 {
-    void *libc;
-
-    if (libc_socket != NULL)
-        return 0;
-
-    libc = dlopen("libc.so.6", RTLD_LAZY | RTLD_NOLOAD);
-    if (libc == NULL)
-        libc = dlopen("libc.so.6", RTLD_LAZY);
-    if (libc == NULL)
-        return -1;
-
-    libc_socket     = dlsym(libc, "socket");
-    libc_connect    = dlsym(libc, "connect");
-    libc_recv       = dlsym(libc, "recv");
-    libc_send       = dlsym(libc, "send");
-    libc_getsockopt = dlsym(libc, "getsockopt");
-    libc_setsockopt = dlsym(libc, "setsockopt");
-
-    if (libc_socket == NULL || libc_connect == NULL || libc_recv == NULL ||
-        libc_send == NULL || libc_getsockopt == NULL ||
-        libc_setsockopt == NULL) {
-        libc_socket = NULL; /* all-or-nothing: force a clean retry next time */
-        return -1;
-    }
     return 0;
+}
+
+static int libc_socket(int family, int type, int protocol)
+{
+    return (int)syscall(SYS_socket, (long)family, (long)type, (long)protocol);
+}
+
+static int libc_connect(int fd, const struct sockaddr *sa, socklen_t len)
+{
+    return (int)syscall(SYS_connect, (long)fd, (long)sa, (long)len);
+}
+
+static ssize_t libc_recv(int fd, void *buf, size_t len, int flags)
+{
+    return (ssize_t)syscall(SYS_recvfrom, (long)fd, (long)buf, (long)len,
+                            (long)flags, (long)NULL, (long)NULL);
+}
+
+static ssize_t libc_send(int fd, const void *buf, size_t len, int flags)
+{
+    return (ssize_t)syscall(SYS_sendto, (long)fd, (long)buf, (long)len,
+                            (long)flags, (long)NULL, 0L);
+}
+
+static int libc_getsockopt(int fd, int level, int name, void *val,
+                           socklen_t *len)
+{
+    return (int)syscall(SYS_getsockopt, (long)fd, (long)level, (long)name,
+                        (long)val, (long)len);
+}
+
+static int libc_setsockopt(int fd, int level, int name, const void *val,
+                           socklen_t len)
+{
+    return (int)syscall(SYS_setsockopt, (long)fd, (long)level, (long)name,
+                        (long)val, (long)len);
 }
 
 int mmo_sock_open(int family, int type, int protocol)

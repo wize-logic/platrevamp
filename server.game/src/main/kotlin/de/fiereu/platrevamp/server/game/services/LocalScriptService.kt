@@ -14,6 +14,7 @@ import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonReleasePacket
+import de.fiereu.platrevamp.net.game.packets.RegisteredItemPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
@@ -341,6 +342,30 @@ constructor(
     characterStore.getCharacter(characterId)?.let { fresh ->
       session.send(storyItemStacksPacket(fresh.items))
     }
+  }
+
+  /**
+   * The bag screen registered a key item to Y, or cleared it. A statement like [onBagDelta]'s: the
+   * write already landed in the client's save block, so the part here is to record it, and to
+   * refuse a value that is not a key item the character holds, which is what a client sending
+   * numbers rather than registering things looks like.
+   */
+  fun onRegisteredItem(event: PacketEvent<RegisteredItemPacket>) {
+    val session = event.session
+    if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
+    val characterId = session.attributes[PLAYER_STATE]?.characterId ?: return
+    val itemId = event.packet.itemId
+    if (itemId != 0) {
+      if (itemId !in KEY_ITEM_IDS) {
+        log.warn { "Character $characterId registers item $itemId, which is not a key item" }
+        return
+      }
+      if ((characterStore.getCharacter(characterId)?.items?.get(itemId) ?: 0) < 1) {
+        log.warn { "Character $characterId registers item $itemId, which they do not hold" }
+        return
+      }
+    }
+    characterStore.setRegisteredItem(characterId, itemId.toShort())
   }
 
   /**

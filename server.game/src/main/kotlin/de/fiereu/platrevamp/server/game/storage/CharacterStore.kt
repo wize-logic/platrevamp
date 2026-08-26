@@ -256,6 +256,17 @@ constructor(
     mutate(info.id) { it.copy(info = info) }
   }
 
+  /**
+   * The Y-registered key item, 0 for none. Position-weight state, not currency: the client's own
+   * bag screen already did the registering, so this records it and the periodic flush persists it.
+   */
+  fun setRegisteredItem(characterId: Long, itemId: Short) {
+    mutate(characterId) { stored ->
+      if (stored.info.registeredItem == itemId) null
+      else stored.copy(info = stored.info.copy(registeredItem = itemId))
+    }
+  }
+
   fun updatePosition(
       characterId: Long,
       x: Short,

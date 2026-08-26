@@ -92,6 +92,11 @@ private const val MIN_PRICE_ITEM = 3
 private const val MIN_PRICE_MON = 100
 private const val PRICE_CHANGE_COOLDOWN_MIN = 10L
 
+/* The shelf refuses key items: retail's GTS never sees one because the bag
+ * never offers them, and this shelf's window is our own, so the bag is not the
+ * wall here and the shelf has to be. Which ids they are is [KEY_ITEM_IDS],
+ * shared with the registered-item slot (Items.kt carries the receipt). */
+
 /** The trade-log page the 0x5E answer carries. */
 private const val LOG_ROWS = 30
 
@@ -269,6 +274,10 @@ constructor(
     }
 
     val itemId = event.packet.entityId.toInt()
+    if (itemId in KEY_ITEM_IDS) {
+      session.send(notice("Key items cannot be listed."))
+      return
+    }
     if (!store.addItem(charId, itemId, -quantity)) {
       session.send(notice("You do not have that many."))
       return
@@ -527,6 +536,13 @@ constructor(
     val listing = shelf.purchaseUnits(listingId, units, charId, LocalDateTime.now())
     if (listing == null) {
       if (!quiet) session.send(GtlResultPacket(GtlResultPacket.CODE_GONE, listingId, 0))
+      return false
+    }
+    // A key item listed before the shelf refused them. Nobody may buy it; the
+    // seller can still cancel and take it back, which is the way off the shelf.
+    if (listing.kind == GTL_KIND_ITEM && listing.itemId in KEY_ITEM_IDS) {
+      shelf.revertUnits(listing.id, units)
+      if (!quiet) session.send(notice("That is a key item; it cannot be bought."))
       return false
     }
     if (expectedPrice != null && expectedPrice != listing.price) {

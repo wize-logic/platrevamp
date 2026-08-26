@@ -1,10 +1,14 @@
 --- a/src/sound.c
 +++ b/src/sound.c
-@@ -391,11 +391,19 @@
+@@ -391,11 +391,20 @@
      u16 *currentBGM = SoundSystem_GetParam(SOUND_SYSTEM_PARAM_FIELD_BGM);
      u16 currentBankID = Sound_GetBankIDFromSequenceID(*currentBGM);
  
 -    if (currentBankID != BANK_BGM_FIELD_sbnk && currentBankID != BANK_BGM_DUNGEON_sbnk) {
+-        SoundSystem_LoadSequenceEx(bgmID, NNS_SND_ARC_LOAD_WAVE);
+-        GF_ASSERT(FALSE);
+-    } else {
+-        SoundSystem_LoadSequenceEx(*currentBGM, NNS_SND_ARC_LOAD_WAVE | NNS_SND_ARC_LOAD_BANK);
 +    /* Sinnoh's field music is all in one of two banks, so resuming means
 +     * reloading that bank and its waves and the retail check asserts on
 +     * anything else. A track carried in from another cartridge brings its OWN
@@ -15,16 +19,14 @@
 +    SoundSystem_LoadSequenceEx(*currentBGM, NNS_SND_ARC_LOAD_WAVE | NNS_SND_ARC_LOAD_BANK);
 +
 +    /* Only reachable on a bank retail never has: with the two Sinnoh banks the
-+     * sequence being resumed shares the wave archives just loaded. */
++     * sequence being resumed shares the wave archives just loaded. A composed
++     * soundtrack track owns its bank outright, so that comes along too. */
 +    if (bgmID != *currentBGM && currentBankID != BANK_BGM_FIELD_sbnk && currentBankID != BANK_BGM_DUNGEON_sbnk) {
-         SoundSystem_LoadSequenceEx(bgmID, NNS_SND_ARC_LOAD_WAVE);
--        GF_ASSERT(FALSE);
--    } else {
--        SoundSystem_LoadSequenceEx(*currentBGM, NNS_SND_ARC_LOAD_WAVE | NNS_SND_ARC_LOAD_BANK);
++        SoundSystem_LoadSequenceEx(bgmID, NNS_SND_ARC_LOAD_WAVE | NNS_SND_ARC_LOAD_BANK);
      }
  
      SoundSystem_SaveHeapState(SoundSystem_GetParam(SOUND_SYSTEM_PARAM_HEAP_STATE_BGM));
-@@ -417,12 +425,21 @@
+@@ -417,12 +426,21 @@
          Sound_LoadSoundEffectsForScene(SOUND_SCENE_FIELD);
          SoundSystem_SaveHeapState(SoundSystem_GetParam(SOUND_SYSTEM_PARAM_HEAP_STATE_SFX));
  
@@ -36,21 +38,22 @@
 +         * BGM's, always. */
          u16 newBankID = Sound_GetBankIDFromSequenceID(*newFieldBGM);
 -        if (newBankID != BANK_BGM_FIELD_sbnk && newBankID != BANK_BGM_DUNGEON_sbnk) {
+-            SoundSystem_LoadSequenceEx(seqID, NNS_SND_ARC_LOAD_WAVE);
+-            GF_ASSERT(FALSE);
+-        } else {
+-            SoundSystem_LoadSequenceEx(*newFieldBGM, NNS_SND_ARC_LOAD_WAVE);
 +        SoundSystem_LoadSequenceEx(*newFieldBGM, NNS_SND_ARC_LOAD_WAVE);
 +
 +        /* And a ported track's bank holds only its own instruments, so a
 +         * different sequence started over it -- surf music, a radio jingle --
-+         * has to bring its waves along. Sinnoh's two banks already share
-+         * theirs, so this is not reached on a Sinnoh map. */
++         * has to bring its bank and its waves along. Sinnoh's two banks share
++         * theirs, so on a stock map this only reloads what is resident. */
 +        if (seqID != *newFieldBGM && newBankID != BANK_BGM_FIELD_sbnk && newBankID != BANK_BGM_DUNGEON_sbnk) {
-             SoundSystem_LoadSequenceEx(seqID, NNS_SND_ARC_LOAD_WAVE);
--            GF_ASSERT(FALSE);
--        } else {
--            SoundSystem_LoadSequenceEx(*newFieldBGM, NNS_SND_ARC_LOAD_WAVE);
++            SoundSystem_LoadSequenceEx(seqID, NNS_SND_ARC_LOAD_WAVE | NNS_SND_ARC_LOAD_BANK);
          }
  
          SoundSystem_SaveHeapState(SoundSystem_GetParam(SOUND_SYSTEM_PARAM_HEAP_STATE_BGM));
-@@ -1358,9 +1375,11 @@
+@@ -1358,9 +1376,11 @@
      }
  }
  

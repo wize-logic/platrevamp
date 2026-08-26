@@ -548,7 +548,182 @@ which is the better of the two failures but still a failure. Fixing it properly
 means the heap holding two banks at once, which is a bigger change than a ported
 city justifies today.
 
-## The scramble, and why Diamond drew noise — measured 2026-08-21
+*(Since 2026-08-25 that override is gone: `patches/src/sound_playback.c.patch`
+starts every field sequence through its own bank and loads it first, which on a
+stock map names the very bank retail would have picked and everywhere else names
+the right one. The two-bank branches in `sound.c` load the bank with the waves
+now for the same reason. The soundtrack section below is why.)*
+
+## The soundtrack switch — measured and built 2026-08-25
+
+The `soundtrack` launcher key plays Sinnoh against Heart Gold's or Black and
+White's whole sound: their tracks where the map names one, and their
+INSTRUMENTS under everything Platinum still renders. The first measurement
+pass concluded a font swap had no oracle — Platinum's banks carry 33 key
+splits where HeartGold's carry 39, the two BASIC archives agree at 4 of 158
+indices, Black keeps one self-contained bank per track — and that conclusion
+was WRONG, overturned by looking at the layout instead of the bytes; the
+next section is the font. What stands from the first pass: a *wholesale*
+bank-number swap is still the substitution the Goldenrod port measured, and
+the track side of the switch works the same either way.
+
+The track side is a composed archive: `tools/soundtrack.py` reads `mmo/SOUNDTRACKS`
+(one row per Platinum track, one cell per game), appends each foreign track's
+closure — its sequence, its bank narrowed to what the walk says it plays, one
+wave archive of its own, byte-identical per note — and rewrites the PLATINUM
+SEQUENCE RECORD IN PLACE: file and bank become the appended track's, volume
+becomes the foreign track's, player and priorities stay Platinum's. No record
+moves, no id changes, and the engine keeps asking for its own sequence ids.
+Fanfares, jingles, sound effects and cries are deliberately unmapped: they play
+out of resident banks rather than per track, and system sounds staying constant
+is what keeps the switch reading as a soundtrack. The composed file lands in a
+content package (`mods/soundtrack_hg`, `mods/soundtrack_bw`) whose one claim
+replaces `data/sound/pl_sound_data.sdat` through the `sndarc.c` patch that
+already routes the archive open through `pc_modfs`.
+
+Three walls fell on the way, each on a measurement:
+
+* **The sound heap.** Retail's `SOUND_SYSTEM_HEAP_SIZE` (0xBBC00) left ~72 KB
+  of closure room, and Black's re-recorded samples are big — its wild battle
+  theme is 190,316 bytes, its biggest mapped closure 232,468. The fused build
+  raises the heap by 256 KB (`patches/include/sound_system.h.patch`); the
+  compose caps a track at 240,000 bytes and says so when one stays Platinum.
+* **The player's sequence buffer.** A player with a heap of its own copies each
+  sequence into it before starting, and Platinum sized `PLAYER_FIELD`'s at
+  15,500 bytes for its own longest track. Black's Driftveil arrangement is
+  17,420 bytes of SSEQ and DID NOT START, by the audio lab's own line. The
+  archive owns the PLAYER records, so the compose grows the buffer to its own
+  longest carried sequence (15,500 → 24,772 for Black) and prints the change.
+* **The field start's bank override** — the note above; the playback patch
+  closes it.
+
+Composed on this machine from the retail client's own images: 147 of 147 rows
+for Heart Gold (96 closures, 6.4 MB carried, 15.1 MB archive), 142 of 142 for
+Black (85 closures, 13.3 MB, 22.0 MB). `tests/soundtrack_test.sh` plays every
+replaced sequence through the port's audio lab under the package's claim — 289
+tracks started, mixed, released, none silent — with the title pin riding in
+every batch: a track the map does not name has to hash exactly what the stock
+archive hashes, which is what proves the compose moved nothing else. Gen 5
+sequence data walks the Gen 4 opcode table clean (0 partial walks across all
+2,076 Black sequences), which is why the same sequencer plays all three games.
+
+HeartGold's chiptune renditions (`SEQ_GS_P_*`, the GB Sounds set, 141 tracks
+over `BANK_GAMEBOY`) would make a fourth option through the same rows the day
+somebody wants one.
+
+## The font crosses too — measured and built 2026-08-25, second pass
+
+"No mechanical instrument mapping with an oracle behind it" did not survive
+its own follow-up. The byte-level comparison that damned the idea was asking
+the wrong question; asking about LAYOUT instead gave three measurements that
+carry the whole feature:
+
+* **Each game has ONE master program list.** Platinum's six music banks
+  agree wherever two of them define the same program (83 of 85 defined);
+  HeartGold's 38 agree the same way outside its per-family extras at
+  programs 60..66. A bank is a trim of its game's master list, not its own
+  world.
+* **Gen 5 did NOT keep the ancestral numbering, and believing it did was
+  this feature's one ear-caught defect.** The seventeen byte-identical
+  programs at offset zero were the carried-over Gen 4 trims (Black's
+  Cynthia theme is Platinum's battle bank cut down); Black's OWN banks
+  number their instruments per song, so the identity-plus-majority mapping
+  put acoustically unrelated donors under 46 of 66 programs — two of them
+  drum kits under melodies — and the owner heard it at once. The mapping
+  is byte anchors plus a full-catalog recording-correlation search now, a
+  kit never answers for a melody, and 21 programs keep Platinum outright
+  rather than guess. The same premise was pulled from the cross-pair
+  refont: carried Black tracks keep their own voices under a pinned font
+  until an acoustic chain earns the swap.
+* **HeartGold rearranged but did not scramble** -- and the alignment that
+  fact suggested was still not evidence. Block offsets and articulation
+  equality filled 26 of its rows on structure rather than sound, and the
+  owner heard those too: audited afterwards, 16 donors were acoustically
+  unrelated and six were kits under melodies. Position never decides a row
+  now, in either column.
+
+**One matcher, one rule, both games** (`match_by_evidence`): byte anchors
+first, then a full-catalog recording-correlation search over every
+(program, variant) candidate the donor game defines, a kit never answering
+for a melody, and a row that clears neither KEEPING PLATINUM out loud. A
+cell pins the exact donor variant it measured, `program@bank`, because a
+canonical vote is a position argument wearing a different hat.
+
+**The voice is the donor's; the performance stays Platinum's.** Every
+defect the owner heard through three rounds was an ENVELOPE, not a
+timbre: brass swelling into a plucked lead, a note holding where Sinnoh's
+decayed away (+84 dB on one Black row, sustain 1 against 110), a note
+dying where Sinnoh's held (sustain 1 against 122). The sequences were
+written for Platinum's envelopes -- note lengths, phrasing and balance
+all assume them -- so a donor now lends only what it IS, its sample and
+the root note that sample is cut at, and the instrument it replaces keeps
+how a note BEHAVES: attack, decay, sustain, release and pan, region by
+region. What remains after that is the donor sample's own level, and a
+cell's optional `/percent` scales the sustain to seat it, attenuate-only
+and floored at 1 because level 0 in this format is not quiet, it is
+silence (rounding to it deleted instruments once). Measured after: the
+swapped voices sit at a median 0.2 dB from the stock instruments they
+replace, inside a 7 dB spread, against 84 dB before.
+
+The same split governs a carried track re-voiced under a pinned font: the
+sequence's own game wrote its envelopes, so those stay and only the voice
+crosses.
+
+**Correlation alone was still not enough, and the Pokemon Center is where
+it showed.** `rec_corr` slides up to 100 ms to find alignment, so a
+plucked lead and a slow brass swell score well on the sustain they share
+while the attack that tells them apart slides out of the window: the owner
+heard trumpets answering for a soft lead. Two bounds fix it, both needed
+and both measured on the rows that failed -- attack within about 3x, and
+brightness (energy above 2 kHz) within 1.8x. They are filters INSIDE the
+search rather than a check on its answer, so a donor that fails them is
+never a candidate and a better one can still win, and they apply to the
+primary voice as well as per wave pair: a split instrument was winning on
+a secondary region while the voice a melody sits in was a different kind
+of sound entirely. Measured after: Heart Gold 22 bytes / 14 recording / 34
+keep, Black 19 / 15 / 36, with zero rows violating either bound. The
+keeps roughly doubled, which is the honest shape of it -- half of each
+donor font has no counterpart for what Sinnoh plays, and saying so sounds
+better than reaching.
+
+`tools/soundfont.py survey` computes the mapping and writes `mmo/SOUNDFONTS`
+— one row per master program, both games' cells, the evidence tier in the
+comment — plus a pt/donor WAV pair per uncertain row, so the weak tiers get
+ears without booting anything. The table is generated once and then curated;
+regenerating takes `--force`. PSG programs (squares and noise) are synth
+settings on identical hardware and always stay Platinum's.
+
+`tools/soundfont.py compose` rewrites banks 700..705 of the archive: a
+mapped program becomes the donor's instrument whole — kind, regions,
+boundaries, ADSR, waves — and a drum kit that does not cover the notes the
+music actually plays stays Platinum, said out loud. The shared wave archive
+is NEVER rebuilt, only APPENDED to: every SE bank in the game indexes it
+too, and the first version reordered it and turned every sound effect into
+some other wave — caught by the test's SE pin, which now rides every lab
+batch as the proof the compose reached nothing it should not. The archive
+grows from 458,564 bytes to 642,928 (HeartGold) or 1,397,548 (Black's PCM16
+samples), which is what the sound heap's 0xF0000 slice is for.
+
+The player has the same door since 2026-08-25: the launcher carries the
+whole apply pipeline in C (`launcher/soundcompose.c`, the two tables
+compiled in as `src/soundtables.gen.h`), finds the other cartridges beside
+the player's Platinum one by header code, and composes the chosen pair at
+Play in about a second, cached under the tables' hash. The research half —
+the matching, the survey, the previews — stays in the python tools, and
+`tests/soundtrack_test.sh` composes one cross pair both ways and requires
+every musical sequence to render to the same mixer hash, which is the gate
+that caught a folded hash key losing walker branches, a kit-coverage rule
+stricter than the shipped one, and a refont chain narrower than the one
+that plays.
+
+The font pass runs FIRST and the track pass composes on its output, on
+purpose: a ported track's closure reuses waves already byte-identical in
+the archive it lands in, and after the font pass those are the donor game's
+— Heart Gold's track closures shrank from 6.4 MB to 3.7 MB the moment the
+order flipped. `tests/soundtrack_test.sh` plays all 220 musical sequences
+per package through the audio lab (started, mixed, released, nothing
+silent), and a full new-game boot dumps byte-identical audio with no
+package while diverging 0.2 s in — the title itself — with one.
 
 Gen 4 sprite character data is not stored plainly, and the engine's own build
 tool is where that is written down: `tools/nitrogfx/gfx.c`, `Decode` and

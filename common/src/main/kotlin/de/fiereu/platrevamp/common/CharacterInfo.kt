@@ -31,6 +31,8 @@ data class CharacterInfo(
     val repelItemId: Short,
     val lureLeft: Short,
     val lureItemId: Short,
+    /** The Y-registered key item, 0 for none. The client's bag screen is the writer. */
+    val registeredItem: Short = 0,
     /** Runtime warp destination for MAP_DYNAMIC warps (setdynamicwarp), or null if none is set. */
     val dynamicWarp: DynamicWarp? = null,
     /** Where a white out sends this character (setrespawn), or null if none has been set. */

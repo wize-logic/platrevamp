@@ -499,7 +499,9 @@ static void test_client_to_server(void)
     u8 hwid[MMO_SHA256_DIGEST];
     size_t hwidlen = mmo_login_hwid(hwid);
     mmo_wbuf_init(&w);
-    mmo_login_write_request(&w, "test", pwhex);
+    /* The fixture is a capture of a login that did not ask to be remembered,
+     * so the comparison has to ask the same. */
+    mmo_login_write_request(&w, "test", pwhex, 0);
     CHECK(w.len == 112 + hwidlen,
           "the client's LoginRequest body carries its hwid");
     CHECK(hwidlen == 0 || w.len == n,

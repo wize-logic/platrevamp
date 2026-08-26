@@ -38,6 +38,7 @@ import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.NullPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.net.game.packets.PokemonReleasePacket
+import de.fiereu.platrevamp.net.game.packets.RegisteredItemPacket
 import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
 import de.fiereu.platrevamp.net.game.packets.RequestCharactersPacket
 import de.fiereu.platrevamp.net.game.packets.RequestPlayerPacket
@@ -185,6 +186,7 @@ constructor(
     onSuspend<BagDeltaPacket> { event -> localScriptService.onBagDelta(event) }
     onSuspend<MoneyDeltaPacket> { event -> localScriptService.onMoneyDelta(event) }
     onSuspend<PokemonReleasePacket> { event -> localScriptService.onPokemonRelease(event) }
+    on<RegisteredItemPacket> { event -> localScriptService.onRegisteredItem(event) }
 
     onSuspend<EntityInteractPacket> { event -> interactionService.onEntityInteract(event) }
     onSuspend<TileInteractPacket> { event -> interactionService.onTileInteract(event) }

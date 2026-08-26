@@ -144,6 +144,13 @@
 #define MMO_GAME_OP_BAG_DELTA          0xDD /* c2s BagDelta: the engine consumed or gained an item */
 #define MMO_GAME_OP_MONEY_DELTA        0xDE /* c2s MoneyDelta: the engine spent or earned cash */
 #define MMO_GAME_OP_POKEMON_RELEASE    0xDF /* c2s PokemonRelease: the box screen let a monster go */
+/* The registered key item, one U16LE wire id both ways, 0 for none. The
+ * report rides c2s 0xDC beside the block above; the seat comes back on s2c
+ * 0xDD, because DD-DF spent the last ids free in both directions of both
+ * tables (SURFACES.md, "The declared gaps"). Neither collides: c2s 0xDC's
+ * only other meaning is s2c (CategoryFlags), and s2c 0xDD's is c2s. */
+#define MMO_GAME_OP_REGISTERED_ITEM    0xDC /* c2s RegisteredItem: the bag screen registered Y */
+#define MMO_GAME_OP_REGISTERED_SEAT    0xDD /* s2c RegisteredItem: the seat at join */
 #define MMO_GAME_OP_OBJECTIVE_BULK     0xD3 /* s2c f/uV1: replace the objective store */
 #define MMO_GAME_OP_OBJECTIVE          0xD4 /* s2c f/Q60: one objective upsert */
 #define MMO_GAME_OP_TRADE_REQUEST      0x51 /* c2s f/Lpt8: one utf16 name */
@@ -1564,6 +1571,13 @@ void mmo_game_write_bag_delta(mmo_wbuf *w, u16 item, s16 delta);
  * reward — through a wallet the session keeps as a display of the server's.
  * Shop-RPC traffic never arrives this way. */
 void mmo_game_write_money_delta(mmo_wbuf *w, s32 delta);
+
+/* RegisteredItem, both ways, one U16LE wire item id, 0 for none. c2s (0xDC)
+ * reports what the bag screen registered to Y; s2c (0xDD) is the seat at
+ * join, absolute: what it carries is what the character has, none included.
+ * Returns the id read, or -1 for a short body. */
+void mmo_game_write_registered_item(mmo_wbuf *w, u16 item);
+int  mmo_game_read_registered_item(const u8 *body, size_t n, u16 *item);
 
 /* A WorldFlagTableResetPacket (0x0A, WorldFlagTableResetPacketCodec): a U8-count
  * list of U16LE-length-prefixed byte groups. Each non-empty group is a zlib

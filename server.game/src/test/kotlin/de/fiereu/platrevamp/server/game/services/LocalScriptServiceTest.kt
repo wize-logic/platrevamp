@@ -21,6 +21,7 @@ import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonReleasePacket
+import de.fiereu.platrevamp.net.game.packets.RegisteredItemPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptFlagEntry
 import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
@@ -271,6 +272,41 @@ class LocalScriptServiceTest :
                 .onBagDelta(PacketEvent(BagDeltaPacket(itemId = 60_000, delta = 99), session))
 
             store.getCharacter(id)!!.items[60_000] shouldBe null
+          }
+        }
+
+        test("registering a held key item is recorded, and clearing it takes it back off") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            // 5445 is the Old Rod: a key item, and the one issue #4 was filed with.
+            store.addItem(id, 5445, 1)
+
+            svc.onRegisteredItem(PacketEvent(RegisteredItemPacket(5445), session))
+            store.getCharacter(id)!!.info.registeredItem shouldBe 5445.toShort()
+
+            svc.onRegisteredItem(PacketEvent(RegisteredItemPacket(0), session))
+            store.getCharacter(id)!!.info.registeredItem shouldBe 0.toShort()
+          }
+        }
+
+        test("registering an item that is not a key item, or not held, is refused") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            store.addItem(id, potion, 1)
+
+            // A potion is held but not a key item; a Bicycle (5450) is a key item not held.
+            svc.onRegisteredItem(PacketEvent(RegisteredItemPacket(potion), session))
+            svc.onRegisteredItem(PacketEvent(RegisteredItemPacket(5450), session))
+
+            store.getCharacter(id)!!.info.registeredItem shouldBe 0.toShort()
           }
         }
 

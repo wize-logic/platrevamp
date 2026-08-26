@@ -580,6 +580,14 @@ const char *mmo_feed_arch(void)
     return "x64";
 #elif defined(__aarch64__)
     return "arm64";
+#elif defined(__arm__)
+    /* 32-bit ARM, which is what both handhelds run and not a fallback for
+     * "arm64 did not match": an armhf binary and an aarch64 one share no
+     * file, so a build that answered "arm64" here would fetch the half of a
+     * release it cannot execute. Named rather than left blank for the same
+     * reason -- blank means "every entry is in scope", which on a device is
+     * every entry for every other machine. */
+    return "arm";
 #elif defined(__i386__)
     /* The game is 32-bit and the front door may be built the same way for the
      * suite. A feed has no name for i386, and guessing "x64" would check the

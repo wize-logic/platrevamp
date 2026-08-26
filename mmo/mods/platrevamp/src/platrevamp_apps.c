@@ -20,9 +20,10 @@
  * nothing and a party menu whose Summary closes it. The results ARE the
  * screens; the engine's task is the half that knows what to do with them.
  *
- * A request that arrives mid-cutscene is held, not dropped: the field is
- * unsettled for the whole of a Message, and a button press swallowed there
- * reads as a broken button.
+ * A request that arrives mid-cutscene is held rather than dropped, because the
+ * field is unsettled for the whole of a Message and a press swallowed there
+ * reads as a broken button. It is not held indefinitely: see APPS_HOLD_SECONDS
+ * below, and the player report that put a limit on it.
  */
 
 #include <stdio.h>
@@ -38,6 +39,7 @@
 #include "start_menu.h"
 
 #include "../../../include/hud_channel.h"
+#include "../../../include/platform.h"
 
 /* start_menu.c's patched direct entry; its app codes, in its order. */
 void StartMenu_OpenApp(FieldSystem *fieldSystem, int app, int slot);
@@ -50,8 +52,31 @@ enum {
     APPS_DIRECT_SUMMARY
 };
 
+/*
+ * HOW LONG A PRESS WAITS, AND WHY IT DOES NOT WAIT FOREVER.
+ *
+ * The hold above this is right: the field is unsettled for the whole of a line
+ * of dialog, and a press dropped there reads as a button that does nothing.
+ * But the other end of it is worse, and a player reported that end. Press Bag
+ * during a cutscene, forget about it, watch the scene finish, and the bag
+ * opens by itself over whatever came next. A screen the player is no longer
+ * asking for is not the answer to a screen that would not open.
+ *
+ * So a press waits for the field to settle, and stops waiting. Three seconds
+ * covers what it was for -- a box or two, dismissed at reading speed -- and
+ * does not reach the far side of a scene.
+ *
+ * SECONDS, NOT FRAMES. "A moment ago" is something a person feels in seconds,
+ * and a frame is not a fixed amount of time in this build: an unpaced run puts
+ * thousands of them into the same few seconds, which would make the window
+ * whatever the frame rate happened to be. mmo_plat_seconds() and not time(),
+ * which the DS network library defines here and which answers 0 all session.
+ */
+#define APPS_HOLD_SECONDS 3
+
 static int s_want = -1;     /* the screen the window asked for */
 static int s_want_slot;     /* SUMMARY's party slot, from the argument */
+static long s_want_at;      /* when it was asked for, for the wait above */
 static int s_running;       /* a direct-opened sequence is still on its way */
 static int s_held_why = -1; /* why the last held request could not open */
 
@@ -84,6 +109,7 @@ void platrevamp_apps_request(int arg)
      * screen when it ends, not queue a pile of them. */
     s_want = screen;
     s_want_slot = slot;
+    s_want_at = mmo_plat_seconds();
     printf("platrevamp: hud asked for the %s screen\n", screen_name(screen));
 }
 
@@ -131,6 +157,21 @@ static int refused(FieldSystem *fs, int screen)
     return 0;
 }
 
+/* Whether the press this is still holding has been held too long. Says so
+ * once, where the waiting line said why it was waiting, so a log reads as one
+ * story: asked for, waited on for a reason, then let go of. */
+static int hold_expired(void)
+{
+    if (mmo_plat_seconds() - s_want_at <= APPS_HOLD_SECONDS)
+        return 0;
+    printf("platrevamp: the %s screen waited %d seconds for the field and was"
+           " dropped; it is not opened over whatever came next\n",
+           screen_name(s_want), APPS_HOLD_SECONDS);
+    s_want = -1;
+    s_held_why = -1;
+    return 1;
+}
+
 void platrevamp_apps_pump(FieldSystem *fs)
 {
     if (fs == NULL)
@@ -149,8 +190,10 @@ void platrevamp_apps_pump(FieldSystem *fs)
      * itself; the page keeps the command for compatibility. */
     if (s_want == PLATREVAMP_HUD_SCREEN_START) {
         if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
-            || FieldSystem_HasChildProcess(fs))
+            || FieldSystem_HasChildProcess(fs)) {
+            hold_expired();
             return;
+        }
         StartMenu_Open(fs);
         printf("platrevamp: start menu opened from the hud\n");
         s_want = -1;
@@ -175,6 +218,7 @@ void platrevamp_apps_pump(FieldSystem *fs)
                    " app %d)\n", screen_name(s_want), (why & 1) ? 1 : 0,
                    (why & 2) ? 0 : 1, (why & 4) ? 1 : 0);
         }
+        hold_expired();
         return;
     }
     s_held_why = -1;

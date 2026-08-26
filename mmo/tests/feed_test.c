@@ -399,6 +399,35 @@ static void test_should_download(void)
           "and a host that cannot name its arch checks more, not less");
 }
 
+/* The other half of the same rule: what THIS build calls its own arch. The
+ * filter above is only as good as the word handed to it, and there is exactly
+ * one right answer per target -- so this is an assertion and not a survey.
+ * The check is compiled for whichever target the suite was built for, which
+ * is how the ARM build gets held to it too: `make -f Makefile.arm` builds
+ * this file, and the ARM suite runs the result.
+ *
+ * What it catches is a build that answers with a word from the wrong machine.
+ * "arm64" on an armhf handheld shares no file with the binary that is running
+ * and every other check in this file would still pass. */
+static void test_this_arch(void)
+{
+    const char *a = mmo_feed_arch();
+
+#if defined(__x86_64__) || defined(_M_X64)
+    CHECK(strcmp(a, "x64") == 0, "this build names its own arch: x64");
+#elif defined(__aarch64__)
+    CHECK(strcmp(a, "arm64") == 0, "this build names its own arch: arm64");
+#elif defined(__arm__)
+    CHECK(strcmp(a, "arm") == 0,
+          "this build names its own arch: arm (32-bit, not arm64)");
+#elif defined(__i386__)
+    CHECK(a[0] == '\0',
+          "i386 has no name in a feed, so it claims none and checks more");
+#else
+    CHECK(a[0] == '\0', "an arch with no feed name claims none");
+#endif
+}
+
 static void test_repair(void)
 {
     /* The retail updater's own line is
@@ -543,6 +572,7 @@ int feed_tests_run(void)
     test_refusals();
     test_sanitize();
     test_should_download();
+    test_this_arch();
     test_repair();
     test_check();
     test_load();

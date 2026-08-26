@@ -21,6 +21,11 @@ static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "st
 static const char *const pace_names[MMO_PACE_N]     = { "console", "unlimited" };
 /* The game's own three, in its own order, spelled the way a config file is. */
 static const char *const button_names[MMO_BUTTON_N] = { "normal", "start-is-x", "l-is-a" };
+static const char *const soundtrack_names[MMO_SOUNDTRACK_N] =
+    { "platinum", "heartgold", "blackwhite" };
+/* Package names are sound_<tracks>_<font> in these slugs, one composed
+ * archive per pair (`make -C mmo soundtrack`). */
+static const char *const sound_slugs[MMO_SOUNDTRACK_N] = { "pt", "hg", "bw" };
 
 const char *mmo_launch_layout_name(int layout)
 {
@@ -193,6 +198,20 @@ int mmo_launch_bind_check(const char *spec)
     return 0;
 }
 
+/* A mods-dir row that names a folder which is not there any more must not
+ * take Play with it: the r740-era installs wrote their own absolute mods
+ * path into the config, and deleting such an install left the row behind
+ * as a landmine. The nearest sane meaning is the same as no row at all --
+ * the install's own mods folder -- so a dead row reads as unset, the way
+ * an out-of-range number lands on the bound. The row itself is kept: a
+ * folder on an unplugged drive comes back. */
+static int dir_exists(const char *path)
+{
+    struct stat st;
+
+    return path[0] != '\0' && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 static int name_index(const char *const *names, int n, const char *v)
 {
     int i;
@@ -214,7 +233,8 @@ void mmo_launch_defaults(mmo_launch_settings *s)
      * client whose world is on a server has no game without it. */
     s->scale        = MMO_LAUNCH_SCALE_AUTO;
     snprintf(s->viewport, sizeof s->viewport, "auto");
-    s->camera       = 100;
+    /* Fixed, not chosen: see the constants in launch_plan.h. */
+    s->camera       = MMO_LAUNCH_CAMERA;
     s->render_scale = 2;
     s->hd3d         = 1;
     s->layout       = MMO_LAYOUT_FILL;
@@ -266,16 +286,29 @@ static int copy_field(char *dst, size_t cap, const char *v, int line,
     return 0;
 }
 
+/*
+ * A number that is not one is still fatal, because a typo read as a default is
+ * the failure this format exists to avoid. A number that is merely outside
+ * today's range is not: the range is this build's, the file is an older
+ * build's, and a ceiling that narrows must not take the whole file with it.
+ * camera-distance went from 200 to 130 with players holding 200, and refusing
+ * that line refused every other setting beside it and the launcher with them.
+ * So a well-formed number lands on the nearest bound and the file is kept.
+ */
 static int int_field(int *dst, const char *v, int lo, int hi, int line,
                      const char *key, char *err, size_t errcap)
 {
     char *end;
     long n = strtol(v, &end, 10);
 
-    if (end == v || *end != '\0' || n < lo || n > hi) {
-        fail(err, errcap, line, key, "wants a number in range");
+    if (end == v || *end != '\0') {
+        fail(err, errcap, line, key, "wants a number");
         return -1;
     }
+    if (n < lo)
+        n = lo;
+    if (n > hi)
+        n = hi;
     *dst = (int)n;
     return 0;
 }
@@ -404,8 +437,16 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
         }
         else if (strcmp(key, "user") == 0)
             rc = copy_field(s->user, sizeof s->user, v, line, key, err, errcap);
+        /*
+         * Retired, and dropped rather than read. This file used to hold the
+         * account password as plain text, which put it in every backup that
+         * covers the profile and in front of anyone who reads the folder. It
+         * is still accepted so an existing file starts the front door, and the
+         * value goes nowhere: the player types the password once more and the
+         * next save writes the file without it (mmo_launch_format).
+         */
         else if (strcmp(key, "pass") == 0)
-            rc = copy_field(s->pass, sizeof s->pass, v, line, key, err, errcap);
+            rc = 0;
         else if (strcmp(key, "rom") == 0)
             rc = copy_field(s->rom, sizeof s->rom, v, line, key, err, errcap);
         else if (strcmp(key, "feed") == 0)
@@ -434,9 +475,11 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
                 rc = -1;
             }
         }
+        /* Read and ignored: the distance is not a setting any more, and a
+         * config written while it was one still has to start the front door.
+         * The next save writes the file without the row. */
         else if (strcmp(key, "camera-distance") == 0)
-            rc = int_field(&s->camera, v, MMO_LAUNCH_CAMERA_MIN,
-                           MMO_LAUNCH_CAMERA_MAX, line, key, err, errcap);
+            rc = 0;
         else if (strcmp(key, "render-scale") == 0)
             rc = int_field(&s->render_scale, v, 1, MMO_LAUNCH_RS_MAX, line, key, err, errcap);
         else if (strcmp(key, "hd3d") == 0)
@@ -462,6 +505,22 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
         else if (strcmp(key, "button-mode") == 0)
             rc = enum_field(&s->button_mode, button_names, MMO_BUTTON_N, v, line,
                             key, err, errcap);
+        else if (strcmp(key, "soundtrack") == 0)
+            rc = enum_field(&s->soundtrack, soundtrack_names, MMO_SOUNDTRACK_N,
+                            v, line, key, err, errcap);
+        /* Read and ignored while the font pass is unfinished: pinning a font
+         * away from its own soundtrack does not play correctly yet, so the
+         * setting is held at follow and the row is accepted only so that a
+         * config written while the choice existed still starts the front
+         * door. The next save writes the file without it. */
+        else if (strcmp(key, "soundfont") == 0)
+            rc = 0;
+        else if (strcmp(key, "rom-hg") == 0)
+            rc = copy_field(s->rom_hg, sizeof s->rom_hg, v, line, key,
+                            err, errcap);
+        else if (strcmp(key, "rom-bw") == 0)
+            rc = copy_field(s->rom_bw, sizeof s->rom_bw, v, line, key,
+                            err, errcap);
         else if (strcmp(key, "mods") == 0)
             rc = copy_field(s->mods, sizeof s->mods, v, line, key, err, errcap);
         else if (strcmp(key, "mods-dir") == 0)
@@ -508,7 +567,9 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     out[0] = '\0';
     addf(out, cap, &at, "# platrevamp launcher settings; delete this file for defaults\n");
     if (s->user[0] != '\0')         addf(out, cap, &at, "user %s\n", s->user);
-    if (s->pass[0] != '\0')         addf(out, cap, &at, "pass %s\n", s->pass);
+    /* The password is deliberately not here. It lives in this process for as
+     * long as the session does and never on disk; the server already issues a
+     * remember me token for the job this row was doing badly. */
     if (s->rom[0] != '\0')          addf(out, cap, &at, "rom %s\n", s->rom);
     if (s->audio_device[0] != '\0') addf(out, cap, &at, "audio-device %s\n", s->audio_device);
     if (s->feed[0] != '\0')         addf(out, cap, &at, "feed %s\n", s->feed);
@@ -521,7 +582,6 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
         addf(out, cap, &at, "scale %d\n", s->scale);
     addf(out, cap, &at, "viewport %s\n",
          s->viewport[0] != '\0' ? s->viewport : "auto");
-    addf(out, cap, &at, "camera-distance %d\n", s->camera);
     addf(out, cap, &at, "render-scale %d\n", s->render_scale);
     addf(out, cap, &at, "hd3d %d\n", s->hd3d);
     addf(out, cap, &at, "layout %s\n", layout_names[s->layout]);
@@ -534,10 +594,33 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "discord %d\n", s->discord);
     addf(out, cap, &at, "music %d\n", s->music);
     addf(out, cap, &at, "sfx %d\n", s->sfx);
+    addf(out, cap, &at, "soundtrack %s\n", soundtrack_names[s->soundtrack]);
+    if (s->rom_hg[0] != '\0')      addf(out, cap, &at, "rom-hg %s\n", s->rom_hg);
+    if (s->rom_bw[0] != '\0')      addf(out, cap, &at, "rom-bw %s\n", s->rom_bw);
     if (s->mods[0] != '\0')         addf(out, cap, &at, "mods %s\n", s->mods);
     if (s->mods_dir[0] != '\0')     addf(out, cap, &at, "mods-dir %s\n", s->mods_dir);
     if (s->theme[0] != '\0')        addf(out, cap, &at, "theme %s\n", s->theme);
     return at;
+}
+
+/* Whether a `pass` row is still in the file. Line-anchored, so a password or a
+ * path that merely contains the word is not mistaken for one. */
+static int cfg_holds_secret(const char *text)
+{
+    const char *p = text;
+
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (strncmp(p, "pass", 4) == 0 &&
+            (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\0'))
+            return 1;
+        while (*p != '\0' && *p != '\n')
+            p++;
+        if (*p == '\n')
+            p++;
+    }
+    return 0;
 }
 
 int mmo_launch_load(const char *path, mmo_launch_settings *s,
@@ -546,6 +629,7 @@ int mmo_launch_load(const char *path, mmo_launch_settings *s,
     static char text[16384];
     FILE *f = fopen(path, "r");
     size_t n;
+    int rc;
 
     if (f == NULL)
         return 1;
@@ -557,7 +641,13 @@ int mmo_launch_load(const char *path, mmo_launch_settings *s,
     }
     fclose(f);
     text[n] = '\0';
-    return mmo_launch_parse(text, s, err, errcap);
+    rc = mmo_launch_parse(text, s, err, errcap);
+    /* Say so when the file still holds the password row, so the caller can
+     * write it back out without one. Left to the caller because this function
+     * is also how the tests and --print-plan read a file they must not touch. */
+    if (rc == 0 && cfg_holds_secret(text))
+        return 2;
+    return rc;
 }
 
 /* Create every missing parent of `path` (the file). The first save has to
@@ -615,7 +705,12 @@ int mmo_launch_save(const char *path, const mmo_launch_settings *s)
         remove(tmp);
         return -1;
     }
-    if (rename(tmp, path) != 0) {
+    /* Not rename(): the settings file is written every time the player closes
+     * the front door or presses Play, and on Windows rename() refuses once the
+     * destination exists. The first save of a fresh install landed and every
+     * one after it failed, so a player's settings came back as defaults for
+     * ever after, which read as the updater resetting them. */
+    if (mmo_plat_rename_over(tmp, path) != 0) {
         remove(tmp);
         return -1;
     }
@@ -689,7 +784,6 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
     if (s->scale < MMO_LAUNCH_SCALE_AUTO || s->scale > MMO_LAUNCH_SCALE_MAX ||
         s->render_scale < 1 || s->render_scale > MMO_LAUNCH_RS_MAX ||
         s->hd3d < 1 || s->hd3d > MMO_LAUNCH_HD3D_MAX ||
-        s->camera < MMO_LAUNCH_CAMERA_MIN || s->camera > MMO_LAUNCH_CAMERA_MAX ||
         !viewport_ok(s->viewport) ||
         mmo_launch_layout_name(s->layout) == NULL ||
         mmo_launch_filter_name(s->filter) == NULL ||
@@ -924,10 +1018,78 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
      * wins over loadorder.txt and would silence a folder that had one.
      * mods-dir is the folder this client owns (mmo/mods, or mods/ next
      * to the ROM); without it the engine looks in pc/mods. */
-    if (s->mods_dir[0] != '\0')
+    {
+        int mods_dir_live = dir_exists(s->mods_dir);
+
+    if (mods_dir_live)
         bad |= push_env(p, "PC_MODS_DIR", s->mods_dir);
-    if (s->mods[0] != '\0')
+    /* The soundtrack rides the same door: a composed package whose one claim
+     * replaces the sound archive. It is appended LAST so its claim wins, and
+     * a package that is not composed yet is refused here by name -- the claim
+     * walk would skip a missing file silently and the player would get
+     * Platinum back without being told. */
+    /* Which pair's package: the font follows the soundtrack unless pinned,
+     * and platinum-with-platinum is the stock archive and asks for nothing. */
+    {
+    int strack = s->soundtrack;
+    int sfont = (s->soundfont == MMO_SOUNDFONT_FOLLOW)
+                ? strack : s->soundfont - 1;
+
+    if (strack != MMO_SOUNDTRACK_PLATINUM || sfont != MMO_SOUNDTRACK_PLATINUM) {
+        char pkgname[40];
+        char modroot[MMO_LAUNCH_PATH];
+        char sdat[MMO_LAUNCH_PATH + 96];
+        char list[MMO_LAUNCH_TEXT + 32];
+        FILE *probe;
+
+        snprintf(pkgname, sizeof pkgname, "sound_%s_%s",
+                 sound_slugs[strack], sound_slugs[sfont]);
+
+        if (mods_dir_live) {
+            snprintf(modroot, sizeof modroot, "%s", s->mods_dir);
+        } else {
+            /* No mods-dir row -- the packaged install's case. Its packages
+             * live in mods/ beside bin/, the same default the front door
+             * scripts hand the engine, so look where the game we are about
+             * to start actually lives rather than refusing. */
+            const char *slash = mmo_plat_last_sep(port_exe);
+            char bindir[MMO_LAUNCH_PATH];
+            const char *slash2 = NULL;
+
+            if (slash != NULL) {
+                snprintf(bindir, sizeof bindir, "%.*s",
+                         (int)(slash - port_exe), port_exe);
+                slash2 = mmo_plat_last_sep(bindir);
+            }
+            if (slash2 != NULL)
+                snprintf(modroot, sizeof modroot, "%.*s%smods",
+                         (int)(slash2 - bindir), bindir, mmo_plat_sep());
+            else
+                snprintf(modroot, sizeof modroot, "mods");
+        }
+        snprintf(sdat, sizeof sdat,
+                 "%s/%s/replace/data/sound/pl_sound_data.sdat",
+                 modroot, pkgname);
+        probe = fopen(sdat, "rb");
+        if (probe == NULL) {
+            fail(err, errcap, 0, "that soundtrack is not composed yet -- "
+                 "`make -C mmo soundtrack` builds it from your own cartridge; "
+                 "missing:", sdat);
+            return -1;
+        }
+        fclose(probe);
+        if (!mods_dir_live)
+            bad |= push_env(p, "PC_MODS_DIR", modroot);
+        if (s->mods[0] != '\0')
+            snprintf(list, sizeof list, "%s,%s", s->mods, pkgname);
+        else
+            snprintf(list, sizeof list, "%s", pkgname);
+        bad |= push_env(p, "PC_MODS", list);
+    } else if (s->mods[0] != '\0') {
         bad |= push_env(p, "PC_MODS", s->mods);
+    }
+    }
+    }
     /* A session's party, position and flags are the server's. Writing them
      * into a local file would make the next boot look like a single-player
      * save of a game nobody played here, so every plan runs the port in its own
@@ -938,10 +1100,16 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
      * would be the engine port with our client sitting silent inside it, which
      * is not what this front door is for. */
     bad |= push_env(p, "PLATREVAMP_SESSION", "1");
-    if (s->user[0] != '\0')
-        bad |= push_env(p, "PLATREVAMP_USER", s->user);
-    if (s->pass[0] != '\0')
-        bad |= push_env(p, "PLATREVAMP_PASS", s->pass);
+    /*
+     * Stated even when empty, for the reason spelled out below: a name left
+     * out is not "no account", it is whatever the environment already said,
+     * and a leftover PLATREVAMP_PASS from a debugging run would go on answering
+     * for the panel. The empty value carries meaning of its own here -- an
+     * empty password is this door asking the game to use the saved sign-in,
+     * which is the whole of what the panel does when it says "not needed".
+     */
+    bad |= push_env(p, "PLATREVAMP_USER", s->user);
+    bad |= push_env(p, "PLATREVAMP_PASS", s->pass);
     /* Who is not asked either, only that there is a session. The character
      * list inside the game is the one place a row is chosen, made or deleted,
      * so the front door names no row and the picker always opens. */
@@ -997,8 +1165,8 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
 
         snprintf(buf, sizeof buf, "%d", s->hd3d);
         bad |= push_env(p, "PC_HD3D", buf);
-        /* 100 is retail's own per-map camera distance; anything else stands
-         * the field camera farther out. */
+        /* Retail's own per-map distance is 100 and this stands the field
+         * camera farther out than that, everywhere, for everybody. */
         snprintf(buf, sizeof buf, "%d", s->camera);
         bad |= push_env(p, "PLATREVAMP_CAMERA_DISTANCE", buf);
     }

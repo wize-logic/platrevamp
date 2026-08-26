@@ -44,6 +44,24 @@ enum { MMO_FIT_ASPECT = 0, MMO_FIT_INTEGER, MMO_FIT_STRETCH, MMO_FIT_N };
  * nothing at all. */
 enum { MMO_PACE_CONSOLE = 0, MMO_PACE_UNLIMITED, MMO_PACE_N };
 
+/* Whose music Sinnoh plays. Platinum is the game's own archive; anything
+ * else is a composed package (`make -C mmo soundtrack`) built from the
+ * player's own cartridges, one per soundtrack/soundfont pair, and picking
+ * one that is not composed yet is refused by name rather than played past. */
+enum { MMO_SOUNDTRACK_PLATINUM = 0, MMO_SOUNDTRACK_HEARTGOLD,
+       MMO_SOUNDTRACK_BLACKWHITE, MMO_SOUNDTRACK_N };
+
+/* Whose instruments play under whatever Platinum still renders.
+ *
+ * HELD AT FOLLOW. Only the one-knob behaviour works: the font pass does not
+ * play correctly yet with a font pinned away from its own soundtrack, so the
+ * front door has no row for this and the config key is read and ignored. The
+ * other three names stay because the plan below and the composed packages are
+ * already written in terms of them, and because this comes back when the pass
+ * is finished rather than being removed. */
+enum { MMO_SOUNDFONT_FOLLOW = 0, MMO_SOUNDFONT_PLATINUM,
+       MMO_SOUNDFONT_HEARTGOLD, MMO_SOUNDFONT_BLACKWHITE, MMO_SOUNDFONT_N };
+
 /*
  * What a pad button means, which on a DS was the only rebinding there was and
  * here is the one control setting the game itself used to keep. The front
@@ -64,8 +82,19 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
  * the environment still reaches the port for whoever is debugging that. */
 #define MMO_LAUNCH_HD3D_MAX   3
 #define MMO_LAUNCH_VIEWPORT   16
+/*
+ * How far out the field camera stands, as a percentage of retail's own
+ * per-map distance.
+ *
+ * NOT A SETTING. It was one, and it went badly twice: 200 was too far and
+ * showed the corners of maps the field had not loaded, and then narrowing the
+ * ceiling to 130 refused every config that still said 200 and stopped the
+ * front door starting at all. One value, compiled in, is the end of both.
+ * MIN and MAX stay because the range is what the number means.
+ */
 #define MMO_LAUNCH_CAMERA_MIN 100
 #define MMO_LAUNCH_CAMERA_MAX 130
+#define MMO_LAUNCH_CAMERA     MMO_LAUNCH_CAMERA_MAX
 
 /*
  * One session's settings. An empty string means "not chosen", and the plan
@@ -124,6 +153,13 @@ typedef struct {
     int  discord;
     int  music;                         /* 0..100, default 100; PLATREVAMP_MUSIC */
     int  sfx;                           /* 0..100, default 100; PLATREVAMP_SFX */
+    int  soundtrack;                    /* MMO_SOUNDTRACK_*, appends the
+                                         * composed package to PC_MODS */
+    int  soundfont;                     /* MMO_SOUNDFONT_*, picks which
+                                         * pair's package that is */
+    char rom_hg[MMO_LAUNCH_PATH];       /* a Heart Gold cartridge, when it
+                                         * is not beside the Platinum one */
+    char rom_bw[MMO_LAUNCH_PATH];       /* a Black or White cartridge, same */
     /* Runtime content packages. The engine reads these as PC_MODS / PC_MODS_DIR
      * at boot (pc_modfs_boot). Empty means not chosen: the plan omits them,
      * and an unset PC_MODS loads nothing. Listing the compile-time plugin
@@ -208,7 +244,9 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
 int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap);
 
 /* Read/write that file. load returns 0 on success, 1 if there is no file yet
- * (leaving `s` untouched), -1 on a malformed one. save returns 0 or -1. */
+ * (leaving `s` untouched), 2 on success from a file that still holds the
+ * retired `pass` row and wants writing back out without it, -1 on a malformed
+ * one. save returns 0 or -1. */
 int mmo_launch_load(const char *path, mmo_launch_settings *s,
                     char *err, size_t errcap);
 int mmo_launch_save(const char *path, const mmo_launch_settings *s);

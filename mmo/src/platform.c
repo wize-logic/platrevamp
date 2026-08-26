@@ -98,6 +98,261 @@ static void crash_report(const char *reason, unsigned long code,
 static void crash_emit(const char *buf, size_t n);
 static int  crash_arm(void);
 
+/* ------------------------------------------------------------------ */
+/* One process, one page                                               */
+/* ------------------------------------------------------------------ */
+/*
+ * platform.h says why this exists. What is below is the whole of it: a name,
+ * an allocation, and a count of how many handles are looking at it.
+ *
+ * IT KEEPS THE POSIX SEMANTICS THE CALLERS ALREADY DEPEND ON, which is the
+ * only reason nothing above the seam changes:
+ *
+ *   * A name and a mapping are separate lives. mmo_shm_unlink() takes the
+ *     name down and leaves every existing handle valid and readable -- which
+ *     is exactly how the window tells "the session ended" from "the game
+ *     died": the first unlinks, the second just stops moving. The memory goes
+ *     when the last handle closes, not when the name does.
+ *   * attach() before create() fails, and is a wait rather than an error for
+ *     every caller here.
+ *   * The bytes are zero before a publisher writes. POSIX does not promise
+ *     that and every publisher in this tree zeroes the page itself, so this
+ *     is a stronger promise than the one being replaced and not a weaker one.
+ *
+ * NOT LOCKED, and that is a statement rather than an oversight. The table is
+ * written at session boundaries -- a page is made when a session starts and
+ * unlinked when it ends -- and read on the frame path only by exists(), which
+ * reads one already-published row. The per-frame protocol between publisher
+ * and reader is the sequence dance in the page itself and is untouched by any
+ * of this. A second page appearing DURING a frame would want a lock; nothing
+ * in this tree does that, and a design that started to should say so here.
+ */
+#define SHM_INPROC_MAX 8
+
+static struct {
+    char   name[MMO_PLAT_NAME];
+    void  *addr;
+    size_t size;
+    int    refs;      /* live mmo_shm handles pointing at this allocation */
+    int    unlinked;  /* the name is gone; the memory is not */
+} g_inproc[SHM_INPROC_MAX];
+
+static int g_one_process = -1;    /* -1 until the environment is consulted */
+
+void mmo_shm_one_process(int on)
+{
+    if (on >= 0) {
+        g_one_process = on ? 1 : 0;
+        return;
+    }
+    g_one_process = -1;
+    (void)mmo_shm_is_one_process();
+}
+
+int mmo_shm_is_one_process(void)
+{
+    if (g_one_process < 0) {
+        const char *e = getenv("PLATREVAMP_ONE_PROCESS");
+
+        g_one_process = (e != NULL && e[0] != '\0' && e[0] != '0') ? 1 : 0;
+    }
+    return g_one_process;
+}
+
+/* The row this name is published under, or -1. An unlinked row is not found
+ * by name -- the name is what went away -- but the handles already on it keep
+ * working, which is the whole point of the two lives. */
+static int inproc_find(const char *name)
+{
+    int i;
+
+    if (name == NULL || name[0] == '\0')
+        return -1;
+    for (i = 0; i < SHM_INPROC_MAX; i++) {
+        if (g_inproc[i].addr != NULL && !g_inproc[i].unlinked &&
+            strcmp(g_inproc[i].name, name) == 0)
+            return i;
+    }
+    return -1;
+}
+
+/* The row a handle is on, or -1. */
+static int inproc_slot(const mmo_shm *m)
+{
+    if (m == NULL || m->inproc <= 0 || m->inproc > SHM_INPROC_MAX)
+        return -1;
+    return m->inproc - 1;
+}
+
+static void inproc_release(int slot)
+{
+    if (slot < 0 || g_inproc[slot].addr == NULL)
+        return;
+    if (--g_inproc[slot].refs > 0)
+        return;
+    free(g_inproc[slot].addr);
+    memset(&g_inproc[slot], 0, sizeof g_inproc[slot]);
+}
+
+static int inproc_create(mmo_shm *m, const char *name, size_t size)
+{
+    int slot = inproc_find(name), i;
+
+    memset(m, 0, sizeof *m);
+    m->fd = -1;
+    /* Taking over a page of this name that already exists is what the POSIX
+     * create does (O_CREAT without O_EXCL), and a relaunched session leans on
+     * it. Same memory, one more handle -- but only if it is the same size,
+     * because a caller that asked for more would write past the end of it. */
+    if (slot >= 0) {
+        if (g_inproc[slot].size != size) {
+            snprintf(plat_err, sizeof plat_err,
+                     "one-process page '%s' is %lu bytes, not %lu", name,
+                     (unsigned long)g_inproc[slot].size, (unsigned long)size);
+            return -1;
+        }
+        g_inproc[slot].refs++;
+    } else {
+        for (i = 0; i < SHM_INPROC_MAX; i++) {
+            if (g_inproc[i].addr == NULL)
+                break;
+        }
+        if (i == SHM_INPROC_MAX) {
+            snprintf(plat_err, sizeof plat_err,
+                     "no room for a one-process page named '%s'", name);
+            return -1;
+        }
+        g_inproc[i].addr = calloc(1, size);
+        if (g_inproc[i].addr == NULL) {
+            snprintf(plat_err, sizeof plat_err,
+                     "one-process page '%s' would not allocate", name);
+            return -1;
+        }
+        g_inproc[i].size = size;
+        g_inproc[i].refs = 1;
+        g_inproc[i].unlinked = 0;
+        put(g_inproc[i].name, sizeof g_inproc[i].name, name);
+        slot = i;
+    }
+    m->addr = g_inproc[slot].addr;
+    m->size = size;
+    m->inproc = slot + 1;
+    put(m->name, sizeof m->name, name);
+    return 0;
+}
+
+static int inproc_attach(mmo_shm *m, const char *name, size_t size)
+{
+    int slot = inproc_find(name);
+
+    memset(m, 0, sizeof *m);
+    m->fd = -1;
+    if (slot < 0)
+        return -1;                /* nobody is publishing: a wait, not an error */
+    g_inproc[slot].refs++;
+    m->addr = g_inproc[slot].addr;
+    m->size = size;
+    m->inproc = slot + 1;
+    put(m->name, sizeof m->name, name);
+    return 0;
+}
+
+/* ---- the public surface, which is one of the two worlds per call ---- */
+
+static size_t shm_os_object_size(const mmo_shm *m);
+static int    shm_os_size_matches(const mmo_shm *m, size_t want);
+static int    shm_os_create(mmo_shm *m, const char *name, size_t size);
+static int    shm_os_attach(mmo_shm *m, const char *name, size_t size, int writable);
+static int    shm_os_exists(const char *name);
+static int    shm_os_orphaned(const mmo_shm *m);
+static void   shm_os_close(mmo_shm *m);
+static void   shm_os_unlink(const char *name);
+
+size_t mmo_shm_object_size(const mmo_shm *m)
+{
+    int slot = inproc_slot(m);
+
+    if (slot >= 0)
+        return g_inproc[slot].size;
+    return shm_os_object_size(m);
+}
+
+int mmo_shm_size_matches(const mmo_shm *m, size_t want)
+{
+    if (inproc_slot(m) >= 0)
+        return mmo_shm_object_size(m) == want;
+    return shm_os_size_matches(m, want);
+}
+
+int mmo_shm_create(mmo_shm *m, const char *name, size_t size)
+{
+    if (mmo_shm_is_one_process())
+        return inproc_create(m, name, size);
+    return shm_os_create(m, name, size);
+}
+
+int mmo_shm_attach(mmo_shm *m, const char *name, size_t size, int writable)
+{
+    /* `writable` has no meaning here and is not a lie by omission: one process
+     * writing its own memory cannot be told not to by a page table it shares
+     * with itself. Every caller that asks read-only does so to be told about
+     * its own mistakes, and the suite still runs the three-process path where
+     * the kernel enforces it. */
+    (void)writable;
+    if (mmo_shm_is_one_process())
+        return inproc_attach(m, name, size);
+    return shm_os_attach(m, name, size, writable);
+}
+
+int mmo_shm_exists(const char *name)
+{
+    if (mmo_shm_is_one_process())
+        return inproc_find(name) >= 0;
+    return shm_os_exists(name);
+}
+
+int mmo_shm_orphaned(const mmo_shm *m)
+{
+    int slot = inproc_slot(m);
+
+    if (slot >= 0)
+        return g_inproc[slot].unlinked;
+    return shm_os_orphaned(m);
+}
+
+void mmo_shm_close(mmo_shm *m)
+{
+    int slot = inproc_slot(m);
+
+    if (slot >= 0) {
+        inproc_release(slot);
+        memset(m, 0, sizeof *m);
+        m->fd = -1;
+        return;
+    }
+    shm_os_close(m);
+}
+
+void mmo_shm_unlink(const char *name)
+{
+    int slot;
+
+    if (!mmo_shm_is_one_process()) {
+        shm_os_unlink(name);
+        return;
+    }
+    slot = inproc_find(name);
+    if (slot < 0)
+        return;
+    g_inproc[slot].unlinked = 1;
+    /* The name went; the memory goes with the last handle. A publisher that
+     * unlinks and then closes is the ordinary path and frees it on the close. */
+    if (g_inproc[slot].refs <= 0) {
+        free(g_inproc[slot].addr);
+        memset(&g_inproc[slot], 0, sizeof g_inproc[slot]);
+    }
+}
+
 #if defined(_WIN32)
 
 /* ================================================================== */
@@ -131,7 +386,7 @@ static void local_name(const char *name, char *out, size_t cap)
 
 /* The section's size, as Windows can tell it: the mapped region rounded up to
  * a page. 0 when there is nothing mapped. */
-size_t mmo_shm_object_size(const mmo_shm *m)
+static size_t shm_os_object_size(const mmo_shm *m)
 {
     MEMORY_BASIC_INFORMATION mbi;
 
@@ -142,10 +397,10 @@ size_t mmo_shm_object_size(const mmo_shm *m)
     return (size_t)mbi.RegionSize;
 }
 
-int mmo_shm_size_matches(const mmo_shm *m, size_t want)
+static int shm_os_size_matches(const mmo_shm *m, size_t want)
 {
     SYSTEM_INFO si;
-    size_t have = mmo_shm_object_size(m), page, rounded;
+    size_t have = shm_os_object_size(m), page, rounded;
 
     if (have == 0)
         return 1;                 /* cannot be told; not a refusal */
@@ -155,7 +410,7 @@ int mmo_shm_size_matches(const mmo_shm *m, size_t want)
     return have == rounded;
 }
 
-int mmo_shm_create(mmo_shm *m, const char *name, size_t size)
+static int shm_os_create(mmo_shm *m, const char *name, size_t size)
 {
     char local[MMO_PLAT_NAME];
     HANDLE h;
@@ -188,7 +443,7 @@ int mmo_shm_create(mmo_shm *m, const char *name, size_t size)
     return 0;
 }
 
-int mmo_shm_attach(mmo_shm *m, const char *name, size_t size, int writable)
+static int shm_os_attach(mmo_shm *m, const char *name, size_t size, int writable)
 {
     char local[MMO_PLAT_NAME];
     DWORD access = writable ? FILE_MAP_ALL_ACCESS : FILE_MAP_READ;
@@ -217,7 +472,7 @@ int mmo_shm_attach(mmo_shm *m, const char *name, size_t size, int writable)
     return 0;
 }
 
-int mmo_shm_exists(const char *name)
+static int shm_os_exists(const char *name)
 {
     char local[MMO_PLAT_NAME];
     HANDLE h;
@@ -230,14 +485,14 @@ int mmo_shm_exists(const char *name)
     return 1;
 }
 
-int mmo_shm_orphaned(const mmo_shm *m)
+static int shm_os_orphaned(const mmo_shm *m)
 {
     if (m == NULL || m->addr == NULL || m->name[0] == '\0')
         return 0;
     return !mmo_shm_exists(m->name);
 }
 
-void mmo_shm_close(mmo_shm *m)
+static void shm_os_close(mmo_shm *m)
 {
     if (m == NULL)
         return;
@@ -249,7 +504,7 @@ void mmo_shm_close(mmo_shm *m)
     m->fd = -1;
 }
 
-void mmo_shm_unlink(const char *name)
+static void shm_os_unlink(const char *name)
 {
     (void)name;   /* the name went away with the last handle */
 }
@@ -939,6 +1194,27 @@ int mmo_plat_mkdir(const char *path)
     return GetLastError() == ERROR_ALREADY_EXISTS ? 0 : -1;
 }
 
+/* MoveFileEx rather than remove-then-rename: it replaces in one step, so a
+ * player who loses power between the two still has the old file rather than
+ * neither. rename() is the call that cannot do this here (platform.h). */
+int mmo_plat_rename_over(const char *from, const char *to)
+{
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+}
+
+/* The profile is already the owner's here, so there is no mode to set: this
+ * only has to leave an empty file behind for the caller to write. */
+int mmo_plat_private_file(const char *path)
+{
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+
+    if (h == INVALID_HANDLE_VALUE)
+        return -1;
+    CloseHandle(h);
+    return 0;
+}
+
 const char *mmo_plat_os_name(void)
 {
     return "windows";
@@ -1311,9 +1587,26 @@ static LPTOP_LEVEL_EXCEPTION_FILTER crash_prev;
  */
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep)
 {
+    static volatile LONG inside;
     void *frames[24];
     unsigned long code = 0, at = 0;
     int depth;
+
+    /*
+     * The POSIX handler's guard, which this side wanted and did not have.
+     * A filter is not the end of the road: it hands the exception on, and a
+     * handler further down the chain may resume at the faulting instruction
+     * rather than end the process. That instruction faults again, the whole
+     * dispatch runs again, and this writes another report, forever. One crash
+     * arrived as 900,000 identical reports with only the elapsed seconds
+     * moving, which is a file nobody can read and a process that never dies.
+     *
+     * One report is the report. On the way back through, stop passing the
+     * exception on and let the process end here.
+     */
+    if (inside)
+        return EXCEPTION_EXECUTE_HANDLER;
+    inside = 1;
 
     if (ep != NULL && ep->ExceptionRecord != NULL) {
         code = (unsigned long)ep->ExceptionRecord->ExceptionCode;
@@ -1401,7 +1694,7 @@ static void fail(const char *what)
     snprintf(plat_err, sizeof plat_err, "%s: %s", what, strerror(errno));
 }
 
-size_t mmo_shm_object_size(const mmo_shm *m)
+static size_t shm_os_object_size(const mmo_shm *m)
 {
     struct stat st;
 
@@ -1410,14 +1703,14 @@ size_t mmo_shm_object_size(const mmo_shm *m)
     return (size_t)st.st_size;
 }
 
-int mmo_shm_size_matches(const mmo_shm *m, size_t want)
+static int shm_os_size_matches(const mmo_shm *m, size_t want)
 {
-    size_t have = mmo_shm_object_size(m);
+    size_t have = shm_os_object_size(m);
 
     return have == 0 || have == want;
 }
 
-int mmo_shm_create(mmo_shm *m, const char *name, size_t size)
+static int shm_os_create(mmo_shm *m, const char *name, size_t size)
 {
     void *p;
     int fd;
@@ -1448,7 +1741,7 @@ int mmo_shm_create(mmo_shm *m, const char *name, size_t size)
     return 0;
 }
 
-int mmo_shm_attach(mmo_shm *m, const char *name, size_t size, int writable)
+static int shm_os_attach(mmo_shm *m, const char *name, size_t size, int writable)
 {
     int prot = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
     void *p;
@@ -1475,7 +1768,7 @@ int mmo_shm_attach(mmo_shm *m, const char *name, size_t size, int writable)
     return 0;
 }
 
-int mmo_shm_exists(const char *name)
+static int shm_os_exists(const char *name)
 {
     int fd = shm_open(name, O_RDONLY, 0600);
 
@@ -1485,7 +1778,7 @@ int mmo_shm_exists(const char *name)
     return 1;
 }
 
-int mmo_shm_orphaned(const mmo_shm *m)
+static int shm_os_orphaned(const mmo_shm *m)
 {
     struct stat st;
 
@@ -1494,7 +1787,7 @@ int mmo_shm_orphaned(const mmo_shm *m)
     return st.st_nlink == 0;
 }
 
-void mmo_shm_close(mmo_shm *m)
+static void shm_os_close(mmo_shm *m)
 {
     if (m == NULL)
         return;
@@ -1506,7 +1799,7 @@ void mmo_shm_close(mmo_shm *m)
     m->fd = -1;
 }
 
-void mmo_shm_unlink(const char *name)
+static void shm_os_unlink(const char *name)
 {
     if (name != NULL && name[0] != '\0')
         shm_unlink(name);
@@ -1708,6 +2001,31 @@ int mmo_plat_mkdir(const char *path)
     if (mkdir(path, 0755) == 0 || errno == EEXIST)
         return 0;
     return -1;
+}
+
+/* Already what rename() means here, which is the whole reason the other half
+ * of this file needed a function to say it. */
+int mmo_plat_rename_over(const char *from, const char *to)
+{
+    return rename(from, to) == 0 ? 0 : -1;
+}
+
+/* 0600 at creation rather than a chmod afterwards, so there is no moment when
+ * the file exists and anyone else can read it. */
+int mmo_plat_private_file(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+
+    if (fd < 0)
+        return -1;
+    /* An existing file keeps the mode it was made with, so say it again for
+     * one written by an older build that did not ask. */
+    if (fchmod(fd, 0600) != 0) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
 }
 
 const char *mmo_plat_os_name(void)
@@ -2342,6 +2660,18 @@ static void crash_report(const char *reason, unsigned long code,
     n = crash_num(buf, sizeof buf, n, at, 1, 8);
     n = crash_str(buf, sizeof buf, n, "\n binary   ");
     n = crash_str(buf, sizeof buf, n, crash_exe);
+    /*
+     * Where it loaded, because the two numbers below it are not in the same
+     * space and a reader cannot tell by looking. The fault address is raw and
+     * the frames have this taken off them, which agrees only while this is 0.
+     * It is 0 for the -no-pie game and for a non-PIE ELF, and it is NOT 0 on
+     * Windows, where GetModuleHandleA(NULL) answers the image base and the
+     * frames come out as offsets into it while the fault address stays whole.
+     * Printing it makes the arithmetic the reader's to do rather than a guess,
+     * whichever of the two addr2line wants.
+     */
+    n = crash_str(buf, sizeof buf, n, "\n base     ");
+    n = crash_num(buf, sizeof buf, n, crash_base, 1, 8);
     n = crash_str(buf, sizeof buf, n, "\n frames  ");
     for (i = 0; i < depth; i++) {
         unsigned long f = (unsigned long)(uintptr_t)frames[i];

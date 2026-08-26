@@ -60,6 +60,10 @@ for f in fused/pokeplatinum platrevamp-view platrevamp-launch; do
     printf 'stub\n' > "$BUILD/$f"
     chmod +x "$BUILD/$f"
 done
+# The launcher links raylib shared and the soname is not one a Linux machine
+# already has, so the package carries it and package.sh refuses without it.
+# The Makefile stages it beside the launcher; this stands in for that.
+printf 'stub\n' > "$BUILD/libraylib.so.600"
 
 if ! out=$("$PKG" --build "$BUILD" --out "$OUT" --version t --no-archive 2>&1); then
     bad "a complete build tree was not packaged: $out"
@@ -76,6 +80,7 @@ STAGE="$OUT/platrevamp"
 WANTED=$(printf '%s\n' \
     revision.txt \
     bin/platrevamp-launch bin/platrevamp-view bin/pokeplatinum \
+    bin/libraylib.so.600 \
     platrevamp res/launcher/bg.png res/launcher/wordmark.png | sort)
 ACTUAL=$(cd "$STAGE" && find . -type f -printf '%P\n' | sort)
 if [ "$WANTED" = "$ACTUAL" ]; then

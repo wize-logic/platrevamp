@@ -545,8 +545,16 @@ for host in "${HOSTS[@]}"; do
     if [[ "$BUILD" -eq 1 ]]; then
         say "  building"
         if ! build_host "$host" >"$WORK/$host-build.log" 2>&1; then
-            bad "the $host build failed -- last lines:"
-            tail -25 "$WORK/$host-build.log" >&2
+            bad "the $host build failed:"
+            # The lines that say what broke, not the last lines. make runs
+            # these goals in parallel, so the tail is usually whichever goal
+            # finished last saying it was fine, while the one that failed
+            # scrolled past. That has already cost one round trip.
+            if ! grep -nE "error:|Error [0-9]|\*\*\*|undefined reference|No such file" \
+                    "$WORK/$host-build.log" | head -20 >&2; then
+                tail -25 "$WORK/$host-build.log" >&2
+            fi
+            bad "the whole log: $WORK/$host-build.log"
             fails=$((fails + 1))
             continue
         fi

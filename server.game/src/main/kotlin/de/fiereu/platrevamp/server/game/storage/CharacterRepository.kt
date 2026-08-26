@@ -261,6 +261,7 @@ constructor(
           repelItemId = repelItemId,
           lureLeft = lureLeft,
           lureItemId = lureItemId,
+          registeredItem = registeredItem,
           dynamicWarpRegion = dynamicWarp?.regionId?.toShort(),
           dynamicWarpBank = dynamicWarp?.bankId?.toShort(),
           dynamicWarpMap = dynamicWarp?.mapId?.toShort(),
@@ -302,6 +303,7 @@ constructor(
           repelItemId = repelItemId,
           lureLeft = lureLeft,
           lureItemId = lureItemId,
+          registeredItem = registeredItem ?: 0,
           dynamicWarp = toDynamicWarp(),
           lastHealLocation = toHealLocation(),
       )

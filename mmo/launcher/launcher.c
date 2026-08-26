@@ -43,6 +43,7 @@
 #include "feed_pin.h"
 #include "launch_gui.h"
 #include "launch_menu.h"
+#include "soundcompose.h"
 #include "launch_plan.h"
 #include "update.h"
 #include "status_channel.h"
@@ -658,6 +659,14 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         say(u, 1, "%s", feed_msg);
         return -1;
     }
+    /* The sound pair the settings name is composed from the player's own
+     * cartridges the first time it is asked for, and kept. A missing
+     * cartridge refuses here by slot name and the face stays standing. */
+    if (mmo_soundcompose_ensure(&u->set, port_exe, note_say, u,
+                                err, sizeof err) != 0) {
+        say(u, 1, "%s", err);
+        return -1;
+    }
     if (mmo_launch_plan_build(&u->set, port_exe, view_exe, NULL,
                               (long)mmo_plat_pid(), &plan, err, sizeof err) != 0) {
         say(u, 1, "%s", err);
@@ -916,6 +925,11 @@ static void usage(const char *argv0)
            "                 $XDG_CONFIG_HOME/platrevamp/launcher.cfg)\n"
            "  --print-plan   print the two command lines Play would run, and\n"
            "                 exit; the password is printed as <hidden>\n"
+           "  --compose-pair T F PT HG BW OUT\n"
+           "                 run the sound compose alone (0 platinum, 1\n"
+           "                 heartgold, 2 blackwhite; three cartridge paths,\n"
+           "                 one output archive) and exit -- the door the\n"
+           "                 test drives; Play composes on its own\n"
            "  --play         press Play on the saved settings without opening\n"
            "                 the menu, and exit when the session ends\n"
            "  --script FILE  apply keys to the menu (one per line: up, down,\n"
@@ -1017,6 +1031,21 @@ int main(int argc, char **argv)
             check_feed = 1;
         } else if (strcmp(a, "--update") == 0) {
             do_update = 1;
+        } else if (strcmp(a, "--compose-pair") == 0 && i + 6 < argc) {
+            /* the compose engine alone, for the test that holds it and the
+             * python pipeline together: track font pt hg bw out */
+            char cerr[256] = "";
+            int trk = atoi(argv[i + 1]);
+            int fnt = atoi(argv[i + 2]);
+
+            if (mmo_soundcompose(trk, fnt, argv[i + 3], argv[i + 4],
+                                 argv[i + 5], argv[i + 6],
+                                 cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: compose failed: %s\n", cerr);
+                return 1;
+            }
+            printf("composed %s\n", argv[i + 6]);
+            return 0;
         } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
             snprintf(cfg_path, sizeof cfg_path, "%s", argv[++i]);
         } else if (strcmp(a, "--shot") == 0 && i + 1 < argc) {
@@ -1047,6 +1076,20 @@ int main(int argc, char **argv)
          * started with settings nobody chose. */
         fprintf(stderr, "platrevamp-launch: %s: %s\n", cfg_path, err);
         return 1;
+    }
+    /*
+     * An older file with the password still in it, written back out without
+     * one before anything else runs. Waiting for the next ordinary save would
+     * leave it there for a player who opens the front door and closes it, and
+     * this is the run where we know it is there.
+     */
+    if (rc == 2) {
+        if (mmo_launch_save(cfg_path, &u.set) != 0)
+            fprintf(stderr, "platrevamp-launch: %s still holds a saved password"
+                            " and could not be rewritten\n", cfg_path);
+        else
+            fprintf(stderr, "platrevamp-launch: removed the saved password from"
+                            " %s; it is not kept on disk any more\n", cfg_path);
     }
     /* An unpacked release keeps the ROM in the directory the player was told to
      * put it in, which is the same place the game itself looks when nothing
@@ -1113,8 +1156,12 @@ int main(int argc, char **argv)
             snprintf(u.set.mods, sizeof u.set.mods, "%s", pc);
     }
 
-    say(&u, 0, u.set.rom[0] == '\0' ? "no settings yet -- choose a ROM to begin"
-                                    : "ready");
+    /* Only when there is one. A missing ROM is the footer's to say: it is live,
+     * it carries the button that fixes it, and it stops saying it the moment
+     * one is chosen. This line could not -- it was written once at startup and
+     * went on asking for a ROM the player had already picked. */
+    if (u.set.rom[0] != '\0')
+        say(&u, 0, "ready");
 
     if (script != NULL) {
         script_act = apply_script(&u.menu, script, err, sizeof err);
@@ -1174,6 +1221,11 @@ int main(int argc, char **argv)
             printf("platrevamp-launch: %s\n", feed_msg);
         if (feed_gate(&u.set, argv[0], port_exe, feed_msg, sizeof feed_msg) != 0) {
             fprintf(stderr, "platrevamp-launch: %s\n", feed_msg);
+            return 1;
+        }
+        if (mmo_soundcompose_ensure(&u.set, port_exe, note_print, NULL,
+                                    err, sizeof err) != 0) {
+            fprintf(stderr, "platrevamp-launch: %s\n", err);
             return 1;
         }
         if (mmo_launch_plan_build(&u.set, port_exe, view_exe, NULL,

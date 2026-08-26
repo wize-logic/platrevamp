@@ -114,6 +114,33 @@ static void report_bag_delta(u16 engine_item, int delta)
                (unsigned)wire);
 }
 
+/* Bag_RegisterItem's hook: the bag screen registered a key item to Y, or
+ * cleared it (ITEM_NONE). Reported only from the display bag, because a
+ * COPY registering is scene plumbing, and only while the id translates; the
+ * write itself proceeds either way, the same bargain as the gates below.
+ * The seat side lives in seat_full. */
+void platrevamp_bag_registered(void *bag, u32 item)
+{
+    const char *why = NULL;
+    u16 wire = 0;
+
+    /* may_write covers the seat itself (s_bag_seat) and a sessionless boot,
+     * both of which are the engine's own business and not a report. */
+    if (platrevamp_bag_may_write() || s_client == NULL || !is_display_bag(bag))
+        return;
+    if (item != 0) {
+        wire = mmo_id_item_to_server((u16)item, &why);
+        if (wire == MMO_ID_NONE) {
+            printf("platrevamp: registered engine item %u has no wire id (%s)\n",
+                   (unsigned)item, why != NULL ? why : "untranslatable");
+            return;
+        }
+    }
+    if (platrevamp_client_send_registered_item(s_client, (int)wire) == 0)
+        printf("platrevamp: registered item %s (wire %u)\n",
+               item == 0 ? "cleared" : "recorded", (unsigned)wire);
+}
+
 /* The two gates the bag patch calls. Both report the delta and then LET THE
  * WRITE PROCEED. Refusing was tried twice and lost twice: an in-battle potion
  * healed with its count frozen (the battle's copy could not count down), and
@@ -302,6 +329,28 @@ static void seat_full(Bag *bag, const platrevamp_bag *src)
             continue;
         }
         fit++;
+    }
+    /* The register, behind the bag it points into, while s_bag_seat still
+     * marks this as the seat so the hook does not echo it back. Absolute:
+     * a seat that carries none clears a stale one. A join against an older
+     * server never sent the seat at all, and then the engine's own register
+     * is left alone. */
+    if (src->registered_valid) {
+        u16 reg = 0;
+
+        if (src->registered_item != 0) {
+            const char *why = NULL;
+
+            reg = mmo_id_item_from_server(src->registered_item, &why);
+            if (reg == MMO_ID_NONE) {
+                printf("platrevamp: registered wire item %u has no engine id"
+                       " (%s); register cleared\n",
+                       (unsigned)src->registered_item,
+                       why != NULL ? why : "untranslatable");
+                reg = 0;
+            }
+        }
+        Bag_RegisterItem(bag, reg);
     }
     s_bag_seat = 0;
     s_bag_seated = 1;

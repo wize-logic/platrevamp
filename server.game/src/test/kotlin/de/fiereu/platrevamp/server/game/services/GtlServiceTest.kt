@@ -30,10 +30,12 @@ import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.GTL_KIND_ITEM
 import de.fiereu.platrevamp.server.game.storage.GTL_SORT_PRICE_DESC
 import de.fiereu.platrevamp.server.game.storage.GTL_STATE_ACTIVE
 import de.fiereu.platrevamp.server.game.storage.GTL_STATE_CLOSED
 import de.fiereu.platrevamp.server.game.storage.GTL_STATE_SOLD
+import de.fiereu.platrevamp.server.game.storage.GtlListing
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeGtlRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
@@ -239,6 +241,54 @@ class GtlServiceTest :
                   red))
           val pageReply = red.sent.filterIsInstance<GtlSearchPagePacket>().single()
           pageReply.listings.map { it.price } shouldBe listOf(900, 300)
+        }
+      }
+
+      test("a key item cannot be listed, and the bag keeps it") {
+        runTest {
+          val fx = GtlFixture(backgroundScope)
+          val (red, redId) = fx.seated("Red", 1, 1, money = 500)
+          // 5445 is the Old Rod, the exact item the report was filed with.
+          fx.store.addItem(redId, 5445, 1)
+          fx.listItem(red, 5445, 1, 100)
+          fx.shelf.rows.values.shouldBeEmpty()
+          fx.store.getCharacter(redId)!!.items[5445] shouldBe 1
+          fx.money(redId) shouldBe 500
+          red.replies().last() shouldContain "Key items"
+        }
+      }
+
+      test("a key item listed before the wall went up cannot be bought") {
+        runTest {
+          val fx = GtlFixture(backgroundScope)
+          val (_, redId) = fx.seated("Red", 1, 1, money = 0)
+          val (blue, blueId) = fx.seated("Blue", 2, 25, money = 8000)
+          val row =
+              fx.shelf.insert(
+                  GtlListing(
+                      id = 0,
+                      sellerId = redId,
+                      sellerName = "Red",
+                      kind = GTL_KIND_ITEM,
+                      itemId = 5431, // the Poke Radar from the same report
+                      quantity = 1,
+                      price = 1,
+                      state = GTL_STATE_ACTIVE,
+                      buyerId = null,
+                      buyerName = null,
+                      listedAt = LocalDateTime.now(),
+                      expiresAt = LocalDateTime.now().plusDays(7),
+                      soldAt = null,
+                      pokemon = null,
+                      remaining = 1,
+                  ))
+          fx.buy(blue, row.id)
+          blue.replies().last() shouldContain "key item"
+          fx.store.getCharacter(blueId)!!.items[5431] shouldBe null
+          fx.money(blueId) shouldBe 8000
+          // The refusal put the unit back, so the seller can still cancel it off.
+          fx.shelf.rows.getValue(row.id).remaining shouldBe 1
+          fx.shelf.rows.getValue(row.id).state shouldBe GTL_STATE_ACTIVE
         }
       }
 

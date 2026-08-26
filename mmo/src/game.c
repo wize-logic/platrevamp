@@ -1816,6 +1816,26 @@ void mmo_game_write_money_delta(mmo_wbuf *w, s32 delta)
     mmo_put_s32le(w, delta);
 }
 
+void mmo_game_write_registered_item(mmo_wbuf *w, u16 item)
+{
+    mmo_put_u16le(w, item);
+}
+
+int mmo_game_read_registered_item(const u8 *body, size_t n, u16 *item)
+{
+    mmo_rbuf r;
+    u16 v;
+
+    if (body == NULL || item == NULL)
+        return -1;
+    mmo_rbuf_init(&r, body, n);
+    v = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    *item = v;
+    return 0;
+}
+
 void mmo_game_write_battle_outcome(mmo_wbuf *w,
                                    const mmo_battle_mon_outcome *mons, int n)
 {

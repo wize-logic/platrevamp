@@ -138,6 +138,7 @@ static void test_crash_leaves_a_report(const char *dir)
     char path[1024 + 256], line[4096];
     pid_t kid;
     int status = 0, saw_reason = 0, saw_binary = 0, saw_frames = 0;
+    int saw_base = 0;
     DIR *d;
     struct dirent *de;
     FILE *f;
@@ -174,12 +175,18 @@ static void test_crash_leaves_a_report(const char *dir)
             saw_binary = 1;
         if (strstr(line, "frames") != NULL && strstr(line, "0x") != NULL)
             saw_frames = 1;
+        if (strstr(line, "base") != NULL && strstr(line, "0x") != NULL)
+            saw_base = 1;
     }
     if (f != NULL)
         fclose(f);
     CHECK(saw_reason, "the report names the signal");
     CHECK(saw_binary, "and the binary to resolve the addresses against");
     CHECK(saw_frames, "and the return addresses above the fault");
+    /* The frames have the load address taken off them and the fault address
+     * does not, so without this the reader cannot tell which space either
+     * number is in. It is 0 here and it is not on Windows. */
+    CHECK(saw_base, "and where the program loaded, to read the two together");
 }
 
 /*

@@ -18,7 +18,9 @@
  * viewcheck skips. */
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
+#include "platform.h"
 #include "view_channel.h"
 
 static int failures;
@@ -154,6 +156,91 @@ static void test_audio_ring(void)
     CHECK(n == 0 && tail == 0, "a foreign version yields no audio at all");
 }
 
+/*
+ * The page, through the platform seam, BOTH WAYS.
+ *
+ * The desktop runs three programs meeting in a POSIX shared page. An Android
+ * app is one process: no /dev/shm, one ABI, and the window is a surface the
+ * framework hands this program rather than another program's. So the page
+ * becomes a plain allocation inside one address space -- and the only thing
+ * that makes that safe is that it behaves the same, which is what this asserts
+ * by running the identical sequence under both settings.
+ *
+ * The two lives of a page are the part worth spelling out. A name and a
+ * mapping are separate: unlink takes the name down and every handle already on
+ * it stays valid and readable. That is how the window tells "the session
+ * ended" from "the game died" -- the first unlinks, the second just stops
+ * moving -- and a one-process page that freed the memory with the name would
+ * turn every clean shutdown into a read of freed memory.
+ */
+static void page_semantics(const char *how)
+{
+    char msg[160], name[64];
+    mmo_shm pub = MMO_SHM_INIT, sub = MMO_SHM_INIT;
+    unsigned char *p, *q;
+
+    snprintf(name, sizeof name, "platrevamp-test-%u-page", mmo_plat_pid());
+    mmo_shm_unlink(name);   /* a previous run that died hard */
+
+#define PCHECK(cond, what)                                                     \
+    do {                                                                       \
+        snprintf(msg, sizeof msg, "%s: %s", how, what);                        \
+        CHECK(cond, msg);                                                      \
+    } while (0)
+
+    PCHECK(!mmo_shm_exists(name), "no page of this name before one is made");
+    PCHECK(mmo_shm_create(&pub, name, 4096) == 0, "a page is published");
+    PCHECK(mmo_shm_exists(name), "and is findable by name");
+    PCHECK(mmo_shm_size_matches(&pub, 4096), "at the size it was asked for");
+
+    PCHECK(mmo_shm_attach(&sub, name, 4096, 0) == 0, "a reader attaches");
+    p = pub.addr;
+    q = sub.addr;
+    PCHECK(p != NULL && q != NULL, "and both ends have a mapping");
+    if (p != NULL && q != NULL) {
+        memset(p, 0, 4096);
+        p[0] = 0xA5;
+        p[4095] = 0x5A;
+        PCHECK(q[0] == 0xA5 && q[4095] == 0x5A,
+               "what the publisher writes is what the reader reads");
+    }
+
+    PCHECK(!mmo_shm_orphaned(&sub), "the reader is not orphaned while the name stands");
+    mmo_shm_unlink(name);
+    PCHECK(!mmo_shm_exists(name), "unlink takes the name down");
+    PCHECK(mmo_shm_orphaned(&sub), "and the reader is told, which is how a clean end reads");
+    if (q != NULL)
+        PCHECK(q[0] == 0xA5 && q[4095] == 0x5A,
+               "while the mapping it already has stays valid");
+
+    mmo_shm_close(&sub);
+    mmo_shm_close(&pub);
+    PCHECK(sub.addr == NULL && pub.addr == NULL, "closing twice over is safe");
+    mmo_shm_close(&sub);
+    mmo_shm_close(&pub);
+
+    /* Nothing left behind: the same name is free for the next session, which
+     * is what a leaked row or a leaked object would break on the second run. */
+    PCHECK(mmo_shm_create(&pub, name, 4096) == 0, "and the name is free again");
+    mmo_shm_unlink(name);
+    mmo_shm_close(&pub);
+
+#undef PCHECK
+}
+
+static void test_page_both_ways(void)
+{
+    mmo_shm_one_process(0);
+    page_semantics("three processes");
+    mmo_shm_one_process(1);
+    page_semantics("one process");
+    /* Back to the environment's answer, so nothing after this suite inherits
+     * a setting this suite chose. */
+    mmo_shm_one_process(-1);
+    CHECK(mmo_shm_is_one_process() == 0,
+          "and the default is still the three-process page");
+}
+
 int view_channel_tests_run(void)
 {
     printf("view_channel:\n");
@@ -162,5 +249,6 @@ int view_channel_tests_run(void)
     test_pinned_constants();
     test_aspect_width();
     test_audio_ring();
+    test_page_both_ways();
     return failures;
 }

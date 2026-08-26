@@ -424,24 +424,19 @@ class Sdat:
         return bytes(out)
 
 
-def main(argv):
-    if len(argv) != 5:
-        die("usage: portmusic.py <src.sdat> <dst.sdat> <SEQ_NAME> <out.sdat>")
-    src = Sdat(Path(argv[1]))
-    dst = Sdat(Path(argv[2]))
-    want, out_path = argv[3], Path(argv[4])
+def append_closure(src, s: int, dst) -> tuple[int, dict]:
+    """Append one source sequence's playing closure to dst: its bank, narrowed
+    to what the walk says it plays, and one wave archive of the track's own.
 
-    if want not in src.names["SEQ"]:
-        near = [n for n in src.names["SEQ"] if want.split("_")[-1] in n][:5]
-        die("no sequence called %s in the source%s"
-            % (want, ("; near: " + ", ".join(near)) if near else ""))
-    s = src.names["SEQ"].index(want)
+    dst gains one BANK record, one WAVEARC record and the files behind them;
+    nothing already in dst moves. No SEQ record is written here, because the
+    two callers want different things done with it: a port appends a new one
+    and a soundtrack replacement rewrites an existing one in place. Returns
+    the appended bank's number and the numbers the caller's report needs.
+    """
+    want = src.names["SEQ"][s]
     bank = src.seq_bank(s)
-
-    # Where the appended records land. Nothing already in dst moves.
-    new_seq = len(dst.info["SEQ"])
     new_bank = len(dst.info["BANK"])
-    new_wave0 = len(dst.info["WAVEARC"])
 
     def add_file(data: bytes) -> int:
         dst.fat.append(data)
@@ -561,28 +556,62 @@ def main(argv):
     dst.info["BANK"].append(bytes(brec))
     dst.names["BANK"].append(src.names["BANK"][bank] + "_PORTED")
 
+    return new_bank, {
+        "wave": new_wave,
+        "progs_n": len(progs),
+        "inst_n": n_inst,
+        "defs_n": len(defs),
+        "pairs_n": len(pairs),
+        "whole_walk": whole_walk,
+        "reused": reused,
+        "shared_names": [n for n, _ in shared],
+        "carried_n": len(samples),
+        "carried_bytes": sum(len(x) for x in samples),
+        "bank_bytes": len(bank_blob),
+        "beyond": beyond,
+    }
+
+
+def main(argv):
+    if len(argv) != 5:
+        die("usage: portmusic.py <src.sdat> <dst.sdat> <SEQ_NAME> <out.sdat>")
+    src = Sdat(Path(argv[1]))
+    dst = Sdat(Path(argv[2]))
+    want, out_path = argv[3], Path(argv[4])
+
+    if want not in src.names["SEQ"]:
+        near = [n for n in src.names["SEQ"] if want.split("_")[-1] in n][:5]
+        die("no sequence called %s in the source%s"
+            % (want, ("; near: " + ", ".join(near)) if near else ""))
+    s = src.names["SEQ"].index(want)
+
+    # Where the appended records land. Nothing already in dst moves.
+    new_seq = len(dst.info["SEQ"])
+    new_bank, st = append_closure(src, s, dst)
+
     srec = bytearray(src.info["SEQ"][s])
-    struct.pack_into("<H", srec, 0, add_file(seq_blob))
+    dst.fat.append(src.fat[src.seq_file(s)])
+    struct.pack_into("<H", srec, 0, len(dst.fat) - 1)
     struct.pack_into("<H", srec, 4, new_bank)
     dst.info["SEQ"].append(bytes(srec))
     dst.names["SEQ"].append(want + "_PORTED")
 
     out_path.write_bytes(dst.build())
     print("portmusic: %s -> sequence %d, bank %d, wave archive %d"
-          % (want, new_seq, new_bank, new_wave))
+          % (want, new_seq, new_bank, st["wave"]))
     print("portmusic:   %d of the bank's %d instruments, %d note def(s)%s"
-          % (len(progs), n_inst, len(defs),
-             (", narrowed to the %d note(s) it plays" % len(pairs))
-             if whole_walk else
+          % (st["progs_n"], st["inst_n"], st["defs_n"],
+             (", narrowed to the %d note(s) it plays" % st["pairs_n"])
+             if st["whole_walk"] else
              " -- the walk of it did not finish, so every note def of every "
              "instrument it selects is carried rather than guessed at"))
     print("portmusic:   %d wave(s) already here, byte-identical, in %s"
-          % (reused, ", ".join(n for n, _ in shared) or "nothing shared"))
+          % (st["reused"], ", ".join(st["shared_names"]) or "nothing shared"))
     print("portmusic:   %d wave(s) carried, %d bytes"
-          % (len(samples), sum(len(x) for x in samples)))
-    if beyond:
+          % (st["carried_n"], st["carried_bytes"]))
+    if st["beyond"]:
         print("portmusic:   %d program change(s) past the bank's last "
-              "instrument, ignored: %s" % (len(beyond), beyond))
+              "instrument, ignored: %s" % (len(st["beyond"]), st["beyond"]))
     print("portmusic: %s is %d bytes (%d files); nothing already in it moved"
           % (out_path.name, out_path.stat().st_size, len(dst.fat)))
     return 0

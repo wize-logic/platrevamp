@@ -29,6 +29,7 @@
 #include "crypto.h"
 #include "session.h"
 #include "login.h"
+#include "token.h"
 #include "handoff.h"
 #include "endpoint.h"
 #include "game.h"
@@ -91,6 +92,10 @@ struct platrevamp_client {
     u16          game_port;
     char         user[64];
     char         pass[128];
+    /* This session signed in with a saved token rather than a password, so a
+     * refusal means the token is spent and not that anyone typed anything
+     * wrong. */
+    int          used_token;
     platrevamp_mode mode;
     int          local_scripts;  /* this client runs the field scripts itself */
     int          timeout_s;
@@ -471,11 +476,41 @@ static int on_server_hello(platrevamp_client *c, const u8 *body, size_t blen)
 static void send_login_request(platrevamp_client *c)
 {
     char pwhex[41];
-    mmo_sha1_hex(c->pass, strlen(c->pass), pwhex);
+    u8 token[MMO_LOGIN_TOKEN_MAX];
+    size_t tokenlen = 0;
 
     mmo_wbuf body;
     mmo_wbuf_init(&body);
-    mmo_login_write_request(&body, c->user, pwhex);
+    /*
+     * A password when there is one, and it always asks to be remembered, so
+     * the next session has a token and the player types it once. With no
+     * password, the token IS the credential: that is the case where nothing
+     * was typed, which is the whole point of keeping one.
+     */
+    if (c->pass[0] == '\0')
+        tokenlen = mmo_token_load(c->user, token, sizeof token);
+    c->used_token = tokenlen > 0;
+    /*
+     * Nothing to sign in with. Said here rather than by sending the hash of an
+     * empty password and repeating whatever the server calls that: "your name
+     * or password was not accepted" is the wrong sentence for a box nobody
+     * filled in, and it sends the player looking for an account problem that
+     * is not there.
+     */
+    if (!c->used_token && c->pass[0] == '\0') {
+        mmo_wbuf_free(&body);
+        fail(c, c->user[0] == '\0'
+                ? "no account name was given."
+                : "no password was given, and this device has no saved "
+                  "sign-in for that account.");
+        return;
+    }
+    if (c->used_token) {
+        mmo_login_write_token_request(&body, c->user, token, tokenlen);
+    } else {
+        mmo_sha1_hex(c->pass, strlen(c->pass), pwhex);
+        mmo_login_write_request(&body, c->user, pwhex, 1);
+    }
 
     mmo_wbuf frame;
     mmo_wbuf_init(&frame);
@@ -654,12 +689,42 @@ static void handle_login_response(platrevamp_client *c, const u8 *body, size_t b
     u8 plain[1024];
     size_t n = mmo_session_recv_app(&c->sess.crypto, body, blen, plain, sizeof plain);
     if (n == (size_t)-1) { fail(c, "login: reply failed checksum/decrypt"); return; }
+    /*
+     * The credentials packet comes BEFORE the response it belongs to, so this
+     * is not the reply yet: take the token and keep waiting for one. The
+     * deadline is re-armed because the frame we are waiting for has not
+     * arrived and this one must not count as progress toward it.
+     */
+    if (n >= 1 && plain[0] == MMO_LOGIN_OP_CREDENTIALS) {
+        u8 token[MMO_LOGIN_TOKEN_MAX];
+        size_t tokenlen = mmo_login_read_credentials(plain + 1, n - 1,
+                                                     token, sizeof token);
+
+        if (tokenlen > 0 && mmo_token_save(c->user, token, tokenlen) != 0)
+            fprintf(stderr, "platrevamp: the sign-in token could not be saved;"
+                            " this account will want its password again\n");
+        arm_deadline(c);
+        return;
+    }
     if (n < 1 || plain[0] != MMO_LOGIN_OP_RESPONSE) {
         fail(c, "login: unexpected reply opcode"); return;
     }
     int state = mmo_login_read_response_state(plain + 1, n - 1);
     if (state != MMO_LOGIN_AUTHED) {
         char why[128];
+
+        /*
+         * A token the server will not take is spent: drop it so the next
+         * start asks for a password instead of failing the same way for ever.
+         * Nothing is retried here, because this client has no password to
+         * retry with; that is why it was using a token.
+         */
+        if (state == MMO_LOGIN_INVALID_SAVED_CREDENTIALS && c->used_token) {
+            mmo_token_clear();
+            fail(c, "the saved sign-in has expired. Enter your password to "
+                    "sign in again.");
+            return;
+        }
         mmo_login_explain_refusal(state, why, sizeof why);
         fail(c, why);
         return;
@@ -3113,6 +3178,18 @@ static void seat_world_state(platrevamp_client *c, u8 opcode, size_t n)
     case MMO_GAME_OP_ITEM_STACK_UPDATE:
         seat_bag_update(c, n);
         break;
+    case MMO_GAME_OP_REGISTERED_SEAT: {
+        u16 reg;
+        /* Absolute, 0 included: a stale register is cleared by the seat, the
+         * same contract the script-state seat keeps. */
+        if (mmo_game_read_registered_item(c->gbuf, n, &reg) == 0) {
+            c->bag.registered_item = reg;
+            c->bag.registered_valid = 1;
+        } else {
+            c->bag.malformed++;
+        }
+        break;
+    }
     case MMO_GAME_OP_LOCAL_CHAR_DELTA: {
         mmo_local_character_delta d;
         if (mmo_game_read_local_character_delta(c->gbuf, n, &d) == 0 && d.has_money)
@@ -5750,6 +5827,28 @@ int platrevamp_client_send_bag_delta(platrevamp_client *c, int item, int delta)
     return rc;
 }
 
+int platrevamp_client_send_registered_item(platrevamp_client *c, int item)
+{
+    if (!c || c->ph != P_IN_GAME || item < 0 || item > 0xFFFF)
+        return -1;
+
+    mmo_wbuf body;
+    mmo_wbuf_init(&body);
+    mmo_game_write_registered_item(&body, (u16)item);
+    int rc = body.err
+                 ? (fail(c, "bag: could not frame RegisteredItem"), -1)
+                 : send_game_packet(c, MMO_GAME_OP_REGISTERED_ITEM, body.data,
+                                    body.len, "bag: could not send RegisteredItem");
+    mmo_wbuf_free(&body);
+    /* The local copy follows the report, so a reseat mid-session does not
+     * put an old register back. */
+    if (rc == 0) {
+        c->bag.registered_item = (u16)item;
+        c->bag.registered_valid = 1;
+    }
+    return rc;
+}
+
 int platrevamp_client_send_money_delta(platrevamp_client *c, int delta)
 {
     if (!c || c->ph != P_IN_GAME || delta == 0)
@@ -6197,7 +6296,15 @@ int platrevamp_client_trade_request(platrevamp_client *c, const char *name)
 
 const platrevamp_trade *platrevamp_client_trade(const platrevamp_client *c)
 {
-    static const platrevamp_trade none = { 0, 0, "", -1, 0, 0, 0, { 0 } };
+    /* Designated, and the reason is that this went wrong: written positionally
+     * it was two fields short of the struct, so `role` took the empty name,
+     * `peer_gender` took the -1 that belongs to `self_slot`, and the sentinel
+     * for "no trade" claimed party slot 0 was on the table. gcc had warned
+     * about it -- "initialization of 'int' from 'char *'", near
+     * initialization for 'none.role' -- for as long as it had been there;
+     * clang refuses it outright, which is how it was found. Naming the one
+     * field that is not zero cannot go wrong when a field is added. */
+    static const platrevamp_trade none = { .self_slot = -1 };
     return c != NULL ? &c->trade : &none;
 }
 

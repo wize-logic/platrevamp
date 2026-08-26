@@ -110,7 +110,8 @@ static void check_defaults(void)
     CHECK(s.filter == MMO_FILTER_LINEAR, "linear filtering (sharp-bilinear)");
     CHECK(s.hd3d == 1 && strcmp(s.viewport, "auto") == 0,
           "hd3d 1 and viewport auto");
-    CHECK(s.camera == 100, "the camera at retail's own distance");
+    CHECK(s.camera == MMO_LAUNCH_CAMERA,
+          "the camera stands where it is fixed, not where a player put it");
     CHECK(s.pace == MMO_PACE_CONSOLE &&
           strcmp(mmo_launch_pace_name(s.pace), "console") == 0 &&
           mmo_launch_pace_name(MMO_PACE_N) == NULL,
@@ -150,7 +151,6 @@ static void check_config(void)
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
     a.hd3d = 3;
-    a.camera = 130;
     a.pace = MMO_PACE_UNLIMITED;
     snprintf(a.viewport, sizeof a.viewport, "16:9");
     a.fullscreen = 1; a.audio = 0;
@@ -163,9 +163,20 @@ static void check_config(void)
 
     n = mmo_launch_format(&a, text, sizeof text);
     CHECK(n > 0, "the settings format to something");
+    /*
+     * The one field that must NOT survive. It used to, as plain text, in a
+     * file that goes into every backup of the profile and gets pasted into bug
+     * reports. The password lives in the process and nowhere else now, so the
+     * round-trip below compares everything except it.
+     */
+    CHECK(strstr(text, "\npass ") == NULL && strncmp(text, "pass ", 5) != 0,
+          "the password is not written to the file");
     mmo_launch_defaults(&b);
     CHECK(mmo_launch_parse(text, &b, err, sizeof err) == 0, "and parse back");
-    CHECK(memcmp(&a, &b, sizeof a) == 0, "byte for byte, every field round-trips");
+    CHECK(b.pass[0] == '\0', "and does not come back out of one");
+    memset(a.pass, 0, sizeof a.pass);   /* all of it: b's came from a memset */
+    CHECK(memcmp(&a, &b, sizeof a) == 0,
+          "byte for byte, every field that is kept round-trips");
 
     mmo_launch_defaults(&b);
     CHECK(mmo_launch_parse("# nothing but a comment\n\n   \n", &b, err, sizeof err) == 0,
@@ -177,10 +188,11 @@ static void check_config(void)
     CHECK(mmo_launch_parse("scal 3\n", &b, err, sizeof err) == -1,
           "a misspelt key is refused rather than ignored");
     CHECK(strstr(err, "scal") != NULL, "and the message names it");
-    CHECK(mmo_launch_parse("scale 99\n", &b, err, sizeof err) == -1,
-          "a scale out of range is refused");
+    CHECK(mmo_launch_parse("scale 99\n", &b, err, sizeof err) == 0 &&
+          b.scale == MMO_LAUNCH_SCALE_MAX,
+          "a scale past the top lands on the top");
     CHECK(mmo_launch_parse("scale two\n", &b, err, sizeof err) == -1,
-          "so is one that is not a number");
+          "but one that is not a number is still refused");
     CHECK(mmo_launch_parse("scale auto\n", &b, err, sizeof err) == 0 &&
           b.scale == MMO_LAUNCH_SCALE_AUTO,
           "scale auto is the sentinel, not a number");
@@ -189,24 +201,27 @@ static void check_config(void)
     CHECK(mmo_launch_parse("viewport 16:10\n", &b, err, sizeof err) == 0 &&
           strcmp(b.viewport, "16:10") == 0,
           "viewport 16:10 is one of the named ratios");
+    /*
+     * The distance is fixed now, so every one of these is the same check: the
+     * row is still accepted, because a config written while it was a setting
+     * must not stop the front door, and the value in it goes nowhere. 200 is
+     * the one that mattered, since narrowing the ceiling to 130 refused those
+     * files outright and that is what stopped a player starting the game.
+     */
     CHECK(mmo_launch_parse("camera-distance 130\n", &b, err, sizeof err) == 0 &&
-          b.camera == 130,
-          "camera-distance 130 stands the field camera as far out as it goes");
-    CHECK(mmo_launch_parse("camera-distance 90\n", &b, err, sizeof err) == -1,
-          "a camera nearer than retail's is refused");
-    /* 200 was the ceiling until 2026-08-24 and is measured to show the far
-     * corners of a map the field has not loaded (ENGINE_LIMITS.md). A config
-     * carried over from a build that allowed it is refused, not clamped: a
-     * setting that silently means something else is worse than one that says
-     * it is out of range. */
-    CHECK(mmo_launch_parse("camera-distance 200\n", &b, err, sizeof err) == -1,
-          "and so is the 200 that used to be the ceiling");
-    CHECK(mmo_launch_parse("camera-distance 250\n", &b, err, sizeof err) == -1,
-          "and so is one past the far-plane budget");
+          b.camera == MMO_LAUNCH_CAMERA,
+          "a camera row is read and the distance stays where it is fixed");
+    CHECK(mmo_launch_parse("camera-distance 90\n", &b, err, sizeof err) == 0 &&
+          b.camera == MMO_LAUNCH_CAMERA,
+          "and so is one that asks to be nearer");
+    CHECK(mmo_launch_parse("camera-distance 200\n", &b, err, sizeof err) == 0 &&
+          b.camera == MMO_LAUNCH_CAMERA,
+          "and so is the 200 that once stopped the front door starting");
     CHECK(mmo_launch_parse("hd3d 3\n", &b, err, sizeof err) == 0 && b.hd3d == 3,
           "hd3d 3 is the front door's top step");
-    CHECK(mmo_launch_parse("hd3d 4\n", &b, err, sizeof err) == -1,
-          "the port's 4x stays a hand-set PC_HD3D, not a setting");
+    CHECK(mmo_launch_parse("hd3d 4\n", &b, err, sizeof err) == 0 &&
+          b.hd3d == MMO_LAUNCH_HD3D_MAX,
+          "the port's 4x lands on the front door's top step, not a refusal");
     CHECK(mmo_launch_parse("filter bilinear\n", &b, err, sizeof err) == -1,
           "so is a filter the window does not have");
     CHECK(mmo_launch_parse("pace unlimited\n", &b, err, sizeof err) == 0 &&
@@ -308,6 +323,23 @@ static void check_config_file(void)
     CHECK(mmo_launch_load(path, &b, err, sizeof err) == 0 && b.scale == 5 &&
           b.fullscreen == a.fullscreen,
           "and read back from the file");
+    /*
+     * The SECOND save, over a file that is now there. Every save after a fresh
+     * install is this one, and it went unwritten on Windows for as long as the
+     * launcher has existed, because rename() will not replace an existing file
+     * there. A player's settings came back as defaults every session.
+     *
+     * This check cannot fail on the host the suite runs on, where rename()
+     * always replaced. It is here to say that saving twice is the case that
+     * matters, so the next person to reach for rename() has to read why.
+     */
+    a.scale = 3;
+    a.hd3d = 2;
+    CHECK(mmo_launch_save(path, &a) == 0, "a second save replaces the first");
+    mmo_launch_defaults(&b);
+    CHECK(mmo_launch_load(path, &b, err, sizeof err) == 0 && b.scale == 3 &&
+          b.hd3d == 2,
+          "and it is the second one that is read back, not the first");
     {
         char nest[] = "/tmp/platrevamp-cfg-XXXXXX";
         char nested[512];
@@ -468,9 +500,12 @@ static void check_plan(void)
           " carries the engine's sub-pixels");
     v = env_of(&p, "PC_PACE");
     CHECK(v != NULL && strcmp(v, "1") == 0, "PC_PACE=1 at the console rate");
+    /* Stated rather than left out, and the same number in every plan: the
+     * distance is fixed, so the game is told it outright instead of inferring
+     * retail's own from a variable that was not set. */
     v = env_of(&p, "PLATREVAMP_CAMERA_DISTANCE");
-    CHECK(v != NULL && strcmp(v, "100") == 0,
-          "the camera env states 100, which is retail's own distance");
+    CHECK(v != NULL && atoi(v) == MMO_LAUNCH_CAMERA,
+          "the camera env states the one distance every session runs at");
     s.camera = 130;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
@@ -578,13 +613,36 @@ static void check_plan(void)
           "and not --stretch: the fit is one choice, not two flags");
     CHECK(p.view_argv[p.view_argc] == NULL, "the window's argv is NULL-terminated too");
 
+    printf("a saved sign-in travels as a name with no password:\n");
+    good_settings(&s);
+    s.pass[0] = '\0';
+    CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0,
+          "a plan for an account whose password is not being typed");
+    {
+        const char *u = env_of(&p, "PLATREVAMP_USER");
+        const char *w = env_of(&p, "PLATREVAMP_PASS");
+
+        CHECK(u != NULL && strcmp(u, s.user) == 0, "the account still travels");
+        /* The whole point: the game reads this as "use the saved sign-in".
+         * Omitted, it read as "the game decides", and the game decided on a
+         * password of its own. */
+        CHECK(w != NULL && w[0] == '\0',
+              "and the empty password is stated, not left out");
+    }
+
     printf("what is not chosen is left out, not filled in:\n");
     good_settings(&s);
     s.user[0] = '\0'; s.pass[0] = '\0';
     CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err, sizeof err) == 0,
           "a plan with no account typed in yet");
-    CHECK(env_of(&p, "PLATREVAMP_USER") == NULL && env_of(&p, "PLATREVAMP_PASS") == NULL,
-          "no account variables, so the game asks for one itself");
+    {
+        const char *u = env_of(&p, "PLATREVAMP_USER");
+        const char *w = env_of(&p, "PLATREVAMP_PASS");
+
+        CHECK(u != NULL && u[0] == '\0' && w != NULL && w[0] == '\0',
+              "the account rows are still stated, empty: left out they would "
+              "be whatever the environment already said");
+    }
     {
         const char *sess = env_of(&p, "PLATREVAMP_SESSION");
         const char *sav = env_of(&p, "PC_SAVE");
@@ -597,17 +655,42 @@ static void check_plan(void)
     CHECK(env_of(&p, "PC_MODS") == NULL && env_of(&p, "PC_MODS_DIR") == NULL,
           "no content packages when none were named");
 
-    snprintf(s.mods, sizeof s.mods, "bodies,hub");
-    snprintf(s.mods_dir, sizeof s.mods_dir, "/tmp/mods");
-    CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err,
-                                sizeof err) == 0,
-          "a plan with runtime packages");
-    v = env_of(&p, "PC_MODS_DIR");
-    CHECK(v != NULL && strcmp(v, "/tmp/mods") == 0,
-          "PC_MODS_DIR is the chosen folder");
-    v = env_of(&p, "PC_MODS");
-    CHECK(v != NULL && strcmp(v, "bodies,hub") == 0,
-          "PC_MODS is the package list, not invented");
+    /* A real folder, because a mods-dir naming one that is not there reads as
+     * unset now and this check is about the folder reaching the game. */
+    {
+        char modtmp[] = "/tmp/platrevamp-mods-XXXXXX";
+        char *moddir = mkdtemp(modtmp);
+
+        CHECK(moddir != NULL, "a folder to point the mods row at");
+        snprintf(s.mods, sizeof s.mods, "bodies,hub");
+        snprintf(s.mods_dir, sizeof s.mods_dir, "%s",
+                 moddir != NULL ? moddir : "/tmp");
+        CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err,
+                                    sizeof err) == 0,
+              "a plan with runtime packages");
+        v = env_of(&p, "PC_MODS_DIR");
+        CHECK(v != NULL && strcmp(v, s.mods_dir) == 0,
+              "PC_MODS_DIR is the chosen folder");
+        v = env_of(&p, "PC_MODS");
+        CHECK(v != NULL && strcmp(v, "bodies,hub") == 0,
+              "PC_MODS is the package list, not invented");
+
+        /*
+         * And the rule that made the folder have to exist: an install that
+         * wrote its own absolute mods path into the config and was then
+         * deleted left the row behind as a landmine, so a row naming a folder
+         * that is gone means what no row means. The row survives, because a
+         * folder on an unplugged drive comes back.
+         */
+        if (moddir != NULL)
+            rmdir(moddir);
+        CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p, err,
+                                    sizeof err) == 0,
+              "a plan whose mods folder has since been deleted still builds");
+        CHECK(env_of(&p, "PC_MODS_DIR") == NULL,
+              "and a mods-dir that is gone reads as unset, not as a dead path");
+        CHECK(s.mods_dir[0] != '\0', "while the row itself is kept");
+    }
     s.mods[0] = '\0';
     s.mods_dir[0] = '\0';
 
@@ -879,18 +962,6 @@ static void check_menu_keys(void)
     CHECK(strcmp(s.viewport, "auto") == 0,
           "and cycling steps it onto the named ring at auto");
 
-    m.sel = MMO_LAUNCH_R_CAMERA;
-    CHECK(s.camera == 100 &&
-          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_CAMERA, scratch,
-                                       sizeof scratch), "RETAIL") == 0,
-          "the camera row starts on retail's distance");
-    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
-          s.camera == 110 &&
-          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_CAMERA, scratch,
-                                       sizeof scratch), "110%") == 0,
-          "right on CAMERA steps ten percent farther out");
-    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
-    CHECK(s.camera == 100, "left puts it back");
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
     CHECK(s.camera == MMO_LAUNCH_CAMERA_MAX,
           "and left again wraps to the ceiling");

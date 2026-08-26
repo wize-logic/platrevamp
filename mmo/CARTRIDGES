@@ -51,18 +51,18 @@
 
 # code  slot        status    kinds     title         note
 CPUE    platinum    host      -         "POKEMON PL"  read 2026-08-16; the client's own image
-IPKE    heartgold   read      pokemon,item_icon,trainer  "POKEMON HG"  read 2026-08-16; a/0/0/4 six a species, a/0/1/8 two an item, a/0/5/8 five a class
+IPKE    heartgold   read      pokemon,item_icon,trainer  "POKEMON HG"  read 2026-08-16; a/0/0/4 six a species, a/0/1/8 two an item, a/0/5/8 five a class; gs_sound_data read 2026-08-25 (2379 sequences), serves the soundtrack switch
 ADAE    diamond     read      pokemon   "POKEMON D"   read 2026-08-16; its sheets scramble back-to-front and are re-encoded on the way in (2026-08-21)
-IPGE    soulsilver  read      pokemon,item_icon,trainer  "POKEMON SS"  read 2026-08-21; the HeartGold twin, and all three archives are byte-identical to it -- a second way to own the same art, not new art
+IPGE    soulsilver  read      pokemon,item_icon,trainer  "POKEMON SS"  read 2026-08-21; the HeartGold twin, and all three archives are byte-identical to it -- a second way to own the same art, not new art; the soundtrack door takes it as the twin, gated by the audio lab
 APAE    pearl       read      pokemon   "POKEMON P"   read 2026-08-21; the Diamond twin, and its pokegra is byte-identical to it -- a second way to own the same art, not new art
-IRBO    black       refuses   -         "POKEMON B"   read 2026-08-16; a/0/0/4 is 14285 members, LZ-compressed
+IRBO    black       refuses   -         "POKEMON B"   read 2026-08-16; a/0/0/4 is 14285 members, LZ-compressed; wb_sound_data read 2026-08-25 (2076 sequences, one bank per track) and serves the soundtrack switch through its own door, tools/soundtrack.py
 
 # The published codes of builds no image of which has been in front of this
 # repository. They are here so a player who owns one is told which slot they
 # handed us and that we have not read it, instead of being told their file is
 # not a cartridge. Adding a row above means measuring one, not editing this
 # comment.
-IRAO    white       unread    -         -             White, the Black twin
+IRAO    white       unread    -         -             White, the Black twin; the soundtrack door takes it as one, gated by the audio lab
 CPUJ    platinum    unread    -         -             Japanese Platinum
 IPKJ    heartgold   unread    -         -             Japanese HeartGold
 

@@ -21,6 +21,13 @@
 /* Application opcodes on the login protocol (LoginProtocol). */
 #define MMO_LOGIN_OP_REQUEST  0x11
 #define MMO_LOGIN_OP_RESPONSE 0x01
+/* s2c, and it arrives before the response it belongs to: the remember me
+ * token, as a base64 string beside the display name. */
+#define MMO_LOGIN_OP_CREDENTIALS 0x07
+
+/* The token is written with a one-byte length, so this is the ceiling the
+ * wire imposes rather than one we chose. */
+#define MMO_LOGIN_TOKEN_MAX 255
 
 /* LoginState ids the client acts on; the full table lives server-side. */
 #define MMO_LOGIN_AUTHED                      0x00
@@ -55,12 +62,39 @@ size_t mmo_login_hwid(u8 out[MMO_SHA256_DIGEST]);
 
 /* Write the LoginRequest body (no opcode) for a password login into `body`:
  * the username, manualLogin=true, this machine's hwid,
- * PasswordLogin(sha1_hex_pw, stayLoggedIn=false), language "en", the client and
+ * PasswordLogin(sha1_hex_pw, stayLoggedIn), language "en", the client and
  * installation revisions, the os byte and an empty hardwareInfoCache.
- * `username` and `sha1_hex_pw` are ASCII. */
+ * `username` and `sha1_hex_pw` are ASCII. With `stay_logged_in` the server
+ * answers with a credentials packet before the response. */
 void mmo_login_write_request(mmo_wbuf *body,
                              const char *username,
-                             const char *sha1_hex_pw);
+                             const char *sha1_hex_pw,
+                             int stay_logged_in);
+
+/*
+ * The same request with a remember me token in place of the password, which is
+ * what a second session sends. The server checks it against the account's
+ * token epoch, so one raised epoch ends every saved session at once, and
+ * answers INVALID_SAVED_CREDENTIALS for a token it will not take. It issues a
+ * fresh one on every accepted token, so a player who keeps playing never types
+ * a password again and a stolen token still ages out.
+ */
+void mmo_login_write_token_request(mmo_wbuf *body,
+                                   const char *username,
+                                   const u8 *token, size_t tokenlen);
+
+/*
+ * Read a SentCredentials body (opcode already stripped) and decode the token
+ * out of it. Returns its length in bytes, or 0 when the packet carries no
+ * usable token, which is not an error: the server sends the same packet with
+ * an empty key to say it has nothing to give.
+ */
+size_t mmo_login_read_credentials(const u8 *body, size_t n,
+                                  u8 *out, size_t cap);
+
+/* Where the token is kept between sessions, and who it belongs to, is
+ * token.h -- both halves of the client link that, this protocol half is only
+ * what crosses the wire. */
 
 /* Read the state byte of a LoginResponse body (opcode already stripped).
  * Returns the LoginState id, or -1 if the body is empty. */

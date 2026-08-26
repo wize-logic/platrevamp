@@ -650,5 +650,10 @@ object GameProtocol : Protocol() {
     c2s<BagDeltaPacket>(0xDDu, BagDeltaPacketCodec)
     c2s<MoneyDeltaPacket>(0xDEu, MoneyDeltaPacketCodec)
     c2s<PokemonReleasePacket>(0xDFu, PokemonReleasePacketCodec)
+    // The registered key item, report up and seat down. One body, two ids: DD-DF spent the last
+    // ids free in both directions, so the report takes the c2s beside them and the seat rides
+    // s2c 0xDD, which retail's own s2c table leaves free (SURFACES.md, "The declared gaps").
+    c2s<RegisteredItemPacket>(0xDCu, RegisteredItemPacketCodec)
+    s2c<RegisteredItemPacket>(0xDDu, RegisteredItemPacketCodec)
   }
 }

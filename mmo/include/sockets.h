@@ -13,8 +13,10 @@
  * (NitroDWC/NitroWiFi), which contributes WEAK definitions of socket, connect,
  * recv, send, getsockopt and setsockopt. Those satisfy the single-namespace
  * link, so glibc's strong versions are never pulled in and a plain socket()
- * dispatches into an uninitialised DS stack and faults. Reaching the real
- * functions through libc's own handle sidesteps the shadow.
+ * dispatches into an uninitialised DS stack and faults. Those six are made as
+ * syscalls instead, which nothing can shadow; sockets.c says why that is the
+ * form rather than resolving them out of libc by name, and what the version
+ * that did cost a static build.
  *
  * On Windows none of that applies, and not because PE has no weak symbols. It
  * is that i386 PE decorates a stdcall import: winsock's entry point is

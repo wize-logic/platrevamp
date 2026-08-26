@@ -64,8 +64,13 @@ LIB    ?= $(BUILD)/libplatrevamp.a
 CC     ?= gcc
 AR     ?= ar
 
-# The base engine's 32-bit ABI. `make abicheck` confirms these still match what
-# the engine compiles with, so the layout can never silently drift.
+# The base engine's 32-bit ABI, on this toolchain. `make abicheck` confirms
+# these still match what the engine compiles with -- in both directions -- so
+# the layout can never silently drift. Makefile.win and Makefile.arm each
+# replace this line wholesale rather than extending it, because none of the
+# three toolchains shares a single ABI flag with either of the others: -m32
+# does not exist on ARM, mingw is 32-bit by construction, and what ARM needs
+# is four flags that i386 has no opinion about.
 ABI    ?= -m32 -fno-pie
 STD    ?= -std=gnu99 -fms-extensions -fno-strict-aliasing -fwrapv -fcommon
 # -MMD -MP emits a .d beside every object listing the headers it read, so editing
@@ -153,10 +158,10 @@ TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC)) \
           $(BUILD)/obj/launcher/feed_verify.o
 DEPS   := $(OBJS:.o=.d) $(TESTOBJ:.o=.d)
 
-.PHONY: all lib status clean test abicheck fused enginecheck patchcheck viewcheck \
+.PHONY: all lib status cflags clean test abicheck fused enginecheck patchcheck viewcheck \
         viewer launcher package dist porttest portbench portasan portubsan portmelon \
         portroot portdiff portreach portscope portbattle enginewip pincheck \
-        datacheck tablediff import
+        datacheck tablediff import soundtrack
 .DEFAULT_GOAL := all
 all: $(TARGET)
 
@@ -221,6 +226,20 @@ $(TARGET): $(BUILD)/obj/main.o $(LIB)
 $(TESTBIN): $(TESTOBJ) $(LIB)
 	@mkdir -p $(BUILD)
 	$(CC) $(LDFLAGS) -o $@ $(TESTOBJ) $(LIB) $(LDLIBS)
+
+# What this build compiles with, on one line, the way the engine's own
+# makefile answers the same question. `abicheck` reads the engine's; the ARM
+# suite reads ours, because the only honest way to ask "did an x86 path
+# survive into the ARM build" is to preprocess a translation unit with the
+# flags the build genuinely uses rather than the ones a script assumed.
+cflags:
+	@printf '%s\n' $(CFLAGS)
+
+# One variable, for a shell script that needs to resolve a path this file
+# already worked out -- which compiler, which emulator, which binary. A script
+# that spells those out itself is a second copy of the makefile that drifts.
+print-%:
+	@echo '$($*)'
 
 # Build and print a machine-readable verdict. Never exits non-zero on a link
 # failure — it records the failure in a marker and reports it as text — so a
@@ -598,6 +617,7 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/camera_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/pace_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/sound_test.sh $(ROOT) $(BUILD) $(ENGINE)
+	@$(ROOT)/tests/soundtrack_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/viewpage_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/crowd_perf_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/screenshot_test.sh $(ROOT) $(BUILD) $(ENGINE)
@@ -605,6 +625,7 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/overlay_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/import_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/windows_test.sh $(ROOT) $(ENGINE)
+	@$(ROOT)/tests/arm_test.sh $(ROOT) $(ENGINE)
 
 # Frame-channel drift guard. include/view_channel.h is our copy of the layout of
 # the shared page the game publishes frames into, held here so the window can be
@@ -714,15 +735,18 @@ $(VIEWER): $(VIEWSRC) $(VIEWHDR)
 LAUNCHER  ?= $(BUILD)/platrevamp-launch$(EXE)
 LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/launch_plan.c \
+             $(ROOT)/launcher/soundcompose.c \
              $(ROOT)/launcher/launch_menu.c \
              $(ROOT)/launcher/xp_stat_compat.c \
              $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
              $(ROOT)/launcher/fetch.c $(ROOT)/launcher/update.c \
              $(ROOT)/src/sockets.c \
              $(ROOT)/src/crypto.c $(ROOT)/src/platform.c \
+             $(ROOT)/src/token.c \
              $(ROOT)/src/cartridge.c $(ROOT)/src/imports.c \
              $(ROOT)/viewer/view_font.c
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
+             $(ROOT)/launcher/soundcompose.h $(ROOT)/src/soundtables.gen.h \
              $(ROOT)/include/cartridge.h $(ROOT)/include/imports.h \
              $(ROOT)/launcher/launch_gui.h \
              $(ROOT)/launcher/feed.h \
@@ -770,7 +794,18 @@ BREW_PC   := $(shell brew --prefix 2>/dev/null)/lib/pkgconfig
 RAYLIB_CFLAGS ?= $(shell PKG_CONFIG_PATH="$(BREW_PC):$(PKG_CONFIG_PATH)" pkg-config --cflags raylib 2>/dev/null)
 RAYLIB_LIBS   ?= $(shell PKG_CONFIG_PATH="$(BREW_PC):$(PKG_CONFIG_PATH)" pkg-config --libs raylib 2>/dev/null)
 RAYLIB_RPATH  ?= $(shell brew --prefix raylib 2>/dev/null)/lib
-LAUNCHLINK    ?= $(RAYLIB_LIBS) -Wl,-rpath,$(RAYLIB_RPATH) -lm
+# The library the front door needs, and where it is found at run time.
+#
+# $$ORIGIN FIRST, BECAUSE A RELEASE IS NOT THIS MACHINE. raylib is a shared
+# library here and its soname (libraylib.so.600) is not one a Linux machine
+# already has -- it is homebrew's build, at a homebrew path. A launcher whose
+# only runpath was that path started on the machine that built it and on no
+# other, which is exactly what a player reported: the front door could not
+# load libraylib.so.600 and no window ever opened. So the packaged copy sits
+# beside the binaries and is looked for there first; the build-machine path
+# stays behind it so a working tree still runs without a copy of its own.
+LAUNCHLINK    ?= $(RAYLIB_LIBS) -Wl,-rpath,'$$ORIGIN' \
+                 -Wl,-rpath,$(RAYLIB_RPATH) -lm
 
 launcher: $(LAUNCHER)
 
@@ -781,10 +816,43 @@ $(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR) $(FEEDPIN)
 	 fi
 	@mkdir -p $(BUILD)
 	$(CC) $(VIEWFLAGS) -I$(ROOT)/launcher -I$(ROOT)/third_party \
-	    -I$(dir $(FEEDPIN)) -I$(BUILD)/gen \
+	    -I$(ROOT)/src -I$(dir $(FEEDPIN)) -I$(BUILD)/gen \
 	    $(RAYLIB_CFLAGS) -o $@ \
 	    $(LAUNCHSRC) $(LAUNCHLINK)
 	@echo "launcher: ok ($(LAUNCHER))"
+	@# Beside the binary, for package.sh to carry. Under the SONAME the
+	@# loader will ask for -- brew's file is libraylib.so.6.0.0 and the
+	@# name in the binary is libraylib.so.600, so copying the file by its
+	@# own name ships a library nothing will ever look for. The soname is
+	@# read out of the link that was just made, so a raylib version bump
+	@# follows.
+	@#
+	@# THE BUILD MACHINE'S COPY IS THE SOURCE, NOT WHATEVER ldd RESOLVES.
+	@# $$ORIGIN is first in the runpath above -- deliberately, so a release
+	@# finds the copy travelling beside it -- which means that once this
+	@# rule has run, ldd resolves the soname to the staged copy and this
+	@# step would copy a file onto itself. cp says "are the same file" and
+	@# exits non-zero, so every relink of the launcher after the first one
+	@# failed the build. It also meant the staged copy shadowed the system
+	@# one forever, so a raylib upgrade could never reach a package.
+	@soname=`readelf -d $@ 2>/dev/null | \
+	    sed -n 's/.*NEEDED.*\[\(libraylib[^]]*\)\].*/\1/p' | head -1`; \
+	 if [ -n "$$soname" ]; then \
+	   dst="$(BUILD)/$$soname"; \
+	   src="$(RAYLIB_RPATH)/$$soname"; \
+	   if [ ! -f "$$src" ]; then \
+	     src=`ldd $@ 2>/dev/null | awk -v s="$$soname" '$$1 == s { print $$3 }'`; \
+	   fi; \
+	   if [ -z "$$src" ] || [ ! -f "$$src" ]; then \
+	     echo "launcher: *** $$soname is not resolvable here; a package built"; \
+	     echo "launcher: *** from this tree would not start on another machine"; \
+	   elif [ "`readlink -f \"$$src\"`" = "`readlink -f \"$$dst\"`" ]; then \
+	     echo "launcher: $$soname is already the copy beside it"; \
+	   else \
+	     cp -f "$$src" "$$dst" && \
+	     echo "launcher: $$soname staged beside it for the package"; \
+	   fi; \
+	 fi
 
 # The other end of the window, for viewer_test.sh: a synthetic publisher, a
 # counter for the picture it produced, and the player — SDL's own key state, a
@@ -957,14 +1025,70 @@ enginewip:
 patchcheck:
 	@$(ROOT)/tools/patch_survival.sh --engine $(ENGINE) --gate
 
-# Drift guard: every ABI flag we pin must still be what the engine compiles with.
+# Drift guard: every ABI flag we pin must still be what the engine compiles
+# with -- in both directions, for whichever of the three toolchains this is.
+#
+# ABI_NAME is what this build calls itself, and it is in every line this target
+# prints. Three makefiles build this client for three ABIs now, so a verdict
+# that does not say which one it read is a verdict nobody can act on, and a log
+# full of them cannot be told apart at all.
+ABI_NAME ?= linux-x86-32
+
+# The flags that are ABI and not tuning. The forward check below asks whether
+# the engine still passes each of OURS; this list is what the reverse check
+# needs, and the failure it catches is the opposite one -- the engine gaining
+# an ABI flag this client does not set.
+#
+# That is not hypothetical. -fsigned-char was added to the engine's ARM build
+# after this client's ARM ABI was first written down, and every bare `char` in
+# the tree changes sign with it; a check that only looked for our own flags in
+# the engine's line would have called that agreement and let the two halves of
+# one binary disagree about what a signed byte is.
+ABI_SHAPED := -m32 -m64 -fpie -fPIE -fno-pie -fpic -fPIC -fno-pic \
+              -fshort-enums -fno-short-enums -fsigned-char -funsigned-char \
+              -fpack-struct -mno-ms-bitfields -mms-bitfields \
+              -mno-align-double -malign-double
+# The ones that carry a value, matched by prefix rather than exactly.
+ABI_SHAPED_PFX := -fpack-struct= -D_TIME_BITS= -mfloat-abi= -mabi= -mfpmath=
+
+# A SKIP HERE IS ONLY EVER "THERE IS NO ENGINE NEXT DOOR". Anything else --
+# a checkout that has no makefile for this ABI, or one that cannot say what it
+# compiles with because its toolchain is missing -- is a failure and says so,
+# because a check that skips forever is how a tree ends up building against
+# nothing and being told every day that it passed.
 abicheck:
-	@ec=0; eng="$$($(MAKE) -s -f $(ENGINE_MAKEFILE) cflags 2>/dev/null | tr '\n' ' ')"; \
-	 if [ -z "$$eng" ]; then echo "abicheck: SKIP (engine build unavailable at $(ENGINE))"; exit 0; fi; \
+	@ec=0; mk='$(ENGINE_MAKEFILE)'; \
+	 if [ ! -d '$(ENGINE)' ]; then \
+	   echo "abicheck: SKIP ($(ABI_NAME)) -- no engine checkout at $(ENGINE);"; \
+	   echo "abicheck:      these flags were compared with nothing: $(ABI)"; \
+	   exit 0; \
+	 fi; \
+	 if [ ! -f "$$mk" ]; then \
+	   echo "abicheck: *** FAILED ($(ABI_NAME)) -- there is no $$mk ***"; \
+	   echo "abicheck:      the engine checkout is there and has no build for this ABI."; \
+	   exit 1; \
+	 fi; \
+	 tmp=`mktemp`; \
+	 eng="`$(MAKE) -s -f "$$mk" cflags 2>$$tmp | tr '\n' ' '`"; \
+	 err="`cat $$tmp`"; rm -f $$tmp; \
+	 if [ -z "$$eng" ]; then \
+	   echo "abicheck: *** FAILED ($(ABI_NAME)) -- $$mk cannot say what it compiles with ***"; \
+	   echo "$$err" | sed 's/^/abicheck:      /'; \
+	   exit 1; \
+	 fi; \
 	 for f in $(ABI) $(STD); do \
-	   case " $$eng " in *" $$f "*) ;; *) echo "abicheck: DRIFT — engine no longer uses '$$f'"; ec=1;; esac; \
+	   case " $$eng " in *" $$f "*) ;; \
+	     *) echo "abicheck: DRIFT ($(ABI_NAME)) -- engine no longer uses '$$f'"; ec=1;; esac; \
 	 done; \
-	 [ $$ec -eq 0 ] && echo "abicheck: ok (ABI flags match engine)" || true; \
+	 for f in $$eng; do \
+	   keep=0; \
+	   for p in $(ABI_SHAPED); do if [ "$$f" = "$$p" ]; then keep=1; fi; done; \
+	   for p in $(ABI_SHAPED_PFX); do case "$$f" in "$$p"*) keep=1;; esac; done; \
+	   if [ $$keep -eq 0 ]; then continue; fi; \
+	   case " $(ABI) " in *" $$f "*) ;; \
+	     *) echo "abicheck: DRIFT ($(ABI_NAME)) -- engine compiles with '$$f' and this client does not"; ec=1;; esac; \
+	 done; \
+	 if [ $$ec -eq 0 ]; then echo "abicheck: ok ($(ABI_NAME)) -- $(ABI)"; fi; \
 	 exit $$ec
 
 # ---------------------------------------------------------------- instruments
@@ -1143,6 +1267,57 @@ import:
 	   echo "import: IMPORT_ROM=<other-game.nds> is required" >&2; exit 2; \
 	 fi
 	@$(ROOT)/tools/modport.sh $(ENGINE) $(IMPORT_PKG) $(IMPORT_ROM) $(OUT)
+
+# The soundtrack packages: Sinnoh against another cartridge's whole sound.
+# Two passes per game, both from the player's own image. The FONT pass
+# (tools/soundfont.py, the rows in SOUNDFONTS) rewrites the instruments the
+# Platinum-rendered music plays through; the TRACK pass (tools/soundtrack.py,
+# the rows in SOUNDTRACKS) then replaces each mapped track with the other
+# game's own rendition, carrying its bank and waves in beside the fonted
+# archive. The font runs first on purpose: the track pass reuses waves that
+# are already byte-identical in the archive it lands in, and after the font
+# pass those are the donor game's. The launcher's `soundtrack` key picks a
+# package at play time and refuses by name when it is not composed.
+#
+#   make -C mmo soundtrack SOUNDTRACK_HG=~/pokeheartgold.nds
+#   make -C mmo soundtrack SOUNDTRACK_BW=~/pokeblack.nds
+SOUNDTRACK_BASE ?= $(ENGINE)/build/rom/res/sound/pl_sound_data.sdat
+soundtrack:
+	@if [ -z "$(SOUNDTRACK_HG)" ] && [ -z "$(SOUNDTRACK_BW)" ]; then \
+	   echo "soundtrack: SOUNDTRACK_HG=<heartgold.nds> and/or" \
+	        "SOUNDTRACK_BW=<black-or-white.nds> is required" >&2; exit 2; \
+	 fi
+	@mkdir -p $(BUILD)/soundtrack
+	@set -e; \
+	 rom_for() { case $$1 in pt) echo "";; hg) echo "$(SOUNDTRACK_HG)";; \
+	             bw) echo "$(SOUNDTRACK_BW)";; esac; }; \
+	 slot_for() { case $$1 in pt) echo platinum;; hg) echo heartgold;; \
+	             bw) echo blackwhite;; esac; }; \
+	 cp "$(SOUNDTRACK_BASE)" $(BUILD)/soundtrack/fonted-pt.sdat; \
+	 for f in hg bw; do \
+	   rom=$$(rom_for $$f); [ -n "$$rom" ] || continue; \
+	   ENGINE=$(ENGINE) python3 $(ROOT)/tools/soundfont.py compose \
+	     "$(SOUNDTRACK_BASE)" "$$rom" $(ROOT)/SOUNDFONTS $$(slot_for $$f) \
+	     $(BUILD)/soundtrack/fonted-$$f.sdat; \
+	 done; \
+	 for t in pt hg bw; do for f in pt hg bw; do \
+	   [ "$$t$$f" = "ptpt" ] && continue; \
+	   trom=$$(rom_for $$t); from=$$(rom_for $$f); \
+	   if { [ "$$t" != pt ] && [ -z "$$trom" ]; } || \
+	      { [ "$$f" != pt ] && [ -z "$$from" ]; }; then \
+	     echo "soundtrack: sound_$${t}_$${f} skipped (no $$t/$$f image given)"; \
+	     continue; \
+	   fi; \
+	   echo "== sound_$${t}_$${f}"; \
+	   refopt=""; \
+	   if [ "$$t" != pt ] && [ "$$f" != "$$t" ]; then \
+	     refopt="--refont --fonts=$(ROOT)/SOUNDFONTS"; \
+	   fi; \
+	   ENGINE=$(ENGINE) python3 $(ROOT)/tools/soundtrack.py $$refopt \
+	     $(BUILD)/soundtrack/fonted-$$f.sdat "$${trom:--}" \
+	     $(ROOT)/SOUNDTRACKS $$(slot_for $$t) \
+	     $(ROOT)/mods/sound_$${t}_$${f}/replace/data/sound/pl_sound_data.sdat; \
+	 done; done
 
 # The release: the three programs laid out so each one's own default lookup
 # finds the next, plus the text saying what a player must supply. Not a

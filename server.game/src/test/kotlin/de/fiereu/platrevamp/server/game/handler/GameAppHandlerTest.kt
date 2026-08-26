@@ -9,6 +9,7 @@ import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
 import de.fiereu.platrevamp.net.game.packets.LinkKickMemberPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
+import de.fiereu.platrevamp.net.game.packets.RegisteredItemPacket
 import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
 import de.fiereu.platrevamp.net.game.packets.RequestSocialProfilePacket
 import de.fiereu.platrevamp.net.game.packets.SendChatCommandPacket
@@ -44,5 +45,6 @@ class GameAppHandlerTest :
         handler.isRegistered(LinkKickMemberPacket::class) shouldBe true
         handler.isRegistered(CancelSocialInteractionPacket::class) shouldBe true
         handler.isRegistered(RequestSocialProfilePacket::class) shouldBe true
+        handler.isRegistered(RegisteredItemPacket::class) shouldBe true
       }
     })
