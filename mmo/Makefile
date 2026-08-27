@@ -332,6 +332,14 @@ status:
 # always a defect. It also reads codegen/build.gradle.kts, so a generator that
 # starts reading the DS decomp fails until the trees it reads are declared.
 #
+# contest_test.sh is the play path's neighbour and SKIPs on the same terms: it
+# drives the link contest's wire with two headless sessions and no engine. The
+# scene is the engine's and wants a window; the group is not, and the queue, the
+# seat, the relay's sender stamp and the agreed result can each be wrong on
+# their own. Both bugs it found on its first live run are why it is here: a
+# lobby short of four waited for a group nobody would tell to start, and the
+# last two results settled on two threads at once.
+#
 # modwarn_test.sh compiles every mod source with the two warning classes the
 # port's own -w hides, and only those two. -w is right for the engine sources
 # that flag is really aimed at and wrong for ours: a call written above its
@@ -350,6 +358,15 @@ status:
 # reads the four declared lists back out of the page and requires
 # GameProtocol.kt to still disagree in exactly those places. Nothing outside
 # this repository, so it never SKIPs.
+#
+# pvp_test.sh is the forty-eighth and watches PVP.md, the rules contract for
+# the competitive group. Eight of that group's packets are bound under a name
+# from the group they collided with, and the page says so row by row, which is
+# the claim that rots: rename one, move one or drop one and the page still
+# reads as true. It walks the page's own wire table and requires
+# GameProtocol.kt to bind each class at that opcode in that direction, and
+# requires the misnamed rows to still be marked. Nothing outside this
+# repository, so it never SKIPs.
 #
 # display_gen_test.sh is the twenty-first and is idmap-gen's shape over the
 # display tables. The in-process suite already compares the type chart with
@@ -613,11 +630,13 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/battle_seam_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/boot_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/play_test.sh $(ROOT) $(BUILD)
+	@$(ROOT)/tests/contest_test.sh $(ROOT) $(BUILD)
 	@$(ROOT)/tests/playthrough_test.sh $(ROOT) $(BUILD)
 	@$(ROOT)/tests/datacheck_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/tablediff_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/surfaces_test.sh $(ROOT)
 	@$(ROOT)/tests/modwarn_test.sh $(ROOT)
+	@$(ROOT)/tests/pvp_test.sh $(ROOT)
 	@$(ROOT)/tests/battle_cmd_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/anim_test.sh $(ROOT) $(ENGINE)
 	@$(ROOT)/tests/battle_lab_test.sh $(ROOT) $(BUILD) $(ENGINE)

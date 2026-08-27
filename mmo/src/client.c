@@ -280,6 +280,14 @@ struct platrevamp_client {
     int ug_talk_head;
     int ug_talk_count;
     int ug_talk_dropped;
+    /* The link contest's group and its relay, queued for the same reason. A
+     * contest is bursty in the same way: a whole party of four monsters and a
+     * recorded Chatot cry each cross in one command. */
+    platrevamp_contest contest;
+    mmo_contest_comm contest_q[PLATREVAMP_CONTEST_QUEUE];
+    int contest_head;
+    int contest_count;
+    int contest_dropped;
     /* The evolution the server is waiting on, held the same way. A second prompt
      * replaces the open one rather than queueing behind it: the game client's
      * evolution screen disposes of the one it is showing when a new one arrives. */
@@ -5117,6 +5125,92 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
 
+    /* The link contest: the queue filling, the seat, and the relay. The DATA and
+     * SYNC kinds are the engine's own traffic and are not read here -- the mod
+     * drains this queue on the contest's frame and hands each to the engine's
+     * command table. WAITING, SEAT and LEAVE are about the group rather than
+     * the contest, so this side does keep those. */
+    if (opcode == MMO_GAME_OP_CONTEST_DOWN) {
+        mmo_contest_comm msg;
+
+        if (mmo_game_read_contest_comm(c->gbuf, n, &msg) != 0)
+            return;
+        switch (msg.kind) {
+        case MMO_CONTEST_KIND_WAITING:
+            c->contest.queued = 1;
+            c->contest.valid = 0;
+            c->contest.queued_have = msg.len > 0 ? msg.data[0] : 0;
+            c->contest.queued_want = msg.len > 1 ? msg.data[1] : 0;
+            evq_push(c, PLATREVAMP_EV_CONTEST);
+            return;
+        case MMO_CONTEST_KIND_CANCEL:
+            /* The server will not queue this client, or has dropped it. Said
+             * out loud on purpose: this side queues itself the moment it asks
+             * and the Contest Hall's script then waits on the answer, so a
+             * refusal that arrived as silence would leave a player standing at
+             * the desk. */
+            memset(&c->contest, 0, sizeof c->contest);
+            c->contest_head = 0;
+            c->contest_count = 0;
+            evq_push(c, PLATREVAMP_EV_CONTEST);
+            return;
+        case MMO_CONTEST_KIND_SEAT: {
+            mmo_contest_seat seat;
+
+            if (mmo_game_read_contest_seat(msg.data, msg.len, &seat) != 0)
+                return;
+            /* A seat outside the contest it describes is a frame this client
+             * cannot act on: every later message is keyed by that number. */
+            if (msg.seat < 0 || msg.seat >= seat.humans)
+                return;
+            memset(&c->contest, 0, sizeof c->contest);
+            c->contest.valid = 1;
+            c->contest.session_id = msg.session_id;
+            c->contest.seat = msg.seat;
+            c->contest.humans = seat.humans;
+            c->contest.rank = seat.rank;
+            c->contest.type = seat.type;
+            for (int i = 0; i < seat.humans; i++) {
+                snprintf(c->contest.contestant[i].name,
+                         sizeof c->contest.contestant[i].name, "%s",
+                         seat.seat[i].name);
+                c->contest.contestant[i].gender = seat.seat[i].gender ? 1 : 0;
+                c->contest.contestant[i].story_cleared =
+                    (seat.seat[i].flags & MMO_CONTEST_SEAT_STORY_CLEARED) != 0;
+                c->contest.contestant[i].national_dex =
+                    (seat.seat[i].flags & MMO_CONTEST_SEAT_NATIONAL_DEX) != 0;
+            }
+            c->contest_head = 0;
+            c->contest_count = 0;
+            c->contest_dropped = 0;
+            evq_push(c, PLATREVAMP_EV_CONTEST);
+            return;
+        }
+        default:
+            break;
+        }
+        if (!c->contest.valid || msg.session_id != c->contest.session_id)
+            return;
+        if (msg.kind == MMO_CONTEST_KIND_LEAVE) {
+            /* Remembered rather than dropped: the engine's own answer to a
+             * console that went away is CommSys_IsPlayerConnected turning
+             * false for it, and every barrier still standing has to stop
+             * waiting for that seat. */
+            if (msg.seat >= 0 && msg.seat < PLATREVAMP_CONTEST_SEATS)
+                c->contest.contestant[msg.seat].gone = 1;
+            evq_push(c, PLATREVAMP_EV_CONTEST);
+        }
+        if (c->contest_count < PLATREVAMP_CONTEST_QUEUE) {
+            int slot = (c->contest_head + c->contest_count)
+                       % PLATREVAMP_CONTEST_QUEUE;
+            c->contest_q[slot] = msg;
+            c->contest_count++;
+        } else {
+            c->contest_dropped++;
+        }
+        return;
+    }
+
     /* One message of an underground conversation. Everything about the two
      * menus is the engine's, so nothing here is read: the mod drains this queue
      * on the cavern's own frame and hands each one to the engine's command
@@ -5718,6 +5812,126 @@ const platrevamp_link_battle *platrevamp_client_link_battle(const platrevamp_cli
     if (!c)
         return NULL;
     return &c->link_battle;
+}
+
+/* --- the link Super Contest ----------------------------------------------- */
+
+const platrevamp_contest *platrevamp_client_contest(const platrevamp_client *c)
+{
+    static const platrevamp_contest none;
+    return c ? &c->contest : &none;
+}
+
+/* One frame up the c2s half of the pair. `seat` is this client's own where the
+ * kind names one, and -1 where it does not: the server stamps the sender on
+ * every frame it relays back down, so nothing here has to be believed. */
+static int contest_send(platrevamp_client *c, int kind, int session_id, int seat,
+                        const void *data, int len)
+{
+    mmo_wbuf body;
+    int rc;
+
+    mmo_wbuf_init(&body);
+    if (mmo_game_write_contest_comm(&body, kind, session_id, seat, data, len)
+        != 0) {
+        mmo_wbuf_free(&body);
+        fail(c, "contest: could not frame ContestComm");
+        return -1;
+    }
+    rc = send_game_packet(c, MMO_GAME_OP_CONTEST_UP, body.data, body.len,
+                          "contest: could not send ContestComm");
+    mmo_wbuf_free(&body);
+    return rc;
+}
+
+int platrevamp_client_contest_queue(platrevamp_client *c, int rank, int type,
+                                 int party_slot)
+{
+    u8 want[3];
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    if (rank < 0 || rank > 0xff || type < 0 || type > 0xff)
+        return -1;
+    if (party_slot < 0 || party_slot >= PLATREVAMP_PARTY_MAX)
+        return -1;
+
+    memset(&c->contest, 0, sizeof c->contest);
+    c->contest.queued = 1;
+    c->contest.rank = rank;
+    c->contest.type = type;
+    c->contest.party_slot = party_slot;
+    c->contest_head = 0;
+    c->contest_count = 0;
+    c->contest_dropped = 0;
+
+    want[0] = (u8)rank;
+    want[1] = (u8)type;
+    want[2] = (u8)party_slot;
+    return contest_send(c, MMO_CONTEST_KIND_QUEUE, 0, -1, want, sizeof want);
+}
+
+int platrevamp_client_contest_cancel(platrevamp_client *c)
+{
+    if (!c || c->ph != P_IN_GAME || !c->contest.queued)
+        return -1;
+    memset(&c->contest, 0, sizeof c->contest);
+    return contest_send(c, MMO_CONTEST_KIND_CANCEL, 0, -1, NULL, 0);
+}
+
+int platrevamp_client_contest_leave(platrevamp_client *c)
+{
+    int session, seat;
+
+    if (!c || c->ph != P_IN_GAME || !c->contest.valid)
+        return -1;
+    session = c->contest.session_id;
+    seat = c->contest.seat;
+    memset(&c->contest, 0, sizeof c->contest);
+    c->contest_head = 0;
+    c->contest_count = 0;
+    return contest_send(c, MMO_CONTEST_KIND_LEAVE, session, seat, NULL, 0);
+}
+
+int platrevamp_client_contest_send(platrevamp_client *c, int kind,
+                                const void *data, int len)
+{
+    if (!c || c->ph != P_IN_GAME || !c->contest.valid)
+        return -1;
+    /* Only the two relayed kinds go out this way. The rest are this client
+     * saying something about itself and have their own calls, so a caller that
+     * reaches for one here has confused the two halves. */
+    if (kind != MMO_CONTEST_KIND_DATA && kind != MMO_CONTEST_KIND_SYNC)
+        return -1;
+    if (len < 0 || len > MMO_CONTEST_DATA_MAX || (len > 0 && data == NULL))
+        return -1;
+    return contest_send(c, kind, c->contest.session_id, c->contest.seat,
+                        data, len);
+}
+
+int platrevamp_client_contest_result(platrevamp_client *c, const u8 *placement, int n)
+{
+    if (!c || c->ph != P_IN_GAME || !c->contest.valid)
+        return -1;
+    if (placement == NULL || n < 2 || n > PLATREVAMP_CONTEST_SEATS)
+        return -1;
+    return contest_send(c, MMO_CONTEST_KIND_RESULT, c->contest.session_id,
+                        c->contest.seat, placement, n);
+}
+
+int platrevamp_client_contest_recv(platrevamp_client *c, mmo_contest_comm *out)
+{
+    if (!c || !out || c->contest_count <= 0)
+        return 0;
+    *out = c->contest_q[c->contest_head];
+    c->contest_head = (c->contest_head + 1) % PLATREVAMP_CONTEST_QUEUE;
+    c->contest_count--;
+    return 1;
+}
+
+int platrevamp_client_contest_dropped(const platrevamp_client *c)
+{
+    return c ? c->contest_dropped : 0;
 }
 
 int platrevamp_client_link_send(platrevamp_client *c, int kind,
@@ -7038,6 +7252,36 @@ int platrevamp_client_tier_select(platrevamp_client *c, s8 slot, s8 tier)
     return compete_send(c, MMO_GAME_OP_TIER_SELECT, &body,
                         "tier: could not frame the selection",
                         "tier: could not send the selection");
+}
+
+int platrevamp_client_queue_signup(platrevamp_client *c, const s8 *queues,
+                                const s8 *slots, int count)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME || count < 1 || !queues)
+        return -1;
+    mmo_wbuf_init(&body);
+    if (mmo_game_write_queue_signup(&body, queues, slots, count) != 0) {
+        mmo_wbuf_free(&body);
+        return -1;
+    }
+    return compete_send(c, MMO_GAME_OP_QUEUE_SIGNUP, &body,
+                        "queue: could not frame the signup",
+                        "queue: could not send the signup");
+}
+
+int platrevamp_client_tourney_signup(platrevamp_client *c, s64 tourney_id, s8 slot)
+{
+    mmo_wbuf body;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    mmo_wbuf_init(&body);
+    mmo_game_write_tourney_signup(&body, tourney_id, slot);
+    return compete_send(c, MMO_GAME_OP_QUEUE_SIGNUP, &body,
+                        "queue: could not frame the tournament signup",
+                        "queue: could not send the tournament signup");
 }
 
 int platrevamp_client_tourney_register(platrevamp_client *c, int register_)

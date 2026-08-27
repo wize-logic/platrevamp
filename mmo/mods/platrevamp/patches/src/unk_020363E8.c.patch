@@ -1,6 +1,6 @@
 --- a/src/unk_020363E8.c
 +++ b/src/unk_020363E8.c
-@@ -100,6 +100,15 @@
+@@ -100,6 +100,22 @@
  
  void CommTiming_StartSync(u8 syncNo)
  {
@@ -8,6 +8,13 @@
 +     * is not allocated in this port, so this is a redirect rather than a
 +     * fallback: the line below would be a null dereference. */
 +    extern int platrevamp_link_sync_start(int syncNo);
++    extern int platrevamp_contest_sync_start(int syncNo);
++
++    /* A link contest's barrier is N-party rather than two, so it answers for
++     * itself rather than through the link battle's. */
++    if (platrevamp_contest_sync_start(syncNo)) {
++        return;
++    }
 +
 +    if (platrevamp_link_sync_start(syncNo)) {
 +        return;
@@ -16,13 +23,20 @@
      sCommTool->syncNoPersonal = syncNo;
      sCommTool->sendTiming = TRUE;
  }
-@@ -117,6 +126,14 @@
+@@ -117,6 +133,21 @@
  
  BOOL CommTiming_IsSyncState(u8 syncState)
  {
 +    /* platrevamp: the other half of the same barrier. -1 means "not ours". */
 +    extern int platrevamp_link_sync_state(int syncState);
-+    int platrevampSync = platrevamp_link_sync_state(syncState);
++    extern int platrevamp_contest_sync_state(int syncState);
++    int platrevampSync = platrevamp_contest_sync_state(syncState);
++
++    if (platrevampSync >= 0) {
++        return platrevampSync;
++    }
++
++    platrevampSync = platrevamp_link_sync_state(syncState);
 +
 +    if (platrevampSync >= 0) {
 +        return platrevampSync;

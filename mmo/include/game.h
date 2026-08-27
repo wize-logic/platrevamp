@@ -141,6 +141,19 @@
 #define MMO_GAME_OP_LINK_BATTLE_OPEN   0xC6 /* s2c LinkBattleOpen: seat a native link battle */
 #define MMO_GAME_OP_LINK_BATTLE_DATA   0xC7 /* bidi LinkBattleData: one relayed link blob */
 #define MMO_GAME_OP_UNDERGROUND_TALK   0xC9 /* bidi UndergroundTalk: A on a peer, and the talk */
+/* The link Super Contest: the queue that fills one, and the engine traffic that
+ * runs it. Two ids for one packet, because no single id is free in both
+ * directions of both tables any more and RegisteredItem below already splits the
+ * same way -- c2s 0xC6 (whose s2c is the link-battle seat) and s2c 0xCC (whose
+ * c2s is the local warp report). Both are free in the direction used, in both
+ * tables, and outside retail's s2c 06 / E0-EF entity-update family.
+ *
+ * A Super Contest against the engine's own rivals needs none of this: the
+ * contest system never touches the comm layer unless isLinkContest is set. This
+ * is only the group -- who is in it, which seat each player holds, and the relay
+ * between them, which this server does not read a byte of. */
+#define MMO_GAME_OP_CONTEST_UP         0xC6 /* c2s ContestComm: queue, relay and result */
+#define MMO_GAME_OP_CONTEST_DOWN       0xCC /* s2c ContestComm: waiting, seat and relay */
 #define MMO_GAME_OP_BAG_DELTA          0xDD /* c2s BagDelta: the engine consumed or gained an item */
 #define MMO_GAME_OP_MONEY_DELTA        0xDE /* c2s MoneyDelta: the engine spent or earned cash */
 #define MMO_GAME_OP_POKEMON_RELEASE    0xDF /* c2s PokemonRelease: the box screen let a monster go */
@@ -230,6 +243,7 @@
 #define MMO_GAME_OP_IMAGE_CHUNK        0xF6 /* s2c f/nU0 */
 #define MMO_GAME_OP_QUEUE_LEAVE        0x47 /* c2s f/zr0: empty */
 #define MMO_GAME_OP_QUEUE_JOIN         0x49 /* c2s f/zx: empty */
+#define MMO_GAME_OP_QUEUE_SIGNUP       0x48 /* c2s f/WR0: the signup */
 #define MMO_GAME_OP_TIER_SELECT        0x4A /* c2s f/Sx0: slot then tier */
 #define MMO_GAME_OP_QUEUE_ACTION       0x4C /* c2s f/sz0: a typed action */
 #define MMO_GAME_OP_QUEUE_CANCEL       0x6B /* c2s f/Od: empty */
@@ -1515,6 +1529,73 @@ int mmo_game_read_script_state(const u8 *body, size_t n,
                                int *out_nvars, int *out_vars_stored,
                                mmo_save_block *blocks, int block_cap,
                                int *out_nblocks, int *out_blocks_stored);
+
+/* ContestComm (c2s 0xC6, s2c 0xCC): a link Super Contest.
+ *
+ * U8 kind, S32LE session id, S8 seat, then a U16LE-prefixed payload whose
+ * meaning is the kind's. `seat` is which of the up-to-four places this is
+ * about -- the sender going up, the sender stamped by the server coming down,
+ * and the recipient's own on a SEAT. A four-party relay cannot infer that the
+ * way a two-party one can, which is why it is a field.
+ *
+ * The server decides the pairing and then relays without reading, the way it
+ * does for the Underground and a link battle. DATA carries one of the contest's
+ * own comm commands whole -- its id byte and its body -- and nothing on either
+ * side of the server looks inside one. */
+#define MMO_CONTEST_KIND_QUEUE   0  /* c2s: rank, type, party slot */
+#define MMO_CONTEST_KIND_CANCEL  1  /* c2s: leave the queue */
+#define MMO_CONTEST_KIND_WAITING 2  /* s2c: how many are queued, of how many */
+#define MMO_CONTEST_KIND_SEAT    3  /* s2c: the contest is starting; see below */
+#define MMO_CONTEST_KIND_DATA    4  /* bidi: one comm command, id byte then body */
+#define MMO_CONTEST_KIND_SYNC    5  /* bidi: a CommTiming barrier number */
+#define MMO_CONTEST_KIND_LEAVE   6  /* bidi: a player is out */
+#define MMO_CONTEST_KIND_RESULT  7  /* c2s: one placement byte per human seat */
+
+/* The engine's own contestant count, human and rival together. */
+#define MMO_CONTEST_SEATS 4
+
+/* The engine's own ceiling on one relayed command: sub_02095B04 asserts it and
+ * reassembles into a per-seat buffer of exactly this width. The widest real one
+ * is the recorded Chatot cry at 1,005 bytes. */
+#define MMO_CONTEST_DATA_MAX 1024
+
+typedef struct {
+    int kind;
+    int session_id;
+    int seat;                       /* -1 where the kind names no seat */
+    int len;
+    u8  data[MMO_CONTEST_DATA_MAX];
+} mmo_contest_comm;
+
+/* One human place in a seated contest. The engine exchanges names, genders and
+ * monsters over its own commands once the contest is running; what the seat has
+ * to carry is what `Contest_SetUpLinkContest` reads off a peer's TrainerInfo
+ * before any of that: whether they have finished the story and whether they
+ * hold the National Dex, which together pick the rival set and the settings. */
+#define MMO_CONTEST_SEAT_STORY_CLEARED 0x01
+#define MMO_CONTEST_SEAT_NATIONAL_DEX  0x02
+
+typedef struct {
+    int rank;
+    int type;
+    int humans;                     /* 2..4; the engine fills the rest */
+    struct {
+        char name[MMO_CHAR_NAME_MAX];
+        int gender;
+        int flags;                  /* MMO_CONTEST_SEAT_* */
+    } seat[MMO_CONTEST_SEATS];
+} mmo_contest_seat;
+
+/* Frame a ContestComm body. Returns 0, or -1 on a payload past the cap. */
+int mmo_game_write_contest_comm(mmo_wbuf *w, int kind, int session_id, int seat,
+                                const void *payload, int len);
+
+/* Read one. Returns 0, or -1 on a malformed frame or an over-long payload. */
+int mmo_game_read_contest_comm(const u8 *body, size_t n, mmo_contest_comm *out);
+
+/* Unpack a KIND_SEAT payload. Returns 0, or -1 when it does not describe a
+ * contest this client could sit in. */
+int mmo_game_read_contest_seat(const u8 *payload, int len, mmo_contest_seat *out);
 
 /* KeepAlive (0xC2), both ways: U8 canJoin, then the session blob to the end of
  * the frame. The server echoes the frame back byte for byte and does nothing
@@ -2883,6 +2964,15 @@ void mmo_game_write_queue_langs(mmo_wbuf *w, const s8 *langs, int count);
 
 /* c2s 0x4A: the party slot, then the tier byte. */
 void mmo_game_write_tier_select(mmo_wbuf *w, s8 slot, s8 tier);
+
+/* c2s 0x48: the signup, in the two shapes retail writes. A count of queues
+ * and the party each is entered with, or a leading 0 and a tournament id.
+ * The count cannot be zero: that byte is the discriminator as well, so an
+ * empty list is indistinguishable from a tournament signup. Withdrawing is
+ * c2s 0x47. Returns -1 rather than writing an unreadable body. */
+int mmo_game_write_queue_signup(mmo_wbuf *w, const s8 *queues,
+                                const s8 *slots, int count);
+void mmo_game_write_tourney_signup(mmo_wbuf *w, s64 tourney_id, s8 slot);
 
 /* c2s 0x75: the tournament id byte, whether it is the open one, and the tab. */
 void mmo_game_write_tourney_view(mmo_wbuf *w, s8 tourney_id, int active,

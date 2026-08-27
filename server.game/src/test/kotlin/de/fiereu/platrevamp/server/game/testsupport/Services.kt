@@ -207,7 +207,7 @@ fun scriptRunner(
   )
 }
 
-private fun battleService(
+fun battleService(
     store: CharacterStore,
     interest: InterestManager,
     mapManager: MapManager = MapManager(),

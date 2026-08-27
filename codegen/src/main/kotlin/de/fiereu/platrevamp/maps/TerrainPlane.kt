@@ -53,9 +53,16 @@ class TerrainPlane(
     )
   }
 
-  /** The matrix cell altitude under a tile, or null when the tile is outside the matrix. */
+  /**
+   * The matrix cell altitude under a tile, or null outside the matrix or on a plane without them.
+   *
+   * Empty on 268 of Sinnoh's 937 matrices, the same way [headers] is empty on a matrix generated
+   * before they were carried. Without this guard the bounds check passes and the index throws, so
+   * every caller of a map on one of those matrices died rather than falling back: `/warp` to any of
+   * them answered only "/warp failed".
+   */
   fun altitudeAt(x: Int, y: Int): Int? {
-    if (x < 0 || y < 0 || x >= width || y >= height) return null
+    if (altitudes.isEmpty() || x < 0 || y < 0 || x >= width || y >= height) return null
     return altitudes[(y / chunkSide) * cols + (x / chunkSide)]
   }
 

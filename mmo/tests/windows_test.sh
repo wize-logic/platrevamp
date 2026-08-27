@@ -181,9 +181,10 @@ src/net.c
 src/platform.c
 src/presence.c
 src/sockets.c
-viewer/view_ui_gtl.c"
+viewer/view_ui_gtl.c
+viewer/view_ui_mail.c"
 if [ "$branch" = "$expected" ]; then
-    ok "the host branches outside the seam are the nine this file names"
+    ok "the host branches outside the seam are the ten this file names"
 else
     bad "the host-branching files moved:"
     printf '%s\n' "$expected" > "${TMPDIR:-/tmp}/win_seam_want.$$"

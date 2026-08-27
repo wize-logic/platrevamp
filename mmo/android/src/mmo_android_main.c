@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <pthread.h>
 #include <signal.h>
@@ -45,11 +46,81 @@
 #include <android_native_app_glue.h>
 
 #include "view_channel.h"   /* our own copy of the frame page */
+#include "sdlshim_android.h" /* the desktop viewer, when it is linked in */
 
 #define TAG "platrevamp"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+/*
+ * EVERY LINE GOES TO A FILE TOO, AND THE FILE IS WHERE A PLAYER CAN REACH IT.
+ *
+ * logcat is the right answer for whoever has a cable and knows the word. It is
+ * the wrong answer for the person 4.8 is about, who has a handheld and no PC
+ * attached to it -- and it is no better for saves' own directory, which
+ * `adb` cannot read on a non-debuggable app either. So the log is written to
+ * `platrevamp.log` in the app's OWN external directory, beside the cartridge:
+ * no permission, no All Files Access, and reachable from a file manager or
+ * over USB by somebody who has never heard of adb. "Send me platrevamp.log" is a
+ * thing you can ask a player to do.
+ *
+ * The previous run is kept as `platrevamp.log.1`, because the run worth reading
+ * is usually the one that just ended badly and the next launch would truncate
+ * it.
+ *
+ * Flushed line by line rather than buffered: the last line before a crash is
+ * the whole point of a crash log, and this stream is a handful of lines a
+ * second at its busiest.
+ */
+static void log_line(int prio, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+
+#define LOGI(...) log_line(ANDROID_LOG_INFO, __VA_ARGS__)
+#define LOGW(...) log_line(ANDROID_LOG_WARN, __VA_ARGS__)
+#define LOGE(...) log_line(ANDROID_LOG_ERROR, __VA_ARGS__)
+
+static FILE *g_logfile;
+static char g_logpath[512];
+
+static void log_file_write(const char *tag, const char *line)
+{
+    if (g_logfile == NULL) {
+        return;
+    }
+    fprintf(g_logfile, "%s: %s\n", tag, line);
+    fflush(g_logfile);
+}
+
+static void log_line(int prio, const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    __android_log_write(prio, TAG, buf);
+    log_file_write(TAG, buf);
+}
+
+/* Opened before the engine starts, so the guest map and the cartridge line
+ * are in the file and not just in logcat. `dir` is the external directory
+ * when there is one -- that is the whole point -- and the internal one only
+ * as a fallback, where at least a bug report over adb still finds it. */
+static void log_open_file(const char *dir)
+{
+    char prev[520];
+
+    if (dir == NULL || dir[0] == '\0' || g_logfile != NULL) {
+        return;
+    }
+    snprintf(g_logpath, sizeof g_logpath, "%s/platrevamp.log", dir);
+    snprintf(prev, sizeof prev, "%s/platrevamp.log.1", dir);
+    rename(g_logpath, prev);
+    g_logfile = fopen(g_logpath, "w");
+    if (g_logfile == NULL) {
+        LOGE("log: cannot write %s (%s)", g_logpath, strerror(errno));
+        return;
+    }
+    LOGI("log: writing %s, previous run kept as platrevamp.log.1", g_logpath);
+}
 
 /* The port's memory model, when this library has the port in it. */
 extern int armrec_mem_init(void) __attribute__((weak));
@@ -265,6 +336,7 @@ static void *log_pump(void *arg)
             line[used] = '\0';
             if (used > 0) {
                 __android_log_write(ANDROID_LOG_INFO, "platrevamp.engine", line);
+                log_file_write("engine", line);
             }
             used = 0;
             if (c != '\n') {
@@ -279,9 +351,14 @@ static void *log_pump(void *arg)
 
 static void log_capture_stdio(void)
 {
+    static int done;
     int fds[2];
     pthread_t t;
 
+    if (done) {
+        return;
+    }
+    done = 1;
     if (pipe(fds) != 0) {
         return;
     }
@@ -300,6 +377,40 @@ static void log_capture_stdio(void)
 extern int main(int argc, char **argv) __attribute__((weak));
 extern void *pc_view_local_page(const char *name, size_t *size)
     __attribute__((weak));
+
+/*
+ * THE DESKTOP VIEWER, when it is linked in -- viewer.c compiled for this
+ * target with its main renamed, over the SDL shim. It is the whole desktop
+ * window: fill layout, HUD bar, chat, party, frames, trade, mail, plates,
+ * theme, and it draws the game too, so when it runs, everything below that
+ * touches EGL, AAudio or the page's input words stands down. Weak so an APK
+ * built without the viewer objects still runs the two-quad path.
+ */
+extern int platrevamp_viewer_main(int argc, char **argv) __attribute__((weak));
+
+/* The front door (mmo_frontdoor.c), when the viewer objects are linked in:
+ * the launcher's login face, run on the viewer's thread before the game. */
+extern int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
+                             char *pass, size_t pcap) __attribute__((weak));
+extern void mmo_frontdoor_apply(char *view_args, size_t cap)
+    __attribute__((weak));
+
+static void engine_go(struct android_app *app);
+
+static int g_viewer_started;
+
+static int viewer_on(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        const char *e = getenv("PLATREVAMP_NO_VIEWER");
+
+        v = (platrevamp_viewer_main != NULL
+             && !(e != NULL && e[0] != '\0' && e[0] != '0')) ? 1 : 0;
+    }
+    return v;
+}
 
 #define VIEW_CHAN "platrevamp"
 
@@ -402,7 +513,6 @@ static void *engine_thread(void *arg)
     argv[0] = arg0;
     argv[1] = NULL;
     LOGI("engine: entering main()");
-    log_capture_stdio();
     main(1, argv);
     LOGE("engine: main() returned -- the game has stopped");
     return NULL;
@@ -445,14 +555,191 @@ static void *stall_watch(void *arg)
     return NULL;
 }
 
+/*
+ * THE VIEWER THREAD IS THE DESKTOP PROGRAM, argv and all. The channel is the
+ * one PC_VIEW names, the theme rides in the app's own external directory
+ * (push the extracted retail theme to <external>/theme and the window is the
+ * themed desktop one; without it, the primitive look), F12 screenshots land
+ * beside the log, and PLATREVAMP_VIEW_ARGS in platrevamp.env appends whatever a
+ * desktop command line would take -- which is how an app with no command
+ * line is given one.
+ */
+static void *viewer_thread(void *arg)
+{
+    static char theme[560], shots[520];
+    static char extra[512], setargs[128];
+    static char *argv[32];
+    struct android_app *app = arg;
+    const char *ext = app->activity->externalDataPath;
+    int argc = 0, rc;
+
+    /*
+     * THE FRONT DOOR, FIRST. The desktop shows the login face before any
+     * game exists, and so does the app: the door runs on this thread, over
+     * the same renderer the viewer takes over afterwards, and only when it
+     * has an answer does the engine boot. Credentials already in the
+     * environment (platrevamp.env, a scripted run) are that answer given ahead
+     * of time, so the door steps aside -- which is also what keeps every
+     * headless drive working unchanged.
+     */
+    {
+        const char *have = getenv("PLATREVAMP_USER");
+        const char *sess = getenv("PLATREVAMP_SESSION");
+        int session_on = sess == NULL || sess[0] == '\0' || sess[0] != '0';
+
+        if (mmo_frontdoor_run != NULL && session_on
+            && (have == NULL || have[0] == '\0')) {
+            static char fd_user[64], fd_pass[64];
+            char art[560];
+
+            snprintf(art, sizeof art, "%s/launcher",
+                     ext != NULL ? ext : "");
+            if (mmo_frontdoor_run(art, fd_user, sizeof fd_user, fd_pass,
+                                  sizeof fd_pass) != 0) {
+                LOGI("front door: exit");
+                exit(0);
+            }
+            LOGI("front door: playing as %s%s", fd_user,
+                 fd_pass[0] == '\0' ? " (saved sign-in)" : "");
+            setenv("PLATREVAMP_USER", fd_user, 1);
+            setenv("PLATREVAMP_PASS", fd_pass, 1);
+        }
+    }
+    /* The settings become the game's environment and the window's rows, the
+     * way the desktop plan pushes them -- after the door, so what was just
+     * saved is what applies, and on scripted runs too. platrevamp.env still
+     * wins where it names the same knob. */
+    setargs[0] = '\0';
+    if (mmo_frontdoor_apply != NULL) {
+        mmo_frontdoor_apply(setargs, sizeof setargs);
+    }
+    engine_go(app);
+
+    argv[argc++] = "platrevamp-view";
+    argv[argc++] = VIEW_CHAN;
+    argv[argc++] = "--fullscreen";
+    argv[argc++] = "--wait";
+    argv[argc++] = "600000";
+    if (ext != NULL) {
+        snprintf(theme, sizeof theme, "%s/theme", ext);
+        snprintf(shots, sizeof shots, "%s", ext);
+        argv[argc++] = "--theme";
+        argv[argc++] = theme;
+        argv[argc++] = "--shots";
+        argv[argc++] = shots;
+    }
+    if (setargs[0] != '\0') {
+        char *p;
+
+        for (p = strtok(setargs, " "); p != NULL && argc < 27;
+             p = strtok(NULL, " ")) {
+            argv[argc++] = p;
+        }
+    }
+    /* Last, so a hand-written row overrides the settings' spelling of it. */
+    {
+        const char *e = getenv("PLATREVAMP_VIEW_ARGS");
+
+        if (e != NULL && e[0] != '\0') {
+            char *p;
+
+            snprintf(extra, sizeof extra, "%s", e);
+            for (p = strtok(extra, " "); p != NULL && argc < 31;
+                 p = strtok(NULL, " ")) {
+                argv[argc++] = p;
+            }
+        }
+    }
+    argv[argc] = NULL;
+
+    LOGI("viewer: starting the desktop window (%d args)", argc);
+    rc = platrevamp_viewer_main(argc, argv);
+    /* The game exiting parks or closes this thread first: the shim's exit
+     * hook runs ahead of the GL driver's own destructors (see
+     * SDL_CreateRenderer), which is what makes a dead session an exit and
+     * not a segfault in libGLES_mali. */
+    LOGE("viewer: the window closed (rc %d) -- the session ends with it", rc);
+    return NULL;
+}
+
+static void viewer_start(struct android_app *app)
+{
+    pthread_t t;
+
+    if (g_viewer_started || !viewer_on()) {
+        return;
+    }
+    if (app->activity->externalDataPath != NULL) {
+        setenv("PLATREVAMP_VIEW_LOG_DIR", app->activity->externalDataPath, 0);
+        /* The no-theme fallback face: DejaVu pushed beside the theme. An
+         * Android app has no distribution fonts, and FreeType with no face
+         * is a window with no words. */
+        {
+            char face[560];
+
+            snprintf(face, sizeof face, "%s/fonts/DejaVuSans.ttf",
+                     app->activity->externalDataPath);
+            setenv("PLATREVAMP_UI_FONT", face, 0);
+        }
+    }
+    g_viewer_started = 1;
+    if (pthread_create(&t, NULL, viewer_thread, app) == 0) {
+        pthread_detach(t);
+    } else {
+        LOGE("viewer: pthread_create failed");
+        g_viewer_started = 0;
+    }
+}
+
 static void engine_start(struct android_app *app)
 {
-    if (g_engine_started || main == NULL) {
+    static int booted;
+
+    if (booted || main == NULL) {
         if (main == NULL) {
             LOGI("engine: no game in this library");
         }
         return;
     }
+    booted = 1;
+    log_open_file(app->activity->externalDataPath != NULL
+                      ? app->activity->externalDataPath
+                      : app->activity->internalDataPath);
+
+    engine_env_file(app->activity->externalDataPath);
+    engine_env_file(app->activity->internalDataPath);
+
+    /* Both threads print; catch it all from here on, not from the engine's
+     * own thread, so the viewer's first lines are not lost to /dev/null. */
+    log_capture_stdio();
+
+    /* The memory map, beside the log: a fault report's eip is unreadable
+     * without it, and nothing outside the process may read /proc on a
+     * release Android. Written once; the library load addresses do not move
+     * after this. */
+    if (app->activity->externalDataPath != NULL) {
+        char path[560];
+        FILE *in, *out;
+
+        snprintf(path, sizeof path, "%s/maps.txt",
+                 app->activity->externalDataPath);
+        in = fopen("/proc/self/maps", "r");
+        out = in != NULL ? fopen(path, "w") : NULL;
+        if (in != NULL && out != NULL) {
+            char line[512];
+
+            while (fgets(line, sizeof line, in) != NULL) {
+                fputs(line, out);
+            }
+        }
+        if (in != NULL) {
+            fclose(in);
+        }
+        if (out != NULL) {
+            fclose(out);
+        }
+    }
+
     if (find_rom(app) != 0) {
         LOGE("engine: no cartridge. Put one at");
         LOGE("engine:   %s/pokeplatinum.us.nds",
@@ -460,13 +747,13 @@ static void engine_start(struct android_app *app)
                  ? app->activity->externalDataPath : "(no external dir)");
         LOGE("engine: the surface stays up so this is readable rather than a"
              " crash.");
+        /* The window still opens: its message screen is the readable form
+         * of this failure, where logcat is not a thing a player has. */
+        viewer_start(app);
         return;
     }
     snprintf(g_savedir, sizeof g_savedir, "%s/save.bin",
              app->activity->internalDataPath);
-
-    engine_env_file(app->activity->externalDataPath);
-    engine_env_file(app->activity->internalDataPath);
 
     setenv("PC_ROM", g_rom, 0);
     setenv("PC_SAVE", g_savedir, 0);
@@ -474,7 +761,40 @@ static void engine_start(struct android_app *app)
      * separate on purpose, so a dropped picture never slows the game down. */
     setenv("PC_PACE", "1", 0);
     setenv("PC_VIEW", VIEW_CHAN, 1);
+    /* The desktop launcher sets this when a player presses Play; this app IS
+     * the play button, so a session is the default and platrevamp.env can still
+     * say 0 to boot the bare port. Credentials come from the front door, or
+     * ride the same file (PLATREVAMP_USER / PLATREVAMP_PASS), or the stored token
+     * when neither names a password. */
+    setenv("PLATREVAMP_SESSION", "1", 0);
+    /* Four worker threads, not the engine's cpus-minus-two six: measured on
+     * this device at hd3d 2, six and four hold the same frame rate, but six
+     * lands two workers on the little cores and the worst frame goes from
+     * 22 ms to 50 -- the tail is what a player feels. platrevamp.env overrides. */
+    setenv("PC_THREADS", "4", 0);
+    /* Where the token and launcher.cfg live: the desktop keeps them under
+     * the config home, so point that inside the sandbox and both sides of
+     * the client (token.c here, the mod's mint on a password login) agree
+     * on the same file. */
+    if (app->activity->internalDataPath != NULL) {
+        setenv("XDG_CONFIG_HOME", app->activity->internalDataPath, 0);
+    }
 
+    viewer_start(app);
+    if (!viewer_on()) {
+        /* No viewer, no front door: the old path boots the engine now. */
+        engine_go(app);
+    }
+}
+
+/* The game's own threads, started when the account question is settled: by
+ * the front door on the viewer's thread, or immediately when the viewer (and
+ * so the door) is off. */
+static void engine_go(struct android_app *app)
+{
+    if (g_engine_started || main == NULL || g_rom[0] == '\0') {
+        return;
+    }
     g_engine_started = 1;
     if (pthread_create(&g_engine, NULL, engine_thread, app) != 0) {
         LOGE("engine: pthread_create failed");
@@ -1075,12 +1395,146 @@ static void log_axes(AInputEvent *ev)
     }
 }
 
+/*
+ * The pad as the viewer's game controller. view_input.c's PADMAP is
+ * POSITIONAL for an Xbox-labelled pad -- SDL A (bottom) means DS B -- while
+ * this device sends Nintendo-labelled keycodes (4.4 measured it), so the
+ * translation here is by POSITION: the button on the right becomes SDL's
+ * right-position button, and PADMAP puts the DS letter back. PC_ANDROID_FACE
+ * =xbox flips the pair exactly as it does on the old path.
+ */
+static int sdl_button_for(int32_t code)
+{
+    switch (code) {
+    case AKEYCODE_BUTTON_A:      return face_xbox() ? 0 /* A */ : 1 /* B */;
+    case AKEYCODE_BUTTON_B:      return face_xbox() ? 1 : 0;
+    case AKEYCODE_BUTTON_X:      return face_xbox() ? 2 /* X */ : 3 /* Y */;
+    case AKEYCODE_BUTTON_Y:      return face_xbox() ? 3 : 2;
+    case AKEYCODE_BUTTON_L1:     return 9;   /* LEFTSHOULDER */
+    case AKEYCODE_BUTTON_R1:     return 10;  /* RIGHTSHOULDER */
+    case AKEYCODE_BUTTON_START:  return 6;   /* START */
+    case AKEYCODE_BUTTON_SELECT: return 4;   /* BACK */
+    case AKEYCODE_DPAD_UP:       return 11;
+    case AKEYCODE_DPAD_DOWN:     return 12;
+    case AKEYCODE_DPAD_LEFT:     return 13;
+    case AKEYCODE_DPAD_RIGHT:    return 14;
+    default:                     return -1;
+    }
+}
+
+/* A developer's keyboard (adb keyevent), as SDL scancodes: the desktop's own
+ * keymap then applies, letters drive text fields, F12 takes a screenshot. */
+static int sdl_scancode_for(int32_t code)
+{
+    if (code >= AKEYCODE_A && code <= AKEYCODE_Z)
+        return 4 + (code - AKEYCODE_A);           /* SDL_SCANCODE_A.. */
+    if (code >= AKEYCODE_0 && code <= AKEYCODE_9)
+        return 0;                                 /* digits: unused keys */
+    switch (code) {
+    case AKEYCODE_ENTER:        return 40;        /* RETURN */
+    case AKEYCODE_ESCAPE:       return 41;
+    case AKEYCODE_DEL:          return 42;        /* backspace */
+    case AKEYCODE_SPACE:        return 44;
+    case AKEYCODE_F10:          return 67;
+    case AKEYCODE_F11:          return 68;
+    case AKEYCODE_F12:          return 69;
+    case AKEYCODE_MOVE_HOME:    return 74;
+    case AKEYCODE_MOVE_END:     return 77;
+    case AKEYCODE_FORWARD_DEL:  return 76;        /* delete */
+    default:                    return 0;
+    }
+}
+
+static int32_t viewer_input(AInputEvent *ev)
+{
+    int32_t type = AInputEvent_getType(ev);
+    int32_t src = AInputEvent_getSource(ev);
+
+    if (type == AINPUT_EVENT_TYPE_KEY) {
+        int32_t code = AKeyEvent_getKeyCode(ev);
+        int32_t act = AKeyEvent_getAction(ev);
+        int down = act == AKEY_EVENT_ACTION_DOWN;
+        int b;
+
+        if (code == AKEYCODE_BACK) {
+            return 0;           /* the framework closes the activity */
+        }
+        if (key_log()) {
+            LOGI("key: code %d %s (viewer)", code, down ? "down" : "up");
+        }
+        b = sdl_button_for(code);
+        if (b >= 0) {
+            mmo_sdlshim_button(b, down);
+            return 1;
+        }
+        b = sdl_scancode_for(code);
+        if (b > 0) {
+            mmo_sdlshim_scancode(b, down);
+            return 1;
+        }
+        return 0;
+    }
+    if (type == AINPUT_EVENT_TYPE_MOTION) {
+        if ((src & AINPUT_SOURCE_CLASS_JOYSTICK) != 0) {
+            float hx = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_HAT_X, 0);
+            float hy = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_HAT_Y, 0);
+            float lx = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_X, 0);
+            float ly = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_Y, 0);
+
+            if (key_log()) {
+                log_axes(ev);
+            }
+            /* The hat wins where it is deflected; the stick where it is. */
+            if (hx < -0.5f || hx > 0.5f) lx = hx;
+            if (hy < -0.5f || hy > 0.5f) ly = hy;
+            mmo_sdlshim_axis(lx, ly);
+            return 1;
+        }
+        if ((src & AINPUT_SOURCE_CLASS_POINTER) != 0) {
+            int32_t act = AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
+            size_t fingers = AMotionEvent_getPointerCount(ev);
+            float sx = AMotionEvent_getX(ev, 0);
+            float sy = AMotionEvent_getY(ev, 0);
+            float y2 = fingers > 1 ? AMotionEvent_getY(ev, 1) : 0.0f;
+            int action;
+
+            switch (act) {
+            case AMOTION_EVENT_ACTION_DOWN:
+                action = 0;
+                break;
+            case AMOTION_EVENT_ACTION_UP:
+            case AMOTION_EVENT_ACTION_CANCEL:
+                action = 2;
+                fingers = 0;
+                break;
+            case AMOTION_EVENT_ACTION_POINTER_UP:
+                action = 1;
+                fingers--;      /* the count still includes the leaver */
+                break;
+            default:
+                action = 1;
+                break;
+            }
+            if (key_log() && action == 0) {
+                LOGI("pen: screen %.0f,%.0f -> viewer (fingers %u)", sx, sy,
+                     (unsigned)fingers);
+            }
+            mmo_sdlshim_touch(action, sx, sy, (int)fingers, y2);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int32_t on_input(struct android_app *app, AInputEvent *ev)
 {
     int32_t type = AInputEvent_getType(ev);
     int32_t src = AInputEvent_getSource(ev);
 
     (void)app;
+    if (viewer_on()) {
+        return viewer_input(ev);
+    }
     if (type == AINPUT_EVENT_TYPE_KEY) {
         int32_t code = AKeyEvent_getKeyCode(ev);
         int32_t act = AKeyEvent_getAction(ev);
@@ -1403,27 +1857,48 @@ static void audio_report(void)
 
 static void on_cmd(struct android_app *app, int32_t cmd)
 {
+    /* Unconditional and NOT behind key_log(): lifecycle commands arrive
+     * before platrevamp.env is read, and asking would cache the answer early
+     * and wrongly for the whole run. */
+    LOGI("cmd: %d (window %p)", cmd, (void *)app->window);
     switch (cmd) {
     case APP_CMD_INIT_WINDOW:
-        if (app->window != NULL && egl_up(app->window) == 0) {
-            probe_guest_map();
+        if (app->window == NULL) {
+            break;
+        }
+        probe_guest_map();
+        engine_start(app);      /* reads platrevamp.env, starts both threads */
+        if (viewer_on()) {
+            mmo_sdlshim_set_window(app->window);
+        } else if (egl_up(app->window) == 0) {
             gl_up();
-            engine_start(app);
         }
         break;
     case APP_CMD_TERM_WINDOW:
         /* The surface is gone the moment this returns -- a home press, or
          * the far side of a rotation the activity did not keep. */
-        egl_down();
+        if (viewer_on()) {
+            mmo_sdlshim_set_window(NULL);
+        } else {
+            egl_down();
+        }
         break;
     case APP_CMD_PAUSE:
         /* A backgrounded game that keeps playing is a game somebody hears
          * from another app. The engine keeps running: it is a session on a
          * server and stopping it is a disconnection. */
-        audio_stop();
+        if (viewer_on()) {
+            mmo_sdlshim_background(1);
+        } else {
+            audio_stop();
+        }
         break;
     case APP_CMD_RESUME:
-        audio_start();
+        if (viewer_on()) {
+            mmo_sdlshim_background(0);
+        } else {
+            audio_start();
+        }
         break;
     case APP_CMD_WINDOW_RESIZED:
     case APP_CMD_CONFIG_CHANGED:
@@ -1480,9 +1955,12 @@ void android_main(struct android_app *app)
          * Block only when there is nothing to draw. With a surface up this
          * polls with no timeout and the pacing comes from eglSwapBuffers,
          * which is what makes "the device's rate" the device's and not a
-         * number written here.
+         * number written here. When the VIEWER owns the screen this thread
+         * draws nothing at all: it wakes for events and a ten-second
+         * heartbeat, and everything else happens on the viewer's thread.
          */
-        int timeout = (g_egl.dpy == EGL_NO_DISPLAY) ? -1 : 0;
+        int timeout = viewer_on() ? 10000
+                      : (g_egl.dpy == EGL_NO_DISPLAY) ? -1 : 0;
 
         while (ALooper_pollOnce(timeout, NULL, &events, (void **)&src) >= 0) {
             if (src != NULL) {
@@ -1496,6 +1974,28 @@ void android_main(struct android_app *app)
                 return;
             }
             timeout = 0;
+        }
+
+        if (viewer_on()) {
+            /* The heartbeat: the game's publish rate, ten-secondly, so a
+             * frozen viewer and a frozen game can be told apart in the log. */
+            uint64_t now = now_ns();
+
+            if (now - last >= 10000000000ull) {
+                struct platrevamp_view_shm *p =
+                    pc_view_local_page != NULL
+                        ? pc_view_local_page(VIEW_CHAN, NULL)
+                        : NULL;
+                uint32_t seq = p != NULL ? p->seq : 0;
+                double secs = (double)(now - last) / 1e9;
+
+                LOGI("game: published %.1f fps over %.0f s (viewer %s)",
+                     (double)(seq - last_seq) / secs, secs,
+                     mmo_sdlshim_active() ? "up" : "starting");
+                last_seq = seq;
+                last = now;
+            }
+            continue;
         }
 
         if (g_egl.dpy == EGL_NO_DISPLAY) {

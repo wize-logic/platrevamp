@@ -8,6 +8,7 @@ import de.fiereu.network.session
 import de.fiereu.platrevamp.net.game.GameProtocol
 import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.server.game.handler.GameAppHandler
+import de.fiereu.platrevamp.server.game.matchmaking.MatchmakingRounds
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.session.SessionRegistryHandler
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -35,8 +36,10 @@ constructor(
     private val rootKey: ECPrivateKey,
     private val handlerProvider: Provider<GameAppHandler>,
     private val sessionRegistry: SessionRegistry,
+    private val matchmakingRounds: MatchmakingRounds,
 ) {
   fun start() {
+    matchmakingRounds.start()
     val channel =
         ServerBootstrap()
             .group(bossGroup, workerGroup)

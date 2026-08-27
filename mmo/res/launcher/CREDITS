@@ -12,6 +12,13 @@ platrevamp-launch (interactive window)
     raylib and raygui, zlib License. raygui: Ramon Santamaria
     (@raysan5), 2014-2026. The notice is mmo/third_party/raygui.LICENSE.
 
+the Android app (the same window, in the handheld build)
+    FreeType 2.13.3, FreeType License (BSD-style, with credit).
+    Portions of this software are copyright (C) 2026 The FreeType
+    Project (www.freetype.org). All rights reserved.
+    Statically linked into the handheld library only; the desktop
+    builds use the machine's own FreeType and ship nothing.
+
 platrevamp-view (the game's window)
     SDL2 2.32.10, zlib License.
     Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>

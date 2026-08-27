@@ -230,7 +230,16 @@ from the Contest Hall: it wants the Poffin Case and a berry, and the berry's
 flavour picks the condition — spicy for Cool, dry for Beauty, sweet for
 Cute, bitter for Smart, sour for Tough. Nothing plants or sells berries yet,
 so for now the developer `/shop` carries the case and one berry of each
-flavour. Link contests are still `ENGINE_LIMITS.md` §7c.
+flavour.
+
+**A link contest is the same desk, one receptionist along.** Ask the link
+receptionist instead of the official one and the hall puts you in a queue
+rather than opening the DS's old "join a group / become the leader" screens:
+two to four players who asked for the same rank and type are seated
+together, and the engine fills any empty places with its own rivals, so it
+never waits for a fourth. A link contest awards no ribbon — that is the
+game's own rule, not ours — and what it leaves instead is a placement on
+the link records board.
 
 ## When it goes wrong
 

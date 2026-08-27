@@ -4,13 +4,13 @@ import de.fiereu.platrevamp.common.CharacterPermissions
 import de.fiereu.platrevamp.net.game.packets.HighScoreAppearance
 import de.fiereu.platrevamp.net.game.packets.HighScoreBoardPacket
 import de.fiereu.platrevamp.net.game.packets.HighScoreEntry
-import de.fiereu.platrevamp.net.game.packets.MatchmakingMemberProgressPacket
-import de.fiereu.platrevamp.net.game.packets.MatchmakingRankingEntry
 import de.fiereu.platrevamp.net.game.packets.MatchmakingRentalPreview
 import de.fiereu.platrevamp.net.game.packets.MatchmakingRentalsPacket
-import de.fiereu.platrevamp.net.game.packets.MatchmakingSideTeamPacket
 import de.fiereu.platrevamp.net.game.packets.TournamentMatchup
 import de.fiereu.platrevamp.net.game.packets.TournamentMatchupsPacket
+import de.fiereu.platrevamp.net.game.packets.matchmaking.TournamentEntrantCountPacket
+import de.fiereu.platrevamp.net.game.packets.matchmaking.TournamentPagePacket
+import de.fiereu.platrevamp.net.game.packets.matchmaking.TournamentRecord
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,29 +43,29 @@ class CompeteCommand @Inject constructor() : ChatCommand {
             pokemon = null,
         ))
     ctx.session.send(
-        MatchmakingSideTeamPacket(
-            sessionId = 0,
-            opponentSide = false,
+        TournamentPagePacket(
+            tab = 0,
+            active = false,
             page = 1,
-            slot = 1,
-            team =
+            total = 1,
+            tournaments =
                 listOf(
-                    MatchmakingRankingEntry(
-                        entityId = 7L,
-                        rank = 0,
-                        flags = 0,
+                    TournamentRecord(
+                        id = 7L,
+                        kind = 0,
+                        type = 0,
                         name = "Test Cup",
-                        value1 = 8,
-                        species = 0,
-                        ribbons = 0L,
-                        value2 = 0,
-                        value3 = 0,
-                        value4 = 15,
+                        capacity = 8,
+                        formatId = 0,
+                        startTime = 0L,
+                        byte1 = 0,
+                        int1 = 0,
+                        byte2 = 15,
                         flag1 = false,
                         flag2 = false,
                     )),
         ))
-    ctx.session.send(MatchmakingMemberProgressPacket(entityId = 7L, current = 4, total = 2))
+    ctx.session.send(TournamentEntrantCountPacket(tournamentId = 7L, entered = 4, checkedIn = 2))
     ctx.session.send(
         TournamentMatchupsPacket(
             matchups =

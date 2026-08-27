@@ -197,9 +197,54 @@ APPDIR   := $(NROOT)/android
 APPGLUE  := $(NDK)/sources/android/native_app_glue
 APPOBJ   := $(BUILD)/android
 APPOBJS  := $(APPOBJ)/mmo_android_main.o $(APPOBJ)/android_native_app_glue.o
-APPCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -I$(APPGLUE) -I$(NROOT)/include
+APPCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -I$(APPGLUE) -I$(NROOT)/include \
+             -I$(NROOT)/android/sdlshim
 
-EXTRA_FUSED_OBJS := $(APPOBJS)
+# ---------------------------------------------------- the desktop viewer
+#
+# THE WHOLE DESKTOP WINDOW, COMPILED FOR THE DEVICE. Phase 7's shim
+# (android/sdlshim) is an SDL.h of our own over the app's GLES2 context, and
+# it is sized so that every viewer translation unit compiles UNMODIFIED --
+# viewer.c included, with its main renamed by a flag. The handheld then runs
+# the desktop's own fill layout, HUD bar, chat, party, frames, trade, mail
+# and theme, and a fork of any of it never exists to rot.
+#
+# FreeType is the one dependency the NDK does not ship: a static armeabi-v7a
+# build unpacked under a prefix, the same arrangement as the NDK itself.
+FT_ANDROID ?= $(HOME)/.local/opt/freetype-android
+
+VIEWOBJ  := $(APPOBJ)/viewer
+VIEWSRCS := viewer.c view_geom.c view_font.c view_input.c view_status.c \
+            view_hud.c view_ui.c view_ui_draw.c view_ui_chat.c \
+            view_ui_game.c view_ui_bar.c view_ui_wins.c view_ui_party.c \
+            view_ui_gtl.c view_ui_mail.c view_ui_theme.c
+VIEWOBJS := $(VIEWSRCS:%.c=$(VIEWOBJ)/%.o) $(APPOBJ)/sdlshim.o \
+            $(APPOBJ)/mmo_frontdoor.o
+VIEWCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall \
+              -I$(NROOT)/android/sdlshim -I$(NROOT)/include \
+              -I$(NROOT)/viewer -I$(FT_ANDROID)/include/freetype2
+
+$(VIEWOBJ)/viewer.o: EXTRA_VIEWFLAGS := -Dmain=platrevamp_viewer_main
+
+$(VIEWOBJ)/%.o: $(NROOT)/viewer/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(VIEWCFLAGS) $(EXTRA_VIEWFLAGS) -c -o $@ $<
+
+$(APPOBJ)/sdlshim.o: $(NROOT)/android/sdlshim/sdlshim.c
+	@mkdir -p $(dir $@)
+	$(CC) $(VIEWCFLAGS) -c -o $@ $<
+
+# The front door speaks the viewer's language (SDL.h, the ui primitives),
+# so it compiles with the viewer's flags even though it lives with the app.
+$(APPOBJ)/mmo_frontdoor.o: $(NROOT)/android/src/mmo_frontdoor.c
+	@mkdir -p $(dir $@)
+	$(CC) $(VIEWCFLAGS) -c -o $@ $<
+
+# The client archive appears AFTER the viewer objects too: the engine's link
+# names EXTRA_OBJS as '$(LIB) $(EXTRA_FUSED_OBJS)', and an archive resolves
+# nothing for an object listed after it.
+EXTRA_FUSED_OBJS := $(APPOBJS) $(VIEWOBJS) $(LIB) \
+                    $(FT_ANDROID)/lib/libfreetype.a
 FUSED_NAME := libpokeplatinum.so
 FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio'
 # THE ONLY SYMBOL THE PLATFORM LOOKS UP IN THIS LIBRARY. NativeActivity
@@ -217,8 +262,9 @@ $(APPOBJ)/android_native_app_glue.o: $(APPGLUE)/android_native_app_glue.c
 	@mkdir -p $(dir $@)
 	$(CC) $(APPCFLAGS) -Wno-deprecated-declarations -c -o $@ $<
 
-.PHONY: appobjs
+.PHONY: appobjs viewobjs
 appobjs: $(APPOBJS)
+viewobjs: $(VIEWOBJS)
 
 # ------------------------------------------------------------ packaging
 #
@@ -248,13 +294,27 @@ $(KEYSTORE):
 	   -dname "CN=PlatRevamp handheld debug" >/dev/null 2>&1
 	@echo "  KEY     $@"
 
-.PHONY: apk
+.PHONY: apk apk-live
 apk: $(APK)
+
+# The APK a person PLAYS: pinned to the live server, exactly as dist.sh pins
+# a release, and read from dist.sh so the address never lives in two files.
+# A plain `apk` keeps dialing this WSL's own servers, which no device can
+# reach from outside, so the playable build is this one.
+apk-live:
+	@host=$$(sh -c '. /dev/null; grep -o "RELEASE_HOST=.*" $(NROOT)/dist.sh | head -1 | sed "s/.*:-\([^}]*\)}.*/\1/"'); \
+	 key=$$(grep -o 'RELEASE_ROOT_KEY=.*' $(NROOT)/dist.sh | head -1 | sed 's/.*:-\([^}]*\)}.*/\1/'); \
+	 if [ -z "$$host" ] || [ -z "$$key" ]; then \
+	   echo "apk-live: cannot read RELEASE_HOST / RELEASE_ROOT_KEY from dist.sh"; exit 1; fi; \
+	 echo "apk-live: pinning $$host"; \
+	 $(MAKE) -f $(firstword $(MAKEFILE_LIST)) \
+	   SERVER_HOST=$$host SERVER_LOGIN_PORT=2106 SERVER_GAME_PORT=7777 \
+	   SERVER_ROOT_KEY=$$key apk
 
 # The fused library is the payload and it is stripped on the way in. The
 # unstripped one is 48 MB of which 44 are debug info no phone can use and
 # every install has to carry; the armhf kit strips for the same reason.
-$(APK): $(APPOBJS) $(KEYSTORE) FORCE
+$(APK): $(APPOBJS) $(VIEWOBJS) $(KEYSTORE) FORCE
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) fused
 	@# A TRANSLATION UNIT THE COMPILER REFUSED IS NOT A WARNING HERE. The
 	@# engine's build skips one that will not compile and carries on, which is

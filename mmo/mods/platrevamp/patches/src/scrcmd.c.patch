@@ -1,0 +1,80 @@
+--- a/src/scrcmd.c
++++ b/src/scrcmd.c
+@@ -3812,6 +3812,55 @@
+     return TRUE;
+ }
+ 
++/* platrevamp: the Contest Hall's link door.
++ *
++ * Retail's two commands here open the DS communication club -- "join a group"
++ * or "become the leader" -- and wait for a wireless group to form. This client's
++ * group is its server and its queue, so for a contest both commands mean the
++ * same thing: ask to be put in one, and wait for a seat. Everything either side
++ * of this is the lobby's own bytecode, unchanged, including the yes/no in front
++ * of it and the branch on the code that comes back.
++ *
++ * The party slot the player already registered is in VAR_MAP_LOCAL_0x02: the
++ * lobby's script picks the Pokemon BEFORE it forms the group
++ * (Contests_OfficialContestRegisterMon runs before Contests_OfficialContestStart),
++ * so by the time either command runs there is a monster chosen.
++ * mmo/mods/platrevamp/src/platrevamp_contest_link.c. */
++static BOOL platrevamp_contest_club_poll(ScriptContext *ctx)
++{
++    extern int platrevamp_contest_club_result(void);
++
++    FieldSystem *fieldSystem = ctx->fieldSystem;
++    u16 *destVar = FieldSystem_GetVarPointer(fieldSystem, ctx->data[0]);
++    int code = platrevamp_contest_club_result();
++
++    if (code == COMM_CLUB_RET_0) {
++        return FALSE;
++    }
++
++    *destVar = code;
++    return TRUE;
++}
++
++/* 1 when this client took the door, so the retail comm club stays out of it. */
++static BOOL platrevamp_contest_club_take(ScriptContext *ctx, int commType,
++    int contestType, int contestRank, u16 destVarID)
++{
++    extern int platrevamp_contest_club_start(int commType, int contestType,
++        int contestRank, int partySlot);
++
++    u16 *slotVar = FieldSystem_GetVarPointer(ctx->fieldSystem, VAR_MAP_LOCAL_0x02);
++    int slot = slotVar != NULL ? (int)*slotVar : 0;
++
++    if (!platrevamp_contest_club_start(commType, contestType, contestRank, slot)) {
++        return FALSE;
++    }
++
++    ctx->data[0] = destVarID;
++    ScriptContext_Pause(ctx, platrevamp_contest_club_poll);
++    return TRUE;
++}
++
+ static BOOL ScrCmd_StartBattleClient(ScriptContext *ctx)
+ {
+     FieldSystem *fieldSystem = ctx->fieldSystem;
+@@ -3820,6 +3869,10 @@
+     u16 v3 = ScriptContext_GetVar(ctx);
+     u16 destVarID = ScriptContext_ReadHalfWord(ctx);
+ 
++    if (platrevamp_contest_club_take(ctx, commType, v2, v3, destVarID)) {
++        return TRUE;
++    }
++
+     CommClub_StartBattleClient(fieldSystem, commType, v2, v3);
+     ctx->data[0] = destVarID;
+     ScriptContext_Pause(ctx, sub_02042F74);
+@@ -3850,6 +3903,10 @@
+     u16 v3 = ScriptContext_GetVar(ctx);
+     u16 destVarID = ScriptContext_ReadHalfWord(ctx);
+ 
++    if (platrevamp_contest_club_take(ctx, commType, v2, v3, destVarID)) {
++        return TRUE;
++    }
++
+     CommClub_StartBattleServer(fieldSystem, commType, v2, v3);
+     ctx->data[0] = destVarID;
+     ScriptContext_Pause(ctx, sub_0204300C);

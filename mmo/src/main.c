@@ -290,6 +290,17 @@ static void print_party(const platrevamp_party *p)
                m->slot, m->dex_id, m->species, m->level, m->hp,
                m->egg ? " egg" : "", m->shiny ? " shiny" : "", m->ot,
                m->nickname[0] ? ", nicknamed " : "", m->nickname);
+        /* The contest half, printed only when there is one: it is zero for
+         * every monster that has never been raised for one, and a line of
+         * zeroes under every party member would bury the rest. The ribbon mask
+         * is what decides which contest rank this monster may enter. */
+        if (m->cond[0] || m->cond[1] || m->cond[2] || m->cond[3] || m->cond[4]
+            || m->sheen || m->ribbons_super)
+            printf("    contest: cool %u beauty %u cute %u smart %u tough %u,"
+                   " sheen %u, ribbons %08x%08x\n",
+                   m->cond[0], m->cond[1], m->cond[2], m->cond[3], m->cond[4],
+                   m->sheen, (unsigned)(m->ribbons_super >> 32),
+                   (unsigned)(m->ribbons_super & 0xffffffffu));
         printf("    nature %s, ability slot %d%s, friendship %d, form %d\n",
                nature_name(m->nature), m->ability_slot,
                m->ability_unrenderable ? " (hidden: no engine ability)" : "",
@@ -1369,6 +1380,363 @@ static int cmd_pair(int argc, char **argv)
         }
     }
     return drive_pair(&a, &b);
+}
+
+/* --- contest: two sessions queue, are seated, and relay ---------------------
+ *
+ * The wire half of a link Super Contest, without an engine on either end.
+ *
+ * The contest scene itself is the engine's and needs a window; what does not is
+ * the group. Two sessions ask for the same rank and type, the server fills a
+ * lobby out of them and seats both, each learns its own place and the other's
+ * name, one broadcasts a blob and the other has to receive it with the sender's
+ * seat stamped on it, and finally both report the same placements and the server
+ * agrees. Every one of those is a thing that can be wrong on its own, and none
+ * of them needs a contest to be drawn.
+ *
+ * Both sides declare that they run field scripts, which is what the server
+ * requires before it will seat a contest: the scene is the engine's, so a client
+ * that does not run scenes cannot hold one. This drive declares it because it is
+ * exercising the wire under the same terms the real client does. */
+typedef struct {
+    const char    *tag;
+    platrevamp_client *c;
+    int ready;
+    int joined;
+    int queued;
+    int seated;
+    int seat;
+    int humans;
+    int got_blob;
+    int blob_from;
+    int asked;
+    int refused;
+    int peer_gone;
+    int failed;
+} contest_side;
+
+static void contest_drain(contest_side *s)
+{
+    platrevamp_event ev;
+
+    while (platrevamp_client_poll_event(s->c, &ev)) {
+        switch (ev.kind) {
+        case PLATREVAMP_EV_STATUS:
+            printf("%s: -> %s\n", s->tag, platrevamp_status_name(ev.status));
+            if (ev.status == PLATREVAMP_AUTHED
+                || ev.status == PLATREVAMP_REQUESTING_GAME
+                || ev.status == PLATREVAMP_JOINING_GAME
+                || ev.status == PLATREVAMP_IN_GAME
+                || ev.status == PLATREVAMP_FAILED)
+                s->ready = 1;
+            if (ev.status == PLATREVAMP_FAILED)
+                s->failed = 1;
+            break;
+        case PLATREVAMP_EV_JOINED:
+            s->joined = 1;
+            break;
+        case PLATREVAMP_EV_CONTEST: {
+            const platrevamp_contest *ct = platrevamp_client_contest(s->c);
+
+            /* Neither queued nor seated after having asked: the server said no
+             * out loud. A refusal that arrived as silence would leave the
+             * Contest Hall's script paused with a player standing at the desk,
+             * which is what this drive checks before it checks anything else. */
+            if (!ct->valid && !ct->queued && s->asked) {
+                s->refused = 1;
+                printf("%s: the queue request was refused\n", s->tag);
+                break;
+            }
+            if (ct->valid && !s->seated) {
+                s->seated = 1;
+                s->seat = ct->seat;
+                s->humans = ct->humans;
+                printf("%s: seated in contest %d as seat %d of %d, rank %d type %d\n",
+                       s->tag, ct->session_id, ct->seat, ct->humans,
+                       ct->rank, ct->type);
+                for (int i = 0; i < ct->humans; i++)
+                    printf("%s:   seat %d is %s\n", s->tag, i,
+                           ct->contestant[i].name[0] ? ct->contestant[i].name : "?");
+            } else if (ct->queued && !s->seated && !s->queued) {
+                s->queued = 1;
+                printf("%s: queued (%d of %d waiting)\n", s->tag,
+                       ct->queued_have, ct->queued_want);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    /* The relayed half is a queue rather than an event, for the same reason a
+     * link battle's blobs are: the engine drains it on the contest's own clock. */
+    {
+        mmo_contest_comm blob;
+
+        while (platrevamp_client_contest_recv(s->c, &blob)) {
+            if (blob.kind == MMO_CONTEST_KIND_LEAVE) {
+                /* The engine reads this as CommSys_IsPlayerConnected turning
+                 * false for that seat, which is what lets every barrier after
+                 * it stop waiting for a console that has gone. */
+                s->peer_gone = 1;
+                printf("%s: seat %d left the contest\n", s->tag, blob.seat);
+            }
+            if (blob.kind == MMO_CONTEST_KIND_DATA) {
+                s->got_blob = 1;
+                s->blob_from = blob.seat;
+                printf("%s: received %d byte(s) from seat %d, command %d\n",
+                       s->tag, blob.len, blob.seat,
+                       blob.len > 0 ? blob.data[0] : -1);
+            }
+        }
+    }
+}
+
+/* `drop` runs the other half of the story: instead of both sides finishing, B
+ * walks out once the contest is seated and A has to be told. That is the case
+ * that hangs if it is wrong -- every barrier in a contest waits for every seat,
+ * so a seat that goes away without the others hearing stops the contest for
+ * everyone still in it, and no amount of driving the happy path would notice. */
+static int drive_contest(const platrevamp_config *ca, const platrevamp_config *cb,
+                         int rank, int type, int drop)
+{
+    enum { PH_JOIN, PH_REFUSED, PH_QUEUE, PH_SEATED, PH_RELAY, PH_RESULT,
+           PH_DONE } ph = PH_JOIN;
+    contest_side a = { .tag = "A", .c = platrevamp_client_new() };
+    contest_side b = { .tag = "B", .c = platrevamp_client_new() };
+    int b_started = 0, phase_frames = 0, rc = 1;
+    const int JOIN_WAIT = 8000;
+    const int STEP_WAIT = 3000;
+    /* The lobby holds a short group for a window, in case a third player is a
+     * few seconds behind, so waiting to be seated is the one step that takes
+     * longer than a round trip. At the 2ms pacing below this is ~50 seconds. */
+    const int SEAT_WAIT = 25000;
+
+    if (!a.c || !b.c) {
+        fprintf(stderr, "error: out of memory\n");
+        platrevamp_client_free(a.c);
+        platrevamp_client_free(b.c);
+        return 1;
+    }
+    platrevamp_client_start(a.c, ca);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(a.c);
+        if (b_started)
+            platrevamp_client_pump(b.c);
+        contest_drain(&a);
+        if (b_started)
+            contest_drain(&b);
+        if (!b_started && a.ready) {
+            platrevamp_client_start(b.c, cb);
+            b_started = 1;
+        }
+        if (a.failed || (b_started && b.failed))
+            goto done;
+        phase_frames++;
+
+        switch (ph) {
+        case PH_JOIN:
+            if (a.joined && b.joined) {
+                /* A slot with nothing in it first. The server has to say no on
+                 * the wire and not merely in a chat line: this side queues
+                 * itself the moment it asks, and the Contest Hall's script then
+                 * waits on the answer. */
+                platrevamp_client_contest_queue(a.c, rank, type,
+                                             PLATREVAMP_PARTY_MAX - 1);
+                a.asked = 1;
+                printf("A: asked with an empty party slot\n");
+                ph = PH_REFUSED;
+                phase_frames = 0;
+            } else if (phase_frames > JOIN_WAIT) {
+                fprintf(stderr, "error: both sessions did not reach the map\n");
+                goto done;
+            }
+            break;
+
+        case PH_REFUSED:
+            if (a.refused) {
+                a.asked = 0;
+                a.refused = 0;
+                platrevamp_client_contest_queue(a.c, rank, type, 0);
+                platrevamp_client_contest_queue(b.c, rank, type, 0);
+                a.asked = b.asked = 1;
+                printf("both sessions asked for a rank %d type %d contest\n",
+                       rank, type);
+                ph = PH_QUEUE;
+                phase_frames = 0;
+            } else if (phase_frames > STEP_WAIT) {
+                fprintf(stderr, "error: an empty party slot was not refused;"
+                                " the desk would wait forever\n");
+                goto done;
+            }
+            break;
+
+        case PH_QUEUE:
+            if (a.seated && b.seated) {
+                if (a.seat == b.seat) {
+                    fprintf(stderr, "error: both players were given seat %d\n",
+                            a.seat);
+                    goto done;
+                }
+                if (a.humans != 2 || b.humans != 2) {
+                    fprintf(stderr, "error: a two-player contest seated %d and"
+                                    " %d humans\n", a.humans, b.humans);
+                    goto done;
+                }
+                ph = PH_SEATED;
+                phase_frames = 0;
+            } else if (phase_frames > SEAT_WAIT) {
+                fprintf(stderr, "error: the lobby did not seat both players"
+                                " (A %s, B %s)\n",
+                        a.seated ? "seated" : "waiting",
+                        b.seated ? "seated" : "waiting");
+                goto done;
+            }
+            break;
+
+        case PH_SEATED: {
+            if (drop) {
+                /* B is gone. The server hears the socket close and tells
+                 * everyone still seated, which is what the engine reads as
+                 * CommSys_IsPlayerConnected turning false for that seat. */
+                platrevamp_client_disconnect(b.c);
+                printf("B: left without finishing\n");
+                ph = PH_RELAY;
+                phase_frames = 0;
+                break;
+            }
+            /* One of the contest's own commands: id 26 is the seed exchange
+             * every link contest opens with. The bytes are the engine's and
+             * nothing on this wire reads them, so any body will do to prove the
+             * relay carries one whole and names its sender. */
+            static const u8 seed[] = { 26, 110, 0, 1 };
+
+            platrevamp_client_contest_send(a.c, MMO_CONTEST_KIND_DATA,
+                                        seed, sizeof seed);
+            printf("A: broadcast command %d (%d bytes)\n", seed[0],
+                   (int)sizeof seed);
+            ph = PH_RELAY;
+            phase_frames = 0;
+            break;
+        }
+
+        case PH_RELAY:
+            if (drop) {
+                if (a.peer_gone) {
+                    printf("contest: a seat that walked out was announced to"
+                           " the one still in it\n");
+                    rc = 0;
+                    goto done;
+                }
+                if (phase_frames > STEP_WAIT) {
+                    fprintf(stderr, "error: B left and A was never told; every"
+                                    " barrier after this would wait forever\n");
+                    goto done;
+                }
+                break;
+            }
+            if (b.got_blob) {
+                if (b.blob_from != a.seat) {
+                    fprintf(stderr, "error: B was told the blob came from seat"
+                                    " %d, but A holds seat %d\n",
+                            b.blob_from, a.seat);
+                    goto done;
+                }
+                if (a.got_blob) {
+                    fprintf(stderr, "error: A received its own broadcast; the"
+                                    " relay must not loop a sender back\n");
+                    goto done;
+                }
+                ph = PH_RESULT;
+                phase_frames = 0;
+            } else if (phase_frames > STEP_WAIT) {
+                fprintf(stderr, "error: the broadcast never reached B\n");
+                goto done;
+            }
+            break;
+
+        case PH_RESULT: {
+            /* Both sides agree: seat 0 won. A contest whose clients disagree is
+             * one the server must refuse, but that is a check for a suite
+             * rather than a live drive -- here the point is that agreement
+             * settles and neither side is left waiting. */
+            static const u8 placement[2] = { 0, 1 };
+
+            platrevamp_client_contest_result(a.c, placement, 2);
+            platrevamp_client_contest_result(b.c, placement, 2);
+            printf("both sides reported the same placements\n");
+            ph = PH_DONE;
+            phase_frames = 0;
+            break;
+        }
+
+        case PH_DONE:
+            if (phase_frames > 120) {
+                int dropped = platrevamp_client_contest_dropped(a.c)
+                              + platrevamp_client_contest_dropped(b.c);
+
+                if (dropped) {
+                    fprintf(stderr, "error: %d relayed blob(s) were dropped\n",
+                            dropped);
+                    goto done;
+                }
+                printf("contest: the queue seated two players, the relay named"
+                       " its sender, and the result settled\n");
+                rc = 0;
+                goto done;
+            }
+            break;
+        }
+        mmo_plat_sleep_us(2000);
+    }
+    fprintf(stderr, "error: the contest drive ran out of frames\n");
+
+done:
+    platrevamp_client_disconnect(a.c);
+    platrevamp_client_disconnect(b.c);
+    platrevamp_client_free(a.c);
+    platrevamp_client_free(b.c);
+    return rc;
+}
+
+static int cmd_contest(int argc, char **argv)
+{
+    platrevamp_config a, b;
+    int rank = 0, type = 0, drop = 0;
+
+    memset(&a, 0, sizeof a);
+    memset(&b, 0, sizeof b);
+    a.mode = b.mode = PLATREVAMP_MODE_GAME_JOIN;
+    a.user = "admin"; a.pass = "admin";
+    b.user = "test";  b.pass = "test";
+    a.local_scripts = b.local_scripts = 1;
+
+    for (int i = 0; i < argc; i++) {
+        int has_next = (i + 1 < argc);
+        if (strcmp(argv[i], "--user") == 0 && has_next)
+            a.user = argv[++i];
+        else if (strcmp(argv[i], "--pass") == 0 && has_next)
+            a.pass = argv[++i];
+        else if (strcmp(argv[i], "--user2") == 0 && has_next)
+            b.user = argv[++i];
+        else if (strcmp(argv[i], "--pass2") == 0 && has_next)
+            b.pass = argv[++i];
+        else if (strcmp(argv[i], "--character") == 0 && has_next) {
+            a.select_name = argv[++i];
+            set_select_how(&a, PLATREVAMP_SELECT_NAME);
+        } else if (strcmp(argv[i], "--character2") == 0 && has_next) {
+            b.select_name = argv[++i];
+            set_select_how(&b, PLATREVAMP_SELECT_NAME);
+        } else if (strcmp(argv[i], "--rank") == 0 && has_next) {
+            rank = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--type") == 0 && has_next) {
+            type = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--drop") == 0) {
+            drop = 1;
+        }
+    }
+    return drive_contest(&a, &b, rank, type, drop);
 }
 
 /* --- warp: a server-driven map transition, watched live ---------------------
@@ -2932,14 +3300,23 @@ static int drive_compete(const platrevamp_config *cfg, int send_all)
                     static const s8 langs[2] = { 0, 1 };
                     int bad = 0;
 
-                    /* Every c2s of the group, in one burst. Nothing on the
-                     * server answers any of them yet, so what this measures
-                     * is whether they are framed and accepted at all. */
+                    static const s8 queues[1] = { 0 };
+                    static const s8 slots[1] = { 0 };
+
+                    /* Every c2s of the group, in one burst. Three of them are
+                     * answered now -- the signup, the withdrawal it is
+                     * followed by, and the language list -- and the rest still
+                     * measure only whether they are framed and accepted. */
                     bad |= platrevamp_client_queue_langs(c, langs, 2) != 0;
                     bad |= platrevamp_client_tier_select(c, 0, 1) != 0;
                     bad |= platrevamp_client_queue_tier(c, 3) != 0;
                     bad |= platrevamp_client_queue_target(c, 11, 2) != 0;
                     bad |= platrevamp_client_queue_teleport(c) != 0;
+                    bad |= platrevamp_client_queue_signup(c, queues, slots, 1) != 0;
+                    /* Refused rather than framed: the count byte is the
+                     * discriminator, so an empty list is a tournament. */
+                    bad |= platrevamp_client_queue_signup(c, queues, slots, 0) != -1;
+                    bad |= platrevamp_client_tourney_signup(c, 7, 0) != 0;
                     bad |= platrevamp_client_queue_join(c) != 0;
                     bad |= platrevamp_client_queue_leave(c) != 0;
                     bad |= platrevamp_client_queue_cancel(c) != 0;
@@ -2952,7 +3329,7 @@ static int drive_compete(const platrevamp_config *cfg, int send_all)
                         fprintf(stderr, "error: a request would not send\n");
                         goto done;
                     }
-                    printf("sent thirteen requests\n");
+                    printf("sent fifteen requests\n");
                 }
                 printf("asking for a board\n");
                 if (platrevamp_client_send_chat(c, "/compete") != 0) {
@@ -6800,6 +7177,8 @@ int main(int argc, char **argv)
         return cmd_trade(argc - 2, argv + 2);
     if (strcmp(argv[1], "link") == 0)
         return cmd_link(argc - 2, argv + 2);
+    if (strcmp(argv[1], "contest") == 0)
+        return cmd_contest(argc - 2, argv + 2);
     if (strcmp(argv[1], "gift") == 0)
         return cmd_gift(argc - 2, argv + 2);
     if (strcmp(argv[1], "say") == 0)

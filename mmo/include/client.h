@@ -384,7 +384,12 @@ typedef enum {
      * 0xDC), a search page arrived (s2c 0x9B) or the trade log
      * came back (s2c 0x5E). The store the client holds has
      * already been updated — read it with platrevamp_client_gtl(). */
-    PLATREVAMP_EV_GTL
+    PLATREVAMP_EV_GTL,
+
+    /* The link Super Contest moved: this client was queued, was told how
+     * many are waiting, or has been seated in one. Read the whole of it
+     * with platrevamp_client_contest(). */
+    PLATREVAMP_EV_CONTEST
 } platrevamp_event_kind;
 
 typedef struct {
@@ -1577,6 +1582,14 @@ int platrevamp_client_queue_langs(platrevamp_client *c, const s8 *langs, int cou
 /* The battle tier for one party slot (c2s 0x4A). */
 int platrevamp_client_tier_select(platrevamp_client *c, s8 slot, s8 tier);
 
+/* Sign up (c2s 0x48), in the two shapes the wire has. `queues` names the
+ * queues and `slots` the party each is entered with, and there has to be at
+ * least one: the leading byte is the discriminator as well as the count, so an
+ * empty list reads as the tournament form. Withdrawing is `queue_leave`. */
+int platrevamp_client_queue_signup(platrevamp_client *c, const s8 *queues,
+                                const s8 *slots, int count);
+int platrevamp_client_tourney_signup(platrevamp_client *c, s64 tourney_id, s8 slot);
+
 /* Tournaments: register or withdraw (c2s 0xC1), ask for a page (0x75),
  * accept the teleport into the venue (0x44). */
 int platrevamp_client_tourney_register(platrevamp_client *c, int register_);
@@ -1808,6 +1821,88 @@ int platrevamp_client_link_recv(platrevamp_client *c, mmo_link_battle_data *out)
 /* Blobs the queue could not hold since the seat opened. Non-zero means the
  * fight this client is presenting is not the fight the other side computed. */
 int platrevamp_client_link_dropped(const platrevamp_client *c);
+
+/* --- the link Super Contest ------------------------------------------------ *
+ *
+ * A Super Contest against the game's own rivals needs no server at all: the
+ * contest system runs out of two overlays and never touches the comm layer
+ * unless the contest is a link one. This is only the link mode -- the group of
+ * two to four players that mode wants, and the traffic between them.
+ *
+ * The shape is the Underground's: the server decides who is in the contest and
+ * then relays without reading. What crosses is the contest's own comm commands,
+ * id byte and body, exactly as the engine broadcast them; this client does not
+ * look inside one either, it hands each to the engine's own command table.
+ *
+ * Two or three players are as valid as four. The engine fills the remaining
+ * places with its own rivals (`npcCount = 4 - connectionCount`), so a queue
+ * never has to hold anyone waiting for a fourth. */
+#define PLATREVAMP_CONTEST_SEATS 4
+
+/* Blobs held for the engine to drain. Deeper than the link battle's, because a
+ * contest broadcasts from up to four senders at once and the engine takes them
+ * a frame at a time. */
+#define PLATREVAMP_CONTEST_QUEUE 64
+
+typedef struct {
+    int valid;            /* 1 while seated in a contest */
+    int queued;           /* 1 while waiting for one to fill */
+    int queued_have;      /* players in this queue so far */
+    int queued_want;      /* how many it will start with at most */
+    int session_id;
+    int seat;             /* this client's own net id, 0..PLATREVAMP_CONTEST_SEATS-1 */
+    int humans;           /* human seats; the engine fills the rest */
+    int rank;
+    int type;
+    int party_slot;       /* the slot this client entered, as asked for */
+    struct {
+        char name[PLATREVAMP_ENTITY_NAME_MAX];
+        int gender;       /* 0 male, 1 female */
+        int story_cleared;
+        int national_dex;
+        int gone;         /* left before the contest ended */
+    } contestant[PLATREVAMP_CONTEST_SEATS];
+} platrevamp_contest;
+
+/* The contest this client is queued for or seated in. Never NULL; `valid` and
+ * `queued` say which, and both are 0 when there is neither. */
+const platrevamp_contest *platrevamp_client_contest(const platrevamp_client *c);
+
+/* Ask for a link contest at this rank and type, entering the party member in
+ * `party_slot`. The answer is PLATREVAMP_EV_CONTEST, once with `queued` while the
+ * group fills and again with `valid` when it starts. No-op returning -1 unless
+ * IN_GAME. */
+int platrevamp_client_contest_queue(platrevamp_client *c, int rank, int type,
+                                 int party_slot);
+
+/* Leave the queue. Does not leave a contest that has already started; that is
+ * platrevamp_client_contest_leave(). */
+int platrevamp_client_contest_cancel(platrevamp_client *c);
+
+/* Leave a contest that has started, telling the others. */
+int platrevamp_client_contest_leave(platrevamp_client *c);
+
+/* Broadcast one of the contest's own comm commands (MMO_CONTEST_KIND_DATA, with
+ * the command id as the first payload byte) or a barrier (MMO_CONTEST_KIND_SYNC,
+ * one byte). The payload crosses verbatim and this client does not read it. */
+int platrevamp_client_contest_send(platrevamp_client *c, int kind,
+                                const void *data, int len);
+
+/* Take the next blob another contestant sent, oldest first. Returns 1 and fills
+ * `out` -- whose `seat` is the sender -- or 0 when the queue is empty. Queued
+ * rather than raised as events for the same reason a link battle's blobs are:
+ * the engine drains them on its own clock. */
+int platrevamp_client_contest_recv(platrevamp_client *c, mmo_contest_comm *out);
+
+/* Blobs the queue could not hold since the contest was seated. Non-zero means
+ * this client is no longer running the same contest as the others. */
+int platrevamp_client_contest_dropped(const platrevamp_client *c);
+
+/* Report the placement this client computed: one byte per human seat, in seat
+ * order, 0 for the winner. Every client runs the whole contest from the same
+ * relayed inputs, so the server takes the vector only when all of them agree
+ * and records nothing when they do not. */
+int platrevamp_client_contest_result(platrevamp_client *c, const u8 *placement, int n);
 
 /* --- the direct trade ------------------------------------------------------ *
  *

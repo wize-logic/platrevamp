@@ -123,9 +123,10 @@ enum. It is a generic entity-or-slot request keyed by that enum.
 the PC frame, the mail window and the broker — three screens that share a
 monster picker, not a storage box.
 
-**s2c 75, 78 and 7B are the tournament window, not matchmaking.**
-`MatchmakingSideTeamPacket` and `MatchmakingMemberProgressPacket` are
-byte-correct, and neither is about a side or a member: `Oa1` reads a page of
+**s2c 75, 78 and 7B are the tournament window, not matchmaking.** What this
+repository bound as `MatchmakingSideTeamPacket` and
+`MatchmakingMemberProgressPacket` was byte-correct, and neither is about a side
+or a member: `Oa1` reads a page of
 whole `JT1` tournaments — id, name, capacity, format, start time — and `sp1`
 reads one tournament id and how many have entered it. `jo1` at 7B is that
 tournament's bracket, and it reads nothing at all when the session holds no
@@ -133,6 +134,32 @@ open tournament, so the body goes unread rather than refused. Only s2c 71
 (`zS`, the rental offer) is a queue packet. On the c2s side 7B is built by the
 event tracker and C1 by the tournament screen, neither of which is the
 matchmaking window either.
+
+**Five more of the matchmaking group were bound under battle names, and one is
+a collision rather than a name.** The window at `nZ` owns 47, 48, 49, 4C and 4E
+in the s2c direction and 48 and 4B in the c2s one, and every layout this
+repository binds on them was byte-correct while every name but two came from
+the battle screen. s2c 47 (`RE0`) opens the window and carries queue
+availability with each queue's bans and suspect list; c2s 48 (`WR0`) is the
+signup, either a tournament id or a list of (queue, party slot); s2c 48 (`w`)
+is its answer, a refusal code and an optional clause; s2c 49 (`Se`) says the
+signup was cleared; s2c 4C (`su0`) is one queue's ladder page and s2c 4E
+(`Kv0`) is the live-battle list, two trainers a row. All eight of the group's
+misnamings, these six and the two below, are corrected and moved into
+`packets/matchmaking/`; [PVP.md](PVP.md) carries the table and the mapping from
+the old names, which old captures and old notes still use.
+
+Renaming s2c 75 and 78 was rejected once, on the grounds that the layouts were
+right and the names were only labels. That held while nothing consumed the
+group. It stopped holding when six more of the same kind turned up and the
+group acquired a page of its own, so all eight moved together.
+
+**c2s 4B is the one that cannot be fixed by renaming it.** Retail's `UW` there
+is the live-battle list request, a category byte and a name filter. This server
+puts in-battle chat on the same slot, and retail sends no such packet at all:
+its battle screen speaks 0A, 32, 35, 36, 37, 38 and 6A, and a battle line
+reaches its Battle tab as an ordinary chat message of the battle type. One slot,
+two meanings, and the list cannot be built until the chat moves.
 
 **s2c A1 and A2 are three bytes and a whole switch short.** `f/sy0.qP1` walks
 its character rows as an id, an int and **two** strings; `GmCharacterListing`

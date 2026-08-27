@@ -13,6 +13,7 @@ import de.fiereu.platrevamp.net.game.packets.CancelSocialInteractionPacket
 import de.fiereu.platrevamp.net.game.packets.ChatMessagePacket
 import de.fiereu.platrevamp.net.game.packets.ChatMessageSendPacket
 import de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket
+import de.fiereu.platrevamp.net.game.packets.ContestCommPacket
 import de.fiereu.platrevamp.net.game.packets.CreateCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.CreateMarketListingPacket
 import de.fiereu.platrevamp.net.game.packets.DeleteCharacterPacket
@@ -24,6 +25,7 @@ import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
 import de.fiereu.platrevamp.net.game.packets.InGameChallengeResponsePacket
 import de.fiereu.platrevamp.net.game.packets.JoinPacket
 import de.fiereu.platrevamp.net.game.packets.KeepAlivePacket
+import de.fiereu.platrevamp.net.game.packets.LeaveMatchmakingQueuePacket
 import de.fiereu.platrevamp.net.game.packets.LinkBattleDataPacket
 import de.fiereu.platrevamp.net.game.packets.LinkKickMemberPacket
 import de.fiereu.platrevamp.net.game.packets.MailComposeSendPacket
@@ -33,6 +35,7 @@ import de.fiereu.platrevamp.net.game.packets.MailPageRequestPacket
 import de.fiereu.platrevamp.net.game.packets.MapLoadedAckPacket
 import de.fiereu.platrevamp.net.game.packets.MarketListingsRequestPacket
 import de.fiereu.platrevamp.net.game.packets.MarketSearchFilterPacket
+import de.fiereu.platrevamp.net.game.packets.MatchmakingLanguagePrefsPacket
 import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.NullPacket
@@ -58,7 +61,6 @@ import de.fiereu.platrevamp.net.game.packets.UnblockPlayerPacket
 import de.fiereu.platrevamp.net.game.packets.UndergroundTalkPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSelectPacket
-import de.fiereu.platrevamp.net.game.packets.battle.BattleActionSubmitPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleAppearancePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleCancelRequestPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleChatMessagePacket
@@ -102,9 +104,12 @@ import de.fiereu.platrevamp.net.game.packets.guild.GuildMemberRankAssignPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildMotdUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildRankLabelUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildRankPermissionUpdatePacket
+import de.fiereu.platrevamp.net.game.packets.matchmaking.MatchmakingSignupPacket
+import de.fiereu.platrevamp.server.game.matchmaking.MatchmakingService
 import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.ChatService
+import de.fiereu.platrevamp.server.game.services.ContestService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.DuelService
 import de.fiereu.platrevamp.server.game.services.GtlService
@@ -151,9 +156,11 @@ constructor(
     private val mailService: MailService,
     private val battleService: BattleService,
     private val duelService: DuelService,
+    private val matchmakingService: MatchmakingService,
     private val tradeService: TradeService,
     private val gtlService: GtlService,
     private val undergroundTalkService: UndergroundTalkService,
+    private val contestService: ContestService,
     private val chatService: ChatService,
     private val shopService: ShopService,
     private val itemUseService: ItemUseService,
@@ -238,7 +245,9 @@ constructor(
     on<BattleCancelRequestPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleSimulationRequestPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleReadyPacket> { event -> battleService.onBattlePacket(event) }
-    on<BattleActionSubmitPacket> { event -> battleService.onBattlePacket(event) }
+    on<MatchmakingSignupPacket> { event -> matchmakingService.onSignup(event) }
+    on<LeaveMatchmakingQueuePacket> { event -> matchmakingService.onWithdraw(event) }
+    on<MatchmakingLanguagePrefsPacket> { event -> matchmakingService.onLanguagePrefs(event) }
     on<BattleTierSelectPacket> { event -> battleService.onBattlePacket(event) }
     on<BattleChatMessagePacket> { event -> battleService.onBattleChat(event) }
     on<BattlePartySlotSelectPacket> { event -> battleService.onBattlePacket(event) }
@@ -283,6 +292,8 @@ constructor(
     // Pressing A on someone in the Underground, and the conversation it opens. This server is the
     // console that decides the pairing; the conversation itself crosses unread.
     on<UndergroundTalkPacket> { event -> undergroundTalkService.onPacket(event) }
+    // The link Super Contest: the queue, the relay and the agreed result.
+    on<ContestCommPacket> { event -> contestService.onContestComm(event) }
 
     on<PokemonMovePacket> { event -> pokemonStorageService.onMove(event) }
 
@@ -305,8 +316,10 @@ constructor(
       // before the rollback, which would otherwise be overwritten by the party it persists.
       battleService.onDisconnect(session)
       duelService.onDisconnect(session)
+      matchmakingService.onDisconnect(session)
       tradeService.onDisconnect(session)
       undergroundTalkService.onDisconnect(session)
+      contestService.onDisconnect(session)
       // Undo the interrupted script here rather than leaving it to the coroutine's own cleanup,
       // which runs on another thread and would race the flush below. The undo itself is handed to
       // the store with the unload, so that it, the last write and the eviction happen in that

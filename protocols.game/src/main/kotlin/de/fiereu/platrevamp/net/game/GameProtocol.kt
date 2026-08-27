@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.net.game.packets.battle.moves.*
 import de.fiereu.platrevamp.net.game.packets.dialog.*
 import de.fiereu.platrevamp.net.game.packets.gtl.*
 import de.fiereu.platrevamp.net.game.packets.guild.*
+import de.fiereu.platrevamp.net.game.packets.matchmaking.*
 
 object GameProtocol : Protocol() {
   override val compressed: Boolean = true
@@ -212,13 +213,13 @@ object GameProtocol : Protocol() {
     s2c<BattleControlBytesPacket>(0x46u, BattleControlBytesPacketCodec)
 
     c2s<LeaveMatchmakingQueuePacket>(0x47u, LeaveMatchmakingQueuePacketCodec)
-    s2c<BattleScreenOpenPacket>(0x47u, BattleScreenOpenPacketCodec)
+    s2c<MatchmakingWindowPacket>(0x47u, MatchmakingWindowPacketCodec)
 
-    c2s<BattleActionSubmitPacket>(0x48u, BattleActionSubmitPacketCodec)
-    s2c<BattleActionResultPacket>(0x48u, BattleActionResultPacketCodec)
+    c2s<MatchmakingSignupPacket>(0x48u, MatchmakingSignupPacketCodec)
+    s2c<MatchmakingSignupResultPacket>(0x48u, MatchmakingSignupResultPacketCodec)
 
     c2s<JoinMatchmakingQueuePacket>(0x49u, JoinMatchmakingQueuePacketCodec)
-    s2c<BattleMoveSelectionCancelPacket>(0x49u, BattleMoveSelectionCancelPacketCodec)
+    s2c<MatchmakingSignupClearedPacket>(0x49u, MatchmakingSignupClearedPacketCodec)
 
     c2s<BattleTierSelectPacket>(0x4Au, BattleTierSelectPacketCodec)
     s2c<BattleRatingBulkPacket>(0x4Au, BattleRatingBulkPacketCodec)
@@ -227,12 +228,12 @@ object GameProtocol : Protocol() {
     s2c<BattleRatingUpdatePacket>(0x4Bu, BattleRatingUpdatePacketCodec)
 
     c2s<MatchmakingActionPacket>(0x4Cu, MatchmakingActionPacketCodec)
-    s2c<BattleMoveTargetsPacket>(0x4Cu, BattleMoveTargetsPacketCodec)
+    s2c<MatchmakingLadderPagePacket>(0x4Cu, MatchmakingLadderPagePacketCodec)
 
     c2s<MarketListingsRequestPacket>(0x4Du, MarketListingsRequestPacketCodec)
     s2c<BattleStateBytePacket>(0x4Du, BattleStateBytePacketCodec)
 
-    s2c<BattleMoveListPacket>(0x4Eu, BattleMoveListPacketCodec)
+    s2c<MatchmakingBattleListPacket>(0x4Eu, MatchmakingBattleListPacketCodec)
 
     c2s<MarketSearchFilterPacket>(0x4Fu, MarketSearchFilterPacketCodec)
     s2c<ChannelAssignmentsPacket>(0x4Fu, ChannelAssignmentsPacketCodec)
@@ -334,7 +335,7 @@ object GameProtocol : Protocol() {
     s2c<ServerNoticePacket>(0x74u, ServerNoticePacketCodec)
 
     c2s<TourneyRegistrationPacket>(0x75u, TourneyRegistrationPacketCodec)
-    s2c<MatchmakingSideTeamPacket>(0x75u, MatchmakingSideTeamPacketCodec)
+    s2c<TournamentPagePacket>(0x75u, TournamentPagePacketCodec)
 
     c2s<NpcInteractionChoicePacket>(0x76u, NpcInteractionChoicePacketCodec)
     s2c<ActivePokemonSummaryPacket>(0x76u, ActivePokemonSummaryPacketCodec)
@@ -342,7 +343,7 @@ object GameProtocol : Protocol() {
     c2s<BattleTargetPickPacket>(0x77u, BattleTargetPickPacketCodec)
     s2c<StreamChunkPacket>(0x77u, StreamChunkPacketCodec)
 
-    s2c<MatchmakingMemberProgressPacket>(0x78u, MatchmakingMemberProgressPacketCodec)
+    s2c<TournamentEntrantCountPacket>(0x78u, TournamentEntrantCountPacketCodec)
 
     c2s<PcBoxStorePacket>(0x79u, PcBoxStorePacketCodec)
     s2c<BattleStatCountersPacket>(0x79u, BattleStatCountersPacketCodec)
@@ -641,6 +642,17 @@ object GameProtocol : Protocol() {
     // row.
     s2c<LinkBattleOpenPacket>(0xC6u, LinkBattleOpenPacketCodec)
     bidi<LinkBattleDataPacket>(0xC7u, LinkBattleDataPacketCodec)
+
+    // The link Super Contest: the queue that fills one and the engine traffic that runs it. Two
+    // ids for one packet, because no single id is free in both directions of both tables any more
+    // and RegisteredItem below already splits the same way -- c2s C6 (whose s2c is the link-battle
+    // seat) and s2c CC (whose c2s is the local warp report). Both are free in the direction used,
+    // in both tables, and outside retail's s2c 06 / E0-EF entity-update family. 31914 has no
+    // contest of this kind: its own contest is a battle type on the battle wire, a server-run
+    // scene streamed to a presenter, which is no more a specification here than its PvP was for a
+    // link battle. `mmo/DIVERGENCE.md` carries the row.
+    c2s<ContestCommPacket>(0xC6u, ContestCommPacketCodec)
+    s2c<ContestCommPacket>(0xCCu, ContestCommPacketCodec)
 
     // The last of the three, and the same rule again: 31914 has no Underground at all, so there is
     // no retail shape to follow. Pressing A on another player down there, and the conversation it

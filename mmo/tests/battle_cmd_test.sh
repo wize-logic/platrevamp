@@ -120,10 +120,14 @@ ov=$(overlap "$mapped" "$unmapped")
 ov=$(overlap "$consumed" "$unmapped")
 [ -z "$ov" ] || bad "consumed and unmapped overlap:$ov"
 
-# GameProtocol.kt Battle* s2c/bidi bindings.
-bound=$(sed -n 's/.*\b\(s2c\|bidi\)<\([A-Za-z0-9_]*Battle[A-Za-z0-9_]*\)>(0[xX]\([0-9A-Fa-f]*\)u.*/\3/p' \
+# GameProtocol.kt Battle* s2c/bidi bindings. A name is in the battle group when
+# it carries Battle anywhere -- LinkBattleOpen and LinkBattleData are the duel's
+# and belong here -- except a matchmaking one, which is named for the battles it
+# lists rather than for being one. Without that exclusion a rename out of this
+# group passes unnoticed whenever the new name happens to keep the word.
+bound=$(sed -n 's/.*\b\(s2c\|bidi\)<\([A-Za-z0-9_]*Battle[A-Za-z0-9_]*\)>(0[xX]\([0-9A-Fa-f]*\)u.*/\2 \3/p' \
             "$PROTO" \
-        | tr 'a-f' 'A-F' | awk '{ printf "%02X\n", strtonum("0x" $0) }' \
+        | awk '$1 !~ /^Matchmaking/ { printf "%02X\n", strtonum("0x" $2) }' \
         | sort -u)
 
 page_all=$(printf '%s\n%s\n%s\n' "$mapped" "$consumed" "$unmapped" \

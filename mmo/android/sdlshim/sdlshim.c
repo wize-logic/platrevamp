@@ -1,0 +1,1780 @@
+/*
+ * sdlshim.c -- SDL.h's implementation: the desktop viewer on the app's GLES2.
+ *
+ * One GL program, four modes (texture as-is, .bgra, .bgr-opaque, solid),
+ * because the viewer's whole vocabulary is "a coloured rectangle, a clipped
+ * region, a tinted texture". Textures upload raw and the shader unswizzles,
+ * so the per-frame game textures cost no CPU pass. Coordinates arrive in the
+ * viewer's logical space and are multiplied by PLATREVAMP_UI_SCALE (default 2)
+ * on the way to the glass: a 16 px desktop UI is unreadable at 403 dpi, and
+ * an exact integer multiple keeps every game pixel square.
+ *
+ * THREADS. Every SDL_* call comes from the viewer's own thread, which also
+ * owns the EGL context. The glue thread only pushes events and levels under
+ * one mutex; the AAudio thread calls the viewer's callback under the audio
+ * mutex, which is exactly the locking SDL_LockAudioDevice promises.
+ *
+ * THE SURFACE COMES AND GOES. Home tears the window down and back; the
+ * context survives, the surface does not. Draw calls no-op while there is no
+ * surface and RenderPresent waits for the next one, so the viewer's loop
+ * simply stalls a frame instead of drawing on a corpse. set_window(NULL)
+ * blocks until the render thread has let go, because the window is invalid
+ * the moment APP_CMD_TERM_WINDOW returns.
+ *
+ * THE OSK. A finger cannot type: while SDL_StartTextInput is on, a keyboard
+ * is drawn over the right half and its taps become SDL_TEXTINPUT / KEYDOWN
+ * events -- the same events a desktop keyboard makes, so view_input.c does
+ * not know the difference. Labels are the client's own 5x7 face, engine
+ * windows stay untouched, and no Android IME is involved anywhere.
+ */
+
+#include "SDL.h"
+#include "sdlshim_android.h"
+
+#include <EGL/egl.h>
+#include <GLES2/gl2.h>
+#include <aaudio/AAudio.h>
+#include <android/log.h>
+#include <errno.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "view_font.h"   /* the 5x7: OSK key labels with no FreeType */
+
+#define TAG "platrevamp.sdl"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+static char g_err[256] = "no error";
+
+static void set_err(const char *msg)
+{
+    snprintf(g_err, sizeof g_err, "%s", msg);
+}
+
+const char *SDL_GetError(void)
+{
+    return g_err;
+}
+
+int SDL_Init(Uint32 flags) { (void)flags; return 0; }
+int SDL_InitSubSystem(Uint32 flags) { (void)flags; return 0; }
+void SDL_Quit(void) {}
+
+/* The one hint the viewer sets: the scale filter, read at texture creation. */
+static int g_hint_linear = 1;
+
+int SDL_SetHint(const char *name, const char *value)
+{
+    if (name != NULL && strcmp(name, SDL_HINT_RENDER_SCALE_QUALITY) == 0)
+        g_hint_linear = value != NULL && strcmp(value, "nearest") != 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Time                                                                */
+/* ------------------------------------------------------------------ */
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static uint64_t ticks_base(void)
+{
+    static uint64_t base;
+
+    if (base == 0)
+        base = now_ns();
+    return base;
+}
+
+Uint64 SDL_GetTicks64(void)
+{
+    return (now_ns() - ticks_base()) / 1000000ull;
+}
+
+Uint32 SDL_GetTicks(void)
+{
+    return (Uint32)SDL_GetTicks64();
+}
+
+void SDL_Delay(Uint32 ms)
+{
+    struct timespec ts;
+
+    ts.tv_sec = ms / 1000u;
+    ts.tv_nsec = (long)(ms % 1000u) * 1000000L;
+    nanosleep(&ts, NULL);
+}
+
+Uint64 SDL_GetPerformanceCounter(void) { return now_ns(); }
+Uint64 SDL_GetPerformanceFrequency(void) { return 1000000000ull; }
+
+/* ------------------------------------------------------------------ */
+/* Shared state: the glue thread's half                                */
+/* ------------------------------------------------------------------ */
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
+
+static ANativeWindow *g_window;         /* the framework's, under g_lock */
+static int g_window_gen;                /* bumped every set_window() */
+static int g_have_surface;              /* render thread holds an EGL surface */
+static int g_release_asked;            /* set_window(NULL) is waiting */
+
+static int g_active;                    /* SDL_CreateRenderer succeeded */
+
+#define EVQ_MAX 256
+static SDL_Event g_evq[EVQ_MAX];
+static unsigned g_ev_head, g_ev_tail;
+
+static Uint8 g_keystate[SDL_NUM_SCANCODES];
+static Uint8 g_buttons[SDL_CONTROLLER_BUTTON_MAX];
+/*
+ * A LEVEL THAT NOBODY SAMPLED IS A PRESS THAT NEVER HAPPENED. The viewer
+ * reads buttons and keys as levels once per frame; `adb shell input
+ * keyevent` delivers down and up microseconds apart, entirely inside one
+ * frame, and a real button can bounce the same way. So an up whose down no
+ * frame has read yet is DEFERRED: Present ends a frame, and only a level
+ * that survived one whole frame may clear. A held button is unaffected.
+ */
+static Uint8 g_button_frames[SDL_CONTROLLER_BUTTON_MAX];
+static Uint8 g_button_pending_up[SDL_CONTROLLER_BUTTON_MAX];
+static Uint8 g_key_frames[SDL_NUM_SCANCODES];
+static Uint8 g_key_pending_up[SDL_NUM_SCANCODES];
+static Sint16 g_axis_x, g_axis_y;
+static int g_mouse_x, g_mouse_y;        /* logical */
+static Uint32 g_mouse_mask;
+
+static int g_textinput;                 /* SDL_StartTextInput level */
+static int g_background;                /* app is paused */
+
+static void push_event(const SDL_Event *ev)
+{
+    unsigned next = (g_ev_head + 1u) % EVQ_MAX;
+
+    if (next == g_ev_tail) {
+        g_ev_tail = (g_ev_tail + 1u) % EVQ_MAX;   /* drop the oldest */
+    }
+    g_evq[g_ev_head] = *ev;
+    g_ev_head = next;
+}
+
+int SDL_PollEvent(SDL_Event *ev)
+{
+    int got = 0;
+
+    pthread_mutex_lock(&g_lock);
+    if (g_ev_tail != g_ev_head) {
+        *ev = g_evq[g_ev_tail];
+        g_ev_tail = (g_ev_tail + 1u) % EVQ_MAX;
+        got = 1;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return got;
+}
+
+const Uint8 *SDL_GetKeyboardState(int *numkeys)
+{
+    if (numkeys != NULL)
+        *numkeys = SDL_NUM_SCANCODES;
+    return g_keystate;
+}
+
+SDL_Keymod SDL_GetModState(void) { return KMOD_NONE; }
+
+Uint32 SDL_GetMouseState(int *x, int *y)
+{
+    Uint32 m;
+
+    pthread_mutex_lock(&g_lock);
+    if (x != NULL) *x = g_mouse_x;
+    if (y != NULL) *y = g_mouse_y;
+    m = g_mouse_mask;
+    pthread_mutex_unlock(&g_lock);
+    return m;
+}
+
+SDL_Scancode SDL_GetScancodeFromName(const char *name)
+{
+    static const struct { const char *n; SDL_Scancode sc; } kNames[] = {
+        { "Return", SDL_SCANCODE_RETURN }, { "Space", SDL_SCANCODE_SPACE },
+        { "Backspace", SDL_SCANCODE_BACKSPACE }, { "Tab", SDL_SCANCODE_TAB },
+        { "Up", SDL_SCANCODE_UP }, { "Down", SDL_SCANCODE_DOWN },
+        { "Left", SDL_SCANCODE_LEFT }, { "Right", SDL_SCANCODE_RIGHT },
+    };
+    unsigned i;
+
+    if (name == NULL || name[0] == '\0')
+        return SDL_SCANCODE_UNKNOWN;
+    if (name[1] == '\0') {
+        char c = name[0];
+
+        if (c >= 'a' && c <= 'z') return (SDL_Scancode)(SDL_SCANCODE_A + c - 'a');
+        if (c >= 'A' && c <= 'Z') return (SDL_Scancode)(SDL_SCANCODE_A + c - 'A');
+    }
+    for (i = 0; i < sizeof kNames / sizeof kNames[0]; i++)
+        if (strcasecmp(kNames[i].n, name) == 0) return kNames[i].sc;
+    return SDL_SCANCODE_UNKNOWN;
+}
+
+static int g_clipboard_only; /* nothing reads it back; keep the last set */
+
+int SDL_SetClipboardText(const char *text)
+{
+    (void)text;
+    g_clipboard_only = 1;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Game controller: one pad, levels the glue thread writes             */
+/* ------------------------------------------------------------------ */
+
+static SDL_GameController *const GC = (SDL_GameController *)&g_buttons;
+
+int SDL_NumJoysticks(void) { return 1; }
+int SDL_IsGameController(int index) { return index == 0; }
+
+SDL_GameController *SDL_GameControllerOpen(int index)
+{
+    return index == 0 ? GC : NULL;
+}
+
+void SDL_GameControllerClose(SDL_GameController *gc) { (void)gc; }
+
+const char *SDL_GameControllerName(SDL_GameController *gc)
+{
+    (void)gc;
+    return "RG556";
+}
+
+Uint8 SDL_GameControllerGetButton(SDL_GameController *gc,
+                                  SDL_GameControllerButton button)
+{
+    (void)gc;
+    if ((int)button < 0 || (int)button >= SDL_CONTROLLER_BUTTON_MAX)
+        return 0;
+    return g_buttons[button];
+}
+
+Sint16 SDL_GameControllerGetAxis(SDL_GameController *gc,
+                                 SDL_GameControllerAxis axis)
+{
+    (void)gc;
+    if (axis == SDL_CONTROLLER_AXIS_LEFTX) return g_axis_x;
+    if (axis == SDL_CONTROLLER_AXIS_LEFTY) return g_axis_y;
+    return 0;
+}
+
+SDL_Joystick *SDL_GameControllerGetJoystick(SDL_GameController *gc)
+{
+    (void)gc;
+    return (SDL_Joystick *)GC;
+}
+
+SDL_JoystickID SDL_JoystickInstanceID(SDL_Joystick *js)
+{
+    (void)js;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* EGL + the one program                                               */
+/* ------------------------------------------------------------------ */
+
+static EGLDisplay g_dpy = EGL_NO_DISPLAY;
+static EGLConfig g_cfg;
+static EGLContext g_ctx = EGL_NO_CONTEXT;
+static EGLSurface g_surf = EGL_NO_SURFACE;
+static int g_surf_gen = -1;             /* window generation the surface is on */
+static int g_dev_w, g_dev_h;            /* device pixels */
+static int g_scale = 2;                 /* logical -> device */
+
+static GLuint g_prog;
+static GLint g_a_pos, g_a_uv, g_u_screen, g_u_mode, g_u_color, g_u_tex;
+
+/* Draw state (viewer thread only). */
+static Uint8 g_draw_r = 0, g_draw_g = 0, g_draw_b = 0, g_draw_a = 255;
+static SDL_BlendMode g_draw_blend = SDL_BLENDMODE_NONE;
+static SDL_Rect g_clip;                 /* logical; w<=0 means none */
+static int g_blend_on = -1;             /* GL blend cache */
+
+static const char kVert[] =
+    "attribute vec2 a_pos;\n"
+    "attribute vec2 a_uv;\n"
+    "uniform vec2 u_screen;\n"
+    "varying vec2 v_uv;\n"
+    "void main() {\n"
+    "  vec2 c = a_pos / u_screen * 2.0 - 1.0;\n"
+    "  gl_Position = vec4(c.x, -c.y, 0.0, 1.0);\n"
+    "  v_uv = a_uv;\n"
+    "}\n";
+
+static const char kFrag[] =
+    "precision mediump float;\n"
+    "varying vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "uniform int u_mode;\n"
+    "uniform vec4 u_color;\n"
+    "void main() {\n"
+    "  vec4 t;\n"
+    "  if (u_mode == 0) t = texture2D(u_tex, v_uv);\n"
+    "  else if (u_mode == 1) t = texture2D(u_tex, v_uv).bgra;\n"
+    "  else if (u_mode == 2) t = vec4(texture2D(u_tex, v_uv).bgr, 1.0);\n"
+    "  else t = vec4(1.0);\n"
+    "  gl_FragColor = t * u_color;\n"
+    "}\n";
+
+static GLuint compile(GLenum type, const char *src)
+{
+    GLuint s = glCreateShader(type);
+    GLint ok = 0;
+
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[256];
+
+        glGetShaderInfoLog(s, sizeof log, NULL, log);
+        LOGE("shader: %s", log);
+    }
+    return s;
+}
+
+static int gl_ready(void)
+{
+    return g_surf != EGL_NO_SURFACE;
+}
+
+/* Take (or retake) the window surface. Called on the viewer thread with the
+ * lock held; returns holding it too. */
+static int surface_up_locked(void)
+{
+    ANativeWindow *win = g_window;
+    EGLint fmt = 0;
+
+    if (win == NULL)
+        return -1;
+    eglGetConfigAttrib(g_dpy, g_cfg, EGL_NATIVE_VISUAL_ID, &fmt);
+    ANativeWindow_setBuffersGeometry(win, 0, 0, fmt);
+    g_surf = eglCreateWindowSurface(g_dpy, g_cfg, win, NULL);
+    if (g_surf == EGL_NO_SURFACE) {
+        LOGE("egl: no window surface (0x%x)", eglGetError());
+        return -1;
+    }
+    if (!eglMakeCurrent(g_dpy, g_surf, g_surf, g_ctx)) {
+        LOGE("egl: cannot make current (0x%x)", eglGetError());
+        eglDestroySurface(g_dpy, g_surf);
+        g_surf = EGL_NO_SURFACE;
+        return -1;
+    }
+    eglSwapInterval(g_dpy, 1);
+    {
+        EGLint w = 0, h = 0;
+
+        eglQuerySurface(g_dpy, g_surf, EGL_WIDTH, &w);
+        eglQuerySurface(g_dpy, g_surf, EGL_HEIGHT, &h);
+        g_dev_w = w;
+        g_dev_h = h;
+    }
+    g_surf_gen = g_window_gen;
+    g_have_surface = 1;
+    g_blend_on = -1;
+    LOGI("egl: surface %dx%d (ui scale %d)", g_dev_w, g_dev_h, g_scale);
+    return 0;
+}
+
+static void surface_down_locked(void)
+{
+    if (g_surf == EGL_NO_SURFACE)
+        return;
+    eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(g_dpy, g_surf);
+    g_surf = EGL_NO_SURFACE;
+    g_have_surface = 0;
+    pthread_cond_broadcast(&g_cond);
+}
+
+void mmo_sdlshim_set_window(ANativeWindow *win)
+{
+    LOGI("window: %s (gen %d)", win != NULL ? "granted" : "revoked",
+         g_window_gen + 1);
+    pthread_mutex_lock(&g_lock);
+    g_window = win;
+    g_window_gen++;
+    if (win == NULL && g_have_surface) {
+        /* Block until the render thread lets the old surface go: the window
+         * is invalid the moment the caller's TERM_WINDOW returns. Keyed on
+         * the surface and not on g_active, because CreateRenderer takes a
+         * surface before it declares the renderer up. */
+        g_release_asked = 1;
+        pthread_cond_broadcast(&g_cond);
+        while (g_have_surface)
+            pthread_cond_wait(&g_cond, &g_lock);
+        g_release_asked = 0;
+    }
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+}
+
+int mmo_sdlshim_active(void)
+{
+    return g_active;
+}
+
+/* ------------------------------------------------------------------ */
+/* Window & renderer objects                                           */
+/* ------------------------------------------------------------------ */
+
+static struct SDL_Window { int unused; } g_win_obj;
+static struct SDL_Renderer { int unused; } g_ren_obj;
+
+void mmo_sdlshim_push_quit(void);
+
+static pthread_t g_render_thread;
+
+/* The viewer loop answers SDL_QUIT by closing its renderer, and g_active
+ * going down is that, seen from here. An exit() raised ON the render thread
+ * itself needs none of it: that thread is in exit, not in the driver. */
+static void shim_exit_sync(void)
+{
+    int i;
+
+    if (!g_active)
+        return;
+    if (pthread_equal(pthread_self(), g_render_thread)) {
+        LOGI("exit: from the render thread itself");
+        return;
+    }
+    LOGI("exit: parking the viewer");
+    mmo_sdlshim_push_quit();
+    for (i = 0; i < 40 && g_active; i++)
+        usleep(50 * 1000);
+    LOGI("exit: viewer %s", g_active ? "is parked; leaving it" : "closed");
+}
+
+SDL_Window *SDL_CreateWindow(const char *title, int x, int y, int w, int h,
+                             Uint32 flags)
+{
+    (void)title; (void)x; (void)y; (void)w; (void)h; (void)flags;
+    return &g_win_obj;
+}
+
+void SDL_DestroyWindow(SDL_Window *win) { (void)win; }
+
+void SDL_SetWindowTitle(SDL_Window *win, const char *title)
+{
+    (void)win;
+    /* The desktop title bar is where "stalled" is said; here it is a line. */
+    if (title != NULL)
+        LOGI("title: %s", title);
+}
+
+void SDL_SetWindowSize(SDL_Window *win, int w, int h)
+{
+    (void)win; (void)w; (void)h;
+}
+
+void SDL_GetWindowSize(SDL_Window *win, int *w, int *h)
+{
+    (void)win;
+    if (w != NULL) *w = g_dev_w / g_scale;
+    if (h != NULL) *h = g_dev_h / g_scale;
+}
+
+int SDL_SetWindowFullscreen(SDL_Window *win, Uint32 flags)
+{
+    (void)win; (void)flags;
+    return 0;
+}
+
+Uint32 SDL_GetWindowFlags(SDL_Window *win)
+{
+    (void)win;
+    return SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_INPUT_FOCUS;
+}
+
+int SDL_GetWindowDisplayIndex(SDL_Window *win) { (void)win; return 0; }
+
+int SDL_GetDisplayUsableBounds(int display, SDL_Rect *rect)
+{
+    (void)display;
+    if (rect == NULL)
+        return -1;
+    rect->x = 0;
+    rect->y = 0;
+    rect->w = g_dev_w > 0 ? g_dev_w / g_scale : 960;
+    rect->h = g_dev_h > 0 ? g_dev_h / g_scale : 540;
+    return 0;
+}
+
+void SDL_RaiseWindow(SDL_Window *win) { (void)win; }
+int SDL_SetWindowInputFocus(SDL_Window *win) { (void)win; return 0; }
+const char *SDL_GetCurrentVideoDriver(void) { return "android-gles2"; }
+
+SDL_Renderer *SDL_CreateRenderer(SDL_Window *win, int index, Uint32 flags)
+{
+    const EGLint want[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+        EGL_DEPTH_SIZE, 0,
+        EGL_NONE
+    };
+    const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    EGLint n = 0;
+
+    (void)win; (void)index; (void)flags;
+    /* The front door and the viewer both ask; the screen is one. The second
+     * caller gets the renderer the first one brought up, GL state and all. */
+    if (g_active)
+        return &g_ren_obj;
+    {
+        const char *e = getenv("PLATREVAMP_UI_SCALE");
+
+        if (e != NULL && *e != '\0') {
+            g_scale = atoi(e);
+            if (g_scale < 1) g_scale = 1;
+            if (g_scale > 4) g_scale = 4;
+        }
+    }
+    g_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (g_dpy == EGL_NO_DISPLAY || !eglInitialize(g_dpy, NULL, NULL)) {
+        set_err("no EGL display");
+        return NULL;
+    }
+    if (!eglChooseConfig(g_dpy, want, &g_cfg, 1, &n) || n < 1) {
+        set_err("no ES2 8888 window config");
+        return NULL;
+    }
+    g_ctx = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, ctx_attr);
+    if (g_ctx == EGL_NO_CONTEXT) {
+        set_err("no ES2 context");
+        return NULL;
+    }
+    LOGI("renderer: EGL up, waiting for the window");
+
+    /* Wait for the framework's first window, then take it. */
+    pthread_mutex_lock(&g_lock);
+    while (g_window == NULL)
+        pthread_cond_wait(&g_cond, &g_lock);
+    if (surface_up_locked() != 0) {
+        pthread_mutex_unlock(&g_lock);
+        set_err("no EGL surface");
+        return NULL;
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    g_prog = glCreateProgram();
+    glAttachShader(g_prog, compile(GL_VERTEX_SHADER, kVert));
+    glAttachShader(g_prog, compile(GL_FRAGMENT_SHADER, kFrag));
+    glLinkProgram(g_prog);
+    {
+        GLint ok = 0;
+
+        glGetProgramiv(g_prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            set_err("GL program did not link");
+            return NULL;
+        }
+    }
+    g_a_pos = glGetAttribLocation(g_prog, "a_pos");
+    g_a_uv = glGetAttribLocation(g_prog, "a_uv");
+    g_u_screen = glGetUniformLocation(g_prog, "u_screen");
+    g_u_mode = glGetUniformLocation(g_prog, "u_mode");
+    g_u_color = glGetUniformLocation(g_prog, "u_color");
+    g_u_tex = glGetUniformLocation(g_prog, "u_tex");
+    glUseProgram(g_prog);
+    glUniform1i(g_u_tex, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glEnableVertexAttribArray((GLuint)g_a_pos);
+    glEnableVertexAttribArray((GLuint)g_a_uv);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+
+    g_clip.w = 0;
+    g_render_thread = pthread_self();
+    g_active = 1;
+    /* Registered HERE, after eglInitialize, and the order is the point: the
+     * Mali driver put its own exit-time destructors on the list when EGL
+     * loaded it a moment ago, and exit() runs the list backwards. This hook
+     * lands after them, so it runs first, parks the viewer, and only then
+     * may the driver dismantle itself -- the other order was a segfault in
+     * libGLES_mali on every dead session (the game ends one with exit(1)). */
+    atexit(shim_exit_sync);
+    LOGI("renderer: up, %s", (const char *)glGetString(GL_RENDERER));
+    return &g_ren_obj;
+}
+
+void SDL_DestroyRenderer(SDL_Renderer *ren)
+{
+    (void)ren;
+    pthread_mutex_lock(&g_lock);
+    surface_down_locked();
+    pthread_mutex_unlock(&g_lock);
+    g_active = 0;
+}
+
+int SDL_GetRendererInfo(SDL_Renderer *ren, SDL_RendererInfo *info)
+{
+    (void)ren;
+    if (info == NULL)
+        return -1;
+    info->name = "gles2-shim";
+    info->flags = SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC;
+    return 0;
+}
+
+int SDL_GetRendererOutputSize(SDL_Renderer *ren, int *w, int *h)
+{
+    (void)ren;
+    if (w != NULL) *w = g_dev_w / g_scale;
+    if (h != NULL) *h = g_dev_h / g_scale;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Textures                                                            */
+/* ------------------------------------------------------------------ */
+
+struct SDL_Texture {
+    GLuint id;
+    int w, h;
+    Uint32 format;
+    int access;
+    SDL_BlendMode blend;
+    Uint8 cr, cg, cb, ca;
+    void *shadow;                /* streaming lock buffer, w*4 pitch */
+    SDL_Rect locked;
+};
+
+static int tex_mode(const SDL_Texture *t)
+{
+    switch (t->format) {
+    case SDL_PIXELFORMAT_ABGR8888: return 0;   /* memory R,G,B,A */
+    case SDL_PIXELFORMAT_ARGB8888: return 1;   /* memory B,G,R,A */
+    default:                       return 2;   /* XRGB: B,G,R,x, opaque */
+    }
+}
+
+SDL_Texture *SDL_CreateTexture(SDL_Renderer *ren, Uint32 format, int access,
+                               int w, int h)
+{
+    SDL_Texture *t;
+    GLint filter = g_hint_linear ? GL_LINEAR : GL_NEAREST;
+
+    (void)ren;
+    if (!gl_ready() || w < 1 || h < 1) {
+        set_err("no surface to create a texture on");
+        return NULL;
+    }
+    t = calloc(1, sizeof *t);
+    if (t == NULL)
+        return NULL;
+    t->w = w;
+    t->h = h;
+    t->format = format;
+    t->access = access;
+    t->blend = SDL_BLENDMODE_NONE;
+    t->cr = t->cg = t->cb = t->ca = 255;
+    glGenTextures(1, &t->id);
+    glBindTexture(GL_TEXTURE_2D, t->id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, NULL);
+    if (access == SDL_TEXTUREACCESS_STREAMING) {
+        t->shadow = calloc((size_t)w * (size_t)h, 4);
+        if (t->shadow == NULL) {
+            glDeleteTextures(1, &t->id);
+            free(t);
+            return NULL;
+        }
+    }
+    return t;
+}
+
+void SDL_DestroyTexture(SDL_Texture *tex)
+{
+    if (tex == NULL)
+        return;
+    if (gl_ready())
+        glDeleteTextures(1, &tex->id);
+    free(tex->shadow);
+    free(tex);
+}
+
+static void tex_upload(SDL_Texture *t, int x, int y, int w, int h,
+                       const void *pixels, int pitch)
+{
+    if (!gl_ready())
+        return;
+    glBindTexture(GL_TEXTURE_2D, t->id);
+    if (pitch == w * 4) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA,
+                        GL_UNSIGNED_BYTE, pixels);
+    } else {
+        /* ES2 has no UNPACK_ROW_LENGTH; feed it row by row. */
+        const unsigned char *p = pixels;
+        int r;
+
+        for (r = 0; r < h; r++)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, x, y + r, w, 1, GL_RGBA,
+                            GL_UNSIGNED_BYTE, p + (size_t)r * (size_t)pitch);
+    }
+}
+
+int SDL_UpdateTexture(SDL_Texture *tex, const SDL_Rect *rect,
+                      const void *pixels, int pitch)
+{
+    int x = 0, y = 0, w, h;
+
+    if (tex == NULL || pixels == NULL)
+        return -1;
+    w = tex->w;
+    h = tex->h;
+    if (rect != NULL) {
+        x = rect->x;
+        y = rect->y;
+        w = rect->w;
+        h = rect->h;
+    }
+    tex_upload(tex, x, y, w, h, pixels, pitch);
+    return 0;
+}
+
+int SDL_LockTexture(SDL_Texture *tex, const SDL_Rect *rect, void **pixels,
+                    int *pitch)
+{
+    if (tex == NULL || tex->shadow == NULL || pixels == NULL || pitch == NULL)
+        return -1;
+    if (rect != NULL)
+        tex->locked = *rect;
+    else {
+        tex->locked.x = 0;
+        tex->locked.y = 0;
+        tex->locked.w = tex->w;
+        tex->locked.h = tex->h;
+    }
+    *pitch = tex->w * 4;
+    *pixels = (unsigned char *)tex->shadow
+              + ((size_t)tex->locked.y * (size_t)tex->w
+                 + (size_t)tex->locked.x) * 4;
+    return 0;
+}
+
+void SDL_UnlockTexture(SDL_Texture *tex)
+{
+    if (tex == NULL || tex->shadow == NULL)
+        return;
+    tex_upload(tex, tex->locked.x, tex->locked.y, tex->locked.w,
+               tex->locked.h,
+               (unsigned char *)tex->shadow
+                   + ((size_t)tex->locked.y * (size_t)tex->w
+                      + (size_t)tex->locked.x) * 4,
+               tex->w * 4);
+}
+
+int SDL_SetTextureColorMod(SDL_Texture *tex, Uint8 r, Uint8 g, Uint8 b)
+{
+    if (tex == NULL)
+        return -1;
+    tex->cr = r;
+    tex->cg = g;
+    tex->cb = b;
+    return 0;
+}
+
+int SDL_SetTextureAlphaMod(SDL_Texture *tex, Uint8 a)
+{
+    if (tex == NULL)
+        return -1;
+    tex->ca = a;
+    return 0;
+}
+
+int SDL_SetTextureBlendMode(SDL_Texture *tex, SDL_BlendMode mode)
+{
+    if (tex == NULL)
+        return -1;
+    tex->blend = mode;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Surfaces                                                            */
+/* ------------------------------------------------------------------ */
+
+SDL_Surface *SDL_CreateRGBSurfaceWithFormat(Uint32 flags, int w, int h,
+                                            int depth, Uint32 format)
+{
+    SDL_Surface *sf;
+
+    (void)flags; (void)depth;
+    if (w < 1 || h < 1)
+        return NULL;
+    sf = calloc(1, sizeof *sf);
+    if (sf == NULL)
+        return NULL;
+    sf->format = format;
+    sf->w = w;
+    sf->h = h;
+    sf->pitch = w * 4;
+    sf->pixels = calloc((size_t)w * (size_t)h, 4);
+    if (sf->pixels == NULL) {
+        free(sf);
+        return NULL;
+    }
+    return sf;
+}
+
+void SDL_FreeSurface(SDL_Surface *sf)
+{
+    if (sf == NULL)
+        return;
+    free(sf->pixels);
+    free(sf);
+}
+
+int SDL_LockSurface(SDL_Surface *sf) { (void)sf; return 0; }
+void SDL_UnlockSurface(SDL_Surface *sf) { (void)sf; }
+
+SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *ren, SDL_Surface *sf)
+{
+    SDL_Texture *t;
+
+    if (sf == NULL)
+        return NULL;
+    t = SDL_CreateTexture(ren, sf->format, SDL_TEXTUREACCESS_STATIC,
+                          sf->w, sf->h);
+    if (t == NULL)
+        return NULL;
+    tex_upload(t, 0, 0, sf->w, sf->h, sf->pixels, sf->pitch);
+    return t;
+}
+
+/* ------------------------------------------------------------------ */
+/* Drawing                                                             */
+/* ------------------------------------------------------------------ */
+
+int SDL_SetRenderDrawColor(SDL_Renderer *ren, Uint8 r, Uint8 g, Uint8 b,
+                           Uint8 a)
+{
+    (void)ren;
+    g_draw_r = r;
+    g_draw_g = g;
+    g_draw_b = b;
+    g_draw_a = a;
+    return 0;
+}
+
+int SDL_SetRenderDrawBlendMode(SDL_Renderer *ren, SDL_BlendMode mode)
+{
+    (void)ren;
+    g_draw_blend = mode;
+    return 0;
+}
+
+int SDL_GetRenderDrawBlendMode(SDL_Renderer *ren, SDL_BlendMode *mode)
+{
+    (void)ren;
+    if (mode != NULL)
+        *mode = g_draw_blend;
+    return 0;
+}
+
+static void want_blend(int on)
+{
+    if (g_blend_on == on)
+        return;
+    g_blend_on = on;
+    if (on) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+        glDisable(GL_BLEND);
+    }
+}
+
+static void apply_clip(void)
+{
+    if (g_clip.w > 0 && g_clip.h > 0) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(g_clip.x * g_scale,
+                  g_dev_h - (g_clip.y + g_clip.h) * g_scale,
+                  g_clip.w * g_scale, g_clip.h * g_scale);
+    } else {
+        glDisable(GL_SCISSOR_TEST);
+    }
+}
+
+/* One quad in DEVICE pixels, current program state. */
+static void quad(float x, float y, float w, float h, float u0, float v0,
+                 float u1, float v1)
+{
+    GLfloat pos[8];
+    GLfloat uv[8];
+
+    pos[0] = x;     pos[1] = y;
+    pos[2] = x + w; pos[3] = y;
+    pos[4] = x;     pos[5] = y + h;
+    pos[6] = x + w; pos[7] = y + h;
+    uv[0] = u0; uv[1] = v0;
+    uv[2] = u1; uv[3] = v0;
+    uv[4] = u0; uv[5] = v1;
+    uv[6] = u1; uv[7] = v1;
+    glVertexAttribPointer((GLuint)g_a_pos, 2, GL_FLOAT, GL_FALSE, 0, pos);
+    glVertexAttribPointer((GLuint)g_a_uv, 2, GL_FLOAT, GL_FALSE, 0, uv);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static void solid_dev(float x, float y, float w, float h, Uint8 r, Uint8 g,
+                      Uint8 b, Uint8 a, int blend)
+{
+    if (!gl_ready())
+        return;
+    glUseProgram(g_prog);
+    glUniform2f(g_u_screen, (float)g_dev_w, (float)g_dev_h);
+    glUniform1i(g_u_mode, 3);
+    glUniform4f(g_u_color, r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f);
+    want_blend(blend);
+    apply_clip();
+    quad(x, y, w, h, 0, 0, 1, 1);
+}
+
+int SDL_RenderClear(SDL_Renderer *ren)
+{
+    (void)ren;
+    if (!gl_ready())
+        return 0;
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, g_dev_w, g_dev_h);
+    glClearColor(g_draw_r / 255.0f, g_draw_g / 255.0f, g_draw_b / 255.0f,
+                 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    return 0;
+}
+
+int SDL_RenderFillRect(SDL_Renderer *ren, const SDL_Rect *rect)
+{
+    SDL_Rect r;
+
+    (void)ren;
+    if (rect == NULL) {
+        r.x = 0;
+        r.y = 0;
+        r.w = g_dev_w / g_scale;
+        r.h = g_dev_h / g_scale;
+    } else {
+        r = *rect;
+    }
+    solid_dev((float)r.x * g_scale, (float)r.y * g_scale,
+              (float)r.w * g_scale, (float)r.h * g_scale,
+              g_draw_r, g_draw_g, g_draw_b, g_draw_a,
+              g_draw_blend == SDL_BLENDMODE_BLEND);
+    return 0;
+}
+
+int SDL_RenderDrawRect(SDL_Renderer *ren, const SDL_Rect *rect)
+{
+    SDL_Rect e;
+
+    if (rect == NULL || rect->w < 1 || rect->h < 1)
+        return 0;
+    e = *rect;
+    e.h = 1;
+    SDL_RenderFillRect(ren, &e);                    /* top */
+    e.y = rect->y + rect->h - 1;
+    SDL_RenderFillRect(ren, &e);                    /* bottom */
+    e = *rect;
+    e.w = 1;
+    SDL_RenderFillRect(ren, &e);                    /* left */
+    e.x = rect->x + rect->w - 1;
+    SDL_RenderFillRect(ren, &e);                    /* right */
+    return 0;
+}
+
+int SDL_RenderCopy(SDL_Renderer *ren, SDL_Texture *tex, const SDL_Rect *src,
+                   const SDL_Rect *dst)
+{
+    float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+    SDL_Rect d;
+
+    (void)ren;
+    if (tex == NULL || !gl_ready())
+        return -1;
+    if (src != NULL) {
+        u0 = (float)src->x / (float)tex->w;
+        v0 = (float)src->y / (float)tex->h;
+        u1 = (float)(src->x + src->w) / (float)tex->w;
+        v1 = (float)(src->y + src->h) / (float)tex->h;
+    }
+    if (dst != NULL) {
+        d = *dst;
+    } else {
+        d.x = 0;
+        d.y = 0;
+        d.w = g_dev_w / g_scale;
+        d.h = g_dev_h / g_scale;
+    }
+    glUseProgram(g_prog);
+    glUniform2f(g_u_screen, (float)g_dev_w, (float)g_dev_h);
+    glUniform1i(g_u_mode, tex_mode(tex));
+    glUniform4f(g_u_color, tex->cr / 255.0f, tex->cg / 255.0f,
+                tex->cb / 255.0f, tex->ca / 255.0f);
+    want_blend(tex->blend == SDL_BLENDMODE_BLEND);
+    apply_clip();
+    glBindTexture(GL_TEXTURE_2D, tex->id);
+    quad((float)d.x * g_scale, (float)d.y * g_scale, (float)d.w * g_scale,
+         (float)d.h * g_scale, u0, v0, u1, v1);
+    return 0;
+}
+
+int SDL_RenderSetClipRect(SDL_Renderer *ren, const SDL_Rect *rect)
+{
+    (void)ren;
+    if (rect == NULL || rect->w < 1 || rect->h < 1) {
+        g_clip.x = g_clip.y = g_clip.w = g_clip.h = 0;
+    } else {
+        g_clip = *rect;
+    }
+    return 0;
+}
+
+void SDL_RenderGetClipRect(SDL_Renderer *ren, SDL_Rect *rect)
+{
+    (void)ren;
+    if (rect != NULL)
+        *rect = g_clip;
+}
+
+int SDL_RenderReadPixels(SDL_Renderer *ren, const SDL_Rect *rect,
+                         Uint32 format, void *pixels, int pitch)
+{
+    int lw = g_dev_w / g_scale, lh = g_dev_h / g_scale;
+    unsigned char *dev;
+    int x, y;
+
+    (void)ren; (void)format;
+    if (!gl_ready() || pixels == NULL)
+        return -1;
+    if (rect != NULL) {
+        /* Nothing in the viewer passes one; keep the claim honest. */
+        set_err("rect readback not implemented");
+        return -1;
+    }
+    dev = malloc((size_t)g_dev_w * (size_t)g_dev_h * 4);
+    if (dev == NULL)
+        return -1;
+    glFinish();
+    glReadPixels(0, 0, g_dev_w, g_dev_h, GL_RGBA, GL_UNSIGNED_BYTE, dev);
+    /* GL reads bottom-up RGBA; the caller wants top-down XRGB words at the
+     * LOGICAL size, so sample every scale-th pixel. */
+    for (y = 0; y < lh; y++) {
+        Uint32 *row = (Uint32 *)((char *)pixels + (size_t)y * (size_t)pitch);
+        int dy = g_dev_h - 1 - y * g_scale;
+        const unsigned char *src = dev + (size_t)dy * (size_t)g_dev_w * 4;
+
+        for (x = 0; x < lw; x++) {
+            const unsigned char *p = src + (size_t)x * (size_t)g_scale * 4;
+
+            row[x] = ((Uint32)p[0] << 16) | ((Uint32)p[1] << 8) | p[2];
+        }
+    }
+    free(dev);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* The OSK                                                             */
+/* ------------------------------------------------------------------ */
+/*
+ * Drawn inside RenderPresent, over everything, while a text field is open.
+ * The image is rastered on the CPU with the 5x7 face and uploaded once per
+ * shift state; a tap flashes the key with a translucent fill. Taps inside it
+ * never become mouse events -- the glue thread asks osk_take() first.
+ */
+
+#define OSK_ROWS 5
+#define OSK_COLS 10
+
+/* One key: what it types lowercase/shifted, or a control code. */
+#define OSK_SHIFT  1
+#define OSK_BS     2
+#define OSK_ENTER  3
+#define OSK_CLOSE  4
+#define OSK_SPACE  5
+
+static const char *const kRows[OSK_ROWS] = {
+    "1234567890",
+    "qwertyuiop",
+    "asdfghjkl'",
+    "\001zxcvbnm-\002",
+    "\005,.!?\003\004"
+};
+static const char *const kRowsUp[OSK_ROWS] = {
+    "1234567890",
+    "QWERTYUIOP",
+    "ASDFGHJKL\"",
+    "\001ZXCVBNM_\002",
+    "\005,.!?\003\004"
+};
+
+/* The space row spreads: the seven keys cover the ten columns exactly --
+ * space two wide, the send and hide pair two each. */
+static const signed char kWidth4[OSK_COLS] = { 2, 1, 1, 1, 1, 2, 2, 0, 0, 0 };
+
+struct osk_state {
+    int shown;
+    int shift;
+    int built_shift;             /* what the image was built with; -1 never */
+    GLuint tex;
+    int img_w, img_h;            /* image pixels (= device pixels) */
+    int x, y;                    /* on the glass, device px */
+    int cell;                    /* one key cell, device px */
+    int flash_row, flash_col;    /* last tap, for the flash */
+    uint64_t flash_until_ms;
+    int finger;                  /* a finger that landed on the OSK is ours */
+};
+
+static struct osk_state g_osk = { 0, 0, -1, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0 };
+
+static const char *osk_row(int r)
+{
+    return (g_osk.shift ? kRowsUp : kRows)[r];
+}
+
+static void osk_geometry(void)
+{
+    /* Right side, above the bottom edge: the chat box composes bottom-left
+     * and must stay visible under a keyboard. */
+    g_osk.cell = g_dev_h / 10;                  /* 108 px on this panel */
+    g_osk.img_w = g_osk.cell * OSK_COLS;
+    g_osk.img_h = g_osk.cell * OSK_ROWS;
+    g_osk.x = g_dev_w - g_osk.img_w - g_dev_h / 36;
+    g_osk.y = g_dev_h - g_osk.img_h - g_dev_h / 36;
+}
+
+static const char *osk_label(char c, char *buf)
+{
+    switch (c) {
+    case OSK_SHIFT: return "SHIFT";
+    case OSK_BS:    return "DEL";
+    case OSK_ENTER: return "SEND";
+    case OSK_CLOSE: return "HIDE";
+    case OSK_SPACE: return "SPACE";
+    default:
+        buf[0] = c;
+        buf[1] = '\0';
+        return buf;
+    }
+}
+
+static void osk_build(void)
+{
+    uint32_t *px;
+    int r;
+
+    osk_geometry();
+    px = malloc((size_t)g_osk.img_w * (size_t)g_osk.img_h * 4);
+    if (px == NULL)
+        return;
+    for (r = 0; r < g_osk.img_w * g_osk.img_h; r++)
+        px[r] = 0x14181E;
+    for (r = 0; r < OSK_ROWS; r++) {
+        const char *row = osk_row(r);
+        int col = 0, i;
+
+        for (i = 0; row[i] != '\0'; i++) {
+            int span = r == OSK_ROWS - 1 ? kWidth4[i] : 1;
+            int x0 = col * g_osk.cell, y0 = r * g_osk.cell;
+            int w = span * g_osk.cell, h = g_osk.cell;
+            char one[2];
+            const char *label = osk_label(row[i], one);
+            int scale = label[1] == '\0' ? 5 : 2;
+            int y, x;
+
+            if (span < 1)
+                break;
+            /* Key face and a one-pixel seam. */
+            for (y = y0 + 2; y < y0 + h - 2; y++)
+                for (x = x0 + 2; x < x0 + w - 2; x++)
+                    px[(size_t)y * g_osk.img_w + x] =
+                        row[i] == OSK_SHIFT && g_osk.shift ? 0x35507A
+                                                           : 0x232A33;
+            platrevamp_font_draw_centred(px, g_osk.img_w, g_osk.img_h,
+                                      x0 + w / 2,
+                                      y0 + (h - 7 * scale) / 2, label, scale,
+                                      0xE8ECF0);
+            col += span;
+        }
+    }
+    if (g_osk.tex == 0)
+        glGenTextures(1, &g_osk.tex);
+    glBindTexture(GL_TEXTURE_2D, g_osk.tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_osk.img_w, g_osk.img_h, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, px);
+    free(px);
+    g_osk.built_shift = g_osk.shift;
+}
+
+/* PLATREVAMP_OSK_TEST=1 pins the keyboard up with no text field open: the only
+ * way to look at its layout on a screen that has no chat yet. */
+static int osk_forced(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        const char *e = getenv("PLATREVAMP_OSK_TEST");
+
+        v = (e != NULL && e[0] != '\0' && e[0] != '0') ? 1 : 0;
+    }
+    return v;
+}
+
+static void osk_draw(void)
+{
+    if ((!g_textinput && !osk_forced()) || !gl_ready())
+        return;
+    g_osk.shown = 1;
+    if (g_osk.built_shift != g_osk.shift || g_osk.tex == 0)
+        osk_build();
+    if (g_osk.tex == 0)
+        return;
+    glUseProgram(g_prog);
+    glUniform2f(g_u_screen, (float)g_dev_w, (float)g_dev_h);
+    glDisable(GL_SCISSOR_TEST);
+    glUniform1i(g_u_mode, 2);
+    glUniform4f(g_u_color, 1, 1, 1, 1);
+    want_blend(0);
+    glBindTexture(GL_TEXTURE_2D, g_osk.tex);
+    quad((float)g_osk.x, (float)g_osk.y, (float)g_osk.img_w,
+         (float)g_osk.img_h, 0, 0, 1, 1);
+    if (g_osk.flash_row >= 0 && SDL_GetTicks64() < g_osk.flash_until_ms) {
+        glUniform1i(g_u_mode, 3);
+        glUniform4f(g_u_color, 1, 1, 1, 0.35f);
+        want_blend(1);
+        quad((float)(g_osk.x + g_osk.flash_col * g_osk.cell),
+             (float)(g_osk.y + g_osk.flash_row * g_osk.cell),
+             (float)g_osk.cell, (float)g_osk.cell, 0, 0, 1, 1);
+    }
+}
+
+/* Push the events one key answers. Called with g_lock HELD. */
+static void osk_key_locked(char c)
+{
+    SDL_Event ev;
+
+    memset(&ev, 0, sizeof ev);
+    switch (c) {
+    case OSK_SHIFT:
+        g_osk.shift = !g_osk.shift;
+        return;
+    case OSK_BS:
+        ev.type = SDL_KEYDOWN;
+        ev.key.keysym.sym = SDLK_BACKSPACE;
+        ev.key.keysym.scancode = SDL_SCANCODE_BACKSPACE;
+        push_event(&ev);
+        return;
+    case OSK_ENTER:
+        ev.type = SDL_KEYDOWN;
+        ev.key.keysym.sym = SDLK_RETURN;
+        ev.key.keysym.scancode = SDL_SCANCODE_RETURN;
+        push_event(&ev);
+        return;
+    case OSK_CLOSE:
+        ev.type = SDL_KEYDOWN;
+        ev.key.keysym.sym = SDLK_ESCAPE;
+        ev.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
+        push_event(&ev);
+        return;
+    case OSK_SPACE:
+        c = ' ';
+        /* fall through */
+    default:
+        ev.type = SDL_TEXTINPUT;
+        ev.text.text[0] = c;
+        push_event(&ev);
+        if (g_osk.shift) {
+            g_osk.shift = 0;    /* one-shot, the phone convention */
+        }
+        return;
+    }
+}
+
+/* A touch at device (x, y): take it if the OSK owns that glass. Lock held. */
+static int osk_take_locked(int action, float x, float y)
+{
+    int col, row, i, span_col;
+    const char *rowstr;
+
+    if ((!g_textinput && !osk_forced()) || !g_osk.shown)
+        return 0;
+    if (action == 0
+        && (x < g_osk.x || x >= g_osk.x + g_osk.img_w || y < g_osk.y
+            || y >= g_osk.y + g_osk.img_h)) {
+        return 0;
+    }
+    if (action == 0) {
+        col = ((int)x - g_osk.x) / g_osk.cell;
+        row = ((int)y - g_osk.y) / g_osk.cell;
+        if (row < 0 || row >= OSK_ROWS || col < 0 || col >= OSK_COLS)
+            return 1;
+        rowstr = osk_row(row);
+        if (row == OSK_ROWS - 1) {
+            span_col = 0;
+            for (i = 0; rowstr[i] != '\0'; i++) {
+                if (col < span_col + kWidth4[i])
+                    break;
+                span_col += kWidth4[i];
+            }
+            if (rowstr[i] == '\0')
+                return 1;
+        } else {
+            i = col;
+            if (i >= (int)strlen(rowstr))
+                return 1;
+        }
+        g_osk.flash_row = row;
+        g_osk.flash_col = row == OSK_ROWS - 1 ? span_col : col;
+        g_osk.flash_until_ms = SDL_GetTicks64() + 150;
+        osk_key_locked(rowstr[i]);
+        g_osk.finger = 1;
+        return 1;
+    }
+    /* Moves and the release of a press that began on the keyboard. */
+    if (g_osk.finger) {
+        if (action == 2)
+            g_osk.finger = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Present                                                             */
+/* ------------------------------------------------------------------ */
+
+void SDL_RenderPresent(SDL_Renderer *ren)
+{
+    (void)ren;
+    pthread_mutex_lock(&g_lock);
+    /* The framework revoked the window (or wants it back): let go, then
+     * wait for the next one and retake it -- the viewer's loop stalls
+     * rather than draws on a corpse. */
+    if (g_release_asked || (g_have_surface && g_surf_gen != g_window_gen))
+        surface_down_locked();
+    while (!g_have_surface) {
+        if (g_window != NULL && !g_release_asked) {
+            if (surface_up_locked() == 0)
+                break;
+            /* A window that will not take a surface: wait for a new one. */
+            g_window = NULL;
+        }
+        pthread_cond_wait(&g_cond, &g_lock);
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    osk_draw();
+    if (!eglSwapBuffers(g_dpy, g_surf)) {
+        EGLint e = eglGetError();
+
+        LOGE("egl: swap failed 0x%x", e);
+        pthread_mutex_lock(&g_lock);
+        surface_down_locked();
+        pthread_mutex_unlock(&g_lock);
+    }
+    g_osk.shown = g_textinput || osk_forced();
+
+    /* The frame boundary: levels have now been sampled once, so deferred
+     * releases may land and held levels age. */
+    pthread_mutex_lock(&g_lock);
+    {
+        int i;
+
+        for (i = 0; i < SDL_CONTROLLER_BUTTON_MAX; i++) {
+            if (g_buttons[i] && g_button_frames[i] < 255)
+                g_button_frames[i]++;
+            if (g_button_pending_up[i] && g_button_frames[i] >= 3) {
+                g_buttons[i] = 0;
+                g_button_pending_up[i] = 0;
+            }
+        }
+        for (i = 0; i < SDL_NUM_SCANCODES; i++) {
+            if (g_keystate[i] && g_key_frames[i] < 255)
+                g_key_frames[i]++;
+            if (g_key_pending_up[i] && g_key_frames[i] >= 3) {
+                g_keystate[i] = 0;
+                g_key_pending_up[i] = 0;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* ------------------------------------------------------------------ */
+/* Text input                                                          */
+/* ------------------------------------------------------------------ */
+
+void SDL_StartTextInput(void)
+{
+    pthread_mutex_lock(&g_lock);
+    g_textinput = 1;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void SDL_StopTextInput(void)
+{
+    pthread_mutex_lock(&g_lock);
+    g_textinput = 0;
+    g_osk.shown = 0;
+    g_osk.finger = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* ------------------------------------------------------------------ */
+/* The glue thread's feeders                                           */
+/* ------------------------------------------------------------------ */
+
+static int g_wheel_mode;         /* two fingers down: drags are a wheel */
+static float g_wheel_y;          /* the gesture's accumulated device y */
+
+void mmo_sdlshim_touch(int action, float x, float y, int fingers, float y2)
+{
+    SDL_Event ev;
+
+    pthread_mutex_lock(&g_lock);
+    if (osk_take_locked(action, x, y)) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+
+    if (fingers >= 2 && !g_wheel_mode) {
+        /* The second finger turns the gesture into a wheel; the drag that
+         * may already be in flight ends where it stands. */
+        g_wheel_mode = 1;
+        g_wheel_y = y2;
+        if (g_mouse_mask & SDL_BUTTON_LMASK) {
+            memset(&ev, 0, sizeof ev);
+            ev.type = SDL_MOUSEBUTTONUP;
+            ev.button.button = SDL_BUTTON_LEFT;
+            ev.button.x = g_mouse_x;
+            ev.button.y = g_mouse_y;
+            push_event(&ev);
+            g_mouse_mask = 0;
+        }
+    }
+    if (g_wheel_mode) {
+        if (action == 2 || fingers < 2) {
+            g_wheel_mode = 0;
+        } else {
+            float dy = y2 - g_wheel_y;
+
+            while (dy > 60.0f || dy < -60.0f) {
+                memset(&ev, 0, sizeof ev);
+                ev.type = SDL_MOUSEWHEEL;
+                ev.wheel.y = dy < 0 ? 1 : -1;   /* fingers up: scroll down */
+                push_event(&ev);
+                dy += dy < 0 ? 60.0f : -60.0f;
+                g_wheel_y = y2 - dy;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+
+    {
+        int lx = (int)x / g_scale, ly = (int)y / g_scale;
+
+        memset(&ev, 0, sizeof ev);
+        switch (action) {
+        case 0:
+            g_mouse_x = lx;
+            g_mouse_y = ly;
+            ev.type = SDL_MOUSEMOTION;
+            ev.motion.x = lx;
+            ev.motion.y = ly;
+            push_event(&ev);
+            memset(&ev, 0, sizeof ev);
+            ev.type = SDL_MOUSEBUTTONDOWN;
+            ev.button.button = SDL_BUTTON_LEFT;
+            ev.button.clicks = 1;
+            ev.button.x = lx;
+            ev.button.y = ly;
+            push_event(&ev);
+            g_mouse_mask = SDL_BUTTON_LMASK;
+            break;
+        case 1:
+            ev.type = SDL_MOUSEMOTION;
+            ev.motion.state = g_mouse_mask;
+            ev.motion.x = lx;
+            ev.motion.y = ly;
+            ev.motion.xrel = lx - g_mouse_x;
+            ev.motion.yrel = ly - g_mouse_y;
+            g_mouse_x = lx;
+            g_mouse_y = ly;
+            push_event(&ev);
+            break;
+        default:
+            if (g_mouse_mask & SDL_BUTTON_LMASK) {
+                ev.type = SDL_MOUSEBUTTONUP;
+                ev.button.button = SDL_BUTTON_LEFT;
+                ev.button.x = g_mouse_x;
+                ev.button.y = g_mouse_y;
+                push_event(&ev);
+            }
+            g_mouse_mask = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mmo_sdlshim_button(int button, int down)
+{
+    if (button < 0 || button >= SDL_CONTROLLER_BUTTON_MAX)
+        return;
+    pthread_mutex_lock(&g_lock);
+    if (down) {
+        g_buttons[button] = 1;
+        g_button_frames[button] = 0;
+        g_button_pending_up[button] = 0;
+    } else if (g_button_frames[button] < 3) {
+        g_button_pending_up[button] = 1;
+    } else {
+        g_buttons[button] = 0;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mmo_sdlshim_axis(float lx, float ly)
+{
+    pthread_mutex_lock(&g_lock);
+    g_axis_x = (Sint16)(lx * 32767.0f);
+    g_axis_y = (Sint16)(ly * 32767.0f);
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mmo_sdlshim_scancode(int scancode, int down)
+{
+    SDL_Event ev;
+
+    if (scancode <= 0 || scancode >= SDL_NUM_SCANCODES)
+        return;
+    pthread_mutex_lock(&g_lock);
+    if (down) {
+        g_keystate[scancode] = 1;
+        g_key_frames[scancode] = 0;
+        g_key_pending_up[scancode] = 0;
+    } else if (g_key_frames[scancode] < 3 && g_keystate[scancode]) {
+        g_key_pending_up[scancode] = 1;
+    } else {
+        g_keystate[scancode] = 0;
+    }
+    memset(&ev, 0, sizeof ev);
+    ev.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+    ev.key.keysym.scancode = (SDL_Scancode)scancode;
+    if (scancode >= SDL_SCANCODE_A && scancode <= SDL_SCANCODE_Z)
+        ev.key.keysym.sym = 'a' + (scancode - SDL_SCANCODE_A);
+    else if (scancode == SDL_SCANCODE_RETURN)
+        ev.key.keysym.sym = SDLK_RETURN;
+    else if (scancode == SDL_SCANCODE_BACKSPACE)
+        ev.key.keysym.sym = SDLK_BACKSPACE;
+    else if (scancode == SDL_SCANCODE_ESCAPE)
+        ev.key.keysym.sym = SDLK_ESCAPE;
+    else
+        ev.key.keysym.sym = SDL_SCANCODE_TO_KEYCODE(scancode);
+    push_event(&ev);
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* ------------------------------------------------------------------ */
+/* Audio: the SDL callback contract on an AAudio stream                */
+/* ------------------------------------------------------------------ */
+
+static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
+static AAudioStream *g_stream;
+static SDL_AudioSpec g_spec;
+static int g_audio_paused = 1;          /* SDL opens devices paused */
+static int g_out_rate;
+static double g_res_pos;
+static int16_t g_res_scratch[4096 * 2];
+
+static aaudio_data_callback_result_t audio_cb(AAudioStream *stream,
+                                              void *user, void *data,
+                                              int32_t frames)
+{
+    int16_t *out = data;
+
+    (void)stream; (void)user;
+    if (frames <= 0)
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    pthread_mutex_lock(&g_audio_lock);
+    if (g_audio_paused || g_background || g_spec.callback == NULL) {
+        memset(data, 0, (size_t)frames * 4);
+        pthread_mutex_unlock(&g_audio_lock);
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+    if (g_out_rate == g_spec.freq) {
+        g_spec.callback(g_spec.userdata, (Uint8 *)out, (int)frames * 4);
+    } else {
+        /* The device refused the game's rate: pull at the game's, hand out
+         * at the device's, linearly -- the frontend's own arrangement. */
+        const double step = (double)g_spec.freq / (double)g_out_rate;
+        double pos = g_res_pos;
+        unsigned need, i;
+
+        need = (unsigned)(pos + step * (double)frames) + 2;
+        if (need > sizeof g_res_scratch / (2 * sizeof g_res_scratch[0]))
+            need = (unsigned)(sizeof g_res_scratch
+                              / (2 * sizeof g_res_scratch[0]));
+        g_spec.callback(g_spec.userdata, (Uint8 *)g_res_scratch,
+                        (int)need * 4);
+        for (i = 0; i < (unsigned)frames; i++) {
+            unsigned k = (unsigned)pos;
+            double f = pos - (double)k;
+            const int16_t *a, *b;
+
+            if (k + 1 >= need) {
+                k = need >= 2 ? need - 2 : 0;
+                f = 0.0;
+            }
+            a = &g_res_scratch[(size_t)k * 2];
+            b = &g_res_scratch[(size_t)(k + 1) * 2];
+            out[i * 2 + 0] = (int16_t)(a[0] + (b[0] - a[0]) * f);
+            out[i * 2 + 1] = (int16_t)(a[1] + (b[1] - a[1]) * f);
+            pos += step;
+        }
+        g_res_pos = pos - (double)(unsigned)pos;
+    }
+    pthread_mutex_unlock(&g_audio_lock);
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+SDL_AudioDeviceID SDL_OpenAudioDevice(const char *device, int iscapture,
+                                      const SDL_AudioSpec *want,
+                                      SDL_AudioSpec *obtained,
+                                      int allowed_changes)
+{
+    AAudioStreamBuilder *b = NULL;
+
+    (void)device; (void)iscapture; (void)allowed_changes;
+    if (want == NULL || g_stream != NULL) {
+        set_err("audio: already open");
+        return 0;
+    }
+    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) {
+        set_err("audio: no stream builder");
+        return 0;
+    }
+    AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setChannelCount(b, 2);
+    AAudioStreamBuilder_setSampleRate(b, want->freq);
+    AAudioStreamBuilder_setPerformanceMode(b,
+                                           AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setDataCallback(b, audio_cb, NULL);
+    if (AAudioStreamBuilder_openStream(b, &g_stream) != AAUDIO_OK) {
+        AAudioStreamBuilder_delete(b);
+        g_stream = NULL;
+        set_err("audio: cannot open a stream");
+        return 0;
+    }
+    AAudioStreamBuilder_delete(b);
+    g_spec = *want;
+    g_out_rate = AAudioStream_getSampleRate(g_stream);
+    g_res_pos = 0.0;
+    g_audio_paused = 1;
+    if (obtained != NULL) {
+        *obtained = *want;
+        /* The resampler above keeps the callback at want->freq whatever the
+         * device runs, which is SDL's own no-changes-allowed promise. */
+    }
+    if (AAudioStream_requestStart(g_stream) != AAUDIO_OK) {
+        AAudioStream_close(g_stream);
+        g_stream = NULL;
+        set_err("audio: cannot start");
+        return 0;
+    }
+    LOGI("audio: %d Hz wanted, device at %d Hz%s", want->freq, g_out_rate,
+         g_out_rate == want->freq ? "" : " (resampled)");
+    return 1;
+}
+
+void SDL_CloseAudioDevice(SDL_AudioDeviceID dev)
+{
+    (void)dev;
+    if (g_stream != NULL) {
+        AAudioStream_requestStop(g_stream);
+        AAudioStream_close(g_stream);
+        g_stream = NULL;
+    }
+}
+
+void SDL_PauseAudioDevice(SDL_AudioDeviceID dev, int pause_on)
+{
+    (void)dev;
+    pthread_mutex_lock(&g_audio_lock);
+    g_audio_paused = pause_on;
+    pthread_mutex_unlock(&g_audio_lock);
+}
+
+void SDL_LockAudioDevice(SDL_AudioDeviceID dev)
+{
+    (void)dev;
+    pthread_mutex_lock(&g_audio_lock);
+}
+
+void SDL_UnlockAudioDevice(SDL_AudioDeviceID dev)
+{
+    (void)dev;
+    pthread_mutex_unlock(&g_audio_lock);
+}
+
+int SDL_GetNumAudioDevices(int iscapture)
+{
+    return iscapture ? 0 : 1;
+}
+
+const char *SDL_GetAudioDeviceName(int index, int iscapture)
+{
+    (void)index; (void)iscapture;
+    return "AAudio";
+}
+
+void mmo_sdlshim_background(int paused)
+{
+    pthread_mutex_lock(&g_audio_lock);
+    g_background = paused;
+    pthread_mutex_unlock(&g_audio_lock);
+}
+
+/* A QUIT, from outside the event feeders: the app's exit hook uses it to ask
+ * the viewer to leave before the process is torn down under its GL calls. */
+void mmo_sdlshim_push_quit(void)
+{
+    SDL_Event ev;
+
+    memset(&ev, 0, sizeof ev);
+    ev.type = SDL_QUIT;
+    pthread_mutex_lock(&g_lock);
+    push_event(&ev);
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+}

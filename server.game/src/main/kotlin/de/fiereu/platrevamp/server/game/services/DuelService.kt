@@ -149,7 +149,7 @@ constructor(
       return
     }
     challenger.send(DuelInviteOutcomePacket(OUTCOME_ACCEPTED))
-    start(challenger, invite.fromId, session, charId)
+    seat(challenger, invite.fromId, session, charId)
   }
 
   /** Withdraw whatever this character has open when the session goes. */
@@ -204,27 +204,36 @@ constructor(
   /** True while this character is inside a native link battle. */
   fun inLinkBattle(charId: Long): Boolean = running.containsKey(charId)
 
-  private fun start(
+  /**
+   * Open a link battle between two players who have already agreed to one.
+   *
+   * The challenge path calls this on an accept; matchmaking calls it when a round pairs two
+   * signups. Nothing here asks whether they wanted it -- that question belongs to the caller.
+   *
+   * Returns false when the pair could not be seated at all, which is a party that cannot fight. A
+   * pair that falls back to the server-side turn engine counts as seated.
+   */
+  fun seat(
       hostSession: SessionContext,
       hostId: Long,
       guestSession: SessionContext,
       guestId: Long,
-  ) {
-    val host = store.getCharacter(hostId) ?: return
-    val guest = store.getCharacter(guestId) ?: return
+  ): Boolean {
+    val host = store.getCharacter(hostId) ?: return false
+    val guest = store.getCharacter(guestId) ?: return false
     val hostParty = host.pokemon.filter { it.container == PokemonContainer.PARTY }
     val guestParty = guest.pokemon.filter { it.container == PokemonContainer.PARTY }
     if (hostParty.isEmpty() || guestParty.isEmpty()) {
       hostSession.send(notice("The battle could not start."))
       guestSession.send(notice("The battle could not start."))
-      return
+      return false
     }
     // A link battle needs two engines. Anything else keeps the server-side turn engine.
     if (hostSession.attributes[CLIENT_RUNS_SCRIPTS] != true ||
         guestSession.attributes[CLIENT_RUNS_SCRIPTS] != true) {
       log.info { "Duel char=$hostId vs char=$guestId falls back to the server turn engine" }
       battles.startPlayerBattle(hostSession, guestSession)
-      return
+      return true
     }
     val battle = LinkBattle(nextId.getAndIncrement(), hostId, guestId)
     running[hostId] = battle
@@ -243,6 +252,7 @@ constructor(
       "Link battle ${battle.id}: char=$hostId (${host.info.name}, net 0)" +
           " vs char=$guestId (${guest.info.name}, net 1)"
     }
+    return true
   }
 
   /**

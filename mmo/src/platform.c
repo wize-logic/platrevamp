@@ -249,12 +249,60 @@ static int inproc_create(mmo_shm *m, const char *name, size_t size)
     return 0;
 }
 
+#if defined(__ANDROID__)
+/*
+ * THE ENGINE'S OWN PAGES, FOUND BY NAME FROM HERE. On bionic the engine
+ * publishes the frame page in a local table of its own (pc_view.c's
+ * pc_view_local_page), not through this file -- it has no idea this table
+ * exists, and teaching it would put a client header in the engine. So an
+ * attach that misses our table asks the engine's, weakly: in the fused app
+ * the symbol is on the same link, and in the standalone client it is absent
+ * and the probe is NULL. The memory stays the engine's -- the row is marked
+ * so a close never frees it -- and the name-and-mapping split still holds:
+ * the engine never unlinks, so such a page is simply never orphaned, which
+ * is also true of the session it describes.
+ */
+extern void *pc_view_local_page(const char *name, size_t *size)
+    __attribute__((weak));
+
+static int inproc_adopt_engine_page(const char *name)
+{
+    void *map;
+    size_t have = 0;
+    int i;
+
+    if (pc_view_local_page == NULL)
+        return -1;
+    map = pc_view_local_page(name, &have);
+    if (map == NULL)
+        return -1;
+    for (i = 0; i < SHM_INPROC_MAX; i++) {
+        if (g_inproc[i].addr == NULL)
+            break;
+    }
+    if (i == SHM_INPROC_MAX)
+        return -1;
+    g_inproc[i].addr = map;
+    g_inproc[i].size = have;
+    /* One extra reference, held by nobody: the engine owns this memory and
+     * the last close must not free() an mmap the engine is still writing. */
+    g_inproc[i].refs = 1;
+    g_inproc[i].unlinked = 0;
+    put(g_inproc[i].name, sizeof g_inproc[i].name, name);
+    return i;
+}
+#endif
+
 static int inproc_attach(mmo_shm *m, const char *name, size_t size)
 {
     int slot = inproc_find(name);
 
     memset(m, 0, sizeof *m);
     m->fd = -1;
+#if defined(__ANDROID__)
+    if (slot < 0)
+        slot = inproc_adopt_engine_page(name);
+#endif
     if (slot < 0)
         return -1;                /* nobody is publishing: a wait, not an error */
     g_inproc[slot].refs++;
@@ -2922,6 +2970,21 @@ int mmo_plat_ui_font(int bold, char *out, size_t cap)
     char exe[512];
     FILE *f;
     int i = bold ? 1 : 0;
+
+    /* Named outright. An Android app has no directory beside the program and
+     * no distribution fonts at all, so the frontend points this at a face it
+     * carries; on the desktops it is simply an override that wins. */
+    {
+        const char *env = getenv("PLATREVAMP_UI_FONT");
+
+        if (env != NULL && env[0] != '\0') {
+            f = fopen(env, "rb");
+            if (f != NULL) {
+                fclose(f);
+                return put(out, cap, env);
+            }
+        }
+    }
 
     /* Beside the program. */
     if (mmo_plat_exe_path(exe, sizeof exe) == 0) {

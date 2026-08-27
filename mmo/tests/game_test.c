@@ -1613,6 +1613,46 @@ static void test_gm_decode(void)
 /* provenance: spec | test_compete_decode — the rental offer, the tournament
  * page, the entry count, the bracket and the score board walked from 31914's
  * f/zS.qP1, f/Oa1.qP1, f/sp1.qP1, f/jo1.qP1 and f/ZT1.qP1 */
+/* The signup is the one competitive request with two shapes on one opcode, and
+ * the leading byte is what tells them apart: a count, or a 0 that is not a
+ * count. Getting that backwards is what put every tail of c2s 0x4C one case
+ * out once already, so it is pinned here rather than trusted. */
+static void test_compete_signup_encode(void)
+{
+    printf("competitive signup encode (c2s 0x48):\n");
+    mmo_wbuf b;
+    static const s8 queues[2] = { 0, 6 };
+    static const s8 slots[2] = { 0, 1 };
+    static const u8 want_queues[] = { 0x02, 0x00, 0x00, 0x06, 0x01 };
+    static const u8 want_tourney[] = {
+        0x00,
+        0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03,
+    };
+
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_queue_signup(&b, queues, slots, 2) == 0
+              && !b.err && b.len == sizeof want_queues
+              && memcmp(b.data, want_queues, sizeof want_queues) == 0,
+          "a queue signup is a count then a queue byte and a party byte each");
+    mmo_wbuf_free(&b);
+
+    /* The leading byte is the discriminator as well as the count, so an empty
+     * list would read as the tournament form and then run off the end of the
+     * body looking for an id. The writer refuses rather than framing it. */
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_queue_signup(&b, NULL, NULL, 0) == -1 && b.len == 0,
+          "an empty signup is refused, because a zero count is a tournament");
+    mmo_wbuf_free(&b);
+
+    mmo_wbuf_init(&b);
+    mmo_game_write_tourney_signup(&b, 7, 3);
+    CHECK(!b.err && b.len == sizeof want_tourney
+              && memcmp(b.data, want_tourney, sizeof want_tourney) == 0,
+          "a tournament signup is a leading 0, the id, and the party byte");
+    mmo_wbuf_free(&b);
+}
+
 static void test_compete_decode(void)
 {
     printf("competitive decode (s2c 0x71/0x75/0x78/0x7B/0xA4):\n");
@@ -3885,6 +3925,7 @@ int game_tests_run(void)
     test_ui_decode();
     test_sync_decode();
     test_compete_decode();
+    test_compete_signup_encode();
     test_gm_decode();
     test_friend_decode();
     test_guild_decode();

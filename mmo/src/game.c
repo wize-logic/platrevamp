@@ -1796,6 +1796,83 @@ int mmo_game_read_script_state(const u8 *body, size_t n,
     return 0;
 }
 
+int mmo_game_write_contest_comm(mmo_wbuf *w, int kind, int session_id, int seat,
+                                const void *payload, int len)
+{
+    const u8 *p = payload;
+
+    if (len < 0 || len > MMO_CONTEST_DATA_MAX)
+        return -1;
+    if (len > 0 && p == NULL)
+        return -1;
+    if (kind < 0 || kind > 0xff)
+        return -1;
+    if (seat < -128 || seat > 127)
+        return -1;
+
+    mmo_put_u8(w, (u8)kind);
+    mmo_put_s32le(w, (s32)session_id);
+    mmo_put_u8(w, (u8)(s8)seat);
+    mmo_put_u16le(w, (u16)len);
+    for (int i = 0; i < len; i++)
+        mmo_put_u8(w, p[i]);
+    return w->err ? -1 : 0;
+}
+
+int mmo_game_read_contest_comm(const u8 *body, size_t n, mmo_contest_comm *out)
+{
+    mmo_rbuf r;
+
+    if (out == NULL)
+        return -1;
+    memset(out, 0, sizeof *out);
+    mmo_rbuf_init(&r, body, n);
+
+    out->kind = mmo_get_u8(&r);
+    out->session_id = mmo_get_s32le(&r);
+    out->seat = (s8)mmo_get_u8(&r);
+    out->len = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    /* Past the engine's own per-command ceiling is not a long message, it is a
+     * frame this client cannot be reading correctly. */
+    if (out->len > MMO_CONTEST_DATA_MAX)
+        return -1;
+    if (mmo_rbuf_remaining(&r) < (size_t)out->len)
+        return -1;
+    for (int i = 0; i < out->len; i++)
+        out->data[i] = mmo_get_u8(&r);
+    return r.err ? -1 : 0;
+}
+
+int mmo_game_read_contest_seat(const u8 *payload, int len, mmo_contest_seat *out)
+{
+    mmo_rbuf r;
+
+    if (out == NULL || payload == NULL)
+        return -1;
+    memset(out, 0, sizeof *out);
+    mmo_rbuf_init(&r, payload, (size_t)(len < 0 ? 0 : len));
+
+    out->rank = mmo_get_u8(&r);
+    out->type = mmo_get_u8(&r);
+    out->humans = mmo_get_u8(&r);
+    if (r.err)
+        return -1;
+    /* One human is not a link contest and more than the engine seats is not a
+     * contest at all; either way this client must not sit down in it. */
+    if (out->humans < 2 || out->humans > MMO_CONTEST_SEATS)
+        return -1;
+    for (int i = 0; i < out->humans; i++) {
+        out->seat[i].flags = mmo_get_u8(&r);
+        out->seat[i].gender = mmo_get_u8(&r);
+        mmo_get_utf16_nt(&r, out->seat[i].name, sizeof out->seat[i].name);
+        if (r.err)
+            return -1;
+    }
+    return 0;
+}
+
 /* KeepAlive (0xC2). `canJoin` is false here: the field belongs to the login
  * server's own use of this packet and the game server echoes without reading
  * it, so the only byte with meaning to us is the token behind it. */
@@ -4883,6 +4960,41 @@ void mmo_game_write_tier_select(mmo_wbuf *w, s8 slot, s8 tier)
 {
     mmo_put_u8(w, (u8)slot);
     mmo_put_u8(w, (u8)tier);
+}
+
+/* origin: retail | mmo_game_write_queue_signup — 31914's f/WR0.d02 takes the
+ * queue branch when the frame it was built from names no tournament: a count,
+ * then a queue byte and a party byte per entry.
+ *
+ * A count of zero cannot be written. The leading byte is the discriminator as
+ * well as the count, and a 0 there means "a tournament id follows" -- so an
+ * empty list and a tournament signup are the same first byte, and a reader has
+ * no way to tell them apart. Retail never writes one because its window only
+ * sends a signup it built from a selection. Withdrawing is c2s 0x47, which is
+ * a packet of its own and carries nothing. */
+int mmo_game_write_queue_signup(mmo_wbuf *w, const s8 *queues,
+                                const s8 *slots, int count)
+{
+    int i;
+
+    if (count < 1 || count > 255 || !queues)
+        return -1;
+    mmo_put_u8(w, (u8)count);
+    for (i = 0; i < count; i++) {
+        mmo_put_u8(w, (u8)queues[i]);
+        mmo_put_u8(w, slots ? (u8)slots[i] : 0);
+    }
+    return 0;
+}
+
+/* origin: retail | mmo_game_write_tourney_signup — the other branch of
+ * f/WR0.d02. The leading 0 is not a count: it is what tells the reader a
+ * tournament id follows instead of a list. */
+void mmo_game_write_tourney_signup(mmo_wbuf *w, s64 tourney_id, s8 slot)
+{
+    mmo_put_u8(w, 0);
+    mmo_put_s64le(w, tourney_id);
+    mmo_put_u8(w, (u8)slot);
 }
 
 /* origin: retail | mmo_game_write_tourney_view — 31914's f/xU1.d02 writes

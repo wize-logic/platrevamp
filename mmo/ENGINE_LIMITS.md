@@ -439,7 +439,7 @@ entrance does not open it, and a hurl trap's multi-tile slide does not play. The
 cavern's own scripts stay refused (its on-frame table reaches
 `ScrCmd_SetCommPlayerDir` before anything of the Underground's is up).
 
-## 7c. A Super Contest needs no radio; a *link* contest does — **built / server-gated**
+## 7c. A Super Contest needs no radio; a *link* contest does — **both built**
 
 The contest system is the opposite case, and pleasantly so. `Contest_Init` plus
 `FieldTask_InitRunContestTask` (`src/contest.c:147`) run the whole thing out of
@@ -450,10 +450,22 @@ immediately when `isLinkContest` is false. The Contest Hall lobby's own bytecode
 drives all of it, and this client's engine runs that bytecode itself, so the
 retail door works as soon as a character can reach Hearthome with a Pokemon.
 
-`CONTEST_MODE_LINK` is the wall: four real players over `CommTiming`, which is
-the same dead stack as above. **Server-gated**, and deliberately not faked — a
-link contest run against three engine-generated rivals would look like it worked
-and be a lie about what the server is doing.
+`CONTEST_MODE_LINK` was the wall: four real players over `CommTiming`, which is
+the same dead stack as above. It is **built** now (2026-08-26), and it was never
+faked: a link contest run against three engine-generated rivals would have looked
+like it worked and been a lie about what the server was doing.
+
+The pipe is the Underground's and the trade table's shape, with two differences
+that come from the group being bigger than two. A barrier passes when *every*
+seated player has announced it rather than when the other one has. And a
+delivered command carries its sender, because `CommCmd_Callback` takes a net id
+and four parties cannot infer one the way two can — the server stamps it on
+every frame it relays. There is also no loopback, which the other two pipes
+have: every handler in the contest's table writes into the slot of the seat that
+*sent*, and the engine fills its own before it sends, so echoing a send back
+would overwrite this client's own contestant with itself a frame later.
+`mods/platrevamp/src/platrevamp_contest_link.c`, four engine patches, and
+`server.game/.../ContestService.kt`.
 
 **The surface, measured 2026-08-26 rather than guessed from the mode name.**
 `src/unk_02095AF0.c:47` registers the contest's own sixteen-entry command table

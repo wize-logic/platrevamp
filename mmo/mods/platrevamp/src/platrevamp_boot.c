@@ -196,8 +196,14 @@ extern void platrevamp_union_attach(platrevamp_client *c);
 extern void platrevamp_union_mark_pending(void);
 extern int platrevamp_union_try_open(FieldSystem *fs);
 extern void platrevamp_trade_attach(platrevamp_client *c);
+extern void platrevamp_contest_link_attach(platrevamp_client *c);
 extern void platrevamp_trade_offer(const char *name);
 extern void platrevamp_trade_pump(FieldSystem *fs);
+/* The link contest's relay. Pumped OUTSIDE the settled gate on
+ * purpose: a contest is a field task with an application over it,
+ * so the field is never settled while one is running, and the
+ * traffic that runs it has to keep moving through all of that. */
+extern void platrevamp_contest_link_pump(void);
 extern void platrevamp_trade_tick(void);
 extern void platrevamp_gtl_attach(platrevamp_client *c);
 extern void platrevamp_gtl_mark_pending(void);
@@ -750,6 +756,7 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
     platrevamp_mail_attach(g_client);
     platrevamp_union_attach(g_client);
     platrevamp_trade_attach(g_client);
+    platrevamp_contest_link_attach(g_client);
     platrevamp_gtl_attach(g_client);
     platrevamp_player_attach(g_client);
     platrevamp_widget_attach(g_client);
@@ -5011,6 +5018,7 @@ void platrevamp_mod_frame(void)
     /* Not under `settled`: this is also what notices a screen the window
      * asked for closing again, and while one is up the field is not. */
     platrevamp_apps_pump(fs);
+    platrevamp_contest_link_pump();
     if (settled) {
         platrevamp_shop_try_open(fs);
         platrevamp_bag_try_open(fs);
