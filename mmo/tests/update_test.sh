@@ -139,6 +139,46 @@ else
     sed 's/^/       /' "$tmp/force.log"
 fi
 
+# ------------------------------------------------------- asking, not fetching
+#
+# What the app does instead of updating. An APK cannot rewrite itself, so the
+# handheld front door reads the one signed document that carries the revision
+# and tells its player where the download is; --latest is that read, and the
+# claim is that it answers correctly in both directions, changes nothing on
+# disk, and refuses an unsigned answer like everything else here.
+if run --latest 2>&1 | grep -q "this build is current at r5"; then
+    ok "--latest says an install at the channel's revision is current"
+else
+    bad "--latest says an install at the channel's revision is current"
+fi
+
+printf '4\n' > "$tmp/root/revision.txt"             # behind again
+if run --latest 2>&1 | grep -q "a newer build is published: r5, and this one is r4"; then
+    ok "--latest names the newer revision and this one"
+else
+    bad "--latest names the newer revision and this one"
+fi
+if [ "$(cat "$tmp/root/revision.txt")" = "4" ] \
+   && cmp -s "$tmp/pub/bin/game" "$tmp/root/bin/game"; then
+    ok "asking changed nothing on disk"
+else
+    bad "asking changed nothing on disk"
+fi
+
+printf ' ' >> "$tmp/out/main_feed.txt"              # unsigned byte
+if run --latest > "$tmp/latest.log" 2>&1; then
+    bad "--latest refuses a main feed the key did not sign"
+else
+    if grep -q "not signed by a key this client trusts" "$tmp/latest.log"; then
+        ok "--latest refuses a main feed the key did not sign"
+    else
+        bad "--latest refuses a main feed the key did not sign (wrong reason)"
+        sed 's/^/       /' "$tmp/latest.log"
+    fi
+fi
+truncate -s -1 "$tmp/out/main_feed.txt"             # the operator's document back
+printf '5\n' > "$tmp/root/revision.txt"
+
 # The gate cannot be held to bin/game (the launch target is the packaged game
 # binary, which this fixture does not stage), so only the update half runs
 # here; feed_test.c and the gate's own suite hold the rest.

@@ -63,6 +63,9 @@ static const char *const button_opts = "normal;start-is-x;l-is-a";
 /* The launch_plan soundtrack enum, in its order, spelled the way the
  * cartridges are named on the box (mmo/CARTRIDGES' slot names). */
 static const char *const soundtrack_opts = "Platinum;Heart Gold;Black & White";
+/* The two 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. The
+ * multiplier behind each one is the plan's business, not the panel's. */
+static const char *const hd3d_opts   = "SD;HD";
 static const char *const pace_opts   = "console rate (60 fps);unlimited";
 static const char *const scale_opts  = "auto;1x;2x;3x;4x;5x;6x;7x;8x";
 static const char *const viewport_names[] = {
@@ -1214,7 +1217,7 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     half = (fw - 12.0f) * 0.5f;
     y = wy + 52.0f;
     rs = s->render_scale;
-    hd = s->hd3d;
+    hd = s->hd3d - MMO_LAUNCH_HD3D_MIN;
 
     /* Scale as a combo so auto reads as a word, not a zero. AUTO is 0 and
      * the sizes are 1..MAX, so the value is the combo index. */
@@ -1256,10 +1259,9 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
                MMO_LAUNCH_RS_MAX, false);
     s->render_scale = rs;
     y += 32;
-    label_left((Rectangle){ lx, y, 140, 26 }, "HD 3D");
-    GuiSpinner((Rectangle){ fx, y, half, 26 }, NULL, &hd, 1,
-               MMO_LAUNCH_HD3D_MAX, false);
-    s->hd3d = hd;
+    label_left((Rectangle){ lx, y, 140, 26 }, "3D detail");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, hd3d_opts, &hd);
+    s->hd3d = MMO_LAUNCH_HD3D_MIN + hd;
     y += 32;
     label_left((Rectangle){ lx, y, 140, 26 }, "Frame pacing");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, pace_opts, &s->pace);

@@ -53,6 +53,32 @@ int mmo_update_run(const char *url, const char *feed_dir,
                    void (*tick)(void *ud, const char *line), void *ud,
                    int *self_updated, char *msg, size_t msgcap);
 
+/*
+ * WHAT THE CHANNEL SAYS IS CURRENT, without fetching anything else.
+ *
+ * The update above is for an install a front door rewrites file by file. An
+ * APK is not one: the package installer owns it, and an app that finds itself
+ * behind can only say so and point its player at the download. So this asks
+ * the one question still worth asking -- what revision does the operator
+ * publish -- and answers nothing else.
+ *
+ * Only `main_feed.txt` and its signature are fetched. update_feed.txt is the
+ * inventory of an install this caller does not have, ~100 KB of it, and on a
+ * phone that is somebody's data allowance spent on a list of filenames. The
+ * ordering that matters is kept: the signature is checked before the document
+ * is parsed, under the same key as everything else here.
+ *
+ * Unlike mmo_update_run this holds no static state, so an app may call it on
+ * a worker thread while its front door keeps drawing -- which is the whole
+ * point of it, because a fetch that stalls for its 30 seconds must not be a
+ * login screen that stalls for 30 seconds.
+ *
+ * Returns 0 with the published revision in `*revision` and a player-readable
+ * line in `msg`, or -1 with the reason there.
+ */
+int mmo_update_latest_revision(const char *url, const mmo_rsa_pubkey *key,
+                               int *revision, char *msg, size_t msgcap);
+
 #ifdef __cplusplus
 }
 #endif

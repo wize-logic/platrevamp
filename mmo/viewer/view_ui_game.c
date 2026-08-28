@@ -90,7 +90,14 @@ static const struct view_ui_menu_def menus[VIEW_UI_MENU_N] = {
         { "Tournaments",        NULL, 0, VIEW_UI_ACT_NOTICE, 0, NULL },
         { "PvP Statistics",     NULL, 0, VIEW_UI_ACT_NOTICE, 0, NULL }
       } },
-    { "Menu", 8, {
+    /* SEVEN, NOT EIGHT: no Logout row. The action behind it is a fresh boot
+     * of the program, which the desktop does by exec and an app cannot do at
+     * all -- and the attempt to give the app one of its own disturbed the
+     * running session in ways nobody wanted before a release. Exit stays,
+     * because leaving is a thing a player must always be able to do. The
+     * action and its confirm are left wired (VIEW_UI_ACT_LOGOUT), so putting
+     * the row back is this list and this number. */
+    { "Menu", 7, {
         { "Party", NULL, 0, VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_PARTY,
           NULL },
         { "Settings", NULL, 0, VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_OPTIONS,
@@ -100,7 +107,6 @@ static const struct view_ui_menu_def menus[VIEW_UI_MENU_N] = {
         { "Instance Info", NULL, 0, VIEW_UI_ACT_WINDOW, VIEW_UI_WIN_INSTANCE,
           NULL },
         { "Support Request", NULL, 0, VIEW_UI_ACT_NOTICE, 0, NULL },
-        { "Logout", NULL, 0, VIEW_UI_ACT_LOGOUT, 0, NULL },
         { "Exit", NULL, 0, VIEW_UI_ACT_QUIT, 0, NULL }
       } }
 };
@@ -513,6 +519,42 @@ void view_ui_frame_place(const struct platrevamp_rect *canvas, int id,
     if (out->close.y < out->box.y)
         out->close.y = out->box.y;
 
+    /* The tap target around it. view_ui_game.h says why it is this much
+     * bigger than the cross; the numbers are the title bar's own height and
+     * a width that reaches the right edge, so it costs no geometry of its
+     * own and cannot fall outside the frame. */
+    {
+        int hit_w = view_ui_scale(44, out->text_px);
+
+        if (hit_w < close_w)
+            hit_w = close_w;
+        /* NEVER THE WHOLE TITLE BAR. A frame narrower than the target --
+         * only a canvas nobody opens gets one -- would otherwise have no
+         * draggable bar left at all, and "the title bar can always be
+         * grabbed again" is the invariant the placement above exists to
+         * keep. Half the frame is the most this may take; the clamps below
+         * then give the cross itself back. */
+        if (hit_w > out->box.w / 2)
+            hit_w = out->box.w / 2;
+        if (hit_w < 0)
+            hit_w = 0;
+        out->close_hit.x = out->box.x + out->box.w - hit_w;
+        out->close_hit.y = out->box.y;
+        out->close_hit.w = hit_w;
+        out->close_hit.h = out->title_h;
+        /* A frame clamped down to nothing still gets a rect that at least
+         * covers the cross, or the button it draws would be unpressable. */
+        if (out->close_hit.x > out->close.x)
+            out->close_hit.x = out->close.x;
+        if (out->close_hit.x + out->close_hit.w
+            < out->close.x + out->close.w) {
+            out->close_hit.w = out->close.x + out->close.w
+                             - out->close_hit.x;
+        }
+        if (out->close_hit.h < out->close.h)
+            out->close_hit.h = out->close.h;
+    }
+
     out->body.x = out->box.x + out->pad;
     out->body.y = out->box.y + out->title_h;
     out->body.w = out->box.w - 2 * out->pad;
@@ -531,7 +573,7 @@ int view_ui_frame_hit(const struct view_ui_frame_layout *L, int x, int y)
 
     if (L == NULL || !view_ui_hit(&L->box, x, y))
         return VIEW_UI_FRAME_HIT_NONE;
-    if (view_ui_hit(&L->close, x, y))
+    if (view_ui_hit(&L->close_hit, x, y))
         return VIEW_UI_FRAME_HIT_CLOSE;
     bar = L->box;
     bar.h = L->title_h;

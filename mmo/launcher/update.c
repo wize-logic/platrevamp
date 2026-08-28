@@ -221,6 +221,72 @@ bad:
     return -1;
 }
 
+/*
+ * The published revision, and nothing else fetched to learn it. update.h says
+ * why an app asks this question rather than the one above it.
+ *
+ * The two documents are read into local buffers and freed on the way out --
+ * no statics anywhere in here -- because the caller that needs this is a
+ * phone's front door running it on a worker thread.
+ */
+int mmo_update_latest_revision(const char *url, const mmo_rsa_pubkey *key,
+                               int *revision, char *msg, size_t msgcap)
+{
+    mmo_feed_main main_feed;
+    char host[MMO_FETCH_HOST], port[16], base[MMO_FETCH_PATH];
+    char err[MMO_FETCH_ERR];
+    char *txt = NULL, *sig = NULL;
+    long txtlen = 0, siglen = 0;
+    int rc = -1;
+
+    if (revision != NULL)
+        *revision = 0;
+    if (msg != NULL && msgcap > 0)
+        msg[0] = '\0';
+    if (mmo_fetch_split(url, host, sizeof host, port, sizeof port,
+                        base, sizeof base, err, sizeof err) != 0)
+        return fail(msg, msgcap, "%.400s", err, NULL);
+
+    txt = fetch_doc(host, port, base, "main_feed.txt", DOC_CAP, &txtlen,
+                    msg, msgcap);
+    if (txt == NULL)
+        goto done;
+    sig = fetch_doc(host, port, base, "main_feed.sig256", SIG_CAP, &siglen,
+                    msg, msgcap);
+    if (sig == NULL)
+        goto done;
+    /* The signature first, exactly as docs_fetch and mmo_feed_load do it: a
+     * document nobody vouched for never reaches the parser. */
+    if (mmo_rsa_verify_sha256(key, (const u8 *)txt, (size_t)txtlen,
+                              (const u8 *)sig, (size_t)siglen) == 0) {
+        fail(msg, msgcap, "the server's feed is not signed by a key this "
+                          "client trusts", NULL, NULL);
+        goto done;
+    }
+    if (mmo_feed_parse_main(txt, (size_t)txtlen, &main_feed, err,
+                            sizeof err) != 0) {
+        fail(msg, msgcap, "the server's feed cannot be read: %.400s", err,
+             NULL);
+        goto done;
+    }
+    /* A channel with no revision cannot answer the question, and saying so is
+     * the only honest outcome: reading it as 0 would announce that every
+     * install ever made is newer than what the operator publishes. */
+    if (main_feed.revision <= 0) {
+        fail(msg, msgcap, "the server's feed names no revision", NULL, NULL);
+        goto done;
+    }
+    if (revision != NULL)
+        *revision = main_feed.revision;
+    if (msg != NULL && msgcap > 0)
+        snprintf(msg, msgcap, "the channel publishes r%d", main_feed.revision);
+    rc = 0;
+done:
+    free(txt);
+    free(sig);
+    return rc;
+}
+
 /* One download's progress, spoken at every whole percent and no oftener:
  * the listener redraws a window per call, and a call per packet would turn
  * a 60 Hz vsync into the download's clock. */

@@ -26,7 +26,8 @@
 # archives are local builds.  Writing them is not publishing them.
 #
 #   mmo/dist.sh                    # build both, package both, check both
-#   mmo/dist.sh --host windows     # just the one
+#   mmo/dist.sh --host windows     # just the one (repeat it to name a set)
+#   mmo/dist.sh --host android     # the handheld build, as an APK
 #   mmo/dist.sh --no-build         # package the trees as they already stand
 #   mmo/dist.sh --out DIR          # somewhere else (default: mmo/build/dist)
 #   mmo/dist.sh --version V        # name them yourself (default: git describe)
@@ -91,7 +92,18 @@ usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --host)     HOSTS=("$2"); HOSTS_CHOSEN=1; shift 2;;
+        # REPEATABLE, and the first one replaces the default rather than
+        # adding to it: `--host windows` has always meant "windows and
+        # nothing else" and still does, while `--host linux --host android`
+        # names a set. publish.sh needs the set -- it publishes every host it
+        # was asked for in one run -- and a --host that could only ever carry
+        # one value is why it used to pass none and silently get the default.
+        --host)     if [[ "$HOSTS_CHOSEN" -eq 0 ]]; then
+                        HOSTS=("$2")
+                    else
+                        HOSTS+=("$2")
+                    fi
+                    HOSTS_CHOSEN=1; shift 2;;
         --out)      OUT="$2"; shift 2;;
         --version)  VERSION="$2"; shift 2;;
         --jobs|-j)  JOBS="$2"; shift 2;;
@@ -107,8 +119,9 @@ done
 
 for h in "${HOSTS[@]}"; do
     case "$h" in
-        linux|windows) ;;
-        *) printf 'dist: --host must be linux or windows, not %s\n' "$h" >&2; exit 2;;
+        linux|windows|android) ;;
+        *) printf 'dist: --host must be linux, windows or android, not %s\n' \
+                  "$h" >&2; exit 2;;
     esac
 done
 
@@ -202,8 +215,15 @@ SERVER_ROOT_KEY="${SERVER_ROOT_KEY:-}"
 # RELEASE_FEED_URL= (empty) for a release that never fetches; the warning
 # below names what that costs. The Makefile refuses a URL without a key. A
 # --debug build bakes neither.
-RELEASE_FEED_URL="${RELEASE_FEED_URL:-http://mmods.net/updates}"
-RELEASE_FEED_KEY="${RELEASE_FEED_KEY:-$ROOT/feed-key.pem}"
+#
+# ${VAR-default}, not ${VAR:-default}: the colon form substitutes on EMPTY
+# too, so the documented "set it empty for no feed" silently baked the live
+# channel instead -- and a local stress build auto-updated itself into the
+# live r818 on the owner's Desktop, downgrading away the very build under
+# test and repointing it at the live server (2026-08-27). Empty must stay
+# empty; only unset takes the default.
+RELEASE_FEED_URL="${RELEASE_FEED_URL-http://mmods.net/updates}"
+RELEASE_FEED_KEY="${RELEASE_FEED_KEY-$ROOT/feed-key.pem}"
 
 pin_vars() {
     printf 'SERVER_SETTABLE=0'
@@ -279,6 +299,15 @@ reachable_hint() {
 # default is the working tree.
 build_dir() {  # build_dir <host>
     local d="$ROOT/build"
+    # Android has ONE build tree, not a release/debug pair. Makefile.android
+    # sets its own BUILD and every APK it makes is stripped on the way into
+    # the package anyway (the unstripped library is 48 MB of debug info no
+    # phone can use), so the -release suffix would name a directory that does
+    # not exist.
+    if [[ "$1" == android ]]; then
+        printf '%s' "$d/android"
+        return
+    fi
     [[ "$1" == windows ]] && d="$d/win"
     [[ "$RELEASE" -eq 1 ]] && d="$d-release"
     printf '%s' "$d"
@@ -298,6 +327,25 @@ build_host() {  # build_host <host>
         windows) make -C "$ROOT" -f Makefile.win -j"$JOBS" RELEASE=$RELEASE \
                       "${pin[@]}" FEED_URL="$feed_url" FEED_KEY="$feed_key" \
                       programs fused;;
+        # `apk`, not `apk-live`: apk-live exists to read the pin BACK out of
+        # this file for somebody building by hand, and this run already has
+        # it. Passing it through twice is how the two would drift.
+        #
+        # THE CHANNEL IS PINNED HERE TO BE READ, NOT TO BE APPLIED. The other
+        # two hosts unpack into a folder their launcher rewrites file by file.
+        # THE APK NEVER REPAIRS ITSELF -- it is replaced by the package
+        # installer or not at all -- and nothing in this build will ever try:
+        # there is no fetch of an inventory, no staging directory and no
+        # in-place patcher on this host, and anyone "finishing" one later is
+        # writing an updater that cannot exist.
+        #
+        # What the app does with the pin is READ the one signed document that
+        # names the current revision (main_feed.txt, which publish.sh writes
+        # for the android channel like any other), compare it with the
+        # revision this APK was built at, and if it is behind, offer its
+        # player the download page. A check URL, not an update URL.
+        android) make -C "$ROOT" -f Makefile.android -j"$JOBS" "${pin[@]}" \
+                      FEED_URL="$feed_url" FEED_KEY="$feed_key" apk;;
     esac
 }
 
@@ -406,6 +454,102 @@ check_archive() {  # check_archive <zip> <host>
         bad "$door unpacked without its execute bit"; rc=1
     fi
     check_runs "$top" "$host" || rc=1
+    return $rc
+}
+
+# ------------------------------------------------------------------ android
+#
+# An APK is not a zip a player unpacks, so none of the three checks above
+# apply to it: there is no folder to hash, no front door to start, and the
+# programs are one shared library the framework loads rather than four files
+# on a PATH. What replaces them is the set of things that have actually been
+# wrong with an APK in this port.
+#
+#   * the payload is there and is the right machine. A link that dropped the
+#     library still produces an APK that installs.
+#   * it is SIGNED. An unsigned APK is refused by the installer with a
+#     message about the certificate and nothing about the build.
+#   * it dials the address this run pinned. The android build has its own
+#     gen/endpoint_pin.h and its own make invocation, and a pin that did not
+#     reach the library is the failure with no symptom until a player is at
+#     the title screen -- the same one the windows guard below exists for.
+check_apk() {  # check_apk <apk>
+    local apk="$1" rc=0 so="$WORK/apk-lib.so" names
+    # The same default Makefile.android's APKSIGNER has, so a tree that can
+    # build an APK can also check the signature on one.
+    local signer="${APKSIGNER:-$HOME/.local/opt/android-sdk/build-tools/34.0.0/apksigner}"
+
+    names="$(unzip -Z1 "$apk" 2>/dev/null)" || {
+        bad "$(basename "$apk") is not readable as a zip -- aapt2 wrote nothing usable"
+        return 1
+    }
+    if ! printf '%s\n' "$names" | grep -qx 'lib/armeabi-v7a/libpokeplatinum.so'; then
+        bad "$(basename "$apk") carries no lib/armeabi-v7a/libpokeplatinum.so:"
+        bad "the game is missing from the package and the app would install and"
+        bad "then die at load."
+        rc=1
+    else
+        rm -f "$so"
+        if unzip -p "$apk" lib/armeabi-v7a/libpokeplatinum.so > "$so" 2>/dev/null; then
+            local desc; desc="$(file -b "$so")"
+            case "$desc" in
+                *"ELF 32-bit"*) ;;
+                *) bad "the packaged game is '$desc', not a 32-bit ELF"; rc=1;;
+            esac
+            case "$desc" in
+                *ARM*) ;;
+                *) bad "the packaged game is '$desc', not ARM"; rc=1;;
+            esac
+            case "$desc" in
+                *"shared object"*) ;;
+                *) bad "the packaged game is '$desc', not a shared object --"
+                   bad "the framework loads a library, and cannot load this"
+                   rc=1;;
+            esac
+            # WHICH SERVER THESE BYTES TRUST, read out of the library that
+            # shipped rather than out of the header the build generated:
+            # telling those two apart is the whole reason this reads the APK
+            # back instead of trusting gen/endpoint_pin.h.
+            #
+            # THE KEY AND NOT THE ADDRESS, because the address is not in there
+            # to find. src/endpoint.c stores the host with OBFSTR_BYTES --
+            # deliberately not a plain string a `strings` pass can lift out of
+            # a shipped binary -- while the root key is a plain byte array in
+            # src/session.c. The key is also the half with no symptom: a wrong
+            # address fails at connect and says so, a wrong key fails at the
+            # last line of the handshake with the address, the ports and the
+            # login every one of them right. The address is checked against
+            # the pin at the top of this run, where it can be.
+            local want_key
+            want_key="$(rootkey_bytes "$(pin_root_key)")"
+            want_key="${want_key//0x/}"; want_key="${want_key//,/}"
+            if [[ -n "$want_key" ]]; then
+                # A 64-character needle cannot land on an odd nibble by
+                # accident, so a flat hex dump is a sound place to look for it.
+                if ! xxd -p "$so" | tr -d '\n' | grep -qF "$want_key"; then
+                    bad "the packaged game does not carry the root key this run"
+                    bad "pinned (${want_key:0:16}...). The pin did not reach the"
+                    bad "android link, and every session would end at the last"
+                    bad "line of the handshake with nothing else wrong."
+                    rc=1
+                fi
+            fi
+        else
+            bad "the packaged game could not be read back out of $(basename "$apk")"
+            rc=1
+        fi
+    fi
+    if [[ -x "$signer" ]]; then
+        if ! "$signer" verify "$apk" >/dev/null 2>&1; then
+            bad "$(basename "$apk") is not signed -- the installer refuses it"
+            rc=1
+        fi
+    elif ! printf '%s\n' "$names" | grep -qE '^META-INF/.*\.(RSA|EC|DSA)$'; then
+        # No apksigner to ask, so fall back to the v1 block. A v2-only APK has
+        # none, which is why this is a warning and the tool above is not.
+        warn "no apksigner at $signer and no v1 signature block: the signature"
+        warn "of $(basename "$apk") has NOT been checked"
+    fi
     return $rc
 }
 
@@ -524,6 +668,23 @@ if [[ "$LOOPBACK_OK" -eq 0 ]]; then
             HOSTS=("${NEXT_HOSTS[@]}")
         fi
     done
+    # THE SAME TRAP, HARDER. A loopback pin on Windows is the player's own PC;
+    # on a phone it is the phone, which is running nothing at all, and unlike
+    # the desktop hosts there is no shell on it to set an override in even if
+    # SERVER_SETTABLE had left one. An APK is also the one release here that a
+    # player installs rather than unpacks, so a bad one has to be uninstalled
+    # rather than deleted. Refused every time, chosen or not.
+    for host in "${HOSTS[@]}"; do
+        [[ "$host" == android ]] || continue
+        if is_loopback "$(pin_host)"; then
+            bad "the android release would dial $(pin_host), which on a phone is the"
+            bad "phone. Nothing is listening there and the APK has no setting left"
+            bad "to point it anywhere else. Pin an address the device can reach:"
+            bad "    SERVER_HOST=$(reachable_hint) mmo/dist.sh --host android"
+            bad "--loopback builds it anyway."
+            exit 2
+        fi
+    done
 fi
 
 mkdir -p "$OUT" || exit 1
@@ -558,6 +719,33 @@ for host in "${HOSTS[@]}"; do
             fails=$((fails + 1))
             continue
         fi
+    fi
+
+    # THE APK IS ALREADY THE PACKAGE. package.sh's whole job is to gather
+    # loose programs and resources into an archive with a front door beside
+    # them, and aapt2 has done exactly that -- with a manifest, a signature
+    # and an alignment that a zip rebuilt around it would break. So this host
+    # renames and hashes what the build made and checks it in place.
+    if [[ "$host" == android ]]; then
+        ar="$OUT/platrevamp-$VERSION-android-armeabi-v7a.apk"
+        if ! cp -f "$(build_dir android)/platrevamp.apk" "$ar"; then
+            bad "the android build made no platrevamp.apk"
+            fails=$((fails + 1))
+            continue
+        fi
+        ( cd "$OUT" && sha256sum "$(basename "$ar")" ) > "${ar%.apk}.sha256" || {
+            bad "the android hash could not be written"
+            fails=$((fails + 1))
+            continue
+        }
+        say "  checking $(basename "$ar")"
+        if check_apk "$ar"; then
+            say "  ok"
+            ARCHIVES+=("$ar")
+        else
+            fails=$((fails + 1))
+        fi
+        continue
     fi
 
     # Staged under the work directory, not under $OUT: both hosts stage a folder
@@ -603,7 +791,7 @@ printf '\n'
 if [[ "${#ARCHIVES[@]}" -gt 0 ]]; then
     for ar in "${ARCHIVES[@]}"; do
         printf 'dist: %s (%s)\n' "$ar" "$(du -h "$ar" | cut -f1)"
-        printf 'dist: %s\n' "${ar%.zip}.sha256"
+        printf 'dist: %s\n' "${ar%.*}.sha256"
     done
 fi
 [[ "$KEEP" -eq 1 ]] && say "unpacked copies left in $WORK"

@@ -36,7 +36,7 @@ is answered here:
 | `client.gui.*` | 25 | the HUD's own geometry. The chat box hangs from its canvas's bottom-left corner and sizes itself from the canvas (mmo/UI.md); headless, the frame still lives on the lower screen while walking and as a strip on the upper screen while composing. `scale.guiscale` is the window's `scale` |
 | `client.hotbar.*` | 21 | nothing: there is no hotbar. **Phase 8** when the bag has one |
 | `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio`, `audio-device`, `music` and `sfx`. The last two are 0–100 (default 100) and scale the engine's sequence players — FIELD/BGM/ME versus SE/PV — through `Sound_SetPlayerVolume`. The engine's SOUND row is still stereo/mono. Retail defaults both volumes to 50 and also has a MIDI bank (a Java-synth GS/XG choice for its Gen 3 music, `client.sound_engine.midi.*`); our bank to choose is `soundtrack` — whose cartridge's music Sinnoh plays, composed per track rather than synthesized |
-| `client.mobile.*`, `client.android.*` | 9 | nothing. There is no touch-only build |
+| `client.mobile.*`, `client.android.*` | 9 | the app's on-screen pad, which is not retail's setting but answers the same question. A DS's twelve buttons are drawn on the glass when nothing else can send them: `PLATREVAMP_TOUCH_PAD` (auto — drawn until a real gamepad speaks, so a phone keeps it and a handheld with sticks drops it on the first press), `PLATREVAMP_TOUCH_ALPHA` (0–100), `PLATREVAMP_TOUCH_SIZE` (percent), and `PLATREVAMP_TOUCH_FACES` / `PLATREVAMP_TOUCH_DPAD` as `X,Y` or `X%,Y%`. `platrevamp.env` in the app's external directory is where an app with no command line reads them. ABXY is a diamond at the bottom right, riding above where one would naturally sit: the right-hand screen is the DS's touch panel, and because the pad claims a pointer before the pen sees it, a button over a menu is a menu that cannot be tapped at all. The lift is a default, not an answer — no position at the bottom right clears that panel, which is what the two position knobs are for |
 | `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports |
 | `client.gameplay.*` | 6 | `textspeed` is the engine's TEXT SPEED row (retail's scale is 0–4 with a default of 4; the engine's is three values); the rest are behaviours nothing here has |
 | `client.roms.*` | 5 | `launcher.cfg`'s `rom`: the cartridge file, or the folder that holds `pokeplatinum.us.nds`. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
@@ -173,12 +173,18 @@ angles, fovs and near planes stay retail's and a cutscene's own absolute
 camera still lands where it was authored. It is fixed because being a choice
 went wrong twice: 200 outran the map blocks the field loads, and narrowing
 the ceiling to 130 afterwards refused every config that still said 200,
-which stopped the front door starting at all. hd3d is 1 to 3 (default 1, travelling
-as PC_HD3D; the port itself rasterizes to 4, but the front door stops at 3
-— the measured Windows machine cannot hold half its frames at 4 and draws
-a smeared 3D layer there, a compose-side fault still open, so 4 is reached
+which stopped the front door starting at all. hd3d is **sd** (default) or
+**hd**, and is the one row that stopped being a number: sd is the engine
+drawing at 2x and hd at 3x, travelling as PC_HD3D=2 and PC_HD3D=3. The
+console's own 1x is no longer on offer. It was the DS's resolution on a
+screen many times its size, and every machine we ship to holds its frames a
+step above it, so a config file still holding the old number is read and
+moved up one, once: 1 becomes sd, 2 or more becomes hd, and the next save
+writes the name. The port itself rasterizes to 4 and the front door stops at
+3, because the measured Windows machine cannot hold half its frames at 4 and
+draws a smeared 3D layer there, a compose-side fault still open, so 4 is reached
 by setting PC_HD3D beside a port started directly, `mmo/play.sh`, and not
-through this door). pace is console (default) or unlimited
+through this door. pace is console (default) or unlimited
 (PC_PACE, the port's pacer). layout is fill (default), smart, stacked or
 wide. In every layout the second screen draws as nothing while the game
 would show the Poketch on it; bag, battle
@@ -221,6 +227,18 @@ application id is not a setting — it is the game's identity, compiled in
 beside the button that opens https://mmods.net/ (`mmo/include/presence.h`) —
 and where the socket is can be overridden with `PLATREVAMP_DISCORD_IPC`, which is
 how a WSL session reaches the Discord running on the Windows side.
+
+**A card that never appears is diagnosed from the game log**, not from
+guesswork, because the four causes look identical from outside: the setting is
+off, no Discord was found, one was found and is listening, or a card went out
+and Discord did not show it to anybody. The log beside the install says which —
+`discord presence off (launcher setting)`, `discord not found`, `discord is
+listening`, `discord card sent: <place> / <name>` — and it stays silent when
+the name is unset, so a headless run and the suite print none of it. The last
+of the four is the one the log cannot help with: an activity handed over is out
+of this program's hands, and whether anybody else sees it is then Discord's own
+per-account activity-privacy setting and whether the two accounts share a
+server or a friendship.
 
 Every one of those names is put in the game's environment on every launch,
 including where the value is the one the game would hold anyway. An omitted

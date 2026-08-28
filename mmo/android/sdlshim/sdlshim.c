@@ -1371,6 +1371,698 @@ static int osk_take_locked(int action, float x, float y)
 /* Present                                                             */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* The on-screen pad                                                   */
+/* ------------------------------------------------------------------ */
+/*
+ * WHY IT EXISTS. The RG556 this port was written on has real sticks and real
+ * face buttons, so every control question so far has been "which keycode is
+ * that thumb". A phone has no thumbs to read: the glass is the only input it
+ * owns, and without a drawn pad the app installs, boots, draws the world and
+ * cannot walk out of the bedroom.
+ *
+ * WHY IT IS HERE AND NOT IN THE VIEWER. Two fingers. Holding a direction
+ * while pressing A is the ordinary case -- it is how anyone walks and talks
+ * to an npc -- and the shim's pen path is a MOUSE: one pointer, one position,
+ * one button. Everything above this file speaks that abstraction and should
+ * keep speaking it, so the pad sits underneath, reads the raw pointer set the
+ * frontend hands down (mmo_sdlshim_pointers), takes the pointers that landed
+ * on it, and passes the rest to the mouse exactly as before. The OSK is the
+ * precedent and this follows its shape: an overlay drawn inside RenderPresent
+ * and touches claimed before they become anything else.
+ *
+ * WHAT IT FEEDS. mmo_sdlshim_button, which is the virtual game controller the
+ * viewer already reads as levels every frame (view_input.c's PADMAP). So
+ * nothing in the viewer changes, the deferred-release rule that keeps a
+ * one-frame tap alive applies to a drawn button as much as a real one, and a
+ * drawn press and a physical press are indistinguishable by the time they
+ * reach the game -- which is the point.
+ *
+ * THE LETTERS ARE SDL'S, NOT THE DS'S. PADMAP maps positionally: SDL's
+ * bottom button is DS B, SDL's right is DS A. So the button drawn "A" sends
+ * SDL_CONTROLLER_BUTTON_B, and the table below is written in the numbers
+ * rather than the names to keep that visible at the one place it matters.
+ *
+ * READ AS A LEVEL, REBUILT EVERY EVENT. Every pointer is re-tested against
+ * every button on every motion event and the held mask is the union, rather
+ * than tracking which finger pressed what. A finger that slides off a button
+ * releases it, a finger that slides on presses it, and an up that Android
+ * merges or drops cannot leave a button stuck down -- which is the same
+ * reason view_input.c reads the keyboard as a level and not as events.
+ */
+
+/* SDL_CONTROLLER_BUTTON_* by number: see the note above about the letters. */
+#define PAD_SDL_A       1   /* the button drawn "A" -> SDL B -> DS A */
+#define PAD_SDL_B       0
+#define PAD_SDL_X       3
+#define PAD_SDL_Y       2
+#define PAD_SDL_L       9
+#define PAD_SDL_R      10
+#define PAD_SDL_START   6
+#define PAD_SDL_SELECT  4
+#define PAD_SDL_UP     11
+#define PAD_SDL_DOWN   12
+#define PAD_SDL_LEFT   13
+#define PAD_SDL_RIGHT  14
+
+/* The buttons that are plain rectangles. The d-pad is not one of them: it is
+ * a single square read by direction, which is what makes its whole area live
+ * instead of five thin arms with dead seams between them. */
+struct pad_btn {
+    int x, y, w, h;
+    int sdl;
+    const char *label;
+};
+
+#define PAD_BTN_N 8
+/* The label atlas holds the eight buttons plus the toggle's two captions,
+ * which are picked between at draw time rather than rebuilt on every press. */
+#define PAD_CELL_HIDE (PAD_BTN_N)
+#define PAD_CELL_SHOW (PAD_BTN_N + 1)
+#define PAD_CELLS     (PAD_BTN_N + 2)
+
+struct pad_state {
+    int built_w, built_h;        /* the surface the geometry was cut for */
+    int shown;
+    GLuint tex;                  /* the labels, one cell per button, in a row */
+    int cell_w, cell_h;          /* atlas cell, texels */
+    struct pad_btn b[PAD_BTN_N];
+    int cell_lw[PAD_CELLS], cell_lh[PAD_CELLS];  /* each label's real extent */
+    /* THE TOGGLE. Top centre, and the one control that stays on the glass
+     * when everything else is put away -- a hide button that hides itself is
+     * a pad you cannot get back. */
+    int hide_x, hide_y, hide_w, hide_h;
+    int hidden;
+    int hide_finger;             /* a finger is on it NOW, for edge detection:
+                                    a press toggles once, not once per motion
+                                    event for as long as it is held */
+    int dp_x, dp_y, dp_side;     /* the d-pad square */
+    uint32_t held;               /* bit per PAD_BTN_N, plus the four below */
+    uint32_t held_dir;           /* PLATREVAMP-independent: bit 0..3 U D L R */
+    int saw_gamepad;
+    int enabled;                 /* the frontend has handed over the game */
+};
+
+static struct pad_state g_pad;
+
+/* mmo_sdlshim_button's body without the lock. The pad already holds it, and
+ * the deferred-release counters below are the same ones a real button uses:
+ * a drawn tap shorter than a frame has to survive to be sampled, exactly as
+ * an `adb shell input keyevent` one does. */
+static void pad_set_locked(int button, int down)
+{
+    if (button < 0 || button >= SDL_CONTROLLER_BUTTON_MAX)
+        return;
+    if (down) {
+        g_buttons[button] = 1;
+        g_button_frames[button] = 0;
+        g_button_pending_up[button] = 0;
+    } else if (g_button_frames[button] < 3) {
+        g_button_pending_up[button] = 1;
+    } else {
+        g_buttons[button] = 0;
+    }
+}
+
+/* Let go of everything the pad was holding. Called with g_lock HELD. */
+static void pad_release_locked(void)
+{
+    static const int kAll[] = { PAD_SDL_A, PAD_SDL_B, PAD_SDL_X, PAD_SDL_Y,
+                                PAD_SDL_L, PAD_SDL_R, PAD_SDL_START,
+                                PAD_SDL_SELECT, PAD_SDL_UP, PAD_SDL_DOWN,
+                                PAD_SDL_LEFT, PAD_SDL_RIGHT };
+    int i;
+
+    if (g_pad.held == 0 && g_pad.held_dir == 0)
+        return;
+    for (i = 0; i < (int)(sizeof kAll / sizeof kAll[0]); i++)
+        pad_set_locked(kAll[i], 0);
+    g_pad.held = 0;
+    g_pad.held_dir = 0;
+}
+
+/*
+ * PLATREVAMP_TOUCH_PAD=1 always, =0 never, unset (or anything else) is AUTO:
+ * drawn until a real gamepad speaks, then never again this run. Auto is the
+ * default because the two devices this build ships to want opposite answers
+ * and neither owner should have to be told about a variable -- a phone never
+ * sends a gamepad keycode and keeps the pad, an RG556 sends one on the first
+ * press and drops it.
+ */
+static int pad_mode(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        const char *e = getenv("PLATREVAMP_TOUCH_PAD");
+
+        if (e == NULL || *e == '\0')      v = 2;   /* auto */
+        else if (e[0] == '0')             v = 0;
+        else if (e[0] == '1')             v = 1;
+        else                              v = 2;
+    }
+    return v;
+}
+
+static int pad_on(void)
+{
+    int m = pad_mode();
+
+    if (!g_pad.enabled)
+        return 0;
+    /*
+     * NOT WHILE THE KEYBOARD IS UP. The OSK covers the bottom right of the
+     * glass -- ten columns of it -- which is exactly where the face buttons
+     * and Start/Select are, and the pad claims its pointers BEFORE the OSK
+     * is offered them. Left alone, that ate the taps on every key under a
+     * button and chat became untypable in its own corner.
+     *
+     * Standing down is also the right answer on its merits rather than only
+     * the cheap one: a d-pad does nothing while a text field is open, which
+     * is the same reason view_input.c releases the pad on entering one. The
+     * buttons are let go as it goes down (pad_draw), so a direction held
+     * when chat opens does not walk.
+     */
+    if (g_textinput || osk_forced())
+        return 0;
+    if (m == 0) return 0;
+    if (m == 1) return 1;
+    return !g_pad.saw_gamepad;
+}
+
+void mmo_sdlshim_pad_enable(int on)
+{
+    pthread_mutex_lock(&g_lock);
+    g_pad.enabled = on ? 1 : 0;
+    if (!on)
+        pad_release_locked();
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mmo_sdlshim_pad_saw_gamepad(void)
+{
+    pthread_mutex_lock(&g_lock);
+    if (!g_pad.saw_gamepad) {
+        g_pad.saw_gamepad = 1;
+        /* Whatever it was holding goes with it, or a pad that vanishes
+         * mid-press leaves the button down forever. */
+        pad_release_locked();
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+/*
+ * TUNING KNOBS, read once. platrevamp.env is where an app with no command line
+ * gets them, and they exist because the right answer here is a matter of the
+ * hand holding the device and cannot be settled from this side of the glass.
+ *
+ *   PLATREVAMP_TOUCH_ALPHA=0..100   how present the pad is (default 100 = the
+ *                                tuning below; 40 is a ghost, 0 invisible
+ *                                but still live, which is a real thing to
+ *                                want once the positions are in the fingers)
+ *   PLATREVAMP_TOUCH_SIZE=50..200   button size, percent of the default
+ *   PLATREVAMP_TOUCH_FACES=X,Y      top left of the ABXY block, device pixels
+ *   PLATREVAMP_TOUCH_DPAD=X,Y       top left of the d-pad square
+ *   PLATREVAMP_TOUCH_MENU=X,Y       top left of the SELECT/START pair
+ *
+ * A position may be given as a percentage of the screen instead (`80%,4%`),
+ * which is what makes one written down on this panel mean the same place on
+ * a panel of another size.
+ */
+static int pad_pct(const char *name, int dflt)
+{
+    const char *e = getenv(name);
+    int v;
+
+    if (e == NULL || *e == '\0')
+        return dflt;
+    v = atoi(e);
+    return v < 0 ? 0 : v > 400 ? 400 : v;
+}
+
+/* "X,Y" or "X%,Y%" into device pixels. Returns 0 if unset or unreadable, so
+ * a typo falls back to the built-in place rather than to the corner. */
+static int pad_pos(const char *name, int *x, int *y)
+{
+    const char *e = getenv(name);
+    char buf[64], *comma;
+    double fx, fy;
+
+    if (e == NULL || *e == '\0')
+        return 0;
+    snprintf(buf, sizeof buf, "%s", e);
+    comma = strchr(buf, ',');
+    if (comma == NULL)
+        return 0;
+    *comma = '\0';
+    fx = atof(buf);
+    fy = atof(comma + 1);
+    if (strchr(buf, '%') != NULL)
+        fx = fx * (double)g_dev_w / 100.0;
+    if (strchr(comma + 1, '%') != NULL)
+        fy = fy * (double)g_dev_h / 100.0;
+    *x = (int)fx;
+    *y = (int)fy;
+    return 1;
+}
+
+/*
+ * WHERE THE CONTROLS GO. 
+ *
+ * THE SIZES ARE A THUMB, NOT A PIXEL COUNT. `u` is a ninth of the short edge
+ * -- 120 device pixels on this 1080p panel, about 7.5mm at its density --
+ * because a fingertip contact patch is eight to ten and a target under that
+ * is a target you miss. Everything below is in units of u for the same
+ * reason, so a denser or smaller panel gets thumb-sized buttons too rather
+ * than the ones that happened to suit this one.
+ *
+ * ABXY IS A DIAMOND UNDER THE THUMB, LIFTED. A pad wants its faces at the
+ * bottom right where the thumb already rests, and that is where these are.
+ * The lift is the compromise: the viewer draws the console's two screens side
+ * by side and the right-hand one is the LOWER screen, which is the DS's touch
+ * panel and so where menus, the bag and the Poketch live. Sitting at the
+ * bottom the diamond covered the message box that runs along that screen --
+ * and because the pad claims a pointer before the pen ever sees it, a covered
+ * menu is one that cannot be tapped at all, not merely one you cannot see.
+ * Measured on the device, then said plainly by the owner playing it: "they're
+ * blocking menus".
+ *
+ * So the cluster rides 1.2u above where a diamond would naturally sit, which
+ * clears the box along the bottom of that screen while keeping the shape and
+ * the reach. It does not clear the whole panel -- nothing at the bottom right
+ * can -- and that is what the knobs above are for: this is a default, and the
+ * hand holding the device is the only thing that can settle it.
+ */
+static void pad_geometry(void)
+{
+    int u = g_dev_h / 9;
+    int m, cx, cy, s, d, mid, i, ox, oy;
+
+    u = u * pad_pct("PLATREVAMP_TOUCH_SIZE", 100) / 100;
+    if (u < 8)
+        u = 8;
+    if (u > g_dev_h / 4)
+        u = g_dev_h / 4;
+    m = u / 2;
+
+    /* The d-pad, bottom left, under the left thumb. It stays there: the
+     * screen it covers is the UPPER one, which is drawn at and never
+     * touched, so it blocks nothing a finger wants. */
+    g_pad.dp_side = 3 * u;
+    g_pad.dp_x = m;
+    g_pad.dp_y = g_dev_h - m - g_pad.dp_side;
+    if (pad_pos("PLATREVAMP_TOUCH_DPAD", &ox, &oy)) {
+        g_pad.dp_x = ox;
+        g_pad.dp_y = oy;
+    }
+
+    /* The four faces as a diamond, bottom right, in the DS's arrangement:
+     * A right, B bottom, X top, Y left -- lifted clear of the message box
+     * that runs along the bottom of the touch screen. */
+    s = u * 6 / 5;
+    d = u * 23 / 20;
+    cx = g_dev_w - m - 3 * u / 2;
+    cy = g_dev_h - m - 3 * u / 2 - 6 * u / 5;
+    if (pad_pos("PLATREVAMP_TOUCH_FACES", &ox, &oy)) {
+        /* The knob names the block's top left, so the centre follows from
+         * it -- a player reads a position off a screenshot, not a centre. */
+        cx = ox + d + s / 2;
+        cy = oy + d + s / 2;
+    }
+    i = 0;
+    g_pad.b[i++] = (struct pad_btn){ cx - s / 2, cy - d - s / 2, s, s,
+                                     PAD_SDL_X, "X" };
+    g_pad.b[i++] = (struct pad_btn){ cx - s / 2, cy + d - s / 2, s, s,
+                                     PAD_SDL_B, "B" };
+    g_pad.b[i++] = (struct pad_btn){ cx - d - s / 2, cy - s / 2, s, s,
+                                     PAD_SDL_Y, "Y" };
+    g_pad.b[i++] = (struct pad_btn){ cx + d - s / 2, cy - s / 2, s, s,
+                                     PAD_SDL_A, "A" };
+
+    /* The shoulders at the top corners, where a hand holding the device in
+     * landscape already rests its index fingers. */
+    g_pad.b[i++] = (struct pad_btn){ m, m, 2 * u, 9 * u / 10, PAD_SDL_L,
+                                     "L" };
+    g_pad.b[i++] = (struct pad_btn){ g_dev_w - m - 2 * u, m, 2 * u,
+                                     9 * u / 10, PAD_SDL_R, "R" };
+
+    /* Start and Select share the bottom centre, small on purpose: they are
+     * pressed between things, never during them, and the middle of the glass
+     * is where the game is. Lifted with the faces and by the same amount --
+     * they sat on the bottom edge of the picture, and a pair of buttons the
+     * screen runs underneath is the same complaint in a quieter place. */
+    {
+        int my_ = g_dev_h - m - 7 * u / 10 - 6 * u / 5;
+        int mw = 8 * u / 5, mh = 7 * u / 10;
+
+        mid = g_dev_w / 2;
+        if (pad_pos("PLATREVAMP_TOUCH_MENU", &ox, &oy)) {
+            mid = ox + 17 * u / 10;
+            my_ = oy;
+        }
+        g_pad.b[i++] = (struct pad_btn){ mid - 17 * u / 10, my_, mw, mh,
+                                         PAD_SDL_SELECT, "SELECT" };
+        g_pad.b[i++] = (struct pad_btn){ mid + u / 10, my_, mw, mh,
+                                         PAD_SDL_START, "START" };
+    }
+
+    /* Nothing may leave the glass, however a knob was written. */
+    for (i = 0; i < PAD_BTN_N; i++) {
+        struct pad_btn *b = &g_pad.b[i];
+
+        if (b->x + b->w > g_dev_w) b->x = g_dev_w - b->w;
+        if (b->y + b->h > g_dev_h) b->y = g_dev_h - b->h;
+        if (b->x < 0) b->x = 0;
+        if (b->y < 0) b->y = 0;
+    }
+    if (g_pad.dp_x + g_pad.dp_side > g_dev_w)
+        g_pad.dp_x = g_dev_w - g_pad.dp_side;
+    if (g_pad.dp_y + g_pad.dp_side > g_dev_h)
+        g_pad.dp_y = g_dev_h - g_pad.dp_side;
+    if (g_pad.dp_x < 0) g_pad.dp_x = 0;
+    if (g_pad.dp_y < 0) g_pad.dp_y = 0;
+
+    /* THE TOGGLE, at the very top centre -- the one place no control and
+     * neither screen wants, and the same place on every layout. */
+    g_pad.hide_w = 8 * u / 5;
+    g_pad.hide_h = 7 * u / 10;
+    g_pad.hide_x = g_dev_w / 2 - g_pad.hide_w / 2;
+    g_pad.hide_y = m / 4;
+    if (g_pad.hide_x < 0) g_pad.hide_x = 0;
+    if (g_pad.hide_y < 0) g_pad.hide_y = 0;
+
+    g_pad.built_w = g_dev_w;
+    g_pad.built_h = g_dev_h;
+}
+
+/*
+ * The labels, one cell per button in a single row.
+ *
+ * THE CELL IS WIDER THAN IT IS TALL because two of these are words. "SELECT"
+ * is six characters and a square cell that fits an A at a readable size cuts
+ * the ends off it; a 2:1 cell fits both, and each label's real extent is
+ * recorded so the draw can letterbox it into a button of any shape rather
+ * than stretching a letter to fill one.
+ */
+static void pad_build(void)
+{
+    const int cw = 128, ch = 64;
+    int i;
+    uint32_t *px;
+
+    /* UNDER THE LOCK, because the rects this cuts are the ones the glue
+     * thread is hit-testing fingers against on its own thread. Only the
+     * frame a surface changes size can catch it, and the cost of losing that
+     * race is a press attributed to the wrong button, which is exactly the
+     * kind of thing nobody ever reproduces. */
+    pthread_mutex_lock(&g_lock);
+    pad_geometry();
+    pthread_mutex_unlock(&g_lock);
+    g_pad.cell_w = cw;
+    g_pad.cell_h = ch;
+    px = calloc((size_t)cw * PAD_CELLS * (size_t)ch, 4);
+    if (px == NULL)
+        return;
+    for (i = 0; i < PAD_CELLS; i++) {
+        const char *l = i < PAD_BTN_N ? g_pad.b[i].label
+                      : (i == PAD_CELL_HIDE ? "HIDE" : "SHOW");
+        /* The largest whole scale that still leaves a margin. Whole, because
+         * the face is a bitmap and a fractional one is a blurred letter. */
+        int scale = 8;
+
+        while (scale > 1 && (platrevamp_font_width(l, scale) > cw - 8
+                             || 7 * scale > ch - 8)) {
+            scale--;
+        }
+        g_pad.cell_lw[i] = platrevamp_font_width(l, scale);
+        g_pad.cell_lh[i] = 7 * scale;
+        platrevamp_font_draw_centred(px, cw * PAD_CELLS, ch,
+                                  i * cw + cw / 2, (ch - 7 * scale) / 2,
+                                  l, scale, 0xFFFFFFFFu);
+    }
+    if (g_pad.tex == 0)
+        glGenTextures(1, &g_pad.tex);
+    glBindTexture(GL_TEXTURE_2D, g_pad.tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cw * PAD_CELLS, ch, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, px);
+    free(px);
+}
+
+/* PLATREVAMP_TOUCH_ALPHA scales every part of the pad at once, so the knob is
+ * one number rather than a palette. Read once, like the rest. */
+static float pad_alpha(void)
+{
+    static float v = -1.0f;
+
+    if (v < 0.0f)
+        v = (float)pad_pct("PLATREVAMP_TOUCH_ALPHA", 100) / 100.0f;
+    return v;
+}
+
+/* A filled rectangle over everything, ignoring the viewer's clip -- which is
+ * why this is not solid_dev, whose whole job is to honour it. */
+static void pad_fill(int x, int y, int w, int h, uint32_t rgb, float a)
+{
+    glUseProgram(g_prog);
+    glUniform2f(g_u_screen, (float)g_dev_w, (float)g_dev_h);
+    glDisable(GL_SCISSOR_TEST);
+    glUniform1i(g_u_mode, 3);
+    glUniform4f(g_u_color, ((rgb >> 16) & 0xFF) / 255.0f,
+                ((rgb >> 8) & 0xFF) / 255.0f, (rgb & 0xFF) / 255.0f,
+                a * pad_alpha());
+    want_blend(1);
+    quad((float)x, (float)y, (float)w, (float)h, 0, 0, 1, 1);
+}
+
+/* One button's face: a translucent slab, brighter while it is held, with a
+ * one-pixel-ish rim so it reads as a button against a bright map. */
+static void pad_face(int x, int y, int w, int h, int held)
+{
+    int e = h / 16 + 1;
+
+    /* A DARK SLAB WITH A LIGHT RIM, not a light slab: the world behind this
+     * is a bright outdoor map most of the time, and a pale fill over it
+     * washes out both. The rim is what says "button"; the fill only has to
+     * hold the letter. Held is the one state that may shout. */
+    pad_fill(x, y, w, h, 0x0E1116, held ? 0.62f : 0.30f);
+    pad_fill(x, y, w, e, 0xE8ECF0, held ? 0.85f : 0.42f);
+    pad_fill(x, y + h - e, w, e, 0xE8ECF0, held ? 0.85f : 0.42f);
+    pad_fill(x, y, e, h, 0xE8ECF0, held ? 0.85f : 0.42f);
+    pad_fill(x + w - e, y, e, h, 0xE8ECF0, held ? 0.85f : 0.42f);
+}
+
+/*
+ * One label, letterboxed into its button.
+ *
+ * A PAD IS NOT A SIGN. The first cut drew each label across the whole button
+ * at nearly full opacity, and on the device it read as huge white letters
+ * lying on top of the game rather than as controls beside it -- the letters
+ * were louder than the world. So the glyph gets a little over half the
+ * button and rather less alpha than the face's rim: enough to say which
+ * button this is when a thumb is hunting for it, not enough to compete with
+ * what the player is actually looking at.
+ */
+static void pad_label(int i, int x, int y, int w, int h)
+{
+    float u0 = (float)i / (float)PAD_CELLS;
+    float u1 = (float)(i + 1) / (float)PAD_CELLS;
+    float fit_w = (float)w * 0.62f, fit_h = (float)h * 0.62f;
+    float lw = (float)g_pad.cell_lw[i], lh = (float)g_pad.cell_lh[i];
+    float sc, dw, dh;
+
+    if (lw <= 0.0f || lh <= 0.0f)
+        return;
+    /* Fit the glyph, then carry the cell's whole width around it so the uv
+     * rect stays the cell -- the transparent margin costs nothing and keeps
+     * the letter the shape it was rastered at. */
+    sc = fit_w / lw;
+    if (fit_h / lh < sc)
+        sc = fit_h / lh;
+    dw = (float)g_pad.cell_w * sc;
+    dh = (float)g_pad.cell_h * sc;
+
+    glUseProgram(g_prog);
+    glUniform2f(g_u_screen, (float)g_dev_w, (float)g_dev_h);
+    glDisable(GL_SCISSOR_TEST);
+    glUniform1i(g_u_mode, 1);            /* the raster is 0xAARRGGBB */
+    glUniform4f(g_u_color, 1, 1, 1, 0.5f * pad_alpha());
+    want_blend(1);
+    glBindTexture(GL_TEXTURE_2D, g_pad.tex);
+    quad((float)x + ((float)w - dw) / 2.0f, (float)y + ((float)h - dh) / 2.0f,
+         dw, dh, u0, 0, u1, 1);
+}
+
+static void pad_draw(void)
+{
+    int i, u, arm;
+
+    if (!pad_on() || !gl_ready()) {
+        if (g_pad.shown) {
+            pthread_mutex_lock(&g_lock);
+            pad_release_locked();
+            pthread_mutex_unlock(&g_lock);
+        }
+        g_pad.shown = 0;
+        return;
+    }
+    if (g_pad.built_w != g_dev_w || g_pad.built_h != g_dev_h || g_pad.tex == 0)
+        pad_build();
+    if (g_pad.tex == 0)
+        return;
+    g_pad.shown = 1;
+
+    /* The toggle first and ALWAYS, hidden or not: it is the way back. */
+    {
+        int cell = g_pad.hidden ? PAD_CELL_SHOW : PAD_CELL_HIDE;
+
+        pad_face(g_pad.hide_x, g_pad.hide_y, g_pad.hide_w, g_pad.hide_h, 0);
+        pad_label(cell, g_pad.hide_x, g_pad.hide_y, g_pad.hide_w,
+                  g_pad.hide_h);
+    }
+    if (g_pad.hidden) {
+        return;
+    }
+
+    /* The d-pad as a cross of two bars, so the shape says "directions" while
+     * the hit test stays the whole square. */
+    u = g_pad.dp_side / 3;
+    arm = g_pad.dp_side;
+    pad_fill(g_pad.dp_x + u, g_pad.dp_y, u, arm, 0x0E1116, 0.30f);
+    pad_fill(g_pad.dp_x, g_pad.dp_y + u, arm, u, 0x0E1116, 0.30f);
+    if (g_pad.held_dir & 1u)
+        pad_fill(g_pad.dp_x + u, g_pad.dp_y, u, u, 0xE8ECF0, 0.42f);
+    if (g_pad.held_dir & 2u)
+        pad_fill(g_pad.dp_x + u, g_pad.dp_y + 2 * u, u, u, 0xE8ECF0, 0.42f);
+    if (g_pad.held_dir & 4u)
+        pad_fill(g_pad.dp_x, g_pad.dp_y + u, u, u, 0xE8ECF0, 0.42f);
+    if (g_pad.held_dir & 8u)
+        pad_fill(g_pad.dp_x + 2 * u, g_pad.dp_y + u, u, u, 0xE8ECF0, 0.42f);
+
+    for (i = 0; i < PAD_BTN_N; i++) {
+        const struct pad_btn *b = &g_pad.b[i];
+
+        pad_face(b->x, b->y, b->w, b->h, (g_pad.held & (1u << i)) != 0);
+        pad_label(i, b->x, b->y, b->w, b->h);
+    }
+}
+
+static int pad_in(const struct pad_btn *b, float x, float y)
+{
+    return x >= (float)b->x && x < (float)(b->x + b->w)
+        && y >= (float)b->y && y < (float)(b->y + b->h);
+}
+
+/*
+ * Re-read every button from every pointer and push the changes. Called with
+ * g_lock HELD. Returns a bitmask of the pointers this consumed, so the caller
+ * knows which are left for the pen.
+ *
+ * THE D-PAD IS READ BY ANGLE, not by cell: the dominant axis of the offset
+ * from the square's centre wins, with a small dead middle. A DS cannot walk
+ * diagonally, so a thumb halfway between up and left has to mean ONE of them,
+ * and picking the larger component is the answer that never sticks.
+ */
+static uint32_t pad_take_locked(const struct mmo_sdlshim_pt *pts, int n)
+{
+    uint32_t taken = 0, held = 0, dir = 0;
+    int i, j;
+
+    if (!pad_on() || !g_pad.shown)
+        return 0;
+
+    /*
+     * THE TOGGLE, ON THE EDGE. pad_take_locked runs for every motion event
+     * while a finger is down, so a level test here would flip the pad tens of
+     * times per second for as long as it was held. Only the transition from
+     * no-finger to finger counts.
+     */
+    {
+        int on_hide = 0;
+
+        for (i = 0; i < n; i++) {
+            if (pts[i].x >= (float)g_pad.hide_x
+                && pts[i].x < (float)(g_pad.hide_x + g_pad.hide_w)
+                && pts[i].y >= (float)g_pad.hide_y
+                && pts[i].y < (float)(g_pad.hide_y + g_pad.hide_h)) {
+                on_hide = 1;
+                taken |= 1u << i;
+            }
+        }
+        if (on_hide && !g_pad.hide_finger) {
+            g_pad.hidden = !g_pad.hidden;
+            if (g_pad.hidden) {
+                /* Everything it was holding goes with it, or a direction held
+                 * as the pad went away would walk forever. */
+                pad_release_locked();
+            }
+        }
+        g_pad.hide_finger = on_hide;
+    }
+    /* PUT AWAY MEANS PUT AWAY: every pointer that is not on the toggle falls
+     * straight through to the pen, which is the whole point of hiding it. */
+    if (g_pad.hidden)
+        return taken;
+
+    for (i = 0; i < n; i++) {
+        int on_pad = 0;
+
+        if ((taken & (1u << i)) != 0)
+            continue;              /* the toggle already claimed this one */
+
+        for (j = 0; j < PAD_BTN_N; j++) {
+            if (pad_in(&g_pad.b[j], pts[i].x, pts[i].y)) {
+                held |= 1u << j;
+                on_pad = 1;
+                break;
+            }
+        }
+        if (!on_pad && pts[i].x >= (float)g_pad.dp_x
+            && pts[i].x < (float)(g_pad.dp_x + g_pad.dp_side)
+            && pts[i].y >= (float)g_pad.dp_y
+            && pts[i].y < (float)(g_pad.dp_y + g_pad.dp_side)) {
+            float half = (float)g_pad.dp_side / 2.0f;
+            float dx = pts[i].x - ((float)g_pad.dp_x + half);
+            float dy = pts[i].y - ((float)g_pad.dp_y + half);
+            float ax = dx < 0 ? -dx : dx;
+            float ay = dy < 0 ? -dy : dy;
+            float dead = half / 5.0f;
+
+            on_pad = 1;
+            if (ax > dead || ay > dead) {
+                if (ax >= ay)
+                    dir |= dx < 0 ? 4u : 8u;
+                else
+                    dir |= dy < 0 ? 1u : 2u;
+            }
+        }
+        if (on_pad)
+            taken |= 1u << i;
+    }
+
+    /* Push only the transitions: mmo_sdlshim_button takes g_lock itself, so
+     * the levels are written straight here and the deferred-release counters
+     * kept the same way it does. */
+    {
+        static const int kDir[4] = { PAD_SDL_UP, PAD_SDL_DOWN, PAD_SDL_LEFT,
+                                     PAD_SDL_RIGHT };
+        uint32_t was = g_pad.held, wasd = g_pad.held_dir;
+
+        for (j = 0; j < PAD_BTN_N; j++)
+            if (((held ^ was) & (1u << j)) != 0)
+                pad_set_locked(g_pad.b[j].sdl, (held & (1u << j)) != 0);
+        for (j = 0; j < 4; j++)
+            if (((dir ^ wasd) & (1u << j)) != 0)
+                pad_set_locked(kDir[j], (dir & (1u << j)) != 0);
+        g_pad.held = held;
+        g_pad.held_dir = dir;
+    }
+    return taken;
+}
+
 void SDL_RenderPresent(SDL_Renderer *ren)
 {
     (void)ren;
@@ -1391,6 +2083,7 @@ void SDL_RenderPresent(SDL_Renderer *ren)
     }
     pthread_mutex_unlock(&g_lock);
 
+    pad_draw();
     osk_draw();
     if (!eglSwapBuffers(g_dpy, g_surf)) {
         EGLint e = eglGetError();
@@ -1455,15 +2148,12 @@ void SDL_StopTextInput(void)
 static int g_wheel_mode;         /* two fingers down: drags are a wheel */
 static float g_wheel_y;          /* the gesture's accumulated device y */
 
-void mmo_sdlshim_touch(int action, float x, float y, int fingers, float y2)
+/* The pen and the wheel, with g_lock HELD: everything mmo_sdlshim_touch used
+ * to be below its own locking. Split out so the multi-pointer feeder can run
+ * the pad first and then hand what is left down here unchanged. */
+static void touch_locked(int action, float x, float y, int fingers, float y2)
 {
     SDL_Event ev;
-
-    pthread_mutex_lock(&g_lock);
-    if (osk_take_locked(action, x, y)) {
-        pthread_mutex_unlock(&g_lock);
-        return;
-    }
 
     if (fingers >= 2 && !g_wheel_mode) {
         /* The second finger turns the gesture into a wheel; the drag that
@@ -1540,26 +2230,104 @@ void mmo_sdlshim_touch(int action, float x, float y, int fingers, float y2)
                 push_event(&ev);
             }
             g_mouse_mask = 0;
+            /*
+             * AND THE POINTER LEAVES THE GLASS WITH THE FINGER.
+             *
+             * A mouse is always somewhere; a finger is not. The UI layer
+             * draws its hover from the pointer position every frame
+             * (view_ui_bar.c: `hot = view_ui_hit(&L.btn[i], mx, my)`), so a
+             * synthetic mouse left sitting where the finger lifted leaves
+             * that button lit for the rest of the session -- press Bag once
+             * and Bag stays highlighted forever, with nothing to un-hover it
+             * because no second touch is a "move away".
+             *
+             * So the pointer is parked off the surface on release, and the
+             * motion is PUSHED as well as stored, because a consumer that
+             * tracks hover from events rather than by asking would otherwise
+             * never hear about it. -1,-1 is outside every rect the layer can
+             * build, which is what view_ui_hit needs to answer no.
+             */
+            g_mouse_x = -1;
+            g_mouse_y = -1;
+            memset(&ev, 0, sizeof ev);
+            ev.type = SDL_MOUSEMOTION;
+            ev.motion.x = -1;
+            ev.motion.y = -1;
+            push_event(&ev);
             break;
         }
     }
+}
+
+void mmo_sdlshim_touch(int action, float x, float y, int fingers, float y2)
+{
+    pthread_mutex_lock(&g_lock);
+    if (!osk_take_locked(action, x, y))
+        touch_locked(action, x, y, fingers, y2);
+    pthread_mutex_unlock(&g_lock);
+}
+
+/*
+ * THE ORDER IS PAD, THEN KEYBOARD, THEN PEN, and it is the order of how much
+ * a wrong answer costs. A finger on a drawn button must never also be a pen
+ * press -- that is a step into a wall every time somebody walks -- so the pad
+ * claims its pointers first and they are gone. The OSK claims next, on the
+ * same reasoning it always did. What is left is the pen, and it is handed to
+ * the code above exactly as a single-pointer device always handed it.
+ *
+ * WHAT HAPPENS TO THE ACTION when the pad ate the pointer the action was
+ * about: a down or an up that the pen never saw the other half of would move
+ * or release its drag for no reason, so it is demoted to a move. If nothing
+ * is left on the glass at all, the pen is simply released.
+ */
+void mmo_sdlshim_pointers(int action, const struct mmo_sdlshim_pt *pts, int n,
+                          int act_index)
+{
+    struct mmo_sdlshim_pt left[MMO_SDLSHIM_PT_MAX];
+    uint32_t taken;
+    int i, nleft = 0, act_left = 1, lact;
+
+    if (pts == NULL || n < 0)
+        return;
+    if (n > MMO_SDLSHIM_PT_MAX)
+        n = MMO_SDLSHIM_PT_MAX;
+
+    pthread_mutex_lock(&g_lock);
+    taken = pad_take_locked(pts, n);
+    for (i = 0; i < n; i++) {
+        if ((taken & (1u << i)) != 0) {
+            if (i == act_index)
+                act_left = 0;
+            continue;
+        }
+        left[nleft++] = pts[i];
+    }
+
+    if (nleft == 0) {
+        /* Nothing but the pad is on the glass. Release the pen if it was
+         * down; a pad-only gesture is not a tap on the touch screen. */
+        if (g_mouse_mask != 0)
+            touch_locked(2, 0, 0, 0, 0);
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+
+    lact = act_left ? action : 1;
+    if (lact == 2)
+        lact = 1;              /* somebody is still down; this is a move */
+    if (osk_take_locked(lact, left[0].x, left[0].y)) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    touch_locked(lact, left[0].x, left[0].y, nleft,
+                 nleft > 1 ? left[1].y : 0.0f);
     pthread_mutex_unlock(&g_lock);
 }
 
 void mmo_sdlshim_button(int button, int down)
 {
-    if (button < 0 || button >= SDL_CONTROLLER_BUTTON_MAX)
-        return;
     pthread_mutex_lock(&g_lock);
-    if (down) {
-        g_buttons[button] = 1;
-        g_button_frames[button] = 0;
-        g_button_pending_up[button] = 0;
-    } else if (g_button_frames[button] < 3) {
-        g_button_pending_up[button] = 1;
-    } else {
-        g_buttons[button] = 0;
-    }
+    pad_set_locked(button, down);
     pthread_mutex_unlock(&g_lock);
 }
 

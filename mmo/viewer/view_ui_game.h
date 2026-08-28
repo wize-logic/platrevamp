@@ -200,7 +200,24 @@ const struct view_ui_win_def *view_ui_win_def(int id);
 struct view_ui_frame_layout {
     struct platrevamp_rect box;
     struct platrevamp_rect title;  /* where the caption is printed */
-    struct platrevamp_rect close;  /* the close button */
+    struct platrevamp_rect close;  /* the close button, as it is drawn */
+    /* WHAT A TAP ANSWERS AGAINST, which is bigger than what is drawn.
+     * Retail's cross is 14 of its 12px pixels, sized for a mouse on a
+     * monitor; on the handheld the canvas is 960x540 logical over a
+     * 1920x1080 panel, so that cross lands as a 28x28 square of device
+     * pixels -- about 1.8mm, against a fingertip contact patch of eight to
+     * ten. Missing it is the common case, and a miss lands on the title bar
+     * and DRAGS the frame, which is why it reads as "it takes a ton of
+     * tries" rather than as a button that does nothing.
+     *
+     * So the hit rect is the title bar's full height out to the frame's
+     * right edge: 88x60 device pixels on that panel, seven times the area,
+     * and a near miss now closes rather than drags. The drawn cross does not
+     * move -- the art is retail's and blowing it up would only make it soft
+     * -- so a mouse aims at exactly what it always did. The cost is that the
+     * top right corner of the title bar no longer drags, and a frame is 470
+     * wide with the rest of its bar still there to grab. */
+    struct platrevamp_rect close_hit;
     struct platrevamp_rect body;   /* whole rows only */
     int text_px;
     int title_h;

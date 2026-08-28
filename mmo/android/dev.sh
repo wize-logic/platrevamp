@@ -18,7 +18,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PKG=org.platrevamp.handheld
-ACT=android.app.NativeActivity
+# The one Java class: NativeActivity subclassed to hear the document
+# picker's answer. android.app.NativeActivity stopped existing here the day
+# the cartridge started arriving through the system picker.
+ACT=org.platrevamp.handheld.PlatRevampActivity
 MK="$ROOT/mmo/Makefile.android"
 APK="${APK:-$ROOT/mmo/build/android/platrevamp.apk}"
 

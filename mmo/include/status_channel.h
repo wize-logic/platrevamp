@@ -102,6 +102,13 @@ extern "C" {
  */
 #define PLATREVAMP_STATUS_F_UNDERGROUND 0x4u
 
+/* A broken link is being redialed: the game is between sessions on purpose,
+ * and every state the campaign flaps through — DISCONNECTED while it waits
+ * out a backoff, CONNECTING while an attempt runs — is one activity as far
+ * as the player is concerned. Set by the game for the whole campaign,
+ * cleared on success or on giving up. */
+#define PLATREVAMP_STATUS_F_REJOIN      0x8u
+
 struct platrevamp_status_shm {
     uint32_t magic;
     uint32_t version;
@@ -125,10 +132,20 @@ struct platrevamp_status_shm {
  * FAILED is not a word anybody says out loud. */
 static inline const char *platrevamp_status_caption(uint32_t state, uint32_t flags)
 {
+    /* One word for the whole campaign, whatever state an attempt is in this
+     * frame — the flap between CONNECTING and DISCONNECTED is mechanism, not
+     * news. IN_GAME is the campaign having already succeeded; the flag clears
+     * a beat later and must not caption the world. */
+    if ((flags & PLATREVAMP_STATUS_F_REJOIN) && state != PLATREVAMP_ST_IN_GAME)
+        return "RECONNECTING";
     switch (state) {
     case PLATREVAMP_ST_DISCONNECTED:
         if (!(flags & PLATREVAMP_STATUS_F_SESSION)) return "NOT CONNECTED";
-        return "DISCONNECTED";
+        /* The distinction FAILED makes below, for the other way a live
+         * session ends: a link that broke under one is not the flat word
+         * for a session that is merely not up. */
+        return (flags & PLATREVAMP_STATUS_F_WAS_LIVE) ? "CONNECTION LOST"
+                                                   : "DISCONNECTED";
     case PLATREVAMP_ST_CONNECTING:      return "CONNECTING";
     case PLATREVAMP_ST_HANDSHAKING:     return "CONNECTING";
     case PLATREVAMP_ST_AUTHENTICATING:  return "SIGNING IN";
@@ -170,6 +187,12 @@ static inline uint32_t platrevamp_status_colour(uint32_t state)
 static inline int platrevamp_status_over(uint32_t state, uint32_t flags)
 {
     if (!(flags & PLATREVAMP_STATUS_F_SESSION)) return 0;
+    /* A rejoin campaign flaps through FAILED and DISCONNECTED between
+     * attempts, and each is the campaign working, not the session ending.
+     * Answered here so every reader gets it at once -- the launcher tears a
+     * session down on this predicate, and without this line it would kill a
+     * game mid-campaign for the crime of being between attempts. */
+    if (flags & PLATREVAMP_STATUS_F_REJOIN) return 0;
     if (state == PLATREVAMP_ST_FAILED) return 1;
     return state == PLATREVAMP_ST_DISCONNECTED &&
            (flags & PLATREVAMP_STATUS_F_WAS_LIVE) != 0;

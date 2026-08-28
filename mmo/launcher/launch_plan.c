@@ -19,6 +19,8 @@ static const char *const layout_names[MMO_LAYOUT_N] = {
 static const char *const filter_names[MMO_FILTER_N] = { "nearest", "linear", "scale2x" };
 static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "stretch" };
 static const char *const pace_names[MMO_PACE_N]     = { "console", "unlimited" };
+/* The two 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. */
+static const char *const hd3d_names[MMO_LAUNCH_HD3D_N] = { "sd", "hd" };
 /* The game's own three, in its own order, spelled the way a config file is. */
 static const char *const button_names[MMO_BUTTON_N] = { "normal", "start-is-x", "l-is-a" };
 static const char *const soundtrack_names[MMO_SOUNDTRACK_N] =
@@ -50,6 +52,12 @@ const char *mmo_launch_pace_name(int pace)
 const char *mmo_launch_button_mode_name(int mode)
 {
     return (mode >= 0 && mode < MMO_BUTTON_N) ? button_names[mode] : NULL;
+}
+
+const char *mmo_launch_hd3d_name(int hd3d)
+{
+    return (hd3d >= MMO_LAUNCH_HD3D_MIN && hd3d <= MMO_LAUNCH_HD3D_MAX)
+               ? hd3d_names[hd3d - MMO_LAUNCH_HD3D_MIN] : NULL;
 }
 
 /*
@@ -236,7 +244,7 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     /* Fixed, not chosen: see the constants in launch_plan.h. */
     s->camera       = MMO_LAUNCH_CAMERA;
     s->render_scale = 2;
-    s->hd3d         = 1;
+    s->hd3d         = MMO_LAUNCH_HD3D_MIN;
     s->layout       = MMO_LAYOUT_FILL;
     s->filter       = MMO_FILTER_LINEAR;
     s->fit          = MMO_FIT_ASPECT;
@@ -337,6 +345,35 @@ static int enum_field(int *dst, const char *const *names, int n, const char *v,
         return -1;
     }
     *dst = i;
+    return 0;
+}
+
+/*
+ * The resolution row, which is a name now and used to be a number.
+ *
+ * A file written by any launcher up to this one says 1, 2 or 3, and refusing
+ * those would stop the front door starting for everybody who ever opened the
+ * Graphics panel. So the old numbers are read and moved up a step, 1 to sd
+ * and anything above it to hd, and the next save writes the name, after
+ * which this branch never sees a digit again.
+ */
+static int hd3d_field(int *dst, const char *v, int line, const char *key,
+                      char *err, size_t errcap)
+{
+    char *end;
+    long n;
+    int i = name_index(hd3d_names, MMO_LAUNCH_HD3D_N, v);
+
+    if (i >= 0) {
+        *dst = MMO_LAUNCH_HD3D_MIN + i;
+        return 0;
+    }
+    n = strtol(v, &end, 10);
+    if (end == v || *end != '\0') {
+        fail(err, errcap, line, key, "wants sd or hd");
+        return -1;
+    }
+    *dst = n <= 1 ? MMO_LAUNCH_HD3D_MIN : MMO_LAUNCH_HD3D_MAX;
     return 0;
 }
 
@@ -483,7 +520,7 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
         else if (strcmp(key, "render-scale") == 0)
             rc = int_field(&s->render_scale, v, 1, MMO_LAUNCH_RS_MAX, line, key, err, errcap);
         else if (strcmp(key, "hd3d") == 0)
-            rc = int_field(&s->hd3d, v, 1, MMO_LAUNCH_HD3D_MAX, line, key, err, errcap);
+            rc = hd3d_field(&s->hd3d, v, line, key, err, errcap);
         else if (strcmp(key, "fullscreen") == 0)
             rc = int_field(&s->fullscreen, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "audio") == 0)
@@ -583,7 +620,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "viewport %s\n",
          s->viewport[0] != '\0' ? s->viewport : "auto");
     addf(out, cap, &at, "render-scale %d\n", s->render_scale);
-    addf(out, cap, &at, "hd3d %d\n", s->hd3d);
+    addf(out, cap, &at, "hd3d %s\n", hd3d_names[s->hd3d - MMO_LAUNCH_HD3D_MIN]);
     addf(out, cap, &at, "layout %s\n", layout_names[s->layout]);
     addf(out, cap, &at, "filter %s\n", filter_names[s->filter]);
     addf(out, cap, &at, "fit %s\n", fit_names[s->fit]);
@@ -783,7 +820,7 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
     }
     if (s->scale < MMO_LAUNCH_SCALE_AUTO || s->scale > MMO_LAUNCH_SCALE_MAX ||
         s->render_scale < 1 || s->render_scale > MMO_LAUNCH_RS_MAX ||
-        s->hd3d < 1 || s->hd3d > MMO_LAUNCH_HD3D_MAX ||
+        s->hd3d < MMO_LAUNCH_HD3D_MIN || s->hd3d > MMO_LAUNCH_HD3D_MAX ||
         !viewport_ok(s->viewport) ||
         mmo_launch_layout_name(s->layout) == NULL ||
         mmo_launch_filter_name(s->filter) == NULL ||
@@ -1183,12 +1220,13 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
     bad |= push_arg(p->view_argv, &p->view_argc, p, "--layout");
     bad |= push_arg(p->view_argv, &p->view_argc, p, layout_names[s->layout]);
     bad |= push_arg(p->view_argv, &p->view_argc, p, "--render-scale");
-    /* At hd3d 2..4 the page's frame already carries the engine's sub-pixels,
-     * so the window's CPU prescale would only re-replicate them: milliseconds
-     * a frame and a texture upload four times the size, for the picture the
-     * GPU's own sampling of the un-prescaled frame already produces. scale2x
-     * is the one filter with an opinion of its own, so it keeps its scale. */
-    if (s->hd3d > 1 && s->filter != MMO_FILTER_SCALE2X)
+    /* Both resolutions draw the page's frame with the engine's sub-pixels
+     * already in it, so the window's CPU prescale would only re-replicate
+     * them: milliseconds a frame and a texture upload four times the size,
+     * for the picture the GPU's own sampling of the un-prescaled frame
+     * already produces. scale2x is the one filter with an opinion of its
+     * own, so it keeps its scale. */
+    if (s->filter != MMO_FILTER_SCALE2X)
         bad |= push_arg(p->view_argv, &p->view_argc, p, "1");
     else
         bad |= push_argf(p->view_argv, &p->view_argc, p, "%d", s->render_scale);

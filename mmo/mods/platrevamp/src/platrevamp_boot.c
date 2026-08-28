@@ -1868,6 +1868,64 @@ static void maybe_start_from_env(void)
     platrevamp_hud_open();
 }
 
+/* The rejoin campaign's whole memory. `character` is captured while the world
+ * is live; the rest belongs to the session-over block in platrevamp_mod_frame.
+ * gave_up latches: one campaign per broken link, and a campaign that failed
+ * hands the ending to the platform (the Android park, the desktop exit) rather
+ * than dialing forever against a server that answered and said no. */
+enum {
+    REJOIN_FIRST_WAIT_S = 2,   /* the radio is usually mid-roam; let it land */
+    REJOIN_RETRY_S      = 5,
+    REJOIN_GIVE_UP_S    = 180, /* the measured outages were under a minute */
+};
+
+static struct {
+    int  active;
+    int  gave_up;
+    int  tries;
+    long lost_s;          /* when the link died */
+    long next_s;          /* when the next attempt is due */
+    char character[33];   /* platrevamp_world_state.name, same bound */
+} g_rejoin;
+
+/* One attempt: the same start maybe_start_from_env performs, on the same
+ * client object -- adopt_config wipes every session block and keeps the PC
+ * allocation, its own comments calling this a restart -- with the one
+ * difference that the character is picked back by NAME, so the lobby never
+ * appears over a field mid-rejoin. The saved sign-in flow is unchanged: an
+ * empty PLATREVAMP_PASS is how the client reaches for the stored token. */
+static void rejoin_attempt(void)
+{
+    static char user[64];
+    static char pass[64];
+    platrevamp_config cfg;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.user = env_or("PLATREVAMP_USER", "", user, sizeof user);
+    cfg.pass = env_or("PLATREVAMP_PASS", "", pass, sizeof pass);
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    cfg.local_scripts = platrevamp_local_field_scripts_enabled();
+    if (g_rejoin.character[0] != '\0') {
+        cfg.select_name = g_rejoin.character;
+        cfg.select_how = PLATREVAMP_SELECT_NAME;
+    } else {
+        cfg.select_how = PLATREVAMP_SELECT_FIRST;
+    }
+
+    /* The stores rewind to their baselines the way a fresh session's do; the
+     * seat that arrives on success re-seeds both, over an engine save that
+     * already agrees with it. */
+    platrevamp_script_state_reset();
+    platrevamp_follow_reset();
+
+    g_rejoin.tries++;
+    if (platrevamp_client_start(g_client, &cfg) != 0)
+        fprintf(stderr, "platrevamp: rejoin attempt %d did not connect\n",
+                g_rejoin.tries);
+    else
+        fprintf(stderr, "platrevamp: rejoin attempt %d\n", g_rejoin.tries);
+}
+
 /* True if p lies inside the emulated DS main RAM — the region every engine named
  * heap is carved from. Checks both the main arena and the extended arena, since
  * heap.c allocates HEAP_ID_* from OS_AllocFromMainExArenaHi as well as the low
@@ -4971,21 +5029,189 @@ void platrevamp_mod_frame(void)
                                 (uint32_t)g_chat_send_type);
     }
 
+    /* --- a broken link is redialed, not obeyed --------------------------
+     *
+     * The wire between here and the server belongs to the operating system,
+     * and on a handheld the operating system takes it away on a whim -- a
+     * wifi roam onto a dead access point killed two sessions in one evening,
+     * measured, ten seconds of radio trouble each time. The session it
+     * killed was not wrong, only unlucky, so a link that breaks under a live
+     * session is retried: same account, same saved sign-in, the character
+     * picked back by name so no lobby appears, and the server re-seats us at
+     * the position it saved, through the same JOINED-seat path a title join
+     * uses ("already in the field: load it"). adopt_config already resets
+     * every session block for exactly this ("a restart drops a half-open
+     * transfer"), so the attempt is platrevamp_client_start on the client we
+     * hold -- pointer identity kept, which is what the eleven attached
+     * modules require.
+     *
+     * While the campaign runs the world on screen is the dead session's, so
+     * the window covers it (RECONNECTING) and the keys are cleared below --
+     * a player tapping the notice must not blind-walk a field the server can
+     * no longer see. On success the server's seat snaps any such drift back
+     * anyway; the freeze keeps the drift small and the snap invisible. */
+    if (g_started && g_client != NULL
+        && (g_status_flags & PLATREVAMP_STATUS_F_WAS_LIVE)) {
+        uint32_t st = (uint32_t)platrevamp_client_status(g_client);
+        long now = mmo_plat_seconds();
+
+        /* Remembered while the world is live, because the reason to need the
+         * character's name only arrives once the state that carried it is
+         * gone. */
+        if (st == PLATREVAMP_ST_IN_GAME && !g_rejoin.active) {
+            const platrevamp_world_state *ws =
+                platrevamp_client_world_state(g_client);
+
+            if (ws != NULL && ws->valid && ws->name[0] != '\0')
+                snprintf(g_rejoin.character, sizeof g_rejoin.character,
+                         "%s", ws->name);
+        }
+
+        if (g_rejoin.active && st == PLATREVAMP_ST_IN_GAME) {
+            fprintf(stderr,
+                    "platrevamp: rejoined as %s after %d attempt(s), %ld s "
+                    "offline\n",
+                    g_rejoin.character[0] != '\0' ? g_rejoin.character : "?",
+                    g_rejoin.tries, (long)(now - g_rejoin.lost_s));
+            g_rejoin.active = 0;
+            g_rejoin.tries = 0;
+            g_rejoin.lost_s = 0;
+            g_status_flags &= ~(uint32_t)PLATREVAMP_STATUS_F_REJOIN;
+            /* The hush below held every player at zero; the reseat's map
+             * reload restarts the BGM, this puts the levels back. */
+            platrevamp_mixer_apply();
+        }
+
+        /* Raw states, not platrevamp_status_over: once F_REJOIN is up, over()
+         * answers no on purpose (the launcher must not act), so the campaign
+         * asks the question it actually has -- did this attempt land in a
+         * terminal state. */
+        if ((g_rejoin.active
+             || (st == PLATREVAMP_ST_FAILED || st == PLATREVAMP_ST_DISCONNECTED))
+            && !g_rejoin.gave_up) {
+            extern void platrevamp_mixer_hush(void);
+
+            if (!g_rejoin.active) {
+                g_rejoin.active = 1;
+                g_rejoin.lost_s = now;
+                g_rejoin.next_s = now + REJOIN_FIRST_WAIT_S;
+                g_rejoin.tries = 0;
+                g_status_flags |= PLATREVAMP_STATUS_F_REJOIN;
+                fprintf(stderr,
+                        "platrevamp: link lost (%s) -- rejoining as %s for up "
+                        "to %d s\n",
+                        g_message[0] != '\0' ? g_message : "no reason given",
+                        g_rejoin.character[0] != '\0' ? g_rejoin.character
+                                                       : "the first character",
+                        (int)REJOIN_GIVE_UP_S);
+            }
+
+            /* Between attempts the status is over again (the last one failed
+             * or the link is still down); an attempt in flight is CONNECTING
+             * through JOINING and is left to run against its own phase
+             * deadlines, which fire in the fused build now (client.c). */
+            if (st == PLATREVAMP_ST_FAILED || st == PLATREVAMP_ST_DISCONNECTED) {
+                if (now - g_rejoin.lost_s > REJOIN_GIVE_UP_S) {
+                    g_rejoin.gave_up = 1;
+                    g_rejoin.active = 0;
+                    g_status_flags &= ~(uint32_t)PLATREVAMP_STATUS_F_REJOIN;
+                    fprintf(stderr,
+                            "platrevamp: gave up rejoining after %d attempt(s) "
+                            "over %ld s (%s)\n",
+                            g_rejoin.tries, (long)(now - g_rejoin.lost_s),
+                            g_message[0] != '\0' ? g_message : "no reason");
+                } else if (now >= g_rejoin.next_s) {
+                    rejoin_attempt();
+                    g_rejoin.next_s = now + REJOIN_RETRY_S;
+                }
+            }
+
+            if (g_rejoin.active) {
+                /* The field under the notice hears nothing and says nothing:
+                 * a tap on the glass lands on the drawn pad, and the pad
+                 * drives a world the server left. Same spot the HUD already
+                 * eats X from, widened to everything. */
+                gSystem.pressedKeys = 0;
+                gSystem.pressedKeysRepeatable = 0;
+                gSystem.heldKeys = 0;
+                platrevamp_mixer_hush();
+                return;
+            }
+        }
+    }
+
     /* A session that was live and is now over must not keep drawing a world
      * nobody is connected to. Publish first (the launcher reads the page),
      * then leave. A refusal before we ever authenticated stays on the title
-     * so the shell can say so; that path is not a dead window. */
+     * so the shell can say so; that path is not a dead window. Reached only
+     * once the rejoin campaign above has given up. */
     if (g_started && g_client != NULL
         && (g_status_flags & PLATREVAMP_STATUS_F_WAS_LIVE)
         && platrevamp_status_over((uint32_t)platrevamp_client_status(g_client),
                                g_status_flags)) {
+        /* Not in the same frame, and on Android not at all: the window draws
+         * an ended session from the page just published (view_status_banner),
+         * and exiting here leaves it no frame to draw it in. The two
+         * platforms then part ways below, for reasons each branch carries. */
+        static int leaving;
+        const char *why = g_message[0] != '\0'
+                              ? g_message
+                              : platrevamp_status_name(
+                                    platrevamp_client_status(g_client));
+
+        /* Parked or holding, the dead field still must not hear the glass. */
+        gSystem.pressedKeys = 0;
+        gSystem.pressedKeysRepeatable = 0;
+        gSystem.heldKeys = 0;
+
+#ifdef __ANDROID__
+        /* No exit on Android, ever. One process is the whole app -- viewer,
+         * front door, input -- and exit() tears the window and input channel
+         * down under the player's finger: measured 2026-08-27, SIGSEGV in a
+         * system library 13 ms into the exit hook's viewer parking, a touch
+         * event two milliseconds before it. A four-second hold made that race
+         * near-certain, because a notice on the glass is exactly what a player
+         * taps. So the notice simply stays, the way the no-cartridge surface
+         * does ("the surface stays up so this is readable rather than a
+         * crash"), and leaving is the player's own swipe. The field keeps
+         * ticking underneath, invisible behind the message screen; hushed,
+         * because its town music under CONNECTION LOST says the app has not
+         * noticed. */
+        extern void platrevamp_mixer_hush(void);
+
+        if (!leaving) {
+            leaving = 1;
+            fprintf(stderr,
+                    "platrevamp: session over (%s) -- the notice stays up; the "
+                    "player closes the app\n", why);
+        }
+        platrevamp_mixer_hush();
+        return;
+#else
+        /* The desktop viewer and launcher are other processes, so exit() here
+         * cannot crash them and the launcher outlives the game to say what
+         * happened. Held a few seconds first so the window's own notice is
+         * readable before the page's writer goes away. mmo_plat_seconds
+         * because time() is the DS stack's here and answers 0 for the whole
+         * run (platform.h). */
+        enum { HOLD_S = 4 };
+        static long leave_at;
+        long now = mmo_plat_seconds();
+
+        if (!leaving) {
+            leaving = 1;
+            leave_at = now + HOLD_S;
+            fprintf(stderr,
+                    "platrevamp: session over (%s) -- holding %d s so the window "
+                    "can say so\n", why, (int)HOLD_S);
+        }
+        if (now < leave_at)
+            return;
         fprintf(stderr,
-                "platrevamp: session over (%s) -- leaving so the window cannot "
-                "keep drawing a game nobody is connected to\n",
-                g_message[0] != '\0' ? g_message
-                                     : platrevamp_status_name(
-                                           platrevamp_client_status(g_client)));
+                "platrevamp: leaving so the window cannot keep drawing a game "
+                "nobody is connected to (%s)\n", why);
         exit(1);
+#endif
     }
 
     /* A JOINED or WARP that named a map applies once the field is idle.

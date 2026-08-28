@@ -170,6 +170,44 @@ static void test_captions(void)
     CHECK(strcmp(platrevamp_status_caption(PLATREVAMP_ST_DISCONNECTED, 0),
                  "NOT CONNECTED") == 0,
           "a run with no server is 'not connected', not 'disconnected'");
+    CHECK(strcmp(platrevamp_status_caption(PLATREVAMP_ST_DISCONNECTED,
+                                        PLATREVAMP_STATUS_F_SESSION),
+                 "DISCONNECTED") == 0 &&
+          strcmp(platrevamp_status_caption(PLATREVAMP_ST_DISCONNECTED,
+                                        PLATREVAMP_STATUS_F_SESSION |
+                                        PLATREVAMP_STATUS_F_WAS_LIVE),
+                 "CONNECTION LOST") == 0,
+          "a link that broke under a live session says so, and a session "
+          "that is merely not up does not");
+    CHECK(strcmp(platrevamp_status_caption(PLATREVAMP_ST_CONNECTING,
+                                        PLATREVAMP_STATUS_F_SESSION |
+                                        PLATREVAMP_STATUS_F_WAS_LIVE |
+                                        PLATREVAMP_STATUS_F_REJOIN),
+                 "RECONNECTING") == 0 &&
+          strcmp(platrevamp_status_caption(PLATREVAMP_ST_DISCONNECTED,
+                                        PLATREVAMP_STATUS_F_SESSION |
+                                        PLATREVAMP_STATUS_F_WAS_LIVE |
+                                        PLATREVAMP_STATUS_F_REJOIN),
+                 "RECONNECTING") == 0,
+          "a rejoin campaign is one word through every state it flaps "
+          "through");
+    CHECK(!platrevamp_status_over(PLATREVAMP_ST_DISCONNECTED,
+                               PLATREVAMP_STATUS_F_SESSION |
+                               PLATREVAMP_STATUS_F_WAS_LIVE |
+                               PLATREVAMP_STATUS_F_REJOIN) &&
+          !platrevamp_status_over(PLATREVAMP_ST_FAILED,
+                               PLATREVAMP_STATUS_F_SESSION |
+                               PLATREVAMP_STATUS_F_WAS_LIVE |
+                               PLATREVAMP_STATUS_F_REJOIN),
+          "a campaign between attempts is not an ended session, or the "
+          "launcher would kill the game for it");
+    CHECK(strcmp(platrevamp_status_caption(PLATREVAMP_ST_IN_GAME,
+                                        PLATREVAMP_STATUS_F_SESSION |
+                                        PLATREVAMP_STATUS_F_WAS_LIVE |
+                                        PLATREVAMP_STATUS_F_REJOIN),
+                 "ONLINE") == 0,
+          "and a campaign that reached the world never captions it "
+          "RECONNECTING");
     CHECK(strcmp(platrevamp_status_caption(PLATREVAMP_ST_FAILED,
                                         PLATREVAMP_STATUS_F_SESSION),
                  "SERVER SAID NO") == 0 &&

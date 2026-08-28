@@ -36,7 +36,7 @@
 #   feed-key.pem                      the public key, for anyone configuring
 #                                     a build-tree launcher by hand
 #
-#   --host linux|windows   just the one
+#   --host linux|windows|android   just the one (repeat it to name a set)
 #   --version V            name the release yourself (default: git describe)
 #   --min-revision N       the repair floor feedgen writes (default: 0)
 #   --jobs N               make -j (default: dist.sh's own)
@@ -59,10 +59,15 @@ usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
 
 [[ $# -ge 3 ]] || { usage; exit 2; }
 KEY=$1; DEST=$2; URL=$3; shift 3
-HOSTS=(linux windows); VERSION=""; MINREV=0; JOBS=""
+HOSTS=(linux windows android); VERSION=""; MINREV=0; JOBS=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --host)         HOSTS=("$2"); shift 2;;
+        --host)         if [[ "${HOSTS_CHOSEN:-0}" -eq 0 ]]; then
+                            HOSTS=("$2"); HOSTS_CHOSEN=1
+                        else
+                            HOSTS+=("$2")
+                        fi
+                        shift 2;;
         --version)      VERSION="$2"; shift 2;;
         --min-revision) MINREV="$2"; shift 2;;
         --jobs|-j)      JOBS="$2"; shift 2;;
@@ -119,6 +124,29 @@ if ! probe="$(mktemp "$DEST/.publish-probe-XXXXXX" 2>/dev/null)"; then
 fi
 rm -f "$probe"
 
+# THE ANDROID TOOLCHAIN IS PROVED BEFORE THE BUILD, for the same reason DEST
+# is proved above it: dist.sh builds, packages and checks every host it was
+# given, and finding out at the end of all that that this machine has no NDK
+# is the whole build spent for nothing. Android is in the default host set
+# because a release is meant to include it -- so the machine that cannot make
+# one is told at the top, by name, along with the flag that leaves it out.
+for h in "${HOSTS[@]}"; do
+    [[ "$h" == android ]] || continue
+    missing=""
+    [[ -d "${NDK:-$HOME/.local/opt/android-ndk-r27c}" ]] \
+        || missing="the NDK at ${NDK:-$HOME/.local/opt/android-ndk-r27c}"
+    if [[ ! -x "${APKSIGNER:-$HOME/.local/opt/android-sdk/build-tools/34.0.0/apksigner}" ]]; then
+        missing="${missing:+$missing and }apksigner"
+    fi
+    if [[ -n "$missing" ]]; then
+        bad "the android release needs $missing, which this machine does not have."
+        bad "Publish the desktop pair alone with:"
+        bad "    $0 $KEY $DEST $URL --host linux --host windows"
+        bad "(mmo/Makefile.android's header says where the NDK and SDK go.)"
+        exit 1
+    fi
+done
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/platrevamp-publish-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
@@ -145,7 +173,11 @@ if [[ -z "$VERSION" ]]; then
 fi
 distargs=(--keep --version "$VERSION")
 [[ -n "$JOBS" ]] && distargs+=(--jobs "$JOBS")
-[[ ${#HOSTS[@]} -eq 1 ]] && distargs+=(--host "${HOSTS[0]}")
+# EVERY host, named. This used to pass --host only when there was exactly one
+# of them and otherwise let dist.sh pick its own default, which was the pair
+# of desktop hosts -- so the moment a third host existed, asking to publish it
+# quietly published the other two instead.
+for h in "${HOSTS[@]}"; do distargs+=(--host "$h"); done
 if ! TMPDIR="$WORK" RELEASE_FEED_URL="$URL" \
      RELEASE_FEED_KEY="$WORK/feed-key.pem" \
      "$ROOT/dist.sh" "${distargs[@]}"; then
@@ -154,6 +186,55 @@ if ! TMPDIR="$WORK" RELEASE_FEED_URL="$URL" \
 fi
 
 for host in "${HOSTS[@]}"; do
+    if [[ "$host" == android ]]; then
+        # THE ANDROID CHANNEL IS A STATEMENT, NOT AN INSTALL. The desktop
+        # channels describe a folder the launcher rewrites file by file; an
+        # app cannot do that to itself, because on Android the package
+        # installer owns the APK and nothing else may replace it. So this
+        # channel carries the one file, signed and hashed like any other, and
+        # what it is FOR is answering "what is current" -- to a player
+        # checking, to whatever asks next. Same documents, same signature,
+        # same layout as the other two, so nothing downstream needs a second
+        # shape to read.
+        apk=("$ROOT"/build/dist/platrevamp-"$VERSION"-android-*.apk)
+        if [[ ! -f "${apk[0]}" ]]; then
+            bad "no android APK for $VERSION in $ROOT/build/dist"
+            exit 1
+        fi
+        rm -rf "$WORK/inst-android"
+        mkdir -p "$WORK/inst-android" || exit 1
+        # Named by the release, not `platrevamp.apk`: a phone's download folder
+        # is a pile of everyone's files and an APK that names its revision is
+        # one a player can tell apart from the one already on the device.
+        cp -f "${apk[0]}" "$WORK/inst-android/$(basename "${apk[0]}")" || exit 1
+        # THE REVISION, which feedgen requires and package.sh writes for the
+        # hosts that go through it. This host does not -- an APK is already
+        # the package -- so the same line is written here, from the same
+        # commit count the release is named by. Without it feedgen refuses,
+        # and it is right to: a channel with no revision asks every client
+        # for a full update on every check.
+        revcount="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)"
+        if [[ -z "$revcount" ]]; then
+            bad "cannot count commits for the android channel's revision.txt"
+            exit 1
+        fi
+        printf '%s\n' "$revcount" > "$WORK/inst-android/revision.txt" || exit 1
+        say "signing the android channel"
+        if ! "$ROOT/feedgen.sh" "$WORK/inst-android" "$KEY" \
+                "$WORK/chan-android" --min-revision "$MINREV" > /dev/null; then
+            bad "feedgen failed for android"
+            exit 1
+        fi
+        mkdir -p "$DEST/android"
+        rsync -a --delete "$WORK/chan-android/files/" \
+              "$DEST/android/files/" || exit 1
+        for doc in main_feed.txt main_feed.sig256 update_feed.txt \
+                   update_feed.sig256; do
+            cp "$WORK/chan-android/$doc" "$DEST/android/$doc" || exit 1
+        done
+        continue
+    fi
+
     staged=("$WORK"/platrevamp-dist-*/pkg-"$host"/platrevamp/)
     if [[ ! -d "${staged[0]}" ]]; then
         bad "no staged $host install under $WORK -- dist.sh did not leave one"
@@ -179,15 +260,42 @@ done
 # version ever written, and a folder of stale zips beside a live channel is
 # exactly the download that then updates on its first Play -- slowly, when
 # handing out the current one costs nothing.
-rm -f "$DEST"/platrevamp-*.zip "$DEST"/platrevamp-*.sha256
-cp -f "$ROOT"/build/dist/platrevamp-"$VERSION"-*.zip \
-      "$ROOT"/build/dist/platrevamp-"$VERSION"-*.sha256 "$DEST/" || {
-    bad "the $VERSION zips are not in $ROOT/build/dist"
+# STALE VERSIONS GO; THIS VERSION'S OTHER HOSTS STAY. Sweeping every
+# platrevamp-* out of DEST was safe while a publish always wrote both zips, and
+# stopped being safe the moment `--host` could name a subset: publishing the
+# android build alone would have deleted the windows and linux downloads a
+# player is mid-click on, leaving a live channel with nothing to install
+# from. So the sweep is by VERSION -- older releases go, this one's other
+# halves are left exactly where they are.
+for stale in "$DEST"/platrevamp-*; do
+    [[ -e "$stale" ]] || continue
+    case "$(basename "$stale")" in
+        platrevamp-"$VERSION"-*) continue;;
+    esac
+    rm -f "$stale"
+done
+for f in "$ROOT"/build/dist/platrevamp-"$VERSION"-*.zip \
+         "$ROOT"/build/dist/platrevamp-"$VERSION"-*.apk \
+         "$ROOT"/build/dist/platrevamp-"$VERSION"-*.sha256; do
+    # A glob that matched nothing is a host this run did not build, which is
+    # ordinary: `--host linux` publishes one. A glob that matched and then
+    # would not copy is not.
+    [[ -e "$f" ]] || continue
+    cp -f "$f" "$DEST/" || { bad "could not copy $(basename "$f") into $DEST"; exit 1; }
+done
+if ! compgen -G "$DEST/platrevamp-$VERSION-*" > /dev/null; then
+    bad "the $VERSION downloads are not in $ROOT/build/dist"
     exit 1
-}
+fi
 cp -f "$WORK/feed-key.pem" "$DEST/feed-key.pem"
 
 rev=$(sed -n 's/.*<revision>\([0-9]*\)<.*/\1/p' "$WORK/chan-${HOSTS[0]}/main_feed.txt")
 say "revision $rev is live in $DEST"
 say "serve that folder at $URL -- players download a zip once and are"
 say "current on every Play after; nothing to configure on their side"
+for h in "${HOSTS[@]}"; do
+    [[ "$h" == android ]] || continue
+    say "the android build is served as an APK a player installs. It does NOT"
+    say "update itself -- the package installer owns an APK -- so $URL/android"
+    say "is what says which revision is current, and a new one is a new install."
+done

@@ -75,12 +75,25 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
 #define MMO_LAUNCH_SCALE_AUTO 0
 #define MMO_LAUNCH_SCALE_MAX  8
 #define MMO_LAUNCH_RS_MAX     4
-/* The port itself rasterizes up to 4x (PC_VIEW_HD_MAX), but the front door
- * stops at 3: at 4 the one Windows machine measured cannot hold half its
- * frames AND draws a smeared 3D layer (a compose-side fault, still open), so
- * the top step sold nothing but a broken picture. A hand-set PC_HD3D=4 in
- * the environment still reaches the port for whoever is debugging that. */
+/*
+ * The internal 3D resolution, sold as the two steps a player recognises: SD
+ * is the engine drawing at 2x, HD at 3x.
+ *
+ * NATIVE IS GONE, AND A CONFIG THAT STILL SAYS 1 MOVES UP RATHER THAN BEING
+ * REFUSED. Every step was measured to hold its frames on the machines we
+ * ship to, and 1x was only ever the DS's own resolution on a screen many
+ * times its size, so the bottom step sold nothing anybody wanted. The file's
+ * old numbers migrate once, 1 to SD and 2 or more to HD, and the next save
+ * writes the name instead. The port itself rasterizes up to 4x
+ * (PC_VIEW_HD_MAX) and the front door stops at 3: at 4 the one Windows
+ * machine measured cannot hold half its frames AND draws a smeared 3D layer
+ * (a compose-side fault, still open), so the top step sold nothing but a
+ * broken picture. A hand-set PC_HD3D=4 in the environment still reaches the
+ * port for whoever is debugging that.
+ */
+#define MMO_LAUNCH_HD3D_MIN   2
 #define MMO_LAUNCH_HD3D_MAX   3
+#define MMO_LAUNCH_HD3D_N     (MMO_LAUNCH_HD3D_MAX - MMO_LAUNCH_HD3D_MIN + 1)
 #define MMO_LAUNCH_VIEWPORT   16
 /*
  * How far out the field camera stands, as a percentage of retail's own
@@ -139,7 +152,8 @@ typedef struct {
                                          * retail's per-map value; 100..130,
                                          * PLATREVAMP_CAMERA_DISTANCE when not 100 */
     int  render_scale;                  /* 1..MMO_LAUNCH_RS_MAX */
-    int  hd3d;                          /* 1..MMO_LAUNCH_HD3D_MAX, PC_HD3D */
+    int  hd3d;                          /* MMO_LAUNCH_HD3D_MIN..MAX, PC_HD3D;
+                                         * written to the file as sd or hd */
     int  pace;                          /* MMO_PACE_*, unlimited = PC_PACE=0 */
     int  layout;
     int  filter;
@@ -184,6 +198,8 @@ const char *mmo_launch_filter_name(int filter);
 const char *mmo_launch_fit_name(int fit);
 const char *mmo_launch_pace_name(int pace);
 const char *mmo_launch_button_mode_name(int mode);
+/* sd or hd for the two resolutions; the number stays out of sight. */
+const char *mmo_launch_hd3d_name(int hd3d);
 
 /*
  * The twelve pad buttons the window binds, indexed 0..MMO_LAUNCH_PADS-1 in

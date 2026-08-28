@@ -26,6 +26,45 @@ void mmo_sdlshim_set_window(ANativeWindow *win);
  * into a wheel and the shim says so by ending the left drag. */
 void mmo_sdlshim_touch(int action, float x, float y, int fingers, float y2);
 
+/*
+ * EVERY POINTER ON THE GLASS, which the single-mouse feeder above cannot
+ * carry and the on-screen pad cannot do without: holding a direction while
+ * pressing A is two fingers, and a shim that only ever knows about pointer
+ * zero can express one of them. Device pixels, `n` live pointers, `action`
+ * the same 0 down / 1 move / 2 up, and `act_index` which of the `n` the
+ * action is about (-1 when it is about none of them, as on a plain move).
+ *
+ * The pad takes the pointers that landed on it and the rest fall through to
+ * the pen and the wheel exactly as before, so a device with no pad shown
+ * behaves as it did.
+ */
+#define MMO_SDLSHIM_PT_MAX 8    /* more fingers than a pad and a pen need */
+
+struct mmo_sdlshim_pt { float x, y; };
+
+void mmo_sdlshim_pointers(int action, const struct mmo_sdlshim_pt *pts, int n,
+                          int act_index);
+
+/*
+ * A REAL PAD ARRIVED, so the drawn one is clutter and hides itself. Called
+ * the first time a gamepad keycode or a joystick axis reaches the frontend:
+ * an RG556 has its buttons under the player's thumbs already, and a phone
+ * never sends this. PLATREVAMP_TOUCH_PAD=1 keeps it up anyway, =0 never draws
+ * it at all.
+ */
+void mmo_sdlshim_pad_saw_gamepad(void);
+
+/*
+ * THE PAD BELONGS TO THE GAME, NOT TO EVERY SCREEN. It starts DISABLED and
+ * the frontend turns it on when the viewer proper takes the renderer over.
+ * The front door runs first on that same thread and same surface, and it is
+ * a login form: a d-pad drawn across it would sit on top of the fields and,
+ * worse, EAT the taps that land on them, because a pointer the pad claims is
+ * a pointer nothing else ever sees. A phone would install this and be unable
+ * to type its password.
+ */
+void mmo_sdlshim_pad_enable(int on);
+
 /* One controller button (SDL_CONTROLLER_BUTTON_*), as a level. */
 void mmo_sdlshim_button(int button, int down);
 

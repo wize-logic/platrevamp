@@ -72,6 +72,23 @@ void platrevamp_mix_player_volume(int playerID, int volume)
         (volume * scale) / SOUND_VOLUME_MAX);
 }
 
+/* Every player to zero, for the ended-session notice: the field keeps ticking
+ * behind it (the Android park never leaves the process), and town music under
+ * CONNECTION LOST reads like the app has not noticed. Through NNS directly
+ * rather than the scaled path above, and called every parked frame, because a
+ * scene change on the still-running field would set its volumes back. */
+void platrevamp_mixer_hush(void)
+{
+    static const int players[] = {
+        PLAYER_PV, PLAYER_FIELD, PLAYER_ME, PLAYER_SE_1,
+        PLAYER_SE_2, PLAYER_SE_3, PLAYER_SE_4, PLAYER_BGM,
+    };
+    unsigned i;
+
+    for (i = 0; i < sizeof players / sizeof players[0]; i++)
+        NNS_SndPlayerSetPlayerVolume(players[i], 0);
+}
+
 void platrevamp_mixer_apply(void)
 {
     mix_load();

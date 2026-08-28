@@ -25,10 +25,16 @@
 
 #include "SDL.h"
 
+#include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include "mmo_update_notice.h"
 #include "platform.h"
 #include "token.h"
 #include "view_ui.h"
@@ -47,7 +53,7 @@ enum { FOCUS_NONE = 0, FOCUS_USER, FOCUS_PASS };
 struct fd_settings {
     char user[FD_USER_MAX];
     int camera;        /* 100..130, step 5 */
-    int hd3d;          /* 1..3 on this silicon */
+    int hd3d;          /* 2 sd, 3 hd; sd or hd in the file */
     int viewport;      /* 0 auto, 1 native */
     int filter;        /* 0 nearest, 1 linear, 2 scale2x */
     int rs;            /* 1..4 */
@@ -55,6 +61,49 @@ struct fd_settings {
     int ui_scale;      /* 1..4, the shim's own */
     int music, sfx;    /* 0..100 */
     int button;        /* 0 normal, 1 start-is-x, 2 l-is-a */
+    char rom[512];     /* the cartridge, as a PATH to the player's own file
+                          -- the desktop's `rom` key, never a copy. A copy
+                          squirrelled into the app's hidden directory kept
+                          sessions booting after the visible file was
+                          deleted, and nothing could explain why. */
+    int touch;         /* 0 off, 1 auto, 2 on -- the drawn pad */
+    int touch_alpha;   /* 0..100 */
+    int touch_size;    /* 60..140, percent */
+    int soundtrack;    /* 0 platinum, 1 heartgold, 2 blackwhite */
+};
+
+/*
+ * THE CARTRIDGE PICKER.
+ *
+ * The game will not start without a .nds the player owns, and until now the
+ * only way to supply one was `adb push` into the app's own directory --
+ * which Android has hidden from every file manager since 11, so a store
+ * install had no route at all. This is that route: a browser over the
+ * player's storage, a copy into the app's directory, and nothing else.
+ *
+ * It is our own list and not the system document picker because the system
+ * one is an Intent and this client has no Java side to raise one. What it
+ * costs is All files access, which the player grants once in Settings, and
+ * what it buys is a game that a person who has never seen adb can play.
+ */
+#define FD_ROM_MAX   256         /* entries listed in one directory */
+#define FD_ROM_NAME  128
+#define FD_ROM_PATH  512
+
+struct fd_rom_entry {
+    char name[FD_ROM_NAME];
+    int  is_dir;
+    long long size;
+};
+
+struct fd_rom {
+    char dir[FD_ROM_PATH];
+    struct fd_rom_entry e[FD_ROM_MAX];
+    int n;
+    int scroll;
+    int truncated;               /* the directory held more than we list */
+    int denied;                  /* the read failed: no All files access */
+    char note[192];              /* what just happened, for the player */
 };
 
 struct frontdoor {
@@ -67,6 +116,14 @@ struct frontdoor {
     int focus;
     int remember;
     int on_settings;
+    int rom_ok;                  /* fd_rom_status, re-asked every frame so a
+                                    file deleted behind the door flips the
+                                    face the moment it happens */
+    char rom_why[220];
+    int rom_wait;                /* the system picker is up; poll for its
+                                    answer */
+    int on_rom;                  /* the drawn fallback browser owns the face */
+    struct fd_rom rom;
     struct fd_settings set;
 };
 
@@ -137,12 +194,28 @@ static const char *const fd_layouts[4] = { "smart", "stacked", "wide",
                                            "fill" };
 static const char *const fd_filters[3] = { "nearest", "linear", "scale2x" };
 static const char *const fd_buttons[3] = { "normal", "start-is-x", "l-is-a" };
+static const char *const fd_hd3d[2]    = { "sd", "hd" };
+/* AUTO IS THE DEFAULT AND IS NOT A FENCE-SIT: a phone never sends a gamepad
+ * keycode and keeps the drawn pad, a handheld with sticks sends one on its
+ * first press and drops it. The other two are for the player who wants it
+ * either way regardless -- an RG556 owner showing somebody the touch layout,
+ * or a phone user with a bluetooth pad. */
+static const char *const fd_touch[3]   = { "off", "auto", "on" };
+/* The launcher's own three, in launch_plan.c's order and spelling, because
+ * the package name is composed from them and the two files have to agree. */
+static const char *const fd_tracks[3]  = { "platinum", "heartgold",
+                                           "blackwhite" };
+static const char *const fd_track_pkg[3] = { "pt", "hg", "bw" };
 
 static void fd_settings_defaults(struct fd_settings *s)
 {
     memset(s, 0, sizeof *s);
     s->camera = 130;
-    s->hd3d = 1;
+    s->hd3d = 2;
+    s->touch = 1;              /* auto: the device decides, see fd_touch */
+    s->touch_alpha = 100;
+    s->touch_size = 100;
+    s->soundtrack = 0;         /* platinum, the game's own */
     s->viewport = 0;
     s->filter = 1;
     s->rs = 2;
@@ -183,6 +256,22 @@ static int fd_clampi(int v, int lo, int hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
+/*
+ * The resolution row, which is a name now and used to be a number. A file
+ * from any build up to this one says 1, 2 or 3; the old numbers move up a
+ * step, 1 to sd and anything above it to hd, and the next save writes the
+ * name. The desktop's launch_plan.c does exactly this, in the same words.
+ */
+static int fd_hd3d_value(const char *v)
+{
+    int n;
+
+    if (strcmp(v, "sd") == 0) return 2;
+    if (strcmp(v, "hd") == 0) return 3;
+    n = atoi(v);
+    return n <= 1 ? 2 : 3;
+}
+
 static void fd_settings_load(struct fd_settings *s)
 {
     char path[560], line[256];
@@ -206,7 +295,17 @@ static void fd_settings_load(struct fd_settings *s)
         else if (strcmp(line, "camera-distance") == 0)
             s->camera = fd_clampi(atoi(sp + 1), 100, 130);
         else if (strcmp(line, "hd3d") == 0)
-            s->hd3d = fd_clampi(atoi(sp + 1), 1, 3);
+            s->hd3d = fd_hd3d_value(sp + 1);
+        else if (strcmp(line, "rom") == 0)
+            snprintf(s->rom, sizeof s->rom, "%s", sp + 1);
+        else if (strcmp(line, "touch") == 0)
+            s->touch = fd_name_index(fd_touch, 3, sp + 1, 1);
+        else if (strcmp(line, "touch-alpha") == 0)
+            s->touch_alpha = fd_clampi(atoi(sp + 1), 0, 100);
+        else if (strcmp(line, "touch-size") == 0)
+            s->touch_size = fd_clampi(atoi(sp + 1), 60, 140);
+        else if (strcmp(line, "soundtrack") == 0)
+            s->soundtrack = fd_name_index(fd_tracks, 3, sp + 1, 0);
         else if (strcmp(line, "viewport") == 0)
             s->viewport = strcmp(sp + 1, "native") == 0;
         else if (strcmp(line, "filter") == 0)
@@ -236,13 +335,19 @@ static void fd_settings_save(const struct fd_settings *s)
     if (path[0] == '\0')
         return;
     f = fopen(path, "w");
-    if (f == NULL)
+    if (f == NULL) {
+        /* Said out loud, because this exact failure once ate the settings,
+         * the token and the cartridge choice at the same time and left
+         * nothing anywhere naming it. */
+        fprintf(stderr, "frontdoor: cannot save settings to %s: %s\n",
+                path, strerror(errno));
         return;
+    }
     fprintf(f, "# platrevamp settings; delete this file for defaults\n");
     if (s->user[0] != '\0')
         fprintf(f, "user %s\n", s->user);
     fprintf(f, "camera-distance %d\n", s->camera);
-    fprintf(f, "hd3d %d\n", s->hd3d);
+    fprintf(f, "hd3d %s\n", fd_hd3d[s->hd3d - 2]);
     fprintf(f, "viewport %s\n", s->viewport ? "native" : "auto");
     fprintf(f, "filter %s\n", fd_filters[s->filter]);
     fprintf(f, "render-scale %d\n", s->rs);
@@ -251,6 +356,12 @@ static void fd_settings_save(const struct fd_settings *s)
     fprintf(f, "music %d\n", s->music);
     fprintf(f, "sfx %d\n", s->sfx);
     fprintf(f, "button-mode %s\n", fd_buttons[s->button]);
+    if (s->rom[0] != '\0')
+        fprintf(f, "rom %s\n", s->rom);
+    fprintf(f, "touch %s\n", fd_touch[s->touch]);
+    fprintf(f, "touch-alpha %d\n", s->touch_alpha);
+    fprintf(f, "touch-size %d\n", s->touch_size);
+    fprintf(f, "soundtrack %s\n", fd_tracks[s->soundtrack]);
     fclose(f);
 }
 
@@ -263,6 +374,195 @@ static void fd_settings_save(const struct fd_settings *s)
  * Called whether or not the door was shown: a scripted run gets its
  * settings too.
  */
+/* The system document picker's C side, exported by mmo_android_main.c,
+ * which owns the activity and the JavaVM. Plain externs: both objects are
+ * always in the one shared library together. */
+int mmo_android_rom_pick(void);
+int mmo_android_rom_picked(char *out, size_t cap);
+int mmo_android_rom_uri_ok(const char *uri);
+int mmo_android_rom_uri_fd(const char *uri);
+
+/* Ask for a cartridge: the system picker when the device has one, the drawn
+ * browser when it does not. Every choose-a-rom press funnels through here so
+ * the two routes cannot drift. */
+struct frontdoor;
+static void fd_rom_ask(struct frontdoor *d);
+
+/* content:// has no path for stat to see, so its name for the footer is dug
+ * out of the URI itself: percent-decode, then take what follows the last
+ * separator. document/primary%3ADownload%2Fpokeplatinum.us.nds ends in
+ * exactly the name the player knows the file by. */
+static void fd_uri_name(const char *uri, char *out, size_t cap)
+{
+    char dec[512];
+    size_t i = 0, o = 0;
+    const char *base;
+
+    while (uri[i] != '\0' && o + 1 < sizeof dec) {
+        if (uri[i] == '%' && uri[i + 1] != '\0' && uri[i + 2] != '\0') {
+            char hex[3] = { uri[i + 1], uri[i + 2], '\0' };
+
+            dec[o++] = (char)strtol(hex, NULL, 16);
+            i += 3;
+        } else {
+            dec[o++] = uri[i++];
+        }
+    }
+    dec[o] = '\0';
+    base = strrchr(dec, '/');
+    if (base == NULL)
+        base = strrchr(dec, ':');
+    snprintf(out, cap, "%s", base != NULL ? base + 1 : dec);
+}
+
+/*
+ * The desktop launcher's own pair, ported word for word: which file a rom
+ * setting names (a path may be the file or the folder that holds it), and
+ * the one line about it -- what it is when it works, what is wrong when it
+ * does not. launch_plan.c's mmo_launch_rom_file and launch_gui.c's
+ * rom_status are the originals, and the words are theirs so this face, that
+ * face and a refused boot never say different things.
+ */
+static int fd_rom_file(const char *path, char *out, size_t cap)
+{
+    struct stat st;
+    int n;
+
+    if (path == NULL || path[0] == '\0' || out == NULL || cap == 0)
+        return -1;
+    if (stat(path, &st) != 0)
+        return -1;
+    if (S_ISDIR(st.st_mode)) {
+        n = snprintf(out, cap, "%s/pokeplatinum.us.nds", path);
+        if (n < 0 || (size_t)n >= cap)
+            return -1;
+        return access(out, R_OK) == 0 ? 0 : -1;
+    }
+    if (!S_ISREG(st.st_mode) || strlen(path) >= cap)
+        return -1;
+    memcpy(out, path, strlen(path) + 1);
+    return access(out, R_OK) == 0 ? 0 : -1;
+}
+
+static int fd_rom_status(const struct fd_settings *s, char *out, size_t cap)
+{
+    char romfile[512];
+    const char *base;
+    struct stat st;
+
+    if (s->rom[0] == '\0') {
+        snprintf(out, cap, "No ROM chosen yet");
+        return 0;
+    }
+    if (strncmp(s->rom, "content://", 10) == 0) {
+        /* A picked document. The probe is a binder call, so it is cached and
+         * re-asked about once a second rather than every frame -- still fast
+         * enough that a deleted file flips the face while you watch. */
+        static char last[512];
+        static int last_ok, age;
+
+        if (strcmp(last, s->rom) != 0 || ++age >= 30) {
+            snprintf(last, sizeof last, "%s", s->rom);
+            last_ok = mmo_android_rom_uri_ok(s->rom);
+            age = 0;
+        }
+        if (!last_ok) {
+            snprintf(out, cap, "That ROM cannot be read");
+            return 0;
+        }
+        fd_uri_name(s->rom, romfile, sizeof romfile);
+        snprintf(out, cap, "ROM ready: %s", romfile);
+        return 1;
+    }
+    if (fd_rom_file(s->rom, romfile, sizeof romfile) != 0) {
+        if (stat(s->rom, &st) == 0 && S_ISDIR(st.st_mode))
+            snprintf(out, cap, "No pokeplatinum.us.nds in that folder");
+        else
+            snprintf(out, cap, "That ROM cannot be read");
+        return 0;
+    }
+    base = strrchr(romfile, '/');
+    snprintf(out, cap, "ROM ready: %s", base != NULL ? base + 1 : romfile);
+    return 1;
+}
+
+/*
+ * Stream a granted cartridge into the boot cache. The stamp beside it names
+ * the URI and size the cache was cut from, so an unchanged source is not
+ * copied twice and a swapped one never boots stale. Through a .part renamed
+ * on success, so a copy that dies cannot leave a truncated cartridge under
+ * the real name.
+ */
+static int fd_rom_cache(int fd, const char *uri, char *out, size_t cap)
+{
+    const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
+    char cache[560], stamp[572], tmp[572], want[700], have[700];
+    struct stat st;
+    FILE *sf, *o;
+    char *buf;
+    ssize_t got;
+    int n;
+
+    if (ext == NULL || ext[0] == '\0' || fstat(fd, &st) != 0)
+        return -1;
+    snprintf(cache, sizeof cache, "%s/rom-cache.nds", ext);
+    snprintf(stamp, sizeof stamp, "%s.stamp", cache);
+    n = snprintf(want, sizeof want, "%s %lld", uri, (long long)st.st_size);
+    if (n < 0 || (size_t)n >= sizeof want)
+        return -1;
+
+    sf = fopen(stamp, "rb");
+    if (sf != NULL) {
+        size_t hn = fread(have, 1, sizeof have - 1, sf);
+
+        fclose(sf);
+        have[hn] = '\0';
+        if (strcmp(have, want) == 0 && access(cache, R_OK) == 0) {
+            snprintf(out, cap, "%s", cache);
+            return 0;           /* same document, same size: boot the copy */
+        }
+    }
+
+    fprintf(stderr, "frontdoor: caching the cartridge (%lld MB)\n",
+            (long long)st.st_size / (1024 * 1024));
+    snprintf(tmp, sizeof tmp, "%s.part", cache);
+    o = fopen(tmp, "wb");
+    buf = o != NULL ? malloc(1u << 20) : NULL;
+    if (buf == NULL) {
+        if (o != NULL) {
+            fclose(o);
+            remove(tmp);
+        }
+        return -1;
+    }
+    lseek(fd, 0, SEEK_SET);
+    while ((got = read(fd, buf, 1u << 20)) > 0) {
+        if (fwrite(buf, 1, (size_t)got, o) != (size_t)got) {
+            got = -1;
+            break;
+        }
+    }
+    free(buf);
+    if (fclose(o) != 0 || got < 0) {
+        remove(tmp);
+        fprintf(stderr, "frontdoor: the cartridge copy failed\n");
+        return -1;
+    }
+    remove(cache);
+    if (rename(tmp, cache) != 0) {
+        remove(tmp);
+        return -1;
+    }
+    remove(stamp);
+    sf = fopen(stamp, "wb");
+    if (sf != NULL) {
+        fwrite(want, 1, strlen(want), sf);
+        fclose(sf);
+    }
+    snprintf(out, cap, "%s", cache);
+    return 0;
+}
+
 void mmo_frontdoor_apply(char *view_args, size_t cap)
 {
     struct fd_settings s;
@@ -283,10 +583,99 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     snprintf(buf, sizeof buf, "%d", s.ui_scale);
     setenv("PLATREVAMP_UI_SCALE", buf, 0);
 
-    /* The desktop plan's own rule: at hd3d 2+ the frame already carries the
-     * engine's sub-pixels and the window's CPU prescale would re-replicate
-     * them; scale2x is the one filter with an opinion and keeps its scale. */
-    rs = (s.hd3d > 1 && s.filter != 2) ? 1 : s.rs;
+    /* The cartridge the player chose, resolved the way the desktop resolves
+     * it (a folder means the file inside it), handed to the boot as
+     * PLATREVAMP_ROM. No overwrite: platrevamp.env naming one is a bench run and
+     * wins, exactly as every knob here does. */
+    {
+        char romfile[512];
+
+        if (strncmp(s.rom, "content://", 10) == 0) {
+            /* THE URI IS THE TRUTH, A CACHE SERVES THE BOOT. The grant is on
+             * the URI and only on it -- this device refuses to reopen a
+             * content fd through /proc/self/fd (measured: "fd 133 is live
+             * but reopening failed"), and stock Android refuses the FUSE
+             * path outright -- while the engine boots from a path with
+             * fopen. So the granted fd is streamed once into the app's own
+             * directory and the engine boots THAT. The setting stays the
+             * document: the footer and the login gate keep asking the
+             * provider about the real file, so deleting it still flips the
+             * face and blocks the session; the cache is never consulted for
+             * any question except "what bytes do we boot". Re-copied only
+             * when the source's identity or size changes. */
+            int fd = mmo_android_rom_uri_fd(s.rom);
+
+            fprintf(stderr, "frontdoor: cartridge fd %d for %.90s\n",
+                    fd, s.rom);
+            if (fd >= 0
+                && fd_rom_cache(fd, s.rom, romfile, sizeof romfile) == 0) {
+                setenv("PLATREVAMP_ROM", romfile, 0);
+            }
+            if (fd >= 0)
+                close(fd);
+        } else if (s.rom[0] != '\0'
+                   && fd_rom_file(s.rom, romfile, sizeof romfile) == 0) {
+            setenv("PLATREVAMP_ROM", romfile, 0);
+        }
+    }
+
+    /* The drawn pad. AUTO sets nothing at all, which is how the shim spells
+     * it (sdlshim_android.h): a variable that is absent lets the pad decide
+     * from whether a real gamepad ever speaks, and one that is present takes
+     * that decision away. So off and on are written and auto is not. */
+    if (s.touch != 1)
+        setenv("PLATREVAMP_TOUCH_PAD", s.touch == 2 ? "1" : "0", 0);
+    snprintf(buf, sizeof buf, "%d", s.touch_alpha);
+    setenv("PLATREVAMP_TOUCH_ALPHA", buf, 0);
+    snprintf(buf, sizeof buf, "%d", s.touch_size);
+    setenv("PLATREVAMP_TOUCH_SIZE", buf, 0);
+
+    /*
+     * THE SOUNDTRACK IS A MOD PACKAGE, exactly as it is on the desktop
+     * (launcher/launch_plan.c): the composed archive's one claim replaces the
+     * sound archive, so choosing it is choosing a package name rather than
+     * setting a volume. Platinum is the cartridge's own and asks for nothing.
+     *
+     * AND IT IS REFUSED BY NAME WHEN IT IS NOT THERE, which is the whole
+     * reason this checks rather than just setting the variable. The engine's
+     * claim walk skips a package it cannot find WITHOUT SAYING SO, and the
+     * player would get Platinum back with no way to tell whether the setting
+     * had failed or the music simply sounds like that. The desktop plan
+     * makes the same refusal for the same reason. Here it goes to the log,
+     * which is the only place an app can say anything at this point.
+     */
+    if (s.soundtrack != 0) {
+        const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
+        char root[512], pkg[64], probe[600];
+        FILE *f;
+
+        snprintf(pkg, sizeof pkg, "sound_%s_%s", fd_track_pkg[s.soundtrack],
+                 fd_track_pkg[s.soundtrack]);
+        snprintf(root, sizeof root, "%s/mods", ext != NULL ? ext : ".");
+        /* A package is a DIRECTORY with a mod.toml in it (mmo/mods/), so the
+         * manifest is what proves one is really there -- a bare directory
+         * left behind by a half-finished push would otherwise pass. */
+        snprintf(probe, sizeof probe, "%s/%s/mod.toml", root, pkg);
+        f = fopen(probe, "rb");
+        if (f != NULL) {
+            fclose(f);
+            setenv("PC_MODS_DIR", root, 0);
+            setenv("PC_MODS", pkg, 0);
+            fprintf(stderr, "frontdoor: soundtrack %s (%s)\n",
+                    fd_tracks[s.soundtrack], pkg);
+        } else {
+            fprintf(stderr, "frontdoor: soundtrack %s asked for, but %s/%s"
+                    " is not on this device -- the cartridge's own music"
+                    " plays instead\n",
+                    fd_tracks[s.soundtrack], root, pkg);
+        }
+    }
+
+    /* The desktop plan's own rule: both resolutions hand over a frame that
+     * already carries the engine's sub-pixels and the window's CPU prescale
+     * would re-replicate them; scale2x is the one filter with an opinion and
+     * keeps its scale. */
+    rs = (s.filter != 2) ? 1 : s.rs;
     if (view_args != NULL)
         snprintf(view_args, cap, "--layout %s --filter %s --render-scale %d",
                  fd_layouts[s.layout], fd_filters[s.filter], rs);
@@ -371,12 +760,126 @@ static int fd_hit(const struct platrevamp_rect *r, int x, int y)
 }
 
 /* ------------------------------------------------------------------ */
+/* The cartridge picker                                                */
+/* ------------------------------------------------------------------ */
+
+/* Where a person's own files are. /sdcard is the symlink everyone knows;
+ * the emulated path is what it points at and what survives an odd ROM. */
+static const char *const kRomRoots[] = {
+    "/storage/emulated/0", "/sdcard", "/storage/self/primary", NULL
+};
+
+static int fd_rom_is_nds(const char *name)
+{
+    size_t n = strlen(name);
+
+    return n > 4 && strcasecmp(name + n - 4, ".nds") == 0;
+}
+
+static int fd_rom_cmp(const void *a, const void *b)
+{
+    const struct fd_rom_entry *x = a, *y = b;
+
+    if (x->is_dir != y->is_dir)
+        return y->is_dir - x->is_dir;      /* directories first */
+    return strcasecmp(x->name, y->name);
+}
+
+/*
+ * List one directory: sub-directories and .nds files, nothing else. A player
+ * hunting for a cartridge does not want to scroll past their photos, and a
+ * list that shows only what can be chosen cannot be mis-tapped into.
+ */
+static void fd_rom_read(struct fd_rom *r)
+{
+    DIR *dp;
+    struct dirent *de;
+
+    r->n = 0;
+    r->scroll = 0;
+    r->truncated = 0;
+    r->denied = 0;
+    dp = opendir(r->dir);
+    if (dp == NULL) {
+        /* EACCES here is the whole permission story: the directory exists and
+         * the app may not look at it. Anything else is a path that is gone. */
+        r->denied = (errno == EACCES || errno == EPERM);
+        snprintf(r->note, sizeof r->note, "%s: %s", r->dir, strerror(errno));
+        return;
+    }
+    while ((de = readdir(dp)) != NULL) {
+        struct stat st;
+        char full[FD_ROM_PATH + FD_ROM_NAME + 2];
+        int isdir;
+
+        if (de->d_name[0] == '.')
+            continue;                      /* . .. and the dotfiles */
+        if (r->n >= FD_ROM_MAX) {
+            r->truncated = 1;
+            break;
+        }
+        snprintf(full, sizeof full, "%s/%s", r->dir, de->d_name);
+        if (stat(full, &st) != 0)
+            continue;
+        isdir = S_ISDIR(st.st_mode);
+        if (!isdir && !fd_rom_is_nds(de->d_name))
+            continue;
+        snprintf(r->e[r->n].name, sizeof r->e[r->n].name, "%s", de->d_name);
+        r->e[r->n].is_dir = isdir;
+        r->e[r->n].size = isdir ? 0 : (long long)st.st_size;
+        r->n++;
+    }
+    closedir(dp);
+    qsort(r->e, (size_t)r->n, sizeof r->e[0], fd_rom_cmp);
+}
+
+static void fd_rom_open(struct fd_rom *r, const char *dir)
+{
+    snprintf(r->dir, sizeof r->dir, "%s", dir);
+    fd_rom_read(r);
+}
+
+/* Start where a cartridge is most likely to be, and fall back to whatever
+ * root can actually be opened. */
+static void fd_rom_start(struct fd_rom *r)
+{
+    static const char *const kFirst[] = { "/Download", "/Downloads", "", NULL };
+    int i, j;
+
+    r->note[0] = '\0';
+    for (i = 0; kRomRoots[i] != NULL; i++) {
+        for (j = 0; kFirst[j] != NULL; j++) {
+            char cand[FD_ROM_PATH];
+
+            snprintf(cand, sizeof cand, "%s%s", kRomRoots[i], kFirst[j]);
+            fd_rom_open(r, cand);
+            if (!r->denied && r->dir[0] != '\0' && r->n >= 0
+                && access(cand, R_OK) == 0)
+                return;
+        }
+    }
+    /* Nothing opened: leave the last attempt's note and denied flag, which is
+     * what the face turns into the Settings instruction. */
+}
+
+static void fd_rom_up(struct fd_rom *r)
+{
+    char *slash = strrchr(r->dir, '/');
+
+    if (slash == NULL || slash == r->dir)
+        return;
+    *slash = '\0';
+    fd_rom_read(r);
+}
+
+
+/* ------------------------------------------------------------------ */
 /* The face                                                            */
 /* ------------------------------------------------------------------ */
 
 struct fd_rects {
     struct platrevamp_rect panel, user_b, pass_b, rem_b, login_b, out_b, exit_b;
-    struct platrevamp_rect settings_b;
+    struct platrevamp_rect settings_b, rom_b;
     int saved;
 };
 
@@ -386,30 +889,88 @@ struct fd_rects {
  * their effects -- the camera first because it is the one whose absence was
  * noticed, the window rows after, sound last.
  */
-#define FD_SROWS 10
+#define FD_SROWS 14
 
 struct fd_srects {
     struct platrevamp_rect panel, row[FD_SROWS], dec[FD_SROWS], inc[FD_SROWS];
     struct platrevamp_rect done_b;
 };
 
+/*
+ * THE PITCH IS DERIVED, NOT WRITTEN DOWN. A fixed 34 was fine while there
+ * were ten rows -- 52 + 340 + 56 is 448 against a 540-high face -- and stops
+ * being fine as rows are added: fourteen of them want 584 and the last four
+ * would have been drawn past the bottom of the glass, reachable by nothing.
+ *
+ * So the pitch is whatever fits, down to a floor. The row box and the two
+ * steppers follow it rather than keeping their own constants, because a
+ * stepper that stays 28 tall inside a 26-tall row is a hit target that
+ * overlaps its neighbour's, and a value drawn against a box it has outgrown
+ * is the sort of thing that only shows up on the one device that has the
+ * smallest screen.
+ */
 static void fd_slayout(int sw, int sh, struct fd_srects *o)
 {
-    int ww = 460, wh = 52 + FD_SROWS * 34 + 56;
-    int wx = (sw - ww) / 2, wy = (sh - wh) / 2;
-    int i;
+    int ww = 460, pitch = 34, rowh, step, wh;
+    int avail = sh - 8;
+    int wx, wy, i;
+
+    if (52 + FD_SROWS * pitch + 56 > avail)
+        pitch = (avail - 52 - 56) / (FD_SROWS > 0 ? FD_SROWS : 1);
+    if (pitch > 34)
+        pitch = 34;
+    /*
+     * NO FLOOR, and that is deliberate. A floor buys a comfortable row and
+     * pays for it with a panel taller than the glass, and this panel does not
+     * scroll -- `wy` is clamped to the top, so everything it cannot fit goes
+     * off the BOTTOM, taking the last rows and the Done button with them. A
+     * settings face you cannot leave is worse than a cramped one.
+     *
+     * It is not a hypothetical size either: UI scale is the player's, up to
+     * 4, and 1080 device pixels at scale 4 is a 270-high face. Fourteen rows
+     * at any comfortable pitch do not fit in that and never will, so the
+     * arithmetic gives way rather than the reachability. Below about 20 the
+     * rows stop being finger-sized, which is the honest signal that the UI
+     * scale is set too high for this many rows -- and it is a signal the
+     * player can act on, unlike a Done button that is not there.
+     */
+    if (pitch < 1)
+        pitch = 1;
+    rowh = pitch - 4;
+    /*
+     * THE STEPPER HAS THE FLOOR, NOT THE PITCH, because it is the only thing
+     * here that has to stay finger-sized to WORK rather than merely to look
+     * right. fd_hit tests `x < r->x + r->w`, so a stepper of width zero can
+     * never be hit by any x: at a pitch of 6 the panel and its values still
+     * draw in full and not one setting on it can be changed, with nothing on
+     * the face to say so. That is the missing-Done-button failure one level
+     * down, and small rows are not the same thing -- a cramped control is
+     * still a control.
+     *
+     * So it is allowed to overhang its row box. An overlapping hit target
+     * mis-hits and the player presses again; an absent one cannot be pressed
+     * at all. Safe to clamp here precisely because `wh` above derives from
+     * the pitch alone, so nothing about the stepper can push the panel or the
+     * Done button back off the glass.
+     */
+    step = rowh - 2;
+    if (step < 8)
+        step = 8;
+    wh = 52 + FD_SROWS * pitch + 56;
+    wx = (sw - ww) / 2;
+    wy = (sh - wh) / 2;
 
     if (wy < 4)
         wy = 4;
     o->panel = (struct platrevamp_rect){ wx, wy, ww, wh };
     for (i = 0; i < FD_SROWS; i++) {
-        int ry = wy + 46 + i * 34;
+        int ry = wy + 46 + i * pitch;
 
-        o->row[i] = (struct platrevamp_rect){ wx + 16, ry, ww - 32, 30 };
-        o->dec[i] = (struct platrevamp_rect){ wx + ww - 16 - 176, ry + 1, 28,
-                                           28 };
-        o->inc[i] = (struct platrevamp_rect){ wx + ww - 16 - 28, ry + 1, 28,
-                                           28 };
+        o->row[i] = (struct platrevamp_rect){ wx + 16, ry, ww - 32, rowh };
+        o->dec[i] = (struct platrevamp_rect){ wx + ww - 16 - 176, ry + 1, step,
+                                           step };
+        o->inc[i] = (struct platrevamp_rect){ wx + ww - 16 - step, ry + 1, step,
+                                           step };
     }
     o->done_b = (struct platrevamp_rect){ wx + ww - 16 - 120,
                                        wy + wh - 44, 120, 32 };
@@ -420,7 +981,7 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
 {
     switch (i) {
     case 0: snprintf(out, cap, "%d%%", s->camera); break;
-    case 1: snprintf(out, cap, "%dx", s->hd3d); break;
+    case 1: snprintf(out, cap, "%s", s->hd3d >= 3 ? "HD" : "SD"); break;
     case 2: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
     case 3: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
     case 4: snprintf(out, cap, "%dx", s->rs); break;
@@ -428,7 +989,14 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
     case 6: snprintf(out, cap, "%dx", s->ui_scale); break;
     case 7: snprintf(out, cap, "%d", s->music); break;
     case 8: snprintf(out, cap, "%d", s->sfx); break;
-    default: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
+    /* EXPLICIT, not the default it used to be. The default arm here and in
+     * fd_srow_step is the button mode, so a row added without a case of its
+     * own does not sit inert -- it silently edits the buttons instead. */
+    case 9: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
+    case 10: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
+    case 11: snprintf(out, cap, "%d%%", s->touch_alpha); break;
+    case 12: snprintf(out, cap, "%d%%", s->touch_size); break;
+    default: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
     }
 }
 
@@ -436,7 +1004,7 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
 {
     switch (i) {
     case 0: s->camera = fd_clampi(s->camera + dir * 5, 100, 130); break;
-    case 1: s->hd3d = fd_clampi(s->hd3d + dir, 1, 3); break;
+    case 1: s->hd3d = fd_clampi(s->hd3d + dir, 2, 3); break;
     case 2: s->viewport = !s->viewport; break;
     case 3: s->filter = (s->filter + dir + 3) % 3; break;
     case 4: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
@@ -444,14 +1012,141 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
     case 6: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
     case 7: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
     case 8: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
-    default: s->button = (s->button + dir + 3) % 3; break;
+    case 9: s->button = (s->button + dir + 3) % 3; break;
+    case 10: s->touch = (s->touch + dir + 3) % 3; break;
+    case 11: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
+             break;
+    case 12: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
+             break;
+    default: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
     }
 }
 
 static const char *const fd_srow_label[FD_SROWS] = {
     "Camera distance", "3D resolution", "Viewport", "Filter", "Render scale",
-    "Layout", "UI scale (next start)", "Music", "SFX", "Button mode"
+    "Layout", "UI scale (next start)", "Music", "SFX", "Button mode",
+    "Touch controls", "Pad opacity", "Pad size", "Soundtrack"
 };
+
+static void fd_rom_ask(struct frontdoor *d)
+{
+    if (mmo_android_rom_pick() == 0) {
+        d->rom_wait = 1;
+        return;
+    }
+    /* No picker on this device: the drawn browser is the answer it was
+     * before the picker existed. */
+    fd_rom_start(&d->rom);
+    d->on_rom = 1;
+}
+
+#define FD_ROM_ROWS 9            /* rows on screen; the list scrolls */
+
+struct fd_rrects {
+    struct platrevamp_rect panel, row[FD_ROM_ROWS];
+    struct platrevamp_rect up_b, cancel_b, down_b, pgup_b;
+};
+
+static void fd_rlayout(int sw, int sh, struct fd_rrects *o)
+{
+    int ww = sw - 80, wh = sh - 56;
+    int wx, wy, pitch, i;
+
+    if (ww > 620) ww = 620;
+    if (wh > 460) wh = 460;
+    if (ww < 240) ww = 240;
+    if (wh < 180) wh = 180;
+    wx = (sw - ww) / 2;
+    wy = (sh - wh) / 2;
+    if (wy < 4) wy = 4;
+    o->panel = (struct platrevamp_rect){ wx, wy, ww, wh };
+    /* Derived, for the reason fd_slayout's is: the list must fit whatever
+     * face it is given, and its rows are what has to stay finger-sized. */
+    pitch = (wh - 96) / FD_ROM_ROWS;
+    if (pitch > 34) pitch = 34;
+    if (pitch < 18) pitch = 18;
+    for (i = 0; i < FD_ROM_ROWS; i++)
+        o->row[i] = (struct platrevamp_rect){ wx + 12, wy + 56 + i * pitch,
+                                           ww - 24, pitch - 3 };
+    o->pgup_b   = (struct platrevamp_rect){ wx + 12, wy + wh - 40, 90, 30 };
+    o->down_b   = (struct platrevamp_rect){ wx + 110, wy + wh - 40, 90, 30 };
+    o->up_b     = (struct platrevamp_rect){ wx + ww - 12 - 190, wy + wh - 40,
+                                         90, 30 };
+    o->cancel_b = (struct platrevamp_rect){ wx + ww - 12 - 92, wy + wh - 40,
+                                         92, 30 };
+}
+
+static void fd_draw_rom(struct frontdoor *d, int sw, int sh,
+                        const struct fd_rrects *R)
+{
+    const struct fd_rom *r = &d->rom;
+    char line[256];
+    int i;
+
+    SDL_SetRenderDrawColor(d->ren, 0x1c, 0x22, 0x28, 255);
+    SDL_RenderClear(d->ren);
+    view_ui_fill(d->ren, R->panel.x, R->panel.y, R->panel.w, R->panel.h,
+                 22, 26, 32, 255);
+    view_ui_border(d->ren, R->panel.x, R->panel.y, R->panel.w, R->panel.h,
+                   74, 85, 96);
+    fd_text(d, R->panel.x + 14, R->panel.y + 10, "CHOOSE YOUR CARTRIDGE",
+            0xF2F2F2u);
+
+    if (r->denied) {
+        /*
+         * THE ONE MESSAGE THAT HAS TO BE EXACT. Without All files access this
+         * app cannot see a single file the player owns, and there is no way
+         * to ASK for it from here -- the request is an Intent and this client
+         * has no Java side. So the player has to be told where the switch is,
+         * precisely enough to follow without guessing.
+         */
+        fd_text(d, R->panel.x + 14, R->panel.y + 40,
+                "Android is not letting PlatRevamp read your files yet.",
+                0xF2F2F2u);
+        fd_text(d, R->panel.x + 14, R->panel.y + 68,
+                "Settings > Apps > PlatRevamp > Permissions,", 0x96DE96u);
+        fd_text(d, R->panel.x + 14, R->panel.y + 90,
+                "then turn on 'All files access'.", 0x96DE96u);
+        fd_text(d, R->panel.x + 14, R->panel.y + 120,
+                "Come back here afterwards and press Retry.", 0xA0A0A8u);
+        fd_text(d, R->panel.x + 14, R->panel.y + 148, r->note, 0x929AA2u);
+        fd_button(d, &R->up_b, "Retry");
+        fd_button(d, &R->cancel_b, "Back");
+        return;
+    }
+
+    snprintf(line, sizeof line, "%.90s", r->dir);
+    fd_text(d, R->panel.x + 14, R->panel.y + 32, line, 0x81DDF1u);
+
+    for (i = 0; i < FD_ROM_ROWS; i++) {
+        int at = r->scroll + i;
+
+        if (at >= r->n)
+            break;
+        if (r->e[at].is_dir) {
+            snprintf(line, sizeof line, "[ %.60s ]", r->e[at].name);
+            fd_text(d, R->row[i].x + 6, R->row[i].y + 2, line, 0xF2F2F2u);
+        } else {
+            snprintf(line, sizeof line, "%.52s   %lld MB", r->e[at].name,
+                     r->e[at].size / (1024 * 1024));
+            fd_text(d, R->row[i].x + 6, R->row[i].y + 2, line, 0x96DE96u);
+        }
+    }
+    if (r->n == 0)
+        fd_text(d, R->panel.x + 14, R->panel.y + 60,
+                "No folders and no .nds files here.", 0xA0A0A8u);
+    if (r->note[0] != '\0')
+        fd_text(d, R->panel.x + 14, R->panel.y + R->panel.h - 62, r->note,
+                0x96DE96u);
+    if (r->truncated)
+        fd_text(d, R->panel.x + 14, R->panel.y + R->panel.h - 62,
+                "(only the first 256 entries are listed)", 0xA0A0A8u);
+
+    fd_button(d, &R->pgup_b, "Page up");
+    fd_button(d, &R->down_b, "Page down");
+    fd_button(d, &R->up_b, "Up");
+    fd_button(d, &R->cancel_b, "Back");
+}
 
 static void fd_draw_settings(struct frontdoor *d, int sw, int sh,
                              const struct fd_srects *S)
@@ -520,6 +1215,7 @@ static void fd_layout(struct frontdoor *d, int sw, int sh, int saved,
     /* The right rail, stacked from the bottom the way the desktop's is. */
     o->exit_b = (struct platrevamp_rect){ sw - 208, sh - 34, 200, 26 };
     o->settings_b = (struct platrevamp_rect){ sw - 208, sh - 66, 200, 26 };
+    o->rom_b = (struct platrevamp_rect){ sw - 208, sh - 98, 200, 26 };
 }
 
 static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
@@ -595,7 +1291,16 @@ static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
     fd_text(d, R->rem_b.x + R->rem_b.w + 8, R->rem_b.y + 1,
             "Remember My Name", 0xF2F2F2u);
 
-    fd_button(d, &R->login_b, "LOGIN");
+    /* The desktop's own move: the big button IS the rom flow until a rom is
+     * ready, so choosing one never means finding the right small button
+     * first. */
+    fd_button(d, &R->login_b, d->rom_ok ? "LOGIN" : "CHOOSE ROM...");
+
+    /* And its footer, in the desktop's colours: the ROM's one line, because
+     * a first run cannot start without one and a player should never have to
+     * guess which of these is missing. Green when the game could start. */
+    fd_text(d, 12, sh - 26, d->rom_why,
+            d->rom_ok ? 0x96DE96u : 0xF0B096u);
 
     if (R->saved) {
         struct platrevamp_rect note = { R->panel.x + 20, R->panel.y + 52 + 112,
@@ -611,7 +1316,14 @@ static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
     }
 
     fd_button(d, &R->settings_b, "SETTINGS");
+    fd_button(d, &R->rom_b, "CARTRIDGE");
     fd_button(d, &R->exit_b, "EXIT");
+
+    /* Last, so it sits over the door rather than under it, and only here:
+     * the settings and picker faces present themselves and are not handling
+     * its taps. It draws nothing until the channel has answered, and on most
+     * runs it never draws at all. */
+    mmo_update_notice_draw(d->ren, &d->gpu, sw, sh);
     SDL_RenderPresent(d->ren);
 }
 
@@ -679,6 +1391,17 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
     snprintf(d.user, sizeof d.user, "%s", d.set.user);
     d.remember = d.user[0] != '\0';
 
+    /* No auto-opened browser: the desktop never does that either. With no
+     * rom chosen the big button reads CHOOSE ROM... and the footer says why,
+     * which is the whole path. Force-firing a picker Intent at a player who
+     * has not touched anything yet is how an app feels broken. */
+
+    /* Ask the channel whether this build is behind, on a thread of its own
+     * so a slow answer costs the door nothing. The panel appears if and when
+     * one arrives (mmo_update_notice.h); an app cannot patch itself, so the
+     * whole of what it can do is say so and offer the download. */
+    mmo_update_notice_ask();
+
     while (!submitted && !want_exit) {
         SDL_Event ev;
         struct fd_rects R;
@@ -687,12 +1410,101 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
         int saved;
 
         SDL_GetRendererOutputSize(d.ren, &sw, &sh);
+        /* Asked fresh every frame, the way the desktop's rom_status is: a
+         * cartridge deleted while this face is up flips the button and the
+         * footer the moment it happens, instead of at the next launch. */
+        if (d.rom_wait) {
+            char uri[512];
+
+            if (mmo_android_rom_picked(uri, sizeof uri)) {
+                d.rom_wait = 0;
+                /* Empty is the player backing out of the picker, which is a
+                 * decision, not an error. */
+                if (uri[0] != '\0') {
+                    snprintf(d.set.rom, sizeof d.set.rom, "%s", uri);
+                    fd_settings_save(&d.set);
+                }
+            }
+        }
+        d.rom_ok = fd_rom_status(&d.set, d.rom_why, sizeof d.rom_why);
         saved = mmo_token_who(who, sizeof who) && d.user[0] != '\0'
                 && mmo_token_name_is(who, d.user);
         if (saved)
             saved_who = who;
         fd_layout(&d, sw, sh, saved, &R);
         fd_slayout(sw, sh, &S);
+
+        if (d.on_rom) {
+            struct fd_rrects RR;
+
+            fd_rlayout(sw, sh, &RR);
+            while (SDL_PollEvent(&ev)) {
+                int i;
+
+                if (ev.type == SDL_QUIT) {
+                    want_exit = 1;
+                } else if (ev.type == SDL_KEYDOWN
+                           && ev.key.keysym.sym == SDLK_ESCAPE) {
+                    d.on_rom = 0;
+                } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
+                    if (fd_hit(&RR.cancel_b, ev.button.x, ev.button.y)) {
+                        d.on_rom = 0;
+                    } else if (fd_hit(&RR.up_b, ev.button.x, ev.button.y)) {
+                        /* The same button is Retry while the read is denied:
+                         * re-reading IS the retry, and one button that always
+                         * means "look again" is easier than two that differ
+                         * by a state the player cannot see. */
+                        if (d.rom.denied)
+                            fd_rom_start(&d.rom);
+                        else
+                            fd_rom_up(&d.rom);
+                    } else if (!d.rom.denied
+                               && fd_hit(&RR.down_b, ev.button.x,
+                                         ev.button.y)) {
+                        if (d.rom.scroll + FD_ROM_ROWS < d.rom.n)
+                            d.rom.scroll += FD_ROM_ROWS;
+                    } else if (!d.rom.denied
+                               && fd_hit(&RR.pgup_b, ev.button.x,
+                                         ev.button.y)) {
+                        d.rom.scroll -= FD_ROM_ROWS;
+                        if (d.rom.scroll < 0)
+                            d.rom.scroll = 0;
+                    } else if (!d.rom.denied) {
+                        for (i = 0; i < FD_ROM_ROWS; i++) {
+                            int at = d.rom.scroll + i;
+
+                            if (at >= d.rom.n
+                                || !fd_hit(&RR.row[i], ev.button.x,
+                                           ev.button.y))
+                                continue;
+                            if (d.rom.e[at].is_dir) {
+                                char next[FD_ROM_PATH];
+
+                                snprintf(next, sizeof next, "%s/%s",
+                                         d.rom.dir, d.rom.e[at].name);
+                                fd_rom_open(&d.rom, next);
+                            } else {
+                                /* The desktop's pick, exactly: the PATH is
+                                 * the setting, saved on the spot, and the
+                                 * browser closes onto the login face whose
+                                 * footer now answers for it. No copy: what
+                                 * the player deletes is gone, and the face
+                                 * says so the next frame. */
+                                snprintf(d.set.rom, sizeof d.set.rom,
+                                         "%s/%s", d.rom.dir,
+                                         d.rom.e[at].name);
+                                fd_settings_save(&d.set);
+                                d.on_rom = 0;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            fd_draw_rom(&d, sw, sh, &RR);
+            SDL_RenderPresent(d.ren);
+            continue;
+        }
 
         if (d.on_settings) {
             while (SDL_PollEvent(&ev)) {
@@ -730,6 +1542,13 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                 want_exit = 1;
                 break;
             case SDL_MOUSEBUTTONDOWN:
+                /* The update panel is modal while it is up: it takes every
+                 * tap, including the ones that miss its two buttons. A door
+                 * that let a press through to LOGIN from behind a panel the
+                 * player cannot see past would be pressing a button they did
+                 * not aim at. */
+                if (mmo_update_notice_tap(ev.button.x, ev.button.y, sw, sh))
+                    break;
                 if (fd_hit(&R.user_b, ev.button.x, ev.button.y)) {
                     fd_focus(&d, FOCUS_USER);
                 } else if (!saved
@@ -738,13 +1557,24 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                 } else if (fd_hit(&R.rem_b, ev.button.x, ev.button.y)) {
                     d.remember = !d.remember;
                 } else if (fd_hit(&R.login_b, ev.button.x, ev.button.y)) {
-                    submitted = 1;
+                    /* NO ROM, NO LOGIN -- the desktop's rule: the press that
+                     * cannot start the game opens the browser instead, which
+                     * is what the button said it would do. */
+                    if (d.rom_ok) {
+                        submitted = 1;
+                    } else {
+                        fd_focus(&d, FOCUS_NONE);
+                        fd_rom_ask(&d);
+                    }
                 } else if (saved
                            && fd_hit(&R.out_b, ev.button.x, ev.button.y)) {
                     mmo_token_clear();
                 } else if (fd_hit(&R.settings_b, ev.button.x, ev.button.y)) {
                     fd_focus(&d, FOCUS_NONE);
                     d.on_settings = 1;
+                } else if (fd_hit(&R.rom_b, ev.button.x, ev.button.y)) {
+                    fd_focus(&d, FOCUS_NONE);
+                    fd_rom_ask(&d);
                 } else if (fd_hit(&R.exit_b, ev.button.x, ev.button.y)) {
                     want_exit = 1;
                 } else {
@@ -770,8 +1600,14 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                      * press. */
                     if (d.focus == FOCUS_USER && !saved)
                         fd_focus(&d, FOCUS_PASS);
-                    else if (d.focus != FOCUS_NONE)
-                        submitted = 1;
+                    else if (d.focus != FOCUS_NONE) {
+                        if (d.rom_ok) {
+                            submitted = 1;
+                        } else {
+                            fd_focus(&d, FOCUS_NONE);
+                            fd_rom_ask(&d);
+                        }
+                    }
                 } else if (ev.key.keysym.sym == SDLK_ESCAPE) {
                     fd_focus(&d, FOCUS_NONE);
                 }

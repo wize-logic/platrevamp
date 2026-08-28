@@ -715,6 +715,66 @@ static void view_msg_lines(struct view_msg *m, enum attach_result st,
     }
 }
 
+/*
+ * A session that ended, on the screen the note below gives the job to. Only
+ * once it is over: view_status_banner answers for live states too, and those
+ * belong to the UI layer over the picture rather than to a screen that
+ * replaces it. The words come from the banner so the window and the launcher
+ * cannot drift into saying different things about the same page, and the
+ * picture is the message screen's so it is FITTED to the window instead of
+ * laid out in pixels -- PLATREVAMP_UI_SCALE divides the surface, and at 4 on a
+ * phone in portrait a fixed overlay can be drawn off the glass entirely,
+ * which for this message would leave a frozen game and no reason for it.
+ */
+static int view_msg_over(struct view_msg *m, const struct viewer *vw,
+                         char scratch[3][96])
+{
+    int rejoining;
+
+    if (!vw->status.any)
+        return 0;
+    /* A rejoin campaign takes the screen too: the world behind it is the dead
+     * session's, frozen by the game, and a picture of it under a live caption
+     * would say the opposite of the truth. IN_GAME means the campaign has
+     * already succeeded and the flag is a frame from clearing. */
+    rejoining = (vw->status.flags & PLATREVAMP_STATUS_F_REJOIN) != 0 &&
+                vw->status.state != PLATREVAMP_ST_IN_GAME;
+    if (!rejoining &&
+        !platrevamp_status_over(vw->status.state, vw->status.flags))
+        return 0;
+    /* And only while the game that published it is still there to be told
+     * about. The page outlives the process -- /dev/shm keeps it after the run
+     * exits -- so a window opened on a page a finished run left behind would
+     * otherwise replace the picture it was asked to present with a notice
+     * about a session that ended before it started. That is what --shot does
+     * on a parked page, and it is what `writer` is in the page for. During the
+     * few seconds the game holds a dead session open, it is still publishing,
+     * so this is true exactly when there is somebody to read the notice. */
+    if (vw->status.page == NULL ||
+        !mmo_plat_pid_alive((unsigned)vw->status.page->writer))
+        return 0;
+    if (!view_status_banner(&vw->status, 0, scratch[0], 96, scratch[1], 96,
+                            NULL))
+        return 0;
+    memset(m, 0, sizeof *m);
+    m->line[m->n++] = scratch[0];
+    if (scratch[1][0] != '\0')
+        m->line[m->n++] = scratch[1];
+    /* Only for a link that BROKE and stayed broken. The character lives on
+     * the server, so after a drop the way back in is the front door and not a
+     * lost save. A session that never got live is the other thing entirely --
+     * nothing answered, or the server declined -- and telling that player to
+     * sign in again is advice that cannot work, which is exactly how it
+     * wasted somebody's evening against a client pinned at the wrong host.
+     * While a rejoin campaign runs, the advice is wrong the other way round:
+     * the game is already doing it. */
+    if (!rejoining && (vw->status.flags & PLATREVAMP_STATUS_F_WAS_LIVE))
+        m->line[m->n++] = "SIGN IN AGAIN TO CARRY ON";
+    /* Amber while it is being fixed, red once it could not be. */
+    m->accent = rejoining ? 0xE0A030 : 0xE05050;
+    return 1;
+}
+
 static void viewer_present_message(struct viewer *vw, const struct view_opts *o,
                                    const struct view_msg *m)
 {
@@ -1498,7 +1558,12 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                         vw->status.reason[0] ? ": " : "", vw->status.reason);
             }
 
-            if (vw->shm->seq >= 2) viewer_present(vw, o, frame);
+            /* Ahead of the picture: the game holds the session open for a
+             * few seconds after the link dies precisely so this can be read,
+             * and a stale last frame under it says nothing. */
+            if (view_msg_over(&msg, vw, scratch))
+                viewer_present_message(vw, o, &msg);
+            else if (vw->shm->seq >= 2) viewer_present(vw, o, frame);
             else {
                 view_msg_lines(&msg, ATTACH_OK, vw, o, scratch);
                 viewer_present_message(vw, o, &msg);

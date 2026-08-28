@@ -28,6 +28,8 @@
 #include <android/keycodes.h>
 #include <aaudio/AAudio.h>
 #include <android/log.h>
+#include <jni.h>
+#include <sys/stat.h>
 #include <android/native_window.h>
 #include <android/window.h>   /* AWINDOW_FLAG_FULLSCREEN */
 #include <errno.h>
@@ -396,6 +398,7 @@ extern void mmo_frontdoor_apply(char *view_args, size_t cap)
     __attribute__((weak));
 
 static void engine_go(struct android_app *app);
+static void engine_env(struct android_app *app);
 
 static int g_viewer_started;
 
@@ -438,6 +441,60 @@ static int find_rom(struct android_app *app)
 
     dirs[0] = app->activity->externalDataPath;
     dirs[1] = app->activity->internalDataPath;
+    /* WHERE THE APP'S OWN FILES ARE, said once so the rest of the client can
+     * stop being handed it. The ROM, the theme, the fonts and now the sound
+     * packages all live here, and the front door is a separate translation
+     * unit with no ANativeActivity of its own to ask. */
+    if (dirs[0] != NULL) {
+        setenv("PLATREVAMP_EXTERNAL_DIR", dirs[0], 1);
+    }
+    /* THE CHOSEN CARTRIDGE FIRST. The front door saves a path the player
+     * picked (launcher.cfg's `rom`, the desktop's own key) and hands it down
+     * as PLATREVAMP_ROM; platrevamp.env may also set it for a bench run. The fixed
+     * names below stay as the fallback the adb-push workflow has always
+     * used. */
+    {
+        const char *pick = getenv("PLATREVAMP_ROM");
+
+        if (pick != NULL && pick[0] != '\0') {
+            int fd = -1;
+            struct stat st;
+            int ok;
+
+            /* A picked document arrives as /proc/self/fd/N, and access() is
+             * the WRONG question to ask about one: it checks path
+             * permissions on the FUSE target, which is exactly what a SAF
+             * grant does not give. The fd itself is the permission, so the
+             * fd is what gets checked. */
+            if (sscanf(pick, "/proc/self/fd/%d", &fd) == 1) {
+                ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+                if (ok) {
+                    /* The engine will fopen this path, which re-walks the
+                     * magic link. Prove the reopen works HERE, where a
+                     * failure can still be said in one line naming the leg
+                     * that dropped -- not discovered as a read error deep in
+                     * the loader. */
+                    FILE *probe = fopen(pick, "rb");
+
+                    if (probe != NULL) {
+                        fclose(probe);
+                    } else {
+                        LOGE("rom: fd %d is live but reopening %s failed",
+                             fd, pick);
+                        ok = 0;
+                    }
+                }
+            } else {
+                ok = access(pick, R_OK) == 0;
+            }
+            if (ok) {
+                snprintf(g_rom, sizeof g_rom, "%s", pick);
+                LOGI("rom: %s (chosen)", g_rom);
+                return 0;
+            }
+            LOGE("rom: PLATREVAMP_ROM=%s is set but not usable", pick);
+        }
+    }
     for (d = 0; d < 2; d++) {
         if (dirs[d] == NULL) {
             continue;
@@ -652,6 +709,10 @@ static void *viewer_thread(void *arg)
     }
     argv[argc] = NULL;
 
+    /* The door is behind us (or was never shown), so the glass is the
+     * game's now and the drawn pad may come up on a device that needs it.
+     * sdlshim_android.h says why it was down until this line. */
+    mmo_sdlshim_pad_enable(1);
     LOGI("viewer: starting the desktop window (%d args)", argc);
     rc = platrevamp_viewer_main(argc, argv);
     /* The game exiting parks or closes this thread first: the shim's exit
@@ -740,6 +801,10 @@ static void engine_start(struct android_app *app)
         }
     }
 
+    /* SCANNED BEFORE THE DOOR, AND AGAIN AFTER IT. The door now carries a
+     * cartridge picker (mmo_frontdoor.c), so a player with no ROM can supply
+     * one without leaving the app -- and the file that was not there when
+     * this ran is there by the time the door closes. engine_go asks again. */
     if (find_rom(app) != 0) {
         LOGE("engine: no cartridge. Put one at");
         LOGE("engine:   %s/pokeplatinum.us.nds",
@@ -752,14 +817,63 @@ static void engine_start(struct android_app *app)
         viewer_start(app);
         return;
     }
+    /* Paced by the game's own clock, not by this thread's swap: the two are
+     * separate on purpose, so a dropped picture never slows the game down. */
+    engine_env(app);
+    /* Where the token and launcher.cfg live: the desktop keeps them under
+     * the config home, so point that inside the sandbox and both sides of
+     * the client (token.c here, the mod's mint on a password login) agree
+     * on the same file. */
+    if (app->activity->internalDataPath != NULL) {
+        /* CREATED HERE, NOT ASSUMED. The framework makes this directory
+         * lazily, for apps that ask through Context.getFilesDir() -- which a
+         * C app never does. On a fresh install it does not exist, and every
+         * write under it -- the settings, the sign-in token, the cartridge
+         * choice -- failed SILENTLY: the player picked a rom, watched the
+         * face go green, logged in, and booted into a game that had never
+         * heard of it, then retyped a password the token save had also
+         * dropped. One mkdir ends the whole family. */
+        if (mkdir(app->activity->internalDataPath, 0700) != 0
+            && errno != EEXIST) {
+            LOGE("config: cannot create %s: %s",
+                 app->activity->internalDataPath, strerror(errno));
+        }
+        setenv("XDG_CONFIG_HOME", app->activity->internalDataPath, 0);
+    }
+
+    viewer_start(app);
+    if (!viewer_on()) {
+        /* No viewer, no front door: the old path boots the engine now. */
+        engine_go(app);
+    }
+}
+
+/*
+ * WHAT THE ENGINE'S PROCESS ENVIRONMENT MUST SAY, in one place, because it
+ * used to sit inline on the boot path -- AFTER the no-cartridge early return.
+ * A cartridge supplied through the door then hit the other path: engine_go's
+ * re-scan filled g_rom, the thread started, and the engine -- which reads
+ * PC_ROM, not g_rom -- fell back to build/rom/, said so once into a log, and
+ * quit. The window kept drawing NO CHANNEL, three fixed legs upstream of an
+ * unset variable. Both starters call this now, and it is idempotent because
+ * every setenv in it always was (flag 0).
+ */
+static void engine_env(struct android_app *app)
+{
     snprintf(g_savedir, sizeof g_savedir, "%s/save.bin",
              app->activity->internalDataPath);
-
     setenv("PC_ROM", g_rom, 0);
     setenv("PC_SAVE", g_savedir, 0);
     /* Paced by the game's own clock, not by this thread's swap: the two are
      * separate on purpose, so a dropped picture never slows the game down. */
     setenv("PC_PACE", "1", 0);
+    /* THE CHANNEL IS PART OF THIS OR THE FIX WAS HALF A FIX. The first split
+     * moved only the rom and the save here, and a cartridge supplied through
+     * the door then booted an engine with PC_VIEW unset: not hung, RUNNING,
+     * at the title screen, publishing to nowhere, while the viewer said NO
+     * CHANNEL NAMED 'platrevamp' -- the exact screen the missing PC_ROM had
+     * produced, for the next variable down. Everything the engine's process
+     * needs lives here now, so there is no second half to forget. */
     setenv("PC_VIEW", VIEW_CHAN, 1);
     /* The desktop launcher sets this when a player presses Play; this app IS
      * the play button, so a session is the default and platrevamp.env can still
@@ -772,19 +886,6 @@ static void engine_start(struct android_app *app)
      * lands two workers on the little cores and the worst frame goes from
      * 22 ms to 50 -- the tail is what a player feels. platrevamp.env overrides. */
     setenv("PC_THREADS", "4", 0);
-    /* Where the token and launcher.cfg live: the desktop keeps them under
-     * the config home, so point that inside the sandbox and both sides of
-     * the client (token.c here, the mod's mint on a password login) agree
-     * on the same file. */
-    if (app->activity->internalDataPath != NULL) {
-        setenv("XDG_CONFIG_HOME", app->activity->internalDataPath, 0);
-    }
-
-    viewer_start(app);
-    if (!viewer_on()) {
-        /* No viewer, no front door: the old path boots the engine now. */
-        engine_go(app);
-    }
 }
 
 /* The game's own threads, started when the account question is settled: by
@@ -792,9 +893,15 @@ static void engine_start(struct android_app *app)
  * so the door) is off. */
 static void engine_go(struct android_app *app)
 {
-    if (g_engine_started || main == NULL || g_rom[0] == '\0') {
+    if (g_engine_started || main == NULL) {
         return;
     }
+    /* The door may have installed one since the first scan. */
+    if (g_rom[0] == '\0' && find_rom(app) != 0) {
+        LOGE("engine: still no cartridge; the window says so");
+        return;
+    }
+    engine_env(app);
     g_engine_started = 1;
     if (pthread_create(&g_engine, NULL, engine_thread, app) != 0) {
         LOGE("engine: pthread_create failed");
@@ -1464,6 +1571,14 @@ static int32_t viewer_input(AInputEvent *ev)
         }
         b = sdl_button_for(code);
         if (b >= 0) {
+            /* A REAL BUTTON PUTS THE DRAWN ONE AWAY. This device has both
+             * thumbs on hardware already; a phone never reaches this line at
+             * all, which is what makes the pad's default answer automatic
+             * rather than a variable somebody has to be told about. */
+            if ((src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD
+                || (src & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
+                mmo_sdlshim_pad_saw_gamepad();
+            }
             mmo_sdlshim_button(b, down);
             return 1;
         }
@@ -1484,6 +1599,7 @@ static int32_t viewer_input(AInputEvent *ev)
             if (key_log()) {
                 log_axes(ev);
             }
+            mmo_sdlshim_pad_saw_gamepad();
             /* The hat wins where it is deflected; the stick where it is. */
             if (hx < -0.5f || hx > 0.5f) lx = hx;
             if (hy < -0.5f || hy > 0.5f) ly = hy;
@@ -1491,35 +1607,68 @@ static int32_t viewer_input(AInputEvent *ev)
             return 1;
         }
         if ((src & AINPUT_SOURCE_CLASS_POINTER) != 0) {
-            int32_t act = AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
-            size_t fingers = AMotionEvent_getPointerCount(ev);
-            float sx = AMotionEvent_getX(ev, 0);
-            float sy = AMotionEvent_getY(ev, 0);
-            float y2 = fingers > 1 ? AMotionEvent_getY(ev, 1) : 0.0f;
-            int action;
+            int32_t raw = AMotionEvent_getAction(ev);
+            int32_t act = raw & AMOTION_EVENT_ACTION_MASK;
+            size_t np = AMotionEvent_getPointerCount(ev);
+            /*
+             * EVERY POINTER, NOT JUST THE FIRST. The drawn pad needs two
+             * fingers to be two fingers -- a direction held while A is
+             * pressed is the ordinary way anyone walks up to an npc -- and
+             * the shim's pen is a mouse, which can only ever be one. So the
+             * whole set goes down and the shim decides what each one is.
+             *
+             * THE LEAVER IS NOT ON THE GLASS. A POINTER_UP still counts
+             * itself in getPointerCount, and a released finger left in the
+             * set is a button that never comes back up.
+             */
+            struct mmo_sdlshim_pt pts[MMO_SDLSHIM_PT_MAX];
+            int leaver = -1, n = 0, action, act_index = -1;
+            size_t i;
 
             switch (act) {
             case AMOTION_EVENT_ACTION_DOWN:
                 action = 0;
                 break;
+            case AMOTION_EVENT_ACTION_POINTER_DOWN:
+                action = 0;
+                break;
             case AMOTION_EVENT_ACTION_UP:
             case AMOTION_EVENT_ACTION_CANCEL:
                 action = 2;
-                fingers = 0;
+                np = 0;
                 break;
             case AMOTION_EVENT_ACTION_POINTER_UP:
                 action = 1;
-                fingers--;      /* the count still includes the leaver */
+                leaver = (int)((raw & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                               >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
                 break;
             default:
                 action = 1;
                 break;
             }
-            if (key_log() && action == 0) {
-                LOGI("pen: screen %.0f,%.0f -> viewer (fingers %u)", sx, sy,
-                     (unsigned)fingers);
+            if (act == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+                act_index = (int)((raw
+                                   & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                                  >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+            } else if (act == AMOTION_EVENT_ACTION_DOWN) {
+                act_index = 0;
             }
-            mmo_sdlshim_touch(action, sx, sy, (int)fingers, y2);
+            for (i = 0; i < np && n < MMO_SDLSHIM_PT_MAX; i++) {
+                if ((int)i == leaver)
+                    continue;
+                if ((int)i == act_index)
+                    act_index = n;
+                pts[n].x = AMotionEvent_getX(ev, i);
+                pts[n].y = AMotionEvent_getY(ev, i);
+                n++;
+            }
+            if (act_index >= n)
+                act_index = -1;
+            if (key_log() && action == 0 && n > 0) {
+                LOGI("pen: screen %.0f,%.0f -> viewer (fingers %d)",
+                     pts[0].x, pts[0].y, n);
+            }
+            mmo_sdlshim_pointers(action, pts, n, act_index);
             return 1;
         }
     }
@@ -1918,8 +2067,186 @@ static void on_cmd(struct android_app *app, int32_t cmd)
     }
 }
 
+/* ==================================================================== picker
+ *
+ * THE SYSTEM DOCUMENT PICKER, reached over JNI. The one Java class this app
+ * carries (java/.../PlatRevampActivity.java) fires the Intent and writes the
+ * answer to picked.uri in the app's directory; everything here is the C side
+ * of that handshake, exported for the front door, which owns the face but
+ * has no ANativeActivity of its own to speak JNI through.
+ *
+ * Every call may run on the viewer's thread, so the JNIEnv is attached on
+ * first use and stays attached: the thread lives for the process, and a
+ * detach it never reaches would leak nothing anyway.
+ */
+static struct android_app *g_app;
+
+static JNIEnv *pick_env(void)
+{
+    JavaVM *vm;
+    JNIEnv *env = NULL;
+
+    if (g_app == NULL) {
+        return NULL;
+    }
+    vm = g_app->activity->vm;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) {
+        return env;
+    }
+    if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) {
+        return NULL;
+    }
+    return env;
+}
+
+/* One method by name, exceptions cleared rather than propagated: a JNI
+ * exception left pending aborts the process at the next call, and every
+ * failure here already has a C-side answer (the drawn fallback browser). */
+static int pick_call(const char *name, const char *sig, jvalue *args,
+                     jvalue *ret, char kind)
+{
+    JNIEnv *env = pick_env();
+    jclass cls;
+    jmethodID mid;
+
+    if (env == NULL) {
+        return -1;
+    }
+    cls = (*env)->GetObjectClass(env, g_app->activity->clazz);
+    if (cls == NULL) {
+        return -1;
+    }
+    mid = (*env)->GetMethodID(env, cls, name, sig);
+    (*env)->DeleteLocalRef(env, cls);
+    if (mid == NULL) {
+        (*env)->ExceptionClear(env);
+        return -1;
+    }
+    switch (kind) {
+    case 'v':
+        (*env)->CallVoidMethodA(env, g_app->activity->clazz, mid, args);
+        break;
+    case 'z':
+        ret->z = (*env)->CallBooleanMethodA(env, g_app->activity->clazz, mid,
+                                            args);
+        break;
+    case 'i':
+        ret->i = (*env)->CallIntMethodA(env, g_app->activity->clazz, mid,
+                                        args);
+        break;
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return -1;
+    }
+    return 0;
+}
+
+/* Fire the picker. 0 when the Intent went out; -1 sends the caller to the
+ * drawn fallback browser. */
+int mmo_android_rom_pick(void)
+{
+    char stale[600];
+    const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
+
+    if (ext != NULL) {
+        /* A leftover answer from a run that died mid-pick must not be read
+         * as this pick's result. */
+        snprintf(stale, sizeof stale, "%s/picked.uri", ext);
+        remove(stale);
+    }
+    return pick_call("pickRom", "()V", NULL, NULL, 'v');
+}
+
+/* Poll for the answer. 1 with the URI (empty string = the player cancelled),
+ * 0 while the picker is still up. */
+int mmo_android_rom_picked(char *out, size_t cap)
+{
+    char path[600];
+    const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
+    FILE *f;
+    size_t n;
+
+    if (ext == NULL) {
+        return 0;
+    }
+    snprintf(path, sizeof path, "%s/picked.uri", ext);
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        return 0;
+    }
+    n = fread(out, 1, cap - 1, f);
+    fclose(f);
+    remove(path);
+    out[n] = '\0';
+    return 1;
+}
+
+/* Is the granted file still there and readable? The launcher's footer asks
+ * this to stay honest after the file behind it is deleted. */
+int mmo_android_rom_uri_ok(const char *uri)
+{
+    jvalue arg, ret;
+    JNIEnv *env = pick_env();
+
+    if (env == NULL) {
+        return 0;
+    }
+    arg.l = (*env)->NewStringUTF(env, uri);
+    ret.z = 0;
+    if (pick_call("romOk", "(Ljava/lang/String;)Z", &arg, &ret, 'z') != 0) {
+        ret.z = 0;
+    }
+    (*env)->DeleteLocalRef(env, arg.l);
+    return ret.z ? 1 : 0;
+}
+
+/* The URI as a detached file descriptor, or -1. The caller owns it. */
+int mmo_android_rom_uri_fd(const char *uri)
+{
+    jvalue arg, ret;
+    JNIEnv *env = pick_env();
+
+    if (env == NULL) {
+        return -1;
+    }
+    arg.l = (*env)->NewStringUTF(env, uri);
+    ret.i = -1;
+    if (pick_call("romFd", "(Ljava/lang/String;)I", &arg, &ret, 'i') != 0) {
+        ret.i = -1;
+    }
+    (*env)->DeleteLocalRef(env, arg.l);
+    return ret.i;
+}
+
+/*
+ * Hand a URL to whatever browses on this device -- the update notice's
+ * "get it" button (android/src/mmo_update_notice.c), which is what an app
+ * has instead of the desktop's patcher.
+ *
+ * FIRE AND FORGET, AND 0 SAYS LESS THAN IT LOOKS: the Java side posts the
+ * Intent to the UI thread, so 0 means the ask reached it, not that a page
+ * opened. A device with no browser at all cannot be told apart from here,
+ * and there is nothing this app could do about one if it could.
+ */
+int mmo_android_open_url(const char *url)
+{
+    jvalue arg;
+    JNIEnv *env = pick_env();
+    int rc;
+
+    if (env == NULL || url == NULL || url[0] == '\0') {
+        return -1;
+    }
+    arg.l = (*env)->NewStringUTF(env, url);
+    rc = pick_call("openUrl", "(Ljava/lang/String;)V", &arg, NULL, 'v');
+    (*env)->DeleteLocalRef(env, arg.l);
+    return rc;
+}
+
 void android_main(struct android_app *app)
 {
+    g_app = app;
     uint64_t t0 = now_ns(), last = t0;
     unsigned frames = 0, presented = 0, seconds = 0;
     uint32_t last_seq = 0;

@@ -110,14 +110,50 @@ end to end without staling a file by hand.
 a web server serves: it drives `dist.sh` with the channel URL and key baked
 into both releases, signs each staged install into its channel through
 `mmo/feedgen.sh` (two signed documents plus `files/<name>`, which any static
-server serves as-is), and lays out `DEST/linux`, `DEST/windows`, the two
-first-install zips and the public key. Each host bakes `<URL>/linux` or
-`<URL>/windows`, which is exactly where publish.sh puts that host's channel.
+server serves as-is), and lays out `DEST/linux`, `DEST/windows`, `DEST/android`, the
+first-install downloads and the public key. Each host bakes `<URL>/linux`,
+`<URL>/windows` or `<URL>/android`, which is exactly where publish.sh puts
+that host's channel — the first two to update against, the third only to read
+(below).
 Every file URL carries its own hash as a query string, so a caching proxy
 never serves yesterday's binary under today's feed: a new release asks for a
 name the cache has never seen. The private key is made once with
 `openssl genrsa -out feed_private.pem 3072` and never enters this repository
 or DEST; publish.sh derives the public half itself.
+
+## The android channel says what is current; it does not update anything
+
+`DEST/android` is written by the same feedgen and carries the same two signed
+documents, and it is deliberately **not** an install the app repairs file by
+file. On Android the package installer owns the APK: an app cannot replace
+its own package, so the download-and-swap loop the desktop launcher runs has
+no counterpart there. **The APK never repairs itself, and nothing in that
+build tries** — there is no inventory fetch, no staging directory and no
+in-place patcher on that host, and an updater added there later would be one
+that cannot work.
+
+What the channel is for is the question that remains real -- *which revision
+is live* -- answered under the operator's signature, in the same layout and
+readable by the same code as the other two. The APK sits at
+`<URL>/android/files/<name>?<sha256>` beside `<URL>/platrevamp-<v>-android-armeabi-v7a.apk`,
+and a new revision is a new install rather than a repair.
+
+**A check URL is not an update URL**, and that is why the android build bakes
+`FEED_URL` after all. It compiles in `<URL>/android` and the same public key,
+and does exactly one thing with them: `mmo_update_latest_revision`
+(`launcher/update.c`) fetches `main_feed.txt` and its signature — those two
+documents and nothing else, because `update_feed.txt` is the inventory of an
+install this host does not have and ~100 KB of somebody's data allowance —
+verifies before it parses, and reports the revision. The app compares that
+with its own, compiled in from the same commit count as its `versionCode`,
+and if it is behind raises a panel offering the releases page. The security
+ordering is the one the rest of this page describes; what is missing is only
+the half that writes, and that half is missing on purpose.
+
+`android/src/mmo_update_notice.c` is that panel, `--latest` on
+`platrevamp-launch` is the same read from a terminal, and
+`tests/update_test.sh` holds both directions of the comparison and the
+refusal of an unsigned answer.
 
 **`revision.txt` is emitted.** `package.sh` writes the commit count
 (`git rev-list --count HEAD`) into the install root, which is what

@@ -25,6 +25,7 @@
 #include <time.h>
 
 #include "net.h"
+#include "platform.h"
 #include "codec.h"
 #include "crypto.h"
 #include "session.h"
@@ -378,9 +379,13 @@ static s64 now_ms(void)
     return (s64)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
 
+/* mmo_plat_seconds, not time(): the fused binary links the DS network
+ * library, whose own time() answers 0 for the whole run (platform.h), so
+ * these deadlines had never once fired inside the game — a hung connect sat
+ * forever, which an auto-rejoin between wifi outages cannot afford. */
 static void arm_deadline(platrevamp_client *c)
 {
-    c->deadline = time(NULL) + c->timeout_s;
+    c->deadline = (time_t)mmo_plat_seconds() + c->timeout_s;
 }
 
 /* --- framing ----------------------------------------------------------- */
@@ -7790,7 +7795,7 @@ void platrevamp_client_pump(platrevamp_client *c)
 
     /* A wait that has outlived its budget on a silent-but-live link fails loudly
      * rather than hanging forever. */
-    if (is_wait_phase(c->ph) && time(NULL) > c->deadline)
+    if (is_wait_phase(c->ph) && (time_t)mmo_plat_seconds() > c->deadline)
         fail(c, "timed out waiting for the server");
 }
 

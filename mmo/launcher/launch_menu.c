@@ -93,7 +93,8 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
         s->render_scale = 1 + wrap(s->render_scale - 1, MMO_LAUNCH_RS_MAX, dir);
         break;
     case MMO_LAUNCH_R_HD3D:
-        s->hd3d = 1 + wrap(s->hd3d - 1, MMO_LAUNCH_HD3D_MAX, dir);
+        s->hd3d = MMO_LAUNCH_HD3D_MIN +
+                  wrap(s->hd3d - MMO_LAUNCH_HD3D_MIN, MMO_LAUNCH_HD3D_N, dir);
         break;
     case MMO_LAUNCH_R_FILTER:
         s->filter = wrap(s->filter, MMO_FILTER_N, dir);
@@ -169,7 +170,9 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         snprintf(scratch, cap, "%dX", s->render_scale);
         return scratch;
     case MMO_LAUNCH_R_HD3D:
-        snprintf(scratch, cap, "%dX", s->hd3d);
+        /* SD or HD; which multiplier that is stays inside the plan. */
+        snprintf(scratch, cap, "%s",
+                 s->hd3d >= MMO_LAUNCH_HD3D_MAX ? "HD" : "SD");
         return scratch;
     case MMO_LAUNCH_R_FILTER:
         return mmo_launch_filter_name(s->filter);

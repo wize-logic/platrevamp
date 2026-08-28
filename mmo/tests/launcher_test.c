@@ -108,8 +108,10 @@ static void check_defaults(void)
           "scale auto and render scale 2, as viewer.c starts");
     CHECK(s.layout == MMO_LAYOUT_FILL, "the fill layout");
     CHECK(s.filter == MMO_FILTER_LINEAR, "linear filtering (sharp-bilinear)");
-    CHECK(s.hd3d == 1 && strcmp(s.viewport, "auto") == 0,
-          "hd3d 1 and viewport auto");
+    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN &&
+          strcmp(mmo_launch_hd3d_name(s.hd3d), "sd") == 0 &&
+          strcmp(s.viewport, "auto") == 0,
+          "3D detail at SD and viewport auto");
     CHECK(s.camera == MMO_LAUNCH_CAMERA,
           "the camera stands where it is fixed, not where a player put it");
     CHECK(s.pace == MMO_PACE_CONSOLE &&
@@ -217,8 +219,28 @@ static void check_config(void)
     CHECK(mmo_launch_parse("camera-distance 200\n", &b, err, sizeof err) == 0 &&
           b.camera == MMO_LAUNCH_CAMERA,
           "and so is the 200 that once stopped the front door starting");
-    CHECK(mmo_launch_parse("hd3d 3\n", &b, err, sizeof err) == 0 && b.hd3d == 3,
-          "hd3d 3 is the front door's top step");
+    CHECK(mmo_launch_parse("hd3d hd\n", &b, err, sizeof err) == 0 &&
+          b.hd3d == MMO_LAUNCH_HD3D_MAX,
+          "hd is the front door's top step");
+    CHECK(mmo_launch_parse("hd3d sd\n", &b, err, sizeof err) == 0 &&
+          b.hd3d == MMO_LAUNCH_HD3D_MIN,
+          "and sd is the one below it");
+    CHECK(mmo_launch_parse("hd3d fine\n", &b, err, sizeof err) == -1,
+          "a resolution the front door does not sell is refused");
+    /*
+     * The migration, which is the whole reason a number is still read: every
+     * config written before this row had a name says 1, 2 or 3, and each of
+     * them moves up a step rather than being refused or left where it was.
+     */
+    CHECK(mmo_launch_parse("hd3d 1\n", &b, err, sizeof err) == 0 &&
+          b.hd3d == MMO_LAUNCH_HD3D_MIN,
+          "an old config at the console's own 1x comes up to SD");
+    CHECK(mmo_launch_parse("hd3d 2\n", &b, err, sizeof err) == 0 &&
+          b.hd3d == MMO_LAUNCH_HD3D_MAX,
+          "and one at 2x comes up to HD");
+    CHECK(mmo_launch_parse("hd3d 3\n", &b, err, sizeof err) == 0 &&
+          b.hd3d == MMO_LAUNCH_HD3D_MAX,
+          "3x was already the top step and stays there");
     CHECK(mmo_launch_parse("hd3d 4\n", &b, err, sizeof err) == 0 &&
           b.hd3d == MMO_LAUNCH_HD3D_MAX,
           "the port's 4x lands on the front door's top step, not a refusal");
@@ -334,12 +356,19 @@ static void check_config_file(void)
      * matters, so the next person to reach for rename() has to read why.
      */
     a.scale = 3;
-    a.hd3d = 2;
+    a.hd3d = MMO_LAUNCH_HD3D_MIN;
     CHECK(mmo_launch_save(path, &a) == 0, "a second save replaces the first");
     mmo_launch_defaults(&b);
     CHECK(mmo_launch_load(path, &b, err, sizeof err) == 0 && b.scale == 3 &&
-          b.hd3d == 2,
+          b.hd3d == MMO_LAUNCH_HD3D_MIN,
           "and it is the second one that is read back, not the first");
+    /* The saved name reads back as itself: a written SD must not migrate to
+     * HD the next time the file is opened, which is what writing the old
+     * number would have done. */
+    CHECK(mmo_launch_save(path, &b) == 0 &&
+          mmo_launch_load(path, &b, err, sizeof err) == 0 &&
+          b.hd3d == MMO_LAUNCH_HD3D_MIN,
+          "and saving it again leaves it at SD rather than creeping up");
     {
         char nest[] = "/tmp/platrevamp-cfg-XXXXXX";
         char nested[512];
@@ -479,22 +508,23 @@ static void check_plan(void)
           "the window is asked for --scale auto");
     CHECK(has_flag(p.view_argv, p.view_argc, "--layout", "fill"),
           "and --layout fill");
-    CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "2") &&
+    CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "1") &&
           has_flag(p.view_argv, p.view_argc, "--filter", "linear"),
-          "sharp-bilinear is the default present");
+          "sharp-bilinear over a frame the engine already drew at SD, so the"
+          " window's own prescale stands down");
     v = env_of(&p, "PC_ASPECT");
     CHECK(v != NULL && strcmp(v, "auto") == 0,
           "PC_ASPECT=auto so the world follows the window");
     v = env_of(&p, "PC_HD3D");
-    CHECK(v != NULL && strcmp(v, "1") == 0,
-          "PC_HD3D=1 is STATED at the default, so a hand-set one cannot win");
-    s.hd3d = 2;
+    CHECK(v != NULL && strcmp(v, "2") == 0,
+          "PC_HD3D=2 is STATED at the default, so a hand-set one cannot win");
+    s.hd3d = MMO_LAUNCH_HD3D_MAX;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
-          "a plan at hd3d 2 is built");
+          "a plan at HD is built");
     v = env_of(&p, "PC_HD3D");
-    CHECK(v != NULL && strcmp(v, "2") == 0,
-          "PC_HD3D=2 is passed when the panel asks for it");
+    CHECK(v != NULL && strcmp(v, "3") == 0,
+          "PC_HD3D=3 is passed when the panel asks for HD");
     CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "1"),
           "and the window's prescale stands down: the frame already"
           " carries the engine's sub-pixels");
@@ -605,13 +635,22 @@ static void check_plan(void)
           "the window is given the channel as its first argument");
     CHECK(has_flag(p.view_argv, p.view_argc, "--scale", "3"), "--scale");
     CHECK(has_flag(p.view_argv, p.view_argc, "--layout", "wide"), "--layout");
-    CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "2"), "--render-scale");
+    CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "1"),
+          "--render-scale, which stands down under either resolution");
     CHECK(has_flag(p.view_argv, p.view_argc, "--filter", "linear"), "--filter");
     CHECK(has_flag(p.view_argv, p.view_argc, "--integer", NULL), "--integer");
     CHECK(has_flag(p.view_argv, p.view_argc, "--fullscreen", NULL), "--fullscreen");
     CHECK(!has_flag(p.view_argv, p.view_argc, "--stretch", NULL),
           "and not --stretch: the fit is one choice, not two flags");
     CHECK(p.view_argv[p.view_argc] == NULL, "the window's argv is NULL-terminated too");
+    /* The one filter with an opinion of its own keeps the scale it was given,
+     * whatever the engine drew at. */
+    s.filter = MMO_FILTER_SCALE2X;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-1", 0, &p, err, sizeof err) == 0 &&
+          has_flag(p.view_argv, p.view_argc, "--render-scale", "2"),
+          "and scale2x is handed the render scale the panel holds");
+    s.filter = MMO_FILTER_LINEAR;
 
     printf("a saved sign-in travels as a name with no password:\n");
     good_settings(&s);
@@ -968,15 +1007,17 @@ static void check_menu_keys(void)
     s.camera = 100;
 
     m.sel = MMO_LAUNCH_R_HD3D;
-    CHECK(s.hd3d == 1 &&
+    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN &&
           strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_HD3D, scratch,
-                                       sizeof scratch), "1X") == 0,
-          "3D detail starts at the console's resolution");
+                                       sizeof scratch), "SD") == 0,
+          "3D detail starts at SD, and says so rather than saying a number");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
-          s.hd3d == 2,
-          "right on 3D DETAIL doubles it");
+          s.hd3d == MMO_LAUNCH_HD3D_MAX &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_HD3D, scratch,
+                                       sizeof scratch), "HD") == 0,
+          "right on 3D DETAIL is HD");
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
-    CHECK(s.hd3d == 1, "left puts it back");
+    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN, "left puts it back");
 
     m.sel = MMO_LAUNCH_R_AUDIO;
     CHECK(s.audio == 1 &&

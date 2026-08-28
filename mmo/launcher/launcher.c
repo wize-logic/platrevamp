@@ -859,6 +859,56 @@ static int update_gate(const mmo_launch_settings *s, const char *argv0,
 }
 
 /*
+ * WHAT THE CHANNEL PUBLISHES, beside what is installed here. Nothing is
+ * fetched but the one signed document that carries the revision, and nothing
+ * on disk is touched whatever the answer is.
+ *
+ * The app is who this exists for: an APK is replaced by the package installer
+ * or not at all, so a handheld's front door cannot patch itself and instead
+ * asks this and points its player at the download. It lives here as well
+ * because this is where the URL, the key and the install's own revision
+ * already resolve -- and because a question a run can drive (`--latest`) is a
+ * question a run can hold to.
+ *
+ * Returns 0 when the question was answered, or -1 when it could not be, with
+ * the one line a player is shown in `msg` either way.
+ */
+static int latest_gate(const mmo_launch_settings *s, const char *argv0,
+                       char *msg, size_t cap)
+{
+    static mmo_rsa_pubkey key;
+    char root[MMO_LAUNCH_PATH], line[MMO_FEED_MESSAGE];
+    const char *url = s->feed_url[0] != '\0' ? s->feed_url
+                                             : PLATREVAMP_PIN_FEED_URL;
+    int latest = 0, have;
+
+    msg[0] = '\0';
+    if (url[0] == '\0') {
+        snprintf(msg, cap, "no feed-url is configured, so there is no "
+                           "channel to ask");
+        return 0;
+    }
+    if (load_feed_key(s, &key, msg, cap) != 0)
+        return -1;
+    if (mmo_update_latest_revision(url, &key, &latest, line,
+                                   sizeof line) != 0) {
+        snprintf(msg, cap, "%s", line);
+        return -1;
+    }
+    install_root(argv0, root, sizeof root);
+    have = mmo_feed_installed_revision(root);
+    if (have <= 0)
+        snprintf(msg, cap, "the channel publishes r%d, and this install does "
+                           "not say what revision it is", latest);
+    else if (latest > have)
+        snprintf(msg, cap, "a newer build is published: r%d, and this one is "
+                           "r%d", latest, have);
+    else
+        snprintf(msg, cap, "this build is current at r%d", have);
+    return 0;
+}
+
+/*
  * Verify the feed, hold the install to it, and say whether the game may start.
  * Returns 0 to go ahead — including when no feed is configured, which is the
  * build tree and any install nobody publishes updates for — and -1 to refuse,
@@ -942,6 +992,9 @@ static void usage(const char *argv0)
            "  --update       fetch the update the configured feed-url\n"
            "                 publishes, prove it against the signed feed,\n"
            "                 install it and exit; Play also does this first\n"
+           "  --latest       ask the feed-url what revision it publishes,\n"
+           "                 say whether this install is behind it, and exit\n"
+           "                 without downloading or changing anything\n"
            "  --shot PATH    write the menu as a binary PPM and exit, so a\n"
            "                 run with no display can read this program\n"
            "  --port PATH    the game binary (also $PLATREVAMP_PORT)\n"
@@ -989,7 +1042,8 @@ int main(int argc, char **argv)
     const char *script = NULL;
     struct ui u;
     char feed_msg[MMO_FEED_MESSAGE];
-    int print_plan = 0, play_now = 0, check_feed = 0, do_update = 0, i, rc;
+    int print_plan = 0, play_now = 0, check_feed = 0, do_update = 0;
+    int ask_latest = 0, i, rc;
     int script_act = MMO_LAUNCH_MENU_NONE;
 
     prefer_x11_on_wsl();
@@ -1031,6 +1085,8 @@ int main(int argc, char **argv)
             check_feed = 1;
         } else if (strcmp(a, "--update") == 0) {
             do_update = 1;
+        } else if (strcmp(a, "--latest") == 0) {
+            ask_latest = 1;
         } else if (strcmp(a, "--compose-pair") == 0 && i + 6 < argc) {
             /* the compose engine alone, for the test that holds it and the
              * python pipeline together: track font pt hg bw out */
@@ -1177,6 +1233,12 @@ int main(int argc, char **argv)
         if (feed_msg[0] == '\0')
             snprintf(feed_msg, sizeof feed_msg,
                      "no feed-url is configured, so there is nothing to fetch");
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", feed_msg);
+        return rc == 0 ? 0 : 1;
+    }
+
+    if (ask_latest) {
+        rc = latest_gate(&u.set, argv[0], feed_msg, sizeof feed_msg);
         fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", feed_msg);
         return rc == 0 ? 0 : 1;
     }

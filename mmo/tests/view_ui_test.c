@@ -519,12 +519,25 @@ static void test_menu_defs(void)
          strcmp(d->item[3].label, "Nearby Players") == 0 &&
          strcmp(d->item[4].label, "Select Follower") == 0;
     CHECK(ok, "Community is retail's five entries in retail's order");
+    /* Retail's eight less the Logout row, which was pulled before the first
+     * release: the action behind it reboots the program, and an app cannot.
+     * Exit still ends the list and still ends the game, which is the part
+     * that has to stay true. Checked by NAME as well as by count, so putting
+     * Logout back is caught here rather than silently shifting Exit. */
     d = view_ui_menu_def(VIEW_UI_MENU_GAME);
-    ok = d != NULL && d->n == 8 && strcmp(d->item[0].label, "Party") == 0 &&
+    ok = d != NULL && d->n == 7 && strcmp(d->item[0].label, "Party") == 0 &&
          strcmp(d->item[4].label, "Instance Info") == 0 &&
-         strcmp(d->item[7].label, "Exit") == 0 &&
-         d->item[7].act == VIEW_UI_ACT_QUIT;
-    CHECK(ok, "Menu is retail's eight, and Exit is the one that ends it");
+         strcmp(d->item[6].label, "Exit") == 0 &&
+         d->item[6].act == VIEW_UI_ACT_QUIT;
+    CHECK(ok, "Menu is retail's list without Logout, and Exit still ends it");
+    {
+        int i, found = 0;
+
+        for (i = 0; i < d->n; i++)
+            if (strcmp(d->item[i].label, "Logout") == 0)
+                found = 1;
+        CHECK(!found, "and no Logout row is offered anywhere in it");
+    }
 }
 
 static void test_notice_text(void)
@@ -564,7 +577,9 @@ static void test_frame_place(void)
             if (!rect_inside(&L.box, &c))
                 ok_inside = 0;
             if (!rect_inside(&L.body, &L.box) ||
-                !rect_inside(&L.close, &L.box))
+                !rect_inside(&L.close, &L.box) ||
+                !rect_inside(&L.close_hit, &L.box) ||
+                !rect_inside(&L.close, &L.close_hit))
                 ok_inside = 0;
             /* Centred with no drag, within the rounding of an odd margin. */
             if (L.box.w < c.w &&
@@ -574,6 +589,20 @@ static void test_frame_place(void)
                 ok_rows = 0;
             if (view_ui_frame_hit(&L, mid_x(&L.close), mid_y(&L.close)) !=
                 VIEW_UI_FRAME_HIT_CLOSE)
+                ok_hit = 0;
+            /* Every corner of the tap target closes too, which is the whole
+             * point of it being bigger than the cross: a finger that lands
+             * anywhere in the title bar's right end must not drag instead. */
+            if (view_ui_frame_hit(&L, L.close_hit.x,
+                                  L.close_hit.y) != VIEW_UI_FRAME_HIT_CLOSE ||
+                view_ui_frame_hit(&L, L.close_hit.x + L.close_hit.w - 1,
+                                  L.close_hit.y + L.close_hit.h - 1)
+                    != VIEW_UI_FRAME_HIT_CLOSE)
+                ok_hit = 0;
+            /* And it is genuinely bigger: retail's cross is 14 wide, so a
+             * target that has not grown past it has not been applied. */
+            if (L.box.w > L.title_h * 2 &&
+                L.close_hit.w * L.close_hit.h <= L.close.w * L.close.h)
                 ok_hit = 0;
             if (view_ui_frame_hit(&L, L.box.x + 1, L.box.y + 1) !=
                 VIEW_UI_FRAME_HIT_TITLE)

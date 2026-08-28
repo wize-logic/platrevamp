@@ -197,8 +197,23 @@ APPDIR   := $(NROOT)/android
 APPGLUE  := $(NDK)/sources/android/native_app_glue
 APPOBJ   := $(BUILD)/android
 APPOBJS  := $(APPOBJ)/mmo_android_main.o $(APPOBJ)/android_native_app_glue.o
-APPCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -I$(APPGLUE) -I$(NROOT)/include \
-             -I$(NROOT)/android/sdlshim
+#
+# -MMD -MP, FOR THE REASON THE ELF MAKEFILE GIVES AND THIS FILE USED NOT TO.
+# Without them a header edit rebuilds only the .c files that changed, and the
+# rest of the link keeps objects compiled against the OLD declarations. That
+# is not a stale build that fails loudly: struct offsets move, every
+# translation unit still links, and the app reads fields at addresses the
+# other half never wrote.
+#
+# It cost a crash to learn. A field added to the MIDDLE of
+# view_ui_frame_layout (viewer/view_ui_game.h) shifted `body`, `rows` and
+# everything after it by sixteen bytes; view_ui_game.o was rebuilt and
+# view_ui_gtl.o, view_ui_mail.o and view_ui_wins.o were not, so opening the
+# broker or the mailbox read a garbage rectangle and a garbage row count and
+# took the game down on the spot. The desktop build never saw it, because
+# mmo/Makefile has had these two flags all along.
+APPCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -MMD -MP -I$(APPGLUE) \
+             -I$(NROOT)/include -I$(NROOT)/android/sdlshim
 
 # ---------------------------------------------------- the desktop viewer
 #
@@ -219,8 +234,8 @@ VIEWSRCS := viewer.c view_geom.c view_font.c view_input.c view_status.c \
             view_ui_game.c view_ui_bar.c view_ui_wins.c view_ui_party.c \
             view_ui_gtl.c view_ui_mail.c view_ui_theme.c
 VIEWOBJS := $(VIEWSRCS:%.c=$(VIEWOBJ)/%.o) $(APPOBJ)/sdlshim.o \
-            $(APPOBJ)/mmo_frontdoor.o
-VIEWCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall \
+            $(APPOBJ)/mmo_frontdoor.o $(APPOBJ)/mmo_update_notice.o
+VIEWCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -MMD -MP \
               -I$(NROOT)/android/sdlshim -I$(NROOT)/include \
               -I$(NROOT)/viewer -I$(FT_ANDROID)/include/freetype2
 
@@ -240,10 +255,41 @@ $(APPOBJ)/mmo_frontdoor.o: $(NROOT)/android/src/mmo_frontdoor.c
 	@mkdir -p $(dir $@)
 	$(CC) $(VIEWCFLAGS) -c -o $@ $<
 
+# ------------------------------------------------- reading the channel
+#
+# FOUR FILES OF THE DESKTOP FRONT DOOR, FOR THE HALF OF IT THAT READS. The
+# app cannot update itself -- the package installer owns the APK -- so none
+# of the patcher comes over: what these four buy is one signed document
+# fetched and verified (mmo_update_latest_revision), which is how the front
+# door learns a newer build exists and offers its player the download.
+# mmo/FEED.md, "the android channel", says why that is a check and not an
+# update. They are the app's flags, not the viewer's: no SDL, no freetype.
+FEEDSRCS := feed.c feed_verify.c fetch.c update.c
+FEEDOBJS := $(FEEDSRCS:%.c=$(APPOBJ)/feed/%.o)
+
+$(APPOBJ)/feed/%.o: $(NROOT)/launcher/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(APPCFLAGS) -I$(NROOT)/launcher -c -o $@ $<
+
+# The notice speaks both languages -- the viewer's primitives to draw the
+# panel, the launcher's headers to ask the question -- so it takes the
+# viewer's flags plus the launcher and the generated pin.
+#
+# THE REVISION IS COMPILED IN, from the same commit count as the APK's
+# versionCode, because there is nothing on a device to read it back out of:
+# the desktop parses revision.txt beside the install and an app has no
+# install. Zero (a working tree with no git) asks nothing at all.
+$(APPOBJ)/mmo_update_notice.o: $(NROOT)/android/src/mmo_update_notice.c \
+                               $(FEEDPIN)
+	@mkdir -p $(dir $@)
+	$(CC) $(VIEWCFLAGS) -I$(NROOT)/launcher -I$(dir $(FEEDPIN)) \
+	    -DPLATREVAMP_APK_REVISION=$(APK_REVISION) -c -o $@ $<
+
 # The client archive appears AFTER the viewer objects too: the engine's link
 # names EXTRA_OBJS as '$(LIB) $(EXTRA_FUSED_OBJS)', and an archive resolves
-# nothing for an object listed after it.
-EXTRA_FUSED_OBJS := $(APPOBJS) $(VIEWOBJS) $(LIB) \
+# nothing for an object listed after it. The feed objects sit with them for
+# the same reason -- they need $(LIB)'s sockets and sha256.
+EXTRA_FUSED_OBJS := $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(LIB) \
                     $(FT_ANDROID)/lib/libfreetype.a
 FUSED_NAME := libpokeplatinum.so
 FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio'
@@ -262,9 +308,16 @@ $(APPOBJ)/android_native_app_glue.o: $(APPGLUE)/android_native_app_glue.c
 	@mkdir -p $(dir $@)
 	$(CC) $(APPCFLAGS) -Wno-deprecated-declarations -c -o $@ $<
 
-.PHONY: appobjs viewobjs
+.PHONY: appobjs viewobjs feedobjs
 appobjs: $(APPOBJS)
 viewobjs: $(VIEWOBJS)
+feedobjs: $(FEEDOBJS)
+
+# The .d files the flags above emit: one per object, listing every header it
+# read. Without this include they are written and never consulted, which is
+# the same as not having them.
+ANDROID_DEPS := $(APPOBJS:.o=.d) $(VIEWOBJS:.o=.d) $(FEEDOBJS:.o=.d)
+-include $(ANDROID_DEPS)
 
 # ------------------------------------------------------------ packaging
 #
@@ -294,6 +347,102 @@ $(KEYSTORE):
 	   -dname "CN=PlatRevamp handheld debug" >/dev/null 2>&1
 	@echo "  KEY     $@"
 
+# ------------------------------------------------------- the release key
+#
+# A STORE KEYS AN APP TO ITS SIGNING CERTIFICATE, FOREVER. Upload an update
+# signed by a different key and it is not an update, it is a stranger: the
+# store refuses it and no installed copy can ever move forward. There is no
+# recovery and no appeal, which makes this the one file in this project that
+# genuinely cannot be lost.
+#
+# The debug key above fails that test in the quietest possible way. It lives
+# under $(BUILD), which is a directory whose whole purpose is being deleted,
+# and `keytool -genkeypair` makes a NEW random key when it is gone. Fine for
+# sideloading, where the only requirement is that two installs on one bench
+# agree. Fatal the day the app is published, because the first `make clean`
+# after that silently ends the ability to update it.
+#
+# So a release key lives OUTSIDE the repository and outside the build tree,
+# defaulting to the config home the rest of this client already uses, and the
+# build prefers it whenever it exists. `make -f Makefile.android releasekey`
+# creates one and refuses to overwrite one.
+# The revision, the way every other half of this release names itself.
+APK_VERSION_CODE ?= $(shell git -C $(NROOT) rev-list --count HEAD 2>/dev/null || echo 1)
+APK_VERSION_NAME ?= r$(APK_VERSION_CODE)
+
+# WHAT THE UPDATE NOTICE THINKS THIS BUILD IS, which is the versionCode and
+# is only ever anything else on purpose. Lowering it is the one way to SEE
+# the notice before a channel is published that is ahead of this tree:
+#
+#   make -f Makefile.android FEED_URL=http://mmods.net/updates/linux \
+#        FEED_KEY=<pub.pem> APK_REVISION=800 apk
+#
+# raises the panel against the live channel, and because the versionCode is
+# untouched the APK still installs over the one already on the device --
+# a downgrade would not, and uninstalling to test takes the save with it.
+APK_REVISION ?= $(APK_VERSION_CODE)
+
+RELEASE_KEYSTORE  ?= $(HOME)/.config/platrevamp/platrevamp-release.jks
+RELEASE_KEY_ALIAS ?= platrevamp
+RELEASE_KEY_PASS  ?= file:$(HOME)/.config/platrevamp/platrevamp-release.pass
+
+HAVE_RELEASE_KEY := $(wildcard $(RELEASE_KEYSTORE))
+ifeq ($(HAVE_RELEASE_KEY),)
+SIGN_KS    := $(KEYSTORE)
+SIGN_PASS  := pass:android
+SIGN_ALIAS := platrevamp
+SIGN_WHAT  := debug (NOT publishable -- make releasekey)
+SIGN_DEP   := $(KEYSTORE)
+else
+SIGN_KS    := $(RELEASE_KEYSTORE)
+SIGN_PASS  := $(RELEASE_KEY_PASS)
+SIGN_ALIAS := $(RELEASE_KEY_ALIAS)
+SIGN_WHAT  := release ($(RELEASE_KEYSTORE))
+SIGN_DEP   :=
+endif
+
+.PHONY: releasekey storecheck
+releasekey:
+	@if [ -f "$(RELEASE_KEYSTORE)" ]; then \
+	  echo "releasekey: $(RELEASE_KEYSTORE) already exists, and this will NOT"; \
+	  echo "releasekey: overwrite it -- replacing a published app's key ends"; \
+	  echo "releasekey: its updates permanently. Move it aside by hand if you"; \
+	  echo "releasekey: really mean to start a new identity."; exit 1; fi
+	@mkdir -p $(dir $(RELEASE_KEYSTORE))
+	@if [ ! -f "$(HOME)/.config/platrevamp/platrevamp-release.pass" ]; then \
+	  head -c 24 /dev/urandom | base64 | tr -d '\n' \
+	    > $(HOME)/.config/platrevamp/platrevamp-release.pass; \
+	  chmod 600 $(HOME)/.config/platrevamp/platrevamp-release.pass; \
+	  echo "  PASS    $(HOME)/.config/platrevamp/platrevamp-release.pass (generated)"; fi
+	@pw=`cat $(HOME)/.config/platrevamp/platrevamp-release.pass`; \
+	 keytool -genkeypair -keystore $(RELEASE_KEYSTORE) \
+	   -storepass "$$pw" -keypass "$$pw" -alias $(RELEASE_KEY_ALIAS) \
+	   -keyalg RSA -keysize 4096 -validity 10000 \
+	   -dname "CN=PlatRevamp, O=PlatRevamp" >/dev/null 2>&1
+	@chmod 600 $(RELEASE_KEYSTORE)
+	@echo "  KEY     $(RELEASE_KEYSTORE)"
+	@echo ""
+	@echo "  BACK BOTH OF THESE UP, OFF THIS MACHINE, NOW:"
+	@echo "    $(RELEASE_KEYSTORE)"
+	@echo "    $(HOME)/.config/platrevamp/platrevamp-release.pass"
+	@echo "  Losing them means the published app can never be updated again."
+	@echo ""
+	@pw=`cat $(HOME)/.config/platrevamp/platrevamp-release.pass`; \
+	 keytool -list -v -keystore $(RELEASE_KEYSTORE) -storepass "$$pw" \
+	   2>/dev/null | grep -E 'SHA256:' | head -1
+
+# Refuses an APK that a store cannot accept. Ask before uploading.
+storecheck: $(APK)
+	@if [ -z "$(HAVE_RELEASE_KEY)" ]; then \
+	  echo "storecheck: this APK is signed with the DEBUG key, which lives in"; \
+	  echo "storecheck: $(BUILD) and is regenerated whenever that is cleaned."; \
+	  echo "storecheck: Publishing it means the next clean build can never"; \
+	  echo "storecheck: update it. Run: make -f Makefile.android releasekey"; \
+	  exit 1; fi
+	@echo "storecheck: signed with the release key"
+	@$(APKSIGNER) verify --print-certs $(APK) | grep -E 'SHA-256' | head -1
+	@$(AAPT2) dump badging $(APK) 2>/dev/null | head -1
+
 .PHONY: apk apk-live
 apk: $(APK)
 
@@ -314,7 +463,34 @@ apk-live:
 # The fused library is the payload and it is stripped on the way in. The
 # unstripped one is 48 MB of which 44 are debug info no phone can use and
 # every install has to carry; the armhf kit strips for the same reason.
-$(APK): $(APPOBJS) $(VIEWOBJS) $(KEYSTORE) FORCE
+APKRES := $(shell find $(APPDIR)/res -type f 2>/dev/null)
+
+# ---------------------------------------------------------- the one class
+#
+# THE DOORBELL. Android's document picker is an Intent and its answer only
+# arrives at onActivityResult, which NativeActivity swallows -- so the picker
+# was unreachable from C, and the cartridge browser had to be drawn by hand
+# and fed with MANAGE_EXTERNAL_STORAGE, the permission a store listing has to
+# apologise for. One small subclass hears the result and writes it to a file
+# the C side polls; the java/ directory holds it and may never hold more.
+#
+# -parameters is LOAD-BEARING, not style: javac 21 without it emits the
+# anonymous Runnable with a nameless parameter entry and this d8 dies on it
+# with a bare NullPointerException that names neither the file nor the
+# reason.
+JAVA_SRC := $(APPDIR)/java/org/platrevamp/handheld/PlatRevampActivity.java
+D8       ?= $(SDK_BT)/d8
+
+$(BUILD)/classes.dex: $(JAVA_SRC)
+	@mkdir -p $(BUILD)/classes
+	@javac -source 8 -target 8 -parameters -bootclasspath $(SDK_JAR) \
+	   -d $(BUILD)/classes $(JAVA_SRC) 2>&1 | grep -v 'source value 8' || true
+	@$(D8) --min-api $(MIN_SDK) --lib $(SDK_JAR) --output $(BUILD) \
+	   $(BUILD)/classes/org/platrevamp/handheld/*.class
+	@echo "  DEX     $@"
+
+$(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(SIGN_DEP) $(APKRES) \
+        $(BUILD)/classes.dex FORCE
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) fused
 	@# A TRANSLATION UNIT THE COMPILER REFUSED IS NOT A WARNING HERE. The
 	@# engine's build skips one that will not compile and carries on, which is
@@ -335,14 +511,39 @@ $(APK): $(APPOBJS) $(VIEWOBJS) $(KEYSTORE) FORCE
 	@mkdir -p $(APKSTAGE)/lib/armeabi-v7a
 	@$(NDK_BIN)/llvm-strip -o $(APKSTAGE)/lib/armeabi-v7a/libpokeplatinum.so \
 	    $(FUSED)/libpokeplatinum.so
+	@# THE RESOURCES, which this APK had none of until it had an icon. aapt2
+	@# is two passes by design: compile turns the res tree into its own
+	@# intermediate, link binds that to the manifest. Skipping the first and
+	@# pointing link at the directory does not work -- link takes compiled
+	@# input only, and the error it gives for a raw png names the file and
+	@# not the reason.
+	@$(AAPT2) compile --dir $(APPDIR)/res -o $(BUILD)/res.zip
+	@# THE VERSION A STORE ORDERS UPDATES BY. The manifest carries 1, and a
+	@# store will not take a second upload at the same versionCode -- so a
+	@# hardcoded one means exactly one release, ever. The revision is the
+	@# commit count, which is the same number dist.sh names a release by
+	@# (r837) and the feed publishes, so the store, the channel and the
+	@# filename all say one thing. --replace-version because the manifest
+	@# already has the attributes and aapt2 otherwise only fills in absent
+	@# ones.
 	@$(AAPT2) link -o $(APK).unaligned \
 	    --manifest $(APPDIR)/AndroidManifest.xml \
+	    -R $(BUILD)/res.zip --auto-add-overlay \
 	    -I $(SDK_JAR) \
+	    --version-code $(APK_VERSION_CODE) \
+	    --version-name $(APK_VERSION_NAME) --replace-version \
 	    --min-sdk-version $(MIN_SDK) --target-sdk-version $(TARGET_SDK)
 	@cd $(APKSTAGE) && zip -q -r $(APK).unaligned lib
+	@cd $(BUILD) && zip -q -j $(APK).unaligned classes.dex
 	@$(ZIPALIGN) -f 4 $(APK).unaligned $(APK).aligned
-	@$(APKSIGNER) sign --ks $(KEYSTORE) --ks-pass pass:android \
-	    --ks-key-alias platrevamp --key-pass pass:android \
+	@# NO --key-pass, and that is not an omission. apksigner's `file:` reader
+	@# takes ONE LINE PER PASSWORD from the same file in order, so handing it
+	@# the same one-line file twice makes the second read run off the end:
+	@# "end of file reached in ...release.pass". The key and the store share a
+	@# password here, and apksigner falls back to the store's for the key when
+	@# it is not told otherwise, which is the arrangement that reads right.
+	@$(APKSIGNER) sign --ks $(SIGN_KS) --ks-pass $(SIGN_PASS) \
+	    --ks-key-alias $(SIGN_ALIAS) \
 	    --out $(APK) $(APK).aligned
 	@rm -f $(APK).unaligned $(APK).aligned $(APK).idsig
-	@echo "  APK     $(APK) ($$(du -h $(APK) | cut -f1))"
+	@echo "  APK     $(APK) ($$(du -h $(APK) | cut -f1)) v$(APK_VERSION_CODE) $(APK_VERSION_NAME), $(SIGN_WHAT))"

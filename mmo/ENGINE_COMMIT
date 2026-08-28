@@ -29,8 +29,23 @@
 # The guard compares committed HEAD only; the engine's uncommitted working-tree
 # changes are not captured here.
 #
-# Verified 2026-08-19: builds, boots, and passes the five fused checks, with
-# patchcheck and abicheck green, at this commit. The two surface paths that
-# moved since 020d5ca5f9 are pc/Makefile (cook / PC_MODS_DIR / port) and
-# src/map_object.c (billboard people via pc_modfs).
-78e2942a5832b9dce89d98d3d58b6d62cca106c5
+# Verified 2026-08-27 (the thirteenth bump that day): pincheck 189 paths
+# unchanged, patchcheck every hunk on exact context, fused builds and
+# links, boot and crowd checks green, abicheck green. This bump crosses
+# ONE commit touching one file the surface does not carry: the PC_PROF
+# sampler reads the program counter per architecture instead of glibc's
+# i386 gregs[14], which bionic ARM does not have -- the fix that lets the
+# ANDROID fused build compile at all. Nothing the Linux or Windows builds
+# compile changed behaviour; the android APK carrying it has been through
+# the whole picker-to-Sinnoh session on the device.
+# The twelfth bump's note, kept for the record:
+# pincheck 189 paths
+# unchanged, patchcheck every hunk on exact context, fused builds and
+# links, abicheck green, the five fused checks re-run. This bump adds the
+# LAST cold-PE fix: SDK_WEAK_SYMBOL (the SDK's own weak terminators --
+# OS_Terminate was the holdout) is strong on PE via the nitro/types.h
+# shadow, keyed on _WIN32 OR PC_HIDE_WIN32 because the Windows build
+# hides _WIN32 from exactly the TUs that use it. The first true cold
+# Windows fused links, debug and release, closed on this machine with
+# pc_sleep_ns inside; engine suite 34/34.
+90898b71682bb8f4b533aaf4d3746d904979fbc3
