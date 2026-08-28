@@ -138,11 +138,22 @@ for h in "${HOSTS[@]}"; do
     if [[ ! -x "${APKSIGNER:-$HOME/.local/opt/android-sdk/build-tools/34.0.0/apksigner}" ]]; then
         missing="${missing:+$missing and }apksigner"
     fi
+    # The third dependency, and the one nothing else names: a STATIC armeabi-v7a
+    # FreeType. Makefile.android reads its headers into VIEWOBJS and links
+    # lib/libfreetype.a straight onto EXTRA_FUSED_OBJS, so a machine without it
+    # gets all the way through the app objects and dies at the fused link --
+    # which is exactly the whole-build-spent-for-nothing this block exists to
+    # prevent, and it went unchecked because the two machines that build
+    # android already had one. Found 2026-08-28 on a fresh checkout.
+    if [[ ! -f "${FT_ANDROID:-$HOME/.local/opt/freetype-android}/lib/libfreetype.a" ]]; then
+        missing="${missing:+$missing and }a static armeabi-v7a FreeType at ${FT_ANDROID:-$HOME/.local/opt/freetype-android}"
+    fi
     if [[ -n "$missing" ]]; then
         bad "the android release needs $missing, which this machine does not have."
         bad "Publish the desktop pair alone with:"
         bad "    $0 $KEY $DEST $URL --host linux --host windows"
-        bad "(mmo/Makefile.android's header says where the NDK and SDK go.)"
+        bad "(mmo/Makefile.android's header says where the NDK and SDK go; its"
+        bad " FT_ANDROID says where the FreeType goes.)"
         exit 1
     fi
 done

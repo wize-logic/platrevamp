@@ -38,7 +38,7 @@ typedef struct {
  * index; the test asserts the array length equals MMO_SAVE_ENTRY_MAX. */
 static const save_entry sEntries[] = {
     [MMO_SAVE_ENTRY_SYSTEM] = { MMO_SAVE_LOCAL, "SYSTEM" },   /* device identity, RTC, DWC id */
-    [MMO_SAVE_ENTRY_PLAYER] = { MMO_SAVE_SERVER, "PLAYER" },  /* TrainerInfo+coins server-owned; Options is a local sub-struct to carve out (Phase 4) */
+    [MMO_SAVE_ENTRY_PLAYER] = { MMO_SAVE_SERVER, "PLAYER" },  /* TrainerInfo name/money server-owned; the Options and the trainer id inside it are carved out and kept, as their own save blocks (platrevamp_save_blocks.c) */
     [MMO_SAVE_ENTRY_PARTY] = { MMO_SAVE_SERVER, "PARTY" },
     [MMO_SAVE_ENTRY_BAG] = { MMO_SAVE_SERVER, "BAG" },
     [MMO_SAVE_ENTRY_VARS_FLAGS] = { MMO_SAVE_SERVER, "VARS_FLAGS" }, /* story/quest progression */

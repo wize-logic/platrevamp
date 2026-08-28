@@ -97,6 +97,15 @@ struct platrevamp_view_geom {
      * arrangement and are left alone: their rects mean up and down.
      */
     int swapped;
+    /*
+     * The window is drawing no second screen at all: the guest's lower screen
+     * is the Poketch and this window does not draw one. A pen aimed at a rect
+     * nothing is drawn in is a click on the window's ground, so the touch map
+     * refuses it -- but only when the pen's own rect is the one being left
+     * out. Swapped, the pen goes to the BIG rect, which is always drawn, and
+     * refusing there took every tap in the Underground with it.
+     */
+    int hide_second;
 };
 
 /* Whether this geometry hands the large rect to the touch screen. */

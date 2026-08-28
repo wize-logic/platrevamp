@@ -49,7 +49,15 @@ stage_apk() {
     esac
 }
 
-cmd_build() { make -f "$MK" apk; }
+# THE PLAYABLE TARGET, NOT `apk`. A plain `make apk` pins the Makefile default
+# address, 127.0.0.1, and on a device that is the DEVICE -- so the app dials
+# itself, gets ECONNREFUSED, and the front door says the server refused the
+# connection. It reads exactly like an outage and is not one. Worse, this
+# function used to run on `install` and `run` as well, so a deliberately
+# pinned build (`make apk-live`, or SERVER_HOST=... make apk) was rebuilt with
+# the defaults on its way to the device and the pin was silently thrown away.
+# APK_TARGET names another one for the rare local-server case.
+cmd_build() { make -f "$MK" "${APK_TARGET:-apk-live}"; }
 
 cmd_install() {
     cmd_build

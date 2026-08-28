@@ -244,6 +244,46 @@ static void test_wrap(void)
 
     n = view_ui_wrap(measure6, NULL, 60, 0u, "   ", rows, tags, 0, 8);
     CHECK(n == 0, "spaces alone make no rows");
+
+    /* Six pixels a BYTE, so a two-byte character costs twelve and a width of
+     * 57 puts the byte-counted cut one byte into the fifth of them. The row
+     * has to end at the fourth. */
+    n = view_ui_wrap(measure6, NULL, 57, 0u,
+                     "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9",
+                     rows, tags, 0, 8);
+    CHECK(n == 2 && strlen(rows[0]) == 8 && strlen(rows[1]) == 4,
+          "a row is cut between characters, never inside one");
+}
+
+/* The walk every text path on this layer shares. The decode itself is held
+ * against the standard in text_channel_test.c; what matters here is that a
+ * caller always advances and never sees half a character. */
+static void test_utf8(void)
+{
+    uint32_t cp = 0;
+
+    CHECK(view_ui_utf8("A", &cp) == 1 && cp == 'A',
+          "an ascii character is one byte");
+    CHECK(view_ui_utf8("\xc3\xa9" " Radar", &cp) == 2 && cp == 0xE9u,
+          "e-acute is one character of two bytes");
+    CHECK(view_ui_utf8("", &cp) == 0, "the terminator ends the walk");
+    CHECK(view_ui_utf8("\xc3", &cp) == 1 && cp == 0xFFFDu,
+          "a truncated sequence costs a byte and is not text");
+    CHECK(view_ui_utf8("\xa9", &cp) == 1 && cp == 0xFFFDu,
+          "a stray continuation byte costs a byte and is not text");
+
+    {
+        char buf[16];
+
+        snprintf(buf, sizeof buf, "Pok\xc3\xa9");
+        CHECK(view_ui_utf8_trunc(buf) == 3 && strcmp(buf, "Pok") == 0,
+              "backspace over an accent takes the whole character");
+        CHECK(view_ui_utf8_trunc(buf) == 2 && strcmp(buf, "Po") == 0,
+              "backspace over a letter takes one byte");
+        buf[0] = '\0';
+        CHECK(view_ui_utf8_trunc(buf) == 0 && buf[0] == '\0',
+              "backspace on an empty field is not an underflow");
+    }
 }
 
 static void test_input_line(void)
@@ -1023,6 +1063,7 @@ int view_ui_tests_run(void)
     test_chat_hit();
     test_chat_tabs();
     test_wrap();
+    test_utf8();
     test_input_line();
     test_fade();
     test_text_px();

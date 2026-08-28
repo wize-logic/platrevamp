@@ -20,6 +20,7 @@
 #include "field_battle_data_transfer.h"
 #include "field_system.h"
 #include "heap.h"
+#include "map_header.h"
 #include "overlay006/wild_encounters.h"
 #include "party.h"
 #include "pokemon.h"
@@ -75,6 +76,36 @@ int platrevamp_encounter_scene_up(void)
     return s_scene;
 }
 
+/* The met date, out of the record's unix seconds. Days are turned into a civil
+ * date here rather than handed to the C library: `time()` inside this binary is
+ * the DS network stack's and not libc's, and a date routine sat
+ * next to it is not worth the doubt. This is the usual days-to-civil shift --
+ * March-based year, so the leap day is the last day of it and no month table is
+ * needed. Year is what the engine stores: 2000-based, one byte. */
+static void met_date_of(s32 unix_seconds, u8 *year, u8 *month, u8 *day)
+{
+    long z = (long)(unix_seconds / 86400) + 719468;
+    long era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned long doe = (unsigned long)(z - era * 146097);
+    unsigned long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    long y = (long)yoe + era * 400;
+    unsigned long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned long mp = (5 * doy + 2) / 153;
+    unsigned long d = doy - (153 * mp + 2) / 5 + 1;
+    unsigned long mth = mp < 10 ? mp + 3 : mp - 9;
+
+    if (mth <= 2)
+        y++;
+    y -= 2000;
+    if (y < 0)
+        y = 0;
+    if (y > 255)
+        y = 255;
+    *year = (u8)y;
+    *month = (u8)mth;
+    *day = (u8)d;
+}
+
 /* Build one seated party monster from one server record.
  *
  * WHY NOT Pokemon_GiveMonFromScript, WHICH THIS USED TO CALL. That door is a
@@ -96,6 +127,16 @@ int platrevamp_encounter_scene_up(void)
  * Its SaveData_UpdateCatchRecords is deliberately not repeated -- a reseat is
  * not a catch, and counting one on every server push was never right.
  *
+ * WHERE AND WHEN IT WAS CAUGHT ARE THE RECORD'S, not this moment's. Retail's
+ * catch path passes the map's label and the RTC's date, and both are right
+ * there and both are wrong here: the map is the one the player is standing on
+ * now, and the date is today. Since the party is rebuilt from the server at
+ * every join, that made every Pokemon anyone had ever caught say it was met
+ * today, in the Mystery Zone -- the location a zero met-location prints,
+ * because retail has one for "nowhere this game knows". So the record carries
+ * both across (client.h, platrevamp_party_mon), and a record that carries neither
+ * still gets the honest zero rather than a place the monster was never in.
+ *
  * The shiny bit is the one field of the record still not expressed. Gen 4 has
  * no shiny flag -- it is a function of the personality and the OT id -- and
  * here the personality is spoken for by the nature and the OT id has to stay
@@ -105,6 +146,7 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
                            const platrevamp_party_mon *m)
 {
     int level = m->level;
+    int met_location = 0;
     int s;
 
     if (level < 1)
@@ -116,8 +158,25 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
     Pokemon_InitWith(mon, m->species, level, INIT_IVS_RANDOM, TRUE,
                      platrevamp_mon_personality(m->id, m->nature), OTID_NOT_SET,
                      0);
-    Pokemon_SetCatchData(mon, SaveData_GetTrainerInfo(save), ITEM_POKE_BALL, 0,
-                         TERRAIN_MAX, HEAP_ID_FIELD2);
+    /* The engine keeps a location LABEL, not a map: several headers share one
+     * name, and the summary screen prints the label's string. A record with no
+     * place keeps 0, which is the label retail itself shows as Mystery Zone. */
+    if (m->caught_map_header >= 0)
+        met_location = (int)MapHeader_GetMapLabelTextID(
+            (enum MapHeaderID)m->caught_map_header);
+    Pokemon_SetCatchData(mon, SaveData_GetTrainerInfo(save), ITEM_POKE_BALL,
+                         met_location, TERRAIN_MAX, HEAP_ID_FIELD2);
+    /* SetCatchData stamped the RTC's own date on the way through, which is
+     * today for a monster caught in March. The record's timestamp is the one
+     * that means something; a record without one keeps what it stamped. */
+    if (m->caught_at > 0) {
+        u8 y, mo, d;
+
+        met_date_of(m->caught_at, &y, &mo, &d);
+        Pokemon_SetValue(mon, MON_DATA_MET_YEAR, &y);
+        Pokemon_SetValue(mon, MON_DATA_MET_MONTH, &mo);
+        Pokemon_SetValue(mon, MON_DATA_MET_DAY, &d);
+    }
 
     /* The record's own progress, not a fresh roll: the fight this party is
      * being built for adds experience ON TOP of what the server holds, and a

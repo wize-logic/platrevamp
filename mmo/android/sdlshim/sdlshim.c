@@ -25,7 +25,8 @@
  * is drawn over the right half and its taps become SDL_TEXTINPUT / KEYDOWN
  * events -- the same events a desktop keyboard makes, so view_input.c does
  * not know the difference. Labels are the client's own 5x7 face, engine
- * windows stay untouched, and no Android IME is involved anywhere.
+ * windows stay untouched, and no Android IME is involved anywhere. It is
+ * drawn last and it claims fingers first, ahead of the pad it covers.
  */
 
 #include "SDL.h"
@@ -1137,19 +1138,26 @@ static const char *const kRowsUp[OSK_ROWS] = {
 static const signed char kWidth4[OSK_COLS] = { 2, 1, 1, 1, 1, 2, 2, 0, 0, 0 };
 
 struct osk_state {
-    int shown;
     int shift;
     int built_shift;             /* what the image was built with; -1 never */
+    int built_w, built_h;        /* the surface the image was cut for */
     GLuint tex;
+    GLuint tab_tex;              /* the one key that is left when it is away */
     int img_w, img_h;            /* image pixels (= device pixels) */
     int x, y;                    /* on the glass, device px */
     int cell;                    /* one key cell, device px */
     int flash_row, flash_col;    /* last tap, for the flash */
     uint64_t flash_until_ms;
-    int finger;                  /* a finger that landed on the OSK is ours */
+    /* PUT AWAY BY THE PLAYER, which is not the same as the field closing.
+     * HIDE is the pad toggle's kind of button: the panel goes, the half-typed
+     * line stays, and the key stays on the glass reading KEYS so there is a
+     * way back. A field that opens clears it -- asking for a keyboard is
+     * asking for a keyboard. */
+    int user_hidden;
 };
 
-static struct osk_state g_osk = { 0, 0, -1, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0 };
+static struct osk_state g_osk = { .built_shift = -1, .flash_row = -1,
+                                  .flash_col = -1 };
 
 static const char *osk_row(int r)
 {
@@ -1165,6 +1173,16 @@ static void osk_geometry(void)
     g_osk.img_h = g_osk.cell * OSK_ROWS;
     g_osk.x = g_dev_w - g_osk.img_w - g_dev_h / 36;
     g_osk.y = g_dev_h - g_osk.img_h - g_dev_h / 36;
+}
+
+/* The corner HIDE sits in, which is where KEYS sits once it has been pressed:
+ * the toggle does not move when it is used. */
+static void osk_tab_rect(int *x, int *y, int *w, int *h)
+{
+    *w = g_osk.cell * 2;
+    *h = g_osk.cell;
+    *x = g_osk.x + g_osk.img_w - *w;
+    *y = g_osk.y + g_osk.img_h - *h;
 }
 
 static const char *osk_label(char c, char *buf)
@@ -1231,7 +1249,51 @@ static void osk_build(void)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_osk.img_w, g_osk.img_h, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, px);
     free(px);
+
+    /* The KEYS tab, in an image of its own so the panel's ten-by-five grid
+     * stays exactly a grid of keys. */
+    {
+        int w = g_osk.cell * 2, h = g_osk.cell, x, y;
+
+        px = malloc((size_t)w * (size_t)h * 4);
+        if (px != NULL) {
+            for (y = 0; y < w * h; y++)
+                px[y] = 0x14181E;
+            for (y = 2; y < h - 2; y++)
+                for (x = 2; x < w - 2; x++)
+                    px[(size_t)y * w + x] = 0x232A33;
+            platrevamp_font_draw_centred(px, w, h, w / 2, (h - 7 * 2) / 2,
+                                      "KEYS", 2, 0xE8ECF0);
+            if (g_osk.tab_tex == 0)
+                glGenTextures(1, &g_osk.tab_tex);
+            glBindTexture(GL_TEXTURE_2D, g_osk.tab_tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA,
+                         GL_UNSIGNED_BYTE, px);
+            free(px);
+        }
+    }
     g_osk.built_shift = g_osk.shift;
+    g_osk.built_w = g_dev_w;
+    g_osk.built_h = g_dev_h;
+}
+
+/* PC_ANDROID_KEYLOG=1 -- the frontend's own knob for "name every key and pen
+ * event" -- says here which of the two overlapping controls took a finger.
+ * A tap that reaches neither prints nothing and is the pen's. */
+static int touch_log(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        const char *e = getenv("PC_ANDROID_KEYLOG");
+
+        v = (e != NULL && e[0] != '\0' && e[0] != '0') ? 1 : 0;
+    }
+    return v;
 }
 
 /* PLATREVAMP_OSK_TEST=1 pins the keyboard up with no text field open: the only
@@ -1248,12 +1310,24 @@ static int osk_forced(void)
     return v;
 }
 
+/* Is the keyboard on the glass -- panel, or the tab it leaves behind? Asked
+ * with the lock held, and it answers no until the geometry has been cut, so a
+ * hit test never runs against a rectangle of zeroes. */
+static int osk_on_locked(void)
+{
+    return (g_textinput || osk_forced()) && g_osk.cell > 0;
+}
+
 static void osk_draw(void)
 {
+    int tx, ty, tw, th;
+
     if ((!g_textinput && !osk_forced()) || !gl_ready())
         return;
-    g_osk.shown = 1;
-    if (g_osk.built_shift != g_osk.shift || g_osk.tex == 0)
+    /* A rotation or a resize moves every key: the pad rebuilds on the same
+     * test and the keyboard used to rebuild on neither. */
+    if (g_osk.built_shift != g_osk.shift || g_osk.tex == 0
+        || g_osk.built_w != g_dev_w || g_osk.built_h != g_dev_h)
         osk_build();
     if (g_osk.tex == 0)
         return;
@@ -1263,6 +1337,14 @@ static void osk_draw(void)
     glUniform1i(g_u_mode, 2);
     glUniform4f(g_u_color, 1, 1, 1, 1);
     want_blend(0);
+    if (g_osk.user_hidden) {
+        osk_tab_rect(&tx, &ty, &tw, &th);
+        if (g_osk.tab_tex != 0) {
+            glBindTexture(GL_TEXTURE_2D, g_osk.tab_tex);
+            quad((float)tx, (float)ty, (float)tw, (float)th, 0, 0, 1, 1);
+        }
+        return;
+    }
     glBindTexture(GL_TEXTURE_2D, g_osk.tex);
     quad((float)g_osk.x, (float)g_osk.y, (float)g_osk.img_w,
          (float)g_osk.img_h, 0, 0, 1, 1);
@@ -1299,10 +1381,15 @@ static void osk_key_locked(char c)
         push_event(&ev);
         return;
     case OSK_CLOSE:
-        ev.type = SDL_KEYDOWN;
-        ev.key.keysym.sym = SDLK_ESCAPE;
-        ev.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
-        push_event(&ev);
+        /*
+         * HIDE IS A HIDE, NOT AN ESCAPE. It used to push SDLK_ESCAPE and hope
+         * somebody upstream read it the way the label reads: the field owner
+         * takes it as CANCEL and throws away the line being typed, and where
+         * no field claims it at all the viewer's own loop reads Escape as
+         * "end the session" (viewer.c). The keyboard belongs to this file, so
+         * it puts itself away here and touches nothing that is being typed.
+         */
+        g_osk.user_hidden = 1;
         return;
     case OSK_SPACE:
         c = ' ';
@@ -1318,53 +1405,84 @@ static void osk_key_locked(char c)
     }
 }
 
-/* A touch at device (x, y): take it if the OSK owns that glass. Lock held. */
-static int osk_take_locked(int action, float x, float y)
+/* The key under a finger that has just landed. Lock held. */
+static void osk_press_locked(float fx, float fy)
 {
-    int col, row, i, span_col;
+    int col = ((int)fx - g_osk.x) / g_osk.cell;
+    int row = ((int)fy - g_osk.y) / g_osk.cell;
+    int i, span_col;
     const char *rowstr;
 
-    if ((!g_textinput && !osk_forced()) || !g_osk.shown)
-        return 0;
-    if (action == 0
-        && (x < g_osk.x || x >= g_osk.x + g_osk.img_w || y < g_osk.y
-            || y >= g_osk.y + g_osk.img_h)) {
-        return 0;
-    }
-    if (action == 0) {
-        col = ((int)x - g_osk.x) / g_osk.cell;
-        row = ((int)y - g_osk.y) / g_osk.cell;
-        if (row < 0 || row >= OSK_ROWS || col < 0 || col >= OSK_COLS)
-            return 1;
-        rowstr = osk_row(row);
-        if (row == OSK_ROWS - 1) {
-            span_col = 0;
-            for (i = 0; rowstr[i] != '\0'; i++) {
-                if (col < span_col + kWidth4[i])
-                    break;
-                span_col += kWidth4[i];
-            }
-            if (rowstr[i] == '\0')
-                return 1;
-        } else {
-            i = col;
-            if (i >= (int)strlen(rowstr))
-                return 1;
+    if (row < 0 || row >= OSK_ROWS || col < 0 || col >= OSK_COLS)
+        return;
+    rowstr = osk_row(row);
+    if (row == OSK_ROWS - 1) {
+        span_col = 0;
+        for (i = 0; rowstr[i] != '\0'; i++) {
+            if (col < span_col + kWidth4[i])
+                break;
+            span_col += kWidth4[i];
         }
-        g_osk.flash_row = row;
-        g_osk.flash_col = row == OSK_ROWS - 1 ? span_col : col;
-        g_osk.flash_until_ms = SDL_GetTicks64() + 150;
-        osk_key_locked(rowstr[i]);
-        g_osk.finger = 1;
-        return 1;
+        if (rowstr[i] == '\0')
+            return;
+    } else {
+        i = col;
+        if (i >= (int)strlen(rowstr))
+            return;
     }
-    /* Moves and the release of a press that began on the keyboard. */
-    if (g_osk.finger) {
-        if (action == 2)
-            g_osk.finger = 0;
-        return 1;
+    g_osk.flash_row = row;
+    g_osk.flash_col = row == OSK_ROWS - 1 ? span_col : col;
+    g_osk.flash_until_ms = SDL_GetTicks64() + 150;
+    if (touch_log()) {
+        char one[2];
+
+        LOGI("osk: %.0f,%.0f -> row %d col %d key %s", fx, fy, row, col,
+             osk_label(rowstr[i], one));
     }
-    return 0;
+    osk_key_locked(rowstr[i]);
+}
+
+/*
+ * WHICH POINTERS ARE THE KEYBOARD'S. Every one inside the panel, claimed
+ * whatever it is doing: a finger resting on the keys is not a pen press
+ * either. Only the pointer that JUST WENT DOWN types, so a held key does not
+ * repeat and a second finger arriving does not retype the first one's letter.
+ *
+ * Returns the mask of pointers consumed, the way pad_take_locked does, and
+ * the caller runs this FIRST -- see the note over mmo_sdlshim_pointers.
+ * Lock held.
+ */
+static uint32_t osk_take_locked(int action, const struct mmo_sdlshim_pt *pts,
+                                int n, int act_index)
+{
+    uint32_t taken = 0;
+    int i, x, y, w, h;
+
+    if (!osk_on_locked())
+        return 0;
+    if (g_osk.user_hidden) {
+        osk_tab_rect(&x, &y, &w, &h);
+        for (i = 0; i < n; i++) {
+            if (pts[i].x < (float)x || pts[i].x >= (float)(x + w)
+                || pts[i].y < (float)y || pts[i].y >= (float)(y + h))
+                continue;
+            taken |= 1u << i;
+            if (action == 0 && i == act_index)
+                g_osk.user_hidden = 0;
+        }
+        return taken;
+    }
+    for (i = 0; i < n; i++) {
+        if (pts[i].x < (float)g_osk.x
+            || pts[i].x >= (float)(g_osk.x + g_osk.img_w)
+            || pts[i].y < (float)g_osk.y
+            || pts[i].y >= (float)(g_osk.y + g_osk.img_h))
+            continue;
+        taken |= 1u << i;
+        if (action == 0 && i == act_index)
+            osk_press_locked(pts[i].x, pts[i].y);
+    }
+    return taken;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2052,8 +2170,12 @@ static uint32_t pad_take_locked(const struct mmo_sdlshim_pt *pts, int n)
         uint32_t was = g_pad.held, wasd = g_pad.held_dir;
 
         for (j = 0; j < PAD_BTN_N; j++)
-            if (((held ^ was) & (1u << j)) != 0)
+            if (((held ^ was) & (1u << j)) != 0) {
+                if (touch_log())
+                    LOGI("pad: %s %s", g_pad.b[j].label,
+                         (held & (1u << j)) != 0 ? "down" : "up");
                 pad_set_locked(g_pad.b[j].sdl, (held & (1u << j)) != 0);
+            }
         for (j = 0; j < 4; j++)
             if (((dir ^ wasd) & (1u << j)) != 0)
                 pad_set_locked(kDir[j], (dir & (1u << j)) != 0);
@@ -2093,7 +2215,6 @@ void SDL_RenderPresent(SDL_Renderer *ren)
         surface_down_locked();
         pthread_mutex_unlock(&g_lock);
     }
-    g_osk.shown = g_textinput || osk_forced();
 
     /* The frame boundary: levels have now been sampled once, so deferred
      * releases may land and held levels age. */
@@ -2129,6 +2250,16 @@ void SDL_StartTextInput(void)
 {
     pthread_mutex_lock(&g_lock);
     g_textinput = 1;
+    g_osk.user_hidden = 0;
+    /*
+     * CUT THE GEOMETRY NOW, not at the first present. The hit test is the
+     * only thing that knows where the panel is, and a field that opens on a
+     * tap is often typed into in the same breath: for the frame between the
+     * two the keyboard was drawn on the glass and every key on it still
+     * belonged to whatever was underneath.
+     */
+    if (g_dev_w > 0 && g_dev_h > 0)
+        osk_geometry();
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -2136,8 +2267,7 @@ void SDL_StopTextInput(void)
 {
     pthread_mutex_lock(&g_lock);
     g_textinput = 0;
-    g_osk.shown = 0;
-    g_osk.finger = 0;
+    g_osk.user_hidden = 0;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -2185,7 +2315,10 @@ static void touch_locked(int action, float x, float y, int fingers, float y2)
                 g_wheel_y = y2 - dy;
             }
         }
-        pthread_mutex_unlock(&g_lock);
+        /* NO UNLOCK HERE. This body was mmo_sdlshim_touch, which took the
+         * lock itself; every caller it has now takes it and drops it, and the
+         * one left behind was a second unlock of a mutex this thread no
+         * longer held -- on bionic, a lock somebody else was inside. */
         return;
     }
 
@@ -2261,31 +2394,41 @@ static void touch_locked(int action, float x, float y, int fingers, float y2)
 
 void mmo_sdlshim_touch(int action, float x, float y, int fingers, float y2)
 {
+    struct mmo_sdlshim_pt p;
+
+    p.x = x;
+    p.y = y;
     pthread_mutex_lock(&g_lock);
-    if (!osk_take_locked(action, x, y))
+    /* One pointer, so the acting one is the only one there is. */
+    if (osk_take_locked(action, &p, 1, action == 0 ? 0 : -1) == 0)
         touch_locked(action, x, y, fingers, y2);
     pthread_mutex_unlock(&g_lock);
 }
 
 /*
- * THE ORDER IS PAD, THEN KEYBOARD, THEN PEN, and it is the order of how much
- * a wrong answer costs. A finger on a drawn button must never also be a pen
- * press -- that is a step into a wall every time somebody walks -- so the pad
- * claims its pointers first and they are gone. The OSK claims next, on the
- * same reasoning it always did. What is left is the pen, and it is handed to
- * the code above exactly as a single-pointer device always handed it.
+ * THE ORDER IS KEYBOARD, THEN PAD, THEN PEN, which is the order they are
+ * drawn in, back to front, read backwards. A finger belongs to the topmost
+ * thing under it and to nothing else.
  *
- * WHAT HAPPENS TO THE ACTION when the pad ate the pointer the action was
- * about: a down or an up that the pen never saw the other half of would move
- * or release its drag for no reason, so it is demoted to a move. If nothing
- * is left on the glass at all, the pen is simply released.
+ * IT USED TO BE PAD FIRST, and the pad is the one thing the keyboard is drawn
+ * ON TOP OF: the panel takes the bottom-right corner and the face buttons
+ * live there. Every key over a face button pressed the button instead of
+ * typing -- and the corner key is HIDE, so the keyboard could not be put away
+ * at all while the pad was up (PLATREVAMP_TOUCH_PAD=1, which is what the RG556
+ * is running).
+ *
+ * WHAT HAPPENS TO THE ACTION when something above ate the pointer the action
+ * was about: a down or an up that the pen never saw the other half of would
+ * move or release its drag for no reason, so it is demoted to a move. If
+ * nothing is left on the glass at all, the pen is simply released.
  */
 void mmo_sdlshim_pointers(int action, const struct mmo_sdlshim_pt *pts, int n,
                           int act_index)
 {
+    struct mmo_sdlshim_pt rest[MMO_SDLSHIM_PT_MAX];
     struct mmo_sdlshim_pt left[MMO_SDLSHIM_PT_MAX];
     uint32_t taken;
-    int i, nleft = 0, act_left = 1, lact;
+    int i, nrest = 0, rest_act = -1, nleft = 0, act_left = 1, lact;
 
     if (pts == NULL || n < 0)
         return;
@@ -2293,19 +2436,32 @@ void mmo_sdlshim_pointers(int action, const struct mmo_sdlshim_pt *pts, int n,
         n = MMO_SDLSHIM_PT_MAX;
 
     pthread_mutex_lock(&g_lock);
-    taken = pad_take_locked(pts, n);
+    taken = osk_take_locked(action, pts, n, act_index);
     for (i = 0; i < n; i++) {
         if ((taken & (1u << i)) != 0) {
             if (i == act_index)
                 act_left = 0;
             continue;
         }
-        left[nleft++] = pts[i];
+        if (i == act_index)
+            rest_act = nrest;
+        rest[nrest++] = pts[i];
+    }
+
+    taken = pad_take_locked(rest, nrest);
+    for (i = 0; i < nrest; i++) {
+        if ((taken & (1u << i)) != 0) {
+            if (i == rest_act)
+                act_left = 0;
+            continue;
+        }
+        left[nleft++] = rest[i];
     }
 
     if (nleft == 0) {
-        /* Nothing but the pad is on the glass. Release the pen if it was
-         * down; a pad-only gesture is not a tap on the touch screen. */
+        /* Nothing but the keyboard and the pad is on the glass. Release the
+         * pen if it was down; a gesture that never reached it is not a tap on
+         * the touch screen. */
         if (g_mouse_mask != 0)
             touch_locked(2, 0, 0, 0, 0);
         pthread_mutex_unlock(&g_lock);
@@ -2315,10 +2471,6 @@ void mmo_sdlshim_pointers(int action, const struct mmo_sdlshim_pt *pts, int n,
     lact = act_left ? action : 1;
     if (lact == 2)
         lact = 1;              /* somebody is still down; this is a move */
-    if (osk_take_locked(lact, left[0].x, left[0].y)) {
-        pthread_mutex_unlock(&g_lock);
-        return;
-    }
     touch_locked(lact, left[0].x, left[0].y, nleft,
                  nleft > 1 ? left[1].y : 0.0f);
     pthread_mutex_unlock(&g_lock);

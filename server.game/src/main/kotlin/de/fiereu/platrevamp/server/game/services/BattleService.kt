@@ -764,6 +764,12 @@ constructor(
                 hp = battle.opponentMon().currentHp.toShort(),
                 moves = battle.opponentMon().moves.map { PokemonMove(it.id, it.pp) },
                 caughtAt = LocalDateTime.now(),
+                // Where the trainer is standing is where it was caught. Recorded once, here,
+                // because the party is rebuilt on the client from these records at every join and
+                // a place that is not on the record is one the engine invents.
+                caughtRegionId = (stored.info.positionRegionId.toInt() and 0xFF),
+                caughtBankId = (stored.info.positionBankId.toInt() and 0xFF),
+                caughtMapId = (stored.info.positionMapId.toInt() and 0xFF),
             )
     // A full party sends the catch to the box, the way the cartridge does. The store seats it
     // either way, so the record and the packets below name the same slot.

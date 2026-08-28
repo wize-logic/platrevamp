@@ -39,6 +39,19 @@ starts it before it counts as written. Handing someone a release is the case
 this page exists for, and an archive nobody opened is how three of them went
 out broken.
 
+**The `.sha256` goes up beside the zip, every time.** `dist.sh` writes it and
+names it in its closing report, and it is the one file in a release that
+matters most on the day it is missing: our binaries are unsigned and brand
+new, and the launcher downloads files and then replaces its own executables,
+which is the shape of a self-updating program and also the shape of a thing a
+scanner is built to catch. Every browser and Windows Defender flagged the
+first Windows release (PlatRevamp-DS#12), and the player it happened to had
+nothing to check the download against, because the hashes had been generated
+and not uploaded. Signing is the durable answer and is a cost decision; the
+hash costs nothing and is the difference between "your machine says this is
+hostile" and "your machine says this is hostile, and here is what it should
+be".
+
 ## Which server a zip dials, and whose signature it trusts
 
 Neither build takes the Makefile's `127.0.0.1`, because on Windows loopback is

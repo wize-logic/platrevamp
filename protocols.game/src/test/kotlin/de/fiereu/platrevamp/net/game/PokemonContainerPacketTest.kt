@@ -154,6 +154,39 @@ class PokemonContainerPacketTest :
         bytes.size shouldBe PokemonCodec.encodeToBytes(mon).size + 10
       }
 
+      test("where a monster was caught rides the same trailing list") {
+        val mon = PokemonContainerPacketCodec.decodeBytes(bytes()).pokemon.single()
+        // A record that carries no place decodes as -1, not as region 0 bank 0 map 0 — which is a
+        // real map, and the difference is a Pokemon claiming to have been caught in Twinleaf Town.
+        mon.caughtRegionId shouldBe -1
+        mon.caughtBankId shouldBe -1
+        mon.caughtMapId shouldBe -1
+
+        // Distinct values in the three catch a wrong order the way the EV test does. Map 200 is
+        // past a signed byte, which is where the server's own Byte-wide position ids wrap.
+        val placed = mon.copy(caughtRegionId = 0, caughtBankId = 3, caughtMapId = 200)
+        val roundTripped = PokemonCodec.decodeBytes(PokemonCodec.encodeToBytes(placed))
+        roundTripped.caughtRegionId shouldBe 0
+        roundTripped.caughtBankId shouldBe 3
+        roundTripped.caughtMapId shouldBe 200
+        // Eight bytes for the place, two for its tag and length.
+        PokemonCodec.encodeToBytes(placed).size shouldBe PokemonCodec.encodeToBytes(mon).size + 8
+      }
+
+      test("a place and a ribbon mask both fit the trailing list") {
+        // Two entries is the case the walk exists for: the reader has to step over the one it is
+        // not looking for by its own length rather than stopping at it.
+        val mon = PokemonContainerPacketCodec.decodeBytes(bytes()).pokemon.single()
+        val mask = superContestRibbonBit(ContestType.COOL, ContestRank.GREAT)
+        val both =
+            mon.copy(
+                superContestRibbons = mask, caughtRegionId = 0, caughtBankId = 3, caughtMapId = 200)
+        val roundTripped = PokemonCodec.decodeBytes(PokemonCodec.encodeToBytes(both))
+        roundTripped.superContestRibbons shouldBe mask
+        roundTripped.caughtMapId shouldBe 200
+        roundTripped.caughtBankId shouldBe 3
+      }
+
       test("a two-monster party container round-trips") {
         val packet =
             PokemonContainerPacket(

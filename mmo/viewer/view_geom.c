@@ -346,6 +346,10 @@ int platrevamp_view_window_to_touch(const struct platrevamp_view_geom *g,
     platrevamp_view_screen_rects(g, swap ? src_w : PLATREVAMP_VIEW_W * hds, src_h,
                              sec, win_w, win_h, dst);
     touch = swap ? dst[0] : dst[1];
+    /* The window drawing no second screen means there is nothing under a pen
+     * aimed at it. Only when the pen's own rect is the one left out, though:
+     * swapped, the pen goes to the big rect and that one is always drawn. */
+    if (g->hide_second && !swap) return -1;
     /*
      * ...and only the middle of that frame is the console's own 256 columns.
      * A wide frame's extra columns are 3D-or-black beside the panel, and a pen

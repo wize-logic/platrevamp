@@ -46,6 +46,30 @@ if [ -z "$template" ]; then
     exit 1
 fi
 
+# The compile line the fused build uses names a GENERATED include directory: the
+# engine's pc/modinclude.py writes the mod-patched headers there during a fused
+# build, and pc_modfs.h -- which platrevamp_billboard.c and platrevamp_follow.c read
+# their row structs out of -- exists nowhere else. On a tree that has never built
+# fused, the directory is absent and those two files fail on "storage size of
+# 'row' isn't known", which is not an implicit declaration and names the wrong
+# culprit: it reads as two broken mod sources when the tree is simply unbuilt.
+# Measured 2026-08-28 from a second checkout where this gate went red for
+# exactly that reason. Say so instead, in the same shape as the line above.
+# The header, not the directory, and not "the directory has something in it"
+# either. `make -n` recreates modinclude on its way to printing the compile line
+# -- empty on one machine here, holding pc_view.h, sound_system.h and
+# .staged-list on another checkout measured the same day -- and on neither does
+# it write pc_modfs.h. So both weaker tests pass on a tree that has generated
+# nothing that matters. Name the header the failing files actually read.
+modinc=$(printf '%s\n' "$template" | tr ' ' '\n' | grep -E '^-I.*/modinclude$' | head -1)
+modinc=${modinc#-I}
+if [ -n "$modinc" ] && [ ! -f "$modinc/pc_modfs.h" ]; then
+    echo "modwarn: $modinc/pc_modfs.h has not been generated" >&2
+    echo "modwarn: (the fused build writes it; run \`make -C $MMO_ROOT fused\` first --" >&2
+    echo "modwarn:  an unbuilt tree, not a mod one -- nothing was checked)" >&2
+    exit 1
+fi
+
 echo "the mod sources declare what they call:"
 for src in $srcs; do
     base=$(basename "$src" .c)

@@ -198,6 +198,73 @@ static void test_window_to_touch(void)
 }
 
 /*
+ * The Underground, which is the one place the game hands the two screens over
+ * the other way round: the world IS the touch screen and the second screen is
+ * a map of it. Two things have to hold together for a tap to reach the cavern,
+ * and until 2026-08-28 the second one did not: the pen has to map through the
+ * BIG rect, and the window drawing no second screen must not take the pen with
+ * it -- the rect being left out is not the one the pen is aimed at. Nothing in
+ * the Underground answered a tap for as long as that was wrong: not a mining
+ * wall, not the hammer, not the Explorer Kit's own menu.
+ */
+static void test_window_to_touch_swapped(void)
+{
+    struct platrevamp_view_geom g = { 0, PLATREVAMP_ASPECT_NATIVE, 0, 0 };
+    const int layouts[2] = { PLATREVAMP_LAYOUT_FILL, PLATREVAMP_LAYOUT_SMART };
+    int big = 0, small_ = 0, hidden = 0, unswapped = 0;
+    int i, tx, ty;
+
+    g.swapped = 1;
+    for (i = 0; i < 2; i++) {
+        struct platrevamp_rect d[2];
+
+        g.layout = layouts[i];
+        g.hide_second = 0;
+        platrevamp_view_screen_rects(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                  PLATREVAMP_VIEW_SEC_MIN, 1024, 768, d);
+        /* The pen is the big rect's, and its middle is the middle. */
+        if (platrevamp_view_window_to_touch(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         d[0].x + d[0].w / 2,
+                                         d[0].y + d[0].h / 2,
+                                         &tx, &ty) != 0
+            || abs(tx - PLATREVAMP_VIEW_W / 2) > 1
+            || abs(ty - PLATREVAMP_VIEW_H / 2) > 1) big++;
+        if (platrevamp_view_window_to_touch(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         d[1].x + d[1].w / 2,
+                                         d[1].y + d[1].h / 2,
+                                         &tx, &ty) == 0) small_++;
+
+        /* ...and it stays the pen with no second screen drawn. */
+        g.hide_second = 1;
+        if (platrevamp_view_window_to_touch(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         d[0].x + d[0].w / 2,
+                                         d[0].y + d[0].h / 2,
+                                         &tx, &ty) != 0) hidden++;
+
+        /* Unswapped, the hidden screen IS the pen's, and there is nothing
+         * under a tap on it. */
+        g.swapped = 0;
+        platrevamp_view_screen_rects(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                  PLATREVAMP_VIEW_SEC_MIN, 1024, 768, d);
+        if (platrevamp_view_window_to_touch(&g, PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                         PLATREVAMP_VIEW_SEC_MIN, 1024, 768,
+                                         d[1].x + d[1].w / 2,
+                                         d[1].y + d[1].h / 2,
+                                         &tx, &ty) == 0) unswapped++;
+        g.swapped = 1;
+    }
+    CHECK(big == 0, "swapped: the pen is the big rect's, middle for middle");
+    CHECK(small_ == 0, "swapped: the small rect is the map, and takes no pen");
+    CHECK(hidden == 0,
+          "swapped: no second screen drawn still leaves the pen alone");
+    CHECK(unswapped == 0,
+          "unswapped: no second screen drawn is no pen on it");
+}
+
+/*
  * The pen against a wide frame. Extra published columns do not take layout
  * space, so the dest *is* the 256-column panel: the left edge is column 0,
  * the right edge is column 255, and a stylus over the dest maps the same
@@ -542,6 +609,7 @@ int view_geom_tests_run(void)
     test_fit();
     test_screen_rects();
     test_window_to_touch();
+    test_window_to_touch_swapped();
     test_window_to_touch_wide();
     test_panel_scale();
     test_fill();

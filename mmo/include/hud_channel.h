@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 #define PLATREVAMP_HUD_MAGIC   0x4F4D4855u /* 'OMHU' */
-#define PLATREVAMP_HUD_VERSION 10u
+#define PLATREVAMP_HUD_VERSION 11u
 #define PLATREVAMP_HUD_SUFFIX  ".hud"
 
 #define PLATREVAMP_HUD_LOWER_POKETCH 0u
@@ -424,6 +424,14 @@ struct platrevamp_hud_snap {
      * the window needs the fact to draw the same refusal. (The party's is
      * party_n.) */
     uint32_t has_dex;
+    /* The player is in the Underground. The cavern hands the two screens
+     * back the other way round and holds resources of its own on the field's
+     * heaps, and retail's Underground has no start menu at all -- X opens the
+     * Explorer Kit's menu there, not the bag. So none of the engine screens
+     * this bar names can be opened from down there, and the window draws them
+     * disabled off this rather than the guest refusing a press it should not
+     * have been offered. */
+    uint32_t underground;
     struct platrevamp_hud_chat   chat[PLATREVAMP_HUD_CHAT_N];
     struct platrevamp_hud_party  party[PLATREVAMP_HUD_PARTY_N];
     struct platrevamp_hud_person friends[PLATREVAMP_HUD_FRIEND_N];

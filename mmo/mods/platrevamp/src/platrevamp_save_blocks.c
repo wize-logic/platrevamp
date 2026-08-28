@@ -4,7 +4,7 @@
  * three classes, and it has said for a long time that the SERVER class is
  * "seated from the server and never persisted". For most blocks that is true:
  * the party, the bag, the flags and the tile each have their own wire op and
- * their own owner. For four of them it was a promise nothing kept. They were
+ * their own owner. For five of them it was a promise nothing kept. They were
  * never seated, never reported and never written to disk, so what the game
  * wrote into them lived for exactly one session:
  *
@@ -17,6 +17,27 @@
  *   SEAL_CASE             ball capsules and their seals, which play when a
  *                         contestant is sent out
  *   LINK_CONTEST_RECORDS  the link contest placement board
+ *   OPTIONS               the in-game Settings screen -- text speed, sound
+ *                         mode, battle scene and style, the frame. Part of the
+ *                         PLAYER block rather than one of its own, so it
+ *                         crosses under an id of this client's; see below
+ *   TRAINER_ID            the trainer id and the secret id, likewise part of
+ *                         PLAYER. Was written from the character's entity id,
+ *                         whose low sixteen bits are the server's kind tag, so
+ *                         every card on the server read IDNo 36864
+ *   POKEDEX               every species seen and caught, which is what makes a
+ *                         catch the FIRST one. Minted empty at every join, so
+ *                         every Pokemon a player ever caught was new to the
+ *                         dex, every time, and the entry screen opened again
+ *                         for a species they had had for weeks. The server has
+ *                         held the same facts all along (`Pokedex.kt` keeps
+ *                         them as story flags, and marks a catch on the grant
+ *                         this client already reports) — it just had nowhere
+ *                         to put them back. This is that place: the engine's
+ *                         own block, whole, which also carries the two things
+ *                         the flags do not — the forms and languages a dex
+ *                         entry lists, and whether the dex has been obtained
+ *                         at all.
  *
  * WHY THEY GO WHOLE, AND AS OPAQUE BYTES. Each is a struct the engine defines
  * and this client has no reason to understand: a fashion case is a bitfield of
@@ -51,9 +72,64 @@
 
 #include "field/field_system.h"
 #include "field_system.h"
+#include "game_options.h"
+#include "sound.h"
+#include "trainer_info.h"
+#include "save_player.h"
 #include "savedata.h"
 
 #include "../../../include/client.h"
+
+/* The in-game Settings screen: text speed, sound mode, battle scene, battle
+ * style and the frame. Not a save table entry of its own -- the engine keeps
+ * the four of them as a two-byte bitfield at the front of the PLAYER block,
+ * beside the trainer's name, id, money and clock. Those neighbours are the
+ * server's and are seated from the character record every join, so the whole
+ * block cannot ride this list: the seat and the record would each be writing
+ * the other's fields, and a money change or a ticking clock would report the
+ * options with it every few seconds.
+ *
+ * So the options cross as a block of their own under an id no save table
+ * entry will ever have. The server stores what arrives against the id it
+ * arrives under and reads nothing inside it, so an id it does not know is an
+ * id it does not need to know; the assert below is what keeps that true if
+ * the engine's table ever grows this far.
+ *
+ * The button mode is in these two bytes and is deliberately not what decides
+ * anything: it moved out to the launcher, and platrevamp_input.c answers
+ * Options_ButtonMode from there rather than from the save. Seating the bits
+ * is therefore harmless and keeps the block whole. */
+#define PLATREVAMP_SAVE_BLOCK_OPTIONS 0xC0
+
+/* The trainer id, which is the visible IDNo in its low half and the secret id
+ * in its high half. Also part of PLAYER, and here for the same reason as the
+ * options -- but with one thing of its own.
+ *
+ * It used to be written from the character's entity id, and the server puts a
+ * kind tag in the low sixteen bits of that, so every player on the server read
+ * 36864 off their trainer card: 0x9000, the tag saying "this is a character".
+ * The id is not the server's to hand out anyway. `GameStartNewSave` already
+ * rolls a real one out of the engine's RNG, the way a cartridge does at the
+ * start of a game -- the only thing missing was somewhere to keep it, so it
+ * was rolled fresh on every join and the card reported a different number
+ * every time it was not reporting the tag.
+ *
+ * This is that place. And because the engine's default here is a fresh roll
+ * rather than a fixed struct, it is the one block reported even when the
+ * server sent nothing for it: leaving it unreported is what would make the
+ * next join roll again. */
+#define PLATREVAMP_SAVE_BLOCK_TRAINER_ID 0xC1
+
+typedef char platrevamp_save_blocks_own_ids[
+    (PLATREVAMP_SAVE_BLOCK_OPTIONS >= SAVE_TABLE_ENTRY_MAX &&
+     PLATREVAMP_SAVE_BLOCK_TRAINER_ID >= SAVE_TABLE_ENTRY_MAX) ? 1 : -1];
+
+/* Whether a block's engine default is a fresh roll rather than a fixed
+ * struct, and so has to reach the server on the first join that has one. */
+static int block_is_minted(int id)
+{
+    return id == PLATREVAMP_SAVE_BLOCK_TRAINER_ID;
+}
 
 /* The blocks this file keeps. Order is the report's order and nothing depends
  * on it. Adding one here is the whole change: the wire, the store and the seat
@@ -63,6 +139,9 @@ static const int kBlocks[] = {
     SAVE_TABLE_ENTRY_POFFINS,
     SAVE_TABLE_ENTRY_SEAL_CASE,
     SAVE_TABLE_ENTRY_LINK_CONTEST_RECORDS,
+    SAVE_TABLE_ENTRY_POKEDEX,
+    PLATREVAMP_SAVE_BLOCK_OPTIONS,
+    PLATREVAMP_SAVE_BLOCK_TRAINER_ID,
 };
 
 #define BLOCK_COUNT ((int)(sizeof kBlocks / sizeof kBlocks[0]))
@@ -75,6 +154,7 @@ typedef char platrevamp_save_blocks_fit[
 static u8 s_shadow[BLOCK_COUNT][MMO_SAVE_BLOCK_BYTES];
 static int s_len[BLOCK_COUNT];   /* this build's size for the block, once known */
 static int s_wide[BLOCK_COUNT];  /* the block is past the wire's width; skipped */
+static int s_owed[BLOCK_COUNT];  /* minted here; the server has yet to hear it */
 static int s_watching;
 static unsigned s_applied;       /* the seat generation already written */
 static int s_reported;
@@ -84,9 +164,36 @@ void platrevamp_save_blocks_reset(void)
     memset(s_shadow, 0, sizeof s_shadow);
     memset(s_len, 0, sizeof s_len);
     memset(s_wide, 0, sizeof s_wide);
+    memset(s_owed, 0, sizeof s_owed);
     s_watching = 0;
     s_applied = 0;
     s_reported = 0;
+}
+
+/* Where one block lives in this save, and how wide this build makes it. Every
+ * id on the list but one is a save table entry answered by the engine's own
+ * table; the options are the part of PLAYER this client keeps, and the engine
+ * hands those out by themselves. */
+static u8 *block_body(SaveData *save, int id, int *out_len)
+{
+    int len;
+    u8 *at;
+
+    if (id == PLATREVAMP_SAVE_BLOCK_OPTIONS) {
+        len = (int)sizeof(Options);
+        at = (u8 *)SaveData_GetOptions(save);
+    } else if (id == PLATREVAMP_SAVE_BLOCK_TRAINER_ID) {
+        TrainerInfo *info = SaveData_GetTrainerInfo(save);
+
+        len = (int)sizeof(u32);
+        at = (info != NULL) ? (u8 *)&info->id : NULL;
+    } else {
+        len = SaveTableEntry_BodySize(id);
+        at = SaveData_SaveTable(save, id);
+    }
+    if (out_len != NULL)
+        *out_len = len;
+    return at;
 }
 
 /* This build's size for a block, and the pointer to it. Returns NULL for a
@@ -96,11 +203,11 @@ void platrevamp_save_blocks_reset(void)
 static u8 *block_at(SaveData *save, int i, int *out_len)
 {
     void *at;
-    int len;
+    int len = 0;
 
     if (s_wide[i])
         return NULL;
-    len = SaveTableEntry_BodySize(kBlocks[i]);
+    at = block_body(save, kBlocks[i], &len);
     if (len <= 0)
         return NULL;
     if (len > MMO_SAVE_BLOCK_BYTES) {
@@ -109,7 +216,6 @@ static u8 *block_at(SaveData *save, int i, int *out_len)
         s_wide[i] = 1;
         return NULL;
     }
-    at = SaveData_SaveTable(save, kBlocks[i]);
     if (at == NULL)
         return NULL;
     s_len[i] = len;
@@ -125,6 +231,7 @@ static u8 *block_at(SaveData *save, int i, int *out_len)
 static void seat_apply(SaveData *save, const platrevamp_script_state *st)
 {
     int seated = 0;
+    int options_seated = 0;
     int i, k;
 
     for (i = 0; i < BLOCK_COUNT; i++) {
@@ -133,6 +240,7 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
 
         if (at == NULL)
             continue;
+        s_owed[i] = block_is_minted(kBlocks[i]);
         for (k = 0; k < st->block_count; k++) {
             if (st->block[k].id != kBlocks[i])
                 continue;
@@ -146,11 +254,24 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
                 break;
             }
             memcpy(at, st->block[k].data, (size_t)len);
+            s_owed[i] = 0;
+            if (kBlocks[i] == PLATREVAMP_SAVE_BLOCK_OPTIONS)
+                options_seated = 1;
             seated++;
             break;
         }
         memcpy(s_shadow[i], at, (size_t)len);
     }
+
+    /* The one setting in the options block that is not re-read where it is
+     * used. Everything else in there is asked for at the moment it matters --
+     * a text speed per printed line, a frame per drawn window, a battle scene
+     * when a battle starts -- but the sound mode was handed to the mixer at
+     * boot (`SoundSystem_Init`) and nothing asks again, so a seated stereo
+     * would have stayed mono for the whole session. Retail's own settings
+     * screen does exactly this call when the player changes it. */
+    if (options_seated)
+        Sound_SetPlaybackMode(Options_SoundMode(SaveData_GetOptions(save)));
 
     if (st->blocks_dropped)
         printf("platrevamp: %d seated save block(s) past this client's caps were"
@@ -206,7 +327,7 @@ int platrevamp_save_blocks_collect(void *fieldSystemVoid, platrevamp_client *c,
 
         if (at == NULL)
             continue;
-        if (memcmp(at, s_shadow[i], (size_t)len) == 0)
+        if (!s_owed[i] && memcmp(at, s_shadow[i], (size_t)len) == 0)
             continue;
         out[n].id = kBlocks[i];
         out[n].len = len;
@@ -231,11 +352,12 @@ void platrevamp_save_blocks_commit(void *fieldSystemVoid)
     for (k = 0; k < s_queued_n; k++) {
         int i = s_queued[k];
         int len = s_len[i];
-        const u8 *at = SaveData_SaveTable(fs->saveData, kBlocks[i]);
+        const u8 *at = block_body(fs->saveData, kBlocks[i], NULL);
 
         if (at == NULL || len <= 0)
             continue;
         memcpy(s_shadow[i], at, (size_t)len);
+        s_owed[i] = 0;
         s_reported++;
         printf("platrevamp: save block %d reported (%d bytes, %d this session)\n",
                kBlocks[i], len, s_reported);

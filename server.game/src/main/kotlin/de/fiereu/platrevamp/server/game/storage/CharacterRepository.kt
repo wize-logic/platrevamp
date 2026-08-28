@@ -419,6 +419,9 @@ constructor(
           condTough = conditions.tough.toShort(),
           sheen = sheen.toShort(),
           superContestRibbons = superContestRibbons,
+          caughtRegionId = caughtRegionId.toShort(),
+          caughtBankId = caughtBankId.toShort(),
+          caughtMapId = caughtMapId.toShort(),
       )
 
   private fun PokemonRecord.toPokemon(): Pokemon =
@@ -461,6 +464,9 @@ constructor(
               ),
           sheen = (sheen ?: 0).toInt(),
           superContestRibbons = superContestRibbons ?: 0L,
+          caughtRegionId = (caughtRegionId ?: -1).toInt(),
+          caughtBankId = (caughtBankId ?: -1).toInt(),
+          caughtMapId = (caughtMapId ?: -1).toInt(),
       )
 
   private fun PokemonRecord.hydrateEvs(): EVs =

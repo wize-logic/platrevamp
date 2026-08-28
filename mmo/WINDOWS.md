@@ -17,6 +17,23 @@ make -C mmo -f Makefile.win fused       # the game (needs the engine checkout)
 make -C mmo -f Makefile.win package     # all four as one zip -- see below
 ```
 
+And to run what you just built, from this WSL shell:
+
+```bash
+./play-windows.sh                       # build check, stage, and Play
+./play-windows.sh --menu                # the front door instead
+./play-windows.sh --plan                # the two command lines, then stop
+```
+
+It exists because three things have to be right at once and each fails
+silently: from Windows `127.0.0.1` is the *Windows* machine, so the client has
+to dial the address WSL is reachable on; a Windows process reading this repo
+reads it over `\\wsl.localhost`, where one cartridge read costs 20-57 ms
+against 0.08 ms from NTFS, so the exes and the ROM are staged on the Windows
+TEMP; and the front door reads `%APPDATA%\platrevamp`, so nothing configured on
+this side reaches it unless `APPDATA` is pointed somewhere this side wrote.
+The script's own header is the long version.
+
 `mmo/Makefile.win` is `mmo/Makefile` retargeted at `i686-w64-mingw32`: one
 pipeline, two toolchains. Everything in the ELF makefile is `?=`, so this
 file sets what genuinely differs and inherits the rest. pokediamond wrote its

@@ -21,11 +21,115 @@ static void glyph_free(struct view_ui_gpu *g)
 {
     int i;
 
-    for (i = 0; i < 96; i++) {
-        if (g->glyph[i] != NULL)
-            SDL_DestroyTexture(g->glyph[i]);
-        g->glyph[i] = NULL;
+    for (i = 0; i < VIEW_UI_GLYPHS; i++) {
+        if (g->gl[i].tex != NULL)
+            SDL_DestroyTexture(g->gl[i].tex);
     }
+    memset(g->gl, 0, sizeof g->gl);
+}
+
+/* The slot a code point lives in, claiming a free one on the way. ASCII is
+ * its own index; everything else is open-addressed on the code point, which
+ * needs no ordering and no allocation. NULL means the extra table is full,
+ * and the caller draws '?' rather than growing a cache the whole window
+ * shares. */
+static struct view_ui_glyph *glyph_slot(struct view_ui_gpu *g, uint32_t cp)
+{
+    unsigned start, i;
+
+    if (cp >= 32u && cp < 128u)
+        return &g->gl[cp - 32u];
+    start = (unsigned)(cp % (uint32_t)VIEW_UI_GLYPH_EXTRA);
+    for (i = 0; i < (unsigned)VIEW_UI_GLYPH_EXTRA; i++) {
+        struct view_ui_glyph *sl =
+            &g->gl[VIEW_UI_GLYPH_ASCII + (start + i) % VIEW_UI_GLYPH_EXTRA];
+
+        if (sl->cp == cp)
+            return sl;
+        if (sl->cp == 0) {
+            sl->cp = cp;
+            return sl;
+        }
+    }
+    return NULL;
+}
+
+/* Fill a slot's metrics, and its texture when a renderer is at hand. Called
+ * from the measure with `ren` NULL: FreeType alone answers a width, and the
+ * texture is made on the first draw instead. */
+static void glyph_load(struct view_ui_gpu *g, SDL_Renderer *ren,
+                       struct view_ui_glyph *sl)
+{
+    FT_Face face = (FT_Face)g->ft_face;
+    FT_GlyphSlot got;
+    SDL_Surface *surf;
+    unsigned char *src, *dst;
+    int x, y, pitch;
+
+    if (sl == NULL || face == NULL)
+        return;
+    if (sl->metrics && (sl->drawn || ren == NULL))
+        return;
+    if (FT_Load_Char(face, (FT_ULong)sl->cp,
+                     ren != NULL ? FT_LOAD_RENDER : FT_LOAD_DEFAULT) != 0) {
+        /* A face without this glyph still has to answer a width, or the
+         * measure and the draw disagree about where the next character is. */
+        sl->metrics = 1;
+        sl->drawn = 1;
+        return;
+    }
+    got = face->glyph;
+    sl->left = (short)got->bitmap_left;
+    sl->top = (short)got->bitmap_top;
+    sl->adv = (short)(got->advance.x >> 6);
+    sl->metrics = 1;
+    if (ren == NULL)
+        return;
+    sl->drawn = 1;
+    sl->w = (short)got->bitmap.width;
+    sl->h = (short)got->bitmap.rows;
+    if (sl->w < 1 || sl->h < 1)
+        return;
+    surf = SDL_CreateRGBSurfaceWithFormat(0, sl->w, sl->h, 32,
+                                          SDL_PIXELFORMAT_ARGB8888);
+    if (surf == NULL)
+        return;
+    SDL_LockSurface(surf);
+    src = got->bitmap.buffer;
+    dst = (unsigned char *)surf->pixels;
+    pitch = surf->pitch;
+    for (y = 0; y < sl->h; y++) {
+        for (x = 0; x < sl->w; x++) {
+            unsigned char a = src[y * (int)got->bitmap.pitch + x];
+            unsigned char *p = dst + y * pitch + x * 4;
+
+            p[0] = 255;
+            p[1] = 255;
+            p[2] = 255;
+            p[3] = a;
+        }
+    }
+    SDL_UnlockSurface(surf);
+    sl->tex = SDL_CreateTextureFromSurface(ren, surf);
+    SDL_FreeSurface(surf);
+    if (sl->tex != NULL)
+        SDL_SetTextureBlendMode(sl->tex, SDL_BLENDMODE_BLEND);
+}
+
+/* The slot to draw `cp` with, loaded. A code point this face has no room for
+ * falls back to '?' rather than to nothing, so the text still lines up. */
+static struct view_ui_glyph *glyph_get(struct view_ui_gpu *g,
+                                       SDL_Renderer *ren, uint32_t cp)
+{
+    struct view_ui_glyph *sl;
+
+    if (cp < 32u || cp == 127u)
+        cp = '?';
+    sl = glyph_slot(g, cp);
+    if (sl == NULL)
+        sl = glyph_slot(g, '?');
+    glyph_load(g, ren, sl);
+    return sl;
 }
 
 void view_ui_gpu_free(struct view_ui_gpu *g)
@@ -81,46 +185,11 @@ int view_ui_font_ready(struct view_ui_gpu *g, SDL_Renderer *ren, int px)
     if (FT_Set_Pixel_Sizes(face, 0, (unsigned)px) != 0)
         return 0;
     g->ascent = (int)(face->size->metrics.ascender >> 6);
-    for (i = 0; i < 96; i++) {
-        FT_GlyphSlot slot;
-        SDL_Surface *surf;
-        unsigned char *src, *dst;
-        int x, y, pitch;
-
-        if (FT_Load_Char(face, (unsigned)(i + 32), FT_LOAD_RENDER) != 0)
-            continue;
-        slot = face->glyph;
-        g->gleft[i] = (short)slot->bitmap_left;
-        g->gtop[i] = (short)slot->bitmap_top;
-        g->gadv[i] = (short)(slot->advance.x >> 6);
-        g->gw[i] = (short)slot->bitmap.width;
-        g->gh[i] = (short)slot->bitmap.rows;
-        if (g->gw[i] < 1 || g->gh[i] < 1)
-            continue;
-        surf = SDL_CreateRGBSurfaceWithFormat(0, g->gw[i], g->gh[i], 32,
-                                              SDL_PIXELFORMAT_ARGB8888);
-        if (surf == NULL)
-            continue;
-        SDL_LockSurface(surf);
-        src = slot->bitmap.buffer;
-        dst = (unsigned char *)surf->pixels;
-        pitch = surf->pitch;
-        for (y = 0; y < g->gh[i]; y++) {
-            for (x = 0; x < g->gw[i]; x++) {
-                unsigned char a = src[y * (int)slot->bitmap.pitch + x];
-                unsigned char *p = dst + y * pitch + x * 4;
-
-                p[0] = 255;
-                p[1] = 255;
-                p[2] = 255;
-                p[3] = a;
-            }
-        }
-        SDL_UnlockSurface(surf);
-        g->glyph[i] = SDL_CreateTextureFromSurface(ren, surf);
-        SDL_FreeSurface(surf);
-        if (g->glyph[i] != NULL)
-            SDL_SetTextureBlendMode(g->glyph[i], SDL_BLENDMODE_BLEND);
+    /* ASCII up front, because every window draws all of it and the slots are
+     * already reserved. Anything above it waits until the window meets it. */
+    for (i = 0; i < VIEW_UI_GLYPH_ASCII; i++) {
+        g->gl[i].cp = (uint32_t)(i + 32);
+        glyph_load(g, ren, &g->gl[i]);
     }
     g->px = px;
     g->ready = 1;
@@ -288,18 +357,23 @@ void view_ui_border(SDL_Renderer *ren, int x, int y, int w, int h,
     SDL_RenderDrawRect(ren, &rc);
 }
 
-int view_ui_text_width(const struct view_ui_gpu *g, const char *s)
+int view_ui_text_width(struct view_ui_gpu *g, const char *s)
 {
     int w = 0;
 
-    if (s == NULL)
+    if (g == NULL || s == NULL)
         return 0;
-    for (; *s != '\0'; s++) {
-        unsigned char c = (unsigned char)*s;
+    while (*s != '\0') {
+        struct view_ui_glyph *sl;
+        uint32_t cp;
+        unsigned step = view_ui_utf8(s, &cp);
 
-        if (c < 32 || c > 127)
-            c = '?';
-        w += g->gadv[c - 32];
+        if (step == 0)
+            break;
+        s += step;
+        sl = glyph_get(g, NULL, cp);
+        if (sl != NULL)
+            w += sl->adv;
     }
     return w;
 }
@@ -309,25 +383,29 @@ void view_ui_text(SDL_Renderer *ren, struct view_ui_gpu *g,
 {
     if (s == NULL || !g->ready)
         return;
-    for (; *s != '\0'; s++) {
-        unsigned char c = (unsigned char)*s;
-        int i;
+    while (*s != '\0') {
+        struct view_ui_glyph *sl;
+        uint32_t cp;
+        unsigned step = view_ui_utf8(s, &cp);
         SDL_Rect dst;
 
-        if (c < 32 || c > 127)
-            c = '?';
-        i = (int)c - 32;
-        if (g->glyph[i] != NULL) {
-            dst.x = x + g->gleft[i];
-            dst.y = y + g->ascent - g->gtop[i];
-            dst.w = g->gw[i];
-            dst.h = g->gh[i];
-            SDL_SetTextureColorMod(g->glyph[i], col.r, col.g, col.b);
-            SDL_SetTextureAlphaMod(g->glyph[i],
+        if (step == 0)
+            break;
+        s += step;
+        sl = glyph_get(g, ren, cp);
+        if (sl == NULL)
+            continue;
+        if (sl->tex != NULL) {
+            dst.x = x + sl->left;
+            dst.y = y + g->ascent - sl->top;
+            dst.w = sl->w;
+            dst.h = sl->h;
+            SDL_SetTextureColorMod(sl->tex, col.r, col.g, col.b);
+            SDL_SetTextureAlphaMod(sl->tex,
                                    (Uint8)fade(col.a ? col.a : 255));
-            SDL_RenderCopy(ren, g->glyph[i], NULL, &dst);
+            SDL_RenderCopy(ren, sl->tex, NULL, &dst);
         }
-        x += g->gadv[i];
+        x += sl->adv;
     }
 }
 
@@ -384,17 +462,25 @@ void view_ui_text_in(SDL_Renderer *ren, struct view_ui_gpu *g,
 
 int view_ui_measure_gpu(void *ctx, const char *s, int len)
 {
-    const struct view_ui_gpu *g = ctx;
-    int i, w = 0;
+    struct view_ui_gpu *g = ctx;
+    int i = 0, w = 0;
 
     if (g == NULL || s == NULL)
         return 0;
-    for (i = 0; i < len && s[i] != '\0'; i++) {
-        unsigned char c = (unsigned char)s[i];
+    while (i < len && s[i] != '\0') {
+        struct view_ui_glyph *sl;
+        uint32_t cp;
+        unsigned step = view_ui_utf8(s + i, &cp);
 
-        if (c < 32 || c > 127)
-            c = '?';
-        w += g->gadv[c - 32];
+        /* A prefix that ends inside a sequence is what the wrap is asking
+         * about; the partial character is not measured, because it is not
+         * going to be drawn either. */
+        if (step == 0 || i + (int)step > len)
+            break;
+        i += (int)step;
+        sl = glyph_get(g, NULL, cp);
+        if (sl != NULL)
+            w += sl->adv;
     }
     return w;
 }

@@ -129,9 +129,22 @@ static void maybe_font(void)
 
 static uint32_t lower_now(FieldSystem *fs)
 {
+    extern int platrevamp_underground_active(void);
+
     if (fs == NULL)
         return PLATREVAMP_HUD_LOWER_GUEST;
     if (FieldSystem_HasChildProcess(fs))
+        return PLATREVAMP_HUD_LOWER_GUEST;
+    /* The Underground owns both screens and neither of them is the Poketch:
+     * down there the cavern IS the touch screen and the other one is the
+     * radar map of it, which is why the window lays the two out the other way
+     * round (platrevamp_view_geom.swapped). Saying POKETCH here told the window
+     * there was nothing on the second screen, so it drew no map -- and, worse,
+     * blanked the pen with it, which is why nothing in the cavern answered a
+     * tap: not a mining wall, not the hammer, not the Explorer Kit's own menu.
+     * Read with platrevamp_boot.c's status flag, which is set off the same
+     * answer, so the two halves of that layout never disagree. */
+    if (platrevamp_underground_active())
         return PLATREVAMP_HUD_LOWER_GUEST;
     /* A comm scene between its applications (the trade sequence swapping
      * table for animation, an encounter winding the map back up) has no
@@ -143,11 +156,15 @@ static uint32_t lower_now(FieldSystem *fs)
      * processManager->child (FieldSystem_StartChildProcess). A field that is
      * down with no child is a map reload or an app's fade frames, and retail
      * keeps the Poketch up through those -- reporting GUEST here made the
-     * window flash the second screen for the length of a warp's reload. */
-    if (!FieldSystem_IsRunningFieldMap(fs))
-        return PLATREVAMP_HUD_LOWER_POKETCH;
-    if (FieldSystem_GetPoketchSystem() == NULL)
-        return PLATREVAMP_HUD_LOWER_GUEST;
+     * window flash the second screen for the length of a warp's reload.
+     *
+     * Whether the DEVICE is running does not come into it. ov5_021EA728 puts
+     * either the Poketch or the unavailable placeholder on the field's lower
+     * screen, and this window draws neither, so asking made the answer depend
+     * on the device being switched on -- which is why this client used to
+     * switch it on at every join, and why the Jubilife hand-over then crashed
+     * (platrevamp_poketch.c). The field owning its second screen is the whole
+     * question. */
     return PLATREVAMP_HUD_LOWER_POKETCH;
 }
 
@@ -715,6 +732,14 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
     snap.has_dex = (fs != NULL && fs->saveData != NULL &&
                     Pokedex_IsObtained(SaveData_GetPokedex(fs->saveData)))
                        ? 1u : 0u;
+    /* Down in the cavern none of those screens can be opened at all; the
+     * window draws the whole row disabled off this. platrevamp_apps.c refuses
+     * the command too, for a click that was already in flight. */
+    {
+        extern int platrevamp_underground_active(void);
+
+        snap.underground = platrevamp_underground_active() ? 1u : 0u;
+    }
     fill_chat(&snap, c);
     fill_party(&snap, c, fs);
     fill_friends(&snap, c);

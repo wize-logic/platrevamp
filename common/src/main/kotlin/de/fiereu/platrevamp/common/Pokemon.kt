@@ -45,6 +45,16 @@ data class Pokemon(
      * already holds, so this is the whole of a player's contest progression.
      */
     val superContestRibbons: Long = 0L,
+    /**
+     * Where this monster was caught: the region, bank and map the trainer was standing on. The
+     * client turns the triple into the engine's own location label and the summary screen prints
+     * it; -1 in all three means nobody recorded it, and the client shows what the cartridge shows
+     * for a place it does not know, the Mystery Zone. Every monster caught before this was kept has
+     * -1, and there is no way back to where it really was.
+     */
+    val caughtRegionId: Int = -1,
+    val caughtBankId: Int = -1,
+    val caughtMapId: Int = -1,
 ) {
   // seed is an unsigned 32-bit value on the wire, so mask before the modulo to avoid a negative
   // index when the high bit is set.

@@ -750,7 +750,7 @@ static int field_event(struct view_ui_wins *w, const SDL_Event *ev)
 
         if (k == SDLK_BACKSPACE) {
             if (w->field.len > 0)
-                w->field.text[--w->field.len] = '\0';
+                w->field.len = view_ui_utf8_trunc(w->field.text);
             return 1;
         }
         if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {

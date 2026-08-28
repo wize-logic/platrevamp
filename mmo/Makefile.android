@@ -121,10 +121,19 @@ include $(NROOT)/Makefile
 # What "it built for Android" means, read off the finished shared object and
 # off what the build left behind rather than claimed by the flags above.
 #
-# "No Java" is checked as an absence of Java ARTIFACTS under the build
-# directory, not as an absence of tool names in this file. Grepping the text
-# for `javac` and friends matched the list of names doing the grepping, which
-# is the kind of check that is right until somebody reads its output.
+# "No Java" is checked as an absence of Java SOURCES in the tree, not as an
+# absence of tool names in this file. Grepping the text for `javac` and
+# friends matched the list of names doing the grepping, which is the kind of
+# check that is right until somebody reads its output.
+#
+# IT USED TO COUNT BUILD ARTIFACTS, and that stopped being the right question
+# the day the doorbell landed (the one class, below): a successful `make apk`
+# leaves classes.dex, three PlatRevampActivity classes and the APK itself under
+# the build directory, so every `make test` after an APK build failed here
+# with the app's own output. The rule was never about leftovers. It is about
+# what is WRITTEN in this language, and the answer is one file -- the java/
+# directory holds the doorbell and may never hold more, which is exactly what
+# this now says.
 .PHONY: programs androidabi
 programs: $(TARGET) androidabi
 	@echo "android: ok -- $(TARGET)"
@@ -145,13 +154,13 @@ androidabi: $(TARGET)
 	    awk '/ABI_VFP_args/ { f = 1 } f && /Description:/ { print $$2; exit }'`; \
 	 if $(READELF) --dyn-syms $(TARGET) | grep -q ' JNI_OnLoad$$'; then \
 	   echo "androidabi: this object exports JNI_OnLoad -- something Java-shaped got in"; ec=1; fi; \
-	 j=`find $(BUILD) \( -name '*.class' -o -name '*.dex' -o -name '*.jar' \
-	                     -o -name '*.apk' -o -name 'R.java' \) 2>/dev/null | head -3`; \
-	 if [ -n "$$j" ]; then \
-	   echo "androidabi: this build produced Java artifacts:"; \
+	 j=`find $(NROOT) \( -name build -o -name 'build-*' \) -prune -o \
+	        -name '*.java' -print 2>/dev/null | sort`; \
+	 if [ "$$j" != "$(JAVA_SRC)" ]; then \
+	   echo "androidabi: the java in this tree is not the one doorbell:"; \
 	   printf '%s\n' "$$j" | sed 's/^/androidabi:      /'; ec=1; fi; \
 	 if [ $$ec -eq 0 ]; then \
-	   echo "androidabi: ok -- ELF32 ARM shared object, 4-byte enums, no Java"; \
+	   echo "androidabi: ok -- ELF32 ARM shared object, 4-byte enums, one java file"; \
 	   echo "androidabi:      float ABI $${v:-base AAPCS (softfp)} -- armeabi-v7a, not armhf"; \
 	 fi; \
 	 exit $$ec

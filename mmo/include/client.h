@@ -842,6 +842,20 @@ typedef struct {
     int ability_slot;
     int ability_unrenderable;
     int move_unmapped;        /* move slots with no engine id (see idmap.h) */
+    /* WHERE AND WHEN THIS MONSTER WAS CAUGHT, which the summary screen draws and
+     * this client used to invent. The party is rebuilt from these records at
+     * every join (platrevamp_encounter.c), so a field the record does not carry is
+     * a field the engine gets a fresh answer for -- which is how every Pokemon
+     * anyone owned came to have been met today, in the Mystery Zone.
+     *
+     * `caught_map_header` is the engine's own MapHeaderID, crossed here rather
+     * than mod-side so the id map stays in one place; -1 where the record
+     * carried no place or the place is one this engine cannot draw. The engine
+     * wants a location label, one MapHeader_GetMapLabelTextID further on, and
+     * that call needs the engine, so the mod makes it. `caught_at` is unix
+     * seconds, 0 where the record carried none. */
+    int caught_map_header;
+    s32 caught_at;
 } platrevamp_party_mon;
 
 typedef struct {

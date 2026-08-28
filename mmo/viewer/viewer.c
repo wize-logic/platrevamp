@@ -381,6 +381,7 @@ static struct platrevamp_view_geom view_geom_of(const struct view_opts *o)
     g.integer = o->integer;
     g.overlay = 0;
     g.swapped = 0;
+    g.hide_second = 0;
     return g;
 }
 
@@ -406,6 +407,7 @@ static struct platrevamp_view_geom viewer_geom(const struct viewer *vw,
     struct platrevamp_view_geom g = view_geom_of(o);
 
     g.overlay = viewer_poketch(vw, o);
+    g.hide_second = viewer_hides_second(vw);
     /* The game says when it has handed the player the two screens the other
      * way round; the Underground is the one place it does. */
     g.swapped = (vw->status.flags & PLATREVAMP_STATUS_F_UNDERGROUND) != 0;
@@ -1515,13 +1517,6 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                 SDL_GetRendererOutputSize(vw->ren, &in_w, &in_h);
                 view_input_publish(in, vw->shm, &g, vw->src_w, vw->src_h,
                                    vw->sec, in_w, in_h);
-                /* No pen at all onto a hidden screen: with the Poketch's
-                 * rect drawn as nothing, a click there is a click on the
-                 * window's ground, not a blind tap on a watch. */
-                if (viewer_hides_second(vw)) {
-                    vw->shm->in_touch = 0;
-                    in->sent_touch = 0;
-                }
                 /* A pointer on a UI element is the element's in every
                  * layout: no pen under the chat box, even where the world
                  * rect is the touch screen (the Underground's swap). */

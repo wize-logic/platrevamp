@@ -7,12 +7,16 @@
 # the window's UI layer (mmo/UI.md) is where those screens live now. What
 # remains is one arrangement this suite pins so it cannot rot quietly:
 #
-#   1. the guest still ENABLES the vanilla device — a running PoketchSystem
-#      is how the hud page can say lower=poketch at all;
+#   1. the device is the STORY's to switch on — the seat enables it only for
+#      a character the server says was handed one, and `ScrCmd_131` stands
+#      down when one is already running (running it over a live PoketchSystem
+#      destroys the heap that system holds, which is the Jubilife crash);
 #   2. no mod source seats an app on it, and no hook patch exists to;
 #   3. the window HIDES the second screen whenever the guest says the
 #      Poketch would be on it — draws nothing there, stops growing the
-#      band for its pen, and publishes no touch onto the hidden screen.
+#      band for its pen, and publishes no touch onto the hidden screen;
+#   4. and the guest says so from the FIELD, not from the device: asking
+#      whether a PoketchSystem was live is what made the enable load-bearing.
 #
 # boot_test.sh holds the runtime half (a BOOT_WORLD log says "vanilla apps"
 # and never "poketch take"); this file reads the sources, so it never SKIPs.
@@ -23,6 +27,8 @@ set -eu
 ROOT=${1:?usage: poketch_test.sh <mmo-root> [build-dir] [engine-dir]}
 
 POK="$ROOT/mods/platrevamp/src/platrevamp_poketch.c"
+HUD="$ROOT/mods/platrevamp/src/platrevamp_hud.c"
+SCR="$ROOT/mods/platrevamp/patches/src/scrcmd.c.patch"
 VIEW="$ROOT/viewer/viewer.c"
 
 fail=0
@@ -31,12 +37,33 @@ bad() { echo "  FAIL $1"; echo "       $2"; fail=1; }
 
 echo "the poketch mods are gone, the hide remains:"
 
-if [ -f "$POK" ] && grep -q 'Poketch_Enable' "$POK" \
-        && grep -q 'SystemFlag_ClearPoketchHidden' "$POK"; then
-    ok "the guest still enables the vanilla device"
+if [ -f "$POK" ] && grep -q 'FLAG_RECEIVED_POKETCH' "$POK" \
+        && grep -q 'Poketch_Enable' "$POK"; then
+    ok "the device is switched on only where the story handed one over"
 else
-    bad "the guest still enables the vanilla device" \
-        "platrevamp_poketch.c must keep Poketch_Enable + ClearPoketchHidden"
+    bad "the device is switched on only where the story handed one over" \
+        "platrevamp_poketch.c must gate Poketch_Enable on FLAG_RECEIVED_POKETCH"
+fi
+
+if [ -f "$POK" ] && ! grep -q 'SystemFlag_ClearPoketchHidden' "$POK"; then
+    ok "the seat no longer forces the device on"
+else
+    bad "the seat no longer forces the device on" \
+        "an unconditional enable is what makes ScrCmd_131 crash in Jubilife"
+fi
+
+if [ -f "$SCR" ] && grep -q 'FieldSystem_GetPoketchSystem() != NULL' "$SCR"; then
+    ok "the switch-on command stands down on a running device"
+else
+    bad "the switch-on command stands down on a running device" \
+        "scrcmd.c.patch must guard ScrCmd_131; it Heap_Destroys HEAP_ID_POKETCH_APP"
+fi
+
+if [ -f "$HUD" ] && ! grep -q 'FieldSystem_GetPoketchSystem' "$HUD"; then
+    ok "the guest reads the field, not the device, for its lower screen"
+else
+    bad "the guest reads the field, not the device, for its lower screen" \
+        "lower_now() must not ask whether a PoketchSystem is running"
 fi
 
 if ! grep -rq 'PoketchSystem_SetAppFunctions' "$ROOT/mods/platrevamp/src"; then

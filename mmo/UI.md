@@ -17,8 +17,9 @@ every retail number behind them are one SDL-free file,
 retail in-game UI" below.
 
 **The rule going forward: new UI goes on this layer.** Not on the Poketch —
-the poketch mods are gone, the device runs vanilla, and the window hides
-the second screen entirely whenever the guest would show the Poketch on it
+the poketch mods are gone, the device is vanilla and the story's to switch
+on, and the window hides the second screen entirely for the whole of a
+settled field, whether the device or its unavailable placeholder is on it
 — not painted onto the guest's framebuffer, and not as a panel over a DS
 band (the host panel that once did that is deleted; its five widget
 screens return as elements here, drawn from the same snapshot fields that

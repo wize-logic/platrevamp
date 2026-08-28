@@ -139,6 +139,22 @@ static int direct_code(int screen)
  * would simply not have offered the row. */
 static int refused(FieldSystem *fs, int screen)
 {
+    extern int platrevamp_underground_active(void);
+
+    /* The Underground opens none of them, and this is a crash rather than a
+     * cosmetic refusal. The cavern holds its own resources on the field's
+     * heaps and its own two SysTasks reading them, and it hands the player
+     * the two LCDs the other way round; an engine app tears all of that down
+     * around itself and comes back onto the overworld's arrangement. Retail
+     * never has to deal with it: there is no start menu underground at all,
+     * X is the Explorer Kit's own menu, so no path in the game reaches these
+     * screens from down there. Ours reached them because the map is running
+     * like any other and nothing in the path knew where it was. */
+    if (platrevamp_underground_active()) {
+        printf("platrevamp: the %s screen does not open in the Underground\n",
+               screen_name(screen));
+        return 1;
+    }
     if (screen == PLATREVAMP_HUD_SCREEN_DEX &&
         !Pokedex_IsObtained(SaveData_GetPokedex(fs->saveData))) {
         printf("platrevamp: no pokedex on this save; the screen stays shut\n");
@@ -189,6 +205,10 @@ void platrevamp_apps_pump(FieldSystem *fs)
     /* The engine's own start menu is a field task and cleans up after
      * itself; the page keeps the command for compatibility. */
     if (s_want == PLATREVAMP_HUD_SCREEN_START) {
+        if (refused(fs, s_want)) {
+            s_want = -1;
+            return;
+        }
         if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
             || FieldSystem_HasChildProcess(fs)) {
             hold_expired();

@@ -1496,7 +1496,7 @@ typedef struct { u16 id; u16 value; } mmo_script_var;
  * the wire did not keep: the policy said the server owned them and nothing ever
  * seated or reported one, so a contest ribbon's accessory, a cooked poffin and a
  * link contest's record all lasted exactly one session. */
-#define MMO_SAVE_BLOCK_MAX   6      /* blocks one frame may carry */
+#define MMO_SAVE_BLOCK_MAX   8      /* blocks one frame may carry */
 /* The widest block this client will sync. 8192 rather than a tighter number
  * because the engine's own biggest candidate is the battle frontier's, measured
  * at 5,672 bytes in this build (`BattleFrontierSave_Size`), of which about 350
@@ -1687,6 +1687,14 @@ void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id);
  * server can add one without stranding an older client. DIVERGENCE.md carries
  * the row. */
 #define MMO_MON_TLV_RIBBONS_SUPER 1  /* 8 bytes, little-endian: the mask above */
+/* Where the monster was caught: three S16LE, region then bank then map, the
+ * server's own ids — the same triple a warp names. The engine wants a location
+ * label instead, which is a map header away (idmap.h, then the engine's own
+ * MapHeader_GetMapLabelTextID), so the crossing happens on this side and not on
+ * the server's. Absent from a record whose monster was caught before the server
+ * started keeping it, and every one of those keeps the answer retail gives for
+ * an unknown place: Mystery Zone. */
+#define MMO_MON_TLV_CAUGHT_WHERE  2  /* 6 bytes: region, bank, map */
 
 /* BattleOutcome (0xCF), c2s only: what an engine-run scene left each party
  * member as. U8 count, then per monster: S64LE server monster id, U8 level,
@@ -2388,6 +2396,11 @@ typedef struct {
     int form;                    /* alternate forme, 0 for the ordinary one */
     u16 rarity;                  /* shiny/hidden-ability/alpha/... bit set */
     s32 caught_at;               /* unix seconds */
+    /* Where it was caught, as the server holds it. -1 in all three for a record
+     * that carries no such tail. See MMO_MON_TLV_CAUGHT_WHERE. */
+    int caught_region;
+    int caught_bank;
+    int caught_map;
     int egg;
 } mmo_monster;
 

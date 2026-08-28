@@ -179,9 +179,9 @@ extern int platrevamp_font_draw_utf8(uint32_t *surf, int x, int y, const char *s
                                   uint32_t fg);
 extern int platrevamp_font_width_utf8(const char *s);
 
-/* platrevamp_poketch.c: the vanilla device is enabled and left alone; the
- * window hides the second screen while the device would be on it. */
-extern void platrevamp_poketch_seat(SaveData *save);
+/* platrevamp_poketch.c: the vanilla device is switched on only where the story
+ * says it was handed over; the window hides the second screen either way. */
+extern void platrevamp_poketch_seat(SaveData *save, const platrevamp_script_state *st);
 extern void platrevamp_poketch_report(FieldSystem *fs);
 
 /* platrevamp_mail.c: the engine mail app is a display of the server mailbox. */
@@ -793,7 +793,7 @@ int platrevamp_boot_into_world(void *saveDataVoid)
         return 0;
 
     pc_lab_start_new_save((SaveData *)saveDataVoid);
-    platrevamp_poketch_seat((SaveData *)saveDataVoid);
+    platrevamp_poketch_seat((SaveData *)saveDataVoid, NULL);
     printf("platrevamp: booting straight into the overworld\n");
     return 1;
 }
@@ -1014,11 +1014,12 @@ static void seat_trainer(SaveData *save)
     }
     if (ws->gender == 0 || ws->gender == 1)
         TrainerInfo_SetGender(info, ws->gender);
-    /* The engine field is 32 bits; the character id is 64. The low half
-     * is stable per character. The full id is what the log and the
-     * world-state snapshot keep. */
-    if (ws->character_id != 0)
-        TrainerInfo_SetID(info, (u32)ws->character_id);
+    /* The trainer id is deliberately NOT written here. It used to be the low
+     * half of the character's entity id, and the server keeps a kind tag in
+     * exactly those bits, so every player's card read IDNo 36864. The id is
+     * the one GameStartNewSave rolls, kept across joins as a save block
+     * (platrevamp_save_blocks.c); the full character id is what the log and the
+     * world-state snapshot carry. */
     seat_trainer_money(info, ws->money);
     seat_rival_name(save);
 
@@ -1050,13 +1051,12 @@ static void seat_and_enter_field(SaveData *saveData)
         return;
 
     pc_lab_start_new_save(saveData);
-    platrevamp_poketch_seat(saveData);
+    platrevamp_poketch_seat(saveData, platrevamp_client_script_state(g_client));
     loc = FieldOverworldState_GetPlayerLocation(SaveData_GetFieldOverworldState(saveData));
     *loc = g_seat;
     /* Name and gender must land before GameStartNewSave: it derives the
      * Union Room appearance from gender, and FieldMapChange builds the
-     * avatar from TrainerInfo_Gender. The id is written here too and
-     * again once that path has rolled its own. */
+     * avatar from TrainerInfo_Gender. */
     seat_trainer(saveData);
     EnqueueApplication(FS_OVERLAY_ID(game_start), &gGameStartNewSaveAppTemplate);
     printf("platrevamp: leaving %s for header %d at (%d,%d)\n",
@@ -3714,9 +3714,9 @@ static void try_apply_seat(FieldSystem *fs)
         snap_avatar(fs, g_seat.x, g_seat.z, g_seat.faceDirection);
 
     g_seated = 1;
-    /* GameStartNewSave has now rolled a random trainer id. Write the
-     * server's again, and seat a BOOT_WORLD save that was minted before
-     * the join. */
+    /* GameStartNewSave has rolled a trainer id and re-inited the block the
+     * name and money live in; write those again. The id it rolled stands
+     * until the save-block seat replaces it with this character's own. */
     seat_trainer(fs->saveData);
     platrevamp_bag_mark_dirty();
     platrevamp_bag_sync(fs->saveData, FieldSystem_HasChildProcess(fs));

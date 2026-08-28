@@ -2610,6 +2610,10 @@ void mmo_game_write_item_use(mmo_wbuf *w, u16 item_id, s64 target, s32 trailer)
 static int read_monster(mmo_rbuf *r, mmo_monster *out)
 {
     memset(out, 0, sizeof *out);
+    /* Absent is not the same as region 0 bank 0 map 0, which is a real map. */
+    out->caught_region = -1;
+    out->caught_bank = -1;
+    out->caught_map = -1;
     out->id = mmo_get_s64le(r);
     /* A flagged second id, never set in a capture; nothing follows when clear. */
     if (mmo_get_u8(r) == 1)
@@ -2692,6 +2696,12 @@ static int read_monster(mmo_rbuf *r, mmo_monster *out)
         tail -= len;
         if (tag == MMO_MON_TLV_RIBBONS_SUPER && len == 8) {
             out->ribbons_super = (u64)mmo_get_s64le(r);
+            continue;
+        }
+        if (tag == MMO_MON_TLV_CAUGHT_WHERE && len == 6) {
+            out->caught_region = mmo_get_s16le(r);
+            out->caught_bank = mmo_get_s16le(r);
+            out->caught_map = mmo_get_s16le(r);
             continue;
         }
         for (int i = 0; i < len; i++)

@@ -1271,6 +1271,17 @@ static void seat_mon(platrevamp_party_mon *d, const mmo_monster *m)
     d->shiny = (m->rarity & (MMO_RARITY_SHINY | MMO_RARITY_SECRET_SHINY)) != 0;
     d->ability_slot = m->ability_slot;
     d->ability_unrenderable = m->ability_slot == MMO_ABILITY_SLOT_HIDDEN;
+    /* The place is crossed here, with every other id: the record carries the
+     * server's region/bank/map and the engine wants its own header. A record
+     * with no place, or one naming a map this engine does not draw, leaves -1
+     * and the seat gives the engine what retail gives for an unknown place. */
+    d->caught_map_header = -1;
+    if (m->caught_map >= 0) {
+        why = NULL;
+        d->caught_map_header = mmo_id_map_header_from_server(
+            m->caught_region, m->caught_bank, m->caught_map, &why);
+    }
+    d->caught_at = m->caught_at;
 }
 
 /* Recount what the engine cannot draw, over the party as it now stands. Counted

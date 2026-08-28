@@ -205,14 +205,14 @@ Windowed, the log is the window's own chat box off the hud page (mmo/UI.md);
 headless, `platrevamp_chat.c` paints it on the lower host framebuffer while
 walking and moves it to the upper strip while composing, beside the engine
 grid the keyboard paints. START opens the keyboard and OK / Enter sends. The
-lower screen itself is the engine Poketch, vanilla
-(`mods/platrevamp/src/platrevamp_poketch.c`): a session enables the device before
-the field starts, so `ov5_021EA728` loads the Poketch overlay instead of the
-unavailable ball, and nothing is seated on it any more — the six platrevamp
-apps that used to be re-pointed onto the stock roster went with the poketch
-mods, and the window hides the second screen entirely whenever the guest
-says the device would be on it. `tests/poketch_test.sh` pins that
-arrangement.
+lower screen itself is whatever `ov5_021EA728` puts there — the engine
+Poketch on a character the story has handed one, the unavailable ball on
+one it has not (`mods/platrevamp/src/platrevamp_poketch.c` reads the seat's
+`FLAG_RECEIVED_POKETCH` and does no more than that). Nothing is seated on
+the device any more — the six platrevamp apps that used to be re-pointed onto
+the stock roster went with the poketch mods — and the window hides the
+second screen for the whole of a settled field, whichever of the two is on
+it. `tests/poketch_test.sh` pins that arrangement.
 
 Which nibble of a decompressed glyph is the letter is **not** a constant, and
 that is the second thing a caller outside the printer system has to know:

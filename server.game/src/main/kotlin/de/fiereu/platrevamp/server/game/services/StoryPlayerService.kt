@@ -88,6 +88,12 @@ constructor(
             seed = grant.individual?.seed ?: rolled.seed,
             iVs = grant.individual?.let { decompressIVs(it.ivBits) } ?: rolled.iVs,
             isShiny = grant.individual?.isShiny ?: rolled.isShiny,
+            // Where the trainer is standing. A native catch reaches the server through this door
+            // (the client reports the monster the ball caught), and so does a scripted gift, and
+            // both were met in the Mystery Zone until the record had somewhere to say otherwise.
+            caughtRegionId = (stored.info.positionRegionId.toInt() and 0xFF),
+            caughtBankId = (stored.info.positionBankId.toInt() and 0xFF),
+            caughtMapId = (stored.info.positionMapId.toInt() and 0xFF),
         )
     // Only tell the client about it once the database has it. Where it sits is the store's answer:
     // it takes the free slot inside the same update that writes the monster, so two grants that

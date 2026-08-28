@@ -100,6 +100,27 @@ uint32_t view_ui_chat_colour(uint32_t type);
 
 #define VIEW_UI_ROW_LEN 144
 
+/* One character of `s`, as a code point and the bytes it took.
+ *
+ * Everything on this layer is UTF-8 -- item names carry an accent, and a
+ * player's name carries whatever they typed -- so the text this layer walks
+ * is walked a character at a time and never a byte at a time. A byte step
+ * cuts a row through the middle of a sequence and indexes a cache with half
+ * of one, which is how "Pok\xc3\xa9 Radar" reached the window as two
+ * question marks.
+ *
+ * Malformed input is not text and is not repaired: the byte is consumed and
+ * the code point comes back U+FFFD, so a caller always advances. `*cp` may
+ * be NULL when only the width is wanted. Returns bytes consumed, 0 at the
+ * terminator. The decode itself is text_channel.h's, which the standard's
+ * own boundary values already hold in tests/text_channel_test.c. */
+unsigned view_ui_utf8(const char *s, uint32_t *cp);
+
+/* Drop the last character of `s` in place, and return its new length. The
+ * backspace key in every field on this layer: a byte-at-a-time delete leaves
+ * half a sequence behind, which is not a shorter name but a broken one. */
+int view_ui_utf8_trunc(char *s);
+
 /* Measure a prefix of `s` (len bytes) in pixels; ctx is the caller's font. */
 typedef int (*view_ui_measure)(void *ctx, const char *s, int len);
 

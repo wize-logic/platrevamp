@@ -82,18 +82,18 @@ static void test_layout(void)
           "the mail block is the counts, ten rows and the open letter");
     CHECK(sizeof(struct platrevamp_hud_mail_send) == 2120u,
           "a compose is a name, a 48-byte subject and a 2048-byte body");
-    CHECK(sizeof s == 23560u, "the snapshot is 23560 bytes, with no padding");
+    CHECK(sizeof s == 23564u, "the snapshot is 23564 bytes, with no padding");
     CHECK(sizeof f == 65672u, "the atlas is 509 glyphs of 16x16 4bpp plus advances");
-    CHECK(sizeof h == 93224u,
+    CHECK(sizeof h == 93228u,
           "the page is header, snapshot, atlas, a 64-slot ring, its names "
           "and the GTL's and the mailbox's wide arguments");
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(writer) == 8 &&
           OFF(seq) == 12 && OFF(snap) == 16,
           "header words sit at 0, 4, 8, 12 and the snapshot at 16");
-    CHECK(OFF(font) == 23576u, "the atlas follows the snapshot");
-    CHECK(OFF(cmd_head) == 89248u && OFF(cmd) == 89256u &&
-              OFF(cmd_name) == 89512u && OFF(cmd_gtl) == 91048u &&
-              OFF(cmd_mail) == 91104u,
+    CHECK(OFF(font) == 23580u, "the atlas follows the snapshot");
+    CHECK(OFF(cmd_head) == 89252u && OFF(cmd) == 89260u &&
+              OFF(cmd_name) == 89516u && OFF(cmd_gtl) == 91052u &&
+              OFF(cmd_mail) == 91108u,
           "the command ring follows the atlas, its names and the two sets "
           "of wide arguments behind it");
     CHECK((PLATREVAMP_HUD_CMD_SLOTS & (PLATREVAMP_HUD_CMD_SLOTS - 1u)) == 0,

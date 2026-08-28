@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "hud_channel.h"
+#include "text_channel.h"
 
 int view_ui_clampi(int v, int lo, int hi)
 {
@@ -220,6 +221,43 @@ int view_ui_chat_tab_shows(int tab, uint32_t type)
     return (chat_tabs[tab].hidden & (1u << type)) == 0;
 }
 
+unsigned view_ui_utf8(const char *s, uint32_t *cp)
+{
+    uint16_t u[2];
+    unsigned used = 1, n;
+
+    if (cp != NULL)
+        *cp = 0xFFFDu;
+    if (s == NULL || *s == '\0')
+        return 0;
+    n = platrevamp_text_utf8_to_utf16((const unsigned char *)s, (unsigned)strlen(s),
+                                   u, &used);
+    /* One unit is the BMP and is the code point. Two is a surrogate pair,
+     * above anything a UI face carries a glyph for, so it is named as absent
+     * rather than pieced back together for a cache that would miss it. */
+    if (n == 1 && cp != NULL)
+        *cp = u[0];
+    return used;
+}
+
+int view_ui_utf8_trunc(char *s)
+{
+    int at = 0, last = 0;
+
+    if (s == NULL)
+        return 0;
+    while (s[at] != '\0') {
+        unsigned step = view_ui_utf8(s + at, NULL);
+
+        if (step == 0)
+            break;
+        last = at;
+        at += (int)step;
+    }
+    s[last] = '\0';
+    return last;
+}
+
 int view_ui_wrap(view_ui_measure measure, void *ctx, int width, uint32_t tag,
                  const char *s, char rows[][VIEW_UI_ROW_LEN], uint32_t *tags,
                  int at, int cap)
@@ -234,13 +272,22 @@ int view_ui_wrap(view_ui_measure measure, void *ctx, int width, uint32_t tag,
         if (*s == '\0')
             break;
         while (s[i] != '\0' && i < VIEW_UI_ROW_LEN - 1) {
+            /* A whole character at a time: a cut inside a UTF-8 sequence
+             * leaves half of one at the end of this row and a stray
+             * continuation byte at the start of the next. */
+            unsigned step = view_ui_utf8(s + i, NULL);
+
+            if (step == 0)
+                break;
             /* The cut point first: a space sitting exactly at the width is
              * still where the row ends, not part of the word after it. */
             if (s[i] == ' ')
                 cut = i;
-            if (measure(ctx, s, i + 1) > width && i > 0)
+            if (i + (int)step > VIEW_UI_ROW_LEN - 1)
                 break;
-            i++;
+            if (measure(ctx, s, i + (int)step) > width && i > 0)
+                break;
+            i += (int)step;
         }
         if (s[i] != '\0' && i < VIEW_UI_ROW_LEN - 1 && cut > 0)
             i = cut;

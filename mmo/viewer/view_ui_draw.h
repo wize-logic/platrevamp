@@ -21,16 +21,40 @@
 extern "C" {
 #endif
 
+/* One cached glyph: its metrics, and the texture the draw tints. The texture
+ * is made the first time the glyph is actually drawn, because measuring
+ * happens without a renderer in hand (view_ui_measure_gpu) and a width is all
+ * FreeType is needed for. */
+struct view_ui_glyph {
+    SDL_Texture *tex;
+    short        w, h, left, top, adv;
+    uint32_t     cp;      /* the code point this slot holds */
+    unsigned char metrics; /* FreeType has been asked for its size */
+    unsigned char drawn;   /* the texture has been attempted */
+};
+
+/* ASCII 32..127, one slot each and always in the same place, so the common
+ * case is an index rather than a search. */
+#define VIEW_UI_GLYPH_ASCII 96
+
+/* Everything above ASCII, keyed by code point. Filled as the window meets
+ * characters rather than up front: the accented Latin an item name carries is
+ * a handful, and a player's name can be anything at all, so there is no set
+ * to pre-render that is both small and enough. A window holding more than
+ * this many distinct non-ASCII characters at once draws the rest as '?'. */
+#define VIEW_UI_GLYPH_EXTRA 256
+
+#define VIEW_UI_GLYPHS (VIEW_UI_GLYPH_ASCII + VIEW_UI_GLYPH_EXTRA)
+
 /* The window's one glyph cache: one face through FreeType at one pixel size,
- * ASCII 32..127, each glyph an SDL texture tinted at draw time. The face is
- * the theme's own (retail renders with it) when a theme loaded, DejaVu
- * otherwise. The theme's sheets ride here too — this struct is the one draw
- * context every element already receives. */
+ * keyed by Unicode code point, each glyph an SDL texture tinted at draw time.
+ * The face is the theme's own (retail renders with it) when a theme loaded,
+ * DejaVu otherwise. The theme's sheets ride here too — this struct is the one
+ * draw context every element already receives. */
 struct view_ui_gpu {
     void        *ft_lib;
     void        *ft_face;
-    SDL_Texture *glyph[96];
-    short        gw[96], gh[96], gleft[96], gtop[96], gadv[96];
+    struct view_ui_glyph gl[VIEW_UI_GLYPHS];
     int          px;
     int          ascent;
     int          ready;
@@ -73,7 +97,9 @@ void view_ui_fill(SDL_Renderer *ren, int x, int y, int w, int h,
                   unsigned r, unsigned g, unsigned b, unsigned a);
 void view_ui_border(SDL_Renderer *ren, int x, int y, int w, int h,
                     unsigned r, unsigned g, unsigned b);
-int view_ui_text_width(const struct view_ui_gpu *g, const char *s);
+/* Not const: a measure fills the cache with any code point it has not
+ * seen. The texture waits for a draw; the metrics do not. */
+int view_ui_text_width(struct view_ui_gpu *g, const char *s);
 void view_ui_text(SDL_Renderer *ren, struct view_ui_gpu *g,
                   int x, int y, const char *s, SDL_Color col);
 

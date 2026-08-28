@@ -19,40 +19,72 @@ import de.fiereu.platrevamp.common.enums.*
 private const val TAIL_TAG_SUPER_CONTEST_RIBBONS = 1
 
 /**
- * A monster with no ribbons writes no tail at all, so every record this server has ever sent stays
- * byte-for-byte what it was.
+ * Where the monster was caught: region, bank and map, three little-endian 16-bit values. It goes
+ * here for the same reason the ribbons do — the record has no hole for it — and it is three values
+ * rather than one because that triple is what the client's id map crosses into an engine map.
+ */
+private const val TAIL_TAG_CAUGHT_WHERE = 2
+
+private const val CAUGHT_WHERE_BYTES = 6
+
+/**
+ * A monster with no ribbons and no recorded catch place writes no tail at all, so every record this
+ * server sent before either existed stays byte-for-byte what it was.
  */
 private fun encodeTail(p: Pokemon): ByteArray {
-  if (p.superContestRibbons == 0L) return ByteArray(0)
-  val out = ByteArray(2 + Long.SIZE_BYTES)
-  out[0] = TAIL_TAG_SUPER_CONTEST_RIBBONS.toByte()
-  out[1] = Long.SIZE_BYTES.toByte()
-  var bits = p.superContestRibbons
-  for (i in 0 until Long.SIZE_BYTES) {
-    out[2 + i] = (bits and 0xFF).toByte()
-    bits = bits ushr 8
+  val out = ArrayList<Byte>(2 + Long.SIZE_BYTES + 2 + CAUGHT_WHERE_BYTES)
+  if (p.superContestRibbons != 0L) {
+    out.add(TAIL_TAG_SUPER_CONTEST_RIBBONS.toByte())
+    out.add(Long.SIZE_BYTES.toByte())
+    var bits = p.superContestRibbons
+    for (i in 0 until Long.SIZE_BYTES) {
+      out.add((bits and 0xFF).toByte())
+      bits = bits ushr 8
+    }
   }
-  return out
+  // Absent, not zeroed: region 0 bank 0 map 0 is a real map, so a monster whose place nobody
+  // recorded must carry no entry at all rather than one naming that map.
+  if (p.caughtMapId >= 0) {
+    out.add(TAIL_TAG_CAUGHT_WHERE.toByte())
+    out.add(CAUGHT_WHERE_BYTES.toByte())
+    for (v in listOf(p.caughtRegionId, p.caughtBankId, p.caughtMapId)) {
+      out.add((v and 0xFF).toByte())
+      out.add(((v shr 8) and 0xFF).toByte())
+    }
+  }
+  return out.toByteArray()
+}
+
+/** One tag/length/value walk, returning the value bytes of [tag] at [len], or null. */
+private fun tailEntry(tail: ByteArray, tag: Int, len: Int): ByteArray? {
+  var at = 0
+  while (at + 2 <= tail.size) {
+    val t = tail[at].toInt() and 0xFF
+    val n = tail[at + 1].toInt() and 0xFF
+    at += 2
+    // A truncated entry means the tail is not what it claims; believe none of it rather than half.
+    if (at + n > tail.size) return null
+    if (t == tag && n == len) return tail.copyOfRange(at, at + n)
+    at += n
+  }
+  return null
 }
 
 private fun decodeSuperContestRibbons(tail: ByteArray): Long {
-  var at = 0
-  while (at + 2 <= tail.size) {
-    val tag = tail[at].toInt() and 0xFF
-    val len = tail[at + 1].toInt() and 0xFF
-    at += 2
-    // A truncated entry means the tail is not what it claims; believe none of it rather than half.
-    if (at + len > tail.size) return 0L
-    if (tag == TAIL_TAG_SUPER_CONTEST_RIBBONS && len == Long.SIZE_BYTES) {
-      var bits = 0L
-      for (i in Long.SIZE_BYTES - 1 downTo 0) {
-        bits = (bits shl 8) or (tail[at + i].toLong() and 0xFF)
-      }
-      return bits
-    }
-    at += len
+  val v = tailEntry(tail, TAIL_TAG_SUPER_CONTEST_RIBBONS, Long.SIZE_BYTES) ?: return 0L
+  var bits = 0L
+  for (i in Long.SIZE_BYTES - 1 downTo 0) {
+    bits = (bits shl 8) or (v[i].toLong() and 0xFF)
   }
-  return 0L
+  return bits
+}
+
+/** region, bank, map — or three -1s where the record carries no place. */
+private fun decodeCaughtWhere(tail: ByteArray): Triple<Int, Int, Int> {
+  val v = tailEntry(tail, TAIL_TAG_CAUGHT_WHERE, CAUGHT_WHERE_BYTES) ?: return Triple(-1, -1, -1)
+  fun at(i: Int): Int =
+      (((v[i].toInt() and 0xFF) or ((v[i + 1].toInt() and 0xFF) shl 8)).toShort()).toInt()
+  return Triple(at(0), at(2), at(4))
 }
 
 private fun packRarity(p: Pokemon): Int =
@@ -172,6 +204,7 @@ object PokemonCodec : PacketCodec<Pokemon>() {
     field(U8) { 0xFF } // an optional id, absent when negative
     field(U8) { 0xFF }
     val tail = field(bytesPrefixed(U8), ::encodeTail)
+    val (caughtRegionId, caughtBankId, caughtMapId) = decodeCaughtWhere(tail)
     return Pokemon(
         id = id,
         ownerId = ownerId,
@@ -199,6 +232,9 @@ object PokemonCodec : PacketCodec<Pokemon>() {
         conditions = ContestConditions.ofList(conditions),
         sheen = sheen,
         superContestRibbons = decodeSuperContestRibbons(tail),
+        caughtRegionId = caughtRegionId,
+        caughtBankId = caughtBankId,
+        caughtMapId = caughtMapId,
     )
   }
 }

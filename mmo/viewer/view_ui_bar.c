@@ -44,12 +44,18 @@ static void say(struct view_ui_bar *b, const struct view_ui_item *it)
 
 /* A screen this save cannot open yet: a fresh character has no dex and no
  * party, and retail disables the entry rather than opening a screen that
- * cannot exist. The guest publishes both facts on the page. */
+ * cannot exist. The guest publishes both facts on the page.
+ *
+ * The Underground disables all of them. Retail has no start menu down there
+ * at all -- X is the Explorer Kit's own menu -- and opening one of these over
+ * the cavern took the client with it. */
 static int item_disabled(const struct view_ui_bar *b,
                          const struct view_ui_item *it)
 {
     if (it == NULL || it->act != VIEW_UI_ACT_SCREEN)
         return 0;
+    if (b->hud->snap.underground)
+        return 1;
     if (it->arg == PLATREVAMP_HUD_SCREEN_DEX)
         return !b->hud->snap.has_dex;
     if (it->arg == PLATREVAMP_HUD_SCREEN_PARTY)
@@ -68,6 +74,14 @@ static int act(struct view_ui_bar *b, const struct view_ui_item *it,
      * the grey art says it will not open, this says it out loud when it is
      * pressed anyway. */
     if (item_disabled(b, it)) {
+        /* Say WHY when the reason is the place rather than the save: "Bag is
+         * not available at this time" is true underground and unhelpful. */
+        if (b->hud->snap.underground && it->act == VIEW_UI_ACT_SCREEN) {
+            snprintf(b->notice, sizeof b->notice,
+                     "There is no room for that in the Underground.");
+            b->notice_at = SDL_GetTicks64();
+            return 1;
+        }
         say(b, it);
         return 1;
     }

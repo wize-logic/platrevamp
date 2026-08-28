@@ -759,7 +759,7 @@ static int field_key(const SDL_Event *ev)
 
         if (k == SDLK_BACKSPACE) {
             if (len > 0)
-                buf[len - 1] = '\0';
+                view_ui_utf8_trunc(buf);
             return 1;
         }
         if (k == SDLK_ESCAPE) {
