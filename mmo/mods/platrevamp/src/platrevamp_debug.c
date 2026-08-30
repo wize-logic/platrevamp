@@ -29,7 +29,14 @@
  * change and sends ScriptWarpArrived, and the server moves its record to
  * where we said we are.
  *
- * PLATREVAMP_DEBUG_MENU=0 takes the button away.
+ * PLATREVAMP_DEBUG_MENU=1 gives the button out. It is OFF by default, and that
+ * is not a nicety: everything on this menu is a thing the server then keeps.
+ * A flag set here goes into the VarsFlags block, the shadow diff reports it as
+ * c2s 0xCB, and it survives a relog; a warp here is seen by platrevamp_boot.c and
+ * sent as ScriptWarpArrived, and the record moves. Shipped on, that is a story
+ * editor and a teleporter on one keypress for every player who ever runs the
+ * build, which is a strange thing to hand out and a stranger one to then defend
+ * against on the wire. A tester sets the variable.
  */
 
 #include <stdio.h>
@@ -288,9 +295,10 @@ static int debug_enabled(void)
 {
     const char *v = getenv("PLATREVAMP_DEBUG_MENU");
 
-    if (v != NULL && v[0] != '\0')
-        return v[0] != '0';
-    return 1;
+    /* Absent means off. A shipped build is not a tester's build. */
+    if (v == NULL || v[0] == '\0')
+        return 0;
+    return v[0] != '0';
 }
 
 /* SELECT was pressed on a frame the field owned. The menu itself is a field

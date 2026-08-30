@@ -1,0 +1,39 @@
+[Unit]
+Description=PlatRevamp login server (2106)
+Documentation=https://github.com/wize-logic/platrevamp
+After=network-online.target platrevamp-db.service
+Wants=network-online.target
+Requires=platrevamp-db.service
+PartOf=platrevamp.target
+
+[Service]
+Type=exec
+User=platrevamp
+Group=platrevamp
+# Ports, database credentials and the session secret. Written by deploy/install.sh
+# from the repository .env, root readable only.
+EnvironmentFile=/etc/platrevamp/login.env
+ExecStart=/opt/platrevamp/login/bin/server.login
+# The jvm leaves on SIGTERM with 128+15. Without this a plain `systemctl stop`
+# records the unit as failed, which is how the website came to be down for
+# hours with nothing to bring it back.
+SuccessExitStatus=143
+Restart=always
+RestartSec=5s
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=platrevamp.target

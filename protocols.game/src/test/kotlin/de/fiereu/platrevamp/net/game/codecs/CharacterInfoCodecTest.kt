@@ -1,7 +1,6 @@
 package de.fiereu.platrevamp.net.game.codecs
 
 import de.fiereu.platrevamp.common.CharacterInfo
-import de.fiereu.platrevamp.common.CharacterPermissions
 import de.fiereu.platrevamp.common.test.decodeBytes
 import de.fiereu.platrevamp.common.test.encodeToBytes
 import io.kotest.core.spec.style.FunSpec
@@ -69,7 +68,7 @@ class CharacterInfoCodecTest :
                 lastLogin = timestamp,
                 createdAt = timestamp,
                 money = 30000,
-                permissions = CharacterPermissions.DEVELOPER or 8,
+                permissions = 0x100 or 8,
                 remainingSafariSteps = 0,
                 remainingSafariBalls = 0,
                 pcExtraSlots = 0,

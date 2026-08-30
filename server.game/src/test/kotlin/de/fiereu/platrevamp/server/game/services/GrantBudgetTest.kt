@@ -49,6 +49,29 @@ class GrantBudgetTest :
       }
 
       /**
+       * A shiny is one monster in 8,192, so a minute says nothing about how many are honest and an
+       * hour says everything. It is the one kind measured over its own window, and a kind whose
+       * window has not turned over must not be reset by the ones that have.
+       */
+      test("a shiny is counted over its own hour, not the minute the rest use") {
+        var now = 0L
+        val budget =
+            GrantBudget(GrantBudget.Limits(shinyGranted = 2, shinyWindow = Duration.ofHours(1))) {
+              now
+            }
+
+        budget.allow(1, GrantBudget.Kind.SHINY, 1) shouldBe true
+        budget.allow(1, GrantBudget.Kind.SHINY, 1) shouldBe true
+
+        // A minute later every other kind has a fresh allowance and this one still does not.
+        now += Duration.ofMinutes(1).toNanos()
+        budget.allow(1, GrantBudget.Kind.SHINY, 1) shouldBe false
+
+        now += Duration.ofHours(1).toNanos()
+        budget.allow(1, GrantBudget.Kind.SHINY, 1) shouldBe true
+      }
+
+      /**
        * Spending, consuming and releasing are the player giving something up. Counting those would
        * mean a player who shops enough can no longer shop.
        */

@@ -1,6 +1,6 @@
 package de.fiereu.platrevamp.server.game.services.command
 
-import de.fiereu.platrevamp.common.CharacterPermissions
+import de.fiereu.platrevamp.common.auth.AccountRole
 import de.fiereu.platrevamp.net.game.packets.HighScoreAppearance
 import de.fiereu.platrevamp.net.game.packets.HighScoreBoardPacket
 import de.fiereu.platrevamp.net.game.packets.HighScoreEntry
@@ -26,7 +26,7 @@ class CompeteCommand @Inject constructor() : ChatCommand {
   override val name = "compete"
   override val usage = "/compete"
   override val description = "sends a rental offer, a tournament page, a bracket and a score board"
-  override val permission = CharacterPermissions.DEVELOPER
+  override val role = AccountRole.DEVELOPER
 
   override suspend fun run(ctx: CommandContext) {
     ctx.session.send(

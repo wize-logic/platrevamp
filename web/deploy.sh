@@ -36,7 +36,10 @@ fi
 echo "==> service account and directories"
 id -u platrevamp-web >/dev/null 2>&1 || adduser --system --group --no-create-home platrevamp-web
 install -d -o root -g root -m 0755 /opt/platrevamp "$docroot"
-install -d -o root -g root -m 0750 /etc/platrevamp
+# Created here only when this is the first thing installed. deploy/install.sh
+# gives the directory to the platrevamp group so the servers can walk to the
+# signing key in it, and re-forcing root:root here would take that back.
+[ -d /etc/platrevamp ] || install -d -o root -g root -m 0750 /etc/platrevamp
 
 echo "==> static site -> $docroot"
 # --delete would otherwise take mmo/publish.sh's update channel with it: the
@@ -64,7 +67,7 @@ if [ ! -f "$envfile" ]; then
       # LOGIN_HOST/GAME_HOST as well as the ports: they bind those servers to one
       # interface, and the status panel probes whatever they name. Without them
       # it probes loopback, which a server bound to the public address refuses.
-      grep -E '^(LOGIN_DB_|LOGIN_HOST=|GAME_HOST=|LOGIN_PORT=|GAME_SERVER_PORT=)' "$repo/.env" || true
+      grep -E '^(LOGIN_DB_|LOGIN_HOST=|GAME_HOST=|LOGIN_PORT=|GAME_SERVER_PORT=|GAME_STATUS_)' "$repo/.env" || true
     else
       echo "LOGIN_DB_HOST=localhost"
       echo "LOGIN_DB_PORT=20011"

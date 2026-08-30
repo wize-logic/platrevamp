@@ -101,6 +101,7 @@ class ContestService
 constructor(
     private val sessions: SessionRegistry,
     private val store: CharacterStore,
+    private val ribbonCredits: ContestRibbonCredits,
 ) {
   /** Queued players, keyed by character. One player is in at most one queue. */
   private val waiting = ConcurrentHashMap<Long, Waiting>()
@@ -409,6 +410,12 @@ constructor(
       // client keeps and reports; what this server does here is agree that the contest happened
       // and say who won it, so a later argument about a record has one place to be checked.
       log.info { "Link contest ${contest.id} agreed: placements ${answers.first()}" }
+      // The ribbon itself is written by each client into its own record and reaches this server on
+      // the battle outcome report, which had no way of telling a ribbon that was won from one that
+      // was typed. This agreement is that way: it is the only moment the server can say a contest
+      // really happened, so it is where the entitlement to a ribbon is issued. Every seat that
+      // stayed to the end gets one, and the first new ribbon reported afterwards spends it.
+      for (seat in present) ribbonCredits.award(contest.seats[seat])
     }
     running.remove(contest.id)
     for (id in contest.seats) seatedIn.remove(id)

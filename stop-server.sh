@@ -27,6 +27,20 @@ warn() { printf '\033[33m[platrevamp]\033[0m %s\n' "$1"; }
 
 listening() { ss -ltn 2>/dev/null | grep -q ":$1 "; }
 
+# Under systemd, stopping the processes by hand only earns them a restart five
+# seconds later, so stop the target instead. The databases keep running either
+# way: platrevamp-db.service has no ExecStop, for the same reason this script
+# leaves the containers alone unless asked.
+if systemctl cat platrevamp.target &>/dev/null && [[ "${PLATREVAMP_IGNORE_SYSTEMD:-0}" != 1 ]]; then
+    say "stopping platrevamp.target (login, game, website)"
+    sudo systemctl stop platrevamp.target
+    if [[ "$STOP_DB" -eq 1 ]]; then
+        say "stopping the databases"
+        docker compose stop login-db game-db >/dev/null || warn "the containers would not stop"
+    fi
+    exit 0
+fi
+
 # The gradle wrapper, then the server it launched. Matched on the exact task
 # and main class so a compiling gradle daemon, and anything else on this
 # machine, are left alone.

@@ -50,6 +50,7 @@ import de.fiereu.platrevamp.net.game.packets.gtl.GtlTradeLogRequestPacket
 import de.fiereu.platrevamp.net.game.packets.gtl.TradeListing
 import de.fiereu.platrevamp.net.game.packets.gtl.TradeListingEntry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
+import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
@@ -109,8 +110,9 @@ private const val LOG_ROWS = 30
  * The shelf outlives both the process and the seller's session ([GtlRepository]), and the one rule
  * that keeps offline sellers safe stands: **no path here ever writes an offline character.** A
  * purchase is ordered so every failure leaves nothing half-done: the units come off the row first
- * (the single-winner update), the goods are delivered second, the money moves last, and every later
- * failure walks the earlier steps back.
+ * (the single-winner update), the money moves second, the goods are delivered last, and every later
+ * failure walks the earlier steps back. Goods before payment is the order that cannot be undone,
+ * because the take-back for a monster goes through a release that refuses to empty a party.
  */
 @Singleton
 class GtlService
@@ -120,6 +122,7 @@ constructor(
     private val store: CharacterStore,
     private val shelf: GtlRepository,
     private val species: SpeciesRegistry,
+    private val battles: BattleRegistry,
 ) {
 
   /**
@@ -216,8 +219,24 @@ constructor(
    */
   suspend fun onCreateListing(event: PacketEvent<CreateMarketListingPacket>) {
     val session = event.session
-    val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
+    val state = session.attributes[PLAYER_STATE] ?: return
+    val charId = state.characterId ?: return
     val self = store.getCharacter(charId) ?: return
+    // Listing takes a monster out of the party, which is the same gesture a box move is, and it
+    // has to be refused for the same reason: a settlement is two writes and this one lands between
+    // them, leaving the second nothing to give back. PokemonStorageService.onMove carries the rest.
+    if (state.atTradeTable) {
+      session.send(notice("You cannot list a monster while trading."))
+      return
+    }
+    // And for the same reason again, a fight. A battle holds its own copy of the party and writes
+    // it back when it ends, so a monster listed out from under one is either given away twice or
+    // taken back by the writeback. `PokemonStorageService.onMove` refuses a box move mid-battle and
+    // this was the one shelf gesture that did not.
+    if (battles.byChar(charId) != null) {
+      session.send(notice("You cannot list a monster while battling."))
+      return
+    }
     val kind = event.packet.entryKind.toInt()
     val price = event.packet.price
     val quantity = if (kind == GTL_KIND_POKEMON) 1 else event.packet.quantity.toInt()
@@ -550,15 +569,24 @@ constructor(
       if (!quiet) session.send(GtlResultPacket(GtlResultPacket.CODE_GONE, listingId, 0))
       return false
     }
-    if (!deliverUnits(session, charId, listing, units)) {
-      shelf.revertUnits(listing.id, units)
-      if (!quiet) session.send(GtlResultPacket(GtlResultPacket.CODE_NO_ROOM, listingId, 0))
-      return false
-    }
-    if (!store.addMoney(charId, -listing.price * units)) {
-      takeBackUnits(charId, listing, units)
+    // The money moves before the goods do, because the undo in the other order cannot be relied on.
+    // Delivering first and charging second looks safe while every take-back succeeds, and the
+    // monster one does not: it goes through `releasePokemon`, which refuses to empty a party. A
+    // buyer whose party was empty and whose wallet was short therefore kept the monster for
+    // nothing, and the listing went back on the shelf to be sold again. A refund is the delta the
+    // store already holds, so it cannot be refused the same way.
+    val cost = listing.price * units
+    if (!store.addMoney(charId, -cost)) {
       shelf.revertUnits(listing.id, units)
       if (!quiet) session.send(GtlResultPacket(GtlResultPacket.CODE_NO_FUNDS, listingId, 0))
+      return false
+    }
+    if (!deliverUnits(session, charId, listing, units)) {
+      if (!store.addMoney(charId, cost)) {
+        log.error { "gtl listing=${listing.id} char=$charId: undelivered $cost was not refunded" }
+      }
+      shelf.revertUnits(listing.id, units)
+      if (!quiet) session.send(GtlResultPacket(GtlResultPacket.CODE_NO_ROOM, listingId, 0))
       return false
     }
     shelf.recordSale(
@@ -614,16 +642,6 @@ constructor(
     if (!store.addItem(charId, itemId, units)) return false
     session.send(itemStackUpdatePacket(itemId, store.getCharacter(charId)?.items?.get(itemId) ?: 0))
     return true
-  }
-
-  /** Undo a delivery whose payment then refused. */
-  private suspend fun takeBackUnits(charId: Long, listing: GtlListing, units: Int) {
-    val undone =
-        if (listing.pokemon != null) store.releasePokemon(charId, listing.pokemon.id)
-        else listing.itemId?.let { store.addItem(charId, it, -units) } ?: false
-    if (!undone) {
-      log.error { "gtl listing=${listing.id} char=$charId: unpaid delivery could not be undone" }
-    }
   }
 
   private fun feeFor(price: Int): Int =

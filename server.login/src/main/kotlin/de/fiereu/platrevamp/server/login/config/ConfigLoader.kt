@@ -5,6 +5,7 @@ import com.github.maltalex.ineter.base.IPv4Address
 import com.github.maltalex.ineter.base.IPv6Address
 import com.typesafe.config.Config
 import com.typesafe.config.ConfigFactory
+import io.github.oshai.kotlinlogging.KotlinLogging
 
 private fun Config.stringOrNull(path: String): String? =
     if (hasPath(path)) getString(path) else null
@@ -18,11 +19,49 @@ private fun adminAccount(config: Config): AdminAccountConfig? {
   return AdminAccountConfig(username, password)
 }
 
+private val log = KotlinLogging.logger {}
+
+/**
+ * The secret this repository ships with. This server signs both token types with it, so anyone who
+ * knows it can mint either for any account. It is a default so a checkout runs.
+ */
+private const val DEV_SESSION_SECRET = "dev-only-secret-do-not-use-in-production"
+
+/**
+ * The one way to run with the shipped secret, for a checkout on a desk.
+ *
+ * Warning about it was not enough. A warning is a line in a log that scrolls past at start, and the
+ * failure it warns about is silent: everything works, and anyone who has read this repository can
+ * mint a ticket for any account, with any role, and hand it to the game port. So the default is now
+ * a refusal, and development says so out loud instead. `start-server.sh` sets this when no real
+ * secret is in the environment, which is what keeps a fresh clone one command from playing.
+ */
+private const val ALLOW_DEV_SECRET_ENV = "PLATREVAMP_ALLOW_DEV_SECRET"
+
+private fun devSecretAllowed(): Boolean =
+    System.getenv(ALLOW_DEV_SECRET_ENV)?.lowercase() in setOf("1", "true", "yes")
+
 object ConfigLoader {
-  fun load(): LoginServerConfig {
+  /**
+   * [allowDevSecret] is the seam the environment variable feeds, and the one a test names directly:
+   * a test that wants to read the shipped config is not a deployment facing a network.
+   */
+  fun load(allowDevSecret: Boolean = devSecretAllowed()): LoginServerConfig {
     val config = ConfigFactory.load()
     val secret = config.getString("server.sessionSecret")
     require(secret.isNotEmpty()) { "server.sessionSecret must not be empty" }
+    if (secret == DEV_SESSION_SECRET) {
+      require(allowDevSecret) {
+        "server.sessionSecret is the one this repository ships with. This server signs both the" +
+            " join ticket and the remember me token with it, so anyone holding it can mint either" +
+            " for any account. Set PLATREVAMP_SESSION_SECRET, or $ALLOW_DEV_SECRET_ENV=1 to run" +
+            " anyway."
+      }
+      log.warn {
+        "Running with the session secret this repository ships with, because" +
+            " $ALLOW_DEV_SECRET_ENV is set. Anyone holding it can mint a ticket for any account."
+      }
+    }
     val rememberMeMaxAge = config.getDuration("server.rememberMeMaxAge")
     require(!rememberMeMaxAge.isNegative && !rememberMeMaxAge.isZero) {
       "server.rememberMeMaxAge must be positive"

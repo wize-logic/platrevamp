@@ -2,13 +2,18 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
 import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.ContestRank
+import de.fiereu.platrevamp.common.ContestType
 import de.fiereu.platrevamp.common.MAX_CONTEST_STAT
+import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.GrowthRate
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.BagDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.BattleOutcomePacket
 import de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket
@@ -22,6 +27,7 @@ import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
+import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
@@ -30,6 +36,8 @@ import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
 import de.fiereu.platrevamp.server.game.world.UndergroundExit
 import de.fiereu.platrevamp.server.game.world.UndergroundMap
+import de.fiereu.platrevamp.server.game.world.WarpNeighbours
+import de.fiereu.platrevamp.server.game.world.localMapKey
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -42,6 +50,42 @@ private val log = KotlinLogging.logger {}
  * seat whose length disagrees with what its own build says the block is.
  */
 private const val MAX_SAVE_BLOCK_BYTES = 8192
+
+/** Distinct save block ids one character may hold. The client keeps seven. */
+private const val MAX_SAVE_BLOCK_IDS = 16
+
+/**
+ * What one script-state report may carry, which is what the client's own reporter will send.
+ *
+ * These are not guesses at a reasonable size. `mmo/mods/platrevamp/src/platrevamp_script.c` diffs the
+ * engine's `VarsFlags` block against a shadow and stops at `REPORT_FLAGS_MAX` / `REPORT_VARS_MAX`,
+ * leaving the rows that did not fit for the next report to find, and `MMO_SAVE_BLOCK_MAX` is the
+ * number of blocks one frame carries. So a report past any of them did not come from that reporter,
+ * and the ceiling can be the protocol's own rather than a number invented here.
+ *
+ * The codec would otherwise take about 21,000 flags in a single full frame, and each one is a write
+ * to the character's story rows.
+ */
+private const val MAX_FLAGS_PER_REPORT = 192
+private const val MAX_VARS_PER_REPORT = 64
+private const val MAX_BLOCKS_PER_REPORT = 8
+
+/**
+ * The most one battle outcome may raise a single contest condition by.
+ *
+ * Only a Poffin moves these, one at a time, and the best Poffin in the game is worth a few dozen
+ * points to one condition. A report is one scene, so this is a Poffin's worth with room to spare; a
+ * monster still reaches its ceiling, it just cannot arrive there in a single packet.
+ */
+private const val MAX_CONDITION_GAIN_PER_REPORT = 60
+
+/**
+ * The twenty bits a Super Contest ribbon mask can legally hold: four ranks for each of five types,
+ * exactly as [superContestRibbonBit] lays them out. The other forty-four bits name no contest, so a
+ * client setting one is writing a number rather than reporting a win.
+ */
+private val SUPER_CONTEST_RIBBON_MASK: Long =
+    (1L shl (ContestType.entries.size * ContestRank.entries.size)) - 1
 
 /**
  * The record of a cutscene the client ran.
@@ -71,6 +115,15 @@ private const val MAX_SAVE_BLOCK_BYTES = 8192
  * fight moves them, an item id has to be an item, and a spend goes through the store's own delta so
  * it cannot be undone by a stale total. None of that makes a claim true. It bounds what an untrue
  * one is worth, and leaves the character's name in the log when it is refused.
+ *
+ * Four of those bounds were missing, and each was an unbounded one rather than a loose one. A
+ * battle outcome could carry any experience total behind an unchanged level, so experience is now
+ * held to the band its level names. It could raise every contest condition to the ceiling and claim
+ * the whole Super Contest ribbon set in one packet, so both now spend from a window, which matters
+ * more than the rest of this file because a contest is scored against other players rather than
+ * against the game. It could name one monster two hundred times, so rows are taken once each. And
+ * the outcomes themselves were free, so the levels they carry spend from a window too. A
+ * script-state report is held to the width the client's own reporter will send.
  */
 @Singleton
 class LocalScriptService
@@ -86,8 +139,23 @@ constructor(
     private val items: ItemRegistry,
     private val species: SpeciesRegistry,
     private val budget: GrantBudget,
+    private val moveRegistry: MoveRegistry,
+    private val reportedIndividual: ReportedIndividual,
+    private val ribbonCredits: ContestRibbonCredits,
+    private val violations: ViolationLog,
+    private val warpNeighbours: WarpNeighbours,
     private val saveBlockRepository: SaveBlockRepository,
 ) {
+
+  /**
+   * How often a reported battle may have paid out.
+   *
+   * A quarter of a token a second is one battle every four seconds sustained, which is faster than
+   * any fight in this game reaches its last turn, and the burst of ten covers a session catching up
+   * after a stall. It is per report rather than per monster, so a whole party growing out of one
+   * fight costs one.
+   */
+  private val outcomePace = PaceLimit(burst = 10.0, perSecond = 0.25)
 
   /**
    * The client saying whether it runs the game's field scripts itself. It arrives once, in front of
@@ -119,10 +187,42 @@ constructor(
 
   /** A report of what the client's VM wrote. Recorded, never answered. */
   suspend fun onScriptState(event: PacketEvent<ScriptStatePacket>) {
+    // The guard every other handler in this file opens with, and the one place it was missing. A
+    // report only means anything from a session that said it runs the scenes; from one that did
+    // not there is no scene behind it, and the rows would be written anyway.
+    if (event.session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
     val state = event.session.attributes[PLAYER_STATE] ?: return
     val characterId = state.characterId ?: return
     val regionId = state.regionId.toByte()
     val msg = event.packet
+
+    // A report wider than the reporter can build is not one, so it is refused whole rather than
+    // trimmed: a client sending twenty thousand flags is not a scene whose first two hundred are
+    // worth keeping. The ceilings are the client's own (see the constants above).
+    if (msg.flags.size > MAX_FLAGS_PER_REPORT ||
+        msg.vars.size > MAX_VARS_PER_REPORT ||
+        msg.blocks.size > MAX_BLOCKS_PER_REPORT) {
+      log.warn {
+        "char=$characterId reported ${msg.flags.size} flag(s), ${msg.vars.size} var(s) and" +
+            " ${msg.blocks.size} block(s), past what a client sends" +
+            " ($MAX_FLAGS_PER_REPORT/$MAX_VARS_PER_REPORT/$MAX_BLOCKS_PER_REPORT), refused"
+      }
+      return
+    }
+    // Each row is a write to this character's story rows. Nothing on this server reads a vm flag
+    // yet, so the bound is on the cost rather than on what one buys, and it is counted before the
+    // first write lands rather than per row, so a refused report writes nothing at all.
+    // Blocks are counted with the rows. A block is the widest write in the report by far, up to
+    // MAX_SAVE_BLOCK_BYTES of it, and counting only flags and vars meant a report carrying nothing
+    // but blocks spent nothing and could be sent as fast as the socket allowed.
+    val rowsClaimed = msg.flags.size + msg.vars.size + msg.blocks.size
+    if (!budget.allow(characterId, GrantBudget.Kind.STORY_WRITES, rowsClaimed)) {
+      violations.record(
+          characterId,
+          ViolationLog.Kind.PAST_ALLOWANCE,
+          "reported $rowsClaimed story rows, past the window's allowance")
+      return
+    }
 
     for (flag in msg.flags) {
       val key = VmStoryKeys.flag(regionId, flag.id.toInt() and 0xFFFF)
@@ -149,6 +249,23 @@ constructor(
             " not store (empty, or past $MAX_SAVE_BLOCK_BYTES bytes)"
       }
     }
+    // A block id is the game's own save table id and the client keeps seven of them, but nothing
+    // here checked that, so a report could name any id in the field and each one became a row.
+    // Eight a report and a story-write allowance bound the rate; this bounds the total, which is
+    // what a client writing ids rather than blocks actually costs. The ceiling is well over the
+    // seven, so adding a block is still one line of a list on each side, and the ids themselves
+    // are deliberately not mirrored here: pinning the engine's enum in Kotlin would be a second
+    // copy to keep true.
+    val known = saveBlockRepository.load(characterId)
+    val fresh = blocks.keys.count { it !in known }
+    if (fresh > 0 && known.size + fresh > MAX_SAVE_BLOCK_IDS) {
+      violations.record(
+          characterId,
+          ViolationLog.Kind.PAST_ALLOWANCE,
+          "already holds ${known.size} save blocks and reports $fresh more ids," +
+              " past the $MAX_SAVE_BLOCK_IDS a client keeps")
+      return
+    }
     if (blocks.isNotEmpty()) saveBlockRepository.save(characterId, blocks)
 
     if (msg.flags.isNotEmpty() || msg.vars.isNotEmpty() || blocks.isNotEmpty()) {
@@ -168,6 +285,10 @@ constructor(
    */
   fun onScriptWarpArrived(event: PacketEvent<ScriptWarpArrivedPacket>) {
     val session = event.session
+    // Only a session that said it runs the scenes may report having walked itself somewhere. This
+    // was the one handler in the file without the check every other one opens with, so any client
+    // at all could name a destination and be moved to it.
+    if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
     val state = session.attributes[PLAYER_STATE] ?: return
     val characterId = state.characterId ?: return
     val stored = characterStore.getCharacter(characterId) ?: return
@@ -189,6 +310,43 @@ constructor(
         "Character $characterId reports a local warp to (${msg.x}, ${msg.y}) on" +
             " $regionId:$bank:$map, which is ${target.width}x${target.height}"
       }
+      return
+    }
+    // Inside the map is not the same as somewhere a player can be. A scene never leaves anyone
+    // standing in collision, and a tile that blocks movement is the one destination that cannot be
+    // walked back out of: the position is stored, so the next login puts them there again.
+    if (target.tileAt(msg.x.toInt(), msg.y.toInt())?.blocksMovement() == true) {
+      log.warn {
+        "Character $characterId reports a local warp onto (${msg.x}, ${msg.y}) of" +
+            " $regionId:$bank:$map, which nothing can stand on"
+      }
+      return
+    }
+    // The three checks above all ask whether the destination is a real place. None of them asked
+    // whether it is a place this player could have got to, and the region is the whole game, so
+    // the report was a teleport anywhere in Sinnoh for anybody willing to write two packets.
+    //
+    // A scene moves a player through a door, a staircase, a map edge or back the way they came,
+    // and the map data already says where each of those goes. [WarpNeighbours] reads that graph:
+    // the destination has to be one hop from the map they were on, or that map itself, or a
+    // Pokemon Centre, because a blackout is the one scene that crosses the world. The dynamic warp
+    // is the fourth case and it is the character's own, so it is asked for by name.
+    val cameFrom = stored.info
+    val destination = localMapKey(bank.toInt(), map.toInt())
+    val reachable =
+        warpNeighbours.oneHopFrom(
+            regionId.toInt(), cameFrom.positionBankId.toInt(), cameFrom.positionMapId.toInt())
+    val dynamic = cameFrom.dynamicWarp
+    val dynamicAllows =
+        dynamic != null &&
+            dynamic.regionId == regionId &&
+            localMapKey(dynamic.bankId.toInt(), dynamic.mapId.toInt()) == destination
+    if (destination !in reachable && !dynamicAllows) {
+      violations.record(
+          characterId,
+          ViolationLog.Kind.IMPOSSIBLE_POSITION,
+          "reports walking itself to $regionId:$bank:$map, which is not one warp from" +
+              " ${cameFrom.positionBankId}:${cameFrom.positionMapId}")
       return
     }
 
@@ -266,11 +424,34 @@ constructor(
     // idempotent report a closed menu sends, so it is written down rather than refused.
     val said = mutableListOf<String>()
     var moved = 0
-    for (entry in event.packet.mons) {
-      if (entry.level !in 1..100 || entry.xp < 0) continue
+    // One row per monster. A party holds six, so a report naming the same one two hundred times is
+    // not two hundred battles; every row past the first for a monster is dropped before anything
+    // reads it, and the whole report cannot describe more monsters than a party has.
+    val rows = event.packet.mons.distinctBy { it.id }.take(MAX_PARTY_SIZE)
+    // A fight takes time, and nothing here knew that. A ceiling bounded the levels one report
+    // could carry and a window bounded a minute of them, but between the two there was no floor
+    // under how often a battle can end, so reports could arrive as fast as a socket allows and the
+    // window was simply spent in a second. One token per report that claims any growth at all,
+    // refilling slower than the shortest real battle. A report that changes nothing is free, which
+    // is what a closed menu sends and what a client reseated from this server sends back.
+    val claimsGrowth =
+        rows.any { entry ->
+          val mon = stored.pokemon.firstOrNull { it.id == entry.id } ?: return@any false
+          entry.level > mon.level || entry.xp > mon.xp
+        }
+    if (claimsGrowth && !outcomePace.allow(characterId)) {
+      violations.record(
+          characterId,
+          ViolationLog.Kind.IMPOSSIBLE_PACE,
+          "reports a battle ending sooner than one can be fought")
+      return
+    }
+    for (entry in rows) {
+      if (entry.level !in 1..ExpCurves.MAX_LEVEL || entry.xp < 0) continue
       val mon =
           stored.pokemon.firstOrNull { it.id == entry.id && it.container == PokemonContainer.PARTY }
               ?: continue
+      val definition = species.get(mon.dexId)
       // A fight is the one thing that moves these numbers, and it moves them one way. A report
       // that takes a monster backwards is not an outcome, and one that takes it up by more levels
       // than a fight can give is not either — both are a client writing a party rather than
@@ -289,45 +470,122 @@ constructor(
         }
         continue
       }
+      // The per-outcome cap above bounds one report; nothing bounded how many were worth sending,
+      // and ten levels a packet at line rate is a level 100 party in about a second. A refusal here
+      // keeps the monster where the record has it and lets the rest of the row through, so a
+      // session that hits the ceiling still reports its hit points honestly.
+      val levelGain = entry.level - mon.level
+      val growthAllowed =
+          levelGain <= 0 || budget.allow(characterId, GrantBudget.Kind.LEVELS, levelGain)
+      val level = if (growthAllowed) entry.level else mon.level.toInt()
+      // Level and experience are one number told two ways, and only the level was ever bounded. A
+      // row could sit at the level it started on and put two billion experience behind it, which
+      // the next server-run battle reads straight back out as level 100. The band the level names
+      // is the whole answer, and passing its top is clamped rather than refused because no honest
+      // engine can exceed it and a clamp costs a player nothing they earned.
+      val ceiling = definition?.let { xpCeilingFor(it.growthRate, level) }
+      val xp = if (growthAllowed) entry.xp else mon.xp
+      val cappedXp = if (ceiling != null) xp.coerceAtMost(ceiling) else xp
+      if (ceiling != null && xp > ceiling) {
+        log.warn {
+          "char=$characterId reports monster ${entry.id} at level $level holding $xp xp," +
+              " past the $ceiling that level can hold, clamped"
+        }
+      }
+      // A reported moveset is the one thing in this report a fight adds to rather than moves,
+      // and it was taken whole. That mattered more than it looks: the in-battle gate decides what
+      // a monster may use by reading the stored moveset, so a report that wrote an unlearnable
+      // move into the record made every later check agree with it. The level five Explosion that
+      // gate was built to refuse could simply be entered through this door instead.
+      //
+      // What a fight can add is exactly what the species learns by level up at or below the level
+      // being reported. Whatever is already on the record stays allowed, because it got there
+      // through a check of its own, and pp is held to what the move actually has.
+      val learnable =
+          (mon.moves.map { it.id.toInt() } + learnsets.movesAt(mon.dexId, level)).toSet()
+      val reportedMoves = entry.moves.filter { it.id != 0 }
+      val unlearnable =
+          reportedMoves.filter { it.id !in learnable || moveRegistry.get(it.id) == null }
       val moves =
-          entry.moves.filter { it.id != 0 }.map { PokemonMove(it.id.toShort(), it.pp.toByte()) }
+          if (unlearnable.isEmpty()) {
+            reportedMoves.map {
+              val maxPp = moveRegistry.get(it.id)?.pp ?: it.pp
+              PokemonMove(it.id.toShort(), it.pp.coerceIn(0, maxPp).toByte())
+            }
+          } else {
+            violations.record(
+                characterId,
+                ViolationLog.Kind.ILLEGAL_MOVESET,
+                "reports monster ${entry.id} (dex ${mon.dexId}) knowing" +
+                    " ${unlearnable.joinToString { "${it.id}" }}, which nothing at level $level" +
+                    " could have taught it; the stored moveset stands")
+            emptyList()
+          }
       // The contest half of the same report. All three only ever go up: a Poffin adds to a
       // condition and a contest adds a ribbon, and nothing in the game takes either away. So the
       // stored value is the floor rather than the reported one being taken on trust -- which also
       // makes a report that raced a reseat harmless instead of a regression.
-      val conditions =
+      //
+      // Going up was the whole of the check, and up was unbounded: one packet took every condition
+      // on every party monster to its ceiling. These are what a link contest scores on, so unlike
+      // the rest of this file that is not a player cheating themselves, it is a player beating
+      // somebody else. A report may now carry a Poffin's worth per condition, and a window's worth
+      // in total.
+      val raised =
           ContestConditions(
-              cool =
-                  maxOf(mon.conditions.cool, entry.conditions.cool.coerceIn(0, MAX_CONTEST_STAT)),
-              beauty =
-                  maxOf(
-                      mon.conditions.beauty, entry.conditions.beauty.coerceIn(0, MAX_CONTEST_STAT)),
-              cute =
-                  maxOf(mon.conditions.cute, entry.conditions.cute.coerceIn(0, MAX_CONTEST_STAT)),
-              smart =
-                  maxOf(mon.conditions.smart, entry.conditions.smart.coerceIn(0, MAX_CONTEST_STAT)),
-              tough =
-                  maxOf(mon.conditions.tough, entry.conditions.tough.coerceIn(0, MAX_CONTEST_STAT)),
+              cool = raise(mon.conditions.cool, entry.conditions.cool),
+              beauty = raise(mon.conditions.beauty, entry.conditions.beauty),
+              cute = raise(mon.conditions.cute, entry.conditions.cute),
+              smart = raise(mon.conditions.smart, entry.conditions.smart),
+              tough = raise(mon.conditions.tough, entry.conditions.tough),
           )
-      val sheen = maxOf(mon.sheen, entry.sheen.coerceIn(0, MAX_CONTEST_STAT))
+      val raisedSheen = raise(mon.sheen, entry.sheen)
+      val points =
+          ContestType.entries.sumOf { raised[it] - mon.conditions[it] } + (raisedSheen - mon.sheen)
+      val takeContest =
+          points <= 0 || budget.allow(characterId, GrantBudget.Kind.CONTEST_POINTS, points)
+      val conditions = if (takeContest) raised else mon.conditions
+      val sheen = if (takeContest) raisedSheen else mon.sheen
       // A contest awards exactly one ribbon, so exactly one new bit may appear. More than that is
       // not a contest that happened; the ribbon is the rank gate, so a client that could set the
-      // mask outright could enter Master rank on a monster that has never competed.
-      val newRibbons = entry.superContestRibbons and mon.superContestRibbons.inv()
+      // mask outright could enter Master rank on a monster that has never competed. Bits outside
+      // the twenty that name a contest are dropped before the count, so a mask of all ones reads
+      // as the twenty wins it claims rather than as sixty-four.
+      //
+      // One at a time was still a full set in twenty packets, so a win also spends from the window:
+      // no contest this server has ever relayed finishes inside one.
+      val claimed = entry.superContestRibbons and SUPER_CONTEST_RIBBON_MASK
+      val newRibbons = claimed and mon.superContestRibbons.inv()
       val superContestRibbons =
-          if (java.lang.Long.bitCount(newRibbons) > 1) {
-            log.warn {
-              "char=$characterId reports monster ${entry.id} winning" +
-                  " ${java.lang.Long.bitCount(newRibbons)} ribbons at once — none taken"
+          when {
+            java.lang.Long.bitCount(newRibbons) > 1 -> {
+              log.warn {
+                "char=$characterId reports monster ${entry.id} winning" +
+                    " ${java.lang.Long.bitCount(newRibbons)} ribbons at once, none taken"
+              }
+              mon.superContestRibbons
             }
-            mon.superContestRibbons
-          } else {
-            mon.superContestRibbons or newRibbons
+            newRibbons == 0L -> mon.superContestRibbons
+            !budget.allow(characterId, GrantBudget.Kind.RIBBONS, 1) -> mon.superContestRibbons
+            // A rate said how fast the set could be claimed. It never asked whether a contest had
+            // happened at all, so a session that had never opened the Hall could still fill the
+            // mask, given twenty minutes and nobody to compete against. [ContestService] settles a
+            // contest by agreement between every seat, which is the only honest evidence there is
+            // that one took place, and it leaves a credit here. A ribbon spends one.
+            !ribbonCredits.spend(characterId) -> {
+              violations.record(
+                  characterId,
+                  ViolationLog.Kind.IMPOSSIBLE_MONSTER,
+                  "reports a Super Contest ribbon on monster ${entry.id} with no contest settled" +
+                      " to pay for it")
+              mon.superContestRibbons
+            }
+            else -> mon.superContestRibbons or newRibbons
           }
       val grown =
           mon.copy(
-              level = entry.level.toByte(),
-              xp = entry.xp,
+              level = level.toByte(),
+              xp = cappedXp,
               moves = moves.ifEmpty { mon.moves },
               conditions = conditions,
               sheen = sheen,
@@ -336,15 +594,15 @@ constructor(
       // Hit points are the engine's arithmetic, but the ceiling is the server's stat calculation:
       // an hp past the maximum for the level being reported is a monster that cannot be knocked
       // out, which is not something a battle can produce.
-      val maxHp = species.get(grown.dexId)?.let { StatCalculator.computeAll(it, grown).hp }
+      val maxHp = definition?.let { StatCalculator.computeAll(it, grown).hp }
       val hp = entry.hp.coerceIn(0, maxHp ?: entry.hp.coerceAtLeast(0)).toShort()
       characterStore.updatePokemon(characterId, grown.copy(hp = hp))
       said +=
-          "${entry.id} lv ${mon.level}->${entry.level} xp ${mon.xp}->${entry.xp}" +
+          "${entry.id} lv ${mon.level}->$level xp ${mon.xp}->$cappedXp" +
               " hp ${mon.hp}->$hp pp ${mon.moves.joinToString(",") { "${it.pp}" }}" +
               "->${grown.moves.joinToString(",") { "${it.pp}" }}"
-      if (entry.level.toByte() != mon.level ||
-          entry.xp != mon.xp ||
+      if (level.toByte() != mon.level ||
+          cappedXp != mon.xp ||
           hp != mon.hp ||
           grown.moves != mon.moves ||
           grown.conditions != mon.conditions ||
@@ -378,6 +636,30 @@ constructor(
   }
 
   /**
+   * One contest condition as the report leaves it: never below what is stored, never above the
+   * game's own ceiling, and never more than a Poffin above where it started.
+   */
+  private fun raise(stored: Int, reported: Int): Int =
+      maxOf(
+          stored,
+          reported
+              .coerceIn(0, MAX_CONTEST_STAT)
+              .coerceAtMost(stored + MAX_CONDITION_GAIN_PER_REPORT))
+
+  /**
+   * The most experience a monster at [level] can be holding on [rate]'s curve: everything short of
+   * what the next level asks for, or the curve's own total at the cap.
+   */
+  private fun xpCeilingFor(rate: GrowthRate, level: Int): Int {
+    // The curve refuses a level outside its own range, and a throw in here is a disconnect for
+    // whoever sent the packet. Every level reaching this is already inside it; the clamp is so
+    // that stays true of a stored one nobody has checked lately.
+    val safe = level.coerceIn(1, ExpCurves.MAX_LEVEL)
+    return if (safe >= ExpCurves.MAX_LEVEL) ExpCurves.totalXpFor(rate, ExpCurves.MAX_LEVEL)
+    else ExpCurves.totalXpFor(rate, safe + 1) - 1
+  }
+
+  /**
    * The engine consumed or gained an item — a potion drunk, a ball thrown, an item tossed, a
    * script's gift — through a bag this session keeps as a display of ours. The delta is signed; a
    * consume that would take a stack below zero is refused whole, which also throws away a malicious
@@ -396,7 +678,29 @@ constructor(
       log.warn { "Character $characterId reports item ${msg.itemId}, which is not an item" }
       return
     }
-    if (!budget.allow(characterId, GrantBudget.Kind.ITEMS, msg.delta)) return
+    // A key item is story progress and one-per-save equipment rather than goods, which is why
+    // the broker and the register both wall them off. This wire cannot wall them off the same way,
+    // because a scene really does hand one over and this report is how it arrives. What is true of
+    // all forty of them is that nobody is given one twice, and nobody is given two at once, so
+    // that is what is checked instead: a bicycle already in the bag cannot be gained again, and a
+    // report of five Explorer Kits is not a scene.
+    if (msg.itemId in KEY_ITEM_IDS && msg.delta > 0) {
+      val held = characterStore.getCharacter(characterId)?.items?.get(msg.itemId) ?: 0
+      if (msg.delta > 1 || held >= 1) {
+        violations.record(
+            characterId,
+            ViolationLog.Kind.FORBIDDEN_ITEM,
+            "reports gaining key item ${msg.itemId} x${msg.delta} while holding $held")
+        return
+      }
+    }
+    if (!budget.allow(characterId, GrantBudget.Kind.ITEMS, msg.delta)) {
+      violations.record(
+          characterId,
+          ViolationLog.Kind.PAST_ALLOWANCE,
+          "reports gaining item ${msg.itemId} x${msg.delta} past the window's allowance")
+      return
+    }
     if (!characterStore.addItem(characterId, msg.itemId, msg.delta)) {
       log.warn {
         "Character $characterId reports item ${msg.itemId} x${msg.delta} the bag cannot take"
@@ -520,25 +824,35 @@ constructor(
     val characterId = state.characterId ?: return
     val msg = event.packet
     if (msg.level !in 1..100) return
-    if (!budget.allow(characterId, GrantBudget.Kind.MONSTERS, 1)) {
+    if (!budget.allow(characterId, GrantBudget.Kind.MONSTERS, 1) ||
+        !budget.allow(characterId, GrantBudget.Kind.MONSTERS_HOURLY, 1)) {
       // The report is the only place this monster exists, so a refusal is a monster the player
       // caught and will not find. Said out loud rather than dropped in silence.
-      log.warn {
-        "char=$characterId is past its monster allowance; the grant of dex ${msg.dexId}" +
-            " lv ${msg.level} was refused"
-      }
+      violations.record(
+          characterId,
+          ViolationLog.Kind.PAST_ALLOWANCE,
+          "is past its monster allowance; the grant of dex ${msg.dexId} lv ${msg.level} was" +
+              " refused")
       return
     }
+    // What the client sends about the individual is a **name** for the capture, not the capture.
+    // [ReportedIndividual] carries the whole reasoning: the personality value, the six IVs and the
+    // shiny answer are derived from that name, this character, the species and the server's own
+    // secret, so a report still says which catch it is talking about and no longer says what was
+    // caught. The same name always derives the same monster, which is what the duplicate check
+    // below relies on.
+    val rolled =
+        if (msg.seed != 0) reportedIndividual.forToken(characterId, msg.dexId, msg.seed) else null
     // A report of an individual the character already owns is the same catch told twice, not a
     // second monster: the engine rolls a fresh personality per capture, so a matching seed on a
     // matching species is a duplicate report (a client whose box sync re-swept an unanswered
     // grant did exactly that, one copy per following battle). Refuse it and put the containers
     // back on screen so the reporter converges on the row that already exists.
-    if (msg.seed != 0) {
+    if (rolled != null) {
       val stored = characterStore.getCharacter(characterId)
       val twin =
           (stored?.pokemon.orEmpty() + stored?.pcStorage.orEmpty()).firstOrNull {
-            it.seed == msg.seed && it.dexId == msg.dexId
+            it.seed == rolled.seed && it.dexId == msg.dexId
           }
       if (twin != null) {
         log.warn {
@@ -558,6 +872,22 @@ constructor(
         return
       }
     }
+    // Shininess used to be the client's word, and there was no way to check it: the engine rolls
+    // it from the personality it is reporting and a trainer id that never reaches this record. Now
+    // it is not a word at all, it is the server's own draw from the derivation above, at the odds
+    // the games have always used. So a shiny that gets here is a real one and is never downgraded.
+    //
+    // The count is still kept, because the derivation leaves one way to hunt: take a monster, look
+    // at it, release it, report a different name. That costs a slot from the monster allowance
+    // every time, which is what makes it slow, and it leaves this trail, which is what makes it
+    // visible.
+    val shiny = rolled?.isShiny == true
+    if (shiny && !budget.allow(characterId, GrantBudget.Kind.SHINY, 1)) {
+      violations.record(
+          characterId,
+          ViolationLog.Kind.PAST_ALLOWANCE,
+          "has been handed more shinies than an hour of luck gives (dex ${msg.dexId})")
+    }
     val moves = learnsets.initialMoveset(msg.dexId, msg.level).ifEmpty { listOf(TACKLE_ID) }
     val container = if (msg.container == 0) PokemonContainer.PC else PokemonContainer.PARTY
     val granted =
@@ -572,9 +902,9 @@ constructor(
                 msg.hp,
                 container,
                 msg.slot,
-                // A seed of zero is a report with no individual behind it; the server rolls one.
-                if (msg.seed != 0) StoryPlayerService.Individual(msg.seed, msg.ivBits, msg.isShiny)
-                else null,
+                // A name of zero is a report with no capture behind it, and the ordinary wild
+                // roll stands. Anything else is the individual derived above.
+                rolled?.let { StoryPlayerService.Individual(it.seed, it.ivBits, shiny) },
             ))
     if (granted == null) {
       log.warn {

@@ -32,8 +32,9 @@ internal data class NewGameStart(
     /** PokeMMO's starting purse. The 31914 CharacterInfo captures carry this exact value. */
     val money: Int = 30000,
     /**
-     * Low eight bits of CharacterInfo.permissions as the list capture writes them. 0x100
-     * (DEVELOPER) is or-ed on afterwards by the seeder, not here.
+     * Low eight bits of CharacterInfo.permissions as the list capture writes them. This is what the
+     * client is told about the character and nothing more; what an account may do lives on the
+     * account, in AccountRole.
      */
     val permissions: Int = 8,
 )

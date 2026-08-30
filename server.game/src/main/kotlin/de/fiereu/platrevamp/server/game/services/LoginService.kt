@@ -3,7 +3,6 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.CharacterInfo
-import de.fiereu.platrevamp.common.CharacterPermissions
 import de.fiereu.platrevamp.common.auth.SessionTokenVerifier
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.ChatType
@@ -32,7 +31,6 @@ import de.fiereu.platrevamp.net.game.packets.SelectedCharacterPacket
 import de.fiereu.platrevamp.net.game.packets.ViewScalePacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleRatingBulkPacket
 import de.fiereu.platrevamp.net.game.packets.battle.BattleStateBytePacket
-import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.server.game.script.Pokedex
 import de.fiereu.platrevamp.server.game.session.PENDING_MAP_LOAD
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
@@ -72,8 +70,18 @@ constructor(
     private val worldStateService: WorldStateService,
     private val saveBlockRepository: SaveBlockRepository,
     private val fieldMoveService: FieldMoveService,
-    private val config: GameServerConfig,
+    private val violations: ViolationLog,
 ) {
+
+  /**
+   * How often a session may ask for its player again.
+   *
+   * The answer is the whole rejoin burst: the map, the npc spawns, the friend, guild and mail sends
+   * and the map's entry script. It is the most expensive thing an authenticated session can ask for
+   * in one packet, and it could be asked for as fast as the socket allowed. A warp sends one, so
+   * the burst is sized for a run of map changes and the rate for nothing else.
+   */
+  private val requestPlayerPace = PaceLimit(burst = 8.0, perSecond = 1.0)
 
   fun onJoinGame(event: PacketEvent<JoinPacket>) {
     val ctx = event.session
@@ -104,10 +112,10 @@ constructor(
     }
     val userId = token.userId.toInt()
 
-    ctx.attributes[PLAYER_STATE] = PlayerState(userId = userId)
+    ctx.attributes[PLAYER_STATE] = PlayerState(userId = userId, roles = token.roles)
     sessionRegistry.register(ctx)
     displacePreviousSession(userId, ctx)
-    log.info { "Session created for user $userId" }
+    log.info { "Session created for user $userId (${token.roles})" }
 
     ctx.send(JoinResponsePacket.acceptNow(playtime = 1337, rewardPoints = 420, balance = 187))
   }
@@ -151,8 +159,11 @@ constructor(
       return
     }
     val name = event.packet.name.trim()
-    if (name.isEmpty() || name.length > 32) {
-      log.warn { "Rejected character name '${event.packet.name}' for userId=${state.userId}" }
+    val refusal = CharacterNames.refuse(name)
+    if (refusal != null) {
+      log.warn {
+        "Rejected character name '${event.packet.name}' for userId=${state.userId}: it $refusal"
+      }
       ctx.send(buildCharacterList(state.userId))
       return
     }
@@ -184,30 +195,19 @@ constructor(
     // answering to it makes a whisper, a trade and a friend row ambiguous. The refusal has the same
     // shape as the region one -- the packet carries no field for a reason, so the reply is the
     // unchanged list and the client says which name was refused.
-    val created =
-        try {
-          characterStore.createCharacter(
-              state.userId,
-              name,
-              gender,
-              startingRegion,
-              skins = appearance.toMap(),
-              skinRegionSelectionIndex = appearance.regionSelectionIndex,
-          )
-        } catch (taken: CharacterNameTakenException) {
-          log.warn { "Rejected character '${taken.name}' for userId=${state.userId}: name taken" }
-          ctx.send(buildCharacterList(state.userId))
-          return
-        }
-    // A dev-seeded server is a workbench: every character made on one carries the developer
-    // commands, because the person testing recreates their character many times an hour and a
-    // permission that dies with each one is no permission at all. This is the whole of what
-    // db.seedDev does now -- nothing is seeded ahead of a real login any more.
-    if (config.db.seedDev) {
-      characterStore.updateCharacter(
-          created.info.copy(
-              permissions = created.info.permissions or CharacterPermissions.DEVELOPER))
-      characterStore.flushCharacterAsync(created.info.id)
+    try {
+      characterStore.createCharacter(
+          state.userId,
+          name,
+          gender,
+          startingRegion,
+          skins = appearance.toMap(),
+          skinRegionSelectionIndex = appearance.regionSelectionIndex,
+      )
+    } catch (taken: CharacterNameTakenException) {
+      log.warn { "Rejected character '${taken.name}' for userId=${state.userId}: name taken" }
+      ctx.send(buildCharacterList(state.userId))
+      return
     }
     ctx.send(buildCharacterList(state.userId))
   }
@@ -410,6 +410,13 @@ constructor(
     val charId = state.characterId
     if (charId == null) {
       log.warn { "RequestPlayer without active character" }
+      return
+    }
+    if (!requestPlayerPace.allow(charId)) {
+      violations.record(
+          charId,
+          ViolationLog.Kind.IMPOSSIBLE_PACE,
+          "is asking for its player faster than a map change can happen")
       return
     }
     // The client asks for its player once a map transition is done, so the warp ends here. The

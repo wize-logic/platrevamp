@@ -34,6 +34,7 @@ import de.fiereu.platrevamp.server.game.battle.BattleResult
 import de.fiereu.platrevamp.server.game.battle.BattleRewards
 import de.fiereu.platrevamp.server.game.battle.BattleRng
 import de.fiereu.platrevamp.server.game.battle.BattleRules
+import de.fiereu.platrevamp.server.game.battle.CatchRoll
 import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.PvpFoe
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
@@ -57,6 +58,8 @@ import javax.inject.Singleton
 private val log = KotlinLogging.logger {}
 
 private const val CANT_USE_NOW = "You can't use that now."
+
+private const val ALREADY_IN_BATTLE = "You are already in a battle."
 
 /**
  * The moves one monster has been offered and not yet answered for, kept after the battle ends. Only
@@ -92,6 +95,8 @@ constructor(
     private val trainers: TrainerRegistry,
     private val items: ItemRegistry,
     private val blackout: BlackoutService,
+    private val budget: GrantBudget,
+    private val violations: ViolationLog,
 ) {
 
   private val pokeBallItemId: Short by lazy { items.idOf(Items.POKE_BALL).toShort() }
@@ -141,6 +146,18 @@ constructor(
     val active = if (isFoe) battle.opponentMon() else battle.activeMon()
     // While the active mon is fainted the player owes a replacement and may only switch.
     if (active.fainted && action.action != BattleAction.SWITCH) return
+    // The move id is the client's, and the engine looked it up in the whole move table rather than
+    // in the monster's four. A level 5 starter could fire Explosion every turn, and a move it does
+    // not know costs no pp because there is no slot to take it from.
+    if (action.action == BattleAction.MOVE && !knowsMove(active, action.moveOrItemId)) {
+      log.warn {
+        "char=$charId picked move ${action.moveOrItemId} for ${active.entityId}," +
+            " which knows ${active.moves.joinToString(",") { "${it.id}/${it.pp}pp" }}"
+      }
+      emitter.sendNotice(battle, CANT_USE_NOW)
+      emitter.sendPrompt(battle)
+      return
+    }
     if (battle.isPvp) {
       onPvpAction(battle, isFoe, action)
       return
@@ -220,10 +237,16 @@ constructor(
     )
   }
 
-  /** Throws a ball at the monster. False when the character is not in a battle. */
+  /**
+   * Takes the monster, for the developer command that exists to skip the game.
+   *
+   * No ball, so no roll and no allowance: `/catch` is role-gated on the account's own developer
+   * bit, which is authority the wire cannot claim, and a testing shortcut that had to get lucky
+   * would not be one. Every path a player can reach goes through [catchWild] with a real ball.
+   */
   suspend fun catchActiveWild(charId: Long): Boolean {
     val battle = battles.byChar(charId) ?: return false
-    catchWild(battle)
+    catchWild(battle, ball = null)
     return true
   }
 
@@ -262,7 +285,7 @@ constructor(
     val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
     val foeId = foe.attributes[PLAYER_STATE]?.characterId ?: return
     if (battles.byChar(charId) != null) {
-      session.send(notice("You are already in a battle."))
+      session.send(notice(ALREADY_IN_BATTLE))
       return
     }
     if (battles.byChar(foeId) != null) {
@@ -293,6 +316,10 @@ constructor(
             BattleRules(catchable = false, escapable = true),
             PvpFoe(foe, foeId, foeStored.info.name),
         )
+            ?: run {
+              session.send(notice(ALREADY_IN_BATTLE))
+              return
+            }
     battle.activeSlot = firstAlive
     battle.seenActive.clear()
     battle.seenActive.add(firstAlive)
@@ -402,7 +429,7 @@ constructor(
   ): BattleInstance? {
     val charId = session.attributes[PLAYER_STATE]?.characterId ?: return null
     if (battles.byChar(charId) != null) {
-      session.send(notice("You are already in a battle."))
+      session.send(notice(ALREADY_IN_BATTLE))
       return null
     }
     val stored = characterStore.getCharacter(charId) ?: return null
@@ -453,6 +480,10 @@ constructor(
     val battle =
         battles.create(
             charId, session, party, enemies, rng, BattleRules(catchable, escapable, trainer))
+            ?: run {
+              session.send(notice(ALREADY_IN_BATTLE))
+              return null
+            }
     val firstAlive = party.indexOfFirst { !it.fainted }
     battle.activeSlot = firstAlive
     battle.seenActive.clear()
@@ -467,6 +498,17 @@ constructor(
     return battle
   }
 
+  /**
+   * Whether this monster may use the move the client picked: one of its own four, with pp left.
+   *
+   * The turn engine reads the move out of the global registry, so without this the id on the wire
+   * is the whole of the choice. Pp is checked here rather than there because the engine's own
+   * fallback for a monster with nothing left is to swing anyway, which is the game's behaviour and
+   * not something a client asked for.
+   */
+  private fun knowsMove(mon: BattleMonState, moveId: Short): Boolean =
+      mon.moves.any { it.id == moveId && it.id.toInt() != 0 && it.pp > 0 }
+
   private suspend fun useItem(battle: BattleInstance, action: BattleActionSelectPacket) {
     val item = items.get(action.moveOrItemId.toInt())
     if (item == null) {
@@ -476,7 +518,24 @@ constructor(
       return
     }
     if (item.isBall) {
-      catchWild(battle)
+      // A ball has to be in the bag and leaves it when it is thrown. Neither was asked before, so
+      // one packet naming any ball id caught anything, from an empty bag, as often as you liked.
+      val ballId = action.moveOrItemId.toInt()
+      val held = characterStore.getCharacter(battle.charId)?.items?.get(ballId) ?: 0
+      if (held < 1) {
+        log.warn { "char=${battle.charId} threw a ${item.name} it does not have" }
+        emitter.sendNotice(battle, CANT_USE_NOW)
+        emitter.sendPrompt(battle)
+        return
+      }
+      if (!characterStore.addItem(battle.charId, ballId, -1)) {
+        emitter.sendPrompt(battle)
+        return
+      }
+      battle.session.send(
+          itemStackUpdatePacket(
+              ballId, characterStore.getCharacter(battle.charId)?.items?.get(ballId) ?: 0))
+      catchWild(battle, item)
       return
     }
     if (item.healsHp) {
@@ -650,10 +709,11 @@ constructor(
     val forced = battle.activeMon().fainted
     if (mon == null || mon.fainted || target == battle.activeSlot) {
       // Reopen the switch screen on an invalid forced choice, otherwise re-prompt for an action.
+      // The turn does not move: naming the slot already out used to advance it and skip the
+      // opponent's attack, so repeating that was an endless free stall.
       if (forced) {
         emitter.sendSwitchPrompt(battle)
       } else {
-        battle.turn += 1
         emitter.sendPrompt(battle)
       }
       return
@@ -687,6 +747,8 @@ constructor(
     if (forced) emitter.sendSwitchConfirm(battle)
     val oldSlot = battle.opponentSlot
     val fullBlock = target !in battle.opponentSeen
+    battle.opponent.getOrNull(oldSlot)?.clearStages()
+    battle.opponent.getOrNull(target)?.clearStages()
     battle.opponentSlot = target
     battle.opponentSeen.add(target)
     log.info {
@@ -702,6 +764,7 @@ constructor(
   private fun sendOutNextOpponent(battle: BattleInstance) {
     val next = battle.opponent.indexOfFirst { !it.fainted }
     if (next < 0) return
+    battle.opponent.getOrNull(next)?.clearStages()
     val fullBlock = next !in battle.opponentSeen
     val oldSlot = battle.opponentSlot
     battle.opponentSlot = next
@@ -713,6 +776,9 @@ constructor(
   private fun performSwitch(battle: BattleInstance, target: Int) {
     val oldSlot = battle.activeSlot
     val fullBlock = target !in battle.seenActive
+    // Stat changes belong to the time on the field, not to the monster.
+    battle.party.getOrNull(oldSlot)?.clearStages()
+    battle.party.getOrNull(target)?.clearStages()
     battle.activeSlot = target
     battle.seenActive.add(target)
     log.info { "Switch char=${battle.charId} slot $oldSlot -> $target (fullBlock=$fullBlock)" }
@@ -746,9 +812,34 @@ constructor(
     battle.pendingResult = BattleResult.FLED
   }
 
-  private suspend fun catchWild(battle: BattleInstance) {
+  private suspend fun catchWild(battle: BattleInstance, ball: ItemDef?) {
     if (!battle.catchable) {
       emitter.sendNotice(battle, "You can't catch this monster.")
+      emitter.sendPrompt(battle)
+      return
+    }
+    // The ball has to hold. It always did, which was the wrong game and also an unattended bot's
+    // whole program: answer every battle with one packet and take the monster. [CatchRoll] is the
+    // games' own arithmetic, off the species catch rate and the health left.
+    val target = battle.opponentMon()
+    if (ball != null &&
+        !CatchRoll.holds(
+            ball, target.species.catchRate, target.currentHp, target.stats.hp, battle.rng)) {
+      emitter.sendNotice(battle, "Oh, no! The Pokemon broke free!")
+      emitter.sendPrompt(battle)
+      return
+    }
+    // Counted the same way a client-reported grant is. This path is the server's own, so nothing
+    // here is a claim, but the allowance is about how many monsters one character takes out of the
+    // world in a stretch and that question does not care which door they came through.
+    if (ball != null &&
+        (!budget.allow(battle.charId, GrantBudget.Kind.MONSTERS, 1) ||
+            !budget.allow(battle.charId, GrantBudget.Kind.MONSTERS_HOURLY, 1))) {
+      violations.record(
+          battle.charId,
+          ViolationLog.Kind.PAST_ALLOWANCE,
+          "is catching faster than an allowance of monsters permits")
+      emitter.sendNotice(battle, "Oh, no! The Pokemon broke free!")
       emitter.sendPrompt(battle)
       return
     }
@@ -794,11 +885,12 @@ constructor(
     // event, so the client can resolve the monster when the throw lands.
     battle.session.send(SocialListEntryAddPacket(caught))
     battle.session.send(acquiredMonsterDelta(caught, battle.opponentMon().species))
-    // "Player threw a Poke Ball" event.
+    // "Player threw a ball" event, naming the ball that was actually thrown. It used to name the
+    // Poke Ball whatever went in, which drew the wrong ball for every other kind.
     battle.session.send(
         BattleListEventPacket(
             kind = 0,
-            value = pokeBallItemId,
+            value = ball?.let { items.idOrNull(it)?.toShort() } ?: pokeBallItemId,
             subKind = 4,
             detail = BattleListEventDetail(listType = 1, value = 1),
         ),

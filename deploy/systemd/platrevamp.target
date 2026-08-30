@@ -1,0 +1,13 @@
+[Unit]
+Description=PlatRevamp (databases, login, game and website)
+Documentation=https://github.com/wize-logic/platrevamp
+# The one handle for the whole product. Every service below is PartOf= this, so
+# stopping the target stops them all, and starting it starts them in order:
+#   sudo systemctl start platrevamp.target
+#   sudo systemctl stop  platrevamp.target
+#   systemctl status 'platrevamp-*'
+Wants=platrevamp-db.service platrevamp-login.service platrevamp-game.service platrevamp-web.service
+After=platrevamp-db.service platrevamp-login.service platrevamp-game.service platrevamp-web.service
+
+[Install]
+WantedBy=multi-user.target

@@ -41,6 +41,29 @@ private const val GUILD_FOUND_COST = 15000
 // The entries list is length-prefixed with a single byte, so a page holds at most 255 entries.
 private const val MAX_ACTIVITY_LOG_ENTRIES = 255
 
+/**
+ * What the text fields hold. Every one of them is decoded as a null-terminated string with no
+ * ceiling and then copied to every member of the guild, so without these one member could give a
+ * guild a 32,000 character name.
+ */
+private const val MAX_GUILD_NAME_CHARS = 24
+private const val MAX_GUILD_TAG_CHARS = 8
+private const val MAX_GUILD_MOTD_CHARS = 200
+private const val MAX_RANK_LABEL_CHARS = 16
+
+/**
+ * The ranks [Guild.permMasks] carries, in the order it carries them. [GuildRank.BOSS] is absent
+ * because the leader is not permissioned: they hold the guild.
+ */
+private val PERM_MASK_ORDER =
+    listOf(
+        GuildRank.EXECUTIVE,
+        GuildRank.COMMANDER,
+        GuildRank.OFFICER,
+        GuildRank.MEMBER,
+        GuildRank.GRUNT,
+    )
+
 @Singleton
 class GuildService
 @Inject
@@ -80,7 +103,9 @@ constructor(
     log.info {
       "CreateGuild name='${packet.guildName}' tag='${packet.guildTag}' char=$charId money=${stored.info.money}"
     }
-    if (packet.guildName.isEmpty() || packet.guildTag.isEmpty()) return
+    val name = packet.guildName.trim().take(MAX_GUILD_NAME_CHARS)
+    val tag = packet.guildTag.trim().take(MAX_GUILD_TAG_CHARS)
+    if (name.isEmpty() || tag.isEmpty()) return
     if (guildStore.getGuildForChar(charId) != null) {
       log.info { "CreateGuild refused: char=$charId already in a guild" }
       return
@@ -92,7 +117,7 @@ constructor(
     if (!characterStore.addMoney(charId, -GUILD_FOUND_COST)) return
     val after = characterStore.getCharacter(charId)
     if (after != null) ctx.send(LocalCharacterDeltaPacket(money = after.info.money))
-    val guild = guildStore.createGuild(packet.guildName, packet.guildTag, charId, stored.info.name)
+    val guild = guildStore.createGuild(name, tag, charId, stored.info.name)
     ctx.send(buildMembership(guild))
     ctx.send(buildMemberSync(guild))
   }
@@ -101,7 +126,8 @@ constructor(
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
-    val guild = guildStore.getGuildForChar(charId) ?: return
+    val (guild, self) = seatOf(charId) ?: return
+    if (!may(guild, self, GuildPermission.TEAM_LOG)) return
     val page = event.packet.pageIndex.toInt()
     log.info { "Guild activity log page=$page requested." }
     val packet = buildActivityLog(guild)
@@ -115,9 +141,10 @@ constructor(
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
-    val guild = guildStore.getGuildForChar(charId) ?: return
+    val (guild, self) = seatOf(charId) ?: return
     val target = event.packet.targetName
     log.info { "GuildInvite char=$charId target='$target'" }
+    if (!may(guild, self, GuildPermission.INVITE)) return
     if (target.isEmpty()) return
     if (guild.members.any { it.name.equals(target, ignoreCase = true) }) return
     val resolved = resolveOnline(target)
@@ -143,14 +170,27 @@ constructor(
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
-    val guild = guildStore.getGuildForChar(charId) ?: return
+    val (guild, self) = seatOf(charId) ?: return
     val rank = GuildRank.entries.getOrNull(event.packet.rankOrdinal) ?: return
+    // Who holds which seat is the leader's to decide. There is no permission for it in
+    // GuildPermission because retail's window only offers it to the Boss, and every other member
+    // sending this packet was promoting themselves.
+    if (!isLeader(guild, self)) return
+    val targetId = event.packet.memberEntityId
+    if (targetId == charId) {
+      log.info { "char=$charId asked to change their own rank in guild ${guild.id}" }
+      return
+    }
+    if (guild.members.none { it.id == targetId }) {
+      log.info { "char=$charId named $targetId, who is not in guild ${guild.id}" }
+      return
+    }
     if (rank == GuildRank.BOSS) {
-      guildStore.transferLeadership(guild, event.packet.memberEntityId)
-      log.info { "Leadership transferred char=$charId newLeader=${event.packet.memberEntityId}" }
+      guildStore.transferLeadership(guild, targetId)
+      log.info { "Leadership transferred char=$charId newLeader=$targetId" }
     } else {
-      guildStore.setMemberRank(guild, event.packet.memberEntityId, rank)
-      log.info { "RankAssign char=$charId member=${event.packet.memberEntityId} rank=$rank" }
+      guildStore.setMemberRank(guild, targetId, rank)
+      log.info { "RankAssign char=$charId member=$targetId rank=$rank" }
     }
     broadcastMembers(guild)
   }
@@ -159,9 +199,25 @@ constructor(
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
-    val guild = guildStore.getGuildForChar(charId) ?: return
+    val (guild, self) = seatOf(charId) ?: return
     val targetId = event.packet.targetEntityId
     log.info { "Kick char=$charId member=$targetId" }
+    if (!may(guild, self, GuildPermission.KICK)) return
+    val target = guild.members.firstOrNull { it.id == targetId }
+    if (target == null) {
+      log.info { "char=$charId asked to kick $targetId, who is not in guild ${guild.id}" }
+      return
+    }
+    // Walking out is Leave, and the leader cannot be removed by anyone. A kick also only reaches
+    // downwards: without this an Officer with the permission could kick every other Officer, and
+    // the Executives above them.
+    if (targetId == charId) return
+    if (target.leader || target.rank.ordinal >= self.rank.ordinal) {
+      log.info {
+        "char=$charId (${self.rank}) may not kick $targetId (${target.rank}) in guild ${guild.id}"
+      }
+      return
+    }
     guildStore.removeMember(guild, targetId)
     sessionRegistry.getByCharacterId(targetId)?.send(GuildMembershipPacket(false, null))
     broadcastMembers(guild)
@@ -183,10 +239,14 @@ constructor(
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
     val initiate = event.packet.initiate
-    val guild = guildStore.getGuildForChar(charId)
-    log.info { "GuildDisband char=$charId guild=${guild?.id} initiate=$initiate" }
-    if (guild == null) return
+    val seat = seatOf(charId)
+    log.info { "GuildDisband char=$charId guild=${seat?.first?.id} initiate=$initiate" }
+    if (seat == null) return
+    val (guild, self) = seat
     if (!initiate) return
+    // The flag in the packet is the client asking itself whether the player meant it. It was the
+    // only check, so any member could destroy the guild for everyone in it.
+    if (!isLeader(guild, self)) return
     val members = guild.members.toList()
     guildStore.disbandGuild(charId)
     log.info { "Guild ${guild.id} disbanded by char=$charId" }
@@ -200,8 +260,9 @@ constructor(
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
-    val guild = guildStore.getGuildForChar(charId) ?: return
-    guild.message = event.packet.motdText
+    val (guild, self) = seatOf(charId) ?: return
+    if (!may(guild, self, GuildPermission.TEAM_MESSAGES)) return
+    guild.message = event.packet.motdText.take(MAX_GUILD_MOTD_CHARS)
     log.info { "GuildMotdUpdate char=$charId guild=${guild.id} motd='${guild.message}'" }
     broadcastProfile(guild)
   }
@@ -210,10 +271,11 @@ constructor(
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
-    val guild = guildStore.getGuildForChar(charId) ?: return
+    val (guild, self) = seatOf(charId) ?: return
+    if (!isLeader(guild, self)) return
     val ordinal = event.packet.rankOrdinal
     if (ordinal !in guild.rankNames.indices) return
-    guild.rankNames[ordinal] = event.packet.rankLabel
+    guild.rankNames[ordinal] = event.packet.rankLabel.take(MAX_RANK_LABEL_CHARS)
     log.info {
       "GuildRankLabelUpdate char=$charId guild=${guild.id} rank=$ordinal label='${event.packet.rankLabel}'"
     }
@@ -223,7 +285,10 @@ constructor(
   fun onRankPermissionUpdate(event: PacketEvent<GuildRankPermissionUpdatePacket>) {
     val state = event.session.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
-    val guild = guildStore.getGuildForChar(charId) ?: return
+    val (guild, self) = seatOf(charId) ?: return
+    // The table this writes is the one every check above reads. Any member could rewrite it, which
+    // made all of them decorative: a Grunt could grant Grunts every permission and then use them.
+    if (!isLeader(guild, self)) return
     val sanitized =
         event.packet.permissions.mapValues { (rank, perms) ->
           if (rank == GuildRank.GRUNT && GuildPermission.KICK in perms) {
@@ -250,6 +315,50 @@ constructor(
     }
     log.info { "RankPermUpdate char=$charId perms=$sanitized" }
     broadcastProfile(guild)
+  }
+
+  /**
+   * The guild [charId] belongs to and the seat they hold in it, or null if they hold none.
+   *
+   * Every verb below starts here. They used to start at "which guild is this character in", and
+   * then act on whatever id the packet named without asking what the sender was allowed to do or
+   * whether the target was even in the same guild. A Grunt could promote themselves to Boss,
+   * disband the guild, rewrite the message of the day and the permission table itself, and kick a
+   * member of somebody else's guild.
+   */
+  private fun seatOf(charId: Long): Pair<Guild, GuildMember>? {
+    val guild = guildStore.getGuildForChar(charId) ?: return null
+    val member = guild.members.firstOrNull { it.id == charId } ?: return null
+    return guild to member
+  }
+
+  /**
+   * What a rank may do, read from the guild's own table.
+   *
+   * [Guild.permMasks] is the copy the client is sent and the copy this reads, so what a player is
+   * refused is what their own window drew as greyed out. Only the leader may edit it
+   * ([onRankPermissionUpdate]), which is what makes it worth reading: a table any member could
+   * rewrite would gate nothing.
+   */
+  private fun permissionsOf(guild: Guild, rank: GuildRank): Set<GuildPermission> {
+    if (rank == GuildRank.BOSS) return GuildPermission.entries.toSet()
+    val index = PERM_MASK_ORDER.indexOf(rank)
+    if (index < 0 || index >= guild.permMasks.size) return emptySet()
+    val mask = guild.permMasks[index].toInt()
+    return GuildPermission.entries.filterTo(mutableSetOf()) { (mask shr it.ordinal) and 1 == 1 }
+  }
+
+  private fun may(guild: Guild, member: GuildMember, permission: GuildPermission): Boolean {
+    if (permission in permissionsOf(guild, member.rank)) return true
+    log.info { "char=${member.id} (${member.rank}) may not $permission in guild ${guild.id}" }
+    return false
+  }
+
+  /** The leader's own verbs: the ones that change who holds the guild, or whether it exists. */
+  private fun isLeader(guild: Guild, member: GuildMember): Boolean {
+    if (member.leader || member.rank == GuildRank.BOSS) return true
+    log.info { "char=${member.id} (${member.rank}) is not the leader of guild ${guild.id}" }
+    return false
   }
 
   private fun resolveOnline(name: String): Pair<Long, String>? {

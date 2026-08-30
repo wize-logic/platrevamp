@@ -3,6 +3,7 @@ package de.fiereu.platrevamp.server.game
 import de.fiereu.platrevamp.server.game.config.ConfigLoader
 import de.fiereu.platrevamp.server.game.di.DaggerGameServerComponent
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -11,7 +12,14 @@ private val log = KotlinLogging.logger {}
 
 private val SHUTDOWN_FLUSH_TIMEOUT = 10.seconds
 
-fun main() {
+private const val RESET_DB = "reset-db"
+private const val CONFIRM = "--yes"
+
+fun main(args: Array<String>) {
+  if (args.isNotEmpty()) {
+    runCommand(args)
+    return
+  }
   val config = ConfigLoader.load()
   val component = DaggerGameServerComponent.factory().create(config)
   component.databaseBootstrap().migrate()
@@ -25,5 +33,34 @@ fun main() {
                 }
                 .onFailure { log.warn(it) { "Final character flush did not complete" } }
           })
+  StatusEndpoint(config, component.sessionRegistry()).start()
   component.server().start()
+}
+
+/**
+ * Empty this server's database and build the schema again, leaving it as a fresh install: no
+ * characters, no guilds, nothing on the shelf.
+ *
+ * Reset the login database in the same breath, because a user id is what ties the two together. A
+ * game database kept across a login reset still holds characters belonging to ids that no longer
+ * exist, and the next account made takes id 1 and inherits a stranger's save. reset-db.sh does
+ * both.
+ *
+ * Nothing may be connected. This server writes cached characters back on a timer, so a reset with
+ * one still running is undone by the next flush.
+ */
+private fun runCommand(args: Array<String>) {
+  val usage = "usage: server.game [$RESET_DB $CONFIRM]"
+  if (args[0] != RESET_DB || args.size != 2) {
+    System.err.println(usage)
+    exitProcess(2)
+  }
+  val config = ConfigLoader.load()
+  if (args[1] != CONFIRM) {
+    System.err.println(
+        "$RESET_DB deletes every character in '${config.db.name}'. Add $CONFIRM if you mean it.")
+    exitProcess(2)
+  }
+  DaggerGameServerComponent.factory().create(config).databaseBootstrap().reset()
+  println("'${config.db.name}' is empty.")
 }

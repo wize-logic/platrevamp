@@ -1,6 +1,6 @@
 package de.fiereu.platrevamp.server.game.services.command
 
-import de.fiereu.platrevamp.common.CharacterPermissions
+import de.fiereu.platrevamp.common.auth.AccountRole
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
@@ -40,7 +40,7 @@ constructor(
   override val name = "warp"
   override val usage = "/warp <bank> <map> [x] [y] [region]"
   override val description = "put yourself on a map by its bank and map number"
-  override val permission = CharacterPermissions.DEVELOPER
+  override val role = AccountRole.DEVELOPER
 
   override suspend fun run(ctx: CommandContext) {
     var args = ctx.args

@@ -85,8 +85,12 @@ registered item (`src/overlay005/field_control.c:128`, `:132`). START opens and
 closes chat compose, and **SELECT (Backspace) opens the debug menu**: warps to
 the Contest Hall and the Underground, the story flags either of them reads, and
 a way to start a contest or go underground outright
-(`mods/platrevamp/src/platrevamp_debug.c`). `PLATREVAMP_DEBUG_MENU=0` takes the button
-back.
+(`mods/platrevamp/src/platrevamp_debug.c`). It is **off unless
+`PLATREVAMP_DEBUG_MENU=1`** is set, because everything on it is a thing the server
+then keeps: a flag written here is reported on c2s 0xCB and survives a relog,
+and a warp is reported as ScriptWarpArrived and moves the stored position. On by
+default it was a story editor and a teleporter on one keypress in every shipped
+build.
 
 The other 22 retail bindings are for screens a DS does not have, and each is
 listed here so a phase that builds one knows what key a returning player will

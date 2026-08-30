@@ -4,6 +4,8 @@ import dagger.BindsInstance
 import dagger.Component
 import de.fiereu.platrevamp.server.login.LoginServer
 import de.fiereu.platrevamp.server.login.auth.AdminAccountBootstrap
+import de.fiereu.platrevamp.server.login.auth.JooqUserStore
+import de.fiereu.platrevamp.server.login.auth.RememberMeTokens
 import de.fiereu.platrevamp.server.login.auth.UserService
 import de.fiereu.platrevamp.server.login.config.LoginServerConfig
 import de.fiereu.platrevamp.server.login.db.DatabaseBootstrap
@@ -24,6 +26,14 @@ interface LoginServerComponent {
   fun adminAccountBootstrap(): AdminAccountBootstrap
 
   fun users(): UserService
+
+  fun rememberMeTokens(): RememberMeTokens
+
+  /**
+   * The store itself rather than the interface, because rewriting the rows written the old way is a
+   * thing only the database-backed one has to do.
+   */
+  fun userUpgrade(): JooqUserStore
 
   @Component.Factory
   fun interface Factory {

@@ -30,6 +30,7 @@ constructor(
     private val scriptRegistry: ScriptRegistry,
     private val scriptRunner: ScriptRunner,
     private val trainerSight: TrainerSightService,
+    private val violations: ViolationLog,
 ) {
 
   /** The player pressed the action button on a specific entity, that is an npc. */
@@ -52,6 +53,29 @@ constructor(
 
     for (npc in currentMap.npcs) {
       if (npcService.getNpcEntityId(regionId, bankId, mapId, npc.entityIdx) == npcEntityId) {
+        // Its sibling [onTileInteract] never has to ask this, because it works out who is in front
+        // of the player from a position and a facing this server already holds. This one is handed
+        // a name instead, and it took any name on the map: the ids are not secret, the server
+        // hands them out in the open, so one legitimate walk up to a clerk was enough to reopen
+        // that mart, or run any other person's script, from across the map for the rest of the
+        // session.
+        //
+        // The reach is the data's own. A person stands on their tile and wanders inside the box
+        // their movement range names, so anywhere in that box, plus the one tile you talk across,
+        // is every place this conversation could honestly start from.
+        val reachX = 1 + npc.movementRangeX
+        val reachY = 1 + npc.movementRangeY
+        val playerX = stored.info.positionX.toInt()
+        val playerY = stored.info.positionY.toInt()
+        if (kotlin.math.abs(playerX - npc.x) > reachX ||
+            kotlin.math.abs(playerY - npc.y) > reachY) {
+          violations.record(
+              state.characterId,
+              ViolationLog.Kind.OUT_OF_REACH,
+              "presses A on entity $npcEntityId at (${npc.x}, ${npc.y}) from" +
+                  " ($playerX, $playerY), too far to talk across")
+          return
+        }
         val script = scriptRegistry.forMap(regionId, bankId, mapId, npc.script)
         if (script != null) {
           runScript(session, state, script, npcEntityId)

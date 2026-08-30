@@ -1,8 +1,11 @@
 [Unit]
 Description=PlatRevamp website (registration and status)
 Documentation=https://github.com/wize-logic/platrevamp
-After=network-online.target
+After=network-online.target docker.service platrevamp-db.service
 Wants=network-online.target
+# One of the four services platrevamp.target starts and stops together. PartOf=
+# is what makes `systemctl stop platrevamp.target` reach this one.
+PartOf=platrevamp.target
 
 [Service]
 Type=exec
@@ -11,7 +14,12 @@ Group=platrevamp-web
 # Database credentials and ports. Written by web/deploy.sh, root readable only.
 EnvironmentFile=/etc/platrevamp/web.env
 ExecStart=/opt/platrevamp/web/bin/server.web
-Restart=on-failure
+# The JVM leaves on SIGTERM with 128+15, which systemd would otherwise record as
+# a failure -- so a plain `systemctl stop` left the unit in the failed state and
+# nothing ever brought it back. Say that exit is a clean one, and restart on
+# every other way of dying, including the database being slow to come up.
+SuccessExitStatus=143
+Restart=always
 RestartSec=5s
 
 # It listens on loopback, reads one directory and talks to postgres. Nothing else.
@@ -31,4 +39,4 @@ SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target platrevamp.target

@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.server.game.services.command
 
-import de.fiereu.platrevamp.common.CharacterPermissions
+import de.fiereu.platrevamp.common.auth.AccountRole
+import de.fiereu.platrevamp.common.auth.AccountRoles
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
@@ -18,9 +19,11 @@ import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.services.BattleService
+import de.fiereu.platrevamp.server.game.services.GrantBudget
 import de.fiereu.platrevamp.server.game.services.MapLoadService
 import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.StoryPlayerService
+import de.fiereu.platrevamp.server.game.services.ViolationLog
 import de.fiereu.platrevamp.server.game.services.WarpService
 import de.fiereu.platrevamp.server.game.services.WorldStateService
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
@@ -87,18 +90,19 @@ class StoryResetTest :
                     trainers = TrainerRegistry(),
                     items = items,
                     blackout = blackoutService(store) { scriptRunner(store, mapManager, interest) },
+                    budget = GrantBudget(),
+                    violations = ViolationLog(),
                 ),
             items = items,
         )
       }
 
-      suspend fun developer(store: CharacterStore): Long {
-        val created = store.createCharacter(1, "Red", CharacterGender.MALE, Region.KANTO)
-        store.updateCharacter(
-            created.info.copy(
-                permissions = created.info.permissions or CharacterPermissions.DEVELOPER))
-        return created.info.id
-      }
+      suspend fun developer(store: CharacterStore): Long =
+          store.createCharacter(1, "Red", CharacterGender.MALE, Region.KANTO).info.id
+
+      // The role is the account's, so it goes on the session rather than on the character.
+      fun developerSession(charId: Long) =
+          FakeSession(characterId = charId, roles = AccountRoles.of(AccountRole.DEVELOPER))
 
       test("reset puts the character back on its region's new game story state") {
         runTest {
@@ -107,7 +111,7 @@ class StoryResetTest :
           store.setStoryFlag(charId, KantoFlags.FLAG_SYS_POKEMON_GET)
           store.setStoryVar(charId, KantoVars.VAR_STARTER_MON, 2)
           store.addItem(charId, itemId = 4, amount = 5)
-          val session = FakeSession(characterId = charId)
+          val session = developerSession(charId)
           val service = ChatCommandService(store, setOf(storyCommand(store)))
 
           service.tryHandle(session, "/story reset") shouldBe true
@@ -136,7 +140,7 @@ class StoryResetTest :
                   factory
                       .create(4, 5, BattleRng(seed = 2))!!
                       .copy(container = PokemonContainer.PC, containerSlot = 0))
-          val session = FakeSession(characterId = charId)
+          val session = developerSession(charId)
           val service = ChatCommandService(store, setOf(storyCommand(store)))
 
           service.tryHandle(session, "/story reset") shouldBe true
@@ -152,7 +156,7 @@ class StoryResetTest :
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
           val charId = developer(store)
           store.setStoryFlag(charId, KantoFlags.FLAG_SYS_POKEMON_GET)
-          val session = FakeSession(characterId = charId)
+          val session = developerSession(charId)
           session.state().inDialog = true
           val service = ChatCommandService(store, setOf(storyCommand(store)))
 

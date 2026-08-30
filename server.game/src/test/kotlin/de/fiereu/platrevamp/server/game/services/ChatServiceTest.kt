@@ -33,7 +33,9 @@ class ChatServiceTest :
           val registry = SessionRegistry()
           registry.bindCharacter(a, red)
           registry.bindCharacter(b, blue)
-          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat =
+              ChatService(
+                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
 
           chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "hello", message = null))
 
@@ -60,7 +62,9 @@ class ChatServiceTest :
           registry.bindCharacter(a, red)
           registry.bindCharacter(sameMap, green)
           registry.bindCharacter(elsewhere, blue)
-          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat =
+              ChatService(
+                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
 
           chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "anyone here?", message = null))
 
@@ -80,7 +84,9 @@ class ChatServiceTest :
           val registry = SessionRegistry()
           registry.bindCharacter(a, red)
           registry.bindCharacter(elsewhere, blue)
-          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat =
+              ChatService(
+                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
 
           chat.onSend(a, ChatMessageSendPacket(mode = 6, target = "hello world", message = null))
           chat.onSend(a, ChatMessageSendPacket(mode = 5, target = "wts pearls", message = null))
@@ -100,7 +106,9 @@ class ChatServiceTest :
           val registry = SessionRegistry()
           registry.bindCharacter(a, red)
           registry.bindCharacter(b, blue)
-          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat =
+              ChatService(
+                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
 
           chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "/help", message = null))
 
@@ -119,7 +127,9 @@ class ChatServiceTest :
           val registry = SessionRegistry()
           registry.bindCharacter(a, red)
           registry.bindCharacter(b, blue)
-          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat =
+              ChatService(
+                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
 
           chat.onSend(a, ChatMessageSendPacket(mode = 4, target = "Blue", message = "psst"))
 
@@ -129,6 +139,61 @@ class ChatServiceTest :
             it.sender shouldBe "Red"
           }
           b.lines().single().message shouldBe "psst"
+        }
+      }
+
+      /**
+       * The mode byte used to index straight into [ChatType], and two of them are the voice this
+       * server speaks in: both are short-formed by the codec with no sender field, so a line sent
+       * on one arrives looking exactly like a real announcement. Every notice in the game is one of
+       * them, so a player could put a fake rule in front of everyone online in the server's name.
+       */
+      test("a client cannot speak in the server's own voice") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val red = store.createCharacter(1, "Red", CharacterGender.MALE, Region.SINNOH).info.id
+          val blue = store.createCharacter(2, "Blue", CharacterGender.FEMALE, Region.SINNOH).info.id
+          val a = FakeSession(characterId = red)
+          val b = FakeSession(characterId = blue)
+          val registry = SessionRegistry()
+          registry.bindCharacter(a, red)
+          registry.bindCharacter(b, blue)
+          val chat =
+              ChatService(
+                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+
+          // 16 SYSTEM_ANNOUNCEMENTS, 17 GAME_NOTIFICATIONS, 18 BATTLE, which is scoped to a battle
+          // by its own packet and would arrive here only to get around that.
+          for (mode in listOf<Byte>(16, 17, 18)) {
+            chat.onSend(
+                a, ChatMessageSendPacket(mode = mode, target = "free items!", message = null))
+          }
+
+          a.lines() shouldBe emptyList()
+          b.lines() shouldBe emptyList()
+        }
+      }
+
+      /**
+       * A line is copied to every session on its channel before it leaves, and the codec reads a
+       * null-terminated string with no ceiling, so one frame is about 32,000 characters multiplied
+       * by the number of players online.
+       */
+      test("a line longer than the client can type is cut to what it can") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val red = store.createCharacter(1, "Red", CharacterGender.MALE, Region.SINNOH).info.id
+          val a = FakeSession(characterId = red)
+          val registry = SessionRegistry()
+          registry.bindCharacter(a, red)
+          val chat =
+              ChatService(
+                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+
+          chat.onSend(
+              a, ChatMessageSendPacket(mode = 6, target = "A".repeat(30_000), message = null))
+
+          a.lines().single().message.length shouldBe 128
         }
       }
 
@@ -142,7 +207,9 @@ class ChatServiceTest :
           val registry = SessionRegistry()
           registry.bindCharacter(a, red)
           registry.bindCharacter(b, blue)
-          val chat = ChatService(ChatCommandService(store, setOf(HelpCommand())), registry, store)
+          val chat =
+              ChatService(
+                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
 
           chat.onSend(a, ChatMessageSendPacket(mode = 4, target = "Missing", message = "hi"))
 

@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.server.game.session
 
+import de.fiereu.platrevamp.common.auth.AccountRoles
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.maps.NpcDef
 import de.fiereu.platrevamp.server.game.world.UndergroundExit
@@ -11,6 +12,12 @@ import java.util.concurrent.ConcurrentHashMap
  */
 data class PlayerState(
     val userId: Int,
+    /**
+     * What this account may do beyond playing, as its join ticket stated it. Read from the ticket
+     * rather than from the character, because roles belong to the account and this server has no
+     * user table of its own to ask.
+     */
+    val roles: AccountRoles = AccountRoles.NONE,
     @field:Volatile var characterId: Long? = null,
     @field:Volatile var justWarped: Boolean = false,
     @field:Volatile var facingDirection: Direction = Direction.DOWN,
@@ -43,8 +50,18 @@ data class PlayerState(
      * a push.
      */
     val boulderTiles: MutableMap<Int, Pair<Int, Int>> = ConcurrentHashMap(),
-    /** Trusts one source tile after scripted movement. */
-    @field:Volatile var acceptNextMoveSource: Boolean = false,
+    /**
+     * Whether this session is sitting at a trade table.
+     *
+     * Set while the table is open and read by
+     * [de.fiereu.platrevamp.server.game.services.PokemonStorageService], which refuses to move a
+     * monster between containers for as long as it is true. A settlement is two separate durable
+     * writes, and a box move landing between them takes back the monster the first one just handed
+     * over, which leaves the second nothing to give and both players holding a copy. The trade
+     * screen owns the whole display on the cartridge, so a box gesture cannot honestly arrive
+     * during one anyway.
+     */
+    @field:Volatile var atTradeTable: Boolean = false,
     /**
      * A script is warping and will run the destination's entry scripts itself. The arrival must not
      * start a second copy, which [inDialog] alone cannot prevent because a stray dialog packet

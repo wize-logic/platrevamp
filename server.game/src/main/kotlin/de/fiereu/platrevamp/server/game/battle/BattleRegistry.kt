@@ -21,7 +21,7 @@ class BattleRegistry @Inject constructor() {
       rng: BattleRng,
       rules: BattleRules = BattleRules(),
       pvp: PvpFoe? = null,
-  ): BattleInstance {
+  ): BattleInstance? {
     val battle =
         BattleInstance(
             ids.getAndIncrement(),
@@ -35,8 +35,15 @@ class BattleRegistry @Inject constructor() {
             rules.trainer,
             pvp,
         )
-    byChar[charId] = battle
-    if (battle.foeCharId != 0L) byChar[battle.foeCharId] = battle
+    // Take both seats or neither. Every caller checks "is this character already fighting" first,
+    // and that read and this write are far apart across suspension points, so two battle starts
+    // could both pass the check and one instance be orphaned: never left, never completed, and
+    // still holding a copy of the party it would later write back over the live one.
+    if (byChar.putIfAbsent(charId, battle) != null) return null
+    if (battle.foeCharId != 0L && byChar.putIfAbsent(battle.foeCharId, battle) != null) {
+      byChar.remove(charId, battle)
+      return null
+    }
     return battle
   }
 

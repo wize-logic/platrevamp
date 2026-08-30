@@ -6,6 +6,10 @@
 #   ./start-server.sh                 # start everything that is not up
 #   PLATREVAMP_GAMEPORT=7777 ./start-server.sh
 #
+# "Everything" includes the website, because the front page's status panel and
+# the registration form are the only way a player gets an account, and until
+# now nothing but web/deploy.sh ever started it.
+#
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
@@ -30,7 +34,28 @@ die()  { printf '\033[31m[platrevamp]\033[0m %s\n' "$1" >&2; exit 1; }
 
 listening() { ss -ltn 2>/dev/null | grep -q ":$1 "; }
 
+# A machine that has had deploy/install.sh run on it keeps the servers under
+# systemd, where they restart on their own and come back after a reboot. Two
+# ways to start the same servers is one way too many -- the second one binds
+# nothing and reads like the first has failed -- so hand over rather than
+# racing it for the ports.
+if systemctl cat platrevamp.target &>/dev/null && [[ "${PLATREVAMP_IGNORE_SYSTEMD:-0}" != 1 ]]; then
+    say "this machine runs PlatRevamp under systemd"
+    say "starting platrevamp.target (databases, login, game, website)"
+    sudo systemctl start platrevamp.target
+    systemctl --no-pager --lines=0 status 'platrevamp-*' | grep -E '^(●|×|\s+Active)' || true
+    say "stop with ./stop-server.sh, or sudo systemctl stop platrevamp.target"
+    exit 0
+fi
+
 [[ -f .env ]] || die ".env not found. It holds the local database and key settings."
+
+# Both servers refuse to start on the session secret this repository ships with, because a public
+# secret is a signing key anybody can use to mint a join ticket for any account. A desk does not
+# need a real one, so say so here rather than making every checkout set one before it can play.
+if [[ -z "${PLATREVAMP_SESSION_SECRET:-}" ]]; then
+  export PLATREVAMP_ALLOW_DEV_SECRET=1
+fi
 [[ -x "$JAVA_HOME/bin/java" ]] || die "No JDK at $JAVA_HOME. Set JAVA_HOME to a JDK 25."
 command -v docker &>/dev/null || die "docker not found; the databases run in containers."
 export JAVA_HOME
@@ -80,11 +105,42 @@ else
         </dev/null >>"$GAME_LOG" 2>&1 &
 fi
 
+# The website. It is the one process that answers /api/register and /api/status,
+# so a server pair without it has no way to make an account and no online count.
+# Installed, it is a systemd service; in a checkout it is the installed
+# distribution run in the foreground. Either way, skip it if the port is taken.
+WEB_PORT="${PLATREVAMP_WEB_PORT:-8088}"
+WEB_LOG="$LOG_DIR/platrevamp-web-server.log"
+start_website() {
+    if listening "$WEB_PORT"; then
+        say "website already listening on $WEB_PORT"
+        return 0
+    fi
+    if systemctl list-unit-files platrevamp-web.service &>/dev/null &&
+       systemctl cat platrevamp-web.service &>/dev/null; then
+        say "starting the website (systemd: platrevamp-web)"
+        sudo -n systemctl start platrevamp-web 2>/dev/null ||
+            warn "could not start platrevamp-web; run: sudo systemctl start platrevamp-web"
+        return 0
+    fi
+    if [[ -x ./server.web/build/install/server.web/bin/server.web ]]; then
+        say "starting the website on $WEB_PORT (log: $WEB_LOG)"
+        PLATREVAMP_WEB_PORT="$WEB_PORT" PLATREVAMP_WEB_ROOT="${PLATREVAMP_WEB_ROOT:-$PWD/web/public}" \
+            ./server.web/build/install/server.web/bin/server.web \
+            </dev/null >"$WEB_LOG" 2>&1 &
+    else
+        warn "no website: build it with ./gradlew :server.web:installDist, or install it with sudo ./web/deploy.sh"
+    fi
+}
+start_website
+
 say "waiting for both to accept connections"
 deadline=$((SECONDS + WAIT_SECS))
 while (( SECONDS < deadline )); do
     if listening "$LOGIN_PORT" && listening "$GAME_PORT"; then
         say "login on $LOGIN_PORT, game on $GAME_PORT — ready"
+        listening "$WEB_PORT" && say "website on $WEB_PORT" ||
+            warn "the website is not on $WEB_PORT; registration and the online count are down"
         say "play with ./play.sh, stop with ./stop-server.sh"
         exit 0
     fi

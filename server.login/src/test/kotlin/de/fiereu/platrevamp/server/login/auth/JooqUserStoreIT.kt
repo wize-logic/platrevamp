@@ -1,10 +1,15 @@
 package de.fiereu.platrevamp.server.login.auth
 
+import de.fiereu.platrevamp.common.auth.AccountRole
+import de.fiereu.platrevamp.common.auth.AccountRoles
 import de.fiereu.platrevamp.common.enums.LoginState
 import de.fiereu.platrevamp.common.test.DockerAvailable
+import de.fiereu.platrevamp.db.login.tables.references.USERS
 import io.kotest.core.annotation.EnabledIf
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import kotlinx.coroutines.Dispatchers
 import org.flywaydb.core.Flyway
 import org.jooq.impl.DSL
@@ -15,6 +20,30 @@ class JooqUserStoreIT :
     FunSpec({
       val container = PostgreSQLContainer<Nothing>("postgres:18")
       lateinit var store: JooqUserStore
+      lateinit var db: org.jooq.DSLContext
+      val config =
+          de.fiereu.platrevamp.server.login.config.LoginServerConfig(
+              host = "127.0.0.1",
+              port = 0,
+              checksumSize = 16,
+              rootKeyResource = "login.private.pem",
+              sessionSecret = ByteArray(32) { 1 },
+          )
+
+      /** What is actually in the column, which is the thing these tests are about. */
+      fun storedHashOf(username: String): String =
+          db.select(USERS.PASSWORD_HASH)
+              .from(USERS)
+              .where(USERS.USERNAME.eq(username))
+              .fetchSingle(USERS.PASSWORD_HASH)!!
+
+      /** Put a row back into the shape this server used to write, to test the way out of it. */
+      fun setStoredHash(username: String, value: String) {
+        db.update(USERS)
+            .set(USERS.PASSWORD_HASH, value)
+            .where(USERS.USERNAME.eq(username))
+            .execute()
+      }
 
       beforeSpec {
         container.start()
@@ -23,8 +52,8 @@ class JooqUserStoreIT :
             .locations("classpath:db/migration", "classpath:db/dev")
             .load()
             .migrate()
-        val dsl = DSL.using(container.jdbcUrl, container.username, container.password)
-        store = JooqUserStore(dsl, Dispatchers.IO)
+        db = DSL.using(container.jdbcUrl, container.username, container.password)
+        store = JooqUserStore(db, Dispatchers.IO)
       }
 
       afterSpec { container.stop() }
@@ -32,6 +61,35 @@ class JooqUserStoreIT :
       test("the dev migration seeds no account") {
         store.getUserId("admin") shouldBe null
         store.getUserId("test") shouldBe null
+      }
+
+      /**
+       * Runs before anything else adds a row, which is the whole point: somebody has to be able to
+       * work a server that has nobody on it, and the answer used to be two accounts whose passwords
+       * were printed in this repository.
+       */
+      test("the first account on the server is a developer and the next one is not") {
+        val first = store.addUser("Aaron", "first")
+        val second = store.addUser("Amber", "second")
+
+        store.rolesOf(first).has(AccountRole.DEVELOPER) shouldBe true
+        store.rolesOf(second) shouldBe AccountRoles.NONE
+      }
+
+      test("a role is handed out and taken back on a live row") {
+        val id = store.addUser("Roxanne", "pw")
+
+        store.setRoles(id, AccountRoles.of(AccountRole.MODERATOR)) shouldBe true
+        store.rolesOf(id).has(AccountRole.MODERATOR) shouldBe true
+        store.rolesOf(id).has(AccountRole.ADMIN) shouldBe false
+
+        store.setRoles(id, AccountRoles.NONE) shouldBe true
+        store.rolesOf(id) shouldBe AccountRoles.NONE
+      }
+
+      test("writing roles for an account that is not there says so") {
+        store.setRoles(999_999, AccountRoles.of(AccountRole.ADMIN)) shouldBe false
+        store.rolesOf(999_999) shouldBe AccountRoles.NONE
       }
 
       test("authenticate succeeds with the hashed password") {
@@ -55,9 +113,76 @@ class JooqUserStoreIT :
         store.authenticate("nobody", sha1Hex("pw")).state shouldBe LoginState.INVALID_PASSWORD
       }
 
+      /**
+       * The point of the whole change. The client sends a SHA-1 and this used to be what the row
+       * held, so the column was the credential and reading the table was logging in as everybody.
+       */
+      test("the stored row is not the value the client sends") {
+        store.addUser("Erika", "grass")
+        val stored = storedHashOf("erika")
+
+        stored shouldNotBe sha1Hex("grass")
+        stored.startsWith("pbkdf2-sha256$") shouldBe true
+        store.authenticate("erika", sha1Hex("grass")).state shouldBe LoginState.AUTHED
+      }
+
+      test("two accounts with the same password do not share a row") {
+        store.addUser("Falkner", "same")
+        store.addUser("Bugsy", "same")
+
+        storedHashOf("falkner") shouldNotBe storedHashOf("bugsy")
+      }
+
+      /** An account written before this still works, and is rewritten the moment it is used. */
+      test("a row left in the old shape authenticates once and is upgraded") {
+        val id = store.addUser("Giovanni", "rockets")
+        setStoredHash("giovanni", sha1Hex("rockets"))
+
+        val result = store.authenticate("giovanni", sha1Hex("rockets"))
+
+        result.state shouldBe LoginState.AUTHED
+        result.userId shouldBe id
+        storedHashOf("giovanni") shouldNotBe sha1Hex("rockets")
+      }
+
+      /** The rows nobody signs into are the ones a dump is read from. */
+      test("the startup sweep rewrites accounts nobody has logged into") {
+        store.addUser("Sabrina", "psychic")
+        setStoredHash("sabrina", sha1Hex("psychic"))
+
+        store.upgradeLegacyHashes() shouldBeGreaterThan 0
+
+        storedHashOf("sabrina") shouldNotBe sha1Hex("psychic")
+        store.authenticate("sabrina", sha1Hex("psychic")).state shouldBe LoginState.AUTHED
+      }
+
       test("addUser returns the generated id and getUserId finds it") {
         val id = store.addUser("Alice", "pw")
         store.getUserId("alice") shouldBe id
+      }
+
+      /**
+       * The remembered login is a row now, not a signature, which is what makes it revocable and
+       * what stops any other server minting one.
+       */
+      test("a remembered login is spent when it is used and can be revoked") {
+        val tokens = JooqRememberMeTokens(db, config, Dispatchers.IO)
+        val id = store.addUser("Janine", "kunoichi")
+
+        val token = tokens.issue(id)
+        tokens.consume(token) shouldBe id
+        // Spent, so a copy somebody else kept is worth nothing.
+        tokens.consume(token) shouldBe null
+
+        val kept = tokens.issue(id)
+        tokens.revokeAll(id) shouldBe 1
+        tokens.consume(kept) shouldBe null
+      }
+
+      test("a remembered login the server never issued is not accepted") {
+        val tokens = JooqRememberMeTokens(db, config, Dispatchers.IO)
+
+        tokens.consume(ByteArray(RememberMeTokens.TOKEN_BYTES) { 7 }) shouldBe null
       }
 
       test("CreateAccount inserts a user who can then authenticate") {

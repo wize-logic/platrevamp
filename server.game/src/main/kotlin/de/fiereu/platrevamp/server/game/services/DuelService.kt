@@ -23,6 +23,9 @@ private val log = KotlinLogging.logger {}
 /** How long a challenge stands before it lapses. */
 private const val INVITE_TTL_MS = 60_000L
 
+/** `MMO_LINK_BLOB_MAX`, the widest link battle blob the receiving client will accept. */
+private const val MAX_LINK_BLOB_BYTES = 512
+
 /** The three answers the challenger can hear. Retail's byte has no measured meaning. */
 private const val OUTCOME_DECLINED: Byte = 0
 private const val OUTCOME_ACCEPTED: Byte = 1
@@ -184,6 +187,7 @@ constructor(
     val battle = running[charId] ?: return
     val packet = event.packet
     if (packet.battleId != battle.id) return
+    if (tooWide(charId, packet.payload.size)) return
     val peerId = battle.peerOf(charId) ?: return
     when (packet.kind) {
       LinkBattleDataPacket.KIND_RESULT -> {
@@ -199,6 +203,23 @@ constructor(
       }
       else -> sessions.getByCharacterId(peerId)?.send(packet)
     }
+  }
+
+  /**
+   * Whether a blob is wider than the peer could hold anyway.
+   *
+   * `mmo_game_read_link_battle_data` refuses a body past `MMO_LINK_BLOB_MAX` whole, on the grounds
+   * that half a battle message handed to the engine is worse than none, so a payload past it is
+   * undeliverable before it leaves. The codec would carry 64KB of it, and relaying that is the
+   * peer's bandwidth and the peer's parser spent on something they will drop.
+   */
+  private fun tooWide(charId: Long, bytes: Int): Boolean {
+    if (bytes <= MAX_LINK_BLOB_BYTES) return false
+    log.warn {
+      "char=$charId relayed $bytes link battle bytes, past the engine's own" +
+          " $MAX_LINK_BLOB_BYTES, dropped"
+    }
+    return true
   }
 
   /** True while this character is inside a native link battle. */

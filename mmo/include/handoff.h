@@ -7,11 +7,11 @@
  *   C->S  0x02 RequestGameServerList  (empty body)
  *   S->C  0x22 GameServerList         (the servers and whether each is joinable)
  *   C->S  0x03 JoinGameServer         (one U8: the chosen server id)
- *   S->C  0x03 GameServerNodes        (on AUTHED: userId, a 32-byte session
- *                                      token, the game server address and port)
+ *   S->C  0x03 GameServerNodes        (on AUTHED: userId, the session token,
+ *                                      the game server address and port)
  *
  * The session token is opaque to the client: it is the login server's HMAC over
- * (userId, issuedAt), which the game server verifies on JoinPacket. The client
+ * (userId, roles, issuedAt), which the game server verifies on JoinPacket. The client
  * carries the token and userId straight from GameServerNodes into the game
  * server's JoinPacket. Field order mirrors the server codecs; see
  * GameServerListPacket.kt and GameServerNodesPacket.kt. */
@@ -29,8 +29,10 @@
 #define MMO_LOGIN_OP_GS_NODES    0x03  /* s2c */
 #define MMO_LOGIN_OP_GS_LIST     0x22  /* s2c */
 
-/* The session token is a fixed 16-byte prefix + 16-byte HMAC (SessionToken.kt). */
-#define MMO_SESSION_TOKEN_LEN 32
+/* The token is a fixed prefix plus a 16-byte HMAC (SessionToken.kt). The prefix
+ * is the userId, the time it was issued and the account's role bits, 20 bytes.
+ * The client never reads any of it; it copies the blob into JoinPacket. */
+#define MMO_SESSION_TOKEN_LEN 36
 
 /* Write the RequestGameServerList body: empty (the codec emits zero bytes). */
 void mmo_handoff_write_reqlist(mmo_wbuf *body);
@@ -66,7 +68,7 @@ typedef struct {
  * only login_state is filled. On AUTHED, userId, the session token, the data
  * port and the first node's advertised address are read. IPv4 wins when it is
  * not 0.0.0.0; otherwise IPv6. Returns 0 on success, -1 on a malformed body
- * or a token that is not 32 bytes. */
+ * or a token that is not MMO_SESSION_TOKEN_LEN bytes. */
 int mmo_handoff_read_nodes(const u8 *body, size_t n, mmo_gs_nodes *out);
 
 /* The address a session should dial for the game server.

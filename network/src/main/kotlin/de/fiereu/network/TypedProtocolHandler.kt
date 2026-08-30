@@ -36,8 +36,15 @@ abstract class TypedProtocolHandler<P : Protocol>(
 
   open fun isRegistered(type: KClass<*>): Boolean = handlers.containsKey(type)
 
+  /**
+   * A packet the protocol registers and this side does not answer.
+   *
+   * Not an error: the game protocol declares far more opcodes than the server acts on, so every one
+   * of those a client sends took an ERROR line, which made them a way to write to the log at will.
+   * The packet decoded cleanly and is simply not wanted here, so it is a debug line.
+   */
   protected open fun onUnhandled(event: PacketEvent<*>) {
-    log.error { "Unhandled packet ${event.packet::class.simpleName} on $side" }
+    log.debug { "Unhandled packet ${event.packet::class.simpleName} on $side" }
   }
 
   final override fun onPacket(event: PacketEvent<*>) {

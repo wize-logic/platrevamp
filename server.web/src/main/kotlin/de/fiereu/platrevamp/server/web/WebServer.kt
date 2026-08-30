@@ -170,9 +170,13 @@ class WebServer(
   private fun clientAddress(exchange: HttpExchange): String {
     val peer = exchange.remoteAddress.address
     if (peer?.isLoopbackAddress != true) return peer?.hostAddress ?: "unknown"
-    val forwarded =
-        exchange.requestHeaders.getFirst("CF-Connecting-IP")
-            ?: exchange.requestHeaders.getFirst("X-Forwarded-For")?.substringBefore(',')
+    // The last entry, not the first. A proxy appends what it saw to whatever arrived, so the right
+    // hand end is the address our own proxy vouches for and everything left of it is the client's
+    // to write. Reading the left hand end let one caller present as unlimited distinct addresses:
+    // it defeats the per-address limits outright, and filling the key table with invented ones
+    // turns the limiter into a wall in front of everybody else. CF-Connecting-IP is not read here
+    // for the same reason: nothing appends to it, so a request straight to the origin sets it.
+    val forwarded = exchange.requestHeaders.getFirst("X-Forwarded-For")?.substringAfterLast(',')
     return forwarded?.trim()?.takeIf(String::isNotEmpty) ?: peer.hostAddress
   }
 

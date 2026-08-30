@@ -1,6 +1,6 @@
 package de.fiereu.platrevamp.server.game.services.command
 
-import de.fiereu.platrevamp.common.CharacterPermissions
+import de.fiereu.platrevamp.common.auth.AccountRole
 import de.fiereu.platrevamp.server.game.services.StoryClientState
 import de.fiereu.platrevamp.server.game.services.StoryService
 import de.fiereu.platrevamp.story.generated.kanto.KantoFlags
@@ -21,7 +21,7 @@ class FlagCommand @Inject constructor(private val story: StoryService) : ChatCom
   override val name = "flag"
   override val usage = "/flag <name> [on|off] — no state toggles, no name searches"
   override val description = "shows, searches or flips a story flag"
-  override val permission = CharacterPermissions.DEVELOPER
+  override val role = AccountRole.DEVELOPER
 
   override suspend fun run(ctx: CommandContext) {
     val wanted = ctx.args.firstOrNull()

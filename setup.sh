@@ -269,10 +269,9 @@ else
     # Local databases nobody else reaches, but changeMe! should not outlive setup.
     sed -i "s|^LOGIN_DB_PASSWORD=.*|LOGIN_DB_PASSWORD=$(openssl rand -hex 16)|" .env
     sed -i "s|^GAME_DB_PASSWORD=.*|GAME_DB_PASSWORD=$(openssl rand -hex 16)|" .env
-    # start-server.sh runs login through the gradle run task, which forces the
-    # dev seed on, but game from its installed distribution, which reads this
-    # and nothing else. Without it one side has accounts and the other has no
-    # characters to log into.
+    # A fresh checkout is a workbench, so both sides run db/dev. It creates nothing now: all it
+    # does is clear out the accounts and characters older checkouts seeded.
+    sed -i "s|^#LOGIN_DB_SEED_DEV=true|LOGIN_DB_SEED_DEV=true|" .env
     sed -i "s|^#GAME_DB_SEED_DEV=true|GAME_DB_SEED_DEV=true|" .env
 fi
 

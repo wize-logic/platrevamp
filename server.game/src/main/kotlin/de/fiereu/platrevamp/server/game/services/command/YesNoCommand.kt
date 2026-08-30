@@ -1,6 +1,6 @@
 package de.fiereu.platrevamp.server.game.services.command
 
-import de.fiereu.platrevamp.common.CharacterPermissions
+import de.fiereu.platrevamp.common.auth.AccountRole
 import de.fiereu.platrevamp.common.dialog.TextId
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.server.game.services.DialogPresentation
@@ -13,7 +13,7 @@ class YesNoCommand @Inject constructor(private val dialogService: DialogService)
   override val name = "yesno"
   override val usage = "/yesno"
   override val description = "shows the Pokémon Center rest yes/no"
-  override val permission = CharacterPermissions.DEVELOPER
+  override val role = AccountRole.DEVELOPER
 
   override suspend fun run(ctx: CommandContext) {
     /* Lock and send. Do not wait here: this runs on the chat handler,

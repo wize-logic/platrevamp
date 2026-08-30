@@ -35,6 +35,9 @@ private const val TABLE_IDLE_MS = 180_000L
 /** The retail invite packet carries a request type; 0 is a duel, so a trade offer is 1. */
 private const val REQUEST_TYPE_TRADE: Byte = 1
 
+/** `MMO_TRADE_COMM_MAX`, the widest trade scene message the receiving client will accept. */
+private const val MAX_TRADE_COMM_BYTES = 4096
+
 /**
  * Both refusals at the open say the same thing on purpose: which of the two -- a chair already
  * taken, or a party that emptied between the offer and the answer -- is the other player's business
@@ -62,6 +65,17 @@ private data class PendingOffer(
 private class TradeTable(val aId: Long, val bId: Long) {
   val selected = ConcurrentHashMap<Long, Long>()
   val confirmed = ConcurrentHashMap.newKeySet<Long>()
+
+  /**
+   * Held while a settlement is in flight, so exactly one runs.
+   *
+   * The last two confirms arrive on different event-loop threads, and "both sides have confirmed"
+   * was a read followed by a call: both saw the pair complete and both settled. The second was
+   * refused by the store, which is why it never moved a monster twice, but the refusal it reported
+   * was the visible one, so a trade that had just succeeded told both players it could not be
+   * written. [ContestService] settles behind the same latch.
+   */
+  val settling = java.util.concurrent.atomic.AtomicBoolean(false)
 
   @Volatile var lastTouch: Long = System.currentTimeMillis()
 
@@ -193,6 +207,15 @@ constructor(
     val charId = event.session.attributes[PLAYER_STATE]?.characterId ?: return
     val table = tables[charId] ?: return
     val peerId = table.peerOf(charId) ?: return
+    // `MMO_TRADE_COMM_MAX` is the receiving client's own buffer, so a wider message is one the peer
+    // would refuse anyway; the codec would carry sixteen times it.
+    if (event.packet.payload.size > MAX_TRADE_COMM_BYTES) {
+      log.warn {
+        "char=$charId relayed ${event.packet.payload.size} trade bytes, past the engine's own" +
+            " $MAX_TRADE_COMM_BYTES, dropped"
+      }
+      return
+    }
     table.touch()
     sessions.getByCharacterId(peerId)?.send(event.packet)
   }
@@ -288,6 +311,10 @@ constructor(
     val table = TradeTable(aId, bId)
     tables[aId] = table
     tables[bId] = table
+    // Both seats stop being able to move a monster between containers for as long as the table
+    // stands; PlayerState.atTradeTable carries why.
+    seated(aId, true)
+    seated(bId, true)
     // Role 0 is the chair whose ask opened the table; the engine scene answers it as its comm
     // net id, and net id 0 is the side retail's table treats as the exchange's server.
     aSession.send(
@@ -352,6 +379,15 @@ constructor(
    * else it is; only owner, container and slot change hands.
    */
   private suspend fun settle(table: TradeTable) {
+    if (!table.settling.compareAndSet(false, true)) return
+    try {
+      settleOnce(table)
+    } finally {
+      table.settling.set(false)
+    }
+  }
+
+  private suspend fun settleOnce(table: TradeTable) {
     val aMonIdPicked = table.selected[table.aId]
     val bMonIdPicked = table.selected[table.bId]
     // The table stays open: retail's scene walks straight back to it for the
@@ -430,6 +466,13 @@ constructor(
   private fun close(table: TradeTable) {
     tables.remove(table.aId, table)
     tables.remove(table.bId, table)
+    seated(table.aId, false)
+    seated(table.bId, false)
+  }
+
+  /** Mark a seat as at a table, or no longer at one, wherever its session still is. */
+  private fun seated(charId: Long, at: Boolean) {
+    sessions.getByCharacterId(charId)?.attributes?.get(PLAYER_STATE)?.atTradeTable = at
   }
 
   /** Close any table nobody has spoken at. Both chairs are told, and both are free again. */

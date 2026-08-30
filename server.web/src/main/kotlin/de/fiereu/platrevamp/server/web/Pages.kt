@@ -27,14 +27,15 @@ object Pages {
       <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>${escape(title)} &middot; PlatRevamp DS</title>
+      <title>${escape(title)} &middot; Pokemon Platinum Online</title>
       <meta name="robots" content="noindex, follow">
+      <meta name="theme-color" content="#73ace2">
       <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-      <link rel="stylesheet" href="/style.css">
+      <link rel="stylesheet" href="/style.css?v=2">
       </head>
       <body>
       <header class="bar">
-        <a class="brand" href="/"><span class="mark"></span>PlatRevamp DS</a>
+        <a class="brand" href="/"><span class="mark"></span>Pokemon Platinum Online</a>
         <nav>
           <a href="/">Home</a>
           <a href="https://github.com/wize-logic/platrevamp">Download</a>
@@ -45,8 +46,14 @@ object Pages {
       <main class="shell narrow">
       $body
       </main>
-      <footer class="bar foot">
-        <span>PlatRevamp DS is a fan project in development. Not affiliated with PokeMMO or Nintendo.</span>
+      <footer class="foot">
+        <div class="footer-legal">
+          Pokemon Platinum Online is a fan project in development, built on PlatRevamp.<br>
+          Not affiliated with PokeMMO, Nintendo, or The Pok&eacute;mon Company. No ROMs or copyrighted
+          assets are distributed.<br>
+          All logos, trademarks, and trade names used herein are the property of their respective
+          owners.
+        </div>
       </footer>
       </body>
       </html>

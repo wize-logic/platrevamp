@@ -73,12 +73,26 @@ class GuildStore @Inject constructor() {
     }
   }
 
+  /**
+   * Drop a member, if they are one of this guild's.
+   *
+   * The membership lookup is cleared only when it points at this guild. It used to be cleared for
+   * whatever id was named: a kick aimed at somebody in a different guild left them in their own
+   * roster with no lookup back to it, so the server told them they were in no guild while every
+   * other member still saw them, and nothing could put it back.
+   */
   fun removeMember(guild: Guild, entityId: Long) {
-    guild.members.removeAll { it.id == entityId }
-    guildByChar.remove(entityId)
+    if (!guild.members.removeAll { it.id == entityId }) return
+    guildByChar.remove(entityId, guild.id)
   }
 
+  /**
+   * Hand the guild to one of its own members. A name that is not a member changes nothing: the old
+   * loop demoted whoever held the guild whether or not it found a successor, which left a guild
+   * with no Boss and no way to appoint one.
+   */
   fun transferLeadership(guild: Guild, newLeaderId: Long) {
+    if (guild.members.none { it.id == newLeaderId }) return
     for (i in guild.members.indices) {
       val member = guild.members[i]
       guild.members[i] =

@@ -1,6 +1,6 @@
 package de.fiereu.platrevamp.server.game.services.command
 
-import de.fiereu.platrevamp.common.CharacterPermissions
+import de.fiereu.platrevamp.common.auth.AccountRole
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
 import javax.inject.Inject
@@ -19,7 +19,7 @@ class HandbookCommand @Inject constructor(private val mapManager: MapManager) : 
   override val name = "handbook"
   override val usage = "/handbook [what] — try a place name, or 'commands'"
   override val description = "the GM handbook: search every map by name, or list what you can run"
-  override val permission = CharacterPermissions.DEVELOPER
+  override val role = AccountRole.DEVELOPER
 
   override suspend fun run(ctx: CommandContext) {
     when (val what = ctx.args.firstOrNull()?.lowercase()) {

@@ -1,9 +1,12 @@
 /* game.h — the game server's transport and its JoinPacket handshake (7777).
  *
  * The game protocol reuses the session handshake and envelope (session.c): one
- * AES-128-CTR stream per direction, and — because the game server negotiates
- * checksumSize 2 — a CRC-16 frame tag rather than the login stream's HMAC. What
- * it adds is compression — but only in the S->C direction. Measured against the
+ * AES-128-CTR stream per direction, and the same truncated HMAC-SHA256 frame tag
+ * the login stream carries, since the game server negotiates checksumSize 16 as
+ * well. It used to negotiate 2, a keyless CRC-16, which nothing on this side had
+ * to change to leave behind: mmo_session_derive takes the size out of ServerHello
+ * and mmo_checksum_calc has always covered 4..32. What the game protocol adds of
+ * its own is compression, but only in the S->C direction. Measured against the
  * running server: the handshake installs a CompressionEncoder on the server and a
  * CompressionDecoder on the client, and NOTHING the other way
  * (ServerSessionHandshakeHandler / ClientSessionHandshakeHandler). So the client

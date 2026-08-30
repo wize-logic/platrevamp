@@ -4,6 +4,7 @@
 - [Description](#description)
 - [Building](#building)
 - [Configuration](#configuration)
+- [Running as a service](#running-as-a-service)
 - [Website](#website)
 - [Releases](#releases)
 - [Documentation](#wiki)
@@ -124,6 +125,38 @@ Released archives ship no keys. Generate a pair with
 `./gradlew :keys:generateGame` and pass the private key to both servers through
 `PLATREVAMP_GAME_PRIVATE_KEY` (the PEM) or `PLATREVAMP_GAME_PRIVATE_KEY_FILE` (a path
 to it). Clients need a patched build carrying the matching public key.
+
+## Running as a service
+
+`./start-server.sh` and `./stop-server.sh` are for a checkout: they run the
+servers out of `build/`, in the foreground of whoever typed the command. A
+machine that hosts the game wants neither of those properties, so
+`deploy/install.sh` installs the whole product under systemd instead — the two
+servers into `/opt/platrevamp`, their configuration into `/etc/platrevamp/*.env` (from
+`.env`, once; edit the installed copies afterwards), and the website through
+`web/deploy.sh`.
+
+```bash
+sudo ./deploy/install.sh          # build, install, enable
+sudo systemctl start platrevamp.target   # databases, login, game, website
+sudo systemctl stop  platrevamp.target
+systemctl status 'platrevamp-*'
+journalctl -u platrevamp-game -f
+```
+
+`platrevamp.target` is the one handle: every service is `PartOf=` it, so the four
+start and stop together, and it is `WantedBy=multi-user.target` so they come
+back after a reboot. Each service restarts itself if it dies, and treats the
+JVM's exit-on-SIGTERM as the clean exit it is — the earlier unit did not, which
+left the website stopped and failed for hours with nothing to bring it back.
+
+The databases are the exception on the way down. `platrevamp-db.service` starts the
+two postgres containers and has no `ExecStop`, so stopping the target stops the
+three servers and leaves the data running; `docker compose stop login-db game-db`
+is how you mean it deliberately.
+
+Where the target is installed, `./start-server.sh` and `./stop-server.sh` hand
+over to it rather than starting a second copy that binds nothing.
 
 ## Website
 

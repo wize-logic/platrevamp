@@ -14,6 +14,7 @@ import de.fiereu.platrevamp.net.game.packets.matchmaking.MatchmakingWindowPacket
 import de.fiereu.platrevamp.net.game.packets.matchmaking.QueueAvailability
 import de.fiereu.platrevamp.net.game.packets.matchmaking.QueueSignup
 import de.fiereu.platrevamp.net.game.packets.matchmaking.TournamentSignup
+import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.services.DuelService
 import de.fiereu.platrevamp.server.game.services.notice
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
@@ -49,6 +50,7 @@ constructor(
     private val validator: TeamValidator,
     private val sessions: SessionRegistry,
     private val duels: DuelService,
+    private val battles: BattleRegistry,
 ) {
   private val standing = LinkedHashMap<Long, Set<MatchmakingQueue>>()
   private val languages = ConcurrentHashMap<Long, List<Byte>>()
@@ -125,7 +127,7 @@ constructor(
    * Returns how many matches it made.
    */
   fun runRound(queue: MatchmakingQueue): Int {
-    val waiting = waitingIn(queue).filter { canStillFight(it) }
+    val waiting = waitingIn(queue).filter { canStillFight(it) && stillLegalFor(queue, it) }
     if (waiting.size < 2) {
       waiting.forEach { tellUnpaired(it) }
       return 0
@@ -181,8 +183,30 @@ constructor(
   private fun canStillFight(charId: Long): Boolean {
     if (sessions.getByCharacterId(charId) == null) return false
     if (duels.inLinkBattle(charId)) return false
+    if (battles.byChar(charId) != null) return false
     val character = store.getCharacter(charId) ?: return false
     return character.pokemon.any { it.container == PokemonContainer.PARTY && !it.isEgg }
+  }
+
+  /**
+   * Whether the party this character holds now still passes the queue it signed up for.
+   *
+   * The team was checked once, at signup, and nothing looked again. Between then and the round a
+   * player is free to open the box and swap the legal six for level 100s, and the fight that
+   * follows is run by the two clients, so nothing downstream ever sees the team either. Checked
+   * again here, against the party as it stands.
+   */
+  private fun stillLegalFor(queue: MatchmakingQueue, charId: Long): Boolean {
+    val rules = QueueRules.of(queue) ?: return true
+    val character = store.getCharacter(charId) ?: return false
+    val party = character.pokemon.filter { it.container == PokemonContainer.PARTY }
+    val verdict = validator.validate(party, rules, character.info.name)
+    if (verdict is TeamVerdict.Refused) {
+      log.warn { "char=$charId leaves the $queue queue: its team no longer passes" }
+      sessions.getByCharacterId(charId)?.let { withdraw(it, charId) }
+      return false
+    }
+    return true
   }
 
   private fun tellUnpaired(charId: Long) {

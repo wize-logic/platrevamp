@@ -1,6 +1,6 @@
 package de.fiereu.platrevamp.server.game.services.command
 
-import de.fiereu.platrevamp.common.CharacterPermissions
+import de.fiereu.platrevamp.common.auth.AccountRole
 import de.fiereu.platrevamp.server.game.matchmaking.MatchmakingService
 import de.fiereu.platrevamp.server.game.matchmaking.QueueRules
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
@@ -24,7 +24,7 @@ constructor(
   override val name = "queue"
   override val usage = "/queue [round|window]"
   override val description = "shows who is waiting, runs a round, or sends the window"
-  override val permission = CharacterPermissions.DEVELOPER
+  override val role = AccountRole.DEVELOPER
 
   override suspend fun run(ctx: CommandContext) {
     when (ctx.args.firstOrNull()?.lowercase()) {

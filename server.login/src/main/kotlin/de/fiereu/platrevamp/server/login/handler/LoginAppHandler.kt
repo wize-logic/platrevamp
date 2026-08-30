@@ -3,8 +3,6 @@ package de.fiereu.platrevamp.server.login.handler
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.Side
 import de.fiereu.network.coroutines.CoroutineProtocolHandler
-import de.fiereu.platrevamp.common.auth.RememberMeTokenIssuer
-import de.fiereu.platrevamp.common.auth.RememberMeTokenVerifier
 import de.fiereu.platrevamp.common.auth.SessionTokenIssuer
 import de.fiereu.platrevamp.common.enums.LoginState
 import de.fiereu.platrevamp.net.login.LoginProtocol
@@ -18,6 +16,8 @@ import de.fiereu.platrevamp.net.login.packets.PasswordLogin
 import de.fiereu.platrevamp.net.login.packets.RequestGameServerListPacket
 import de.fiereu.platrevamp.net.login.packets.SentCredentialsPacket
 import de.fiereu.platrevamp.net.login.packets.TokenLogin
+import de.fiereu.platrevamp.server.login.auth.LoginAttemptLimiter
+import de.fiereu.platrevamp.server.login.auth.RememberMeTokens
 import de.fiereu.platrevamp.server.login.auth.UserService
 import de.fiereu.platrevamp.server.login.catalog.GameServerCatalog
 import de.fiereu.platrevamp.server.login.session.AUTHED_USER_ID
@@ -33,8 +33,8 @@ constructor(
     private val users: UserService,
     private val catalog: GameServerCatalog,
     private val tokenIssuer: SessionTokenIssuer,
-    private val rememberMeIssuer: RememberMeTokenIssuer,
-    private val rememberMeVerifier: RememberMeTokenVerifier,
+    private val rememberMe: RememberMeTokens,
+    private val attempts: LoginAttemptLimiter,
     scope: CoroutineScope,
 ) : CoroutineProtocolHandler<LoginProtocol>(LoginProtocol, Side.SERVER, scope) {
 
@@ -56,27 +56,37 @@ constructor(
       method: PasswordLogin,
   ) {
     val username = event.packet.username
+    val address = addressOf(event)
+    // Before the password is checked, not after: checking one costs real work now, so an attempt
+    // nobody is allowed to make must not buy any of it.
+    if (!attempts.allow(username, address)) {
+      log.warn { "Too many failed logins for $username from $address" }
+      event.session.send(LoginResponsePacket(LoginState.RATE_LIMITED))
+      return
+    }
     val result = users.authenticate(username, method.password)
     log.info { "Login attempt for $username: ${result.state}" }
     if (result.state != LoginState.AUTHED || result.userId == null) {
+      attempts.recordFailure(username, address)
       event.session.send(LoginResponsePacket(result.state))
       return
     }
+    attempts.recordSuccess(username, address)
     event.session.attributes[AUTHED_USER_ID] = result.userId
     if (method.stayLoggedIn) {
-      sendRememberMeToken(event, result.userId, result.tokenEpoch, username)
+      sendRememberMeToken(event, result.userId, username)
     }
     event.session.send(LoginResponsePacket(result.state))
   }
 
   private suspend fun onTokenLogin(event: PacketEvent<LoginRequestPacket>, method: TokenLogin) {
     val username = event.packet.username
-    val token = rememberMeVerifier.verify(method.token)
-    val user = token?.let { users.findForToken(it.userId) }
-    if (token == null ||
-        user == null ||
-        user.tokenEpoch != token.epoch ||
-        !user.username.equals(username, ignoreCase = true)) {
+    // Spending it is the lookup, so the token that just arrived is now used up whatever happens
+    // next. A copy somebody else took stops working the moment the owner signs in, and the other
+    // way round, which is the point of a credential that lives in a row rather than in a signature.
+    val userId = rememberMe.consume(method.token)
+    val user = userId?.let { users.findForToken(it) }
+    if (user == null || !user.username.equals(username, ignoreCase = true)) {
       log.warn { "Rejected token login for $username" }
       event.session.send(LoginResponsePacket(LoginState.INVALID_SAVED_CREDENTIALS))
       return
@@ -84,25 +94,33 @@ constructor(
     log.info { "Token login for ${user.displayName}: AUTHED" }
     event.session.attributes[AUTHED_USER_ID] = user.id
     // Sliding expiry, so a player who keeps logging in never has to type a password again.
-    sendRememberMeToken(event, user.id, user.tokenEpoch, user.displayName)
+    sendRememberMeToken(event, user.id, user.displayName)
     event.session.send(LoginResponsePacket(LoginState.AUTHED))
   }
 
-  private fun sendRememberMeToken(
+  /**
+   * The peer's address without its port, so every socket from one machine shares a counter. A port
+   * changes per connection, and a counter that a reconnect resets is not one.
+   */
+  private fun addressOf(event: PacketEvent<LoginRequestPacket>): String =
+      when (val remote = event.session.remoteAddress) {
+        is java.net.InetSocketAddress -> remote.address?.hostAddress ?: remote.hostString
+        else -> remote.toString()
+      }
+
+  private suspend fun sendRememberMeToken(
       event: PacketEvent<LoginRequestPacket>,
       userId: Int,
-      epoch: Int,
       displayName: String,
   ) {
-    val issued = rememberMeIssuer.issue(userId, epoch)
-    event.session.send(SentCredentialsPacket(displayName, issued.bytes))
+    event.session.send(SentCredentialsPacket(displayName, rememberMe.issue(userId)))
   }
 
   private fun onServerListRequest(event: PacketEvent<RequestGameServerListPacket>) {
     event.session.send(GameServerListPacket(catalog.list()))
   }
 
-  private fun onJoinGameServer(event: PacketEvent<JoinGameServerPacket>) {
+  private suspend fun onJoinGameServer(event: PacketEvent<JoinGameServerPacket>) {
     val entry = catalog.find(event.packet.gameServerId)
     if (entry == null) {
       log.warn { "Unknown game server id ${event.packet.gameServerId}" }
@@ -115,7 +133,11 @@ constructor(
       event.session.send(GameServerNodesPacket(LoginState.INVALID_SAVED_CREDENTIALS))
       return
     }
-    val token = tokenIssuer.issue(userId = userId.toLong())
+    // Read here rather than kept from the login, so a role granted or withdrawn while the player
+    // sits on the character screen lands on this join instead of the one after it. The game server
+    // holds no user table, so this ticket is the only way it can learn any of this.
+    val roles = users.rolesOf(userId)
+    val token = tokenIssuer.issue(userId = userId.toLong(), roles = roles)
     val data =
         GameServerData(
             gameServerId = entry.server.id,

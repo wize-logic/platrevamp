@@ -6,6 +6,8 @@ import de.fiereu.network.handlers.ChecksumFrameDecoder
 import de.fiereu.network.handlers.ChecksumFrameEncoder
 import de.fiereu.network.handlers.CipherDecoder
 import de.fiereu.network.handlers.CipherEncoder
+import de.fiereu.network.handlers.ConnectionGuard
+import de.fiereu.network.handlers.InboundRateLimiter
 import de.fiereu.network.handlers.PacketFrameDecoder
 import de.fiereu.network.handlers.PacketFrameEncoder
 import de.fiereu.network.handshake.ClientSessionHandshakeHandler
@@ -26,6 +28,12 @@ fun installPipeline(
     applicationProtocol: Protocol,
     applicationHandlerFactory: () -> ProtocolHandler,
     options: PipelineOptions = PipelineOptions(),
+    /**
+     * The one guard a server shares across every channel it accepts, or null on a client and in a
+     * test. It counts, so there has to be exactly one of it: see
+     * [de.fiereu.network.handlers.ConnectionGuard].
+     */
+    connectionGuard: ConnectionGuard? = null,
 ) {
   val channel = pipeline.channel()
   val session = MutableSessionContext(side, channel, applicationProtocol)
@@ -57,6 +65,10 @@ fun installPipeline(
         }
       }
 
+  // First, so a connection that is past a cap is closed before anything is built for it.
+  if (connectionGuard != null) {
+    pipeline.addLast(PipelineNames.CONNECTION_GUARD, connectionGuard)
+  }
   pipeline.addLast(
       PipelineNames.WRITE_TIMEOUT,
       WriteTimeoutHandler(options.writeTimeout.inWholeSeconds, TimeUnit.SECONDS),
@@ -65,6 +77,14 @@ fun installPipeline(
     pipeline.addLast(PipelineNames.FRAME_LOGGER, LoggingHandler(LogLevel.TRACE))
   }
   pipeline.addLast(PipelineNames.FRAME_DECODER, PacketFrameDecoder(options.maxFrameLength))
+  // Behind the frame decoder, so it counts packets rather than whatever a TCP segment happens to
+  // carry, and in front of everything that decodes or allocates on a peer's behalf.
+  if (options.inboundBurst > 0 && options.inboundPerSecond > 0) {
+    pipeline.addLast(
+        PipelineNames.INBOUND_RATE_LIMITER,
+        InboundRateLimiter(options.inboundBurst, options.inboundPerSecond),
+    )
+  }
   pipeline.addLast(PipelineNames.FRAME_ENCODER, PacketFrameEncoder())
   pipeline.addLast(PipelineNames.CHECKSUM_DECODER, ChecksumFrameDecoder(NoOpChecksum))
   pipeline.addLast(PipelineNames.CHECKSUM_ENCODER, ChecksumFrameEncoder(NoOpChecksum))

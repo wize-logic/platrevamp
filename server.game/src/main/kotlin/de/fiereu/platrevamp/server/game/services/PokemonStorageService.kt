@@ -40,7 +40,8 @@ constructor(
 
   fun onMove(event: PacketEvent<PokemonMovePacket>) {
     val session = event.session
-    val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
+    val state = session.attributes[PLAYER_STATE] ?: return
+    val charId = state.characterId ?: return
     val moves = event.packet.moves
     if (moves.isEmpty()) {
       // The client never frames an empty batch, so one here is a bug worth a line in the log —
@@ -50,6 +51,16 @@ constructor(
     }
     if (battles.byChar(charId) != null) {
       log.warn { "char=$charId tried to move a monster while in battle" }
+      resend(session, charId)
+      return
+    }
+    // A settlement is two single-character writes, one after the other, and this is the one gesture
+    // that can land between them: the monster the first write just handed over is in the party, and
+    // moving it to the box there leaves the second write nothing to give back. The undo then fails
+    // too, and both players hold a copy. Refusing the move for as long as the table is open closes
+    // the window rather than racing it, the same way a battle already does.
+    if (state.atTradeTable) {
+      log.warn { "char=$charId tried to move a monster while at a trade table" }
       resend(session, charId)
       return
     }

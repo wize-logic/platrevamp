@@ -60,6 +60,7 @@ import de.fiereu.platrevamp.trainer.TrainerRegistry
 import de.fiereu.platrevamp.typechart.TypeChart
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.nulls.shouldBeNull
@@ -136,6 +137,8 @@ private class Fixture(scope: CoroutineScope) {
           trainers = TrainerRegistry(),
           items = ItemRegistry(),
           blackout = blackout,
+          budget = GrantBudget(),
+          violations = ViolationLog(),
       )
 
   suspend fun playerWithParty(
@@ -148,9 +151,19 @@ private class Fixture(scope: CoroutineScope) {
   ): Pair<FakeSession, Long> {
     val created = store.createCharacter(userId, name, CharacterGender.MALE, Region.HOENN)
     store.addPokemon(created.info.id, bulbasaur(created.info.id, level, hp, xp, moveIds))
+    // Balls to throw. A throw needs one in the bag and spends it, so a fixture with an empty bag
+    // catches nothing; these tests used to pass because neither was asked.
+    store.addItem(created.info.id, POKE_BALL_ITEM_ID, 10)
+    store.addItem(created.info.id, MASTER_BALL_ITEM_ID.toInt(), 10)
     return FakeSession(created.info.id) to created.info.id
   }
 }
+
+/** The Poke Ball's id in this build, which is what the catch tests throw. */
+private const val POKE_BALL_ITEM_ID = 5004
+
+/** The one ball that always holds, for the tests that are about the catch and not the roll. */
+private const val MASTER_BALL_ITEM_ID: Short = 5001
 
 private fun FakeSession.startBattle(service: BattleService, dexId: Int = 19, level: Int = 2) {
   service.startWildBattle(this, dexId, level)
@@ -489,7 +502,7 @@ class BattleServiceTest :
           }
           session.startBattle(fx.service)
 
-          session.act(fx.service, BattleAction.ITEM, 5004)
+          session.act(fx.service, BattleAction.ITEM, MASTER_BALL_ITEM_ID)
 
           val stored = fx.store.getCharacter(charId).shouldNotBeNull()
           stored.pokemon.size shouldBe MAX_PARTY_SIZE
@@ -531,7 +544,7 @@ class BattleServiceTest :
           }
           session.startBattle(fx.service)
 
-          session.act(fx.service, BattleAction.ITEM, 5004)
+          session.act(fx.service, BattleAction.ITEM, MASTER_BALL_ITEM_ID)
 
           val stored = fx.store.getCharacter(charId).shouldNotBeNull()
           stored.pokemon.size shouldBe MAX_PARTY_SIZE
@@ -546,18 +559,61 @@ class BattleServiceTest :
         }
       }
 
-      test("the ball throw names the Poke Ball by the id the client knows") {
+      test("the ball throw names the ball that was thrown, by the id the client knows") {
         runTest {
           val fx = Fixture(this)
           val (session, _) = fx.playerWithParty()
           session.startBattle(fx.service)
 
-          session.act(fx.service, BattleAction.ITEM, 5004)
+          session.act(fx.service, BattleAction.ITEM, MASTER_BALL_ITEM_ID)
 
           session.sent
               .filterIsInstance<BattleListEventPacket>()
               .single { it.subKind == 4.toByte() }
-              .value shouldBe 5004.toShort()
+              .value shouldBe MASTER_BALL_ITEM_ID
+        }
+      }
+
+      /**
+       * The turn engine looks a move up in the whole move table, so without this the id on the wire
+       * was the whole of the choice: a level 2 starter could fire Explosion every turn.
+       */
+      test("a monster cannot use a move it does not know") {
+        runTest {
+          val fx = Fixture(this)
+          val (session, charId) = fx.playerWithParty(moveIds = listOf(TACKLE, 0, 0, 0))
+          session.startBattle(fx.service)
+          session.sent.clear()
+
+          // 153 is Explosion, which nothing in this party knows.
+          session.act(fx.service, BattleAction.MOVE, 153)
+
+          // Refused before the engine sees it, so no move was used and nothing was damaged.
+          session.sent.filterIsInstance<BattleListEventPacket>() shouldBe emptyList()
+          session.sent
+              .filterIsInstance<ChatMessagePacket>()
+              .map { it.message }
+              .shouldContain("You can't use that now.")
+        }
+      }
+
+      /** A ball has to be in the bag, and it leaves the bag when it is thrown. */
+      test("a ball cannot be thrown from an empty bag, and a thrown one is spent") {
+        runTest {
+          val fx = Fixture(this)
+          val (session, charId) = fx.playerWithParty()
+          fx.store.addItem(charId, POKE_BALL_ITEM_ID, -10)
+          session.startBattle(fx.service)
+
+          session.act(fx.service, BattleAction.ITEM, POKE_BALL_ITEM_ID.toShort())
+
+          val stored = fx.store.getCharacter(charId).shouldNotBeNull()
+          stored.pcStorage.size shouldBe 0
+          stored.pokemon.size shouldBe 1
+
+          fx.store.addItem(charId, POKE_BALL_ITEM_ID, 2)
+          session.act(fx.service, BattleAction.ITEM, POKE_BALL_ITEM_ID.toShort())
+          fx.store.getCharacter(charId)!!.items[POKE_BALL_ITEM_ID] shouldBe 1
         }
       }
 

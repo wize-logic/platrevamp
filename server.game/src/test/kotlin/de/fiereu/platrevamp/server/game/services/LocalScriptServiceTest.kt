@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
+import de.fiereu.platrevamp.common.ContestConditions
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.IVs
@@ -30,6 +31,7 @@ import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleRng
+import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
@@ -39,10 +41,11 @@ import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.storage.InMemorySaveBlockRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
+import de.fiereu.platrevamp.server.game.testsupport.testGameConfig
+import de.fiereu.platrevamp.server.game.world.WarpNeighbours
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
 import io.kotest.core.spec.style.FunSpec
-import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -66,12 +69,18 @@ class LocalScriptServiceTest :
           moneyGained: Int = 1_000_000,
           itemsGained: Int = 2_000,
           monstersGranted: Int = 20,
+          levelsGained: Int = 30,
+          contestPointsGained: Int = 1_000,
+          ribbonsWon: Int = 4,
       ) =
           GrantBudget(
               GrantBudget.Limits(
                   moneyGained = moneyGained,
                   itemsGained = itemsGained,
                   monstersGranted = monstersGranted,
+                  levelsGained = levelsGained,
+                  contestPointsGained = contestPointsGained,
+                  ribbonsWon = ribbonsWon,
               ),
           ) {
             0L
@@ -101,6 +110,11 @@ class LocalScriptServiceTest :
               ItemRegistry(),
               SpeciesRegistry(),
               budget,
+              MoveRegistry(),
+              ReportedIndividual(testGameConfig()),
+              ContestRibbonCredits(),
+              ViolationLog(),
+              WarpNeighbours(maps),
               InMemorySaveBlockRepository(),
           )
 
@@ -108,7 +122,10 @@ class LocalScriptServiceTest :
         runTest {
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
           val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
-          val session = FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158)
+          val session =
+              FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158).also {
+                it.attributes[CLIENT_RUNS_SCRIPTS] = true
+              }
 
           service(store, MapManager())
               .onScriptState(
@@ -138,7 +155,10 @@ class LocalScriptServiceTest :
         runTest {
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
           val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
-          val session = FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158)
+          val session =
+              FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158).also {
+                it.attributes[CLIENT_RUNS_SCRIPTS] = true
+              }
           val svc = service(store, MapManager())
 
           svc.onScriptState(
@@ -180,7 +200,10 @@ class LocalScriptServiceTest :
         runTest {
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
           val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
-          val session = FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158)
+          val session =
+              FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158).also {
+                it.attributes[CLIENT_RUNS_SCRIPTS] = true
+              }
           service(store, MapManager())
               .onScriptState(
                   PacketEvent(
@@ -197,7 +220,10 @@ class LocalScriptServiceTest :
         runTest {
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
           val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
-          val session = FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158)
+          val session =
+              FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158).also {
+                it.attributes[CLIENT_RUNS_SCRIPTS] = true
+              }
           val svc = service(store, MapManager())
 
           svc.onScriptState(
@@ -448,6 +474,153 @@ class LocalScriptServiceTest :
           }
         }
 
+        /**
+         * Level and experience are the same fact told twice, and only the level was bounded. A row
+         * could stand still at the level it started on and put two billion experience behind it,
+         * which the next server-run battle reads back out as level 100.
+         */
+        test("experience past what the reported level can hold is cut down to it") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val seated = store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)!!
+
+            svc.onBattleOutcome(
+                PacketEvent(
+                    BattleOutcomePacket(
+                        listOf(
+                            BattleOutcomeMon(
+                                seated.id,
+                                level = 20,
+                                xp = Int.MAX_VALUE,
+                                hp = 1,
+                                moves = List(4) { BattleOutcomeMove(0, 0) }))),
+                    session,
+                ))
+
+            val rate = SpeciesRegistry().get(387)!!.growthRate
+            val after = store.getCharacter(id)!!.pokemon.single()
+            after.xp shouldBe ExpCurves.totalXpFor(rate, 21) - 1
+            after.level shouldBe 20
+          }
+        }
+
+        /**
+         * Ten levels a report was the whole bound, and reports were free, so a party reached level
+         * 100 in about as long as it takes to send sixty packets.
+         */
+        test("levels stop being taken once the allowance for the window is gone") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager(), budget(levelsGained = 5))
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val seated = store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)!!
+            val rate = SpeciesRegistry().get(387)!!.growthRate
+
+            fun report(level: Int) =
+                svc.onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    seated.id,
+                                    level,
+                                    ExpCurves.totalXpFor(rate, level),
+                                    hp = 1,
+                                    moves = List(4) { BattleOutcomeMove(0, 0) }))),
+                        session,
+                    ))
+
+            report(25)
+            store.getCharacter(id)!!.pokemon.single().level shouldBe 25
+
+            // The window is spent, so the growth is left where the record has it.
+            report(30)
+            store.getCharacter(id)!!.pokemon.single().level shouldBe 25
+          }
+        }
+
+        /**
+         * These are what a link Super Contest scores on, so unlike the rest of this file an untrue
+         * one is a player beating somebody else rather than beating the game.
+         */
+        test("one report raises a contest condition by a Poffin, not to the ceiling") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val seated = store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)!!
+
+            svc.onBattleOutcome(
+                PacketEvent(
+                    BattleOutcomePacket(
+                        listOf(
+                            BattleOutcomeMon(
+                                seated.id,
+                                seated.level.toInt(),
+                                seated.xp,
+                                hp = 1,
+                                moves = List(4) { BattleOutcomeMove(0, 0) },
+                                conditions = ContestConditions(255, 255, 255, 255, 255),
+                                sheen = 255,
+                                superContestRibbons = -1L))),
+                    session,
+                ))
+
+            val after = store.getCharacter(id)!!.pokemon.single()
+            after.conditions shouldBe ContestConditions(60, 60, 60, 60, 60)
+            after.sheen shouldBe 60
+            // Every bit set is twenty contests won at once, which is not a contest that happened.
+            // The forty-four bits that name no contest are dropped before they are counted.
+            after.superContestRibbons shouldBe 0L
+          }
+        }
+
+        /**
+         * The reporter caps itself at 192 flags and 64 vars and carries the rest to its next
+         * report, so a wider one did not come from it. The codec would take about 21,000, each a
+         * write to this character's story rows.
+         */
+        test("a report wider than a client sends is refused whole") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            // A new character starts with the flags its region's new game sets, so what this
+            // asserts is that the report added none of its own.
+            val before = store.getCharacter(id)!!.storyFlags.toSet()
+
+            service(store, MapManager())
+                .onScriptState(
+                    PacketEvent(
+                        ScriptStatePacket(
+                            flags = (0 until 193).map { ScriptFlagEntry(it.toShort(), true) },
+                            vars = emptyList(),
+                        ),
+                        session,
+                    ))
+
+            store.getCharacter(id)!!.storyFlags shouldBe before
+          }
+        }
+
         test("an outcome cannot leave a monster with more hit points than it has") {
           runTest {
             val store =
@@ -510,11 +683,18 @@ class LocalScriptServiceTest :
         }
 
         /**
-         * A capture is a monster the engine already rolled. Rolling a second one over it changed
-         * the nature the player saw the ball land on, its IVs, and — once in several thousand — the
-         * fact that it was shiny at all.
+         * A capture is one monster however many times it is reported, and it is the server that
+         * says which one.
+         *
+         * The report used to carry the individual: its personality value, its six IVs and whether
+         * it was shiny, all written down as sent. That is everything that makes one monster worth
+         * more than another, so it was also everything a modified client had to edit, and a perfect
+         * shiny of a chosen nature cost one packet. The claim is only a name for the capture now,
+         * and [ReportedIndividual] derives the monster behind it from that name and the server's
+         * secret. Reporting the same capture twice still has to name the same monster, which is
+         * what the duplicate check downstream depends on.
          */
-        test("a reported capture keeps the individual the client rolled") {
+        test("a reported capture is the server's monster, and stable across a retry") {
           runTest {
             val store =
                 CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
@@ -548,11 +728,19 @@ class LocalScriptServiceTest :
                 ))
 
             val granted = store.getCharacter(id)!!.pokemon.single()
-            granted.seed shouldBe 0x1234_5678
-            granted.iVs.compress() shouldBe ivs.compress()
-            granted.isShiny.shouldBeTrue()
-            // The nature is read out of the seed, which is what makes carrying it worth the bytes.
-            granted.nature shouldBe PokemonNature.entries[0x1234_5678 % PokemonNature.entries.size]
+            val rolled = ReportedIndividual(testGameConfig()).forToken(id, 387, 0x1234_5678)
+
+            // Not the claim. The server's own draw for that claim.
+            granted.seed shouldBe rolled.seed
+            granted.iVs.compress() shouldBe rolled.ivBits
+            granted.isShiny shouldBe rolled.isShiny
+            (granted.iVs.compress() == ivs.compress()) shouldBe false
+            // The nature is read out of the seed, which is why the seed had to stop being a claim.
+            // Masked the way the record masks it: the seed is unsigned on the wire.
+            granted.nature shouldBe
+                PokemonNature.entries[
+                        ((rolled.seed.toLong() and 0xFFFFFFFFL) % PokemonNature.entries.size)
+                            .toInt()]
           }
         }
 
@@ -682,7 +870,10 @@ class LocalScriptServiceTest :
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
           val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
           val before = store.getCharacter(id)!!.info
-          val session = FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158)
+          val session =
+              FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 158).also {
+                it.attributes[CLIENT_RUNS_SCRIPTS] = true
+              }
 
           service(store, MapManager())
               .onScriptWarpArrived(
