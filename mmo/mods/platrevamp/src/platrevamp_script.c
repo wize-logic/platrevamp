@@ -51,6 +51,16 @@ typedef char platrevamp_script_var_fit[
 typedef char platrevamp_script_var_base_fit[
     (MMO_SCRIPT_VAR_BASE == VARS_START) ? 1 : -1];
 
+/* And a synthetic id must stay in the band reserved for it. One that drifted
+ * into the ported trainers' block would be diverted on the way in by
+ * client.c's own id test, so the trainer it belongs to would never be seated
+ * as beaten and the synthetic state would be set instead -- a swap nothing
+ * would report. */
+typedef char platrevamp_script_synthetic_fit[
+    (MMO_SCRIPT_FLAG_RUNNING_SHOES >= PLATREVAMP_SYNTHETIC_FLAGS_START
+     && MMO_SCRIPT_FLAG_RUNNING_SHOES
+        < PORTED_TRAINER_DEFEATED_FLAGS_START) ? 1 : -1];
+
 /* At most this many rows leave in one report. A report is not urgent — the
  * server is being told, not asked — and a burst that does not fit is carried
  * by leaving the shadow un-advanced for the rows that did not go, so the next

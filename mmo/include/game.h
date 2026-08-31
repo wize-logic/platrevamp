@@ -1477,7 +1477,13 @@ int mmo_game_read_story_flag(const u8 *body, size_t n,
  * before the map loads. c2s is the report: only what changed since the last
  * one. Nothing here is a request -- the write already happened in the client's
  * own save block, and this is the server being told. */
-#define MMO_SCRIPT_FLAG_MAX  2912   /* Platinum NUM_FLAGS */
+/* Platinum NUM_FLAGS, as THIS CLIENT builds it: 2912 of the engine's own, then
+ * 160 reserved for the synthetic ids below, then 768 for ported trainers'
+ * defeated flags. Both bands are declared in
+ * mods/platrevamp/patches/include/vars_flags.h.patch and platrevamp_script.c will
+ * not compile if this and NUM_FLAGS disagree. The wire does not widen with it
+ * -- both directions of 0xCB carry flags as a sparse list of ids. */
+#define MMO_SCRIPT_FLAG_MAX  3840
 #define MMO_SCRIPT_VAR_BASE  16384  /* Platinum VARS_START */
 #define MMO_SCRIPT_VAR_MAX   288    /* Platinum NUM_VARS (VARS_END - VARS_START) */
 

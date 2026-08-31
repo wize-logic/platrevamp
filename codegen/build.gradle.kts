@@ -34,14 +34,21 @@ val ndsRegionSources =
 
 val mapRegionSources = regionSources + ndsRegionSources
 
-// Maps this game did not ship, which reached the CLIENT out of another cartridge and are registered
-// on the wire by hand in maps/PortedMaps.kt. What is generated here is only the walkable surface:
-// without it every tile of a ported map is one the server has no record of and therefore allows.
-// The list is short on purpose -- a name here costs about 3 KB of encoded plane per land data chunk
-// and buys nothing unless PortedMaps registers the map -- and a name PortedMaps expects but this
-// list leaves out is a compile error rather than a map that quietly cannot be checked.
+// Regions this game did not ship, which reached the CLIENT out of another cartridge. The maps and
+// their walkable surface are generated from mmo/MAPS and that cartridge's own decompilation:
+// without the surface every tile of a ported map is one the server has no record of and therefore
+// allows, and without the maps there is no address for a player to be at.
+//
+// THE HEADER BASE IS HALF A RULE. A ported map answers to `base + i` over its region in source
+// header order, and `mmo/tools/portmap.py --header-base` is the other half; move one and the two
+// halves disagree about where every map in the region is. 594 is the first free id -- this game's
+// own table is 593 entries and 593 is the authored hub's. The wire region is 3, the one the engine
+// draws, because a ported map IS a Platinum header and that is the only region id the client
+// resolves one through.
 val portedMapSource = "pokeheartgold"
-val portedMaps = listOf("goldenrod", "goldenrod_pokecenter_1f")
+val portedRegions = listOf("johto", "kanto")
+val portedHeaderBase = 594
+val portedRegionId = 3
 
 // Which checkout of a decompilation this build reads, per tree. The DS games are worked on
 // outside this repo -- $DECOMP_DIR holds their maintained checkouts, and pokeplatinum's is the
@@ -83,6 +90,15 @@ val ndsDataDir = decompDir(ndsRegionSources.getValue("sinnoh"))
 // src/data/text1.json, living beside codegen/dialog for the same reason it does.
 val itemDataDir = layout.projectDirectory.dir("items")
 
+// The species and moves Black adds that Platinum has no row for: 494..649 and 468..559. Committed
+// for the same reason codegen/items is, and more so -- a Gen 5 cartridge is the only place these
+// numbers exist, and pokeblack is assembly with its data still inside the image, so there is no
+// decompilation to read them out of either. mmo/tools/gen5_tables.py writes these, reading the
+// cartridge through the engine port's own NARC reader, and refuses to write unless the 493 species
+// and 467 moves both games carry come out of it agreeing with the decomp field by field. The
+// shared range keeps its Platinum values: Sinnoh is the world this server hosts.
+val gen5DataDir = layout.projectDirectory.dir("gen5")
+
 // Gitignored, and only the manual refresh tasks read them.
 val romsDir = rootProject.layout.projectDirectory.dir("roms")
 
@@ -93,7 +109,7 @@ jteCodegen {
   register("maps") {
     mainClass.set("de.fiereu.platrevamp.codegen.maps.Main")
     inputDirs.from(mapRegionSources.values.map { decompDir(it) })
-    if (portedMaps.isNotEmpty()) {
+    if (portedRegions.isNotEmpty()) {
       inputDirs.from(decompDir(portedMapSource))
       inputFiles.from(rootProject.layout.projectDirectory.file("mmo/MAPS"))
       inputFiles.from(rootProject.layout.projectDirectory.file("mmo/TERRAIN_MAP"))
@@ -102,47 +118,49 @@ jteCodegen {
         mapRegionSources.map { (region, decomp) ->
           "$region|${decompDir(decomp).asFile.absolutePath}"
         } +
-            if (portedMaps.isEmpty()) emptyList()
-            else
-                listOf(
-                    "ported|${decompDir(portedMapSource).asFile.absolutePath}" +
-                        "|${rootProject.layout.projectDirectory.dir("mmo").asFile.absolutePath}" +
-                        "|${portedMaps.joinToString(",")}"))
+            listOf(
+                "ported|${decompDir(portedMapSource).asFile.absolutePath}" +
+                    "|${rootProject.layout.projectDirectory.dir("mmo").asFile.absolutePath}" +
+                    "|${portedRegions.joinToString(",")}|$portedHeaderBase|$portedRegionId"))
   }
   register("item") {
     mainClass.set("de.fiereu.platrevamp.codegen.item.Main")
     inputDirs.from(itemDataDir)
     extraArgs.set(listOf(itemDataDir.asFile.absolutePath))
   }
-  // Moves come from the DS decomp: the GBA table stops at 354 and the game has 467.
+  // Moves come from the DS decomp: the GBA table stops at 354 and the game has 467. Black's 92
+  // more join them off the committed Gen 5 table, taking it to 559.
   register("moves") {
     mainClass.set("de.fiereu.platrevamp.codegen.move.Main")
     templatesSubdir.set("move")
-    inputDirs.from(ndsDataDir)
-    extraArgs.set(listOf(ndsDataDir.asFile.absolutePath))
+    inputDirs.from(ndsDataDir, gen5DataDir)
+    extraArgs.set(listOf(ndsDataDir.asFile.absolutePath, gen5DataDir.asFile.absolutePath))
   }
   // Species come from the DS decomp for the same reason moves do: the GBA table is emerald's 386,
   // and the region this server hosts has 493. It is also a generation behind on the 386 it has,
-  // with
-  // none of the second abilities gen 4 handed out.
+  // with none of the second abilities gen 4 handed out. Black's 156 more join them off the
+  // committed Gen 5 table, taking it to 649, and the hidden ability comes from there for the whole
+  // dex because gen 4 has no slot for one.
   register("pokemon") {
     mainClass.set("de.fiereu.platrevamp.codegen.pokemon.Main")
-    inputDirs.from(ndsDataDir)
-    extraArgs.set(listOf(ndsDataDir.asFile.absolutePath))
+    inputDirs.from(ndsDataDir, gen5DataDir)
+    extraArgs.set(listOf(ndsDataDir.asFile.absolutePath, gen5DataDir.asFile.absolutePath))
   }
   // Evolutions and breeding, which only the DS decomp has: the GBA table has neither the gen 4
   // methods nor the 107 species that use them, and its per species data has no offspring at all.
+  // Black's species bring their own, with the offspring walked back through the whole graph.
   register("evolution") {
     mainClass.set("de.fiereu.platrevamp.codegen.evolution.Main")
-    inputDirs.from(ndsDataDir)
-    extraArgs.set(listOf(ndsDataDir.asFile.absolutePath))
+    inputDirs.from(ndsDataDir, gen5DataDir)
+    extraArgs.set(listOf(ndsDataDir.asFile.absolutePath, gen5DataDir.asFile.absolutePath))
   }
   // Learnsets follow the species table: the GBA one covers emerald's 386, so every Sinnoh species
-  // came out of a wild encounter knowing nothing and falling back to Tackle.
+  // came out of a wild encounter knowing nothing and falling back to Tackle. Black's species would
+  // do the same, so theirs come off the Gen 5 table beside their stats.
   register("learnset") {
     mainClass.set("de.fiereu.platrevamp.codegen.learnset.Main")
-    inputDirs.from(ndsDataDir)
-    extraArgs.set(listOf(ndsDataDir.asFile.absolutePath))
+    inputDirs.from(ndsDataDir, gen5DataDir)
+    extraArgs.set(listOf(ndsDataDir.asFile.absolutePath, gen5DataDir.asFile.absolutePath))
   }
   // Trainers differ per game, so this is by region like maps rather than from the canonical decomp.
   register("trainer") {

@@ -83,14 +83,27 @@ else
     bad "the two tables are different sizes"
 fi
 
-echo "and the engine's answers past its own data are why this client refuses:"
+# NOTE THE RUN ABOVE LOADS NO PACKAGE. That is deliberate and it is what these
+# two checks are about: they measure what this game answers for a species it has
+# no data for, which is the case every machine is in until a cartridge is
+# imported. On a machine WITH a fill the same probes answer with real icon
+# members instead (mmo/ASSETS.md), and the species port's own gate in
+# import_test.sh is what covers that.
+echo "and the engine's answers past its own data, now that both are bounded:"
 
-# 2964 members, so 2963 is the last that exists.
-if awk '$1 == "probe" && $4 == "pokegra" && $5 >= 2964 { n++ } END { exit !(n == 4) }' \
+# This USED to be the other way round: BuildPokemonSpriteTemplate had no ceiling
+# at all, species 496 asked for member 2979 of an archive with 2964, and the read
+# after it was guarded by one assertion this port had discarded. That was
+# unreachable while both halves stopped at the same species and it stopped being
+# unreachable on 2026-08-30, when the server's table grew to Black's 649. The
+# patch on src/pokemon.c asks platrevamp_sprite_undrawable first and falls back to
+# SPECIES_NONE, which is what the icon path had always done for the same case, so
+# the two paths now agree instead of one of them reading off the end.
+if awk '$1 == "probe" && $4 == "pokegra" && $5 >= 2964 { n++ } END { exit !(n == 0) }' \
         "$tmp/engine.log"; then
-    ok "every probed species past the last one indexes past pl_pokegra's end"
+    ok "no probed species indexes past pl_pokegra's end any more"
 else
-    bad "the battle-sprite path no longer runs off the end — re-read sprite.h"
+    bad "the battle-sprite path runs off the end again — re-read sprite.h"
     grep '^probe ' "$tmp/engine.log" || true
 fi
 

@@ -43,6 +43,7 @@
 #include "savedata/save_table.h"
 
 #include "../../../include/charcode.h"
+#include "../../../include/species_port.h"
 #include "../../../include/client.h"
 
 #define PC_ENGINE_SLOTS (MAX_PC_BOXES * MAX_MONS_PER_BOX) /* 18 * 30 = 540 */
@@ -297,7 +298,7 @@ static void seat_pc(FieldSystem *fs, const platrevamp_storage *st)
 {
     PCBoxes *pc = SaveData_GetPCBoxes(fs->saveData);
     Pokemon *mon;
-    int i, n = 0, beyond = 0, unseated = 0;
+    int i, n = 0, beyond = 0, unseated = 0, undrawable = 0;
 
     PCBoxes_Init(pc);
     platrevamp_pc_track_reset_container(PLATREVAMP_CONTAINER_PC);
@@ -309,8 +310,19 @@ static void seat_pc(FieldSystem *fs, const platrevamp_storage *st)
     for (i = 0; i < st->count; i++) {
         const platrevamp_party_mon *m = &st->mon[i];
 
-        if (m->species == 0)
+        /* The id map found no engine species for this one (idmap.h: 0 means
+         * untranslatable, never an empty record -- the mirror holds only
+         * monsters the server sent). It is the same hole `unseated` is about,
+         * so it is counted beside it and marks the layout partial for the same
+         * reason: a move into that slot would swap with a monster nobody here
+         * can see. Nothing the server can currently send lands here, because
+         * the id map names every species either half has; that is exactly why
+         * it is counted rather than skipped, since the case that reaches it
+         * will be one nobody predicted. */
+        if (m->species == 0) {
+            undrawable++;
             continue;
+        }
         /* The server's PC and the engine's eighteen boxes are both 540 slots
          * now (PC_STORAGE_SIZE), so nothing should land here. A record past
          * the end is left standing rather than dropped on the floor: one
@@ -334,14 +346,16 @@ static void seat_pc(FieldSystem *fs, const platrevamp_storage *st)
         n++;
     }
     Heap_Free(mon);
-    /* Only a record that belonged in a box and did not get one leaves this
-     * side unable to say where things are: the destination of a move could
-     * then be occupied on the server and empty here, and the swap would
-     * displace a monster nobody can see. */
-    s_layout_partial = unseated != 0;
-    printf("platrevamp: pc seated %d mon(s)%s%s\n", n,
+    /* A record that belonged in a box and did not get one leaves this side
+     * unable to say where things are: the destination of a move could then be
+     * occupied on the server and empty here, and the swap would displace a
+     * monster nobody can see. A species this engine has no picture for leaves
+     * exactly the same hole, so it counts too. */
+    s_layout_partial = unseated != 0 || undrawable != 0;
+    printf("platrevamp: pc seated %d mon(s)%s%s%s\n", n,
            beyond ? " (some slots past the engine's boxes)" : "",
-           unseated ? " (some could not be seated)" : "");
+           unseated ? " (some could not be seated)" : "",
+           undrawable ? " (some are species this client cannot draw)" : "");
 }
 
 void platrevamp_pc_field_sync(FieldSystem *fs, const platrevamp_client *c)
@@ -689,7 +703,8 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
                 continue;
             if (already_granted(pid))
                 continue;
-            species = BoxPokemon_GetValue(bm, MON_DATA_SPECIES, NULL);
+            /* The server's number for it, not the engine's (species_port.h). */
+            species = mmo_species_port_wire_id((int)BoxPokemon_GetValue(bm, MON_DATA_SPECIES, NULL));
             level = BoxPokemon_GetLevel(bm);
             hp = pmon != NULL ? Pokemon_GetValue(pmon, MON_DATA_HP, NULL) : 0;
             BoxPokemon_GetValue(bm, MON_DATA_NICKNAME, nick);

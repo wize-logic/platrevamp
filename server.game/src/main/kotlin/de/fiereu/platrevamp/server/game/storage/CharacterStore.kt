@@ -51,8 +51,16 @@ const val MONEY_MAX = 999_999
  * engine's boxes were exactly that, seatable by the server and invisible to the player. Growing the
  * engine's boxes instead would change the save block and needs box names the message bank does not
  * have; see `mmo/DIVERGENCE.md`.
+ *
+ * The two halves are named because the box screen is not the only thing that counts in boxes: a
+ * slot spelled `box * 30 + position` in one file and `box * PC_BOX_SIZE + position` in another is
+ * the same two copies of one number this comment is about.
  */
-const val PC_STORAGE_SIZE = 18 * 30
+const val PC_BOX_COUNT = 18
+
+const val PC_BOX_SIZE = 30
+
+const val PC_STORAGE_SIZE = PC_BOX_COUNT * PC_BOX_SIZE
 
 data class StoredCharacter(
     val info: CharacterInfo,

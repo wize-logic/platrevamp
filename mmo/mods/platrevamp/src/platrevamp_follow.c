@@ -72,6 +72,7 @@
 #include "pc_modfs.h"
 
 #include "../../../include/follower.h"
+#include "../../../include/species_port.h"
 
 /* The local-id band. 0x100 is the remote-avatar band and 0x200 the npc one
  * (platrevamp_boot.c); this is the third, and it holds exactly one object, so the
@@ -211,7 +212,7 @@ static int want_gfx(FieldSystem *fs, enum MapHeaderID header)
         return -1;
     }
 
-    species = (int)Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL);
+    species = mmo_species_port_wire_id((int)Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL));
     form = (int)Pokemon_GetValue(mon, MON_DATA_FORM, NULL);
     gender = (int)Pokemon_GetValue(mon, MON_DATA_GENDER, NULL);
     shiny = Pokemon_IsShiny(mon) ? 1 : 0;

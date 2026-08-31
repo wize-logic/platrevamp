@@ -1,0 +1,20 @@
+--- a/src/battle_anim/battle_anim_system.c
++++ b/src/battle_anim/battle_anim_system.c
+@@ -488,8 +488,15 @@
+         }
+     }
+ 
+-    if (moveID == MOVE_NONE || moveID > NUM_VALID_MOVES) {
+-        moveID = MOVE_POUND;
++    /* platrevamp: the last move with a script is 467 on the cartridge and 559 once
++     * a fill has put the borrowed ones in (mods/platrevamp/src/platrevamp_moves.c);
++     * the engine's own clamp to Pound stays for everything past that. */
++    {
++        extern int platrevamp_move_max(void);
++
++        if (moveID == MOVE_NONE || moveID > platrevamp_move_max()) {
++            moveID = MOVE_POUND;
++        }
+     }
+ 
+     system->moveArcID = battlerContext->moveArcID;

@@ -30,6 +30,21 @@ a person's job now.
 |---|---|---|
 | `retail` | the content is the decompiled PokeMMO 31914 client's — its logic transcribed, its layouts read out of its own readers, its constants lifted, or its bytes | not ours to relicense. Every row here is a line item in a clean-room rewrite, and the reason this file exists |
 | `engine` | the content is derived from the pokeplatinum PC port at `$ENGINE_DIR` (GPLv3) | compatible with our AGPLv3 and settled since 6.5.2, but it is still someone else's code and the release has to say so |
+| `decomp` | the content is derived from one of the OTHER decompilations this repo reads: pokeemerald, pokefirered, pokeheartgold, pokediamond or pokeblack | opened 2026-08-30, and the class exists because the two above did not cover it. Those trees have fed generated tables since the beginning, which is a pin and a renderer and needs no row here; carrying a function BODY across is a different act and this is where it is written down. Name the tree and the file in the anchor, because they are five different upstreams with five different positions, and pokeblack is assembly rather than C |
+
+**Why `decomp` is not just `engine` with a different path.** The engine is one
+tree, pinned by `mmo/ENGINE_COMMIT`, whose licence position was settled once.
+The other five are separate upstreams -- four pret projects and one that force
+rewrites its own history -- so a carried region has to say WHICH, or the thing
+this file exists to make recoverable is not recoverable. A row that says
+"decomp" and nothing else would be worse than no row.
+
+**And it is still a last resort, not a first one.** Everything through
+2026-08-30 came across as DATA with a generator and an oracle -- species, moves,
+maps, icons, names, terrain -- and that is the cheaper shape: reproducible from
+a pin, no licence line item, no clean-room cost. Reach for this class when the
+thing needed is behaviour that no table can express, and say in the anchor why
+a table could not.
 
 Anything not in this file is either written here or generated at build time from
 a source with its own declared pin — the decomp submodules, which are tracked by

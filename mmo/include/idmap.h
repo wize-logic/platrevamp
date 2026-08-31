@@ -17,7 +17,19 @@
  *     the Gen-3 internal index to National Dex on the way out; see the server's
  *     NationalDex.kt), and pokeplatinum numbers species by National Dex too
  *     (SPECIES_BULBASAUR=1 … SPECIES_ARCEUS=493). So the mapping is the identity,
- *     bounds-checked to what the engine can draw.
+ *     bounds-checked to the last species the two halves both NAME — which is
+ *     Genesect, since the server's table grew to Black's 649 on 2026-08-30.
+ *
+ *     THAT IS NOT THE SAME QUESTION AS WHETHER IT CAN BE DRAWN, and it used to
+ *     be. Until a Gen 5 species could exist at all, one bound answered both, and
+ *     the bound was the engine's own 493. Now there are three drawing bounds and
+ *     none of them belongs here: sprite.h's, which no fill moves because Black's
+ *     sheets do not cross; species_port.h's, which a fill of the personal, icon
+ *     and name archives moves to 649; and the engine's own clamps, which draw a
+ *     placeholder for anything past their tables rather than reading off the end
+ *     of them. Bounding an id at the narrowest of those here would refuse a
+ *     monster the client can perfectly well hold, name and put in a box, because
+ *     one of its five pictures is missing.
  *
  *   - Moves: Gen-3 and Gen-4 share move ids over the whole Gen-3 range —
  *     pokefirered and pokeplatinum both have MOVE_POUND=1 … MOVE_PSYCHO_BOOST=354,
@@ -75,8 +87,11 @@
 
 /* The bounds these functions enforce, each tagged to the engine constant it
  * mirrors so a later engine bump is a one-line change here. */
-#define MMO_SPECIES_MAX      493   /* SPECIES_ARCEUS: last species platinum draws */
-#define MMO_MOVE_MAX         467   /* MOVE_SHADOW_FORCE: last move either side has */
+#define MMO_SPECIES_MAX      649   /* SPECIES_GENESECT: last species both halves name */
+#define MMO_MOVE_MAX         559   /* MOVE_FUSION_BOLT: last move both halves name. Naming a
+                                    * move and having its data, text and animation are two
+                                    * questions; past 467 the second is move_port.h's, off
+                                    * the live archives a fill grows (tools/portmoves.py). */
 /* The last header the image itself carries is MAP_HEADER_ROCK_PEAK_RUINS at
  * 592. A runtime package may append past it -- the hub does, and so does a
  * ported map -- and those headers are answered by the game's own getters, so

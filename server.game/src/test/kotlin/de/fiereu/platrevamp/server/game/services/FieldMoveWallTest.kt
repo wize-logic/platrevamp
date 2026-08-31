@@ -79,35 +79,48 @@ class FieldMoveWallTest :
       test("a rock face keeps the two ways it is climbed apart, and there are still 247") {
         val maps = MapManager()
         // Sinnoh is 270 terrain planes, and a map is a stretch of one, so count each plane once.
-        // The last two are not Sinnoh's: ported maps are registered in this region too, and since
-        // 2026-08-22 each carries the plane the client draws so that walking on it is checked
-        // rather than waved through. Goldenrod City is one and its Pokemon Center is the other.
-        // Neither has a rock face or a waterfall, so every count below is still Sinnoh's alone.
-        // Two of the waterfalls used to be Johto's, which was the fifth land-data section being
-        // read as the first tiles of the plane (mmo/MAPFORMATS.md) — a wrong tile has to show up
-        // as a wrong number somewhere, and this is where it did.
+        // The ported 281 are registered in this region too, and since 2026-08-22 each ported map
+        // carries the plane the client draws so that walking on it is checked rather than waved
+        // through. The two are counted APART, because a wrong tile has to show up as a wrong
+        // number somewhere and blurring the two regions together is how it would not: the fifth
+        // land-data section being read as the first tiles of a ported plane
+        // (mmo/MAPFORMATS.md) showed up here, as two waterfalls Sinnoh does not have.
         val seen = java.util.IdentityHashMap<Any, Boolean>()
-        var northSouth = 0
-        var eastWest = 0
-        var waterfall = 0
+        var planes = intArrayOf(0, 0)
+        var northSouth = intArrayOf(0, 0)
+        var eastWest = intArrayOf(0, 0)
+        var waterfall = intArrayOf(0, 0)
         for (bank in 0 until 60) for (id in 0 until 256) {
           val map = maps.getMap(3, bank, id) ?: continue
           val plane = map.terrain ?: continue
           if (seen.put(plane, true) != null) continue
+          // 594 is the first header a port may answer to; anything under it is this game's own.
+          val side = if (((bank shl 8) or id) < 594) 0 else 1
+          planes[side]++
           for (y in 0 until plane.height) for (x in 0 until plane.width) {
             when (map.tileAt(x, y)?.behavior) {
-              TileBehavior.ROCK_CLIMB_NORTH_SOUTH -> northSouth++
-              TileBehavior.ROCK_CLIMB_EAST_WEST -> eastWest++
-              TileBehavior.WATERFALL -> waterfall++
+              TileBehavior.ROCK_CLIMB_NORTH_SOUTH -> northSouth[side]++
+              TileBehavior.ROCK_CLIMB_EAST_WEST -> eastWest[side]++
+              TileBehavior.WATERFALL -> waterfall[side]++
               else -> {}
             }
           }
         }
-        seen.size shouldBe 272
-        northSouth shouldBe 200
-        eastWest shouldBe 47
-        northSouth + eastWest shouldBe 247
-        waterfall shouldBe 55
+        planes[0] shouldBe 270
+        northSouth[0] shouldBe 200
+        eastWest[0] shouldBe 47
+        northSouth[0] + eastWest[0] shouldBe 247
+        waterfall[0] shouldBe 55
+
+        // Johto and Kanto, ported whole: one plane each for the two outdoor regions and 279 that
+        // belong to a room or a cave. Their waterfalls are Tohjo Falls, Mt. Mortar, the Ice Path
+        // and Kanto's own, and they have rock faces of both kinds, so unlike the two maps this
+        // test used to see the ported side is no longer silent -- which is what makes these four
+        // numbers worth pinning.
+        planes[1] shouldBe 281
+        northSouth[1] shouldBe 87
+        eastWest[1] shouldBe 80
+        waterfall[1] shouldBe 62
 
         TileBehavior.ROCK_CLIMB_NORTH_SOUTH.rockClimbAllows(Direction.UP) shouldBe true
         TileBehavior.ROCK_CLIMB_NORTH_SOUTH.rockClimbAllows(Direction.DOWN) shouldBe true

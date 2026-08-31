@@ -65,12 +65,18 @@ quiet one is the dangerous one:
     probe 649  sprite pokegra 3897 3898   icon 7 0
     probe 1000 sprite pokegra 6003 6004   icon 7 0
 
-* **The battle-sprite path does not bound the species at all.**
-  `BuildPokemonSpriteTemplate` is arithmetic with no ceiling in it: species 496
-  asks for member 2979 of an archive with 2964, and 1000 asks for 6003. The NARC
-  read that follows is guarded by `GF_ASSERT(fileCount > memberIndex)` alone —
-  an assertion this port discarded until `platrevamp_engine_assert_failed()` began
-  reporting it — and the code continues into the read afterwards either way.
+* **The battle-sprite path did not bound the species at all, and now does.**
+  `BuildPokemonSpriteTemplate` was arithmetic with no ceiling in it: species 496
+  asked for member 2979 of an archive with 2964, and 1000 asked for 6003. The
+  NARC read that follows is guarded by `GF_ASSERT(fileCount > memberIndex)`
+  alone — an assertion this port discarded until
+  `platrevamp_engine_assert_failed()` began reporting it — and the code continued
+  into the read afterwards either way. That was unreachable while both halves
+  stopped at the same species; the server's table reached Black's 649 on
+  2026-08-30, so a patch on `src/pokemon.c` asks `platrevamp_sprite_undrawable`
+  first and clamps to `SPECIES_NONE`, which is what the icon path below has
+  always done. `tests/sprite_oracle_test.sh` measures the clamp now instead of
+  the overrun.
 * **The icon path bounds it and says nothing.** `PokeIconSpriteIndex` maps
   anything past `NATIONAL_DEX_COUNT` to `SPECIES_NONE`, which is icon member 7
   with palette 0 — the same placeholder every out-of-range species above
@@ -309,6 +315,18 @@ Gen-5 sprite, and keeps the import on the machine that filled it.
 Authored art (a placeholder species, a hub, a body) may. Until an overlay
 the player built actually serves the id, the client still refuses,
 loudly, at the one place that knows.
+
+**As of 2026-08-30 that refusal has traffic to refuse.** The server's species
+table runs to 649 and its move table to 559: `mmo/tools/gen5_tables.py` reads
+Black's own personal, move, learnset, evolution and name archives and commits
+them under `codegen/gen5`, so the rules of a Gen 5 species are now in the game
+even though its face is not. Nothing above changes -- the art is still a
+cartridge import this engine's porter refuses on a measured layout difference,
+and the refusal is still the honest answer -- but the gap is no longer
+hypothetical, and `mmo/TABLES` carries it as 156 species and 92 moves the server
+holds and the client does not. `/box`, which seats a monster in a named PC slot,
+says so in its reply rather than leaving a player looking at a slot that came up
+empty.
 
 ## Art out of a second cartridge, measured 2026-08-18
 
@@ -1005,7 +1023,8 @@ So three separate things are in the way, and the count is only the first:
   Gen 4 member reads `fffe0001` — a different revision of the resource, not the
   same one at a different size.
 * **Most of a block is resources this path cannot consume.** The 20 members are
-  two nine-member halves, one per gender, and then the two palettes. Each half
+  two nine-member halves, one per gender (the front and the back, it turned
+  out -- 2026-08-30, below), and then the two palettes. Each half
   is two sheets, two slots that are usually empty, an `NCER` cell bank, a
   compressed `NANR`, an `NMCR`, an `NMAR`, and a 64-byte record this measurement
   does not name. So six of the twenty are what a Gen 4 block is made of and
@@ -1046,7 +1065,7 @@ own NARC reader and the port's LZ decoder:
 | +4 | `RECN` — 11 cells |
 | +5..+7 | `RNAN` (LZ11), `RCMN` 2 multi-cells, `RAMN` |
 | +8 | 544 bytes, unnamed |
-| +9..+17 | the same nine again, the other gender |
+| +9..+17 | the same nine again -- the BACK, read as the other gender until 2026-08-30 |
 | +18, +19 | `RLCN`, 72 bytes each — normal and shiny |
 
 Three things follow, and together they are the shape of the obstacle:
@@ -1074,6 +1093,291 @@ tile-index multipliers of 1, 2, 4 and 8; none assembles the sprite. So the
 refusal is unchanged, but it is now a named next step — resolve mapping type 4
 and the second cell bank — rather than an unread container.
 
+#### The second cell bank was a parse artefact -- measured 2026-08-30
+
+There is no second bank. A multi-cell node is **eight** bytes, not six: `u16`
+cell index, `s16` x, `s16` y, `u16` attributes. Reading it at six put the cell
+index one field further along on every node after the first, which is what
+produced indices like 65533 and 1568, and with them the reading that "the second
+one indexes cells 10..19 of a bank holding eleven".
+
+At eight, every multi-cell is a contiguous run of ten cells and each one is a
+FRAME. Charmander has three and they are exactly that:
+
+    multicell 0: cells  0..9   at (4,-27) (10,-4) (11,-4) (7,-23) (5,-12) ...
+    multicell 1: cells 10..19  at the same offsets, one node swapped
+    multicell 2: cells 20..29  at the same offsets again
+
+Ten cells, one bank, three frames. Cells 0 and 1 of a bank also share two of
+their four OAMs and differ in the other two, which is the same animation seen
+one level down.
+
+So the named next step is smaller and different now: **which pool does a
+CharName index, and at what multiplier**. Composing multi-cell 0's ten cells
+against the 96x96 pool at `CharName * 64` puts recognisable Bulbasaur-coloured
+geometry on the canvas, green and teal in roughly the right places, where the
+256x128 pool gives scattered noise. It is not yet a picture: the pieces overlap
+and sit wrong, so either both pools are in play per OAM or the multiplier is not
+uniform. Nothing in `mmo/tools/` composes one yet; this note and the scratch
+script it was run from are the whole of it.
+
+`ApplyCellsToImage` in the engine's own `tools/nitrogfx/gfx.c` is the code that
+wants lifting: it already walks a cell bank and blits OAMs, and its
+`mappingType` switch has arms for 0, 1, 2 and 3 (`CharName * 32/64/128/256`) and
+none for the 4 these banks declare. An engine-class carry under mmo/ORIGINS.md,
+rather than a converter written from nothing.
+
+#### And the canonical arithmetic was in the tree all along
+
+Neither the assembly nor nitrogfx is the authority here. `NitroSystem-071126.1`
+sits in `$ENGINE_DIR/subprojects` with sources, and it is the library BOTH games
+call. `g2d_RendererCore.c` spells the rule out:
+
+    shift  = (REG_GX_DISPCNT_EXOBJ_MASK & mappingType) >> REG_GX_DISPCNT_EXOBJ_SHIFT
+    offset = charName << (5 + shift)
+
+`REG_GX_DISPCNT_EXOBJ_MASK` is `0x00700000` -- **three** bits, not two. So the
+register holds 0..7 even though `GXOBJVRamModeChar` only names four modes, and a
+stored 4 is representable: `charName << 9`, a multiplier of 512. nitrogfx stops
+at 3 because the ENUM does, not because the hardware does.
+
+**Tried, with the corrected eight-byte node parse: it is not 512.** Composing
+multi-cell 0 at 512 draws nothing at all, and 128 and 256 draw almost nothing.
+64 is still the only multiplier that puts Bulbasaur-coloured geometry in
+Bulbasaur-shaped places.
+
+And 64 says where to look next. At 64 a good share of the OAM char names run
+PAST the 96x96 pool's 144 tiles -- cell 1 alone asks for char 180, which is byte
+11,520 -- so those OAMs are skipped and only part of the sprite draws. No single
+pool at any single multiplier can serve these cells. The next hypothesis is
+therefore that **the two pools are one character space**: the game loads the
+still sheet and the animation sheet into OBJ VRAM together and a char name
+indexes the concatenation. That is one line to test in a composer and it has not
+been tested.
+
+#### Composed -- measured 2026-08-30, third pass
+
+The still is assembled now, out of the cartridge alone, and `tools/portsprites.py`
+writes it into `pl_pokegra.narc` and `height.narc` for all 156 species. Four
+readings above were wrong, and each was one measurement from being right:
+
+* **Mapping type 4 is 2D.** Not `charName << 9`: NitroSystem's own
+  `NNSG2dCharacterDataMappingType` (`fmt/g2d_Character_data.h`) counts `1D_32,
+  1D_64, 1D_128, 1D_256, 2D`, so the stored 4 names the one mode nitrogfx never
+  gave an arm. A character name is a position on a map 32 tiles wide -- row
+  `name / 32`, column `name % 32` -- and every char name in every cell bank has a
+  column under 16, which said so before the enum did.
+* **The 256x128 sheet IS the map, and it is a bitmap.** Its header's flag bit
+  says linear, and read as a linear 4bpp bitmap 256 wide it is the whole
+  character map. The 96x96 "still" is a 16-wide copy of part of it, and every
+  earlier composition read both as runs of 8x8 tiles, which cut the picture up
+  before it started. A char name past the map's 16 rows is transparent
+  (Hydreigon, the one ported frame that has one).
+* **A multi-cell node names a cell animation, not a cell.**
+  `NNSG2dMultiCellHierarchyData.animSequenceIdx` indexes the cell animation bank
+  at +5, and that sequence's frame names the cell, with a scale, a turn and an
+  offset when the frame carries them. Read as a cell index the node composes
+  599 of 649 fronts and scatters the rest -- Onix's first frame names sequences
+  15..29, Cubone's 10..19 -- and through the banks it is 649 of 649, front and
+  back. 42 of the 312 ported faces carry a scaled or turned node at rest:
+  Volcarona's wings at 1.02, a flame mirrored, Koffing's smoke at a tenth. The
+  resting picture is the multi-cell animation's (+7) first frame; the sheet's
+  second frame is the same animation one step on.
+* **The two halves are the front and the back**, not the two genders. The second
+  half of Snivy's block is Snivy from behind, at one to one where the game draws
+  it at two. A female picture is a separate block past 649 and is not addressed
+  yet.
+
+Two more facts the fill rests on, both proven on this game's own members first:
+a Platinum sheet is a linear 160x80 4bpp bitmap (`flags` bit 0 again), and
+`height.narc`'s byte is the count of blank rows under frame 0 -- 954 of 954
+sheets agree, Bulbasaur's 18/18/20/20 among them. 80 of the 312 ported pictures
+are wider or taller than 80 once both frames share one placement; those are
+scaled to fit by area average, and the rest land pixel for pixel with their feet
+on the frame's bottom edge, where the cartridge's own origin puts them.
+
+**Two of the ids are already spoken for.** The engine's `SPECIES_EGG` and
+`SPECIES_BAD_EGG` are 494 and 495, which Black gives to Victini and Snivy, and
+the engine's own sprite lab showed it: species 495 came back from
+`pl_otherpoke` as the egg. It is not only the picture -- `species == SPECIES_EGG`
+is a test in a dozen battle files, so a monster held under 494 cannot be sent
+out, and the name bank keeps EGG at 494. So inside the engine those two live at
+**650 and 651**, past Genesect (`mmo/include/species_port.h`,
+`mmo_species_port_engine_id` / `_wire_id`): the wire keeps Black's numbers, the
+translation happens where a record becomes an engine monster and where one is
+reported back, the fill puts their sheets at 3900 and 3906 and their heights at
+2600 and 2604, and the egg ids' slots are hole-filled. Measured after: 494 and
+495 still draw the egg, 650 and 651 draw Victini and Snivy from the appended
+members, and an egg is no longer one name-bank redirect away from being called
+VICTINI.
+
+**Black's loops, for every species -- built 2026-08-30, late.** The owner chose
+Black's look for the client outright, as retail shows it, so the fill no longer
+stops at two frames or at species 494. Black never stops animating a sprite:
+its multi-cell animation switches poses on a schedule of ticks and inside each
+the nodes run their own sequences and start over at the next switch
+(NitroSystem re-sets the multi-cell on every frame advance, no same-index guard
+-- `ApplyCurrentAnimResult_`). Measured over all 649: 3 to 7 multi-cell frames a
+face is typical, loops run 288 to 504 ticks, and most of the motion is inside
+the long frames, which is why sampling at frame starts gave 819 faces a single
+picture. So `tools/portsprites.py` samples every node keyframe of one period,
+merges identical neighbours, keeps at most eight (the first always, the rest
+nearest even eighths of the period, each holding until the next) and stacks
+them as 160x80 pairs in one sheet: the first pair IS a Platinum sheet, so the
+summary screen and the box read frame 0 unchanged, and a trailer after the
+pixel data (`MMOA`, count, ticks) says the rest. Retail's own asset counts --
+8,120 sprites at 80x80 for 649 species -- are about six frames a face, so eight
+is on par. Every face came out with eight to choose from.
+
+The engine copies a two-frame sheet into a texture page and picks a frame by
+texture coordinate, so nothing in it re-buffers on a flip. The plugin plays the
+loop the same way the engine already handles a horizontal flip or a fade: when
+the page is buffered it decrypts the whole strip (the engine's own decrypt stops
+at one pair, and the LCG is a prefix code, so every other reader of frame 0 is
+untouched) and lays the current frame into both halves of the first pair; once
+a frame's ticks run out it asks for the page again (`platrevamp_sprite_strip_*`,
+two hunks on `src/pokemon_sprite.c`). Females are members +1 and +3 of a block
+(+10 and +12 for the back): a second still and a second character map over the
+same cells and animation -- 96 species have one and get their own frames and
+height byte. Thirteen species keep Platinum's art: the twelve this engine draws
+out of `pl_otherpoke` and Spinda, whose spots the engine paints at Platinum's
+coordinates. Black's form blocks sit at 650..713 (Unown's 27 at 652..678 and
+Deoxys' three at 682..684 identify themselves by palette) and are the next
+mapping.
+
+**A double-size OBJ is stored half a size out, seen 2026-08-31.** The first
+look at a battle out of that fill had Chimchar's head a head's width up and
+left of its body and Turtwig's shell in three pieces, and the bake reproduced
+it, so the fault was in the reading, not the playback. Every OAM in Black's
+cell banks has the affine bit set (attr0 bit 8), and the parts that drifted
+were the ones with DOUBLE size beside it (bit 9): hardware draws such an OBJ
+centred in a box twice its size, and the bank stores the box's corner, so the
+picture sits (w/2, h/2) in from the stored position. NitroSystem says so in as
+many words -- `NNSi_G2dRemovePositionAdjustmentFromDoubleAffineOBJ`
+(`libraries/g2d/include/g2di_OamUtil.h`) adds half the OBJ size back before it
+rotates one. Under the affine bit, attr1 bits 9..13 are the affine index, not
+flips, and the reader used to take two of them as flips. A cell is internally
+coherent either way, which is why the pieces looked whole and merely apart, and
+why no count-based check caught it: only a picture does.
+
+The same look found the draw order backwards: an OBJ with the lower index is
+the one in front (the OAM table is walked front to back, and a multi-cell lays
+node 0's OBJs first), and the bake let later OBJs and later nodes overwrite
+earlier ones. Most sprites do not overlap themselves enough to show it; the
+Solosis line does, a body behind a gel, and drew as the gel alone. Both lists
+are now drawn back to front.
+
+**Where a picture sits in its frame is this game's convention, not the
+cartridge's (2026-08-31).** Measured over all 493 of Platinum's own fronts: the
+blank rows above and below the picture agree to the row (14.1 and 14.1 on
+average, medians 15 and 14), so its art is CENTRED in the 80x80, and the height
+byte is simply the blank rows under it -- a battle lowers the quad by that
+byte so the feet reach the platform, while the summary screen and the box read
+the sheet as drawn, at a fixed centre. The bake had put every picture with its
+feet on the bottom edge and a height byte of zero, which is the same thing in
+a battle and fourteen rows too low on the summary. `fit()` now centres. And
+the backs: Platinum's own back art is drawn about 1.4x its front art (70x61 on
+average against 52x52, 70 of 493 cut off at the bottom row), where Black's
+back is the same size as its front because Black draws it doubled on screen.
+Three sizes were looked at for the backs on 2026-08-31. At the cartridge's
+own size they drew very small beside the front. Enlarged to fill the frame in
+the longer side (at most 2x) they drew huge -- because that makes every back
+the same size, a Caterpie as big as an Onix. So a back is enlarged by ONE
+factor for every species (`BACK_MAGNIFY`, 1.5, nearest neighbour), and what
+then does not fit is cut at the feet and evenly at the sides, which is how
+Platinum's own back art is drawn. The plugin's live compositor places a back
+by the same rule.
+
+**The loop is composed live now, not played from the bake (2026-08-31, late).**
+Eight frames over a seven-second period is a slideshow however they are chosen:
+Chimchar's front changes picture at 176 ticks of its 420, and Black's parts
+move by three-tick keyframes. So the fill also writes the cartridge's own
+banks, decompressed, into `poketool/pokegra/mmo_anim.narc` -- twelve members a
+species by engine id: front charmap, front female charmap, cells, cell
+animations, multi-cells, multi-cell animations, then the six for the back;
+52 MB for the 636 species -- and `mods/platrevamp/src/platrevamp_blackanim.c`
+composes the picture at the current tick straight into the page the sprite
+manager is about to upload, on every tick the picture can change, placed by
+the bake's own rule recomputed over the whole loop. The strip in pl_pokegra
+stays: it is what the summary, the box and any reader of a plain sheet see,
+and what plays when the archive has no cells for a member. The compositor is
+held to the tool: `tests/blackanim_harness.c` includes the plugin's source
+over a stub of modfs and prints the canvas, and the two agree pixel for pixel
+over eight species and a dozen ticks each, rotating heads and squashing
+bodies included. One defect the diff caught before a screen did: the affine
+path placed its result cell-local, without the canvas origin, so every turned
+or scaled part was clipped off -- Chimchar without a head from tick 3.
+
+**Two more the first Gen 5 party found (2026-08-31, late).** (1) Every name
+was wrong by two species: the bank keeps its egg names at 494 and 495 and a
+ported name sits at species + 2, and the engine reaches the bank by two
+functions -- `MessageLoader_GetSpeciesName` (message.c, hooked since the
+species port) and `MessageUtil_SpeciesName` (message_util.c), which is the one
+`MON_DATA_SPECIES_NAME` uses to stamp a new monster's default name. The second
+is hooked the same way now. (2) The summary sprite scaled and vanished, and a
+sent-out back paged through glitch: `pl_poke_data` member 0 is one 89-byte row
+per species -- cry delay, the Gen 4 entry animation and its ten frames, the
+front's extra y offset, the shadow -- with no ceiling on the six reads, so a
+ported species read whatever lay past row 493. The plugin answers a neutral row
+for a ported species (`platrevamp_species_sprite_data`): frames of -1, which the
+ticker reads as "no animation, frame 0", no offsets, a medium shadow. Black has
+no Gen 4 entry animation to port; the composed loop is the motion.
+
+And a third door, found on the summary screen's species line: the string
+template reads the bank through `MessageLoader_GetString`. Rather than a hook
+per caller, the remap now sits in the loader itself -- the three getters in
+src/message.c ask `platrevamp_message_entry(narcID, bankID, entryID)`, which
+answers the fill's entry on the two species-name banks of pl_msg and the
+caller's own everywhere else -- and the per-caller hooks are gone, so nothing
+can map twice. The bank beside it (413, "a BULBASAUR" / "an EKANS": an article,
+a formatting tag, the name, a closing tag, one entry a species, read by the
+script commands that name a species by id) is grown by the fill from the grown
+name bank, "an" before a vowel; its 496 rebuild byte for byte first.
+
+The backs, once more: 1.5x cut two of a six-strong party at the feet and it read
+as a defect, so a back is enlarged up to 1.5x and never past the frame -- a big
+one is enlarged only as far as it fits, a small one gets the full factor.
+
+**A Gen 5 move used in battle printed a blank box (2026-08-31).** "{nickname}
+used MOVE!" is not the battle string with a name substituted: it is bank 0 of
+pl_msg, `TEXT_BANK_MOVES_USED_IN_BATTLE`, three entries a move with the name
+INLINE -- the player's, the wild one's, the foe's -- read at move * 3
+(`BattleDisplay_PrintAttackMessage`), and the fill had grown the three name
+banks and not this one, so a ported move read past 1404 entries. `portmoves.py`
+grows it now from the grown name bank: each new triple is move 467's triple
+with its name swapped in after the line break the three share.
+
+**What the answer key was.** hg-engine -- BluRosie's HeartGold battle engine,
+read through spearmintz1's HeartGold Generations fork of it -- already carries
+every species as a Gen 4 sheet, and it was read this session as a picture to
+compare against, never as a source. Its Snivy agrees with the cartridge's tiles
+at 56 to 64 pixels of 64, a light retouch of the same art, which is enough to
+call a composition right or wrong by eye and not enough for pixel identity.
+Nothing of it is in the tree: it has no licence file, only a non-commercial
+blessing in its README, and the Gen 5 pixels in it are Game Freak's either way,
+which is exactly the kind of bytes this repository imports from a cartridge and
+never commits. Two of its tables looked like oracles and were not: its icon
+palette table disagrees with Black's ARM9 table on 21 of the 156 species, and
+all 21 are different icon ART (redrawn, other silhouettes), so each table is
+right about its own pictures and Black's stands for Black's; and its species and
+move ids are shifted (Egg and the Deoxys forms sit before Victini, three
+placeholders before Hone Claws), so nothing in it can be joined by number.
+
+#### The moves' pictures are borrowed -- 2026-08-30
+
+A Gen 5 move has no animation script in this game, and its own game's scripts
+are cell animations in a VM this engine does not run (hg-engine keeps HeartGold
+versions of all of them, under a licence this repository cannot take). So
+`tools/portmoves.py` writes a Gen 4 move's script bytes under the Gen 5 id --
+one cartridge's member under another id, the recipe porter's own act -- and
+`mmo/MOVE_ANIMS` names the donor for each of the 92, by rule where type, class
+and power decide it and by hand where they were blind. The two presentation
+flag bits of a ported move (hides HP gauges, hides shadows) follow the donor,
+because they describe the animation that plays: Sky Drop borrows Fly and hides
+the shadow the way Fly does. The engine already clamped a move past 467 to
+Pound's animation; that clamp is now the live bound, so an unserved Gen 5 move
+still plays Pound and a served one plays its donor.
+
 ### The 80x80 "fit" is a window, not a resample — measured 2026-08-21
 
 One question hanging over Gen 5 art was what to do when a 96x96 sheet meets
@@ -1094,7 +1398,100 @@ So no engine change is needed to accept a bigger sheet, and there is no
 crop-versus-resample decision to make: there is an origin to choose. Whether a
 composed Gen 5 frame's content fits inside 80x80 is a measurement that can only
 be taken after the paragraph above is solved, because the pools are not the
-picture.
+picture. Taken 2026-08-30, above: 80 of 312 do not, and are scaled.
+
+### The icons are a different archive, and they port whole -- measured 2026-08-30
+
+Everything above is about `a/0/0/4`, the battle sprites. It was never about the
+ICONS, and nobody had opened that archive. It ports with no conversion at all.
+
+| | Platinum `pl_poke_icon.narc` | Black `a/0/0/7` |
+|---|---|---|
+| members | 547 | 1431 |
+| member 0 | `RLCN`, the icon palettes | `RLCN`, the icon palettes |
+| members 1-6 | three `RNAN`/`RECN` pairs | three `RNAN`/`RECN` pairs |
+| an icon | 1,072 bytes, 4bpp, 32x64, stored bare | the same, stored bare |
+| species N is at | `7 + N` | `7 + 2N`, with the member between them empty |
+
+Three things hold, and each is a check `tools/porticons.py` runs rather than a
+claim it makes:
+
+* **The tiles are the same bytes.** Of the 494 icons both games carry, 493 are
+  byte-identical once one header byte is rewritten. Gen 5 reused Gen 4's icon
+  art; the one it redrew is Jirachi, eighteen pixel bytes.
+* **The one header byte** is offset 34, the high half of the u16 at 32: Black
+  writes `0x0020` where this game writes `0x0000`, on all 715 of its icons and
+  all 540 of ours. Constant, so it is a rewrite and not a conversion -- the same
+  shape as Diamond's scramble direction, and a much smaller one.
+* **The palettes are already here.** Black's icon palette member holds three
+  16-colour palettes and they are byte-identical to this game's first three.
+  Nothing about colour crosses; only which of the three a species uses.
+
+**Which of the three took the longest to answer and is the part worth reading.**
+This game keeps it per species in `sPokemonIconPaletteIndex`. Black does not
+carry that table in any form a search finds: not as a run of those 494 values at
+any stride up to 32 anywhere in the image, not in the decompressed ARM9, not in
+any overlay, not packed two bits per species at either bit order, and not inside
+any of its 12,251 compressed archive members. It is there, one byte per species
+in the ARM9, holding the index in BOTH nibbles -- `0x00`, `0x11`, `0x22` -- so
+the low two bits are the answer and an equality search for a table of 0, 1 and 2
+walks straight past it. `porticons.py` does not carry the offset that search
+ended at: it finds the table by looking for the only place whose low two bits
+reproduce all 494 indices this game already knows, and refuses if there is not
+exactly one. The 156 Gen 5 indices come out of the same table.
+
+**What this does not get you, and it is the important half.** An icon is not a
+Pokemon sprite. The box screen draws both: the grid is icons, and the panel
+beside it is `BoxPokemon_BuildSpriteTemplate`, which is the `pl_pokegra` path
+the sections above are about. So a Gen 5 species in a box has a face in the grid
+and the engine's placeholder in the panel, and it will until the sprite half is
+solved.
+
+**The icons were one of five archives, and the other four went with them --
+2026-08-30.** Every one of them is indexed by the species id and every one is
+read for a monster that merely sits in a box, so an id past what they hold was a
+read off the end rather than a missing picture. `tools/portspecies.py` appends
+to all five out of the same cartridge:
+
+| archive | held | appended |
+|---|---|---|
+| `poketool/personal/pl_personal.narc` | 508 | 156 at 508, SYNTHESISED from Gen 5's own 60-byte entry |
+| `poketool/personal/wotbl.narc` | 508 | 156 empty learnsets |
+| `poketool/personal/evo.narc` | 508 | 156 empty evolution tables |
+| `poketool/icongra/pl_poke_icon.narc` | 547 | 156 icons at 547 |
+| `msgdata/pl_msg.narc` member 412 | 496 entries | rewritten with 156 names at 496 |
+
+The personal entry is the only one that is built rather than copied, and its
+oracle is the same shape as the icons': build all 493 species both games have
+and compare them against this game's OWN archive, byte for byte. Every field
+that means the same thing in both comes out identical, and the five that differ
+are named in the tool. The learnsets and evolutions are deliberately EMPTY --
+the server owns both, and this game packs a learnset move into nine bits, which
+stops at 511 where the Gen 5 table reaches 559. The name bank is rewritten, so
+the writer is checked by rewriting it unchanged first and insisting on the same
+12,180 bytes.
+
+`mmo/POKE_ICONS` is the icon table and `mmo/src/species_port.gen.h` is where the
+client looks. What the running fused binary says with a fill loaded
+(`PC_MODS_DIR=$PWD/mmo/mods PC_MODS=imports`, `PLATREVAMP_SPRITE_DUMP=probe`) is
+the whole chain answering at once, through the engine's own getters rather than
+through any table of ours:
+
+    platrevamp: species overlay pl_personal=664, species to 649
+    probe  496 sprite pokegra 3 4 icon 549 1
+    ported 496 type 12 12 stats 60 60 75 83 60 75 name SERVINE
+    probe  500 sprite pokegra 3 4 icon 553 0
+    ported 500 type 10 1 stats 110 123 65 65 100 65 name EMBOAR
+    probe  649 sprite pokegra 3 4 icon 702 2
+    ported 649 type 6 8 stats 71 120 95 99 120 95 name GENESECT
+    probe 1000 sprite pokegra 3 4 icon 7 0
+
+Servine is Grass, Emboar is Fire and Fighting with the stats it has, Genesect is
+Bug and Steel, each with its own appended icon member and its own palette; every
+one of their battle sprites is `pokegra 3 4`, which is the placeholder, and 1000
+is still refused. Without a fill the same probes answer `icon 7 0` throughout
+and the `ported` lines do not print at all, which is what
+`tests/sprite_oracle_test.sh` measures.
 
 `tests/import_test.sh` re-derives the count, the stride and the two member kinds
 from the cartridge on every run, so a claim here that stops being true fails.

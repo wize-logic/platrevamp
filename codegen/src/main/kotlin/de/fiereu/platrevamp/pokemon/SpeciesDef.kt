@@ -35,6 +35,13 @@ data class SpeciesDef(
     val eggGroup2: EggGroup,
     val ability1: Ability,
     val ability2: Ability,
+    /**
+     * The third ability, which only a Dream World monster is born with. Gen 5's invention, and read
+     * out of a Black cartridge for the whole dex because Gen 4's species data has no slot for one:
+     * the alternative was half a table. [de.fiereu.platrevamp.common.Pokemon.hasHiddenAbility] is the
+     * bit that says a monster has it; this is what it has. NONE for the 72 species Gen 5 gave none.
+     */
+    val abilityHidden: Ability,
     val safariZoneFleeRate: Int,
     val bodyColor: BodyColor,
     /** Whether the game draws this species' sprite mirrored. */

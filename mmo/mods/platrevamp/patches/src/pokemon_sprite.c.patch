@@ -1,0 +1,37 @@
+--- a/src/pokemon_sprite.c
++++ b/src/pokemon_sprite.c
+@@ -478,6 +478,14 @@
+             }
+ 
+             PokemonSprite_TickAnim(&monSpriteMan->sprites[i]);
++            /* platrevamp: a baked loop steps to its next frame on its own clock. */
++            {
++                extern int platrevamp_sprite_strip_tick(int slot);
++
++                if (platrevamp_sprite_strip_tick(i)) {
++                    monSpriteMan->sprites[i].needReloadChar = TRUE;
++                }
++            }
+ 
+             G3_TexPlttBase(monSpriteMan->plttBaseAddr + PLTT_OFFSET_CAST(i), monSpriteMan->imageProxy.attr.fmt);
+             G3_Translate((monSpriteMan->sprites[i].transforms.xCenter + monSpriteMan->sprites[i].transforms.xPivot) << FX32_SHIFT, (monSpriteMan->sprites[i].transforms.yCenter + monSpriteMan->sprites[i].transforms.yPivot) << FX32_SHIFT, monSpriteMan->sprites[i].transforms.zCenter << FX32_SHIFT);
+@@ -1333,7 +1341,18 @@
+ 
+             rawCharData = charData->pRawData;
+ 
+-            PokemonSprite_Decrypt(rawCharData, monSpriteMan->sprites[i].template.narcID);
++            /* platrevamp: a sheet with more than two frames is one a fill baked out of
++             * Black's animation (mmo/tools/portsprites.py). The plugin decrypts all of
++             * it and lays the frame it is showing into the first pair, so the copy
++             * below and the texture coordinates see the two-frame sheet they expect;
++             * anything else is decrypted the engine's own way. */
++            {
++                extern int platrevamp_sprite_strip_prepare(int slot, int character, void *charData, u8 *rawCharData);
++
++                if (!platrevamp_sprite_strip_prepare(i, monSpriteMan->sprites[i].template.character, charData, rawCharData)) {
++                    PokemonSprite_Decrypt(rawCharData, monSpriteMan->sprites[i].template.narcID);
++                }
++            }
+             TryDrawSpindaSpots(&monSpriteMan->sprites[i], rawCharData);
+ 
+             if (i == 3) {

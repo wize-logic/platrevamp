@@ -1202,23 +1202,23 @@ int platrevamp_local_field_scripts_enabled(void)
 }
 
 /* Whether a trainer who sees the player may start a fight without the server.
- * Off on a session: the party, the money and the reward are the server's, and
- * the engine's own battle would be fought with a party this save does not
- * hold. A scripted `StartTrainerBattle` is the same problem and is not yet
- * routed either — the scenes that reach one are the next piece of the switch,
- * not something this predicate can cover, because the VM calls it directly. */
+ * ON, and it has been since the party seat became faithful.
+ *
+ * The comment that used to sit here said the opposite and outlived its
+ * function by long enough to cost a session a wrong answer on 2026-08-30:
+ * somebody read it, did not read the body under it, and wrote down that
+ * trainer battles were blocked on a missing route. They are not. The old
+ * refusal was real — the engine would have fought with a party the save did
+ * not hold — and the save party is the server's record now. The outcome and
+ * the prize money report over the local-play block, and the server's own
+ * trainer sight stands down per session, so a trainer is fought once rather
+ * than twice: the visible engine one, and then a hidden turn-engine one driven
+ * blind from the overworld, which is what a playtest used to get. */
 int platrevamp_local_trainer_battles_enabled(void)
 {
     const char *s = getenv("PLATREVAMP_LOCAL_TRAINERS");
     if (s != NULL && s[0] != '\0')
         return s[0] != '0';
-    /* On by default since the party seat became faithful. The old refusal
-     * existed because the engine would have fought with a party the save did
-     * not hold; the save party is the server's record now, the outcome and
-     * the prize money report over the local-play block, and the server's
-     * trainer sight stands down per session — one fight per trainer, where
-     * the playtest used to get the engine's and then a hidden turn-engine
-     * one driven blind from the overworld. */
     return 1;
 }
 

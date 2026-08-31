@@ -41,3 +41,45 @@ items  named  137-148   the twelve mail slots the two worlds fill with different
 # emit.
 flags  missing 1,730,1360,2480,2720,16384,16416,16672,32768   a block boundary alias: the server holds the id under the real entry that shares it
 flags  missing 32782-32784                                    FR_VAR_0x800E..0x8010, script-local slots with no VAR_ name
+
+# The 156 species and 92 moves Black adds, which reached the server out of a
+# cartridge and the client not at all. The server's tables are the game's rules
+# and can hold a species the engine has never heard of; the client's are what it
+# can DRAW, and pl_pokegra stops at Arceus because the game it was built for did
+# (mmo/include/sprite.h). So this is not a gap to close by editing a table: the
+# art is a cartridge import. Black's a/0/0/4 is a Gen 5 archive of 14285
+# compressed members in a layout the engine's loader does not read, so it is
+# assembled into this game's own sheets on the way in (mmo/ASSETS.md).
+#
+# The client stopped refusing these ids on 2026-08-30. Seven archives it indexes
+# by species -- the personal data, the learnset, the evolutions, the icon, the
+# name, the battle sheets and the byte that seats them -- are filled out of the
+# same cartridge by tools/portspecies.py (the sheets through
+# tools/portsprites.py), so a Gen 5 species has stats, a type, a name, a face
+# in the box grid and its own picture in a battle. So this row is about a FILL,
+# not about ids: both halves NAME all 649, and the client draws them once a
+# cartridge is imported.
+#
+# The moves crossed the same evening, through tools/portmoves.py: the 16-byte
+# table, three text banks, the animation scripts and the per-move battle stubs,
+# 468..559, out of the same cartridge, with the 467 shared moves as the oracle
+# (they rebuild this game's own table bar the 108 changes Gen 5 made). What a
+# ported move has NOT got on the client is its Gen 5 effect: the engine's battle
+# scripts stop at 276, so the 64 moves whose effect Gen 5 invented are plain HIT
+# or Splash's nothing there. The SERVER decides what a move does, and its turn
+# engine is a Gen 3 core (damage, stat stages, accuracy), so the 61 effects fall
+# in three piles (server.game/.../battle/EffectTable.kt): 24 are real -- the
+# multi-stat dances and guards (Hone Claws, Quiver Dance, Shell Smash, Coil,
+# Shift Gear, Work Up, Cotton Guard, Autotomize), the riders (Flame Charge, Acid
+# Spray, Glaciate, V-create), Clear Smog, the field-dependent powers (Stored
+# Power, Electro Ball, Acrobatics), Chip Away, Foul Play, Psyshock's kind, Storm
+# Throw's crit, Final Gambit, Synchronoise, Guard Split and Power Split; about
+# twenty are damaging moves whose rider needs a status, the weather, an item, a
+# weight or a partner the server has no notion of yet, and land as base damage
+# like their Gen 4 cousins (Scald, Hurricane, Heavy Slam, the Pledges); and the
+# rest are status moves that cannot act here and fail visibly (the rooms,
+# Telekinesis, Soak, Heal Pulse, the guards, After You, Quash). No Gen 5 move
+# has an animation of its own: each borrows a Gen 4 move's, named row by row in
+# mmo/MOVE_ANIMS.
+species  extra  494-649   Black's, from mmo/tools/gen5_tables.py; the client names and draws them once a cartridge is imported, battle sprite included -- and since 2026-08-30 every species' battle sprite is Black's looping one, baked to eight frames a face (mmo/ASSETS.md)
+moves    extra  468-559   Black's, from mmo/tools/gen5_tables.py; the client names and serves them once a cartridge is imported (tools/portmoves.py): table, name, description, a borrowed animation (mmo/MOVE_ANIMS), and HIT or Splash's nothing for an effect the engine does not have

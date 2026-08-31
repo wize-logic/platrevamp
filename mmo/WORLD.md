@@ -16,7 +16,10 @@ sentence somebody believes.
 
 This page is about the two GBA regions. The other direction — a DS region,
 HeartGold, into this engine — is measured in [MAPFORMATS.md](MAPFORMATS.md),
-and the answer there is that there is no conversion.
+and since 2026-08-30 the answer there is a whole region: `portmap.py --region
+johto` converts all 339 of its maps out of the player's own cartridge, and the
+server generates the same maps and the same walkable surface from the same
+decomp. So Johto is not one of the two prices below; it is paid.
 
 ## Sinnoh into the server
 

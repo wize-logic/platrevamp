@@ -187,6 +187,69 @@ else
     echo "  SKIP (cannot regenerate the item-icon table: $(tail -1 "$tmp/icons.log"))"
 fi
 
+# The icon table is the one Gen 5 thing that DID cross. Its tool runs all three
+# of the checks the port rests on -- the 494 icons both games have coming out
+# byte-identical after one header byte, the three palettes being this game's own
+# three, and one ARM9 table reproducing all 494 palette indices -- and writes
+# nothing if any of them fails, so regenerating it and insisting the bytes match
+# is the whole gate. Needs both images and SKIPs without either.
+if [ ! -f "$ROOT/POKE_ICONS" ]; then
+    bad "mmo/POKE_ICONS is committed beside the tool that reads it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to regenerate the icon table)"
+elif [ ! -f "$SRC5" ]; then
+    echo "  SKIP (no Gen 5 cartridge at $SRC5)"
+elif [ ! -f "$ROM" ]; then
+    echo "  SKIP (no built image at $ROM)"
+elif python3 "$ROOT/tools/porticons.py" --rom "$SRC5" --engine "$ENGINE" \
+        --host-rom "$ROM" --out "$tmp/POKE_ICONS" > "$tmp/icongen.log" 2>&1; then
+    if cmp -s "$tmp/POKE_ICONS" "$ROOT/POKE_ICONS"; then
+        ok "the committed icon table is what a Gen 5 cartridge generates"
+    else
+        bad "the committed icon table is what a Gen 5 cartridge generates"
+        echo "       regenerate: python3 mmo/tools/porticons.py --rom <black>"
+    fi
+else
+    bad "the icon port's own checks hold on this cartridge"
+    tail -3 "$tmp/icongen.log"
+fi
+
+# The species fill's own checks: the personal entries this game already has
+# rebuilt out of the cartridge's, the name bank rewritten unchanged byte for
+# byte, and every letter of a ported name witnessed by a species both games
+# hold. The tool writes nothing if any of them fails, so running it in --check
+# is the gate. Needs both images and SKIPs without either.
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to check the species fill)"
+elif [ ! -f "$SRC5" ]; then
+    echo "  SKIP (no Gen 5 cartridge at $SRC5)"
+elif [ ! -f "$ROM" ]; then
+    echo "  SKIP (no built image at $ROM)"
+elif python3 "$ROOT/tools/portspecies.py" --rom "$SRC5" --engine "$ENGINE" \
+        --host-rom "$ROM" --check > "$tmp/species.log" 2>&1; then
+    ok "the species fill's three oracles hold on this cartridge"
+else
+    bad "the species fill's three oracles hold on this cartridge"
+    tail -4 "$tmp/species.log"
+fi
+
+# And the header the client compiles is what that tool emits. It carries the
+# bases the fill writes at, so a drift here is members written in one place and
+# read from another.
+if [ ! -f "$ROOT/src/species_port.gen.h" ]; then
+    bad "mmo/src/species_port.gen.h is committed beside the fill that writes it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to regenerate the species port header)"
+elif python3 "$ROOT/tools/portspecies.py" --header --out "$tmp/species_port.gen.h" \
+        > "$tmp/hdr.log" 2>&1 \
+        && cmp -s "$tmp/species_port.gen.h" "$ROOT/src/species_port.gen.h"; then
+    ok "the committed species port header is what the fill tool emits"
+else
+    bad "the committed species port header is what the fill tool emits"
+    echo "       regenerate: python3 mmo/tools/portspecies.py --header"
+    tail -2 "$tmp/hdr.log"
+fi
+
 if [ ! -f "$ROOT/TRAINER_GFX" ]; then
     bad "mmo/TRAINER_GFX is committed beside the recipe that reads it"
 elif ! command -v python3 >/dev/null 2>&1; then
@@ -1316,6 +1379,32 @@ else
     else
         bad "the first two blocks of $GEN5_NARC can be read"
     fi
+fi
+
+# The plugin composes Black's loop live out of the fill's cell and animation
+# banks (mods/platrevamp/src/platrevamp_blackanim.c); the tool composes the same banks
+# to bake the strip. tests/blackanim_harness.c is the plugin's source built on
+# the host over a stub of modfs, and tools/blackanim_diff.py holds the two to
+# each other pixel for pixel at a dozen ticks of three loops: a rotating head,
+# a squashing body, a back. Needs the cartridge, a C compiler and a fill that
+# carries the banks; SKIPs without any of them.
+ANIM_NARC="$PKG/narc/poketool/pokegra/mmo_anim.narc"
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to diff the compositor)"
+elif [ ! -f "$SRC5" ]; then
+    echo "  SKIP (no Gen 5 cartridge at $SRC5)"
+elif [ ! -s "$ANIM_NARC/2340" ]; then
+    echo "  SKIP (no cell banks in the fill: python3 mmo/tools/portspecies.py --rom <black>)"
+elif ! ${CC:-cc} -O1 -o "$tmp/blackanim_harness" "$ROOT/tests/blackanim_harness.c" -lm > "$tmp/harness.log" 2>&1; then
+    bad "tests/blackanim_harness.c builds on the host"
+    tail -3 "$tmp/harness.log"
+elif python3 "$ROOT/tools/blackanim_diff.py" --rom "$SRC5" --engine "$ENGINE" \
+        --harness "$tmp/blackanim_harness" --package "$PKG" \
+        390:front 130:front 387:back > "$tmp/animdiff.log" 2>&1; then
+    ok "the plugin's live compositor draws what the tool's compose() draws"
+else
+    bad "the plugin's live compositor draws what the tool's compose() draws"
+    tail -4 "$tmp/animdiff.log"
 fi
 
 if [ "$fail" -ne 0 ]; then

@@ -63,6 +63,20 @@ class BattleMonState(
 
   fun effective(stat: BattleStat): Int = StatStages.scaleStat(unstaged(stat), stage(stat))
 
+  /** Replace one base stat for the rest of the fight: Guard Split and Power Split. */
+  fun setUnstaged(stat: BattleStat, value: Int) {
+    stats =
+        when (stat) {
+          BattleStat.ATTACK -> stats.copy(atk = value)
+          BattleStat.DEFENSE -> stats.copy(def = value)
+          BattleStat.SP_ATTACK -> stats.copy(spAtk = value)
+          BattleStat.SP_DEFENSE -> stats.copy(spDef = value)
+          BattleStat.SPEED -> stats.copy(spd = value)
+          BattleStat.ACCURACY,
+          BattleStat.EVASION -> error("$stat has no base stat to split")
+        }
+  }
+
   fun toOpponentBlock(slot: Int): BattleOpponentBlock =
       BattleOpponentBlock(
           slot = slot,

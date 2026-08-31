@@ -51,12 +51,13 @@ private data class TurnAction(
     val move: MoveDef?,
 )
 
-private data class StageEffect(val stat: BattleStat, val delta: Int, val onSelf: Boolean)
-
 /**
  * Resolves one wild battle turn with the Gen 3 core rules: priority and speed order, accuracy
- * stages, the damage formula with crit, STAB, and type chart, and stat stage moves. Effects outside
- * that core fail gracefully without touching state.
+ * stages, the damage formula with crit, STAB, and type chart, and stat stage moves. Black's effects
+ * that reduce to that core are real as well -- multi-stat stages, a power that depends on the
+ * field, a hit that ignores stages or always crits, two stats averaged (EffectTable). Effects
+ * outside that core fail gracefully without touching state, or land as base damage when the move
+ * has power.
  */
 @Singleton
 class TurnEngine
@@ -181,18 +182,43 @@ constructor(
       return
     }
 
-    val stage = stageEffect(move.effect)
+    val stages = EffectTable.primaryStages(move.effect)
     when {
+      move.effect == MoveEffect.SYNCHRONOISE && !sharesType(attacker, action.defender) ->
+          events += BattleEvent.MoveFailed(attacker.entityId, moveId)
       move.power > 0 -> damage(battle, action, move, events)
-      stage != null -> applyStage(action, stage, events)
+      stages.isNotEmpty() -> stages.forEach { applyStage(action, it, events) }
+      move.effect == MoveEffect.GUARD_SPLIT ->
+          split(action, BattleStat.DEFENSE, BattleStat.SP_DEFENSE)
+      move.effect == MoveEffect.POWER_SPLIT ->
+          split(action, BattleStat.ATTACK, BattleStat.SP_ATTACK)
       else -> events += BattleEvent.MoveFailed(attacker.entityId, moveId)
+    }
+  }
+
+  /** Synchronoise reaches only a target that shares a type with its user. */
+  private fun sharesType(user: BattleMonState, target: BattleMonState): Boolean =
+      target.species.hasType(user.species.type1) || target.species.hasType(user.species.type2)
+
+  /**
+   * Guard Split and Power Split: each of the two stats becomes the average of both sides', for the
+   * rest of the fight, stages untouched. Nothing on the wire says "shared its guard", so the move
+   * event goes out with no target and the next damage numbers do the talking.
+   */
+  private fun split(action: TurnAction, first: BattleStat, second: BattleStat) {
+    for (stat in listOf(first, second)) {
+      val average = (action.attacker.unstaged(stat) + action.defender.unstaged(stat)) / 2
+      action.attacker.setUnstaged(stat, average)
+      action.defender.setUnstaged(stat, average)
     }
   }
 
   private fun accuracyCheck(battle: BattleInstance, action: TurnAction, move: MoveDef): Boolean {
     if (move.accuracy == 0) return true
-    val stage =
-        action.attacker.stage(BattleStat.ACCURACY) - action.defender.stage(BattleStat.EVASION)
+    // Chip Away lands as if the target had no evasion stages, as it hits as if it had no others.
+    val evasion =
+        if (move.effect == MoveEffect.CHIP_AWAY) 0 else action.defender.stage(BattleStat.EVASION)
+    val stage = action.attacker.stage(BattleStat.ACCURACY) - evasion
     val threshold = StatStages.scaleAccuracy(move.accuracy, stage)
     return battle.rng.accuracyRoll() <= threshold
   }
@@ -212,36 +238,85 @@ constructor(
     }
     val physical = MoveCategory.isPhysical(move.type)
     val atkStat = if (physical) BattleStat.ATTACK else BattleStat.SP_ATTACK
-    val defStat = if (physical) BattleStat.DEFENSE else BattleStat.SP_DEFENSE
-    val crit = battle.rng.critRoll(CRIT_DENOMINATOR)
-    // A crit ignores the attacker's negative stages and the defender's positive stages.
+    // Psyshock, Psystrike and Secret Sword are special moves that meet the target's Defense.
+    val defStat =
+        if (physical || move.effect == MoveEffect.PSYSHOCK) BattleStat.DEFENSE
+        else BattleStat.SP_DEFENSE
+    val crit = move.effect == MoveEffect.STORM_THROW || battle.rng.critRoll(CRIT_DENOMINATOR)
+    // Foul Play swings with the target's own Attack. A crit ignores the attacker's negative stages
+    // and the defender's positive stages; Chip Away ignores the defender's stages outright.
+    val swinger = if (move.effect == MoveEffect.FOUL_PLAY) defender else attacker
+    val swingStat = if (move.effect == MoveEffect.FOUL_PLAY) BattleStat.ATTACK else atkStat
     val atk =
-        if (crit && attacker.stage(atkStat) < 0) attacker.unstaged(atkStat)
-        else attacker.effective(atkStat)
+        if (crit && swinger.stage(swingStat) < 0) swinger.unstaged(swingStat)
+        else swinger.effective(swingStat)
     val def =
-        if (crit && defender.stage(defStat) > 0) defender.unstaged(defStat)
+        if (move.effect == MoveEffect.CHIP_AWAY || (crit && defender.stage(defStat) > 0))
+            defender.unstaged(defStat)
         else defender.effective(defStat)
 
-    var dmg = (2 * attacker.level / 5 + 2) * move.power * atk / def / 50 + 2
-    if (crit) dmg *= 2
-    if (attacker.species.hasType(move.type)) dmg = dmg * 3 / 2
-    dmg = dmg * eff / TypeChart.NEUTRAL
-    dmg = dmg * battle.rng.damageRoll() / 100
-    if (dmg < 1) dmg = 1
+    var dmg: Int
+    if (move.effect == MoveEffect.FINAL_GAMBIT) {
+      dmg = attacker.currentHp
+    } else {
+      dmg = (2 * attacker.level / 5 + 2) * power(move, attacker, defender) * atk / def / 50 + 2
+      if (crit) dmg *= 2
+      if (attacker.species.hasType(move.type)) dmg = dmg * 3 / 2
+      dmg = dmg * eff / TypeChart.NEUTRAL
+      dmg = dmg * battle.rng.damageRoll() / 100
+      if (dmg < 1) dmg = 1
+    }
 
     defender.currentHp = (defender.currentHp - dmg).coerceAtLeast(0)
     events += BattleEvent.DamageDealt(defender.entityId, defender.currentHp, crit, eff)
     if (defender.fainted) {
       events += BattleEvent.Fainted(defender.entityId)
+    }
+    if (move.effect == MoveEffect.FINAL_GAMBIT) {
+      // The user goes down with the blow, whatever the blow did.
+      attacker.currentHp = 0
+      events += BattleEvent.DamageDealt(attacker.entityId, 0, false, TypeChart.NEUTRAL)
+      events += BattleEvent.Fainted(attacker.entityId)
       return
     }
-    secondaryEffect(move.effect)?.let { secondary ->
-      if (move.secondaryEffectChance > 0 &&
-          battle.rng.accuracyRoll() <= move.secondaryEffectChance) {
-        applyStage(action, secondary, events)
+    if (defender.fainted) return
+    if (move.effect == MoveEffect.CLEAR_SMOG) {
+      // Every stage the target had goes back to zero, and each one is reported as the change it is.
+      for (stat in BattleStat.entries) {
+        val stage = defender.stage(stat)
+        if (stage != 0) applyStage(action, StageEffect(stat, -stage, false), events)
       }
+      return
+    }
+    val riders = EffectTable.secondaryStages(move.effect)
+    if (riders.isNotEmpty() &&
+        move.secondaryEffectChance > 0 &&
+        battle.rng.accuracyRoll() <= move.secondaryEffectChance) {
+      riders.forEach { applyStage(action, it, events) }
     }
   }
+
+  /** A move's power where Black made it depend on the field. */
+  private fun power(move: MoveDef, attacker: BattleMonState, defender: BattleMonState): Int =
+      when (move.effect) {
+        MoveEffect.STORED_POWER ->
+            20 + 20 * BattleStat.entries.sumOf { maxOf(0, attacker.stage(it)) }
+        MoveEffect.ELECTRO_BALL -> {
+          val ratio =
+              attacker.effective(BattleStat.SPEED) / maxOf(1, defender.effective(BattleStat.SPEED))
+          when {
+            ratio >= 4 -> 150
+            ratio >= 3 -> 120
+            ratio >= 2 -> 80
+            ratio >= 1 -> 60
+            else -> 40
+          }
+        }
+        // No monster holds an item on this server (the record has no field for one), so the
+        // doubled power is the only power Acrobatics has.
+        MoveEffect.ACROBATICS -> move.power * 2
+        else -> move.power
+      }
 
   private fun applyStage(
       action: TurnAction,
@@ -265,51 +340,4 @@ constructor(
             effect.delta,
             applied == 0)
   }
-
-  private fun stageEffect(effect: MoveEffect): StageEffect? =
-      when (effect) {
-        MoveEffect.ATTACK_UP -> StageEffect(BattleStat.ATTACK, 1, true)
-        MoveEffect.DEFENSE_UP -> StageEffect(BattleStat.DEFENSE, 1, true)
-        MoveEffect.SPEED_UP -> StageEffect(BattleStat.SPEED, 1, true)
-        MoveEffect.SPECIAL_ATTACK_UP -> StageEffect(BattleStat.SP_ATTACK, 1, true)
-        MoveEffect.SPECIAL_DEFENSE_UP -> StageEffect(BattleStat.SP_DEFENSE, 1, true)
-        MoveEffect.ACCURACY_UP -> StageEffect(BattleStat.ACCURACY, 1, true)
-        MoveEffect.EVASION_UP -> StageEffect(BattleStat.EVASION, 1, true)
-        MoveEffect.ATTACK_UP_2 -> StageEffect(BattleStat.ATTACK, 2, true)
-        MoveEffect.DEFENSE_UP_2 -> StageEffect(BattleStat.DEFENSE, 2, true)
-        MoveEffect.SPEED_UP_2 -> StageEffect(BattleStat.SPEED, 2, true)
-        MoveEffect.SPECIAL_ATTACK_UP_2 -> StageEffect(BattleStat.SP_ATTACK, 2, true)
-        MoveEffect.SPECIAL_DEFENSE_UP_2 -> StageEffect(BattleStat.SP_DEFENSE, 2, true)
-        MoveEffect.ACCURACY_UP_2 -> StageEffect(BattleStat.ACCURACY, 2, true)
-        MoveEffect.EVASION_UP_2 -> StageEffect(BattleStat.EVASION, 2, true)
-        MoveEffect.ATTACK_DOWN -> StageEffect(BattleStat.ATTACK, -1, false)
-        MoveEffect.DEFENSE_DOWN -> StageEffect(BattleStat.DEFENSE, -1, false)
-        MoveEffect.SPEED_DOWN -> StageEffect(BattleStat.SPEED, -1, false)
-        MoveEffect.SPECIAL_ATTACK_DOWN -> StageEffect(BattleStat.SP_ATTACK, -1, false)
-        MoveEffect.SPECIAL_DEFENSE_DOWN -> StageEffect(BattleStat.SP_DEFENSE, -1, false)
-        MoveEffect.ACCURACY_DOWN -> StageEffect(BattleStat.ACCURACY, -1, false)
-        MoveEffect.EVASION_DOWN -> StageEffect(BattleStat.EVASION, -1, false)
-        MoveEffect.ATTACK_DOWN_2 -> StageEffect(BattleStat.ATTACK, -2, false)
-        MoveEffect.DEFENSE_DOWN_2 -> StageEffect(BattleStat.DEFENSE, -2, false)
-        MoveEffect.SPEED_DOWN_2 -> StageEffect(BattleStat.SPEED, -2, false)
-        MoveEffect.SPECIAL_ATTACK_DOWN_2 -> StageEffect(BattleStat.SP_ATTACK, -2, false)
-        MoveEffect.SPECIAL_DEFENSE_DOWN_2 -> StageEffect(BattleStat.SP_DEFENSE, -2, false)
-        MoveEffect.ACCURACY_DOWN_2 -> StageEffect(BattleStat.ACCURACY, -2, false)
-        MoveEffect.EVASION_DOWN_2 -> StageEffect(BattleStat.EVASION, -2, false)
-        else -> null
-      }
-
-  private fun secondaryEffect(effect: MoveEffect): StageEffect? =
-      when (effect) {
-        MoveEffect.ATTACK_DOWN_HIT -> StageEffect(BattleStat.ATTACK, -1, false)
-        MoveEffect.DEFENSE_DOWN_HIT -> StageEffect(BattleStat.DEFENSE, -1, false)
-        MoveEffect.SPEED_DOWN_HIT -> StageEffect(BattleStat.SPEED, -1, false)
-        MoveEffect.SPECIAL_ATTACK_DOWN_HIT -> StageEffect(BattleStat.SP_ATTACK, -1, false)
-        MoveEffect.SPECIAL_DEFENSE_DOWN_HIT -> StageEffect(BattleStat.SP_DEFENSE, -1, false)
-        MoveEffect.ACCURACY_DOWN_HIT -> StageEffect(BattleStat.ACCURACY, -1, false)
-        MoveEffect.EVASION_DOWN_HIT -> StageEffect(BattleStat.EVASION, -1, false)
-        MoveEffect.ATTACK_UP_HIT -> StageEffect(BattleStat.ATTACK, 1, true)
-        MoveEffect.DEFENSE_UP_HIT -> StageEffect(BattleStat.DEFENSE, 1, true)
-        else -> null
-      }
 }

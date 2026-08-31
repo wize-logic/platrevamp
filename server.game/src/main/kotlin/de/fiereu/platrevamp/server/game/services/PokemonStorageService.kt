@@ -143,8 +143,14 @@ constructor(
       if (this.container == container && containerSlot.toInt() == slot) this
       else copy(container = container, containerSlot = slot.toShort())
 
-  /** Send the two containers back as they now stand, so what the client shows is the server's. */
-  private fun resend(session: SessionContext, charId: Long) {
+  /**
+   * Send the two containers back as they now stand, so what the client shows is the server's.
+   *
+   * Public because a move is not the only thing that changes a container behind the box screen: a
+   * seat made from a chat command changes one too, and a second copy of the chunking rule below is
+   * a PC that draws right after one path and wrong after the other.
+   */
+  fun resend(session: SessionContext, charId: Long) {
     val stored = characterStore.getCharacter(charId) ?: return
     session.send(
         PokemonContainerPacket(

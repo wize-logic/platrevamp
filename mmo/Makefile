@@ -159,6 +159,7 @@ TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC)) \
 DEPS   := $(OBJS:.o=.d) $(TESTOBJ:.o=.d)
 
 .PHONY: all lib status cflags clean test abicheck fused enginecheck patchcheck viewcheck \
+        world worldcheck where \
         viewer launcher package dist porttest portbench portasan portubsan portmelon \
         portroot portdiff portreach portscope portbattle enginewip pincheck \
         datacheck tablediff import soundtrack
@@ -1309,6 +1310,26 @@ import:
 	   echo "import: IMPORT_ROM=<other-game.nds> is required" >&2; exit 2; \
 	 fi
 	@$(ROOT)/tools/modport.sh $(ENGINE) $(IMPORT_PKG) $(IMPORT_ROM) $(OUT)
+
+# A PORTED WORLD, checked and then stood in. `mods/hgss` is 538 maps out of a
+# Heart Gold cartridge, and loading one of them proves nothing about the other
+# 537 -- so `worldcheck` boots a landmark of every kind headless and says what
+# each drew, and `world` fills whatever needs filling, starts whatever is down
+# and opens the window there. `tools/world.sh --where` is the list on its own.
+# Neither is in `make test`: both need a filled package, and the payload is the
+# player's cartridge's rather than this repository's.
+#
+#   make -C mmo worldcheck IMPORT_ROM=~/pokeheartgold.us.nds
+#   make -C mmo world      IMPORT_ROM=~/pokeheartgold.us.nds USER=me PASS=...
+worldcheck:
+	@PLATREVAMP_IMPORT_ROM=$(IMPORT_ROM) $(ROOT)/tools/world.sh --check
+
+world:
+	@PLATREVAMP_IMPORT_ROM=$(IMPORT_ROM) $(ROOT)/tools/world.sh --play \
+	    $(if $(USER),--user $(USER)) $(if $(PASS),--pass $(PASS))
+
+where:
+	@$(ROOT)/tools/world.sh --where
 
 # The soundtrack packages: Sinnoh against another cartridge's whole sound.
 # Two passes per game, both from the player's own image. The FONT pass

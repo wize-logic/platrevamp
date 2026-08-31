@@ -775,9 +775,18 @@ typedef struct {
 
 /* Synthetic flag ids: state the engine keeps OUTSIDE VarsFlags (PlayerData
  * booleans and their kin) still needs a row in the server's story record, or
- * a rejoin loses it — the play path rolls a fresh save every join. Ids just
- * past the engine's NUM_FLAGS (2912) are reserved for these; the server
- * stores them like any other vm flag and never needs to know. */
+ * a rejoin loses it — the play path rolls a fresh save every join. The server
+ * stores them like any other vm flag and never needs to know.
+ *
+ * THE BAND IS 2912..3071 and it is declared, not implied. It used to be "ids
+ * just past the engine's NUM_FLAGS (2912)", which was a sentence rather than a
+ * number, and on 2026-08-30 a ported trainer's defeated-flag block was laid
+ * across it: beating one particular trainer would have granted the running
+ * shoes rather than being remembered. `PLATREVAMP_SYNTHETIC_FLAGS_START` and
+ * `_MAX` in mods/platrevamp/patches/include/vars_flags.h.patch are the band, the
+ * ported block starts after it, and platrevamp_script.c will not compile if an id
+ * here falls outside it. A new synthetic id goes in this band and nowhere
+ * else. */
 #define MMO_SCRIPT_FLAG_RUNNING_SHOES 3000
 
 /* --- the server-owned party ---------------------------------------------- *

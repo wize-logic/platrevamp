@@ -22,15 +22,19 @@
  * art of its own — so it draws fewer species than this engine does, not more.
  * mmo/ASSETS.md is the register.
  *
- * SO THIS REFUSES, AND THE ENGINE DOES NOT — and the two ways it does not are
- * both worse than a refusal. Its battle-sprite path does not bound the species
- * at all: BuildPokemonSpriteTemplate(494) computes member 2964 of an archive
- * with 2964 members, and the read that follows trips an assertion the port used
- * to discard and then loads whatever is at that offset. Its icon path bounds it
- * and says nothing: PokeIconSpriteIndex clamps anything past the national dex
- * to SPECIES_NONE, so a Gen 5 species in a party silently draws as the
- * placeholder. Both were measured in the running port, not read off the names —
- * tests/sprite_oracle_test.sh is the measurement.
+ * SO THIS REFUSES, AND THE ENGINE ONLY CLAMPS. Its icon path bounds the species
+ * and says nothing: PokeIconSpriteIndex clamps anything past the national dex to
+ * SPECIES_NONE, so a Gen 5 species in a party silently draws as the placeholder.
+ * Its battle-sprite path used to bound it not at all —
+ * BuildPokemonSpriteTemplate(494) computed member 2964 of an archive with 2964
+ * members, and the read after it was guarded by one assertion this port had
+ * discarded. That was unreachable while both halves stopped at the same species,
+ * and stopped being so on 2026-08-30 when the server's table grew to Black's
+ * 649, so a patch on src/pokemon.c now asks platrevamp_sprite_undrawable first and
+ * clamps to SPECIES_NONE the way the icon path always did. A clamp is still not
+ * an answer, which is why this file refuses instead of doing the same; what it
+ * is, is not a read off the end. Both were measured in the running port, not
+ * read off the names — tests/sprite_oracle_test.sh is the measurement.
  *
  * The trap contract is idmap.h's and display.h's. Every entry point either
  * answers or returns non-zero and, when `why` is non-NULL, points `*why` at a
@@ -81,6 +85,12 @@ int mmo_sprite_species_max(void);
 /* Cartridge pl_pokegra FAT. The live count starts here and grows with an
  * overlay; it never shrinks below it. */
 #define MMO_SPRITE_POKEGRA_ROM_MEMBERS 2964
+/* Six of those a species; and height.narc seats each sheet with one byte per
+ * (face, gender), four a species over the same 494. sprite.c holds the six
+ * to sprite_index.gen.h's stride. */
+#define MMO_SPRITE_POKEGRA_PER_SPECIES 6
+#define MMO_SPRITE_HEIGHT_PER_SPECIES 4
+#define MMO_SPRITE_HEIGHT_ROM_MEMBERS 1976
 
 int mmo_sprite_pokegra_members(void);
 void mmo_sprite_set_pokegra_members(int members);

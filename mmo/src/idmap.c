@@ -34,14 +34,15 @@ u16 mmo_id_species_from_server(u16 dex, const char **why)
     if (dex == 0)
         return trap(why, "species: id 0 is not a species");
     if (dex > MMO_SPECIES_MAX)
-        return trap(why, "species: National Dex number past what the engine can draw");
+        return trap(why, "species: National Dex number past the last species either half names");
     return ok(why, dex);
 }
 
 u16 mmo_id_species_to_server(u16 ds, const char **why)
 {
     /* The engine numbers species by National Dex too, so the range is the same
-     * in both directions. */
+     * in both directions. Whether the client has a picture for one is a
+     * different question and a different bound; see the header. */
     if (ds == 0)
         return trap(why, "species: id 0 is not a species");
     if (ds > MMO_SPECIES_MAX)

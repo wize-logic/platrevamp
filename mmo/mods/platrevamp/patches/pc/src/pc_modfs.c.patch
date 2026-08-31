@@ -1,6 +1,6 @@
 --- a/pc/src/pc_modfs.c
 +++ b/pc/src/pc_modfs.c
-@@ -81,18 +81,43 @@
+@@ -81,18 +81,49 @@
  static int sNMembers;
  static int sCapMembers;
  
@@ -16,7 +16,14 @@
 + * headroom for a second and a third rather than a number anything approaches. */
 +#define PC_MODFS_MAX_SEQS 16
  #define PC_MODFS_MAX_PROPS 64
- #define PC_MODFS_MAX_MAPS 16
+-#define PC_MODFS_MAX_MAPS 16
++
++/* Raised from 16 for a ported region. A cooked row is one MAP, and HeartGold's
++ * two regions out of one cartridge are 538 of them -- so 16 was a number a
++ * package of one city never came near and a region passes on its fortieth map.
++ * Host-side static, 84 bytes a row, so 1024 is 86 KB of the port's own image
++ * and nothing of the DS heaps. */
++#define PC_MODFS_MAX_MAPS 1024
  
  struct gfx_claim {
      int gfx;
@@ -45,7 +52,7 @@
  static int sExtraProps[PC_MODFS_MAX_PROPS];
  static int sNExtraProps;
  
-@@ -822,15 +847,28 @@
+@@ -822,15 +853,28 @@
      }
      while (fgets(line, sizeof line, f) != NULL) {
          char *hash = strchr(line, '#');
@@ -76,7 +83,7 @@
          if (gfx < 0 || nsbtx < 0 || nsbtx >= 65535) {
              fclose(f);
              die("bad billboard row in %s: %d %d", pk->dir, gfx, nsbtx);
-@@ -838,23 +876,118 @@
+@@ -838,23 +882,118 @@
          for (i = 0; i < sNGfx; i++) {
              if (sGfx[i].gfx == gfx) {
                  sGfx[i].nsbtx = nsbtx;
@@ -196,7 +203,53 @@
  static void load_extra_props(const struct pkg *pk)
  {
      char path[PC_MODFS_PATH];
-@@ -1186,6 +1319,7 @@
+@@ -900,6 +1039,45 @@
+     fclose(f);
+ }
+ 
++static int map_claim_cmp(const void *a, const void *b)
++{
++    const struct map_claim *x = a;
++    const struct map_claim *y = b;
++
++    return (x->id > y->id) - (x->id < y->id);
++}
++
++/* Sorted once, after every package has had its say, for the same reason
++ * sort_gfx is: map_header.c asks this for every field of every header it is
++ * handed, and a linear walk of 16 rows that became a linear walk of 339 would
++ * be a cost in a place nobody would look for one. */
++static void sort_maps(void)
++{
++    if (sNMaps > 1) {
++        qsort(sMaps, (size_t)sNMaps, sizeof sMaps[0], map_claim_cmp);
++    }
++}
++
++static const struct map_claim *find_map(int id)
++{
++    int lo = 0;
++    int hi = sNMaps - 1;
++
++    while (lo <= hi) {
++        int mid = lo + (hi - lo) / 2;
++
++        if (sMaps[mid].id == id) {
++            return &sMaps[mid];
++        }
++        if (sMaps[mid].id < id) {
++            lo = mid + 1;
++        } else {
++            hi = mid - 1;
++        }
++    }
++    return NULL;
++}
++
+ static void load_cooked_maps(const struct pkg *pk)
+ {
+     char path[PC_MODFS_PATH];
+@@ -1186,6 +1364,7 @@
      sNFiles = 0;
      sNMembers = 0;
      sNGfx = 0;
@@ -204,7 +257,7 @@
  
      mods_dir = getenv("PC_MODS_DIR");
      if (mods_dir == NULL || mods_dir[0] == '\0') {
-@@ -1280,9 +1414,11 @@
+@@ -1280,9 +1459,12 @@
      for (i = 0; i < sNPkgs; i++) {
          scan_pkg_files(&sPkgs[i]);
          load_billboard_gfx(&sPkgs[i]);
@@ -213,10 +266,11 @@
          load_cooked_maps(&sPkgs[i]);
      }
 +    sort_gfx();
++    sort_maps();
      for (i = 0; i < nroots; i++) {
          scan_modfs_root(roots[i]);
      }
-@@ -1579,14 +1715,41 @@
+@@ -1579,14 +1761,41 @@
  
  int pc_modfs_billboard_nsbtx(int gfx_id)
  {
@@ -262,3 +316,28 @@
  }
  
  int pc_modfs_extra_prop(int index)
+@@ -1599,18 +1808,17 @@
+ 
+ int pc_modfs_map_header(int id, struct pc_modfs_map_header *out)
+ {
+-    int i;
++    const struct map_claim *row;
+ 
+     if (out == NULL) {
+         return 0;
+     }
+-    for (i = 0; i < sNMaps; i++) {
+-        if (sMaps[i].id == id) {
+-            *out = sMaps[i].h;
+-            return 1;
+-        }
++    row = find_map(id);
++    if (row == NULL) {
++        return 0;
+     }
+-    return 0;
++    *out = row->h;
++    return 1;
+ }
+ 
+ static void maybe_probe_map(void)

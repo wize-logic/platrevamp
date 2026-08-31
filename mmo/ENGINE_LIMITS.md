@@ -548,7 +548,7 @@ wire and the settlement under it are built and proven headless
 (`platrevamp-client trade`), and the window meanwhile can only answer or decline
 an offer.
 
-## 8. Regions are data for a different interpreter — **measured and answered: no converter**
+## 8. Regions are data for a different interpreter — **measured, then converted: Johto crosses whole**
 
 Sinnoh is this engine's own region and needs no cross-decomp data. Kanto and
 Johto, however, come from a *later* engine generation (`pokeheartgold`, a
@@ -570,31 +570,96 @@ the two GBA decomps. So the client and the server now share a region's geography
 and do not yet share its content, which is a different and much smaller problem
 than the one this paragraph used to describe.
 
-*And the converter question is answered, not open.* It was measured on both
-source generations and the answer is **no converter**: a foreign region is
-refused rather than translated. HeartGold's container is twenty lines away and
-its matrix and collision bit are free, but 26 terrain-behaviour bytes over a
-tenth of its tiles and 853 renumbered script opcodes have **no oracle at either
-end** — a converted map would stand, look right, and lie about its walls. Black
-is worse: there is no Gen 5 source in this tree to name anything, and walkability
-itself is unnamed, with three candidate bits sitting at 41.3%, 47.2% and 52.4%
-and nothing to choose between them. Both prices fail *silently*, which is the
-tie-break. The measurement is [MAPFORMATS.md](MAPFORMATS.md) and
-`tests/mapformat_test.sh` re-derives it from the cartridge on every run.
+*And the converter question was answered no, then answered yes, on the arrival
+of the thing that was missing.* The first answer was **no converter**, and it
+was right for its own reasons: 26 terrain-behaviour bytes over a tenth of
+HeartGold's tiles had **no oracle at either end**, and a converted map would
+stand, look right, and lie about its walls. Then both Gen 4 trees named their
+behaviours upstream, `mmo/TERRAIN_MAP` was generated from the two enums, and the
+oracle existed. `mmo/tools/portmap.py` is the converter. Since 2026-08-30 it
+takes **regions** rather than a map: `--region johto,kanto` carries all 538
+maps HeartGold's own headers put in one region or the other, out of the
+player's cartridge, onto one matrix per region for the outdoor halves and one
+each for the rooms and caves behind their doors. Both in one package, because
+that is the only way the doors between them work. The server generates the same maps and the same walkable
+surface from the same decomp and the same table, so both halves agree about
+where a wall is without either reading the other.
 
-So the option set is two rather than three — **host what this engine natively
-draws, or author** — and foreign cartridge content enters only where it has an
-oracle: a sprite does, because the engine's own loader reads the ported member
-back, which is why [ASSETS.md](ASSETS.md) has an import path and this page has no
-map one. **Unova** is gated on a Gen-5 decomp mature enough to source it.
-**Hoenn is not planned** — there is no DS-native official source, so it would be
-original content creation, out of scope here.
+**Two engine numbers had to move, and both are patches this repository owns.** A
+city was well inside them; a region is two orders of magnitude more world.
 
-**What would reopen it:** a source that *names* these bytes where a check can
-read it — a terrain-behaviour enum in either Gen 4 checkout
-(`tests/mapformat_test.sh` watches for exactly that and fails when it appears),
-or a Gen 5 decomp with a map struct in it. That turns a table of guesses into a
-table that can be checked, and the question comes back with an oracle behind it.
+| number | engine | here | why |
+|---|---|---|---|
+| `PC_MODFS_MAX_MAPS` | 16 | **1024** | one cooked row per map, and Johto and Kanto are 538. Host-side static, 84 bytes a row, so 1024 costs 86 KB of the port's own image and nothing of the DS heaps. The lookup became a sorted binary search at the same time, because `map_header.c` asks it for every field of every header it is handed |
+| `MAX_MAP_PROP_MODEL_FILES` | 768 | **1152** | the engine loads a prop by ABSOLUTE model id — `mapPropModelFiles[mapPropModelID]` — so an appended model needs a slot of its own, and the two regions append 529 on top of the 590 this game ships. The array is pointers inside one `AreaDataManager`, one allocation from `HEAP_ID_FIELD1`, so the raise costs 1,536 bytes of a heap this client already builds 0x14000 larger than the engine does |
+| `NUM_FLAGS` | 2912 | **3840** | a defeated-trainer flag is `TRAINER_DEFEATED_FLAGS_START + trainer` and that block is exactly 928 flags for exactly 928 trainers, with `FLAG_BAG_ACQUIRED` at 2400 right behind it. A ported trainer numbers from 928, so the engine's arithmetic walks out of the block and sets a flag of this game's story. The array grows at its **top**, where it renumbers nothing, and `Script_*TrainerDefeated` sends a ported number there. The added space is two declared bands: 160 for the SYNTHETIC ids this client already hands out for engine state outside `VarsFlags`, then 768 for ported trainers — all 738 HeartGold has. It costs 116 bytes of `VarsFlags` and nothing on the wire: both directions of 0xCB carry flags as a sparse list of ids |
+
+`mmo/tests/mapformat_test.sh` holds the porter's own copy of these numbers to
+the patches, in both directions: a porter believing 768 props would refuse a map
+that loads, one believing more than the patch grants would write past an array,
+and a flag ceiling that drifted from the patched one is a defeated flag landing
+in this game's own story. The last of those is also a compile error — the
+`MMO_SCRIPT_FLAG_MAX == NUM_FLAGS` assertion in `platrevamp_script.c` — because a
+wire constant and an engine array that disagree about how many flags there are
+is not a thing to find at run time.
+
+**The synthetic band is why the ported one does not start at 2912.** This
+client already hands out flag ids past the engine's last one for state the
+engine keeps *outside* `VarsFlags` — the running shoes are a `PlayerData`
+boolean, and without a row in the server's record a rejoin walked everywhere
+again. That was "ids just past NUM_FLAGS", a sentence rather than a number, and
+the ported block was written across it: `MMO_SCRIPT_FLAG_RUNNING_SHOES` is
+3000, so beating one particular ported trainer would have granted the running
+shoes instead of being remembered — and a synthetic id is diverted **by id** on
+the way in, so nothing would have reported the swap. The band is declared now
+(2912..3071), the ported block starts after it, and `platrevamp_script.c` will not
+compile if a synthetic id leaves it.
+
+Black is still shut, and for the older reason: there is no Gen 5 source in this
+tree to name anything, and walkability itself is unnamed, with three candidate
+bits sitting at 41.3%, 47.2% and 52.4% and nothing to choose between them. That
+price fails *silently*, which is the tie-break. The measurement is
+[MAPFORMATS.md](MAPFORMATS.md) and `tests/mapformat_test.sh` re-derives it from
+the cartridge on every run.
+
+**Scripts were the one thing still shut, and half of that opened on
+2026-08-30.** The oracle turned out to be the two assemblers: both games state
+the exact operand widths of every command, the two sequences line up as the
+same table with a few insertions, and 73 macro names spelt identically in both
+trees confirm the runs or veto them. `mmo/SCRCMD` is that alignment and
+`tools/portscript.py` uses it — not to remap a script but to **fold** one,
+because a ported region is a world where the source's story has not happened
+and every read of one of its flags or variables therefore has a known answer.
+1,148 of the two regions' 2,476 script entries fold whole and **964 of their
+people and signs say their piece**; the text they say crosses for nothing, the two
+charmaps being identical. [MAPFORMATS.md](MAPFORMATS.md) carries the evidence
+and the refusals.
+
+**Trainers were on that list and came off it the same day**, and the reason is
+that they never needed a script. Both games turn an object event's script id
+into a trainer number with the same arithmetic off the same two bases — 3000
+and 5000, from both trees' own constants — and this game's own
+`Battles_Trainer` common script does the whole encounter off it. So what a
+ported trainer takes is its data: `trdata` is 20 bytes field for field in both,
+`trpoke` is the same length for all 22 shapes either game uses and crosses
+verbatim, and `trmsg` is read with the same six lines on both sides.
+`tools/porttrainers.py` appends the 390 of them Johto and Kanto stand on the
+ground, and `mmo/TRAINER_CLASS` pairs 287 of their classes on two oracles and
+stands the rest in. What is still shut inside that: a *scripted* battle — a gym
+leader or a rival, 48 scripts — whose command carries two operands more than
+this game's; arrival scripts; sound effects inside a script; and the story
+itself — 367 flags and 174 variables of Johto's against 103 unused flags and 20
+unused variables here, so carrying them rather than folding them needs a store
+of the port's own. **Unova** is gated on a Gen-5
+decomp mature enough to source it. **Hoenn is not planned** — there is no
+DS-native official source, so it would be original content creation, out of
+scope here.
+
+**What would open the rest:** a flag and variable store belonging to the port,
+which `mods/platrevamp/src/platrevamp_script.c` is already most of the way to — it
+shadows the whole `VarsFlags` block every frame and reports what moved, so the
+block is already this client's to answer for. With one, a ported script would
+branch on Johto's own story instead of on the fact that it has not happened.
 
 ## 9. Battle mechanics are Gen-4 and hardcoded — **handled by design**
 

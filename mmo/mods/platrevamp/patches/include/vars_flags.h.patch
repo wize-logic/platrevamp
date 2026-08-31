@@ -1,0 +1,53 @@
+--- a/include/vars_flags.h
++++ b/include/vars_flags.h
+@@ -5,7 +5,49 @@
+ 
+ #include "savedata.h"
+ 
+-#define NUM_FLAGS 2912
++/* Two bands of flag id this client adds above the engine's own 2912.
++ *
++ * SYNTHETIC first, because it was here first and its ids are already in the
++ * server's record: engine state that lives OUTSIDE VarsFlags -- the running
++ * shoes are a PlayerData boolean -- still needs a row in the story record or a
++ * rejoin loses it, and client.h hands those numbers out from just past the
++ * engine's last flag. They are diverted by id on the way in and nothing ever
++ * writes the array here, so the band is inert; it is declared rather than
++ * assumed so that the block below cannot be laid on top of it. Which is
++ * exactly what happened while this was being written: the ported block started
++ * at 2912, swallowed MMO_SCRIPT_FLAG_RUNNING_SHOES at 3000, and beating one
++ * particular ported trainer would have granted the running shoes instead of
++ * remembering the fight.
++ *
++ * PORTED TRAINERS second. `Script_SetTrainerDefeated` is
++ * `TRAINER_DEFEATED_FLAGS_START + trainerID` and that block is 1360..2287 --
++ * exactly 928 flags for exactly 928 trainers, with this game's own
++ * FLAG_BAG_ACQUIRED at 2400 and its daily flags behind that. A ported
++ * trainer's number starts at 928, so the engine's arithmetic would walk
++ * straight out of the block and set somebody else's flag: the 130th ported
++ * trainer beaten would hand the player their bag.
++ *
++ * So the array grows at its TOP, where it renumbers nothing, and the three
++ * Script_*TrainerDefeated functions send a ported number here instead
++ * (mods/platrevamp/patches/src/script_manager.c.patch). 768 is all 738 trainers
++ * HeartGold has, so a run that carries more than the 390 Johto and Kanto stand
++ * on the ground never needs this number moved.
++ *
++ * It costs 116 bytes of VarsFlags. That block is not in the save table this
++ * client writes to a file -- it crosses to the server as a sparse list of the
++ * flags a session changed (platrevamp_script.c, wire op 0xCB), so a wider array
++ * is not a wider packet. mmo/include/game.h holds MMO_SCRIPT_FLAG_MAX equal to
++ * NUM_FLAGS and platrevamp_script.c fails to compile if the two drift, or if a
++ * synthetic id ever lands in the ported band. */
++#define PLATREVAMP_SYNTHETIC_FLAGS_START        2912
++#define PLATREVAMP_SYNTHETIC_FLAGS_MAX          160
++
++#define PORTED_TRAINER_DEFEATED_FLAGS_START  (PLATREVAMP_SYNTHETIC_FLAGS_START \
++                                              + PLATREVAMP_SYNTHETIC_FLAGS_MAX)
++#define PLATREVAMP_PORTED_TRAINERS_MAX          768
++
++#define NUM_FLAGS (PORTED_TRAINER_DEFEATED_FLAGS_START \
++                   + PLATREVAMP_PORTED_TRAINERS_MAX)
+ 
+ #define NUM_UNKNOWN_FLAGS 64
+ 

@@ -1,10 +1,14 @@
 package de.fiereu.platrevamp.common.enums
 
 /**
- * The abilities of the generation this server hosts, in the game's own order: an ability's ordinal
- * here is its id there. Gen 4 dropped the unused Cacophony that sat at 76 in the GBA table and
- * everything from Air Lock on moved down a slot, so a species table generated against one numbering
- * and read against the other is one ability out.
+ * The abilities the species table names, in the game's own order: an ability's ordinal here is its
+ * id there. Gen 4 dropped the unused Cacophony that sat at 76 in the GBA table and everything from
+ * Air Lock on moved down a slot, so a species table generated against one numbering and read
+ * against the other is one ability out.
+ *
+ * From Pickpocket (124) on these are Gen 5's, read out of a Black cartridge's own ability name
+ * table beside the species that carry them. Gen 5 appended rather than renumbering, and the tool
+ * that reads it checks that by name over all 123 of Gen 4's before it writes anything.
  */
 enum class Ability {
   NONE,
@@ -131,4 +135,45 @@ enum class Ability {
   MULTITYPE,
   FLOWER_GIFT,
   BAD_DREAMS,
+  PICKPOCKET,
+  SHEER_FORCE,
+  CONTRARY,
+  UNNERVE,
+  DEFIANT,
+  DEFEATIST,
+  CURSED_BODY,
+  HEALER,
+  FRIEND_GUARD,
+  WEAK_ARMOR,
+  HEAVY_METAL,
+  LIGHT_METAL,
+  MULTISCALE,
+  TOXIC_BOOST,
+  FLARE_BOOST,
+  HARVEST,
+  TELEPATHY,
+  MOODY,
+  OVERCOAT,
+  POISON_TOUCH,
+  REGENERATOR,
+  BIG_PECKS,
+  SAND_RUSH,
+  WONDER_SKIN,
+  ANALYTIC,
+  ILLUSION,
+  IMPOSTER,
+  INFILTRATOR,
+  MUMMY,
+  MOXIE,
+  JUSTIFIED,
+  RATTLED,
+  MAGIC_BOUNCE,
+  SAP_SIPPER,
+  PRANKSTER,
+  SAND_FORCE,
+  IRON_BARBS,
+  ZEN_MODE,
+  VICTORY_STAR,
+  TURBOBLAZE,
+  TERAVOLT,
 }

@@ -109,10 +109,17 @@ for dir in "$MODS"/*/; do
         bad "$pkg has a mod.toml"
         continue
     fi
+    # The four directories a package's payload may live in, plus the two
+    # states a PORTED one is legally in without any of them. Its bytes are the
+    # player's cartridge's and are never committed, so a clean checkout has
+    # only the recipe that says where they come from; and a region port writes
+    # `.cooked/` rather than `narc/`, because a map header table and a
+    # billboard list are cooked artifacts with nothing here to cook them from.
     if find "$dir" \( -name '*.c' -o -name '*.h' \) | grep -q .; then
         bad "$pkg carries no C"
     elif [ ! -d "$dir/content" ] && [ ! -d "$dir/records" ] \
-            && [ ! -d "$dir/narc" ] && [ ! -d "$dir/replace" ]; then
+            && [ ! -d "$dir/narc" ] && [ ! -d "$dir/replace" ] \
+            && [ ! -d "$dir/.cooked" ] && [ ! -f "$dir/port.recipe" ]; then
         bad "$pkg follows the engine package layout"
     else
         ok "$pkg is a mod.toml and content, with no C in it"

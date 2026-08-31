@@ -387,7 +387,12 @@ constructor(
   ): Boolean {
     if (x !in 0 until map.width || y !in 0 until map.height) return false
     if (fieldMoveService.boulderAt(state, map, x, y) != null) return false
-    val tile = map.tileAt(x, y) ?: return true
+    // A cell a matrix leaves empty carries no land data, so there is nothing there to stand on --
+    // and on a shared plane a whole region's worth of them sit at the edges where the world stops.
+    // `tileAt` cannot tell those from a map this server has no plane for at all, so the plane's
+    // presence does: with one, an unknown tile is a wall; without one (the GBA regions, whose
+    // geometry is the map's own block data) it stays the allow it has always been.
+    val tile = map.tileAt(x, y) ?: return map.terrain == null
     if (tile.blocksMovement()) return false
     return when (tile.behavior) {
       // Only something riding on the water gets onto the water.

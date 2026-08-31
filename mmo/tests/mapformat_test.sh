@@ -704,6 +704,332 @@ EOF
     same "Johto behaviour bytes with no row in TERRAIN_MAP" "$miss" "0"
 fi
 
+# --- the region port's one rule, written down twice ---
+#
+# A ported map's wire address is `base + i` over its region in source header
+# order, and NOTHING carries that number: the porter allocates it, the server
+# derives it, and neither reads the other. Three things have to agree for those
+# two derivations to be the same sentence, and each of them is one edit away
+# from being different -- at which point every map in the region is at an
+# address the other half does not expect, and nothing says so until a player
+# arrives somewhere else.
+echo "the header rule a ported region rests on is the same on both sides:"
+
+pybase=$(sed -n 's/^FIRST_FREE_HEADER = \([0-9]*\).*/\1/p' "$ROOT/tools/portmap.py")
+ktbase=$(sed -n 's/^val portedHeaderBase = \([0-9]*\).*/\1/p' \
+         "$ROOT/../codegen/build.gradle.kts")
+same "the first header id a port may answer to" "$pybase" "$ktbase"
+
+pykinds=$(sed -n '/^MAP_KINDS = {/,/}/p' "$ROOT/tools/portmap.py" \
+          | grep -o '"[a-z_]*":' | tr -d '":' | sort | tr '\n' ' ')
+ktkinds=$(sed -n '/private val MAP_TYPES =/,/^        )/p' \
+          "$ROOT/../codegen/src/generator/kotlin/de/fiereu/platrevamp/codegen/maps/PortedTerrainParser.kt" \
+          | grep -o '"[a-z_]*" to' | sed 's/" to//;s/"//' | sort | tr '\n' ' ')
+same "the kinds a region port carries" "$(echo $pykinds)" "$(echo $ktkinds)"
+
+# THE RULE AGAINST WHAT THE PORTER ACTUALLY WROTE, when a filled package is
+# here. `base + the map's own source header` is a sentence in two languages and
+# neither reads the other; this is the third reader, and it checks the one
+# artifact that decides where a player ends up. SKIPs on a clean checkout,
+# where the package tracks a recipe and no bytes.
+COOKED="$ROOT/mods/hgss/.cooked/generated/cooked_maps.txt"
+if [ ! -f "$COOKED" ] || ! command -v python3 >/dev/null 2>&1; then
+    ok "the porter's own header ids left unchecked (no filled package here)"
+else
+    verdict=$(python3 - "$ROOT" "$COOKED" "$pybase" <<'EOF'
+import sys
+from pathlib import Path
+root, cooked, base = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+kinds = {"city_town", "interior", "route", "cave"}
+want = set()
+for line in (root / "MAPS").read_text().splitlines():
+    f = line.split()
+    if len(f) > 12 and f[0] == "hg" and f[10] in ("johto", "kanto") and f[9] in kinds:
+        want.add(base + int(f[2]))
+got = {int(l.split()[0]) for l in cooked.read_text().splitlines()
+       if l and not l.startswith("#")}
+print("the rule" if got == want else
+      "%d written that the rule does not, %d the rule wants and it did not"
+      % (len(got - want), len(want - got)))
+EOF
+)
+    same "the header ids the porter wrote are" "$verdict" "the rule"
+fi
+
+# And the ceiling the porter checks its appended prop models against is the one
+# this client actually builds. The engine's own number is 768; the patch below
+# is the only reason a whole region fits, and a porter still believing 768 would
+# refuse a map that loads, while one believing more than the patch grants would
+# write past an array.
+pycap=$(sed -n 's/^MAX_MAP_PROP_MODEL_FILES = \([0-9]*\).*/\1/p' "$ROOT/tools/portmap.py")
+ktcap=$(sed -n 's/^+#define MAX_MAP_PROP_MODEL_FILES \([0-9]*\).*/\1/p' \
+        "$ROOT/mods/platrevamp/patches/include/overlay005/area_data.h.patch")
+same "the loaded-model table this client builds" "$pycap" "$ktcap"
+
+# The rectangle a region is cut into has to fit the matrix the engine reads into
+# a fixed struct. Johto's is 24x14 and Kanto's would be its own; a bound moving
+# under either is what this catches, from the engine's own header.
+mw=$(sed -n 's/^#define MAP_MATRIX_MAX_WIDTH *\([0-9]*\).*/\1/p' \
+     "$ENGINE/include/constants/field/map_matrix.h" 2>/dev/null)
+pymw=$(sed -n 's/^MAP_MATRIX_MAX_WIDTH = \([0-9]*\).*/\1/p' "$ROOT/tools/portmap.py")
+if [ -n "$mw" ]; then
+    same "the matrix width the porter checks against" "$pymw" "$mw"
+else
+    ok "matrix width left unchecked (no engine checkout here)"
+fi
+
+# --- the wild encounters a ported map serves ---
+#
+# A ported map's monsters are the SERVER's: the client's own header keeps
+# 0xFFFF so the engine never rolls one of its own, and the tables come out of
+# the source game's committed encounter data. Two things have to hold for that
+# to mean anything, and neither is visible from either side alone.
+echo "a ported map's wild encounters rest on two trees agreeing:"
+
+# The species names are read against the SOURCE game's numbers, which is right
+# by construction for reading its data -- and useless unless the destination
+# agrees about them, because the id that lands in a table is served to a client
+# that looks it up in its own. So: every species both headers name, at the same
+# number, or the count of disagreements says so.
+if command -v python3 >/dev/null 2>&1; then
+    agree=$(python3 - "$HG" "$PL" <<'EOF'
+import re, sys
+from pathlib import Path
+def table(path, pattern):
+    text = Path(path).read_text(errors="replace")
+    return {m.group(1): int(m.group(2)) for m in re.finditer(pattern, text)}
+hg = table(sys.argv[1] + "/include/constants/species.h",
+           r"#define\s+(SPECIES_\w+)\s+(\d+)")
+pl = {}
+for i, line in enumerate(Path(sys.argv[2] + "/generated/species.txt").read_text().splitlines()):
+    line = line.strip()
+    if line:
+        pl[line] = i
+both = set(hg) & set(pl)
+bad = [n for n in both if hg[n] != pl[n]]
+print("%d of %d" % (len(both) - len(bad), len(both)))
+EOF
+)
+    same "species both games name, at the same number" \
+         "$(echo "$agree" | awk '{print ($1 == $3) ? "all" : "not all"}')" "all"
+else
+    ok "the species agreement left unchecked (no python3)"
+fi
+
+# And the join. A map meets something when its header names an encounter bank,
+# and that name has to be one the source's own encounter file carries -- a code
+# with no entry is a map that would silently meet nothing.
+ENCJSON="$HG/files/fielddata/encountdata/gs_enc_data.json"
+if [ ! -f "$ENCJSON" ] || ! command -v python3 >/dev/null 2>&1; then
+    ok "the encounter join left unchecked (no encounter data here)"
+else
+    missing=$(python3 - "$ROOT/MAPS" "$ENCJSON" <<'EOF'
+import json, sys
+from pathlib import Path
+want = set()
+for line in Path(sys.argv[1]).read_text().splitlines():
+    f = line.split()
+    if len(f) > 12 and f[0] == "hg" and f[8] != "-" and f[10] in ("johto", "kanto"):
+        want.add(f[8])
+have = {e["map"] for e in json.loads(Path(sys.argv[2]).read_text())["encounters"]}
+print(len(want - have))
+EOF
+)
+    same "encounter banks a ported map names and the source has no entry for" \
+         "$missing" "0"
+fi
+
+# --- the script table, and the two oracles under it ---
+#
+# mmo/SCRCMD is the alignment of the two games' script command tables, and it
+# is generated from both trees the same way MAPS and TERRAIN_MAP are. So it
+# gets the same gate: regenerate it beside the committed copy, because a
+# renamed command or an inserted opcode upstream moves the runs, and a table
+# measured against a tree that no longer exists is worse than none.
+echo "the script command table is what the two trees say:"
+SCRCMD="$ROOT/SCRCMD"
+if [ ! -f "$SCRCMD" ]; then
+    bad "mmo/SCRCMD is missing; a ported script rests on it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    ok "SCRCMD left unchecked (no python3 to regenerate it with)"
+else
+    gen="${TMPDIR:-/tmp}/mapfmt.scrcmd.$$"
+    if python3 "$ROOT/tools/gen_scripts.py" "$HG" "$PL" "$gen" >/dev/null 2>&1
+    then
+        if cmp -s "$SCRCMD" "$gen"; then
+            ok "SCRCMD still matches the two trees it was generated from"
+        else
+            bad "SCRCMD is stale; rerun tools/gen_scripts.py"
+        fi
+    else
+        bad "tools/gen_scripts.py refused (a run lost its confirmations?)"
+    fi
+    rm -f "$gen"
+fi
+
+# The alignment is only as good as what falsifies it, and what falsifies it is
+# a macro name spelt the same in both trees. A run with none is a run of
+# matching operand widths and nothing else -- which is exactly the state the
+# original refusal described -- so no row of this table may come from one.
+runs=$(grep -c "^#   hg .*confirmed by" "$SCRCMD" 2>/dev/null || echo 0)
+same "runs the table was built from" "$(test "$runs" -ge 3 && echo many || echo few)" "many"
+unconfirmed=$(awk '/^#   hg .*confirmed by 0:/ { n++ } END { print n + 0 }'               "$SCRCMD" 2>/dev/null)
+same "runs kept with nothing confirming them" "$unconfirmed" "0"
+
+# THE FOLD ITSELF, on a script built here rather than read out of a cartridge.
+# The whole claim of tools/portscript.py is that a branch on a story this port
+# does not carry is decided at port time and the un-taken side never lands, and
+# `tests/fold_probe.py` is that claim as one script. A variable nothing has set
+# reads zero, so `1` is greater, the equal-branch is not taken, and what comes
+# out is the first message and only it.
+if command -v python3 >/dev/null 2>&1; then
+    same "a branch on a story that has not happened folds to" \
+         "$(python3 "$ROOT/tests/fold_probe.py" "$ROOT" 2>&1)" "folded [4]"
+else
+    ok "the fold left unchecked (no python3)"
+fi
+
+# The commands a talking person is made of, each by name on both sides. These
+# six are the whole of "somebody says a line", and a table that lost one would
+# still generate and would carry nobody.
+for pair in "45 Message" "53 CloseMessage" "96 LockAll" "97 ReleaseAll" \
+            "104 FacePlayer" "50 WaitButton"; do
+    set -- $pair
+    got=$(awk -v o="$1" '$1 == "hg" && $2 == o { print $NF }' "$SCRCMD")
+    same "heartgold command $1 lands on" "${got:-nothing}" "$2"
+done
+
+# --- a trainer, and the four numbers that let one cross ---------------------
+#
+# A ported trainer is data and an ADDRESS: both games turn an object event's
+# script id into a trainer number the same way and run a common script of their
+# own off it. Everything below is one of the numbers that has to hold for that,
+# and every one of them is read out of the two trees rather than remembered.
+echo "a ported trainer crosses on numbers both games say:"
+
+TRC="$ROOT/TRAINER_CLASS"
+if [ ! -f "$TRC" ]; then
+    bad "mmo/TRAINER_CLASS is missing; a ported trainer's class rests on it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    ok "TRAINER_CLASS left unchecked (no python3 to regenerate it with)"
+else
+    gen="${TMPDIR:-/tmp}/mapfmt.trclass.$$"
+    if python3 "$ROOT/tools/gen_trainer_class.py" "$gen" >/dev/null 2>&1; then
+        if cmp -s "$TRC" "$gen"; then
+            ok "TRAINER_CLASS still matches the two trees it came from"
+        else
+            bad "TRAINER_CLASS is stale; rerun tools/gen_trainer_class.py"
+        fi
+    else
+        bad "tools/gen_trainer_class.py refused"
+    fi
+    rm -f "$gen"
+fi
+
+# A class byte indexes THREE 105-entry tables of this game's -- the gender its
+# party generator reads, the prize multiplier, and the name a battle prints --
+# so a row that sends a trainer past the end of them is an out-of-bounds read
+# in three places at once, and the fill would not notice.
+classes=$(grep -c '^hg ' "$TRC" 2>/dev/null || :)
+plclasses=$(grep -c 'TRAINER_CLASS_[A-Z_0-9]* *= *[0-9]' \
+    "$PL/build/rom/generated/trainer_classes.h" 2>/dev/null || :)
+over=$(awk -v n="${plclasses:-0}" '$1 == "hg" && $3 + 0 >= n { c++ }
+       END { print c + 0 }' "$TRC" 2>/dev/null)
+same "rows sending a trainer past this game's ${plclasses:-?} classes" \
+     "${over:-?}" "0"
+same "classes the table pairs or stands in for" \
+     "$(test "${classes:-0}" -ge 100 && echo many || echo few)" "many"
+
+# Both games' own constants for the two script-id bases. The whole address
+# rests on these being the same two numbers, and they are: `_std_npc_trainer`
+# 3000 and `_std_npc_trainer_2` 5000 there, SCRIPT_ID_OFFSET_SINGLE_BATTLES and
+# _DOUBLE_BATTLES here. A tree that moved one would silently send every ported
+# trainer to somebody else's fight.
+for pair in "SINGLE _std_npc_trainer SCRIPT_ID_OFFSET_SINGLE_BATTLES" \
+            "DOUBLE _std_npc_trainer_2 SCRIPT_ID_OFFSET_DOUBLE_BATTLES"; do
+    set -- $pair
+    hgv=$(sed -n "s/^#define $2  *\([0-9][0-9]*\).*/\1/p" \
+          "$HG/include/constants/std_script.h" 2>/dev/null | head -1)
+    plv=$(sed -n "s/^#define $3  *\([0-9][0-9]*\).*/\1/p" \
+          "$PL/include/script_manager.h" 2>/dev/null | head -1)
+    ours=$(sed -n "s/^SCRIPT_ID_$1 = \([0-9]*\).*/\1/p" \
+           "$ROOT/tools/porttrainers.py")
+    same "the $1-battle script base heartgold says" "${hgv:-?}" "${ours:-?}"
+    same "the $1-battle script base this game says" "${plv:-?}" "${ours:-?}"
+done
+
+# The defeated-flag remap, which is two halves that have to meet exactly. The
+# engine's own block is one flag per trainer it shipped; the patch sends every
+# number past that to a block of its own at the top of the array. If the
+# porter's idea of "how many this game shipped" and the block's width disagree,
+# the first ported trainer beaten sets a flag of this game's story.
+shipped=$(python3 - "$PL" <<'EOS' 2>/dev/null
+import re, sys
+from pathlib import Path
+h = (Path(sys.argv[1]) / "build/rom/generated/vars_flags.h").read_text()
+def at(name):
+    m = re.search(r"^\s*%s\s*=\s*(\d+)," % name, h, re.M)
+    return int(m.group(1)) if m else None
+a, b = at("TRAINER_DEFEATED_FLAGS_START"), at("TRAINER_DEFEATED_FLAGS_END")
+print(b - a + 1 if a is not None and b is not None else "?")
+EOS
+)
+ours=$(sed -n 's/^PL_TRAINER_COUNT = \([0-9]*\).*/\1/p' "$ROOT/tools/porttrainers.py")
+same "trainers this game ships a defeated flag for" "${shipped:-?}" "${ours:-?}"
+
+PATCH=$ROOT/mods/platrevamp/patches/include/vars_flags.h.patch
+portmax=$(sed -n 's/^+#define PLATREVAMP_PORTED_TRAINERS_MAX  *\([0-9]*\).*/\1/p' \
+          "$PATCH" 2>/dev/null)
+synat=$(sed -n 's/^+#define PLATREVAMP_SYNTHETIC_FLAGS_START  *\([0-9]*\).*/\1/p' \
+        "$PATCH" 2>/dev/null)
+synmax=$(sed -n 's/^+#define PLATREVAMP_SYNTHETIC_FLAGS_MAX  *\([0-9]*\).*/\1/p' \
+         "$PATCH" 2>/dev/null)
+engineflags=$(sed -n 's/^-#define NUM_FLAGS \([0-9]*\).*/\1/p' "$PATCH" 2>/dev/null)
+same "the added bands start where this game's flags stopped" \
+     "${synat:-?}" "${engineflags:-?}"
+wire=$(sed -n 's/^#define MMO_SCRIPT_FLAG_MAX  *\([0-9]*\).*/\1/p' \
+       "$ROOT/include/game.h")
+same "game.h's flag ceiling against the patched array" \
+     "${wire:-?}" "$(( ${synat:-0} + ${synmax:-0} + ${portmax:-0} ))"
+
+# A synthetic id is engine state that lives outside VarsFlags and is diverted
+# BY ID on the way in, so one that fell inside the ported block would be swapped
+# for a trainer's defeated flag with nothing to report it. The band exists so
+# that cannot happen; this is the band holding.
+shoes=$(sed -n 's/^#define MMO_SCRIPT_FLAG_RUNNING_SHOES *\([0-9]*\).*/\1/p' \
+        "$ROOT/include/client.h")
+if [ -n "$shoes" ] && [ "$shoes" -ge "${synat:-0}" ] \
+        && [ "$shoes" -lt "$(( ${synat:-0} + ${synmax:-0} ))" ]; then
+    ok "the synthetic flag ids sit in the band reserved for them"
+else
+    bad "synthetic flag id ${shoes:-?} is outside ${synat:-?}..$(( ${synat:-0} + ${synmax:-0} - 1 ))"
+fi
+
+# The ceiling has to cover every trainer the cartridge HAS, not just the ones
+# a run happens to place, or the day somebody ports an interior full of them
+# the fill lands past the block and says nothing.
+hgtrainers=$(grep -c '^#define TRAINER_[A-Z_0-9]*  *[0-9]' \
+    "$HG/include/constants/trainers.h" 2>/dev/null || :)
+if [ "${portmax:-0}" -ge "${hgtrainers:-99999}" ]; then
+    ok "the ported flag block holds all ${hgtrainers} of heartgold's trainers"
+else
+    bad "the ported flag block is ${portmax} and heartgold has ${hgtrainers}"
+fi
+
+# mmo/MAPS has gained a column twice and this index did not follow it twice,
+# and both times the region check read the KIND column and refused every region
+# there is. The porter's own reader is the authority on which field is which.
+mapsreg=$(sed -n "s/.*'\$1 == \"hg\" \&\& \$\([0-9]*\) == r.*/\1/p" \
+          "$ROOT/tools/modport.sh" 2>/dev/null | head -1)
+if [ -n "$mapsreg" ] && awk -v f="$mapsreg" \
+        '$1 == "hg" && $f == "johto" { found = 1; exit }
+         END { exit !found }' "$ROOT/MAPS" 2>/dev/null; then
+    ok "modport reads mmo/MAPS field $mapsreg for the region and finds johto"
+else
+    bad "modport reads mmo/MAPS field ${mapsreg:-?} for the region and no row" \
+        "of it says johto"
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "mapformat: all checks passed"
 else

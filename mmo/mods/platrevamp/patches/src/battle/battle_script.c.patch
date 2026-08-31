@@ -1,0 +1,34 @@
+--- a/src/battle/battle_script.c
++++ b/src/battle/battle_script.c
+@@ -2142,7 +2142,14 @@
+         battleCtx->commandNext = BATTLE_CONTROL_UPDATE_MOVE_BUFFERS;
+         BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__SUB_SEQ, subscript_no_target);
+     } else {
+-        BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__WAZA_SEQ, battleCtx->moveCur);
++        /* platrevamp: a move past Shadow Force has a stub here only when a fill put one
++         * in; otherwise this game's own placeholder is read rather than the member
++         * past the end (mods/platrevamp/src/platrevamp_moves.c). */
++        {
++            extern int platrevamp_move_script_id(int move);
++
++            BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__WAZA_SEQ, platrevamp_move_script_id(battleCtx->moveCur));
++        }
+     }
+ 
+     return FALSE;
+@@ -3530,7 +3537,14 @@
+             BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__SUB_SEQ, subscript_no_target);
+         } else {
+             ATTACKER_ACTION[BATTLE_ACTION_CHOOSE_TARGET] = battleCtx->defender;
+-            BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__WAZA_SEQ, move);
++            /* platrevamp: a move past Shadow Force has a stub here only when a fill put one
++             * in; otherwise this game's own placeholder is read rather than the member
++             * past the end (mods/platrevamp/src/platrevamp_moves.c). */
++            {
++                extern int platrevamp_move_script_id(int move);
++
++                BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__WAZA_SEQ, platrevamp_move_script_id(move));
++            }
+         }
+     } else {
+         battleCtx->selfTurnFlags[battleCtx->attacker].skipPressureCheck = TRUE;

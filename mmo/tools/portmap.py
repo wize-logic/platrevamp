@@ -4,22 +4,36 @@
 This is the `map` kind. Until 2026-08-21 it was refused by name, because the
 per-tile meanings had no oracle at either end (mmo/MAPFORMATS.md). They do now:
 mmo/TERRAIN_MAP carries a row for every HeartGold behaviour byte with the byte
-to write in the Platinum map, so the refusal that remains is about SCRIPTS, and
-a map can cross without them -- standable, correct underfoot, and silent.
+to write in the Platinum map. The refusal that remained after it was about
+SCRIPTS, and since 2026-08-30 that one is half lifted too: mmo/SCRCMD pairs the
+commands two oracles agree on and tools/portscript.py folds a script into the
+straight line a world with no story would run, so a map can cross standable,
+correct underfoot, and with 639 of its people and signs saying their piece.
 
 WHAT CROSSES, AND WHAT DOES NOT
 
     land data     converted. The container is a byte shuffle (below) and the
                   terrain attributes are translated through TERRAIN_MAP.
-    matrix        rebuilt for an overworld map, carried whole for an interior.
-                  An overworld map is a rectangle of cells inside HeartGold's
-                  shared 47x17 matrix and this cuts that rectangle out into a
-                  matrix of its own, which is why the engine's own matrix bound
-                  is never approached; an interior already has a matrix to
-                  itself (a Pokemon Center's is 1x1) and only needs its land
-                  data renumbered. mmo/MAPS says which a map is.
+    matrix        ONE for a whole outdoor region, carried whole for an
+                  interior. HeartGold draws Johto the way this game draws
+                  Sinnoh -- every outdoor map is a stretch of one shared 47x17
+                  matrix, and the header under the player is read out of that
+                  matrix's own header grid as they walk -- so a region port
+                  cuts the rectangle its maps all sit in ONCE and renumbers the
+                  grid to the header ids it handed out. Cut each map into a
+                  matrix of its own instead and every road out of a town is a
+                  wall. An interior already has a matrix to itself (a Pokemon
+                  Center's is 1x1) and only needs its land data renumbered.
+                  mmo/MAPS says which a map is.
     map textures  carried verbatim. NSBTX is the same container in both games.
-    area record   synthesised, 8 bytes, pointing at where the above landed.
+    area record   synthesised, 8 bytes, pointing at where the above landed --
+                  ONE PER SOURCE AREA BANK, not one per map. An area bank in
+                  HeartGold is a stretch of the world rather than a map: New
+                  Bark, Cherrygrove and the four roads between them are all
+                  area 2, and the engine loads the area of the header the
+                  player stands on while drawing the props of every cell around
+                  them. Carry the source's own grouping and a building one tile
+                  over a border behaves as it does in the game it came from.
     map props     carried, with every model id renumbered. A prop's record
                   begins with a u32 id into the source's own model archive, so
                   carrying the bytes without carrying the models would draw
@@ -37,13 +51,34 @@ WHAT CROSSES, AND WHAT DOES NOT
                   mmodel.narc member in both games and this appends the ones a
                   map asks for, gives each an appended OBJ_EVENT_GFX id, and
                   rewrites the records. mmo/SPRITES is the lookup and the
-                  member's own TEX0 palette name is the check.
+                  member's own TEX0 palette name is the check. A sprite that
+                  table marks `-` is one HeartGold has no art of its own for --
+                  the VAR_n slots a script fills in, the gate shutters, the
+                  static follower Pokemon -- and the person wearing it is left
+                  behind with the rest of the cast a port cannot draw.
     warps         carried. A warp is engine-driven rather than scripted, so a
                   door between two maps in the SAME port works; a warp out of
                   the port has no destination and is parked off the plane,
                   which keeps every other warp's index -- and therefore every
                   arrival anchor -- where it was.
-    scripts       not carried. Signs do not read and nobody talks.
+    music         carried with --music, which drives tools/portmusic.py's own
+                  writer once per distinct track the run's maps name, out of
+                  the two images already on the command line, and threads the
+                  appended sequence ids into their headers. Two roads on one
+                  theme carry it once.
+    text          carried whole, with --scripts. The two games' message banks
+                  are the same container and their charmaps are IDENTICAL --
+                  2,871 characters, every one at the same code -- so a bank
+                  crosses without transcoding and a re-encode of one comes back
+                  byte for byte. mmo/MAPFORMATS.md has the check.
+    scripts       folded, with --scripts, by tools/portscript.py. Not remapped:
+                  a ported region is a world where the source's story has not
+                  happened, so every read of one of its flags or variables is
+                  answered with its initial value, every write is dropped, and
+                  the branch that follows is decided here. What lands is the
+                  straight line the game would have run on a fresh save. An
+                  entry that will not fold whole is a bare `End`, which is what
+                  every person on a ported map did before this.
 
 THE CONTAINER. Platinum's land-data member is four u32 sizes then four
 sections, read sequentially from 0x10. HeartGold has the same four sizes and
@@ -77,6 +112,26 @@ numbers, which is why a city and the buildings a player can walk into are one
 package and one run of this: the allocator hands out members map by map from a
 single cursor.
 
+A REGION IS A SELECTION, NOT A LIST. Every HeartGold map header carries its
+own `regionNo` -- 341 Johto to 199 Kanto -- and mmo/MAPS carries the column, so
+`--region johto` is the whole of one and nothing of the other. The header id
+each map answers to is `--header-base + ITS OWN SOURCE HEADER`, which is a rule
+the server can work out from the same table without ever seeing the package,
+and which depends on the map alone: an index over the run would have moved
+every Johto map the day Kanto was ported beside it.
+
+BOTH REGIONS IN ONE RUN, and one matrix each. A package's appended members must
+start at the built image's counts and run without a gap, so two runs would both
+start there and claim the same numbers -- and the doors between the two regions
+only work when both ends are in the same package. They cannot share a matrix
+(Johto is 24x14 cells of the shared overworld and Kanto 23x15, but together
+they span 45 columns against the engine's 30), so each gets its own and
+crossing is a matrix change, which is what a door has always been.
+
+    python3 mmo/tools/portmap.py <rom> <package-dir> \\
+        --dest-rom <this-game.nds> --region johto,kanto --music --scripts
+        --trainers
+
     python3 mmo/tools/portmap.py <rom> <package-dir> \\
         --dest-rom <this-game.nds> \\
         --map goldenrod --header 594 --label "Goldenrod City" --bgm 2133 \\
@@ -93,10 +148,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nsbtx                                              # noqa: E402
+import portscript                                         # noqa: E402
+import porttrainers                                       # noqa: E402
 
 MMO = Path(__file__).resolve().parent.parent
 
 # HeartGold, and SoulSilver whose map archives are byte-identical to it.
+SRC_SDAT_PATHS = ("data/sound/gs_sound_data.sdat",)
 SRC_MATRIX = "a/0/4/1"
 SRC_AREA = "a/0/4/2"
 SRC_TEXSET = "a/0/4/4"
@@ -116,6 +174,8 @@ SRC_PROPROOM = "a/1/4/8"       # 222 NSBMD map props, the indoor furniture
 SRC_AREABUILD = "a/0/4/3"      # 104 preload lists: u16 count, then u16 ids
 SRC_PROPTEX = "a/0/7/0"        # 104 NSBTX, one per prop set
 SRC_EVENTS = "a/0/3/2"         # 491 zone_event members
+SRC_SCRIPT = "a/0/1/2"         # 965 scr_seq members, the field scripts
+SRC_MSG = "a/0/2/7"            # 829 message banks, one per map that talks
 SRC_MMODEL = "a/0/8/1"         # 863 NSBTX, the overworld people
 
 # This game's, by the names its own decomp gives them.
@@ -164,13 +224,20 @@ HEADER_FIELDS = (
 
 MAP_LABEL_WINDOW_CITY = 1
 MAP_LABEL_WINDOW_TOWN = 2
+MAP_LABEL_WINDOW_ROUTE = 3
+MAP_LABEL_WINDOW_CAVE = 4
 OVERWORLD_WEATHER_CLEAR = 0
 CAMERA_TYPE_DEFAULT = 0
 CAMERA_TYPE_INTERIOR_ORTHOGRAPHIC = 4
+CAMERA_TYPE_CAVE = 12
 MAP_TYPE_TOWN_CITY = 1
+MAP_TYPE_OUTDOORS = 2
+MAP_TYPE_CAVE = 3
 MAP_TYPE_INDOORS = 4
 BACKGROUND_CITY = 2
+BACKGROUND_MOUNTAIN = 4
 BACKGROUND_INDOORS_1 = 6
+BACKGROUND_CAVE_1 = 9
 ENCOUNTERS_NONE = 0xFFFF
 
 # How a ported map PRESENTS itself. Every one of these is read off a Sinnoh map
@@ -189,6 +256,16 @@ KINDS = {
     "town": dict(window=MAP_LABEL_WINDOW_TOWN, camera=CAMERA_TYPE_DEFAULT,
                  map_type=MAP_TYPE_TOWN_CITY, battle_bg=BACKGROUND_CITY,
                  bike=1, run=1, escape=0, fly=1, lighting=1),
+    # Route 205 South, for a road, and Oreburgh Gate for a cave. A cave keeps
+    # this game's outdoor lighting index because that is what its own cave
+    # areas carry (area_data_053's fourth u16 is 1, the same as a road's); the
+    # dark is the map's textures and not a field of the area record.
+    "route": dict(window=MAP_LABEL_WINDOW_ROUTE, camera=CAMERA_TYPE_DEFAULT,
+                  map_type=MAP_TYPE_OUTDOORS, battle_bg=BACKGROUND_MOUNTAIN,
+                  bike=1, run=1, escape=0, fly=1, lighting=1),
+    "cave": dict(window=MAP_LABEL_WINDOW_CAVE, camera=CAMERA_TYPE_CAVE,
+                 map_type=MAP_TYPE_CAVE, battle_bg=BACKGROUND_CAVE_1,
+                 bike=1, run=1, escape=1, fly=0, lighting=1),
     "interior": dict(window=MAP_LABEL_WINDOW_TOWN,
                      camera=CAMERA_TYPE_INTERIOR_ORTHOGRAPHIC,
                      map_type=MAP_TYPE_INDOORS, battle_bg=BACKGROUND_INDOORS_1,
@@ -198,7 +275,8 @@ KINDS = {
 # Which of mmo/MAPS's kind column maps onto which of the above. A kind with no
 # row here is one nothing has been ported of yet, and is refused by name rather
 # than dressed as a city.
-MAP_KINDS = {"city_town": "city", "interior": "interior"}
+MAP_KINDS = {"city_town": "city", "interior": "interior",
+             "route": "route", "cave": "cave"}
 
 # --------------------------------------------------------------------- events
 #
@@ -250,7 +328,19 @@ FIRST_COOKED_GFX = 276
 HG_LAND_HEADER = 0x14   # four sizes, then the tag word
 PL_LAND_HEADER = 0x10   # four sizes
 TERRAIN_SIZE = 0x800    # 32 x 32 u16, the same on both sides
+MAP_TILES = 32          # a matrix cell, in tiles, on both sides
 EMPTY_CELL = 0xFFFF
+
+# `MAP_HEADER_EVERYWHERE` on both sides: the map the sea between the places is
+# on. HeartGold gives it 291 of the overworld's 492 filled cells, spanning both
+# regions, so it is the one header a region's rectangle is not measured over.
+HG_HEADER_EVERYWHERE = 0
+
+# `constants/field/map_matrix.h`. The engine reads a matrix into a fixed struct
+# and a region wider than this is more of the world than one holds.
+MAP_MATRIX_MAX_WIDTH = 30
+MAP_MATRIX_MAX_HEIGHT = 30
+MAP_MATRIX_MAX_NAME = 16
 
 # A terrain word is a behaviour byte, seven bits nobody here reads, and a
 # collision bit. Measured across both games' whole land-data archives:
@@ -279,6 +369,14 @@ CARRIED_BITS = 0x80FF
 PL_OUTDOOR_LIGHTING = 1
 PL_AREA_DUMMY = 1
 
+# WHERE A PORTED MAP'S HEADER ID STARTS. This game's own table is 593 entries
+# (`sMapHeaders`, 0..592) and 593 itself is the authored hub's, so 594 is the
+# first id a port may answer to. The server derives the same numbers from
+# mmo/MAPS rather than reading them out of a package it does not have, so this
+# constant is one half of a rule that has to hold in two languages -- see
+# `codegen/.../maps/PortedMaps.kt`.
+FIRST_FREE_HEADER = 594
+
 # What this game's built image already holds. A package's appended members must
 # be CONTIGUOUS with these -- pc_modfs refuses an "append hole" -- so a port
 # starts at the count and one package holds one map. Overriding these on the
@@ -304,7 +402,12 @@ PL_COUNT = {
 # appended model has to land under that or the load writes past it.
 PROP_RECORD = 48
 PROP_MODEL_ID = 0
-MAX_MAP_PROP_MODEL_FILES = 768
+# `MAX_MAP_PROP_MODEL_FILES`, as THIS CLIENT builds it. The engine's own number
+# is 768 and a whole Johto needs 1040 of them, so
+# mods/platrevamp/patches/include/overlay005/area_data.h.patch raises it to 1152
+# and this is the same number read from the other side of that patch --
+# tests/mapformat_test.sh is what keeps the two in step.
+MAX_MAP_PROP_MODEL_FILES = 1152
 
 
 def die(msg: str) -> None:
@@ -327,33 +430,53 @@ def load_terrain_map(path: Path) -> dict[int, tuple[int, str]]:
 
 
 def load_maps(path: Path) -> dict[str, dict]:
-    """name -> the source map's header id, area bank, matrix, kind and music."""
+    """name -> the source map's header id, area, matrix, kind, region, name."""
     if not path.is_file():
         die("no %s; run tools/gen_maps.py" % path)
     out = {}
     for line in path.read_text().splitlines():
         m = re.match(r"^hg\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)"
-                     r"\s+(\S+)\s+(\S+)\s*$", line)
+                     r"\s+(-?\d+)\s+(-?\d+)\s+(\S+)\s+(\S+)\s+(\S+)"
+                     r"\s+(\S+)\s+(.*?)\s*$", line)
         if m:
-            out[m.group(1)] = dict(header=int(m.group(2)),
+            out[m.group(1)] = dict(name=m.group(1),
+                                   header=int(m.group(2)),
                                    area=int(m.group(3)),
                                    matrix=int(m.group(4)),
                                    events=int(m.group(5)),
-                                   kind=m.group(6), bgm=m.group(7))
+                                   script=int(m.group(6)),
+                                   msg=int(m.group(7)),
+                                   enc=(m.group(8) if m.group(8) != "-"
+                                        else None),
+                                   kind=m.group(9),
+                                   region=m.group(10),
+                                   bgm=m.group(11),
+                                   place=(m.group(12) if m.group(12) != "-"
+                                          else None))
     if not out:
-        die("%s has no rows in the seven-column shape; regenerate it" % path)
+        die("%s has no rows in the twelve-column shape; regenerate it" % path)
     return out
 
 
-def load_sprites(path: Path) -> dict[int, tuple[int, str]]:
-    """HeartGold sprite id -> (mmodel member, the name both headers give it)."""
+def load_sprites(path: Path) -> dict[int, tuple[int | None, str]]:
+    """HeartGold sprite id -> (mmodel member, the name both headers give it).
+
+    A `-` in the member column is kept rather than skipped, because the two
+    ways a sprite can fail are different answers. A sprite with no row at all
+    is a number this table has never heard of and stops the port; a sprite with
+    a `-` is one HeartGold names and has no art of its own for -- the VAR_n
+    slots a script fills in, the gate shutters, the static follower Pokemon --
+    and the person wearing it is left behind with the rest of the cast a port
+    cannot draw.
+    """
     if not path.is_file():
         die("no %s; run tools/gen_sprites.py" % path)
-    out = {}
+    out: dict[int, tuple[int | None, str]] = {}
     for line in path.read_text().splitlines():
         m = re.match(r"^\s*(\d+)\s+(\d+|-)\s+(\S+)\s*$", line)
-        if m and m.group(2) != "-":
-            out[int(m.group(1))] = (int(m.group(2)), m.group(3))
+        if m:
+            out[int(m.group(1))] = (
+                None if m.group(2) == "-" else int(m.group(2)), m.group(3))
     if not out:
         die("%s has no rows; regenerate it" % path)
     return out
@@ -377,6 +500,34 @@ def load_scenes(path: Path) -> dict[str, set[int] | None]:
             out[m.group(1)] = {int(tok.split("=")[1], 0)
                                for tok in rest.split() if "=" in tok}
     return out
+
+
+def palette_agrees(name: str, pal: str) -> bool:
+    """Whether an mmodel member's own palette name is the sprite mmo/SPRITES says.
+
+    The two oracles agree on 247 of the 832 sprites with a member SPELT THE
+    SAME WAY, and on 257 once two spellings HeartGold uses throughout are
+    normalised away:
+
+        <name>_pl      a palette suffix, on `pokewall_pl` and 300-odd others
+        <name>.N_pl    the same with a variant marker, on the eight Apricorn
+                       trees (`bonguri.1_pl`)
+        <name>_N       a sprite that is the Nth costume of one member, whose
+                       palette is the member's own name (`HERO_2` -> `hero`)
+
+    Everything left over is a real disagreement, and over the whole game there
+    are three of them outside the follower set -- MONO_PIP, RBANZAIINE and
+    LUG_OBJ01, whose members are named for something else entirely. The
+    follower Pokemon are a fourth case and not a disagreement: all 572 of them
+    call their palette `tsure_poke0`, because a follower's coat is chosen at
+    runtime rather than baked into the member, and none of them is a person a
+    map places (tools/portfollow.py carries that set, by its own oracle).
+    """
+    a, b = pal.lower(), name.lower()
+    if a.endswith("_pl"):
+        a = a[:-3]
+    a = re.sub(r"\.\d+$", "", a)
+    return a == b or re.sub(r"_\d+$", "", b) == a
 
 
 def nsbtx_palette_name(blob: bytes) -> str | None:
@@ -458,19 +609,29 @@ def parse_matrix(b: bytes) -> dict:
 
 
 def build_matrix(w: int, h: int, alt: list[int], land: list[int],
-                 name: str) -> bytes:
+                 name: str, hdrs: list[int] | None) -> bytes:
     """A matrix of our own, in the format BOTH games' loaders read -- they are
     the same routine, so this needs no conversion, only assembly.
 
-    hasMapHeaderIDs is 0 on purpose: the engine then fills every cell with the
-    header id it was asked to load, which is exactly right for a matrix that
-    holds one map and removes the need to renumber a header table we are not
-    carrying."""
-    if len(name) > 0x20:
+    THE HEADER GRID IS THE DIFFERENCE BETWEEN THE TWO KINDS OF MATRIX, and it
+    is why an outdoor region is one matrix rather than a matrix each. A matrix
+    that holds ONE map carries no grid: the engine then fills every cell with
+    the header it was asked to load, which is exactly right for a room. A
+    matrix that holds a whole outdoor region carries one, and the ids in it are
+    the ones THIS port handed out -- `FieldMap_ChangeZone` reads a cell as the
+    player crosses into it and changes the map under them, so the grid is what
+    makes walking out of a town onto the road work at all. Carrying the source
+    game's own ids there would name whichever Sinnoh map holds the number."""
+    if len(name) > MAP_MATRIX_MAX_NAME:
         die("matrix name %r is longer than the engine's own bound" % name)
+    if w > MAP_MATRIX_MAX_WIDTH or h > MAP_MATRIX_MAX_HEIGHT:
+        die("a %dx%d matrix is past the engine's %dx%d"
+            % (w, h, MAP_MATRIX_MAX_WIDTH, MAP_MATRIX_MAX_HEIGHT))
     out = bytearray()
-    out += bytes([w, h, 0, 1, len(name)])
+    out += bytes([w, h, 1 if hdrs is not None else 0, 1, len(name)])
     out += name.encode("latin1")
+    if hdrs is not None:
+        out += struct.pack("<%dH" % len(hdrs), *hdrs)
     out += bytes(alt)
     out += struct.pack("<%dH" % len(land), *land)
     return bytes(out)
@@ -546,8 +707,8 @@ def convert_land(member: bytes, tmap: dict[int, tuple[int, str]],
             + bytes(terrain) + bytes(props_b) + model_b + bdhc_b)
 
 
-def pick_props(placed: list[int], texset: bytes, archives: dict[str, list[bytes]],
-               name: str) -> tuple[str, str]:
+def pick_props(placed: list[int], listed: list[int], texset: bytes,
+               archives: dict[str, list[bytes]], name: str) -> tuple[str, str]:
     """Which of the source's two prop archives a map's model ids index.
 
     HeartGold keeps the buildings a map is seen from outside in one archive and
@@ -568,30 +729,48 @@ def pick_props(placed: list[int], texset: bytes, archives: dict[str, list[bytes]
     the first wins). NEITHER covering is a refusal: it is exactly the state that
     put white boxes in a Pokemon Center, and a map that reaches it should stop
     the port rather than draw the wrong furniture.
+
+    THREE SETS ARE ASKED, IN ORDER, because what an area PLACES is not always
+    enough to decide it. Over the 72 areas a whole Johto answers to, six had no
+    verdict on placed models alone: five of them -- the sea, the Ruins of Alph
+    entrances, Union Cave, Mt. Silver's lower cave, the Safari Zone gate -- place
+    no props at all, and the sixth, the Whirl Islands, places one model its own
+    texture set cannot dress, which HeartGold does too. The area's own PRELOAD
+    LIST is the set that decides all six, and it is the better oracle anyway:
+    it is the contract the source game states, where the placed models are only
+    what happens to stand on the cells this port carried. So: both together,
+    then the list alone, then the placed alone, and an area that carries no
+    model at all needs no archive.
     """
     have = {n for n in nsbtx.read(texset)["textures"]}
-    fits = []
-    for path, arr in archives.items():
+
+    def covers(ids: set[int], arr: list[bytes]) -> bool:
         want = set()
-        for mid in set(placed):
+        for mid in ids:
             if mid >= len(arr):
-                want = None
-                break
+                return False
             want |= nsbtx.model_texture_names(arr[mid])
-        if want is not None and want and not (want - have):
-            fits.append(path)
-    if not fits:
-        die("%s places props that neither %s nor %s can dress out of its own "
-            "prop texture set -- something else decides this map's archive and "
-            "guessing would put the wrong furniture in it"
-            % (name, SRC_PROPMODEL, SRC_PROPROOM))
-    which = fits[0]
-    return which, ("the buildings" if which == SRC_PROPMODEL else "the furniture")
+        return bool(want) and not (want - have)
+
+    both = set(placed) | set(listed)
+    for ids in (both, set(listed), set(placed)):
+        for path, arr in archives.items():
+            if covers(ids, arr):
+                return path, ("the buildings" if path == SRC_PROPMODEL
+                              else "the furniture")
+    if not both:
+        return SRC_PROPMODEL, "nothing -- this area carries no prop at all"
+    die("%s places props that neither %s nor %s can dress out of its own "
+        "prop texture set -- something else decides this map's archive and "
+        "guessing would put the wrong furniture in it"
+        % (name, SRC_PROPMODEL, SRC_PROPROOM))
 
 
 def convert_events(member: bytes, ox: int, oy: int, hidden: set[int] | None,
-                   gfx_of, headers: dict[int, int],
-                   stats: dict) -> tuple[bytes, set[int]]:
+                   gfx_of, headers: dict[int, int], stats: dict,
+                   kept: list[bool] | None,
+                   trainers: dict[int, int] | None = None
+                   ) -> tuple[bytes, set[int]]:
     """One map's people, signs, doors and triggers as this game reads them.
 
     The container and all four structs are shared, so nothing here is a format
@@ -600,25 +779,40 @@ def convert_events(member: bytes, ox: int, oy: int, hidden: set[int] | None,
     games do not share:
 
     * the SPRITE, which becomes the appended OBJ_EVENT_GFX id `gfx_of` gives
-      the art carried for it;
+      the art carried for it -- or, where `gfx_of` answers None, the person is
+      left behind, because HeartGold has no art of its own under that id;
     * the HIDE FLAG, which becomes 0 -- a flag nothing sets -- after the
       object has been kept or dropped on what mmo/MAPSCENES says the source's
       own arrival script does with it;
-    * the SCRIPT, which becomes 0, the one do-nothing script of the archive
-      this port writes beside the map.
+    * the SCRIPT, which keeps its number when `kept` says that entry folded
+      and becomes 0 -- the do-nothing script of the archive this port writes
+      beside the map -- when it did not. An id is 1-based into the map's own
+      entries in both games and the porter emits one entry per source entry,
+      so the number that crosses names the same person's script.
 
-    Trainer type goes with the script: a trainer who sees you starts a battle
-    out of a script that did not cross, so a carried trainer type would be a
-    person staring at an empty line. Coordinate triggers are the same thing
-    with no person attached and are dropped whole.
+    A TRAINER is the one object whose script id is not a map-local one. Both
+    games turn `3000 + trainer - 1` (or 5000, for the second half of a double
+    battle) into a trainer number and run a common script of their own off it,
+    so a person whose trainer `porttrainers` carried keeps their sight range
+    and gets the id their new trainer number names. One this run did not carry
+    is a person staring at an empty line, so their trainer type is zeroed as
+    every other person's is, and they stand there. Coordinate triggers are the
+    same thing with no person attached and are dropped whole.
     """
     ev = parse_events(member)
     used: set[int] = set()
 
+    def script_of(sid: int) -> int:
+        if kept is None or not (1 <= sid <= len(kept)) or not kept[sid - 1]:
+            return SCRIPT_NONE
+        stats["scripts"] = stats.get("scripts", 0) + 1
+        return sid
+
     bgs = []
     for rec in ev["bg"]:
         r = bytearray(rec)
-        struct.pack_into("<H", r, 0, SCRIPT_NONE)
+        sid, = struct.unpack_from("<H", r, 0)
+        struct.pack_into("<H", r, 0, script_of(sid))
         x, z = struct.unpack_from("<ii", r, 4)
         struct.pack_into("<ii", r, 4, x - ox, z - oy)
         bgs.append(bytes(r))
@@ -636,11 +830,21 @@ def convert_events(member: bytes, ox: int, oy: int, hidden: set[int] | None,
                 stats["dropped_hidden"] = stats.get("dropped_hidden", 0) + 1
                 continue
         gid = gfx_of(sprite)
+        if gid is None:
+            stats["dropped_noart"] = stats.get("dropped_noart", 0) + 1
+            continue
         used.add(gid)
+        sid, = struct.unpack_from("<H", r, 10)
         struct.pack_into("<H", r, 2, gid)
-        struct.pack_into("<H", r, 6, TRAINER_TYPE_NONE)
         struct.pack_into("<H", r, 8, FLAG_NONE)
-        struct.pack_into("<H", r, 10, SCRIPT_NONE)
+        src_trainer = porttrainers.trainer_of_script(sid)
+        if trainers is not None and src_trainer in trainers:
+            struct.pack_into("<H", r, 10, porttrainers.script_of_trainer(
+                sid, trainers[src_trainer]))
+            stats["trainers"] = stats.get("trainers", 0) + 1
+        else:
+            struct.pack_into("<H", r, 6, TRAINER_TYPE_NONE)
+            struct.pack_into("<H", r, 10, script_of(sid))
         x, z = struct.unpack_from("<HH", r, 24)
         struct.pack_into("<HH", r, 24, x - ox, z - oy)
         objs.append(bytes(r))
@@ -854,7 +1058,9 @@ def parse_args(argv: list[str]) -> dict:
     run. The old single-map positional form still works and is the same thing
     written shorter.
     """
-    opts = dict(rom=None, pkg=None, dest_rom=None, sdat=None, maps=[], over={})
+    opts = dict(rom=None, pkg=None, dest_rom=None, sdat=None, maps=[], over={},
+                region=[], header_base=FIRST_FREE_HEADER, music=None,
+                scripts=False, trainers=False)
     cur = None
     i = 1
     while i < len(argv):
@@ -881,6 +1087,34 @@ def parse_args(argv: list[str]) -> dict:
                 die("--label needs the place name to draw")
             cur["label"] = argv[i + 1]
             i += 2
+            continue
+        if a == "--region":
+            if i + 1 >= len(argv):
+                die("--region needs the word mmo/MAPS uses (johto, kanto)")
+            # Several regions in ONE run, because a package's appended members
+            # must start at the built image's counts and run without a gap:
+            # two runs would both start there and claim the same numbers. It is
+            # also what makes the doors between them work.
+            opts["region"] += [r for r in argv[i + 1].split(",") if r]
+            i += 2
+            continue
+        if a == "--header-base":
+            if i + 1 >= len(argv):
+                die("--header-base needs the first free header id")
+            opts["header_base"] = int(argv[i + 1], 0)
+            i += 2
+            continue
+        if a == "--music":
+            opts["music"] = True
+            i += 1
+            continue
+        if a == "--scripts":
+            opts["scripts"] = True
+            i += 1
+            continue
+        if a == "--trainers":
+            opts["trainers"] = True
+            i += 1
             continue
         if a == "--sdat":
             if i + 1 >= len(argv):
@@ -916,10 +1150,12 @@ def parse_args(argv: list[str]) -> dict:
         else:
             die("unexpected argument %r" % a)
         i += 1
-    if opts["rom"] is None or opts["pkg"] is None or not opts["maps"]:
-        die("usage: portmap.py <rom> <package-dir> [--dest-rom PATH] "
-            "[--sdat PATH]\n"
+    if opts["rom"] is None or opts["pkg"] is None or (
+            not opts["maps"] and not opts["region"]):
+        die("usage: portmap.py <rom> <package-dir> [--dest-rom PATH]\n"
+            "         --region NAME [--header-base N]\n"
             "         --map NAME [--header N] [--label NAME] [--bgm N] ...\n"
+            "         [--sdat PATH | --music] [--scripts] [--trainers]\n"
             "       archive overrides: --matrix/--area/--land/--texset/"
             "--propmodel/\n"
             "         --areabuild/--proptex/--script/--events/--msg/"
@@ -956,6 +1192,103 @@ class Cursor:
         return first
 
 
+def region_run(maps: dict[str, dict], regions: list[str],
+               base: int) -> list[dict]:
+    """Every map of the named regions, with the header id each answers to here.
+
+    THE HEADER ID IS A RULE, NOT A TABLE, and not an index either. A ported
+    map's wire address is the header this port gives it, and the server has to
+    know that number without the cartridge in front of it -- so it cannot be a
+    number somebody typed into a file the porter writes.
+
+    It is `base + the map's own source header`. An index over the run would
+    have been shorter to write and would have made every map's address depend
+    on WHICH OTHER MAPS were in the run: adding Kanto beside Johto would move
+    every Johto map, and a saved position would name somewhere else. A source
+    header does not move, so a map's address here is a function of that map
+    alone. The source game numbers both its regions out of one table, so the
+    two never collide.
+
+    A kind nothing has been ported of is left out here rather than refused,
+    because a region is a selection: HeartGold's `invalid` and `underground`
+    types are two rows across the whole game and neither is a place.
+    """
+    out = []
+    skipped: dict[str, int] = {}
+    for region in regions:
+        rows = sorted((r for r in maps.values() if r["region"] == region),
+                      key=lambda r: r["header"])
+        if not rows:
+            die("no map in mmo/MAPS is in region %r; the column takes the word "
+                "HeartGold's own headers use (johto, kanto)" % region)
+        for row in rows:
+            if row["kind"] not in MAP_KINDS:
+                skipped[row["kind"]] = skipped.get(row["kind"], 0) + 1
+                continue
+            out.append(dict(name=row["name"], header=base + row["header"],
+                            label=row["place"], bgm=None))
+    if skipped:
+        print("portmap: %s leaves out %s -- kinds nothing has been ported of"
+              % (", ".join(regions), ", ".join("%d %s" % (v, k)
+                                               for k, v in sorted(skipped.items()))))
+    return out
+
+
+def port_music(rom: Path, dest_rom: Path, wanted: list[str]
+               ) -> tuple[bytes, dict]:
+    """Every track a run's maps ask for, appended to this game's sound archive.
+
+    One call per sequence into `tools/portmusic.py`'s own writer, threaded
+    through one destination archive so the closures share what they share: two
+    routes on the same theme carry it once, and two themes through one bank
+    carry the bank once. Nothing already in the archive moves, which is that
+    tool's whole contract and is what keeps every Sinnoh sound where it was.
+
+    BOTH ARCHIVES COME OUT OF THE IMAGES ALREADY NAMED, because a run that has
+    been handed two cartridges should not also be handed two files out of them.
+
+    A MAP WITH NO TRACK STILL NEEDS ONE. `SEQ_DUMMY` is carried like any other
+    sequence rather than left as the id 0, because 0 is a sound effect here and
+    not a track: `Sound_PlayBGM` looks up its player and asserts, twice, on
+    every map load. The silence a map asked for has to be a silence this game
+    can play.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import portmusic                                       # noqa: E402
+    import tempfile                                        # noqa: E402
+
+    def sdat_of(image: Path, paths: tuple[str, ...]) -> Path:
+        for path in paths:
+            try:
+                blob = rom_file(image, path)
+            except SystemExit:
+                continue
+            tmp = Path(tempfile.mkstemp(suffix=".sdat")[1])
+            tmp.write_bytes(blob)
+            return tmp
+        die("%s carries none of %s -- --music needs the sound archive out of "
+            "each image" % (image, ", ".join(paths)))
+
+    source = portmusic.Sdat(sdat_of(rom, SRC_SDAT_PATHS))
+    out = portmusic.Sdat(sdat_of(dest_rom, (SDAT_PATH,)))
+    ids: dict[str, int] = {}
+    for want in wanted:
+        if want not in source.names["SEQ"]:
+            die("no sequence called %s in %s -- mmo/MAPS names it and the "
+                "source archive does not have it" % (want, src))
+        i = source.names["SEQ"].index(want)
+        seq = len(out.info["SEQ"])
+        bank, _ = portmusic.append_closure(source, i, out)
+        rec = bytearray(source.info["SEQ"][i])
+        out.fat.append(source.fat[source.seq_file(i)])
+        struct.pack_into("<H", rec, 0, len(out.fat) - 1)
+        struct.pack_into("<H", rec, 4, bank)
+        out.info["SEQ"].append(bytes(rec))
+        out.names["SEQ"].append(want + "_PORTED")
+        ids[want] = seq
+    return out.build(), ids
+
+
 def main(argv: list[str]) -> int:
     opts = parse_args(argv)
     rom, pkg, dest_rom = opts["rom"], opts["pkg"], opts["dest_rom"]
@@ -964,6 +1297,12 @@ def main(argv: list[str]) -> int:
     sprites = load_sprites(MMO / "SPRITES")
     scenes = load_scenes(MMO / "MAPSCENES")
     tmap = load_terrain_map(MMO / "TERRAIN_MAP")
+
+    if opts["region"]:
+        if opts["maps"]:
+            die("--region ports whole regions and --map ports named maps; "
+                "one run does one of them")
+        opts["maps"] = region_run(maps, opts["region"], opts["header_base"])
 
     for m in opts["maps"]:
         if m["name"] not in maps:
@@ -976,6 +1315,8 @@ def main(argv: list[str]) -> int:
         if m["header"] is None:
             die("%s needs a --header: a map with no header id of its own is "
                 "one nothing can address" % m["name"])
+        if m["label"] is None:
+            m["label"] = row["place"]
         m["header_src"] = row["header"]
         m["area"] = row["area"]
         m["matrix"] = row["matrix"]
@@ -985,6 +1326,11 @@ def main(argv: list[str]) -> int:
         m["src_bgm"] = row["bgm"]
     if len({m["header"] for m in opts["maps"]}) != len(opts["maps"]):
         die("two maps in this package answer to the same header id")
+    if len({m["name"] for m in opts["maps"]}) != len(opts["maps"]):
+        die("a map is named twice in this run")
+    if opts["music"] and opts["sdat"] is not None:
+        die("--sdat hands over an archive somebody else built and --music "
+            "builds one here; a run does one of them")
 
     cur = Cursor(opts["over"])
     src_matrices = rom_members(rom, SRC_MATRIX)
@@ -994,120 +1340,151 @@ def main(argv: list[str]) -> int:
                      SRC_PROPROOM: rom_members(rom, SRC_PROPROOM)}
     build_src = rom_members(rom, SRC_AREABUILD)
     area_src = rom_members(rom, SRC_AREA)
+    proptex_src = rom_members(rom, SRC_PROPTEX)
+    texset_src = rom_members(rom, SRC_TEXSET)
     event_src = rom_members(rom, SRC_EVENTS)
     mmodel_src = rom_members(rom, SRC_MMODEL)
+    script_src = rom_members(rom, SRC_SCRIPT) if opts["scripts"] else []
+    msg_src = rom_members(rom, SRC_MSG) if opts["scripts"] else []
+    cmds = {}
+    if opts["scripts"]:
+        cmds = portscript.load_table(MMO / "SCRCMD")
+        if not cmds:
+            die("mmo/SCRCMD pairs nothing; run tools/gen_scripts.py")
+        print("portmap: %d script command(s) this port may carry, out of "
+              "mmo/SCRCMD" % len(cmds))
 
-    # Package-wide registries. A model or a person carried for one map is not
-    # carried again for the next: the destination member is the identity, and
-    # two maps in a city share most of both.
-    prop_map: dict[int, int] = {}
-    gfx_map: dict[int, tuple[int, int]] = {}   # sprite id -> (gfx id, member)
     # A warp names the SOURCE map's header id. This is the only thing that turns
     # one into a door that works: source header -> the header this port gave it.
     # A destination that is not in this package has nowhere to go and is parked.
     warp_dest = {m["header_src"]: m["header"] for m in opts["maps"]}
 
-    def gfx_of(sprite: int) -> int:
-        """The appended OBJ_EVENT_GFX id for a source sprite, carrying its art.
-
-        Two answers have to agree before a member is carried: mmo/SPRITES says
-        which member draws the sprite, and the member's own TEX0 names its
-        palette after it. A sprite whose two answers disagree is refused rather
-        than drawn as somebody else.
-        """
-        if sprite in gfx_map:
-            return gfx_map[sprite][0]
-        if sprite not in sprites:
-            die("sprite %d has no mmodel member in mmo/SPRITES -- the map "
-                "places somebody this port cannot draw" % sprite)
-        member, name = sprites[sprite]
-        if member >= len(mmodel_src):
-            die("mmo/SPRITES sends sprite %d to mmodel member %d and the "
-                "cartridge has %d" % (sprite, member, len(mmodel_src)))
-        blob = mmodel_src[member]
-        pal = nsbtx_palette_name(blob)
-        if pal is None:
-            die("mmodel member %d (sprite %d, %s) is not an NSBTX with a named "
-                "palette" % (member, sprite, name))
-        if pal.lower() != name.lower():
-            die("mmo/SPRITES says sprite %d is %s and mmodel member %d calls "
-                "its palette %r -- the two oracles disagree, so the art is "
-                "not carried" % (sprite, name, member, pal))
-        gid = FIRST_COOKED_GFX + len(gfx_map)
-        dst = cur.take(DST_MMODEL)
-        write_member(pkg, DST_MMODEL, dst, blob, cooked=True)
-        gfx_map[sprite] = (gid, dst)
-        return gid
-
-    label_bank = None
-    label_seed = 0
-    label_ids: dict[str, int] = {}
-    rows = []
+    # ------------------------------------------------------------ pass 1: land
+    #
+    # ONE MATRIX FOR THE WHOLE OVERWORLD, which is the difference between a
+    # region and a pile of cities. HeartGold draws Johto the way this game draws
+    # Sinnoh: every outdoor map is a stretch of one shared matrix, and the
+    # header under the player is read out of the matrix's own header grid as
+    # they walk (`FieldMap_ChangeZone`). Cut each map into a matrix of its own
+    # and every road out of a town becomes a wall. So a run carrying more than
+    # one overworld map cuts the RECTANGLE THEY ALL SIT IN, once, and gives the
+    # cells the header ids this port handed out.
+    #
+    # The rectangle is measured over the maps this run carries and NOT over
+    # `everywhere`, the sea that fills the gaps between them: its cells run the
+    # whole width of both regions, so counting them would ask for a matrix
+    # wider than the engine's own bound and cover Kanto besides. Its cells
+    # inside the rectangle still cross, which is what makes the water between
+    # two roads water rather than a hole.
+    # ONE MATRIX PER REGION, and that is why two of them cannot be one. Johto
+    # is 24x14 cells of the shared overworld and Kanto 23x15, both inside the
+    # engine's 30x30; the two together span 45 columns and would fit in
+    # nothing. They are still one PACKAGE -- the doors between them only work
+    # because both ends are in it -- and crossing one is a matrix change, which
+    # is what a door has always been.
     for m in opts["maps"]:
-        kind = KINDS[MAP_KINDS[m["kind"]]]
-        stats: dict[str, int] = {}
+        m["region_of"] = maps[m["name"]]["region"]
+    overworld_maps = [m for m in opts["maps"] if m["matrix"] == 0]
+    box: dict[str, tuple[int, int, int, int]] = {}
+    for region in sorted({m["region_of"] for m in overworld_maps}):
+        mine = [m for m in overworld_maps if m["region_of"] == region]
+        edge = {m["header_src"] for m in mine} - {HG_HEADER_EVERYWHERE}
+        cells = [i for i, hid in enumerate(overworld["hdrs"])
+                 if hid in edge and overworld["land"][i] != EMPTY_CELL]
+        if not cells:
+            die("no map of %s owns a cell of the overworld matrix" % region)
+        xs = [c % overworld["w"] for c in cells]
+        ys = [c // overworld["w"] for c in cells]
+        w = max(xs) - min(xs) + 1
+        h = max(ys) - min(ys) + 1
+        if w > MAP_MATRIX_MAX_WIDTH or h > MAP_MATRIX_MAX_HEIGHT:
+            die("%s spans %dx%d cells of the overworld and the engine's matrix "
+                "is at most %dx%d -- this is more of the world than one matrix "
+                "holds" % (region, w, h, MAP_MATRIX_MAX_WIDTH,
+                           MAP_MATRIX_MAX_HEIGHT))
+        box[region] = (min(xs), min(ys), w, h)
 
-        # ---------------------------------------------------------- the plane
+    # Where each map's cells are, and which land members its area needs. A land
+    # member is keyed by its AREA as well as its number, because the props
+    # inside it are renumbered against the models that area carries; no member
+    # of Johto's overworld is in two areas, and this is what keeps that true
+    # rather than assumed.
+    area_of = {m["header_src"]: m["area"] for m in opts["maps"]}
+    area_land: dict[int, list[int]] = {}
+    area_kinds: dict[int, set[str]] = {}
+    interior_cells: dict[tuple[int, int], dict] = {}
+
+    def want_land(area: int, cid: int) -> None:
+        seen = area_land.setdefault(area, [])
+        if cid not in seen:
+            seen.append(cid)
+
+    region_cells: dict[str, list[tuple[int, int, int]]] = {}
+    for region, (x0, y0, w, h) in box.items():
+        owners = {m["header_src"] for m in overworld_maps
+                  if m["region_of"] == region}
+        out: list[tuple[int, int, int]] = []
+        for y in range(y0, y0 + h):
+            for x in range(x0, x0 + w):
+                i = y * overworld["w"] + x
+                hid = overworld["hdrs"][i]
+                cid = overworld["land"][i]
+                if cid == EMPTY_CELL or hid not in owners:
+                    out.append((EMPTY_CELL, EMPTY_CELL, 0))
+                    continue
+                want_land(area_of[hid], cid)
+                out.append((cid, hid, overworld["alt"][i]))
+        region_cells[region] = out
+    for m in opts["maps"]:
+        area_kinds.setdefault(m["area"], set()).add(MAP_KINDS[m["kind"]])
+        # Every map's area gets a record even when no cell of it crossed --
+        # HeartGold has maps that own no cell of the matrix they name, and one
+        # of them is in Johto (`unused`). Its header still has to point at an
+        # area, and an area with no land is a preload list and a texture set
+        # like any other.
+        area_land.setdefault(m["area"], [])
         if m["matrix"] == 0:
-            cells = [i for i, hid in enumerate(overworld["hdrs"])
-                     if hid == m["header_src"] and overworld["land"][i] != EMPTY_CELL]
-            if not cells:
-                die("map header %d owns no cell of the overworld matrix"
-                    % m["header_src"])
-            xs = [c % overworld["w"] for c in cells]
-            ys = [c // overworld["w"] for c in cells]
-            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-            w, h = x1 - x0 + 1, y1 - y0 + 1
-            src_cells = [(y * overworld["w"] + x, overworld)
-                         for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
-            own = m["header_src"]
-        else:
-            own_matrix = parse_matrix(src_matrices[m["matrix"]])
-            w, h = own_matrix["w"], own_matrix["h"]
-            x0 = y0 = 0
-            src_cells = [(i, own_matrix) for i in range(w * h)]
-            own = None      # a matrix of its own holds one map: every cell is it
+            continue
+        key = (m["matrix"], m["area"])
+        if key not in interior_cells:
+            own = parse_matrix(src_matrices[m["matrix"]])
+            interior_cells[key] = own
+            for i in range(own["w"] * own["h"]):
+                if own["land"][i] != EMPTY_CELL:
+                    want_land(m["area"], own["land"][i])
 
-        dst_land = cur.at[DST_LAND]
-        chunks, alt, land_ids = [], [], []
-        seen: dict[int, int] = {}
-        for i, mx in src_cells:
-            cid = mx["land"][i]
-            if cid == EMPTY_CELL or (own is not None and mx["hdrs"][i] != own):
-                land_ids.append(EMPTY_CELL)
-                alt.append(0)
-                continue
-            if cid not in seen:
-                seen[cid] = dst_land + len(chunks)
-                chunks.append(cid)
-            land_ids.append(seen[cid])
-            alt.append(mx["alt"][i])
-        cur.take(DST_LAND, len(chunks))
-
-        # ------------------------------------------------------------- models
-        area_rec = area_src[m["area"]]
-        src_propset, src_texset, _dummy, _light = struct.unpack("<4H", area_rec)
-        listed = build_src[src_propset]
-        n_listed = struct.unpack_from("<H", listed, 0)[0]
-        models = list(struct.unpack_from("<%dH" % n_listed, listed, 2))
+    # ----------------------------------------------------------- pass 2: areas
+    #
+    # ONE AREA RECORD PER SOURCE AREA, not per map. An area bank in HeartGold is
+    # a stretch of the world and not a map -- New Bark, Cherrygrove and the four
+    # roads between them are all area 2 -- and the engine loads the area of the
+    # header the player is standing on while drawing the props of every cell
+    # around them. Give each map an area of its own and a building one tile over
+    # the border stops being loaded; carry the source's own grouping and the
+    # props behave exactly as they do in the game they came from.
+    prop_map: dict[tuple[str, int], int] = {}
+    area_dst: dict[int, dict] = {}
+    for area in sorted(area_land):
+        rec = area_src[area]
+        src_propset, src_texset, _dummy, _light = struct.unpack("<4H", rec)
+        preload = build_src[src_propset]
+        n_listed = struct.unpack_from("<H", preload, 0)[0]
+        listed = list(struct.unpack_from("<%dH" % n_listed, preload, 2))
+        models = list(listed)
         placed = []
-        for cid in chunks:
+        for cid in area_land[area]:
             for mid in prop_model_ids(land_src[cid]):
                 placed.append(mid)
                 if mid not in models:
                     models.append(mid)
-        # WHICH ARCHIVE these ids index. Measured, not read: the area's own prop
-        # texture set is what a prop's materials have to resolve in.
-        texset = rom_members(rom, SRC_PROPTEX)[src_propset]
-        which, what = pick_props(placed, texset, prop_archives, m["name"])
+        texset = proptex_src[src_propset]
+        which, what = pick_props(placed, listed, texset, prop_archives,
+                                 "area %d" % area)
         prop_src = prop_archives[which]
-        print("portmap:   props come from %s (%s), by what its %d placed models "
-              "find in prop texture set %d"
-              % (which, what, len(set(placed)), src_propset))
         for mid in models:
             if mid >= len(prop_src):
-                die("the area's preload list names model %d and %s has %d"
-                    % (mid, which, len(prop_src)))
+                die("area %d's preload list names model %d and %s has %d"
+                    % (area, mid, which, len(prop_src)))
             if (which, mid) in prop_map:
                 continue
             dst = cur.take(DST_PROPMODEL)
@@ -1117,13 +1494,12 @@ def main(argv: list[str]) -> int:
                     "past" % (dst, MAX_MAP_PROP_MODEL_FILES))
             prop_map[(which, mid)] = dst
             write_member(pkg, DST_PROPMODEL, dst, prop_src[mid], cooked=True)
-        # A model id means nothing without its archive, so the map that
-        # renumbers the land data's prop records is keyed by the pair and this
-        # is the half of it that belongs to this map.
         here = {mid: prop_map[(which, mid)] for mid in models}
 
         pl_build = cur.take(DST_AREABUILD)
         pl_ptex = cur.take(DST_PROPTEX)
+        pl_tex = cur.take(DST_TEXSET)
+        pl_area = cur.take(DST_AREA)
         write_member(pkg, DST_AREABUILD, pl_build,
                      struct.pack("<H", len(models))
                      + struct.pack("<%dH" % len(models),
@@ -1137,57 +1513,239 @@ def main(argv: list[str]) -> int:
         # member of that archive covers them -- so the room came out as white
         # boxes. tools/nsbtx.py takes the union: the source set, then each
         # carried model's own.
+        # An area that carries no prop at all has nothing to merge, and its
+        # source set is not an NSBTX either -- HeartGold writes an empty member
+        # for the caves and the sea, and the engine only reads this one when
+        # the preload list is non-empty (`AreaDataManager_Load` leaves
+        # mapPropTexture NULL otherwise). So that member is carried as it is
+        # rather than built out of nothing.
         write_member(pkg, DST_PROPTEX, pl_ptex,
-                     nsbtx.merge([texset] + [prop_src[x] for x in models]),
+                     nsbtx.merge([texset] + [prop_src[x] for x in models])
+                     if models else texset,
                      cooked=True)
-
-        for n, cid in enumerate(chunks):
-            write_member(pkg, DST_LAND, dst_land + n,
-                         convert_land(land_src[cid], tmap, stats, here),
-                         cooked=True)
-
-        dst_matrix = cur.take(DST_MATRIX)
-        write_member(pkg, DST_MATRIX, dst_matrix,
-                     build_matrix(w, h, alt, land_ids, m["name"][:8]),
+        write_member(pkg, DST_TEXSET, pl_tex, texset_src[src_texset],
                      cooked=True)
-
-        pl_tex = cur.take(DST_TEXSET)
-        pl_area = cur.take(DST_AREA)
-        write_member(pkg, DST_TEXSET, pl_tex,
-                     rom_members(rom, SRC_TEXSET)[src_texset], cooked=True)
+        # An area lit indoors only if every map on it is indoors. The field is
+        # an index into THIS game's lighting archive and one number serves the
+        # whole area, so a bank carrying both a room and the road outside it
+        # takes the outdoor one -- the substitution is recorded in
+        # mmo/MAPFORMATS.md rather than hidden behind a per-map field the
+        # record does not have.
+        indoors = area_kinds.get(area, set()) == {"interior"}
         write_member(pkg, DST_AREA, pl_area,
                      struct.pack("<4H", pl_build, pl_tex, PL_AREA_DUMMY,
-                                 kind["lighting"]), cooked=True)
+                                 0 if indoors else PL_OUTDOOR_LIGHTING),
+                     cooked=True)
+        area_dst[area] = dict(area=pl_area, build=pl_build, ptex=pl_ptex,
+                              tex=pl_tex, here=here, which=which, what=what,
+                              models=len(models))
+        print("portmap: area %d -> record %d, %d prop models from %s (%s), "
+              "preload list %d, prop textures %d, texture set %d"
+              % (area, pl_area, len(models), which, what, pl_build, pl_ptex,
+                 pl_tex))
 
-        print("portmap: %s (heartgold header %d) -> %dx%d matrix %d, "
-              "land %d..%d, area %d, texture set %d"
-              % (m["name"], m["header_src"], w, h, dst_matrix, dst_land,
-                 dst_land + len(chunks) - 1, pl_area, pl_tex))
-        order = sorted(((k, v) for k, v in stats.items()
-                        if k not in ("rewritten", "props")),
-                       key=lambda kv: -kv[1])
-        print("portmap:   %d tiles translated -- %s"
-              % (sum(v for k, v in order), ", ".join("%s %d" % kv for kv in order)))
-        print("portmap:   %d prop models, %d appended so far, preload list %d, "
-              "prop textures %d" % (len(models), len(prop_map), pl_build, pl_ptex))
+    # ------------------------------------------------------ pass 3: land data
+    stats: dict[str, int] = {}
+    land_dst: dict[tuple[int, int], int] = {}
+    for area in sorted(area_land):
+        here = area_dst[area]["here"]
+        for cid in area_land[area]:
+            dst = cur.take(DST_LAND)
+            land_dst[(area, cid)] = dst
+            write_member(pkg, DST_LAND, dst,
+                         convert_land(land_src[cid], tmap, stats, here),
+                         cooked=True)
+    order = sorted(((k, v) for k, v in stats.items()
+                    if k not in ("rewritten", "props")), key=lambda kv: -kv[1])
+    print("portmap: %d land data members, %d tiles translated -- %s"
+          % (len(land_dst), sum(v for _, v in order),
+             ", ".join("%s %d" % kv for kv in order)))
 
-        # ------------------------------------------------------------- events
+    # ------------------------------------------------------- pass 4: matrices
+    region_matrix: dict[str, int] = {}
+    for region, (x0, y0, w, h) in box.items():
+        dst = cur.take(DST_MATRIX)
+        region_matrix[region] = dst
+        land_ids, alts, hdrs = [], [], []
+        for cid, hid, alt in region_cells[region]:
+            if cid == EMPTY_CELL:
+                land_ids.append(EMPTY_CELL)
+                alts.append(0)
+                hdrs.append(0)
+                continue
+            land_ids.append(land_dst[(area_of[hid], cid)])
+            alts.append(alt)
+            hdrs.append(warp_dest[hid])
+        write_member(pkg, DST_MATRIX, dst,
+                     build_matrix(w, h, alts, land_ids, region, hdrs),
+                     cooked=True)
+        print("portmap: %s -> one %dx%d matrix at %d, cut from cells "
+              "(%d,%d)..(%d,%d) of the shared %dx%d"
+              % (region, w, h, dst, x0, y0, x0 + w - 1, y0 + h - 1,
+                 overworld["w"], overworld["h"]))
+    matrix_dst: dict[tuple[int, int], int] = {}
+    for key, own in interior_cells.items():
+        _src_matrix, area = key
+        dst = cur.take(DST_MATRIX)
+        matrix_dst[key] = dst
+        ids = [EMPTY_CELL if c == EMPTY_CELL else land_dst[(area, c)]
+               for c in own["land"]]
+        write_member(pkg, DST_MATRIX, dst,
+                     build_matrix(own["w"], own["h"], own["alt"], ids,
+                                  own["name"][:8] or "map", None),
+                     cooked=True)
+
+    # ------------------------------------------------------- pass 5: trainers
+    #
+    # Before the people, because what an object event's script id says depends
+    # on whether the trainer behind it crossed.
+    #
+    # WHICH TRAINERS. Only the ones this run's maps actually place. HeartGold
+    # has 738 and Johto and Kanto stand 390 of them on the ground; carrying the
+    # rest would be 348 trainers, 348 names and their lines appended for nobody
+    # to fight, and every one of them costs a defeated flag out of the block
+    # mods/platrevamp/patches raises the ceiling of.
+    trainer_ids: dict[int, int] = {}
+    if opts["trainers"]:
+        if dest_rom is None:
+            die("--trainers needs --dest-rom: a trainer is appended to this "
+                "game's own trainer archives and its lines to this game's own "
+                "message banks, and neither is in the cartridge")
+        classes = porttrainers.load_classes(MMO / "TRAINER_CLASS")
+        want: list[int] = []
+        seen_ev: set[int] = set()
+        for m in opts["maps"]:
+            if m["events_src"] in seen_ev:
+                continue
+            seen_ev.add(m["events_src"])
+            for rec in parse_events(event_src[m["events_src"]])["obj"]:
+                sid, = struct.unpack_from("<H", rec, 10)
+                t = porttrainers.trainer_of_script(sid)
+                if t is not None and t not in want:
+                    want.append(t)
+        want.sort()
+        carried = porttrainers.carry(
+            lambda path: rom_members(rom, path),
+            lambda path: rom_members(dest_rom, path),
+            want, classes, decode_bank)
+        trainer_ids = carried.ids
+        for narc, index, blob in carried.members:
+            write_member(pkg, narc, index, blob, cooked=True)
+        for bank, msgs in carried.banks.items():
+            write_member(pkg, DST_MSG, bank,
+                         encode_bank(msgs, carried.bank_seed[bank]),
+                         cooked=True)
+        paired = carried.stats.get("class paired", 0)
+        print("portmap: %d trainer(s) carried as %d..%d -- %d with their own "
+              "class, %d with a stand-in, %d line(s) of what they say"
+              % (len(trainer_ids), porttrainers.PL_TRAINER_COUNT,
+                 porttrainers.PL_TRAINER_COUNT + len(trainer_ids) - 1,
+                 paired, carried.stats.get("class fallback", 0),
+                 carried.stats.get("messages", 0)))
+
+    # --------------------------------------------------------- pass 6: people
+    gfx_map: dict[int, tuple[int, int]] = {}   # sprite id -> (gfx id, member)
+    artless: set[int] = set()
+    mismatched: dict[int, tuple[int, str]] = {}
+
+    def gfx_of(sprite: int) -> int | None:
+        """The appended OBJ_EVENT_GFX id for a source sprite, carrying its art.
+
+        Two answers have to agree before a member is carried: mmo/SPRITES says
+        which member draws the sprite, and the member's own TEX0 names its
+        palette after it (`palette_agrees`). A sprite whose two answers
+        disagree is NOT carried -- the guarantee that a port never draws the
+        wrong person is the whole reason the check is here -- and neither is
+        one the table says has no art at all. Both answer None, and the person
+        wearing it is left behind and counted; over a whole Johto that is one
+        sprite, and stopping 339 maps on it would not make the art any righter.
+        """
+        if sprite in gfx_map:
+            return gfx_map[sprite][0]
+        if sprite in artless or sprite in mismatched:
+            return None
+        if sprite not in sprites:
+            die("sprite %d has no row in mmo/SPRITES -- the map places "
+                "somebody this port cannot even name" % sprite)
+        member, name = sprites[sprite]
+        if member is None:
+            artless.add(sprite)
+            return None
+        if member >= len(mmodel_src):
+            die("mmo/SPRITES sends sprite %d to mmodel member %d and the "
+                "cartridge has %d" % (sprite, member, len(mmodel_src)))
+        blob = mmodel_src[member]
+        pal = nsbtx_palette_name(blob)
+        if pal is None:
+            die("mmodel member %d (sprite %d, %s) is not an NSBTX with a named "
+                "palette" % (member, sprite, name))
+        if not palette_agrees(name, pal):
+            mismatched[sprite] = (member, pal)
+            return None
+        gid = FIRST_COOKED_GFX + len(gfx_map)
+        dst = cur.take(DST_MMODEL)
+        write_member(pkg, DST_MMODEL, dst, blob, cooked=True)
+        gfx_map[sprite] = (gid, dst)
+        return gid
+
+    totals: dict[str, int] = {}
+    fold_why: dict[str, int] = {}
+    for m in opts["maps"]:
+        # The scripts first: what an object event's script id may still say
+        # depends on which of its map's entries folded.
+        m["script_blob"] = None
+        m["kept"] = None
+        if opts["scripts"]:
+            row = maps[m["name"]]
+            if row["script"] >= 0 and row["script"] < len(script_src):
+                blob, kept = portscript.convert(
+                    script_src[row["script"]], cmds, fold_why)
+                m["script_blob"] = blob
+                m["kept"] = kept
+                totals["entries"] = totals.get("entries", 0) + len(kept)
+                totals["folded"] = totals.get("folded", 0) + sum(kept)
+        if m["matrix"] == 0:
+            bx, by, _w, _h = box[m["region_of"]]
+            ox, oy = bx * MAP_TILES, by * MAP_TILES
+        else:
+            ox, oy = 0, 0
         hidden = scenes.get(m["name"])
         estats: dict[str, int] = {}
         events, used_gfx = convert_events(
-            event_src[m["events_src"]], x0 * 32, y0 * 32, hidden, gfx_of,
-            warp_dest, estats)
+            event_src[m["events_src"]], ox, oy, hidden, gfx_of, warp_dest,
+            estats, m["kept"], trainer_ids if opts["trainers"] else None)
         m["events_blob"] = events
         m["used_gfx"] = used_gfx
         m["estats"] = estats
         m["hidden_unread"] = hidden is None
+        for k, v in estats.items():
+            totals[k] = totals.get(k, 0) + v
 
-        # ------------------------------------------------------------- header
-        m["_alloc"] = dict(area=pl_area, matrix=dst_matrix)
+    # -------------------------------------------------------- pass 7: headers
+    #
+    # A header names four more archives and every one of them is an INDEX, so a
+    # map with no scripts and no text still needs a member in each that opens
+    # and stops. This is also where a door finally has somewhere to go: every
+    # map in the run has its header id by now, so `warp_dest` is complete.
+    music: dict[str, int] = {}
+    if opts["music"]:
+        if dest_rom is None:
+            die("--music needs --dest-rom: the archive a track is appended to "
+                "is this game's own")
+        wanted = sorted({m["src_bgm"] for m in opts["maps"]
+                         if m["src_bgm"] != "-"})
+        blob, music = port_music(rom, dest_rom, wanted)
+        dest = pkg / FILE_ROOT[True] / SDAT_PATH
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(blob)
+        print("portmap: %d track(s) -> %s (%d bytes); nothing already in it "
+              "moved" % (len(music), SDAT_PATH, len(blob)))
 
-    # A second pass writes what a header names, because the events of one map
-    # address another map's header and every one of them has to be allocated
-    # first for a door to have somewhere to go.
+    label_bank = None
+    label_seed = 0
+    label_ids: dict[str, int] = {}
+    cmap: dict[str, int] = {}
+    rows = []
     for m in opts["maps"]:
         kind = KINDS[MAP_KINDS[m["kind"]]]
         pl_script = cur.take(DST_SCRIPT, 2)
@@ -1196,15 +1754,30 @@ def main(argv: list[str]) -> int:
         pl_mm = cur.take(DST_MMLIST)
 
         scripts, inits = empty_script_archive(), empty_init_scripts()
-        if dest_rom is not None:
+        if dest_rom is not None and not rows:
             check_empties(lambda n: rom_members(dest_rom, n), [
                 ("the do-nothing script archive", DST_SCRIPT, scripts),
                 ("the empty arrival-script table", DST_SCRIPT, inits),
             ])
-        write_member(pkg, DST_SCRIPT, pl_script, scripts, cooked=True)
+        # The ARRIVAL scripts stay empty whatever else crosses. A map's own
+        # init table runs on entry and every one of Johto's branches on the
+        # story this port does not carry, so folding one would put a cutscene
+        # on a doorstep in a world where its reason never happened.
+        write_member(pkg, DST_SCRIPT, pl_script,
+                     m["script_blob"] if m["script_blob"] else scripts,
+                     cooked=True)
         write_member(pkg, DST_SCRIPT, pl_script + 1, inits, cooked=True)
         write_member(pkg, DST_EVENTS, pl_events, m["events_blob"], cooked=True)
-        write_member(pkg, DST_MSG, pl_msg, empty_message_bank(), cooked=True)
+        # THE MAP'S OWN TEXT, carried whole rather than re-encoded. The banks
+        # are the same container and the charmaps are identical, so the bytes
+        # already say what they say -- and a bank a script indexes has to keep
+        # every one of its message numbers, so carrying part of one is not an
+        # option anyway.
+        src_msg = maps[m["name"]]["msg"]
+        write_member(pkg, DST_MSG, pl_msg,
+                     msg_src[src_msg] if (opts["scripts"] and 0 <= src_msg
+                                          < len(msg_src))
+                     else empty_message_bank(), cooked=True)
 
         # The preload list sizes the billboard resource heap (`count + 3` in
         # `ov5_021ECE40`), so a map names its own people rather than borrowing
@@ -1220,11 +1793,12 @@ def main(argv: list[str]) -> int:
         label_id = 0
         if m["label"] is not None:
             if dest_rom is None:
-                die("--label needs --dest-rom: the location-name bank the "
+                die("a place name needs --dest-rom: the location-name bank the "
                     "banner reads belongs to THIS game, and the cartridge does "
                     "not carry one this engine reads")
-            cm = charmap(_engine_root())
-            missing = sorted({c for c in m["label"] if c not in cm})
+            if not cmap:
+                cmap.update(charmap(_engine_root()))
+            missing = sorted({c for c in m["label"] if c not in cmap})
             if missing:
                 die("the engine's charmap has no code for %s -- a label it "
                     "cannot draw is worse than none"
@@ -1237,52 +1811,38 @@ def main(argv: list[str]) -> int:
             # gives its Pokemon Center the city's own map section -- so a name
             # already appended in this run is reused rather than appended
             # twice under two numbers.
-            encoded = [cm[c] for c in m["label"]] + [0xFFFF]
+            encoded = [cmap[c] for c in m["label"]] + [0xFFFF]
             if m["label"] in label_ids:
                 label_id = label_ids[m["label"]]
-                print("portmap: %s draws the place name already appended as "
-                      "text %d" % (m["name"], label_id))
             else:
                 label_id = len(label_bank)
                 label_bank.append(encoded)
                 label_ids[m["label"]] = label_id
-                print("portmap: %s place name %r appended to the location-name "
-                      "bank as text %d" % (m["name"], m["label"], label_id))
 
-        est = m["estats"]
-        print("portmap: %s events -> %d people, %d signs, %d doors "
-              "(%d parked), %d triggers dropped%s"
-              % (m["name"], est.get("people", 0), est.get("signs", 0),
-                 est.get("warps", 0), est.get("warps_parked", 0),
-                 est.get("triggers_dropped", 0),
-                 ("; %d hidden by the map's own arrival script"
-                  % est["dropped_hidden"]) if est.get("dropped_hidden") else ""))
-        if m["hidden_unread"] and est.get("dropped_unread"):
-            print("portmap:   %d people carry a hide flag and %s has no row in "
-                  "mmo/MAPSCENES, so they are left behind rather than guessed"
-                  % (est["dropped_unread"], m["name"]))
-        if m["used_gfx"]:
-            print("portmap:   people drawn by gfx %s, mmodel %s"
-                  % (sorted(m["used_gfx"]),
-                     sorted(v[1] for v in gfx_map.values()
-                            if v[0] in m["used_gfx"])))
-
-        bgm = m["bgm_id"] if m["bgm_id"] is not None else 0
-        rows.append([m["header"], m["_alloc"]["area"], pl_mm,
-                     m["_alloc"]["matrix"], pl_script, pl_script + 1, pl_msg,
+        bgm = m["bgm_id"]
+        if bgm is None:
+            bgm = music.get(m["src_bgm"], 0)
+        matrix = (region_matrix[m["region_of"]] if m["matrix"] == 0
+                  else matrix_dst[(m["matrix"], m["area"])])
+        rows.append([m["header"], area_dst[m["area"]]["area"], pl_mm,
+                     matrix, pl_script, pl_script + 1, pl_msg,
                      bgm, bgm, ENCOUNTERS_NONE, pl_events, label_id,
                      kind["window"], OVERWORLD_WEATHER_CLEAR, kind["camera"],
                      kind["map_type"], kind["battle_bg"], kind["bike"],
                      kind["run"], kind["escape"], kind["fly"]])
-        print("portmap: %s -> map header %d (bank %d map %d on the wire), "
-              "scripts %d/%d, events %d, text %d, preload %d, bgm %s"
+        est = m["estats"]
+        print("portmap: %-40s hdr %4d (bank %d map %3d)  matrix %3d area %3d  "
+              "%2d people %2d signs %2d doors (%d parked)"
               % (m["name"], m["header"], m["header"] >> 8, m["header"] & 0xFF,
-                 pl_script, pl_script + 1, pl_events, pl_msg, pl_mm,
-                 bgm if bgm else "none"))
+                 matrix, area_dst[m["area"]]["area"], est.get("people", 0),
+                 est.get("signs", 0), est.get("warps", 0),
+                 est.get("warps_parked", 0)))
 
     if label_bank is not None:
         write_member(pkg, DST_MSG, MSG_BANK_LOCATION_NAMES,
                      encode_bank(label_bank, label_seed), cooked=True)
+        print("portmap: %d place name(s) appended to the location-name bank"
+              % len(label_ids))
 
     # THE MATERIAL-SHAPE TABLE, GROWN. A prop in the area's preload list is
     # loaded and textured by that list; what an APPENDED id still needs is a row
@@ -1348,20 +1908,66 @@ def main(argv: list[str]) -> int:
         dest.write_bytes(opts["sdat"].read_bytes())
         print("portmap: sound archive -> %s (%d bytes)"
               % (SDAT_PATH, dest.stat().st_size))
-    elif any(m["bgm_id"] for m in opts["maps"]):
+    elif not opts["music"] and any(m["bgm_id"] for m in opts["maps"]):
         print("portmap: no --sdat, so the --bgm ids name sequences only if the "
               "package already carries one")
+
+    silent = [r[0] for r in rows if r[7] == 0]
+    if silent:
+        print("portmap: %d map(s) name sequence 0, which is a sound effect "
+              "here and not a track -- Sound_PlayBGM asserts twice on every "
+              "one of their loads. --music carries each map's own; %s"
+              % (len(silent), ", ".join(str(h) for h in silent[:8])
+                 + (" ..." if len(silent) > 8 else "")))
 
     write_generated(pkg, "cooked_maps.txt",
                     "# " + " ".join(HEADER_FIELDS) + "\n"
                     + "".join(" ".join(str(v) for v in row) + "\n"
                               for row in rows))
     write_package_shell(pkg, pkg.name,
-                        opts["maps"][0]["name"].replace("_", " ").title())
-    print("portmap: scripts not carried (signs do not read and nobody talks)")
-    print("portmap: %d map(s), %d prop models, %d people -> %s"
-          % (len(rows), len(prop_map), len(gfx_map), pkg))
+                        (" and ".join(opts["region"]) or opts["maps"][0]["name"]
+                         ).replace("_", " ").title())
+    if not opts["scripts"]:
+        print("portmap: scripts not carried (signs do not read and nobody "
+              "talks); --scripts folds them")
+    if totals.get("dropped_hidden"):
+        print("portmap: %d person(s) left behind, hidden by their map's own "
+              "arrival script" % totals["dropped_hidden"])
+    if totals.get("dropped_unread"):
+        print("portmap: %d person(s) left behind carrying a hide flag on a map "
+              "with no row in mmo/MAPSCENES" % totals["dropped_unread"])
+    if artless:
+        print("portmap: %d sprite(s) HeartGold has no art of its own for, so "
+              "the people wearing them stayed behind: %s"
+              % (len(artless), ", ".join(sorted(sprites[s][1]
+                                                for s in artless))))
+    for s, (member, pal) in sorted(mismatched.items()):
+        print("portmap: mmo/SPRITES says sprite %d is %s and mmodel member %d "
+              "calls its palette %r -- the two oracles disagree, so the art is "
+              "not carried and nobody wears it"
+              % (s, sprites[s][1], member, pal))
+    if opts["scripts"]:
+        print("portmap: %d script entries, %d folded whole (%.0f%%), %d "
+              "person(s) and sign(s) keep a script"
+              % (totals.get("entries", 0), totals.get("folded", 0),
+                 100.0 * totals.get("folded", 0) / max(1, totals.get("entries", 1)),
+                 totals.get("scripts", 0)))
+        for why, n in sorted(fold_why.items(), key=lambda kv: -kv[1])[:6]:
+            print("portmap:   %5d entries left as End -- %s" % (n, why))
+    if totals.get("dropped_noart"):
+        print("portmap: %d person(s) left behind for want of art they could be "
+              "drawn with" % totals["dropped_noart"])
+    print("portmap: %d people, %d signs, %d doors (%d of them parked outside "
+          "this package), %d triggers dropped"
+          % (totals.get("people", 0), totals.get("signs", 0),
+             totals.get("warps", 0) + totals.get("warps_parked", 0),
+             totals.get("warps_parked", 0), totals.get("triggers_dropped", 0)))
+    print("portmap: %d map(s), %d matrices, %d land members, %d areas, "
+          "%d prop models, %d people -> %s"
+          % (len(rows), len(matrix_dst) + len(region_matrix),
+             len(land_dst), len(area_dst), len(prop_map), len(gfx_map), pkg))
     return 0
+
 
 def _engine_root() -> Path:
     return _engine_pc().parent

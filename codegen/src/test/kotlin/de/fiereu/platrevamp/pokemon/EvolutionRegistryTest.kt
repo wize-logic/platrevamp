@@ -51,7 +51,7 @@ class EvolutionRegistryTest :
       val evolutions = EvolutionRegistry()
 
       test("every species that evolves has its ways in the order the game tests them") {
-        evolutions.size() shouldBe 229
+        evolutions.size() shouldBe 301
         evolutions.get(BULBASAUR) shouldBe listOf(EvolutionDef(EvolutionMethod.LEVEL, 16, IVYSAUR))
         evolutions.get(EEVEE).map { it.targetSpeciesId } shouldBe
             listOf(LEAFEON, GLACEON, JOLTEON, VAPOREON, FLAREON, ESPEON, UMBREON)

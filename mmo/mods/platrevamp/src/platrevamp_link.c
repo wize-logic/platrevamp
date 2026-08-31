@@ -75,8 +75,12 @@
 #include "trainer_info.h"
 
 #include "../../../include/charcode.h"
+#include "../../../include/species_port.h"
 #include "../../../include/client.h"
 #include "../../../include/idmap.h"
+
+/* platrevamp_moves.c: a move past Shadow Force is one only a fill serves. */
+extern int platrevamp_move_served(unsigned move);
 
 /* encounter.c, via mods/platrevamp/patches: the link-battle door, minus the party
  * order menu and the FieldTask a script would have supplied. */
@@ -335,7 +339,7 @@ static int link_build_mon(Pokemon *mon, const platrevamp_party_mon *m)
     otid = ((m->shiny ? x : (x ^ 0x8000u)) << 16) | otlo;
 
     Pokemon_Init(mon);
-    Pokemon_InitWith(mon, m->species,
+    Pokemon_InitWith(mon, (u16)mmo_species_port_engine_id(m->species),
                      m->level < 1 ? 1 : (m->level > 100 ? 100 : m->level),
                      INIT_IVS_RANDOM, TRUE, pid, OTID_SET, otid);
 
@@ -379,7 +383,7 @@ static int link_build_mon(Pokemon *mon, const platrevamp_party_mon *m)
         Pokemon_SetValue(mon, MON_DATA_ABILITY, &want);
     }
     for (i = 0; i < 4; i++) {
-        if (m->move[i] == 0)
+        if (m->move[i] == 0 || !platrevamp_move_served(m->move[i]))
             continue;
         Pokemon_ResetMoveSlot(mon, m->move[i], (u8)i);
         if (m->move_pp[i] != 0) {

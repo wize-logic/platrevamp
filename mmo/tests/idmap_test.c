@@ -50,12 +50,20 @@ int idmap_tests_run(void)
 {
     failures = 0;
 
-    printf("species are the National Dex number, identity within what the engine draws:\n");
+    /* The bound here USED to be Arceus, because until a Gen 5 species could
+     * exist at all one number answered both "do both halves name this" and "can
+     * this be drawn". It moved to Genesect on 2026-08-30 with the server's own
+     * table; the drawing bounds live in sprite.h and species_port.h now, each
+     * with its own live count. Arceus still maps to itself, and 494 no longer
+     * traps, which is the whole of the change. */
+    printf("species are the National Dex number, identity across what both halves name:\n");
     CK_MAP(mmo_id_species_from_server(1, &why_), 1, "Bulbasaur (#1) maps to itself");
     CK_MAP(mmo_id_species_from_server(151, &why_), 151, "Mew (#151) maps to itself");
     CK_MAP(mmo_id_species_from_server(493, &why_), 493, "Arceus (#493) maps to itself");
+    CK_MAP(mmo_id_species_from_server(494, &why_), 494, "Victini (#494) maps, as the server has it");
+    CK_MAP(mmo_id_species_from_server(649, &why_), 649, "Genesect (#649, the last) maps");
     CK_TRAP(mmo_id_species_from_server(0, &why_), "species 0 traps");
-    CK_TRAP(mmo_id_species_from_server(494, &why_), "a dex number past Arceus traps");
+    CK_TRAP(mmo_id_species_from_server(650, &why_), "a dex number past Genesect traps");
     CK_MAP(mmo_id_species_to_server(386, &why_), 386, "engine->server species is identity too");
     CK_TRAP(mmo_id_species_to_server(0, &why_), "engine species 0 traps back");
 
@@ -63,12 +71,15 @@ int idmap_tests_run(void)
     CK_MAP(mmo_id_move_from_server(1, &why_), 1, "Pound (#1) maps to itself");
     CK_MAP(mmo_id_move_from_server(354, &why_), 354, "Psycho Boost (#354, last Gen-3) maps");
     CK_MAP(mmo_id_move_from_server(458, &why_), 458, "Double Hit (#458) maps, as the server has it");
-    CK_MAP(mmo_id_move_from_server(467, &why_), 467, "Shadow Force (#467, the last) maps");
+    CK_MAP(mmo_id_move_from_server(467, &why_), 467, "Shadow Force (#467, the last this game ships) maps");
+    CK_MAP(mmo_id_move_from_server(468, &why_), 468, "Hone Claws (#468) maps, as the server has it since 2026-08-30");
+    CK_MAP(mmo_id_move_from_server(559, &why_), 559, "Fusion Bolt (#559, the last) maps");
     CK_TRAP(mmo_id_move_from_server(0, &why_), "move 0 traps");
-    CK_TRAP(mmo_id_move_from_server(468, &why_), "a server move past the last one traps");
+    CK_TRAP(mmo_id_move_from_server(560, &why_), "a server move past the last one traps");
     CK_MAP(mmo_id_move_to_server(354, &why_), 354, "engine move sends as itself");
     CK_MAP(mmo_id_move_to_server(459, &why_), 459, "Roar of Time sends too, now the server has it");
-    CK_TRAP(mmo_id_move_to_server(468, &why_), "a move past the last platinum move traps");
+    CK_MAP(mmo_id_move_to_server(559, &why_), 559, "Fusion Bolt sends too");
+    CK_TRAP(mmo_id_move_to_server(560, &why_), "a move past the last one either side names traps");
 
     printf("items share the Gen-5 numbering; the wire id is region*1000 + that index:\n");
     CK_MAP(mmo_id_item_from_server(5001, &why_), 1, "Master Ball (5001) -> engine 1");

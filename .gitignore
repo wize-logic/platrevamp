@@ -61,6 +61,8 @@ docker-compose.override.yml
 # has decided they are ignorable.
 /mmo/mods/imports/narc/
 /mmo/mods/imports/port.log
+/mmo/mods/hgss/.cooked/
+/mmo/mods/hgss/port.log
 
 # The composed sound packages: one per soundtrack/soundfont pair
 # (sound_<tracks>_<font>, slugs pt/hg/bw), each tracking only its mod.toml.

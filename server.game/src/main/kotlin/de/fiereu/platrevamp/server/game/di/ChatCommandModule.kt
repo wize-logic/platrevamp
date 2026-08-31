@@ -3,6 +3,7 @@ package de.fiereu.platrevamp.server.game.di
 import dagger.Binds
 import dagger.Module
 import dagger.multibindings.IntoSet
+import de.fiereu.platrevamp.server.game.services.command.BoxCommand
 import de.fiereu.platrevamp.server.game.services.command.CatchCommand
 import de.fiereu.platrevamp.server.game.services.command.ChallengeCommand
 import de.fiereu.platrevamp.server.game.services.command.ChatCommand
@@ -17,6 +18,8 @@ import de.fiereu.platrevamp.server.game.services.command.KitCommand
 import de.fiereu.platrevamp.server.game.services.command.ListCommand
 import de.fiereu.platrevamp.server.game.services.command.MenuCommand
 import de.fiereu.platrevamp.server.game.services.command.MoveCommand
+import de.fiereu.platrevamp.server.game.services.command.MovesCommand
+import de.fiereu.platrevamp.server.game.services.command.PartyCommand
 import de.fiereu.platrevamp.server.game.services.command.PosCommand
 import de.fiereu.platrevamp.server.game.services.command.QuestCommand
 import de.fiereu.platrevamp.server.game.services.command.QueueCommand
@@ -48,6 +51,12 @@ interface ChatCommandModule {
   @Binds @IntoSet fun challengeCommand(command: ChallengeCommand): ChatCommand
 
   @Binds @IntoSet fun catchCommand(command: CatchCommand): ChatCommand
+
+  @Binds @IntoSet fun boxCommand(command: BoxCommand): ChatCommand
+
+  @Binds @IntoSet fun partyCommand(command: PartyCommand): ChatCommand
+
+  @Binds @IntoSet fun movesCommand(command: MovesCommand): ChatCommand
 
   @Binds @IntoSet fun storyCommand(command: StoryCommand): ChatCommand
 

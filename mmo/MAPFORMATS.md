@@ -86,6 +86,41 @@ One ceiling, and it is in the engine rather than the data. Platinum's
 Every other matrix path takes width and height from the data and is fine. That
 is a bounds fix, not a conversion.
 
+**A REGION FITS INSIDE IT, AND BOTH OF THEM DO SEPARATELY.** That 30 is the
+reason a port cuts rather than carries member 0 whole — and it is not the
+reason a port cuts *per map*, which is what the first one did. HeartGold's
+overworld holds both regions side by side, and each of them alone is well
+inside the bound: measured over the cells whose owning header carries that
+region's `regionNo`, and leaving out `MAP_HEADER_EVERYWHERE` — the sea, which
+owns 291 of the 492 filled cells and spans the whole width of both —
+
+| region | cells | rectangle |
+|---|---|---|
+| Johto | 99 owned, 224 in the rectangle | x 2..25, y 1..14 → **24 × 14** |
+| Kanto | 102 owned | x 22..44, y 1..15 → **23 × 15** |
+| both together | 201 | x 1..45 → 45 wide, past the bound |
+
+So `portmap.py --region johto,kanto` cuts **one matrix per region** — Johto
+24 × 14, Kanto 23 × 15 — and every outdoor map of each sits on its own, exactly
+as every outdoor map in Sinnoh sits on Platinum's own member 0. They are one
+PACKAGE and two matrices: one package because a package's appended members must
+start at the built image's counts and run without a gap, and because the doors
+between the two only work when both ends are in it; two matrices because
+together they span 45 columns against the engine's 30. Crossing between them is
+a matrix change, which is what a door has always been — of 1,317 carried doors
+only **9** now lead outside the package. That is what makes a road out of a town a road: `FieldMap_ChangeZone`
+reads the header under the player out of the matrix's own header grid as they
+walk, so the grid carries the ids THIS PORT handed out. Cut each map into a
+matrix of its own instead — which is what a single-map port has to do — and
+every one of those roads is a wall.
+
+Four of Route 27's cells fall inside Johto's rectangle and are left empty,
+because HeartGold's own header calls that road Kanto. An empty cell has no land
+data behind it, so there is nothing there to stand on; the server was told the
+same thing on 2026-08-30 (`MovementService.isWalkable` had been treating a tile
+with no record as one to allow, which is right for a GBA map carrying its own
+block data and wrong for a plane with edges).
+
 ## Land data — four bytes and a tail
 
 Platinum's member is four `u32` sizes then four sections. The engine reads the
@@ -425,9 +460,17 @@ table the two games do not share:
   "no script": in Platinum an object with no script is created *without asking
   about its hide flag at all*, which is a different object.
 
-The trainer type goes with the script (a trainer who sees you starts a battle
-out of a script that did not cross) and the coordinate triggers are dropped
-whole, for the same reason.
+A TRAINER is the exception to the script rule, because a trainer's script id is
+not a map-local one. Both games turn `3000 + trainer - 1` — or 5000, for the
+second half of a double battle — into a trainer number and run a common script
+of their own off it, and both games' own constants say those two numbers
+(`_std_npc_trainer` and `_std_npc_trainer_2` there,
+`SCRIPT_ID_OFFSET_SINGLE_BATTLES` and `_DOUBLE_BATTLES` here). So a person whose
+trainer `tools/porttrainers.py` carried keeps their trainer type — their sight
+range — and gets the id their NEW trainer number names. One this run did not
+carry has their trainer type zeroed like everybody else and stands there.
+
+The coordinate triggers are still dropped whole.
 
 ### Movement types — a shared table, and the evidence is 2,667 objects
 
@@ -744,23 +787,267 @@ location-name bank, and writes a map header row so the result is addressable.
 **Goldenrod City is in the game** — drawn, textured, walkable, peopled, playing
 its own music, and you can walk into the Pokemon Center.
 
-**What is still shut, and it is one thing.** Scripts. 106 shared macro names, 14
-of them disagreeing on arity, and no second oracle to confirm a rename; a ported
-map is standable, correct underfoot, peopled, and silent. Its signs do not read
-and nobody talks. Its DOORS do open — a warp is a record the engine acts on
-rather than a script, so 2026-08-22 took that off this list along with "nobody
-is home". `tools/modport.sh` turns a `text` line down by name for
-exactly that reason.
+**Scripts were the last thing shut, and half of that closed on 2026-08-30.**
+The refusal was exact and it was right at the time: 853 renumbered opcodes with
+no oracle at either end, and a script that guessed at one would run and do the
+wrong thing. Two oracles answered it.
+
+*The first is the shape of the table.* Both games assemble their scripts from a
+macro file that states the exact width of every operand. Line the two sequences
+of widths up and they are the same table with a handful of insertions:
+HeartGold's 0..32 are this game's 0..32, its 36..63 are this game's 35..62, its
+64..109 are this game's 64..109. A run thirty commands long in which every
+operand width matches is not a coincidence to be believed — one wrong pairing
+inside it would break the widths somewhere.
+
+*The second falsifies the first.* 73 macro names are spelt identically in both
+trees, two decompilation teams arriving at the same word apart, and each one is
+an assertion about where a command landed. A run is kept only when at least two
+fall inside it and **not one contradicts it**. That is what separates the three
+runs above — 13, 7 and 14 confirmations — from the ones higher up the table
+that are thirty commands of matching widths with nothing confirming them. Those
+are refused, and the 12 name matches that contradict their own block are what
+says they had to be. `mmo/SCRCMD` is the result and `tools/gen_scripts.py`
+generates it from both trees on every check.
+
+**And a ported script is folded, not remapped**, which is the decision that
+made the rest of it possible. Nearly every person in Johto is behind a branch on
+a flag or a variable of a story a ported region does not carry:
+
+    LockAll / FacePlayer
+    CompareVarToValue VAR_x, 1
+    GoToIf ne, +13
+    NPCMsg 9 / WaitButton / CloseMsg / ReleaseAll / End
+
+A remap would have to carry `VAR_x`, whose number means something else in this
+game's own save. A port does not have to: it **knows** what `VAR_x` reads,
+because nothing in this world has ever set it. So `tools/portscript.py` answers
+every story read with its initial value, drops every story write, decides every
+branch that follows, and emits the straight line the game would have run on a
+fresh save — the line that person says before anything has happened, which is
+the only line a world with no story has any business showing. The comparison
+that decides it is `sConditionTable[6][3]`, decompiled twice, apart,
+identically.
+
+**What that comes to, over Johto and Kanto:** 1,148 of 2,476 script entries
+fold whole (46%), and **964 of their people and signs keep a script**. An entry
+that will not fold is emitted as a bare `End`, so its object still points at its
+own entry and simply does nothing — which is what every person on a ported map
+did before this. What refuses one is counted rather than guessed past: a command
+`mmo/SCRCMD` does not pair, a command with an operand this port cannot name, a
+story command that is neither a read it can fold nor a write it may drop, a loop
+(a pc reached twice does not terminate under folding), or a trace past the step
+cap. The largest single blocker is HeartGold's `ScrCmd_609`.
+
+**And what a step meets crosses too, on the server side only.** A ported map's
+own header keeps `wildEncountersArchiveID = 0xFFFF`, so the engine never rolls
+an encounter of its own — two opinions about what a step met is worse than
+either — and the tables go to the server, where `EncounterService.onStep`
+already rolls Sinnoh's. They come out of
+`files/fielddata/encountdata/gs_enc_data.json`, which that decompilation
+commits as TEXT rather than as an archive, so this needs no cartridge at all: a
+map joins its entry by the code its own header names
+(`.wildEncounterBank = ENCDATA_R29` → `"map": "R29"`), which `mmo/MAPS` carries
+in a column of its own. **135 entries, 406 tables, on 259 of the 538 maps**;
+the other 405 headers say `ENCDATA_NA` and meet nothing.
+
+Grass carries its morning table as authored and its day and night species as
+the same swaps this model already holds for Sinnoh's; surfing, Rock Smash and
+the three rods carry their own slot weights, which are the same fixed Gen 4
+numbers in both games. Two things are left out and named rather than guessed:
+the **swarm** and the **second-cartridge pairs**, because this file says which
+species they are and nothing here says which SLOTS the source game writes them
+over — Platinum's are read out of its own `WildEncounters_TryWildEncounter` and
+the equivalent has not been read here — and because both are variants the
+server applies to nobody, needing per-day and per-player state that lives
+nowhere yet. One thing is a substitution: a slot that differs between the two
+cartridges (`{"HEARTGOLD": …, "SOULSILVER": …}`, for a species or a level)
+takes **HeartGold's**, because a server holds one table for everyone and the
+package it describes may have been filled from either image.
+
+The species names are read against the SOURCE game's own numbers, which is
+right by construction for reading its data; that the destination agrees about
+them is a separate claim, and `tests/mapformat_test.sh` checks it over both
+trees' headers, every name they share.
+
+**Trainers cross, and they need no ported script at all.** This page said the
+opposite until 2026-08-30, on the strength of a doc comment that had outlived
+its function: `platrevamp_local_trainer_battles_enabled()` returns 1 and has since
+the party seat became faithful, and `TrainerSightService` stands down for a
+`CLIENT_RUNS_SCRIPTS` session on purpose. The engine fights the fight and
+reports the outcome and the prize over the local-play block, which is a path
+with no trainer id in it at all.
+
+What that leaves is data and an address. This game's own `Battles_Trainer`
+(`res/field/scripts/scripts_battles.s`) does the whole encounter off the script
+id — the approach, the intro line, the battle, the defeated flag, the line
+afterwards, the rematch — so `TrainerBattle` never needs a pairing in
+`mmo/SCRCMD` for an ordinary route trainer. `tools/porttrainers.py` appends the
+data and the fill rewrites the id:
+
+| | | |
+|---|---|---|
+| `trdata` | the header | **20 bytes in both games, field for field.** Both trees' accessors walk the same ten fields in the same order (`TrainerAttr` there, `TrainerDataParam` here), and this game's own build file says its `trainerType` is "internally called trainerType for compatibility reasons" where it means the class. Over all 1,666 members: byte 0 is 0..3 on both sides, byte 2 is 0 in every one, and the battle type is 0 or 2 on both. |
+| `trpoke` | the party | **carried verbatim.** For all 22 combinations of party shape and party size either game uses, the member is the same number of bytes in both. |
+| `trmsg` | what they say | `trtblofs` is a u16 per trainer into `trtbl`, whose 4-byte records are (trainer, message type) and whose ordinal IS the string's index. Both games read it with the same six lines, and the message types are the same numbers with the same meanings. |
+| names | one per trainer | msg_0729 there, bank 618 here. |
+
+390 of HeartGold's 738 trainers stand on the ground in Johto and Kanto and only
+those cross, appended at 928.
+
+**What a ported trainer loses is its class.** The class byte indexes three
+105-entry tables of this game's — the gender its party generator reads, the
+prize multiplier, and the name a battle prints — so a carried byte would read
+past the end of all three. `mmo/TRAINER_CLASS` pairs the two lists where two
+oracles agree (the trees' own constants, normalised, AND the name each game
+prints), which covers 287 of the 390. The other 103 are Johto's own classes —
+Sage, Firebreather, Team Rocket, Boarder — that this game has no drawing of,
+and they fight as `DP_PLAYER_MALE_2` / `_FEMALE_2` by their own gender: the two
+classes no trainer of this game's uses, whose picture is a plain trainer and
+whose printed name is the generic one. **It costs them their prize money**,
+because those two classes' multiplier is 0. Closing that means porting the
+classes themselves — five members at `class * 5` into `trfgra`, which
+`mmo/TRAINER_GFX` and the `trainer` recipe kind already do, plus rows in the
+two tables and a name in bank 619.
+
+**A ported trainer stays beaten**, which is the one thing that needed the
+engine. `Script_SetTrainerDefeated` is `TRAINER_DEFEATED_FLAGS_START + trainer`
+and that block is exactly 928 flags for exactly 928 trainers, with
+`FLAG_BAG_ACQUIRED` at 2400 behind it: the arithmetic walks straight out of the
+block, and the 130th ported trainer beaten would have handed the player their
+bag. `mods/platrevamp/patches/include/vars_flags.h.patch` grows the flag array at
+its **top**, where it renumbers nothing, and
+`patches/src/script_manager.c.patch` sends a ported number there instead. It
+costs 116 bytes of `VarsFlags` and nothing on the wire — both directions of
+0xCB carry flags as a sparse list of ids.
+
+The block does *not* start at 2912, and the reason is worth the sentence: this
+client already hands out ids past the engine's last flag for state kept outside
+`VarsFlags`, and `MMO_SCRIPT_FLAG_RUNNING_SHOES` is 3000. The first version of
+this laid the ported block straight over it, so beating one particular ported
+trainer would have granted the running shoes rather than being remembered —
+and a synthetic id is diverted **by id** on the way in, so nothing would have
+said so. There are two declared bands now, 160 synthetic then 768 ported, and
+`platrevamp_script.c` will not compile if a synthetic id leaves its own.
+
+**The text crosses for nothing.** The two games' message banks are the same
+container and their charmaps are **identical** — 2,871 characters, every one at
+the same code — so a bank is carried whole and a re-encode of one comes back
+byte for byte. That is checked rather than assumed.
+
+**What is still shut.** A ported map's ARRIVAL scripts, which every one of
+Johto's branches on the story this port does not carry — folding one would put
+a cutscene on a doorstep in a world where its reason never happened. A SCRIPTED
+battle — a gym leader or a rival — for a reason worth stating precisely,
+because the obvious answer is wrong. Sound effects inside a script,
+whose ids number a different archive: a command whose operands are all sound
+are dropped, so a ported line of dialogue opens without its beep. And the
+story itself: 367 flags and 174 variables of Johto's, against 103 unused flags
+and 20 unused variables here, so carrying rather than folding them needs a
+store of the port's own rather than a relocation.
+
+### A scripted battle, and why pairing its command buys nothing (2026-08-30)
+
+30 of the two regions' script entries stop at `TrainerBattle`, HeartGold's
+command 213. It has two operands more than this game's `StartTrainerBattle`, so
+the width alignment refuses it, and the obvious plan is to hand-add the row.
+
+**Measured: pairing it unlocks exactly zero entries.** All 30 then stop at the
+very next command, `CheckBattleWon` — and that one cannot simply be paired
+either, because of what the fold IS. The fold's whole claim is that every read
+has a known answer in a world where the story has not happened. A battle's
+outcome is not that kind of read: it is decided by the fight, at run time, and
+folding the branch after it would emit the losing side of every gym in Johto.
+
+So the piece that is actually missing is a fold that keeps a branch. The shape
+is narrow enough to be safe — retail writes it one way every time:
+
+    TrainerBattle T, 0, 0, 0
+    CheckBattleWon VAR_SPECIAL_RESULT
+    Compare VAR_SPECIAL_RESULT, 0
+    GoToIfEq _lost
+
+so a fold could require exactly that idiom, emit the compare and the branch,
+fold both continuations, and lay them out one after the other — each already
+ends in `End`, so the branch is a single forward jump over the fall-through and
+nothing else has to move. Anything not of that shape refuses, as today.
+
+With that, and with the two commands paired, **5 of the 30 fold whole**. 18
+more stop at `FadeScreen`, which the alignment already pairs by name and by
+width and classes `foreign` only because this game's macro spells its operands
+`transition, frames, type, color` against HeartGold's `arg0, speed, direction,
+color` — four immediates either way, and a candidate for an evidenced override
+rather than a refusal. The last 7 are a `CallStd` into a common-script id space
+that is not shared, and two more run-time reads (`GetPlayerFacing`,
+`GetPartyCount`) of the same kind as `CheckBattleWon`.
+
+Two more things a translation would need, and neither is in the fold:
+
+* the operand is a **trainer id in the source's space**, so it has to be
+  renumbered through the same map the object events go through — and those
+  trainers are named in a script body rather than in an object event, so the
+  porter's "which trainers does this run place" pass has to read the scripts
+  too, before it carries any;
+* a gym leader awards a **badge** with a `SetFlag` the fold drops, and their
+  "already beaten" gate is a story flag rather than the trainer-defeated one,
+  so even folded they would fight again every time. That is the story store,
+  and it is the same wall as everything else on this list.
+
+Its DOORS do open — a warp is a record the engine acts on rather than a script,
+so 2026-08-22 took that off this list along with "nobody is home".
 
 **Black is still shut for the older reason.** No Gen 5 source to read, a
 container that is not a shuffle away, a tile record of the wrong width, and
 walkability itself a guess between three bits. Nothing above applies to it.
 
-**And the recipe grammar has not caught up.** `map` and `music` are turned down
-in `tools/modport.sh` not because they cannot be ported but because a recipe
-line is four columns — code, kind, source, destination — and a map needs a
-header id, a label and a BGM besides. Running the two tools directly is what a
-port does today. That is a gap and it is named as one, which is the distinction
-this page has always insisted on: a refusal says which of the two it is.
+**And the recipe grammar caught up for a REGION, on 2026-08-30.** `map` and
+`music` are still turned down in `tools/modport.sh`, for the reason they always
+were: a recipe line is four columns — code, kind, source, destination — and one
+map needs a header id, a label and a BGM besides. A whole region needs none of
+them, because every one is a function of the region rather than of the line:
+
+* the **address** is `594 + the map's own source header`, a rule both halves of
+  this repository compute rather than a table either writes down. Not an index
+  over the run: an index would have moved every Johto map the day Kanto was
+  ported beside it, and a saved position would have named somewhere else. A
+  source header does not move, and the source numbers both its regions out of
+  one table, so the two never collide. (594 is the first free header id:
+  Platinum's own table is 593 entries and 593 is the authored hub's.)
+* the **place name** is the header's own `mapsec`, which indexes HeartGold's
+  location-name bank one for one — 235 sections, 235 rows in `msg_0279.gmm` —
+  and is appended to this game's bank by the porter;
+* the **music** is whatever each map already asked for: `--music` drives
+  `tools/portmusic.py`'s writer once per distinct track and threads the appended
+  sequence ids into the headers, 54 tracks for a whole Johto. It is not an
+  optional nicety — sequence 0 is a sound effect here and not a track, so a map
+  left on it makes `Sound_PlayBGM` assert twice on every load.
+
+So `IPKE region johto -` is the whole line, one per region, and
+`make -C mmo import IMPORT_PKG=mods/hgss IMPORT_ROM=<your heartgold.nds>`
+fills `mmo/mods/hgss` from the player's own cartridge with **both regions**:
+**538 maps, 283 matrices, 649 land members, 98 area records, 529 prop models,
+125 people, 1,891 of them placed, 1,034 signs, 1,317 doors of which 9 lead out
+of the package, 82 tracks** — and the text and folded scripts below.
+
+Two engine numbers had to move for that, both by a patch this repository owns
+and both because a region is two orders of magnitude more of the world than a
+city (`mmo/ENGINE_LIMITS.md` carries them): `PC_MODFS_MAX_MAPS` 16 → 512, and
+`MAX_MAP_PROP_MODEL_FILES` 768 → 1152, since the two regions append 529 prop
+models on top of the 590 this game ships and the engine indexes that table by
+the absolute model id. `PC_MODFS_MAX_MAPS` went 512 → 1024 when Kanto joined
+Johto: 538 cooked rows.
+
+One map at a time is therefore still a gap and not a refusal, and the two are
+different: a refusal has a measurement behind it and closing it needs a source
+nobody has, while a gap closes by writing three more columns. **That is a gap
+and it is named as one**, which is the distinction this page has always
+insisted on: a turn-down says which of the two it is.
+
+Three things a region port leaves behind, each counted rather than silent:
+372 people whose map has no row in `mmo/MAPSCENES` and who carry a hide flag
+nothing here can evaluate; 100 more wearing one of 39 sprites HeartGold has no
+art of its own for (the `VAR_n` slots a script fills in, the gate shutters, the
+static follower Pokemon); and 162 coordinate triggers, which are scripts with no
+person attached.
 
 `tests/mapformat_test.sh` holds the table to the trees on every run.

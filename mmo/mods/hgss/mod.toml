@@ -1,0 +1,6 @@
+id = "hgss"
+name = "Johto and Kanto"
+version = "1.0.0"
+authors = ["platrevamp"]
+requires = []
+load_after = []

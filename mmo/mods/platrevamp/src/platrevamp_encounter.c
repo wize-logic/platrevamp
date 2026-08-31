@@ -30,8 +30,12 @@
 #include "unk_02054884.h"
 
 #include "../../../include/charcode.h"
+#include "../../../include/species_port.h"
 #include "../../../include/client.h"
 #include "../../../include/idmap.h"
+
+/* platrevamp_moves.c: a move past Shadow Force is one only a fill serves. */
+extern int platrevamp_move_served(unsigned move);
 
 extern void platrevamp_script_gave_pokemon_named(int species, int level, int hp,
                                               const void *nick_charcodes); /* platrevamp_boot.c */
@@ -155,7 +159,9 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
         level = 100;
 
     Pokemon_Init(mon);
-    Pokemon_InitWith(mon, m->species, level, INIT_IVS_RANDOM, TRUE,
+    /* Victini and Snivy are 650 and 651 inside the engine (species_port.h). */
+    Pokemon_InitWith(mon, (u16)mmo_species_port_engine_id(m->species), level,
+                     INIT_IVS_RANDOM, TRUE,
                      platrevamp_mon_personality(m->id, m->nature), OTID_NOT_SET,
                      0);
     /* The engine keeps a location LABEL, not a map: several headers share one
@@ -217,8 +223,10 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
 
         Pokemon_SetValue(mon, MON_DATA_SUPER_COOL_RIBBON + s, &on);
     }
+    /* A move past Shadow Force is one only a fill serves; without one the
+     * slot stays empty rather than indexing past six archives. */
     for (s = 0; s < 4; s++) {
-        if (m->move[s] != 0) {
+        if (m->move[s] != 0 && platrevamp_move_served(m->move[s])) {
             Pokemon_ResetMoveSlot(mon, m->move[s], (u8)s);
             if (m->move_pp[s] != 0) {
                 u8 pp = m->move_pp[s];
@@ -414,7 +422,7 @@ static int report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
 
                     if (held != NULL
                         && (u16)Pokemon_GetValue(held, MON_DATA_SPECIES, NULL)
-                               == p->mon[k].species)
+                               == (u16)mmo_species_port_engine_id(p->mon[k].species))
                         s_slot_id[j] = p->mon[k].id;
                 }
                 j++;
