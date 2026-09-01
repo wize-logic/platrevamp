@@ -175,8 +175,31 @@ SRC_AREABUILD = "a/0/4/3"      # 104 preload lists: u16 count, then u16 ids
 SRC_PROPTEX = "a/0/7/0"        # 104 NSBTX, one per prop set
 SRC_EVENTS = "a/0/3/2"         # 491 zone_event members
 SRC_SCRIPT = "a/0/1/2"         # 965 scr_seq members, the field scripts
+STD_MISC_MEMBER = 3            # scr_seq_0003: the shared routines CallStd names
+STD_MISC_MSG = 40              # msg_0040: the bank those routines speak from
 SRC_MSG = "a/0/2/7"            # 829 message banks, one per map that talks
 SRC_MMODEL = "a/0/8/1"         # 863 NSBTX, the overworld people
+# What a prop DOES: 273 animation archives (NSBTA material glows, NSBCA joint
+# swings, NSBTP screen frames), and one 24-byte row per prop model naming up
+# to four of them. The row's extra word over this game's 20-byte shape is
+# never read by either engine's manager, so a row crosses by dropping it.
+SRC_ANIME = "a/1/0/6"
+SRC_ANIMELIST = {SRC_PROPMODEL: "a/1/0/7",   # rows for the outdoor archive
+                 SRC_PROPROOM: "a/1/0/8"}    # rows for the indoor archive
+# What the world looks like by the clock: the source keeps its light
+# schedules as loose ASCII files and picks one per area through the HIGH
+# byte of the record's fourth u16 (the low byte is the indoor flag), by
+# its own table: 0 -> area01, 1 -> area00, 2 -> dun20_01, anything else
+# -> area00 (AreaDataManager_GetAreaLightArchiveID + the filename table
+# at ov01_02206450). This game reads the same commas and the same CR out
+# of a NARC member instead, so a file crosses whole as an appended
+# member. Lighting the ported world with THIS game's own outdoor file
+# was measured wrong on 2026-08-31: its night template paints the
+# source's land materials pastel teal while the props keep their colors.
+SRC_LIGHT_TABLE = ("data/area00light.txt", "data/area01light.txt",
+                   "data/area02light.txt", "data/dun20_01light.txt",
+                   "data/dun20_02light.txt")
+SRC_LIGHT_PICK = {0: 1, 1: 0, 2: 3}
 
 # This game's, by the names its own decomp gives them.
 DST_LAND = "fielddata/land_data/land_data.narc"
@@ -189,6 +212,9 @@ DST_PROPTEX = "fielddata/areadata/area_build_model/areabm_texset.narc"
 DST_MSG = "msgdata/pl_msg.narc"
 DST_MMODEL = "data/mmodel/mmodel.narc"
 DST_MMLIST = "fielddata/mm_list/move_model_list.narc"
+DST_ANIME = "arc/bm_anime.narc"
+DST_ANIMELIST = "arc/bm_anime_list.narc"
+DST_LIGHT = "data/arealight.narc"
 
 # The bank the field's place-name banner reads, and the two constants the
 # engine's own MessageBank_Load decodes it with (src/message.c). A bank is a
@@ -278,6 +304,18 @@ KINDS = {
 MAP_KINDS = {"city_town": "city", "interior": "interior",
              "route": "route", "cave": "cave"}
 
+# The battle themes a region fights to: wild, trainer, gym leader. HeartGold
+# splits these by region -- Kanto has its own three -- and a package that
+# carries a region's maps should carry its fights too. Ported beside the field
+# tracks and written per header into `.cooked/generated/battle_bgm.txt`, which
+# the client reads at battle start; a package cooked before this file existed
+# simply keeps this game's own themes.
+BATTLE_SEQS = {
+    "johto": ("SEQ_GS_VS_NORAPOKE", "SEQ_GS_VS_TRAINER", "SEQ_GS_VS_GYMREADER"),
+    "kanto": ("SEQ_GS_VS_NORAPOKE_KANTO", "SEQ_GS_VS_TRAINER_KANTO",
+              "SEQ_GS_VS_GYMREADER_KANTO"),
+}
+
 # --------------------------------------------------------------------- events
 #
 # A zone_event member is four counts and four arrays, interleaved: count, its
@@ -361,12 +399,6 @@ MAP_MATRIX_MAX_NAME = 16
 # ported member then has the same shape as one of this game's own.
 CARRIED_BITS = 0x80FF
 
-# The lighting field is NOT carried. HeartGold packs a byte pair there (0x0101
-# on most outdoor records) where Platinum keeps a u16 index into its own
-# lighting set archive, so carrying the number would index a set that does not
-# mean the same thing. Platinum's own outdoor lighting is used instead, and
-# that is a substitution rather than a port -- recorded here rather than hidden.
-PL_OUTDOOR_LIGHTING = 1
 PL_AREA_DUMMY = 1
 
 # WHERE A PORTED MAP'S HEADER ID STARTS. This game's own table is 593 entries
@@ -394,6 +426,9 @@ PL_COUNT = {
     DST_MSG: 724,
     DST_MMODEL: 470,
     DST_MMLIST: 16,
+    DST_ANIME: 98,
+    DST_ANIMELIST: 590,
+    DST_LIGHT: 4,
 }
 
 # A map prop is 48 bytes beginning with a u32 model id. The engine indexes its
@@ -482,11 +517,23 @@ def load_sprites(path: Path) -> dict[int, tuple[int | None, str]]:
     return out
 
 
-def load_scenes(path: Path) -> dict[str, set[int] | None]:
-    """map name -> the flags its arrival script leaves set, or None if unread."""
+class Scene:
+    """What a map's own arrival script does to its people on a save that was
+    never played: the flags it leaves SET (a person under one is not created),
+    the people it deletes by number (`HidePerson`) and the ones it creates
+    whatever their flag says (`ShowPerson`)."""
+
+    def __init__(self) -> None:
+        self.flags: set[int] = set()
+        self.hide: set[int] = set()
+        self.show: set[int] = set()
+
+
+def load_scenes(path: Path) -> dict[str, Scene | None]:
+    """map name -> its Scene, or None if mmo/MAPSCENES could not read it."""
     if not path.is_file():
         die("no %s; run tools/gen_mapscenes.py" % path)
-    out: dict[str, set[int] | None] = {}
+    out: dict[str, Scene | None] = {}
     for line in path.read_text().splitlines():
         m = re.match(r"^hg\s+(\S+)\s+(.*)$", line)
         if not m:
@@ -494,11 +541,33 @@ def load_scenes(path: Path) -> dict[str, set[int] | None]:
         rest = m.group(2).split("#")[0].strip()
         if rest == "?":
             out[m.group(1)] = None
-        elif rest == "-":
-            out[m.group(1)] = set()
-        else:
-            out[m.group(1)] = {int(tok.split("=")[1], 0)
-                               for tok in rest.split() if "=" in tok}
+            continue
+        sc = Scene()
+        for tok in rest.split():
+            if tok.startswith("hide="):
+                sc.hide.add(int(tok[5:]))
+            elif tok.startswith("show="):
+                sc.show.add(int(tok[5:]))
+            elif "=" in tok:
+                sc.flags.add(int(tok.split("=")[1], 0))
+        out[m.group(1)] = sc
+    return out
+
+
+def load_walls(path: Path) -> dict[str, tuple[set[int], set[int]]]:
+    """map name -> (flags to treat as SET, flags to treat as CLEAR) on top of
+    the scene: mmo/MAPWALLS, the hand-written rows for the people the story
+    stood in a visitor's way and the ones it kept off stage."""
+    out: dict[str, tuple[set[int], set[int]]] = {}
+    if not path.is_file():
+        return out
+    for line in path.read_text().splitlines():
+        m = re.match(r"^hg\s+(\S+)\s+(set|clear)\s+(\w+)=(0x[0-9A-Fa-f]+|\d+)",
+                     line)
+        if not m:
+            continue
+        row = out.setdefault(m.group(1), (set(), set()))
+        row[0 if m.group(2) == "set" else 1].add(int(m.group(4), 0))
     return out
 
 
@@ -766,10 +835,11 @@ def pick_props(placed: list[int], listed: list[int], texset: bytes,
         % (name, SRC_PROPMODEL, SRC_PROPROOM))
 
 
-def convert_events(member: bytes, ox: int, oy: int, hidden: set[int] | None,
+def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
                    gfx_of, headers: dict[int, int], stats: dict,
                    kept: list[bool] | None,
-                   trainers: dict[int, int] | None = None
+                   trainers: dict[int, int] | None = None,
+                   walls: tuple[set[int], set[int]] | None = None
                    ) -> tuple[bytes, set[int]]:
     """One map's people, signs, doors and triggers as this game reads them.
 
@@ -783,7 +853,11 @@ def convert_events(member: bytes, ox: int, oy: int, hidden: set[int] | None,
       left behind, because HeartGold has no art of its own under that id;
     * the HIDE FLAG, which becomes 0 -- a flag nothing sets -- after the
       object has been kept or dropped on what mmo/MAPSCENES says the source's
-      own arrival script does with it;
+      own arrival script does with it, and on what mmo/MAPWALLS says a
+      visitor should find instead: a `set` row drops a person the story put
+      in the way, a `clear` row keeps one it kept off stage, and either wins
+      over the scene. A person the arrival script deletes by number
+      (`hide=N`) is dropped whatever their flag says;
     * the SCRIPT, which keeps its number when `kept` says that entry folded
       and becomes 0 -- the do-nothing script of the archive this port writes
       beside the map -- when it did not. An id is 1-based into the map's own
@@ -817,16 +891,25 @@ def convert_events(member: bytes, ox: int, oy: int, hidden: set[int] | None,
         struct.pack_into("<ii", r, 4, x - ox, z - oy)
         bgs.append(bytes(r))
 
+    walled, opened = walls if walls else (set(), set())
     objs = []
     for rec in ev["obj"]:
         r = bytearray(rec)
-        sprite, = struct.unpack_from("<H", r, 2)
+        oid, sprite = struct.unpack_from("<HH", r, 0)
         flag, = struct.unpack_from("<H", r, 8)
+        if scene is not None and oid in scene.hide:
+            stats["dropped_hidden"] = stats.get("dropped_hidden", 0) + 1
+            continue
         if flag != FLAG_NONE:
-            if hidden is None:
+            if flag in walled:
+                stats["dropped_walled"] = stats.get("dropped_walled", 0) + 1
+                continue
+            if flag in opened:
+                stats["kept_opened"] = stats.get("kept_opened", 0) + 1
+            elif scene is None:
                 stats["dropped_unread"] = stats.get("dropped_unread", 0) + 1
                 continue
-            if flag in hidden:
+            elif flag in scene.flags and oid not in scene.show:
                 stats["dropped_hidden"] = stats.get("dropped_hidden", 0) + 1
                 continue
         gid = gfx_of(sprite)
@@ -1296,6 +1379,7 @@ def main(argv: list[str]) -> int:
     maps = load_maps(MMO / "MAPS")
     sprites = load_sprites(MMO / "SPRITES")
     scenes = load_scenes(MMO / "MAPSCENES")
+    walls = load_walls(MMO / "MAPWALLS")
     tmap = load_terrain_map(MMO / "TERRAIN_MAP")
 
     if opts["region"]:
@@ -1411,7 +1495,6 @@ def main(argv: list[str]) -> int:
     # rather than assumed.
     area_of = {m["header_src"]: m["area"] for m in opts["maps"]}
     area_land: dict[int, list[int]] = {}
-    area_kinds: dict[int, set[str]] = {}
     interior_cells: dict[tuple[int, int], dict] = {}
 
     def want_land(area: int, cid: int) -> None:
@@ -1436,7 +1519,6 @@ def main(argv: list[str]) -> int:
                 out.append((cid, hid, overworld["alt"][i]))
         region_cells[region] = out
     for m in opts["maps"]:
-        area_kinds.setdefault(m["area"], set()).add(MAP_KINDS[m["kind"]])
         # Every map's area gets a record even when no cell of it crossed --
         # HeartGold has maps that own no cell of the matrix they name, and one
         # of them is in Johto (`unused`). Its header still has to point at an
@@ -1464,6 +1546,7 @@ def main(argv: list[str]) -> int:
     # props behave exactly as they do in the game they came from.
     prop_map: dict[tuple[str, int], int] = {}
     area_dst: dict[int, dict] = {}
+    light_map: dict[int, int] = {}
     for area in sorted(area_land):
         rec = area_src[area]
         src_propset, src_texset, _dummy, _light = struct.unpack("<4H", rec)
@@ -1525,16 +1608,20 @@ def main(argv: list[str]) -> int:
                      cooked=True)
         write_member(pkg, DST_TEXSET, pl_tex, texset_src[src_texset],
                      cooked=True)
-        # An area lit indoors only if every map on it is indoors. The field is
-        # an index into THIS game's lighting archive and one number serves the
-        # whole area, so a bank carrying both a room and the road outside it
-        # takes the outdoor one -- the substitution is recorded in
-        # mmo/MAPFORMATS.md rather than hidden behind a per-map field the
-        # record does not have.
-        indoors = area_kinds.get(area, set()) == {"interior"}
+        # An area is lit by ITS OWN game's schedule: the record's fourth
+        # u16 keeps the light pick in its high byte, the source's table
+        # turns that into one of five ASCII files, and the file rides as
+        # an appended member of this game's lighting archive, whose
+        # parser reads the same text. Substituting this game's outdoor
+        # file was measured wrong (pastel-teal land after dark).
+        pick = SRC_LIGHT_PICK.get(rec[7], 0)
+        if pick not in light_map:
+            light_map[pick] = cur.take(DST_LIGHT)
+            write_member(pkg, DST_LIGHT, light_map[pick],
+                         rom_file(rom, SRC_LIGHT_TABLE[pick]), cooked=True)
         write_member(pkg, DST_AREA, pl_area,
                      struct.pack("<4H", pl_build, pl_tex, PL_AREA_DUMMY,
-                                 0 if indoors else PL_OUTDOOR_LIGHTING),
+                                 light_map[pick]),
                      cooked=True)
         area_dst[area] = dict(area=pl_area, build=pl_build, ptex=pl_ptex,
                               tex=pl_tex, here=here, which=which, what=what,
@@ -1660,6 +1747,8 @@ def main(argv: list[str]) -> int:
         wearing it is left behind and counted; over a whole Johto that is one
         sprite, and stopping 339 maps on it would not make the art any righter.
         """
+        if sprite in NATIVE_GFX:
+            return NATIVE_GFX[sprite]
         if sprite in gfx_map:
             return gfx_map[sprite][0]
         if sprite in artless or sprite in mismatched:
@@ -1682,6 +1771,20 @@ def main(argv: list[str]) -> int:
         if not palette_agrees(name, pal):
             mismatched[sprite] = (member, pal)
             return None
+        # The client dresses a carried person over this game's generic
+        # billboard, which comes in 32x32 and 64x64 and nothing else; a
+        # sheet of any other size reads past itself and draws as noise
+        # twice life-size (the item ball, 16x16, measured 2026-08-31).
+        # Until a small frame has a model to wear, its wearer stays home.
+        sizes = {(8 << ((p >> 20) & 7), 8 << ((p >> 23) & 7))
+                 for p, _e, _d in nsbtx.read(blob)["textures"].values()}
+        if not sizes <= {(32, 32), (64, 64)}:
+            print("portmap: sprite %d (%s) is drawn at %s and the billboard "
+                  "only wears 32x32 or 64x64 -- nobody carries it"
+                  % (sprite, name, ", ".join("%dx%d" % wh
+                                             for wh in sorted(sizes))))
+            artless.add(sprite)
+            return None
         gid = FIRST_COOKED_GFX + len(gfx_map)
         dst = cur.take(DST_MMODEL)
         write_member(pkg, DST_MMODEL, dst, blob, cooked=True)
@@ -1690,6 +1793,51 @@ def main(argv: list[str]) -> int:
 
     totals: dict[str, int] = {}
     fold_why: dict[str, int] = {}
+
+    # A person the destination game also employs wears its own uniform: the
+    # nurse's sprite maps to this game's POKECENTER_NURSE instead of a cooked
+    # billboard, so she faces the way her data says, and bows with the anim
+    # groups only a native sprite has. One row per verified look-alike.
+    NATIVE_GFX = {335: 26}   # SPRITE_PCWOMAN1 -> OBJ_EVENT_GFX_POKECENTER_NURSE
+
+    # A carried prop that IS one of this game's own, by the name inside its
+    # NSBMD: the engine searches its prop tables by ITS model ids (the
+    # healing machine the nurse loads, one day the doors), and the client's
+    # equivalence hook answers an appended id with the id it stands for
+    # (`.cooked/generated/prop_equiv.txt`; platrevamp_propequiv.c).
+    PROP_EQUIV = {
+        b"machine_pc01": 123,   # a center's healing machine -> pokecenter_healing_machine_nsbmd
+        b"kaifuku_lab01": 123,  # the lab variant of the same apparatus
+    }
+
+    # THE COMMON BANK CROSSES AS A BANK. The nurse, the mart greeter and the
+    # rest of the routines every town borrows live in one member the source
+    # game reaches by CallStd; inlining them here would drag another bank's
+    # message ids into maps that cannot read them, so the member is folded
+    # WHOLE, its text bank is carried beside it, and every CallStd in a map's
+    # own scripts is rebased to where the client's loader finds the pair
+    # (`.cooked/generated/std_banks.txt`; portscript.STD_PORT_BASE).
+    std_span = 0
+    std_open: set = set()
+    if opts["scripts"] and len(script_src) > STD_MISC_MEMBER:
+        std_member = script_src[STD_MISC_MEMBER]
+        std_span = len(portscript.entry_offsets(std_member)[0])
+        blob, kept, std_open = portscript.convert(std_member, cmds, fold_why,
+                                                  std_span, common=True)
+        std_scr = cur.take(DST_SCRIPT)
+        write_member(pkg, DST_SCRIPT, std_scr, blob, cooked=True)
+        if STD_MISC_MSG >= len(msg_src):
+            die("the cartridge has no msg member %d for the common script "
+                "bank" % STD_MISC_MSG)
+        std_msg = cur.take(DST_MSG)
+        write_member(pkg, DST_MSG, std_msg, msg_src[STD_MISC_MSG], cooked=True)
+        write_generated(pkg, "std_banks.txt", "%d %d %d %d\n"
+                        % (portscript.STD_PORT_BASE, std_scr, std_msg,
+                           std_span))
+        print("portmap: common script bank: %d of %d entries fold -> script "
+              "member %d, text member %d"
+              % (sum(kept), len(kept), std_scr, std_msg))
+
     for m in opts["maps"]:
         # The scripts first: what an object event's script id may still say
         # depends on which of its map's entries folded.
@@ -1698,8 +1846,9 @@ def main(argv: list[str]) -> int:
         if opts["scripts"]:
             row = maps[m["name"]]
             if row["script"] >= 0 and row["script"] < len(script_src):
-                blob, kept = portscript.convert(
-                    script_src[row["script"]], cmds, fold_why)
+                blob, kept, _ = portscript.convert(
+                    script_src[row["script"]], cmds, fold_why, std_span,
+                    open_calls=std_open)
                 m["script_blob"] = blob
                 m["kept"] = kept
                 totals["entries"] = totals.get("entries", 0) + len(kept)
@@ -1713,13 +1862,94 @@ def main(argv: list[str]) -> int:
         estats: dict[str, int] = {}
         events, used_gfx = convert_events(
             event_src[m["events_src"]], ox, oy, hidden, gfx_of, warp_dest,
-            estats, m["kept"], trainer_ids if opts["trainers"] else None)
+            estats, m["kept"], trainer_ids if opts["trainers"] else None,
+            walls.get(m["name"]))
         m["events_blob"] = events
         m["used_gfx"] = used_gfx
         m["estats"] = estats
         m["hidden_unread"] = hidden is None
         for k, v in estats.items():
             totals[k] = totals.get(k, 0) + v
+
+    if prop_map:
+        rows = []
+        roles = []
+        # The parts the ported nurse scene plays with, by the names inside
+        # their NSBMD: the tray the balls sit on, the ball itself, and the
+        # machine piece whose lights the scene switches on
+        # (platrevamp_healanim.c, derived from the source game's own routine).
+        HEAL_ROLES = {b"machine_pc02": "tray", b"pc_mb": "ball",
+                      b"machine_pc03": "machine"}
+        for (which, mid), dst in sorted(prop_map.items(), key=lambda kv: kv[1]):
+            head = prop_archives[which][mid][:0x100]
+            for name, pt_id in PROP_EQUIV.items():
+                if name in head:
+                    rows.append("%d %d %s\n" % (dst, pt_id, name.decode()))
+            for name, role in HEAL_ROLES.items():
+                if name in head:
+                    roles.append("%s %d\n" % (role, dst))
+        if rows:
+            write_generated(pkg, "prop_equiv.txt", "".join(rows))
+            print("portmap: %d carried prop(s) stand for this game's own"
+                  % len(rows))
+        if roles:
+            write_generated(pkg, "heal_props.txt", "".join(sorted(roles)))
+            print("portmap: the healing scene knows its %d part(s)"
+                  % len(roles))
+
+        # WHAT THE FURNITURE DOES CROSSES WITH THE FURNITURE. The engine
+        # answers "does model N animate" from one 20-byte row per model in
+        # `bm_anime_list`, and plays the archives the row names out of
+        # `bm_anime` -- the machine's lights, a door's swing, a screen's
+        # frames. Both are indexed flat, the row archive by MODEL id, so
+        # every appended model gets a row at its own id (empty when its
+        # source row is empty; pc_modfs refuses a hole) and each archive a
+        # row names is appended once and renumbered. The source's extra
+        # word (unk4) is dropped: neither engine's manager reads it.
+        #
+        # EVERY CARRIED ROW CROSSES DEFERRED (flags bit 0 set), whatever
+        # its source says. This game ambient-loads every non-deferred row
+        # of an AREA's whole build list into a 16-slot manager and asserts
+        # on the 17th; the source's areas span towns and roads at once and
+        # their lists need up to 31 slots even deduped -- its own engine
+        # survives on the same 16 by loading per PLACED prop, a scheme this
+        # port does not have yet. A deferred row loads nothing at area
+        # entry and still answers the one-shot scenes, which is everything
+        # that plays today; the source's own flags ride in the row's spare
+        # byte for the day a placed-prop loader is derived. Measured on
+        # 2026-08-31: a non-deferred cook wedged the engine in the assert's
+        # halt loop on header 604's area, a black screen at login.
+        src_anime = rom_members(rom, SRC_ANIME)
+        anime_rows = {which: rom_members(rom, path)
+                      for which, path in SRC_ANIMELIST.items()}
+        carried_anim: dict[int, int] = {}
+        animated = 0
+        for (which, mid), dst in sorted(prop_map.items(),
+                                        key=lambda kv: kv[1]):
+            row = anime_rows[which][mid]
+            arch = struct.unpack_from("<4i", row, 8)
+            out = []
+            for a in arch:
+                if a < 0 or a >= len(src_anime):
+                    out.append(-1)
+                    continue
+                if a not in carried_anim:
+                    carried_anim[a] = cur.take(DST_ANIME)
+                    write_member(pkg, DST_ANIME, carried_anim[a],
+                                 src_anime[a], cooked=True)
+                out.append(carried_anim[a])
+            flags = row[1]
+            spare = 0
+            if out[0] != -1:
+                animated += 1
+                spare = flags
+                flags |= 1
+            write_member(pkg, DST_ANIMELIST, dst,
+                         struct.pack("<4B4i", row[0], flags, row[2], spare,
+                                     *out), cooked=True)
+        print("portmap: %d of %d carried props animate (all deferred), %d "
+              "animation archive(s) carried" % (animated, len(prop_map),
+                                                len(carried_anim)))
 
     # -------------------------------------------------------- pass 7: headers
     #
@@ -1732,14 +1962,28 @@ def main(argv: list[str]) -> int:
         if dest_rom is None:
             die("--music needs --dest-rom: the archive a track is appended to "
                 "is this game's own")
-        wanted = sorted({m["src_bgm"] for m in opts["maps"]
-                         if m["src_bgm"] != "-"})
-        blob, music = port_music(rom, dest_rom, wanted)
+        wanted = {m["src_bgm"] for m in opts["maps"] if m["src_bgm"] != "-"}
+        battle_regions = sorted({m["region_of"] for m in opts["maps"]
+                                 if m["region_of"] in BATTLE_SEQS})
+        for region in battle_regions:
+            wanted.update(BATTLE_SEQS[region])
+        blob, music = port_music(rom, dest_rom, sorted(wanted))
         dest = pkg / FILE_ROOT[True] / SDAT_PATH
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(blob)
         print("portmap: %d track(s) -> %s (%d bytes); nothing already in it "
               "moved" % (len(music), SDAT_PATH, len(blob)))
+        rows = []
+        for m in opts["maps"]:
+            seqs = BATTLE_SEQS.get(m["region_of"])
+            if seqs is None:
+                continue
+            rows.append("%d %d %d %d\n" % (m["header"], music[seqs[0]],
+                                            music[seqs[1]], music[seqs[2]]))
+        if rows:
+            write_generated(pkg, "battle_bgm.txt", "".join(rows))
+            print("portmap: battle themes for %d map(s) -> "
+                  ".cooked/generated/battle_bgm.txt" % len(rows))
 
     label_bank = None
     label_seed = 0
@@ -1933,6 +2177,10 @@ def main(argv: list[str]) -> int:
     if totals.get("dropped_hidden"):
         print("portmap: %d person(s) left behind, hidden by their map's own "
               "arrival script" % totals["dropped_hidden"])
+    if totals.get("dropped_walled") or totals.get("kept_opened"):
+        print("portmap: %d person(s) left behind and %d kept on mmo/MAPWALLS' "
+              "say-so" % (totals.get("dropped_walled", 0),
+                          totals.get("kept_opened", 0)))
     if totals.get("dropped_unread"):
         print("portmap: %d person(s) left behind carrying a hide flag on a map "
               "with no row in mmo/MAPSCENES" % totals["dropped_unread"])

@@ -634,6 +634,46 @@ do
     fi
 done
 
+# --- MAPWALLS: the hand-written rows, checked against the same tree ---
+#
+# A row names a flag and its number, and the number is what the porter reads.
+# A hand-typed number that drifted from flags.h would hide the wrong person
+# silently, so every row is re-read here; and a row for a map mmo/MAPSCENES
+# does not know is a row that does nothing.
+if [ ! -f "$ROOT/MAPWALLS" ]; then
+    bad "mmo/MAPWALLS is missing; a map port reads it"
+elif [ -z "$HG" ] || [ ! -d "$HG" ] || ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (MAPWALLS; no heartgold checkout or python3)"
+else
+    walls_bad=$(python3 - "$ROOT" "$HG" <<'PY'
+import re, sys
+root, hg = sys.argv[1], sys.argv[2]
+flags = {m.group(1): int(m.group(2), 0) for m in re.finditer(
+    r"#define\s+(FLAG_\w+)\s+(0x[0-9A-Fa-f]+|\d+)",
+    open(hg + "/include/constants/flags.h").read())}
+scenes = {m.group(1) for m in re.finditer(r"^hg\s+(\S+)", open(root + "/MAPSCENES").read(), re.M)}
+bad = 0
+for line in open(root + "/MAPWALLS"):
+    if not line.startswith("hg"):
+        continue
+    m = re.match(r"^hg\s+(\S+)\s+(set|clear)\s+(\w+)=(0x[0-9A-Fa-f]+|\d+)", line)
+    if not m:
+        print("unreadable row: " + line.strip()); bad += 1; continue
+    if m.group(1) not in scenes:
+        print("no such map in MAPSCENES: " + m.group(1)); bad += 1
+    if flags.get(m.group(3)) != int(m.group(4), 0):
+        print("%s is %s in flags.h, not %s" % (m.group(3), hex(flags.get(m.group(3), -1)), m.group(4))); bad += 1
+print(bad)
+PY
+)
+    if [ "$(echo "$walls_bad" | tail -1)" = "0" ]; then
+        ok "MAPWALLS names real maps and the flag numbers the tree has"
+    else
+        echo "$walls_bad" | sed '$d' | sed 's/^/    /'
+        bad "MAPWALLS has a row the tree contradicts"
+    fi
+fi
+
 # --- TERRAIN_MAP: the table that replaced "26 guesses" ---
 #
 # The committed table is what an import reads, so the check that matters is

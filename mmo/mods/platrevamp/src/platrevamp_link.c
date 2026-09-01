@@ -338,6 +338,16 @@ static int link_build_mon(Pokemon *mon, const platrevamp_party_mon *m)
     x = otlo ^ (pid >> 16) ^ (pid & 0xFFFF);
     otid = ((m->shiny ? x : (x ^ 0x8000u)) << 16) | otlo;
 
+    {
+        /* The other side's record can name a species this build's tables do
+         * not hold; the seat's bound applies to a foe exactly as to our own
+         * party (platrevamp_encounter.c). */
+        extern int platrevamp_species_seat_live(int wire);
+
+        if (!platrevamp_species_seat_live(m->species))
+            return 0;
+    }
+
     Pokemon_Init(mon);
     Pokemon_InitWith(mon, (u16)mmo_species_port_engine_id(m->species),
                      m->level < 1 ? 1 : (m->level > 100 ? 100 : m->level),

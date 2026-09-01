@@ -124,6 +124,14 @@ typedef char platrevamp_save_blocks_own_ids[
     (PLATREVAMP_SAVE_BLOCK_OPTIONS >= SAVE_TABLE_ENTRY_MAX &&
      PLATREVAMP_SAVE_BLOCK_TRAINER_ID >= SAVE_TABLE_ENTRY_MAX) ? 1 : -1];
 
+/* NOT a save block, and it rides here because the wire has no op left of its
+ * own: the world's date and time, stated by the server on every join. It is
+ * nobody's saved state -- it is not kept, not reported back and not listed
+ * below -- but the seat is already the one absolute s2c statement a joining
+ * client gets, and this is the same kind of thing said at the same moment.
+ * platrevamp_worldclock.c keeps it; mmo/DIVERGENCE.md registers it. */
+#define PLATREVAMP_SAVE_BLOCK_WORLD_CLOCK 0xC2
+
 /* Whether a block's engine default is a fresh roll rather than a fixed
  * struct, and so has to reach the server on the first join that has one. */
 static int block_is_minted(int id)
@@ -234,6 +242,18 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
     int options_seated = 0;
     int i, k;
 
+    /* The world's clock first: it is not one of the blocks below and the
+     * engine's RTC cache refreshes within ten frames of it landing, which is
+     * before the map this seat arrives ahead of is ever lit. */
+    for (k = 0; k < st->block_count; k++) {
+        if (st->block[k].id == PLATREVAMP_SAVE_BLOCK_WORLD_CLOCK) {
+            extern void platrevamp_world_clock_seat(const u8 *b, int len);
+
+            platrevamp_world_clock_seat(st->block[k].data, st->block[k].len);
+            break;
+        }
+    }
+
     for (i = 0; i < BLOCK_COUNT; i++) {
         int len = 0;
         u8 *at = block_at(save, i, &len);
@@ -276,9 +296,14 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
     if (st->blocks_dropped)
         printf("platrevamp: %d seated save block(s) past this client's caps were"
                " dropped\n", st->blocks_dropped);
-    if (seated || st->block_count)
-        printf("platrevamp: %d save block(s) seated of %d sent\n",
-               seated, st->block_count);
+    /* The world clock rode the same list and is not one of these, so it is
+     * not counted as a block that failed to seat. */
+    for (k = 0, i = st->block_count; k < st->block_count; k++) {
+        if (st->block[k].id == PLATREVAMP_SAVE_BLOCK_WORLD_CLOCK)
+            i--;
+    }
+    if (seated || i)
+        printf("platrevamp: %d save block(s) seated of %d sent\n", seated, i);
     s_applied = st->seq;
     s_watching = 1;
 }

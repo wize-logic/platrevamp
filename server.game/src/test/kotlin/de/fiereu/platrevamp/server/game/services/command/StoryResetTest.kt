@@ -25,6 +25,7 @@ import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.StoryPlayerService
 import de.fiereu.platrevamp.server.game.services.ViolationLog
 import de.fiereu.platrevamp.server.game.services.WarpService
+import de.fiereu.platrevamp.server.game.services.WorldClock
 import de.fiereu.platrevamp.server.game.services.WorldStateService
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
@@ -58,7 +59,7 @@ class StoryResetTest :
         val items = ItemRegistry()
         return StoryCommand(
             characterStore = store,
-            worldStateService = WorldStateService(),
+            worldStateService = WorldStateService(WorldClock()),
             storyPlayerService =
                 StoryPlayerService(
                     store,

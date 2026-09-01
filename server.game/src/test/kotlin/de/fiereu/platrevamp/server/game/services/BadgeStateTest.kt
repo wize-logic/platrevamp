@@ -36,7 +36,7 @@ class BadgeStateTest :
           val character = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH)
           val charId = character.info.id
           val session = FakeSession(characterId = charId, regionId = 3, bankId = 1, mapId = 159)
-          val world = WorldStateService()
+          val world = WorldStateService(WorldClock())
 
           world.send(session, checkNotNull(store.getCharacter(charId)))
           session.sent.filterIsInstance<LocalPlayerStatePacket>().single().badges shouldBe

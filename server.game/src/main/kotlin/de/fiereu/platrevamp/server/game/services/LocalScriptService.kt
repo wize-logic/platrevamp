@@ -315,7 +315,11 @@ constructor(
     // Inside the map is not the same as somewhere a player can be. A scene never leaves anyone
     // standing in collision, and a tile that blocks movement is the one destination that cannot be
     // walked back out of: the position is stored, so the next login puts them there again.
-    if (target.tileAt(msg.x.toInt(), msg.y.toInt())?.blocksMovement() == true) {
+    if (target.tileAt(msg.x.toInt(), msg.y.toInt())?.blocksMovement() == true &&
+        target.warps.none { it.x == msg.x.toInt() && it.y == msg.y.toInt() }) {
+      // A door mat is the one blocked tile a warp legitimately leaves a player on -- and the one
+      // they can always walk back out of, which is what the refusal below is really guarding.
+      // Cherrygrove's Center door was the first ported mat to arrive here (2026-08-31).
       log.warn {
         "Character $characterId reports a local warp onto (${msg.x}, ${msg.y}) of" +
             " $regionId:$bank:$map, which nothing can stand on"

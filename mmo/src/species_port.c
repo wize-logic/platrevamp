@@ -109,6 +109,7 @@ int mmo_species_port_is_ported(int species)
     return fill_index(species) >= 0;
 }
 
+
 /* The one bound every locator below asks, so a fill is served or refused in one
  * place rather than three that could disagree. */
 static int served(int species, const char **why)
@@ -120,6 +121,24 @@ static int served(int species, const char **why)
     if (index >= g_members - MMO_PORTED_SPECIES_BASE)
         return trap(why, NOT_FILLED);
     return ok(why);
+}
+
+/* Whether every table read this build makes for engine id `engine` stays
+ * inside what it holds: the game's own species always, a ported one only once
+ * the fill has put it there. idmap.h's range check says a number IS a species;
+ * this says THIS BUILD can hold one. It is the bound a seat asks before a
+ * record becomes a Pokemon the engine walks its tables with -- measured
+ * 2026-08-31 on a Windows install with an empty mods folder, where a Gen 5
+ * party seated anyway read past pl_personal, the icon table and the name bank
+ * until the heap died in RemoveMBlock. */
+int mmo_species_port_live(int engine)
+{
+    if (engine < 1)
+        return 0;
+    if (fill_index(engine) >= 0)
+        return served(engine, 0) == 0;
+    /* The image's own run, eggs included; forms live behind these ids. */
+    return engine <= MMO_PORTED_BAD_EGG_ID;
 }
 
 int mmo_species_port_member(int species, int *member, const char **why)

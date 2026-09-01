@@ -73,6 +73,8 @@ class PortedTerrainParser(
     private val tileBehaviors: List<String>,
 ) {
 
+  private val cutOrigins = mutableMapOf<String, Pair<Int, Int>>()
+
   fun parse(): ParsedRegion {
     val translation = readTranslation()
     val encounters = readEncounters()
@@ -85,6 +87,9 @@ class PortedTerrainParser(
     // this run: an index would have moved every Johto map the day Kanto was
     // ported beside it, and a saved position would name somewhere else.
     val headers = ordered.associate { it.header to headerBase + it.header }
+
+    val byHeader = ordered.associateBy { it.header }
+    val warpSources = readSourceWarps(ordered)
 
     val land = Narc.members(File(decompDir, LAND_DATA).readBytes())
     val chunks = mutableMapOf<String, ParsedTerrainChunk>()
@@ -128,7 +133,12 @@ class PortedTerrainParser(
         ordered.map { row ->
           val matrix = refs.getValue(row.name)
           val header = headers.getValue(row.header)
-          buildMap(row, header, matrix, encounters[row.enc].orEmpty())
+          buildMap(
+              row,
+              header,
+              matrix,
+              encounters[row.enc].orEmpty(),
+              portWarps(row, warpSources, byHeader))
         }
     println(
         "[maps] ported: ${maps.size} map(s) of ${regions.joinToString(", ")} " +
@@ -174,6 +184,9 @@ class PortedTerrainParser(
     val x1 = cells.maxOf { it % matrix.cols }
     val y0 = cells.minOf { it / matrix.cols }
     val y1 = cells.maxOf { it / matrix.cols }
+    // The porter subtracts this same origin from every event coordinate, so a
+    // door's tile is spoken in the cut's frame on both sides of the wire.
+    cutOrigins[region] = (x0 * CHUNK_SIDE) to (y0 * CHUNK_SIDE)
 
     val names = mutableListOf<String?>()
     val altitudes = mutableListOf<Int>()
@@ -255,6 +268,7 @@ class PortedTerrainParser(
       header: Int,
       matrix: ParsedTerrainMatrix,
       encounters: List<ParsedEncounterTable>,
+      warps: List<ParsedWarp>,
   ): ParsedMap =
       ParsedMap(
           regionName = row.region,
@@ -280,7 +294,7 @@ class PortedTerrainParser(
           mapType = MAP_TYPES.getValue(row.kind),
           encounterType = "EncounterType.RANDOM",
           connections = emptyList(),
-          warps = emptyList(),
+          warps = warps,
           visibleNpcs = emptyList(),
           bgEvents = emptyList(),
           onTransitionScript = "",
@@ -377,11 +391,93 @@ class PortedTerrainParser(
       val name: String,
       val header: Int,
       val matrix: Int,
+      /** The map's zone_event member, which is where its doors are written. */
+      val events: Int,
       /** The map's entry in the source game's encounter data, or null for none. */
       val enc: String?,
       val kind: String,
       val region: String,
   )
+
+  /** One door of the source's own events, still in source-global coordinates. */
+  private class SourceWarp(val x: Int, val z: Int, val destId: Int, val anchor: Int)
+
+  /**
+   * Every ported map's doors, off the decomp's zone_event JSON. The events member number is a
+   * column of mmo/MAPS; the file that holds it is `NNN_<name>.json` in the decomp. A door whose
+   * destination is not in the ported set stays unspoken -- the porter parks the same doors.
+   */
+  private fun readSourceWarps(rows: List<MapRow>): Map<Int, List<SourceWarp>> {
+    val dir = File(decompDir, ZONE_EVENTS)
+    if (!dir.isDirectory) {
+      println("[maps] ported: no ${dir.path}, so no door is spoken server-side")
+      return emptyMap()
+    }
+    val mapIds =
+        Regex("""#define\s+MAP_(\w+)\s+(\d+)""")
+            .findAll(File(decompDir, MAP_IDS).readText())
+            .associate { it.groupValues[1] to it.groupValues[2].toInt() }
+    val files =
+        dir.listFiles()
+            .orEmpty()
+            .filter { it.name.endsWith(".json") }
+            .associateBy { it.name.substringBefore('_') }
+    val out = mutableMapOf<Int, List<SourceWarp>>()
+    for (row in rows) {
+      val file = files["%03d".format(row.events)] ?: continue
+      val root = Json.parseToJsonElement(file.readText()).jsonObject
+      out[row.header] =
+          root["warps"]?.jsonArray.orEmpty().mapNotNull { element ->
+            val warp = element.jsonObject
+            val dest = warp["header"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val id = mapIds[dest.removePrefix("MAP_")] ?: return@mapNotNull null
+            SourceWarp(
+                x = warp["x"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null,
+                z = warp["z"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null,
+                destId = id,
+                anchor = warp["anchor"]?.jsonPrimitive?.intOrNull ?: 0,
+            )
+          }
+    }
+    return out
+  }
+
+  /** A map's frame: the shared cut subtracts its region's origin, an interior is its own. */
+  private fun originOf(row: MapRow): Pair<Int, Int> =
+      if (row.matrix == SHARED_MATRIX) cutOrigins.getValue(row.region) else 0 to 0
+
+  /**
+   * A row's doors in the destination's own terms: the tile in the cut's frame, the target as the
+   * ported header's wire address, and the landing as the destination's anchored door -- the same
+   * resolution the engine makes when it takes the door client-side, so the server's record of a
+   * local warp and the client's landing agree tile for tile.
+   */
+  private fun portWarps(
+      row: MapRow,
+      sources: Map<Int, List<SourceWarp>>,
+      byHeader: Map<Int, MapRow>,
+  ): List<ParsedWarp> {
+    val (ox, oy) = originOf(row)
+    return sources[row.header].orEmpty().mapNotNull { warp ->
+      val destRow = byHeader[warp.destId] ?: return@mapNotNull null
+      val destWarps = sources[warp.destId].orEmpty()
+      if (destWarps.isEmpty()) return@mapNotNull null
+      val anchor = destWarps.getOrElse(warp.anchor) { destWarps[0] }
+      val (dx, dy) = originOf(destRow)
+      val target = headerBase + warp.destId
+      ParsedWarp(
+          x = warp.x - ox,
+          y = warp.z - oy,
+          elevation = 0,
+          targetRegion = regionId,
+          targetBank = target shr 8,
+          targetMap = target and 0xFF,
+          targetX = anchor.x - dx,
+          targetY = anchor.z - dy,
+          targetElevation = 0,
+      )
+    }
+  }
 
   /** Every row of mmo/MAPS, which is generated from the same decomp. */
   private fun readMapRows(): List<MapRow> {
@@ -400,6 +496,7 @@ class PortedTerrainParser(
                   name = it[1],
                   header = it[2].toInt(),
                   matrix = it[4].toInt(),
+                  events = it[5].toInt(),
                   enc = it[8].takeIf { e -> e != "-" },
                   kind = it[9],
                   region = it[10],
@@ -692,6 +789,8 @@ class PortedTerrainParser(
 
     private const val CHUNK_SIDE = 32
     private const val TERRAIN_SIZE = 0x800
+    private const val ZONE_EVENTS = "files/fielddata/eventdata/zone_event"
+    private const val MAP_IDS = "include/constants/maps.h"
     private const val HG_LAND_HEADER = 0x14
     private const val HG_FIFTH_SIZE = 0x12
     private const val COLLISION_BIT = 0x8000

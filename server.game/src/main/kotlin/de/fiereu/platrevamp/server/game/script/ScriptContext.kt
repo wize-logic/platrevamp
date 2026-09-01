@@ -5,6 +5,7 @@ import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.dialog.DialogLine
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.common.enums.Season
 import de.fiereu.platrevamp.common.enums.TimeOfDay
 import de.fiereu.platrevamp.items.ItemDef
 import de.fiereu.platrevamp.maps.MapManager
@@ -267,9 +268,11 @@ internal constructor(
 
   /**
    * The server's time of day, the decomp's `GetTimeOfDay`. A cartridge asks the console's clock;
-   * here one clock answers for everyone on the map.
+   * here one clock answers for everyone on the map — and the season stretches it, so a script's
+   * "night" is the same night the encounter tables roll (WorldClock says why).
    */
-  fun timeOfDay(): TimeOfDay = TimeOfDay.forHour(LocalTime.now(clock).hour)
+  fun timeOfDay(): TimeOfDay =
+      TimeOfDay.forHour(LocalTime.now(clock).hour, Season.forMonth(LocalDate.now(clock).monthValue))
 
   /**
    * The server's day of the week, the decomp's `GetDayOfWeek`. Sunday is 0, matching

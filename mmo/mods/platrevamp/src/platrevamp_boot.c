@@ -216,6 +216,9 @@ extern int platrevamp_player_try_open(FieldSystem *fs, const char *name);
 extern void platrevamp_widget_attach(platrevamp_client *c);
 extern void platrevamp_widget_mark_pending(void);
 extern int platrevamp_widget_try_open(FieldSystem *fs);
+extern void platrevamp_travel_attach(platrevamp_client *c);
+extern void platrevamp_travel_tick(FieldSystem *fs, int seated);
+extern void platrevamp_cries_debug_tick(int settled);
 
 /* platrevamp_debug.c: SELECT is the tester's door — warps to the Contest Hall
  * and the Underground, and the story flags either of them reads. */
@@ -760,6 +763,7 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
     platrevamp_gtl_attach(g_client);
     platrevamp_player_attach(g_client);
     platrevamp_widget_attach(g_client);
+    platrevamp_travel_attach(g_client);
     platrevamp_debug_attach(g_client);
     platrevamp_underground_attach(g_client);
 }
@@ -1267,6 +1271,17 @@ static int g_scene_ran;
  * level-up away. */
 static int g_scene_fought;
 
+/* Trainer sight on a ported map starts a battle script this port refuses
+ * (platrevamp_allow_local_script below), and the engine then hands the
+ * approach to a task that was never made. Until the server owns ported
+ * trainer fights, the sight scan itself answers "nobody" there. 594 is
+ * the first ported header (tools/portmap.py). */
+int platrevamp_trainer_sight_blocked(FieldSystem *fieldSystem)
+{
+    return fieldSystem != NULL && fieldSystem->location != NULL
+        && fieldSystem->location->mapHeaderID >= 594;
+}
+
 int platrevamp_allow_local_script(unsigned scriptID)
 {
     if (script_would_be_underground()) {
@@ -1274,6 +1289,23 @@ int platrevamp_allow_local_script(unsigned scriptID)
         return 0;
     }
     if (platrevamp_local_field_scripts_enabled()) {
+        /* A ported map's trainer scripts stop at the battle this port cannot
+         * carry yet, and their id would land in THIS game's battle bank
+         * instead: another cartridge's trainer at that line, or a read past
+         * the table -- talking to a beaten trainer segfaulted exactly there.
+         * Refused until the trainer port exists; the person stands quiet.
+         * 594 is the first ported header (tools/portmap.py), 3000..6999 the
+         * engine's own single- and double-battle script ranges. */
+        {
+            FieldSystem *tfs = pc_lab_field_system();
+
+            if (tfs != NULL && tfs->location != NULL
+                && tfs->location->mapHeaderID >= 594
+                && scriptID >= 3000 && scriptID < 7000) {
+                printf("platrevamp: refused ported trainer script %u\n", scriptID);
+                return 0;
+            }
+        }
         printf("platrevamp: local script %u\n", scriptID);
         g_scene_ran = 1;
         g_scene_fought = 1;
@@ -3171,8 +3203,33 @@ static int seat_from_server(int region, int bank, int map, int x, int z, int dir
 
 static void snap_avatar(FieldSystem *fs, int x, int z, int dir)
 {
-    if (fs->playerAvatar != NULL)
+    if (fs->playerAvatar != NULL) {
+        /* The engine teleport underneath writes the height as if the ground
+         * were at zero (MapObject_SetPosDirFromCoords passes y=0), so a
+         * correction on a hill draws the player inside the terrain and then
+         * fails the height compare every later step asks -- a clamped player
+         * stayed clamped. Keep the height we stood at as the seed, put it
+         * back, and let the terrain answer; retail's own teleports follow
+         * the same call with the same recalc (scrcmd.c). */
+        MapObject *obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
+        VecFx32 kept;
+        int have = 0;
+
+        if (obj != NULL) {
+            MapObject_GetPosPtr(obj, &kept);
+            have = 1;
+        }
         PlayerAvatar_SetPosDirFromCoords(fs->playerAvatar, x, z, dir);
+        if (have) {
+            VecFx32 pos;
+
+            MapObject_GetPosPtr(obj, &pos);
+            pos.y = kept.y;
+            MapObject_SetPos(obj, &pos);
+            MapObject_SetY(obj, ((kept.y) >> 3) / FX32_ONE);
+            MapObject_RecalculateObjectHeight(obj);
+        }
+    }
     if (fs->location != NULL) {
         fs->location->x = x;
         fs->location->z = z;
@@ -5258,6 +5315,8 @@ void platrevamp_mod_frame(void)
         platrevamp_widget_try_open(fs);
         platrevamp_debug_try_open(fs);
     }
+    platrevamp_travel_tick(fs, g_seated);
+    platrevamp_cries_debug_tick(settled);
     play_script_move(fs);
     catch_up_peers(fs);
 

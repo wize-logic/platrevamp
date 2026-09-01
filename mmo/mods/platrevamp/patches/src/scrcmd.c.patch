@@ -1,6 +1,31 @@
 --- a/src/scrcmd.c
 +++ b/src/scrcmd.c
-@@ -3812,6 +3812,55 @@
+@@ -1855,6 +1855,12 @@
+     u8 entryStringID = ScriptContext_ReadByte(ctx);
+     u8 entryIndex = ScriptContext_ReadByte(ctx);
+ 
++    /* platrevamp: the PC menu's TRAVEL row goes in ahead of SWITCH OFF
++     * (mods/platrevamp/src/platrevamp_travel.c). */
++    {
++        extern void platrevamp_travel_menu_entry(void *menuManager, unsigned entryStringID);
++        platrevamp_travel_menu_entry(*fieldMenuMan, entryStringID);
++    }
+     FieldMenuManager_AddMenuEntry(*fieldMenuMan, entryStringID, entryIndex);
+     return FALSE;
+ }
+@@ -1891,6 +1897,11 @@
+         return FALSE;
+     }
+ 
++    /* platrevamp: a TRAVEL pick is noted here and acted on once the PC is off. */
++    {
++        extern void platrevamp_travel_menu_selected(unsigned selected);
++        platrevamp_travel_menu_selected(*selectedOptionPtr);
++    }
+     return TRUE;
+ }
+ 
+@@ -3812,6 +3823,55 @@
      return TRUE;
  }
  
@@ -56,7 +81,7 @@
  static BOOL ScrCmd_StartBattleClient(ScriptContext *ctx)
  {
      FieldSystem *fieldSystem = ctx->fieldSystem;
-@@ -3820,6 +3869,10 @@
+@@ -3820,6 +3880,10 @@
      u16 v3 = ScriptContext_GetVar(ctx);
      u16 destVarID = ScriptContext_ReadHalfWord(ctx);
  
@@ -67,7 +92,7 @@
      CommClub_StartBattleClient(fieldSystem, commType, v2, v3);
      ctx->data[0] = destVarID;
      ScriptContext_Pause(ctx, sub_02042F74);
-@@ -3850,6 +3903,10 @@
+@@ -3850,6 +3914,10 @@
      u16 v3 = ScriptContext_GetVar(ctx);
      u16 destVarID = ScriptContext_ReadHalfWord(ctx);
  
@@ -78,7 +103,7 @@
      CommClub_StartBattleServer(fieldSystem, commType, v2, v3);
      ctx->data[0] = destVarID;
      ScriptContext_Pause(ctx, sub_0204300C);
-@@ -4145,6 +4202,24 @@
+@@ -4145,6 +4213,24 @@
  
  static BOOL ScrCmd_131(ScriptContext *ctx)
  {

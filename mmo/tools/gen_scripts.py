@@ -51,11 +51,27 @@ PL_MACROS = "asm/macros/scrcmd.inc"
 PL_TABLE = "include/data/scripts/scrcmd.h"
 HG_TABLE = "src/data/fieldmap/script_cmd_table.h"
 
+# The movement actions an ApplyMovement block is made of are their own table,
+# renumbered between the games the same way the commands were, and named the
+# same way twice: both trees' movement.inc spell the SAME macro names around
+# each game's own constant. The pairing is written to mmo/MOVEACT and
+# tools/portscript.py rewrites every carried block through it.
+HG_MOVES = "asm/macros/movement.inc"
+HG_MOVE_CONSTS = "include/constants/movements.h"
+PL_MOVES = "asm/macros/movement.inc"
+PL_MOVE_CONSTS = "build/pc/geninclude/generated/movement_actions.h"
+
 WIDTH = {"byte": 1, "short": 2, "hword": 2, "word": 4, "long": 4, "int": 4}
 
 # A run is kept on this much evidence and no less. Two independent name matches
 # inside it, and not one that says it is somewhere else.
 MIN_CONFIRMATIONS = 2
+
+# Pairs the two trees spell differently but whose bodies say the same thing,
+# each read in both scrcmd sources before it earned its line. HeartGold's
+# BufferPlayersName and this game's BufferPlayerName both write the player's
+# name into the message template slot their one operand names.
+HAND_PAIRS = {"BufferPlayersName": "BufferPlayerName"}
 
 # What this game's own macro calls an operand -> what a port may do with it.
 #
@@ -82,6 +98,32 @@ OPERAND = {
     "value": "value", "val": "value", "condition": "value",
     "frames": "value", "countdownvarid": "story",
     "seqid": "sound", "sound": "sound",
+    # Presentation immediates: a fade's style, pace and colour, a facing. Each
+    # is data the command consumes as-is, not an index into anything numbered
+    # per game; naming them is what lets FadeScreen's row out of `foreign`.
+    "transition": "value", "speed": "value", "direction": "value",
+    "color": "value", "type": "value",
+    # A message-template buffer index, and an item id -- the item list is the
+    # same national table at the same numbers in both games, so the id is
+    # data here, not an index numbered per game.
+    "slot": "value", "templatearg": "value", "item": "value",
+    # The signpost window's command, which one macro apiece names `command`
+    # and `cmd`. Both games read the byte and store it in the same field of
+    # the same object, and the five values line up exactly: 0 nothing,
+    # 1 draw, 2 scroll out, 3 scroll in, 4 remove (HeartGold's
+    # MAPSIGNCOMMAND_* against this game's SIGNPOST_CMD_*, measured
+    # 2026-08-31). Left foreign, the command that OPENS a signpost was
+    # dropped from every ported sign and the script that remained waited on
+    # a window nothing had drawn -- which is why no signpost in Johto or
+    # Kanto could be read.
+    "command": "value", "cmd": "value",
+    # The rest of the signpost family's operands, whose names belong to it
+    # alone in both trees. The message is one of the MAP'S OWN, carried whole
+    # beside it; the board index is the picture a map-or-arrow sign puts in
+    # the window (ignored for the other two styles, and this game's own
+    # picture at that number otherwise); the `out` var is VAR_RESULT, which
+    # is 0x800C in both games.
+    "message": "message", "map": "value", "out": "value",
 }
 
 
@@ -126,6 +168,30 @@ def macros(path: Path) -> dict[str, tuple[str, list[int], list[str]]]:
             names.append("offset" if "-.-" in expr else base)
         out[name] = (emits[0][1], widths, names)
     return out
+
+
+def move_pairs(hg: Path, pl: Path) -> list[tuple[int, int, str]]:
+    """Movement action pairs, by the shared macro name."""
+    def consts(path: Path) -> dict[str, int]:
+        out = {}
+        for m in re.finditer(r"(?:#define\s+|^\s*)(MOVEMENT_\w+)\s*=?\s*(\d+)",
+                             path.read_text(), re.M):
+            out.setdefault(m.group(1), int(m.group(2)))
+        return out
+
+    def macro_codes(path: Path, names: dict[str, int]) -> dict[str, int]:
+        out = {}
+        for m in re.finditer(r"^\s*\.macro\s+(\w+)[^\n]*\n\s*\.short\s+(\w+)",
+                             path.read_text(), re.M):
+            code = names.get(m.group(2))
+            if code is not None:
+                out.setdefault(m.group(1), code)
+        return out
+
+    hg_codes = macro_codes(hg / HG_MOVES, consts(hg / HG_MOVE_CONSTS))
+    pl_codes = macro_codes(pl / PL_MOVES, consts(pl / PL_MOVE_CONSTS))
+    return sorted((hg_codes[n], pl_codes[n], n)
+                  for n in hg_codes.keys() & pl_codes.keys())
 
 
 def main(argv: list[str]) -> int:
@@ -174,8 +240,11 @@ def main(argv: list[str]) -> int:
     # where a command went. They are the evidence and they are also the veto.
     claim = {}
     for i, r in enumerate(hg_rows):
-        if r and r[0] in pl_m and pl_m[r[0]][0] in pl_num:
-            claim[i] = pl_num[pl_m[r[0]][0]]
+        if r is None:
+            continue
+        other = HAND_PAIRS.get(r[0], r[0])
+        if other in pl_m and pl_m[other][0] in pl_num:
+            claim[i] = pl_num[pl_m[other][0]]
 
     runs, pair = [], {}
     for bl in blocks:
@@ -190,6 +259,26 @@ def main(argv: list[str]) -> int:
         runs.append((bl.a, bl.a + bl.size - 1, off, bl.size, for_, against))
         for o in ops:
             pair[o] = o + off
+
+    # A name spelt identically in both trees OUTSIDE every kept run is still
+    # both oracles, applied to one command: the two teams' word for it agrees
+    # AND every operand width agrees. A run needs two names because its other
+    # members are carried on position alone; a singleton carries nobody else,
+    # so one name is the whole claim and the widths are its check.
+    singles = []
+    for o, p in sorted(claim.items()):
+        if o in pair:
+            continue
+        h, prow = hg_rows[o], pl_rows[p]
+        if h is None or prow is None or h[1] != prow[1]:
+            continue
+        # A numbered name (ScrCmd_258) is a team labelling an unknown by its
+        # own game's index; two of those agreeing is a coincidence of counting,
+        # not a word two teams chose. Only a chosen word is a claim.
+        if re.fullmatch(r"ScrCmd_\d+", h[0]):
+            continue
+        pair[o] = p
+        singles.append(o)
 
     def operand_class(pl_row, hg_row) -> str:
         """What a port may do with each of this command's operands, in order.
@@ -236,6 +325,13 @@ def main(argv: list[str]) -> int:
                      % (s, e, s + off, e + off, n, len(for_),
                         ", ".join(hg_rows[o][0] for o in for_[:4])
                         + (" ..." if len(for_) > 4 else "")))
+    if singles:
+        lines.append("#")
+        lines.append("# And %d singleton(s), paired on an identically spelt name"
+                     % len(singles))
+        lines.append("# plus every operand width agreeing: %s"
+                     % ", ".join(hg_rows[o][0] for o in singles[:8])
+                     + (" ..." if len(singles) > 8 else ""))
     lines += [
         "#",
         "# THE OPERAND CLASS says what a port may do with the numbers, and a",
@@ -252,6 +348,11 @@ def main(argv: list[str]) -> int:
         "# table, and that is the whole of what reading one takes.",
         "#",
         "# Rows: hg <op> <pl op> <widths> <class> <heartgold> <platinum>",
+        "#",
+        "# A row whose pl op is `-` pairs with nothing: it exists so the",
+        "# porter knows the command's exact WIDTH and can walk past it when",
+        "# tools/portscript.py's drop lists say the command may be dropped.",
+        "# One is never emitted into a ported script.",
         "",
     ]
     kept = 0
@@ -263,6 +364,16 @@ def main(argv: list[str]) -> int:
         lines.append("hg  %4d %4d  %-9s %-22s %-34s %s"
                      % (o, pair[o], widths, operand_class(p, h), h[0], p[0]))
         kept += 1
+    unpaired = 0
+    for o, r in enumerate(hg_rows):
+        if r is None or o in pair:
+            continue
+        widths = ",".join(str(w) for w in r[1]) or "-"
+        kinds = ",".join(OPERAND.get(n.lower(), "foreign") for n in r[2]) \
+            if r[1] else "plain"
+        lines.append("hg  %4d    -  %-9s %-22s %-34s -"
+                     % (o, widths, kinds, r[0]))
+        unpaired += 1
     lines.append("")
     out.write_text("\n".join(lines))
 
@@ -272,8 +383,29 @@ def main(argv: list[str]) -> int:
         if h and p:
             c = operand_class(p, h)
             classes[c] = classes.get(c, 0) + 1
-    print("gen_scripts: %d of %d source commands paired over %d confirmed run(s)"
-          % (kept, n_hg, len(runs)))
+    moves = move_pairs(hg, pl)
+    if not moves:
+        die("no movement action pairs; a macro file or constants header moved")
+    mv = [
+        "# MOVEACT -- GENERATED by tools/gen_scripts.py; DO NOT EDIT.",
+        "#",
+        "# A HeartGold movement action -> this game's, paired on the macro",
+        "# name both trees chose for it. tools/portscript.py rewrites every",
+        "# ApplyMovement block it carries through this table; an action with",
+        "# no row is played as a delay of the same beat instead.",
+        "#",
+        "# Rows: mv <hg> <pl> <name>",
+        "",
+    ]
+    for h, pnum, name in moves:
+        mv.append("mv  %4d %4d  %s" % (h, pnum, name))
+    mv.append("")
+    (out.parent / "MOVEACT").write_text("\n".join(mv))
+    print("gen_scripts: %d of %d source commands paired over %d confirmed "
+          "run(s) and %d singleton(s); %d width-only rows besides"
+          % (kept, n_hg, len(runs), len(singles), unpaired))
+    print("gen_scripts: %d movement action(s) paired by name -> %s"
+          % (len(moves), out.parent / "MOVEACT"))
     print("gen_scripts: %s -> %s"
           % (", ".join("%d %s" % (v, k) for k, v in sorted(classes.items())), out))
     return 0

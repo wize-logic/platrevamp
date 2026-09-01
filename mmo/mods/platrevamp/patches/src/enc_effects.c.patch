@@ -1,0 +1,15 @@
+--- a/src/enc_effects.c
++++ b/src/enc_effects.c
+@@ -204,7 +204,11 @@
+ 
+ u32 EncEffects_BGM(const FieldBattleDTO *dto)
+ {
+-    return EncEffects_BGMForPair(EncEffects_GetEffectPair(dto), dto);
++    // A battle on a ported map opens with the source region's own theme; the
++    // package carries the table and the engine's pick stands wherever that
++    // table is silent (mods/platrevamp/src/platrevamp_battlebgm.c).
++    extern unsigned int platrevamp_battle_bgm_override(int mapHeaderID, unsigned int battleType, unsigned int engineBGM);
++    return platrevamp_battle_bgm_override(dto->mapHeaderID, dto->battleType, EncEffects_BGMForPair(EncEffects_GetEffectPair(dto), dto));
+ }
+ 
+ static u32 EncEffects_TrainerClassEffect(u32 trainerClass)

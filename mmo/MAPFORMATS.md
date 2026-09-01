@@ -331,8 +331,24 @@ separate archive. The arrangement is the same; the numbering is not: 75 area
 records against 106, 74 texture sets against 106 (HeartGold's are `BTX0`, as
 Platinum's are). Platinum's area record is `mapPropArchivesID`,
 `mapTextureArchiveID`, an unused `u16`, `areaLightArchiveID`; HeartGold's
-record is the same 8 bytes and its fields are **not** established, because that
-side is not decompiled either.
+record is the same 8 bytes, and its fourth u16 was established from the
+overlay asm on 2026-08-31: the LOW byte is the indoor flag
+(`AreaDataManager_Alloc` branches its build-model pair on it) and the HIGH
+byte picks the light schedule (`AreaDataManager_GetAreaLightArchiveID`:
+0 to `area01light`, 1 to `area00light`, 2 to `dun20_01light`, anything
+else to `area00light`, through the filename table at `ov01_02206450`).
+
+### Lighting crosses as the source's own files (2026-08-31)
+
+Both games drive day and night from the same ASCII template text (time
+windows, four lights, diffuse/ambient/specular/emission), HeartGold from
+five loose `data/*light.txt` files and Platinum from members of
+`data/arealight.narc`. The bytes parse identically, so the porter appends
+the source's files as new members (base 4) and writes each ported area's
+`areaLightArchiveID` from the source record's own pick. The earlier
+substitution of Platinum's outdoor file was measured wrong: after dark
+its template painted HeartGold's land materials pastel teal while the
+props kept their colors.
 
 Building models diverge structurally: Platinum has one archive of 590,
 HeartGold has two of 340 and 222 with separate `matshp.dat` files. A map prop
@@ -564,11 +580,31 @@ woman remain. The script pairs that woman with a second one **on the same tile**
 under a different flag, so the evaluation putting exactly one of them there is
 its own confirmation.
 
-`tools/gen_mapscenes.py` is an interpreter for eight commands with every
-variable zero, and **not** a script translator: a map whose arrival script
-reaches outside that set is written down as `?` and its port carries only the
-people no flag hides. 344 of HeartGold's 540 maps evaluate; the 196 that do not
-are almost all a shared `std_*` entry this cannot follow into.
+`tools/gen_mapscenes.py` is an interpreter for the arrival-script vocabulary
+and **not** a script translator. The save it runs on is the one a new game
+starts from — `std_init` (script 9600) sets 140-odd hide flags before the
+player takes a step, and every arrival script runs after it — with every
+variable zero and every question the script asks the save answered the way an
+unplayed save answers it: no badge, no phone book, no party, no clock (the
+generator lists each read it answers, and why). It follows `Call`, tracks the
+variables a script sets, resolves a shared `std_*` entry through
+`sScriptBankMapping` the way `script_manager.c` does, and carries `HidePerson`
+as a person deleted by number. A map whose arrival script does anything else —
+plays a scene on the doorstep, warps the player on — is written down as `?`
+and its port carries only the people no flag hides. 535 of HeartGold's 540 maps
+evaluate; the five that do not are two arrival warps, the Trainer House and the
+two Wi-Fi battle rooms.
+
+That scene is honest and it is also a world in which the story has left people
+standing in a visitor's way — a Sudowoodo across Route 36, a grunt on the
+Azalea gym's doorstep, both of Blackthorn's guards on their doors — and kept
+two gym leaders off stage. A player who walks into Johto from Sinnoh has no
+story to move them, so **`mmo/MAPWALLS`** does: a hand-written row per flag
+per map, `set` to leave the people under it behind or `clear` to carry them,
+each checked against the person's tile in the map's own `zone_event` record
+and the script that would have moved them in the real game. Either wins over
+the scene. It is nineteen rows, and `tests/mapformat_test.sh` checks every
+number in it against the tree.
 
 ### Warps — a door that works, without a line of script
 

@@ -20,9 +20,11 @@ import de.fiereu.platrevamp.server.game.services.command.MenuCommand
 import de.fiereu.platrevamp.server.game.services.command.MoveCommand
 import de.fiereu.platrevamp.server.game.services.command.MovesCommand
 import de.fiereu.platrevamp.server.game.services.command.PartyCommand
+import de.fiereu.platrevamp.server.game.services.command.PcCommand
 import de.fiereu.platrevamp.server.game.services.command.PosCommand
 import de.fiereu.platrevamp.server.game.services.command.QuestCommand
 import de.fiereu.platrevamp.server.game.services.command.QueueCommand
+import de.fiereu.platrevamp.server.game.services.command.SeasonCommand
 import de.fiereu.platrevamp.server.game.services.command.ShopCommand
 import de.fiereu.platrevamp.server.game.services.command.StoryCommand
 import de.fiereu.platrevamp.server.game.services.command.SyncCommand
@@ -43,6 +45,10 @@ interface ChatCommandModule {
   @Binds @IntoSet fun handbookCommand(command: HandbookCommand): ChatCommand
 
   @Binds @IntoSet fun posCommand(command: PosCommand): ChatCommand
+
+  @Binds @IntoSet fun seasonCommand(command: SeasonCommand): ChatCommand
+
+  @Binds @IntoSet fun pcCommand(command: PcCommand): ChatCommand
 
   @Binds @IntoSet fun violationsCommand(command: ViolationsCommand): ChatCommand
 

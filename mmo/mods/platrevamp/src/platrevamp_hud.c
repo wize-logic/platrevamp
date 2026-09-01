@@ -25,6 +25,7 @@
 #include "../../../include/client.h"
 #include "../../../include/game.h"
 #include "../../../include/idmap.h"
+#include "../../../include/species_port.h"
 #include "../../../include/hud_channel.h"
 #include "../../../include/platform.h"
 #include "../../../include/region.h"
@@ -378,7 +379,9 @@ static void species_label(u16 dex, char *dst, size_t cap)
     if (dst == NULL || cap == 0)
         return;
     dst[0] = '\0';
-    if (engine_species != 0) {
+    /* The name bank read is a table read too: a species this build does not
+     * hold falls to the number fallback below rather than reading past it. */
+    if (engine_species != 0 && mmo_species_port_live((int)engine_species)) {
         String *str = MessageUtil_SpeciesName(engine_species, HEAP_ID_SYSTEM);
 
         if (str != NULL) {

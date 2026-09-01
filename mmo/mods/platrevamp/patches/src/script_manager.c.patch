@@ -13,7 +13,28 @@
      ScriptManager *scriptManager = ScriptManager_New();
  
      ScriptManager_Init(fieldSystem, scriptManager, scriptID, object, NULL);
-@@ -514,19 +520,43 @@
+@@ -229,6 +235,20 @@
+ {
+     u16 retScriptID = scriptID;
+ 
++    /* A ported map's shared routines -- the nurse and the rest a CallStd
++     * names -- ride in a package bank at ids above every range below. The
++     * packages answer first; a miss changes nothing (platrevamp_stdbank.c). */
++    {
++        extern int platrevamp_std_bank(unsigned scriptID, int *scriptFile, unsigned *textBank, unsigned *entry);
++        int scriptFile;
++        unsigned textBank, entry;
++
++        if (platrevamp_std_bank(retScriptID, &scriptFile, &textBank, &entry)) {
++            ScriptContext_Load(fieldSystem, ctx, scriptFile, textBank);
++            return (u16)entry;
++        }
++    }
++
+     // clang-format off
+ #define SCRIPT_ENTRY(threshold, script, textbank) \
+     else if (retScriptID >= threshold) { \
+@@ -514,19 +534,43 @@
      return Trainer_LoadParam(trainerID, TRDATA_BATTLE_TYPE) != BATTLE_TYPE_SINGLES;
  }
  
@@ -60,7 +81,7 @@
  }
  
  u16 Script_GetHiddenItemFlag(u16 scriptID)
-@@ -723,6 +753,12 @@
+@@ -723,6 +767,12 @@
      }
  
      if (initScriptType == INIT_SCRIPT_ON_FRAME_TABLE) {

@@ -28,6 +28,7 @@
 #   mmo/dist.sh                    # build both, package both, check both
 #   mmo/dist.sh --host windows     # just the one (repeat it to name a set)
 #   mmo/dist.sh --host android     # the handheld build, as an APK
+#   mmo/dist.sh --local            # this WSL's address, no update channel
 #   mmo/dist.sh --no-build         # package the trees as they already stand
 #   mmo/dist.sh --out DIR          # somewhere else (default: mmo/build/dist)
 #   mmo/dist.sh --version V        # name them yourself (default: git describe)
@@ -86,6 +87,7 @@ BUILD=1
 KEEP=0
 LOOPBACK_OK=0
 RELEASE=1
+LOCAL=0
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; }
@@ -110,6 +112,12 @@ while [[ $# -gt 0 ]]; do
         --no-build) BUILD=0; shift;;
         --keep)     KEEP=1; shift;;
         --loopback) LOOPBACK_OK=1; shift;;
+        # A release for this machine and nobody else: the address this WSL
+        # carries on its default route (the one Windows reaches), this tree's
+        # own root key, and NO update channel -- so the zip cannot fetch the
+        # live build over itself, which is exactly how a local stress build
+        # downgraded away on 2026-08-27.
+        --local)    LOCAL=1; shift;;
         --release)  RELEASE=1; shift;;
         --debug)    RELEASE=0; shift;;
         -h|--help)  usage; exit 0;;
@@ -224,6 +232,12 @@ SERVER_ROOT_KEY="${SERVER_ROOT_KEY:-}"
 # empty; only unset takes the default.
 RELEASE_FEED_URL="${RELEASE_FEED_URL-http://mmods.net/updates}"
 RELEASE_FEED_KEY="${RELEASE_FEED_KEY-$ROOT/feed-key.pem}"
+
+# --local: no channel at all, whatever the environment or the defaults say.
+if [[ "$LOCAL" -eq 1 ]]; then
+    RELEASE_FEED_URL=""
+    RELEASE_FEED_KEY=""
+fi
 
 pin_vars() {
     printf 'SERVER_SETTABLE=0'
@@ -566,11 +580,19 @@ fi
 # remembered because WSL2 hands out a new address across reboots. Not gated on
 # the Makefile's default being loopback for the release half: a release is for
 # players whatever this tree happens to be configured to dial.
-if [[ "$BUILD" -eq 1 && -z "$SERVER_ROOT_KEY" && "$RELEASE" -eq 1 ]]; then
+if [[ "$BUILD" -eq 1 && -z "$SERVER_ROOT_KEY" && "$RELEASE" -eq 1 && "$LOCAL" -eq 0 ]]; then
     SERVER_ROOT_KEY="$RELEASE_ROOT_KEY"
 fi
 if [[ "$BUILD" -eq 1 && -z "$SERVER_HOST" ]]; then
-    if [[ "$RELEASE" -eq 1 ]]; then
+    if [[ "$LOCAL" -eq 1 ]]; then
+        DETECTED="$(reachable_hint)"
+        if [[ "$DETECTED" == play.example.net ]]; then
+            bad "--local: this machine's address on its default route cannot be"
+            bad "read, so there is nothing to pin. Name it: SERVER_HOST=<ip> $0 ..."
+            exit 2
+        fi
+        SERVER_HOST="$DETECTED"
+    elif [[ "$RELEASE" -eq 1 ]]; then
         SERVER_HOST="$RELEASE_HOST"
     elif is_loopback "$(pin_host)"; then
         DETECTED="$(reachable_hint)"
@@ -583,7 +605,9 @@ fi
 # one server, and a release built with the tree's loopback default is a release
 # nobody can play.
 if [[ "$BUILD" -eq 1 ]]; then
-    if [[ -n "${DETECTED:-}" && "$SERVER_HOST" == "${DETECTED:-}" ]]; then
+    if [[ "$LOCAL" -eq 1 && "$SERVER_HOST" == "${DETECTED:-}" ]]; then
+        say "  server $SERVER_HOST (--local: this machine, no update channel)"
+    elif [[ -n "${DETECTED:-}" && "$SERVER_HOST" == "${DETECTED:-}" ]]; then
         say "  server $SERVER_HOST (this machine's current address; it moves"
         say "  across reboots, which is why a release does not use it)"
     elif [[ "$RELEASE" -eq 1 && "$SERVER_HOST" == "$RELEASE_HOST" ]]; then
@@ -696,6 +720,8 @@ mkdir -p "$OUT" || exit 1
 if [[ "$RELEASE" -eq 1 ]]; then
     if [[ -n "$RELEASE_FEED_URL" ]]; then
         say "updating from $RELEASE_FEED_URL/<host> (the compiled-in channel)"
+    elif [[ "$LOCAL" -eq 1 ]]; then
+        say "no update channel (--local): these releases never fetch"
     else
         warn "NO update channel: these releases will never auto-update"
     fi

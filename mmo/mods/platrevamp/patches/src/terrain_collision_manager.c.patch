@@ -1,0 +1,32 @@
+--- a/src/terrain_collision_manager.c
++++ b/src/terrain_collision_manager.c
+@@ -18,6 +18,9 @@
+ #include "map_tile_behavior.h"
+ #include "terrain_attributes.h"
+ 
++// Which of this game's own props a carried one stands for (platrevamp_propequiv.c).
++extern int platrevamp_prop_equiv(int modelID);
++
+ #define INVALID_TILE_ATTRIBUTES 0xFF
+ #define INVALID_TILE_BEHAVIOR   0xFF
+ 
+@@ -429,7 +432,7 @@
+                 int mapPropModelID = MapProp_GetModelID(mapProp);
+ 
+                 for (u8 k = 0; k < mapPropModelIDsCount; k++) {
+-                    if (mapPropModelID == mapPropModelIDs[k]) {
++                    if (platrevamp_prop_equiv(mapPropModelID) == mapPropModelIDs[k]) {
+                         if (mapPropOut != NULL) {
+                             *mapPropOut = mapProp;
+                         }
+@@ -462,7 +465,9 @@
+             MapProp *mapProp = MapPropManager_GetLoadedProp(mapPropMan, j);
+             int mapPropModelID = MapProp_GetModelID(mapProp);
+ 
+-            if (mapPropModelID == targetMapPropModelID) {
++            // A carried prop may BE the one the search names, wearing
++            // another game's art (platrevamp_propequiv.c).
++            if (platrevamp_prop_equiv(mapPropModelID) == targetMapPropModelID) {
+                 if (mapPropOut != NULL) {
+                     *mapPropOut = mapProp;
+                 }

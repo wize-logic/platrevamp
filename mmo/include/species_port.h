@@ -18,9 +18,12 @@
  *     are cell-composed pools no Gen 4 path reads (mmo/ASSETS.md), so the
  *     engine draws its placeholder — bounded, since 2026-08-30, rather than
  *     reading past the archive.
- *   - the cry. `Sound_PlayPokemonCryEx` clamps a species past its last to
- *     Bulbasaur's and always has. That substitution is the engine's, it is
- *     audible, and it is left visible rather than silenced.
+ *   - the cry, since 2026-08-31, through its own door rather than this one:
+ *     tools/portcries.py decodes Black's 156 cry waves (both games shelve a
+ *     cry at wave-arc index = species) into the imports package, and
+ *     mods/platrevamp/src/platrevamp_cries.c plays them where the engine's clamp
+ *     to Bulbasaur's would have been. Without that fill the clamp stands,
+ *     audible on purpose.
  *   - the learnset and the evolutions. Both are filled EMPTY on purpose: the
  *     server owns a monster's moves and whether it evolves, and this game's
  *     learnset entry packs a move into nine bits, which stops at 511 where the
@@ -62,6 +65,12 @@ int mmo_species_port_max(void);
 /* Whether this id is one a fill is meant to serve at all. Cheap, and it does
  * NOT say the fill happened; the locators below do. */
 int mmo_species_port_is_ported(int species);
+
+/* 1 when this build's tables hold engine id `engine` -- the game's own species
+ * always, a ported one only once the fill served it. The bound a seat asks
+ * before an id becomes a Pokemon; idmap.h's range says "is a species", this
+ * says "is in this build". */
+int mmo_species_port_live(int engine);
 
 /* The member of pl_personal, wotbl and evo that holds this species. One
  * function for all three because all three held 508 members before the fill and

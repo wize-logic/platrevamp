@@ -293,6 +293,13 @@
  * larger count is refused. */
 #define MMO_DIALOG_MENU_MAX 32
 
+/* A 0x31 bank that is not a bank: each entry is a MAP HEADER and the row is
+ * that map's own label (MapHeader_GetMapLabelTextID), so a list of places
+ * names itself and the server never learns which string a ported town got.
+ * Past the 724 banks the archive holds, and the largest a text id's bank
+ * field carries (TextId.BANK_MAX on the server). */
+#define MMO_DIALOG_BANK_MAP_LABEL 0xFFF
+
 /* The only captured 0x26 trailer (Potion on the starter). Meaning unknown. */
 #define MMO_ITEM_USE_TRAILER           0x00FF0001
 

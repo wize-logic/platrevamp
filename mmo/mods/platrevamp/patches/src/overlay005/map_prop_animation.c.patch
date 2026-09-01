@@ -1,0 +1,86 @@
+--- a/src/overlay005/map_prop_animation.c
++++ b/src/overlay005/map_prop_animation.c
+@@ -738,6 +738,10 @@
+     GF_ASSERT(renderObjIndex < MAP_PROP_ONE_SHOT_ANIMATION_MAX_RENDER_OBJS);
+     MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
+ 
++    if (oneShotAnimation == NULL) {
++        return;
++    }
++
+     GF_ASSERT(oneShotAnimation->mapPropRenderObjs[renderObjIndex] == NULL);
+     oneShotAnimation->mapPropRenderObjs[renderObjIndex] = renderObj;
+ }
+@@ -747,6 +751,15 @@
+     GF_ASSERT(tag != 0);
+ 
+     MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
++
++    // A room built from another game's props has none of the models the
++    // loader searches for, so the load asserts and registers nothing. A tag
++    // nobody loaded plays as nothing here, and its loop reports finished
++    // below, so the script that asked keeps going.
++    if (oneShotAnimation == NULL) {
++        return;
++    }
++
+     MapPropAnimation *animation = MapPropOneShotAnimation_SwitchAnimation(oneShotAnimation, mapPropAnimIndex);
+ 
+     MapPropAnimation_SetAnimationPaused(animation, FALSE);
+@@ -757,6 +770,11 @@
+     GF_ASSERT(tag != 0);
+ 
+     MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
++
++    if (oneShotAnimation == NULL) {
++        return;
++    }
++
+     MapPropAnimation *animation = MapPropOneShotAnimation_SwitchAnimation(oneShotAnimation, mapPropAnimIndex);
+ 
+     if (soundEffectID != 0) {
+@@ -771,6 +789,10 @@
+     GF_ASSERT(tag != 0);
+     MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
+ 
++    if (oneShotAnimation == NULL) {
++        return;
++    }
++
+     MapPropAnimationManager_UnloadOneShotAnimation(animMan, oneShotAnimation);
+     MapPropOneShotAnimation_Reset(oneShotAnimation);
+ }
+@@ -780,13 +802,21 @@
+     GF_ASSERT(tag != 0);
+ 
+     MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
++
++    if (oneShotAnimation == NULL) {
++        return NULL;
++    }
++
+     return oneShotAnimation->currentAnimation;
+ }
+ 
+ const BOOL MapPropOneShotAnimationManager_IsAnimationLoopFinished(MapPropOneShotAnimationManager *const oneShotAnimMan, const int tag)
+ {
+     MapPropAnimation *animation = MapPropOneShotAnimationManager_GetCurrentAnimation(oneShotAnimMan, tag);
+-    GF_ASSERT(animation != NULL);
++
++    if (animation == NULL) {
++        return TRUE;
++    }
+ 
+     return MapPropAnimation_IsLoopFinished(animation) != FALSE;
+ }
+@@ -794,5 +824,10 @@
+ const int MapPropOneShotAnimationManager_GetAnimationMapPropModelID(MapPropOneShotAnimationManager *const oneShotAnimMan, const int tag)
+ {
+     MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
++
++    if (oneShotAnimation == NULL) {
++        return 0;
++    }
++
+     return oneShotAnimation->mapPropModelID;
+ }

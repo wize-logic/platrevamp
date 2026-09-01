@@ -146,6 +146,28 @@ static void met_date_of(s32 unix_seconds, u8 *year, u8 *month, u8 *day)
  * here the personality is spoken for by the nature and the OT id has to stay
  * the player's. The link seat (platrevamp_link.c), whose monsters are nobody's,
  * spends the OT id on it instead. */
+/* A record whose species this build's tables cannot hold is not seated, and
+ * the refusal says so once per species per run and names the cure. Without
+ * this the seat walked pl_personal, the icon table and the name bank with an
+ * id past their end and the heap died -- the 2026-08-31 Windows crash, an
+ * install with an empty mods folder meeting a Gen 5 party. Any client without
+ * the imports fill meets the same monster in a trade or a link battle. */
+int platrevamp_species_seat_live(int wire)
+{
+    static u8 said[(MMO_SPECIES_MAX + 8) / 8];
+
+    if (mmo_species_port_live(mmo_species_port_engine_id(wire)))
+        return 1;
+    if (wire >= 0 && wire <= MMO_SPECIES_MAX
+            && !(said[wire >> 3] & (u8)(1u << (wire & 7)))) {
+        said[wire >> 3] |= (u8)(1u << (wire & 7));
+        printf("platrevamp: species %d is past this build's tables (species to"
+               " %d); not seated -- fill mods/imports and list it in `mods`\n",
+               wire, mmo_species_port_max());
+    }
+    return 0;
+}
+
 int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
                            const platrevamp_party_mon *m)
 {
@@ -157,6 +179,9 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
         level = 1;
     if (level > 100)
         level = 100;
+
+    if (!platrevamp_species_seat_live(m->species))
+        return 0;
 
     Pokemon_Init(mon);
     /* Victini and Snivy are 650 and 651 inside the engine (species_port.h). */
@@ -505,6 +530,10 @@ int platrevamp_encounter_start(FieldSystem *fs, const platrevamp_client *c,
     }
 
     species = mmo_id_species_from_server((u16)foe_species, &why);
+    if (species != 0 && !mmo_species_port_live((int)species)) {
+        species = 0;
+        why = "species past this build's tables; fill mods/imports";
+    }
     if (species == 0) {
         printf("platrevamp: platinum battle cannot draw foe species %d%s%s\n",
                foe_species, why ? ": " : "", why ? why : "");

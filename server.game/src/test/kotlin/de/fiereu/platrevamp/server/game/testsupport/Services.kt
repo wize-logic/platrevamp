@@ -41,6 +41,7 @@ import de.fiereu.platrevamp.server.game.services.StoryService
 import de.fiereu.platrevamp.server.game.services.TrainerSightService
 import de.fiereu.platrevamp.server.game.services.ViolationLog
 import de.fiereu.platrevamp.server.game.services.WarpService
+import de.fiereu.platrevamp.server.game.services.WorldClock
 import de.fiereu.platrevamp.server.game.services.WorldStateService
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
@@ -82,7 +83,7 @@ fun movementService(
       presence,
       mapManager,
       store,
-      EncounterService(store, battles),
+      EncounterService(store, battles, WorldClock()),
       MapScriptService(
           entryScripts,
           scriptRunner(store, mapManager, interest, battles, scripts),
@@ -157,7 +158,7 @@ fun loginService(
           fieldMoveService(store, mapManager, presence),
       ),
       SessionTokenVerifier("a test secret".toByteArray()),
-      WorldStateService(),
+      WorldStateService(WorldClock()),
       InMemorySaveBlockRepository(),
       fieldMoveService(store, mapManager, presence),
       ViolationLog(),

@@ -2,15 +2,14 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.EncounterMethod
+import de.fiereu.platrevamp.common.enums.MapType
 import de.fiereu.platrevamp.common.enums.TileBehavior
-import de.fiereu.platrevamp.common.enums.TimeOfDay
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.WildEncounterSlot
 import de.fiereu.platrevamp.maps.WildEncounterTable
+import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import io.github.oshai.kotlinlogging.KotlinLogging
-import java.time.Clock
-import java.time.LocalTime
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.random.Random
@@ -21,40 +20,57 @@ private val log = KotlinLogging.logger {}
 private const val ENCOUNTER_ROLL_MAX = 2880
 private const val ENCOUNTER_RATE_SCALE = 16
 
-/** Rolls a wild encounter when a player steps onto grass and starts the battle if one is met. */
+/** Rolls a wild encounter when a player's step lands somewhere wild, and starts the battle. */
 @Singleton
 class EncounterService
 @Inject
 constructor(
     private val characterStore: CharacterStore,
     private val battleService: BattleService,
+    private val worldClock: WorldClock,
 ) {
 
   private val random: Random = Random.Default
-  private val clock: Clock = Clock.systemDefaultZone()
 
   /** Called after a completed step. Starts a wild battle if the tile and roll call for one. */
   fun onStep(session: SessionContext, charId: Long, map: MapDef, x: Int, y: Int) {
     if (battleService.inBattle(charId)) return
     val tile = map.tileAt(x, y) ?: return
-    if (!isLandEncounterTile(tile.behavior)) return
-    // TODO: Add water and fishing wild encounters
-    //  Water encounters should fire while surfing over water tiles and fishing when a rod is used.
-    //  Both need the surf and rod features to exist first. Once they do, branch here on the tile
-    //  behavior and roll the WATER or FISHING table the same way land is rolled below.
-    val table = map.encounterTable(EncounterMethod.LAND) ?: return
+    val method = methodAt(session, map, tile.behavior) ?: return
+    // TODO: Fishing needs the rod-use flow to exist first; each rod then rolls its own table
+    //  (OLD_ROD/GOOD_ROD/SUPER_ROD) from the tile the line lands on, not from a step.
+    val table = map.encounterTable(method) ?: return
     if (!hasUsablePartyMon(charId)) return
     if (!rollsEncounter(table)) return
-    val slot = pickSlot(table.slotsAt(timeOfDay())) ?: return
+    val slot = pickSlot(table.slotsAt(worldClock.timeOfDay())) ?: return
     val level = random.nextInt(slot.minLevel, slot.maxLevel + 1)
     log.info {
-      "Wild encounter for char=$charId at ($x, $y): species ${slot.speciesId} level $level"
+      "Wild encounter for char=$charId at ($x, $y) by $method: species ${slot.speciesId} level $level"
     }
     battleService.startWildBattle(session, slot.speciesId, level)
   }
 
-  private fun isLandEncounterTile(behavior: TileBehavior): Boolean =
-      behavior == TileBehavior.TALL_GRASS || behavior == TileBehavior.LONG_GRASS
+  /**
+   * Which table a step at [behavior] rolls, or null for a step that meets nothing.
+   *
+   * Grass rolls the land table anywhere; a cave floor is the grass of a cave, so on a cave map
+   * every walkable tile rolls it — which is the shape the cartridge has, and the reason Zubat finds
+   * you where nothing grows. Water rolls its own table, but only under a surfer: the shoreline tile
+   * a walker stands on is dry.
+   */
+  private fun methodAt(
+      session: SessionContext,
+      map: MapDef,
+      behavior: TileBehavior,
+  ): EncounterMethod? =
+      when {
+        behavior == TileBehavior.TALL_GRASS || behavior == TileBehavior.LONG_GRASS ->
+            EncounterMethod.LAND
+        behavior == TileBehavior.SURFABLE_WATER ->
+            if (session.attributes[PLAYER_STATE]?.isSurfing == true) EncounterMethod.WATER else null
+        map.mapType == MapType.UNDERGROUND -> EncounterMethod.LAND
+        else -> null
+      }
 
   private fun hasUsablePartyMon(charId: Long): Boolean =
       characterStore.getCharacter(charId)?.pokemon?.any { it.hp > 0 } ?: false
@@ -63,12 +79,6 @@ constructor(
     val chance = (table.encounterRate * ENCOUNTER_RATE_SCALE).coerceAtMost(ENCOUNTER_ROLL_MAX)
     return random.nextInt(ENCOUNTER_ROLL_MAX) < chance
   }
-
-  /**
-   * The world's time of day. A cartridge asks the console's clock, which makes every player's world
-   * a different time; here one clock answers for everyone on the map.
-   */
-  private fun timeOfDay(): TimeOfDay = TimeOfDay.forHour(LocalTime.now(clock).hour)
 
   /** Picks a slot weighted by its encounter rate. */
   private fun pickSlot(slots: List<WildEncounterSlot>): WildEncounterSlot? {

@@ -111,6 +111,14 @@ int platrevamp_species_sprite_data(unsigned species, void *out)
             data->faceAnims[face].frames[k].spriteFrame = -1;
         }
     }
+    /* The appear animation. A fabricated row cannot say "none" -- InitAnim
+     * clamps every number to pattern 0, which 36 real species wear and a
+     * player read as a borrowed identity. So a ported species wears the
+     * pattern MOST of the table wears: front 2 (65 of 493 species), back 1
+     * (55 of 493), measured over pl_poke_data on 2026-08-31. Bulbasaur's own
+     * are 7 and 5, so the loan is generic in fact as well as in intent. */
+    data->faceAnims[0].animation = 2;
+    data->faceAnims[1].animation = 1;
     data->shadowSize = 2;
     return 1;
 }

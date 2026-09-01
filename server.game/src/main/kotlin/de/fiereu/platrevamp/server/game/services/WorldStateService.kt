@@ -30,8 +30,32 @@ private val WORLD_FLAG_GROUPS =
  * Sends the client its story, party and bag state. Story vars have no incremental packet, so
  * anything that rewrites them has to send this whole block again.
  */
+/**
+ * The world clock's seat, riding the save-block list because the game wire has no op left of its
+ * own (`mmo/DIVERGENCE.md`). Six bytes: years since 2000, month, day, hour, minute, second.
+ *
+ * The client's console clock is a fixed epoch that only advances with frames, so without this every
+ * session is the same permanent mid-morning: no dusk, no night, and a month that never turns over
+ * into the next season. [WorldClock] is the one answer everybody's world gets, the same one the
+ * night encounter tables and the seasonal daylight curve already roll against.
+ */
+private const val WORLD_CLOCK_BLOCK = 0xC2
+
 @Singleton
-class WorldStateService @Inject constructor() {
+class WorldStateService @Inject constructor(private val worldClock: WorldClock) {
+
+  /** The world's date and time, as the client's clock wants it. */
+  private fun worldClockBytes(): ByteArray {
+    val now = worldClock.now()
+    return byteArrayOf(
+        (now.year - 2000).toByte(),
+        now.monthValue.toByte(),
+        now.dayOfMonth.toByte(),
+        now.hour.toByte(),
+        now.minute.toByte(),
+        now.second.toByte(),
+    )
+  }
 
   /**
    * Set [fullVars] when this is a resync rather than a login, so vars that dropped back to 0 are
@@ -52,7 +76,10 @@ class WorldStateService @Inject constructor() {
     // ahead of the map: the scene the engine builds on arrival is the one this progress earned.
     ctx.send(
         StoryClientState.scriptState(
-            stored.info.positionRegionId, stored.storyFlags, stored.storyVars, saveBlocks))
+            stored.info.positionRegionId,
+            stored.storyFlags,
+            stored.storyVars,
+            saveBlocks + (WORLD_CLOCK_BLOCK to worldClockBytes())))
 
     val containers =
         mapOf(

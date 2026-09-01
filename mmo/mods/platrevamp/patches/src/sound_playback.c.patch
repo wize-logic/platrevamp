@@ -22,3 +22,37 @@
          -1,
          seqID);
  }
+@@ -337,6 +347,15 @@
+ 
+     if (waveID != shaymin_forms_sky_cry_swar) {
+         if (waveID > MAX_SPECIES || waveID == SPECIES_NONE) {
++            /* platrevamp: the same door as the Ex form, centred and full. */
++            {
++                extern int platrevamp_cry_play(int species, int pan, int volume);
++
++                if (waveID > MAX_SPECIES
++                        && platrevamp_cry_play((int)waveID, 0, 127)) {
++                    return TRUE;
++                }
++            }
+             waveID = bulbasaur_cry_swar;
+         }
+     }
+@@ -427,6 +446,17 @@
+ 
+     if (species != shaymin_forms_sky_cry_swar) {
+         if (species > MAX_SPECIES || species == SPECIES_NONE) {
++            /* platrevamp: a ported species' cry comes off the imports fill and
++             * plays through the recorded-cry door instead of clamping to
++             * Bulbasaur's (mods/platrevamp/src/platrevamp_cries.c). */
++            {
++                extern int platrevamp_cry_play(int species, int pan, int volume);
++
++                if (species > MAX_SPECIES
++                        && platrevamp_cry_play((int)species, pan, volume)) {
++                    return TRUE;
++                }
++            }
+             species = SPECIES_BULBASAUR;
+         }
+     }
