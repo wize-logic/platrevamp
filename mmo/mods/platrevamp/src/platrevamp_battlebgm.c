@@ -15,9 +15,10 @@
  * through to the engine's pick. Nothing here is required of a package, so an
  * old cook keeps playing what it always played rather than nothing.
  *
- * The gym-leader column rides along unread for now: a leader is a trainer
- * whose class this side cannot yet tell apart, so every trainer battle takes
- * the trainer theme until the trainer port names its classes.
+ * The gym-leader column is read for a class the package appended and marked
+ * as a leader's (platrevamp_trainerclass.c): Falkner opens on the region's gym
+ * theme, a Rocket on the Rockets' own ported sequence, and everyone else on
+ * the region's trainer theme.
  */
 
 #include <stdio.h>
@@ -93,8 +94,9 @@ static void battlebgm_load(void)
 /* The patched EncEffects_BGM calls this with the engine's own pick; the
  * answer is either the ported region's theme or that pick untouched. */
 unsigned int platrevamp_battle_bgm_override(int mapHeaderID, unsigned int battleType,
-                                         unsigned int engineBGM)
+                                         unsigned int engineBGM, int trainerClass)
 {
+    extern int platrevamp_trainer_class_battle(int trclass, unsigned int *seq);
     const struct battlebgm_row *row;
     unsigned int seq;
 
@@ -105,6 +107,15 @@ unsigned int platrevamp_battle_bgm_override(int mapHeaderID, unsigned int battle
         return engineBGM;
     row = &s_rows[mapHeaderID];
     seq = (battleType & BATTLE_TYPE_TRAINER) ? row->trainer : row->wild;
+    if (battleType & BATTLE_TYPE_TRAINER) {
+        unsigned int own = 0;
+        int kind = platrevamp_trainer_class_battle(trainerClass, &own);
+
+        if (kind == 1 && row->gym != 0)
+            seq = row->gym;
+        else if (kind == 2 && own != 0)
+            seq = own;
+    }
     if (seq == 0)
         return engineBGM;
     printf("platrevamp: battle theme %u for header %d\n", seq, mapHeaderID);

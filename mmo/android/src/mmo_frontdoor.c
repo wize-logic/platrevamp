@@ -54,6 +54,7 @@ struct fd_settings {
     char user[FD_USER_MAX];
     int camera;        /* 100..130, step 5 */
     int hd3d;          /* 2 sd, 3 hd; sd or hd in the file */
+    int sound;         /* 0 ds, 1 hd; ds or hd in the file: the mixer's output */
     int viewport;      /* 0 auto, 1 native */
     int filter;        /* 0 nearest, 1 linear, 2 scale2x */
     int rs;            /* 1..4 */
@@ -195,6 +196,7 @@ static const char *const fd_layouts[4] = { "smart", "stacked", "wide",
 static const char *const fd_filters[3] = { "nearest", "linear", "scale2x" };
 static const char *const fd_buttons[3] = { "normal", "start-is-x", "l-is-a" };
 static const char *const fd_hd3d[2]    = { "sd", "hd" };
+static const char *const fd_sound[2]   = { "ds", "hd" };
 /* AUTO IS THE DEFAULT AND IS NOT A FENCE-SIT: a phone never sends a gamepad
  * keycode and keeps the drawn pad, a handheld with sticks sends one on its
  * first press and drops it. The other two are for the player who wants it
@@ -212,6 +214,7 @@ static void fd_settings_defaults(struct fd_settings *s)
     memset(s, 0, sizeof *s);
     s->camera = 130;
     s->hd3d = 2;
+    s->sound = 1;              /* hd: 48,000 Hz, cubic between samples */
     s->touch = 1;              /* auto: the device decides, see fd_touch */
     s->touch_alpha = 100;
     s->touch_size = 100;
@@ -296,6 +299,8 @@ static void fd_settings_load(struct fd_settings *s)
             s->camera = fd_clampi(atoi(sp + 1), 100, 130);
         else if (strcmp(line, "hd3d") == 0)
             s->hd3d = fd_hd3d_value(sp + 1);
+        else if (strcmp(line, "sound") == 0)
+            s->sound = fd_name_index(fd_sound, 2, sp + 1, 1);
         else if (strcmp(line, "rom") == 0)
             snprintf(s->rom, sizeof s->rom, "%s", sp + 1);
         else if (strcmp(line, "touch") == 0)
@@ -348,6 +353,7 @@ static void fd_settings_save(const struct fd_settings *s)
         fprintf(f, "user %s\n", s->user);
     fprintf(f, "camera-distance %d\n", s->camera);
     fprintf(f, "hd3d %s\n", fd_hd3d[s->hd3d - 2]);
+    fprintf(f, "sound %s\n", fd_sound[s->sound]);
     fprintf(f, "viewport %s\n", s->viewport ? "native" : "auto");
     fprintf(f, "filter %s\n", fd_filters[s->filter]);
     fprintf(f, "render-scale %d\n", s->rs);
@@ -574,6 +580,11 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     setenv("PLATREVAMP_CAMERA_DISTANCE", buf, 0);
     snprintf(buf, sizeof buf, "%d", s.hd3d);
     setenv("PC_HD3D", buf, 0);
+    /* The mixer's output: hd is 48,000 a second with cubic interpolation
+     * between a channel's samples, which this device's AAudio then plays
+     * as it is; ds is the console's own 32,728 Hz hold, resampled here. */
+    setenv("PC_AUDIO_RATE", s.sound ? "48000" : "0", 0);
+    setenv("PC_AUDIO_INTERP", s.sound ? "cubic" : "none", 0);
     setenv("PC_ASPECT", s.viewport ? "native" : "auto", 0);
     snprintf(buf, sizeof buf, "%d", s.music);
     setenv("PLATREVAMP_MUSIC", buf, 0);

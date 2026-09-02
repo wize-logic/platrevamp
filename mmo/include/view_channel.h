@@ -172,7 +172,10 @@ struct platrevamp_view_shm {
 
     /* The ring above. Both fields are the publisher's; a reader's tail is its
      * own. `audio_rate` is 0 until the game has published once, which is how a
-     * viewer learns whether this game process makes sound at all. */
+     * viewer learns whether this game process makes sound at all; after that
+     * it is the mixer's rate -- PLATREVAMP_VIEW_AUDIO_RATE, the console's, unless
+     * the game's PC_AUDIO_RATE asked for a finer one -- and a reader opens its
+     * device at what is written here, never at the constant. */
     volatile uint32_t audio_rate;
     volatile uint32_t audio_head;                  /* stereo frames written */
     uint32_t audio[PLATREVAMP_VIEW_AUDIO_FRAMES];     /* left in the low half  */

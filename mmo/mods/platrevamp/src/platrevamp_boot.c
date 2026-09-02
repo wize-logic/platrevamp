@@ -36,6 +36,7 @@
 #include "field_task.h"         /* FieldSystem_IsRunningFieldMap */
 #include "player_avatar.h"      /* PlayerAvatar_New/Delete/TryFace/GetMapObject/GetXPos */
 #include "player_move.h"        /* PlayerAvatar_SetMapObjMovement/GetMovementActionAnimCode */
+#include "map_header_data.h"  /* MapHeaderData_GetNumObjectEvents */
 #include "map_object.h"         /* MapObject_SetLocalID, MapObjMan_LocalMapObjByIndex, _Delete */
 #include "map_object_move.h"    /* MapObject_GetDxFromDir / GetDzFromDir */
 #include "map_tile_behavior.h"  /* TileBehavior_IsDoor / IsWarpEntrance* */
@@ -1271,15 +1272,42 @@ static int g_scene_ran;
  * level-up away. */
 static int g_scene_fought;
 
-/* Trainer sight on a ported map starts a battle script this port refuses
- * (platrevamp_allow_local_script below), and the engine then hands the
- * approach to a task that was never made. Until the server owns ported
- * trainer fights, the sight scan itself answers "nobody" there. 594 is
- * the first ported header (tools/portmap.py). */
+/* A map this client did not ship. The porter appends a ported header after the
+ * engine's own last one, so 594 is the first (tools/portmap.py). Three places
+ * ask: the sight scan, the script gate, and the A press. */
+#define PLATREVAMP_PORTED_HEADER_FIRST 594
+
+static int on_ported_map(const FieldSystem *fs)
+{
+    return fs != NULL && fs->location != NULL
+        && fs->location->mapHeaderID >= PLATREVAMP_PORTED_HEADER_FIRST;
+}
+
+/* WHO PLAYS A TRAINER ENCOUNTER. Nobody is blocked any more, and the reason
+ * this hook exists at all is worth keeping.
+ *
+ * It used to answer "nobody in sight" on a ported map, because the scan sets
+ * SCRIPT_ID(SINGLE_BATTLES, MAX_TRAINERS) and this port refused everything in
+ * that range -- so the approach task was never made and the engine's own
+ * ScriptManager_SetApproachingTrainer wrote into it anyway. That was the black
+ * screen of 2026-08-31.
+ *
+ * The range resolves now: the porter widens `scripts_battles` so every carried
+ * trainer has an entry, all of them pointing at the one body this game already
+ * uses for its own 928 (porttrainers.widen_battle_scripts). So the whole scene
+ * is the engine's again -- the exclamation mark, the walk, the encounter
+ * music, the line out of the carried message tables, the fight from the
+ * carried party, the defeated flag -- which is what a ported region's own
+ * cartridge would have played, and it is the same path Sinnoh has always
+ * taken.
+ *
+ * Kept as a hook rather than deleted with the patch: this is the seam the
+ * question "who plays the encounter" is answered at, and it has changed sides
+ * once already. */
 int platrevamp_trainer_sight_blocked(FieldSystem *fieldSystem)
 {
-    return fieldSystem != NULL && fieldSystem->location != NULL
-        && fieldSystem->location->mapHeaderID >= 594;
+    (void)fieldSystem;
+    return 0;
 }
 
 int platrevamp_allow_local_script(unsigned scriptID)
@@ -1289,23 +1317,16 @@ int platrevamp_allow_local_script(unsigned scriptID)
         return 0;
     }
     if (platrevamp_local_field_scripts_enabled()) {
-        /* A ported map's trainer scripts stop at the battle this port cannot
-         * carry yet, and their id would land in THIS game's battle bank
-         * instead: another cartridge's trainer at that line, or a read past
-         * the table -- talking to a beaten trainer segfaulted exactly there.
-         * Refused until the trainer port exists; the person stands quiet.
-         * 594 is the first ported header (tools/portmap.py), 3000..6999 the
-         * engine's own single- and double-battle script ranges. */
-        {
-            FieldSystem *tfs = pc_lab_field_system();
-
-            if (tfs != NULL && tfs->location != NULL
-                && tfs->location->mapHeaderID >= 594
-                && scriptID >= 3000 && scriptID < 7000) {
-                printf("platrevamp: refused ported trainer script %u\n", scriptID);
-                return 0;
-            }
-        }
+        /* 3000..6999 USED TO BE REFUSED HERE and are not any more. They are
+         * the engine's own single- and double-battle ranges, where an object
+         * keeps a trainer NUMBER rather than a script and the loader turns it
+         * into an entry of `scripts_battles`. A carried trainer's number is
+         * past this game's own 928, so the entry did not exist and the read
+         * ran off the table -- which is what segfaulted on a beaten trainer.
+         *
+         * The porter widens that member now, every appended entry pointing at
+         * the one body the first 928 already share, so the id resolves and the
+         * engine plays its own encounter with the carried tables. */
         printf("platrevamp: local script %u\n", scriptID);
         g_scene_ran = 1;
         g_scene_fought = 1;
@@ -1365,9 +1386,37 @@ int platrevamp_field_interact_peer(void)
     if (!platrevamp_remote_at(fs, px + MapObject_GetDxFromDir(dir),
                            pz + MapObject_GetDzFromDir(dir),
                            name, (int)sizeof name)) {
-        if (interact_report())
-            printf("platrevamp: A at (%d,%d) dir %d -- no player on that tile\n",
-                   px, pz, dir);
+        /* Whoever IS on that tile, named. A press that does nothing is either
+         * a tile with nobody on it or a person the engine did not build, and
+         * only this line tells the two apart. */
+        if (interact_report()) {
+            MapObject *self = PlayerAvatar_GetMapObject(fs->playerAvatar);
+            const MapObjectManager *man =
+                self != NULL ? MapObject_MapObjectManager(self) : NULL;
+            MapObject *faced = man != NULL
+                ? sub_0206326C(man, px + MapObject_GetDxFromDir(dir),
+                               pz + MapObject_GetDzFromDir(dir), 0)
+                : NULL;
+
+            printf("platrevamp: A at (%d,%d) dir %d on header %d -- no player"
+                   " on that tile; engine object %s", px, pz, dir,
+                   fs->location != NULL ? (int)fs->location->mapHeaderID : -1,
+                   faced != NULL ? "yes" : "no");
+            if (faced != NULL)
+                printf(", script %u, trainer type %u",
+                       (unsigned)MapObject_GetScript(faced),
+                       (unsigned)MapObject_GetTrainerType(faced));
+            printf("\n");
+            /* And what the map thinks it has. A ported map whose package is
+             * not loaded still answers with a header id, because the engine's
+             * own bounds check hands back Jubilife City -- so the counts here
+             * are the difference between "the person is missing" and "this is
+             * not the map you think it is". */
+            printf("platrevamp:   the header names %u object event(s) and"
+                   " %d sign(s)\n",
+                   (unsigned)MapHeaderData_GetNumObjectEvents(fs),
+                   MapHeaderData_GetNumBgEvents(fs));
+        }
         return 0;
     }
     if (!platrevamp_player_try_open(fs, name)) {
@@ -1392,6 +1441,51 @@ void platrevamp_on_field_interact(void)
     if (platrevamp_local_field_scripts_enabled())
         return;
     platrevamp_client_interact_tile(g_client);
+}
+
+/* An A press on a ported map's trainer, from inside the engine's own interact
+ * path (patches/src/overlay005/field_control.c.patch), once it has worked out
+ * who the player faces.
+ *
+ * Talking to a trainer is how a trainer house works and how half of Kanto's
+ * routes are cleared, and until now it did nothing at all: the engine finds
+ * the person, hands their script to the manager, and the gate above refuses
+ * it, which is where the press ends. A session running its own field scripts
+ * never sends the tile either -- platrevamp_on_field_interact returns for exactly
+ * that reason -- so the server, which holds this trainer's table and their
+ * party, never heard the press.
+ *
+ * So send it here, where the object in front of the player is already known
+ * and the refusal is certain. Only the A press reaches this: a coord event
+ * refuses the same script range and must not send a tile the player is not
+ * standing in front of.
+ *
+ * Answers 1 when the press was ours, and the caller stops. */
+/* A ported clerk's shelf, asked for.
+ *
+ * The port pairs the source cartridge's two mart commands with this game's own
+ * two, because reading both bodies shows one routine -- but the LIST each one
+ * would open is this cartridge's, and the bag and the money it would be paid
+ * with are the server's. So on a ported map the mart command sends the tile
+ * instead, and the server opens the shelf it knows that clerk sells
+ * (InteractionService.openPortedMart). The screen comes up a moment later,
+ * once the script has released the field -- platrevamp_shop_try_open will not
+ * draw over a running task.
+ *
+ * Answers 1 when the ask went out, and the engine's own mart is skipped. On a
+ * map of our own it answers 0 and nothing changes.
+ */
+int platrevamp_mart_ask(void)
+{
+    const FieldSystem *fs = pc_lab_field_system();
+
+    if (g_client == NULL || !g_seated || !on_ported_map(fs))
+        return 0;
+    printf("platrevamp: a ported clerk on header %d -- the shelf is the"
+           " server's\n", (int)fs->location->mapHeaderID);
+    platrevamp_shop_mark_pending();
+    platrevamp_client_interact_tile(g_client);
+    return 1;
 }
 
 /* The engine's Strength push stays on this tile (walk-on-spot) and never
@@ -4957,6 +5051,9 @@ void platrevamp_mod_frame(void)
                                  FieldSystem_HasChildProcess(fs));
             break;
         case PLATREVAMP_EV_SHOP:
+            printf("platrevamp: the server %s a shelf of %d line(s)%s\n",
+                   ev.shop.open ? "opened" : "closed", ev.shop.count,
+                   settled ? "" : " (the field is busy; it waits)");
             platrevamp_shop_mark_pending();
             if (settled)
                 platrevamp_shop_try_open(fs);
@@ -5302,6 +5399,24 @@ void platrevamp_mod_frame(void)
      * asked for closing again, and while one is up the field is not. */
     platrevamp_apps_pump(fs);
     platrevamp_contest_link_pump();
+    /* WHY THE FIELD IS BUSY, which is the question behind every screen that
+     * never opened. `settled` is four conditions and the log only ever showed
+     * the verdict; this shows which one is holding, and only when it changes.
+     * A task that never clears is the usual answer -- a script paused on a
+     * sub-context nothing returned from looks exactly like a hang. */
+    if (getenv("PLATREVAMP_SETTLE_TRACE") != NULL) {
+        static int was = -1;
+        int now = fs == NULL ? 0
+            : 1 | (fs->task != NULL ? 2 : 0)
+                | (FieldSystem_IsRunningFieldMap(fs) ? 4 : 0)
+                | (FieldSystem_HasChildProcess(fs) ? 8 : 0);
+
+        if (now != was) {
+            was = now;
+            printf("platrevamp: settle fs=%d task=%d field=%d child=%d\n",
+                   now & 1, (now >> 1) & 1, (now >> 2) & 1, (now >> 3) & 1);
+        }
+    }
     if (settled) {
         platrevamp_shop_try_open(fs);
         platrevamp_bag_try_open(fs);

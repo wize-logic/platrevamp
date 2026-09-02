@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.enums.TileBehavior
+import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.EntityTransportationPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
@@ -207,6 +208,8 @@ class FieldMoveWallTest :
                   scriptRunner(store, maps, scripts = scripts),
                   trainerSightService(store, maps, scripts = scripts),
                   ViolationLog(),
+                  ShopService(store, ItemRegistry()),
+                  ItemRegistry(),
               )
           store.updatePosition(charId, 112, 890, 1, (155 and 0xFF).toByte(), Direction.DOWN)
           val session = FakeSession(characterId = charId, regionId = 3, bankId = 1, mapId = 155)

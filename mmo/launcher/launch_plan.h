@@ -44,6 +44,13 @@ enum { MMO_FIT_ASPECT = 0, MMO_FIT_INTEGER, MMO_FIT_STRETCH, MMO_FIT_N };
  * nothing at all. */
 enum { MMO_PACE_CONSOLE = 0, MMO_PACE_UNLIMITED, MMO_PACE_N };
 
+/* What the game's mixer puts out. hd is 48,000 samples a second with cubic
+ * interpolation between a channel's samples (PC_AUDIO_RATE=48000,
+ * PC_AUDIO_INTERP=cubic): the stream a device plays as it is, without the
+ * console's sample-and-hold grain. ds is the console's own 32,728 Hz hold,
+ * the stream every oracle measures. */
+enum { MMO_SOUND_DS = 0, MMO_SOUND_HD, MMO_SOUND_N };
+
 /* Whose music Sinnoh plays. Platinum is the game's own archive; anything
  * else is a composed package (`make -C mmo soundtrack`) built from the
  * player's own cartridges, one per soundtrack/soundfont pair, and picking
@@ -167,6 +174,8 @@ typedef struct {
     int  discord;
     int  music;                         /* 0..100, default 100; PLATREVAMP_MUSIC */
     int  sfx;                           /* 0..100, default 100; PLATREVAMP_SFX */
+    int  sound;                         /* MMO_SOUND_*, default hd;
+                                         * PC_AUDIO_RATE + PC_AUDIO_INTERP */
     int  soundtrack;                    /* MMO_SOUNDTRACK_*, appends the
                                          * composed package to PC_MODS */
     int  soundfont;                     /* MMO_SOUNDFONT_*, picks which
@@ -200,6 +209,8 @@ const char *mmo_launch_pace_name(int pace);
 const char *mmo_launch_button_mode_name(int mode);
 /* sd or hd for the two resolutions; the number stays out of sight. */
 const char *mmo_launch_hd3d_name(int hd3d);
+/* ds or hd for the mixer's output. */
+const char *mmo_launch_sound_name(int sound);
 
 /*
  * The twelve pad buttons the window binds, indexed 0..MMO_LAUNCH_PADS-1 in

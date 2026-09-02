@@ -251,6 +251,11 @@ static void check_config(void)
           "pace unlimited turns the pacer off");
     CHECK(mmo_launch_parse("pace fast\n", &b, err, sizeof err) == -1,
           "a pace the port does not have is refused");
+    CHECK(mmo_launch_parse("sound ds\n", &b, err, sizeof err) == 0 &&
+          b.sound == MMO_SOUND_DS,
+          "sound ds asks for the console's own mixer output");
+    CHECK(mmo_launch_parse("sound loud\n", &b, err, sizeof err) == -1,
+          "a sound mode the mixer does not have is refused");
     CHECK(mmo_launch_parse("button-mode swap-xy\n", &b, err, sizeof err) == -1,
           "so is a button mode the game does not have");
     CHECK(mmo_launch_parse("layout wide", &b, err, sizeof err) == 0 &&
@@ -551,6 +556,22 @@ static void check_plan(void)
     v = env_of(&p, "PC_PACE");
     CHECK(v != NULL && strcmp(v, "0") == 0,
           "PC_PACE=0 is passed when the pacer is turned off");
+    v = env_of(&p, "PC_AUDIO_RATE");
+    CHECK(v != NULL && strcmp(v, "48000") == 0,
+          "PC_AUDIO_RATE=48000 by default: the mixer runs at the device's rate");
+    v = env_of(&p, "PC_AUDIO_INTERP");
+    CHECK(v != NULL && strcmp(v, "cubic") == 0,
+          "and PC_AUDIO_INTERP=cubic smooths between a channel's samples");
+    s.sound = MMO_SOUND_DS;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "a plan at the console's sound is built");
+    v = env_of(&p, "PC_AUDIO_RATE");
+    CHECK(v != NULL && strcmp(v, "0") == 0,
+          "PC_AUDIO_RATE=0 is STATED for sound ds, so a hand-set one cannot win");
+    v = env_of(&p, "PC_AUDIO_INTERP");
+    CHECK(v != NULL && strcmp(v, "none") == 0,
+          "and PC_AUDIO_INTERP=none is the console's hold");
 
     good_settings(&s);
     s.scale = 3; s.render_scale = 2; s.layout = MMO_LAYOUT_WIDE;

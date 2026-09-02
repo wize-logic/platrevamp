@@ -43,12 +43,16 @@ data class ParsedMap(
      * regions, which carry their own block data.
      */
     val terrainRef: String = "",
+    // Whether the map holds a tall-grass tile; only a cave map is asked.
+    val hasGrass: Boolean = false
 )
 
 /** One land data file's terrain attribute plane, as it is stored: little endian u16 a tile. */
 data class ParsedTerrainChunk(
     val name: String,
     val encoded: String,
+    /** Whether anything grows in it; a cave map is the only thing that asks. */
+    val hasGrass: Boolean = false,
 )
 
 /** A grid of [ParsedTerrainChunk] names, and the altitudes the matrix stores beside them. */
@@ -62,6 +66,8 @@ data class ParsedTerrainMatrix(
     val altitudes: List<Int>,
     /** The map header id that owns each cell, row major — the matrix's own `headers` grid. */
     val headers: List<Int>,
+    /** Whether any cell of it holds a grass tile. */
+    val hasGrass: Boolean = false,
 )
 
 /** Everything one region's parse produced: its maps, and the terrain they are placed on. */
@@ -72,6 +78,19 @@ data class ParsedRegion(
     /** Behaviour per source attribute byte, indexed by the byte. Empty for the GBA regions. */
     val tileBehaviors: List<String> = emptyList(),
     val terrainPackage: String = "",
+    /** The source cartridge's shelves, for a region whose marts are not this game's. */
+    val marts: ParsedMarts? = null,
+)
+
+/**
+ * Both mart tables of a source cartridge, read out of its own scrcmd source.
+ *
+ * [commonTiers] is the ordinary mart: one row per item, each with the badge tier it appears at, in
+ * the order the shelf draws them. [specialties] are the numbered shops, each a plain list.
+ */
+data class ParsedMarts(
+    val commonTiers: List<Pair<Int, Int>>,
+    val specialties: List<List<Int>>,
 )
 
 data class ParsedHealLocation(
@@ -140,6 +159,8 @@ data class ParsedNpc(
     // How far a trainer sees along its facing, and which trainer it is where the object says so.
     val sightRange: Int = 0,
     val trainerId: Int = 0,
+    // Which shelf this person sells: -1 nothing, 0 the ordinary mart, 1+ a numbered shop.
+    val martShelf: Int = -1,
 )
 
 data class ParsedBgEvent(

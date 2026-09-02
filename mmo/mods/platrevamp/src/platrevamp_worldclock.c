@@ -25,11 +25,17 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <nitro.h>
 
+#include "field_system.h"
+#include "unk_020559DC.h"
+
 #include "../../../include/platform.h"
+
+extern FieldSystem *pc_lab_field_system(void);
 
 /* The seat's six bytes: years since 2000, month, day, hour, minute, second. */
 #define WORLD_CLOCK_BYTES 6
@@ -86,6 +92,35 @@ void platrevamp_world_clock_seat(const u8 *b, int len)
            s_year, s_month, s_day, s_hour, s_min, s_sec);
 }
 
+/* WHAT A SCRIPT IS ACTUALLY TOLD, which is not this. A script asking for the
+ * hour is answered out of the save's GameTime, not out of the chip: the field
+ * copies the one into the other on every frame it is not running a task
+ * (sub_020559DC), and only once a whole minute has passed. So the reading
+ * that decides the nurse's greeting is a minute behind at worst and frozen at
+ * worst-worst, and this says which. PLATREVAMP_CLOCK_REPORT=1, and only when the
+ * answer changes. */
+static void report(int h, int mi)
+{
+    static int last = -2;
+    static int on = -1;
+    FieldSystem *fs;
+    int now;
+
+    if (on < 0)
+        on = getenv("PLATREVAMP_CLOCK_REPORT") != NULL;
+    if (!on)
+        return;
+    fs = pc_lab_field_system();
+    if (fs == NULL)
+        return;
+    now = (int)FieldSystem_GetTimeOfDay(fs);
+    if (now == last)
+        return;
+    last = now;
+    printf("platrevamp: the world is at %02d:%02d and a script asking the hour"
+           " is told %d\n", h, mi, now);
+}
+
 /* What time it is now: the seat plus the seconds since it arrived. Answers 0
  * before the server has said, and the engine keeps its own clock then. */
 int platrevamp_world_clock(RTCDate *date, RTCTime *time)
@@ -139,5 +174,6 @@ int platrevamp_world_clock(RTCDate *date, RTCTime *time)
         time->minute = (u32)mi;
         time->second = (u32)s;
     }
+    report(h, mi);
     return 1;
 }

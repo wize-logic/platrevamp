@@ -58,6 +58,7 @@ internal val ${objectName}: MapDef =
         onFrameScripts = ${RenderUtil.INSTANCE.frameScripts(map.getOnFrameScripts())},
         coordScripts = ${RenderUtil.INSTANCE.coordScripts(map.getCoordScripts())},
 @if(!map.getTerrainRef().isEmpty())
+        hasGrass = ${map.getHasGrass()},
         terrain = ${map.getTerrainRef()},
 @endif
     )

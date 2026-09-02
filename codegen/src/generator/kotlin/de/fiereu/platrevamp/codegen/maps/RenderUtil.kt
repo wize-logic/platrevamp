@@ -46,7 +46,8 @@ object RenderUtil {
           " movementRangeY = ${it.movementRangeY}, trainerType = ${it.trainerType}," +
           " facing = ${it.facing}, script = ${escapeString(it.script)}," +
           " hideFlag = ${escapeString(it.hideFlag)}, rawMovementId = ${it.rawMovementId}," +
-          " sightRange = ${it.sightRange}, trainerId = ${it.trainerId})"
+          " sightRange = ${it.sightRange}, trainerId = ${it.trainerId}," +
+          " martShelf = ${it.martShelf})"
     }
   }
 

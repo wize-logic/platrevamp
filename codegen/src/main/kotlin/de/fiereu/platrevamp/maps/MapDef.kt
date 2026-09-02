@@ -11,6 +11,10 @@ import de.fiereu.platrevamp.common.enums.Weather
 import de.fiereu.platrevamp.net.game.packets.MapData
 import java.util.Base64
 
+/** The wire region a ported map travels as, and the first header id one may have. */
+const val PORTED_REGION = 3
+const val PORTED_HEADER_BASE = 594
+
 class MapDef(
     /**
      * What the decomp calls this map, lowercased: `jubilife_city_pokecenter_1f`. It is the only
@@ -58,10 +62,39 @@ class MapDef(
      * The matrix this map is placed on, for the DS regions, whose geometry belongs to the matrix
      * rather than to the map. Null for the GBA regions, which carry their own [blockData].
      */
+    /**
+     * Whether anything grows on this map, which only a CAVE has to be asked.
+     *
+     * A cave rolls its land table on every walkable tile -- that is the shape the cartridge has,
+     * and the reason Zubat finds you where nothing grows. But the source cartridge marks places as
+     * caves that are not: Viridian Forest, all twelve Safari Zone areas and Mount Silver's upper
+     * mountainside are `MAP_TYPE_CAVE` and full of tall grass, and rolling everywhere on those
+     * meets a Pokemon on the path. Measured over the 116 ported cave maps: 101 hold no grass tile
+     * at all and 15 do, and not one true cave has a stray one -- so the grass is the tell.
+     *
+     * False by default, which keeps every map whose parser does not work this out rolling exactly
+     * as it did.
+     */
+    val hasGrass: Boolean = false,
     val terrain: TerrainPlane? = null,
 ) {
 
   val tiles: List<Tile2D> by lazy { decodeBlockData(blockData, behaviorData) }
+
+  /**
+   * Whether this map came out of another cartridge.
+   *
+   * A ported map IS a Platinum header, so it travels as Sinnoh and its address is `594 + its own
+   * source header` -- 594 being the first id past this game's own 593-entry table. The client's
+   * half of that rule is `mmo/tools/portmap.py --header-base`; move one and the two halves disagree
+   * about where every ported map is. What it decides here is who owns the map's people: a ported
+   * map's field scripts run on the client, but its TRAINER scripts are refused there (they land in
+   * this game's own battle banks), so those fights are the server's.
+   */
+  val ported: Boolean
+    get() =
+        regionId.toInt() == PORTED_REGION &&
+            (((bankId.toInt() and 0xFF) shl 8) or (mapId.toInt() and 0xFF)) >= PORTED_HEADER_BASE
 
   fun tileAt(x: Int, y: Int): Tile2D? =
       terrain?.tileAt(x, y)

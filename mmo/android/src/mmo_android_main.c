@@ -1778,24 +1778,28 @@ static int32_t on_input(struct android_app *app, AInputEvent *ev)
  *
  * AAudio, pulling from the page's own ring.
  *
- * The game writes stereo 16-bit frames into the page at 32,728 Hz -- the DS's
- * own rate, 33,513,982/1024 -- and a reader keeps its own tail, so a reader
- * that stalls costs the game nothing and one that falls a full ring behind
- * skips itself forward. That is the desktop viewer's arrangement and none of
- * it changes here; what changes is the sink.
+ * The game writes stereo 16-bit frames into the page at the rate the page
+ * says -- the DS's own 32,728 Hz, 33,513,982/1024, or the 48,000 its mixer
+ * is asked for through the front door's `sound hd` -- and a reader keeps its
+ * own tail, so a reader that stalls costs the game nothing and one that falls
+ * a full ring behind skips itself forward. That is the desktop viewer's
+ * arrangement and none of it changes here; what changes is the sink.
  *
  * THE RATE IS THE WHOLE QUESTION. AAudio will hand back a stream at the
- * device's rate whatever is asked for, so this asks for 32,728, reads back
- * what it got, and resamples only if they differ. On this device they do:
- * 48,000 out, 32,728 in. Linear interpolation, which is what the desktop's
- * SDL path does for the same ratio, and the cost is measured rather than
- * assumed (`sound:` in the log, every ten seconds).
+ * device's rate whatever is asked for, so this asks for the page's rate,
+ * reads back what it got, and resamples only if they differ. At the console's
+ * rate on this device they do: 48,000 out, 32,728 in, linear interpolation,
+ * the cost measured rather than assumed (`sound:` in the log, every ten
+ * seconds). With the mixer at 48,000 they agree and the frames go through as
+ * they are.
  *
  * STARVATION IS PADDED WITH SILENCE AND COUNTED, never waited on: an audio
  * callback that does not fill its buffer is a click, and one that blocks is a
  * dropout. The count is what says whether the game is keeping up.
  */
-#define AA_IN_RATE  PLATREVAMP_VIEW_AUDIO_RATE
+/* The page's rate, read when the stream opens; the constant until then. */
+static uint32_t g_aa_in_rate = PLATREVAMP_VIEW_AUDIO_RATE;
+#define AA_IN_RATE  g_aa_in_rate
 
 static AAudioStream *g_aa;
 static uint32_t g_aa_tail;
@@ -1926,6 +1930,7 @@ static void audio_start(void)
     if (g_page->audio_rate == 0) {
         return;
     }
+    g_aa_in_rate = g_page->audio_rate;
     r = AAudio_createStreamBuilder(&b);
     if (r != AAUDIO_OK) {
         LOGE("sound: no stream builder (%s)", AAudio_convertResultToText(r));

@@ -36,4 +36,14 @@ data class NpcDef(
      * script label whose body runs the battle, so it keeps 0 and answers through [script].
      */
     val trainerId: Int = 0,
+    /**
+     * Which shelf this person sells, or -1 for the overwhelming majority who sell nothing. 0 is the
+     * ordinary mart, whose stock is not a list at all but a nineteen-row table widened by the
+     * player's badge count; 1 and up are the source cartridge's numbered shops, offset by one so
+     * that -1 can mean "no". [PortedMarts] holds both.
+     *
+     * A clerk is not a kind of person in either game, it is a script that reaches one of two shared
+     * routines, so this is read out of the script the object points at rather than off the object.
+     */
+    val martShelf: Int = -1,
 )

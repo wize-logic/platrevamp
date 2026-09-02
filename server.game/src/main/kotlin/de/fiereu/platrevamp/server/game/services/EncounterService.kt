@@ -57,6 +57,12 @@ constructor(
    * every walkable tile rolls it — which is the shape the cartridge has, and the reason Zubat finds
    * you where nothing grows. Water rolls its own table, but only under a surfer: the shoreline tile
    * a walker stands on is dry.
+   *
+   * A cave WITH grass in it is not a cave. The source cartridge marks Viridian Forest, all twelve
+   * Safari Zone areas and Mount Silver's upper mountainside as `MAP_TYPE_CAVE`, and every one of
+   * them is full of tall grass — so the rule above met a Pokemon on the forest path. Measured over
+   * the 116 ported cave maps: 101 hold no grass tile at all and 15 do, and not one true cave has a
+   * stray one, which is what makes [MapDef.hasGrass] the tell rather than a list of exceptions.
    */
   private fun methodAt(
       session: SessionContext,
@@ -68,7 +74,7 @@ constructor(
             EncounterMethod.LAND
         behavior == TileBehavior.SURFABLE_WATER ->
             if (session.attributes[PLAYER_STATE]?.isSurfing == true) EncounterMethod.WATER else null
-        map.mapType == MapType.UNDERGROUND -> EncounterMethod.LAND
+        map.mapType == MapType.UNDERGROUND && !map.hasGrass -> EncounterMethod.LAND
         else -> null
       }
 

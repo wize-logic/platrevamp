@@ -158,11 +158,44 @@ if [[ "$HOST" == linux ]]; then
     INPUTS+=("$raylib_so|bin/$raylib_so|$MK launcher")
 fi
 
+# THIS SCRIPT COLLECTS; IT DOES NOT BUILD. That is the contract, and on
+# 2026-09-01 it shipped a Windows package whose game had been compiled four
+# days earlier: the run before it had only ever been `package.sh --host
+# windows`, so `make -f Makefile.win` never ran, and the binary went out with
+# the mod patches as they stood on the 28th. The map limit was still the
+# engine's own 16, a ported region is 538, and the game died on the frame it
+# read the package -- "the game exited before it drew anything", with the
+# reason sitting in logs/platrevamp-client.log the whole time.
+#
+# So a binary older than the sources it is made of is refused here by name.
+# The sources checked are THIS repository's client tree, which is what a
+# person editing here changes; the engine checkout is deliberately not
+# checked, because it moves under this tree on its own and a package refused
+# for somebody else's edit would teach people to pass a flag past it.
 missing=0
 for spec in "${INPUTS[@]}"; do
     IFS='|' read -r src _dst how <<<"$spec"
     if [[ ! -f "$BUILD/$src" ]]; then
         printf 'package: no %s -- run `%s`\n' "$BUILD/$src" "$how" >&2
+        missing=1
+        continue
+    fi
+    # WHICH SOURCES EACH PROGRAM IS MADE OF, because checking all three
+    # against all of them refuses the window for an edit to the game's mod.
+    # The game is the engine plus this tree's mods; the window and the front
+    # door are this tree's own C and nothing else. A staged LIBRARY -- SDL2
+    # from the toolchain, raylib from its own build -- is compiled from none
+    # of it and is collected whatever its date.
+    case "$src" in
+    *.dll|*.so|*.so.*) continue;;
+    fused/*)  sources=("$ROOT/mods" "$ROOT/include");;
+    *)        sources=("$ROOT/src" "$ROOT/include");;
+    esac
+    stale=$(find "${sources[@]}" \
+        -type f -newer "$BUILD/$src" -print -quit 2>/dev/null || true)
+    if [[ -n "$stale" ]]; then
+        printf 'package: %s is older than %s -- run `%s`\n' \
+            "$BUILD/$src" "$stale" "$how" >&2
         missing=1
     fi
 done

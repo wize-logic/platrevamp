@@ -21,6 +21,8 @@ static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "st
 static const char *const pace_names[MMO_PACE_N]     = { "console", "unlimited" };
 /* The two 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. */
 static const char *const hd3d_names[MMO_LAUNCH_HD3D_N] = { "sd", "hd" };
+/* The mixer's two outputs, MMO_SOUND_DS and MMO_SOUND_HD. */
+static const char *const sound_names[MMO_SOUND_N] = { "ds", "hd" };
 /* The game's own three, in its own order, spelled the way a config file is. */
 static const char *const button_names[MMO_BUTTON_N] = { "normal", "start-is-x", "l-is-a" };
 static const char *const soundtrack_names[MMO_SOUNDTRACK_N] =
@@ -58,6 +60,11 @@ const char *mmo_launch_hd3d_name(int hd3d)
 {
     return (hd3d >= MMO_LAUNCH_HD3D_MIN && hd3d <= MMO_LAUNCH_HD3D_MAX)
                ? hd3d_names[hd3d - MMO_LAUNCH_HD3D_MIN] : NULL;
+}
+
+const char *mmo_launch_sound_name(int sound)
+{
+    return (sound >= 0 && sound < MMO_SOUND_N) ? sound_names[sound] : NULL;
 }
 
 /*
@@ -252,6 +259,7 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     s->discord      = 1;
     s->music        = 100;
     s->sfx          = 100;
+    s->sound        = MMO_SOUND_HD;
 }
 
 int mmo_launch_config_path(char *out, size_t cap)
@@ -531,6 +539,9 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = int_field(&s->music, v, 0, 100, line, key, err, errcap);
         else if (strcmp(key, "sfx") == 0)
             rc = int_field(&s->sfx, v, 0, 100, line, key, err, errcap);
+        else if (strcmp(key, "sound") == 0)
+            rc = enum_field(&s->sound, sound_names, MMO_SOUND_N, v, line, key,
+                            err, errcap);
         else if (strcmp(key, "layout") == 0)
             rc = enum_field(&s->layout, layout_names, MMO_LAYOUT_N, v, line, key, err, errcap);
         else if (strcmp(key, "filter") == 0)
@@ -631,6 +642,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "discord %d\n", s->discord);
     addf(out, cap, &at, "music %d\n", s->music);
     addf(out, cap, &at, "sfx %d\n", s->sfx);
+    addf(out, cap, &at, "sound %s\n", sound_names[s->sound]);
     addf(out, cap, &at, "soundtrack %s\n", soundtrack_names[s->soundtrack]);
     if (s->rom_hg[0] != '\0')      addf(out, cap, &at, "rom-hg %s\n", s->rom_hg);
     if (s->rom_bw[0] != '\0')      addf(out, cap, &at, "rom-bw %s\n", s->rom_bw);
@@ -826,6 +838,7 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         mmo_launch_filter_name(s->filter) == NULL ||
         mmo_launch_fit_name(s->fit) == NULL ||
         mmo_launch_pace_name(s->pace) == NULL ||
+        mmo_launch_sound_name(s->sound) == NULL ||
         mmo_launch_button_mode_name(s->button_mode) == NULL) {
         fail(err, errcap, 0, "a display setting is out of range", NULL);
         return -1;
@@ -1208,6 +1221,12 @@ int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
         bad |= push_env(p, "PLATREVAMP_CAMERA_DISTANCE", buf);
     }
     bad |= push_env(p, "PC_PACE", s->pace == MMO_PACE_UNLIMITED ? "0" : "1");
+    /* The mixer's output, stated either way for the reason above. hd is
+     * 48,000 a second with cubic interpolation between a channel's samples,
+     * the stream a modern device plays as it is; ds is the console's own
+     * 32,728 Hz hold, which the window then resamples. */
+    bad |= push_env(p, "PC_AUDIO_RATE", s->sound == MMO_SOUND_HD ? "48000" : "0");
+    bad |= push_env(p, "PC_AUDIO_INTERP", s->sound == MMO_SOUND_HD ? "cubic" : "none");
 
     /* The window: the channel first, then the display settings. */
     bad |= push_arg(p->view_argv, &p->view_argc, p, view_exe);

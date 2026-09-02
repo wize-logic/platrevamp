@@ -377,13 +377,19 @@ internal constructor(
    * A decomp `StartTagBattle` or a `StartTrainerBattle` that names two enemies is two of these, one
    * after the other. This server has one active slot per side.
    */
-  suspend fun trainerBattle(trainerId: Int): BattleResult {
-    val region =
-        checkNotNull(Region.byWireValue(state.regionId.toByte())) {
-          "Scene ran in unknown region ${state.regionId}"
-        }
+  /**
+   * [region] is for a map whose trainers are numbered in a table other than the region the player
+   * is standing in: a ported map travels as Sinnoh because it IS a Platinum header, while its
+   * people are the cartridge it came out of. A scene of this region's own passes nothing.
+   */
+  suspend fun trainerBattle(trainerId: Int, region: Region? = null): BattleResult {
+    val fought =
+        region
+            ?: checkNotNull(Region.byWireValue(state.regionId.toByte())) {
+              "Scene ran in unknown region ${state.regionId}"
+            }
     return checkNotNull(battles) { "Battle service is unavailable" }
-        .startTrainerBattle(session, region, trainerId)
+        .startTrainerBattle(session, fought, trainerId)
   }
 
   /**

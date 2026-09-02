@@ -886,7 +886,10 @@ build in this repository:
   starts (`SOUND_SCENE_BATTLE`). A map change fades (`Sound_FadeOutBGM`)
   and `Sound_Impl_PlayFieldBGM` returns early only when the sequence id
   is unchanged.
-* The host surface is the stereo ring at 32,728 Hz. `launcher.cfg`
+* The host surface is the stereo ring at the rate the page advertises:
+  32,728 Hz, the console's, or 48,000 with cubic interpolation when the
+  engine's `PC_AUDIO_RATE` / `PC_AUDIO_INTERP` ask for it, which the
+  launcher's `sound hd` (the default) does. `launcher.cfg`
   already had `audio` on/off. The engine already had
   `Sound_SetPlayerVolume` (0–127) and cartridge ducking uses it.
 

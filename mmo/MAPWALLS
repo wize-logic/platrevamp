@@ -23,9 +23,11 @@
 
 # Johto: bodies on the road.
 hg  route_36        set   FLAG_HIDE_ROUTE_36_SUDOWOODO=0x1C2        # the Sudowoodo at (415,246), across the only road between Route 36 and Route 37; the game hides it after the SquirtBottle fight (scr_seq_0243_R36)
-hg  route_32        set   FLAG_UNK_1AA=0x1AA                        # the man at (462,416) on the road south to Union Cave (462,430); the game hides him once Slowpoke Well is cleared (scr_seq_0025_D26R0102)
+hg  route_32        set   FLAG_UNK_1AA=0x1AA                        # the man at (462,416) on the road south to Union Cave (462,430); the game hides him once Slowpoke Well is cleared (scr_seq_0060_D26R0102)
 hg  azalea          set   FLAG_UNK_1A9=0x1A9                        # the grunt at (405,472), on the gym's doorstep (the door is 405,471); hidden by the same well script
 hg  azalea          set   FLAG_AZALEA_ROCKET_HARASSING_CIVILIAN=0x271  # the grunt at (434,463) shoving a townsman about: a scene, not a wall, but a grunt in a peaceful town is the Goldenrod argument again
+hg  azalea          clear FLAG_HIDE_AZALEA_SLOWPOKES=0x1AB          # the four Slowpoke at (431,461), (414,461), (411,472) and (397,474): std_init hides them and the same well script that hides the two grunts above brings them back (scr_seq_0060_D26R0102, line 87), so a town without grunts has its Slowpoke
+hg  azalea_kurt_house clear FLAG_HIDE_AZALEA_SLOWPOKES=0x1AB        # the Slowpoke at (7,5) by Kurt: the house's own arrival script clears the flag once FLAG_BEAT_AZALEA_ROCKETS is set (scr_seq_0874_T23R0501), the world the rows above already assume
 hg  mahogany        set   FLAG_UNK_1F9=0x1F9                        # the man at (523,184) standing on the gym door (523,183); the game hides him once the Rocket hideout is cleared (scr_seq_0031_D35R0103)
 hg  mahogany        set   FLAG_UNK_205=0x205                        # the man at (540,175) on the town's east edge, the road to Route 44 and the Lake of Rage; no script ever clears him, the game does it from C
 hg  blackthorn      set   FLAG_HIDE_BLACKTHORN_GYM_GUARD_INFRONT=0x200  # the guard at (668,152) on the gym door (668,151)

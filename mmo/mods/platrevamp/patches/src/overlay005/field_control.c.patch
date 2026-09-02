@@ -1,5 +1,5 @@
---- a/src/overlay005/field_control.c	2026-08-17 15:16:56.033808446 -0400
-+++ b/src/overlay005/field_control.c	2026-08-17 15:16:56.048475108 -0400
+--- a/src/overlay005/field_control.c	2026-09-01 11:57:22.104829288 -0400
++++ b/src/overlay005/field_control.c	2026-09-01 11:57:22.141495948 -0400
 @@ -185,9 +185,15 @@
              hasTwoAliveMons = TRUE;
          }
@@ -18,7 +18,9 @@
  
              PlayerAvatar_ClearMoveState(fieldSystem->playerAvatar);
              MapObjectMan_PauseAllMovement(fieldSystem->mapObjMan);
-@@ -222,4 +228,6 @@
+@@ -220,6 +226,8 @@
+         }
+ 
          if (ov5_021DFDE0(fieldSystem, fieldSystem->playerAvatar, direction, playerEvent) == TRUE) {
 +            extern void platrevamp_maybe_strength_push(void *playerAvatar, int dir, int playerEvent);
 +            platrevamp_maybe_strength_push(fieldSystem->playerAvatar, (int)direction, playerEvent);

@@ -46,6 +46,10 @@ internal object NewGameStarts {
         Region.HOENN -> hoenn(female)
         Region.KANTO -> kanto()
         Region.SINNOH -> sinnoh()
+        // Nobody is made in Johto. It exists as a region so the trainers of the ported cartridge
+        // have one key to live under; a ported map itself travels as Sinnoh, because it IS a
+        // Platinum header. `Region.JOHTO.creatable` says the same thing to the character screen.
+        Region.JOHTO -> error("no character starts in ${region.displayName}")
       }
 
   /**

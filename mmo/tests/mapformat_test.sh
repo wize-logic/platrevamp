@@ -609,7 +609,8 @@ grep -q 'u16 eventsArchiveID;' "$PL/include/map_header.h" \
 # Same gate, same reason: each is generated out of the HeartGold tree and read
 # by tools/portmap.py, and a checkout that renames a map, a sprite or a flag has
 # to show up here rather than in a ported map that spawns the wrong person.
-for table in MAPS:gen_maps.py SPRITES:gen_sprites.py MAPSCENES:gen_mapscenes.py
+for table in MAPS:gen_maps.py SPRITES:gen_sprites.py MAPSCENES:gen_mapscenes.py \
+             HIDDEN_ITEMS:gen_hidden_items.py
 do
     name=${table%%:*}
     tool=${table##*:}
@@ -969,14 +970,23 @@ fi
 # A class byte indexes THREE 105-entry tables of this game's -- the gender its
 # party generator reads, the prize multiplier, and the name a battle prints --
 # so a row that sends a trainer past the end of them is an out-of-bounds read
-# in three places at once, and the fill would not notice.
+# in three places at once, and the fill would not notice. A row marked
+# `appended` is the one exception: the porter appends that class whole and
+# the patched engine reads it out of the package, so those ids must run
+# contiguously from the count with no hole for the archive to refuse.
 classes=$(grep -c '^hg ' "$TRC" 2>/dev/null || :)
 plclasses=$(grep -c 'TRAINER_CLASS_[A-Z_0-9]* *= *[0-9]' \
     "$PL/build/rom/generated/trainer_classes.h" 2>/dev/null || :)
-over=$(awk -v n="${plclasses:-0}" '$1 == "hg" && $3 + 0 >= n { c++ }
+over=$(awk -v n="${plclasses:-0}" \
+       '$1 == "hg" && $4 != "appended" && $3 + 0 >= n { c++ }
        END { print c + 0 }' "$TRC" 2>/dev/null)
-same "rows sending a trainer past this game's ${plclasses:-?} classes" \
+same "rows sending a trainer past this game's ${plclasses:-?} classes unappended" \
      "${over:-?}" "0"
+runs=$(awk -v n="${plclasses:-0}" \
+       '$1 == "hg" && $4 == "appended" { seen[$3 + 0] = 1; k++ }
+       END { ok = (k > 0); for (i = n; i < n + k; i++) if (!seen[i]) ok = 0;
+             print ok ? "contiguously" : "with a hole" }' "$TRC" 2>/dev/null)
+same "the appended classes run from ${plclasses:-?}" "${runs:-?}" "contiguously"
 same "classes the table pairs or stands in for" \
      "$(test "${classes:-0}" -ge 100 && echo many || echo few)" "many"
 
@@ -1029,8 +1039,41 @@ same "the added bands start where this game's flags stopped" \
      "${synat:-?}" "${engineflags:-?}"
 wire=$(sed -n 's/^#define MMO_SCRIPT_FLAG_MAX  *\([0-9]*\).*/\1/p' \
        "$ROOT/include/game.h")
+itemat=$(sed -n 's/^+#define PLATREVAMP_PORTED_ITEM_FLAGS_MAX  *\([0-9]*\).*/\1/p' \
+        "$PATCH" 2>/dev/null)
 same "game.h's flag ceiling against the patched array" \
-     "${wire:-?}" "$(( ${synat:-0} + ${synmax:-0} + ${portmax:-0} ))"
+     "${wire:-?}" "$(( ${synat:-0} + ${synmax:-0} + ${portmax:-0} + ${itemat:-0} ))"
+
+# The item band, which is two halves that have to meet the same way: the
+# porter writes a ported ball's flag as HeartGold's number moved onto the band,
+# and the patch says where the band is and how wide. The width is HeartGold's
+# own item band, from its hidden-item base to past its last item-ball flag, so
+# both ends of that are read out of its tree as well.
+portitem=$(sed -n 's/^PORTED_ITEM_FLAGS_START = \([0-9]*\).*/\1/p' \
+           "$ROOT/tools/portmap.py")
+same "the porter's item band starts where the trainers' band ends" \
+     "${portitem:-?}" "$(( ${synat:-0} + ${synmax:-0} + ${portmax:-0} ))"
+hgfirst=$(sed -n 's/^HG_ITEM_FLAG_FIRST = \(0x[0-9A-Fa-f]*\).*/\1/p' \
+          "$ROOT/tools/portmap.py")
+hgend=$(sed -n 's/^HG_ITEM_FLAG_END = \(0x[0-9A-Fa-f]*\).*/\1/p' \
+        "$ROOT/tools/portmap.py")
+same "the patched band is as wide as HeartGold's item band" \
+     "${itemat:-?}" "$(( ${hgend:-0} - ${hgfirst:-0} ))"
+if [ -n "$HG" ] && [ -d "$HG" ]; then
+    hgbase=$(sed -n 's/^#define HIDDEN_ITEMS_FLAG_BASE  *\([0-9]*\).*/\1/p' \
+             "$HG/include/constants/flags.h")
+    same "HeartGold's hidden-item flag base is the band's first" \
+         "${hgbase:-?}" "$(( ${hgfirst:-0} ))"
+    hglast=$(grep '^#define FLAG_HIDE_ITEMBALL_' "$HG/include/constants/flags.h" \
+             | awk '{print $3}' | python3 -c 'import sys; print(max(int(x,0) for x in sys.stdin))' 2>/dev/null)
+    if [ -n "$hglast" ] && [ "$hglast" -lt "$(( ${hgend:-0} ))" ]; then
+        ok "every HeartGold item-ball flag is on the band"
+    else
+        bad "a HeartGold item-ball flag (${hglast:-?}) is past the band's end"
+    fi
+else
+    echo "  SKIP (item band against heartgold's flags; no checkout)"
+fi
 
 # A synthetic id is engine state that lives outside VarsFlags and is diverted
 # BY ID on the way in, so one that fell inside the ported block would be swapped

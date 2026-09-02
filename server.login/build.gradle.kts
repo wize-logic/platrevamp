@@ -51,6 +51,19 @@ tasks.named<JavaExec>("run") {
   // Off unless .env asks for it, the same as the game server's. All db/dev holds now is the
   // cleanup for what older checkouts seeded.
   environment("LOGIN_DB_SEED_DEV", env.fetchOrNull("LOGIN_DB_SEED_DEV") ?: "false")
+
+  // LISTEN ON IPv4 AS WELL, which only matters for a client on the other side of WSL.
+  //
+  // A JVM's wildcard bind is the IPv6 one, and Linux still accepts IPv4 through it -- so
+  // everything on this side connects and the server looks right. The WSL relay does not: it
+  // mirrors the family it sees, so Windows gets a listener on ::1 and nothing on 127.0.0.1,
+  // while every client built from mmo/ dials the IPv4 literal. From the far end that is "the
+  // target machine actively refused it", which reads exactly like the server being down.
+  //
+  // On `run` and not in the application config, because `run` is how a checkout is played and
+  // a deployment uses the installed distribution -- where this would drop IPv6 clients for
+  // real. The game server takes the same flag through JAVA_OPTS in start-server.sh.
+  jvmArgs("-Djava.net.preferIPv4Stack=true")
 }
 
 listOf("classes", "processResources").forEach { taskName ->

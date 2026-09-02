@@ -73,6 +73,30 @@ MIN_CONFIRMATIONS = 2
 # name into the message template slot their one operand names.
 HAND_PAIRS = {"BufferPlayersName": "BufferPlayerName"}
 
+# Pairs that neither a shared name nor a run's position can make, read in
+# both scrcmd sources the same way. HeartGold's ScrCmd_374 and
+# MakeObjectVisible clear and set a map object's visibility by local id
+# (MapObject_SetVisible FALSE / TRUE); this game's HideObject and ShowObject
+# set the same flag the other way up (MapObject_SetHidden TRUE / FALSE). One
+# var operand each, and it is the object's local id in both. Written into
+# the table outside the runs, with the widths checked the way a singleton's
+# are.
+HAND_ROWS = {"ScrCmd_374": "HideObject", "MakeObjectVisible": "ShowObject",
+             # The two halves of a scripted fight's ending: CheckBattleWon
+             # and CheckWonBattle both write IsBattleResultWin(win flag) into
+             # the var they name; WhiteOut and BlackOutFromBattle both start
+             # the field's black-out task and nothing else.
+             "CheckBattleWon": "CheckWonBattle",
+             "WhiteOut": "BlackOutFromBattle"}
+
+# Classes the two macro files cannot say and both bodies do. HeartGold's
+# assembler calls these operands `arg0`, so the alignment could only call
+# them foreign; the bodies read the number as a local object id:
+# ShowPerson is this game's AddObject (create the map's object event by
+# local id), and the two visibility commands above take the same id.
+HAND_CLASSES = {"ShowPerson": "local", "ScrCmd_374": "local",
+                "MakeObjectVisible": "local"}
+
 # What this game's own macro calls an operand -> what a port may do with it.
 #
 #   local     a map-local object id. The port keeps an object's local id, so
@@ -280,6 +304,21 @@ def main(argv: list[str]) -> int:
         pair[o] = p
         singles.append(o)
 
+    bodies = []
+    for o, r in enumerate(hg_rows):
+        if r is None or o in pair or r[0] not in HAND_ROWS:
+            continue
+        other = HAND_ROWS[r[0]]
+        if other not in pl_m or pl_m[other][0] not in pl_num:
+            die("HAND_ROWS names %s, which this game's macros do not" % other)
+        p = pl_num[pl_m[other][0]]
+        prow = pl_rows[p]
+        if prow is None or prow[1] != r[1]:
+            die("%s and %s do not take the same operands; the hand pair is "
+                "stale" % (r[0], other))
+        pair[o] = p
+        bodies.append(o)
+
     def operand_class(pl_row, hg_row) -> str:
         """What a port may do with each of this command's operands, in order.
 
@@ -332,6 +371,13 @@ def main(argv: list[str]) -> int:
         lines.append("# plus every operand width agreeing: %s"
                      % ", ".join(hg_rows[o][0] for o in singles[:8])
                      + (" ..." if len(singles) > 8 else ""))
+    if bodies:
+        lines.append("#")
+        lines.append("# And %d pair(s) read in both bodies (tools/gen_scripts.py"
+                     % len(bodies))
+        lines.append("# HAND_ROWS), with every operand width agreeing: %s"
+                     % ", ".join("%s -> %s" % (hg_rows[o][0], HAND_ROWS[hg_rows[o][0]])
+                                 for o in bodies))
     lines += [
         "#",
         "# THE OPERAND CLASS says what a port may do with the numbers, and a",
@@ -362,7 +408,8 @@ def main(argv: list[str]) -> int:
             continue
         widths = ",".join(str(w) for w in h[1]) or "-"
         lines.append("hg  %4d %4d  %-9s %-22s %-34s %s"
-                     % (o, pair[o], widths, operand_class(p, h), h[0], p[0]))
+                     % (o, pair[o], widths,
+                        HAND_CLASSES.get(h[0], operand_class(p, h)), h[0], p[0]))
         kept += 1
     unpaired = 0
     for o, r in enumerate(hg_rows):

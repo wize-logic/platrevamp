@@ -29,6 +29,31 @@
 # The guard compares committed HEAD only; the engine's uncommitted working-tree
 # changes are not captured here.
 #
+# Verified 2026-09-01, evening: pincheck, patchcheck every hunk on exact
+# context, fused builds and links, the five fused checks (crowd, heap, name,
+# label, ceiling) green, abicheck green, engine suite rows determinism,
+# state_digest, view_channel, session, save_lab, selftest, cli, hd3d,
+# widescreen, mods, sym green. This bump crosses ONE commit, the mixer's
+# output mode: pc_spu_set_output() lets PC_AUDIO_RATE mix at any whole rate
+# through a fixed-point cycle step and PC_AUDIO_INTERP answer between a PCM
+# channel's samples with melonDS's linear, cosine or cubic shapes; the view
+# page's audio_rate, the WAV dump and the audio lab carry the mixer's real
+# rate. With neither set every step is the old arithmetic and the dumps are
+# byte-identical, which two before-and-after runs measured. The launcher's
+# new `sound` row (hd, the default) is what asks for 48,000 and cubic.
+# The fifteenth bump's note, kept for the record:
+# Verified 2026-09-01: pincheck, patchcheck every hunk on exact context, fused
+# builds and links, the five fused checks (crowd, heap, name, label, ceiling)
+# green, abicheck green. This bump crosses ONE commit, the battle copy mirror:
+# every OBJ copy a move script makes of a battler was loaded from a tile
+# buffer filled once at battle start, so on a sprite whose picture changes
+# (our Gen 5 loop) the copy sat on the mon as a frozen still, three frames at
+# the start of every move and the whole of a stat change. The engine now keeps
+# that buffer, and every live copy, equal to the sprite's texture
+# (pc/src/pc_sprite_mirror.c plus patches on pokemon_sprite, battle_display,
+# battle_io_command, battle_anim_system, ov12_022380BC, unk_02094EDC).
+# Static Platinum sprites are pixel-identical before and after.
+# The fourteenth bump's note, kept for the record:
 # Verified 2026-08-31: pincheck read at 7 of 199 paths moved, patchcheck
 # every hunk on exact context, fused builds and links with no SKIP, the five
 # fused checks (crowd, heap, name, label, ceiling) green, abicheck green,
@@ -62,4 +87,4 @@
 # hides _WIN32 from exactly the TUs that use it. The first true cold
 # Windows fused links, debug and release, closed on this machine with
 # pc_sleep_ns inside; engine suite 34/34.
-42234394f2a82e55c4b12b3336ce6c883303cb76
+24349ea305c68331229bc956482297338e945cfc

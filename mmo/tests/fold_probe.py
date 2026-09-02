@@ -32,7 +32,7 @@ code = (struct.pack("<HHH", by["CompareVarToValue"].hg, 0x4000, 1)
         + struct.pack("<HBi", by["GoToIf"].hg, 1, len(tail_a))
         + tail_a + tail_b)
 member = struct.pack("<i", 2) + struct.pack("<H", 0xFD13) + code
-out, kept = portscript.convert(member, tab, {})
+out, kept, _open = portscript.convert(member, tab, {})
 p = 4 + 2
 seen = []
 while p < len(out):

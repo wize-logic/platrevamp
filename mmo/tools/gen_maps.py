@@ -128,8 +128,10 @@ def main(argv: list[str]) -> int:
         region = re.search(r"\.regionNo\s*=\s*MAP_REGION_(\w+)", body)
         mapsec = re.search(r"\.mapsec\s*=\s*MAPSEC_(\w+)", body)
         bgm = re.search(r"\.dayMusicId\s*=\s*(\w+)", body)
+        bg = re.search(r"\.battleBg\s*=\s*BATTLE_BG_(\w+)", body)
         events = re.search(r"\.eventsBank\s*=\s*NARC_zone_event_(\d+)_", body)
         script = re.search(r"\.scriptsBank\s*=\s*NARC_scr_seq_scr_seq_(\d+)_", body)
+        hdr = re.search(r"\.scriptHeaderBank\s*=\s*NARC_scr_seq_scr_seq_(\d+)_", body)
         msg = re.search(r"\.msgBank\s*=\s*NARC_msg_msg_(\d+)_?", body)
         enc = re.search(r"\.wildEncounterBank\s*=\s*ENCDATA_(\w+)", body)
         if not bank or not matrix or not events or name not in ids:
@@ -146,6 +148,8 @@ def main(argv: list[str]) -> int:
                      (kind.group(1).lower() if kind else "unknown"),
                      (region.group(1).lower() if region else "-"),
                      bgm.group(1) if bgm else "-",
+                     bg.group(1).lower() if bg else "-",
+                     int(hdr.group(1)) if hdr else -1,
                      labels.get(sec, "-") if sec is not None else "-"))
     if not rows:
         die("no map rows found in %s/src/data/map_headers.h" % hg)
@@ -189,15 +193,32 @@ def main(argv: list[str]) -> int:
         "# SERVER's: the client's own header keeps 0xFFFF, because the engine",
         "# rolling its own would be a second opinion about what a step met.",
         "#",
+        "# BG is the header's own battle background, by the name the",
+        "# cartridge's decompilation gives it. The two games number the",
+        "# shared set identically -- plain, water, city, forest, mountain,",
+        "# snow, three rooms, three caves, five Elite Four chambers -- so",
+        "# tools/portmap.py carries it by name and a fight on a ported route",
+        "# opens on the field the source drew, not on one guessed from the",
+        "# map's kind.",
+        "#",
+        "# HDR is the member of the map's own arrival-script table, the one",
+        "# the header names as scriptHeaderBank: which of the map's scripts",
+        "# runs on entry, and the frame table behind it. The porter reads the",
+        "# entry off the cartridge and carries it only when the fold left",
+        "# nothing in it but the hour and the flags it sets (Routes 34, 35",
+        "# and 39 hide and show people by the clock); -1 is a map with none.",
+        "#",
         "# Rows: hg <name> <header id> <area bank> <matrix> <events> <scripts>",
-        "#          <msg> <enc> <kind> <region> <bgm> <label...>",
+        "#          <msg> <enc> <kind> <region> <bgm> <bg> <hdr> <label...>",
         "",
     ]
     over = sum(1 for r in rows if r[3] == 0)
-    for name, hid, bank, mid, ev, scr, msg, enc, kind, region, bgm, label in rows:
-        lines.append("hg  %-38s %4d %4d %4d %4d %4d %4d %-10s %-14s %-6s %-24s %s"
+    for name, hid, bank, mid, ev, scr, msg, enc, kind, region, bgm, bg, hdr, \
+            label in rows:
+        lines.append("hg  %-38s %4d %4d %4d %4d %4d %4d %-10s %-14s %-6s %-24s "
+                     "%-10s %4d %s"
                      % (name, hid, bank, mid, ev, scr, msg, enc, kind, region,
-                        bgm, label))
+                        bgm, bg, hdr, label))
     lines.append("")
     out.write_text("\n".join(lines))
     counts: dict[str, int] = {}

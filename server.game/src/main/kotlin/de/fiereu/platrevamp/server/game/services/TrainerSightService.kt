@@ -59,10 +59,17 @@ constructor(
     // every other local play does. Starting one here too gave the playtest two battles for one
     // trainer — the visible engine one, then a hidden turn-engine one driven blind from the
     // overworld until it asked for a switch nobody could answer.
+    //
+    // A ported map used to be the exception, because the client refused those trainer scripts and
+    // the fight was this server's or nobody's. It is not the exception any more: the porter widens
+    // the engine's battle-script table so a carried trainer's id resolves, and the client plays its
+    // own cartridge's encounter — the mark, the walk, the music, the line, the fight from the
+    // carried party. Standing down everywhere a client runs scripts is now one sentence rather
+    // than two.
     if (session.attributes[CLIENT_RUNS_SCRIPTS] == true) return false
     if (state.inDialog) return false
     val charId = state.characterId ?: return false
-    val region = Region.byWireValue(state.regionId.toByte()) ?: return false
+    val region = regionOf(map, state) ?: return false
     val seen = trainerInSight(session, map, x, y, charId, region) ?: return false
 
     log.info {
@@ -86,21 +93,33 @@ constructor(
    *
    * Answers whether the challenge was started, so the caller can fall through when it was not.
    */
-  fun challengeOnInteract(session: SessionContext, state: PlayerState, npc: NpcDef): Boolean {
+  fun challengeOnInteract(
+      session: SessionContext,
+      state: PlayerState,
+      npc: NpcDef,
+      map: MapDef,
+  ): Boolean {
+    // Same sentence as [onStep]: a client that runs scripts fights its own trainers, ported or not.
     if (session.attributes[CLIENT_RUNS_SCRIPTS] == true) return false
     val charId = state.characterId ?: return false
-    val region = Region.byWireValue(state.regionId.toByte()) ?: return false
+    val region = regionOf(map, state) ?: return false
     val def = trainers.get(region, npc.trainerId) ?: return false
     if (def.defeatedFlag.isNotEmpty() && storyService.isFlagSet(charId, def.defeatedFlag)) {
       log.info { "Trainer ${npc.trainerId} is already beaten and has no ported line to say" }
       return true
     }
-    val seen = SeenBy(npc, distance = 1, facing = npc.facing, defeatedFlag = def.defeatedFlag)
+    val seen =
+        SeenBy(
+            npc,
+            distance = 1,
+            facing = npc.facing,
+            defeatedFlag = def.defeatedFlag,
+            region = region)
     scriptRunner.run(
         session,
         state,
         Script { ctx ->
-          if (ctx.trainerBattle(npc.trainerId) == BattleResult.VICTORY &&
+          if (ctx.trainerBattle(npc.trainerId, seen.region) == BattleResult.VICTORY &&
               seen.defeatedFlag.isNotEmpty()) {
             ctx.setFlag(seen.defeatedFlag)
           }
@@ -122,10 +141,20 @@ constructor(
     // One tile short of the player, then facing them: the engine's own approach.
     val approach = List(seen.distance - 1) { seen.toward } + seen.facePlayer
     ctx.moveNpc(seen.npc.entityIdx, *approach.toTypedArray())
-    if (ctx.trainerBattle(seen.npc.trainerId) == BattleResult.VICTORY &&
+    if (ctx.trainerBattle(seen.npc.trainerId, seen.region) == BattleResult.VICTORY &&
         seen.defeatedFlag.isNotEmpty())
         ctx.setFlag(seen.defeatedFlag)
   }
+
+  /**
+   * Which region's trainer table this map's people are numbered in.
+   *
+   * A ported map travels as Sinnoh because it IS a Platinum header, but its trainers are the
+   * cartridge it came out of -- one table covering both the regions that cartridge shipped, keyed
+   * under [Region.JOHTO].
+   */
+  private fun regionOf(map: MapDef, state: PlayerState): Region? =
+      if (map.ported) Region.JOHTO else Region.byWireValue(state.regionId.toByte())
 
   /** Whoever can see ([x], [y]) and has not been beaten, or null. */
   private fun trainerInSight(
@@ -156,7 +185,7 @@ constructor(
           if (npc.trainerType == VIEW_ALL_DIRECTIONS) Direction.entries else listOf(npc.facing)
       for (facing in lines) {
         val distance = distanceAlong(map, npc, facing, x, y) ?: continue
-        return SeenBy(npc, distance, facing, def.defeatedFlag)
+        return SeenBy(npc, distance, facing, def.defeatedFlag, region)
       }
     }
     return null
@@ -192,6 +221,8 @@ constructor(
       val distance: Int,
       val facing: Direction,
       val defeatedFlag: String,
+      /** Whose table this trainer is numbered in, which a ported map's is not the player's. */
+      val region: Region,
   ) {
     /** One step along the way it is looking. */
     val toward: MovementStep

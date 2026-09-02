@@ -52,6 +52,8 @@ from __future__ import annotations
 
 import re
 import struct
+
+import portscript
 import sys
 from pathlib import Path
 
@@ -72,9 +74,45 @@ DST_MSG = "msgdata/pl_msg.narc"
 DST_MSG_NAMES = 618          # TEXT_BANK_NPC_TRAINER_NAMES
 DST_MSG_LINES = 617          # TEXT_BANK_NPC_TRAINER_MESSAGES
 
+# A CLASS, APPENDED WHOLE. A class byte indexes this game's picture archive
+# (five members at class * 5: character sheet, palette, cell bank, animation
+# bank, scan sheet -- HeartGold's a/0/5/8 is the same five in the same
+# order, member for member the same sizes), its class-name bank, its gender
+# table and its prize table. mmo/TRAINER_CLASS marks the classes this game
+# has no drawing of `appended` at 105 and up, and every one of them crosses
+# here whether or not a carried trainer wears it, because the archive and
+# the bank take no holes: the pictures and the name go into the archives,
+# and the gender, the prize and the fight's theme go into
+# `.cooked/generated/trainer_classes.txt`, which the patched engine reads for
+# any class past its own tables.
+SRC_TRFGRA = "a/0/5/8"
+DST_TRFGRA = "poketool/trgra/trfgra.narc"
+SRC_MSG_CLASSES = 730        # msg_0730, one string per class
+DST_MSG_CLASSES = 619        # TEXT_BANK_TRAINER_CLASS_NAMES
+PL_CLASS_COUNT = 105
+CLASS_FILES = 5
+
 # What this game's built image holds. An appended trainer starts here, the same
 # rule the map archives follow, and the same reason: pc_modfs refuses a hole.
 PL_TRAINER_COUNT = 928
+
+# WHERE A TRAINER'S SCRIPT IS, and why the table has to grow.
+#
+# This game keeps a trainer NUMBER where an object event keeps a script id, and
+# the loader turns `3000 + trainer - 1` into member `scripts_battles` at entry
+# `trainer - 1`. Every one of that member's first 928 entries points at the
+# SAME body -- `Battles_Trainer`, which reads the number back off the id it was
+# called by -- and entry 928 is `Battles_ApproachingTrainer`, the scene a
+# trainer who SEES you plays. So a carried trainer needs no script of its own;
+# it needs an entry, and past 928 there are none.
+#
+# Two things follow. The table is extended so every carried id has one, all of
+# them pointing at the body entry 0 points at. And no carried trainer may be
+# 929: that one's entry IS the approach slot, whose index the engine has
+# compiled in (`SCRIPT_ID(SINGLE_BATTLES, MAX_TRAINERS)`), so it cannot move.
+DST_SCRIPTS = "fielddata/script/scr_seq.narc"
+PL_BATTLE_SCRIPTS = 1114        # scr_seq.naix: scripts_battles
+PL_APPROACH_ENTRY = 928         # MAX_TRAINERS, and the trainer it would be
 
 # The two numbers both games use to turn an object event's script id into a
 # trainer, and the first trainer index both count from.
@@ -86,7 +124,9 @@ TRDATA_RECORD = 20
 TRDATA_CLASS = 1             # the byte this rewrites
 TRTBL_RECORD = 4
 
-CLASS_ROW = re.compile(r"^hg\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)")
+CLASS_ROW = re.compile(
+    r"^hg\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)"
+    r"\s+([MF])\s+(\d+)\s+(\S+)")
 
 
 def die(msg: str) -> None:
@@ -94,17 +134,25 @@ def die(msg: str) -> None:
     raise SystemExit(2)
 
 
-def load_classes(path: Path) -> dict[int, tuple[int, str, str]]:
-    """mmo/TRAINER_CLASS: HeartGold class -> (this game's, how, its name)."""
+def load_classes(path: Path) -> dict[int, tuple]:
+    """mmo/TRAINER_CLASS: HeartGold class -> what this port makes of it.
+
+    (this game's class, how it was chosen, HeartGold's name for it, the
+    track HeartGold plays when one of them sees you -- in Johto, then in
+    Kanto, because one class differs between the two -- then the class's
+    gender, what it pays per level, and the theme its fight opens with.)
+    """
     if not path.is_file():
         die("no %s; run tools/gen_trainer_class.py" % path)
-    out: dict[int, tuple[int, str, str]] = {}
+    out: dict[int, tuple] = {}
     for line in path.read_text().splitlines():
         m = CLASS_ROW.match(line)
         if m:
-            out[int(m.group(1))] = (int(m.group(2)), m.group(3), m.group(4))
+            out[int(m.group(1))] = (int(m.group(2)), m.group(3), m.group(4),
+                                    m.group(6), m.group(7), m.group(8),
+                                    int(m.group(9)), m.group(10))
     if not out:
-        die("%s has no rows; regenerate it" % path)
+        die("%s has no rows in the eleven-column shape; regenerate it" % path)
     return out
 
 
@@ -170,13 +218,96 @@ class Carried:
 
     def __init__(self) -> None:
         self.ids: dict[int, int] = {}          # HeartGold trainer -> this game's
+        # This game's trainer id -> the class HeartGold gave them, kept because
+        # the class in `trdata` is the one they are DRAWN as and the track a
+        # trainer is HEARD as is chosen off the source's own.
+        self.source_class: dict[int, int] = {}
         self.members: list[tuple[str, int, bytes]] = []
         self.banks: dict[int, list[list[int]]] = {}   # bank -> its strings
         self.bank_seed: dict[int, int] = {}
         self.stats: dict[str, int] = {}
+        # Every class appended: (this game's id, gender M/F, prize per level,
+        # the source's own battle theme name or "-").
+        self.classes: list[tuple[int, str, int, str]] = []
 
     def bump(self, key: str, n: int = 1) -> None:
         self.stats[key] = self.stats.get(key, 0) + n
+
+
+def widen_battle_scripts(member: bytes, last_trainer: int) -> bytes:
+    """`scripts_battles` with an entry for every carried trainer.
+
+    The member is a table of 4-byte offsets, each relative to the word after
+    itself, closed by a terminator, and then the bodies. Growing the table
+    moves every body by the bytes added, so each offset already there is
+    rewritten rather than copied, and the bodies themselves are carried whole
+    -- nothing here writes bytecode.
+
+    Appended entries point where entry 0 points, which is `Battles_Trainer`:
+    one body for all of them, exactly as this game's own 928 do it.
+    """
+    old, after = portscript.entry_offsets(member)
+    if len(old) <= PL_APPROACH_ENTRY:
+        die("scripts_battles reads as %d entries, fewer than the approach slot "
+            "at %d -- this is not the member the loader names"
+            % (len(old), PL_APPROACH_ENTRY))
+    want = max(len(old), last_trainer)
+    if want == len(old):
+        return member
+    grew = (want - len(old)) * 4
+    out = bytearray()
+    for i in range(want):
+        target = (old[i] if i < len(old) else old[0]) + grew
+        out += struct.pack("<i", target - 4 * (i + 1))
+    out += struct.pack("<H", portscript.SCRIPT_TABLE_END)
+    out += member[after:]
+    return bytes(out)
+
+
+def carry_classes(src, dst, classes: dict, decode_bank, s_msg, d_msg,
+                  out: "Carried") -> None:
+    """Every `appended` class of mmo/TRAINER_CLASS, into this game's archives.
+
+    Contiguous from PL_CLASS_COUNT in the table's own order, all of them,
+    whatever the trainers of this run wear: an archive appended with a hole
+    in it is refused by the loader, and a class-name bank with one prints
+    the wrong name for every class behind it.
+    """
+    rows = sorted((r[0], hg, r) for hg, r in classes.items()
+                  if r[1] == "appended")
+    if not rows:
+        return
+    ids = [r[0] for r in rows]
+    if ids != list(range(PL_CLASS_COUNT, PL_CLASS_COUNT + len(ids))):
+        die("mmo/TRAINER_CLASS appends classes %d..%d with a hole or a start "
+            "past %d; regenerate it" % (ids[0], ids[-1], PL_CLASS_COUNT))
+    s_gfx = src(SRC_TRFGRA)
+    d_gfx = dst(DST_TRFGRA)
+    if len(d_gfx) != PL_CLASS_COUNT * CLASS_FILES:
+        die("this game's trainer picture archive holds %d members for %d "
+            "classes of %d files; an append has to start at the count"
+            % (len(d_gfx), PL_CLASS_COUNT, CLASS_FILES))
+    raw = d_msg[DST_MSG_CLASSES]
+    names = decode_bank(raw)
+    if len(names) != PL_CLASS_COUNT:
+        die("this game's class-name bank holds %d strings for %d classes"
+            % (len(names), PL_CLASS_COUNT))
+    src_names = decode_bank(s_msg[SRC_MSG_CLASSES])
+    out.bank_seed[DST_MSG_CLASSES] = struct.unpack_from("<H", raw, 2)[0]
+    for pl, hg, row in rows:
+        first = hg * CLASS_FILES
+        if first + CLASS_FILES > len(s_gfx):
+            die("HeartGold class %d has no picture: its archive holds %d "
+                "classes" % (hg, len(s_gfx) // CLASS_FILES))
+        for k in range(CLASS_FILES):
+            out.members.append((DST_TRFGRA, pl * CLASS_FILES + k,
+                                s_gfx[first + k]))
+        if hg >= len(src_names):
+            die("HeartGold class %d has no printed name" % hg)
+        names.append(src_names[hg])
+        out.classes.append((pl, row[5], row[6], row[7]))
+    out.banks[DST_MSG_CLASSES] = names
+    out.bump("classes appended", len(rows))
 
 
 def carry(src, dst, want: list[int], classes: dict[int, tuple[int, str, str]],
@@ -227,7 +358,28 @@ def carry(src, dst, want: list[int], classes: dict[int, tuple[int, str, str]],
     src_names = decode_bank(s_msg[SRC_MSG_NAMES])
     src_lines = decode_bank(s_msg[SRC_MSG_LINES])
 
+    carry_classes(src, dst, classes, decode_bank, s_msg, d_msg, out)
+
     at = first_id
+    # THE TWO IDS NOBODY MAY HAVE, held open before the carrying starts.
+    #
+    # A trainer's script entry is its id less one, and entry 928 is
+    # `Battles_ApproachingTrainer` -- the scene a trainer who SEES you plays,
+    # at an index the engine has compiled in and which therefore cannot move.
+    # So trainer 929 has no script of its own, and nobody may be 929.
+    #
+    # Held open at the FRONT rather than skipped in the middle, because every
+    # one of the four tables below is appended to in step with `at`: a skipped
+    # id in the middle would leave trdata, trpoke, trtblofs and the name bank
+    # each one row short of where the next trainer's id says they are, and the
+    # first symptom is a trainer saying somebody else's line.
+    for _ in range(PL_APPROACH_ENTRY + 2 - first_id):
+        out.members.append((DST_TRDATA, at, bytes(TRDATA_RECORD)))
+        out.members.append((DST_TRPOKE, at, b""))
+        names.append([0xFFFF])
+        d_ofs += struct.pack("<H", len(d_tbl))
+        at += 1
+
     for t in want:
         if not (0 < t < len(s_data)):
             out.bump("past the source's own trainers")
@@ -240,6 +392,7 @@ def carry(src, dst, want: list[int], classes: dict[int, tuple[int, str, str]],
         if row is None:
             die("HeartGold class %d has no row in mmo/TRAINER_CLASS; "
                 "regenerate it" % header[TRDATA_CLASS])
+        out.source_class[at] = header[TRDATA_CLASS]
         header[TRDATA_CLASS] = row[0]
         out.bump("class " + row[1])
 
@@ -269,6 +422,10 @@ def carry(src, dst, want: list[int], classes: dict[int, tuple[int, str, str]],
 
     out.members.append((DST_TRTBL, 0, bytes(d_tbl)))
     out.members.append((DST_TRTBLOFS, 0, bytes(d_ofs)))
+    if out.ids:
+        out.members.append((DST_SCRIPTS, PL_BATTLE_SCRIPTS,
+                            widen_battle_scripts(dst(DST_SCRIPTS)[PL_BATTLE_SCRIPTS],
+                                                 max(out.ids.values()))))
     out.banks[DST_MSG_NAMES] = names
     out.banks[DST_MSG_LINES] = lines
     out.bump("trainers", len(out.ids))

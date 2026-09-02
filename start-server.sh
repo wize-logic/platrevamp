@@ -15,12 +15,39 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 LOGIN_PORT="${PLATREVAMP_LOGIN_PORT:-2106}"
 
-# Default the game port to whatever the launcher is set to dial, so that
-# start-server and play agree without being told twice. Falls back to the
-# server's own default when there is no launcher config yet.
+# WHERE THE GAME SERVER LISTENS IS NOT A LOCAL PREFERENCE. Every client is
+# told an address by the LOGIN server, and what the login server says is
+# .env's GAME_SERVER_PORT -- so that is the port the game server has to bind,
+# or the one place a client looks is the one place nothing is.
+#
+# This used to default to the local launcher's `gameport` instead, which is
+# the config of one machine's own client and says nothing about what anybody
+# is told. With no such line it fell through to 7777 while .env advertised
+# 7778, so a plain `./start-server.sh` came up refusing every client on the
+# machine and both halves logged success. Cost a play session on 2026-09-01,
+# twice, and had been papered over that morning with a one-off
+# PLATREVAMP_GAMEPORT= in front of the command.
+#
+# Read out of .env rather than sourced, because .env is sourced later and
+# only for the game server's own environment.
 LAUNCHER_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/platrevamp/launcher.cfg"
 cfg_port="$(awk '$1 == "gameport" { print $2 }' "$LAUNCHER_CFG" 2>/dev/null | tail -1)"
-GAME_PORT="${PLATREVAMP_GAMEPORT:-${cfg_port:-7777}}"
+env_port="$(awk -F= '$1 == "GAME_SERVER_PORT" { gsub(/[^0-9]/, "", $2); print $2 }' \
+    .env 2>/dev/null | tail -1)"
+GAME_PORT="${PLATREVAMP_GAMEPORT:-${env_port:-${cfg_port:-7777}}}"
+
+# LISTEN ON IPv4 AS WELL AS IPv6, or a Windows client cannot reach this at all.
+#
+# A JVM's wildcard bind is the IPv6 one, and on Linux that still accepts IPv4
+# through the v4-mapped address -- so everything inside WSL connects and looks
+# right. What does not is the WSL relay: it mirrors the family it sees, so
+# Windows gets a listener on ::1 and NOTHING on 127.0.0.1, and every client
+# built from this tree dials the IPv4 literal (mmo/Makefile's SERVER_HOST).
+# The symptom from the far end is "the target machine actively refused it",
+# which reads as the server being down while it is plainly up and while a
+# client on this side joins it happily. Measured 2026-09-01, after the owner
+# had restarted twice.
+IPV4_STACK="-Djava.net.preferIPv4Stack=true"
 
 JAVA_HOME="${JAVA_HOME:-$HOME/.jdks/jdk-25.0.4+7}"
 LOG_DIR="${PLATREVAMP_LOG_DIR:-/tmp}"
@@ -74,6 +101,10 @@ if listening "$LOGIN_PORT"; then
     say "login server already listening on $LOGIN_PORT"
 else
     say "starting login server on $LOGIN_PORT (log: $LOGIN_LOG)"
+    # The login server takes its own copy of this in server.login/build.gradle.kts,
+    # because it runs under gradle's `run` task -- which forwards a fixed list of
+    # variables, no JVM arguments, and whose fork inherits the daemon's
+    # environment rather than this line's.
     ./gradlew :server.login:run </dev/null >"$LOGIN_LOG" 2>&1 &
 fi
 
@@ -100,7 +131,7 @@ else
     export PLATREVAMP_GAME_PRIVATE_KEY_FILE
 
     say "starting game server on $GAME_PORT (log: $GAME_LOG)"
-    JAVA_OPTS="-Dserver.port=$GAME_PORT" \
+    JAVA_OPTS="-Dserver.port=$GAME_PORT $IPV4_STACK" \
         ./server.game/build/install/server.game/bin/server.game \
         </dev/null >>"$GAME_LOG" 2>&1 &
 fi

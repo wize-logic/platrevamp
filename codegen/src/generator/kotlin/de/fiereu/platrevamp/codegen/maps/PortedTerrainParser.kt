@@ -129,6 +129,9 @@ class PortedTerrainParser(
           }
     }
 
+    // After the cuts: a shared-matrix map's people are placed in its region's frame, and that
+    // frame is not known until the region has been cut out of the overworld.
+    val npcSources = readSourceTrainers(ordered, readMartScripts())
     val maps =
         ordered.map { row ->
           val matrix = refs.getValue(row.name)
@@ -138,7 +141,8 @@ class PortedTerrainParser(
               header,
               matrix,
               encounters[row.enc].orEmpty(),
-              portWarps(row, warpSources, byHeader))
+              portWarps(row, warpSources, byHeader),
+              npcSources[row.header].orEmpty())
         }
     println(
         "[maps] ported: ${maps.size} map(s) of ${regions.joinToString(", ")} " +
@@ -151,7 +155,117 @@ class PortedTerrainParser(
         terrainMatrices = matrices,
         tileBehaviors = tileBehaviors,
         terrainPackage = "$GENERATED_PACKAGE.$PORTED_PACKAGE.terrain",
+        marts = readMarts(),
     )
+  }
+
+  /**
+   * Both of the source cartridge's mart tables, out of its own `scrcmd_mart.c`.
+   *
+   * The ordinary mart is not a per-shop list in either game: `ScrCmd_MartBuy` throws its operand
+   * away, counts the badges and walks one nineteen-row table, keeping every row at or under the
+   * tier that count buys. This game's `ScrCmd_PokeMartCommon` is the same routine over its own copy
+   * of the same table. The numbered shops are an array of plain lists, and those two games' arrays
+   * are different shops at the same indices, which is why the source's has to be carried.
+   *
+   * Read as text because that is what the decomp is: three declarations whose shapes are fixed by
+   * the assembler that wrote them.
+   */
+  private fun readMarts(): ParsedMarts {
+    val src = File(decompDir, MART_SOURCE).readText()
+    val items =
+        Regex("""#define\s+(ITEM_\w+)\s+(\d+)""")
+            .findAll(File(decompDir, ITEM_IDS).readText())
+            .associate { it.groupValues[1] to it.groupValues[2].toInt() }
+    fun itemOf(name: String): Int =
+        items[name] ?: error("$MART_SOURCE names $name, which $ITEM_IDS does not define")
+
+    val commonBody =
+        Regex(
+                """BadgeMartItems\s+$MART_COMMON_TABLE\[\]\s*=\s*\{(.*?)}\s*;""",
+                RegexOption.DOT_MATCHES_ALL)
+            .find(src)
+            ?.groupValues
+            ?.get(1) ?: error("$MART_SOURCE has no $MART_COMMON_TABLE")
+    val commonTiers =
+        Regex("""\{\s*(ITEM_\w+)\s*,\s*(\d+)\s*}""").findAll(commonBody).map {
+          itemOf(it.groupValues[1]) to it.groupValues[2].toInt()
+        }
+    // Every `const u16 name[] = { ITEM_..., 0xFFFF };` in the file, so the pointer array below can
+    // be resolved by name. The terminator is the list's end and not one of its rows.
+    val lists =
+        Regex("""const\s+u16\s+(\w+)\[\]\s*=\s*\{(.*?)}\s*;""", RegexOption.DOT_MATCHES_ALL)
+            .findAll(src)
+            .associate { m ->
+              m.groupValues[1] to
+                  Regex("""ITEM_\w+""").findAll(m.groupValues[2]).map { itemOf(it.value) }.toList()
+            }
+    val order =
+        Regex(
+                """const\s+u16\s+\*$MART_SPECIAL_TABLE\[\]\s*=\s*\{(.*?)}\s*;""",
+                RegexOption.DOT_MATCHES_ALL)
+            .find(src)
+            ?.groupValues
+            ?.get(1) ?: error("$MART_SOURCE has no $MART_SPECIAL_TABLE")
+    val specialties =
+        Regex("""\b(_\w+)\b""").findAll(order).map { m ->
+          lists[m.groupValues[1]]
+              ?: error("$MART_SPECIAL_TABLE names ${m.groupValues[1]}, which is not a list here")
+        }
+    return ParsedMarts(commonTiers.toList(), specialties.toList())
+  }
+
+  /**
+   * Which script label puts a shelf up, and which shelf.
+   *
+   * A clerk is a script that reaches `std_pokemart` or `std_special_mart`, with the shop it wants
+   * in VAR_SPECIAL_x8004 a line earlier. Forty-six of the forty-seven in the cartridge reach it
+   * straight down their own entry; the last (Goldenrod's basement) is behind one jump, so the walk
+   * follows a label it is sent to rather than stopping at the end of a block.
+   *
+   * The answer is the shelf index [NpcDef.martShelf] uses: 0 for the ordinary mart, the numbered
+   * shop plus one for the rest.
+   */
+  private fun readMartScripts(): Map<String, Int> {
+    val dir = File(decompDir, FIELD_SCRIPTS)
+    if (!dir.isDirectory) return emptyMap()
+    val out = mutableMapOf<String, Int>()
+    for (file in dir.listFiles().orEmpty().filter { it.name.endsWith(".s") }) {
+      val blocks = mutableMapOf<String, MutableList<String>>()
+      var current: MutableList<String>? = null
+      for (raw in file.readLines()) {
+        val line = raw.trim()
+        val label = LABEL.matchEntire(line)
+        if (label != null) {
+          current = blocks.getOrPut(label.groupValues[1]) { mutableListOf() }
+        } else if (line.isNotEmpty()) {
+          current?.add(line)
+        }
+      }
+      for (entry in blocks.keys.filter { it.startsWith("scr_seq") }) {
+        walkForMart(entry, blocks)?.let { out[entry] = it }
+      }
+    }
+    return out
+  }
+
+  private fun walkForMart(entry: String, blocks: Map<String, List<String>>): Int? {
+    val seen = mutableSetOf<String>()
+    var shop = 0
+    var at: String? = entry
+    while (at != null && seen.add(at) && seen.size <= MART_WALK_CAP) {
+      var next: String? = null
+      for (line in blocks[at].orEmpty()) {
+        SHOP_VAR.matchEntire(line)?.let { shop = it.groupValues[1].toInt() }
+        when {
+          line == "CallStd std_pokemart" -> return 0
+          line == "CallStd std_special_mart" -> return shop + 1
+        }
+        if (next == null) next = JUMP.matchEntire(line)?.groupValues?.get(1)
+      }
+      at = next
+    }
+    return null
   }
 
   /**
@@ -214,6 +328,7 @@ class PortedTerrainParser(
         chunks = names,
         altitudes = altitudes,
         headers = owned,
+        hasGrass = names.any { it != null && chunks[it]?.hasGrass == true },
     )
   }
 
@@ -224,23 +339,26 @@ class PortedTerrainParser(
       land: List<ByteArray>,
       translation: IntArray,
       chunks: MutableMap<String, ParsedTerrainChunk>,
-  ): ParsedTerrainMatrix =
-      ParsedTerrainMatrix(
-          name = name.uppercase(),
-          cols = matrix.cols,
-          rows = matrix.rows,
-          chunkSide = CHUNK_SIDE,
-          chunks =
-              (0 until matrix.cols * matrix.rows).map {
-                if (matrix.land[it] == EMPTY_CELL) null
-                else chunkFor(matrix.land[it], land, translation, chunks)
-              },
-          altitudes = (0 until matrix.cols * matrix.rows).map { matrix.altitudes[it] },
-          // NO header grid, and that is what a matrix of one map means. On the shared one the grid
-          // is what `MovementService.changedZone` reads to swap the map under a player who walks
-          // from one onto the next; a room has nothing to walk onto.
-          headers = emptyList(),
-      )
+  ): ParsedTerrainMatrix {
+    val cells =
+        (0 until matrix.cols * matrix.rows).map {
+          if (matrix.land[it] == EMPTY_CELL) null
+          else chunkFor(matrix.land[it], land, translation, chunks)
+        }
+    return ParsedTerrainMatrix(
+        name = name.uppercase(),
+        cols = matrix.cols,
+        rows = matrix.rows,
+        chunkSide = CHUNK_SIDE,
+        chunks = cells,
+        altitudes = (0 until matrix.cols * matrix.rows).map { matrix.altitudes[it] },
+        // NO header grid, and that is what a matrix of one map means. On the shared one the grid
+        // is what `MovementService.changedZone` reads to swap the map under a player who walks
+        // from one onto the next; a room has nothing to walk onto.
+        headers = emptyList(),
+        hasGrass = cells.any { it != null && chunks[it]?.hasGrass == true },
+    )
+  }
 
   /** The plane of one land data member, named for the member so two maps sharing it share one. */
   private fun chunkFor(
@@ -250,7 +368,10 @@ class PortedTerrainParser(
       chunks: MutableMap<String, ParsedTerrainChunk>,
   ): String {
     val name = "LAND_$landId"
-    chunks.getOrPut(name) { ParsedTerrainChunk(name, encodePlane(land[landId], translation)) }
+    chunks.getOrPut(name) {
+      ParsedTerrainChunk(
+          name, encodePlane(land[landId], translation), planeHasGrass(land[landId], translation))
+    }
     return name
   }
 
@@ -269,8 +390,12 @@ class PortedTerrainParser(
       matrix: ParsedTerrainMatrix,
       encounters: List<ParsedEncounterTable>,
       warps: List<ParsedWarp>,
+      npcs: List<ParsedNpc>,
   ): ParsedMap =
       ParsedMap(
+          // Only a cave map is asked, and a cave map never shares its matrix with anything but
+          // another floor of the same cave -- so the matrix's answer is this map's.
+          hasGrass = matrix.hasGrass,
           regionName = row.region,
           sourceName = row.name,
           groupName = "bank${header shr 8}",
@@ -295,7 +420,7 @@ class PortedTerrainParser(
           encounterType = "EncounterType.RANDOM",
           connections = emptyList(),
           warps = warps,
-          visibleNpcs = emptyList(),
+          visibleNpcs = npcs,
           bgEvents = emptyList(),
           onTransitionScript = "",
           healLocation = null,
@@ -312,6 +437,31 @@ class PortedTerrainParser(
    * 0x14. A word is a behaviour byte, seven bits nothing in the destination reads, and the
    * collision bit.
    */
+  /**
+   * Whether this plane holds a tall-grass tile, which is how a cave that is really a forest is told
+   * from a cave.
+   *
+   * A cave rolls its land table on every walkable tile. The source cartridge marks Viridian Forest,
+   * all twelve Safari Zone areas and Mount Silver's upper mountainside as caves, and they are full
+   * of grass -- so rolling everywhere on those meets a Pokemon on the path. Measured over the 116
+   * ported cave maps: 101 hold no grass tile at all, 15 do, and not one true cave has a stray one.
+   * The four matrices shared by more than one cave map are shared only with other cave maps, so
+   * asking this of a whole matrix is exact.
+   */
+  private fun planeHasGrass(member: ByteArray, translation: IntArray): Boolean {
+    val src = ByteBuffer.wrap(member).order(ByteOrder.LITTLE_ENDIAN)
+    val plane = HG_LAND_HEADER + (src.getShort(HG_FIFTH_SIZE).toInt() and 0xFFFF)
+    for (i in 0 until TERRAIN_SIZE step 2) {
+      val behavior = translation[src.getShort(plane + i).toInt() and 0xFF]
+      if (behavior < 0) continue
+      val name = tileBehaviors.getOrNull(behavior) ?: continue
+      if (name.endsWith("TALL_GRASS") || name.endsWith("LONG_GRASS")) {
+        return true
+      }
+    }
+    return false
+  }
+
   private fun encodePlane(member: ByteArray, translation: IntArray): String {
     val src = ByteBuffer.wrap(member).order(ByteOrder.LITTLE_ENDIAN)
     require(src.getInt(0) == TERRAIN_SIZE) {
@@ -442,6 +592,94 @@ class PortedTerrainParser(
     return out
   }
 
+  /**
+   * Every ported map's TRAINERS, off the same zone_event json the doors come from.
+   *
+   * A person's script is written as text there, and a trainer's says so by name:
+   * `std_trainer(TRAINER_BUG_CATCHER_ROB)` is the shared routine every sight battle calls and the
+   * constant inside it is the id in the cartridge's own trainer table -- which is the id the
+   * registry keys under [Region.JOHTO], because both regions this cartridge shipped are one table
+   * in it.
+   *
+   * Only trainers cross. An ordinary person on a ported map is drawn and spoken to by the CLIENT,
+   * out of the map's own carried events and its own folded script, and a second copy of them here
+   * would be a person the server thinks is somewhere the client never drew. A trainer is different
+   * because the client cannot fight one: those scripts land in this game's battle banks and are
+   * refused (`platrevamp_boot.c`), so the fight is the server's or it is nobody's.
+   *
+   * A person the source's own story hides is left out for the same reason the porter leaves them
+   * out: their scene is not one a visitor arrives in the middle of.
+   */
+  private fun readSourceTrainers(
+      rows: List<MapRow>,
+      marts: Map<String, Int>,
+  ): Map<Int, List<ParsedNpc>> {
+    val dir = File(decompDir, ZONE_EVENTS)
+    if (!dir.isDirectory) return emptyMap()
+    val trainerIds =
+        Regex("""#define\s+(TRAINER_\w+)\s+(\d+)""")
+            .findAll(File(decompDir, TRAINER_IDS).readText())
+            .associate { it.groupValues[1] to it.groupValues[2].toInt() }
+    val files =
+        dir.listFiles()
+            .orEmpty()
+            .filter { it.name.endsWith(".json") }
+            .associateBy { it.name.substringBefore('_') }
+    val out = mutableMapOf<Int, List<ParsedNpc>>()
+    for (row in rows) {
+      val file = files["%03d".format(row.events)] ?: continue
+      val root = Json.parseToJsonElement(file.readText()).jsonObject
+      val (ox, oy) = originOf(row)
+      out[row.header] =
+          root["objects"]?.jsonArray.orEmpty().mapIndexedNotNull { index, element ->
+            val obj = element.jsonObject
+            val script = obj["scriptId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val trainer = TRAINER_SCRIPT.find(script)?.groupValues?.get(1)
+            val id = trainer?.let { trainerIds[it] } ?: 0
+            // The two kinds of person the server has to know about on a ported map: one it fights
+            // for, and one it sells for. Everybody else is the client's, drawn and spoken by the
+            // package, and putting them here would be a row that answers nothing.
+            // An object names its script as the assembler wrote it: `_EV_<label> + 1`, the
+            // entry's address in the table plus the one-based numbering scripts are called by.
+            val label = SCRIPT_LABEL.find(script)?.groupValues?.get(1)
+            val shelf = if (id == 0) label?.let { marts[it] } ?: -1 else -1
+            if (id == 0 && shelf < 0) return@mapIndexedNotNull null
+            val flag = obj["eventFlag"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (flag.isNotEmpty() && flag != "FLAG_NOTHING") return@mapIndexedNotNull null
+            ParsedNpc(
+                entityIdx = index,
+                // NOT a sprite of this game's. The client draws a ported map's people from the
+                // package's own carried art, and the source's sprite ids are its own namespace, so
+                // putting one here would be a foreign number in a field that means something else.
+                // -1 says the server draws nobody, which is what it does on these maps.
+                graphicsId = -1,
+                x = (obj["x"]?.jsonPrimitive?.intOrNull ?: return@mapIndexedNotNull null) - ox,
+                y = (obj["z"]?.jsonPrimitive?.intOrNull ?: return@mapIndexedNotNull null) - oy,
+                elevation = 0,
+                // The source's own movement id rides in `rawMovementId`; what a trainer DOES
+                // before the fight is the client's business, and the server only needs to know
+                // where they stand and how far they see.
+                movementType = "MovementType.NONE",
+                movementRangeX = 0,
+                movementRangeY = 0,
+                trainerType = obj["type"]?.jsonPrimitive?.intOrNull ?: 0,
+                facing =
+                    FACING.getOrElse(obj["facingDirection"]?.jsonPrimitive?.intOrNull ?: 0) {
+                      "Direction.DOWN"
+                    },
+                script = "",
+                hideFlag = "",
+                // A trainer's first data word is how far they see. A clerk's is not, so nobody
+                // is challenged from behind a counter.
+                sightRange = if (id == 0) 0 else obj["param0"]?.jsonPrimitive?.intOrNull ?: 0,
+                trainerId = id,
+                martShelf = shelf,
+            )
+          }
+    }
+    return out
+  }
+
   /** A map's frame: the shared cut subtracts its region's origin, an interior is its own. */
   private fun originOf(row: MapRow): Pair<Int, Int> =
       if (row.matrix == SHARED_MATRIX) cutOrigins.getValue(row.region) else 0 to 0
@@ -483,7 +721,7 @@ class PortedTerrainParser(
   private fun readMapRows(): List<MapRow> {
     val file = File(mmoDir, MAPS)
     require(file.isFile) { "no ${file.path}; run mmo/tools/gen_maps.py" }
-    // Split rather than matched: a row is eleven fields and a place name with
+    // Split rather than matched: a row is fourteen fields and a place name with
     // spaces in it, and a regular expression for that is one somebody has to
     // recount every time a column is added.
     val rows =
@@ -503,7 +741,7 @@ class PortedTerrainParser(
               )
             }
     require(rows.isNotEmpty()) {
-      "${file.path} has no rows in the twelve-column shape; run mmo/tools/gen_maps.py"
+      "${file.path} has no rows in the fourteen-column shape; run mmo/tools/gen_maps.py"
     }
     return rows
   }
@@ -791,6 +1029,22 @@ class PortedTerrainParser(
     private const val TERRAIN_SIZE = 0x800
     private const val ZONE_EVENTS = "files/fielddata/eventdata/zone_event"
     private const val MAP_IDS = "include/constants/maps.h"
+    private const val TRAINER_IDS = "include/constants/trainers.h"
+    private const val ITEM_IDS = "include/constants/items.h"
+    private const val MART_SOURCE = "src/scrcmd_mart.c"
+    private const val MART_COMMON_TABLE = "_020FBF22"
+    private const val MART_SPECIAL_TABLE = "_0210FA3C"
+    private const val FIELD_SCRIPTS = "files/fielddata/script/scr_seq"
+    private const val MART_WALK_CAP = 64
+    private val LABEL = Regex("""(\w+):""")
+    private val SCRIPT_LABEL = Regex("""_EV_(scr_seq_\w+)""")
+    private val SHOP_VAR = Regex("""SetVar VAR_SPECIAL_x8004, *(\d+)""")
+    private val JUMP = Regex("""(?:GoTo|GoToIf\w*|Call|CallIf\w*) +(?:\w+, *)?(_\w+)""")
+    private val TRAINER_SCRIPT = Regex("""std_trainer\w*\((TRAINER_\w+)""")
+    // The source's facing numbering, which is its movement table's first four: up, down, left,
+    // right. A person whose facing is anything else looks down, as this game's own default does.
+    private val FACING =
+        listOf("Direction.UP", "Direction.DOWN", "Direction.LEFT", "Direction.RIGHT")
     private const val HG_LAND_HEADER = 0x14
     private const val HG_FIFTH_SIZE = 0x12
     private const val COLLISION_BIT = 0x8000
@@ -798,10 +1052,10 @@ class PortedTerrainParser(
     private const val EMPTY_CELL = 0xFFFF
 
     /**
-     * How many fields a row has before the place name, which has spaces in it: name, header, area
-     * bank, matrix, events, scripts, msg, kind, region, bgm.
+     * How many fields a row has before the place name, which has spaces in it: the `hg` tag, name,
+     * header, area bank, matrix, events, scripts, msg, enc, kind, region, bgm, battle background.
      */
-    private const val COLUMNS = 12
+    private const val COLUMNS = 14
     private val SPACES = Regex("""\s+""")
     private val TERRAIN_ROW = Regex("""^0x([0-9A-F]{2})\s+0x([0-9A-F]{2})\s+(\S+)""")
     private val SPECIES_ROW = Regex("""#define\s+(SPECIES_\w+)\s+(\d+)""")

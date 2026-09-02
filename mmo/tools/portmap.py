@@ -148,6 +148,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nsbtx                                              # noqa: E402
+import portfollow                                         # noqa: E402
 import portscript                                         # noqa: E402
 import porttrainers                                       # noqa: E402
 
@@ -212,6 +213,32 @@ DST_PROPTEX = "fielddata/areadata/area_build_model/areabm_texset.narc"
 DST_MSG = "msgdata/pl_msg.narc"
 DST_MMODEL = "data/mmodel/mmodel.narc"
 DST_MMLIST = "fielddata/mm_list/move_model_list.narc"
+# THE ENTRANCE PROPS, AND HOW THE TWO GAMES FIND ONE. Walking into a building
+# runs a transition routine in both games, and both look for the door at the
+# player's tile -- but this game matches a list of ITS model ids
+# (`ov5_021D433C`) while the source asks each colliding prop whether it
+# animates (`ov01_021E90E4`, asm/overlay_01_021E90C0.s). A carried door is in
+# neither list, so nothing was ever found and the routine hit its own
+# assertion: no door swing, no escalator, on any ported map.
+#
+# So a carried door says it IS one of this game's, and the client's
+# equivalence hook answers for it (platrevamp_propequiv.c). The finder hands
+# back the CARRIED model id, so every read after the match -- the animation
+# count, the archives, the model itself -- is the source's own.
+PT_DOOR_HINGED = 66     # door01_nsbmd, the ordinary swinging door
+PT_DOOR_SLIDING = 70    # pokecenter_door_nsbmd, the automatic one
+PT_STAIRS = {"u01": 130, "u02": 425,    # pokecenter_stair_up_left / _up_right
+             "d01": 131, "d02": 426}    # ... _down_left / _down_right
+PT_PC = 119             # pokecenter_pc_nsbmd, the storage terminal
+PC_NAME = re.compile(r"^(counter_)?pc\d+$")
+
+# What the source calls a door. Measured over the 231 carried props that
+# animate: 52 names carry one of these tokens and every one of them is a
+# door, and the two that do not (`psentry_d`, `d17_tpdr`) are named here
+# because a token short enough to catch them catches waterfalls too.
+DOOR_NAME = re.compile(r"door|_dr\d|_dor\d|dr\d\d", re.I)
+DOOR_ALSO = ("psentry_d", "d17_tpdr")
+
 DST_ANIME = "arc/bm_anime.narc"
 DST_ANIMELIST = "arc/bm_anime_list.narc"
 DST_LIGHT = "data/arealight.narc"
@@ -269,9 +296,11 @@ ENCOUNTERS_NONE = 0xFFFF
 # How a ported map PRESENTS itself. Every one of these is read off a Sinnoh map
 # of the same kind in `include/data/map_headers.h` rather than invented:
 # Jubilife City for a city, Sandgem Town's Pokemon Center for an interior. The
-# source header's own presentation fields are not carried because HeartGold
-# packs a different set into the same bytes (mmo/MAPFORMATS.md), so what a
-# ported map gets is the destination's answer for its kind.
+# source header's own presentation fields are not carried as BYTES because
+# HeartGold packs a different set into the same bytes (mmo/MAPFORMATS.md), so
+# what a ported map gets is the destination's answer for its kind -- except
+# the battle background, which crosses by NAME (BATTLE_BG below) and falls
+# back to the kind's only for a header that names none.
 #
 # `lighting` is the fourth u16 of the area record and is the same substitution
 # the outdoor one always was: an index into THIS game's lighting archive.
@@ -304,6 +333,27 @@ KINDS = {
 MAP_KINDS = {"city_town": "city", "interior": "interior",
              "route": "route", "cave": "cave"}
 
+# THE BATTLE BACKGROUND IS THE SOURCE'S OWN. Both games keep a five-bit
+# background in the map header and both number the shared set the same way
+# (HeartGold's include/constants/battle.h against this game's generated
+# battle_backgrounds.h): plain, water, city, forest, mountain, snow, three
+# rooms, three caves, then five Elite Four chambers and the Distortion World
+# slot HeartGold's enum still carries at 17. So the name mmo/MAPS reads off
+# the source header lands on the same number here, and a fight on Route 29
+# opens on the plain field HeartGold drew rather than on the mountain the
+# `route` kind used to guess -- 51 of its 64 routes are plain, and Sprout
+# Tower is a `cave` that fights indoors. The chambers cross by position
+# (Will's room draws as Aaron's) because no visitor fights in one; the
+# frontier backdrops past 17 are each game's own, and a header naming one
+# stops the run rather than guessing.
+BATTLE_BG = {
+    "general": 0, "ocean": 1, "city": 2, "forest": 3, "mountain": 4,
+    "snow": 5, "building_1": 6, "building_2": 7, "building_3": 8,
+    "cave_1": 9, "cave_2": 10, "cave_3": 11,
+    "will": 12, "koga": 13, "bruno": 14, "karen": 15, "lance": 16,
+    "distortion_world": 17,
+}
+
 # The battle themes a region fights to: wild, trainer, gym leader. HeartGold
 # splits these by region -- Kanto has its own three -- and a package that
 # carries a region's maps should carry its fights too. Ported beside the field
@@ -316,6 +366,50 @@ BATTLE_SEQS = {
               "SEQ_GS_VS_GYMREADER_KANTO"),
 }
 
+# The tracks a trainer's eyes meeting yours plays, one per class and split by
+# region for the single class that differs. Which name goes with which class is
+# mmo/TRAINER_CLASS's last two columns; this is only the set to CARRY, taken
+# from that file so the two cannot drift.
+def encounter_seqs(classes: dict) -> list[str]:
+    return sorted({row[3] for row in classes.values()}
+                  | {row[4] for row in classes.values()})
+
+
+# The theme an appended class's fight opens with, where it is the class's
+# own rather than the region's. A gym leader's is the region's gym theme,
+# which battle_bgm.txt already carries per header (Johto's and Kanto's
+# differ, and the header knows which it is); the plain trainer theme is
+# the header's too. What is left -- the Rockets', the rival's, the
+# champion's -- is one sequence each, ported once and named by id in
+# trainer_classes.txt.
+CLASS_THEME_GYM = {"SEQ_GS_VS_GYMREADER", "SEQ_GS_VS_GYMREADER_KANTO"}
+CLASS_THEME_PLAIN = {"-", "SEQ_GS_VS_TRAINER"}
+
+
+def class_theme_seqs(class_rows: list) -> list[str]:
+    return sorted({r[3] for r in class_rows
+                   if r[3] not in CLASS_THEME_GYM | CLASS_THEME_PLAIN})
+
+
+def trainer_class_rows(class_rows: list, music: dict) -> str:
+    """One line per appended class: id, gender, prize, theme kind, sequence.
+
+    Kind 0 is the header's trainer theme, 1 the header's gym theme, 2 the
+    sequence named beside it. mods/platrevamp/src/platrevamp_trainerclass.c reads
+    this for any class past the engine's own tables.
+    """
+    out = []
+    for pl, gender, prize, seq in class_rows:
+        if seq in CLASS_THEME_GYM:
+            kind, sid = 1, 0
+        elif seq in CLASS_THEME_PLAIN or seq not in music:
+            kind, sid = 0, 0
+        else:
+            kind, sid = 2, music[seq]
+        out.append("%d %d %d %d %d\n" % (pl, 1 if gender == "F" else 0,
+                                          prize, kind, sid))
+    return "".join(out)
+
 # --------------------------------------------------------------------- events
 #
 # A zone_event member is four counts and four arrays, interleaved: count, its
@@ -327,6 +421,75 @@ BG_EVENT = 20
 OBJECT_EVENT = 32
 WARP_EVENT = 12
 COORD_EVENT = 16
+
+# The three field-move routines an object may name, the same ids in both
+# games (see port_events.script_of).
+FIELD_MOVE_CUT = 10000
+FIELD_MOVE_STRENGTH = 10002
+
+# THE ITEMS ON THE GROUND. Both games keep the Diamond design: an item ball is
+# an object wearing sprite 87 whose script is 7000 plus an entry of one bank
+# (HeartGold's scr_seq_0141, this game's scripts_visible_items), and every
+# entry is a stub -- the item into VAR_0x8008, the count into VAR_0x8009, a
+# jump to one shared routine that asks the bag, hands the item over, prints
+# the line and deletes the ball, setting the ball's own hide flag on the way
+# out (`RemoveObject`, `MapObject_SetFlagAndDeleteObject`). A hidden item is
+# a bg event of type 2 whose script is 8000 plus an index into a table the
+# GAME compiles in, and whose flag is that same index off a base.
+#
+# So a ported ball runs THIS game's routine, fed the cartridge's item and
+# count: the porter copies this game's own bank body and writes a stub per
+# HeartGold entry in front of it (`item_banks`), and the same again for the
+# hidden items out of mmo/HIDDEN_ITEMS. What neither game has room for is
+# the FLAG. This game's 2912 flags are all spoken for and a HeartGold ball's
+# would land on a Sinnoh trainer's, so the client grows its flag array by a
+# band of HeartGold's item flags -- 0x320 (HIDDEN_ITEMS_FLAG_BASE) up to
+# past FLAG_HIDE_ITEMBALL_T26_TM57 -- kept at the same offsets
+# (mods/platrevamp/patches/include/vars_flags.h.patch,
+# PLATREVAMP_PORTED_ITEM_FLAGS_START; mapformat_test.sh holds the two in step).
+# A taken ball is then a flag like any other: reported to the server with
+# the story and seated back on the next join (platrevamp_script.c).
+#
+# The hidden bank's base is DERIVED, not chosen: the engine turns a hidden
+# item's script id into its flag by arithmetic (`Script_GetHiddenItemFlag`,
+# script - 8000 + HIDDEN_ITEM_FLAGS_START) in the two places that ask
+# whether it is still there, so the ported ids sit exactly where that sum
+# lands on the band. Their range is above every threshold the engine's own
+# loader knows and below nothing that matters; the package's bank rows
+# answer first (platrevamp_stdbank.c).
+ITEM_BALL_SPRITE = 87            # SPRITE_MONSTARBALL there, OBJ_EVENT_GFX_ITEM_BALL here
+HG_ITEM_BALL_MEMBER = 141        # scr_seq_0141: the 255 ball stubs and their tail
+HG_ITEM_BALL_BASE = 7000         # _std_item_ball
+HG_HIDDEN_ITEM_BASE = 8000       # _std_hidden_item
+HG_ITEM_BANK_COUNT = 256
+HG_ITEM_FLAG_FIRST = 0x320       # HIDDEN_ITEMS_FLAG_BASE, 800
+HG_ITEM_FLAG_END = 0x520         # one past FLAG_HIDE_ITEMBALL_T26_TM57 (0x51E)
+BG_EVENT_HIDDEN_ITEM = 2         # BG_EVENT_TYPE_HIDDEN_ITEM, both games
+PORTED_ITEM_FLAGS_START = 3840   # PLATREVAMP_PORTED_ITEM_FLAGS_START in the patch
+PORTED_ITEM_FLAGS_MAX = HG_ITEM_FLAG_END - HG_ITEM_FLAG_FIRST
+PL_VISIBLE_ITEMS_BASE = 7000     # SCRIPT_ID_OFFSET_VISIBLE_ITEMS
+PL_HIDDEN_ITEMS_BASE = 8000      # SCRIPT_ID_OFFSET_HIDDEN_ITEMS
+PORTED_BALL_BASE = 21000         # above the common bank at STD_PORT_BASE
+PL_ITEM_BANKS = ("scripts_visible_items", "scripts_hidden_items")
+PL_ITEM_TEXT = ("TEXT_BANK_VISIBLE_ITEMS", "TEXT_BANK_HIDDEN_ITEMS")
+
+
+def ported_item_flag(flag: int) -> int:
+    return PORTED_ITEM_FLAGS_START + (flag - HG_ITEM_FLAG_FIRST)
+
+
+def load_hidden_items() -> dict[int, tuple[int, int]]:
+    """mmo/HIDDEN_ITEMS: the index a hidden item's script names -> (item, count)."""
+    path = MMO / "HIDDEN_ITEMS"
+    if not path.is_file():
+        die("no %s; run tools/gen_hidden_items.py" % path)
+    out: dict[int, tuple[int, int]] = {}
+    for line in path.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        idx, item, qty = (int(x) for x in line.split()[:3])
+        out[idx] = (item, qty)
+    return out
 
 # The engine reads a member into a fixed buffer and asserts on the size, so a
 # map with more events than fit is refused here rather than at the load.
@@ -362,6 +525,33 @@ MAP_OBJECT_PRELOAD_SENTINEL = 0xFFFF
 # for an authored person -- and `billboard_gfx.txt` is how the running port
 # pairs them without a rebuild.
 FIRST_COOKED_GFX = 276
+
+# A BODY THAT NEVER TURNS. The client dresses every cooked billboard as a
+# person unless its row says otherwise: the youngster's walk, four facings
+# of a sixteen-texture sheet. A cut tree, a rock, a signpost body or a
+# statue is ONE texture, and the first script to turn one -- FacePlayer, the
+# first line of every field-move routine -- asked the walk for a texture the
+# sheet never had and dereferenced the NULL (Ilex Forest, 2026-09-01). So a
+# cooked billboard with fewer textures than a walk needs is given a static
+# sequence instead: one appended mmodel member of eight bytes (a
+# BillboardGfxSequence of one step, texture 0, palette 0) carved into four
+# facings of one frame, so every facing draws texture 0 and nothing indexes
+# past the sheet. The id is past the engine's own 0..22 and past the
+# follower cook's 64/65 (tools/portfollow.py), because a package's sequence
+# ids share one table in pc_modfs.
+SEQ_STATIC = 66
+# The follower's own walk: four facings of a two-frame cycle over the 8
+# textures of a follower sheet, carried from the cartridge by the follower cook
+# (tools/portfollow.py, SEQ_WALK) -- and here too, for the Pokemon a map
+# STANDS on a tile (FOLLOWER_MON_STATIC_*), whose art is that same sheet. A
+# standing one shows its facing's first frame; the sequence is what lets it
+# turn to face the player.
+SEQ_FOLLOWER_WALK = portfollow.SEQ_WALK
+FOLLOWER_TEXTURES = 8
+STATIC_SEQ_BLOB = struct.pack("<IHBB", 1, 0, 0, 0)
+WALK_TEXTURES = 16
+BILLBOARD_MODEL_GENERIC_32x32 = 0
+BILLBOARD_MODEL_GENERIC_64x64 = 5
 
 HG_LAND_HEADER = 0x14   # four sizes, then the tag word
 PL_LAND_HEADER = 0x10   # four sizes
@@ -472,7 +662,7 @@ def load_maps(path: Path) -> dict[str, dict]:
     for line in path.read_text().splitlines():
         m = re.match(r"^hg\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)"
                      r"\s+(-?\d+)\s+(-?\d+)\s+(\S+)\s+(\S+)\s+(\S+)"
-                     r"\s+(\S+)\s+(.*?)\s*$", line)
+                     r"\s+(\S+)\s+(\S+)\s+(-?\d+)\s+(.*?)\s*$", line)
         if m:
             out[m.group(1)] = dict(name=m.group(1),
                                    header=int(m.group(2)),
@@ -486,10 +676,13 @@ def load_maps(path: Path) -> dict[str, dict]:
                                    kind=m.group(9),
                                    region=m.group(10),
                                    bgm=m.group(11),
-                                   place=(m.group(12) if m.group(12) != "-"
+                                   bg=(m.group(12) if m.group(12) != "-"
+                                       else None),
+                                   hdr=int(m.group(13)),
+                                   place=(m.group(14) if m.group(14) != "-"
                                           else None))
     if not out:
-        die("%s has no rows in the twelve-column shape; regenerate it" % path)
+        die("%s has no rows in the fourteen-column shape; regenerate it" % path)
     return out
 
 
@@ -593,10 +786,42 @@ def palette_agrees(name: str, pal: str) -> bool:
     map places (tools/portfollow.py carries that set, by its own oracle).
     """
     a, b = pal.lower(), name.lower()
+    # A static follower's member is the species' follower sheet, and every
+    # follower sheet calls its palette tsure_poke0 (mmo/SPRITES says why).
+    if b.startswith("follower_mon_") and a in ("tsure_poke0", "tsure_poke1"):
+        return True
     if a.endswith("_pl"):
         a = a[:-3]
     a = re.sub(r"\.\d+$", "", a)
     return a == b or re.sub(r"_\d+$", "", b) == a
+
+
+def nsbmd_model_name(blob: bytes) -> str | None:
+    """The name a prop's own model block gives it -- `door_pc01` for the
+    Pokemon Center's automatic door.
+
+    Same dictionary as the palette name below, in the MDL0 block instead of
+    the TEX0 one. It is what tells a door from a waterfall: both are one-shot
+    props with two animations, and only the name says which.
+    """
+    if len(blob) < 0x14 or blob[:4] not in (b"BMD0", b"BTX0"):
+        return None
+    nblocks = struct.unpack_from("<H", blob, 0x0E)[0]
+    mdl = None
+    for i in range(nblocks):
+        if 0x10 + 4 * i + 4 > len(blob):
+            return None
+        off = struct.unpack_from("<I", blob, 0x10 + 4 * i)[0]
+        if blob[off:off + 4] == b"MDL0":
+            mdl = off
+    if mdl is None or mdl + 16 > len(blob):
+        return None
+    base = mdl + 8
+    d = base + struct.unpack_from("<H", blob, base + 0x06)[0]
+    names = d + struct.unpack_from("<H", blob, d + 2)[0]
+    if names + 16 > len(blob):
+        return None
+    return blob[names:names + 16].split(b"\0")[0].decode("latin1")
 
 
 def nsbtx_palette_name(blob: bytes) -> str | None:
@@ -839,7 +1064,9 @@ def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
                    gfx_of, headers: dict[int, int], stats: dict,
                    kept: list[bool] | None,
                    trainers: dict[int, int] | None = None,
-                   walls: tuple[set[int], set[int]] | None = None
+                   walls: tuple[set[int], set[int]] | None = None,
+                   clock: dict[int, int] | None = None,
+                   items: dict | None = None
                    ) -> tuple[bytes, set[int]]:
     """One map's people, signs, doors and triggers as this game reads them.
 
@@ -857,12 +1084,24 @@ def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
       visitor should find instead: a `set` row drops a person the story put
       in the way, a `clear` row keeps one it kept off stage, and either wins
       over the scene. A person the arrival script deletes by number
-      (`hide=N`) is dropped whatever their flag says;
+      (`hide=N`) is dropped whatever their flag says. The one flag that
+      CROSSES is a clock flag -- one the map's own arrival script sets or
+      clears by the hour (portscript, Fold._clock_flags) -- which becomes
+      the map-local flag the folded script writes, so the officer who only
+      walks Route 34 after dark is created after dark;
     * the SCRIPT, which keeps its number when `kept` says that entry folded
       and becomes 0 -- the do-nothing script of the archive this port writes
       beside the map -- when it did not. An id is 1-based into the map's own
       entries in both games and the porter emits one entry per source entry,
       so the number that crosses names the same person's script.
+
+    AN ITEM BALL is the one object whose flag crosses and whose script is
+    rebased rather than kept or zeroed: the flag onto the client's band of
+    HeartGold's item flags, the script onto the package's copy of this game's
+    own ball bank (`items`, from `item_banks`). A hidden item is the bg event
+    of the same bargain; one whose index mmo/HIDDEN_ITEMS does not know is
+    dropped whole, because a type-2 event with no script is one the engine
+    asks a flag about that it cannot name.
 
     A TRAINER is the one object whose script id is not a map-local one. Both
     games turn `3000 + trainer - 1` (or 5000, for the second half of a double
@@ -877,6 +1116,22 @@ def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
     used: set[int] = set()
 
     def script_of(sid: int) -> int:
+        # A TREE, A ROCK, A BOULDER. HeartGold places 48 cut trees, 103
+        # rock-smash rocks and 29 strength boulders as objects whose script
+        # is a field-move routine of its common bank, std_field_cut and the
+        # two after it (include/constants/std_script.h: 10000, 10001,
+        # 10002). This game keeps the same three routines at the same three
+        # ids -- SCRIPT_ID_OFFSET_FIELD_MOVES is 10000 and
+        # scripts_field_moves.s lists CutTree, Rock, Boulder first -- so the
+        # id crosses as it is and the press runs THIS game's routine: its
+        # own party check, its own badge, its own animation, and the object
+        # gone after. Until 2026-09-01 these fell through to no script and
+        # Ilex Forest was closed by a tree nobody could cut. Nothing else
+        # of that bank is placed on an object; the rest keeps to the map's
+        # own entries.
+        if FIELD_MOVE_CUT <= sid <= FIELD_MOVE_STRENGTH:
+            stats["field moves"] = stats.get("field moves", 0) + 1
+            return sid
         if kept is None or not (1 <= sid <= len(kept)) or not kept[sid - 1]:
             return SCRIPT_NONE
         stats["scripts"] = stats.get("scripts", 0) + 1
@@ -885,8 +1140,18 @@ def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
     bgs = []
     for rec in ev["bg"]:
         r = bytearray(rec)
-        sid, = struct.unpack_from("<H", r, 0)
-        struct.pack_into("<H", r, 0, script_of(sid))
+        sid, kind = struct.unpack_from("<HH", r, 0)
+        if (items is not None and kind == BG_EVENT_HIDDEN_ITEM
+                and HG_HIDDEN_ITEM_BASE <= sid
+                < HG_HIDDEN_ITEM_BASE + HG_ITEM_BANK_COUNT):
+            idx = sid - HG_HIDDEN_ITEM_BASE
+            if idx not in items["hidden"]:
+                stats["hidden_unknown"] = stats.get("hidden_unknown", 0) + 1
+                continue
+            struct.pack_into("<H", r, 0, items["hidden_base"] + idx)
+            stats["hidden"] = stats.get("hidden", 0) + 1
+        else:
+            struct.pack_into("<H", r, 0, script_of(sid))
         x, z = struct.unpack_from("<ii", r, 4)
         struct.pack_into("<ii", r, 4, x - ox, z - oy)
         bgs.append(bytes(r))
@@ -896,11 +1161,25 @@ def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
     for rec in ev["obj"]:
         r = bytearray(rec)
         oid, sprite = struct.unpack_from("<HH", r, 0)
-        flag, = struct.unpack_from("<H", r, 8)
-        if scene is not None and oid in scene.hide:
+        flag, sid = struct.unpack_from("<HH", r, 8)
+        ball = (items is not None and sprite == ITEM_BALL_SPRITE
+                and HG_ITEM_BALL_BASE <= sid
+                < HG_ITEM_BALL_BASE + HG_ITEM_BANK_COUNT)
+        local = FLAG_NONE
+        if ball:
+            # A ball is remembered by its flag or not at all: one outside
+            # the band would be picked up on every visit.
+            if not HG_ITEM_FLAG_FIRST <= flag < HG_ITEM_FLAG_END:
+                stats["balls_unflagged"] = stats.get("balls_unflagged", 0) + 1
+                continue
+            local = ported_item_flag(flag)
+        elif scene is not None and oid in scene.hide:
             stats["dropped_hidden"] = stats.get("dropped_hidden", 0) + 1
             continue
-        if flag != FLAG_NONE:
+        elif clock and flag in clock:
+            local = clock[flag]
+            stats["kept_clock"] = stats.get("kept_clock", 0) + 1
+        elif flag != FLAG_NONE:
             if flag in walled:
                 stats["dropped_walled"] = stats.get("dropped_walled", 0) + 1
                 continue
@@ -917,11 +1196,15 @@ def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
             stats["dropped_noart"] = stats.get("dropped_noart", 0) + 1
             continue
         used.add(gid)
-        sid, = struct.unpack_from("<H", r, 10)
         struct.pack_into("<H", r, 2, gid)
-        struct.pack_into("<H", r, 8, FLAG_NONE)
+        struct.pack_into("<H", r, 8, local)
         src_trainer = porttrainers.trainer_of_script(sid)
-        if trainers is not None and src_trainer in trainers:
+        if ball:
+            struct.pack_into("<H", r, 6, TRAINER_TYPE_NONE)
+            struct.pack_into("<H", r, 10,
+                             items["ball_base"] + (sid - HG_ITEM_BALL_BASE))
+            stats["balls"] = stats.get("balls", 0) + 1
+        elif trainers is not None and src_trainer in trainers:
             struct.pack_into("<H", r, 10, porttrainers.script_of_trainer(
                 sid, trainers[src_trainer]))
             stats["trainers"] = stats.get("trainers", 0) + 1
@@ -1096,6 +1379,188 @@ def empty_script_archive() -> bytes:
     """
     table = struct.pack("<i", 2) + struct.pack("<H", SCRIPT_TABLE_END)
     return table + struct.pack("<H", SCRCMD_END)
+
+
+def arrival_entry(member: bytes) -> int | None:
+    """The 1-based script id a map's own arrival table runs on entry, or None.
+
+    Both games' tables are the same bytes (`InitScriptEntry_*` in each
+    tree's script macros): a type byte and four bytes of operand per entry --
+    a script id and a zero for the fixed kinds, a relative pointer for the
+    frame table -- closed by a zero byte. Only the ON_TRANSITION entry is
+    asked for; the frame table is the story's, and stays behind.
+    """
+    p = 0
+    while p + 5 <= len(member) and member[p] != 0:
+        kind = member[p]
+        if kind == portscript.INIT_SCRIPT_ON_TRANSITION:
+            return struct.unpack_from("<H", member, p + 1)[0]
+        p += 5
+    return None
+
+
+def _pl_defines(engine: Path, rel: str, names: tuple) -> list[int]:
+    """`#define NAME value` rows out of one of the engine build's headers."""
+    path = engine / rel
+    if not path.is_file():
+        die("no %s; build the engine first" % path)
+    text = path.read_text()
+    out = []
+    for name in names:
+        m = re.search(r"^#define\s+%s\s+(\d+)\b" % re.escape(name), text, re.M)
+        if not m:
+            die("%s does not define %s" % (path, name))
+        out.append(int(m.group(1)))
+    return out
+
+
+def _script_op(table: dict, name: str) -> tuple[int, int]:
+    """(HeartGold's opcode, this game's) for a command mmo/SCRCMD pairs by name."""
+    for c in table.values():
+        if c.hg_name == name and c.pl is not None:
+            return c.hg, c.pl
+    die("mmo/SCRCMD pairs no command named %s" % name)
+
+
+def _bank_member(bodies: list[bytes | None], body: bytes, table_end: int,
+                 tail: int, stub_of) -> bytes:
+    """A script member of this game's shape: a table of N entries, this game's
+    own bank body moved up behind it verbatim, then one stub per entry after
+    that. Every jump in the body is relative to itself, so the body can sit
+    anywhere; the stubs are handed the tail's new offset to jump to."""
+    n = len(bodies)
+    head = n * 4 + 2
+    at = head + len(body)
+    tail_new = head + (tail - table_end)
+    stubs = bytearray()
+    offsets = []
+    for i, spec in enumerate(bodies):
+        offsets.append(at + len(stubs))
+        stubs += stub_of(i, spec, at + len(stubs), tail_new)
+    out = bytearray()
+    for i, off in enumerate(offsets):
+        out += struct.pack("<i", off - (i * 4 + 4))
+    out += struct.pack("<H", SCRIPT_TABLE_END)
+    assert len(out) == head
+    out += body
+    out += stubs
+    return bytes(out)
+
+
+def item_banks(dest_rom: Path, engine: Path, table: dict, hg_member: bytes,
+               hidden: dict[int, tuple[int, int]]) -> dict:
+    """The two banks a ported map's items run: this game's own, with
+    HeartGold's entries in front. See the ITEMS ON THE GROUND note above.
+
+    Three things are read rather than assumed, and the cook stops on any of
+    them: which members of this game's script archive the two banks are
+    (the build's own scr_seq.naix) and which text banks they print from
+    (its text_banks.h); that the ball bank still opens with Route 202's
+    Potion, which is the stub shape every entry of it has; and that every
+    HeartGold ball entry is that same stub, jumping to the one tail.
+    """
+    vis_i, hid_i = _pl_defines(engine, "build/rom/res/field/scripts/scr_seq.naix",
+                               PL_ITEM_BANKS)
+    vis_t, hid_t = _pl_defines(engine, "build/pc/geninclude/generated/text_banks.h",
+                               PL_ITEM_TEXT)
+    hidden_flag_start, = _pl_defines(engine, "build/rom/generated/vars_flags.h",
+                                     ("HIDDEN_ITEM_FLAGS_START",))
+    pl = rom_members(dest_rom, DST_SCRIPT)
+    if max(vis_i, hid_i) >= len(pl):
+        die("this game's script archive has %d members and its item banks are "
+            "%d and %d" % (len(pl), vis_i, hid_i))
+    hg_setvar, setvar = _script_op(table, "SetVar")
+    hg_goto, goto = _script_op(table, "GoTo")
+    _hg_end, end = _script_op(table, "End")
+
+    def stub(member: bytes, at: int, op_setvar: int, op_goto: int):
+        """(var, value) pairs and the jump target of a stub, or None."""
+        pairs = []
+        p = at
+        while p + 6 <= len(member):
+            op, = struct.unpack_from("<H", member, p)
+            if op == op_setvar:
+                pairs.append(struct.unpack_from("<HH", member, p + 2))
+                p += 6
+            elif op == op_goto and p + 6 <= len(member):
+                rel, = struct.unpack_from("<i", member, p + 2)
+                return pairs, p + 6 + rel
+            else:
+                return None
+        return None
+
+    # The ball bank: this game's own body, HeartGold's stubs.
+    vis = pl[vis_i]
+    starts, tend = portscript.entry_offsets(vis)
+    first = stub(vis, starts[0], setvar, goto) if starts else None
+    if not first or first[0] != [(0x8008, 17), (0x8009, 1)]:
+        die("this game's visible-item bank (member %d) no longer opens with "
+            "Route 202's Potion stub" % vis_i)
+    tail = first[1]
+    hstarts, _ = portscript.entry_offsets(hg_member)
+    if len(hstarts) != HG_ITEM_BANK_COUNT:
+        die("HeartGold's item-ball bank has %d entries, not %d"
+            % (len(hstarts), HG_ITEM_BANK_COUNT))
+    balls: list = []
+    for k, at in enumerate(hstarts):
+        st = stub(hg_member, at, hg_setvar, hg_goto)
+        if st is None or st[1] != hstarts[-1] or len(st[0]) != 2 \
+                or [v for v, _ in st[0]] != [0x8008, 0x8009]:
+            if k != HG_ITEM_BANK_COUNT - 1:
+                die("HeartGold item-ball entry %d is not a stub onto the "
+                    "bank's tail" % k)
+            balls.append(None)
+            continue
+        balls.append((st[0][0][1], st[0][1][1]))
+
+    def ball_stub(_i, spec, at, tail_new):
+        if spec is None:
+            return struct.pack("<H", end)
+        item, qty = spec
+        b = struct.pack("<HHH", setvar, 0x8008, item)
+        b += struct.pack("<HHH", setvar, 0x8009, qty)
+        b += struct.pack("<Hi", goto, tail_new - (at + len(b) + 6))
+        return b + struct.pack("<H", end)
+
+    ball_blob = _bank_member(balls, vis[tend:], tend, tail, ball_stub)
+
+    # The hidden bank: one body every entry of this game's own jumps to.
+    hid = pl[hid_i]
+    hstarts, htend = portscript.entry_offsets(hid)
+    if not hstarts or len(set(hstarts)) != 1:
+        die("this game's hidden-item bank (member %d) is not one routine "
+            "behind every entry" % hid_i)
+    hidden_base = PL_HIDDEN_ITEMS_BASE + PORTED_ITEM_FLAGS_START - hidden_flag_start
+    rows = [hidden.get(i) for i in range(HG_ITEM_BANK_COUNT)]
+
+    # The three values the engine's own table would have set: the item, the
+    # count, and the flag -- the entry's index on the band, which is where
+    # `Script_GetHiddenItemFlag` lands for the id this stub answers to.
+    def hidden_stub(i, spec, at, tail_new):
+        if spec is None:
+            return struct.pack("<H", end)
+        item, qty = spec
+        b = struct.pack("<HHH", setvar, 0x8000, item)
+        b += struct.pack("<HHH", setvar, 0x8001, qty)
+        b += struct.pack("<HHH", setvar, 0x8002, PORTED_ITEM_FLAGS_START + i)
+        b += struct.pack("<Hi", goto, tail_new - (at + len(b) + 6))
+        return b + struct.pack("<H", end)
+
+    hidden_blob = _bank_member(rows, hid[htend:], htend, hstarts[0], hidden_stub)
+    return dict(ball_blob=ball_blob, hidden_blob=hidden_blob,
+                ball_text=vis_t, hidden_text=hid_t, ball_base=PORTED_BALL_BASE,
+                hidden_base=hidden_base, hidden=hidden,
+                balls=sum(1 for b in balls if b is not None),
+                members=(vis_i, hid_i), tails=(tail, hstarts[0]))
+
+
+def init_table_transition(script_id: int) -> bytes:
+    """An arrival-script table that runs one script on entry and nothing else:
+    the shape 165 of this game's own maps ship, which check_empties proves
+    against the image before the first one is written."""
+    body = bytes([portscript.INIT_SCRIPT_ON_TRANSITION]) \
+        + struct.pack("<HH", script_id, 0) + b"\0"
+    return body + bytes(-len(body) % 4)
 
 
 def empty_init_scripts() -> bytes:
@@ -1405,9 +1870,15 @@ def main(argv: list[str]) -> int:
         m["area"] = row["area"]
         m["matrix"] = row["matrix"]
         m["events_src"] = row["events"]
+        m["hdr_src"] = row["hdr"]
         m["kind"] = row["kind"]
         m["bgm_id"] = m["bgm"]
         m["src_bgm"] = row["bgm"]
+        if row["bg"] is not None and row["bg"] not in BATTLE_BG:
+            die("%s fights on HeartGold's %s backdrop, which has no slot in "
+                "this game's battle_backgrounds.h" % (m["name"], row["bg"]))
+        m["battle_bg"] = (BATTLE_BG[row["bg"]] if row["bg"] is not None
+                          else KINDS[MAP_KINDS[row["kind"]]]["battle_bg"])
     if len({m["header"] for m in opts["maps"]}) != len(opts["maps"]):
         die("two maps in this package answer to the same header id")
     if len({m["name"] for m in opts["maps"]}) != len(opts["maps"]):
@@ -1693,6 +2164,10 @@ def main(argv: list[str]) -> int:
     # to fight, and every one of them costs a defeated flag out of the block
     # mods/platrevamp/patches raises the ceiling of.
     trainer_ids: dict[int, int] = {}
+    trainer_region: dict[int, str] = {}
+    trainer_source_class: dict[int, int] = {}
+    classes: dict = {}
+    class_rows: list = []
     if opts["trainers"]:
         if dest_rom is None:
             die("--trainers needs --dest-rom: a trainer is appended to this "
@@ -1708,14 +2183,41 @@ def main(argv: list[str]) -> int:
             for rec in parse_events(event_src[m["events_src"]])["obj"]:
                 sid, = struct.unpack_from("<H", rec, 10)
                 t = porttrainers.trainer_of_script(sid)
-                if t is not None and t not in want:
+                if t is None:
+                    continue
+                # Which region they stand in, for the one thing that asks:
+                # the track their eyes meeting yours plays.
+                trainer_region.setdefault(t, m["region_of"])
+                if t not in want:
                     want.append(t)
+        # AND THE TRAINERS A SCRIPT NAMES. A gym leader, an Elite Four
+        # member, the rival, a Rocket executive: none of them stands on the
+        # ground as std_trainer, their fight is a TrainerBattle line in the
+        # map's own scripts, and a fight the fold lowers (portscript,
+        # _lower_battle) needs its party carried like anyone else's.
+        named = 0
+        if opts["scripts"]:
+            for m in opts["maps"]:
+                row = maps[m["name"]]
+                if not (0 <= row["script"] < len(script_src)):
+                    continue
+                for t in sorted(portscript.named_trainers(
+                        script_src[row["script"]], cmds)):
+                    trainer_region.setdefault(t, m["region_of"])
+                    if t not in want:
+                        want.append(t)
+                        named += 1
+        if named:
+            print("portmap: %d trainer(s) fought by name in a script, carried "
+                  "beside the ones who stand on the ground" % named)
         want.sort()
         carried = porttrainers.carry(
             lambda path: rom_members(rom, path),
             lambda path: rom_members(dest_rom, path),
             want, classes, decode_bank)
         trainer_ids = carried.ids
+        trainer_source_class = carried.source_class
+        class_rows = carried.classes
         for narc, index, blob in carried.members:
             write_member(pkg, narc, index, blob, cooked=True)
         for bank, msgs in carried.banks.items():
@@ -1725,13 +2227,14 @@ def main(argv: list[str]) -> int:
         paired = carried.stats.get("class paired", 0)
         print("portmap: %d trainer(s) carried as %d..%d -- %d with their own "
               "class, %d with a stand-in, %d line(s) of what they say"
-              % (len(trainer_ids), porttrainers.PL_TRAINER_COUNT,
-                 porttrainers.PL_TRAINER_COUNT + len(trainer_ids) - 1,
+              % (len(trainer_ids), min(trainer_ids.values()),
+                 max(trainer_ids.values()),
                  paired, carried.stats.get("class fallback", 0),
                  carried.stats.get("messages", 0)))
 
     # --------------------------------------------------------- pass 6: people
-    gfx_map: dict[int, tuple[int, int]] = {}   # sprite id -> (gfx id, member)
+    # sprite id -> (gfx id, member, textures on the sheet, 64x64?)
+    gfx_map: dict[int, tuple[int, int, int, bool, bool]] = {}
     artless: set[int] = set()
     mismatched: dict[int, tuple[int, str]] = {}
 
@@ -1788,7 +2291,13 @@ def main(argv: list[str]) -> int:
         gid = FIRST_COOKED_GFX + len(gfx_map)
         dst = cur.take(DST_MMODEL)
         write_member(pkg, DST_MMODEL, dst, blob, cooked=True)
-        gfx_map[sprite] = (gid, dst)
+        follower = name.startswith("FOLLOWER_MON_")
+        ntex = len(nsbtx.read(blob)["textures"])
+        if follower and ntex != FOLLOWER_TEXTURES:
+            die("sprite %d (%s) is a follower sheet of %d textures, not the "
+                "%d a follower walk reads" % (sprite, name, ntex,
+                                              FOLLOWER_TEXTURES))
+        gfx_map[sprite] = (gid, dst, ntex, (64, 64) in sizes, follower)
         return gid
 
     totals: dict[str, int] = {}
@@ -1798,7 +2307,24 @@ def main(argv: list[str]) -> int:
     # nurse's sprite maps to this game's POKECENTER_NURSE instead of a cooked
     # billboard, so she faces the way her data says, and bows with the anim
     # groups only a native sprite has. One row per verified look-alike.
-    NATIVE_GFX = {335: 26}   # SPRITE_PCWOMAN1 -> OBJ_EVENT_GFX_POKECENTER_NURSE
+    NATIVE_GFX = {
+        335: 26,   # SPRITE_PCWOMAN1 -> OBJ_EVENT_GFX_POKECENTER_NURSE
+        # The boulder and the smashable rock. Both games inherited these
+        # slots from Diamond and kept the numbers -- HeartGold's SPRITE_ROCK
+        # and SPRITE_BREAKROCK are 84 and 85, this game's STRENGTH_BOULDER
+        # and ROCK_SMASH are 84 and 85 -- and both place them for the same
+        # two routines (std_field_strength, std_field_rock_smash; front
+        # 2's script_of). Native rather than cooked because a boulder is
+        # PUSHED by engine code that asks for its own gfx id, a rock is
+        # smashed by an effect that asks for its own, and both are 16x16
+        # sheets the cooked billboard cannot wear. The item ball is the
+        # third of that Diamond inheritance, 87 in both, and it is native
+        # for the same reason: `RemoveObject` deletes it by its own gfx and
+        # the sheet is 16x16.
+        84: 84,
+        85: 85,
+        ITEM_BALL_SPRITE: ITEM_BALL_SPRITE,
+    }
 
     # A carried prop that IS one of this game's own, by the name inside its
     # NSBMD: the engine searches its prop tables by ITS model ids (the
@@ -1819,6 +2345,7 @@ def main(argv: list[str]) -> int:
     # (`.cooked/generated/std_banks.txt`; portscript.STD_PORT_BASE).
     std_span = 0
     std_open: set = set()
+    items = None
     if opts["scripts"] and len(script_src) > STD_MISC_MEMBER:
         std_member = script_src[STD_MISC_MEMBER]
         std_span = len(portscript.entry_offsets(std_member)[0])
@@ -1831,26 +2358,72 @@ def main(argv: list[str]) -> int:
                 "bank" % STD_MISC_MSG)
         std_msg = cur.take(DST_MSG)
         write_member(pkg, DST_MSG, std_msg, msg_src[STD_MISC_MSG], cooked=True)
-        write_generated(pkg, "std_banks.txt", "%d %d %d %d\n"
-                        % (portscript.STD_PORT_BASE, std_scr, std_msg,
-                           std_span))
+        bank_rows = [(portscript.STD_PORT_BASE, std_scr, std_msg, std_span)]
         print("portmap: common script bank: %d of %d entries fold -> script "
               "member %d, text member %d"
               % (sum(kept), len(kept), std_scr, std_msg))
+        # The items on the ground, behind this game's own two routines.
+        if dest_rom is not None and len(script_src) > HG_ITEM_BALL_MEMBER:
+            items = item_banks(dest_rom, _engine_pc().parent, cmds,
+                               script_src[HG_ITEM_BALL_MEMBER],
+                               load_hidden_items())
+            ball_scr = cur.take(DST_SCRIPT)
+            write_member(pkg, DST_SCRIPT, ball_scr, items["ball_blob"],
+                         cooked=True)
+            hid_scr = cur.take(DST_SCRIPT)
+            write_member(pkg, DST_SCRIPT, hid_scr, items["hidden_blob"],
+                         cooked=True)
+            bank_rows.append((items["ball_base"], ball_scr, items["ball_text"],
+                              HG_ITEM_BANK_COUNT))
+            bank_rows.append((items["hidden_base"], hid_scr,
+                              items["hidden_text"], HG_ITEM_BANK_COUNT))
+            print("portmap: item banks: %d ball stubs and %d hidden-item stubs "
+                  "in front of this game's own routines (members %d and %d, "
+                  "tails at %d and %d) -> script members %d and %d, ids %d "
+                  "and %d up, flags %d..%d"
+                  % (items["balls"], len(items["hidden"]), items["members"][0],
+                     items["members"][1], items["tails"][0], items["tails"][1],
+                     ball_scr, hid_scr, items["ball_base"], items["hidden_base"],
+                     PORTED_ITEM_FLAGS_START,
+                     PORTED_ITEM_FLAGS_START + PORTED_ITEM_FLAGS_MAX - 1))
+        write_generated(pkg, "std_banks.txt",
+                        "".join("%d %d %d %d\n" % row for row in bank_rows))
 
     for m in opts["maps"]:
         # The scripts first: what an object event's script id may still say
         # depends on which of its map's entries folded.
         m["script_blob"] = None
         m["kept"] = None
+        m["marts"] = {}
+        m["clock"] = {}
+        m["arrival"] = None
         if opts["scripts"]:
             row = maps[m["name"]]
             if row["script"] >= 0 and row["script"] < len(script_src):
+                found: dict = {}
+                clock: dict = {}
+                # The map's own arrival table names the script that runs on
+                # entry; the fold says whether what is left of it may.
+                arrival = None
+                if 0 <= row["hdr"] < len(script_src):
+                    eid = arrival_entry(script_src[row["hdr"]])
+                    if eid is not None:
+                        arrival = {"entry": eid}
                 blob, kept, _ = portscript.convert(
                     script_src[row["script"]], cmds, fold_why, std_span,
-                    open_calls=std_open)
+                    open_calls=std_open, marts=found,
+                    trainers=trainer_ids if opts["trainers"] else None,
+                    clock=clock, arrival=arrival)
                 m["script_blob"] = blob
                 m["kept"] = kept
+                m["clock"] = clock
+                if arrival is not None and arrival.get("crosses"):
+                    m["arrival"] = arrival["entry"]
+                    totals["arrivals"] = totals.get("arrivals", 0) + 1
+                    totals["clock flags"] = totals.get("clock flags", 0) \
+                        + len(clock)
+                m["marts"] = {e + 1: v for e, v in found.items()
+                              if e < len(kept) and kept[e]}
                 totals["entries"] = totals.get("entries", 0) + len(kept)
                 totals["folded"] = totals.get("folded", 0) + sum(kept)
         if m["matrix"] == 0:
@@ -1863,13 +2436,18 @@ def main(argv: list[str]) -> int:
         events, used_gfx = convert_events(
             event_src[m["events_src"]], ox, oy, hidden, gfx_of, warp_dest,
             estats, m["kept"], trainer_ids if opts["trainers"] else None,
-            walls.get(m["name"]))
+            walls.get(m["name"]), m["clock"], items)
         m["events_blob"] = events
         m["used_gfx"] = used_gfx
         m["estats"] = estats
         m["hidden_unread"] = hidden is None
         for k, v in estats.items():
             totals[k] = totals.get(k, 0) + v
+    if totals.get("arrivals"):
+        print("portmap: %d arrival script(s) cross, %d clock flag(s) on this "
+              "game's map-local slots, %d person(s) created by the hour"
+              % (totals["arrivals"], totals["clock flags"],
+                 totals.get("kept_clock", 0)))
 
     if prop_map:
         rows = []
@@ -1880,6 +2458,24 @@ def main(argv: list[str]) -> int:
         # (platrevamp_healanim.c, derived from the source game's own routine).
         HEAL_ROLES = {b"machine_pc02": "tray", b"pc_mb": "ball",
                       b"machine_pc03": "machine"}
+        anime_rows = {which: rom_members(rom, path)
+                      for which, path in SRC_ANIMELIST.items()}
+
+        # WHICH DOOR SOUNDS AUTOMATIC. The source has no flag for it either;
+        # what its automatic doors share is the animation pair the Pokemon
+        # Center's own door opens with, so that pair is read off `door_pc01`
+        # and every door that opens the same way is called sliding. With no
+        # `door_pc01` in the run nothing is, and they all swing.
+        slide_anim = None
+        for (which, mid), dst in prop_map.items():
+            if nsbmd_model_name(prop_archives[which][mid]) == "door_pc01":
+                slide_anim = struct.unpack_from("<i", anime_rows[which][mid], 8)[0]
+
+        def pair_of(row: bytes) -> int:
+            """How many animations a carried row names."""
+            return sum(1 for a in struct.unpack_from("<4i", row, 8)[:4] if a >= 0)
+
+        doors = stairs = pcs = 0
         for (which, mid), dst in sorted(prop_map.items(), key=lambda kv: kv[1]):
             head = prop_archives[which][mid][:0x100]
             for name, pt_id in PROP_EQUIV.items():
@@ -1888,10 +2484,31 @@ def main(argv: list[str]) -> int:
             for name, role in HEAL_ROLES.items():
                 if name in head:
                     roles.append("%s %d\n" % (role, dst))
+
+            model = nsbmd_model_name(prop_archives[which][mid])
+            if model is None:
+                continue
+            if model.startswith("stair_pc_") and model[9:] in PT_STAIRS:
+                rows.append("%d %d %s\n" % (dst, PT_STAIRS[model[9:]], model))
+                stairs += 1
+            elif DOOR_NAME.search(model) or model in DOOR_ALSO:
+                first = struct.unpack_from("<i", anime_rows[which][mid], 8)[0]
+                sliding = slide_anim is not None and first == slide_anim
+                rows.append("%d %d %s\n" % (
+                    dst, PT_DOOR_SLIDING if sliding else PT_DOOR_HINGED,
+                    model))
+                doors += 1
+            elif PC_NAME.match(model) and pair_of(anime_rows[which][mid]) == 2:
+                # A storage terminal boots up and shuts down, which is the
+                # two-animation pair this game's own PC carries; the ones
+                # named pc02..pc04 are furniture and carry none.
+                rows.append("%d %d %s\n" % (dst, PT_PC, model))
+                pcs += 1
         if rows:
             write_generated(pkg, "prop_equiv.txt", "".join(rows))
-            print("portmap: %d carried prop(s) stand for this game's own"
-                  % len(rows))
+            print("portmap: %d carried prop(s) stand for this game's own "
+                  "(%d door(s), %d escalator(s), %d pc(s))"
+                  % (len(rows), doors, stairs, pcs))
         if roles:
             write_generated(pkg, "heal_props.txt", "".join(sorted(roles)))
             print("portmap: the healing scene knows its %d part(s)"
@@ -1920,8 +2537,6 @@ def main(argv: list[str]) -> int:
         # 2026-08-31: a non-deferred cook wedged the engine in the assert's
         # halt loop on header 604's area, a black screen at login.
         src_anime = rom_members(rom, SRC_ANIME)
-        anime_rows = {which: rom_members(rom, path)
-                      for which, path in SRC_ANIMELIST.items()}
         carried_anim: dict[int, int] = {}
         animated = 0
         for (which, mid), dst in sorted(prop_map.items(),
@@ -1967,6 +2582,10 @@ def main(argv: list[str]) -> int:
                                  if m["region_of"] in BATTLE_SEQS})
         for region in battle_regions:
             wanted.update(BATTLE_SEQS[region])
+        if trainer_ids:
+            wanted.update(encounter_seqs(classes))
+        if class_rows:
+            wanted.update(class_theme_seqs(class_rows))
         blob, music = port_music(rom, dest_rom, sorted(wanted))
         dest = pkg / FILE_ROOT[True] / SDAT_PATH
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1980,10 +2599,36 @@ def main(argv: list[str]) -> int:
                 continue
             rows.append("%d %d %d %d\n" % (m["header"], music[seqs[0]],
                                             music[seqs[1]], music[seqs[2]]))
+        if class_rows:
+            write_generated(pkg, "trainer_classes.txt",
+                            trainer_class_rows(class_rows, music))
+            print("portmap: %d class(es) appended whole, %d with a theme of "
+                  "their own -> .cooked/generated/trainer_classes.txt"
+                  % (len(class_rows), len(class_theme_seqs(class_rows))))
         if rows:
             write_generated(pkg, "battle_bgm.txt", "".join(rows))
             print("portmap: battle themes for %d map(s) -> "
                   ".cooked/generated/battle_bgm.txt" % len(rows))
+
+        # WHAT A TRAINER IS HEARD AS, which this game also picks off the class
+        # byte -- so a carried trainer wearing a stand-in class was announced
+        # by the stand-in's theme, and in Kanto by a Johto one. The source's
+        # own table decides it instead, by the class HeartGold gave them and
+        # the region they stand in; the region is asked because exactly one
+        # class answers differently in the two (a Scientist is Rocket in Johto
+        # and is not in Kanto).
+        rows = []
+        for src, dst in sorted(trainer_ids.items(), key=lambda kv: kv[1]):
+            row = classes.get(trainer_source_class.get(dst, -1))
+            if row is None:
+                continue
+            name = row[4] if trainer_region.get(src) == "kanto" else row[3]
+            if name in music:
+                rows.append("%d %d\n" % (dst, music[name]))
+        if rows:
+            write_generated(pkg, "encounter_bgm.txt", "".join(rows))
+            print("portmap: %d trainer(s) are heard as their own class -> "
+                  ".cooked/generated/encounter_bgm.txt" % len(rows))
 
     label_bank = None
     label_seed = 0
@@ -2002,11 +2647,19 @@ def main(argv: list[str]) -> int:
             check_empties(lambda n: rom_members(dest_rom, n), [
                 ("the do-nothing script archive", DST_SCRIPT, scripts),
                 ("the empty arrival-script table", DST_SCRIPT, inits),
+                ("the one-entry arrival table", DST_SCRIPT,
+                 init_table_transition(1)),
             ])
-        # The ARRIVAL scripts stay empty whatever else crosses. A map's own
-        # init table runs on entry and every one of Johto's branches on the
-        # story this port does not carry, so folding one would put a cutscene
-        # on a doorstep in a world where its reason never happened.
+        # The ARRIVAL script stays off the doorstep unless the fold proved it
+        # harmless. A map's own init table runs on entry and nearly every
+        # one of Johto's branches on the story this port does not carry, so
+        # running one would put a cutscene on a doorstep in a world where
+        # its reason never happened. The one that crosses is the hour test
+        # of Routes 34, 35 and 39 -- flags, the clock and End, nothing else
+        # (portscript.ARRIVAL_INERT) -- and it crosses because the people
+        # it hides and shows are created on this game's map-local flags.
+        if m["arrival"] is not None:
+            inits = init_table_transition(m["arrival"])
         write_member(pkg, DST_SCRIPT, pl_script,
                      m["script_blob"] if m["script_blob"] else scripts,
                      cooked=True)
@@ -2072,7 +2725,7 @@ def main(argv: list[str]) -> int:
                      matrix, pl_script, pl_script + 1, pl_msg,
                      bgm, bgm, ENCOUNTERS_NONE, pl_events, label_id,
                      kind["window"], OVERWORLD_WEATHER_CLEAR, kind["camera"],
-                     kind["map_type"], kind["battle_bg"], kind["bike"],
+                     kind["map_type"], m["battle_bg"], kind["bike"],
                      kind["run"], kind["escape"], kind["fly"]])
         est = m["estats"]
         print("portmap: %-40s hdr %4d (bank %d map %3d)  matrix %3d area %3d  "
@@ -2137,9 +2790,48 @@ def main(argv: list[str]) -> int:
     # renderer and reading the NSBTX named here -- which is why an appended
     # person needs no rebuild.
     if gfx_map:
-        write_generated(pkg, "billboard_gfx.txt",
-                        "".join("%d %d\n" % (gid, member)
-                                for gid, member in sorted(gfx_map.values())))
+        static = [(gid, member, big) for gid, member, ntex, big, follower
+                  in sorted(gfx_map.values())
+                  if ntex < WALK_TEXTURES and not follower]
+        followers = [(gid, member) for gid, member, _n, _b, follower
+                     in sorted(gfx_map.values()) if follower]
+        bb_rows = []
+        for gid, member, ntex, big, follower in sorted(gfx_map.values()):
+            model = (BILLBOARD_MODEL_GENERIC_64x64 if big
+                     else BILLBOARD_MODEL_GENERIC_32x32)
+            if follower:
+                bb_rows.append("%d %d %d %d\n" % (gid, member, model,
+                                                  SEQ_FOLLOWER_WALK))
+            elif ntex < WALK_TEXTURES:
+                bb_rows.append("%d %d %d %d\n" % (gid, member, model,
+                                                  SEQ_STATIC))
+            else:
+                bb_rows.append("%d %d\n" % (gid, member))
+        write_generated(pkg, "billboard_gfx.txt", "".join(bb_rows))
+        seq_rows = []
+        if static:
+            seq_dst = cur.take(DST_MMODEL)
+            write_member(pkg, DST_MMODEL, seq_dst, STATIC_SEQ_BLOB, cooked=True)
+            seq_rows.append("%d %d 4 1\n" % (SEQ_STATIC, seq_dst))
+            print("portmap: %d cooked body(ies) never turn -- a static sequence "
+                  "at mmodel member %d draws them" % (len(static), seq_dst))
+        if followers:
+            # The walk is data in the cartridge, not a frame order to invent:
+            # the one member that is four facings of a two-frame cycle.
+            walk_src, why = portfollow.gf._walk_sequence(mmodel_src)
+            if walk_src is None:
+                die("the standing Pokemon need the follower walk and %s" % why)
+            facings, frames = portfollow.timeline(mmodel_src[walk_src])
+            walk_dst = cur.take(DST_MMODEL)
+            write_member(pkg, DST_MMODEL, walk_dst, mmodel_src[walk_src],
+                         cooked=True)
+            seq_rows.append("%d %d %d %d\n" % (SEQ_FOLLOWER_WALK, walk_dst,
+                                                facings, frames))
+            print("portmap: %d standing Pokemon wear their species' follower "
+                  "sheet on the follower walk (mmodel member %d, %d facings "
+                  "x %d frames)" % (len(followers), walk_dst, facings, frames))
+        if seq_rows:
+            write_generated(pkg, "billboard_seq.txt", "".join(seq_rows))
 
     # The sound archive tools/portmusic.py wrote, if there is one. A --bgm is
     # an index into THIS file: without it in the package the header names a
@@ -2163,6 +2855,23 @@ def main(argv: list[str]) -> int:
               "one of their loads. --music carries each map's own; %s"
               % (len(silent), ", ".join(str(h) for h in silent[:8])
                  + (" ..." if len(silent) > 8 else "")))
+
+    # WHO SELLS, as the porter reads it. Nothing loads this: the bag and the
+    # money are the server's, so the shelf is too, and the client's part is one
+    # command -- the fold pairs the source's mart with this game's own, and the
+    # mod's patch on it sends the press across instead of opening a local list.
+    #
+    # It is written because the server reads THE SAME SCRIPTS out of the decomp
+    # to learn which of its npcs sell (PortedTerrainParser.readMartScripts), and
+    # two readings of one thing are only worth having if they can be compared.
+    # A clerk here that the server does not know greets and sells nothing.
+    mart_rows = ["%d %d %d %d\n" % (m["header"], sid, 1 if sp else 0, shop)
+                 for m in opts["maps"]
+                 for sid, (sp, shop) in sorted(m.get("marts", {}).items())]
+    if mart_rows:
+        write_generated(pkg, "marts.txt", "".join(mart_rows))
+        print("portmap: %d clerk(s) sell -- the server opens the shelf"
+              % len(mart_rows))
 
     write_generated(pkg, "cooked_maps.txt",
                     "# " + " ".join(HEADER_FIELDS) + "\n"
@@ -2205,6 +2914,15 @@ def main(argv: list[str]) -> int:
     if totals.get("dropped_noart"):
         print("portmap: %d person(s) left behind for want of art they could be "
               "drawn with" % totals["dropped_noart"])
+    if totals.get("balls") or totals.get("hidden"):
+        print("portmap: %d item ball(s) on the ground and %d hidden item(s) "
+              "buried, each remembered by a flag on the ported-item band"
+              % (totals.get("balls", 0), totals.get("hidden", 0)))
+    if totals.get("balls_unflagged") or totals.get("hidden_unknown"):
+        print("portmap: %d ball(s) left behind with a flag off the band, %d "
+              "hidden item(s) with an index mmo/HIDDEN_ITEMS does not know"
+              % (totals.get("balls_unflagged", 0),
+                 totals.get("hidden_unknown", 0)))
     print("portmap: %d people, %d signs, %d doors (%d of them parked outside "
           "this package), %d triggers dropped"
           % (totals.get("people", 0), totals.get("signs", 0),

@@ -19,6 +19,9 @@
 # And 29 singleton(s), paired on an identically spelt name
 # plus every operand width agreeing: GetItemPocket, GiveOrTakeSeal, GiveEgg, BufferItemName, BufferPocketName, BufferTMHMMoveName, BufferMoveName, BufferTrainerClassName ...
 #
+# And 4 pair(s) read in both bodies (tools/gen_scripts.py
+# HAND_ROWS), with every operand width agreeing: WhiteOut -> BlackOutFromBattle, CheckBattleWon -> CheckWonBattle, ScrCmd_374 -> HideObject, MakeObjectVisible -> ShowObject
+#
 # THE OPERAND CLASS says what a port may do with the numbers, and a
 # command with a `foreign` one is in no ported script: `local` is a
 # map object this port keeps the id of, `message` an id into the map's
@@ -136,7 +139,7 @@ hg    96   96  -         plain                  LockAll                         
 hg    97   97  -         plain                  ReleaseAll                         ReleaseAll
 hg    98   98  2         local                  Lock                               LockObject
 hg    99   99  2         local                  Release                            ReleaseObject
-hg   100  100  2         foreign                ShowPerson                         AddObject
+hg   100  100  2         local                  ShowPerson                         AddObject
 hg   101  101  2         local                  HidePerson                         RemoveObject
 hg   102  102  2,2       foreign                ScrCmd_102                         AddFreeCamera
 hg   103  103  -         plain                  ScrCmd_103                         RestoreCamera
@@ -178,6 +181,8 @@ hg   195  210  1,2       foreign                BufferPocketName                
 hg   196  211  1,2       value,value            BufferTMHMMoveName                 BufferTMHMMoveName
 hg   197  212  1,2       foreign                BufferMoveName                     BufferMoveName
 hg   200  216  1,2       foreign                BufferTrainerClassName             BufferTrainerClassName
+hg   219  235  -         plain                  WhiteOut                           BlackOutFromBattle
+hg   220  236  2         story                  CheckBattleWon                     CheckWonBattle
 hg   281  333  2         story                  GetPlayerGender                    GetPlayerGender
 hg   282  334  -         plain                  HealParty                          HealParty
 hg   291  344  -         plain                  GivePokedex                        GivePokedex
@@ -191,6 +196,8 @@ hg   335  378  2,2       foreign                ScrCmd_335                      
 hg   336  379  1,2,2     foreign                BufferBerryName                    BufferBerryName
 hg   337  380  1,2       foreign                BufferNatureName                   BufferNatureName
 hg   354  408  2,2       value,story            GetPartyMonSpecies                 GetPartyMonSpecies
+hg   374  434  2         local                  ScrCmd_374                         HideObject
+hg   375  433  2         local                  MakeObjectVisible                  ShowObject
 hg   482  562  1,2       foreign                BufferRibbonName                   BufferRibbonName
 hg   495  582  2         foreign                GetGameVersion                     GetGameVersion
 hg   557  666  2,2       foreign                CheckBattlePoints                  CheckBattlePoints
@@ -285,8 +292,6 @@ hg   215    -  2,2,2     foreign,foreign,foreign GetTrainerMsgParams            
 hg   216    -  2,2,2     foreign,foreign,foreign GetRematchMsgParams                -
 hg   217    -  2         foreign                TrainerIsDoubleBattle              -
 hg   218    -  2         foreign                EncounterMusic                     -
-hg   219    -  -         plain                  WhiteOut                           -
-hg   220    -  2         story                  CheckBattleWon                     -
 hg   221    -  2,1       foreign,foreign        StaticWildWonOrCaughtCheck         -
 hg   222    -  2         foreign                PartyCheckForDouble                -
 hg   223    -  -         plain                  ScrCmd_223                         -
@@ -427,8 +432,6 @@ hg   370    -  1         foreign                ScrCmd_370                      
 hg   371    -  2,2       foreign,foreign        BufferDaycareMonGrowth             -
 hg   372    -  2         foreign                GetTailDaycareMonSpeciesAndNick    -
 hg   373    -  2         foreign                PutMonInDaycare                    -
-hg   374    -  2         foreign                ScrCmd_374                         -
-hg   375    -  2         foreign                MakeObjectVisible                  -
 hg   376    -  -         plain                  ScrCmd_376                         -
 hg   377    -  2         foreign                ScrCmd_377                         -
 hg   378    -  2,2       foreign,foreign        ViewRankings                       -

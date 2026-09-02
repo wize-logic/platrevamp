@@ -1,0 +1,19 @@
+--- a/src/overlay005/ov5_021D431C.c	2026-09-01 02:12:43.691550029 -0400
++++ b/src/overlay005/ov5_021D431C.c	2026-09-01 02:12:53.307509926 -0400
+@@ -463,8 +463,15 @@
+     }
+ }
+ 
+-static u8 DoorAnimation_GetSoundEffectType(const int doorModelID)
++static u8 DoorAnimation_GetSoundEffectType(const int modelID)
+ {
++    /* A ported door is found by standing in for one of ours, and the finder
++     * hands back the carried id -- which this table has never heard of, so
++     * every automatic door in Johto swung on hinges. Ask what it stands for
++     * (platrevamp_propequiv.c); an id of our own answers as itself. */
++    extern int platrevamp_prop_equiv(int modelID);
++    const int doorModelID = platrevamp_prop_equiv(modelID);
++
+     if (doorModelID == veilstone_dpt_store_door_nsbmd) {
+         return DOOR_SOUND_EFFECT_TYPE_VEILSTONE_DPT_STORE_CHIME;
+     }

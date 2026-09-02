@@ -32,3 +32,26 @@
          }
      } else {
          battleCtx->selfTurnFlags[battleCtx->attacker].skipPressureCheck = TRUE;
+@@ -3694,13 +3708,19 @@
+     }
+     }
+ 
++    // platrevamp: a class the package appended pays what its own game paid
++    // (mods/platrevamp/src/platrevamp_trainerclass.c); the table answers for every
++    // class of this game's, exactly as before.
++    extern unsigned int platrevamp_trainer_class_prize(int trclass, const unsigned char *table, int count);
++    u32 classMul = platrevamp_trainer_class_prize(trainer.header.trainerType, sTrainerClassPrizeMul, (int)(sizeof(sTrainerClassPrizeMul) / sizeof(sTrainerClassPrizeMul[0])));
++
+     u32 prize;
+     if ((battleSys->battleType & BATTLE_TYPE_TAG) || battleSys->battleType == BATTLE_TYPE_TRAINER_WITH_AI_PARTNER) {
+-        prize = lastLevel * 4 * battleCtx->prizeMoneyMul * sTrainerClassPrizeMul[trainer.header.trainerType];
++        prize = lastLevel * 4 * battleCtx->prizeMoneyMul * classMul;
+     } else if (battleSys->battleType & BATTLE_TYPE_DOUBLES) {
+-        prize = lastLevel * 4 * battleCtx->prizeMoneyMul * 2 * sTrainerClassPrizeMul[trainer.header.trainerType];
++        prize = lastLevel * 4 * battleCtx->prizeMoneyMul * 2 * classMul;
+     } else {
+-        prize = lastLevel * 4 * battleCtx->prizeMoneyMul * sTrainerClassPrizeMul[trainer.header.trainerType];
++        prize = lastLevel * 4 * battleCtx->prizeMoneyMul * classMul;
+     }
+ 
+     Heap_Free(rawParty);

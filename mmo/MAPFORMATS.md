@@ -470,7 +470,14 @@ table the two games do not share:
 * **The hide flag.** Both games create an object only when its flag is CLEAR
   (`MapObject_CreateFromObjectEventWithId` there, `MapHeaderData`'s creator
   here), and the flag numbers are the source's. Carried, they would hide and
-  show people at random. See "The scene a port carries" below.
+  show people at random. See "The scene a port carries" below. The one flag
+  that crosses is a CLOCK flag: one the map's own arrival script sets or
+  clears by the hour, which the fold lowers onto this game's map-local flags
+  (1..64, memset on every map change before the arrival script runs -- see
+  `Fold._clock_flags` in `tools/portscript.py`). The person wears the same
+  local number, and the map's arrival table carries the one entry that runs
+  the folded script. Routes 34 and 35 put an officer out after dark and Route
+  39 takes its Miltank in; those were the day cast all day until 2026-09-02.
 * **The script.** Nothing runs, so a person gets script 0 — the one do-nothing
   script the porter writes beside the map. NOT 0xFFFF, which both games read as
   "no script": in Platinum an object with no script is created *without asking
@@ -487,6 +494,63 @@ range — and gets the id their NEW trainer number names. One this run did not
 carry has their trainer type zeroed like everybody else and stands there.
 
 The coordinate triggers are still dropped whole.
+
+### Items on the ground -- this game's routine, the cartridge's item (2026-09-02)
+
+An item ball is the third object both games inherited from Diamond unchanged:
+sprite 87 in both, and a script that is 7000 plus an entry of one bank
+(`scr_seq_0141` there, `scripts_visible_items` here) where every entry is the
+same stub -- the item into VAR_0x8008, the count into VAR_0x8009, a jump to one
+shared tail that asks the bag, hands the item over, prints the line and deletes
+the ball, setting the ball's own hide flag on the way out (`RemoveObject` is
+`MapObject_SetFlagAndDeleteObject`). A hidden item is a bg event of type 2 whose
+script is 8000 plus an index into a table the GAME compiles in (`GetHiddenItem
+Params` there, `ScriptManager_SetHiddenItem` here) and whose flag is that index
+off a base. HeartGold places 264 balls and 241 hidden items on the maps this
+port carries; until 2026-09-02 the balls stayed home and a hidden item's tile
+was a type-2 event with script 0, which the engine asks a flag about that its
+arithmetic cannot name (`Script_GetHiddenItemFlag(0)` is a flag past the array,
+an assertion on the A press).
+
+They cross as DATA, and the routine is this game's own. `tools/portmap.py`
+(`item_banks`) copies the two banks' bodies out of the destination image
+verbatim -- every jump in a script is relative to itself, so a body can sit
+anywhere -- and writes one stub per HeartGold entry in front of each: 255 ball
+stubs read off `scr_seq_0141` (each is checked to be the stub shape jumping to
+the one tail), 231 hidden-item stubs from `mmo/HIDDEN_ITEMS`, the generated
+copy of that game's compiled table (`tools/gen_hidden_items.py`, two oracles:
+the C table and the script's own name, which ends in the item). The package
+registers both as script banks the way it registers the common bank
+(`.cooked/generated/std_banks.txt`, three rows now), printing from this game's
+own item text banks, so "found a Potion!" is the line this game already has for
+it. A ball's object row keeps sprite 87 (native, like the boulder and the rock)
+and has its script rebased onto the ball bank; a hidden item's bg row keeps
+type 2 and has its script rebased onto the hidden bank.
+
+THE FLAG had nowhere to live, and that is the one real change. This game's
+2,912 flags are all spoken for and a HeartGold ball's number would land on a
+Sinnoh trainer's or hidden item's, so the client grows `VarsFlags` by a third
+band above the ported trainers' -- HeartGold's whole item band, 0x320
+(HIDDEN_ITEMS_FLAG_BASE) to 0x520 (past FLAG_HIDE_ITEMBALL_T26_TM57), 512
+flags carried at the same offsets (`mods/platrevamp/patches/include/
+vars_flags.h.patch`, PLATREVAMP_PORTED_ITEM_FLAGS_START = 3840; `MMO_SCRIPT_FLAG_
+MAX` in game.h moves with it and `tests/mapformat_test.sh` holds the porter's
+number, the patch and the two HeartGold ends together). A taken ball is then a
+flag like any other: the shadow diff reports it with the story (op 0xCB), the
+server records it, the next join seats it, and the object creator finds it set
+and does not build the ball. The hidden bank's base is derived rather than
+chosen: the engine turns a hidden item's script id into its flag by arithmetic
+(script - 8000 + HIDDEN_ITEM_FLAGS_START, in the two places that ask whether it
+is still there), so the ported ids sit where that sum lands on the band --
+11110 up, for a HIDDEN_ITEM_FLAGS_START of 730. The bag write itself is what it
+already was for a Sinnoh ball: the engine's `AddItem` lands on the display bag,
+`platrevamp_bag.c` reports the delta, the server grants it or refuses it
+(`onBagDelta`, the items allowance, the key-item rule).
+
+Left behind on purpose: the seven ball-shaped objects whose script is a map's
+own (Oak's three starter balls, the Cherrygrove trio's, one in the Ruins),
+which stay ordinary people; and the apricorn trees, whose routine wants the
+Apricorn Box and five commands this game has no body for.
 
 ### Movement types — a shared table, and the evidence is 2,667 objects
 
@@ -931,20 +995,27 @@ data and the fill rewrites the id:
 390 of HeartGold's 738 trainers stand on the ground in Johto and Kanto and only
 those cross, appended at 928.
 
-**What a ported trainer loses is its class.** The class byte indexes three
-105-entry tables of this game's — the gender its party generator reads, the
-prize multiplier, and the name a battle prints — so a carried byte would read
-past the end of all three. `mmo/TRAINER_CLASS` pairs the two lists where two
-oracles agree (the trees' own constants, normalised, AND the name each game
-prints), which covers 287 of the 390. The other 103 are Johto's own classes —
-Sage, Firebreather, Team Rocket, Boarder — that this game has no drawing of,
-and they fight as `DP_PLAYER_MALE_2` / `_FEMALE_2` by their own gender: the two
-classes no trainer of this game's uses, whose picture is a plain trainer and
-whose printed name is the generic one. **It costs them their prize money**,
-because those two classes' multiplier is 0. Closing that means porting the
-classes themselves — five members at `class * 5` into `trfgra`, which
-`mmo/TRAINER_GFX` and the `trainer` recipe kind already do, plus rows in the
-two tables and a name in bank 619.
+**A ported trainer keeps its class, appended whole (2026-09-01).** The class
+byte indexes three 105-entry tables of this game's — the gender its party
+generator reads, the prize multiplier, and the name a battle prints — plus the
+picture archive at `class * 5`. `mmo/TRAINER_CLASS` pairs the two lists where
+two oracles agree (the trees' own constants, normalised, AND the name each game
+prints): 74 classes. The 55 classes this game has no drawing of — Sage,
+Firebreather, Team Rocket, every gym leader, the Elite Four — are `appended`
+at 105 and up in HeartGold's own order: `porttrainers.carry_classes` copies the
+five picture members from `a/0/5/8` (the same five files, member for member
+the same sizes as `trfgra`) to `class * 5` of this game's archive, the printed
+name from msg_0730 onto the end of bank 619, and writes the gender, the prize
+rate (the battle overlay's `sPrizeMoneyTbl`) and the fight's theme
+(`unk_020517A4.s`: gym leaders take the header's gym theme, the Rockets, the
+rival and the champion their own ported sequence) to
+`.cooked/generated/trainer_classes.txt`. The archive and the bank grow on their
+own; `mods/platrevamp/src/platrevamp_trainerclass.c` is the three tables' overflow,
+asked by patched `TrainerClass_Gender`, `BattleScript_CalcPrizeMoney` and the
+battle-theme override for any class past 105. Every appended class crosses
+whether or not a trainer wears it, because the archive takes no holes. Eight
+classes stay `fallback` (103/104): phone-book ids past the 129 the cartridge
+draws, which no trainer wears.
 
 **A ported trainer stays beaten**, which is the one thing that needed the
 engine. `Script_SetTrainerDefeated` is `TRAINER_DEFEATED_FLAGS_START + trainer`

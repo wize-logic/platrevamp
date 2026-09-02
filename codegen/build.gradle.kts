@@ -166,10 +166,14 @@ jteCodegen {
   register("trainer") {
     mainClass.set("de.fiereu.platrevamp.codegen.trainer.Main")
     inputDirs.from(mapRegionSources.values.map { decompDir(it) })
+    inputDirs.from(decompDir(portedMapSource))
+    // The ported cartridge's trainers are ONE table covering both the regions it shipped, so they
+    // are keyed under johto and a ported Kanto map's people use those same ids. Which is what the
+    // cartridge itself does.
     extraArgs.set(
         mapRegionSources.map { (region, decomp) ->
           "$region|${decompDir(decomp).asFile.absolutePath}"
-        })
+        } + listOf("johto|${decompDir(portedMapSource).asFile.absolutePath}"))
   }
   // Per region flag and var key constants for scripts. Names come from each decomp, so this is by
   // region like maps. The generic story store in server.game does not depend on these, they are the

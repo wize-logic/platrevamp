@@ -261,9 +261,29 @@ static void view_audio_cb(void *arg, Uint8 *stream, int len)
 }
 
 /*
+ * The ring's rate is whatever the page says: the console's 32,728 Hz, or the
+ * finer rate the game's mixer was asked for (PC_AUDIO_RATE, 48,000 through
+ * the launcher). The cushion and the governor's thresholds below were tuned
+ * as frame counts at the console's rate, so they scale with it -- the same
+ * milliseconds of latency whatever the stream.
+ */
+static uint32_t view_audio_rate(const struct platrevamp_view_shm *v)
+{
+    return v != NULL && v->audio_rate ? v->audio_rate : PLATREVAMP_VIEW_AUDIO_RATE;
+}
+
+static uint32_t view_audio_scaled(const struct platrevamp_view_shm *v,
+                                  uint32_t frames_at_console)
+{
+    return (uint32_t)((uint64_t)frames_at_console * view_audio_rate(v)
+                      / PLATREVAMP_VIEW_AUDIO_RATE);
+}
+
+/*
  * Opened at the game's own rate with no SDL resampling allowed; a device that
- * cannot take 32,728 Hz fails and we retry letting SDL pick, the one case where
- * it resamples. Failure is never fatal: a window with no sound beats no window.
+ * cannot take it -- 32,728 Hz is the console's, and few devices take that as
+ * it is -- fails and we retry letting SDL pick, the one case where it
+ * resamples. Failure is never fatal: a window with no sound beats no window.
  * Returned paused — started once the ring holds a cushion.
  */
 static SDL_AudioDeviceID view_audio_open(struct view_audio *a,
@@ -283,8 +303,9 @@ static SDL_AudioDeviceID view_audio_open(struct view_audio *a,
                                            : PLATREVAMP_VIEW_AUDIO_RATE);
     want.format   = AUDIO_S16SYS;
     want.channels = 2;
-    /* 1024 frames is 31 ms at this rate: short enough to stay in step with the
-     * picture, long enough to ride a scheduling hiccup. */
+    /* 1024 frames is 31 ms at the console's rate and 21 ms at 48,000: short
+     * enough to stay in step with the picture, long enough to ride a
+     * scheduling hiccup. */
     want.samples  = 1024;
     want.callback = view_audio_cb;
     want.userdata = a;
@@ -1418,13 +1439,13 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                 uint32_t head = __atomic_load_n(&vw->shm->audio_head,
                                                 __ATOMIC_ACQUIRE);
 
-                if (head - audio.tail >= 6144u) {
+                if (head - audio.tail >= view_audio_scaled(vw->shm, 6144u)) {
                     SDL_PauseAudioDevice(adev, 0);
                     audio_started = 1;
                     view_audio_logf("start: backlog %u frames (%llu ms)",
                                     head - audio.tail,
                                     (unsigned long long)(head - audio.tail)
-                                        * 1000u / PLATREVAMP_VIEW_AUDIO_RATE);
+                                        * 1000u / view_audio_rate(vw->shm));
                 }
             }
             /*
@@ -1450,16 +1471,17 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
 
                 SDL_LockAudioDevice(adev);
                 backlog = head - audio.tail;
-                if (backlog > 16384u) {
-                    skip = backlog - 6144u;
-                } else if (backlog > 8192u) {
-                    skip = 1u + (backlog - 8192u) / 1024u;
+                if (backlog > view_audio_scaled(vw->shm, 16384u)) {
+                    skip = backlog - view_audio_scaled(vw->shm, 6144u);
+                } else if (backlog > view_audio_scaled(vw->shm, 8192u)) {
+                    skip = 1u + (backlog - view_audio_scaled(vw->shm, 8192u))
+                                / 1024u;
                     if (skip > 8u) skip = 8u;
                 }
                 audio.tail += skip;
                 audio.trimmed += skip;
                 SDL_UnlockAudioDevice(adev);
-                if (skip > 6144u)
+                if (skip > view_audio_scaled(vw->shm, 6144u))
                     view_audio_logf("reskip: dropped %u frames to reland on "
                                     "the cushion", skip);
             }
@@ -1498,7 +1520,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                                     "started %d",
                                     head - tail_now,
                                     (unsigned long long)(head - tail_now)
-                                        * 1000u / PLATREVAMP_VIEW_AUDIO_RATE,
+                                        * 1000u / view_audio_rate(vw->shm),
                                     (unsigned long long)dropped_now,
                                     (unsigned long long)starved_now,
                                     (unsigned long long)trimmed_now,

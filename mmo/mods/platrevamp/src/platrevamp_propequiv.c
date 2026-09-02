@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PROPEQUIV_MAX 64
+#define PROPEQUIV_MAX 128
 
 struct propequiv_row {
     int carried;

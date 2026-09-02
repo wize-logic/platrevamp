@@ -151,12 +151,12 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 36 keys, nine of them retired and read as nothing, named
+`launcher.cfg`, 37 keys, nine of them retired and read as nothing, named
 at the end of this section — unknown key refused rather than dropped:
 `user`, `rom`, `rom-hg`, `rom-bw`,
 `audio-device`, `feed`, `feed-key`, `feed-url`, `scale`, `viewport`, `camera-distance`,
 `render-scale`, `hd3d`, `pace`, `layout`,
-`filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `soundtrack`,
+`filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `sound`, `soundtrack`,
 `soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`. The `feed` trio is the update
 inventory: the directory of signed documents, the public key they verify
 under, and the http URL a Play fetches them (and stale files) from first.
@@ -195,7 +195,15 @@ would show the Poketch on it; bag, battle
 and the lobby put the second screen in a band of its own. An existing
 `launcher.cfg` is not rewritten when compiled defaults change — delete it
 or edit it. render-scale defaults to 2 and filter to linear. `music` and `sfx` are 0–100 (default 100) and travel as
-`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`. `soundtrack` is platinum (default), heartgold
+`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`. `sound` is **hd** (default) or **ds**: what
+the game's mixer puts out. hd mixes at 48,000 samples a second with cubic
+interpolation between a channel's samples, travelling as `PC_AUDIO_RATE=48000`
+and `PC_AUDIO_INTERP=cubic`, so the window opens its device at that rate and
+plays the stream as it is; ds is the console's own 32,728 Hz sample-and-hold
+(`0` and `none`), the stream the engine's oracle measures, resampled by the
+window. The instruments are still the cartridge's 8-bit and 4-bit waves at 10
+to 16 kHz; hd removes the hold's images above them, it does not add what the
+samples never had. `soundtrack` is platinum (default), heartgold
 or blackwhite: whose TRACKS Sinnoh plays, instruments included. `soundfont`
 would pin the INSTRUMENTS away from their own soundtrack and is **held at
 follow**: that pass does not play correctly yet, so the front door has no row

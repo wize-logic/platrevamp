@@ -1,6 +1,6 @@
 --- a/include/vars_flags.h
 +++ b/include/vars_flags.h
-@@ -5,7 +5,49 @@
+@@ -5,7 +5,65 @@
  
  #include "savedata.h"
  
@@ -46,8 +46,24 @@
 +                                              + PLATREVAMP_SYNTHETIC_FLAGS_MAX)
 +#define PLATREVAMP_PORTED_TRAINERS_MAX          768
 +
-+#define NUM_FLAGS (PORTED_TRAINER_DEFEATED_FLAGS_START \
-+                   + PLATREVAMP_PORTED_TRAINERS_MAX)
++/* PORTED ITEMS third. A HeartGold item ball hides behind a flag of its own
++ * table (0x420 up) and a hidden item behind 800 plus its index, and every one
++ * of those numbers is a Sinnoh flag here -- a hidden item's, a trainer's, a
++ * story's. So the porter carries that game's whole item band, 0x320 to 0x520,
++ * at the same offsets above the trainers (tools/portmap.py, ported_item_flag),
++ * and this game's own pickup routines set and read them through the ordinary
++ * VarsFlags calls: `RemoveObject` deletes a taken ball by setting its flag,
++ * `Script_GetHiddenItemFlag` is script minus 8000 plus HIDDEN_ITEM_FLAGS_START
++ * and the porter numbers the hidden bank so that sum lands here. 512 is the
++ * width of the band. Sixty-four more bytes of VarsFlags; the same sparse
++ * report carries them (platrevamp_script.c). mapformat_test.sh holds the porter's
++ * constant and this one together. */
++#define PLATREVAMP_PORTED_ITEM_FLAGS_START      (PORTED_TRAINER_DEFEATED_FLAGS_START \
++                                              + PLATREVAMP_PORTED_TRAINERS_MAX)
++#define PLATREVAMP_PORTED_ITEM_FLAGS_MAX        512
++
++#define NUM_FLAGS (PLATREVAMP_PORTED_ITEM_FLAGS_START \
++                   + PLATREVAMP_PORTED_ITEM_FLAGS_MAX)
  
  #define NUM_UNKNOWN_FLAGS 64
  

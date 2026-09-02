@@ -124,7 +124,9 @@ OBJS   := $(LIBOBJS) $(BUILD)/obj/main.o
 # tests/view_drive.c is not one of these: it is SDL and native, the other end of
 # the window rather than a suite that links the client, and it is built by the
 # VIEWDRIVE rule below.
-TESTSRC:= $(filter-out $(ROOT)/tests/view_drive.c,$(wildcard $(ROOT)/tests/*.c))
+# tests/blackanim_harness.c has a main of its own -- a host tool over the
+# compositor, built by hand -- and linked in here it collides with tests/main.c.
+TESTSRC:= $(filter-out $(ROOT)/tests/view_drive.c $(ROOT)/tests/blackanim_harness.c,$(wildcard $(ROOT)/tests/*.c))
 # viewer/view_geom.c is the window's geometry, and it is SDL-free on purpose so
 # the -m32 suite can hold it to the properties a picture must not lose. It is
 # compiled twice — here for the tests, and natively for the window itself.
@@ -1273,6 +1275,13 @@ portscope:
 # (PC_LAB_BATTLE / PC_LAB_USE_ITEM); this is the one way this tree drives
 # it. BATTLE, BATTLE_AT, BATTLE_FRAMES and USE_ITEM are this rule's knobs
 # and are not repeated as defaults anywhere else.
+# A STATION IS RE-MINTED WHENEVER THE BINARY MOVES. The save is a save of THIS
+# game, written by the port through the game's own setters, so a build that
+# changes the save layout -- or the new-game script, or the party the recipe
+# mints -- leaves the old one meaning something else. It does not fail: it
+# BOOTS, and on 2026-09-01 a base.sav from 08-16 booted the Rowan intro under a
+# battle station and the fight simply never started, which reads as the lab
+# being broken. Cheap to remint, and never wrong.
 BATTLE        ?= wild 25 5
 BATTLE_AT     ?= 2600
 BATTLE_FRAMES ?= 3000
@@ -1280,7 +1289,8 @@ USE_ITEM      ?=
 portbattle:
 	@set -e; $(call port_guard,$(FUSED),portbattle,fused); \
 	 mkdir -p $(BUILD)/battle-lab; \
-	 if [ ! -f $(BUILD)/battle-lab/base.sav ]; then \
+	 if [ ! -f $(BUILD)/battle-lab/base.sav ] \
+	     || [ $(FUSED) -nt $(BUILD)/battle-lab/base.sav ]; then \
 	     $(ROOT)/tools/battle_lab.sh mint $(ROOT) $(BUILD) $(ENGINE) \
 	         $(BUILD)/battle-lab/base.sav; \
 	 fi; \

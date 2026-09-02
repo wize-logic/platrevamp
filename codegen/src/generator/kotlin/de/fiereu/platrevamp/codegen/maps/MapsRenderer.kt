@@ -27,6 +27,7 @@ class MapsRenderer(
     if (packageRoot.exists()) packageRoot.deleteRecursively()
 
     regions.filter { it.terrainPackage.isNotEmpty() }.forEach(::renderTerrain)
+    regions.mapNotNull { it.marts }.forEach(::renderMarts)
 
     val references = mutableListOf<String>()
     for (map in maps) {
@@ -51,6 +52,38 @@ class MapsRenderer(
     FileOutput(registry.toPath()).use { out ->
       engine.render("MapsRegistry.jte", mapOf("chunks" to chunks), out)
     }
+  }
+
+  /**
+   * The source cartridge's shelves. Plain data, so it is written rather than templated, and public
+   * because the shelf is served from another module: the bag and the money are the server's, so a
+   * ported clerk's press is answered there and never by the client's own copy of these lists.
+   */
+  private fun renderMarts(marts: ParsedMarts) {
+    val dir = File(outputDir, MARTS_PACKAGE.replace('.', '/'))
+    dir.mkdirs()
+    File(dir, "PortedMarts.kt")
+        .writeText(
+            "package $MARTS_PACKAGE\n\n" +
+                "/**\n" +
+                " * The mart tables of the cartridge the ported regions came out of.\n" +
+                " *\n" +
+                " * [COMMON] is the ordinary mart, which is one table for every town: each row is an\n" +
+                " * item and the badge tier it first appears at, and the shelf is every row at or\n" +
+                " * under the tier the player's badges buy. [SPECIALTIES] are the numbered shops, in\n" +
+                " * the source's own order, and a [NpcDef.martShelf] of 1 or more indexes them off by\n" +
+                " * one so that -1 can mean the person sells nothing.\n" +
+                " */\n" +
+                "object PortedMarts {\n" +
+                "  val COMMON: List<Pair<Int, Int>> =\n      listOf(\n" +
+                marts.commonTiers.joinToString("") { "          ${it.first} to ${it.second},\n" } +
+                "      )\n\n" +
+                "  val SPECIALTIES: List<List<Int>> =\n      listOf(\n" +
+                marts.specialties.joinToString("") {
+                  "          listOf(${it.joinToString(", ")}),\n"
+                } +
+                "      )\n" +
+                "}\n")
   }
 
   /**
@@ -114,5 +147,6 @@ class MapsRenderer(
 
   companion object {
     private const val BASE_PACKAGE = "de.fiereu.platrevamp.maps.generated"
+    private const val MARTS_PACKAGE = "$BASE_PACKAGE.ported"
   }
 }

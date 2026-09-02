@@ -3,10 +3,15 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.enums.TileBehavior
+import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.maps.NpcDef
+import de.fiereu.platrevamp.maps.generated.ported.PortedMarts
 import de.fiereu.platrevamp.net.game.packets.EntityInteractPacket
 import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
+import de.fiereu.platrevamp.server.game.script.Badge
 import de.fiereu.platrevamp.server.game.script.Script
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
 import de.fiereu.platrevamp.server.game.script.ScriptRunner
@@ -20,6 +25,14 @@ import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
 
+// The ordinary mart's tier for a badge count, which both cartridges spell as the same switch:
+// none buys tier 1, one or two buy 2, three or four buy 3, five or six buy 4, seven buys 5, and
+// the eighth buys the whole table.
+private val COMMON_MART_TIER_BY_BADGES = listOf(1, 2, 2, 3, 3, 4, 4, 5, 6)
+
+// An item's wire id is its engine index in the region-5 block (mmo/include/idmap.h).
+private const val ITEM_WIRE_BLOCK = 5000
+
 @Singleton
 class InteractionService
 @Inject
@@ -31,6 +44,8 @@ constructor(
     private val scriptRunner: ScriptRunner,
     private val trainerSight: TrainerSightService,
     private val violations: ViolationLog,
+    private val shopService: ShopService,
+    private val items: ItemRegistry,
 ) {
 
   /** The player pressed the action button on a specific entity, that is an npc. */
@@ -145,7 +160,23 @@ constructor(
     if (npc != null) {
       // A trainer the table owns has no script to look up: its object carries the trainer id in the
       // place a script id would go, so the fight is the table's and talking to it starts the fight.
-      if (npc.trainerId != 0 && trainerSight.challengeOnInteract(session, state, npc)) return
+      val map = mapManager.getMap(regionId, bankId, mapId)
+      if (npc.trainerId != 0 &&
+          map != null &&
+          trainerSight.challengeOnInteract(session, state, npc, map))
+          return
+      // A clerk on a ported map has no script here either: the bag and the money are this
+      // server's, so the shelf has to be, and the client sends the press across rather than
+      // opening its own copy of the cartridge's list.
+      if (npc.martShelf >= 0) {
+        openPortedMart(
+            session,
+            state,
+            stored,
+            npc,
+            npcService.entityIdFor(regionId, bankId, mapId, npc.entityIdx))
+        return
+      }
       val script = scriptRegistry.forMap(regionId, bankId, mapId, npc.script)
       if (script == null) {
         log.info {
@@ -212,6 +243,53 @@ constructor(
         behavior == TileBehavior.SURFABLE_WATER && !surfing -> FIELD_MOVE_SURF
         else -> null
       }
+
+  /**
+   * The shelf a ported clerk sells, opened here.
+   *
+   * Shelf 0 is the ordinary mart, which in both cartridges is one table for every town widened by
+   * how many badges the player has: the count buys a tier, and every row at or under it is stocked.
+   * The tiers are the source's own switch, and this game's `ScrCmd_PokeMartCommon` has the same one
+   * over its own copy of the same table. Anything else is one of the numbered shops, a plain list.
+   *
+   * An item id here is the source cartridge's, and the two numberings are the same one: this
+   * client's engine indexes items exactly as the Gen 5 name table the catalogue is built from does
+   * (mmo/tools/gen_idmap_items.py measured it), and the wire id is that index in the region-5
+   * block.
+   */
+  private fun openPortedMart(
+      session: SessionContext,
+      state: PlayerState,
+      stored: StoredCharacter,
+      npc: NpcDef,
+      npcEntityId: Long,
+  ) {
+    val region = Region.byWireValue(stored.info.positionRegionId)?.name?.lowercase()
+    val badges =
+        if (region == null) 0 else Badge.entries.count { it.keyIn(region) in stored.storyFlags }
+    val ids =
+        if (npc.martShelf == 0) {
+          val tier =
+              COMMON_MART_TIER_BY_BADGES.getOrElse(badges) { COMMON_MART_TIER_BY_BADGES.last() }
+          PortedMarts.COMMON.filter { it.second <= tier }.map { it.first }
+        } else {
+          PortedMarts.SPECIALTIES.getOrNull(npc.martShelf - 1)
+              ?: run {
+                log.warn { "npc ${npc.entityIdx} sells shelf ${npc.martShelf}, which is not one" }
+                return
+              }
+        }
+    val shelf = ids.mapNotNull { items.get(ITEM_WIRE_BLOCK + it) }
+    if (shelf.isEmpty()) {
+      log.warn { "npc ${npc.entityIdx} sells ${ids.size} item(s) this build has none of" }
+      return
+    }
+    log.info {
+      "Mart: npc ${npc.entityIdx} on ${state.regionId}:${state.bankId}:${state.mapId} opens " +
+          "shelf ${npc.martShelf} with ${shelf.size} line(s) at $badges badge(s)"
+    }
+    shopService.open(session, npcEntityId, shelf)
+  }
 
   private fun currentCharacter(state: PlayerState): StoredCharacter? {
     val charId = state.characterId ?: return null

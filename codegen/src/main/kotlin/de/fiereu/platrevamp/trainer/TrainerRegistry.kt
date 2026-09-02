@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.trainer
 
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.trainer.generated.GeneratedHoennTrainers
+import de.fiereu.platrevamp.trainer.generated.GeneratedJohtoTrainers
 import de.fiereu.platrevamp.trainer.generated.GeneratedKantoTrainers
 import de.fiereu.platrevamp.trainer.generated.GeneratedSinnohTrainers
 import java.util.concurrent.ConcurrentHashMap
@@ -46,6 +47,7 @@ class TrainerRegistry @Inject constructor() {
 
   init {
     GeneratedHoennTrainers.loadInto(this)
+    GeneratedJohtoTrainers.loadInto(this)
     GeneratedKantoTrainers.loadInto(this)
     GeneratedSinnohTrainers.loadInto(this)
   }

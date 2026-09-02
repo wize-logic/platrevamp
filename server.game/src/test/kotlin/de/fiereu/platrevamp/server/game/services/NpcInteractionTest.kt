@@ -4,6 +4,7 @@ import de.fiereu.network.PacketEvent
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
 import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionPacket
@@ -52,6 +53,8 @@ class NpcInteractionTest :
             scriptRunner(store, maps, scripts = scripts),
             trainerSightService(store, maps, scripts = scripts),
             ViolationLog(),
+            ShopService(store, ItemRegistry()),
+            ItemRegistry(),
         )
       }
 
