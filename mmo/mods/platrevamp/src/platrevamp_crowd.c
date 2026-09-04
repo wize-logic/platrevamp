@@ -229,11 +229,21 @@ void platrevamp_texture_pool_full(int id)
  * ErrorHandling_AssertFail's own body only speaks when CommManager is up, so a
  * failed GF_ASSERT on a host returned quietly and the caller carried on into
  * whatever the assertion existed to prevent. This is called before that body. */
-void platrevamp_engine_assert_failed(void)
+void platrevamp_engine_assert_failed(const void *caller)
 {
     static long count;
+    extern void ErrorHandling_AssertFail(void);
 
     report("engine assertion failed", ++count);
+    /* Retail's assert carries no file or line, so the one thing that names
+     * the asserter is where it will return to. Printed as an offset from
+     * ErrorHandling_AssertFail, which is in the same image whatever the
+     * loader did with the base, so a log from any machine resolves against
+     * this build's symbol table (nm on the .exe or the elf). */
+    fprintf(stderr, "platrevamp:   the asserter returns to ErrorHandling_AssertFail%+ld (%p)\n",
+            (long)((const char *)caller - (const char *)ErrorHandling_AssertFail),
+            caller);
+    fflush(stderr);
     if (assert_mode() == ASSERT_FATAL) {
         stop();
     }

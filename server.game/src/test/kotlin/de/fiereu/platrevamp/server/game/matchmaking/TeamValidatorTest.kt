@@ -9,8 +9,11 @@ import de.fiereu.platrevamp.common.pvp.Clause
 import de.fiereu.platrevamp.common.pvp.MatchmakingQueue
 import de.fiereu.platrevamp.common.pvp.SignupOutcome
 import de.fiereu.platrevamp.common.pvp.TierGroup
+import de.fiereu.platrevamp.items.ItemRegistry
+import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.pokemon.EvolutionRegistry
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -25,9 +28,19 @@ private const val EEVEE = 133
 private const val MEWTWO = 150
 private const val ARCEUS = 493
 
+/** Two wire item ids, read out of the catalogue by [ItemRegistry] in the test body. */
+private val LEFTOVERS = ItemRegistry().idOf(Items.LEFTOVERS)
+private val EVERSTONE = ItemRegistry().idOf(Items.EVERSTONE)
+
 private var nextId = 1L
 
-private fun mon(dexId: Int, level: Byte = 50, ot: String = "Red", form: Int = 0): Pokemon =
+private fun mon(
+    dexId: Int,
+    level: Byte = 50,
+    ot: String = "Red",
+    form: Int = 0,
+    heldItemId: Int = 0,
+): Pokemon =
     Pokemon(
         id = nextId++,
         ownerId = 1L,
@@ -51,6 +64,7 @@ private fun mon(dexId: Int, level: Byte = 50, ot: String = "Red", form: Int = 0)
         isRaidEncounter = false,
         caughtAt = LocalDateTime.now(),
         form = form,
+        heldItemId = heldItemId,
     )
 
 /** Six distinct, unrelated, level-50 species -- a party that passes everything by default. */
@@ -136,10 +150,30 @@ class TeamValidatorTest :
         validator.validate(legalSix(ot = "Red"), withOt, "Red") shouldBe TeamVerdict.Accepted
       }
 
-      test("a clause no record can answer refuses instead of passing") {
+      test("the item clause reads the item the record now carries") {
         val withItem = rules(clauses = STANDARD + ClauseSetting(Clause.UNIQUE_ITEM))
-        validator.unsupported(withItem) shouldContainExactly listOf(Clause.UNIQUE_ITEM)
-        validator.validate(legalSix(), withItem, "Red") shouldBe
+        validator.unsupported(withItem).shouldBeEmpty()
+        // Six carrying nothing are not six carrying the same thing.
+        validator.validate(legalSix(), withItem, "Red") shouldBe TeamVerdict.Accepted
+        val twoLeftovers =
+            legalSix().mapIndexed { at, m -> if (at < 2) m.copy(heldItemId = LEFTOVERS) else m }
+        validator.validate(twoLeftovers, withItem, "Red") shouldBe
+            TeamVerdict.Refused(SignupOutcome.CLAUSE_VIOLATED, Clause.UNIQUE_ITEM)
+        val distinct =
+            legalSix().mapIndexed { at, m ->
+              when (at) {
+                0 -> m.copy(heldItemId = LEFTOVERS)
+                1 -> m.copy(heldItemId = EVERSTONE)
+                else -> m
+              }
+            }
+        validator.validate(distinct, withItem, "Red") shouldBe TeamVerdict.Accepted
+      }
+
+      test("a clause no record can answer refuses instead of passing") {
+        val withRentals = rules(clauses = STANDARD + ClauseSetting(Clause.NO_RENTALS))
+        validator.unsupported(withRentals) shouldContainExactly listOf(Clause.NO_RENTALS)
+        validator.validate(legalSix(), withRentals, "Red") shouldBe
             TeamVerdict.Refused(SignupOutcome.UNKNOWN)
       }
 

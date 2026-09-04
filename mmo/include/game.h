@@ -1433,6 +1433,7 @@ int mmo_game_write_breeding_submit(mmo_wbuf *w, int session,
 /* The most party members LocalPlayerState is read for — the engine's party cap
  * (PARTY_SIZE). A longer wire party is truncated and the true count kept. */
 #define MMO_WS_PARTY_MAX 6
+#define MMO_WS_BADGE_MAX 24 /* three regions of eight: Sinnoh 0..7, Johto 8..15, Kanto 16..23 */
 
 /* The GBA story-variable range 0x4000..0x40ff: 256 entries, keyed on the wire by
  * (gbaVar - 0x4000). The wire key is a halfword, so it can name more than this
@@ -1446,7 +1447,10 @@ int mmo_game_write_breeding_submit(mmo_wbuf *w, int session,
  * ids (translate with mmo_id_species_from_server); `party_count` is how many were
  * stored (<= MMO_WS_PARTY_MAX) and `party_total` the on-wire count. moveSpeed,
  * skin/hair, playtime, the packed flags byte, the party forms and both pokedex
- * lists are consumed but not exposed. `badge_count` is a count; the story
+ * lists are consumed but not exposed. `badge_count` is the on-wire count and
+ * `badges` the first MMO_WS_BADGE_MAX of the ids (the wire's own numbering,
+ * 0 the first gym's up), which the fused client seats into the save's
+ * TrainerInfo so this engine's own field-move routines find them; the story
  * variables (GBA range 0x4000..0x40ff) are surfaced as (key, value) pairs in
  * `var_key`/`var_val`, `var_stored` held (<= MMO_WS_VAR_MAX) of `var_count` on
  * the wire — the client's server-owned progression store reads them. */
@@ -1460,6 +1464,7 @@ typedef struct {
     int party_count;                 /* stored (<= MMO_WS_PARTY_MAX) */
     int party_total;                 /* on-wire count */
     int badge_count;
+    s16 badges[MMO_WS_BADGE_MAX];
     int var_count;                   /* on-wire var count */
     u16 var_key[MMO_WS_VAR_MAX];     /* gbaVar - 0x4000 */
     s8  var_val[MMO_WS_VAR_MAX];
@@ -1492,7 +1497,7 @@ int mmo_game_read_story_flag(const u8 *body, size_t n,
  * platrevamp_script.c will not compile if this and NUM_FLAGS disagree. The wire
  * does not widen with it -- both directions of 0xCB carry flags as a sparse
  * list of ids. */
-#define MMO_SCRIPT_FLAG_MAX  4352
+#define MMO_SCRIPT_FLAG_MAX  4384
 #define MMO_SCRIPT_VAR_BASE  16384  /* Platinum VARS_START */
 #define MMO_SCRIPT_VAR_MAX   288    /* Platinum NUM_VARS (VARS_END - VARS_START) */
 
@@ -1713,6 +1718,11 @@ void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id);
  * started keeping it, and every one of those keeps the answer retail gives for
  * an unknown place: Mystery Zone. */
 #define MMO_MON_TLV_CAUGHT_WHERE  2  /* 6 bytes: region, bank, map */
+/* The item the monster is carrying, one U16LE wire item id; absent, not zero,
+ * from a record whose monster carries nothing. The record names it nowhere
+ * else: the retail reader crosses every field at its own width and not one of
+ * them is an item, and the summary screen has no held-item label. */
+#define MMO_MON_TLV_HELD_ITEM     3  /* 2 bytes: wire item id */
 
 /* BattleOutcome (0xCF), c2s only: what an engine-run scene left each party
  * member as. U8 count, then per monster: S64LE server monster id, U8 level,
@@ -1727,7 +1737,32 @@ void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id);
  * arithmetic on the engine's own party, with the same problem the exp from a
  * fight had: it exists inside the session and dies with it. So the tail here
  * carries them, and the op keeps its name because what it means has not
- * changed — this is still the record of what a scene left behind. */
+ * changed — this is still the record of what a scene left behind.
+ *
+ * The species on the tail is the third of those scenes. The engine runs its own
+ * evolution screen (after a level-up, or off a stone used from the bag) and
+ * changes the species on its party there, and no other op carries a species for
+ * a monster the server already knows: without this the report said a level 16
+ * Charmander and the next join handed one back. 0 claims nothing and the stored
+ * species stands. The server holds the claim to its evolution table, so a
+ * refused one is the record's species, not the engine's.
+ *
+ * The friendship after it is the fourth. Walking a party 128 steps raises it,
+ * so does a level up and a contest win; a faint and surviving poison lower it.
+ * The record has the number and none of the events, so what is sent is what the
+ * engine holds, 0..255, or -1 to claim nothing. It buys an evolution at 220,
+ * which is the only trigger Golbat, Chansey, Budew, Riolu, Munchlax and Eevee's
+ * two day and night forms have, and the power of Return and Frustration.
+ *
+ * The held item on the end is the fifth, and the only one a player moves by
+ * hand: the party menu's GIVE and TAKE. Each of those moves the bag too, and
+ * the bag half goes out as a BagDelta of its own, so this says only what the
+ * monster ends up holding: 0 for nothing, or -1 for an item this build cannot
+ * name on the wire (an engine slot the server's catalogue blanked out, or an
+ * engine id with no item data behind it, idmap.h). Every one of the game's own
+ * hold-item rules reads it back off the seat: an Everstone stops an evolution,
+ * a Razor Claw is the whole of one, Leftovers heal each turn and an Exp. Share
+ * pays a monster that never came out. */
 typedef struct {
     s64 id;
     u8  level;
@@ -1738,6 +1773,9 @@ typedef struct {
     u8  cond[MMO_MON_CONDITIONS]; /* contest conditions, in contest-type order */
     u8  sheen;
     u64 ribbons_super;            /* see MMO_MON_RIBBON_BIT */
+    u16 species;                  /* server id; 0 claims nothing */
+    s16 friendship;               /* 0..255; -1 claims nothing */
+    s16 held_item;                /* wire item id; 0 = nothing, -1 claims nothing */
 } mmo_battle_mon_outcome;
 
 void mmo_game_write_battle_outcome(mmo_wbuf *w,
@@ -2411,6 +2449,7 @@ typedef struct {
     int nature;                  /* 0..24, derived from `seed` (not on the wire) */
     int ability_slot;            /* 0, 1, or MMO_ABILITY_SLOT_HIDDEN */
     int friendship;              /* 0..255; the summary shows it as a percentage */
+    int held_item;               /* server wire item id; 0 = carrying nothing */
     int form;                    /* alternate forme, 0 for the ordinary one */
     u16 rarity;                  /* shiny/hidden-ability/alpha/... bit set */
     s32 caught_at;               /* unix seconds */
@@ -2795,6 +2834,30 @@ int mmo_game_read_gtl_log(const u8 *body, size_t n, mmo_gtl_log *out);
 #define MMO_UG_TALK_DATA    2 /* bidi: data[0] is a comm command id, rest its body */
 #define MMO_UG_TALK_RESULT  3 /* s2c: data[0] a TalkResult, data[1] a role */
 #define MMO_UG_TALK_END     4 /* bidi: the conversation is over */
+/* Fishing rides the same opcode: a rod cast is a field action retail's wire
+ * never had, and this is the one bidirectional opcode we own with a kind byte
+ * (SURFACES.md, "The declared gaps"). platrevamp_fishing.c. */
+#define MMO_UG_TALK_FISH_CAST    5 /* c2s: data[0] is the rod, 1..3 */
+#define MMO_UG_TALK_FISH_HOOKED  6 /* c2s: the reel-in landed */
+#define MMO_UG_TALK_FISH_LOST    7 /* c2s: the fish got away */
+#define MMO_UG_TALK_FISH_VERDICT 8 /* s2c: data[0] is 1 for a bite, 0 for nothing */
+/* And the Apricorn trees: the pick is the server's record and grant, the
+ * lines are the client's (platrevamp_apricorn.c). */
+#define MMO_UG_TALK_APRICORN_PICK    9  /* c2s: data[0] is the tree's index */
+#define MMO_UG_TALK_APRICORN_VERDICT 10 /* s2c: data[0] 0 no box, 1 nothing today, 2+kind picked */
+/* And what a field move meets on a ported map: the rubble of a smashed rock
+ * and the tree a Headbutt shakes are the server's two rolls, the smash, the
+ * shake and the lines the client's (platrevamp_fieldmove.c). Neither names a
+ * tile: the rock or tree is the one the player faces. */
+#define MMO_UG_TALK_ROCK_SMASH         11 /* c2s: a rock in front was smashed */
+#define MMO_UG_TALK_ROCK_SMASH_VERDICT 12 /* s2c: data[0] 0 nothing, 1 a battle is coming, 2 an item (data[1..2] its id, LE) */
+#define MMO_UG_TALK_HEADBUTT           13 /* c2s: the tree in front was headbutted */
+#define MMO_UG_TALK_HEADBUTT_VERDICT   14 /* s2c: data[0] 0 nothing, 1 a battle is coming */
+/* A scripted wild fight the server dealt on a press (a static site) ended
+ * won, or with the Pokemon caught, on this client's engine -- which is where
+ * a wild fight is fought; the server's own instance only ever hears RUN at
+ * the end of one. The server hides the site for this character on it. */
+#define MMO_UG_TALK_STATIC_WON         15 /* c2s: the static site's fight is won */
 
 /* MMO_UG_TALK_END's body, where it has one. An orderly goodbye says nothing:
  * the two menus have already announced it to each other through the relay, and

@@ -465,7 +465,7 @@ members = rom.narc_members("a/0/0/8")
 print("mapmembers=%d" % len(members))
 
 models = grids = tiles = 0
-bits = {0: 0, 15: 0, 16: 0, 23: 0}
+void = floor = flat = bit15 = 0
 for m in members:
     sec = struct.unpack_from("<4I", m, 4)
     if m[sec[0]:sec[0] + 4] == b"BMD0":
@@ -476,15 +476,20 @@ for m in members:
         continue
     grids += 1
     values = struct.unpack_from("<2048I", m, sec[1] + 4)
-    tiles += 2048
-    for bit in bits:
-        mask = 1 << bit
-        bits[bit] += sum(1 for v in values if v & mask)
+    tiles += 1024
+    for k in range(1024):
+        height, kind = values[2 * k], values[2 * k + 1]
+        void += kind == 0x00810001
+        floor += kind == 0x00800000
+        flat += height == 0
+        bit15 += (kind >> 15) & 1
 print("models=%d" % models)
 print("grids=%d" % grids)
 print("tiles=%d" % tiles)
-for bit in sorted(bits):
-    print("bit%d=%.1f" % (bit, 100.0 * bits[bit] / tiles))
+print("void=%.1f" % (100.0 * void / tiles))
+print("floor=%.1f" % (100.0 * floor / tiles))
+print("flat=%.1f" % (100.0 * flat / tiles))
+print("bit15=%.1f" % (100.0 * bit15 / tiles))
 PYEOF
 ) || probe=""
 
@@ -501,15 +506,15 @@ PYEOF
         same "members in a/0/0/8" "$(field mapmembers)" "649"
         same "members whose first section is a model" "$(field models)" "649"
         same "members with a readable 32x32 grid" "$(field grids)" "384"
-        same "tiles counted over them" "$(field tiles)" "786432"
+        same "tiles counted over them" "$(field tiles)" "393216"
 
-        # The whole point of the section: Gen 4's collision bit is dead here,
-        # and three others are live at a plausible density with nothing to
-        # choose between them.
-        same "Gen 4's collision bit, in Black" "$(field bit15)" "0.0"
-        same "Black tiles with bit 0 set" "$(field bit0)" "41.3"
-        same "Black tiles with bit 16 set" "$(field bit16)" "47.2"
-        same "Black tiles with bit 23 set" "$(field bit23)" "52.4"
+        # The whole point of the section: the record is two words per tile,
+        # the second word's low byte is the tile's kind, and the two values
+        # that dominate it are the void around interiors and plain floor.
+        same "Gen 4's collision bit, in Black's second word" "$(field bit15)" "0.0"
+        same "Black tiles that are void (0x00810001)" "$(field void)" "79.7"
+        same "Black tiles that are floor (0x00800000)" "$(field floor)" "10.6"
+        same "Black tiles at height zero" "$(field flat)" "81.9"
     fi
 fi
 
@@ -609,8 +614,9 @@ grep -q 'u16 eventsArchiveID;' "$PL/include/map_header.h" \
 # Same gate, same reason: each is generated out of the HeartGold tree and read
 # by tools/portmap.py, and a checkout that renames a map, a sprite or a flag has
 # to show up here rather than in a ported map that spawns the wrong person.
-for table in MAPS:gen_maps.py SPRITES:gen_sprites.py MAPSCENES:gen_mapscenes.py \
-             HIDDEN_ITEMS:gen_hidden_items.py
+for table in MAPS:gen_maps.py SPRITES:gen_sprites.py STORYEND:gen_storyend.py \
+             MAPSCENES:gen_mapscenes.py HIDDEN_ITEMS:gen_hidden_items.py \
+             CAMERAS:gen_cameras.py
 do
     name=${table%%:*}
     tool=${table##*:}
@@ -634,6 +640,32 @@ do
         rm -f "$gen"
     fi
 done
+
+# The camera templates cross twice: mmo/CAMERAS for the porter and a C block
+# in the field_camera patch for the engine. The generator prints the block,
+# and every line of it has to be in the patch verbatim.
+if [ -n "$HG" ] && [ -d "$HG" ] && command -v python3 >/dev/null 2>&1; then
+    campatch="$ROOT/mods/platrevamp/patches/src/overlay005/field_camera.c.patch"
+    camblock="${TMPDIR:-/tmp}/mapfmt.cameras.$$"
+    if python3 "$ROOT/tools/gen_cameras.py" "$HG" --c > "$camblock" 2>/dev/null; then
+        cammissing=0
+        while IFS= read -r camline; do
+            [ -z "$camline" ] && continue
+            if ! grep -qF -- "$camline" "$campatch"; then
+                cammissing=$((cammissing + 1))
+            fi
+        done < "$camblock"
+        if [ "$cammissing" -eq 0 ]; then
+            ok "the field_camera patch carries every line of the generated camera block"
+        else
+            bad "the field_camera patch is missing $cammissing line(s) of the generated" \
+                "camera block; rerun tools/gen_cameras.py --c and paste"
+        fi
+    else
+        bad "tools/gen_cameras.py --c refused"
+    fi
+    rm -f "$camblock"
+fi
 
 # --- MAPWALLS: the hand-written rows, checked against the same tree ---
 #
@@ -795,6 +827,69 @@ print("the rule" if got == want else
 EOF
 )
     same "the header ids the porter wrote are" "$verdict" "the rule"
+fi
+
+# The field-move bank and the tree the headbutt shakes, when a filled package is
+# here: the porter writes the bank's row and the effect's members, and the client
+# reads both by name (platrevamp_stdbank.c, platrevamp_headbutt_effect.c). A package
+# missing either is one the client would open a tree on and find nothing.
+BANKS="$ROOT/mods/hgss/.cooked/generated/std_banks.txt"
+EFFECTS="$ROOT/mods/hgss/.cooked/generated/field_effects.txt"
+if [ ! -f "$BANKS" ] || [ ! -f "$EFFECTS" ]; then
+    ok "the field-move bank left unchecked (no filled package here)"
+else
+    fmbase=$(sed -n 's/^FIELDMOVE_BASE = \([0-9]*\).*/\1/p' "$ROOT/tools/portmap.py")
+    fmrow=$(awk -v b="$fmbase" '$1 == b { print $4 }' "$BANKS")
+    same "the field-move bank's entry count in std_banks.txt" "$fmrow" "2"
+    fxverdict=$(python3 - "$ROOT" "$EFFECTS" <<'EOF2'
+import sys
+from pathlib import Path
+root, effects = Path(sys.argv[1]), Path(sys.argv[2])
+rows = {l.split()[0]: l.split()[1:] for l in effects.read_text().splitlines() if l.strip()}
+narc = root / "mods/hgss/.cooked/narc/graphic/hiden_effect.narc"
+def magic(i):
+    f = narc / str(i)
+    return f.read_bytes()[:4] if f.is_file() else b"none"
+model = int(rows.get("headbutt_model", ["-1"])[0])
+anim, count = (int(x) for x in rows.get("headbutt_anim", ["-1", "0"])[:2])
+got = [magic(model)] + [magic(anim + i) for i in range(count)]
+print("the tree and its two animations" if got == [b"BMD0", b"BCA0", b"BMA0"]
+      else "members %s" % got)
+EOF2
+)
+    same "the headbutt effect's appended members" "$fxverdict" "the tree and its two animations"
+fi
+
+# The card's ported page: HeartGold's LEAGUE BADGES page and its badge sprites,
+# seven members copied as they are (portmap.card_page; platrevamp_card.c reads
+# card_badges.txt), each the kind of file its key promises.
+CARD="$ROOT/mods/hgss/.cooked/generated/card_badges.txt"
+if [ ! -f "$CARD" ]; then
+    ok "the card's ported page left unchecked (no filled package here)"
+else
+    cardverdict=$(python3 - "$ROOT" "$CARD" <<'EOF2'
+import sys
+from pathlib import Path
+root, card = Path(sys.argv[1]), Path(sys.argv[2])
+narc = root / "mods/hgss/.cooked/narc/graphic/trainer_case.narc"
+want = {"page_tiles": b"RGCN", "page_screen": b"RCSN", "page_palette": b"RLCN",
+        "badge_char": b"RGCN", "badge_pal": b"RLCN", "badge_cell": b"RECN", "badge_anim": b"RNAN"}
+def magic(i):
+    f = narc / str(i)
+    return f.read_bytes()[:4] if f.is_file() else b"none"
+got = {}
+for line in card.read_text().splitlines():
+    f = line.split()
+    if len(f) == 2:
+        got[f[0]] = int(f[1])
+missing = [k for k in want if k not in got]
+bad = [k for k in want if k in got and magic(got[k]) != want[k]]
+print("the page, its palette and the four badge members"
+      if not missing and not bad and len(got) == len(want)
+      else "missing %s, wrong %s, %d rows" % (missing, bad, len(got)))
+EOF2
+)
+    same "the card's ported page members" "$cardverdict" "the page, its palette and the four badge members"
 fi
 
 # And the ceiling the porter checks its appended prop models against is the one
@@ -1041,8 +1136,19 @@ wire=$(sed -n 's/^#define MMO_SCRIPT_FLAG_MAX  *\([0-9]*\).*/\1/p' \
        "$ROOT/include/game.h")
 itemat=$(sed -n 's/^+#define PLATREVAMP_PORTED_ITEM_FLAGS_MAX  *\([0-9]*\).*/\1/p' \
         "$PATCH" 2>/dev/null)
+staticmax=$(sed -n 's/^+#define PLATREVAMP_PORTED_STATIC_FLAGS_MAX  *\([0-9]*\).*/\1/p' \
+          "$PATCH" 2>/dev/null)
 same "game.h's flag ceiling against the patched array" \
-     "${wire:-?}" "$(( ${synat:-0} + ${synmax:-0} + ${portmax:-0} + ${itemat:-0} ))"
+     "${wire:-?}" "$(( ${synat:-0} + ${synmax:-0} + ${portmax:-0} + ${itemat:-0} + ${staticmax:-0} ))"
+# The static band, the fourth: a person whose script stages a wild fight
+# hides behind one of these once the server's fight is won. The porter
+# numbers them from where the item band ends, as wide as the patch says.
+portstatic=$(python3 -c 'import sys; sys.path.insert(0, "'"$ROOT"'/tools"); \
+             import portmap as pm; print(pm.PORTED_STATIC_FLAGS_START, pm.PORTED_STATIC_FLAGS_MAX)' 2>/dev/null)
+same "the porter's static band starts where the item band ends" \
+     "${portstatic%% *}" "$(( ${synat:-0} + ${synmax:-0} + ${portmax:-0} + ${itemat:-0} ))"
+same "the porter's static band is as wide as the patch's" \
+     "${portstatic##* }" "${staticmax:-?}"
 
 # The item band, which is two halves that have to meet the same way: the
 # porter writes a ported ball's flag as HeartGold's number moved onto the band,

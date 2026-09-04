@@ -30,17 +30,23 @@ remains, and Goldenrod's script pairs her with a second woman on the same tile
 under a different flag, so the evaluation putting exactly one of them there is
 its own confirmation.
 
-THE WORLD IT RUNS IN. A save that has never been played: every variable zero,
-every flag clear, no badge, no phone book, no party, no clock, no calendar. That
-is one premise applied to every question a script can ask, and it is the same
-premise `tools/portscript.py` folds the map's talkers with, so the two agree on
-which scene a map is in. A map's arrival script asks the save a great deal --
-`GetWeekday`, `CheckBadge`, `GetPhoneBookRematch`, the hour -- and every one of
-those reads is listed in READS below with the answer the premise gives it, so
-that a reader can see which scene a leader is standing in and why. Two of the
+THE WORLD IT RUNS IN. A save whose story has been CLEARED: std_init's
+new-game flags, then every variable and flag mmo/STORYEND says the story
+leaves behind (tools/gen_storyend.py reads them out of the scripts; the
+owner's word of 2026-09-02 is that a visitor's Johto and Kanto exist as if
+the story were over), every badge held, and still no phone book, no party,
+no clock, no calendar. That is one premise applied to every question a
+script can ask, and it is the same premise `tools/portscript.py` folds the
+map's talkers with, so the two agree on which scene a map is in. A map's
+arrival script asks the save a great deal -- `GetWeekday`, `CheckBadge`,
+`GetPhoneBookRematch`, the hour -- and every one of those reads is listed in
+READS and READS_YES below with the answer the premise gives it, so that a
+reader can see which scene a leader is standing in and why. Two of the
 answers pick a value where the premise alone does not: the weekday is Sunday
 and the hour is midnight, because a world with no clock has to say something
-and 0 is what a fresh RTC reads.
+and 0 is what a fresh RTC reads. (Until 2026-09-02 the premise was a save
+never played, and the register's MAPWALLS rows were the hand that moved the
+story's walls out of the way; most of those rows are this table's now.)
 
 WHAT THIS IS NOT. It is not a script translator and it does not pretend to be
 one: `mmo/MAPFORMATS.md` prices that and refuses it. It is an interpreter for
@@ -52,11 +58,12 @@ overworld -- is written down as `?` with the command that stopped it, which
 `tools/portmap.py` treats as "carry only the people no flag hides" rather than
 as a guess.
 
-    python3 mmo/tools/gen_mapscenes.py [heartgold-dir] [out]
+    python3 mmo/tools/gen_mapscenes.py [heartgold-dir] [out] [storyend]
 """
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -89,7 +96,6 @@ READS = {
     "ScrCmd_379": "Field_GetTimeOfDay: no clock",
     "GetPhoneBookRematch": "no phone book, so no rematch",
     "CheckRegisteredPhoneNumber": "no phone book",
-    "CheckBadge": "no badges",
     "GetFriendSprite": "no rival chosen",
     "GetPlayerGender": "the first gender",
     "GetGameVersion": "the first version",
@@ -108,6 +114,12 @@ READS = {
     "DebugWatch": "a no-op that names a variable",
     "PlayerHasSpecies": "an empty party",
     "ScrCmd_415": "sub_02067398 of an empty save",
+}
+
+# Reads a cleared save answers YES: the last variable operand is written 1.
+READS_YES = {
+    "CheckBadge": "a cleared save holds every badge",
+    "CheckGameClearFlag": "the Hall of Fame has been entered",
 }
 
 # Commands whose whole effect is one flag, read from their handler.
@@ -263,6 +275,10 @@ def run(bank: Bank, start: int, world: World, std) -> None:
             for a in args:
                 if a.startswith("VAR_"):
                     world.vars[a] = 0
+        elif name in READS_YES:
+            dests = [a for a in args if a.startswith("VAR_")]
+            if dests:
+                world.vars[dests[-1]] = 1
         elif name in NOOPS:
             pass
         else:
@@ -390,6 +406,37 @@ def main(argv: list[str]) -> int:
         run(ibank, istart, fresh, std)
     except Unsupported as exc:
         die("std_init did not evaluate: %s" % exc)
+    # THEN THE STORY, CLEARED: mmo/STORYEND, on top of the new game.
+    storyend = Path(argv[3]) if len(argv) > 3 else MMO / "STORYEND"
+    if not storyend.is_file():
+        die("no %s; run tools/gen_storyend.py" % storyend)
+    end_vars, end_flags = 0, 0
+    for line in storyend.read_text().splitlines():
+        sm = re.match(r"^(var|flag)\s+(\w+)=0x[0-9A-Fa-f]+\s+(\d+)", line)
+        if not sm:
+            continue
+        if sm.group(1) == "var":
+            fresh.vars[sm.group(2)] = int(sm.group(3))
+            end_vars += 1
+        elif int(sm.group(3)):
+            fresh.flags.add(sm.group(2))
+            end_flags += 1
+        else:
+            fresh.flags.discard(sm.group(2))
+            end_flags += 1
+
+    events_dir = hg / "files/fielddata/eventdata/zone_event"
+
+    def own_flags(stem: str) -> set[str] | None:
+        """The eventFlag of every object the map's zone_event names."""
+        path = events_dir / (stem + ".json")
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text())
+        except ValueError:
+            return None
+        return {o.get("eventFlag", "") for o in data.get("objects", [])}
 
     def source_stem(bank_const: str) -> str | None:
         m = re.match(r"NARC_scr_seq_(scr_seq_\d+_\w+?)_bin$", bank_const)
@@ -405,6 +452,11 @@ def main(argv: list[str]) -> int:
         scr_c = re.search(r"\.scriptsBank\s*=\s*(\w+)", body)
         if not hdr_c or not scr_c:
             continue
+        # A row names only the flags the map's OWN people carry: the rest of
+        # the save's flags hide nobody here, and the cleared story sets some
+        # four hundred of them.
+        ev_c = re.search(r"\.eventsBank\s*=\s*NARC_zone_event_(\w+?)_bin", body)
+        own = own_flags(ev_c.group(1)) if ev_c else None
         hdr_stem, scr_stem = source_stem(hdr_c.group(1)), source_stem(scr_c.group(1))
         hdr = by_stem.get(hdr_stem) if hdr_stem else None
         bank = load_bank(scr_stem) if scr_stem else None
@@ -415,6 +467,8 @@ def main(argv: list[str]) -> int:
         entries = arrival_scripts(hdr)
         world = fresh.copy()
         if not entries:
+            if own is not None:
+                world.flags &= own
             rows.append((name.lower(), world, ""))
             evaluated += 1
             continue
@@ -437,6 +491,8 @@ def main(argv: list[str]) -> int:
             rows.append((name.lower(), None, "no number for %s" % unknown[0]))
             refused += 1
             continue
+        if own is not None:
+            world.flags &= own
         rows.append((name.lower(), world, ""))
         evaluated += 1
 
@@ -445,15 +501,18 @@ def main(argv: list[str]) -> int:
         "# MAPSCENES -- GENERATED by tools/gen_mapscenes.py; DO NOT EDIT.",
         "#",
         "# Which of a HeartGold map's people its own arrival script leaves",
-        "# HIDDEN when it runs on a save that was never played: every",
-        "# variable zero, every flag clear, no badge, no phone book, no",
-        "# party, no clock. The generator lists every read it answers.",
+        "# HIDDEN when it runs on a save whose story has been cleared:",
+        "# std_init's new game, then every variable and flag mmo/STORYEND",
+        "# says the story leaves behind, every badge held, and no phone",
+        "# book, no party, no clock. The generator lists every read it",
+        "# answers.",
         "#",
         "# An object event is created when its eventFlag is CLEAR, in both",
         "# games. The numbers cannot cross (they are HeartGold's), so a port",
         "# drops the object instead: tools/portmap.py carries an object whose",
         "# flag is FLAG_NOTHING or is not named on this map's row, and leaves",
-        "# behind the ones a flag here hides. `hide=N` is a person the script",
+        "# behind the ones a flag here hides. A row names only the flags the",
+        "# map's own people carry. `hide=N` is a person the script",
         "# deletes by number on load (HidePerson) and `show=N` one it creates",
         "# whatever its flag says (ShowPerson).",
         "#",

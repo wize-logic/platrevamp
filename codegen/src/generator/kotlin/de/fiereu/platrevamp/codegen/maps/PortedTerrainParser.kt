@@ -131,7 +131,10 @@ class PortedTerrainParser(
 
     // After the cuts: a shared-matrix map's people are placed in its region's frame, and that
     // frame is not known until the region has been cut out of the overworld.
-    val npcSources = readSourceTrainers(ordered, readMartScripts())
+    val npcSources =
+        readSourceTrainers(ordered, readMartScripts(), readApricornTrees(), readStaticSites())
+    val headbutt = readHeadbutt()
+    val rubble = readRubble()
     val maps =
         ordered.map { row ->
           val matrix = refs.getValue(row.name)
@@ -142,7 +145,8 @@ class PortedTerrainParser(
               matrix,
               encounters[row.enc].orEmpty(),
               portWarps(row, warpSources, byHeader),
-              npcSources[row.header].orEmpty())
+              npcSources[row.header].orEmpty(),
+              FieldMoveTables(headbutt[row.header], rubble[row.header]))
         }
     println(
         "[maps] ported: ${maps.size} map(s) of ${regions.joinToString(", ")} " +
@@ -156,6 +160,7 @@ class PortedTerrainParser(
         tileBehaviors = tileBehaviors,
         terrainPackage = "$GENERATED_PACKAGE.$PORTED_PACKAGE.terrain",
         marts = readMarts(),
+        headbuttLuts = readHeadbuttLuts(),
     )
   }
 
@@ -171,6 +176,26 @@ class PortedTerrainParser(
    * Read as text because that is what the decomp is: three declarations whose shapes are fixed by
    * the assembler that wrote them.
    */
+  /**
+   * Which fruit each Apricorn tree grows, by the tree's index: the source's `sTreeApricorns`, read
+   * as text the way the mart tables are, with the kind names resolved through its own constants. An
+   * object on the map carries only the index; this is where the fruit comes from.
+   */
+  private fun readApricornTrees(): Map<Int, Int> {
+    val kinds =
+        APRICORN_KIND.findAll(File(decompDir, APRICORN_KINDS).readText()).associate {
+          it.groupValues[1] to it.groupValues[2].toInt()
+        }
+    val body =
+        APRICORN_TABLE.find(File(decompDir, APRICORN_SOURCE).readText())?.groupValues?.get(1)
+            ?: error("$APRICORN_SOURCE has no sTreeApricorns")
+    return APRICORN_NAME.findAll(body.replace(Regex("//[^\n]*"), ""))
+        .mapIndexed { index, m ->
+          index to (kinds[m.value] ?: error("$APRICORN_SOURCE names ${m.value}"))
+        }
+        .toMap()
+  }
+
   private fun readMarts(): ParsedMarts {
     val src = File(decompDir, MART_SOURCE).readText()
     val items =
@@ -245,6 +270,27 @@ class PortedTerrainParser(
       for (entry in blocks.keys.filter { it.startsWith("scr_seq") }) {
         walkForMart(entry, blocks)?.let { out[entry] = it }
       }
+    }
+    return out
+  }
+
+  /**
+   * The people whose script stages a wild fight, `(map name, object index) -> (species, level)`,
+   * out of mmo/STATIC_SITES. The porter's fold is the one oracle for which scenes reach their
+   * `WildBattle` -- it walks every script against the story's end, and it needs the cartridge to do
+   * it -- so the cook writes its answer down as that table and this side marks exactly those
+   * people, no more: a walk of the assembler sources from here took in the Snorlax whose scene
+   * needs the radio, the Route 25 Suicune behind a command nobody pairs, and Ho-Oh at the other
+   * version's level, none of which the client can offer.
+   */
+  private fun readStaticSites(): Map<Pair<String, Int>, Pair<Int, Int>> {
+    val file = File(mmoDir, STATIC_SITES)
+    if (!file.isFile) return emptyMap()
+    val out = mutableMapOf<Pair<String, Int>, Pair<Int, Int>>()
+    for (line in file.readLines()) {
+      val m = STATIC_ROW.matchEntire(line.trim()) ?: continue
+      out[m.groupValues[7] to m.groupValues[2].toInt()] =
+          m.groupValues[3].toInt() to m.groupValues[4].toInt()
     }
     return out
   }
@@ -391,11 +437,19 @@ class PortedTerrainParser(
       encounters: List<ParsedEncounterTable>,
       warps: List<ParsedWarp>,
       npcs: List<ParsedNpc>,
+      fieldMoves: FieldMoveTables,
   ): ParsedMap =
       ParsedMap(
           // Only a cave map is asked, and a cave map never shares its matrix with anything but
           // another floor of the same cave -- so the matrix's answer is this map's.
           hasGrass = matrix.hasGrass,
+          // A headbutt tree's tiles are in the source's own frame, as its objects are.
+          headbuttTrees =
+              fieldMoves.headbutt?.trees?.map {
+                val (ox, oy) = originOf(row)
+                it.copy(x = it.x - ox, y = it.y - oy)
+              } ?: emptyList(),
+          rubble = fieldMoves.rubble,
           regionName = row.region,
           sourceName = row.name,
           groupName = "bank${header shr 8}",
@@ -412,7 +466,7 @@ class PortedTerrainParser(
           borderTiles = emptyList(),
           blockData = "",
           behaviorData = "",
-          encounters = encounters,
+          encounters = encounters + fieldMoves.headbutt?.tables.orEmpty(),
           encounterForms = null,
           lighting = "Lighting.REGULAR",
           weather = "Weather.REGULAR_WEATHER",
@@ -549,6 +603,46 @@ class PortedTerrainParser(
       val region: String,
   )
 
+  /**
+   * The flags each map's arrival script leaves set: mmo/MAPSCENES, `hg <map> NAME=n ...`; a map
+   * written down as `?` is absent, which reads as "every flag hides" the way the porter reads it.
+   */
+  private fun readScenes(): Map<String, Set<String>> {
+    val file = File(mmoDir, MAPSCENES)
+    if (!file.isFile) error("no ${file.path}; run tools/gen_mapscenes.py")
+    val out = mutableMapOf<String, Set<String>>()
+    for (line in file.readLines()) {
+      val m = SCENE_ROW.matchEntire(line) ?: continue
+      val rest = m.groupValues[2].substringBefore('#').trim()
+      if (rest == "?") continue
+      out[m.groupValues[1]] =
+          rest
+              .split(Regex("\\s+"))
+              .filter { '=' in it && !it.startsWith("hide=") && !it.startsWith("show=") }
+              .map { it.substringBefore('=') }
+              .toSet()
+    }
+    return out
+  }
+
+  private class Walls(
+      val set: MutableSet<String> = mutableSetOf(),
+      val cleared: MutableSet<String> = mutableSetOf()
+  )
+
+  /** mmo/MAPWALLS: `hg <map> set|clear NAME=n`, the hand-written rows over the scene. */
+  private fun readWalls(): Map<String, Walls> {
+    val file = File(mmoDir, MAPWALLS)
+    if (!file.isFile) return emptyMap()
+    val out = mutableMapOf<String, Walls>()
+    for (line in file.readLines()) {
+      val m = WALL_ROW.matchEntire(line) ?: continue
+      val walls = out.getOrPut(m.groupValues[1]) { Walls() }
+      (if (m.groupValues[2] == "set") walls.set else walls.cleared).add(m.groupValues[3])
+    }
+    return out
+  }
+
   /** One door of the source's own events, still in source-global coordinates. */
   private class SourceWarp(val x: Int, val z: Int, val destId: Int, val anchor: Int)
 
@@ -608,14 +702,21 @@ class PortedTerrainParser(
    * refused (`platrevamp_boot.c`), so the fight is the server's or it is nobody's.
    *
    * A person the source's own story hides is left out for the same reason the porter leaves them
-   * out: their scene is not one a visitor arrives in the middle of.
+   * out, and by the same two tables: mmo/MAPSCENES says which flags a map's arrival script leaves
+   * set on a save whose story is over (tools/gen_mapscenes.py over mmo/STORYEND), and mmo/MAPWALLS
+   * is the hand that moves a person the story stood in a visitor's way. A trainer whose flag is set
+   * there is not standing; every other flagged trainer is, the way the client draws them.
    */
   private fun readSourceTrainers(
       rows: List<MapRow>,
       marts: Map<String, Int>,
+      apricornTrees: Map<Int, Int>,
+      statics: Map<Pair<String, Int>, Pair<Int, Int>> = emptyMap(),
   ): Map<Int, List<ParsedNpc>> {
     val dir = File(decompDir, ZONE_EVENTS)
     if (!dir.isDirectory) return emptyMap()
+    val scenes = readScenes()
+    val walls = readWalls()
     val trainerIds =
         Regex("""#define\s+(TRAINER_\w+)\s+(\d+)""")
             .findAll(File(decompDir, TRAINER_IDS).readText())
@@ -643,9 +744,44 @@ class PortedTerrainParser(
             // entry's address in the table plus the one-based numbering scripts are called by.
             val label = SCRIPT_LABEL.find(script)?.groupValues?.get(1)
             val shelf = if (id == 0) label?.let { marts[it] } ?: -1 else -1
-            if (id == 0 && shelf < 0) return@mapIndexedNotNull null
+            // And a third: an Apricorn tree, whose pick the server answers. The row says which
+            // tree and which fruit in its script string, the way a sign would name its script.
+            val treeIndex =
+                if (script == APRICORN_SCRIPT) obj["param0"]?.jsonPrimitive?.intOrNull else null
+            val tree =
+                treeIndex?.let {
+                  "apricorn:$it:${apricornTrees[it] ?: error("apricorn tree $it grows nothing")}"
+                }
+            // And a fourth: a breakable rock, whose smash the server rolls -- what the rubble
+            // met, and what it left behind. The row only says where a rock stands; the press
+            // and the shatter are the client's own routine.
+            val rock = if (script == ROCK_SCRIPT) ROCK_MARK else null
+            // And a fifth: a person whose script stages a wild fight, which this server deals
+            // on the press and remembers per character (StaticEncounterService). The row says
+            // the species and the level the source's own script names, the way the porter's
+            // static_sites.txt does; the lead-up to the fight is the client's folded script.
+            val site = if (id == 0) statics[row.name to index] else null
+            val static = site?.let { "$STATIC_MARK${it.first}:${it.second}" }
+            if (id == 0 && shelf < 0 && tree == null && rock == null && static == null) {
+              return@mapIndexedNotNull null
+            }
             val flag = obj["eventFlag"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (flag.isNotEmpty() && flag != "FLAG_NOTHING") return@mapIndexedNotNull null
+            // A rock's flag is a map-temp one: the record that it was smashed this visit, which
+            // every map change clears. That is not a story hiding it, and the rock stays.
+            val hiddenByScene =
+                flag.isNotEmpty() &&
+                    flag != "FLAG_NOTHING" &&
+                    !(rock != null && flag.startsWith(MAP_TEMP_FLAG)) &&
+                    (scenes[row.name]?.contains(flag) ?: true)
+            val wall = walls[row.name]
+            // A static site crosses whatever the story's end says about its flag -- a visitor's
+            // world offers every one of those fights once -- and only a `set` row drops it.
+            val hidden =
+                if (static != null) wall?.set?.contains(flag) == true
+                else
+                    (hiddenByScene && wall?.cleared?.contains(flag) != true) ||
+                        wall?.set?.contains(flag) == true
+            if (hidden) return@mapIndexedNotNull null
             ParsedNpc(
                 entityIdx = index,
                 // NOT a sprite of this game's. The client draws a ported map's people from the
@@ -667,8 +803,10 @@ class PortedTerrainParser(
                     FACING.getOrElse(obj["facingDirection"]?.jsonPrimitive?.intOrNull ?: 0) {
                       "Direction.DOWN"
                     },
-                script = "",
-                hideFlag = "",
+                script = static ?: tree ?: rock ?: "",
+                // A won site hides behind a flag of this server's own: the character's story
+                // flags carry it, and the client hides its copy behind the porter's band.
+                hideFlag = if (static != null) "${row.region}/static:${row.name}:$index" else "",
                 // A trainer's first data word is how far they see. A clerk's is not, so nobody
                 // is challenged from behind a counter.
                 sightRange = if (id == 0) 0 else obj["param0"]?.jsonPrimitive?.intOrNull ?: 0,
@@ -721,7 +859,7 @@ class PortedTerrainParser(
   private fun readMapRows(): List<MapRow> {
     val file = File(mmoDir, MAPS)
     require(file.isFile) { "no ${file.path}; run mmo/tools/gen_maps.py" }
-    // Split rather than matched: a row is fourteen fields and a place name with
+    // Split rather than matched: a row is sixteen fields and a place name with
     // spaces in it, and a regular expression for that is one somebody has to
     // recount every time a column is added.
     val rows =
@@ -741,7 +879,7 @@ class PortedTerrainParser(
               )
             }
     require(rows.isNotEmpty()) {
-      "${file.path} has no rows in the fourteen-column shape; run mmo/tools/gen_maps.py"
+      "${file.path} has no rows in the sixteen-column shape; run mmo/tools/gen_maps.py"
     }
     return rows
   }
@@ -786,7 +924,7 @@ class PortedTerrainParser(
       val tables = mutableListOf<ParsedEncounterTable>()
       landTable(obj, species)?.let { tables += it }
       rangeTable(obj["surf"], species, "EncounterMethod.WATER", WATER_WEIGHTS)?.let { tables += it }
-      rangeTable(obj["rock_smash"], species, "EncounterMethod.ROCK_SMASH", ROD_WEIGHTS)?.let {
+      rangeTable(obj["rock_smash"], species, "EncounterMethod.ROCK_SMASH", ROCK_WEIGHTS)?.let {
         tables += it
       }
       val fishing = obj["fishing"]?.jsonObject
@@ -931,6 +1069,226 @@ class PortedTerrainParser(
    * construction for reading its data; that the destination agrees about them is a separate claim
    * and `mmo/tests/mapformat_test.sh` is where it is checked, over both trees' headers.
    */
+  /** What a field move meets on one map: its headbutt trees and tables, and its rubble. */
+  private class FieldMoveTables(val headbutt: HeadbuttEntry?, val rubble: ParsedRubble?)
+
+  /** A map's headbutt trees and the three tables they roll, keyed by the source header. */
+  private class HeadbuttEntry(
+      val tables: List<ParsedEncounterTable>,
+      val trees: List<ParsedHeadbuttTree>,
+  )
+
+  /**
+   * What lives in the trees, out of the source game's own headbutt archive.
+   *
+   * `files/arc/headbutt.json` is committed in that decompilation as text, one entry per map header
+   * in header order (its `.json.txt` template assembles the member the game reads by `mapId`). An
+   * entry is three six-slot tables -- common, rare, secret -- and the trees, each a group of tiles;
+   * the source pads every group to six coordinates and takes `index / 6` as the tree, so the
+   * group's position IS the tree's index and the secret groups follow the regular ones.
+   *
+   * Which table a tree rolls is decided at the press, from the tree's index and the trainer's id
+   * (`Headbutt_GetTreeTypeFromTable`); a tile in no group is a tree nothing lives in. The slot
+   * weights are the source's own roll (`EncounterSlot_WildMonSlotRoll_Headbutt`: 50, 15, 15, 10, 5,
+   * 5), and a listed tree always answers, so the tables carry a rate of a hundred. A
+   * version-exclusive slot takes HeartGold's, as the grass does.
+   */
+  private fun readHeadbutt(): Map<Int, HeadbuttEntry> {
+    val file = File(decompDir, HEADBUTT_TABLES)
+    if (!file.isFile) {
+      println("[maps] ported: no ${file.path}, so nothing lives in the trees")
+      return emptyMap()
+    }
+    val species = readSpecies()
+    val out = mutableMapOf<Int, HeadbuttEntry>()
+    val root = Json.parseToJsonElement(file.readText()).jsonObject
+    root["tables"]?.jsonArray.orEmpty().forEachIndexed { header, element ->
+      val obj = element.jsonObject
+      val trees = mutableListOf<ParsedHeadbuttTree>()
+      val regular = obj["Trees"]?.jsonArray.orEmpty()
+      regular.forEachIndexed { index, group ->
+        group.jsonArray.forEach { tile ->
+          val t = tile.jsonObject
+          trees +=
+              ParsedHeadbuttTree(
+                  x = t["x"]?.jsonPrimitive?.intOrNull ?: return@forEach,
+                  y = t["y"]?.jsonPrimitive?.intOrNull ?: return@forEach,
+                  tree = index,
+                  secret = false)
+        }
+      }
+      obj["SecretTrees"]?.jsonArray.orEmpty().forEachIndexed { index, group ->
+        group.jsonArray.forEach { tile ->
+          val t = tile.jsonObject
+          trees +=
+              ParsedHeadbuttTree(
+                  x = t["x"]?.jsonPrimitive?.intOrNull ?: return@forEach,
+                  y = t["y"]?.jsonPrimitive?.intOrNull ?: return@forEach,
+                  tree = regular.size + index,
+                  secret = true)
+        }
+      }
+      if (trees.isEmpty()) return@forEachIndexed
+      val tables =
+          HEADBUTT_TABLE_KEYS.mapNotNull { (key, method) ->
+            headbuttTable(obj[key], species, method)
+          }
+      if (tables.isEmpty()) return@forEachIndexed
+      out[header] = HeadbuttEntry(tables, trees)
+    }
+    println(
+        "[maps] ported: ${out.size} maps with headbutt trees, " +
+            "${out.values.sumOf { it.trees.size }} tree tiles")
+    return out
+  }
+
+  /**
+   * Which of a map's trees are rare for a given trainer, out of the source's own lookup tables.
+   *
+   * `Headbutt_GetTreeType_Regular` (`src/field/headbutt.c`) picks a row by the trainer id's last
+   * digit from one of five tables, chosen by how many regular trees the map has -- one, two, three,
+   * four, or five and more, where the tree's index wraps at five -- and the row says, per tree,
+   * whether it rolls the common table, the rare one, or nothing. The names in the tables are the
+   * source's `enum TreeType`; -1 is its `TREETYPE_NONE`. Read as text, and the counts checked, so a
+   * table that grows a column stops the build rather than a tree.
+   */
+  private fun readHeadbuttLuts(): Map<Int, List<List<Int>>> {
+    val file = File(decompDir, HEADBUTT_SOURCE)
+    if (!file.isFile) return emptyMap()
+    val text = file.readText()
+    val out = mutableMapOf<Int, List<List<Int>>>()
+    for ((count, suffix) in HEADBUTT_LUTS) {
+      val body =
+          Regex(
+                  """sRareTreeLUT_$suffix\[\]\[(\d+)\]\s*=\s*\{(.*?)\};""",
+                  RegexOption.DOT_MATCHES_ALL)
+              .find(text) ?: error("$HEADBUTT_SOURCE has no sRareTreeLUT_$suffix")
+      val width = body.groupValues[1].toInt()
+      require(width == count) { "sRareTreeLUT_$suffix is $width wide, not $count" }
+      val rows =
+          Regex("""\{([^{}]*)\}""").findAll(body.groupValues[2]).map { row ->
+            TREE_TYPE.findAll(row.groupValues[1]).map { TREE_TYPES.getValue(it.value) }.toList()
+          }
+      val table = rows.toList()
+      require(table.isNotEmpty() && table.all { it.size == count }) {
+        "sRareTreeLUT_$suffix has a row that is not $count wide"
+      }
+      out[count] = table
+    }
+    return out
+  }
+
+  private fun headbuttTable(
+      element: kotlinx.serialization.json.JsonElement?,
+      species: Map<String, Int>,
+      method: String,
+  ): ParsedEncounterTable? {
+    val slots =
+        element?.jsonArray.orEmpty().mapIndexedNotNull { index, mon ->
+          val entry = mon.jsonObject
+          val at = entry["species"]
+          val name =
+              when (at) {
+                is JsonObject -> at[HEADBUTT_VERSION]?.jsonPrimitive?.contentOrNull
+                is JsonPrimitive -> at.contentOrNull
+                else -> null
+              } ?: return@mapIndexedNotNull null
+          val id = species[name] ?: error("unknown species $name in $HEADBUTT_TABLES")
+          val weight = HEADBUTT_WEIGHTS.getOrNull(index) ?: return@mapIndexedNotNull null
+          val lo = entry["minLevel"]?.jsonPrimitive?.intOrNull ?: 0
+          val hi = entry["maxLevel"]?.jsonPrimitive?.intOrNull ?: lo
+          if (id == 0) null
+          else ParsedEncounterSlot(speciesId = id, minLevel = lo, maxLevel = hi, weight = weight)
+        }
+    return if (slots.isEmpty()) null else ParsedEncounterTable(method, HEADBUTT_RATE, slots)
+  }
+
+  /**
+   * What a smashed rock leaves behind, per map, out of the source's own archive and source.
+   *
+   * The odds are a 540-member archive committed to that decompilation as a binary (`a/2/5/3`, one
+   * four-byte record per map header: the chance out of a hundred, then which of three item tables),
+   * and the tables themselves are compiled into `src/field/rock_smash_item.c`, where two of them
+   * differ between the cartridges under `#ifdef HEARTGOLD`. This reads the archive as the game does
+   * and the tables as text, and takes HeartGold's branch, as the encounters do. A row of zero odds
+   * is a map whose rubble is only rubble, and has no entry.
+   */
+  private fun readRubble(): Map<Int, ParsedRubble> {
+    val narc = File(decompDir, ROCK_SMASH_ODDS)
+    val source = File(decompDir, ROCK_SMASH_SOURCE)
+    val header = File(decompDir, ROCK_SMASH_KINDS)
+    if (!narc.isFile || !source.isFile || !header.isFile) {
+      println("[maps] ported: no rock smash odds under ${decompDir.path}; rubble is only rubble")
+      return emptyMap()
+    }
+    val kinds =
+        ROCK_SMASH_KIND.findAll(header.readText()).associate {
+          it.groupValues[2].toInt() to it.groupValues[1]
+        }
+    val text = source.readText()
+    val tables =
+        kinds.mapValues { (_, name) ->
+          // ROCK_SMASH_TYPE_RUINS_OF_ALPH names sRockSmashItems_RuinsOfAlph.
+          val table =
+              name.removePrefix("ROCK_SMASH_TYPE_").lowercase().split('_').joinToString("") {
+                it.replaceFirstChar(Char::uppercase)
+              }
+          val body =
+              Regex(
+                      """#ifdef HEARTGOLD\s*static const u16 sRockSmashItems_$table\[\]\s*=\s*\{(.*?)\}""",
+                      RegexOption.DOT_MATCHES_ALL)
+                  .find(text)
+                  ?.groupValues
+                  ?.get(1)
+                  ?: Regex(
+                          """static const u16 sRockSmashItems_$table\[\]\s*=\s*\{(.*?)\}""",
+                          RegexOption.DOT_MATCHES_ALL)
+                      .find(text)
+                      ?.groupValues
+                      ?.get(1)
+                  ?: error("$ROCK_SMASH_SOURCE has no sRockSmashItems_$table")
+          val items =
+              ITEM_NAME.findAll(body).map { "Items." + it.value.removePrefix("ITEM_") }.toList()
+          require(items.size == ROCK_SMASH_TABLE_SIZE) {
+            "sRockSmashItems_$table holds ${items.size} items, and the draw wants $ROCK_SMASH_TABLE_SIZE"
+          }
+          items
+        }
+    val out = mutableMapOf<Int, ParsedRubble>()
+    narcMembers(narc).forEachIndexed { header, member ->
+      if (member.size < 4) return@forEachIndexed
+      val buf = ByteBuffer.wrap(member).order(ByteOrder.LITTLE_ENDIAN)
+      val odds = buf.getShort(0).toInt() and 0xFFFF
+      val kind = buf.getShort(2).toInt() and 0xFFFF
+      if (odds == 0) return@forEachIndexed
+      val items = tables[kind] ?: error("rock smash row $header names item table $kind")
+      out[header] = ParsedRubble(odds, items)
+    }
+    println("[maps] ported: ${out.size} maps whose rubble holds something")
+    return out
+  }
+
+  /**
+   * The members of an archive committed to the decompilation as the built file: a `BTAF` table of
+   * (start, end) pairs after the header, and the bytes after the `GMIF` chunk's own header.
+   */
+  private fun narcMembers(file: File): List<ByteArray> {
+    val bytes = file.readBytes()
+    val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    require(String(bytes, 0, 4, Charsets.US_ASCII) == "NARC") { "${file.path} is not a NARC" }
+    require(String(bytes, 0x10, 4, Charsets.US_ASCII) == "BTAF") { "${file.path}: no BTAF" }
+    val count = buf.getInt(0x18)
+    val btnfAt = 0x10 + buf.getInt(0x14)
+    val gmifAt = btnfAt + buf.getInt(btnfAt + 4)
+    require(String(bytes, gmifAt, 4, Charsets.US_ASCII) == "GMIF") { "${file.path}: no GMIF" }
+    val dataAt = gmifAt + 8
+    return List(count) { i ->
+      val start = buf.getInt(0x1C + 8 * i)
+      val end = buf.getInt(0x20 + 8 * i)
+      bytes.copyOfRange(dataAt + start, dataAt + end)
+    }
+  }
+
   private fun readSpecies(): Map<String, Int> {
     val file = File(decompDir, SPECIES)
     require(file.isFile) { "no ${file.path}; the encounter species have no numbers without it" }
@@ -1001,6 +1359,10 @@ class PortedTerrainParser(
     private const val SPECIES = "include/constants/species.h"
     private const val MAP_MATRIX_DIR = "files/fielddata/mapmatrix/map_matrix"
     private const val MAPS = "MAPS"
+    private const val MAPSCENES = "MAPSCENES"
+    private const val MAPWALLS = "MAPWALLS"
+    private val SCENE_ROW = Regex("""^hg\s+(\S+)\s+(.*)$""")
+    private val WALL_ROW = Regex("""^hg\s+(\S+)\s+(set|clear)\s+(\w+)=\S+.*$""")
     private const val TERRAIN_MAP = "TERRAIN_MAP"
 
     /** Matrix 0 is the one every outdoor map of both regions shares. */
@@ -1032,10 +1394,54 @@ class PortedTerrainParser(
     private const val TRAINER_IDS = "include/constants/trainers.h"
     private const val ITEM_IDS = "include/constants/items.h"
     private const val MART_SOURCE = "src/scrcmd_mart.c"
+    // The Apricorn trees: one routine for all of them, and a table compiled into the game that
+    // says which fruit grows on the tree whose index an object carries in its first data word.
+    private const val APRICORN_SOURCE = "src/apricorn_tree_sys.c"
+    private const val APRICORN_KINDS = "include/constants/apricorns.h"
+    private const val APRICORN_SCRIPT = "std_apricorn_tree"
+    private val APRICORN_TABLE =
+        Regex("""sTreeApricorns\[[^\]]*\]\s*=\s*\{(.*?)\}\s*;""", RegexOption.DOT_MATCHES_ALL)
+    private val APRICORN_KIND = Regex("""#define\s+(APRICORN_\w+)\s+(\d+)""")
+    private val APRICORN_NAME = Regex("""APRICORN_\w+""")
+    // The rocks and the trees a field move is used on. A rock is an object routed to the
+    // source's rock-smash routine; the server keeps it as an npc marked ROCK_MARK so the smash
+    // can be checked against a rock the player faces. The trees are not objects at all.
+    private const val ROCK_SCRIPT = "std_field_rock_smash"
+    private const val ROCK_MARK = "rock"
+    private const val MAP_TEMP_FLAG = "FLAG_MAPTEMP_"
+    private const val ROCK_SMASH_ODDS = "files/a/2/5/3"
+    private const val ROCK_SMASH_SOURCE = "src/field/rock_smash_item.c"
+    private const val ROCK_SMASH_KINDS = "include/field/rock_smash_item.h"
+    private const val ROCK_SMASH_TABLE_SIZE = 8
+    private val ROCK_SMASH_KIND = Regex("""#define\s+(ROCK_SMASH_TYPE_\w+)\s+(\d+)""")
+    private val ITEM_NAME = Regex("""ITEM_\w+""")
+    private const val HEADBUTT_TABLES = "files/arc/headbutt.json"
+    private const val HEADBUTT_SOURCE = "src/field/headbutt.c"
+    private val HEADBUTT_LUTS = listOf(1 to "1", 2 to "2", 3 to "3", 4 to "4", 5 to "5Plus")
+    private val TREE_TYPE = Regex("""TREETYPE_\w+""")
+    private val TREE_TYPES =
+        mapOf(
+            "TREETYPE_COMMON" to 0,
+            "TREETYPE_RARE" to 1,
+            "TREETYPE_SECRET" to 2,
+            "TREETYPE_NONE" to -1)
+    private const val HEADBUTT_VERSION = "gold"
+    private const val HEADBUTT_RATE = 100
+    private val HEADBUTT_TABLE_KEYS =
+        listOf(
+            "CommonMons" to "EncounterMethod.HEADBUTT_COMMON",
+            "RareMons" to "EncounterMethod.HEADBUTT_RARE",
+            "SecretMons" to "EncounterMethod.HEADBUTT_SECRET",
+        )
     private const val MART_COMMON_TABLE = "_020FBF22"
     private const val MART_SPECIAL_TABLE = "_0210FA3C"
     private const val FIELD_SCRIPTS = "files/fielddata/script/scr_seq"
     private const val MART_WALK_CAP = 64
+    /** The mark on a static site's script: `static:<species>:<level>`. */
+    const val STATIC_MARK = "static:"
+    private const val STATIC_SITES = "STATIC_SITES"
+    // header oid species level flag src_flag name
+    private val STATIC_ROW = Regex("""(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)""")
     private val LABEL = Regex("""(\w+):""")
     private val SCRIPT_LABEL = Regex("""_EV_(scr_seq_\w+)""")
     private val SHOP_VAR = Regex("""SetVar VAR_SPECIAL_x8004, *(\d+)""")
@@ -1053,9 +1459,10 @@ class PortedTerrainParser(
 
     /**
      * How many fields a row has before the place name, which has spaces in it: the `hg` tag, name,
-     * header, area bank, matrix, events, scripts, msg, enc, kind, region, bgm, battle background.
+     * header, area bank, matrix, events, scripts, msg, enc, kind, region, bgm, battle background,
+     * arrival-script header, area icon, camera type.
      */
-    private const val COLUMNS = 14
+    private const val COLUMNS = 16
     private val SPACES = Regex("""\s+""")
     private val TERRAIN_ROW = Regex("""^0x([0-9A-F]{2})\s+0x([0-9A-F]{2})\s+(\S+)""")
     private val SPECIES_ROW = Regex("""#define\s+(SPECIES_\w+)\s+(\d+)""")
@@ -1071,5 +1478,9 @@ class PortedTerrainParser(
     private val LAND_WEIGHTS = listOf(20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1)
     private val WATER_WEIGHTS = listOf(60, 30, 5, 4, 1)
     private val ROD_WEIGHTS = listOf(40, 40, 15, 4, 1)
+    // A smashed rock rolls two slots (`EncounterSlot_WildMonSlotRoll_RockSmash`: the second one
+    // in five), and a headbutted tree six (`EncounterSlot_WildMonSlotRoll_Headbutt`).
+    private val ROCK_WEIGHTS = listOf(80, 20)
+    private val HEADBUTT_WEIGHTS = listOf(50, 15, 15, 10, 5, 5)
   }
 }

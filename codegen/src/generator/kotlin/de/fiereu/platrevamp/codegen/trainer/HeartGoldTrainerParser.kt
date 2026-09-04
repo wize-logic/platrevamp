@@ -42,6 +42,7 @@ class HeartGoldTrainerParser(private val rootDir: File) {
     val all =
         json.parseToJsonElement(file.readText()).jsonObject["trainers"]?.jsonArray
             ?: error("${file.path} has no `trainers` array; its shape changed")
+    val awards = readBadgeAwards(all)
 
     return all.mapIndexedNotNull { id, element ->
           if (id == 0) return@mapIndexedNotNull null // TRAINER_NONE, the empty slot
@@ -62,10 +63,68 @@ class HeartGoldTrainerParser(private val rootDir: File) {
               prizeRate = prizeRates[trainerClass] ?: 0,
               party = party,
               defeatedFlag = names[id]?.let { "johto/FLAG_DEFEATED_$it" } ?: "",
+              badge = awards[trainerClass] ?: "",
           )
         }
         .sortedBy { it.id }
   }
+
+  /**
+   * Which badge a trainer class earns the player, out of the gym scripts.
+   *
+   * Sixteen scripts in the source say `GiveBadge BADGE_X`, one per gym, and name the leader whose
+   * fight comes before it -- all but Blackthorn's, where the Rising Badge is handed over two rooms
+   * from the gym after the Dragon's Den test. So the leader is the one the badge's own script
+   * fights, and only where it fights nobody is the leader looked for in the other scripts of the
+   * badge's map area (the three-letter code the script files carry: `D44` for Blackthorn and the
+   * Den). What is remembered is the leader's CLASS, because every leader has one of their own
+   * (`TRAINERCLASS_LEADER_FALKNER`) and their rematch entries share it. The key is the region's
+   * own: HeartGold numbers Johto's badges 0..7 and Kanto's 8..15.
+   *
+   * The area alone is not enough: Saffron's gym shares its area with the Fighting Dojo, whose
+   * rematch script names all sixteen leaders, and pairing by area handed the Marsh Badge to the
+   * five of them whose own gym scripts sort before Saffron's.
+   */
+  private fun readBadgeAwards(trainers: JsonArray): Map<String, String> {
+    val badgeIds = defines("badge.h", "BADGE_")
+    val dir = File(rootDir, "files/fielddata/script/scr_seq")
+    if (!dir.isDirectory) return emptyMap()
+    val scripts = dir.listFiles { f -> f.name.endsWith(".s") }.orEmpty()
+    val byArea = scripts.groupBy { areaOf(it.name) }
+    val classOf =
+        trainers.withIndex().associate { (id, element) ->
+          (trainerIds.entries.firstOrNull { it.value == id }?.key ?: "") to
+              element.jsonObject["class"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        }
+    val out = mutableMapOf<String, String>()
+    for (script in scripts) {
+      val badge = GIVE_BADGE.find(script.readText())?.groupValues?.get(1) ?: continue
+      val id =
+          badgeIds[badge] ?: error("${script.name} gives $badge, which badge.h does not number")
+      val region = if (id < KANTO_FIRST_BADGE) "johto" else "kanto"
+      val key = "$region/BADGE_ID_${badge.removePrefix("BADGE_")}"
+      val own = leaderClasses(listOf(script), classOf)
+      val leaders = own.ifEmpty { leaderClasses(byArea[areaOf(script.name)].orEmpty(), classOf) }
+      require(leaders.size == 1) {
+        "${script.name} gives $badge and names ${leaders.size} leader(s): $leaders"
+      }
+      out[leaders.single()] = key
+    }
+    println("[trainer] ${out.size} leader class(es) award a badge out of ${byArea.size} areas")
+    return out
+  }
+
+  /** The classes of every `TRAINER_LEADER_*` the scripts fight. */
+  private fun leaderClasses(scripts: List<File>, classOf: Map<String, String>): Set<String> =
+      scripts
+          .flatMap { LEADER.findAll(it.readText()).map { m -> m.value }.toList() }
+          .mapNotNull { classOf[it] }
+          .filter { it.isNotEmpty() }
+          .toSet()
+
+  /** The map-area code of a script file: `scr_seq_0859_T22GYM0101.s` is area `T22`. */
+  private fun areaOf(name: String): String =
+      name.removePrefix("scr_seq_").substringAfter('_').take(3)
 
   private fun toMon(member: JsonObject): ParsedTrainerMon? {
     val dexId = speciesIds[member["species"]?.jsonPrimitive?.contentOrNull] ?: return null
@@ -121,3 +180,9 @@ class HeartGoldTrainerParser(private val rootDir: File) {
     val DEFINE_ROW = Regex("""^#define\s+(\w+)\s+(\d+)\s*$""")
   }
 }
+
+private val GIVE_BADGE = Regex("""GiveBadge\s+(BADGE_\w+)""")
+private val LEADER = Regex("""TRAINER_LEADER_\w+""")
+
+/** HeartGold's `BADGE_BOULDER`: the first of Kanto's eight. */
+private const val KANTO_FIRST_BADGE = 8

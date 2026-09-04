@@ -1,12 +1,13 @@
 # A server a friend can dial
 
 Two windows on one machine already meet. Two people need the rest of this
-page: the client tarball, a 128 MiB cartridge image the other person builds
-themselves, 32-bit C libraries and SDL2, an account, and a login server that
-hands out an address that is not `127.0.0.1`.
+page: the client tarball, the other person's own legal backups of three
+cartridges (Platinum, Heart Gold and Black), 32-bit C libraries and SDL2, an
+account, and a login server that hands out an address that is not
+`127.0.0.1`.
 
-The ROM is the real cost. Nothing here ships one, and nothing here is a
-way around building it.
+The cartridges are the real cost. Nothing here ships one, and nothing here
+is a way around owning them.
 
 ## What the friend types
 
@@ -97,10 +98,12 @@ sudo apt install libc6:i386 libsdl2-2.0-0
 Without `libc6:i386`, `bin/pokeplatinum` prints `No such file or directory`
 for a file that is plainly there. That is the 32-bit loader missing.
 
-**The cartridge image, about 128 MB.** Build `pokeplatinum.us.nds` from the
-pokeplatinum decompilation and put it in `rom/`. It is game data and is
-not in the tarball. The launcher and the game both look in `rom/` when
-nothing else names one.
+**Three cartridge images, about half a gigabyte together.** Put legal
+backups of your own Platinum, Heart Gold and Black cartridges in `rom/`,
+under any file names: the front door reads the game code in each header,
+and it refuses to start until all three are there (SoulSilver and White
+stand in for the last two). They are game data and are not in the tarball.
+The launcher and the game both look in `rom/` when nothing else names one.
 
 Then:
 

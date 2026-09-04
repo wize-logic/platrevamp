@@ -18,18 +18,21 @@ retail in-game UI" below.
 
 **The rule going forward: new UI goes on this layer.** Not on the Poketch —
 the poketch mods are gone, the device is vanilla and the story's to switch
-on, and the window hides the second screen entirely for the whole of a
-settled field, whether the device or its unavailable placeholder is on it
-— not painted onto the guest's framebuffer, and not as a panel over a DS
-band (the host panel that once did that is deleted; its five widget
-screens return as elements here, drawn from the same snapshot fields that
-still ride the page).
+on, and by default the window hides the second screen entirely for the
+whole of a settled field, whether the device or its unavailable
+placeholder is on it — not painted onto the guest's framebuffer, and not
+as a panel over a DS band (the host panel that once did that is deleted;
+its five widget screens return as elements here, drawn from the same
+snapshot fields that still ride the page). The bar's Poketch button (K)
+asks for that screen back, and what comes back is the game's own device in
+its own band, not a replacement for it.
 
 ## Where the layer sits
 
 The window (`viewer/viewer.c`) presents each frame in this order: the world
 screen, the nameplates, the guest's second screen (drawn as nothing while
-it would be the Poketch), **then the UI layer** — so an element is never
+it would be the Poketch, unless the bar's Poketch toggle is on), **then the
+UI layer** — so an element is never
 painted under anything. (The session-state caption that used to sit between
 them is gone: the launcher reads the page while a session comes up, and a
 session that dies takes its process with it, which the message screen
@@ -216,8 +219,9 @@ Keys already spoken for: Esc (a popup, then the frontmost frame, then the
 window / cancel field), F10 (UI canvas), F11 (fullscreen), F12
 (screenshot), Enter (chat / Start), Backspace (Select), Z X S A Q W (the
 pad map), B C D G H I N P V (the HUD bar and its popups, on 31914's own
-defaults), O (fold the party strip), and every key while `f->typing` is
-set. A new chord picks something else.
+defaults), K (the Poketch) and M (the Pokegear, both ours), O (fold the
+party strip), and every key
+while `f->typing` is set. A new chord picks something else.
 
 ## The retail in-game UI
 
@@ -229,7 +233,7 @@ carries the `origin: retail` marker and the derivation; the short version:
 |---|---|---|
 | the HUD bar | `f/x71`: bottom right, 630x42, ten `f/HU` buttons of textWidth + 35 floored at 66 by 32, gap 5, border 7 | `view_ui_bar.c` over `view_ui_bar_place` |
 | its ten labels and their order | strings 1100, 1101, 1126, 1161, 1 (a dex the en table has no string for), 1471, 8034, 2353, 1116, 1102 | `bar_items[]`, in that order |
-| its keys | `config/main.properties` `client.controls.gdx.*`, libGDX key codes: B bag, C trainer, N codex, D gamemenu, V friendlist, G team, I incubator, P tradelink, H faq | the `key` field of each item |
+| its keys | `config/main.properties` `client.controls.gdx.*`, libGDX key codes: B bag, C trainer, N codex, D gamemenu, V friendlist, G team, I incubator, P tradelink, H faq | the `key` field of each item; K (the Poketch) and M (the Pokegear) are ours, on letters 31914 leaves free |
 | the three popups | `f/NA0.VD` (Community, five entries with `f/ON0.Ml0`'s submenu as its fifth row), `.M0` (PvP; its fifth entry is behind a feature flag and absent from a default session), `f/x71.r81` (Menu) | `menus[]` |
 | the frame chrome | `init.xml` `resizableframe`: 30px title bar, title inset 11, close button 24 in from the right at y 6 | `view_ui_frame_place` |
 | four frame sizes | `f/NA0.Kq` 470x320, `.oI1` 485x300, `f/Gx0` 550x370 | `wins[]` |
@@ -242,7 +246,7 @@ carries the `origin: retail` marker and the derivation; the short version:
 | the chat channel tabs | `config/main.properties`: `client.ui.chat.tab.names` Local;Global;Trade;Whispers;Battle, `client.ui.chat.tab.hidden_chat_types` the wire types each tab hides, Local the active default | `chat_tabs[]`, `view_ui_chat_tab_shows` |
 | the tab as the send channel | `chat.xml` `bottom`'s channel picker follows the active tab | `view_ui_chat_tab_send_type`, `PLATREVAMP_HUD_CMD_CHANNEL` |
 
-Four things are deliberately **not** retail's:
+Five things are deliberately **not** retail's:
 
 * **The art ships separately.** The theme PNGs stay retail's: the window
   loads them at runtime from an extracted client (see "The art" above) and
@@ -261,6 +265,13 @@ Four things are deliberately **not** retail's:
   — a click on it opens the engine's party screen, which is the half that
   can act on a monster — so five blank rectangles down the edge of the
   window would be five rectangles that do nothing.
+* **Two buttons are ours, and they name the game's own devices.** The
+  Poketch (K) and, in a working build, the Pokegear (M) sit between Gift
+  Shop and Menu. Neither is a screen this layer draws: the Pokegear asks
+  the guest to open its own, and the Poketch asks for nothing at all — the
+  device is already running on the game's lower screen and the button only
+  says whether this window draws that screen. 31914 has no equivalent
+  because 31914 has no second screen to have an opinion about.
 * **A surface with no server on this side says so, in retail's own
   sentence.** Gift Shop is 31914 string 3017 verbatim, Egg Incubators is
   101802, and the rest take 3017's sentence with their own name as its
@@ -304,6 +315,14 @@ Three parts of 31914's in-game furniture are not:
 
 Five of retail's entries name a screen the pokeplatinum port already draws
 better than a host copy would: Bag, Trainer, Pokedex, Party and Settings.
+A sixth is ours and HeartGold's: the Pokegear button (M) pushes
+`PLATREVAMP_HUD_SCREEN_POKEGEAR`, and the guest opens HeartGold's device,
+derived from its decompilation onto this engine
+(`mods/platrevamp/src/platrevamp_pokegear*.c`), drawing from the archives the
+`hgss` package carries; without that package the guest refuses and says
+why in its log. A working build's screen: a release is a Sinnoh client and
+builds no Pokegear button (`mmo/Makefile`, `DEV_FEATURES`), the way it opens
+the trainer card outright instead of asking which region's.
 Those push `PLATREVAMP_HUD_CMD_SCREEN` with an `PLATREVAMP_HUD_SCREEN_*`, and
 `mods/platrevamp/src/platrevamp_apps.c` opens the engine's own on the next
 settled field. That file is **not** the start menu: it opens the app and
@@ -328,8 +347,9 @@ chat lived and died with the second screen: gone in battle
 (`lower == GUEST`), gone in menus, gone in every layout but fill. All of
 that is deleted. The box on this layer is up whenever the session is —
 battle, bag, all four layouts — the guest's device runs vanilla and is
-never shown (the window draws nothing where the Poketch would be,
-`tests/poketch_test.sh` pins it), and FRIENDS/GUILD/MAP/PARTY/NET wait on
+shown only when the player asks for it (the window draws nothing where the
+Poketch would be until the bar's Poketch button or K says otherwise;
+`tests/poketch_test.sh` pins both halves), and FRIENDS/GUILD/MAP/PARTY/NET wait on
 the page as snapshot fields for the elements that will draw them here.
 The default walking picture is the world, the chat box, and nothing else.
 Headless behaviour keeps the console's own screens: no window, no page,

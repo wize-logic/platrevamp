@@ -3,6 +3,7 @@ package de.fiereu.platrevamp.net.game.codecs
 import de.fiereu.bytecodec.*
 import de.fiereu.platrevamp.common.ContestConditions
 import de.fiereu.platrevamp.common.ContestType
+import de.fiereu.platrevamp.common.MAX_FRIENDSHIP
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.*
@@ -14,7 +15,8 @@ import de.fiereu.platrevamp.common.enums.*
  * bytes. An unknown tag is stepped over by its length rather than ending the walk.
  *
  * Only what has nowhere else to sit goes here. The conditions and sheen do not — the record already
- * has bytes for those. The ribbon mask is a 64-bit value with no hole to fill, so it does.
+ * has bytes for those. The ribbon mask is a 64-bit value with no hole to fill, so it does, and so
+ * does the held item, which the record names nowhere at all.
  */
 private const val TAIL_TAG_SUPER_CONTEST_RIBBONS = 1
 
@@ -26,6 +28,18 @@ private const val TAIL_TAG_SUPER_CONTEST_RIBBONS = 1
 private const val TAIL_TAG_CAUGHT_WHERE = 2
 
 private const val CAUGHT_WHERE_BYTES = 6
+
+/**
+ * The item the monster is carrying, one little-endian 16-bit wire item id.
+ *
+ * It goes on the tail because the record has no field for it. That is not an oversight of this
+ * server's: the game client's own reader crosses every field of the record at its own width and
+ * none of them is an item, and the retail summary screen has no held-item label either. So there is
+ * no established position to write it at, and inventing one would move every field after it.
+ */
+private const val TAIL_TAG_HELD_ITEM = 3
+
+private const val HELD_ITEM_BYTES = 2
 
 /**
  * A monster with no ribbons and no recorded catch place writes no tail at all, so every record this
@@ -52,6 +66,14 @@ private fun encodeTail(p: Pokemon): ByteArray {
       out.add(((v shr 8) and 0xFF).toByte())
     }
   }
+  // Nothing held writes no entry, so a record for a monster carrying nothing is byte-for-byte
+  // what it was before this tag existed.
+  if (p.heldItemId != 0) {
+    out.add(TAIL_TAG_HELD_ITEM.toByte())
+    out.add(HELD_ITEM_BYTES.toByte())
+    out.add((p.heldItemId and 0xFF).toByte())
+    out.add(((p.heldItemId shr 8) and 0xFF).toByte())
+  }
   return out.toByteArray()
 }
 
@@ -77,6 +99,12 @@ private fun decodeSuperContestRibbons(tail: ByteArray): Long {
     bits = (bits shl 8) or (v[i].toLong() and 0xFF)
   }
   return bits
+}
+
+/** The wire item id the monster is carrying, or 0 where the record carries none. */
+private fun decodeHeldItem(tail: ByteArray): Int {
+  val v = tailEntry(tail, TAIL_TAG_HELD_ITEM, HELD_ITEM_BYTES) ?: return 0
+  return (v[0].toInt() and 0xFF) or ((v[1].toInt() and 0xFF) shl 8)
 }
 
 /** region, bank, map — or three -1s where the record carries no place. */
@@ -157,9 +185,11 @@ object PokemonCodec : PacketCodec<Pokemon>() {
     // Two bits per move slot: the PP Ups applied to it. The client's max PP for a move is
     // base + floor(base * 0.2 * ups), so a monster with PP Ups shows short PP without this.
     field(U8) { 0 }
-    // Friendship. The client's summary draws it as a percentage of 255; not modelled here, so every
-    // monster goes out at the value the captures carry.
-    field(S16LE) { 50 }
+    // Friendship. The client's summary draws it as a percentage of 255, and the engine reads it for
+    // an evolution at 220 and for the power of Return and Frustration. Every capture carries a flat
+    // 50 here, which is what this wrote until the record had a column to answer with; the field is
+    // the one the client reads either way, so what goes out now is what the monster actually holds.
+    val friendship = field(S16LE) { it.friendship.toShort() }
     // Four slots always go on the wire, so a monster holding fewer writes empty ones. Only the
     // starter is padded when it is built; one caught from the wild keeps the one or two moves
     // it had, and indexing blind here threw mid-encode and shipped a malformed character list.
@@ -235,6 +265,8 @@ object PokemonCodec : PacketCodec<Pokemon>() {
         caughtRegionId = caughtRegionId,
         caughtBankId = caughtBankId,
         caughtMapId = caughtMapId,
+        friendship = friendship.toInt().coerceIn(0, MAX_FRIENDSHIP),
+        heldItemId = decodeHeldItem(tail),
     )
   }
 }

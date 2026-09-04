@@ -26,6 +26,7 @@
 #include "res/text/bank/menu_entries.h"
 #include "../../../include/charcode.h"
 #include "../../../include/client.h"
+#include "../../../include/endpoint.h"
 
 /* The menu value TRAVEL answers with. The PC scripts name 0..4 and send
  * everything else to SWITCH OFF (scripts_common.s, CommonScript_PCMenu and
@@ -35,12 +36,22 @@
 static platrevamp_client *s_client;
 static int s_seated;
 static int s_requested; /* TRAVEL was picked; /pc goes when the field settles */
+static int s_off;       /* a release: no row, no /pc, no debug door */
 
 void platrevamp_travel_attach(platrevamp_client *c)
 {
     s_client = c;
     s_seated = 0;
     s_requested = 0;
+    /* A release is a Sinnoh client (endpoint.h, platrevamp_dev_features): the
+     * ported regions are reached from a working build and nowhere else, and
+     * the server answers /pc only to a developer account, so a row here
+     * would be a row nothing answers. */
+    s_off = !platrevamp_dev_features();
+    if (s_off) {
+        printf("platrevamp: travel between PCs is not in this build\n");
+        return;
+    }
     /* The debug door the other server prompts have (PLATREVAMP_DIALOG and
      * friends, platrevamp_boot.c): ask for the travel list once the field
      * settles, so a headless run reaches the list without a PC. */
@@ -59,7 +70,7 @@ void platrevamp_travel_menu_entry(void *menuManager, unsigned entryStringID)
     FieldMenuManager *man = menuManager;
     mmo_charcode label[16];
 
-    if (man == NULL || s_client == NULL || !s_seated)
+    if (s_off || man == NULL || s_client == NULL || !s_seated)
         return;
     if (entryStringID != MenuEntries_Text_PC_SwitchOff)
         return;
@@ -79,7 +90,7 @@ void platrevamp_travel_menu_entry(void *menuManager, unsigned entryStringID)
 /* Called from the menu's resume with what was picked. */
 void platrevamp_travel_menu_selected(unsigned selected)
 {
-    if (selected == TRAVEL_MENU_INDEX && s_client != NULL && s_seated) {
+    if (!s_off && selected == TRAVEL_MENU_INDEX && s_client != NULL && s_seated) {
         s_requested = 1;
         printf("platrevamp: travel: picked; /pc once the PC is off\n");
     }
@@ -88,7 +99,7 @@ void platrevamp_travel_menu_selected(unsigned selected)
 void platrevamp_travel_tick(FieldSystem *fs, int seated)
 {
     s_seated = seated;
-    if (!s_requested || fs == NULL || s_client == NULL)
+    if (s_off || !s_requested || fs == NULL || s_client == NULL)
         return;
     /* The debug door does not wait for the seat: PLATREVAMP_BOOT_WORLD's path
      * never raises it, and the probe's whole point is a session with nobody

@@ -28,6 +28,7 @@ class MapsRenderer(
 
     regions.filter { it.terrainPackage.isNotEmpty() }.forEach(::renderTerrain)
     regions.mapNotNull { it.marts }.forEach(::renderMarts)
+    regions.map { it.headbuttLuts }.filter { it.isNotEmpty() }.forEach(::renderHeadbuttLuts)
 
     val references = mutableListOf<String>()
     for (map in maps) {
@@ -81,6 +82,34 @@ class MapsRenderer(
                 "  val SPECIALTIES: List<List<Int>> =\n      listOf(\n" +
                 marts.specialties.joinToString("") {
                   "          listOf(${it.joinToString(", ")}),\n"
+                } +
+                "      )\n" +
+                "}\n")
+  }
+
+  private fun renderHeadbuttLuts(luts: Map<Int, List<List<Int>>>) {
+    val dir = File(outputDir, MARTS_PACKAGE.replace('.', '/'))
+    dir.mkdirs()
+    File(dir, "HeadbuttLuts.kt")
+        .writeText(
+            "package $MARTS_PACKAGE\n\n" +
+                "/**\n" +
+                " * Which of a map's headbutt trees are rare for a given trainer, out of the source\n" +
+                " * cartridge's own lookup tables.\n" +
+                " *\n" +
+                " * [BY_TREE_COUNT] is keyed by how many regular trees the map has, 1 to 5 with 5\n" +
+                " * standing for five or more; a row is the trainer id's last digit and a column the\n" +
+                " * tree's index (wrapping at five in the last table). A cell is 0 for the common\n" +
+                " * table, 1 for the rare one and -1 for a tree nothing lives in.\n" +
+                " */\n" +
+                "object HeadbuttLuts {\n" +
+                "  val BY_TREE_COUNT: Map<Int, List<List<Int>>> =\n      mapOf(\n" +
+                luts.toSortedMap().entries.joinToString("") { (count, rows) ->
+                  "          $count to\n              listOf(\n" +
+                      rows.joinToString("") {
+                        "                  listOf(${it.joinToString(", ")}),\n"
+                      } +
+                      "              ),\n"
                 } +
                 "      )\n" +
                 "}\n")

@@ -1524,8 +1524,14 @@ static void talk_pump(void)
                        " conversation\n");
             }
             break;
-        default:
+        default: {
+            /* The fishing kinds ride this opcode (game.h); nobody fishes
+             * down here, but a late verdict is theirs to log, not ours. */
+            extern void platrevamp_fishing_recv(const mmo_underground_talk *msg);
+
+            platrevamp_fishing_recv(&msg);
             break;
+        }
         }
     }
 }

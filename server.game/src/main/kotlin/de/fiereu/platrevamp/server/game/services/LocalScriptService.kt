@@ -5,7 +5,9 @@ import de.fiereu.platrevamp.common.ContestConditions
 import de.fiereu.platrevamp.common.ContestRank
 import de.fiereu.platrevamp.common.ContestType
 import de.fiereu.platrevamp.common.MAX_CONTEST_STAT
+import de.fiereu.platrevamp.common.MAX_FRIENDSHIP
 import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
+import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.GrowthRate
@@ -15,6 +17,7 @@ import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.BagDeltaPacket
+import de.fiereu.platrevamp.net.game.packets.BattleOutcomeMon
 import de.fiereu.platrevamp.net.game.packets.BattleOutcomePacket
 import de.fiereu.platrevamp.net.game.packets.ClientScriptOwnershipPacket
 import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
@@ -25,6 +28,7 @@ import de.fiereu.platrevamp.net.game.packets.RegisteredItemPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
+import de.fiereu.platrevamp.pokemon.EvolutionRegistry
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
@@ -51,7 +55,7 @@ private val log = KotlinLogging.logger {}
  */
 private const val MAX_SAVE_BLOCK_BYTES = 8192
 
-/** Distinct save block ids one character may hold. The client keeps seven. */
+/** Distinct save block ids one character may hold. The client keeps eight. */
 private const val MAX_SAVE_BLOCK_IDS = 16
 
 /**
@@ -138,6 +142,7 @@ constructor(
     private val undergroundTalkService: UndergroundTalkService,
     private val items: ItemRegistry,
     private val species: SpeciesRegistry,
+    private val evolutions: EvolutionRegistry,
     private val budget: GrantBudget,
     private val moveRegistry: MoveRegistry,
     private val reportedIndividual: ReportedIndividual,
@@ -249,11 +254,11 @@ constructor(
             " not store (empty, or past $MAX_SAVE_BLOCK_BYTES bytes)"
       }
     }
-    // A block id is the game's own save table id and the client keeps seven of them, but nothing
+    // A block id is the game's own save table id and the client keeps eight of them, but nothing
     // here checked that, so a report could name any id in the field and each one became a row.
     // Eight a report and a story-write allowance bound the rate; this bounds the total, which is
     // what a client writing ids rather than blocks actually costs. The ceiling is well over the
-    // seven, so adding a block is still one line of a list on each side, and the ids themselves
+    // eight, so adding a block is still one line of a list on each side, and the ids themselves
     // are deliberately not mirrored here: pinning the engine's enum in Kotlin would be a second
     // copy to keep true.
     val known = saveBlockRepository.load(characterId)
@@ -441,7 +446,12 @@ constructor(
     val claimsGrowth =
         rows.any { entry ->
           val mon = stored.pokemon.firstOrNull { it.id == entry.id } ?: return@any false
-          entry.level > mon.level || entry.xp > mon.xp
+          // An evolution counts as growth even when nothing else moved. A stone is used from a
+          // menu rather than won in a fight, so a report carrying one need not carry a level, and
+          // without this line that report cost nothing and could be sent at line rate.
+          entry.level > mon.level ||
+              entry.xp > mon.xp ||
+              (entry.species != 0 && entry.species != mon.dexId)
         }
     if (claimsGrowth && !outcomePace.allow(characterId)) {
       violations.record(
@@ -455,7 +465,6 @@ constructor(
       val mon =
           stored.pokemon.firstOrNull { it.id == entry.id && it.container == PokemonContainer.PARTY }
               ?: continue
-      val definition = species.get(mon.dexId)
       // A fight is the one thing that moves these numbers, and it moves them one way. A report
       // that takes a monster backwards is not an outcome, and one that takes it up by more levels
       // than a fight can give is not either — both are a client writing a party rather than
@@ -482,6 +491,37 @@ constructor(
       val growthAllowed =
           levelGain <= 0 || budget.allow(characterId, GrantBudget.Kind.LEVELS, levelGain)
       val level = if (growthAllowed) entry.level else mon.level.toInt()
+      // How much the monster likes its trainer. Every rule that moves this is the engine's, and
+      // there is no event on the wire to recompute it from, so the reported number is taken as it
+      // stands. What is bounded is the rise: a fall is the player losing something and is always
+      // taken, while a gain is what buys the evolution two lines down, and the window is what stops
+      // a packet buying a whole party's worth at once.
+      val claimedFriendship =
+          if (entry.friendship < 0) mon.friendship else entry.friendship.coerceIn(0, MAX_FRIENDSHIP)
+      val friendshipGain = claimedFriendship - mon.friendship
+      val friendship =
+          if (friendshipGain <= 0 ||
+              budget.allow(characterId, GrantBudget.Kind.FRIENDSHIP, friendshipGain))
+              claimedFriendship
+          else mon.friendship
+      // What the monster is carrying. Only the party menu's GIVE and TAKE move it, and each of
+      // those moves the bag with a report of its own, so nothing is spent here: the item this
+      // names has already been paid for or refunded on that wire, and charging for it again would
+      // bill a player for handing their own Leftovers over. What is refused is an id that is not
+      // an item, and a key item, which the game never offers a monster to hold.
+      val heldItemId = claimedHeldItem(characterId, mon, entry)
+      // What the engine holds this monster as now. The client runs the game's own evolution
+      // screen, so by the time a report arrives the monster has already become the next species
+      // there; nothing else on the wire carries that, and a relog handed back the species it had
+      // before the fight. Held to the evolution table and to the level above, which is the one
+      // being written rather than the one claimed: a report whose growth the window just refused
+      // must not evolve at a level the record is not going to hold either. The friendship it is
+      // held to is the one being written for the same reason.
+      val dexId = evolvedDexId(characterId, mon, entry, level, friendship)
+      // Everything after this reads the species: the experience band and the hit point ceiling are
+      // computed from it, and the moveset check asks what it learns. So it is settled here, and a
+      // refused claim leaves every one of them reading the stored species.
+      val definition = species.get(dexId)
       // Level and experience are one number told two ways, and only the level was ever bounded. A
       // row could sit at the level it started on and put two billion experience behind it, which
       // the next server-run battle reads straight back out as level 100. The band the level names
@@ -505,8 +545,14 @@ constructor(
       // What a fight can add is exactly what the species learns by level up at or below the level
       // being reported. Whatever is already on the record stays allowed, because it got there
       // through a check of its own, and pp is held to what the move actually has.
+      // Across an evolution both learnsets count. The engine levels the monster up, teaches it
+      // what the species it still is learns at that level, and only then evolves it, so a report
+      // can honestly carry a move from either side of the change.
       val learnable =
-          (mon.moves.map { it.id.toInt() } + learnsets.movesAt(mon.dexId, level)).toSet()
+          (mon.moves.map { it.id.toInt() } +
+                  learnsets.movesAt(mon.dexId, level) +
+                  if (dexId != mon.dexId) learnsets.movesAt(dexId, level) else emptyList())
+              .toSet()
       val reportedMoves = entry.moves.filter { it.id != 0 }
       val unlearnable =
           reportedMoves.filter { it.id !in learnable || moveRegistry.get(it.id) == null }
@@ -588,12 +634,15 @@ constructor(
           }
       val grown =
           mon.copy(
+              dexId = dexId,
               level = level.toByte(),
               xp = cappedXp,
               moves = moves.ifEmpty { mon.moves },
               conditions = conditions,
               sheen = sheen,
               superContestRibbons = superContestRibbons,
+              friendship = friendship,
+              heldItemId = heldItemId,
           )
       // Hit points are the engine's arithmetic, but the ceiling is the server's stat calculation:
       // an hp past the maximum for the level being reported is a monster that cannot be knocked
@@ -604,14 +653,19 @@ constructor(
       said +=
           "${entry.id} lv ${mon.level}->$level xp ${mon.xp}->$cappedXp" +
               " hp ${mon.hp}->$hp pp ${mon.moves.joinToString(",") { "${it.pp}" }}" +
-              "->${grown.moves.joinToString(",") { "${it.pp}" }}"
-      if (level.toByte() != mon.level ||
+              "->${grown.moves.joinToString(",") { "${it.pp}" }}" +
+              (if (dexId != mon.dexId) " dex ${mon.dexId}->$dexId" else "") +
+              if (heldItemId != mon.heldItemId) " item ${mon.heldItemId}->$heldItemId" else ""
+      if (dexId != mon.dexId ||
+          level.toByte() != mon.level ||
           cappedXp != mon.xp ||
           hp != mon.hp ||
           grown.moves != mon.moves ||
           grown.conditions != mon.conditions ||
           grown.sheen != mon.sheen ||
-          grown.superContestRibbons != mon.superContestRibbons)
+          grown.superContestRibbons != mon.superContestRibbons ||
+          grown.friendship != mon.friendship ||
+          grown.heldItemId != mon.heldItemId)
           moved++
       written++
     }
@@ -637,6 +691,83 @@ constructor(
             ": ${said.joinToString("; ")}"
       }
     }
+  }
+
+  /**
+   * The species [mon] is after the scene the report describes: the one it claims when the evolution
+   * table allows it, and the stored one otherwise.
+   *
+   * A claim is not a request. The engine has already changed the species on its own party by the
+   * time this arrives, so refusing one leaves the two halves disagreeing until the next seat, which
+   * is the same shape a refused level has and is the price of the engine running the scene.
+   *
+   * What the table can check is the shape of the evolution and the level it needs; friendship, the
+   * held item and the stone that was used are not on the record, so a claim that turns on one of
+   * those is allowed. That still bounds the claim to a species this one really becomes: a Magikarp
+   * cannot report itself a Dragonite, and it cannot report itself a Gyarados at level 5.
+   */
+  private fun evolvedDexId(
+      characterId: Long,
+      mon: Pokemon,
+      entry: BattleOutcomeMon,
+      level: Int,
+      friendship: Int,
+  ): Int {
+    val claimed = entry.species
+    if (claimed == 0 || claimed == mon.dexId) return mon.dexId
+    // The reported conditions are not raised yet, and the raise only ever goes up, so the beauty
+    // a Feebas is judged on is the better of what it is stored with and what it reports.
+    val beauty = maxOf(mon.conditions.beauty, entry.conditions.beauty)
+    // The item is the STORED one, not the reported one. The game clears a held item as it evolves
+    // on one. A Razor Claw, an Electirizer and a Metal Coat all end with the monster carrying
+    // nothing, so the reported item is empty for exactly the evolutions that turn on it. The
+    // stored item is what it was holding when the scene ran.
+    val heldItem = items.get(mon.heldItemId)
+    if (species.get(claimed) == null ||
+        !evolutions.isReachable(
+            mon.dexId,
+            claimed,
+            level,
+            beauty,
+            friendship,
+            heldItemId = mon.heldItemId,
+            heldItemPreventsEvolution = heldItem?.preventsEvolution ?: false)) {
+      violations.record(
+          characterId,
+          ViolationLog.Kind.IMPOSSIBLE_MONSTER,
+          "reports monster ${entry.id} as species $claimed, which a ${mon.dexId} at level" +
+              " $level does not become; the stored species stands")
+      return mon.dexId
+    }
+    return claimed
+  }
+
+  /**
+   * The item [mon] is carrying after the report: what it claims when the claim is an item a monster
+   * can hold, and the stored one otherwise.
+   *
+   * -1 is a client saying nothing, which is what the fused one sends for an item it cannot name on
+   * this wire. 0 is a real claim: the monster is carrying nothing, which is where a TAKE leaves it.
+   * The bag half of the exchange is [onBagDelta]'s, and it is deliberately not re-derived from
+   * this: the client reports both halves, so moving the bag from here as well would move it twice
+   * for every GIVE.
+   */
+  private fun claimedHeldItem(characterId: Long, mon: Pokemon, entry: BattleOutcomeMon): Int {
+    val claimed = entry.heldItemId
+    if (claimed < 0 || claimed == mon.heldItemId) return mon.heldItemId
+    if (claimed == 0) return 0
+    // A key item is story progress and one-per-save equipment; the game's own give flow never
+    // offers one to a monster, so a report of one held is a client sending numbers rather than
+    // recording a scene. An id no registry knows is the same thing said differently.
+    if (items.get(claimed) == null || claimed in KEY_ITEM_IDS) {
+      violations.record(
+          characterId,
+          ViolationLog.Kind.FORBIDDEN_ITEM,
+          "reports monster ${entry.id} holding $claimed, which is not an item a monster can carry;" +
+              " the stored item stands")
+      return mon.heldItemId
+    }
+    return claimed
   }
 
   /**

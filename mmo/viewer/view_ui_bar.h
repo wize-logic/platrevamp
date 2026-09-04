@@ -45,6 +45,12 @@ struct view_ui_bar {
     int   laid;
     int   alpha;
     int   faded;
+    /* The player wants the game's own lower screen drawn. Off is this
+     * window's long-standing picture — the world and nothing else — and the
+     * Poketch button turns it back on. Kept here rather than derived from
+     * the page so it outlasts everything that takes the second screen away
+     * for a while: a bag, a battle, a map reload. */
+    int   poketch;
     int   quit;                 /* Menu > Exit was chosen */
     /* Menu > Logout: retail confirms first (string 1160), then the guest
      * takes the session back to character select. */
@@ -59,6 +65,10 @@ void view_ui_bar_init(struct view_ui_bar *b, struct view_hud *hud,
 /* Nonzero once the player has chosen Exit. The window polls this and ends
  * its loop, which is the same door Esc opens. */
 int view_ui_bar_quit(const struct view_ui_bar *b);
+
+/* Nonzero while the player has the Poketch open. The window asks every frame
+ * and hides its second screen only when this is clear. */
+int view_ui_bar_poketch(const struct view_ui_bar *b);
 
 struct view_ui_element view_ui_bar_element(struct view_ui_bar *b);
 

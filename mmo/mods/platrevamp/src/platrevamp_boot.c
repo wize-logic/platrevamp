@@ -220,11 +220,24 @@ extern int platrevamp_widget_try_open(FieldSystem *fs);
 extern void platrevamp_travel_attach(platrevamp_client *c);
 extern void platrevamp_travel_tick(FieldSystem *fs, int seated);
 extern void platrevamp_cries_debug_tick(int settled);
+extern void platrevamp_poly_overflow_tick(void); /* platrevamp_debug.c */
 
 /* platrevamp_debug.c: SELECT is the tester's door — warps to the Contest Hall
  * and the Underground, and the story flags either of them reads. */
 extern void platrevamp_debug_attach(platrevamp_client *c);
 extern void platrevamp_underground_attach(platrevamp_client *c);
+extern void platrevamp_fishing_attach(platrevamp_client *c);           /* platrevamp_fishing.c */
+extern void platrevamp_apricorn_attach(platrevamp_client *c);          /* platrevamp_apricorn.c */
+extern void platrevamp_apricorn_tick(FieldSystem *fs);
+extern void platrevamp_fieldmove_attach(platrevamp_client *c);         /* platrevamp_fieldmove.c */
+extern void platrevamp_card_attach(platrevamp_client *c);              /* platrevamp_card.c */
+extern void platrevamp_fieldmove_tick(FieldSystem *fs);
+extern int platrevamp_encounter_field_busy(const FieldSystem *fs);  /* platrevamp_encounter.c */
+extern void platrevamp_encounter_defer(int foe_species, int foe_level);
+extern int platrevamp_encounter_deferred(void);
+extern void platrevamp_fishing_tick(FieldSystem *fs, platrevamp_client *c);
+extern int platrevamp_fishing_take_battle(FieldSystem *fs, const platrevamp_client *c,
+                                       int foe_species, int foe_level);
 extern void platrevamp_debug_request_open(void);
 extern int platrevamp_debug_try_open(FieldSystem *fs);
 
@@ -767,6 +780,10 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
     platrevamp_travel_attach(g_client);
     platrevamp_debug_attach(g_client);
     platrevamp_underground_attach(g_client);
+    platrevamp_fishing_attach(g_client);
+    platrevamp_apricorn_attach(g_client);
+    platrevamp_fieldmove_attach(g_client);
+    platrevamp_card_attach(g_client);
 }
 
 /* A session is wanted when PLATREVAMP_SESSION says so. That is the play path:
@@ -864,6 +881,36 @@ static int g_seated;
  * on; snapping leaves the transition half-done, the screen dark, and
  * LandDataManager_Tick asserting on a target that teleported under it. */
 static int g_seat_reload;
+
+/* A STEP ONTO A TILE THE ENGINE WARPS FROM -- an exit mat, a stair, an
+ * escalator -- is answered twice. The server warps on the step itself (a
+ * Movement into a warp tile), the engine a frame or a press later
+ * (field_control.c asks the tile and the held direction), and the server's
+ * answer arrives in between. Seating that answer with a reload cut the exit
+ * to black and the walk out of the far door was never seen; a door walked
+ * INTO is a face, not a step, so those kept their animation -- the "more
+ * than half the time" the owner measured on 2026-09-02. So a seat that
+ * names the map the warp event under the player leads to is TAKEN AS THE
+ * ENGINE'S OWN TRANSITION (engine_transition_to_seat): the same task the
+ * engine would have started, door swing and all, and the landing settles
+ * the seat where the server said. The first cut at this held the seat on a
+ * frame count and let the engine go first, which reloaded the exit tile
+ * under a player four steps away whenever the engine's landing was taken
+ * for the server's arrival; the engine's transition is the one thing that
+ * cannot be raced. The other order -- the engine landed first and reported
+ * it -- makes the server's answer a confirmation, not a reload, for as long
+ * as such an answer can still be on its way. */
+static int g_local_landing_header = -1;
+static int g_local_landing_frames;
+#define LOCAL_LANDING_FRAMES 240
+/* The seat the engine's own transition is fulfilling. Its landing is not
+ * snapped to the server's tile: the transition ends on the door tile and
+ * the walk out of the door is a step that follows, so a seat applied the
+ * frame the task ended put the player one tile out before that step and
+ * two after it, and the server snapped them back (owner, r1016). The
+ * engine's landing is reported as a local warp once the walk is over, and
+ * the server's record moves to it. */
+static int g_seat_engine;
 
 /* The join's character, written into the save the engine will show. Gender
  * has to land before FieldMapChange_CreateObjects reads it; the id is
@@ -985,6 +1032,36 @@ static void seat_rival_name(SaveData *save)
         announced = 1;
         printf("platrevamp: rival is %s\n", PLATREVAMP_RIVAL_NAME);
     }
+}
+
+/* The badges the server says this character has earned, into TrainerInfo.
+ * This engine's own field-move routines ask the save (CheckBadgeAcquired in
+ * front of every rock, tree and boulder), and so does every Sinnoh gate; the
+ * world state carries the ids in the engine's own numbering, the first gym's
+ * badge 0. Without this a visitor with eight badges could smash nothing. */
+static void seat_badges(SaveData *save)
+{
+    const platrevamp_world_state *ws = platrevamp_client_world_state(g_client);
+    TrainerInfo *info;
+    int i, seated = 0;
+
+    if (ws == NULL || !ws->valid || save == NULL)
+        return;
+    info = SaveData_GetTrainerInfo(save);
+    if (info == NULL)
+        return;
+    for (i = 0; i < ws->badge_count && i < MMO_WS_BADGE_MAX; i++) {
+        int id = ws->badges[i];
+
+        if (id < 0 || id >= 8)
+            continue;
+        if (!TrainerInfo_HasBadge(info, id)) {
+            TrainerInfo_SetBadge(info, id);
+            seated++;
+        }
+    }
+    if (seated > 0)
+        printf("platrevamp: %d badge(s) seated (%d earned)\n", seated, ws->badge_count);
 }
 
 static void seat_trainer(SaveData *save)
@@ -1283,6 +1360,13 @@ static int on_ported_map(const FieldSystem *fs)
         && fs->location->mapHeaderID >= PLATREVAMP_PORTED_HEADER_FIRST;
 }
 
+/* The same question for the engine's script commands, which have no field
+ * system in hand (platrevamp_card.c's badge read). */
+int platrevamp_on_ported_map(void)
+{
+    return on_ported_map(pc_lab_field_system());
+}
+
 /* WHO PLAYS A TRAINER ENCOUNTER. Nobody is blocked any more, and the reason
  * this hook exists at all is worth keeping.
  *
@@ -1484,6 +1568,26 @@ int platrevamp_mart_ask(void)
     printf("platrevamp: a ported clerk on header %d -- the shelf is the"
            " server's\n", (int)fs->location->mapHeaderID);
     platrevamp_shop_mark_pending();
+    platrevamp_client_interact_tile(g_client);
+    return 1;
+}
+
+/* A static site's fight ended won, or with the Pokemon caught, on this
+ * engine; the server is told before the RUN that closes its own instance. */
+int platrevamp_static_won_send(void)
+{
+    if (g_client == NULL || !g_seated)
+        return 0;
+    return platrevamp_client_ug_talk_send(g_client, MMO_UG_TALK_STATIC_WON, 0,
+                                       NULL, 0) == 0;
+}
+
+/* A static site's press, sent for platrevamp_static.c: the same tile the mart
+ * command sends, with no shop marked pending. Answers whether it went. */
+int platrevamp_static_press_send(void)
+{
+    if (g_client == NULL || !g_seated || platrevamp_client_in_dialog(g_client))
+        return 0;
     platrevamp_client_interact_tile(g_client);
     return 1;
 }
@@ -1796,6 +1900,22 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
             return;
         }
         printf("platrevamp: face dir %d at (%d,%d)\n", dir, x, z);
+        /* PLATREVAMP_INTERACT_REPORT=1: what the tile underfoot and the one
+         * faced are, for a warp that did not fire (a stair the engine's
+         * transition table does not know is one that reads as a wall). */
+        if (getenv("PLATREVAMP_INTERACT_REPORT") != NULL) {
+            MapObject *o = PlayerAvatar_GetMapObject(av);
+            FieldSystem *fs = o != NULL ? MapObject_FieldSystem(o) : NULL;
+
+            if (fs != NULL)
+                printf("platrevamp: tile behaviour underfoot 0x%02x, ahead 0x%02x,"
+                       " warp event underfoot %d\n",
+                       TerrainCollisionManager_GetTileBehavior(fs, x, z),
+                       TerrainCollisionManager_GetTileBehavior(
+                           fs, x + MapObject_GetDxFromDir(dir),
+                           z + MapObject_GetDzFromDir(dir)),
+                       MapHeaderData_GetIndexOfWarpEventAtPos(fs, x, z));
+        }
         if (g_client != NULL && g_seated)
             platrevamp_client_send_face(g_client, dir);
         return;
@@ -2742,6 +2862,11 @@ static void drive_battle_hold(void)
         return;
     if (platrevamp_encounter_scene_up())
         return;
+    /* A fight held for the field to settle is not one with no scene: the
+     * server's first turn arrives before the shake ends, and running from it
+     * here would answer a battle the player has not seen open. */
+    if (platrevamp_encounter_deferred())
+        return;
     if (platrevamp_client_battle_state(g_client) != PLATREVAMP_BATTLE_ACTIVE)
         return;
     if (g_battle_ran)
@@ -3217,6 +3342,17 @@ static int field_ready_for_peers(FieldSystem *fs)
  * disarms it, because an arrival the server asked for is not reported. */
 static int g_pending_local_warp = -1;
 
+/* A warp this client is about to take on its own, told ahead of the map
+ * change: the Pokegear's Fly. The header watcher below only arms on a header
+ * CHANGE, and a Fly to the town one is standing in changes nothing but the
+ * tile; armed here, the landing is reported the same way once it settles. */
+void platrevamp_boot_expect_local_warp(int header)
+{
+    g_pending_local_warp = header;
+    if (g_have_seat)
+        g_seat.mapHeaderID = (enum MapHeaderID)header;
+}
+
 static void report_local_warp(FieldSystem *fs, int header)
 {
     int x, z, dir;
@@ -3228,6 +3364,8 @@ static void report_local_warp(FieldSystem *fs, int header)
     dir = PlayerAvatar_GetFacingDir(fs->playerAvatar);
     printf("platrevamp: local warp landed on header %d at (%d,%d) dir %d\n",
            header, x, z, dir);
+    g_local_landing_header = header;
+    g_local_landing_frames = LOCAL_LANDING_FRAMES;
     platrevamp_client_send_script_warp(g_client, header, x, z, dir);
     /* The seat must move with us. It still named the last map the SERVER put
      * us on, and PLATREVAMP_EV_SELF_CORRECT re-arms it wholesale — so a scene
@@ -3292,6 +3430,7 @@ static int seat_from_server(int region, int bank, int map, int x, int z, int dir
                  dir >= 0 ? dir : FACE_DOWN);
     g_have_seat = 1;
     g_seated = 0;
+    g_seat_engine = 0;
     return 1;
 }
 
@@ -3798,6 +3937,110 @@ static void watch_rival_name(FieldSystem *fs)
  * a land-data chunk, which is 32 tiles square. */
 #define SEAT_SNAP_TILES 16
 
+/* The server's warp, taken as the engine's own transition.
+ *
+ * When the warp event on the tile under the player (or the door faced) leads
+ * to the map the seat names, the engine's own task for that tile is started
+ * -- the one field_control.c would start on the press or the step: a mat's
+ * exit (sub_02056C18), a stair's, an escalator's or a door's sliding change
+ * (sub_02056BDC with the type the chain there gives it), a warp panel's --
+ * so the door swings and the sound plays, and the landing settles the seat.
+ * Returns 0 where no such event stands, and the seat reloads the map as it
+ * always did; -1 where the event stands but the step onto it is still in
+ * flight, and the caller asks again next frame. */
+extern void sub_02056BDC(FieldSystem *fs, int header, int warpId, int x, int z, int dir, int type);
+extern void sub_02056C18(FieldSystem *fs, int header, int warpId, int x, int z, int dir);
+extern void FieldSystem_StartMapChangeWarpTask(FieldSystem *fs, int header, int warpId);
+
+static int engine_transition_to_seat(FieldSystem *fs)
+{
+    PlayerAvatar *av = fs->playerAvatar;
+    const WarpEvent *w;
+    MapObject *self;
+    u8 b;
+    int x, z, idx, dir, hdr, wid, moving;
+
+    if (av == NULL)
+        return 0;
+    x = PlayerAvatar_GetXPos(av);
+    z = PlayerAvatar_GetZPos(av);
+    dir = PlayerAvatar_GetFacingDir(av);
+    /* The ride's own gate, not MapObject_IsMoving: a step is a movement
+     * action (MAP_OBJ_STATUS_4 set until it lands), which IsMoving does not
+     * read, and the r1021 log still had the two assertions on every
+     * escalator. LocalMapObj_IsAnimationSet is what ov5_021D4A24 asks. */
+    self = PlayerAvatar_GetMapObject(av);
+    moving = self != NULL && !LocalMapObj_IsAnimationSet(self);
+    idx = MapHeaderData_GetIndexOfWarpEventAtPos(fs, x, z);
+    if (idx != -1) {
+        w = MapHeaderData_GetWarpEventByIndex(fs, idx);
+        if (w == NULL || (int)w->destHeaderID != (int)g_seat.mapHeaderID)
+            return 0;
+        hdr = w->destHeaderID;
+        wid = w->destWarpID;
+        b = TerrainCollisionManager_GetTileBehavior(fs, x, z);
+        /* A stair's and an escalator's departure is a walk the player is
+         * given (WALK_SLOW, the ride's 0xa/0xb), and the server's answer to
+         * the step onto the tile arrives while that step is still being
+         * walked: a map object already has its tile then, so the event is
+         * found, but LocalMapObj_IsAnimationSet says no to a moving object
+         * and the ride asserts twice and skips itself -- the owner's "it
+         * won't always move you along the escalator" (r1018, every
+         * escalator in the log). The engine's own check runs at the step's
+         * END; so does this one, for the tiles that walk. A mat's exit is a
+         * fade and starts whenever. */
+        if (TileBehavior_IsWarpStairsEast(b)) {
+            if (moving)
+                return -1;
+            sub_02056BDC(fs, hdr, wid, 0, 0, DIR_EAST, 3);
+        } else if (TileBehavior_IsWarpStairsWest(b)) {
+            if (moving)
+                return -1;
+            sub_02056BDC(fs, hdr, wid, 0, 0, DIR_WEST, 3);
+        } else if (TileBehavior_IsEscalatorFlipFace(b)) {
+            if (moving)
+                return -1;
+            sub_02056BDC(fs, hdr, wid, 0, 0, dir == DIR_WEST ? DIR_EAST : DIR_WEST, 2);
+        } else if (TileBehavior_IsEscalator(b)) {
+            if (moving)
+                return -1;
+            sub_02056BDC(fs, hdr, wid, 0, 0, dir == DIR_WEST ? DIR_WEST : DIR_EAST, 2);
+        } else if (TileBehavior_IsWarpEntranceSouth(b) || TileBehavior_IsWarpSouth(b)) {
+            sub_02056C18(fs, hdr, wid, 0, 0, DIR_SOUTH);
+        } else if (TileBehavior_IsWarpEntranceEast(b) || TileBehavior_IsWarpEast(b)) {
+            sub_02056C18(fs, hdr, wid, 0, 0, DIR_EAST);
+        } else if (TileBehavior_IsWarpEntranceWest(b) || TileBehavior_IsWarpWest(b)) {
+            sub_02056C18(fs, hdr, wid, 0, 0, DIR_WEST);
+        } else if (TileBehavior_IsWarpEntranceNorth(b) || TileBehavior_IsWarpNorth(b)) {
+            sub_02056C18(fs, hdr, wid, 0, 0, DIR_NORTH);
+        } else if (TileBehavior_IsWarpPanel(b)) {
+            FieldSystem_StartMapChangeWarpTask(fs, hdr, wid);
+        } else {
+            return 0;
+        }
+        printf("platrevamp: the server's warp is the tile's own; the engine"
+               " takes it (header %d, tile behaviour 0x%02x)\n", hdr, b);
+        return 1;
+    }
+    /* A door faced, which the engine enters on a press. */
+    x += MapObject_GetDxFromDir(dir);
+    z += MapObject_GetDzFromDir(dir);
+    if (!TileBehavior_IsDoor(TerrainCollisionManager_GetTileBehavior(fs, x, z)))
+        return 0;
+    idx = MapHeaderData_GetIndexOfWarpEventAtPos(fs, x, z);
+    if (idx == -1)
+        return 0;
+    w = MapHeaderData_GetWarpEventByIndex(fs, idx);
+    if (w == NULL || (int)w->destHeaderID != (int)g_seat.mapHeaderID)
+        return 0;
+    sub_02056BDC(fs, w->destHeaderID, w->destWarpID, 0, 0, dir, 1);
+    printf("platrevamp: the server's warp is the door faced; the engine takes it"
+           " (header %d)\n", (int)w->destHeaderID);
+    return 1;
+}
+
+static void finish_seat(FieldSystem *fs);
+
 /* Load the server's map, or snap the avatar onto its tile if that map
  * is already up. Safe to call every frame: a map change in flight or
  * an already-applied seat is a no-op. */
@@ -3805,12 +4048,29 @@ static void try_apply_seat(FieldSystem *fs)
 {
     Location *saved;
 
+    if (g_local_landing_frames > 0)
+        g_local_landing_frames--;
     if (!g_have_seat || g_seated || !field_has_avatar(fs))
         return;
 
     if ((int)fs->location->mapHeaderID != (int)g_seat.mapHeaderID) {
         if (!field_settled(fs))
             return;
+        if (g_seat_reload) {
+            int taken = engine_transition_to_seat(fs);
+
+            if (taken < 0)
+                return; /* the step onto the tile is still being walked */
+            if (taken > 0) {
+                /* The engine's own task is the map change now; its landing
+                 * on the seat's header brings us back here on the
+                 * same-header path, which waits for the walk out and
+                 * reports where the engine put us (g_seat_engine). */
+                g_seat_reload = 0;
+                g_seat_engine = 1;
+                return;
+            }
+        }
         saved = FieldOverworldState_GetPlayerLocation(
             SaveData_GetFieldOverworldState(fs->saveData));
         *saved = g_seat;
@@ -3818,6 +4078,24 @@ static void try_apply_seat(FieldSystem *fs)
         pc_lab_start_map_change(fs, &g_seat);
         printf("platrevamp: loading header %d at (%d,%d)\n",
                (int)g_seat.mapHeaderID, g_seat.x, g_seat.z);
+        return;
+    }
+
+    if (g_seat_engine) {
+        MapObject *self = fs->playerAvatar != NULL
+                              ? PlayerAvatar_GetMapObject(fs->playerAvatar) : NULL;
+
+        if (!field_settled(fs) || self == NULL || !LocalMapObj_IsAnimationSet(self))
+            return;
+        /* Seated first: the report refuses while the seat is pending, and
+         * the first cut of this let it refuse in silence, cleared the flag,
+         * and fell to the snap below on the next frame -- the player seen
+         * riding off an escalator and put back on it, facing the way the
+         * server's row said (owner, r1018). The seat IS this landing. */
+        g_seat_engine = 0;
+        g_seated = 1;
+        report_local_warp(fs, (int)fs->location->mapHeaderID);
+        finish_seat(fs);
         return;
     }
 
@@ -3864,11 +4142,20 @@ static void try_apply_seat(FieldSystem *fs)
         || PlayerAvatar_GetZPos(fs->playerAvatar) != g_seat.z)
         snap_avatar(fs, g_seat.x, g_seat.z, g_seat.faceDirection);
 
+    finish_seat(fs);
+}
+
+/* The seat is taken: the player stands on the map the server named, by a
+ * snap or by the engine's own transition. Everything the map is dressed with
+ * once that is true -- the same list either way. */
+static void finish_seat(FieldSystem *fs)
+{
     g_seated = 1;
     /* GameStartNewSave has rolled a trainer id and re-inited the block the
      * name and money live in; write those again. The id it rolled stands
      * until the save-block seat replaces it with this character's own. */
     seat_trainer(fs->saveData);
+    seat_badges(fs->saveData);
     platrevamp_bag_mark_dirty();
     platrevamp_bag_sync(fs->saveData, FieldSystem_HasChildProcess(fs));
     apply_local_mount(fs);
@@ -4786,6 +5073,9 @@ void platrevamp_mod_frame(void)
      * clock. Driven every frame and not only while down there, because the
      * frame the climb starts is the frame it has to go. */
     platrevamp_underground_tick(platrevamp_client_latency_ms(g_client));
+    platrevamp_fishing_tick(fs, g_client);
+    platrevamp_apricorn_tick(fs);
+    platrevamp_fieldmove_tick(fs);
     watch_rival_name(fs);
 
     int settled = field_settled(fs);
@@ -4936,8 +5226,17 @@ void platrevamp_mod_frame(void)
                    ev.warp.region, ev.warp.bank, ev.warp.map,
                    ev.warp.x, ev.warp.z, ev.warp.dir);
             if (seat_from_server(ev.warp.region, ev.warp.bank, ev.warp.map,
-                                 ev.warp.x, ev.warp.z, ev.warp.dir))
+                                 ev.warp.x, ev.warp.z, ev.warp.dir)) {
                 g_seat_reload = 1;
+                if (g_local_landing_frames > 0
+                    && (int)g_seat.mapHeaderID == g_local_landing_header) {
+                    /* The engine already took it and said so; this is the
+                     * server's answer to the step, not a new place. */
+                    g_seat_reload = 0;
+                    printf("platrevamp: the server's warp confirms the engine's"
+                           " landing on header %d\n", g_local_landing_header);
+                }
+            }
             break;
         case PLATREVAMP_EV_ENCOUNTER: {
             int foe = ev.encounter.foe_species;
@@ -4954,8 +5253,23 @@ void platrevamp_mod_frame(void)
                 foe = 19;
                 lv = 3;
             }
-            if (platrevamp_encounter_start(fs, g_client, foe, lv) == 0)
+            /* A reel-in that landed asked for this one: the fishing task is
+             * the field task and starts the fight itself. */
+            if (platrevamp_fishing_take_battle(fs, g_client, foe, lv)) {
                 g_battle_ran = 1;
+                break;
+            }
+            if (platrevamp_encounter_start(fs, g_client, foe, lv) == 0) {
+                g_battle_ran = 1;
+                break;
+            }
+            /* A field still busy -- the smash or the headbutt whose roll this
+             * is has not finished playing -- is not a refusal: the fight
+             * starts the frame the field is free. */
+            if (platrevamp_encounter_field_busy(fs)) {
+                platrevamp_encounter_defer(foe, lv);
+                g_battle_ran = 1;
+            }
             break;
         }
         case PLATREVAMP_EV_BATTLE_EVENT:
@@ -5432,6 +5746,7 @@ void platrevamp_mod_frame(void)
     }
     platrevamp_travel_tick(fs, g_seated);
     platrevamp_cries_debug_tick(settled);
+    platrevamp_poly_overflow_tick();
     play_script_move(fs);
     catch_up_peers(fs);
 

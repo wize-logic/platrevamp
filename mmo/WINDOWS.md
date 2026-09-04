@@ -198,7 +198,7 @@ platrevamp-<version>/
   PlatRevamp.cmd          double-click this
   bin/                 the three programs, and SDL2.dll beside the window
   res/launcher/        the two pictures the launcher draws
-  rom/                 EMPTY -- the player's cartridge image goes here
+  rom/                 EMPTY -- the player's three cartridge images go here
   mods/                EMPTY -- content packages go here
   revision.txt         the install revision, which the launcher reads
 ```

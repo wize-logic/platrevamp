@@ -1,6 +1,7 @@
 /* launch_plan.c — settings, the file they live in, and the two command lines
  * they become. See launch_plan.h for why this is SDL-free. */
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -20,7 +21,7 @@ static const char *const filter_names[MMO_FILTER_N] = { "nearest", "linear", "sc
 static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "stretch" };
 static const char *const pace_names[MMO_PACE_N]     = { "console", "unlimited" };
 /* The two 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. */
-static const char *const hd3d_names[MMO_LAUNCH_HD3D_N] = { "sd", "hd" };
+static const char *const hd3d_names[MMO_LAUNCH_HD3D_N] = { "sd", "hd", "ultra" };
 /* The mixer's two outputs, MMO_SOUND_DS and MMO_SOUND_HD. */
 static const char *const sound_names[MMO_SOUND_N] = { "ds", "hd" };
 /* The game's own three, in its own order, spelled the way a config file is. */
@@ -259,7 +260,7 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     s->discord      = 1;
     s->music        = 100;
     s->sfx          = 100;
-    s->sound        = MMO_SOUND_HD;
+    s->sound        = MMO_SOUND_DS;
 }
 
 int mmo_launch_config_path(char *out, size_t cap)
@@ -378,10 +379,13 @@ static int hd3d_field(int *dst, const char *v, int line, const char *key,
     }
     n = strtol(v, &end, 10);
     if (end == v || *end != '\0') {
-        fail(err, errcap, line, key, "wants sd or hd");
+        fail(err, errcap, line, key, "wants sd, hd or ultra");
         return -1;
     }
-    *dst = n <= 1 ? MMO_LAUNCH_HD3D_MIN : MMO_LAUNCH_HD3D_MAX;
+    /* The old numbers, migrated once: the console's own 1x comes up to SD,
+     * 2x and 3x are HD, and anything above is the top step. */
+    *dst = n <= 1 ? MMO_LAUNCH_HD3D_MIN
+         : (n <= 3 ? MMO_LAUNCH_HD3D_MIN + 1 : MMO_LAUNCH_HD3D_MAX);
     return 0;
 }
 
@@ -783,7 +787,12 @@ int mmo_launch_rom_file(const char *path, char *out, size_t cap)
         n = snprintf(out, cap, "%s/%s", path, MMO_LAUNCH_ROM_NAME);
         if (n < 0 || (size_t)n >= cap)
             return -1;
-        return access(out, R_OK) == 0 ? 0 : -1;
+        if (access(out, R_OK) == 0)
+            return 0;
+        /* Under any other name: a backup is called whatever the dumper
+         * called it, and the header says which game it is. */
+        return mmo_launch_cart_scan(path, MMO_LAUNCH_CART_PLATINUM, out, cap)
+               ? 0 : -1;
     }
     if (!S_ISREG(st.st_mode) || strlen(path) >= cap)
         return -1;
@@ -791,22 +800,209 @@ int mmo_launch_rom_file(const char *path, char *out, size_t cap)
     return access(out, R_OK) == 0 ? 0 : -1;
 }
 
-int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
-{
-    char romfile[MMO_LAUNCH_PATH];
-    struct stat st;
+/* ------------------------------------------------------------------ */
+/* The three cartridges                                                */
+/* ------------------------------------------------------------------ */
 
+static char s_roms_fallback[MMO_LAUNCH_PATH];
+
+void mmo_launch_roms_fallback(const char *dir)
+{
+    snprintf(s_roms_fallback, sizeof s_roms_fallback, "%s",
+             dir != NULL ? dir : "");
+}
+
+const char *mmo_launch_roms_fallback_dir(void)
+{
+    return s_roms_fallback;
+}
+
+const char *mmo_launch_cart_name(int slot)
+{
+    switch (slot) {
+    case MMO_LAUNCH_CART_PLATINUM:  return "Platinum";
+    case MMO_LAUNCH_CART_HEARTGOLD: return "Heart Gold";
+    case MMO_LAUNCH_CART_BLACK:     return "Black";
+    default:                        return "?";
+    }
+}
+
+const char *mmo_launch_rom_code(const char *path, char *code)
+{
+    FILE *f;
+
+    code[0] = '\0';
+    if (path == NULL || path[0] == '\0')
+        return NULL;
+    f = fopen(path, "rb");
+    if (f == NULL)
+        return NULL;
+    if (fseek(f, 0x0C, SEEK_SET) != 0 || fread(code, 1, 4, f) != 4) {
+        fclose(f);
+        code[0] = '\0';
+        return NULL;
+    }
+    fclose(f);
+    code[4] = '\0';
+    return code;
+}
+
+int mmo_launch_cart_is(int slot, const char *code)
+{
+    if (code == NULL || strlen(code) < 4)
+        return 0;
+    switch (slot) {
+    case MMO_LAUNCH_CART_PLATINUM:
+        /* The image the game runs on is the US build and no other: the
+         * engine is that cartridge's own decompilation (mmo/CARTRIDGES,
+         * the host row). */
+        return strcmp(code, "CPUE") == 0;
+    case MMO_LAUNCH_CART_HEARTGOLD:
+        /* SoulSilver's archives are Heart Gold's byte for byte
+         * (mmo/CARTRIDGES); the region character is not asked here, the
+         * way the sound compose never asked it. */
+        return strncmp(code, "IPK", 3) == 0 || strncmp(code, "IPG", 3) == 0;
+    case MMO_LAUNCH_CART_BLACK:
+        return strncmp(code, "IRB", 3) == 0 || strncmp(code, "IRA", 3) == 0;
+    default:
+        return 0;
+    }
+}
+
+int mmo_launch_cart_scan(const char *dir, int slot, char *out, size_t cap)
+{
+    DIR *d;
+    struct dirent *ent;
+    int hit = 0;
+
+    if (dir == NULL || dir[0] == '\0')
+        return 0;
+    d = opendir(dir);
+    if (d == NULL)
+        return 0;
+    while (!hit && (ent = readdir(d)) != NULL) {
+        size_t n = strlen(ent->d_name);
+        char path[MMO_LAUNCH_PATH];
+        char code[5];
+
+        if (n < 5 || strncasecmp(ent->d_name + n - 4, ".nds", 4) != 0)
+            continue;
+        if (snprintf(path, sizeof path, "%s%s%s", dir, mmo_plat_sep(),
+                     ent->d_name) >= (int)sizeof path)
+            continue;
+        if (mmo_launch_rom_code(path, code) != NULL
+            && mmo_launch_cart_is(slot, code)) {
+            snprintf(out, cap, "%s", path);
+            hit = 1;
+        }
+    }
+    closedir(d);
+    return hit;
+}
+
+/* What a header code is, by the registry's own name, for a refusal. */
+static const char *cart_name_of(const char *code)
+{
+    const MmoCartridge *c = mmo_cartridge_by_code(code);
+
+    if (c == NULL)
+        c = mmo_cartridge_slot_of(code);
+    return c != NULL ? c->name : code;
+}
+
+int mmo_launch_roms_resolve(const mmo_launch_settings *s, mmo_launch_roms *out,
+                            char *err, size_t errcap)
+{
+    char code[5];
+    char dir[MMO_LAUNCH_PATH];
+    char what[MMO_LAUNCH_PATH + 96];
+    const char *sep;
+    struct stat st;
+    int missing[3] = { 0, 0, 0 };
+    int slot;
+
+    memset(out, 0, sizeof *out);
     if (s->rom[0] == '\0') {
         fail(err, errcap, 0, "no ROM chosen -- this build supplies none", NULL);
         return -1;
     }
-    if (mmo_launch_rom_file(s->rom, romfile, sizeof romfile) != 0) {
+    if (mmo_launch_rom_file(s->rom, out->platinum, sizeof out->platinum) != 0) {
         if (stat(s->rom, &st) == 0 && S_ISDIR(st.st_mode))
-            fail(err, errcap, 0, "no pokeplatinum.us.nds in", s->rom);
+            fail(err, errcap, 0, "no Platinum backup in", s->rom);
         else
             fail(err, errcap, 0, "the ROM cannot be read:", s->rom);
         return -1;
     }
+    if (mmo_launch_rom_code(out->platinum, code) == NULL) {
+        fail(err, errcap, 0, "not a cartridge image (no header to read):",
+             out->platinum);
+        return -1;
+    }
+    if (!mmo_launch_cart_is(MMO_LAUNCH_CART_PLATINUM, code)) {
+        snprintf(what, sizeof what, "that is %s, not Platinum:",
+                 cart_name_of(code));
+        fail(err, errcap, 0, what, out->platinum);
+        return -1;
+    }
+
+    /* The other two: named outright, found beside Platinum, or in the
+     * working tree's own roms/ folder. */
+    sep = mmo_plat_last_sep(out->platinum);
+    if (sep == NULL)
+        snprintf(dir, sizeof dir, ".");
+    else
+        snprintf(dir, sizeof dir, "%.*s", (int)(sep - out->platinum),
+                 out->platinum);
+    for (slot = MMO_LAUNCH_CART_HEARTGOLD; slot <= MMO_LAUNCH_CART_BLACK; slot++) {
+        const char *named = slot == MMO_LAUNCH_CART_HEARTGOLD ? s->rom_hg
+                                                              : s->rom_bw;
+        char *dst = slot == MMO_LAUNCH_CART_HEARTGOLD ? out->heartgold
+                                                      : out->black;
+        size_t cap = sizeof out->heartgold;
+
+        if (named[0] != '\0') {
+            if (mmo_launch_rom_code(named, code) == NULL) {
+                snprintf(what, sizeof what, "the %s cartridge cannot be read:",
+                         mmo_launch_cart_name(slot));
+                fail(err, errcap, 0, what, named);
+                return -1;
+            }
+            if (!mmo_launch_cart_is(slot, code)) {
+                snprintf(what, sizeof what, "that is %s, not %s:",
+                         cart_name_of(code), mmo_launch_cart_name(slot));
+                fail(err, errcap, 0, what, named);
+                return -1;
+            }
+            snprintf(dst, cap, "%s", named);
+            continue;
+        }
+        if (mmo_launch_cart_scan(dir, slot, dst, cap))
+            continue;
+        if (mmo_launch_cart_scan(s_roms_fallback, slot, dst, cap))
+            continue;
+        missing[slot] = 1;
+    }
+    if (missing[MMO_LAUNCH_CART_HEARTGOLD] || missing[MMO_LAUNCH_CART_BLACK]) {
+        const char *base = sep != NULL ? sep + 1 : out->platinum;
+
+        snprintf(what, sizeof what,
+                 "no %s backup beside %s -- put all three cartridges in one folder",
+                 missing[MMO_LAUNCH_CART_HEARTGOLD] && missing[MMO_LAUNCH_CART_BLACK]
+                     ? "Heart Gold or Black"
+                     : missing[MMO_LAUNCH_CART_HEARTGOLD] ? "Heart Gold" : "Black",
+                 base);
+        fail(err, errcap, 0, what, NULL);
+        return -1;
+    }
+    return 0;
+}
+
+int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
+{
+    mmo_launch_roms roms;
+
+    if (mmo_launch_roms_resolve(s, &roms, err, errcap) != 0)
+        return -1;
     if (s->pass[0] != '\0' && s->user[0] == '\0') {
         fail(err, errcap, 0, "a password with no account name", NULL);
         return -1;

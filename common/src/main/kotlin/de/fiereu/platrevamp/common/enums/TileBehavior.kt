@@ -34,7 +34,14 @@ enum class TileBehavior {
   SURFABLE_WATER,
   WATERFALL,
   ROCK_CLIMB_NORTH_SOUTH,
-  ROCK_CLIMB_EAST_WEST;
+  ROCK_CLIMB_EAST_WEST,
+  /**
+   * A shop counter or a desk: the tile between the player and the person behind it. The engine
+   * talks across it -- when the tile faced is this one, the person is looked for one tile further
+   * on (`TileBehavior_IsTable` in the cartridge's own lookup) -- and until 2026-09-02 this server
+   * looked only one tile ahead, so every clerk behind a counter on a ported map was never found.
+   */
+  COUNTER;
 
   /** The direction the player must walk while standing here to be warped. */
   val warpsWhenWalking: Direction?

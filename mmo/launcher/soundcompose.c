@@ -2148,46 +2148,6 @@ static void mods_root(const mmo_launch_settings *s, const char *port_exe,
     }
 }
 
-/* find a cartridge of one game in a folder by the code in its header:
- * IPK/IPG are the Heart Gold pair, IRB/IRA the Black pair */
-static int cart_scan(const char *dir, int want, char *out, size_t cap)
-{
-    DIR *d = opendir(dir);
-    struct dirent *ent;
-    int hit = 0;
-
-    if (d == NULL)
-        return 0;
-    while (!hit && (ent = readdir(d)) != NULL) {
-        size_t n = strlen(ent->d_name);
-        char path[MMO_LAUNCH_PATH];
-        FILE *f;
-        char code[4];
-
-        if (n < 5 || strcmp(ent->d_name + n - 4, ".nds") != 0)
-            continue;
-        snprintf(path, sizeof path, "%s%s%s", dir, mmo_plat_sep(),
-                 ent->d_name);
-        f = fopen(path, "rb");
-        if (f == NULL)
-            continue;
-        if (fseek(f, 0x0C, SEEK_SET) == 0 && fread(code, 1, 4, f) == 4) {
-            int is_hg = memcmp(code, "IPK", 3) == 0
-                     || memcmp(code, "IPG", 3) == 0;
-            int is_bw = memcmp(code, "IRB", 3) == 0
-                     || memcmp(code, "IRA", 3) == 0;
-
-            if ((want == 1 && is_hg) || (want == 2 && is_bw)) {
-                snprintf(out, cap, "%s", path);
-                hit = 1;
-            }
-        }
-        fclose(f);
-    }
-    closedir(d);
-    return hit;
-}
-
 /* the folder the Platinum cartridge sits in */
 static int rom_folder(const mmo_launch_settings *s, char *out, size_t cap)
 {
@@ -2298,9 +2258,12 @@ int mmo_sound_slot_status(const mmo_launch_settings *s, int slot,
                          "%s ready: %s", nm, base);
                 last_rc[ix] = 1;
             }
-        } else if (dir[0] != '\0'
-                   && cart_scan(dir, slot, last_file[ix],
-                                sizeof last_file[ix])) {
+        } else if ((dir[0] != '\0'
+                    && mmo_launch_cart_scan(dir, slot, last_file[ix],
+                                            sizeof last_file[ix]))
+                   || mmo_launch_cart_scan(mmo_launch_roms_fallback_dir(),
+                                           slot, last_file[ix],
+                                           sizeof last_file[ix])) {
             const char *nm = file_cart_name(last_file[ix], NULL);
             const char *base = mmo_plat_last_sep(last_file[ix]);
 

@@ -113,6 +113,16 @@ SERVER_GAME_PORT  ?= 7777
 SERVER_SETTABLE   ?= 1
 SERVER_ROOT_KEY   ?= 04f2f15c9a2d16be5bfead5329af7a9d1841e68431d1e680261b31cdfc7461dffce4b255957915a51ed70147583ecdc7c243f39c2f7d5f172a69073112e9d4b56b
 
+# DEV_FEATURES is the other seam. A release is a Sinnoh client: the screens
+# that belong to the ported regions -- travel between PCs, HeartGold's
+# Pokegear, the Johto and Kanto card -- are in the working build for the
+# people porting them and in no release. 1 here, 0 under RELEASE=1 (which is
+# what mmo/dist.sh builds), and then the window has no button for them and
+# the guest refuses their command; nothing at run time turns them back on.
+# Written into the pin header with the rest so the objects that read it are
+# rebuilt when it moves.
+DEV_FEATURES      ?= $(if $(filter 1,$(RELEASE)),0,1)
+
 # Written rather than passed as -D so that changing one of the five rebuilds
 # exactly the objects that carry it: a -D that make cannot see is a stale
 # endpoint.o pointing at the previous server.
@@ -191,6 +201,7 @@ $(PIN): FORCE
 	  '#define PLATREVAMP_PIN_LOGIN_PORT $(SERVER_LOGIN_PORT)' \
 	  '#define PLATREVAMP_PIN_GAME_PORT  $(SERVER_GAME_PORT)' \
 	  '#define PLATREVAMP_PIN_SETTABLE   $(SERVER_SETTABLE)' \
+	  '#define PLATREVAMP_PIN_DEV_FEATURES $(DEV_FEATURES)' \
 	  "#define PLATREVAMP_PIN_ROOT_KEY   $$key" \
 	  '#endif' > $@.new
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv -f $@.new $@; fi
@@ -748,7 +759,12 @@ VIEWLINK        ?= $(SDL_LIBS) $(FREETYPE_LIBS) $(FREETYPE_RPATH) -lm
 
 viewer: $(VIEWER)
 
-$(VIEWER): $(VIEWSRC) $(VIEWHDR)
+# The pin header is a prerequisite because the bar reads DEV_FEATURES out of
+# it (viewer/view_ui_game.h). Its -I is on this rule and not in VIEWFLAGS: the
+# launcher shares those flags and finds its feed pin by include order, so a
+# gen directory ahead of $(dir $(FEEDPIN)) would hand a pinned build the
+# unpinned header (update_test.sh caught exactly that).
+$(VIEWER): $(VIEWSRC) $(VIEWHDR) $(PIN)
 	@if [ -z "$(SDL_LIBS)" ]; then \
 	   echo "viewer: *** SDL2 not found — install its development package,"; \
 	   echo "viewer:     or set SDL2_CONFIG=/path/to/sdl2-config ***"; \
@@ -760,7 +776,7 @@ $(VIEWER): $(VIEWSRC) $(VIEWHDR)
 	   exit 1; \
 	 fi
 	@mkdir -p $(BUILD)
-	$(CC) $(VIEWFLAGS) $(FREETYPE_CFLAGS) $(SDL_CFLAGS) -o $@ $(VIEWSRC) \
+	$(CC) $(VIEWFLAGS) $(FREETYPE_CFLAGS) $(SDL_CFLAGS) -I$(BUILD)/gen -o $@ $(VIEWSRC) \
 	    $(VIEWLINK)
 	@echo "viewer: ok ($(VIEWER))"
 

@@ -111,6 +111,19 @@ object RenderUtil {
         " unusedFormWords = ${intList(forms.unusedFormWords)})"
   }
 
+  fun headbuttTrees(trees: List<ParsedHeadbuttTree>): String {
+    if (trees.isEmpty()) return EMPTY_LIST
+    return trees.joinToString(LIST_SEP, LIST_OPEN, LIST_CLOSE) {
+      "HeadbuttTree(x = ${it.x}, y = ${it.y}, tree = ${it.tree}, secret = ${it.secret})"
+    }
+  }
+
+  fun rubble(rubble: ParsedRubble?): String {
+    if (rubble == null) return "null"
+    val items = rubble.items.joinToString(", ", INLINE_OPEN, ")")
+    return "RockSmashRubble(odds = ${rubble.odds}, items = $items)"
+  }
+
   private fun intList(values: List<Int>): String =
       if (values.isEmpty()) EMPTY_LIST else values.joinToString(", ", INLINE_OPEN, ")")
 

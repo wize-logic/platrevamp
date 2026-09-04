@@ -89,10 +89,13 @@ int idmap_tests_run(void)
     CK_MAP(mmo_id_item_from_server(5018, &why_), 18, "Antidote (5018) -> engine 18");
     CK_MAP(mmo_id_item_from_server(5137, &why_), 137,
         "a mail slot maps though the two worlds fill it with different mail");
-    CK_MAP(mmo_id_item_from_server(5467, &why_), 467, "the last item the engine draws maps");
+    CK_MAP(mmo_id_item_from_server(5467, &why_), 467, "the last item this game ships maps");
+    CK_MAP(mmo_id_item_from_server(5468, &why_), 468,
+           "and the first carried one -- HeartGold's, filled past this game's table -- maps too");
+    CK_MAP(mmo_id_item_from_server(5536, &why_), 536, "up to the last carried item");
     CK_TRAP(mmo_id_item_from_server(5426, &why_), "an HM slot the server's table blanked traps");
     CK_TRAP(mmo_id_item_from_server(5113, &why_), "an engine id with no item behind it traps");
-    CK_TRAP(mmo_id_item_from_server(5468, &why_), "an item past what the engine draws traps");
+    CK_TRAP(mmo_id_item_from_server(5537, &why_), "an item past the last carried one traps");
     CK_TRAP(mmo_id_item_from_server(5000, &why_), "index 0 (no item) traps");
     CK_TRAP(mmo_id_item_from_server(13, &why_), "an item id with no region block traps");
     CK_TRAP(mmo_id_item_from_server(6013, &why_), "an item outside region 5 traps");

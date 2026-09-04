@@ -1,5 +1,5 @@
---- a/src/scrcmd.c
-+++ b/src/scrcmd.c
+--- a/src/scrcmd.c	2026-09-02 11:19:02.514143428 -0400
++++ b/src/scrcmd.c	2026-09-02 11:22:52.729337506 -0400
 @@ -1855,6 +1855,12 @@
      u8 entryStringID = ScriptContext_ReadByte(ctx);
      u8 entryIndex = ScriptContext_ReadByte(ctx);
@@ -128,3 +128,31 @@
      ov5_021DDBC8(ctx->task);
      return TRUE;
  }
+@@ -6369,6 +6455,15 @@
+     u16 *destVar = ScriptContext_GetVarPointer(ctx);
+     FieldSystem *fieldSystem = ctx->fieldSystem;
+ 
++    /* What a smashed rock or a headbutted tree meets on a ported map is the
++     * server's roll, asked the moment the obstacle starts to go
++     * (mods/platrevamp/src/platrevamp_fieldmove.c). */
++    {
++        extern void platrevamp_fieldmove_obstacle(FieldSystem *fs, int obstacle);
++
++        platrevamp_fieldmove_obstacle(fieldSystem, (int)obstacle);
++    }
++
+     switch (obstacle) {
+     case 0:
+         ov6_0224899C(fieldSystem, destVar, 0, HEAP_ID_FIELD3);
+@@ -6379,6 +6474,11 @@
+     case 2:
+         ov6_0224899C(fieldSystem, destVar, 2, HEAP_ID_FIELD3);
+         break;
++    case 3:
++        /* HeartGold's headbutted tree, the fourth row of the same table
++         * (mods/platrevamp/src/platrevamp_headbutt_effect.c). */
++        ov6_0224899C(fieldSystem, destVar, 3, HEAP_ID_FIELD3);
++        break;
+     default:
+         GF_ASSERT(FALSE);
+         break;

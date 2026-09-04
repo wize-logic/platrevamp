@@ -114,14 +114,15 @@ constructor(
             distance = 1,
             facing = npc.facing,
             defeatedFlag = def.defeatedFlag,
+            badge = def.badge,
             region = region)
     scriptRunner.run(
         session,
         state,
         Script { ctx ->
-          if (ctx.trainerBattle(npc.trainerId, seen.region) == BattleResult.VICTORY &&
-              seen.defeatedFlag.isNotEmpty()) {
-            ctx.setFlag(seen.defeatedFlag)
+          if (ctx.trainerBattle(npc.trainerId, seen.region) == BattleResult.VICTORY) {
+            if (seen.defeatedFlag.isNotEmpty()) ctx.setFlag(seen.defeatedFlag)
+            if (seen.badge.isNotEmpty()) ctx.setFlag(seen.badge)
           }
         },
         npcService.entityIdFor(state.regionId, state.bankId, state.mapId, npc.entityIdx),
@@ -141,9 +142,11 @@ constructor(
     // One tile short of the player, then facing them: the engine's own approach.
     val approach = List(seen.distance - 1) { seen.toward } + seen.facePlayer
     ctx.moveNpc(seen.npc.entityIdx, *approach.toTypedArray())
-    if (ctx.trainerBattle(seen.npc.trainerId, seen.region) == BattleResult.VICTORY &&
-        seen.defeatedFlag.isNotEmpty())
-        ctx.setFlag(seen.defeatedFlag)
+    if (ctx.trainerBattle(seen.npc.trainerId, seen.region) == BattleResult.VICTORY) {
+      if (seen.defeatedFlag.isNotEmpty()) ctx.setFlag(seen.defeatedFlag)
+      // A gym leader's badge, which the source's own gym script hands over after the fight.
+      if (seen.badge.isNotEmpty()) ctx.setFlag(seen.badge)
+    }
   }
 
   /**
@@ -185,7 +188,7 @@ constructor(
           if (npc.trainerType == VIEW_ALL_DIRECTIONS) Direction.entries else listOf(npc.facing)
       for (facing in lines) {
         val distance = distanceAlong(map, npc, facing, x, y) ?: continue
-        return SeenBy(npc, distance, facing, def.defeatedFlag, region)
+        return SeenBy(npc, distance, facing, def.defeatedFlag, def.badge, region)
       }
     }
     return null
@@ -221,6 +224,8 @@ constructor(
       val distance: Int,
       val facing: Direction,
       val defeatedFlag: String,
+      /** The badge this trainer's defeat earns, or "" -- a ported gym leader's. */
+      val badge: String,
       /** Whose table this trainer is numbered in, which a ported map's is not the player's. */
       val region: Region,
   ) {

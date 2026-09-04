@@ -32,6 +32,13 @@ data class TrainerDef(
      * `FLAG_DEFEATED_` plus its own constant, so beaten state needs no schema of its own.
      */
     val defeatedFlag: String = "",
+    /**
+     * The story key of the badge beating this trainer earns, or "" for the many who hand out
+     * nothing: a gym leader's, read out of the gym script that says `GiveBadge` (HeartGold's
+     * leaders, whose fights this server plays) -- the Sinnoh leaders' badges come from the story
+     * scripts instead and leave this empty.
+     */
+    val badge: String = "",
 )
 
 private data class TrainerKey(val region: Region, val id: Int)

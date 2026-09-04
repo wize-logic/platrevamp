@@ -70,28 +70,79 @@ static const char *env_of(const mmo_launch_plan *p, const char *name)
     return NULL;
 }
 
-/* A settings block that passes mmo_launch_check: the ROM has to be a file that
- * exists, so the suite names one it knows does — its own source. */
-static const char *readable_file(void)
+/* A cartridge as the front door reads it: sixteen bytes with the game code at
+ * 0x0C. Platinum goes under the game's own name, the other two under any. */
+static int write_rom(const char *dir, const char *name, const char *code)
 {
-    static const char *const candidates[] = {
-        MMO_REPO_ROOT "/mmo/tests/launcher_test.c",
-        MMO_REPO_ROOT "/mmo/Makefile",
-        "/dev/null",
+    unsigned char hdr[16] = { 0 };
+    char path[512];
+    int fd;
+
+    memcpy(hdr + 0x0C, code, 4);
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return -1;
+    if (write(fd, hdr, sizeof hdr) != (ssize_t)sizeof hdr) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+#define ROM_HG_NAME "heartgold-backup.nds"
+#define ROM_BW_NAME "black-backup.nds"
+
+/* A folder holding the three cartridges a session needs, which is what
+ * mmo_launch_check asks for now. `which` is a bit set: 1 Platinum, 2 Heart
+ * Gold, 4 Black. Returns the folder, or NULL. */
+static const char *fake_roms(int which)
+{
+    static char dirs[8][64];
+    static int used;
+    char tmp[] = "/tmp/platrevamp-romdir-XXXXXX";
+    char *dir;
+
+    if (used >= 8 || mkdtemp(tmp) == NULL)
+        return NULL;
+    dir = dirs[used++];
+    snprintf(dir, sizeof dirs[0], "%s", tmp);
+    if ((which & 1) && write_rom(dir, MMO_LAUNCH_ROM_NAME, "CPUE") != 0)
+        return NULL;
+    if ((which & 2) && write_rom(dir, ROM_HG_NAME, "IPKE") != 0)
+        return NULL;
+    if ((which & 4) && write_rom(dir, ROM_BW_NAME, "IRBO") != 0)
+        return NULL;
+    return dir;
+}
+
+static void drop_roms(const char *dir)
+{
+    static const char *const names[] = {
+        MMO_LAUNCH_ROM_NAME, ROM_HG_NAME, ROM_BW_NAME, "platinum-backup.nds"
     };
+    char path[512];
     size_t i;
 
-    for (i = 0; i < sizeof candidates / sizeof candidates[0]; i++) {
-        if (access(candidates[i], R_OK) == 0)
-            return candidates[i];
+    if (dir == NULL)
+        return;
+    for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        remove(path);
     }
-    return "/dev/null";
+    rmdir(dir);
 }
+
+/* The folder every good_settings() names, made once. */
+static const char *s_roms;
 
 static void good_settings(mmo_launch_settings *s)
 {
     mmo_launch_defaults(s);
-    snprintf(s->rom, sizeof s->rom, "%s", readable_file());
+    if (s_roms == NULL)
+        s_roms = fake_roms(7);
+    snprintf(s->rom, sizeof s->rom, "%s", s_roms != NULL ? s_roms : "/nonexistent");
     snprintf(s->user, sizeof s->user, "test");
     snprintf(s->pass, sizeof s->pass, "test");
 }
@@ -219,12 +270,15 @@ static void check_config(void)
     CHECK(mmo_launch_parse("camera-distance 200\n", &b, err, sizeof err) == 0 &&
           b.camera == MMO_LAUNCH_CAMERA,
           "and so is the 200 that once stopped the front door starting");
-    CHECK(mmo_launch_parse("hd3d hd\n", &b, err, sizeof err) == 0 &&
+    CHECK(mmo_launch_parse("hd3d ultra\n", &b, err, sizeof err) == 0 &&
           b.hd3d == MMO_LAUNCH_HD3D_MAX,
-          "hd is the front door's top step");
+          "ultra is the front door's top step, the port's own 4x");
+    CHECK(mmo_launch_parse("hd3d hd\n", &b, err, sizeof err) == 0 &&
+          b.hd3d == MMO_LAUNCH_HD3D_MIN + 1,
+          "hd is the step below it");
     CHECK(mmo_launch_parse("hd3d sd\n", &b, err, sizeof err) == 0 &&
           b.hd3d == MMO_LAUNCH_HD3D_MIN,
-          "and sd is the one below it");
+          "and sd is the one below that");
     CHECK(mmo_launch_parse("hd3d fine\n", &b, err, sizeof err) == -1,
           "a resolution the front door does not sell is refused");
     /*
@@ -236,11 +290,11 @@ static void check_config(void)
           b.hd3d == MMO_LAUNCH_HD3D_MIN,
           "an old config at the console's own 1x comes up to SD");
     CHECK(mmo_launch_parse("hd3d 2\n", &b, err, sizeof err) == 0 &&
-          b.hd3d == MMO_LAUNCH_HD3D_MAX,
+          b.hd3d == MMO_LAUNCH_HD3D_MIN + 1,
           "and one at 2x comes up to HD");
     CHECK(mmo_launch_parse("hd3d 3\n", &b, err, sizeof err) == 0 &&
-          b.hd3d == MMO_LAUNCH_HD3D_MAX,
-          "3x was already the top step and stays there");
+          b.hd3d == MMO_LAUNCH_HD3D_MIN + 1,
+          "and one at 3x is HD too");
     CHECK(mmo_launch_parse("hd3d 4\n", &b, err, sizeof err) == 0 &&
           b.hd3d == MMO_LAUNCH_HD3D_MAX,
           "the port's 4x lands on the front door's top step, not a refusal");
@@ -437,9 +491,8 @@ static void check_refusals(void)
           "a ROM that is not there is caught before the fork, not after it");
 
     {
-        char tmp[] = "/tmp/platrevamp-romdir-XXXXXX";
+        const char *dir = fake_roms(7);
         char nds[512], file[MMO_LAUNCH_PATH];
-        char *dir = mkdtemp(tmp);
         mmo_launch_plan plan;
 
         if (dir == NULL) {
@@ -447,19 +500,13 @@ static void check_refusals(void)
             failures++;
         } else {
             snprintf(nds, sizeof nds, "%s/%s", dir, MMO_LAUNCH_ROM_NAME);
-            {
-                int fd = open(nds, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-
-                if (fd >= 0)
-                    close(fd);
-            }
             good_settings(&s);
             snprintf(s.rom, sizeof s.rom, "%s", dir);
             CHECK(mmo_launch_rom_file(s.rom, file, sizeof file) == 0 &&
                   strcmp(file, nds) == 0,
                   "a folder resolves to pokeplatinum.us.nds inside it");
             CHECK(mmo_launch_check(&s, err, sizeof err) == 0,
-                  "and that folder is enough to launch");
+                  "and a folder with all three cartridges is enough to launch");
             CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 1,
                                         &plan, err, sizeof err) == 0,
                   "the plan builds from a folder");
@@ -473,11 +520,60 @@ static void check_refusals(void)
                 }
                 CHECK(found, "PC_ROM is the file inside the folder, not the folder");
             }
+            /* The same image under the name a dumper gave it. */
+            {
+                char other[512];
+
+                snprintf(other, sizeof other, "%s/platinum-backup.nds", dir);
+                rename(nds, other);
+                CHECK(mmo_launch_rom_file(s.rom, file, sizeof file) == 0 &&
+                      strcmp(file, other) == 0,
+                      "a Platinum backup under any name is found by its header");
+                rename(other, nds);
+            }
+            /* The other two: missing, of the wrong game, or the twin. */
+            {
+                char black[512];
+
+                snprintf(black, sizeof black, "%s/%s", dir, ROM_BW_NAME);
+                remove(black);
+                CHECK(mmo_launch_check(&s, err, sizeof err) == -1 &&
+                      strstr(err, "Black") != NULL,
+                      "without a Black cartridge the front door refuses, naming it");
+                snprintf(s.rom_bw, sizeof s.rom_bw, "%s", nds);
+                CHECK(mmo_launch_check(&s, err, sizeof err) == -1 &&
+                      strstr(err, "not Black") != NULL,
+                      "a named file of another game is refused by what it is");
+                s.rom_bw[0] = '\0';
+                write_rom(dir, ROM_BW_NAME, "IRAO");
+                CHECK(mmo_launch_check(&s, err, sizeof err) == 0,
+                      "White stands in for Black");
+                write_rom(dir, ROM_HG_NAME, "IPGE");
+                CHECK(mmo_launch_check(&s, err, sizeof err) == 0,
+                      "and SoulSilver for Heart Gold");
+                write_rom(dir, ROM_HG_NAME, "ADAE");
+                CHECK(mmo_launch_check(&s, err, sizeof err) == -1 &&
+                      strstr(err, "Heart Gold") != NULL,
+                      "Diamond does not: the Heart Gold slot is named as missing");
+                write_rom(dir, ROM_HG_NAME, "IPKE");
+                write_rom(dir, ROM_BW_NAME, "IRBO");
+            }
+            /* The Platinum slot: the wrong game, or nothing at all. */
+            {
+                char hg[512];
+
+                snprintf(hg, sizeof hg, "%s/%s", dir, ROM_HG_NAME);
+                snprintf(s.rom, sizeof s.rom, "%s", hg);
+                CHECK(mmo_launch_check(&s, err, sizeof err) == -1 &&
+                      strstr(err, "not Platinum") != NULL,
+                      "a Heart Gold image named as the ROM is refused by what it is");
+                snprintf(s.rom, sizeof s.rom, "%s", dir);
+            }
             remove(nds);
             CHECK(mmo_launch_check(&s, err, sizeof err) == -1 &&
-                  strstr(err, "pokeplatinum.us.nds") != NULL,
-                  "an empty folder names the missing cartridge");
-            rmdir(dir);
+                  strstr(err, "Platinum") != NULL,
+                  "a folder with no Platinum image names the missing cartridge");
+            drop_roms(dir);
         }
     }
 
@@ -523,13 +619,24 @@ static void check_plan(void)
     v = env_of(&p, "PC_HD3D");
     CHECK(v != NULL && strcmp(v, "2") == 0,
           "PC_HD3D=2 is STATED at the default, so a hand-set one cannot win");
-    s.hd3d = MMO_LAUNCH_HD3D_MAX;
+    s.hd3d = MMO_LAUNCH_HD3D_MIN + 1;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
           "a plan at HD is built");
     v = env_of(&p, "PC_HD3D");
     CHECK(v != NULL && strcmp(v, "3") == 0,
           "PC_HD3D=3 is passed when the panel asks for HD");
+    s.hd3d = MMO_LAUNCH_HD3D_MAX;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "a plan at ULTRA is built");
+    v = env_of(&p, "PC_HD3D");
+    CHECK(v != NULL && strcmp(v, "4") == 0,
+          "PC_HD3D=4 is passed when the panel asks for ULTRA, the port's ceiling");
+    s.hd3d = MMO_LAUNCH_HD3D_MIN + 1;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "and back at HD");
     CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "1"),
           "and the window's prescale stands down: the frame already"
           " carries the engine's sub-pixels");
@@ -557,21 +664,23 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "0") == 0,
           "PC_PACE=0 is passed when the pacer is turned off");
     v = env_of(&p, "PC_AUDIO_RATE");
+    CHECK(v != NULL && strcmp(v, "0") == 0,
+          "PC_AUDIO_RATE=0 by default: the console's own mixer, STATED so a"
+          " hand-set one cannot win");
+    v = env_of(&p, "PC_AUDIO_INTERP");
+    CHECK(v != NULL && strcmp(v, "none") == 0,
+          "and PC_AUDIO_INTERP=none is the console's hold");
+    s.sound = MMO_SOUND_HD;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "a plan at hd sound is built");
+    v = env_of(&p, "PC_AUDIO_RATE");
     CHECK(v != NULL && strcmp(v, "48000") == 0,
-          "PC_AUDIO_RATE=48000 by default: the mixer runs at the device's rate");
+          "PC_AUDIO_RATE=48000 for sound hd: the mixer runs at the device's rate");
     v = env_of(&p, "PC_AUDIO_INTERP");
     CHECK(v != NULL && strcmp(v, "cubic") == 0,
           "and PC_AUDIO_INTERP=cubic smooths between a channel's samples");
     s.sound = MMO_SOUND_DS;
-    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
-                                "chan-0", 0, &p, err, sizeof err) == 0,
-          "a plan at the console's sound is built");
-    v = env_of(&p, "PC_AUDIO_RATE");
-    CHECK(v != NULL && strcmp(v, "0") == 0,
-          "PC_AUDIO_RATE=0 is STATED for sound ds, so a hand-set one cannot win");
-    v = env_of(&p, "PC_AUDIO_INTERP");
-    CHECK(v != NULL && strcmp(v, "none") == 0,
-          "and PC_AUDIO_INTERP=none is the console's hold");
 
     good_settings(&s);
     s.scale = 3; s.render_scale = 2; s.layout = MMO_LAYOUT_WIDE;
@@ -590,7 +699,13 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "chan-1") == 0,
           "PC_VIEW names the page, so both halves meet on one channel");
     v = env_of(&p, "PC_ROM");
-    CHECK(v != NULL && strcmp(v, s.rom) == 0, "PC_ROM is the chosen ROM");
+    {
+        char romfile[MMO_LAUNCH_PATH];
+
+        CHECK(v != NULL && mmo_launch_rom_file(s.rom, romfile, sizeof romfile) == 0 &&
+                  strcmp(v, romfile) == 0,
+              "PC_ROM is the Platinum image the chosen folder holds");
+    }
     v = env_of(&p, "PC_SAVE");
     CHECK(v != NULL && strcmp(v, "none") == 0,
           "every plan forces PC_SAVE=none: the server's party is not a local file");
@@ -1033,12 +1148,18 @@ static void check_menu_keys(void)
                                        sizeof scratch), "SD") == 0,
           "3D detail starts at SD, and says so rather than saying a number");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
-          s.hd3d == MMO_LAUNCH_HD3D_MAX &&
+          s.hd3d == MMO_LAUNCH_HD3D_MIN + 1 &&
           strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_HD3D, scratch,
                                        sizeof scratch), "HD") == 0,
           "right on 3D DETAIL is HD");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          s.hd3d == MMO_LAUNCH_HD3D_MAX &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_HD3D, scratch,
+                                       sizeof scratch), "ULTRA") == 0,
+          "and right again is ULTRA, the port's own ceiling");
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
-    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN, "left puts it back");
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
+    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN, "two lefts put it back");
 
     m.sel = MMO_LAUNCH_R_AUDIO;
     CHECK(s.audio == 1 &&

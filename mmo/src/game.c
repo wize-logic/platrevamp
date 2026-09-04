@@ -1649,8 +1649,11 @@ int mmo_game_read_local_player_state(const u8 *body, size_t n,
     /* badges: a U8-prefixed S16LE list. */
     int badges = mmo_get_u8(&r);
     out->badge_count = badges;
-    for (int i = 0; i < badges; i++)
-        mmo_get_s16le(&r);
+    for (int i = 0; i < badges; i++) {
+        s16 id = mmo_get_s16le(&r);
+        if (i < MMO_WS_BADGE_MAX)
+            out->badges[i] = id;
+    }
     /* variables: a U16LE-prefixed list of (key S16LE, value S8). The key is the
      * GBA var offset (gbaVar - 0x4000); keep the first MMO_WS_VAR_MAX. */
     int vars = mmo_get_u16le(&r);
@@ -1991,6 +1994,9 @@ void mmo_game_write_battle_outcome(mmo_wbuf *w,
             mmo_put_u8(w, mons[i].cond[s]);
         mmo_put_u8(w, mons[i].sheen);
         mmo_put_s64le(w, (s64)mons[i].ribbons_super);
+        mmo_put_u16le(w, mons[i].species);
+        mmo_put_s16le(w, mons[i].friendship);
+        mmo_put_s16le(w, mons[i].held_item);
     }
 }
 
@@ -2702,6 +2708,10 @@ static int read_monster(mmo_rbuf *r, mmo_monster *out)
             out->caught_region = mmo_get_s16le(r);
             out->caught_bank = mmo_get_s16le(r);
             out->caught_map = mmo_get_s16le(r);
+            continue;
+        }
+        if (tag == MMO_MON_TLV_HELD_ITEM && len == 2) {
+            out->held_item = mmo_get_u16le(r);
             continue;
         }
         for (int i = 0; i < len; i++)

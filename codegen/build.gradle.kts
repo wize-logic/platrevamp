@@ -112,6 +112,8 @@ jteCodegen {
     if (portedRegions.isNotEmpty()) {
       inputDirs.from(decompDir(portedMapSource))
       inputFiles.from(rootProject.layout.projectDirectory.file("mmo/MAPS"))
+      // The scripted wild fights a cook found, which the ported people are marked from.
+      inputFiles.from(rootProject.layout.projectDirectory.file("mmo/STATIC_SITES"))
       inputFiles.from(rootProject.layout.projectDirectory.file("mmo/TERRAIN_MAP"))
     }
     extraArgs.set(

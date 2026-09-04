@@ -89,6 +89,18 @@ class GrantBudget(private val limits: Limits, private val clock: () -> Long) {
        */
       val ribbonsWon: Int = 4,
       /**
+       * Friendship points a character's whole party may gain per window.
+       *
+       * The engine's own rules are the measure. Walking pays one point per 128 steps and a step is
+       * about eight frames, so a minute of walking is four points a monster; a level up pays five,
+       * doubled by a Luxury Ball and a Soothe Bell between them, and thirty levels is all
+       * [levelsGained] allows in the same minute. That is a little over two hundred, so five
+       * hundred is twice the most a minute of play can pay. What it stops is the packet that takes
+       * a whole party from nothing to the evolution threshold at once: six monsters is 1,530
+       * points, which now costs three minutes and leaves three refusals in the log.
+       */
+      val friendshipGained: Int = 500,
+      /**
        * Shiny monsters per [shinyWindow].
        *
        * This used to be the only thing standing behind a shiny, because every one in the database
@@ -116,6 +128,7 @@ class GrantBudget(private val limits: Limits, private val clock: () -> Long) {
     LEVELS,
     CONTEST_POINTS,
     RIBBONS,
+    FRIENDSHIP,
     SHINY,
     STORY_WRITES,
   }
@@ -161,6 +174,7 @@ class GrantBudget(private val limits: Limits, private val clock: () -> Long) {
         Kind.LEVELS -> limits.levelsGained.toLong()
         Kind.CONTEST_POINTS -> limits.contestPointsGained.toLong()
         Kind.RIBBONS -> limits.ribbonsWon.toLong()
+        Kind.FRIENDSHIP -> limits.friendshipGained.toLong()
         Kind.SHINY -> limits.shinyGranted.toLong()
         Kind.STORY_WRITES -> limits.storyWrites.toLong()
       }

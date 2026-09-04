@@ -1,6 +1,6 @@
---- a/include/vars_flags.h
-+++ b/include/vars_flags.h
-@@ -5,7 +5,65 @@
+--- a/include/vars_flags.h	2026-09-03 08:46:02.523241950 -0400
++++ b/include/vars_flags.h	2026-09-03 08:46:02.563195585 -0400
+@@ -5,7 +5,80 @@
  
  #include "savedata.h"
  
@@ -62,8 +62,23 @@
 +                                              + PLATREVAMP_PORTED_TRAINERS_MAX)
 +#define PLATREVAMP_PORTED_ITEM_FLAGS_MAX        512
 +
-+#define NUM_FLAGS (PLATREVAMP_PORTED_ITEM_FLAGS_START \
-+                   + PLATREVAMP_PORTED_ITEM_FLAGS_MAX)
++/* STATIC SITES fourth. A HeartGold person whose script stages a wild fight --
++ * Sudowoodo on Route 36, the Snorlax, the birds, Mewtwo, twenty-one in all --
++ * is created while their flag is clear, and the cartridge sets it in the
++ * script after the fight is won. Here the fight is the server's and the
++ * script ends where it starts, so the porter gives every such person the
++ * next flag of this band (tools/portmap.py, static_sites.txt) and the mod
++ * sets it and takes the person off the map when the fight the server dealt
++ * is won or the Pokemon caught (platrevamp_static.c). Four more bytes of
++ * VarsFlags; the same sparse report carries them, so the site stays gone
++ * across sessions. mapformat_test.sh holds the porter's constant and this
++ * one together. */
++#define PLATREVAMP_PORTED_STATIC_FLAGS_START    (PLATREVAMP_PORTED_ITEM_FLAGS_START \
++                                              + PLATREVAMP_PORTED_ITEM_FLAGS_MAX)
++#define PLATREVAMP_PORTED_STATIC_FLAGS_MAX      32
++
++#define NUM_FLAGS (PLATREVAMP_PORTED_STATIC_FLAGS_START \
++                   + PLATREVAMP_PORTED_STATIC_FLAGS_MAX)
  
  #define NUM_UNKNOWN_FLAGS 64
  

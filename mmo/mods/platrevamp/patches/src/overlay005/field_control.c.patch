@@ -1,5 +1,5 @@
---- a/src/overlay005/field_control.c	2026-09-01 11:57:22.104829288 -0400
-+++ b/src/overlay005/field_control.c	2026-09-01 11:57:22.141495948 -0400
+--- a/src/overlay005/field_control.c	2026-09-03 09:15:12.877491093 -0400
++++ b/src/overlay005/field_control.c	2026-09-03 09:15:12.899091093 -0400
 @@ -185,9 +185,15 @@
              hasTwoAliveMons = TRUE;
          }
@@ -27,7 +27,7 @@
              return TRUE;
          }
      }
-@@ -253,6 +261,18 @@
+@@ -253,6 +261,23 @@
      }
  
      if (input->interact) {
@@ -43,10 +43,34 @@
 +            platrevamp_on_field_interact();
 +            return TRUE;
 +        }
++        /* A person whose script stages a wild fight: the scene is the
++         * engine's, the fight is the server's, so the press crosses too
++         * (mods/platrevamp/src/platrevamp_static.c). */
++        extern int platrevamp_static_press_try(FieldSystem *fs);
++        platrevamp_static_press_try(fieldSystem);
          int validInteraction;
          MapObject *object;
  
-@@ -555,6 +575,12 @@
+@@ -294,6 +319,18 @@
+                 ScriptManager_Set(fieldSystem, event, NULL);
+                 return TRUE;
+             }
++
++            /* A ported map's headbutt tree: HeartGold's own tile behaviour, or
++             * its all-trees land member, in front of the player
++             * (mods/platrevamp/src/platrevamp_fieldmove.c). */
++            {
++                extern int platrevamp_fieldmove_tree_try(FieldSystem *fs, int *event);
++
++                if (platrevamp_fieldmove_tree_try(fieldSystem, &event)) {
++                    ScriptManager_Set(fieldSystem, event, NULL);
++                    return TRUE;
++                }
++            }
+         }
+ 
+         int distortionDir = PlayerAvatar_GetDistortionDir(fieldSystem->playerAvatar);
+@@ -555,6 +592,12 @@
          }
      }
  
@@ -59,7 +83,40 @@
      return MapHeader_HasWildEncounters(fieldSystem->location->mapHeaderID) && WildEncounters_TryWildEncounter(fieldSystem) == TRUE;
  }
  
-@@ -1016,6 +1042,12 @@
+@@ -618,6 +661,14 @@
+         if (input->transitionDir != DIR_WEST) {
+             return FALSE;
+         }
++    } else if (TileBehavior_IsWarpEntranceNorth(tileBehavior) || TileBehavior_IsWarpNorth(tileBehavior)) {
++        /* platrevamp: a warp walked into northward. This game's own maps have
++         * none (a north entrance is a door), so the chain below never asked;
++         * HeartGold's station stairs and its Pokemon Center stairs are this
++         * tile, and a visitor stood on them facing a wall. */
++        if (input->transitionDir != DIR_NORTH) {
++            return FALSE;
++        }
+     }
+ 
+     if (Field_MapConnection(fieldSystem, playerX, playerZ, &nextMap) == FALSE) {
+@@ -637,6 +688,17 @@
+         || TileBehavior_IsWarpEntranceSouth(tileBehavior) || TileBehavior_IsWarpSouth(tileBehavior)) {
+         sub_02056C18(fieldSystem, nextMap.mapHeaderID, nextMap.warpId, 0, 0, input->transitionDir);
+         return TRUE;
++    } else if (TileBehavior_IsWarpEntranceNorth(tileBehavior) || TileBehavior_IsWarpNorth(tileBehavior)) {
++        /* platrevamp: the northward warp above, taken the way the other three
++         * directions are -- only on a map this client did not ship, where
++         * the tile exists (mods/platrevamp/src/platrevamp_boot.c). */
++        extern int platrevamp_on_ported_map(void);
++
++        if (!platrevamp_on_ported_map()) {
++            return FALSE;
++        }
++        sub_02056C18(fieldSystem, nextMap.mapHeaderID, nextMap.warpId, 0, 0, input->transitionDir);
++        return TRUE;
+     } else {
+         return FALSE;
+     }
+@@ -1016,6 +1078,12 @@
      Location *entrance = FieldOverworldState_GetEntranceLocation(SaveData_GetFieldOverworldState(fieldSystem->saveData));
      Location_Set(entrance, fieldSystem->location->mapHeaderID, eventIndex, playerX, playerZ, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
  

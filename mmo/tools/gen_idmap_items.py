@@ -109,6 +109,27 @@ def engine_items(items_txt, data_dir, gba_ids):
     return out
 
 
+FILL_TABLE = os.path.join(REPO, "mmo/ITEM_FILL")
+
+
+def fill_items(path):
+    """Engine item id -> {name, gba_num 0} for the ids a HeartGold fill appends
+    past this game's own table (tools/portitems.py writes the table). These
+    have no GBA number and no item data file in this tree; the fill's row is
+    the cartridge's, and the id is the one both games give the item."""
+    out = {}
+    if not os.path.isfile(path):
+        return out
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            item_id, name = line.split(" ", 1)
+            out[int(item_id)] = {"name": name.strip(), "gba_num": 0}
+    return out
+
+
 def server_items(names_json):
     """Server item index -> display name, for the indices it registers."""
     with open(names_json) as f:
@@ -150,6 +171,12 @@ def main():
 
     gba_ids = parse_gba_enum(GBA_H)
     engine = engine_items(ITEMS_TXT, ITEM_DATA, gba_ids)
+    filled = fill_items(FILL_TABLE)
+    for item_id, info in filled.items():
+        if item_id in engine:
+            raise SystemExit("gen_idmap_items: mmo/ITEM_FILL names %d, which the engine has"
+                             % item_id)
+        engine[item_id] = info
     server = server_items(SERVER_NAMES)
     shared = sorted(set(engine) & set(server))
     divergent = [

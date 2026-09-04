@@ -1,6 +1,6 @@
 --- a/src/script_manager.c
 +++ b/src/script_manager.c
-@@ -79,6 +79,12 @@
+@@ -79,6 +79,19 @@
  
  void ScriptManager_Set(FieldSystem *fieldSystem, u16 scriptID, MapObject *object)
  {
@@ -9,11 +9,18 @@
 +    if (!platrevamp_allow_local_script(scriptID)) {
 +        return;
 +    }
++    /* An Apricorn tree's press: the bank's first entry starts here, and the
++     * rest of the conversation is the server's answer (platrevamp_apricorn.c). */
++    {
++        extern void platrevamp_apricorn_script_set(unsigned scriptID, void *object);
++
++        platrevamp_apricorn_script_set(scriptID, object);
++    }
 +
      ScriptManager *scriptManager = ScriptManager_New();
  
      ScriptManager_Init(fieldSystem, scriptManager, scriptID, object, NULL);
-@@ -229,6 +235,20 @@
+@@ -229,6 +242,20 @@
  {
      u16 retScriptID = scriptID;
  
@@ -34,7 +41,7 @@
      // clang-format off
  #define SCRIPT_ENTRY(threshold, script, textbank) \
      else if (retScriptID >= threshold) { \
-@@ -514,19 +534,43 @@
+@@ -514,19 +541,43 @@
      return Trainer_LoadParam(trainerID, TRDATA_BATTLE_TYPE) != BATTLE_TYPE_SINGLES;
  }
  
@@ -81,7 +88,7 @@
  }
  
  u16 Script_GetHiddenItemFlag(u16 scriptID)
-@@ -723,6 +767,12 @@
+@@ -723,6 +774,12 @@
      }
  
      if (initScriptType == INIT_SCRIPT_ON_FRAME_TABLE) {

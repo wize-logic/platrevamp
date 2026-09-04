@@ -29,6 +29,20 @@
 # The guard compares committed HEAD only; the engine's uncommitted working-tree
 # changes are not captured here.
 #
+# Verified 2026-09-03: pincheck, patchcheck every hunk on exact context,
+# fused builds and links, the five fused checks (crowd, heap, name, label,
+# ceiling) green, abicheck green. This bump crosses TWO commits, both in
+# the rasterizer. First the perspective divide: posX * viewport width was
+# a 32-bit product, which the console never overflows (256 pixels, 24-bit
+# W) and a wide HD viewport of up to 2736 pixels does for any vertex far
+# enough away, sending it to the far side of the screen -- the smear every
+# wide HD run has carried, the width cliffs pc_view.c was clamped against,
+# and the black notch from the same wrap in Y. The product is 64-bit now,
+# which is bit-identical at native, and the RAM cap counts what it drops.
+# Second the screen x field: it was sized from 512 * hd alone, so a page
+# wider than 512 columns folded at 1023 pixels (hd3d 2) or 2047 (hd3d 4);
+# it is sized from the page's own width now, the console's at native.
+# The sixteenth bump's note, kept for the record:
 # Verified 2026-09-01, evening: pincheck, patchcheck every hunk on exact
 # context, fused builds and links, the five fused checks (crowd, heap, name,
 # label, ceiling) green, abicheck green, engine suite rows determinism,
@@ -87,4 +101,4 @@
 # hides _WIN32 from exactly the TUs that use it. The first true cold
 # Windows fused links, debug and release, closed on this machine with
 # pc_sleep_ns inside; engine suite 34/34.
-24349ea305c68331229bc956482297338e945cfc
+2d23b1136c065424e80c268f1f1124f7f14e60cb

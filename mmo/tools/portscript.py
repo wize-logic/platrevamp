@@ -4,11 +4,12 @@
 `mmo/SCRCMD` says which command is which. This says what a port may do with
 one, and the answer is not a byte-for-byte remap.
 
-WHY NOT A REMAP. A ported region is a world where HeartGold's story has not
-happened: no badges, no rival, no Team Rocket, and no flag or variable of that
-story carried across -- their numbers mean something else in this game's own
-save, and writing one would corrupt it. But nearly every person in Johto is
-behind a branch on exactly those numbers:
+WHY NOT A REMAP. A ported region is a world where HeartGold's story is OVER
+(the owner's word of 2026-09-02; it was a world where it had not happened
+until then): no flag or variable of that story is carried across -- their
+numbers mean something else in this game's own save, and writing one would
+corrupt it. But nearly every person in Johto is behind a branch on exactly
+those numbers:
 
     LockAll / FacePlayer
     CompareVarToValue VAR_x, 1
@@ -17,12 +18,13 @@ behind a branch on exactly those numbers:
     WaitButton / CloseMsg / ReleaseAll / End
 
 A remap would have to carry VAR_x. A port does not have to: it KNOWS what
-VAR_x reads, because nothing in this world has ever set it. So this FOLDS the
-story instead of carrying it -- every read of a flag or a variable answers with
-its initial value, every write is dropped, and every branch that follows is
-decided here rather than at run time. What comes out is the straight line the
-game would have run on a fresh save: the line that person says before anything
-has happened, which is the only line a world with no story has any business
+VAR_x reads, because the story is over and mmo/STORYEND (tools/gen_storyend.py)
+says where it left every variable. So this FOLDS the story instead of carrying
+it -- every read of a flag or a variable answers with the value the story left
+it at, every write is dropped, and every branch that follows is decided here
+rather than at run time. What comes out is the straight line the game would
+have run on a cleared save: the line that person says once everything has
+happened, which is the only line a world whose story is done has any business
 showing.
 
 The comparison that decides a branch is the same table in both games, byte for
@@ -102,9 +104,10 @@ def port_movement(blk: bytes, player: bool = False) -> bytes:
 # that folds is far under this; the cap is what makes a mistake finite.
 STEP_CAP = 512
 
-# THE STORY, FOLDED. A world this port makes has never run HeartGold's story,
-# so every variable in it is zero and every flag is clear -- and the two
-# commands that ask are the two that decide almost every branch in Johto.
+# THE STORY, FOLDED. A world this port makes has run HeartGold's story to
+# its end, so every variable reads what mmo/STORYEND says the story left it
+# at (zero where the story never touched it) and a flag likewise -- and the
+# two commands that ask are the two that decide almost every branch in Johto.
 #
 # `comparisonResult` is 0 for less, 1 for equal, 2 for greater in both games
 # (`Compare`), and a flag check writes the flag itself, so a clear flag is 0.
@@ -127,6 +130,15 @@ STORY_READ = {"CompareVarToValue", "CompareVarToVar", "CheckFlag",
 # something the fold dropped is unknown and reads as zero, which is what
 # every var read as before this existed.
 VAR_SPECIAL = 0x8000
+
+
+def _scratch(v: int) -> bool:
+    """A var the fold tracks and this game keeps at the same slot: a special
+    (0x8000 and up) or one of the 32 map-local temps at 0x4000, which both
+    games memset on every map change and neither saves -- HeartGold's
+    VAR_TEMP_x4000 is this game's VAR_TEMP_0. Anything else is the story's."""
+    return v >= VAR_SPECIAL \
+        or MAP_LOCAL_VAR_FIRST <= v < MAP_LOCAL_VAR_FIRST + MAP_LOCAL_VAR_COUNT
 
 # This game's map-local flags: MAP_LOCAL_FLAGS_START..END in its
 # generated/vars_flags.txt, 1..64, memset by FieldSystem_ClearLocalFlags on
@@ -193,24 +205,20 @@ DROPPABLE = {"sound", "value"}
 # ANSWERS, dropped the way a story read is folded: the command's whole effect
 # is writing a runtime answer into a script variable, and this port's world
 # answers every such question with zero already (`Compare` folds against 0).
-# A visitor has no badges, no registered calls, an empty bag by these
-# questions' lights -- which is the honest answer for a world whose story
-# never ran. GetMenuChoice is the judgment call of the set: dropping it means
-# a question a script asks is answered with its first choice, unasked.
+# A visitor has no registered calls and no trainer-card stars by these
+# questions' lights. The questions a visitor's own bag, badges and party
+# answer at runtime are LIVE_DEST below, not here. GetMenuChoice is the
+# judgment call of the set: dropping it means a question a script asks is
+# answered with its first choice, unasked.
 ANSWERS = {
     "GetTrainerNum", "GetPlayerState", "GetTrcardStars", "GetPartyLeadAlive",
-    "CheckBadge", "HasItem",
-    "HasSpaceForItem", "GetWeekday", "GetPlayerFacing",
+    "GetWeekday", "GetPlayerFacing",
     "CheckRegisteredPhoneNumber", "GetItemPocket", "VermilionGymCanCheck",
     "GetPartyCount", "LoadPhoneDat",
-    # A list of lines to choose from, whose last operand is where the choice
-    # lands. It is GetMenuChoice's shape with more than two answers, and it
-    # gets GetMenuChoice's answer: the first row, unasked. Its sibling
-    # MenuInit is below on the presentation list already -- the two differ
-    # only in which message bank the rows are read from (NULL for the
-    # standard one), which is why this could not stay off a list once one of
-    # them was on it.
-    "MenuInitStdGmm",
+    # A list of lines to choose from is MENU_LIST below, answered with its
+    # last row (the way out). Its sibling MenuInit is on the presentation
+    # list -- the two differ only in which message bank the rows are read
+    # from (NULL for the standard one).
     # Writes an object's movement type into a var and nothing else.
     "ScrCmd_574", "TrainerIsDoubleBattle", "GetPlayerCoords",
     # Field_GetTimeOfDay into a var. Where it picks a greeting it is
@@ -247,8 +255,11 @@ ANSWERS = {
 PRESENTATION = {
     "SetAvatarBits", "UpdateAvatarState",
     "TouchscreenMenuHide", "TouchscreenMenuShow",
-    "ShowSaveStats", "RestoreOverworld", "ScrCmd_436",
-    "ScrCmd_599", "ScrCmd_609", "StopBGM", "FadeOutBGM",
+    "ShowSaveStats", "ScrCmd_436",
+    # A scene's two follower brackets: 609 parks the walking Pokemon behind
+    # the player, 606 lets it go (FollowMon_* in both bodies, and nothing
+    # else). Nobody follows a visitor here.
+    "ScrCmd_599", "ScrCmd_609", "ScrCmd_606", "StopBGM", "FadeOutBGM",
     "ToggleFollowingPokemonMovement", "WaitFollowingPokemonMovement",
     "FollowingPokemonMovement", "MenuInit", "MenuItemAdd", "PlayCry",
     "EncounterMusic",
@@ -294,6 +305,11 @@ GOTO, GOTO_IF, CALL, CALL_IF, RETURN, END = (
 # paused for ever (convert() has said so about refused entries since it was
 # written; this is the same sentence about an emitted one).
 RELEASE_ALL_OP = 97
+# `ScriptContext_GetVar` in both games: an operand at or past 0x4000 names a
+# variable, below it is the number itself.
+VAR_ANY = 0x4000
+# The last species a scripted fight may name: the Gen 5 tables' end.
+SPECIES_MAX = 649
 COMMON_RETURN_OP = 21
 END_OP = 2
 
@@ -323,6 +339,94 @@ STD_PORT_BASE = 20000
 STD_POKEMART = 2048
 STD_SPECIAL_MART = 2052
 MART_SHOP_VAR = 0x8004
+
+# A GIFT IS THIS GAME'S OWN ROUTINE. HeartGold's two "hand the player an
+# item" routines (std_give_item_verbose 2033, std_obtain_item_verbose 2008)
+# read the item from VAR_0x8004 and the count from VAR_0x8005, give, play the
+# pocket's fanfare and print the two lines -- and every branch inside them
+# is a runtime one (which pocket, one or many), which is exactly what a fold
+# cannot keep. This game has the same routine with the same two variables
+# (`CommonScript_AddItemQuantity` 2044, and 2016 for the variant that waits
+# on the button the way 2008 does), so the call is rebased onto THIS game's
+# id and the engine's own common bank answers it at runtime: real pocket,
+# real plural, this game's own text. The caller's two SetVars cross already
+# (a special var is written at runtime, VAR_WRITE_EMITS), which is the whole
+# reason the convention carries. 63 sites across the cartridge: the rods,
+# the TMs a leader hands over, Kurt's balls, the Bike Shop.
+STD_TO_PL_COMMON = {2033: 2044, 2008: 2016}
+
+# The one question answered YES. HasSpaceForItem is asked before every gift
+# (the GoToIfNoItemSpace macro), and a folded question answers zero -- which
+# here means "the bag is full", so every gift folded to its refusal. The bag
+# is the server's and its answer comes back with the delta; the script's own
+# check is told there is room.
+ANSWER_YES = {"HasSpaceForItem",
+              # A cleared save has entered the Hall of Fame: the story's
+              # gates on it are open for a visitor. Its BADGES are the
+              # character's own (LIVE_DEST below): a leader stands to be
+              # fought until the server says the badge is held.
+              "CheckGameClearFlag"}
+
+# THE QUESTIONS A VISITOR ANSWERS AT RUNTIME, kept as the runtime reads they
+# are: each is paired with this game's command of the same body (mmo/SCRCMD
+# HAND_ROWS), writes its answer into the operand named here, and the
+# compare that follows is kept too, with BOTH arms folded (Fold._fork). The
+# badges and the bag are the server's, mirrored on the client, so the
+# answer is the character's own; a name rater's pick is whoever the player
+# picks. A HasItem about a KEY item is not asked: the story's end holds
+# every one of them (the Pass, the SquirtBottle), so it folds to yes.
+LIVE_DEST = {"CheckBadge": 1, "HasItem": 2, "HasEnoughMoneyImmediate": 0,
+             "GetItemQuantity": 1, "GetPartyMonSpecies": 1,
+             "PartyMonIsMine": 1, "GetPartySelection": 0}
+# HeartGold's key items: the Explorer Kit through the Mystery Egg, the
+# Photo Album, GB Sounds and Tidal Bell, the Data Cards, the orbs and the
+# Enigma Stone (include/constants/items.h). The Apricorns, the balls and
+# the RageCandyBar sit inside that range and are ordinary items.
+KEY_ITEMS = set(range(428, 485)) | {501, 502, 503} | set(range(505, 537))
+# The one branch a fold keeps besides the yes/no and the fight: a compare of
+# a runtime answer, emitted as the compare and the jump, its taken arm folded
+# as a tail past the entry's End (_lower_forks). Capped per entry so a script
+# that asks four questions in a row stays finite.
+FORK_MARK = "fork-branch"
+FORK_CAP = 4
+
+# A runtime answer that is neither zero nor yes: GetPartySlotWithFateful-
+# Encounter writes the slot of a fateful-encounter Pokemon of a species, and
+# 255 for none -- which a visitor's party, read for a Shaymin, is taken to
+# have none of. (dest operand, value)
+ANSWER_VALUE = {"GetPartySlotWithFatefulEncounter": (0, 255)}
+
+# A list of lines to choose from: MenuInitStdGmm opens it, MenuItemAdd rows
+# follow (message, column, value), MenuExec waits, and a Switch (CopyVar into
+# 0x8008) with one Case (Compare, GoToIf) per row branches on the answer.
+# The fold cannot show a list whose rows are in a message bank this port
+# does not carry, so it answers for the player. The MART's menu is buy /
+# sell / cancel, and the answer is BUY: the shop screen that row opens
+# carries buying, selling and leaving by itself, and the cancel arm reaches
+# a helper line this port refuses -- so a Case whose target opens with a
+# mart command names the row. Any other list answers its LAST row's value,
+# the way out ("no thanks", "cancel") in every counter and service in the
+# two regions, rather than the first, which sold the player the first thing
+# on the counter unasked. Measured 2026-09-02: the last-row rule alone made
+# every mart in both regions return from its menu empty.
+MENU_LIST = "MenuInitStdGmm"
+MENU_ROW = "MenuItemAdd"
+MENU_EXEC = "MenuExec"
+MART_COMMANDS = ("MartBuy", "SpecialMartBuy")
+
+# THE MAP A WARP NAMES. Both games' Warp carries a header, a spare halfword,
+# x, z and a direction, and the number crosses through `maps`: the source's
+# header -> (this package's header, the origin its region's cut-out
+# subtracts from x and z). An interior is its own matrix and subtracts
+# nothing. HeartGold's ScrCmd_722 is the magnet train ride: mode, a spare
+# byte, the far platform's header and the tile to stand on; the ride's own
+# picture is an overlay this port does not carry, so it lowers to a fade,
+# the warp and a fade back -- the shape both games' station scripts put
+# around their own warps.
+WARP = "Warp"
+PERSON_TO = "MovePersonFacing"
+TRAIN_RIDE = "ScrCmd_722"
+DIR_SOUTH = 1
 
 # THE ONE QUESTION A FOLD MAY KEEP. HeartGold's GetMenuChoice IS the
 # yes/no ask: its body shows the fixed two-button touch prompt
@@ -495,21 +599,52 @@ class Fold:
 
     def __init__(self, member: bytes, table: dict[int, Command],
                  std_span: int = 0, trainers: dict | None = None,
-                 clock: dict | None = None):
+                 clock: dict | None = None,
+                 story: tuple[dict[int, int], dict[int, int]] | None = None,
+                 maps: dict | None = None, here: int | None = None):
         self.member = member
         self.table = table
         self.std_span = std_span
         self.trainers = trainers
+        # source header -> (this package's header, origin x, origin z), and
+        # which source map this member belongs to (WARP, PERSON_TO above).
+        self.maps = maps
+        self.here = here
+        self.origin = (maps[here][1], maps[here][2]) \
+            if maps is not None and here in maps else (0, 0)
+        # Specials holding a RUNTIME answer (LIVE_DEST): a compare on one is
+        # kept, not folded. Shared with the arms this fold forks, and the
+        # fork count with them, so the cap is per entry.
+        self.live: set[int] = set()
+        self.forks = [0]
+        self.stack: list[int] = []
+        self.seen: set[int] = set()
+        # Where the story left every variable and flag (mmo/STORYEND, by
+        # number); a var or flag not here reads zero.
+        self.story_vars, self.story_flags = story if story else ({}, {})
         # source flag -> this game's map-local flag, shared by every entry of
         # the member so a person's flag and the arrival script agree.
         self.clock = clock
         self.vars: dict[int, int] = {}
+        # Flags this walk itself set or cleared. The story is frozen where it
+        # started, so a write is dropped -- but a script that sets a flag and
+        # reads it back a few lines later is asking about its own past, not
+        # the story's, and answering "still clear" made three Kanto gym
+        # scripts loop: the leader hands over the TM, sets the flag that says
+        # so, and tests it to pick the goodbye.
+        self.flags: dict[int, int] = dict(self.story_flags)
         self.mart: tuple[bool, int] | None = None
+        # The scripted wild fight this entry stages, (species, level), once
+        # the walk has reached its WildBattle -- the fold ends the scene
+        # there and the server deals the fight (static sites, portmap).
+        self.static: tuple[int, int] | None = None
 
-    def run(self, start: int) -> tuple[list, str]:
+    def run(self, start: int, stack: list | None = None,
+            seen: set | None = None) -> tuple[list, str]:
         out: list = []
-        stack: list[int] = []
-        seen: set[int] = set()
+        self.stack = stack if stack is not None else []
+        self.seen = seen if seen is not None else set()
+        stack, seen = self.stack, self.seen
         cmp_result = 0
         pc = start
         for _ in range(STEP_CAP):
@@ -537,17 +672,42 @@ class Fold:
                 out.append((cmd, ops, None))
                 return out, ""
             if cmd.hg_name in STORY_READ:
+                if cmd.hg_name == "CompareVarToValue" and ops[0] in self.live:
+                    forked = self._fork(cmd, ops, after)
+                    if isinstance(forked, str):
+                        return [], forked
+                    out.extend(forked[0])
+                    cmp_result = 0
+                    pc = forked[1]
+                    continue
+                if cmd.hg_name == "CompareVarToVar" \
+                        and (ops[0] in self.live or ops[1] in self.live):
+                    return [], ("a runtime answer compared against another "
+                                "var, which the fold cannot keep")
                 if cmd.hg_name == "CompareVarToValue":
                     cmp_result = _compare(self._var(ops[0]), ops[1])
                 elif cmd.hg_name == "CompareVarToVar":
                     cmp_result = _compare(self._var(ops[0]), self._var(ops[1]))
+                elif cmd.hg_name == "CheckFlag":
+                    cmp_result = self.flags.get(ops[0], 0)
                 else:
                     cmp_result = 0
                 pc = after
                 continue
             if cmd.hg_name in STORY_WRITE:
-                if cmd.hg_name in VAR_WRITES and ops[0] >= VAR_SPECIAL:
+                if cmd.hg_name == "SetFlag":
+                    self.flags[ops[0]] = 1
+                elif cmd.hg_name == "ClearFlag":
+                    self.flags[ops[0]] = 0
+                if cmd.hg_name in VAR_WRITES and _scratch(ops[0]):
                     self._write(cmd.hg_name, ops)
+                    # A copy of a runtime answer is a runtime answer; any
+                    # other write settles the slot.
+                    if cmd.hg_name in ("CopyVar", "SetOrCopyVar") \
+                            and _scratch(ops[1]) and ops[1] in self.live:
+                        self.live.add(ops[0])
+                    else:
+                        self.live.discard(ops[0])
                     if cmd.hg_name in VAR_WRITE_EMITS:
                         out.append((cmd, ops, None))
                 pc = after
@@ -607,6 +767,36 @@ class Fold:
                         return [], "command %d has no row in mmo/SCRCMD" % op
                     out.append((done, [], None))
                 return out, ""
+            # A SCRIPTED WILD FIGHT IS THE SERVER'S, AND THE SCENE ENDS
+            # WHERE IT STARTS. The source stages twenty-one of them --
+            # Sudowoodo on Route 36, the Snorlax, the Red Gyarados, the
+            # birds, the beasts, Mewtwo -- as `WildBattle SPECIES, level`
+            # after the lines and the movement that lead up to it, and
+            # branches on the outcome after. A battle is dealt by the
+            # server here, never staged by the client, so the fold keeps
+            # the lead-up, ends the scene on the fight's doorstep with the
+            # field released, and names the fight (species, level) to the
+            # porter, which marks the person as a static site: the press
+            # goes to the server as every press on a ported person does,
+            # the server starts the fight, and the mod takes the person off
+            # the map when it is won (platrevamp_static.c). Nothing after the
+            # WildBattle crosses: it branches on an outcome the client does
+            # not decide. A species or a level the walk cannot name -- the
+            # Bell Tower's and the Whirl Islands' come out of a variable
+            # a version check writes -- refuses the entry as before.
+            if cmd.hg_name == "WildBattle":
+                species = self._var(ops[0]) if ops[0] >= VAR_ANY else ops[0]
+                level = self._var(ops[1]) if ops[1] >= VAR_ANY else ops[1]
+                if not (1 <= species <= SPECIES_MAX) or not (1 <= level <= 100):
+                    return [], ("a scripted fight whose species or level "
+                                "the fold cannot name")
+                for op in (RELEASE_ALL_OP, END_OP):
+                    done = self.table.get(op)
+                    if done is None:
+                        return [], "command %d has no row in mmo/SCRCMD" % op
+                    out.append((done, [], None))
+                self.static = (species, level)
+                return out, ""
             if cmd.hg_name == "PartyCountNotEgg":
                 count = Command(-1, 375, ["value"], "PartyCountNotEgg",
                                 "GetPartyCount", [2])
@@ -632,7 +822,7 @@ class Fold:
                         self.vars.pop(v, None)
                     pc = resume
                     continue
-            if cmd.hg_name == TIME_OF_DAY and ops[0] >= VAR_SPECIAL:
+            if cmd.hg_name == TIME_OF_DAY and _scratch(ops[0]):
                 picked = self._time_of_day(ops[0], after)
                 if picked is not None:
                     emit, forget, resume = picked
@@ -665,8 +855,9 @@ class Fold:
             if cmd.hg_name == BATTLE_WON:
                 # Folded as WON: the line the fold walks is the winner's, and
                 # the mark above is where the loser leaves it at runtime.
-                if ops[0] >= VAR_SPECIAL:
+                if _scratch(ops[0]):
                     self.vars[ops[0]] = 1
+                    self.live.discard(ops[0])
                 pc = after
                 continue
             # The drop lists judge by name and outrank the pairing: a runtime
@@ -674,10 +865,78 @@ class Fold:
             # because the world this fold makes answers every question with
             # zero and an emitted read would disagree with a folded branch.
             # A special the dropped command mentioned is unknown from here.
+            if cmd.hg_name in LIVE_DEST and cmd.pl is not None:
+                live = self._live(cmd, ops)
+                if isinstance(live, str):
+                    return [], live
+                out.extend(live)
+                pc = after
+                continue
+            if cmd.hg_name in ANSWER_VALUE:
+                dest, value = ANSWER_VALUE[cmd.hg_name]
+                for v in ops:
+                    if _scratch(v):
+                        self.vars.pop(v, None)
+                        self.live.discard(v)
+                if _scratch(ops[dest]):
+                    self.vars[ops[dest]] = value
+                pc = after
+                continue
+            if cmd.hg_name == MENU_LIST:
+                value = self._menu_answer(after)
+                for v in ops:
+                    if _scratch(v):
+                        self.vars.pop(v, None)
+                        self.live.discard(v)
+                if ops and _scratch(ops[-1]):
+                    self.vars[ops[-1]] = value
+                pc = after
+                continue
+            if cmd.hg_name in ANSWER_YES:
+                for v in ops[:-1]:
+                    if _scratch(v):
+                        self.vars.pop(v, None)
+                        self.live.discard(v)
+                if ops and _scratch(ops[-1]):
+                    self.vars[ops[-1]] = 1
+                    self.live.discard(ops[-1])
+                pc = after
+                continue
             if cmd.hg_name in ANSWERS or cmd.hg_name in PRESENTATION:
                 for v in ops:
-                    if v >= VAR_SPECIAL:
+                    if _scratch(v):
                         self.vars.pop(v, None)
+                        self.live.discard(v)
+                pc = after
+                continue
+            if cmd.hg_name == WARP and cmd.pl is not None:
+                dest = self.maps.get(ops[0]) if self.maps is not None else None
+                if dest is None:
+                    return [], "Warp to a map this package does not carry"
+                hdr, ox, oy = dest
+                if ops[2] < ox or ops[3] < oy:
+                    return [], ("Warp lands outside the region's cut-out "
+                                "(%d,%d against origin %d,%d)"
+                                % (ops[2], ops[3], ox, oy))
+                out.append((cmd, [hdr, ops[1], ops[2] - ox, ops[3] - oy,
+                                  ops[4]], None))
+                pc = after
+                continue
+            if cmd.hg_name == PERSON_TO and cmd.pl is not None:
+                ox, oy = self.origin
+                if ops[1] < ox or ops[3] < oy:
+                    return [], ("%s puts a person outside the region's "
+                                "cut-out (%d,%d against origin %d,%d)"
+                                % (cmd.hg_name, ops[1], ops[3], ox, oy))
+                out.append((cmd, [ops[0], ops[1] - ox, ops[2], ops[3] - oy,
+                                  ops[4]], None))
+                pc = after
+                continue
+            if cmd.hg_name == TRAIN_RIDE:
+                ride = self._train_ride(ops)
+                if isinstance(ride, str):
+                    return [], ride
+                out.extend(ride)
                 pc = after
                 continue
             if cmd.pl is None:
@@ -706,6 +965,10 @@ class Fold:
                 if sid in (STD_POKEMART, STD_SPECIAL_MART):
                     self.mart = (sid == STD_SPECIAL_MART,
                                  self.vars.get(MART_SHOP_VAR, 0))
+                if sid in STD_TO_PL_COMMON:
+                    out.append((cmd, [STD_TO_PL_COMMON[sid]], None))
+                    pc = after
+                    continue
                 if not (STD_MISC_BASE <= sid < STD_MISC_BASE + self.std_span):
                     return [], ("CallStd %d reaches a std bank this port "
                                 "does not carry" % sid)
@@ -725,14 +988,16 @@ class Fold:
                 continue
             # A `story` or `foreign` operand may still cross by VALUE: a
             # number at or above 0x8000 is a special var slot, the same slot
-            # in both games, and the command reads or writes it at runtime.
-            # Below that the number is a saved story's, and stays refused.
+            # in both games, and the command reads or writes it at runtime;
+            # so is a map-local temp (_scratch). Anything else is a saved
+            # story's number, and stays refused.
             for i, kind in enumerate(cmd.classes):
                 if kind in ("story", "foreign"):
-                    if ops[i] < VAR_SPECIAL:
+                    if not _scratch(ops[i]):
                         return [], ("%s carries a number this port cannot "
                                     "name" % cmd.hg_name)
                     self.vars.pop(ops[i], None)
+                    self.live.discard(ops[i])
             # A straight command. Its jump operands are data pointers rather
             # than control flow -- an applymovement's block -- so the block is
             # carried and the pointer is remade at assembly.
@@ -748,6 +1013,128 @@ class Fold:
             pc = after
         return [], "longer than the %d-step cap" % STEP_CAP
 
+
+    def _child(self) -> "Fold":
+        """A fold of one arm: the same member and world, the state so far."""
+        child = Fold(self.member, self.table, self.std_span, self.trainers,
+                     self.clock, (self.story_vars, self.story_flags),
+                     self.maps, self.here)
+        child.vars = dict(self.vars)
+        child.flags = dict(self.flags)
+        child.live = set(self.live)
+        child.forks = self.forks
+        child.mart = self.mart
+        child.static = self.static
+        return child
+
+    def _fork(self, cmd, ops: list, after: int):
+        """A compare of a runtime answer, kept with both of its arms.
+
+        The compare crosses as itself, and the GoToIf behind it becomes a
+        mark that _lower_forks turns into a jump to the taken arm, folded
+        here as a tail from the branch's target with the state copied. The
+        fall-through arm is the line this walk goes on to fold. Returns
+        (emitted, resume pc), or the sentence that refuses it."""
+        nxt = self._decode(after)
+        if nxt is None:
+            return "a runtime compare at the end of the member"
+        ncmd, nops, nafter = nxt
+        if ncmd.hg_name != GOTO_IF:
+            return ("a runtime answer compared but not branched on (%s "
+                    "follows)" % ncmd.hg_name)
+        cond = nops[0]
+        if cond >= len(CONDITION):
+            return "condition %d is past the table" % cond
+        again = self._decode(nafter)
+        if again is not None and again[0].hg_name in (GOTO_IF, CALL_IF):
+            return "a runtime compare branched on twice"
+        if self.forks[0] >= FORK_CAP:
+            return ("more runtime branches than the fold keeps (%d)"
+                    % FORK_CAP)
+        self.forks[0] += 1
+        target = nafter + _signed(nops[-1])
+        child = self._child()
+        arm, why = child.run(target, list(self.stack), set(self.seen))
+        if why:
+            return why
+        if child.mart is not None:
+            self.mart = child.mart
+            self.static = child.static
+        mark = Command(-1, -1, [], FORK_MARK, "", [1, 4])
+        return [(cmd, ops, None), (mark, [cond, 0], arm)], nafter
+
+    def _live(self, cmd, ops: list):
+        """A runtime read emitted as itself, its answer marked live."""
+        dest = LIVE_DEST[cmd.hg_name]
+        if cmd.hg_name == "HasItem" and not _scratch(ops[0]) \
+                and ops[0] in KEY_ITEMS:
+            for v in ops:
+                if _scratch(v):
+                    self.vars.pop(v, None)
+                    self.live.discard(v)
+            if _scratch(ops[dest]):
+                self.vars[ops[dest]] = 1
+            return []
+        for i, v in enumerate(ops):
+            if i != dest and cmd.classes[i] in ("story", "foreign") \
+                    and not _scratch(v):
+                return "%s carries a number this port cannot name" % cmd.hg_name
+        if not _scratch(ops[dest]):
+            return "%s answers into a var this port cannot name" % cmd.hg_name
+        for i, v in enumerate(ops):
+            if i != dest and _scratch(v):
+                self.vars.pop(v, None)
+                self.live.discard(v)
+        self.vars.pop(ops[dest], None)
+        self.live.add(ops[dest])
+        return [(cmd, ops, None)]
+
+    def _menu_answer(self, at: int) -> int:
+        """The row a list menu is answered with: the row whose Case opens a
+        mart, else the last row's value (MENU_LIST above)."""
+        value = 0
+        while True:
+            step = self._decode(at)
+            if step is None or step[0].hg_name != MENU_ROW:
+                break
+            value = step[1][2]
+            at = step[2]
+        # MenuExec, then the Switch: a CopyVar into the switch var, and a
+        # Case per row -- Compare against the row's value, GoToIf to its arm.
+        step = self._decode(at)
+        if step is None or step[0].hg_name != MENU_EXEC:
+            return value
+        step = self._decode(step[2])
+        if step is None or step[0].hg_name != "CopyVar":
+            return value
+        at = step[2]
+        while True:
+            cmp_ = self._decode(at)
+            if cmp_ is None or cmp_[0].hg_name != "CompareVarToValue":
+                return value
+            br = self._decode(cmp_[2])
+            if br is None or br[0].hg_name != GOTO_IF:
+                return value
+            target = self._decode(br[2] + _signed(br[1][-1]))
+            if target is not None and target[0].hg_name in MART_COMMANDS:
+                return cmp_[1][1]
+            at = br[2]
+
+    def _train_ride(self, ops: list):
+        """The magnet train, as a fade, the far platform and a fade back."""
+        by = {c.hg_name: c for c in self.table.values() if c.pl is not None}
+        fade, wait, warp = by.get("FadeScreen"), by.get("WaitFade"), by.get(WARP)
+        if fade is None or wait is None or warp is None:
+            return "mmo/SCRCMD no longer pairs the fade or the warp"
+        dest = self.maps.get(ops[2]) if self.maps is not None else None
+        if dest is None:
+            return "the train ride names a platform this package does not carry"
+        hdr, ox, oy = dest
+        if ops[3] < ox or ops[4] < oy:
+            return "the train ride lands outside the region's cut-out"
+        return [(fade, [6, 1, 0, 0], None), (wait, [], None),
+                (warp, [hdr, 0, ops[3] - ox, ops[4] - oy, DIR_SOUTH], None),
+                (fade, [6, 1, 1, 0], None), (wait, [], None)]
 
     def _decode(self, at: int):
         """One command where it sits: (cmd, ops, the word after it)."""
@@ -987,25 +1374,25 @@ class Fold:
         ]
 
     def _var(self, vid: int) -> int:
-        if vid >= VAR_SPECIAL:
+        if _scratch(vid):
             return self.vars.get(vid, 0)
-        return 0
+        return self.story_vars.get(vid, 0)
 
     def _write(self, name: str, ops: list) -> None:
         dst, src_op = ops[0], ops[1]
         if name == "SetVar":
             self.vars[dst] = src_op & 0xFFFF
         elif name in ("CopyVar", "SetOrCopyVar"):
-            if name == "SetOrCopyVar" and src_op < VAR_SPECIAL:
+            if name == "SetOrCopyVar" and not _scratch(src_op):
                 self.vars[dst] = src_op & 0xFFFF
-            elif src_op >= VAR_SPECIAL and src_op in self.vars:
+            elif _scratch(src_op) and src_op in self.vars:
                 self.vars[dst] = self.vars[src_op]
-            elif src_op < VAR_SPECIAL:
-                self.vars[dst] = 0
+            elif not _scratch(src_op):
+                self.vars[dst] = self.story_vars.get(src_op, 0)
             else:
                 self.vars.pop(dst, None)
         elif name in ("AddVar", "SubVar"):
-            if dst in self.vars and src_op < VAR_SPECIAL:
+            if dst in self.vars and not _scratch(src_op):
                 delta = src_op if name == "AddVar" else -src_op
                 self.vars[dst] = (self.vars[dst] + delta) & 0xFFFF
             else:
@@ -1106,7 +1493,8 @@ def _tail_start(trace: list) -> int:
 
 def _close_open_box(trace: list, table: dict[int, Command],
                     common: bool = False,
-                    open_calls: set | None = None) -> list:
+                    open_calls: set | None = None,
+                    open_start: bool = False) -> list:
     """A box nobody closes is a scene that ends mid-sentence and replays.
 
     HeartGold's marts print a greeting and hand the box to the mart UI to
@@ -1140,7 +1528,7 @@ def _close_open_box(trace: list, table: dict[int, Command],
         trace = trace[:last_hold] + [(wait_cmd, [], None),
                                      (close_cmd, [], None)] \
             + trace[last_hold + 1:]
-    open_ = False
+    open_ = open_start
     for c, ops, _b in trace:
         if c.hg_name in MSG_PRINTS:
             open_ = True
@@ -1301,6 +1689,71 @@ def _lower_battle(trace: list, table: dict[int, Command]) -> list:
     return out + [(blackout, [], None), (release, [], None), (end, [], None)]
 
 
+def _lower_forks(trace: list, table: dict[int, Command]) -> list:
+    """The runtime jump behind every kept compare.
+
+    A mark sits right after its compare, carrying the condition and the
+    taken arm (already lowered, forks and all). It becomes a GoToIf to that
+    arm, and the arms are laid out in order past the end of the line -- past
+    a fight's black-out tail too, which _lower_battle put there first. An
+    arm ends on its own End, so the line never runs into one.
+    """
+    if not any(c.hg_name == FORK_MARK for c, _o, _b in trace):
+        return trace
+    br_cmd = next(c for c in table.values() if c.hg_name == GOTO_IF)
+    size = lambda c: 2 + sum(c.widths)
+    main: list = []
+    arms: list[tuple[int, int, list]] = []
+    for c, ops, blocks in trace:
+        if c.hg_name == FORK_MARK:
+            arms.append((len(main), ops[0], blocks))
+            main.append(None)
+        else:
+            main.append((c, ops, blocks))
+    offs: list[int] = []
+    at = 0
+    for item in main:
+        offs.append(at)
+        at += size(br_cmd) if item is None else size(item[0])
+    arm_at: list[int] = []
+    for _idx, _cond, arm in arms:
+        arm_at.append(at)
+        at += sum(size(c) for c, _o, _b in arm)
+    for k, (idx, cond, _arm) in enumerate(arms):
+        jump = arm_at[k] - (offs[idx] + size(br_cmd))
+        main[idx] = (br_cmd, [cond, jump & 0xFFFFFFFF], None)
+    for _idx, _cond, arm in arms:
+        main.extend(arm)
+    return main
+
+
+def _finish(trace: list, table: dict[int, Command], common: bool,
+            open_calls: set | None, open_start: bool = False) -> list:
+    """Every lowering a folded line needs, arms first.
+
+    An arm is a whole scene from its branch on, so it gets the same repairs
+    the line does -- and it inherits the line's message box, open or closed
+    at the point of the branch, so a no-money arm that only prints and
+    releases still closes what the question opened."""
+    out: list = []
+    open_ = open_start
+    for c, ops, blocks in trace:
+        if c.hg_name == FORK_MARK:
+            out.append((c, ops, _finish(blocks, table, common, open_calls,
+                                        open_)))
+            continue
+        if c.hg_name in MSG_PRINTS:
+            open_ = True
+        elif c.pl == 20 and open_calls is not None \
+                and (ops[0] - STD_PORT_BASE) in open_calls:
+            open_ = True
+        elif c.hg_name == "CloseMsg":
+            open_ = False
+        out.append((c, ops, blocks))
+    out = _close_open_box(out, table, common, open_calls, open_start)
+    return _lower_forks(_lower_battle(_lower_yesno(out, table), table), table)
+
+
 def open_entries(traces: list) -> set:
     """Which folded entries end with a message box still open."""
     out: set = set()
@@ -1325,7 +1778,11 @@ def convert(member: bytes, table: dict[int, Command],
             marts: dict | None = None,
             trainers: dict | None = None,
             clock: dict | None = None,
-            arrival: dict | None = None) -> tuple[bytes, list[bool], set]:
+            arrival: dict | None = None,
+            story: tuple[dict[int, int], dict[int, int]] | None = None,
+            maps: dict | None = None,
+            here: int | None = None,
+            statics: dict | None = None) -> tuple[bytes, list[bool], set]:
     """One map's scripts, folded: the member, which entries kept, and which
     end with their box open (a common bank's callers need to know).
 
@@ -1338,7 +1795,9 @@ def convert(member: bytes, table: dict[int, Command],
     when given, names the entry the source's own arrival table runs
     (`entry`, 1-based) and is answered with `crosses`: True only when that
     entry folded to nothing but the hour, its flags and End, which is the one
-    arrival a visitor's world can afford to run on every doorstep."""
+    arrival a visitor's world can afford to run on every doorstep. `statics`,
+    when given, is filled with `entry -> (species, level)` for every entry
+    that ends on a scripted wild fight (Fold, WildBattle)."""
     starts, _ = entry_offsets(member)
     traces: list[list | None] = []
     kept: list[bool] = []
@@ -1348,10 +1807,12 @@ def convert(member: bytes, table: dict[int, Command],
     ret_cmd = table.get(21)
     end_cmd = table.get(2)
     for i, s in enumerate(starts):
-        fold = Fold(member, table, std_span, trainers, clock)
+        fold = Fold(member, table, std_span, trainers, clock, story, maps, here)
         trace, why = fold.run(s)
         if marts is not None and fold.mart is not None:
             marts[i] = fold.mart
+        if statics is not None and fold.static is not None and not why:
+            statics[i] = fold.static
         if why:
             if common and ret_cmd is not None and end_cmd is not None:
                 traces.append([(ret_cmd, [], None), (end_cmd, [], None)])
@@ -1361,11 +1822,7 @@ def convert(member: bytes, table: dict[int, Command],
             stats[why.split(" -- ")[0][:64]] = \
                 stats.get(why.split(" -- ")[0][:64], 0) + 1
         else:
-            traces.append(
-                _lower_battle(
-                    _lower_yesno(
-                        _close_open_box(trace, table, common, open_calls),
-                        table), table))
+            traces.append(_finish(trace, table, common, open_calls))
             kept.append(True)
     if arrival is not None:
         e = arrival.get("entry")

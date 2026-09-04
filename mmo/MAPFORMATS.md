@@ -552,6 +552,248 @@ own (Oak's three starter balls, the Cherrygrove trio's, one in the Ruins),
 which stay ordinary people; and the apricorn trees, whose routine wants the
 Apricorn Box and five commands this game has no body for.
 
+### A gift is this game's own routine too (2026-09-02)
+
+A person who hands the player an item calls one of two routines of HeartGold's
+common bank -- `std_give_item_verbose` (2033, 51 sites) or
+`std_obtain_item_verbose` (2008, 12) -- after `GoToIfNoItemSpace`, which is
+`HasSpaceForItem` into VAR_RESULT and a jump on zero. Both routines read the
+item from VAR_0x8004 and the count from VAR_0x8005, give, play the pocket's
+fanfare and print the two lines, and every branch inside them is a runtime one
+(which pocket, one or many). A fold cannot keep those, and a folded question
+answers zero, so every gift used to fold into its own "the bag is full" line.
+This game has the same routine with the same two variables
+(`CommonScript_AddItemQuantity` 2044, and 2016 for the variant that waits on the
+button as 2008 does), so the call is rebased onto THIS game's id and the
+engine's own common bank answers it at runtime -- real pocket, real plural,
+this game's own text -- while the caller's two SetVars cross as they always did
+(a special var is written at runtime). HasSpaceForItem is the one question
+answered yes: the bag is the server's and its answer comes back with the delta
+(`portscript.STD_TO_PL_COMMON`, `ANSWER_YES`). Filmed in the Route 32 Pokemon
+Center: the fisherman's "did you feel like you wanted to try", yes, "SEAM
+obtained the Old Rod!", "put the Old Rod in the KEY ITEMS Pocket", and his
+three lines about the "!" after. 31 calls cross on 28 maps. Two more things
+rode along: `GiveItem`/`TakeItem` pair with this game's `AddItem`/`RemoveItem`
+and `ItemIsTMOrHM` with `IsItemTMHM` (the same three operands, read in both
+bodies), and a walk now remembers the flags it set itself, because three
+Kanto leaders set the "handed over the TM" flag and test it a few lines later
+to pick the goodbye, and a fold that answered "still clear" looped.
+
+### An Apricorn tree asks the server, and a fill brings its items (2026-09-02)
+
+HeartGold's Apricorn tree is one script for all 31 objects
+(`std_apricorn_tree`): the object's first data word indexes a table compiled
+into the game (`sTreeApricorns`, `src/apricorn_tree_sys.c`) that says which
+fruit grows there, and the routine asks whether the Apricorn Box is in the bag,
+whether the tree has fruit today, and gives it with the lines of `msg_0023`.
+Neither question folds and the fruit did not exist here, so two things cross.
+First the items: this game's item table stops at 467 and HeartGold's runs to
+536, and `tools/portitems.py` appends the 69 rows past 467 out of HeartGold's
+item archive and their icons out of its icon archive to the package's copies
+of this game's, and grows the four item text banks (391..394) from HeartGold's
+own 221..224 -- every pairing under two oracles first (the shared 1..467 range
+agrees row for row bar 8 known Gen 4 edits and icon for icon bar 7; a text bank
+pairs only where 300 of the shared names agree with a margin of 200 over the
+next). The package's `items_fill.txt` and the generated `mmo/ITEM_FILL` list
+them; `mods/platrevamp/src/platrevamp_items.c` in front of `Item_FileID`/`Item_Load`
+reads an id past 467 from the package, and `gen_idmap_items.py` puts all 69 on
+the client's shared-id map. Then the tree: the porter writes a bank in this
+game's opcodes against HeartGold's own text member (`portmap.apricorn_bank`,
+a `std_banks.txt` row at 23000: entry 0 the press line, 1 "There are no
+Apricorns.", 2 the no-box line, 3..9 the seven fruit with fanfare and the box
+line) and routes every tree to entry 0; the client sends the tree's index up
+on the underground-talk opcode (kind 9) when that entry starts and plays the
+entry the verdict (kind 10) names once the field is free; the server keeps a
+tree as an npc row marked `apricorn:<index>:<kind>` (`PortedTerrainParser`,
+off the same table and `constants/apricorns.h`), takes the one the player
+faces, checks the box and the day's record per character, gives the fruit
+and answers (`ApricornService`). Proven on the live server on Route 29: the
+four lines and the fanfare, a Grn Apricorn in the bag, "There are no
+Apricorns." on the next press.
+
+### What a field move meets: the rubble, and the tree a Headbutt shakes (2026-09-02)
+
+A breakable rock on a ported map runs THIS game's own smash routine (the
+field-move ids cross as they are), but HeartGold's rock asks
+`RockSmashItemCheck` afterwards -- the map's rock-smash encounter, else an item
+out of the rubble -- and its trees answer a Headbutt this game has no routine
+for. Both rolls are the server's, because the encounter is and so is the
+record of which rock or tree the player faces. The rock: the generator keeps
+a `std_field_rock_smash` object as an npc marked `rock` (its `FLAG_MAPTEMP_*`
+flag is the visit's own smashed record, not a story hiding it), reads the
+map's odds and item table out of HeartGold's `a/2/5/3` archive (one four-byte
+record per header: the chance in a hundred, then which of three tables) and
+the tables themselves out of `src/field/rock_smash_item.c`, taking the
+`#ifdef HEARTGOLD` branch, into `MapDef.rubble`; the rock-smash table's two
+slots roll 80/20 as the source does (they rolled a rod's weights before). The
+tree: `files/arc/headbutt.json` is one entry per header, three six-slot tables
+and the trees as groups of tiles, and it crosses as three encounter methods
+(`HEADBUTT_COMMON`, `_RARE`, `_SECRET`, weights 50/15/15/10/5/5, a listed tree
+always answering) plus `MapDef.headbuttTrees`; which table a tree rolls is
+the source's own rule (`Headbutt_GetTreeType_Regular`: the count of regular
+trees picks one of five lookup tables read out of `src/field/headbutt.c` into
+the generated `HeadbuttLuts`, the trainer id's last digit a row, the tree's
+index a column), with the character id's last digit standing in for a
+trainer id this server does not keep. On the wire the smash and the headbutt
+are two more kinds of the underground-talk opcode (11 and 13, no payload:
+the rock or tree is the one faced) and their verdicts two more (12 and 14:
+nothing, a battle on its way, or an item with its id), routed to
+`FieldEncounterService`. On the client the lines are another generated bank
+in this game's opcodes against HeartGold's own field-move text
+(`portmap.fieldmove_bank`, a `std_banks.txt` row at 24000, msg_0211: entry 0
+the press on a tree -- the question, "used Headbutt.", the cut-in, the shake
+-- and entry 1 "was in the rubble!" handed to this game's own obtain routine
+with the item in VAR_0x8004); the A press on a tile of HeartGold's HEADBUTT
+behaviour (0x06, carried as it is) or of its all-trees land member starts
+entry 0 (`platrevamp_fieldmove.c`, beside the honey tree in `field_control.c`);
+the shake is HeartGold's own effect derived onto this engine's obstacle
+animation as its fourth kind (`platrevamp_headbutt_effect.c`: its model and two
+animations appended to `graphic/hiden_effect.narc` and named in
+`field_effects.txt`, the camera jolted half a tile toward the tree, this
+game's wall-bump sound for a thud it does not have); the report goes up the
+moment the obstacle animation starts (`scrcmd.c`); a battle that arrives while
+the routine still plays is held until the field is free
+(`platrevamp_encounter.c`), and the badges the server states are seated into
+TrainerInfo at the join, which this engine's own routines ask before every
+rock. Proven on the live server: a Headbutt on Route 29 answered by a
+Hoothoot out of the common table, and a Rock Smash in the Dark Cave.
+
+### The story's end is the world's default (2026-09-02)
+
+The owner's word: a visitor's Johto and Kanto exist as if the story had been
+cleared -- no grunt on a gym's doorstep, no guard on a door, nobody waiting for
+a scene that will never come. Until then the fold and the arrival scenes ran
+on a save never played, and `mmo/MAPWALLS` was the hand that moved the story's
+walls, twelve rows of it.
+
+Nobody has a cleared save to read, so `tools/gen_storyend.py` derives the end
+state from the scripts and writes `mmo/STORYEND` (115 variable rows, 387 flag
+rows), under rules chosen so that a doubtful case rests where the old premise
+left it. HeartGold tells its story in variables (`Compare VAR_x, n` at 4,907
+sites; no talk script reads a flag) and a scene's variable climbs, so a
+variable that only climbs rests at the highest value any `SetVar` gives it,
+and one the scripts ever reset to zero rests at zero (61 of them, a scene's own
+switch). Flags only hide people. A flag a story scene sets and never clears
+rests set; cleared and never set, clear; written both ways, set if it hides a
+person (an actor who appears for a scene and leaves) and clear otherwise (a
+scene's own marker). The arrival scripts come second: they re-decide their
+own map's flags on entry and disagree with each other on purpose (Goldenrod's
+clears a takeover flag its Radio Tower's sets, each for its own grunts), so a
+flag a scene writes is the scenes' alone and a flag no scene writes is the
+arrivals' under the same rules; a fixed point over all of them never settles,
+which was measured before the rule was chosen. Per-character records keep the
+new-game value by name -- gifts taken, dailies, the items on the ground,
+trainers beaten, map-temporaries; a Pokemon the story stages a fight with is
+NOT exempt, because a cleared story has fought it (the register's front 10
+stands each one again under a gate of the server's own). `std_init`'s 143
+new-game hides are the baseline a row is measured against. `CheckBadge` and
+`CheckGameClearFlag` answer yes.
+
+Three readers, one premise: `tools/gen_mapscenes.py` runs every map's arrival
+script from `std_init` plus this (and writes each `mmo/MAPSCENES` row as only
+the flags the map's own people carry, since the cleared story sets some four
+hundred), `tools/portscript.py` folds every talk script against it
+(`Fold(story=...)`, threaded through `convert`), and the server's
+`PortedTerrainParser` keeps a trainer unless `MAPSCENES` or `MAPWALLS` hides
+them, where it used to drop every flagged trainer outright. `MAPWALLS` is two
+rows now: the Route 36 Sudowoodo, which the credits script stands back in the
+road, and Mahogany's east-edge man, whose flag no script sets.
+`tests/mapformat_test.sh` regenerates `STORYEND` beside `MAPSCENES`.
+
+Two of those rules were wrong on the owner's first play of it (2026-09-02).
+Badges are the CHARACTER's, not the story's: `CheckBadge` is a runtime read
+now (below), and only the arrival scenes still read every badge as held. And
+the daily flags are a range, not a name: `DAILY_FLAG_BASE` and
+`NUM_DAILY_FLAGS` in flags.h, memset by `ClearDailyFlags` at the turn of the
+day -- the lottery's two are `FLAG_UNK_AA5/AA6` and rested set, telling every
+visitor they had drawn already. The range is per character.
+
+### A ported script keeps a runtime branch (2026-09-02)
+
+The fold was a straight line: every question answered at cook time, one arm
+walked, the other gone. That is right for the story and wrong for the
+character -- a badge held, an item in the bag, money enough, a Pokemon picked
+from the party are the player's, and a script that asks them has two honest
+arms. So `portscript.py` keeps those. A runtime read in `LIVE_DEST` (each
+paired by body with this game's command: `CheckBadge`/`CheckBadgeAcquired`,
+`HasItem`/`CheckItem`, `HasEnoughMoneyImmediate`/`CheckMoney`,
+`GetItemQuantity`, `GetPartyMonSpecies`, `PartyMonIsMine`/
+`CheckIsPartyMonOutsider`, `GetPartySelection`/`GetSelectedPartySlot`) is
+emitted as itself and its answer marked live; the `CompareVarToValue` on a
+live var crosses as the compare, the `GoToIf` behind it becomes a mark, and
+the taken arm is folded as a tail past the entry's End with the walk's state
+copied, each arm getting the box repair and the yes/no and fight lowerings of
+its own. Four forks an entry. Two premises beside it: a `HasItem` about a KEY
+item folds to yes (the story's end holds every one -- the Pass, the
+SquirtBottle), and the thirty-two map-local temps at 0x4000 are scratch the
+fold tracks the way it tracks the specials (both games memset them per map
+change; HeartGold's `VAR_TEMP_x4000` is this game's). A list menu
+(`MenuInitStdGmm` with `MenuItemAdd` rows) answers the row whose Case opens a
+mart -- the mart's own buy/sell/cancel menu, where BUY is the shop screen
+that carries all three -- and any other list its LAST row's value, the way
+out, where it answered the first and sold the first thing on the counter
+unasked (the last-row rule alone sent every mart down its cancel arm, which
+refuses on a helper line: measured the same day). On a ported map the engine's badge command answers from the server's
+world state (`platrevamp_ported_badge`, the region's sixteen after Sinnoh's
+eight), because TrainerInfo's bits are Sinnoh's.
+
+A warp crosses too: both games' `Warp` carries a source header and a tile of
+that map's matrix, and the fold rewrites the header to the package's and the
+tile into the region's cut-out (`maps=`, what `convert_events` does to every
+door), refusing one that lands outside. `MovePersonFacing` -- this game's
+`SetPosition` -- has its tile rewritten the same way. The magnet train's ride
+(`ScrCmd_722`: the far platform's header and tile; its picture is an overlay
+in asm this port does not carry) lowers to a fade, the warp and a fade back,
+which is the shape both games' station scripts put around their own warps.
+
+The train needs one more thing: its two platforms are run by FRAME TABLES over
+story vars (`VAR_UNK_411E`, `411F` -- set at the gate, cleared by the ride),
+and a visitor's world keeps no story var. The cook carries those four tables
+(`portmap.TRIP_VARS`) with the condition rewritten to one that always holds,
+`VAR_TEMP_1` against itself: a var against itself because the engine reads
+both halves of a row through `FieldSystem_TryGetVar`, and `VAR_TEMP_1` rather
+than `VAR_TEMP_0` because the parser reads a row's first BYTE before its first
+word and calls a zero the end of the table (0x4000's low byte is zero; the
+platform stood silent on it). The boarding platform is only reached by the
+stairs and the arrival platform only by the train, so always is what the
+source's state machine said on every entry that matters. The concourse stairs
+are `TILE_BEHAVIOR_WARP_STAIRS_WEST` in both games' tables (0x5F; behaviours
+are not renumbered between them) and are taken by pressing west on them.
+
+The animation rows carry the source's own deferred bit now: this client has
+64 animation slots (`map_prop_animation.h` patch) and skips a row past them,
+so a HeartGold area's 31 ambient rows load and the mart sign turns.
+
+### The card shows HeartGold's LEAGUE BADGES page (2026-09-02)
+
+This game's badge case draws eight badges as sprites over a lid that opens:
+one sheet (`graphic/trainer_case.narc` member 33, 1D-mapped in 128-byte char
+units), a cell bank, and one palette member a badge holding four blocks of
+dirt. HeartGold's card has no case: its bottom screen is the LEAGUE BADGES
+page (`a/0/4/9` tiles 43, screen 52 with both regions' bands or 51 with
+Johto's alone, palette 28 -- `ov51_021E6354` loads them on layer 2), the
+sixteen gym leaders' faces always in colour, and a badge sprite stood on each
+face whose badge is held (`ov51_021E7AF4`: char 46, palette 30 with a block a
+badge, cell bank 58 with fourteen spinning frames a badge, animations 59 with
+a sequence a badge, and a table of sixteen sprite centres at 0x021E801C).
+A ported region's card shows that page: `tools/portmap.py` (`card_page`)
+appends the seven members as they are (66 up) and names them in the
+package's `card_badges.txt` (`<key> <member>`: `page_tiles`, `page_screen`,
+`page_palette`, `badge_char`, `badge_pal`, `badge_cell`, `badge_anim`),
+which `mods/platrevamp/src/platrevamp_card.c` reads. The case's loader then draws
+the page on its own bottom layer, hides the lid and its button, and takes no
+touch (`patches/src/applications/trainer_case/main.c`); its sprite loader
+takes HeartGold's four badge members in place of its own and stands sixteen
+sprites, each on its own sequence's front frame, shown where the world state
+holds the badge (`patches/src/applications/trainer_case/sprites.c`); this
+game's eight badge records are left empty so no dirt is drawn over
+HeartGold's palettes (`patches/src/trainer_case.c`). The same formats read
+in the same char units on both sides, which is why nothing is converted. The
+badges are the server's: `Badge` is three regions of eight (Sinnoh, then
+HeartGold's `badge.h` order), a ported leader awards theirs on a win
+(`TrainerDef.badge`, read out of the gym scripts' `GiveBadge` by map area),
+and the wire lists every region's.
+
 ### Movement types — a shared table, and the evidence is 2,667 objects
 
 An object's movement type is the standing order the engine gives it, and only
@@ -767,7 +1009,12 @@ item table can speak the ids the live client speaks
 (`codegen/build.gradle.kts`). No C, no struct, no header, and nothing about a
 map. Where HeartGold at least named its own fields, and so let the comparison
 above be written down at all, Black names nothing, and nothing in this
-repository can be pointed at to check a guess about it.
+repository can be pointed at to check a guess about it. What exists since
+2026-09-01 is decompiled C for every module of the cartridge, made with Ghidra
+out of the pokeblack tree's assembly and kept in that tree's build directory
+rather than here. It names nothing either, but the routine that consumes a
+table can now be read instead of inferred, and the two paragraphs below were
+corrected by doing exactly that.
 
 **No archive in the image holds Platinum's land-data container.** Sweeping all
 237 NARCs and testing every member of each against `sizes + 0x10 == length`:
@@ -792,35 +1039,45 @@ block. That is not the same container with a word in front of it, the way
 HeartGold's was; it is a different container that happens to hold some of the
 same things.
 
-**The per-tile record is twice as wide.** Section 2 opens `u16 width, u16
-height` — 32 × 32, as in both Gen 4 games — and then carries **one `u32` per
-tile**: 8192 bytes where Platinum and HeartGold both carry 2048. On 384 of the
-649 members that section is exactly 8196 bytes and the grid reads cleanly; the
-eight `RD`-tagged members carry 24580, three grids in one member. Over those 384
-maps — 786,432 tiles — the values take 160 distinct `u32`, against Platinum's
-120 distinct `u16` over all 666 of its maps.
+**The per-tile record is four times as wide: eight bytes, two words.** Section 2
+opens `u16 width, u16 height`, 32 x 32 as in both Gen 4 games, and then carries
+**two `u32` per tile**: 8192 bytes where Platinum and HeartGold both carry 2048.
+On 384 of the 649 members that section is exactly 8196 bytes; 235 more carry
+the same grid and a trailer of 8-byte entries after it; the eight `RD`-tagged
+members carry 24580, which is 4 + 1024 x 24: a cell mesh of two triangle planes
+per tile that the field overlay reads for the bridges and ramps. The first
+reading of this section (2026-08-18) took the grid as one `u32` per tile and
+counted 786,432 of them; every number it drew from that was a reading of
+interleaved halves, and this section replaces them. Over the 384 clean maps,
+393,216 tiles, the first word takes 92 distinct values and the second 69.
 
-**And walkability, the one layer that was free across Gen 4, is not free here.**
+**Walkability is in the second word, and it was measured rather than named.**
 Collision is bit 15 in Platinum and bit 15 in HeartGold, set on 49.1% and 38.2%
-of tiles. In Black, bit 15 is set on **0.0%** of them. Three bits sit at a
-Gen-4-like density, and nothing distinguishes them:
+of tiles; in Black's second word bit 15 is set on **0.0%** of them, and the
+first reading of this section stopped there, with three candidate bits and no
+way to choose. The oracle that chooses is the people: the events archive
+(`a/1/2/5`, one member per zone, 36-byte people records with the tile at +28)
+places 1,016 of them on zones whose matrix is a single map, and a person stands
+on floor by definition. Under them the second word is `0x00800000` on 83% of
+tiles and `0x00810001` on 4%; over the whole cartridge `0x00810001` is the most
+common value by far (79.7% of the 384 clean maps, the void around every
+interior) and `0x00800000` the next (10.6%). So the low byte is the tile's
+kind, 0 floor and 1 blocked, with 10, 22, 35 and 212 walked on and 31, 63, 156
+and 14 never walked on (the grass, water and ledge family); byte 2 is a flag
+byte with 0x80 as its base and bit 23 set on nearly every real tile. The first
+word is a height: zero on 81.9% of the clean maps' tiles, else a value in its
+high half with a slope code in the low byte, whose unit still has to be read
+off the loader. That is HeartGold's wall one layer *up*: the split is free
+after all, and only the meaning of each kind is unnamed, which is the table
+`mmo/TERRAIN_MAP` answered for Johto with a second decomp and Black will have
+to answer with its own reader in the decompiled C.
 
-| bit | tiles set |
-|---|---|
-| 0 | 41.3% |
-| 16 | 47.2% |
-| 23 | 52.4% |
-
-Choosing one is a guess with two chances in three of being wrong, and being
-wrong is a wall the player walks through or a floor they cannot stand on. No
-source in this tree names any of the three. That is HeartGold's wall one layer
-lower: there the solid/walkable split was free and only the *meaning* of a tile
-was unnamed; here the split itself is unnamed.
-
-Script commands cannot even be compared. The count above could be written
-because both Gen 4 trees ship a dispatch table to count; Black ships none to
-this repository. The answer is not "26 of 840 agree" — it is that one side of
-the comparison does not exist.
+Script commands still cannot be compared by name. The count above could be
+written because both Gen 4 trees ship a dispatch table with names; Black's
+dispatch table is in the image, and since 2026-09-01 every handler behind it is
+readable C, so the widths fall out of the bytecode and the meaning out of the
+handler, one read per command. The answer is not "26 of 840 agree"; it is that
+the second column of the comparison has to be written by hand.
 
 
 ## The verdict
@@ -856,9 +1113,13 @@ disagree on arity, so the map still arrives *silent* — and that, not the tiles
 is what now stands between a diorama and a region.
 
 Black, layer for layer against that table: the container is a different shape
-rather than four bytes off, the per-tile record is twice as wide, *walkability*
-is one of three unnamed candidate bits rather than free, and there is no source
-to check any of it against.
+rather than four bytes off, the per-tile record is two words rather than one,
+*walkability* is the low byte of the second word (measured against 1,016
+placed people, not named), heights are the first word plus a mesh on eight
+maps, and the source to check the rest against is decompiled C rather than a
+decomp. That moves Black from a refusal to a gap in the sense this page uses
+below: the tables it still needs (the kind byte, the height unit, the script
+widths and meanings) are written by reading, not found in a tree nobody has.
 
 ## The converter question
 
@@ -921,13 +1182,15 @@ a flag or a variable of a story a ported region does not carry:
 
 A remap would have to carry `VAR_x`, whose number means something else in this
 game's own save. A port does not have to: it **knows** what `VAR_x` reads,
-because nothing in this world has ever set it. So `tools/portscript.py` answers
-every story read with its initial value, drops every story write, decides every
-branch that follows, and emits the straight line the game would have run on a
-fresh save — the line that person says before anything has happened, which is
-the only line a world with no story has any business showing. The comparison
-that decides it is `sConditionTable[6][3]`, decompiled twice, apart,
-identically.
+because the story is over and `mmo/STORYEND` says where it left every variable
+(the section "The story's end" below; until 2026-09-02 the premise was a save
+never played, and every read answered its initial value). So
+`tools/portscript.py` answers every story read with the value the story left
+it at, drops every story write, decides every branch that follows, and emits
+the straight line the game would have run on a cleared save — the line that
+person says once everything has happened, which is the only line a world whose
+story is done has any business showing. The comparison that decides it is
+`sConditionTable[6][3]`, decompiled twice, apart, identically.
 
 **What that comes to, over Johto and Kanto:** 1,148 of 2,476 script entries
 fold whole (46%), and **964 of their people and signs keep a script**. An entry
@@ -1062,7 +1325,7 @@ the width alignment refuses it, and the obvious plan is to hand-add the row.
 **Measured: pairing it unlocks exactly zero entries.** All 30 then stop at the
 very next command, `CheckBattleWon` — and that one cannot simply be paired
 either, because of what the fold IS. The fold's whole claim is that every read
-has a known answer in a world where the story has not happened. A battle's
+has a known answer in a world where the story is over. A battle's
 outcome is not that kind of read: it is decided by the fight, at run time, and
 folding the branch after it would emit the losing side of every gym in Johto.
 
@@ -1103,9 +1366,13 @@ Two more things a translation would need, and neither is in the fold:
 Its DOORS do open — a warp is a record the engine acts on rather than a script,
 so 2026-08-22 took that off this list along with "nobody is home".
 
-**Black is still shut for the older reason.** No Gen 5 source to read, a
-container that is not a shuffle away, a tile record of the wrong width, and
-walkability itself a guess between three bits. Nothing above applies to it.
+**Black is no longer shut, it is unwritten.** As of 2026-09-01 its container is
+decoded, its tile record is two words with the kind and the collision in the
+second, its zone table, matrices, events, camera presets (`a/0/6/0`, 38 rows
+of 44 bytes) and music layer sets (`a/1/3/6`) are read, and the cartridge's
+own code is decompiled C. What it lacks is the converter and its tables, which
+is the same shape of work Johto took, without the second decomp to copy names
+from.
 
 **And the recipe grammar caught up for a REGION, on 2026-08-30.** `map` and
 `music` are still turned down in `tools/modport.sh`, for the reason they always
@@ -1158,3 +1425,62 @@ static follower Pokemon); and 162 coordinate triggers, which are scripts with no
 person attached.
 
 `tests/mapformat_test.sh` holds the table to the trees on every run.
+
+### The terrain's own animation, and the sign a town is announced on (2026-09-03)
+
+Water, the shoreline's waves and the flowers in the grass are not props and
+not an animation on the land data. The engine keeps one table, member 0 of
+`data/fldtanime.narc`: a 16-byte texture name and eighteen `(frame, hold)`
+byte pairs a row, 0xFF-terminated, with the row's frames in member `row + 1`
+as an NSBTX of one texture per frame. On every map load the field texture
+manager (`overlay005/texture_resource_manager.c`) walks the whole table
+against the area's map texture set BY NAME and, for each name it finds,
+copies the current frame's texels over that texture's VRAM every `hold`
+frames. Sinnoh's water is `sea`; HeartGold's is `sea_on`, in an archive of
+the same name and shape, nine rows to this game's fifty-two. A ported texture
+set still carries HeartGold's names, so the porter merges the two tables --
+this game's rows first, HeartGold's frame members appended after member 52 --
+and Johto's sea, its beaches and its flowers move (`portmap.py`,
+`port_texture_animation`; 38 of the 98 ported texture sets carry one of the
+nine names). Measured on Cherrygrove's shore: idle frames sixty apart differ
+across the whole sea and along the beach, and nowhere on land.
+
+The banner that names a map is the same board in both games -- 17 tiles wide,
+slid down from the top of the main screen, nine boards each, a tile sheet
+(96 tiles) and a palette per board -- and both headers name their board:
+HeartGold's `areaIcon` (four bits, 0 for none; `mmo/MAPS` now carries it as
+its ICON column), this game's `mapLabelWindowID` (one-based, 0 for none).
+HeartGold's nine (`data/gs_areawindow.narc` in its decompilation; the
+cartridge leaves the archive unnamed, `a/1/6/3`, and the porter recognises it
+by its shape) are appended after this game's nine in `arc/area_win_gra.narc`,
+and a ported header names `9 + areaIcon + 1`. The board is drawn the way its
+own game draws it: HeartGold blits 17x4 tiles from the sheet's second tile,
+centres the name on a 132-pixel field one text row up, and its palette keeps
+the text colour at index 1 (`draw_map_name.c`); this game blits 17x5 from the
+first tile, two rows down, colour 3. `map_name_popup.c.patch` takes the
+HeartGold branch for any window past this game's nine. So Goldenrod City is
+announced on Goldenrod's orange board, and Sinnoh keeps its own.
+
+### A ported map is looked at through its own camera (2026-09-03)
+
+HeartGold's `FieldCamera_Create` is this engine's, and its table of camera
+templates has the same first twenty-four bytes as `CameraSettings` -- the
+room camera it names 4 is INTERIOR_ORTHOGRAPHIC to the bit, its 16 is
+DEFAULT -- plus a twelve-byte look-at offset that it adds to the camera and
+its target once, and that this engine's delta-following keeps. Its gyms are
+the reason it matters: nine of them use the overworld camera and five use
+one of their own, where a "kind" port had given every interior the room
+camera. `tools/gen_cameras.py` reads the table out of the decompilation's
+overlay 1 (`ov01_02206478`) into `mmo/CAMERAS` and prints the C block that
+`field_camera.c.patch` carries after this game's seventeen entries;
+`mmo/MAPS` carries each header's `cameraType` as CAM and the porter names
+`17 + CAM`. HeartGold also re-targets a template at runtime with
+interpolation (`ov01_021EACBC`, scripts set the global it reads); that half
+is not carried, and a map keeps its header's camera.
+
+A carried track also plays on the channels its own game allotted: this
+game's BGM player has eleven (0x7FF), HeartGold's twelve (0xA7FE, channels
+1..10, 13 and 15), and its gym theme allocates fourteen tracks; the fused
+client widens a carried sequence's player to 0xA7FF after every start and
+after the field scene's reset (`platrevamp_bgm_channels_widen`), which is what
+put the gym theme's quiet parts back.

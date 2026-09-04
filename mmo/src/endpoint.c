@@ -140,3 +140,12 @@ int platrevamp_endpoint_is_pinned(void)
     return 1;
 #endif
 }
+
+int platrevamp_dev_features(void)
+{
+#if PLATREVAMP_PIN_DEV_FEATURES
+    return 1;
+#else
+    return 0;
+#endif
+}

@@ -305,6 +305,15 @@ static void print_party(const platrevamp_party *p)
                nature_name(m->nature), m->ability_slot,
                m->ability_unrenderable ? " (hidden: no engine ability)" : "",
                m->friendship, m->form);
+        /* Only when it is carrying something: a line of "holding nothing" under
+         * every party member would bury the rest, the same bargain the contest
+         * line takes. Both ids are printed because the seat writes the engine
+         * one, and a 0 there under a non-zero wire id is an item the record
+         * names and this build cannot put in the monster's hand. */
+        if (m->held_item)
+            printf("    holding: wire %d -> engine %u%s\n", m->held_item,
+                   (unsigned)m->held_item_engine,
+                   m->held_item_engine ? "" : " (no engine id)");
         printf("    IV %d/%d/%d/%d/%d/%d  EV %d/%d/%d/%d/%d/%d (hp/atk/def/spe/spa/spd)\n",
                m->iv[0], m->iv[1], m->iv[2], m->iv[3], m->iv[4], m->iv[5],
                m->ev[0], m->ev[1], m->ev[2], m->ev[3], m->ev[4], m->ev[5]);

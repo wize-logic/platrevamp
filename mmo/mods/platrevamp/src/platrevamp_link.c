@@ -371,6 +371,14 @@ static int link_build_mon(Pokemon *mon, const platrevamp_party_mon *m)
                                : (m->friendship > 255 ? 255 : m->friendship));
         Pokemon_SetValue(mon, MON_DATA_FRIENDSHIP, &friendship);
     }
+    /* What it is carrying. A link battle is where a held item matters most --
+     * a Choice Band or a Focus Sash decides the fight, and both clients build
+     * the monster from the same record, so both write the same item. */
+    {
+        u16 held = m->held_item_engine;
+
+        Pokemon_SetValue(mon, MON_DATA_HELD_ITEM, &held);
+    }
     if (m->form > 0) {
         u32 form = (u32)m->form;
         Pokemon_SetValue(mon, MON_DATA_FORM, &form);

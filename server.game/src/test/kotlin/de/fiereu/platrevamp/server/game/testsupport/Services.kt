@@ -36,6 +36,7 @@ import de.fiereu.platrevamp.server.game.services.ScriptMovementService
 import de.fiereu.platrevamp.server.game.services.ScriptWarpService
 import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.SocialService
+import de.fiereu.platrevamp.server.game.services.StaticEncounterService
 import de.fiereu.platrevamp.server.game.services.StoryPlayerService
 import de.fiereu.platrevamp.server.game.services.StoryService
 import de.fiereu.platrevamp.server.game.services.TrainerSightService
@@ -83,7 +84,7 @@ fun movementService(
       presence,
       mapManager,
       store,
-      EncounterService(store, battles, WorldClock()),
+      EncounterService(store, battles, WorldClock(), ItemRegistry(), mapManager),
       MapScriptService(
           entryScripts,
           scriptRunner(store, mapManager, interest, battles, scripts),
@@ -205,6 +206,13 @@ fun scriptRunner(
       FieldMoveService(mapManager, store, presence, ScriptMovementService(mapManager, npcs, store)),
   )
 }
+
+fun staticEncounterService(
+    store: CharacterStore,
+    mapManager: MapManager = MapManager(),
+    interest: InterestManager = InterestManager(),
+    battles: BattleService = battleService(store, interest, mapManager),
+): StaticEncounterService = StaticEncounterService(NpcService(mapManager, store), battles, store)
 
 fun battleService(
     store: CharacterStore,

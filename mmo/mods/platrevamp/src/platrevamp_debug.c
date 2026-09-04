@@ -39,6 +39,7 @@
  * against on the wire. A tester sets the variable.
  */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1132,4 +1133,33 @@ int platrevamp_debug_try_open(FieldSystem *fs)
     FieldSystem_CreateTask(fs, debug_task, d);
     printf("platrevamp: debug menu opened\n");
     return 1;
+}
+
+/* THE FRAME THAT DID NOT FIT. The 3D engine holds 2048 polygons and 6144
+ * vertices a frame, and a polygon past that is dropped: the port counts it
+ * (pc_gpu3d_ram_overflows, pc/hw/pc_gpu3d.c). DISP3DCNT bit 13 is the
+ * hardware's report of the same thing, but the game writes that register
+ * itself -- on Windows every field frame carried bits 12 and 13 with sane
+ * RAM counts beside them (measured 2026-09-03) -- so the flag is not read
+ * here. Said once a second at most. */
+extern unsigned long pc_gpu3d_ram_overflows;
+
+void platrevamp_poly_overflow_tick(void)
+{
+    static unsigned quiet, frames, reports;
+    static unsigned long seen;
+
+    frames++;
+    if (pc_gpu3d_ram_overflows != seen) {
+        seen = pc_gpu3d_ram_overflows;
+        if (quiet == 0) {
+            printf("platrevamp: the 3D engine's polygon or vertex RAM overflowed "
+                   "(frame %u, %lu polygon(s) dropped so far, report %u); "
+                   "what was drawn last is missing\n",
+                   frames, seen, ++reports);
+            quiet = 60;
+        }
+    }
+    if (quiet > 0)
+        quiet--;
 }

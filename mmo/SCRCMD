@@ -19,8 +19,8 @@
 # And 29 singleton(s), paired on an identically spelt name
 # plus every operand width agreeing: GetItemPocket, GiveOrTakeSeal, GiveEgg, BufferItemName, BufferPocketName, BufferTMHMMoveName, BufferMoveName, BufferTrainerClassName ...
 #
-# And 4 pair(s) read in both bodies (tools/gen_scripts.py
-# HAND_ROWS), with every operand width agreeing: WhiteOut -> BlackOutFromBattle, CheckBattleWon -> CheckWonBattle, ScrCmd_374 -> HideObject, MakeObjectVisible -> ShowObject
+# And 22 pair(s) read in both bodies (tools/gen_scripts.py
+# HAND_ROWS), with every operand width agreeing: SubMoneyImmediate -> RemoveMoney, HasEnoughMoneyImmediate -> CheckMoney, ShowMoneyBox -> ShowMoney, HideMoneyBox -> HideMoney, UpdateMoneyBox -> UpdateMoneyDisplay, GiveItem -> AddItem, TakeItem -> RemoveItem, HasItem -> CheckItem, ItemIsTMOrHM -> IsItemTMHM, RestoreOverworld -> ReturnToField, BufferPartyMonNick -> BufferPartyMonNickname, WhiteOut -> BlackOutFromBattle, CheckBattleWon -> CheckWonBattle, CheckBadge -> CheckBadgeAcquired, MovePersonFacing -> SetPosition, PartySelectUI -> SelectMoveTutorPokemon, GetPartySelection -> GetSelectedPartySlot, PartyMonIsMine -> CheckIsPartyMonOutsider, SubMoneyVar -> RemoveMoney2, ScrCmd_374 -> HideObject, MakeObjectVisible -> ShowObject, Random -> GetRandom
 #
 # THE OPERAND CLASS says what a port may do with the numbers, and a
 # command with a `foreign` one is in no ported script: `local` is a
@@ -149,9 +149,19 @@ hg   106  106  2,2,2     foreign                GetPersonCoords                 
 hg   107  107  2,2,2     foreign                ScrCmd_107                         MoveCamera
 hg   108  108  2,1       local,story            ScrCmd_108                         SetObjectFlagIsPersistent
 hg   109  109  2,2       foreign                ScrCmd_109                         SetMovementType
+hg   111  112  4         value                  SubMoneyImmediate                  RemoveMoney
+hg   112  113  2,4       story,value            HasEnoughMoneyImmediate            CheckMoney
+hg   113  114  2,2       value,value            ShowMoneyBox                       ShowMoney
+hg   114  115  -         plain                  HideMoneyBox                       HideMoney
+hg   115  116  -         plain                  UpdateMoneyBox                     UpdateMoneyDisplay
+hg   125  123  2,2,2     foreign                GiveItem                           AddItem
+hg   126  124  2,2,2     foreign                TakeItem                           RemoveItem
+hg   128  126  2,2,2     value,value,story      HasItem                            CheckItem
+hg   129  127  2,2       story,story            ItemIsTMOrHM                       IsItemTMHM
 hg   130  128  2,2       foreign                GetItemPocket                      GetItemPocket
 hg   134  148  2,2       foreign                GiveOrTakeSeal                     GiveOrTakeSeal
 hg   138  151  2,2       foreign                GiveEgg                            GiveEgg
+hg   150  161  -         plain                  RestoreOverworld                   ReturnToField
 hg   167  181  -         plain                  ChooseStarter                      SaveChosenStarter
 hg   168  182  2         foreign                GetTrainerPathToPlayer             StartApproachingTrainerTask
 hg   169  183  2,2       foreign                TrainerStepTowardsPlayer           CheckIsApproachingTrainerTaskDone
@@ -177,9 +187,10 @@ hg   190  205  1         value                  BufferPlayersName               
 hg   191  206  1         value                  BufferRivalsName                   BufferRivalName
 hg   192  207  1         value                  BufferFriendsName                  BufferCounterpartName
 hg   194  209  1,2       value,value            BufferItemName                     BufferItemName
-hg   195  210  1,2       foreign                BufferPocketName                   BufferPocketName
+hg   195  210  1,2       value,value            BufferPocketName                   BufferPocketName
 hg   196  211  1,2       value,value            BufferTMHMMoveName                 BufferTMHMMoveName
 hg   197  212  1,2       foreign                BufferMoveName                     BufferMoveName
+hg   199  214  1,2       value,story            BufferPartyMonNick                 BufferPartyMonNickname
 hg   200  216  1,2       foreign                BufferTrainerClassName             BufferTrainerClassName
 hg   219  235  -         plain                  WhiteOut                           BlackOutFromBattle
 hg   220  236  2         story                  CheckBattleWon                     CheckWonBattle
@@ -187,6 +198,7 @@ hg   281  333  2         story                  GetPlayerGender                 
 hg   282  334  -         plain                  HealParty                          HealParty
 hg   291  344  -         plain                  GivePokedex                        GivePokedex
 hg   293  346  -         plain                  GiveRunningShoes                   GiveRunningShoes
+hg   294  347  2,2       value,story            CheckBadge                         CheckBadgeAcquired
 hg   295  348  2         foreign                GiveBadge                          GiveBadge
 hg   313  366  2         foreign                GetDaycareState                    GetDaycareState
 hg   332  375  2         story                  GetPartyCount                      GetPartyCount
@@ -195,9 +207,15 @@ hg   334  377  2         foreign                ScrCmd_334                      
 hg   335  378  2,2       foreign                ScrCmd_335                         CheckPocketHasItems
 hg   336  379  1,2,2     foreign                BufferBerryName                    BufferBerryName
 hg   337  380  1,2       foreign                BufferNatureName                   BufferNatureName
+hg   339  391  2,2,2,2,2 local,value,value,value,value MovePersonFacing                   SetPosition
+hg   349  401  -         plain                  PartySelectUI                      SelectMoveTutorPokemon
+hg   351  403  2         story                  GetPartySelection                  GetSelectedPartySlot
 hg   354  408  2,2       value,story            GetPartyMonSpecies                 GetPartyMonSpecies
+hg   355  409  2,2       story,story            PartyMonIsMine                     CheckIsPartyMonOutsider
+hg   360  419  2         story                  SubMoneyVar                        RemoveMoney2
 hg   374  434  2         local                  ScrCmd_374                         HideObject
 hg   375  433  2         local                  MakeObjectVisible                  ShowObject
+hg   380  439  2,2       story,story            Random                             GetRandom
 hg   482  562  1,2       foreign                BufferRibbonName                   BufferRibbonName
 hg   495  582  2         foreign                GetGameVersion                     GetGameVersion
 hg   557  666  2,2       foreign                CheckBattlePoints                  CheckBattlePoints
@@ -216,11 +234,6 @@ hg    33    -  2         story                  SetFlagVar                      
 hg    34    -  2         story                  ClearFlagVar                       -
 hg    35    -  2,2       foreign,foreign        CheckFlagVar                       -
 hg   110    -  4         foreign                AddMoney                           -
-hg   111    -  4         foreign                SubMoneyImmediate                  -
-hg   112    -  2,4       foreign,foreign        HasEnoughMoneyImmediate            -
-hg   113    -  2,2       foreign,foreign        ShowMoneyBox                       -
-hg   114    -  -         plain                  HideMoneyBox                       -
-hg   115    -  -         plain                  UpdateMoneyBox                     -
 hg   116    -  1,2,2     foreign,foreign,foreign ScrCmd_116                         -
 hg   117    -  -         plain                  ScrCmd_117                         -
 hg   118    -  1         foreign                ScrCmd_118                         -
@@ -230,11 +243,7 @@ hg   121    -  2         foreign                TakeCoins                       
 hg   122    -  2         foreign                GiveAthletePoints                  -
 hg   123    -  2         foreign                TakeAthletePoints                  -
 hg   124    -  2,2       foreign,foreign        CheckAthletePoints                 -
-hg   125    -  2,2,2     foreign,foreign,foreign GiveItem                           -
-hg   126    -  2,2,2     foreign,foreign,foreign TakeItem                           -
 hg   127    -  2,2,2     foreign,foreign,foreign HasSpaceForItem                    -
-hg   128    -  2,2,2     foreign,foreign,foreign HasItem                            -
-hg   129    -  2,2       foreign,foreign        ItemIsTMOrHM                       -
 hg   131    -  2         foreign                SetStarterChoice                   -
 hg   132    -  1,1       foreign,foreign        GenderMsgBox                       -
 hg   133    -  2,2       foreign,foreign        GetSealQuantity                    -
@@ -252,7 +261,6 @@ hg   146    -  2         foreign                RegisterGearNumber              
 hg   147    -  2,2       foreign,foreign        CheckRegisteredPhoneNumber         -
 hg   148    -  1,1       foreign,foreign        ScrCmd_148                         -
 hg   149    -  1         foreign                UnsetPhoneCallTrigger              -
-hg   150    -  -         plain                  RestoreOverworld                   -
 hg   151    -  -         plain                  ScrCmd_151                         -
 hg   152    -  -         plain                  ScrCmd_152                         -
 hg   153    -  2         foreign                ScrCmd_153                         -
@@ -273,7 +281,6 @@ hg   182    -  2         foreign                Whirlpool                       
 hg   183    -  2         foreign                ScrCmd_183                         -
 hg   193    -  1,2       value,foreign          BufferMonSpeciesName               -
 hg   198    -  1,2       value,value            BufferInt                          -
-hg   199    -  1,2       value,foreign          BufferPartyMonNick                 -
 hg   201    -  1         value                  BufferPlayerUnionAvatarClassName   -
 hg   202    -  1,2,2,1   value,foreign,foreign,foreign BufferSpeciesName                  -
 hg   203    -  1         value                  BufferStarterSpeciesName           -
@@ -361,7 +368,6 @@ hg   288    -  2,2       foreign,foreign        UnionRoomAvatarIdxToTrainerClass
 hg   289    -  2         foreign                ScrCmd_289                         -
 hg   290    -  2         foreign                CheckPokedex                       -
 hg   292    -  2         foreign                CheckRunningShoes                  -
-hg   294    -  2,2       foreign,story          CheckBadge                         -
 hg   296    -  2         story                  CountBadges                        -
 hg   297    -  2         foreign                ScrCmd_297                         -
 hg   298    -  -         plain                  ScrCmd_298                         -
@@ -398,7 +404,6 @@ hg   329    -  -         plain                  BlackthornGymInit               
 hg   330    -  -         plain                  FuchsiaGymInit                     -
 hg   331    -  -         plain                  ViridianGymInit                    -
 hg   338    -  2,2,2     foreign,foreign,foreign MovePerson                         -
-hg   339    -  2,2,2,2,2 foreign,foreign,foreign,foreign,foreign MovePersonFacing                   -
 hg   340    -  2,2       foreign,foreign        SetObjectMovementType              -
 hg   341    -  2,2       foreign,foreign        SetObjectFacing                    -
 hg   342    -  2,2,2     foreign,foreign,foreign MoveWarp                           -
@@ -408,17 +413,13 @@ hg   345    -  -         plain                  AddWaitingIcon                  
 hg   346    -  -         plain                  RemoveWaitingIcon                  -
 hg   347    -  2         foreign                ScrCmd_347                         -
 hg   348    -  2         foreign                WaitButtonOrDelay                  -
-hg   349    -  -         plain                  PartySelectUI                      -
 hg   350    -  -         plain                  ScrCmd_350                         -
-hg   351    -  2         foreign                GetPartySelection                  -
 hg   352    -  1,2,2     foreign,foreign,foreign PokemonSummaryScreen               -
 hg   353    -  1,2       foreign,foreign        GetMoveSelection                   -
-hg   355    -  2,2       value,story            PartyMonIsMine                     -
 hg   356    -  2         story                  PartyCountNotEgg                   -
 hg   357    -  2,2       story,foreign          CountAliveMons                     -
 hg   358    -  2         foreign                CountAliveMonsAndPC                -
 hg   359    -  2         foreign                PartyCountEgg                      -
-hg   360    -  2         story                  SubMoneyVar                        -
 hg   361    -  2,2       foreign,foreign        RetrieveDaycareMon                 -
 hg   362    -  1,1,2     foreign,foreign,foreign GiveLoanMon                        -
 hg   363    -  1,2,2     foreign,foreign,foreign CheckReturnLoanMon                 -
@@ -436,7 +437,6 @@ hg   376    -  -         plain                  ScrCmd_376                      
 hg   377    -  2         foreign                ScrCmd_377                         -
 hg   378    -  2,2       foreign,foreign        ViewRankings                       -
 hg   379    -  2         foreign                ScrCmd_379                         -
-hg   380    -  2,2       foreign,foreign        Random                             -
 hg   381    -  2,2       foreign,foreign        ScrCmd_381                         -
 hg   382    -  2,2       foreign,foreign        MonGetFriendship                   -
 hg   383    -  2,2       foreign,foreign        MonAddFriendship                   -

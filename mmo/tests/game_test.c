@@ -2708,6 +2708,60 @@ static void test_battle_event_decode(void)
           "a switch-in shorter than the active detail is refused");
 }
 
+/* The row a scene's report is made of, byte for byte, against the server codec
+ * this build talks to (BattleOutcomePacket.kt). The species, the friendship and
+ * the held item on the tail are the only way an evolution the engine ran, the
+ * walking behind it and a GIVE in the party menu reach a record, and the two
+ * halves agreeing about where they sit is the whole of that path. */
+static const u8 outcome_vec[48] = {
+    0x01,
+    0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, /* id */
+    0x10,                                           /* level 16 */
+    0xB8, 0x0B, 0x00, 0x00,                         /* exp 3000 */
+    0x16, 0x00,                                     /* hp 22 */
+    0x34, 0x00, 0x18,                               /* move 52, 24 pp */
+    0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00,
+    0x01, 0x02, 0x03, 0x04, 0x05,                   /* conditions */
+    0x06,                                           /* sheen */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* no ribbons */
+    0x05, 0x00,                                     /* species 5 */
+    0xDC, 0x00,                                     /* friendship 220 */
+    0x72, 0x14                                      /* held item 5234 */
+};
+
+static void test_battle_outcome_encode(void)
+{
+    printf("a scene's report carries the species, friendship and held item the"
+           " engine holds:\n");
+
+    mmo_battle_mon_outcome mon;
+    memset(&mon, 0, sizeof mon);
+    mon.id = 0x0102030405060708LL;
+    mon.level = 16;
+    mon.exp = 3000;
+    mon.hp = 22;
+    mon.move[0] = 52;
+    mon.pp[0] = 24;
+    for (int i = 0; i < MMO_MON_CONDITIONS; i++)
+        mon.cond[i] = (u8)(i + 1);
+    mon.sheen = 6;
+    mon.species = 5;
+    mon.friendship = 220;
+    mon.held_item = 5234; /* Leftovers */
+
+    mmo_wbuf b;
+    mmo_wbuf_init(&b);
+    mmo_game_write_battle_outcome(&b, &mon, 1);
+    CHECK(!b.err, "encoder reported no error");
+    CHECK(b.len == sizeof outcome_vec, "one row is 48 bytes");
+    CHECK(b.len == sizeof outcome_vec
+              && memcmp(b.data, outcome_vec, sizeof outcome_vec) == 0,
+          "the row matches the server codec's field order");
+    mmo_wbuf_free(&b);
+}
+
 /* provenance: spec | test_battle_outcome_decode — 0x36 and 0x37 laid out to
  * 31914's own readers (f/kc1.qP1, f/ZR1.qP1). No 31914 body is in the
  * playthrough; the bytes are what those readers accept. */
@@ -3147,6 +3201,26 @@ static void test_monster_detail_fields(void)
           "a record carrying a ribbon entry still ends where the client ends it");
     CHECK(m[0].ribbons_super == (MMO_MON_RIBBON_BIT(0, 1) | MMO_MON_RIBBON_BIT(4, 3)),
           "the ribbon mask reads back as the bits that were set");
+
+    /* The held item rides the same list, for the same reason: the record names
+     * an item nowhere. A record with no entry says the monster is carrying
+     * nothing, which is what every record written before this tag existed
+     * says. */
+    CHECK(m[0].held_item == 0,
+          "a record with no held-item entry carries nothing");
+
+    static const u8 held_tail[] = {
+        MMO_MON_TLV_HELD_ITEM, 2, 0x72, 0x14,   /* Leftovers, wire 5234 */
+        MMO_MON_TLV_RIBBONS_SUPER, 8,
+        0x02, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    u8 holding[sizeof body + sizeof held_tail];
+    memcpy(holding, body, sizeof body);
+    holding[sizeof body - 1] = (u8)sizeof held_tail;
+    memcpy(holding + sizeof body, held_tail, sizeof held_tail);
+    CHECK(mmo_game_read_pokemon_container(holding, sizeof holding, &ct, m, 1) == 0 &&
+          ct.trailing == 0 && m[0].held_item == 5234,
+          "a held-item entry reads back as the item, beside the ribbons");
 
     /* A tag this build does not know is stepped over by its length, so a newer
      * server can add one without stranding an older client — and the entry
@@ -3937,6 +4011,7 @@ int game_tests_run(void)
     test_battle_field_state_decode();
     test_battle_event_decode();
     test_battle_outcome_decode();
+    test_battle_outcome_encode();
     test_battle_select_encode();
     test_pokemon_container_decode();
     test_monster_detail_fields();

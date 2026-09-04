@@ -11,6 +11,7 @@
  * volume, so the scale composes rather than replacing the request.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "sound.h"
@@ -100,4 +101,43 @@ void platrevamp_mixer_apply(void)
     platrevamp_mix_player_volume(PLAYER_SE_3,  SOUND_VOLUME_MAX);
     platrevamp_mix_player_volume(PLAYER_SE_4,  SOUND_VOLUME_MAX);
     platrevamp_mix_player_volume(PLAYER_BGM,   SOUND_VOLUME_MAX);
+}
+
+/* THE CHANNELS A CARRIED TRACK PLAYS ON.
+ *
+ * This game gives its BGM player eleven channels (0x7FF, sound.c) and every
+ * Sinnoh field track was written for that. HeartGold gives its BGM player
+ * twelve -- 1..10, 13 and 15 (its SDAT's PLAYER record) -- and its gym theme
+ * allocates fourteen tracks, so here three of them fought for nothing every
+ * bar and the quieter parts fell silent: the owner's "instruments are just
+ * silenced in the gym" (2026-09-03), which HD sound never was. Channel 13 is
+ * nobody's in this game's layout, and 15 HeartGold already shared with its
+ * cries and effects the way this game's PV and SE players do; so a carried
+ * track gets HeartGold's set plus channel 0, on whichever player its own
+ * record names, and Sinnoh keeps retail's eleven. */
+#include <nnsys/snd.h>
+
+#define PLATREVAMP_PORTED_SEQ_FIRST  2133      /* this game's SDAT holds 2133 sequences */
+#define PLATREVAMP_PORTED_BGM_CHANNELS 0xA7FFu /* HeartGold's 0xA7FE, and channel 0 */
+
+void platrevamp_bgm_channels_widen(int seqID)
+{
+    const NNSSndArcSeqInfo *info;
+
+    if (seqID < PLATREVAMP_PORTED_SEQ_FIRST)
+        return;
+    info = NNS_SndArcGetSeqInfo(seqID);
+    if (info == NULL)
+        return;
+    NNS_SndPlayerSetAllocatableChannel(info->param.playerNo,
+                                       PLATREVAMP_PORTED_BGM_CHANNELS);
+    {
+        static int last = -1;
+
+        if (last != seqID) {
+            last = seqID;
+            printf("platrevamp: track %d plays on HeartGold's channels (player %d)\n",
+                   seqID, (int)info->param.playerNo);
+        }
+    }
 }

@@ -63,9 +63,9 @@ static const char *const button_opts = "normal;start-is-x;l-is-a";
 /* The launch_plan soundtrack enum, in its order, spelled the way the
  * cartridges are named on the box (mmo/CARTRIDGES' slot names). */
 static const char *const soundtrack_opts = "Platinum;Heart Gold;Black & White";
-/* The two 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. The
+/* The three 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. The
  * multiplier behind each one is the plan's business, not the panel's. */
-static const char *const hd3d_opts   = "SD;HD";
+static const char *const hd3d_opts   = "SD;HD;ULTRA";
 static const char *const pace_opts   = "console rate (60 fps);unlimited";
 static const char *const scale_opts  = "auto;1x;2x;3x;4x;5x;6x;7x;8x";
 static const char *const viewport_names[] = {
@@ -299,18 +299,31 @@ static int game_rom_dir(char *out, size_t cap)
 static void browse_note(void)
 {
     char romfile[MMO_LAUNCH_PATH];
+    char other[MMO_LAUNCH_PATH];
 
     if (mmo_launch_rom_file(br.dir, romfile, sizeof romfile) == 0) {
         const char *base = mmo_plat_last_sep(romfile);
+        int hg = mmo_launch_cart_scan(br.dir, MMO_LAUNCH_CART_HEARTGOLD,
+                                      other, sizeof other);
+        int bw = mmo_launch_cart_scan(br.dir, MMO_LAUNCH_CART_BLACK,
+                                      other, sizeof other);
 
-        snprintf(br.note, sizeof br.note, "%s is here -- Use this folder",
-                 base != NULL ? base + 1 : romfile);
+        /* The folder can be chosen on Platinum alone; the footer says what
+         * is still missing, in the check's own words. */
+        if (hg && bw)
+            snprintf(br.note, sizeof br.note,
+                     "Platinum, Heart Gold and Black are here -- Use this folder");
+        else
+            snprintf(br.note, sizeof br.note,
+                     "%s is here, no %s beside it -- Use this folder",
+                     base != NULL ? base + 1 : romfile,
+                     !hg && !bw ? "Heart Gold or Black"
+                                : !hg ? "Heart Gold" : "Black");
         br.note_ok = 1;
         return;
     }
     snprintf(br.note, sizeof br.note,
-             "no %s here -- open a folder, or pick a .nds below",
-             MMO_LAUNCH_ROM_NAME);
+             "no Platinum image here -- open a folder, or pick a .nds below");
     br.note_ok = 0;
 }
 
@@ -512,23 +525,21 @@ static void browse_pick(mmo_launch_settings *s, int idx)
  */
 static int rom_status(const mmo_launch_settings *s, char *out, size_t cap)
 {
-    char romfile[MMO_LAUNCH_PATH];
+    mmo_launch_roms roms;
+    char err[220];
     const char *base;
-    struct stat st;
 
     if (s->rom[0] == '\0') {
         snprintf(out, cap, "No ROM chosen yet");
         return 0;
     }
-    if (mmo_launch_rom_file(s->rom, romfile, sizeof romfile) != 0) {
-        if (stat(s->rom, &st) == 0 && S_ISDIR(st.st_mode))
-            snprintf(out, cap, "No %s in that folder", MMO_LAUNCH_ROM_NAME);
-        else
-            snprintf(out, cap, "That ROM cannot be read");
+    if (mmo_launch_roms_resolve(s, &roms, err, sizeof err) != 0) {
+        snprintf(out, cap, "%s", err);
         return 0;
     }
-    base = mmo_plat_last_sep(romfile);
-    snprintf(out, cap, "ROM ready: %s", base != NULL ? base + 1 : romfile);
+    base = mmo_plat_last_sep(roms.platinum);
+    snprintf(out, cap, "Platinum, Heart Gold and Black ready: %s",
+             base != NULL ? base + 1 : roms.platinum);
     return 1;
 }
 
@@ -1120,7 +1131,7 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     y += 22;
     label_left((Rectangle){ lx, y, 120, 26 }, "Heart Gold");
     hint_box((Rectangle){ fx, y, fw - 100, 26 }, s->rom_hg,
-             (int)sizeof s->rom_hg, &edit[ED_ROM_HG], "(optional)");
+             (int)sizeof s->rom_hg, &edit[ED_ROM_HG], "(beside Platinum, or name it here)");
     if (GuiButton((Rectangle){ fx + fw - 96, y, 96, 26 }, "Browse..."))
         slot_browse(s, 1);
     y += 24;
@@ -1135,7 +1146,7 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     y += 22;
     label_left((Rectangle){ lx, y, 120, 26 }, "Black / White");
     hint_box((Rectangle){ fx, y, fw - 100, 26 }, s->rom_bw,
-             (int)sizeof s->rom_bw, &edit[ED_ROM_BW], "(optional)");
+             (int)sizeof s->rom_bw, &edit[ED_ROM_BW], "(beside Platinum, or name it here)");
     if (GuiButton((Rectangle){ fx + fw - 96, y, 96, 26 }, "Browse..."))
         slot_browse(s, 2);
     y += 24;

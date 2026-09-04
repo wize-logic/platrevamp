@@ -132,6 +132,8 @@ def main(argv: list[str]) -> int:
         events = re.search(r"\.eventsBank\s*=\s*NARC_zone_event_(\d+)_", body)
         script = re.search(r"\.scriptsBank\s*=\s*NARC_scr_seq_scr_seq_(\d+)_", body)
         hdr = re.search(r"\.scriptHeaderBank\s*=\s*NARC_scr_seq_scr_seq_(\d+)_", body)
+        icon = re.search(r"\.areaIcon\s*=\s*(\d+)", body)
+        cam = re.search(r"\.cameraType\s*=\s*(\d+)", body)
         msg = re.search(r"\.msgBank\s*=\s*NARC_msg_msg_(\d+)_?", body)
         enc = re.search(r"\.wildEncounterBank\s*=\s*ENCDATA_(\w+)", body)
         if not bank or not matrix or not events or name not in ids:
@@ -150,6 +152,8 @@ def main(argv: list[str]) -> int:
                      bgm.group(1) if bgm else "-",
                      bg.group(1).lower() if bg else "-",
                      int(hdr.group(1)) if hdr else -1,
+                     int(icon.group(1)) if icon else -1,
+                     int(cam.group(1)) if cam else -1,
                      labels.get(sec, "-") if sec is not None else "-"))
     if not rows:
         die("no map rows found in %s/src/data/map_headers.h" % hg)
@@ -208,17 +212,30 @@ def main(argv: list[str]) -> int:
         "# nothing in it but the hour and the flags it sets (Routes 34, 35",
         "# and 39 hide and show people by the clock); -1 is a map with none.",
         "#",
+        "# ICON is the header's own areaIcon: which of the source game's nine",
+        "# place-name signs (its gs_areawindow archive) the banner is drawn",
+        "# on when the player arrives. tools/portmap.py appends those nine",
+        "# after this game's own and gives the ported header the one it names,",
+        "# so a Johto town is announced on Johto's sign and not on Sinnoh's.",
+        "#",
+        "# CAM is the header's own cameraType: which of the source game's",
+        "# seventeen camera templates (its overlay 1 table, ov01_02206478)",
+        "# the map is viewed through. tools/portmap.py appends those",
+        "# seventeen after this game's own and names each ported header's,",
+        "# so a Johto gym is looked at the way its own game looked at it.",
+        "#",
         "# Rows: hg <name> <header id> <area bank> <matrix> <events> <scripts>",
-        "#          <msg> <enc> <kind> <region> <bgm> <bg> <hdr> <label...>",
+        "#          <msg> <enc> <kind> <region> <bgm> <bg> <hdr> <icon> <cam>",
+        "#          <label...>",
         "",
     ]
     over = sum(1 for r in rows if r[3] == 0)
     for name, hid, bank, mid, ev, scr, msg, enc, kind, region, bgm, bg, hdr, \
-            label in rows:
+            icon, cam, label in rows:
         lines.append("hg  %-38s %4d %4d %4d %4d %4d %4d %-10s %-14s %-6s %-24s "
-                     "%-10s %4d %s"
+                     "%-10s %4d %2d %2d %s"
                      % (name, hid, bank, mid, ev, scr, msg, enc, kind, region,
-                        bgm, bg, hdr, label))
+                        bgm, bg, hdr, icon, cam, label))
     lines.append("")
     out.write_text("\n".join(lines))
     counts: dict[str, int] = {}

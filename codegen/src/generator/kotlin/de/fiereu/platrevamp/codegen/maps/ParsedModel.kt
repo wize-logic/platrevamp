@@ -37,6 +37,10 @@ data class ParsedMap(
     val onFrameScripts: List<ParsedFrameScript>,
     // Tile triggers from map.json coord_events.
     val coordScripts: List<ParsedCoordScript>,
+    // The tiles of the map's headbutt trees, in the map's own frame, and what a smashed rock may
+    // leave behind. Both are a ported map's; every other parser leaves them empty.
+    val headbuttTrees: List<ParsedHeadbuttTree> = emptyList(),
+    val rubble: ParsedRubble? = null,
     /**
      * Fully qualified name of the generated [de.fiereu.platrevamp.maps.TerrainPlane] this map is
      * placed on, for the DS regions whose geometry belongs to a shared matrix. Empty for the GBA
@@ -80,6 +84,12 @@ data class ParsedRegion(
     val terrainPackage: String = "",
     /** The source cartridge's shelves, for a region whose marts are not this game's. */
     val marts: ParsedMarts? = null,
+    /**
+     * Which table a headbutt tree rolls, by how many regular trees its map has (1..5, five standing
+     * for five or more), then the trainer id's last digit, then the tree's index: the source's
+     * `sRareTreeLUT_*`, as -1 nothing, 0 common, 1 rare. Empty for every other region.
+     */
+    val headbuttLuts: Map<Int, List<List<Int>>> = emptyMap(),
 )
 
 /**
@@ -198,4 +208,19 @@ data class ParsedEncounterSlot(
     val minLevel: Int,
     val maxLevel: Int,
     val weight: Int,
+)
+
+// One tile of a headbutt tree: which tree it belongs to, and whether that tree is a secret one.
+data class ParsedHeadbuttTree(
+    val x: Int,
+    val y: Int,
+    val tree: Int,
+    val secret: Boolean,
+)
+
+// A map's rubble: the odds out of a hundred that a smashed rock leaves an item, and the eight
+// items its table draws from, as references into the generated item registry.
+data class ParsedRubble(
+    val odds: Int,
+    val items: List<String>,
 )

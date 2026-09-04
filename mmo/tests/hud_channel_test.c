@@ -106,10 +106,11 @@ static void test_layout(void)
     /* The HUD bar's five engine-screen buttons ride one command kind. A
      * screen id that collided with another kind would open the bag from a
      * scroll, so both halves of the word are pinned here. */
-    CHECK(PLATREVAMP_HUD_CMD_SCREEN == 5u && PLATREVAMP_HUD_SCREEN_N == 8u &&
+    CHECK(PLATREVAMP_HUD_CMD_SCREEN == 5u && PLATREVAMP_HUD_SCREEN_N == 9u &&
           PLATREVAMP_HUD_SCREEN_BAG == 0 && PLATREVAMP_HUD_SCREEN_START == 5 &&
-          PLATREVAMP_HUD_SCREEN_SUMMARY == 6 && PLATREVAMP_HUD_SCREEN_GTL == 7,
-          "the screen command is kind 5 and names eight screens, one ours");
+          PLATREVAMP_HUD_SCREEN_SUMMARY == 6 && PLATREVAMP_HUD_SCREEN_GTL == 7 &&
+          PLATREVAMP_HUD_SCREEN_POKEGEAR == 8,
+          "the screen command is kind 5 and names nine screens, two ours");
     /* The mailbox's verbs share a word with a row index, so a verb that
      * collided with another kind would delete a letter on a page ask. */
     CHECK(PLATREVAMP_HUD_CMD_MAIL == 11u && PLATREVAMP_HUD_CMD_MAIL !=

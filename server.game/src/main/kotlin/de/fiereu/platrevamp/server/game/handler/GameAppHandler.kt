@@ -107,11 +107,14 @@ import de.fiereu.platrevamp.net.game.packets.guild.GuildRankPermissionUpdatePack
 import de.fiereu.platrevamp.net.game.packets.matchmaking.MatchmakingSignupPacket
 import de.fiereu.platrevamp.server.game.matchmaking.MatchmakingService
 import de.fiereu.platrevamp.server.game.script.ScriptRunner
+import de.fiereu.platrevamp.server.game.services.ApricornService
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.ChatService
 import de.fiereu.platrevamp.server.game.services.ContestService
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.DuelService
+import de.fiereu.platrevamp.server.game.services.EncounterService
+import de.fiereu.platrevamp.server.game.services.FieldEncounterService
 import de.fiereu.platrevamp.server.game.services.GtlService
 import de.fiereu.platrevamp.server.game.services.GuildService
 import de.fiereu.platrevamp.server.game.services.InteractionService
@@ -126,6 +129,7 @@ import de.fiereu.platrevamp.server.game.services.PokemonStorageService
 import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.SocialService
+import de.fiereu.platrevamp.server.game.services.StaticEncounterService
 import de.fiereu.platrevamp.server.game.services.TradeService
 import de.fiereu.platrevamp.server.game.services.UndergroundTalkService
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
@@ -166,6 +170,10 @@ constructor(
     private val tradeService: TradeService,
     private val gtlService: GtlService,
     private val undergroundTalkService: UndergroundTalkService,
+    private val encounterService: EncounterService,
+    private val apricornService: ApricornService,
+    private val fieldEncounterService: FieldEncounterService,
+    private val staticEncounterService: StaticEncounterService,
     private val contestService: ContestService,
     private val chatService: ChatService,
     private val shopService: ShopService,
@@ -297,7 +305,21 @@ constructor(
 
     // Pressing A on someone in the Underground, and the conversation it opens. This server is the
     // console that decides the pairing; the conversation itself crosses unread.
-    on<UndergroundTalkPacket> { event -> undergroundTalkService.onPacket(event) }
+    // Fishing and the Apricorn trees ride the same opcode: the roll, the record and the fruit
+    // are the server's, the minigame and the lines the client's.
+    onSuspend<UndergroundTalkPacket> { event ->
+      when {
+        event.packet.kind == UndergroundTalkPacket.KIND_STATIC_WON ->
+            staticEncounterService.onWon(event.session)
+        event.packet.kind >= UndergroundTalkPacket.KIND_ROCK_SMASH ->
+            fieldEncounterService.onPacket(event)
+        event.packet.kind >= UndergroundTalkPacket.KIND_APRICORN_PICK ->
+            apricornService.onPick(event)
+        event.packet.kind >= UndergroundTalkPacket.KIND_FISHING_CAST ->
+            encounterService.onFishing(event)
+        else -> undergroundTalkService.onPacket(event)
+      }
+    }
     // The link Super Contest: the queue, the relay and the agreed result.
     on<ContestCommPacket> { event -> contestService.onContestComm(event) }
 
@@ -338,6 +360,7 @@ constructor(
       matchmakingService.onDisconnect(session)
       tradeService.onDisconnect(session)
       undergroundTalkService.onDisconnect(session)
+      session.attributes[PLAYER_STATE]?.characterId?.let(encounterService::onLeave)
       contestService.onDisconnect(session)
       // Undo the interrupted script here rather than leaving it to the coroutine's own cleanup,
       // which runs on another thread and would race the flush below. The undo itself is handed to

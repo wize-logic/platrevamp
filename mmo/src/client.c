@@ -1267,6 +1267,19 @@ static void seat_mon(platrevamp_party_mon *d, const mmo_monster *m)
     d->ribbons_super = m->ribbons_super;
     d->nature = m->nature;
     d->friendship = m->friendship;
+    /* The item it is carrying, crossed here with every other id. An item the
+     * record names and this build has no engine id for leaves the engine half
+     * 0, so the seat writes nothing rather than putting some other item in the
+     * monster's hand; the wire half is kept either way, so a report of the
+     * unchanged record is still honest about it. */
+    d->held_item = m->held_item;
+    d->held_item_engine = 0;
+    if (m->held_item) {
+        why = NULL;
+        /* MMO_ID_NONE is 0, which is exactly "carrying nothing" to the engine,
+         * so a refused crossing needs no second branch. */
+        d->held_item_engine = mmo_id_item_from_server((u16)m->held_item, &why);
+    }
     d->form = m->form;
     d->shiny = (m->rarity & (MMO_RARITY_SHINY | MMO_RARITY_SECRET_SHINY)) != 0;
     d->ability_slot = m->ability_slot;
@@ -3077,6 +3090,8 @@ static void seat_world_state(platrevamp_client *c, u8 opcode, size_t n)
         c->ws.money = ps.money;
         c->ws.gender = ps.gender;
         c->ws.var_count = ps.var_count;
+        c->ws.badge_count = ps.badge_count;
+        memcpy(c->ws.badges, ps.badges, sizeof c->ws.badges);
         /* The species list here is a summary of a party the client does not have
          * yet. The party container carries the party itself and arrives later in
          * the same block, so this only fills the summary until it does — once the

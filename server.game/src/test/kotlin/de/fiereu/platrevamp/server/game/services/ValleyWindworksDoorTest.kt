@@ -19,6 +19,7 @@ import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.movementService
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
+import de.fiereu.platrevamp.server.game.testsupport.staticEncounterService
 import de.fiereu.platrevamp.server.game.testsupport.trainerSightService
 import de.fiereu.platrevamp.story.generated.sinnoh.SinnohFlags
 import io.kotest.core.spec.style.FunSpec
@@ -152,6 +153,7 @@ private fun interactions(store: CharacterStore): InteractionService {
       ViolationLog(),
       ShopService(store, ItemRegistry()),
       ItemRegistry(),
+      staticEncounterService(store, maps),
   )
 }
 

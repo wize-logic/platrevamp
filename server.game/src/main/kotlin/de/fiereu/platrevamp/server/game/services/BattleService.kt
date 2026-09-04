@@ -280,6 +280,14 @@ constructor(
     createWildBattle(session, dexId, level, catchable = true, escapable = true)
   }
 
+  /**
+   * A fight a script stages on a person -- one wild monster at the species and level the source's
+   * own script names, catchable and escapable like any other -- handed back so that its end can be
+   * acted on ([StaticEncounterService]).
+   */
+  fun startStaticBattle(session: SessionContext, dexId: Int, level: Int): BattleInstance? =
+      createWildBattle(session, dexId, level, catchable = true, escapable = true)
+
   /** Starts a 1v1 between [session] and [foe]. Each side fights with its stored party. */
   fun startPlayerBattle(session: SessionContext, foe: SessionContext) {
     val charId = session.attributes[PLAYER_STATE]?.characterId ?: return

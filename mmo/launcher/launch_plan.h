@@ -83,23 +83,24 @@ enum { MMO_BUTTON_NORMAL = 0, MMO_BUTTON_START_IS_X, MMO_BUTTON_L_IS_A,
 #define MMO_LAUNCH_SCALE_MAX  8
 #define MMO_LAUNCH_RS_MAX     4
 /*
- * The internal 3D resolution, sold as the two steps a player recognises: SD
- * is the engine drawing at 2x, HD at 3x.
+ * The internal 3D resolution, sold as the three steps a player recognises:
+ * SD is the engine drawing at 2x, HD at 3x, ULTRA at 4x -- the port's own
+ * ceiling (PC_VIEW_HD_MAX).
  *
  * NATIVE IS GONE, AND A CONFIG THAT STILL SAYS 1 MOVES UP RATHER THAN BEING
  * REFUSED. Every step was measured to hold its frames on the machines we
  * ship to, and 1x was only ever the DS's own resolution on a screen many
  * times its size, so the bottom step sold nothing anybody wanted. The file's
  * old numbers migrate once, 1 to SD and 2 or more to HD, and the next save
- * writes the name instead. The port itself rasterizes up to 4x
- * (PC_VIEW_HD_MAX) and the front door stops at 3: at 4 the one Windows
- * machine measured cannot hold half its frames AND draws a smeared 3D layer
- * (a compose-side fault, still open), so the top step sold nothing but a
- * broken picture. A hand-set PC_HD3D=4 in the environment still reaches the
- * port for whoever is debugging that.
+ * writes the name instead. The front door stopped at 3 for a year of
+ * measurements because 4 smeared the 3D layer on the one Windows machine;
+ * that smear was the perspective divide overflowing 32 bits on a wide HD
+ * viewport (patches/pc/hw/pc_gpu3d.c.patch, 2026-09-03), and with it fixed
+ * the top step is the port's own ceiling. Whether a machine holds its
+ * frames there is the pacer's report to make, not this table's.
  */
 #define MMO_LAUNCH_HD3D_MIN   2
-#define MMO_LAUNCH_HD3D_MAX   3
+#define MMO_LAUNCH_HD3D_MAX   4
 #define MMO_LAUNCH_HD3D_N     (MMO_LAUNCH_HD3D_MAX - MMO_LAUNCH_HD3D_MIN + 1)
 #define MMO_LAUNCH_VIEWPORT   16
 /*
@@ -293,6 +294,56 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap);
  * Returns 0, or -1 if nothing readable is there.
  */
 int mmo_launch_rom_file(const char *path, char *out, size_t cap);
+
+/*
+ * THREE CARTRIDGES, NOT ONE. A session needs the player's own backups of
+ * Platinum, which the game runs on, and of Heart Gold and Black, which the
+ * packages it cooks are filled from, and the front door refuses Play until
+ * all three are there. `rom` names the Platinum image or the folder holding
+ * it; the other two are `rom-hg` / `rom-bw` when set, otherwise the image
+ * found beside Platinum by the code in its header, otherwise one in the
+ * working tree's own roms/ folder (mmo_launch_roms_fallback). Any file name
+ * does: a backup is called whatever the dumper called it, and the header at
+ * 0x0C says what it is. SoulSilver stands for Heart Gold and White for Black,
+ * the way the sound compose already takes them (mmo/CARTRIDGES).
+ */
+typedef struct {
+    char platinum[MMO_LAUNCH_PATH];
+    char heartgold[MMO_LAUNCH_PATH];
+    char black[MMO_LAUNCH_PATH];
+} mmo_launch_roms;
+
+/* Fill `out` from the settings. Returns 0 with all three resolved, or -1 with
+ * `err` naming what is missing or what a named file turned out to be, in the
+ * words the front door shows. */
+int mmo_launch_roms_resolve(const mmo_launch_settings *s, mmo_launch_roms *out,
+                            char *err, size_t errcap);
+
+/* The slots, in the order the sentence names them. */
+enum {
+    MMO_LAUNCH_CART_PLATINUM = 0,
+    MMO_LAUNCH_CART_HEARTGOLD = 1,
+    MMO_LAUNCH_CART_BLACK = 2
+};
+
+/* The slot's name on the box. */
+const char *mmo_launch_cart_name(int slot);
+
+/* The four-character game code at 0x0C of an .nds image, into `code` (five
+ * bytes), or NULL when the file cannot be read that far. */
+const char *mmo_launch_rom_code(const char *path, char *code);
+
+/* Whether a header code is a cartridge that fills `slot`. */
+int mmo_launch_cart_is(int slot, const char *code);
+
+/* The first .nds in `dir` whose header fills `slot`, into `out`. 1 when one
+ * was found; 0 otherwise, an empty or unreadable `dir` included. */
+int mmo_launch_cart_scan(const char *dir, int slot, char *out, size_t cap);
+
+/* The folder the working tree keeps cartridges in (mmo_launch_roms_dir),
+ * searched after the Platinum image's own folder. A release names none. */
+void mmo_launch_roms_fallback(const char *dir);
+const char *mmo_launch_roms_fallback_dir(void);
 
 /* A per-process channel name, so two launchers on one machine cannot publish
  * into one page. */

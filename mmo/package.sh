@@ -18,7 +18,7 @@
 #     bin/SDL2.dll             Windows only -- the one library a -static exe
 #                              cannot absorb, and it goes beside the window
 #     res/launcher/            the two pictures the launcher draws
-#     rom/                     where the cartridge image goes -- EMPTY here
+#     rom/                     where the three cartridge images go -- EMPTY here
 #     mods/                    where content packages go -- EMPTY here
 #     revision.txt             the install revision, which the launcher reads
 #
@@ -308,7 +308,7 @@ else
     cat > "$STAGE/$FRONTDOOR" <<'EOF'
 #!/bin/sh
 # The front door. Everything it starts is beside it in bin/; the cartridge
-# image is in rom/ and is not supplied. --help lists the rest.
+# images are in rom/ and are not supplied. --help lists the rest.
 #
 # PC_MODS_DIR is exported here rather than kept in the launcher's settings
 # because it has to be absolute -- the engine resolves a relative one from the

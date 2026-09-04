@@ -154,7 +154,8 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         scratch[sizeof "********" - 1] = '\0';
         return scratch;
     case MMO_LAUNCH_R_ROM:
-        return s->rom[0] != '\0' ? s->rom : "(folder with pokeplatinum.us.nds)";
+        return s->rom[0] != '\0' ? s->rom
+                                 : "(folder with your Platinum, Heart Gold and Black backups)";
     case MMO_LAUNCH_R_PACE:
         return s->pace == MMO_PACE_UNLIMITED ? "UNLIMITED"
                                              : "CONSOLE RATE (60 FPS)";
@@ -170,9 +171,10 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         snprintf(scratch, cap, "%dX", s->render_scale);
         return scratch;
     case MMO_LAUNCH_R_HD3D:
-        /* SD or HD; which multiplier that is stays inside the plan. */
+        /* SD, HD or ULTRA; which multiplier that is stays inside the plan. */
         snprintf(scratch, cap, "%s",
-                 s->hd3d >= MMO_LAUNCH_HD3D_MAX ? "HD" : "SD");
+                 s->hd3d >= MMO_LAUNCH_HD3D_MAX ? "ULTRA"
+                 : (s->hd3d > MMO_LAUNCH_HD3D_MIN ? "HD" : "SD"));
         return scratch;
     case MMO_LAUNCH_R_FILTER:
         return mmo_launch_filter_name(s->filter);

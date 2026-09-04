@@ -26,6 +26,7 @@ import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.movementService
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
+import de.fiereu.platrevamp.server.game.testsupport.staticEncounterService
 import de.fiereu.platrevamp.server.game.testsupport.trainerSightService
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.ints.shouldBeGreaterThan
@@ -210,6 +211,7 @@ class FieldMoveWallTest :
                   ViolationLog(),
                   ShopService(store, ItemRegistry()),
                   ItemRegistry(),
+                  staticEncounterService(store, maps),
               )
           store.updatePosition(charId, 112, 890, 1, (155 and 0xFF).toByte(), Direction.DOWN)
           val session = FakeSession(characterId = charId, regionId = 3, bankId = 1, mapId = 155)

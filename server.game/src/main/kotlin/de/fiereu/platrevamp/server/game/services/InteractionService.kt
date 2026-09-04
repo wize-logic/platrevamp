@@ -46,6 +46,7 @@ constructor(
     private val violations: ViolationLog,
     private val shopService: ShopService,
     private val items: ItemRegistry,
+    private val staticEncounters: StaticEncounterService,
 ) {
 
   /** The player pressed the action button on a specific entity, that is an npc. */
@@ -156,7 +157,23 @@ constructor(
     val bankId = stored.info.positionBankId.toInt()
     val mapId = stored.info.positionMapId.toInt()
 
-    val npc = npcService.visibleNpcAt(session, regionId, bankId, mapId, facingX, facingY)
+    // A counter between the player and the person: the engine's own lookup steps one tile past
+    // a TABLE tile before asking who stands there (`TileBehavior_IsTable`), which is how every
+    // clerk in both cartridges is spoken to. Looking only one tile ahead found nobody behind any
+    // ported counter, so the press the client sent for the shelf opened nothing (2026-09-02).
+    var npcX = facingX
+    var npcY = facingY
+    if (currentMap.tileAt(facingX, facingY)?.behavior == TileBehavior.COUNTER) {
+      when (state.facingDirection) {
+        Direction.RIGHT -> npcX += 1
+        Direction.LEFT -> npcX -= 1
+        Direction.UP -> npcY -= 1
+        Direction.DOWN -> npcY += 1
+        else -> {}
+      }
+    }
+
+    val npc = npcService.visibleNpcAt(session, regionId, bankId, mapId, npcX, npcY)
     if (npc != null) {
       // A trainer the table owns has no script to look up: its object carries the trainer id in the
       // place a script id would go, so the fight is the table's and talking to it starts the fight.
@@ -175,6 +192,12 @@ constructor(
             stored,
             npc,
             npcService.entityIdFor(regionId, bankId, mapId, npc.entityIdx))
+        return
+      }
+      // A person whose script stages a wild fight has no script here either: the fight is this
+      // server's to deal, and the lead-up the client plays is the package's folded scene.
+      if (npc.script.startsWith(StaticEncounterService.MARK)) {
+        staticEncounters.challenge(session, state, npc, regionId, bankId, mapId)
         return
       }
       val script = scriptRegistry.forMap(regionId, bankId, mapId, npc.script)

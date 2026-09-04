@@ -33,6 +33,10 @@
 #ifndef PLATREVAMP_VIEW_UI_GAME_H
 #define PLATREVAMP_VIEW_UI_GAME_H
 
+/* DEV_FEATURES, out of the build (mmo/Makefile): a release is a Sinnoh
+ * client and the bar has no Pokegear button and no card menu in it. */
+#include "endpoint_pin.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -63,7 +67,8 @@ enum view_ui_act {
     VIEW_UI_ACT_WINDOW, /* arg: a view_ui_win_id — raise that frame */
     VIEW_UI_ACT_NOTICE, /* say why not, the way retail does */
     VIEW_UI_ACT_LOGOUT, /* back to character select, after retail's confirm */
-    VIEW_UI_ACT_QUIT    /* end the session */
+    VIEW_UI_ACT_QUIT,   /* end the session */
+    VIEW_UI_ACT_POKETCH /* show or hide the game's own second screen */
 };
 
 /* One button or row: what it says, what it does, the key that does it
@@ -101,6 +106,10 @@ enum view_ui_bar_id {
     VIEW_UI_BAR_TRADE,
     VIEW_UI_BAR_MAIL,
     VIEW_UI_BAR_SHOP,
+    VIEW_UI_BAR_POKETCH,    /* ours: the game's own second screen, on or off */
+#if PLATREVAMP_PIN_DEV_FEATURES
+    VIEW_UI_BAR_POKEGEAR,   /* a working build's; a release has no Pokegear */
+#endif
     VIEW_UI_BAR_MENU,
     VIEW_UI_BAR_N
 };
@@ -140,6 +149,9 @@ enum view_ui_menu_id {
     VIEW_UI_MENU_COMMUNITY,
     VIEW_UI_MENU_PVP,
     VIEW_UI_MENU_GAME,
+    /* Ours, not retail's: the trainer card is one region's at a time here,
+     * and a visitor who holds Johto's badges has two cards to look at. */
+    VIEW_UI_MENU_CARD,
     VIEW_UI_MENU_N
 };
 

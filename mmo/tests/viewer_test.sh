@@ -143,7 +143,15 @@ else
     bad "the refusal did not name the ROM: $out"
 fi
 
-: > "$TMP/game.nds"
+# Three cartridges, as the front door reads them: the game code at 0x0C of
+# each header. Platinum is the one the plan names; Heart Gold and Black sit
+# beside it, which is where the check looks for them.
+fake_nds() {
+    { head -c 12 /dev/zero; printf '%s' "$2"; } > "$1"
+}
+fake_nds "$TMP/game.nds" CPUE
+fake_nds "$TMP/heartgold.nds" IPKE
+fake_nds "$TMP/black.nds" IRBO
 {
     echo "rom $TMP/game.nds"
     echo "user test"

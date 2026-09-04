@@ -25,10 +25,14 @@
  * is the other half, and the half that means the scene plays out.
  *
  * WHY THE SEAT STILL TOUCHES IT AT ALL. There is no local save file (see
- * platrevamp_save.c), so the Poketch block is minted fresh at every join and a
- * device switched on last night is off this morning. The server does hold the
- * story flag the scene sets, so the flag is what the device is read back from
- * -- the same condition retail's own scripts test with GoToIfSet.
+ * platrevamp_save.c). The Poketch block itself now crosses the wire, so the app
+ * registry a gift writes does survive a session -- but the block the server
+ * holds can be older than the gift scene, and it would then switch a device
+ * back off that the story says is on. The story flag is the authority for
+ * that one bit, the same condition retail's own scripts test with GoToIfSet,
+ * so this runs at the join AND again after the block lands
+ * (platrevamp_save_blocks.c). Enabling never turns one off, so the later of the
+ * two answers is always the more generous one.
  *
  * The six platrevamp apps that used to be re-pointed onto the stock roster are
  * gone with the app-template framework and the poketch_system.c patch that
@@ -45,6 +49,22 @@
 #include "savedata.h"
 
 #include "../../../include/client.h"
+
+/* How many of the twenty-five apps this save has. The count is the only
+ * visible sign that a gift app crossed a session -- Route 207's Dowsing
+ * Machine, the Solaceon daycare's checker and the Poketch Co terminals all
+ * write the registry and set no flag -- so it is said wherever the device is,
+ * and a run that wants to know whether one survived reads this line. */
+static int registered_apps(Poketch *poketch)
+{
+    int id, n = 0;
+
+    for (id = 0; id < POKETCH_APPID_MAX; id++) {
+        if (Poketch_IsAppRegistered(poketch, (enum PoketchAppID)id))
+            n++;
+    }
+    return n;
+}
 
 /* Whether the server's seat says this character has been handed the Poketch.
  * Read off the seat rather than off VarsFlags: the seat lands in the join
@@ -78,7 +98,8 @@ void platrevamp_poketch_seat(SaveData *save, const platrevamp_script_state *st)
     }
 
     Poketch_Enable(poketch);
-    printf("platrevamp: poketch seated on, vanilla apps\n");
+    printf("platrevamp: poketch seated on, %d app(s) registered\n",
+           registered_apps(poketch));
 }
 
 void platrevamp_poketch_report(FieldSystem *fs)
@@ -94,8 +115,9 @@ void platrevamp_poketch_report(FieldSystem *fs)
 
     poketch = SaveData_GetPoketch(fs->saveData);
     sys = FieldSystem_GetPoketchSystem();
-    printf("platrevamp: poketch %s, system %s\n",
+    printf("platrevamp: poketch %s, system %s, %d app(s)\n",
            (poketch != NULL && Poketch_IsEnabled(poketch)) ? "on" : "off",
-           sys != NULL ? "live" : "unavailable");
+           sys != NULL ? "live" : "unavailable",
+           poketch != NULL ? registered_apps(poketch) : 0);
     reported = 1;
 }

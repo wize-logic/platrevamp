@@ -264,3 +264,16 @@ int platrevamp_hg_healanim(FieldSystem *fs, int count)
     FieldTask_InitCall(fs->task, healanim_task, a);
     return 1;
 }
+
+/* The animation manager ran out of slots on this area (64 since 2026-09-02,
+ * against the 16 the engine ships): the row for `model` stays still. Said
+ * once a run; the count is what a bigger raise would want to know. */
+void platrevamp_prop_anim_overflow(int model)
+{
+    static int said;
+
+    if (!said)
+        printf("platrevamp: the prop animation slots are full; model %d and any "
+               "after it stand still on this area\n", model);
+    said = 1;
+}

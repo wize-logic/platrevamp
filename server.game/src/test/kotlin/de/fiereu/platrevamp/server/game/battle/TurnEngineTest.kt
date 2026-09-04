@@ -1,5 +1,7 @@
 package de.fiereu.platrevamp.server.game.battle
 
+import de.fiereu.platrevamp.common.DEFAULT_FRIENDSHIP
+import de.fiereu.platrevamp.common.MAX_FRIENDSHIP
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.EVs
@@ -40,10 +42,18 @@ private const val STORED_POWER: Short = 500
 private const val SHELL_SMASH: Short = 504
 private const val FINAL_GAMBIT: Short = 515
 private const val EXTRASENSORY: Short = 326
+private const val RETURN: Short = 216
+private const val FRUSTRATION: Short = 218
 
 private val speciesRegistry = SpeciesRegistry()
 
-private fun pokemon(dexId: Int, level: Int, moves: List<Short>, id: Long): Pokemon {
+private fun pokemon(
+    dexId: Int,
+    level: Int,
+    moves: List<Short>,
+    id: Long,
+    friendship: Int = DEFAULT_FRIENDSHIP,
+): Pokemon {
   val moveRegistry = MoveRegistry()
   val padded = List(4) { i -> moves.getOrNull(i) ?: 0 }
   return Pokemon(
@@ -68,12 +78,19 @@ private fun pokemon(dexId: Int, level: Int, moves: List<Short>, id: Long): Pokem
       isFatefulEncounter = false,
       isRaidEncounter = false,
       caughtAt = LocalDateTime.now(),
+      friendship = friendship,
   )
 }
 
-private fun state(dexId: Int, level: Int, moves: List<Short>, id: Long): BattleMonState {
+private fun state(
+    dexId: Int,
+    level: Int,
+    moves: List<Short>,
+    id: Long,
+    friendship: Int = DEFAULT_FRIENDSHIP,
+): BattleMonState {
   val def = speciesRegistry.get(dexId)!!
-  val mon = pokemon(dexId, level, moves, id)
+  val mon = pokemon(dexId, level, moves, id, friendship)
   return BattleMonState(
       id, def, if (id == PLAYER_ID) 0 else null, mon, StatCalculator.computeAll(def, mon))
 }
@@ -370,6 +387,30 @@ class TurnEngineTest :
         // A level 50 Rattata outspeeds a level 50 Snorlax more than twice over; a level 10 one does
         // not outspeed it at all.
         maxDealt(50, 50) shouldBeGreaterThan maxDealt(10, 50)
+      }
+
+      test("return and frustration read the friendship on the record") {
+        fun maxDealt(move: Short, friendship: Int): Int {
+          var best = 0
+          for (seed in 0L until 60L) {
+            val player = state(1, 30, listOf(move), PLAYER_ID, friendship)
+            val wild = state(143, 30, listOf(SPLASH), WILD_ID)
+            val before = wild.currentHp
+            val events = engine.resolveTurn(battle(player, wild, seed), move)
+            val hit =
+                events.filterIsInstance<BattleEvent.DamageDealt>().firstOrNull {
+                  it.targetId == WILD_ID
+                } ?: continue
+            best = maxOf(best, before - hit.newHp)
+          }
+          return best
+        }
+        // Both are `10 * value / 25` on the friendship each of them reads, so a monster at the
+        // ceiling swings 102 power with one and the table's own 1 with the other. The table's
+        // power is what both used to do whatever the record said.
+        maxDealt(RETURN, MAX_FRIENDSHIP) shouldBeGreaterThan maxDealt(RETURN, 0) * 10
+        maxDealt(FRUSTRATION, 0) shouldBeGreaterThan maxDealt(FRUSTRATION, MAX_FRIENDSHIP) * 10
+        maxDealt(RETURN, MAX_FRIENDSHIP) shouldBe maxDealt(FRUSTRATION, 0)
       }
 
       test("final gambit deals the user's hp and the user faints") {

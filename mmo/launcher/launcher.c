@@ -965,11 +965,14 @@ static void usage(const char *argv0)
            "for one and dials it, and Play is that session: there is no\n"
            "single-player boot here and no save file to name, because the\n"
            "party and position are the server's. Settings are remembered in\n"
-           "a file (--config says which); the ROM is not supplied by this\n"
+           "a file (--config says which); no cartridge is supplied by this\n"
            "build.\n"
-           "ROM DIR is the folder that holds pokeplatinum.us.nds, or the file\n"
-           "itself. An account is created on the login server (create-user),\n"
-           "not from this window.\n"
+           "ROM DIR is the folder holding your own backups of three\n"
+           "cartridges -- Platinum, Heart Gold and Black, under any file\n"
+           "names (SoulSilver and White stand in for the last two) -- or the\n"
+           "Platinum file itself with the other two beside it. Play refuses\n"
+           "until all three are there. An account is created on the login\n"
+           "server (create-user), not from this window.\n"
            "\n"
            "  --config PATH  the settings file (default:\n"
            "                 $XDG_CONFIG_HOME/platrevamp/launcher.cfg)\n"
@@ -1070,6 +1073,14 @@ int main(int argc, char **argv)
     mmo_launch_menu_init(&u.menu, &u.set);
     mmo_launch_paths(argv[0], port_exe, sizeof port_exe,
                      view_exe, sizeof view_exe, rom_here, sizeof rom_here);
+    /* A working tree keeps its cartridges in roms/; a release has no such
+     * folder and the lookup finds nothing. */
+    {
+        char roms[MMO_LAUNCH_PATH];
+
+        mmo_launch_roms_dir(argv[0], roms, sizeof roms);
+        mmo_launch_roms_fallback(roms);
+    }
 
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];

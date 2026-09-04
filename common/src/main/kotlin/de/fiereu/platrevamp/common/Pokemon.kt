@@ -10,6 +10,19 @@ const val MAX_MOVE_SLOTS = 4
 
 const val MAX_PARTY_SIZE = 6
 
+/**
+ * What a monster starts liking its trainer at when nothing better is known.
+ *
+ * The species table is the real answer and every path that creates a monster reads it from there:
+ * Chansey starts at 140 and Dratini at 35. This is the value the great majority of species carry,
+ * and it stands in where there is no species to ask: a record written before the column existed,
+ * and a monster built by a test.
+ */
+const val DEFAULT_FRIENDSHIP = 70
+
+/** The ceiling the game clamps friendship to, and what Return reads as full power. */
+const val MAX_FRIENDSHIP = 255
+
 data class Pokemon(
     val id: Long,
     val ownerId: Long,
@@ -55,6 +68,27 @@ data class Pokemon(
     val caughtRegionId: Int = -1,
     val caughtBankId: Int = -1,
     val caughtMapId: Int = -1,
+    /**
+     * How much this monster likes its trainer, 0..[MAX_FRIENDSHIP].
+     *
+     * Walking with it raises this, so does a level up and a contest win; fainting and surviving
+     * poison lower it. All of that arithmetic is the client engine's, and it reaches here on a
+     * battle outcome report. What it buys is an evolution at 220, which is the only trigger Golbat,
+     * Chansey, Budew, Riolu, Munchlax and both of Eevee's day and night forms have, and the power
+     * of Return and Frustration, which read it directly.
+     */
+    val friendship: Int = DEFAULT_FRIENDSHIP,
+    /**
+     * The item this monster is carrying, as a wire item id, or 0 for nothing.
+     *
+     * The player moves it with the party menu's GIVE and TAKE, and the bag half of that move
+     * arrives on its own report; this is the monster half. Half of Gen 4's mechanics read it and
+     * all of them are the client engine's: an Everstone stops it evolving, a Razor Claw or an
+     * Electirizer is the whole trigger of one, Leftovers heal it every turn and an Exp. Share pays
+     * it for a fight it never entered. None of that could run while the record had nowhere to keep
+     * the item, so a monster handed one forgot it at the next join.
+     */
+    val heldItemId: Int = 0,
 ) {
   // seed is an unsigned 32-bit value on the wire, so mask before the modulo to avoid a negative
   // index when the high bit is set.

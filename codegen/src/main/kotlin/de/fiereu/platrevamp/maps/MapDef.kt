@@ -77,6 +77,10 @@ class MapDef(
      */
     val hasGrass: Boolean = false,
     val terrain: TerrainPlane? = null,
+    /** The tiles of this map's headbutt trees, on a ported map that has any; see [HeadbuttTree]. */
+    val headbuttTrees: List<HeadbuttTree> = emptyList(),
+    /** What a smashed rock may leave behind here, or null where the rubble is only rubble. */
+    val rubble: RockSmashRubble? = null,
 ) {
 
   val tiles: List<Tile2D> by lazy { decodeBlockData(blockData, behaviorData) }

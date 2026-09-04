@@ -852,6 +852,10 @@ class PlatinumNdsParser(
             "TILE_BEHAVIOR_WATERFALL" to "WATERFALL",
             "TILE_BEHAVIOR_ROCK_CLIMB_N_S" to "ROCK_CLIMB_NORTH_SOUTH",
             "TILE_BEHAVIOR_ROCK_CLIMB_E_W" to "ROCK_CLIMB_EAST_WEST",
+            // The counter a clerk stands behind: the engine looks one tile past it for the person
+            // (unk_0203C954.c, TileBehavior_IsTable), and so does InteractionService now. The
+            // same number in HeartGold's table (0x80, unnamed there), so a ported counter is one.
+            "TILE_BEHAVIOR_TABLE" to "COUNTER",
         )
   }
 }

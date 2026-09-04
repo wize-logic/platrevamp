@@ -406,15 +406,17 @@ static struct platrevamp_view_geom view_geom_of(const struct view_opts *o)
     return g;
 }
 
-/* The one poketch behaviour kept: whenever the guest says its lower screen
- * is the Poketch, this window draws no second screen at all — the world and
- * the UI layer are the whole picture. The device itself still runs in the
- * guest, vanilla, which is exactly how the guest knows to say so; a run
- * with no hud page keeps the console's own two screens. */
+/* Whether this window draws a second screen at all. Where the guest says its
+ * lower screen is the Poketch, the default is that it does not — the world
+ * and the UI layer are the whole picture — and the bar's Poketch button (K)
+ * asks for it back. The device itself always runs in the guest, vanilla,
+ * which is exactly how the guest knows to say so; a run with no hud page
+ * keeps the console's own two screens. */
 static int viewer_hides_second(const struct viewer *vw)
 {
     return vw->hud.any &&
-           vw->hud.snap.lower == PLATREVAMP_HUD_LOWER_POKETCH;
+           vw->hud.snap.lower == PLATREVAMP_HUD_LOWER_POKETCH &&
+           !view_ui_bar_poketch(&vw->ui_bar);
 }
 
 static int viewer_poketch(const struct viewer *vw, const struct view_opts *o)
@@ -1718,7 +1720,8 @@ static void usage(const char *argv0)
            "                 large, the touch screen beside it), stacked (the\n"
            "                 console's own) or wide (side by side); in every\n"
            "                 layout the second screen draws as nothing while\n"
-           "                 the game would show the Poketch on it\n"
+           "                 the game would show the Poketch on it, until the\n"
+           "                 bar's Poketch button or K asks for it\n"
            "  --render-scale N  draw from an N-times-larger texture, 1..4\n"
            "                 (default 2)\n"
            "  --filter NAME  nearest, linear (the default; with render-scale\n"
@@ -1769,11 +1772,14 @@ static void usage(const char *argv0)
            "\n"
            "The in-game UI is the retail client's. The HUD bar is bottom\n"
            "right -- Bag, Trainer, Community, PvP, Pokedex, Egg Incubators,\n"
-           "Trade, Mail, Gift Shop, Menu -- on retail's own keys: B bag, C\n"
-           "trainer, N pokedex, D the Menu popup, V friends, G team, I\n"
-           "incubators, P trade, H the FAQ. The party strip is on the right\n"
-           "edge; O folds it away. A frame is dragged by its title bar and\n"
-           "closed with its button or with Esc.\n"
+           "Trade, Mail, Gift Shop, Poketch, Menu -- on retail's own keys: B\n"
+           "bag, C trainer, N pokedex, D the Menu popup, V friends, G team, I\n"
+           "incubators, P trade, H the FAQ. K opens and shuts the Poketch,\n"
+           "the game's own lower screen, which this window otherwise leaves\n"
+           "out; it stays as you left it through a bag, a battle and a map\n"
+           "change. The party strip is on the right edge; O folds it away. A\n"
+           "frame is dragged by its title bar and closed with its button or\n"
+           "with Esc.\n"
            "\n"
            "The window opens whether or not the game is running, and says why\n"
            "when there is no picture. A page whose version\n"

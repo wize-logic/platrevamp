@@ -6,6 +6,7 @@ import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.net.game.packets.ShopCatalogPacket
 import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
 import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionPacket
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
@@ -15,6 +16,7 @@ import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
+import de.fiereu.platrevamp.server.game.testsupport.staticEncounterService
 import de.fiereu.platrevamp.server.game.testsupport.trainerSightService
 import de.fiereu.platrevamp.story.generated.sinnoh.SinnohFlags
 import io.kotest.core.spec.style.FunSpec
@@ -55,6 +57,7 @@ class NpcInteractionTest :
             ViolationLog(),
             ShopService(store, ItemRegistry()),
             ItemRegistry(),
+            staticEncounterService(store, maps),
         )
       }
 
@@ -82,6 +85,33 @@ class NpcInteractionTest :
           settle()
 
           session.sent.filterIsInstance<DialogActionPacket>() shouldBe emptyList()
+        }
+      }
+
+      /**
+       * A clerk stands behind a counter, and the engine talks across it: when the tile faced is a
+       * TABLE, the person is looked for one tile further on. Until 2026-09-02 this server looked
+       * only one tile ahead, so every ported clerk's press (the client sends it at the mart
+       * command) found nobody and opened nothing. Goldenrod's Department Store 2F: the clerk at
+       * (23, 7), the counter at (22, 7), the player at (21, 7) facing it.
+       */
+      test("a clerk behind a counter opens the shelf") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val charId =
+              store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          store.updatePosition(charId, 21, 7, 3, 18, Direction.RIGHT)
+          val session = FakeSession(characterId = charId, regionId = 3, bankId = 3, mapId = 18)
+          session.attributes[SCRIPT_SCOPE] = backgroundScope
+          session.state().x = 21
+          session.state().y = 7
+          session.state().facingDirection = Direction.RIGHT
+
+          interactions(store, backgroundScope)
+              .onTileInteract(PacketEvent(TileInteractPacket(), session))
+          settle()
+
+          session.sent.filterIsInstance<ShopCatalogPacket>().size shouldBe 1
         }
       }
 

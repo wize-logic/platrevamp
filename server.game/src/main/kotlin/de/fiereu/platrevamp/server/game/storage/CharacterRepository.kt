@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.storage
 
 import de.fiereu.platrevamp.common.CharacterInfo
 import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.DEFAULT_FRIENDSHIP
 import de.fiereu.platrevamp.common.DynamicWarp
 import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Pokemon
@@ -422,6 +423,8 @@ constructor(
           caughtRegionId = caughtRegionId.toShort(),
           caughtBankId = caughtBankId.toShort(),
           caughtMapId = caughtMapId.toShort(),
+          friendship = friendship.toShort(),
+          heldItemId = heldItemId,
       )
 
   private fun PokemonRecord.toPokemon(): Pokemon =
@@ -467,6 +470,8 @@ constructor(
           caughtRegionId = (caughtRegionId ?: -1).toInt(),
           caughtBankId = (caughtBankId ?: -1).toInt(),
           caughtMapId = (caughtMapId ?: -1).toInt(),
+          friendship = (friendship ?: DEFAULT_FRIENDSHIP.toShort()).toInt(),
+          heldItemId = heldItemId ?: 0,
       )
 
   private fun PokemonRecord.hydrateEvs(): EVs =

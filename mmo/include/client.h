@@ -699,6 +699,12 @@ typedef struct {
     int item_untranslatable;  /* stacks whose item id had no engine id */
     int flag_count;           /* story flags set (enabled) — summary of the store */
     int var_count;            /* story variables received — summary of the store */
+    /* The badges earned, in the wire's own numbering (the first gym's 0), as
+     * many as MMO_WS_BADGE_MAX holds of badge_count on the wire. The fused
+     * client seats them into the save's TrainerInfo, which this engine's own
+     * field-move routines ask before every rock, tree and boulder. */
+    int badge_count;
+    s16 badges[MMO_WS_BADGE_MAX];
 } platrevamp_world_state;
 
 /* --- the server-owned progression store ---------------------------------- *
@@ -842,6 +848,14 @@ typedef struct {
     u64 ribbons_super;
     int nature;               /* 0..24, engine nature ids (identical numbering) */
     int friendship;           /* 0..255 */
+    /* What it is carrying, both ways round: the server's wire id and the engine
+     * id the seat writes onto the monster. 0 is carrying nothing in both, and
+     * `held_item` non-zero with `held_item_engine` 0 is an item the record names
+     * and this build cannot seat (idmap.h). Every hold rule the game has reads
+     * the engine one: the Everstone that stops an evolution, the Razor Claw
+     * that is the whole of one, Leftovers, the Exp. Share. */
+    int held_item;            /* server wire item id; 0 = carrying nothing */
+    u16 held_item_engine;     /* engine item id; 0 = nothing or untranslatable */
     int form;                 /* alternate forme id, 0 for the ordinary one */
     int shiny;
     /* 0 or 1 index the species' two engine abilities. 2 means the hidden ability,

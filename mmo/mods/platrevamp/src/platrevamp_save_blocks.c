@@ -80,6 +80,10 @@
 
 #include "../../../include/client.h"
 
+/* platrevamp_poketch.c: whether the device is switched on is the story's answer,
+ * and it has to be asked again after this file writes the Poketch block. */
+extern void platrevamp_poketch_seat(SaveData *save, const platrevamp_script_state *st);
+
 /* The in-game Settings screen: text speed, sound mode, battle scene, battle
  * style and the frame. Not a save table entry of its own -- the engine keeps
  * the four of them as a two-byte bitfield at the front of the PLAYER block,
@@ -148,6 +152,14 @@ static const int kBlocks[] = {
     SAVE_TABLE_ENTRY_SEAL_CASE,
     SAVE_TABLE_ENTRY_LINK_CONTEST_RECORDS,
     SAVE_TABLE_ENTRY_POKEDEX,
+    /* The Poketch, which is a settings struct with a registry of which apps
+     * the player has been given. Nothing else records that: the story flag
+     * behind the device says the president handed it over, and there is no
+     * flag at all behind a gift app -- Route 207's Dowsing Machine, the
+     * Solaceon daycare's checker and the Poketch Co terminals all call
+     * RegisterPoketchApp, which writes here and nowhere else. Without this
+     * every one of them was re-offered on the next join. */
+    SAVE_TABLE_ENTRY_POKETCH,
     PLATREVAMP_SAVE_BLOCK_OPTIONS,
     PLATREVAMP_SAVE_BLOCK_TRAINER_ID,
 };
@@ -292,6 +304,14 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
      * screen does exactly this call when the player changes it. */
     if (options_seated)
         Sound_SetPlaybackMode(Options_SoundMode(SaveData_GetOptions(save)));
+
+    /* The device is the story's, not the block's. A character who has been
+     * handed the Poketch but whose stored block predates the gift would
+     * otherwise have it switched off again a frame into the field, by a
+     * block written before the president said a word. Enabling is
+     * idempotent and never turns one off, so a block that already says on
+     * stays on and this only closes the gap. platrevamp_poketch.c. */
+    platrevamp_poketch_seat(save, st);
 
     if (st->blocks_dropped)
         printf("platrevamp: %d seated save block(s) past this client's caps were"

@@ -26,8 +26,10 @@
 #include "pokemon.h"
 #include "save_player.h"
 #include "savedata.h"
+#include "system_vars.h"
 #include "trainer_info.h"
 #include "unk_02054884.h"
+#include "vars_flags.h"
 
 #include "../../../include/charcode.h"
 #include "../../../include/species_port.h"
@@ -36,6 +38,8 @@
 
 /* platrevamp_moves.c: a move past Shadow Force is one only a fill serves. */
 extern int platrevamp_move_served(unsigned move);
+extern void platrevamp_static_battle_started(FieldSystem *fs);      /* platrevamp_static.c */
+extern void platrevamp_static_battle_ended(FieldSystem *fs, u32 result);
 
 extern void platrevamp_script_gave_pokemon_named(int species, int level, int hp,
                                               const void *nick_charcodes); /* platrevamp_boot.c */
@@ -57,6 +61,20 @@ static int s_outcome_held;
 
 static int s_scene;
 static int s_saw_child;
+/* The transfer the running fight was started with, and the result it carries
+ * once the battle has written one. The engine frees the transfer on the
+ * encounter task's own step after the child returns, so it is read only while
+ * the child is up. */
+static FieldBattleDTO *s_dto;
+static u32 s_result;
+
+/* A server battle that arrived while a field task still ran -- the rock's
+ * shatter, the tree's shake -- held for the frame the field is free. */
+#define DEFER_MAX_FRAMES 900
+static int s_deferred;
+static int s_deferred_foe;
+static int s_deferred_lv;
+static int s_deferred_frames;
 
 /* Which server monster each seated engine slot is, so the outcome of a fight
  * can be written back onto the record it belongs to. Sparse server slots
@@ -224,6 +242,29 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
 
         Pokemon_SetValue(mon, MON_DATA_HP_IV + s, &iv);
         Pokemon_SetValue(mon, MON_DATA_HP_EV + s, &ev);
+    }
+    /* How much it likes its trainer. The link seat wrote this from the day it
+     * existed and the field seat never did, so the party that actually walks
+     * around sat at whatever base its species is born with: a Golbat the record
+     * held at the evolution threshold was seated at 70 and level-upped forever
+     * without becoming a Crobat, and Return kept firing at the floor. */
+    {
+        u8 friendship = (u8)(m->friendship < 0 ? 0
+                             : (m->friendship > 255 ? 255 : m->friendship));
+
+        Pokemon_SetValue(mon, MON_DATA_FRIENDSHIP, &friendship);
+    }
+    /* What it is carrying. Half of this game's rules read it and every one of
+     * them is the engine's own: the Everstone the evolution screen asks before
+     * it runs, the Razor Claw that IS the trigger for a Weavile, the Leftovers
+     * the battle heals from each turn, the Exp. Share that pays a monster that
+     * never came out. None of that could fire while the seat left the hand
+     * empty, whatever the record said. An item with no engine id seats as
+     * nothing rather than as some other item. */
+    {
+        u16 held = m->held_item_engine;
+
+        Pokemon_SetValue(mon, MON_DATA_HELD_ITEM, &held);
     }
     /* The contest half of the record, and the ribbons are the load-bearing
      * part of it: the party menu counts the ribbons a monster holds of the
@@ -404,6 +445,28 @@ void platrevamp_party_rebind(FieldSystem *fs)
  * 1 when the party went out, or when there was never anything owed; 0 when
  * this side is holding a fight it cannot name yet, and the caller must keep
  * the errand rather than drop it. */
+/* Whether the record for server monster `id` names an item this build has no
+ * engine id for. The seat leaves such a monster's hand empty (platrevamp_link.c's
+ * seat and this file's both take `held_item_engine`, which is 0 for one), so an
+ * empty hand on the way back does NOT mean the player put the item down. */
+static int unseatable_item(const platrevamp_client *c, s64 id)
+{
+    const platrevamp_party *p;
+    int k;
+
+    if (c == NULL || id == 0)
+        return 0;
+    p = platrevamp_client_party(c);
+    if (p == NULL || !p->valid)
+        return 0;
+    for (k = 0; k < p->count; k++) {
+        if (p->mon[k].id != id)
+            continue;
+        return p->mon[k].held_item != 0 && p->mon[k].held_item_engine == 0;
+    }
+    return 0;
+}
+
 static int report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
 {
     mmo_battle_mon_outcome out[PLATREVAMP_PARTY_MAX];
@@ -483,6 +546,48 @@ static int report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
             if (Pokemon_GetValue(mon, MON_DATA_SUPER_COOL_RIBBON + s, NULL))
                 out[n].ribbons_super |= (u64)1 << s;
         }
+        /* What the engine holds it as now, in the server's numbering
+         * (species_port.h). The evolution screen is the game's own and it runs
+         * where the level-up did -- after a fight, or off a stone used in the
+         * bag -- so the species changes here and nowhere else, and every other
+         * op that carries one is about a monster the server has not met. Sent
+         * on every row, not only after an evolution: this side cannot tell one
+         * scene from another, and a row that has not changed species is the
+         * same number back. */
+        out[n].species = (u16)mmo_species_port_wire_id(
+            (int)Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL));
+        /* How much it likes its trainer. Every rule that moves this is the
+         * engine's own: 128 steps of walking, a level up, a contest win, a
+         * faint. Read on every report for the same reason the contest
+         * conditions are, that this side cannot tell which of them just ran. */
+        out[n].friendship =
+            (s16)Pokemon_GetValue(mon, MON_DATA_FRIENDSHIP, NULL);
+        /* What it is carrying now. The party menu's GIVE and TAKE are what move
+         * this, and each of them moves the bag as well. That half is already
+         * a BagDelta of its own, so this row says only where the item ended up.
+         *
+         * An empty hand is a real claim (that is what a TAKE leaves) EXCEPT
+         * where the record named an item this build could not seat: the seat
+         * leaves the hand empty for one of those rather than putting some other
+         * item in it, so reading the hand back as 0 would clear the record of an
+         * item the player still owns. Both directions claim nothing instead. */
+        {
+            u16 held = (u16)Pokemon_GetValue(mon, MON_DATA_HELD_ITEM, NULL);
+            u16 wire = 0;
+
+            why = NULL;
+            if (held != 0)
+                wire = mmo_id_item_to_server(held, &why);
+            if (held != 0 && wire == MMO_ID_NONE) {
+                printf("platrevamp: held engine item %u has no wire id (%s)\n",
+                       (unsigned)held, why != NULL ? why : "untranslatable");
+                out[n].held_item = -1;
+            } else if (held == 0 && unseatable_item(c, s_slot_id[i])) {
+                out[n].held_item = -1;
+            } else {
+                out[n].held_item = (s16)wire;
+            }
+        }
         n++;
     }
     if (n == 0)
@@ -492,8 +597,9 @@ static int report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
     s_party_touched = 0;
     if (platrevamp_client_send_battle_outcome(c, out, n) == 0) {
         for (i = 0; i < n; i++)
-            printf("platrevamp: battle outcome mon %d: lv %d exp %d hp %d\n",
-                   i, out[i].level, out[i].exp, out[i].hp);
+            printf("platrevamp: battle outcome mon %d: species %d lv %d exp %d"
+                   " hp %d\n",
+                   i, out[i].species, out[i].level, out[i].exp, out[i].hp);
     }
     /* Captures — party or forced to a box — are found by the container
      * reconcile in platrevamp_pc.c: any monster the identity table does not
@@ -506,8 +612,13 @@ static int report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
     return 1;
 }
 
-int platrevamp_encounter_start(FieldSystem *fs, const platrevamp_client *c,
-                            int foe_species, int foe_level)
+/* The wild DTO for a server-opened fight: the seated party against the foe
+ * the server named, drawn as the engine draws a grass encounter's. The
+ * caller starts it -- from the field (below) or from inside the task that
+ * asked for it (the fishing task, platrevamp_fishing.c). */
+int platrevamp_encounter_build_wild(FieldSystem *fs, const platrevamp_client *c,
+                                 int foe_species, int foe_level,
+                                 FieldBattleDTO **out)
 {
     const platrevamp_party *party;
     FieldBattleDTO *dto;
@@ -515,14 +626,10 @@ int platrevamp_encounter_start(FieldSystem *fs, const platrevamp_client *c,
     u16 species;
     int level;
 
-    if (fs == NULL || fs->saveData == NULL || c == NULL)
+    if (out != NULL)
+        *out = NULL;
+    if (fs == NULL || fs->saveData == NULL || c == NULL || out == NULL)
         return -1;
-    if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
-        || FieldSystem_HasChildProcess(fs))
-        return -1;
-    if (s_scene)
-        return -1;
-
     party = platrevamp_client_party(c);
     if (seat_engine_party(fs->saveData, party) < 1) {
         printf("platrevamp: platinum battle needs a party the engine can draw\n");
@@ -550,6 +657,59 @@ int platrevamp_encounter_start(FieldSystem *fs, const platrevamp_client *c,
         return -1;
     FieldBattleDTO_Init(dto, fs);
     CreateWildMon_Scripted(fs, species, (u8)level, dto);
+    *out = dto;
+    printf("platrevamp: platinum battle vs species %u level %d\n", species, level);
+    return 0;
+}
+
+/* A fight this file did not start is running: the fishing task started the
+ * DTO above itself. The poll then reports its outcome like any other. */
+void platrevamp_encounter_mark_started(void)
+{
+    s_scene = 1;
+    s_saw_child = 0;
+}
+
+/* Whether the field could not open a fight right now for a reason that
+ * passes: a task on it, a child process over it, or no field at all. */
+int platrevamp_encounter_field_busy(const FieldSystem *fs)
+{
+    if (fs == NULL)
+        return 0;
+    if (s_scene)
+        return 0;
+    return fs->task != NULL || !FieldSystem_IsRunningFieldMap((FieldSystem *)fs)
+        || FieldSystem_HasChildProcess((FieldSystem *)fs);
+}
+
+int platrevamp_encounter_deferred(void)
+{
+    return s_deferred;
+}
+
+void platrevamp_encounter_defer(int foe_species, int foe_level)
+{
+    s_deferred = 1;
+    s_deferred_foe = foe_species;
+    s_deferred_lv = foe_level;
+    s_deferred_frames = 0;
+    printf("platrevamp: platinum battle held for the field to settle\n");
+}
+
+int platrevamp_encounter_start(FieldSystem *fs, const platrevamp_client *c,
+                            int foe_species, int foe_level)
+{
+    FieldBattleDTO *dto;
+
+    if (fs == NULL || fs->saveData == NULL || c == NULL)
+        return -1;
+    if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
+        || FieldSystem_HasChildProcess(fs))
+        return -1;
+    if (s_scene)
+        return -1;
+    if (platrevamp_encounter_build_wild(fs, c, foe_species, foe_level, &dto) != 0)
+        return -1;
     Encounter_NewVsWild(fs, dto);
     if (fs->task == NULL) {
         printf("platrevamp: platinum battle would not start\n");
@@ -557,7 +717,9 @@ int platrevamp_encounter_start(FieldSystem *fs, const platrevamp_client *c,
     }
     s_scene = 1;
     s_saw_child = 0;
-    printf("platrevamp: platinum battle vs species %u level %d\n", species, level);
+    s_dto = dto;
+    s_result = BATTLE_IN_PROGRESS;
+    platrevamp_static_battle_started(fs);
     return 0;
 }
 
@@ -572,10 +734,36 @@ void platrevamp_party_mark_touched(void)
     s_party_touched = 1;
 }
 
+/* The engine raises the party's friendship every 128 steps in the overworld
+ * (Field_UpdateFriendship), and unlike every other thing that writes a party
+ * member it runs under no menu and no battle, so the "a child process is over
+ * the field" rule that marks a potion or a fight misses it entirely. Walking is
+ * then the one way to move a monster the server never hears about, and the next
+ * container update reseats the party from the mirror and takes the walk back.
+ *
+ * The counter itself is the signal: it counts steps to 128 and wraps, and the
+ * wrap IS the cycle the engine just paid out. Watching it costs one save-var
+ * read a frame, where watching the six monsters would cost six decryptions. */
+static void watch_friendship_steps(FieldSystem *fs)
+{
+    static int have_last;
+    static u16 last;
+    u16 steps;
+
+    if (fs == NULL || fs->saveData == NULL)
+        return;
+    steps = SystemVars_GetFriendshipStepCount(SaveData_GetVarsFlags(fs->saveData));
+    if (have_last && steps < last)
+        platrevamp_party_mark_touched();
+    last = steps;
+    have_last = 1;
+}
+
 void platrevamp_party_report_if_touched(FieldSystem *fs, platrevamp_client *c)
 {
     extern void platrevamp_pc_request_reconcile(void); /* platrevamp_pc.c */
 
+    watch_friendship_steps(fs);
     if (!s_party_touched || s_scene)
         return;
     if (fs == NULL || fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
@@ -668,10 +856,28 @@ void platrevamp_party_field_sync(FieldSystem *fs, const platrevamp_client *c)
 
 void platrevamp_encounter_poll(FieldSystem *fs, platrevamp_client *c)
 {
+    if (s_deferred && !s_scene) {
+        if (!platrevamp_encounter_field_busy(fs)) {
+            s_deferred = 0;
+            if (platrevamp_encounter_start(fs, c, s_deferred_foe, s_deferred_lv) != 0) {
+                printf("platrevamp: the held battle would not start; running\n");
+                if (c != NULL)
+                    platrevamp_client_battle_run(c);
+            }
+        } else if (++s_deferred_frames > DEFER_MAX_FRAMES) {
+            s_deferred = 0;
+            printf("platrevamp: the held battle waited %d frames; running\n",
+                   DEFER_MAX_FRAMES);
+            if (c != NULL)
+                platrevamp_client_battle_run(c);
+        }
+    }
     if (!s_scene)
         return;
     if (fs != NULL && FieldSystem_HasChildProcess(fs)) {
         s_saw_child = 1;
+        if (s_dto != NULL && s_dto->resultMask != BATTLE_IN_PROGRESS)
+            s_result = s_dto->resultMask;
         return;
     }
     if (!s_saw_child)
@@ -686,7 +892,9 @@ void platrevamp_encounter_poll(FieldSystem *fs, platrevamp_client *c)
         return;
     s_scene = 0;
     s_saw_child = 0;
+    s_dto = NULL;
     printf("platrevamp: platinum battle ended\n");
+    platrevamp_static_battle_ended(fs, s_result);
     /* A pass that could not name the party is not a fight that did not
      * happen: mark it and let the settled frames carry it, the same way a
      * scene's end does. */

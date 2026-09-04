@@ -61,6 +61,7 @@ docker-compose.override.yml
 # has decided they are ignorable.
 /mmo/mods/imports/narc/
 /mmo/mods/imports/port.log
+/mmo/mods/imports/cries.bin
 /mmo/mods/hgss/.cooked/
 /mmo/mods/hgss/port.log
 

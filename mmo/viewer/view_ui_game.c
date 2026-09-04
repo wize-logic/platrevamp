@@ -41,14 +41,24 @@ static int label_w(view_ui_measure measure, void *ctx, const char *s,
 /* ------------------------------------------------------------------ */
 
 /* f/x71's ten, in the order it lays them out, with 31914's own labels and
- * the keys config/main.properties binds by default. Five name a screen the
- * engine already draws and are asked for over the page; two raise a popup;
- * three have no server on this side and say so the way retail does. */
+ * the keys config/main.properties binds by default, and two of ours before
+ * the last: the Poketch, which is the game's own lower screen, and the
+ * Pokegear, HeartGold's own device (mmo/UI.md). Six name a screen the engine
+ * draws and are asked for over the page; two raise a popup; three have no
+ * server on this side and say so the way retail does. */
 static const struct view_ui_item bar_items[VIEW_UI_BAR_N] = {
     { "Bag",     "Bag",  'b', VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_BAG,
       NULL },
-    { "Trainer", "Trnr", 'c', VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_TRAINER,
-      NULL },
+#if PLATREVAMP_PIN_DEV_FEATURES
+    /* Retail opens the card outright. A working build asks which region's,
+     * because a ported region's badges are a card of their own
+     * (VIEW_UI_MENU_CARD); a release is a Sinnoh client and opens the card
+     * the way retail does. */
+    { "Trainer", "Trnr", 'c', VIEW_UI_ACT_MENU, VIEW_UI_MENU_CARD, NULL },
+#else
+    { "Trainer", "Trnr", 'c', VIEW_UI_ACT_SCREEN,
+      PLATREVAMP_HUD_SCREEN_TRAINER | (PLATREVAMP_HUD_CARD_SINNOH << 8), NULL },
+#endif
     { "Community", "Comm", 0, VIEW_UI_ACT_MENU, VIEW_UI_MENU_COMMUNITY,
       NULL },
     { "PvP",     "PvP",    0, VIEW_UI_ACT_MENU, VIEW_UI_MENU_PVP, NULL },
@@ -60,6 +70,19 @@ static const struct view_ui_item bar_items[VIEW_UI_BAR_N] = {
     { "Mail",    "Mail",   0, VIEW_UI_ACT_WINDOW, VIEW_UI_WIN_MAIL, NULL },
     { "Gift Shop", "Shop", 0, VIEW_UI_ACT_NOTICE, 0,
       "Gift shop is not available at this time." },
+    /* Not retail's either, and not a screen the guest is asked for: the
+     * Poketch is already running down there, and this says whether the
+     * window draws it. K is a key 31914 leaves free. Every build has it —
+     * the device is Sinnoh's and so is the release. */
+    { "Poketch", "Ptch", 'k', VIEW_UI_ACT_POKETCH, 0, NULL },
+#if PLATREVAMP_PIN_DEV_FEATURES
+    /* Not retail's: HeartGold's device, drawn by the guest from the package
+     * that carries Johto (mods/platrevamp/src/platrevamp_pokegear.c). M is a key
+     * 31914 leaves free. A working build's button; a release is a Sinnoh
+     * client and has none (endpoint_pin.h, DEV_FEATURES). */
+    { "Pokegear", "Gear", 'm', VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_POKEGEAR,
+      NULL },
+#endif
     { "Menu",    "Menu", 'd', VIEW_UI_ACT_MENU, VIEW_UI_MENU_GAME, NULL }
 };
 
@@ -108,6 +131,16 @@ static const struct view_ui_menu_def menus[VIEW_UI_MENU_N] = {
           NULL },
         { "Support Request", NULL, 0, VIEW_UI_ACT_NOTICE, 0, NULL },
         { "Exit", NULL, 0, VIEW_UI_ACT_QUIT, 0, NULL }
+      } },
+    /* The two cards. The screen command's slot byte carries the region
+     * (hud_channel.h): 0 is this engine's own case, 1 the ported regions'
+     * sixteen, drawn by the same case (mods/platrevamp/src/platrevamp_card.c). */
+    { "Trainer Card", 2, {
+        { "Sinnoh", NULL, 0, VIEW_UI_ACT_SCREEN,
+          PLATREVAMP_HUD_SCREEN_TRAINER | (PLATREVAMP_HUD_CARD_SINNOH << 8), NULL },
+        { "Johto & Kanto", NULL, 0, VIEW_UI_ACT_SCREEN,
+          PLATREVAMP_HUD_SCREEN_TRAINER | (PLATREVAMP_HUD_CARD_JOHTO_KANTO << 8),
+          NULL }
       } }
 };
 

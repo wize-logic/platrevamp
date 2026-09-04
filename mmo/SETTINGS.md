@@ -39,7 +39,7 @@ is answered here:
 | `client.mobile.*`, `client.android.*` | 9 | the app's on-screen pad, which is not retail's setting but answers the same question. A DS's twelve buttons are drawn on the glass when nothing else can send them: `PLATREVAMP_TOUCH_PAD` (auto — drawn until a real gamepad speaks, so a phone keeps it and a handheld with sticks drops it on the first press), `PLATREVAMP_TOUCH_ALPHA` (0–100), `PLATREVAMP_TOUCH_SIZE` (percent), and `PLATREVAMP_TOUCH_FACES` / `PLATREVAMP_TOUCH_DPAD` as `X,Y` or `X%,Y%`. `platrevamp.env` in the app's external directory is where an app with no command line reads them. ABXY is a diamond at the bottom right, riding above where one would naturally sit: the right-hand screen is the DS's touch panel, and because the pad claims a pointer before the pen sees it, a button over a menu is a menu that cannot be tapped at all. The lift is a default, not an answer — no position at the bottom right clears that panel, which is what the two position knobs are for |
 | `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports |
 | `client.gameplay.*` | 6 | `textspeed` is the engine's TEXT SPEED row (retail's scale is 0–4 with a default of 4; the engine's is three values); the rest are behaviours nothing here has |
-| `client.roms.*` | 5 | `launcher.cfg`'s `rom`: the cartridge file, or the folder that holds `pokeplatinum.us.nds`. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
+| `client.roms.*` | 5 | `launcher.cfg`'s `rom`: the Platinum image, or the folder that holds it; Heart Gold and Black are found beside it by header code (any file names) or named by `rom-hg` / `rom-bw`, and Play refuses until all three are there. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
 | `client.misc.*`, `client.mods.*` | 6 | `ignore_feed` is `launcher.cfg`'s `feed`/`feed-key` pair left unset — `FEED.md`. Runtime packages are `launcher.cfg`'s `mods` / `mods-dir` (`PC_MODS` / `PC_MODS_DIR`), not retail's zip-in-`data/mods/` |
 | `client.saved_credentials.*` | 3 | see below |
 | `force.{ls,gs,cs}.*`, `loginserver.network.client.*` | 8 | compiled in (mmo/src/endpoint.c) |
@@ -97,6 +97,8 @@ listed here so a phase that builds one knows what key a returning player will
 reach for: hotbars 1–9 on `1`–`9`, friends list `V`, bag `B`, trainer `C`,
 monster dex `N`, game menu `D`, FAQ `H`, team `G`, trade link `P`, incubator
 `I`, next/previous `Page Down`/`Page Up`, screenshot `F11`, hide GUI `F12`.
+One key is ours and not retail's: `M` opens the Pokegear, HeartGold's device,
+which 31914 has no screen for.
 
 ## The one setting that was owned twice
 
@@ -200,7 +202,7 @@ the game's mixer puts out. hd mixes at 48,000 samples a second with cubic
 interpolation between a channel's samples, travelling as `PC_AUDIO_RATE=48000`
 and `PC_AUDIO_INTERP=cubic`, so the window opens its device at that rate and
 plays the stream as it is; ds is the console's own 32,728 Hz sample-and-hold
-(`0` and `none`), the stream the engine's oracle measures, resampled by the
+(0 and none), the stream the engine's oracle measures, resampled by the
 window. The instruments are still the cartridge's 8-bit and 4-bit waves at 10
 to 16 kHz; hd removes the hold's images above them, it does not add what the
 samples never had. `soundtrack` is platinum (default), heartgold
@@ -294,7 +296,10 @@ a client accepts a ServerHello signed by one keypair and no other, the servers
 generate theirs per machine, and a build that dials the right address with the
 wrong key fails at the last line of the handshake with everything else right
 (mmo/PACKAGE.md, "Which server a zip dials"). `rom` is
-a file or the folder that holds `pokeplatinum.us.nds`; the ROM DIR row
+the Platinum image or the folder that holds it, with the Heart Gold and
+Black backups beside it under any names (the header code says which is
+which; `rom-hg` / `rom-bw` name them elsewhere), and Play refuses until all
+three are there; the ROM DIR row
 opens a file manager rather than a typed field. `mods` is the runtime package list (PC_MODS);
 empty (the default) loads none. `mods-dir` is the folder those packages
 live in (PC_MODS_DIR); when unset the front door adopts a mods/ folder next

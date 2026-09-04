@@ -1,6 +1,209 @@
---- a/src/overlay005/map_prop_animation.c
-+++ b/src/overlay005/map_prop_animation.c
-@@ -738,6 +738,10 @@
+--- a/src/overlay005/map_prop_animation.c	2026-09-02 22:37:50.937617082 -0400
++++ b/src/overlay005/map_prop_animation.c	2026-09-02 22:38:55.400987516 -0400
+@@ -12,6 +12,10 @@
+ 
+ #define ANIME_ARCHIVE_ID_NONE -1
+ 
++/* platrevamp: the field's one manager, for the chunk unload that has only a
++ * prop in hand (MapPropAnimationManager_ReleaseRenderObj). */
++static MapPropAnimationManager *sPlatrevampManager;
++
+ static BOOL BicycleSlopeAnimation_Load(BicycleSlopeAnimation *bicycleSlopeAnims, NNSG3dRenderObj *renderObj, MapPropAnimation *animation, const u8 animeArchiveID)
+ {
+     int i;
+@@ -55,6 +59,80 @@
+     return animationFile;
+ }
+ 
++/* platrevamp: a fresh animation object for one placed prop, off the slot's own
++ * file, model and texture set; NULL once the slot's clones are spent, and
++ * that placement stands still. A render object that already holds a clone
++ * of this slot gets that one back rather than a second. */
++static NNSG3dAnmObj *MapPropAnimation_CloneFor(MapPropAnimation *animation, NNSG3dRenderObj *renderObj, NNSFndAllocator *allocator)
++{
++    void *anim;
++    NNSG3dResMdl *model;
++    NNSG3dAnmObj *clone;
++    int i;
++
++    for (i = 0; i < animation->cloneCount; i++) {
++        if (animation->cloneOwner[i] == renderObj) {
++            return NULL;
++        }
++    }
++    if (animation->cloneCount >= MAP_PROP_ANIMATION_CLONES) {
++        return NULL;
++    }
++    anim = NNS_G3dGetAnmByIdx(animation->animationFile, 0);
++    model = NNS_G3dRenderObjGetResMdl(renderObj);
++    if (anim == NULL || model == NULL) {
++        return NULL;
++    }
++    clone = NNS_G3dAllocAnmObj(allocator, anim, model);
++    if (clone == NULL) {
++        return NULL;
++    }
++    NNS_G3dAnmObjInit(clone, anim, model, animation->texture);
++    clone->frame = animation->animationObj->frame;
++    animation->clones[animation->cloneCount] = clone;
++    animation->cloneOwner[animation->cloneCount] = renderObj;
++    animation->cloneCount++;
++    return clone;
++}
++
++/* platrevamp: the clones follow the slot's frame. */
++static void MapPropAnimation_SyncClones(MapPropAnimation *animation)
++{
++    int i;
++
++    for (i = 0; i < animation->cloneCount; i++) {
++        animation->clones[i]->frame = animation->animationObj->frame;
++    }
++}
++
++void MapPropAnimationManager_ReleaseRenderObj(NNSG3dRenderObj *renderObj)
++{
++    MapPropAnimationManager *manager = sPlatrevampManager;
++    int i, k;
++
++    if (manager == NULL || renderObj == NULL) {
++        return;
++    }
++    for (i = 0; i < MAP_PROP_ANIMATION_MANAGER_MAX_ANIMATIONS; i++) {
++        MapPropAnimation *animation = &manager->animations[i];
++
++        if (!animation->loaded) {
++            continue;
++        }
++        for (k = 0; k < animation->cloneCount; k++) {
++            if (animation->cloneOwner[k] != renderObj) {
++                continue;
++            }
++            NNS_G3dRenderObjRemoveAnmObj(renderObj, animation->clones[k]);
++            NNS_G3dFreeAnmObj(&manager->allocator, animation->clones[k]);
++            animation->cloneCount--;
++            animation->clones[k] = animation->clones[animation->cloneCount];
++            animation->cloneOwner[k] = animation->cloneOwner[animation->cloneCount];
++            k--;
++        }
++    }
++}
++
+ static const BOOL MapPropAnimation_RemoveAnimationObjFromRenderObj(NNSG3dRenderObj *renderObj, NNSG3dAnmObj *animationObj)
+ {
+     if (animationObj == NULL) {
+@@ -96,7 +174,10 @@
+         manager->animations[i].looping = FALSE;
+         manager->animations[i].reversed = FALSE;
+         manager->animations[i].pastoriaGymButtonGroup = PASTORIA_NO_BUTTON_GROUP;
++        manager->animations[i].texture = NULL;
++        manager->animations[i].cloneCount = 0;
+     }
++    sPlatrevampManager = manager;
+ 
+     for (i = 0; i < MAP_PROP_ANIMATION_MANAGER_MAX_BICYCLE_SLOPE_ANIMATIONS; i++) {
+         manager->bicycleSlopeAnimations[i].loaded = FALSE;
+@@ -217,6 +298,8 @@
+                 manager->animations[j].animationFile = MapPropAnimation_LoadAnimationObj(manager->animeNARC, animeArchiveID, mapPropModel, &manager->animations[j].animationObj, mapPropTexture, &manager->allocator);
+                 manager->animations[j].loopCount = -1;
+                 manager->animations[j].looping = TRUE;
++                manager->animations[j].texture = mapPropTexture;
++                manager->animations[j].cloneCount = 0;
+ 
+                 MapPropAnimation_GoToFirstFrame(&manager->animations[j]);
+ 
+@@ -229,7 +312,15 @@
+             }
+         }
+ 
+-        GF_ASSERT(j != MAP_PROP_ANIMATION_MANAGER_MAX_ANIMATIONS);
++        /* platrevamp: a ported area's list can still outrun the slots; a row
++         * past them stays still rather than halting the game
++         * (mods/platrevamp/src/platrevamp_healanim.c says so once). */
++        if (j == MAP_PROP_ANIMATION_MANAGER_MAX_ANIMATIONS) {
++            extern void platrevamp_prop_anim_overflow(int model);
++
++            platrevamp_prop_anim_overflow(mapPropModelID);
++            return;
++        }
+     }
+ }
+ 
+@@ -314,8 +405,26 @@
+                 }
+ 
+                 if (addAnimationObj) {
+-                    NNS_G3dRenderObjAddAnmObj(mapPropRenderObj, manager->animations[j].animationObj);
+-                    res = TRUE;
++                    /* platrevamp: NNS_G3dRenderObjAddAnmObj links the object
++                     * into the render object's list through the object's
++                     * own `next`, and addLink_ never resets it, so one
++                     * object can sit in one list and a stale link is
++                     * carried into the next. Sinnoh never places an
++                     * animated model twice in an area; Goldenrod places its
++                     * signs and flowers many times, and its chunks come and
++                     * go under the player. The slot's own object is never
++                     * attached here: every placed prop gets a fresh clone
++                     * (next = NULL by construction), advanced with the slot
++                     * and freed when its chunk unloads. A bicycle slope
++                     * keeps the engine's own bookkeeping. */
++                    NNSG3dAnmObj *obj = animeListFile.isBicycleSlope
++                                            ? manager->animations[j].animationObj
++                                            : MapPropAnimation_CloneFor(&manager->animations[j], mapPropRenderObj, &manager->allocator);
++
++                    if (obj != NULL) {
++                        NNS_G3dRenderObjAddAnmObj(mapPropRenderObj, obj);
++                        res = TRUE;
++                    }
+                 }
+ 
+                 break;
+@@ -335,6 +444,10 @@
+     for (int i = 0; i < MAP_PROP_ANIMATION_MANAGER_MAX_ANIMATIONS; i++) {
+         if (manager->animations[i].loaded) {
+             if (manager->animations[i].loaded == TRUE) {
++                while (manager->animations[i].cloneCount > 0) {
++                    manager->animations[i].cloneCount--;
++                    NNS_G3dFreeAnmObj(&manager->allocator, manager->animations[i].clones[manager->animations[i].cloneCount]);
++                }
+                 NNS_G3dFreeAnmObj(&manager->allocator, manager->animations[i].animationObj);
+                 manager->animations[i].animationObj = NULL;
+                 Heap_Free(manager->animations[i].animationFile);
+@@ -385,6 +498,9 @@
+ 
+ void MapPropAnimationManager_Free(MapPropAnimationManager *manager)
+ {
++    if (sPlatrevampManager == manager) {
++        sPlatrevampManager = NULL;
++    }
+     if (manager == NULL) {
+         return;
+     }
+@@ -473,6 +589,7 @@
+     } else {
+         animation->animationObj->frame = NNS_G3dAnmObjGetNumFrame(animation->animationObj) - (FX32_ONE);
+     }
++    MapPropAnimation_SyncClones(animation);
+ }
+ 
+ void MapPropAnimation_GoToLastFrame(MapPropAnimation *animation)
+@@ -482,6 +599,7 @@
+     } else {
+         animation->animationObj->frame = 0;
+     }
++    MapPropAnimation_SyncClones(animation);
+ }
+ 
+ void MapPropAnimation_AdvanceFrame(MapPropAnimation *animation)
+@@ -499,6 +617,7 @@
+             animation->animationObj->frame -= (FX32_ONE);
+         }
+     }
++    MapPropAnimation_SyncClones(animation);
+ }
+ 
+ void MapPropAnimation_SetReversed(MapPropAnimation *animation, const BOOL reversed)
+@@ -738,6 +857,10 @@
      GF_ASSERT(renderObjIndex < MAP_PROP_ONE_SHOT_ANIMATION_MAX_RENDER_OBJS);
      MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
  
@@ -11,7 +214,7 @@
      GF_ASSERT(oneShotAnimation->mapPropRenderObjs[renderObjIndex] == NULL);
      oneShotAnimation->mapPropRenderObjs[renderObjIndex] = renderObj;
  }
-@@ -747,6 +751,15 @@
+@@ -747,6 +870,15 @@
      GF_ASSERT(tag != 0);
  
      MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
@@ -27,7 +230,7 @@
      MapPropAnimation *animation = MapPropOneShotAnimation_SwitchAnimation(oneShotAnimation, mapPropAnimIndex);
  
      MapPropAnimation_SetAnimationPaused(animation, FALSE);
-@@ -757,6 +770,11 @@
+@@ -757,6 +889,11 @@
      GF_ASSERT(tag != 0);
  
      MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
@@ -39,7 +242,7 @@
      MapPropAnimation *animation = MapPropOneShotAnimation_SwitchAnimation(oneShotAnimation, mapPropAnimIndex);
  
      if (soundEffectID != 0) {
-@@ -771,6 +789,10 @@
+@@ -771,6 +908,10 @@
      GF_ASSERT(tag != 0);
      MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
  
@@ -50,7 +253,7 @@
      MapPropAnimationManager_UnloadOneShotAnimation(animMan, oneShotAnimation);
      MapPropOneShotAnimation_Reset(oneShotAnimation);
  }
-@@ -780,13 +802,21 @@
+@@ -780,13 +921,21 @@
      GF_ASSERT(tag != 0);
  
      MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);
@@ -73,7 +276,7 @@
  
      return MapPropAnimation_IsLoopFinished(animation) != FALSE;
  }
-@@ -794,5 +824,10 @@
+@@ -794,5 +943,10 @@
  const int MapPropOneShotAnimationManager_GetAnimationMapPropModelID(MapPropOneShotAnimationManager *const oneShotAnimMan, const int tag)
  {
      MapPropOneShotAnimation *oneShotAnimation = MapPropOneShotAnimationManager_GetAnimation(oneShotAnimMan, tag);

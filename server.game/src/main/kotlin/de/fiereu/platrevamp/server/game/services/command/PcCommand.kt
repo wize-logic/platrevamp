@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.server.game.services.command
 
+import de.fiereu.platrevamp.common.auth.AccountRole
 import de.fiereu.platrevamp.common.dialog.DialogLine
 import de.fiereu.platrevamp.common.dialog.TextId
 import de.fiereu.platrevamp.common.enums.Direction
@@ -35,6 +36,11 @@ private val log = KotlinLogging.logger {}
  * `MapHeader_GetMapLabelTextID`, so a ported town names itself out of the location bank the port
  * appended to, and this server never has to know which string that is. [MAP_LABEL_BANK] is the bank
  * number that says so; `mmo/include/game.h` carries the same constant.
+ *
+ * A working build's door, not a release's. The ported regions are not part of a Sinnoh release: a
+ * release client builds no TRAVEL row (mmo/Makefile, DEV_FEATURES), and this is the server's half
+ * of the same rule, so a client that sends `/pc` by hand gets the answer any unknown command gets
+ * unless the account carries the developer role, the way [WarpCommand] is gated.
  */
 @Singleton
 class PcCommand
@@ -48,6 +54,7 @@ constructor(
   override val name = "pc"
   override val usage = "/pc [here]"
   override val description = "travel to a PC you have logged into before"
+  override val role = AccountRole.DEVELOPER
 
   override suspend fun run(ctx: CommandContext) {
     val s = ctx.state

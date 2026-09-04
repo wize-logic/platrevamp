@@ -135,7 +135,7 @@ the git trees the programs are built from.
 | `revision.txt` | this repository's commit count (`git rev-list --count HEAD`) | yes — the launcher's feed reads it as the install revision |
 | `mods/` and `rom/` | this repository | yes, as two EMPTY directories — they are where the player puts their own, and each program looks in its own one. What may go in `mods/` is the two rows below |
 | `logs/` | this repository | yes, EMPTY, and only as a signpost. Every log the client writes goes here — the session trace, the window's ledger, a crash report — so being asked for one is a folder to zip rather than three temp-directory paths. The programs make it themselves at run time (`mmo_plat_log_dir`), which they must: a feed lists files and cannot carry an empty directory, so an install that auto-updated into this build would otherwise never have one |
-| `rom/pokeplatinum.us.nds` | Nintendo's cartridge image, ~128 MB | **no** — the player builds it and drops it in `rom/` |
+| `rom/*.nds` | Nintendo's three cartridge images: Platinum (~128 MB), Heart Gold (~128 MB) and Black (~256 MB) | **no** — the player's own legal backups, dropped in `rom/` under any names; the front door refuses to start without all three |
 | cooked overlay of an authored package (hub, bodies, a magenta placeholder species) | this repository | **may** — it goes in `mods/`; 21.3 is the unit that ships one, and this tarball does not yet |
 | cooked overlay filled from a player ROM (`mods/imports`, a ported Johto map, a Gen 4/5 face, any NARC member the porter wrote) | the cartridge the player supplied | **no** — the import stays on the machine that filled it. `mods/` is where the player puts their own; this script never fills it |
 | a Gen-5 (or any later) species face taken from a commercial image | Nintendo | **no** — the player who owns that cartridge imports it; this client refuses the id until an overlay the player built actually serves it |
@@ -153,9 +153,13 @@ file, so nothing extra has to travel for it.
 
 ## What the player supplies
 
-1. **The cartridge image**, `rom/pokeplatinum.us.nds`, built from the
-   pokeplatinum decompilation. The launcher and the game both look in
-   `rom/` when nothing else names one.
+1. **Three cartridge images** in `rom/`: legal backups of the player's own
+   Platinum, Heart Gold and Black cartridges, under any file names (the
+   launcher reads the header code of each; SoulSilver and White stand in
+   for the last two). The game runs on the Platinum one; the other two
+   fill the packages a working build cooks. Play refuses until all three
+   are there. The launcher and the game both look in `rom/` when nothing
+   else names one.
 2. **Nothing about the server.** The address is not the player's to name:
    it is compiled into the programs (`SERVER_HOST`, `mmo/PLAY.md`), so a
    package is a client for one world. Whoever runs `mmo/dist.sh` supplies

@@ -152,9 +152,14 @@ battle ([UI.md](UI.md) is that layer's guide). It is retail's:
   is the box's, not the pen's.
 * **the HUD bar**, bottom-right, with retail's ten buttons in retail's
   order: Bag, Trainer, Community, PvP, Pokedex, Egg Incubators, Trade,
-  Mail, Gift Shop, Menu. Retail's own default keys reach them without the
-  pointer — **B** bag, **C** trainer, **N** pokedex, **D** the Menu popup,
-  **V** friends, **G** team, **I** incubators, **P** trade, **H** the FAQ.
+  Mail, Gift Shop, Menu, and one of ours before Menu: **Pokegear**,
+  HeartGold's own device (its map of Johto and Kanto with Fly, its radio,
+  its phone and its skins), which opens when the `hgss` package is loaded
+  and says so when it is not -- a working build's button; a release is a
+  Sinnoh client and has none. Retail's own default keys reach them without
+  the pointer — **B** bag, **C** trainer, **N** pokedex, **D** the Menu
+  popup, **V** friends, **G** team, **I** incubators, **P** trade, **H** the
+  FAQ — and **M** is the Pokegear's.
   Bag, Trainer, Pokedex and (from Menu) Party and Settings open the
   *engine's* own screens — with their results: an item used from the bag
   runs (the Explorer Kit descends), the party menu's Summary opens the
@@ -190,10 +195,14 @@ extracted retail client's `data/themes/default`. The art never ships with
 this client; without it the same UI draws itself from primitives.
 
 F10 moves the window's UI between both screens, the top one and the bottom
-one. Walking, there IS no second
-screen: the window draws nothing where the Poketch would be, so the world
-and the box are the whole picture. Bag and battle keep the engine's own
-bottom screen in a band beside the world. Headless, START still opens the
+one. Walking, there is no second
+screen by default: the window draws nothing where the Poketch would be, so
+the world and the box are the whole picture. K, or the bar's Poketch
+button, brings the device back — the game's own watch, on the game's own
+lower screen, in a band beside the world — and K puts it away again. It
+stays as you left it through a bag, a battle and a map change. Bag and
+battle keep the engine's own bottom screen in that band whichever way the
+Poketch is set. Headless, START still opens the
 engine keyboard on the lower screen — the same 6x13 grid a nickname is
 drawn from, re-hosted so the field stays up. OK sends the line. A chat
 line is 64 glyphs; [ENGINE_LIMITS.md](ENGINE_LIMITS.md) has where that

@@ -158,8 +158,16 @@ void platrevamp_bag_registered(void *bag, u32 item)
  * copy silently and the reseat takes it back. Rare, and honest beats rich.) */
 int platrevamp_bag_gate_add(void *bag, u16 item, u16 count)
 {
-    if (!platrevamp_bag_may_write() && is_display_bag(bag))
+    if (!platrevamp_bag_may_write() && is_display_bag(bag)) {
         report_bag_delta(item, (int)count);
+        /* The party menu's TAKE puts the item in the bag and clears the
+         * monster's hand, and only the bag half was ever reported: the item
+         * arrived in the bag and the record still had the monster holding it,
+         * so the next reseat put it back in its hand and the player had two.
+         * The remove gate marks the party for the same reason (a GIVE), and a
+         * script's gift marking it too costs one report of unchanged rows. */
+        platrevamp_party_mark_touched();
+    }
     return 1;
 }
 

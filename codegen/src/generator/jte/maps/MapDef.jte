@@ -21,7 +21,10 @@ import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapFrameScript
 import de.fiereu.platrevamp.maps.NpcDef
 import de.fiereu.platrevamp.maps.WarpTile
+import de.fiereu.platrevamp.items.generated.Items
 import de.fiereu.platrevamp.maps.EncounterVariant
+import de.fiereu.platrevamp.maps.HeadbuttTree
+import de.fiereu.platrevamp.maps.RockSmashRubble
 import de.fiereu.platrevamp.maps.WildEncounterForms
 import de.fiereu.platrevamp.maps.WildEncounterOverride
 import de.fiereu.platrevamp.maps.WildEncounterSlot
@@ -60,5 +63,7 @@ internal val ${objectName}: MapDef =
 @if(!map.getTerrainRef().isEmpty())
         hasGrass = ${map.getHasGrass()},
         terrain = ${map.getTerrainRef()},
+        headbuttTrees = ${RenderUtil.INSTANCE.headbuttTrees(map.getHeadbuttTrees())},
+        rubble = ${RenderUtil.INSTANCE.rubble(map.getRubble())},
 @endif
     )

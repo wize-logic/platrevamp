@@ -410,7 +410,11 @@ static void test_bar_table(void)
 {
     static const char *const order[VIEW_UI_BAR_N] = {
         "Bag", "Trainer", "Community", "PvP", "Pokedex",
-        "Egg Incubators", "Trade", "Mail", "Gift Shop", "Menu"
+        "Egg Incubators", "Trade", "Mail", "Gift Shop", "Poketch",
+#if PLATREVAMP_PIN_DEV_FEATURES
+        "Pokegear",
+#endif
+        "Menu"
     };
     int i, j, ok_order = 1, ok_keys = 1, ok_act = 1;
 
@@ -429,11 +433,21 @@ static void test_bar_table(void)
         if (it->act == VIEW_UI_ACT_WINDOW && view_ui_win_def(it->arg) == NULL)
             ok_act = 0;
     }
-    CHECK(ok_order, "the bar is retail's ten buttons in retail's order");
+    CHECK(ok_order, PLATREVAMP_PIN_DEV_FEATURES
+          ? "the bar is retail's ten buttons in retail's order, then the Poketch and the Pokegear before Menu"
+          : "the bar is retail's ten buttons in retail's order, then the Poketch, and no Pokegear in a release");
     CHECK(view_ui_bar_item(-1) == NULL &&
               view_ui_bar_item(VIEW_UI_BAR_N) == NULL,
           "and asking past either end answers nothing");
     CHECK(ok_act, "every button names a screen, a popup or a window it has");
+
+    /* The Poketch is the one button that asks the guest for nothing: the
+     * device is already running on the game's own lower screen and this only
+     * says whether the window draws it. Making it a SCREEN command is how it
+     * would quietly become a second UI over the one the game has. */
+    CHECK(view_ui_bar_item(VIEW_UI_BAR_POKETCH)->act == VIEW_UI_ACT_POKETCH &&
+              view_ui_bar_item(VIEW_UI_BAR_POKETCH)->key == 'k',
+          "the Poketch button toggles the window's second screen, on K");
 
     /* One key, one thing: a letter bound twice would fire both. */
     for (i = 0; i < VIEW_UI_BAR_N; i++) {

@@ -28,6 +28,7 @@ import de.fiereu.platrevamp.net.game.packets.ScriptGrantPacket
 import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptVarEntry
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
+import de.fiereu.platrevamp.pokemon.EvolutionRegistry
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleRng
@@ -72,6 +73,7 @@ class LocalScriptServiceTest :
           levelsGained: Int = 30,
           contestPointsGained: Int = 1_000,
           ribbonsWon: Int = 4,
+          friendshipGained: Int = 500,
       ) =
           GrantBudget(
               GrantBudget.Limits(
@@ -81,6 +83,7 @@ class LocalScriptServiceTest :
                   levelsGained = levelsGained,
                   contestPointsGained = contestPointsGained,
                   ribbonsWon = ribbonsWon,
+                  friendshipGained = friendshipGained,
               ),
           ) {
             0L
@@ -109,6 +112,7 @@ class LocalScriptServiceTest :
               UndergroundTalkService(SessionRegistry()),
               ItemRegistry(),
               SpeciesRegistry(),
+              EvolutionRegistry(),
               budget,
               MoveRegistry(),
               ReportedIndividual(testGameConfig()),
@@ -471,6 +475,311 @@ class LocalScriptServiceTest :
             // A fight's worth of growth: recorded.
             report(level = 22, xp = seated.xp + 500, hp = 3)
             store.getCharacter(id)!!.pokemon.single().level shouldBe 22
+          }
+        }
+
+        /**
+         * The engine runs the game's own evolution screen, so a monster that evolves has already
+         * changed species on the client by the time the report arrives. Nothing else on the wire
+         * carries a species for a monster this server already knows, so without this the record
+         * kept the species it had before the fight and a relog handed it back.
+         */
+        test("a battle outcome carries the species the engine evolved the monster into") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            // Charmander, one level short of the sixteen it becomes a Charmeleon at.
+            val seated = store.addPokemon(id, factory.create(4, 15, BattleRng(seed = 1))!!)!!
+
+            fun report(level: Int, species: Int) =
+                svc.onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    seated.id,
+                                    level,
+                                    seated.xp,
+                                    hp = 1,
+                                    moves = List(4) { BattleOutcomeMove(0, 0) },
+                                    species = species))),
+                        session,
+                    ))
+
+            // A species the level does not reach yet: refused, and the record stands.
+            report(level = 15, species = 5)
+            store.getCharacter(id)!!.pokemon.single().dexId shouldBe 4
+
+            // The evolution the fight really produced.
+            report(level = 16, species = 5)
+            store.getCharacter(id)!!.pokemon.single().dexId shouldBe 5
+
+            // A species a Charmeleon does not become at all.
+            report(level = 16, species = 149)
+            store.getCharacter(id)!!.pokemon.single().dexId shouldBe 5
+
+            // A report making no claim leaves the evolved species alone.
+            report(level = 16, species = 0)
+            store.getCharacter(id)!!.pokemon.single().dexId shouldBe 5
+          }
+        }
+
+        test("a battle outcome carries the friendship the engine walked into it") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            // A Golbat, which becomes a Crobat on friendship and on nothing else.
+            val seated = store.addPokemon(id, factory.create(42, 30, BattleRng(seed = 1))!!)!!
+            // A fresh monster starts at its own species' base, not at a flat number.
+            seated.friendship shouldBe 70
+
+            fun report(friendship: Int, species: Int = 0) =
+                svc.onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    seated.id,
+                                    level = 30,
+                                    xp = seated.xp,
+                                    hp = 1,
+                                    moves = List(4) { BattleOutcomeMove(0, 0) },
+                                    species = species,
+                                    friendship = friendship))),
+                        session,
+                    ))
+
+            // One short of the threshold: the friendship is kept and the evolution is not.
+            report(friendship = 219, species = 169)
+            store.getCharacter(id)!!.pokemon.single().friendship shouldBe 219
+            store.getCharacter(id)!!.pokemon.single().dexId shouldBe 42
+
+            report(friendship = 220, species = 169)
+            store.getCharacter(id)!!.pokemon.single().friendship shouldBe 220
+            store.getCharacter(id)!!.pokemon.single().dexId shouldBe 169
+
+            // Fainting takes it back down, which the record follows.
+            report(friendship = 200)
+            store.getCharacter(id)!!.pokemon.single().friendship shouldBe 200
+
+            // A client making no claim leaves it where it is.
+            report(friendship = -1)
+            store.getCharacter(id)!!.pokemon.single().friendship shouldBe 200
+          }
+        }
+
+        test("a battle outcome carries the item the party menu gave the monster") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val catalogue = ItemRegistry()
+            val razorClaw = catalogue.idOf(Items.RAZOR_CLAW)
+            val leftovers = catalogue.idOf(Items.LEFTOVERS)
+            // A Sneasel, which becomes a Weavile on a Razor Claw and on nothing else.
+            val seated = store.addPokemon(id, factory.create(215, 30, BattleRng(seed = 1))!!)!!
+            seated.heldItemId shouldBe 0
+
+            fun report(heldItemId: Int, species: Int = 0) =
+                svc.onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    seated.id,
+                                    level = 30,
+                                    xp = seated.xp,
+                                    hp = 1,
+                                    moves = List(4) { BattleOutcomeMove(0, 0) },
+                                    species = species,
+                                    heldItemId = heldItemId))),
+                        session,
+                    ))
+
+            // A GIVE. The bag half of it is a BagDelta of its own and nothing here moves the bag.
+            report(heldItemId = razorClaw)
+            store.getCharacter(id)!!.pokemon.single().heldItemId shouldBe razorClaw
+
+            // The evolution the item is the whole trigger for. The report carries no item, because
+            // the game clears a held item as it evolves on one. The check reads the stored one.
+            report(heldItemId = 0, species = 461)
+            store.getCharacter(id)!!.pokemon.single().dexId shouldBe 461
+            store.getCharacter(id)!!.pokemon.single().heldItemId shouldBe 0
+
+            // A client making no claim leaves it where it is; a TAKE says 0 and is taken.
+            report(heldItemId = leftovers)
+            report(heldItemId = -1)
+            store.getCharacter(id)!!.pokemon.single().heldItemId shouldBe leftovers
+            report(heldItemId = 0)
+            store.getCharacter(id)!!.pokemon.single().heldItemId shouldBe 0
+          }
+        }
+
+        test("an Everstone on the record refuses the evolution the report claims") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val everstone = ItemRegistry().idOf(Items.EVERSTONE)
+            val seated = store.addPokemon(id, factory.create(4, 15, BattleRng(seed = 1))!!)!!
+
+            fun report(heldItemId: Int, species: Int = 0) =
+                svc.onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    seated.id,
+                                    level = 16,
+                                    xp = seated.xp,
+                                    hp = 1,
+                                    moves = List(4) { BattleOutcomeMove(0, 0) },
+                                    species = species,
+                                    heldItemId = heldItemId))),
+                        session,
+                    ))
+
+            report(heldItemId = everstone)
+            store.getCharacter(id)!!.pokemon.single().heldItemId shouldBe everstone
+            // The engine would not have run the screen at all, so the claim is a client's.
+            report(heldItemId = everstone, species = 5)
+            store.getCharacter(id)!!.pokemon.single().dexId shouldBe 4
+            // Taken off, the same level-up stands.
+            report(heldItemId = 0)
+            report(heldItemId = 0, species = 5)
+            store.getCharacter(id)!!.pokemon.single().dexId shouldBe 5
+          }
+        }
+
+        test("a key item is not something a monster can be reported holding") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val seated = store.addPokemon(id, factory.create(215, 30, BattleRng(seed = 1))!!)!!
+
+            fun report(heldItemId: Int) =
+                svc.onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    seated.id,
+                                    level = 30,
+                                    xp = seated.xp,
+                                    hp = 1,
+                                    moves = List(4) { BattleOutcomeMove(0, 0) },
+                                    heldItemId = heldItemId))),
+                        session,
+                    ))
+
+            // The game's own give flow never offers one, so a report of one is a client sending
+            // numbers rather than recording a scene.
+            report(KEY_ITEM_IDS.first)
+            store.getCharacter(id)!!.pokemon.single().heldItemId shouldBe 0
+            // An id no registry knows is the same thing said differently.
+            report(60_000)
+            store.getCharacter(id)!!.pokemon.single().heldItemId shouldBe 0
+          }
+        }
+
+        test("friendship stops being taken once the allowance for the window is gone") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager(), budget = budget(friendshipGained = 100))
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val seated = store.addPokemon(id, factory.create(42, 30, BattleRng(seed = 1))!!)!!
+
+            fun report(friendship: Int) =
+                svc.onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    seated.id,
+                                    level = 30,
+                                    xp = seated.xp,
+                                    hp = 1,
+                                    moves = List(4) { BattleOutcomeMove(0, 0) },
+                                    friendship = friendship))),
+                        session,
+                    ))
+
+            // Eighty of the hundred, taken.
+            report(friendship = 150)
+            store.getCharacter(id)!!.pokemon.single().friendship shouldBe 150
+            // The jump to the evolution threshold is seventy more, past what is left.
+            report(friendship = 220)
+            store.getCharacter(id)!!.pokemon.single().friendship shouldBe 150
+          }
+        }
+
+        /**
+         * The species is settled against the level the record is going to hold, not the one the
+         * report claims. A window that has run out of levels keeps the monster where it was, and an
+         * evolution taken at the claimed level would have left a Charmeleon standing at 15.
+         */
+        test("a level the window refuses does not carry an evolution with it") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager(), budget(levelsGained = 0))
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            val seated = store.addPokemon(id, factory.create(4, 15, BattleRng(seed = 1))!!)!!
+
+            svc.onBattleOutcome(
+                PacketEvent(
+                    BattleOutcomePacket(
+                        listOf(
+                            BattleOutcomeMon(
+                                seated.id,
+                                level = 16,
+                                xp = seated.xp,
+                                hp = 1,
+                                moves = List(4) { BattleOutcomeMove(0, 0) },
+                                species = 5))),
+                    session,
+                ))
+
+            val after = store.getCharacter(id)!!.pokemon.single()
+            after.level shouldBe 15
+            after.dexId shouldBe 4
           }
         }
 

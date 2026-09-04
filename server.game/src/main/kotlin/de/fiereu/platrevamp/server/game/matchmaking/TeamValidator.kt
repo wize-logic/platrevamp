@@ -31,11 +31,10 @@ sealed interface TeamVerdict {
  * fight has to obey and one is a disclosure rule the team-preview screen honours, and none of those
  * four is this class's business.
  *
- * **Three of the nine cannot be answered from what a monster record holds.** There is no held item
- * on the record, and nothing marks a monster as a rental, so Unique Item, No Summoned and Only One
- * Summoned have no data to check. This class does not quietly pass them: [unsupported] lists them
- * for a queue, so a queue that declares one is a configuration error caught at startup rather than
- * a rule silently unenforced in a match.
+ * **Two of the nine cannot be answered from what a monster record holds.** Nothing marks a monster
+ * as a rental, so No Summoned and Only One Summoned have no data to check. This class does not
+ * quietly pass them: [unsupported] lists them for a queue, so a queue that declares one is a
+ * configuration error caught at startup rather than a rule silently unenforced in a match.
  *
  * The order the checks run in is ours. It goes from the structural to the particular -- is this a
  * party at all, are its levels right, is every species allowed here, then the clauses -- so the
@@ -96,6 +95,14 @@ constructor(
         return TeamVerdict.Refused(SignupOutcome.CLAUSE_VIOLATED, it.clause)
       }
     }
+    settingFor(rules, Clause.UNIQUE_ITEM)?.let {
+      // Two monsters carrying nothing are not two monsters carrying the same thing, so only the
+      // ones actually holding something are compared.
+      val holders = fighters.map { m -> m.heldItemId }.filter { id -> id != 0 }
+      if (holders.distinct().size != holders.size) {
+        return TeamVerdict.Refused(SignupOutcome.CLAUSE_VIOLATED, it.clause)
+      }
+    }
     settingFor(rules, Clause.MINIMUM_OWN_CAUGHT)?.let {
       if (fighters.count { m -> m.ot == ownerName } < it.value) {
         return TeamVerdict.Refused(SignupOutcome.CLAUSE_VIOLATED, it.clause, it.value)
@@ -125,9 +132,8 @@ constructor(
       rules.teamClauses.firstOrNull { it.clause == clause }
 
   private companion object {
-    /** No monster record carries a held item or a rental mark, so these have nothing to read. */
-    val UNANSWERABLE =
-        setOf(Clause.UNIQUE_ITEM, Clause.NO_RENTALS, Clause.ONE_RENTAL_ACROSS_PARTIES)
+    /** No monster record carries a rental mark, so these have nothing to read. */
+    val UNANSWERABLE = setOf(Clause.NO_RENTALS, Clause.ONE_RENTAL_ACROSS_PARTIES)
 
     /** Longer than any line in the data; a bound rather than a trust. */
     const val MAX_EVOLUTION_DEPTH = 8

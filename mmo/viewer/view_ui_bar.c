@@ -27,6 +27,11 @@ int view_ui_bar_quit(const struct view_ui_bar *b)
     return b != NULL && b->quit;
 }
 
+int view_ui_bar_poketch(const struct view_ui_bar *b)
+{
+    return b != NULL && b->poketch;
+}
+
 /* Up while the session is in the world, and never in the lobby: the buttons
  * name screens that need a character standing on a map. */
 static int bar_live(const struct view_ui_bar *b)
@@ -109,6 +114,14 @@ static int act(struct view_ui_bar *b, const struct view_ui_item *it,
         break;
     case VIEW_UI_ACT_QUIT:
         b->quit = 1;
+        break;
+    case VIEW_UI_ACT_POKETCH:
+        /* Nothing is asked of the guest: the device is already running down
+         * there and this is only whether the window draws it. So the answer
+         * is the same in a battle, in the bag and on a map that is still
+         * loading — it is remembered, and it is what the picture goes back
+         * to when the field owns its second screen again. */
+        b->poketch = !b->poketch;
         break;
     case VIEW_UI_ACT_NOTICE:
     default:
@@ -335,7 +348,11 @@ static void bar_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
         view_ui_panel(ren, &L.bar, VIEW_UI_COL_GROUND, VIEW_UI_COL_LINE);
     for (i = 0; i < VIEW_UI_BAR_N; i++) {
         const struct view_ui_item *it = view_ui_bar_item(i);
-        int down = it->act == VIEW_UI_ACT_MENU && b->menu == it->arg;
+        /* Retail's pressed art is for a button whose popup is open; the
+         * Poketch has no popup, and "the screen it names is up" is the same
+         * thing to look at, so it holds the button down while it is on. */
+        int down = (it->act == VIEW_UI_ACT_MENU && b->menu == it->arg)
+                || (it->act == VIEW_UI_ACT_POKETCH && b->poketch);
         int hot = view_ui_hit(&L.btn[i], mx, my) || down;
 
         draw_button(ren, g, &L.btn[i], it, view_ui_bar_label(i, L.shortened),

@@ -2,7 +2,6 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.PokemonContainer
-import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.utils.hexToBytes
 import de.fiereu.platrevamp.net.game.packets.LocalPlayerStatePacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
@@ -115,11 +114,10 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
    * story store under `region/BADGE_ID_NAME` (see [Badge]) because that store is what already
    * persists per-character state; this is the only place it is turned back into the packet's list.
    */
-  private fun earnedBadges(stored: StoredCharacter): List<Short> {
-    val region =
-        Region.byWireValue(stored.info.positionRegionId)?.name?.lowercase() ?: return emptyList()
-    return Badge.entries.filter { it.keyIn(region) in stored.storyFlags }.map(Badge::wireId)
-  }
+  private fun earnedBadges(stored: StoredCharacter): List<Short> =
+      // Every region's, wherever the character stands: a Johto badge is earned in Johto and shown
+      // on the card anywhere, and the wire ids keep the regions apart (Badge).
+      Badge.entries.filter { it.key in stored.storyFlags }.map(Badge::wireId)
 
   // Missing it leaves player state uninitialised and the client crashes reading it, for example
   // when opening the battle bag.

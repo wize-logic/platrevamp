@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.server.game.battle
 
+import de.fiereu.platrevamp.common.MAX_FRIENDSHIP
 import de.fiereu.platrevamp.common.enums.MoveEffect
 import de.fiereu.platrevamp.moves.MoveDef
 import de.fiereu.platrevamp.moves.MoveRegistry
@@ -315,8 +316,20 @@ constructor(
         // No monster holds an item on this server (the record has no field for one), so the
         // doubled power is the only power Acrobatics has.
         MoveEffect.ACROBATICS -> move.power * 2
+        // Both of these are the friendship on the record and nothing else, which is why they sat at
+        // the table's power of 1 until it had a column. A monster that has never been walked is
+        // near the floor and one at the evolution threshold is near the 102 ceiling.
+        MoveEffect.RETURN -> friendshipPower(attacker.source.friendship)
+        MoveEffect.FRUSTRATION -> friendshipPower(MAX_FRIENDSHIP - attacker.source.friendship)
         else -> move.power
       }
+
+  /**
+   * Return and Frustration, whose power is `10 * friendship / 25` on the value the move reads. The
+   * floor is the table's own power for them, because a move with no power at all does no damage.
+   */
+  private fun friendshipPower(value: Int): Int =
+      (10 * value.coerceIn(0, MAX_FRIENDSHIP) / 25).coerceAtLeast(1)
 
   private fun applyStage(
       action: TurnAction,

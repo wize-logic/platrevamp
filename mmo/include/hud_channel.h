@@ -183,6 +183,11 @@ extern "C" {
 #define PLATREVAMP_HUD_SCREEN_PARTY   1
 #define PLATREVAMP_HUD_SCREEN_DEX     2
 #define PLATREVAMP_HUD_SCREEN_TRAINER 3
+/* The TRAINER screen's slot byte (bits 8..15 of the argument) says whose
+ * card: this engine's own, or the ported regions' -- Johto's eight and
+ * Kanto's eight in the same case, one page each. */
+#define PLATREVAMP_HUD_CARD_SINNOH 0
+#define PLATREVAMP_HUD_CARD_JOHTO_KANTO 1
 #define PLATREVAMP_HUD_SCREEN_OPTIONS 4
 #define PLATREVAMP_HUD_SCREEN_START   5
 /* One party member's status page, the slot in the argument's next byte
@@ -192,7 +197,12 @@ extern "C" {
 /* The global trade link. Not an engine app: the guest's own list screen
  * (platrevamp_gtl.c) opens on the next settled field. */
 #define PLATREVAMP_HUD_SCREEN_GTL     7
-#define PLATREVAMP_HUD_SCREEN_N       8
+/* HeartGold's Pokegear: the device with the map, the radio, the phone and
+ * the skins (mods/platrevamp/src/platrevamp_pokegear.c). The window's own button
+ * and the M key open it; the guest refuses when no package carries it, and
+ * a release builds neither (endpoint.h, platrevamp_dev_features). */
+#define PLATREVAMP_HUD_SCREEN_POKEGEAR 8
+#define PLATREVAMP_HUD_SCREEN_N       9
 
 struct platrevamp_hud_chat {
     uint32_t type; /* PLATREVAMP_HUD_CHAT_* */

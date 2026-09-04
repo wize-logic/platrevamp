@@ -87,7 +87,64 @@ HAND_ROWS = {"ScrCmd_374": "HideObject", "MakeObjectVisible": "ShowObject",
              # the var they name; WhiteOut and BlackOutFromBattle both start
              # the field's black-out task and nothing else.
              "CheckBattleWon": "CheckWonBattle",
-             "WhiteOut": "BlackOutFromBattle"}
+             "WhiteOut": "BlackOutFromBattle",
+             # The bag's two writes, read in both bodies: item var, count var,
+             # the result into a var. GiveItem is Bag_AddItem and AddItem is
+             # Bag_TryAddItem; TakeItem is Bag_TakeItem and RemoveItem is
+             # Bag_TryRemoveItem. This client's bag is a display of the
+             # server's, so either write is reported as a delta and the
+             # server's answer is what stays (platrevamp_bag.c).
+             "GiveItem": "AddItem",
+             "TakeItem": "RemoveItem",
+             # Item var in, TM-or-HM into a var: Item_IsHMMove/ItemIsTM in
+             # both bodies, the two shorts either side of the opcode.
+             "ItemIsTMOrHM": "IsItemTMHM",
+             # A badge held: the badge number in, PlayerProfile_TestBadgeFlag
+             # there and TrainerInfo_HasBadge here into the var. On a ported
+             # map the mod answers it from the server's world state instead
+             # (patches/src/scrcmd_system_flags.c), because the sixteen
+             # badges of Johto and Kanto are not TrainerInfo's eight.
+             "CheckBadge": "CheckBadgeAcquired",
+             # The bag asked whether it holds a count of an item: item and
+             # count in, Bag_HasItem there and Bag_CanRemoveItem here into
+             # the var. The two games number their items the same way
+             # (tools/gen_idmap_items.py measured it).
+             "HasItem": "CheckItem",
+             # The money box, one body each side: create the window at a
+             # tile column and row, print the balance into it, delete it
+             # (scrcmd_moneybox.c against scrcmd_money.c).
+             "ShowMoneyBox": "ShowMoney",
+             "HideMoneyBox": "HideMoney",
+             "UpdateMoneyBox": "UpdateMoneyDisplay",
+             # Money asked and money taken. The immediate pair reads a word
+             # (GetMoney < amount into a var; SubMoney), the var one a
+             # short; TrainerInfo_Money and TrainerInfo_TakeMoney here.
+             "HasEnoughMoneyImmediate": "CheckMoney",
+             "SubMoneyImmediate": "RemoveMoney",
+             "SubMoneyVar": "RemoveMoney2",
+             # The party pick behind a name rater or a move tutor: open the
+             # party menu in its pick-one mode and wait on the application;
+             # read the slot it picked (7 there is rewritten to 255, and
+             # 0xFF is what this game's menu answers for nobody); return to
+             # the field; and whether the picked Pokemon's OT id is somebody
+             # else's -- both write FALSE for one's own.
+             "PartySelectUI": "SelectMoveTutorPokemon",
+             "GetPartySelection": "GetSelectedPartySlot",
+             "RestoreOverworld": "ReturnToField",
+             "PartyMonIsMine": "CheckIsPartyMonOutsider",
+             # A person put down somewhere, facing somewhere: local id, x, y,
+             # z and a direction into MapObject_SetPositionFromXYZAndDirection
+             # there and MapObject_SetPosDirFromCoords here, the height
+             # recomputed by both.
+             "MovePersonFacing": "SetPosition",
+             # A party Pokemon's nickname into a template slot: a byte for
+             # the slot, a var for the party index, BufferBoxMonNickname /
+             # StringTemplate_SetNickname on the box half of the Pokemon.
+             "BufferPartyMonNick": "BufferPartyMonNickname",
+             # A random number under a bound into a var: LCRandom() % modulo
+             # there, LCRNG_Next() % upperBound here, and both yield the
+             # frame after.
+             "Random": "GetRandom"}
 
 # Classes the two macro files cannot say and both bodies do. HeartGold's
 # assembler calls these operands `arg0`, so the alignment could only call
@@ -95,7 +152,25 @@ HAND_ROWS = {"ScrCmd_374": "HideObject", "MakeObjectVisible": "ShowObject",
 # ShowPerson is this game's AddObject (create the map's object event by
 # local id), and the two visibility commands above take the same id.
 HAND_CLASSES = {"ShowPerson": "local", "ScrCmd_374": "local",
-                "MakeObjectVisible": "local"}
+                "MakeObjectVisible": "local",
+                # Two special vars, read and written at runtime: HeartGold's
+                # macro calls them arg0 and arg1, which says nothing.
+                "ItemIsTMOrHM": "story,story",
+                # The rows paired by hand above, each operand read in both
+                # bodies: an item or a badge number is a value (the two games
+                # agree on both numberings), a var the answer lands in is
+                # `story` (a runtime slot the fold tracks), a person is local.
+                "CheckBadge": "value,story",
+                "HasItem": "value,value,story",
+                "ShowMoneyBox": "value,value",
+                "HasEnoughMoneyImmediate": "story,value",
+                "SubMoneyImmediate": "value",
+                "SubMoneyVar": "story",
+                "GetPartySelection": "story",
+                "PartyMonIsMine": "story,story",
+                "MovePersonFacing": "local,value,value,value,value",
+                "BufferPartyMonNick": "value,story",
+                "Random": "story,story"}
 
 # What this game's own macro calls an operand -> what a port may do with it.
 #
@@ -131,6 +206,8 @@ OPERAND = {
     # same national table at the same numbers in both games, so the id is
     # data here, not an index numbered per game.
     "slot": "value", "templatearg": "value", "item": "value",
+    # A bag pocket number, the same eight in both games (POCKET_*).
+    "pocket": "value",
     # The signpost window's command, which one macro apiece names `command`
     # and `cmd`. Both games read the byte and store it in the same field of
     # the same object, and the five values line up exactly: 0 nothing,
@@ -191,6 +268,29 @@ def macros(path: Path) -> dict[str, tuple[str, list[int], list[str]]]:
             base = hit.group(1) if hit else ""
             names.append("offset" if "-.-" in expr else base)
         out[name] = (emits[0][1], widths, names)
+    return out
+
+
+def pl_commands(pl: Path) -> dict[str, tuple[int, list[int]]]:
+    """This game's own commands by macro name: the opcode and the operand widths.
+
+    For a bank the porter WRITES in this game's opcodes rather than folds out of
+    the source's -- a routine the source has and this game has not -- the
+    pairing table is not enough, because the commands such a bank needs most
+    (a party slot by move, the HM cut-in, the obstacle animation) are exactly
+    the ones no source command pairs with. This reads them the way the pairing
+    does: the macro says the opcode's name and widths, the command table its
+    number.
+    """
+    pl_m = macros(pl / PL_MACROS)
+    pl_names = [m.group(1) for m in re.finditer(
+        r"^ScriptCommand\(\s*(\w+)\s*,", (pl / PL_TABLE).read_text(), re.M)]
+    pl_num = {n: i for i, n in enumerate(pl_names)}
+    out: dict[str, tuple[int, list[int]]] = {}
+    for name, (op, widths, _names) in pl_m.items():
+        i = pl_num.get(op)
+        if i is not None:
+            out[name] = (i, widths)
     return out
 
 
