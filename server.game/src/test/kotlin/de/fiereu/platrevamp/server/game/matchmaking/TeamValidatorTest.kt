@@ -40,6 +40,7 @@ private fun mon(
     ot: String = "Red",
     form: Int = 0,
     heldItemId: Int = 0,
+    offlineOrigin: Boolean = false,
 ): Pokemon =
     Pokemon(
         id = nextId++,
@@ -65,6 +66,7 @@ private fun mon(
         caughtAt = LocalDateTime.now(),
         form = form,
         heldItemId = heldItemId,
+        offlineOrigin = offlineOrigin,
     )
 
 /** Six distinct, unrelated, level-50 species -- a party that passes everything by default. */
@@ -74,7 +76,8 @@ private fun legalSix(ot: String = "Red") =
 private fun rules(
     group: TierGroup = TierGroup.OVER_USED,
     clauses: List<ClauseSetting>,
-) = QueueRules(MatchmakingQueue.OVER_USED, group, clauses)
+    queue: MatchmakingQueue = MatchmakingQueue.OVER_USED,
+) = QueueRules(queue, group, clauses)
 
 private val STANDARD =
     listOf(
@@ -185,5 +188,31 @@ class TeamValidatorTest :
         val withSleep = rules(clauses = STANDARD + ClauseSetting(Clause.SLEEP))
         withSleep.teamClauses.map { it.clause } shouldContainExactly STANDARD.map { it.clause }
         validator.validate(legalSix(), withSleep, "Red").shouldBeInstanceOf<TeamVerdict.Accepted>()
+      }
+
+      test("a ranked queue turns away a party holding a monster out of a save") {
+        val ranked = rules(clauses = STANDARD, queue = MatchmakingQueue.OVER_USED_RANKED)
+        ranked.noOfflineOrigin shouldBe true
+        val party = legalSix().dropLast(1) + mon(143, offlineOrigin = true)
+        validator.validate(party, ranked, "Red") shouldBe
+            TeamVerdict.Refused(SignupOutcome.MONSTER_BANNED)
+        // The rule is about where the monster came from and nothing else: the same six without it
+        // are the same six.
+        validator.validate(legalSix(), ranked, "Red") shouldBe TeamVerdict.Accepted
+      }
+
+      test("an unranked queue takes the same party") {
+        val unranked = rules(clauses = STANDARD)
+        unranked.noOfflineOrigin shouldBe false
+        val party = legalSix().dropLast(1) + mon(143, offlineOrigin = true)
+        validator.validate(party, unranked, "Red") shouldBe TeamVerdict.Accepted
+      }
+
+      test("every ranked queue asks, and no unranked one does") {
+        // The setting is a default off MatchmakingQueue.ranked rather than a list somebody keeps in
+        // step, so a queue added later is covered by having been declared ranked.
+        MatchmakingQueue.entries.forEach { queue ->
+          QueueRules(queue, TierGroup.OVER_USED, STANDARD).noOfflineOrigin shouldBe queue.ranked
+        }
       }
     })

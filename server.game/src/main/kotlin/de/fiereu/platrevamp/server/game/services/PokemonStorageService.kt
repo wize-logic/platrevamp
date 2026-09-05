@@ -11,6 +11,8 @@ import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.Containers
+import de.fiereu.platrevamp.server.game.storage.DAYCARE_SIZE
 import de.fiereu.platrevamp.server.game.storage.PC_STORAGE_SIZE
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
@@ -26,9 +28,14 @@ private const val RECORDS_PER_PACKET = 255
  * from a slot and put down on another. A destination that is already taken swaps, which is what the
  * client's own paired source/destination arrays describe.
  *
- * Only the party and the PC are addressable. The daycare, the battle boxes and the trade containers
- * are filled by the systems that own them, and a client that names one here is refused rather than
+ * The party, the PC and the day care are addressable; the battle boxes and the trade containers are
+ * filled by the systems that own them, and a client that names one here is refused rather than
  * quietly moving a monster somewhere no system will look after it.
+ *
+ * The day care is here because boarding one is the same gesture: the game hands a monster over the
+ * counter and takes it back later, and nothing else on the wire says so. Custody being the server's
+ * is the whole point of it — the boarder used to live only in the local save, so it was gone by the
+ * next login or, worse, back in the party as well as in the day care.
  */
 @Singleton
 class PokemonStorageService
@@ -65,25 +72,30 @@ constructor(
       return
     }
     val applied =
-        characterStore.rearrangeMonsters(charId) { party, pc -> apply(charId, moves, party, pc) }
+        characterStore.rearrangeMonsters(charId) { party, pc, daycare ->
+          apply(charId, moves, party, pc, daycare)
+        }
     // Resend either way: the client has already redrawn the slots it dragged, so a refusal has to
     // be corrected on screen and not only in the log.
     resend(session, charId)
     if (applied) log.info { "char=$charId moved ${moves.size} monster(s) between containers" }
   }
 
-  /** The rearranged party and PC, or null if any pair in the batch is one we will not make. */
+  /** The three rearranged containers, or null if any pair in the batch is one we will not make. */
   private fun apply(
       charId: Long,
       moves: List<PokemonMove>,
       party: List<Pokemon>,
       pc: List<Pokemon>,
-  ): Pair<List<Pokemon>, List<Pokemon>>? {
+      daycare: List<Pokemon>,
+  ): Containers? {
     val slots =
         mapOf(
             PokemonContainer.PARTY to
                 party.withIndex().associate { (i, m) -> i to m }.toMutableMap(),
             PokemonContainer.PC to pc.associateBy { it.containerSlot.toInt() }.toMutableMap(),
+            PokemonContainer.DAYCARE to
+                daycare.associateBy { it.containerSlot.toInt() }.toMutableMap(),
         )
     for (move in moves) {
       val from = slots[move.fromContainer]
@@ -129,13 +141,23 @@ constructor(
             .entries
             .sortedBy { it.key }
             .map { it.value.reseat(PokemonContainer.PC, it.key) }
-    return partyList to pcList
+    // The day care keeps the slots it was given rather than being packed down. Its two slots are
+    // the building's own, and the client reports them as the game holds them — including the shift
+    // the game makes when the first one empties, which arrives here as an ordinary pair.
+    val daycareList =
+        slots
+            .getValue(PokemonContainer.DAYCARE)
+            .entries
+            .sortedBy { it.key }
+            .map { it.value.reseat(PokemonContainer.DAYCARE, it.key) }
+    return Containers(partyList, pcList, daycareList)
   }
 
   private fun inRange(container: PokemonContainer, slot: Short): Boolean =
       when (container) {
         PokemonContainer.PARTY -> slot in 0 until MAX_PARTY_SIZE
         PokemonContainer.PC -> slot in 0 until PC_STORAGE_SIZE
+        PokemonContainer.DAYCARE -> slot in 0 until DAYCARE_SIZE
         else -> false
       }
 
@@ -144,7 +166,7 @@ constructor(
       else copy(container = container, containerSlot = slot.toShort())
 
   /**
-   * Send the two containers back as they now stand, so what the client shows is the server's.
+   * Send the three containers back as they now stand, so what the client shows is the server's.
    *
    * Public because a move is not the only thing that changes a container behind the box screen: a
    * seat made from a chat command changes one too, and a second copy of the chunking rule below is
@@ -158,6 +180,13 @@ constructor(
             hasChange = true,
             delete = false,
             pokemon = stored.pokemon,
+        ))
+    session.send(
+        PokemonContainerPacket(
+            container = PokemonContainer.DAYCARE,
+            hasChange = true,
+            delete = false,
+            pokemon = stored.daycare,
         ))
     // The first packet replaces the container, the rest merge into it by monster id, which is how
     // the client applies a container that does not fit in one.

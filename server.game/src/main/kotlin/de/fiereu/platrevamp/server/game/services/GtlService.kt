@@ -62,6 +62,7 @@ import de.fiereu.platrevamp.server.game.storage.GtlListing
 import de.fiereu.platrevamp.server.game.storage.GtlMonsterQuery
 import de.fiereu.platrevamp.server.game.storage.GtlRepository
 import de.fiereu.platrevamp.server.game.storage.GtlSaleRow
+import de.fiereu.platrevamp.server.game.storage.ImportRepository
 import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.LocalDateTime
@@ -123,6 +124,7 @@ constructor(
     private val shelf: GtlRepository,
     private val species: SpeciesRegistry,
     private val battles: BattleRegistry,
+    private val imports: ImportRepository,
 ) {
 
   /**
@@ -261,6 +263,12 @@ constructor(
                 session.send(notice("That monster is not yours to list."))
                 return
               }
+      // Before the monster leaves the party, because the take-back path is the expensive one and
+      // a marked monster has no business being on the shelf at any point of it.
+      if (mon.offlineOrigin) {
+        session.send(notice(refusedForOfflineOrigin(mon)))
+        return
+      }
       if (!store.releasePokemon(charId, monId)) {
         session.send(notice("Your last party monster cannot be listed."))
         return
@@ -283,6 +291,9 @@ constructor(
         session.send(notice("The listing could not be written."))
         return
       }
+      // The monster is in escrow now, so the player cannot quietly undo the save import that may
+      // have brought the one they listed in its place.
+      imports.seal(charId, LocalDateTime.now(), "a monster was listed on the market")
       resendContainers(session, charId)
       sendMoney(session, charId)
       session.send(GtlResultPacket(GtlResultPacket.CODE_LISTED, inserted.id, fee))

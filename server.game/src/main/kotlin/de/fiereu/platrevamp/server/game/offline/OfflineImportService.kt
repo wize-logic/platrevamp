@@ -1,0 +1,574 @@
+package de.fiereu.platrevamp.server.game.offline
+
+import de.fiereu.platrevamp.common.CharacterInfo
+import de.fiereu.platrevamp.common.Pokemon
+import de.fiereu.platrevamp.common.PokemonMove
+import de.fiereu.platrevamp.common.enums.EVs
+import de.fiereu.platrevamp.common.enums.IVs
+import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.enums.PokemonStat
+import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.offline.CartridgeLimits
+import de.fiereu.platrevamp.pokemon.SpeciesRegistry
+import de.fiereu.platrevamp.server.game.battle.StatCalculator
+import de.fiereu.platrevamp.server.game.script.Badge
+import de.fiereu.platrevamp.server.game.services.DuelService
+import de.fiereu.platrevamp.server.game.services.GrantBudget
+import de.fiereu.platrevamp.server.game.services.TradeService
+import de.fiereu.platrevamp.server.game.services.ViolationLog
+import de.fiereu.platrevamp.server.game.services.VmStoryKeys
+import de.fiereu.platrevamp.server.game.services.notice
+import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.SessionRegistry
+import de.fiereu.platrevamp.server.game.session.setMapAddress
+import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.ImportRecord
+import de.fiereu.platrevamp.server.game.storage.ImportRepository
+import de.fiereu.platrevamp.server.game.storage.LinkStore
+import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
+import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
+import de.fiereu.platrevamp.server.game.storage.StoredCharacter
+import io.github.oshai.kotlinlogging.KotlinLogging
+import java.time.Duration
+import java.time.LocalDateTime
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private val log = KotlinLogging.logger {}
+
+/** A save offered to the server, with the two things only the client that read it can say. */
+data class ImportRequest(
+    val characterId: Long,
+    val save: OfflineSave,
+    /** The client's hash of the file. Recognises the same save twice; decides nothing. */
+    val saveSha256: String,
+    val clientRevision: Int,
+)
+
+sealed interface ImportOutcome {
+  /**
+   * Something is mid-flight that the replacement would tear in half. Minutes, never a rule, and the
+   * sentence says so -- the player is meant to press it again.
+   */
+  data class TryAgain(val why: String) : ImportOutcome
+
+  /** A save no honest playthrough could have written, named by the row that said so. */
+  data class Refused(val why: String) : ImportOutcome
+
+  data class Landed(val record: ImportRecord, val verdicts: List<ImportVerdict>) : ImportOutcome
+}
+
+sealed interface UndoOutcome {
+  data class Restored(val record: ImportRecord) : UndoOutcome
+
+  data class Refused(val why: String) : UndoOutcome
+}
+
+/**
+ * An offline save coming back online: bounded, written down, and undoable.
+ *
+ * The door itself is [OfflineImportLegality], which decides what a save may contain. This is the
+ * event around it -- what may happen at all, what it costs, what is written down, and how it is
+ * taken back.
+ *
+ * **There is no waiting period.** The first draft of this was one import per character per seven
+ * days, and it was replaced the same evening it was written: a time lock on the online door locks
+ * out exactly the player the feature exists for, the one who played offline for a fortnight. What
+ * the week actually bounds is money ([weeklyMoneyCap]), which is the only thing an import can bring
+ * that is worth anything to anybody else. Everything else here is either a race guard, measured in
+ * minutes, or a record.
+ */
+@Singleton
+class OfflineImportService(
+    private val legality: OfflineImportLegality,
+    private val characters: CharacterStore,
+    private val saveBlocks: SaveBlockRepository,
+    private val imports: ImportRepository,
+    private val budget: GrantBudget,
+    private val violations: ViolationLog,
+    private val entityIds: EntityIdService,
+    private val species: SpeciesRegistry,
+    private val cartridge: CartridgeLimits,
+    private val trades: TradeService,
+    private val duels: DuelService,
+    private val links: LinkStore,
+    private val sessions: SessionRegistry,
+    private val clock: () -> LocalDateTime = LocalDateTime::now,
+) {
+
+  @Inject
+  constructor(
+      legality: OfflineImportLegality,
+      characters: CharacterStore,
+      saveBlocks: SaveBlockRepository,
+      imports: ImportRepository,
+      budget: GrantBudget,
+      violations: ViolationLog,
+      entityIds: EntityIdService,
+      species: SpeciesRegistry,
+      cartridge: CartridgeLimits,
+      trades: TradeService,
+      duels: DuelService,
+      links: LinkStore,
+      sessions: SessionRegistry,
+  ) : this(
+      legality,
+      characters,
+      saveBlocks,
+      imports,
+      budget,
+      violations,
+      entityIds,
+      species,
+      cartridge,
+      trades,
+      duels,
+      links,
+      sessions,
+      LocalDateTime::now)
+
+  /**
+   * The most money one character may bring in through this door in a rolling week.
+   *
+   * The cartridge's own ceiling: every Sinnoh trainer beaten once with the Amulet Coin on, which
+   * the generator reads out of the trainer table. One import can never carry more than a wallet
+   * holds, so this is not about a single save -- it is about the loop of importing a full wallet,
+   * spending it, and importing it again, which nothing else here would stop.
+   */
+  val weeklyMoneyCap: Int
+    get() = cartridge.moneyCap
+
+  /** One import per account at a time, which is the whole of the "no two at once" rule. */
+  private val landing = ConcurrentHashMap.newKeySet<Int>()
+
+  suspend fun import(request: ImportRequest): ImportOutcome {
+    val stored =
+        characters.getOrLoadCharacter(request.characterId)
+            ?: return ImportOutcome.Refused("that character is not on this server")
+    val userId = stored.info.userId
+
+    val busy = whatIsInTheWay(stored)
+    if (busy != null) return ImportOutcome.TryAgain(busy)
+    if (!landing.add(userId)) {
+      return ImportOutcome.TryAgain("another save of this account is still landing")
+    }
+    try {
+      return land(request, stored)
+    } finally {
+      landing.remove(userId)
+    }
+  }
+
+  /**
+   * The things an import would tear in half, and the one race it would lose.
+   *
+   * A listing on the shelf and an unclaimed sale are deliberately not here: escrow lives outside
+   * the character's own boxes and survives the replacement whole, so a player with something for
+   * sale is not locked out of their own save.
+   */
+  private fun whatIsInTheWay(stored: StoredCharacter): String? {
+    val id = stored.info.id
+    if (trades.inTrade(id)) return "finish the trade first, then try again"
+    if (duels.inLinkBattle(id)) return "finish the battle first, then try again"
+    if (links.get(id) != null) return "leave the link party first, then try again"
+    val bound = sessions.getByCharacterId(id)
+    val account = sessions.sessionForUser(stored.info.userId)
+    if (bound != null && account != null && bound !== account) {
+      return "this account is playing somewhere else; try again in a moment"
+    }
+    return null
+  }
+
+  private suspend fun land(request: ImportRequest, stored: StoredCharacter): ImportOutcome {
+    val characterId = request.characterId
+    // Not one of GrantBudget's per-minute windows: an import is a whole character at once and would
+    // blow through every one of them by design. Its own kind, and its own ceiling, which is a
+    // runaway guard rather than spacing -- each import writes a full copy of the character to disk,
+    // so a loop on this door is a disk-filling loop even when every save in it is honest.
+    if (!budget.allow(characterId, GrantBudget.Kind.IMPORT, 1)) {
+      violations.record(
+          characterId, ViolationLog.Kind.PAST_ALLOWANCE, "more save imports in an hour than a hand")
+      return ImportOutcome.Refused("that is a great many saves in an hour; try again later")
+    }
+
+    val history = imports.listFor(characterId, HISTORY_READ)
+    val standing = history.filter { !it.undone }
+    val context =
+        ImportContext(
+            // What left with the character is what this server still holds: "continue offline"
+            // writes a save, it does not take the record away. So a monster the cartridge cannot
+            // produce is this character's own if the record here already knows its personality.
+            exportedPids = stored.allMonsters().map { it.seed }.toSet(),
+            pidsElsewhere =
+                characters.seedsHeldElsewhere(
+                    request.save.monsters.map { it.pid }.toSet(), characterId),
+            firstImport = standing.isEmpty(),
+            serverTrainerId = standing.minByOrNull { it.importedAt }?.trainerId ?: 0,
+            lastHealLocation = healLocationOf(stored),
+            daycarePids = stored.daycare.map { it.seed }.toSet(),
+        )
+
+    val result = legality.check(request.save, context)
+    val refusal = result.refusal
+    if (refusal != null || result.save == null) {
+      val why = refusal?.let { "${it.what}: ${it.why}" } ?: "the save could not be read"
+      log.warn { "char=$characterId offered a save this server will not take -- $why" }
+      violations.record(characterId, ViolationLog.Kind.IMPOSSIBLE_MONSTER, "import refused: $why")
+      return ImportOutcome.Refused(why)
+    }
+
+    val verdicts = result.verdicts.toMutableList()
+    // The badges and the Pokedex the door has just checked, turned into the story keys this server
+    // actually keeps them under. It runs here rather than inside the door because a dex key for a
+    // species the door dropped would put back what it had taken out.
+    val region =
+        Region.byWireValue(result.save.position.regionId.toByte())?.name?.lowercase().orEmpty()
+    val checked = with(OfflineImportRequests) { result.save.withEarnedKeys(region) }
+    val moneyAfter = capMoneyForTheWeek(characterId, stored.info.money, checked.money, verdicts)
+
+    val now = clock()
+    val blocksBefore = saveBlocks.load(characterId)
+    val snapshot = ImportSnapshot.encode(CharacterCopy(stored, blocksBefore.toMap()))
+    val monsters = checked.monsters.map { monsterFor(characterId, it, now) }
+    val party = monsters.filter { it.container == PokemonContainer.PARTY }
+    val box = monsters.filter { it.container != PokemonContainer.PARTY }
+
+    val record =
+        ImportRecord(
+            id = entityIds.newImportId(),
+            characterId = characterId,
+            importedAt = now,
+            playTimeSeconds = checked.playTimeSeconds,
+            saveSha256 = request.saveSha256,
+            clientRevision = request.clientRevision,
+            trainerId = checked.trainerId,
+            partyCount = party.size,
+            boxCount = box.size,
+            speciesCount = monsters.map { it.dexId }.distinct().size,
+            levelTotal = monsters.sumOf { it.level.toInt() },
+            levelMax = monsters.maxOfOrNull { it.level.toInt() } ?: 0,
+            moneyBefore = stored.info.money,
+            moneyAfter = moneyAfter,
+            badgesBefore = badgeCount(stored.storyFlags, regionOf(stored)),
+            badgesAfter = badgeCount(checked.storyFlags, region),
+            verdicts = verdicts.map { it.toString() },
+            snapshotVersion = ImportSnapshot.VERSION,
+        )
+
+    // The record and its snapshot go down BEFORE the character moves. The other order has one
+    // failure that cannot be recovered from -- a replaced character with nothing to put back --
+    // and this one has none: an import row whose replacement never happened is marked undone
+    // below, and a rollback of it puts back exactly what is already there.
+    imports.record(record, snapshot)
+
+    val regionId = result.save.position.regionId.toByte()
+    val landed =
+        characters.replaceDurably(characterId) { current ->
+          current.replacedBy(checked, moneyAfter, party, box, regionId)
+        }
+    if (!landed) {
+      imports.markRolledBack(record.id, clock(), "the write that would have replaced the character")
+      log.error { "char=$characterId import ${record.id} could not be written; nothing changed" }
+      return ImportOutcome.TryAgain("that did not save; try again in a moment")
+    }
+    // The character is the save now, blocks included: the file's are written whole and every old
+    // one goes, except the few the door keeps here, whose server copies stand around them.
+    val stays = OfflineImportLegality.blocksKeptHere(context.firstImport)
+    saveBlocks.replace(characterId, blocksBefore.filterKeys { it in stays } + checked.blocks)
+    reseat(characterId, checked.position)
+
+    log.info {
+      "char=$characterId imported a save: ${party.size} in the party, ${box.size} in the boxes," +
+          " ${record.moneyGained} in, ${verdicts.size} verdict(s), import ${record.id}"
+    }
+    return ImportOutcome.Landed(record, verdicts)
+  }
+
+  /**
+   * The live session's idea of where the character stands, brought to where the record now says.
+   *
+   * The record is replaced whole and the session that offered the save is still standing on the old
+   * tile with the old party in its window. The client leaves for the launcher on a landed save and
+   * a fresh join reads the record back, so nothing is re-sent here -- but in the seconds between, a
+   * face turn writes the session's own coordinates into the record
+   * (`MovementService.onFaceDirection`), and those were the coordinates of the character that no
+   * longer exists. The state moves with the record so nothing the session does in that window can
+   * put the old position back.
+   */
+  private fun reseat(characterId: Long, at: OfflinePosition) {
+    val state = sessions.getByCharacterId(characterId)?.attributes?.get(PLAYER_STATE) ?: return
+    state.setMapAddress(at.regionId, at.bankId, at.mapId)
+    state.x = at.x.toShort()
+    state.y = at.y.toShort()
+  }
+
+  private fun reseat(characterId: Long, info: CharacterInfo) =
+      reseat(
+          characterId,
+          OfflinePosition(
+              info.positionRegionId.toInt(),
+              info.positionBankId.toInt(),
+              info.positionMapId.toInt(),
+              info.positionX.toInt(),
+              info.positionY.toInt()))
+
+  /**
+   * Ends the session a character is playing on, if there is one, with a sentence first.
+   *
+   * An undo puts a whole different character under a client that is still drawing the old one, and
+   * there is no packet that re-sends a character to a session already in the world. What there is
+   * is the join, so the session is closed the way a second sign-in closes it and the client's own
+   * rejoin reads the record back. Nothing happens for a character nobody is playing.
+   */
+  fun endSessionOf(characterId: Long, message: String, why: String) {
+    val session = sessions.getByCharacterId(characterId) ?: return
+    session.send(notice(message)).addListener { session.close { why } }
+  }
+
+  /**
+   * Brings the money down to what the week has left, and says so.
+   *
+   * A cap, never a door: whatever is over the line is left behind and the rest of the save lands
+   * exactly as it would have. Only what the import ADDS counts, so a player whose save is poorer
+   * than their character pays nothing, and a rolled back import gives its share of the week back.
+   */
+  private suspend fun capMoneyForTheWeek(
+      characterId: Long,
+      moneyBefore: Int,
+      wanted: Int,
+      verdicts: MutableList<ImportVerdict>,
+  ): Int {
+    val gain = wanted - moneyBefore
+    if (gain <= 0) return wanted.coerceIn(0, MONEY_MAX)
+    val alreadyThisWeek = imports.moneyImportedSince(characterId, clock().minus(MONEY_WINDOW))
+    val left = (weeklyMoneyCap - alreadyThisWeek).coerceAtLeast(0)
+    if (gain <= left) return wanted
+    val allowed = (moneyBefore + left).coerceAtMost(MONEY_MAX.toLong()).toInt()
+    verdicts +=
+        Clamped(
+            "money",
+            "$wanted",
+            "$allowed, which is all this character may bring in this week ($weeklyMoneyCap)")
+    return allowed
+  }
+
+  /**
+   * The player's own undo, from the Menu.
+   *
+   * Bounded by a week and by the seal: once something has left the character -- a trade settling, a
+   * monster going onto the shelf -- what an undo would put back is a second copy of something
+   * somebody else is now holding, and that is the one thing this must not do. A moderator can still
+   * undo a sealed import, because a person is looking at it.
+   */
+  suspend fun undoLatest(characterId: Long): UndoOutcome {
+    val record =
+        imports.listFor(characterId, HISTORY_READ).firstOrNull { !it.undone }
+            ?: return UndoOutcome.Refused("there is nothing here to undo")
+    if (record.sealedAt != null) {
+      return UndoOutcome.Refused(
+          "something has left this character since (${record.sealedReason}), so undoing the" +
+              " import would make a second copy of it")
+    }
+    if (record.importedAt.isBefore(clock().minus(UNDO_WINDOW))) {
+      return UndoOutcome.Refused(
+          "that import is more than ${UNDO_WINDOW.toDays()} days old; a moderator can still undo it")
+    }
+    return restore(record, "the player")
+  }
+
+  /** A moderator's undo of a named import. No window and no seal: a person is looking at it. */
+  suspend fun rollBack(importId: Long, by: String): UndoOutcome {
+    val record = imports.find(importId) ?: return UndoOutcome.Refused("no import has that id")
+    if (record.undone) {
+      return UndoOutcome.Refused("that one was already rolled back by ${record.rolledBackBy}")
+    }
+    return restore(record, by)
+  }
+
+  private suspend fun restore(record: ImportRecord, by: String): UndoOutcome {
+    val (blob, version) =
+        imports.loadSnapshot(record.id)
+            ?: return UndoOutcome.Refused("that import kept no copy of what it replaced")
+    val copy =
+        try {
+          ImportSnapshot.decode(blob, version)
+        } catch (e: ImportSnapshot.UnreadableSnapshot) {
+          // Loudly and with nothing touched. Putting back a blob this server cannot read would be
+          // handing a player somebody else's idea of their own party.
+          log.error(e) { "import ${record.id} kept a copy this server cannot read" }
+          return UndoOutcome.Refused("this server cannot read what that import kept: ${e.message}")
+        }
+    if (!imports.markRolledBack(record.id, clock(), by)) {
+      return UndoOutcome.Refused("somebody else rolled that one back first")
+    }
+    // A moderator's undo usually reaches a player who is not online, and the store's writes work
+    // on the cache, so the character is loaded for this if it has to be.
+    val restored =
+        characters.withLoaded(record.characterId) {
+          characters.replaceDurably(record.characterId) { copy.character }
+        } ?: false
+    if (!restored) {
+      return UndoOutcome.Refused("that did not save; the import still stands")
+    }
+    // Exactly what the import replaced, and nothing the file brought: the blocks are put back
+    // whole, so an id the copy never had is taken away rather than left over from the import.
+    saveBlocks.replace(record.characterId, copy.blocks)
+    reseat(record.characterId, copy.character.info)
+    log.info { "import ${record.id} on char=${record.characterId} rolled back by $by" }
+    return UndoOutcome.Restored(record)
+  }
+
+  // ---- turning a checked save into the character ------------------------------------------------
+
+  /**
+   * The day care boarders and the shelf are not replaced along with the rest.
+   *
+   * Both are custody this server holds on the player's behalf and neither is in the save file; a
+   * replacement that dropped them would lose a monster that was never offline in the first place.
+   *
+   * Nor are the story keys only this server writes. The save speaks for the VM's own flags and
+   * variables, the badges and the Pokedex, which the door reads out of the file; a static site's
+   * hide flag, a trainer's defeat, a Poketch app handed over are in no file, and a replacement that
+   * dropped them let a modified client press a site it had already won.
+   */
+  private fun StoredCharacter.replacedBy(
+      checked: OfflineSave,
+      money: Int,
+      party: List<Pokemon>,
+      box: List<Pokemon>,
+      regionId: Byte,
+  ): StoredCharacter {
+    val theSaves = SaveKeys(regionId)
+    return copy(
+        info =
+            info.copy(
+                money = money,
+                positionRegionId = checked.position.regionId.toByte(),
+                positionBankId = checked.position.bankId.toByte(),
+                positionMapId = checked.position.mapId.toByte(),
+                positionX = checked.position.x.toShort(),
+                positionY = checked.position.y.toShort(),
+            ),
+        pokemon = party.toMutableList(),
+        pcStorage = box.toMutableList(),
+        items = checked.bag.associate { it.itemId to it.quantity }.toMutableMap(),
+        storyFlags =
+            (storyFlags.filterNot { theSaves.owns(it) } + checked.storyFlags).toMutableSet(),
+        // A var of 0 is the default, so it is stored as absent everywhere else too.
+        storyVars =
+            (storyVars.filterKeys { !theSaves.owns(it) } +
+                    checked.storyVars.filterValues { it != 0 })
+                .toMutableMap(),
+    )
+  }
+
+  /**
+   * One checked monster as a record of this server's.
+   *
+   * A new id every time: the personality value is the monster's identity and the row id is this
+   * server's, so re-importing the same save twice must not try to reuse a row a rollback may have
+   * taken away. It arrives at full health -- the save's own current hp is not one of the fields the
+   * door reads, and a monster that came back fainted from a file would be a strange thing to
+   * inflict on somebody who just came online.
+   */
+  private fun monsterFor(characterId: Long, monster: OfflineMonster, at: LocalDateTime): Pokemon {
+    val evs =
+        EVs().also { stats -> PokemonStat.entries.forEach { stats[it] = byteOf(monster.evs[it]) } }
+    val ivs =
+        IVs().also { stats -> PokemonStat.entries.forEach { stats[it] = byteOf(monster.ivs[it]) } }
+    val definition = species.get(monster.dexId)
+    val hp =
+        definition?.let { StatCalculator.maxHp(it.baseHp, ivs.hp, evs.hp, monster.level) }
+            ?: monster.level
+    return Pokemon(
+        id = entityIds.newMonsterId(),
+        ownerId = characterId,
+        container = monster.container,
+        containerSlot = monster.containerSlot.toShort(),
+        dexId = monster.dexId,
+        seed = monster.pid,
+        ot = monster.otName,
+        nickname = monster.nickname,
+        level = monster.level.toByte(),
+        hp = hp.toShort(),
+        xp = monster.xp,
+        eVs = evs,
+        iVs = ivs,
+        moves = monster.moves.map { PokemonMove(it.moveId.toShort(), it.pp.toByte()) },
+        isShiny = monster.isShiny,
+        hasHiddenAbility = monster.hasHiddenAbility,
+        isAlpha = false,
+        isSecret = false,
+        isFatefulEncounter = false,
+        isRaidEncounter = false,
+        caughtAt = at,
+        isEgg = monster.isEgg,
+        form = monster.form,
+        friendship = monster.friendship,
+        heldItemId = monster.heldItemId,
+        // The fence. Every monster an import brings wears it, and only a replayed session takes it
+        // off; what it costs is the market and the ranked ladder, and nothing else.
+        offlineOrigin = true,
+    )
+  }
+
+  private fun byteOf(value: Int?): Byte = (value ?: 0).coerceIn(0, 255).toByte()
+
+  /**
+   * Which story keys a save speaks for: the VM's flags and variables ([VmStoryKeys]) and the badge
+   * and Pokedex keys the door derives from it (`Badge.keyIn`, `Pokedex.seenKey`,
+   * `Pokedex.caughtKey`). Every other key under a character's story was written by this server.
+   */
+  private class SaveKeys(regionId: Byte) {
+    private val region = Region.byWireValue(regionId)?.name?.lowercase().orEmpty()
+    private val prefixes =
+        listOf(
+            VmStoryKeys.prefix(regionId),
+            "$region/BADGE_ID_",
+            "$region/DEX_SEEN_",
+            "$region/DEX_CAUGHT_",
+        )
+
+    fun owns(key: String): Boolean = prefixes.any { key.startsWith(it) }
+  }
+
+  private fun StoredCharacter.allMonsters(): List<Pokemon> = pokemon + pcStorage + daycare
+
+  private fun regionOf(stored: StoredCharacter): String =
+      Region.byWireValue(stored.info.positionRegionId)?.name?.lowercase().orEmpty()
+
+  private fun badgeCount(flags: Set<String>, region: String): Int =
+      Badge.entries.count { it.keyIn(region) in flags }
+
+  private fun healLocationOf(stored: StoredCharacter): OfflinePosition {
+    val heal = stored.info.lastHealLocation
+    return if (heal == null) {
+      OfflinePosition(
+          stored.info.positionRegionId.toInt(),
+          stored.info.positionBankId.toInt(),
+          stored.info.positionMapId.toInt(),
+          stored.info.positionX.toInt(),
+          stored.info.positionY.toInt())
+    } else {
+      OfflinePosition(
+          heal.regionId.toInt(),
+          heal.bankId.toInt(),
+          heal.mapId.toInt(),
+          heal.x.toInt(),
+          heal.y.toInt())
+    }
+  }
+
+  private companion object {
+    /** The rolling week the money cap is measured over. */
+    val MONEY_WINDOW: Duration = Duration.ofDays(7)
+
+    /** How long the player's own undo stays open. A moderator's has no window. */
+    val UNDO_WINDOW: Duration = Duration.ofDays(7)
+
+    /** Enough history to answer "is this the first" and "what is the newest" in one read. */
+    const val HISTORY_READ = 64
+  }
+}

@@ -118,6 +118,16 @@ class GrantBudget(private val limits: Limits, private val clock: () -> Long) {
        * story rows, and a full packet of them is twenty thousand.
        */
       val storyWrites: Int = 2_000,
+      /**
+       * Offline saves one character may bring in per [shinyWindow].
+       *
+       * Not spacing, and it must never become spacing: a waiting period on this door locks out
+       * exactly the player it exists for. What it guards is the disk. Each import writes a copy of
+       * the whole character down so the import can be undone, so a loop on that door fills a disk
+       * with honest saves. Two dozen an hour is far past a player moving between offline and online
+       * play and far short of a loop.
+       */
+      val importsGranted: Int = 24,
   )
 
   enum class Kind {
@@ -131,6 +141,7 @@ class GrantBudget(private val limits: Limits, private val clock: () -> Long) {
     FRIENDSHIP,
     SHINY,
     STORY_WRITES,
+    IMPORT,
   }
 
   private data class Window(val startedAt: Long, val spent: Long)
@@ -177,6 +188,7 @@ class GrantBudget(private val limits: Limits, private val clock: () -> Long) {
         Kind.FRIENDSHIP -> limits.friendshipGained.toLong()
         Kind.SHINY -> limits.shinyGranted.toLong()
         Kind.STORY_WRITES -> limits.storyWrites.toLong()
+        Kind.IMPORT -> limits.importsGranted.toLong()
       }
 
   /**
@@ -184,7 +196,9 @@ class GrantBudget(private val limits: Limits, private val clock: () -> Long) {
    * both are measured over the hour. Every other kind uses the minute.
    */
   private fun windowFor(kind: Kind): Duration =
-      if (kind == Kind.SHINY || kind == Kind.MONSTERS_HOURLY) limits.shinyWindow else limits.window
+      if (kind == Kind.SHINY || kind == Kind.MONSTERS_HOURLY || kind == Kind.IMPORT)
+          limits.shinyWindow
+      else limits.window
 
   /**
    * Keeps the table from holding a row for every character the server has ever seen. Each row is

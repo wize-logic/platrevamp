@@ -381,11 +381,207 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
                       char *view, size_t vcap, char *rom, size_t rcap);
 
 #define MMO_LAUNCH_MAX_ARGV 32
-/* Eighteen names on the fullest plan, now that every panel setting is stated
- * rather than left to whatever the environment already said. Room for a few
- * more, because a plan that runs out refuses to start the game at all. */
-#define MMO_LAUNCH_MAX_ENV  24
-#define MMO_LAUNCH_ARENA    4096
+/* Twenty-one names on the fullest plan, now that every panel setting is stated
+ * rather than left to whatever the environment already said, and an offline
+ * one names a save file, a clock and a recording as well (a session's names
+ * one place to export to). Room for a few more, because a plan that runs out
+ * refuses to start the game at all. */
+#define MMO_LAUNCH_MAX_ENV  28
+#define MMO_LAUNCH_ARENA    6144
+
+/* ------------------------------------------------------------------ */
+/* Playing with no server                                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The second row on the front door. Offline the save file is the truth: the
+ * game is the port, the clock is the host's, and the session is recorded, so
+ * everything about that run lives under one folder the update never touches.
+ *
+ * `<install>/save/platinum.sav`          the image the engine loads and writes
+ * `<install>/save/platinum.sav.<stamp>`  the last MMO_LAUNCH_SAVE_KEEP of them
+ * `<install>/save/sessions/<stamp>.inp`  what the pad did, frame by frame
+ * `<install>/save/sessions/<stamp>.link` what that session was
+ */
+#define MMO_LAUNCH_STAMP     20     /* YYYYmmdd-HHMMSS and a terminator */
+#define MMO_LAUNCH_SAVE_KEEP 10
+
+typedef struct {
+    char stamp[MMO_LAUNCH_STAMP];   /* this session's name on disk */
+    char dir[MMO_LAUNCH_PATH];      /* <install>/save */
+    char save[MMO_LAUNCH_PATH];     /* PC_SAVE */
+    char record[MMO_LAUNCH_PATH];   /* PC_RECORD_INPUT */
+    char link[MMO_LAUNCH_PATH];     /* the record of this session */
+    char rtc[MMO_LAUNCH_TEXT];      /* PC_RTC, as mmo_plat_stamp writes it */
+} mmo_launch_offline;
+
+/*
+ * The install root the save folder hangs off, given the GAME program's path:
+ * one above `bin/` in a release and one above `fused/` in a built tree, and
+ * the folder holding the program anywhere else. $PLATREVAMP_ROOT overrides, which
+ * is how a test points the whole of this at a temporary directory.
+ */
+void mmo_launch_install_root(const char *port_exe, char *out, size_t cap);
+
+/*
+ * Name a session and make its folders. `wall` is the local clock as
+ * mmo_plat_stamp writes it (`YYYY-MM-DD HH:MM:SS`); NULL asks the host. The
+ * stamp is that same reading with the punctuation taken out, so the recording
+ * and the clock a replay would need are one answer and not two.
+ */
+int mmo_launch_offline_open(const char *port_exe, const char *wall,
+                            mmo_launch_offline *o, char *err, size_t errcap);
+
+/*
+ * Write the opening half of the session's record: `version` first, then the
+ * build, the clock and the image this session started from. Written before
+ * the game starts, so a session that crashes still leaves one.
+ */
+int mmo_launch_offline_begin(const mmo_launch_offline *o, int revision,
+                             char *err, size_t errcap);
+
+/*
+ * Close it: hash the recording and the image the session left, keep a stamped
+ * copy of that image beside the save, and drop the oldest past
+ * MMO_LAUNCH_SAVE_KEEP. Nothing here ever writes the save file itself.
+ */
+int mmo_launch_offline_end(const mmo_launch_offline *o, char *err,
+                           size_t errcap);
+
+/*
+ * The stamped images in `dir`, newest first, as the "restore an earlier save"
+ * row reads them. Returns how many were written.
+ */
+int mmo_launch_offline_list(const char *dir,
+                            char out[][MMO_LAUNCH_STAMP], int max);
+
+/*
+ * Put `stamp` back as the save file. The image being replaced is kept first,
+ * under a stamp of its own, so restoring the wrong one is itself one restore
+ * to undo.
+ */
+int mmo_launch_offline_restore(const char *dir, const char *stamp,
+                               const char *wall, char *err, size_t errcap);
+
+/* ------------------------------------------------------------------ */
+/* Carrying a session out to the offline row                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A session's party, bag, money, flags and tile are the server's, seated into
+ * the engine's RAM save and never written anywhere. "Continue Offline" asks
+ * the game to write that image out once, on its way out, and this is where it
+ * lands and how it becomes the offline save.
+ *
+ * `<install>/save/export-<pid>.sav`         what the game writes
+ * `<install>/save/export-<pid>.sav.ok`      the player asked, and as whom
+ * `<install>/save/sessions/<stamp>.export`  what the offline chain starts from
+ *
+ * The marker is separate from the image because the image is not proof of
+ * anything: a script inside the session that saves writes the handoff too, and
+ * only the row the player pressed writes the marker beside it.
+ */
+typedef struct {
+    char save[MMO_LAUNCH_PATH];   /* the handoff, and the session's PC_SAVE */
+    char mark[MMO_LAUNCH_PATH];   /* the marker beside it */
+    char dir[MMO_LAUNCH_PATH];    /* <install>/save */
+    /* The save report this session was told to offer, or empty for none. The
+     * other direction of the same handoff: one file the front door names for
+     * the session to write, one it names for the session to read. Set by the
+     * caller after the player has answered the offer, never by _open. */
+    char import[MMO_LAUNCH_PATH];
+    /* The session records behind that report, gathered into one file, or empty
+     * when there are none to gather. Evidence for the import and nothing else:
+     * a session told to offer a save with no chain beside it offers the save
+     * all the same, and the import simply stays marked. */
+    char chain[MMO_LAUNCH_PATH];
+} mmo_launch_export;
+
+/*
+ * Name this session's handoff and clear anything left at those names, so the
+ * game cannot load one as a player save and cannot adopt a stale one. -1 with
+ * a reason when a name will not clear: the caller plays on WITHOUT an export
+ * rather than with one it cannot trust.
+ */
+int mmo_launch_export_open(const char *port_exe, long pid,
+                           mmo_launch_export *x, char *err, size_t errcap);
+
+/*
+ * After the session: 1 when an export was adopted, 0 when none was asked for,
+ * -1 with a reason. The image being replaced is kept under a stamp first, the
+ * oldest past MMO_LAUNCH_SAVE_KEEP dropped, and the chain's anchor written to
+ * `sessions/<stamp>.export` so an offline session that boots from this image
+ * can say where it came from. `stamp` takes that name.
+ */
+int mmo_launch_export_adopt(const mmo_launch_export *x, const char *wall,
+                            int revision, char *stamp, size_t stampcap,
+                            char *err, size_t errcap);
+
+/* Drop the handoff and its marker, whatever the session did with them. */
+void mmo_launch_export_close(const mmo_launch_export *x);
+
+/* ------------------------------------------------------------------ */
+/* Taking an offline save back online                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Which side is newer, and what it would cost to say so.
+ *
+ * The offline game writes a REPORT of its save beside the save on its way out
+ * (`platinum.sav.report`, offline_import.h); the marker of the last export
+ * says what the character's clock read when the server handed the save over.
+ * The two are the same number measured on the two sides, so comparing them is
+ * the whole of "which side is newer" -- and both are lines this front door
+ * already writes, so no Gen 4 save parser is needed here and none is coming.
+ *
+ * `server_seconds` is -1 when this save never came from a session at all,
+ * which is a New Game played offline: there is nothing of the character on the
+ * server for the import to replace, so the offer stands on its own.
+ */
+typedef struct {
+    char report[MMO_LAUNCH_PATH];   /* the report to offer, when there is one */
+    long save_seconds;              /* the offline save's own play time */
+    long server_seconds;            /* the last export's, or -1 for none */
+} mmo_launch_import;
+
+/*
+ * 1 when there is a save worth offering and `out` is filled in, 0 when there
+ * is not. Never an error: a front door that cannot read a report simply does
+ * not offer one, and the player plays.
+ *
+ * "Worth offering" is deliberately narrow. A report that is not newer than the
+ * copy the server was handed is one the server already has, and offering it
+ * would ask a player to overwrite their own character with something older.
+ */
+int mmo_launch_import_offer(const char *port_exe, mmo_launch_import *out);
+
+/*
+ * 1 when the report at `report` was taken by the server during the session
+ * that offered it. The game retires a landed report under `<report>.landed`
+ * on the server's word, which is also what keeps this front door from
+ * offering the same save twice; this reads that name rather than the report's
+ * absence, which a report that never read is too. 0 for an empty name.
+ */
+int mmo_launch_import_landed(const char *report);
+
+/*
+ * Gather the session records behind the offline save into one file, and name
+ * it in `out`.
+ *
+ * The chain is every `sessions/<stamp>.link` recorded after the last export
+ * this front door adopted, oldest first, each with the input recording its own
+ * record names -- the evidence the server replays to decide whether the save
+ * being offered is one this play could have produced. With no export at all
+ * the chain reaches back to the first session, which is a New Game played
+ * offline and is a start the server can check against nothing but its absence.
+ *
+ * 1 when a chain was written, 0 when there is nothing to gather (no offline
+ * session since the anchor), -1 with a sentence in `err`. A failure here never
+ * stops the save itself going up: evidence is what makes a save CHECKABLE, not
+ * what makes it allowed.
+ */
+int mmo_launch_chain_collect(const char *port_exe, char *out, size_t outcap,
+                             char *err, size_t errcap);
 
 /*
  * The two command lines and the environment between them. Every pointer in the
@@ -414,6 +610,29 @@ typedef struct {
 int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
                           const char *view_exe, const char *chan, long pid,
                           mmo_launch_plan *p, char *err, size_t errcap);
+
+/*
+ * The same plan for the offline row: no session, the save file `o` names, the
+ * host's clock, and the pad recorded into `o`. The window is told `--offline`
+ * so it draws no screen that would need a server.
+ */
+int mmo_launch_plan_build_offline(const mmo_launch_settings *s,
+                                  const char *port_exe, const char *view_exe,
+                                  const char *chan, long pid,
+                                  const mmo_launch_offline *o,
+                                  mmo_launch_plan *p, char *err, size_t errcap);
+
+/*
+ * The session plan again, with somewhere for "Continue Offline" to write. Only
+ * PLATREVAMP_EXPORT is added: PC_SAVE stays `none`, and the game itself is what
+ * points the engine's backup chip at the handoff (mods/platrevamp/src's
+ * platrevamp_save.c), so a plan still names no player save.
+ */
+int mmo_launch_plan_build_export(const mmo_launch_settings *s,
+                                 const char *port_exe, const char *view_exe,
+                                 const char *chan, long pid,
+                                 const mmo_launch_export *x,
+                                 mmo_launch_plan *p, char *err, size_t errcap);
 
 /*
  * The plan as text, one `chan` / `env` / `port` / `view` line each. The

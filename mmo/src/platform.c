@@ -2591,6 +2591,15 @@ static unsigned long crash_image_base(void)
     return base;
 }
 
+/* Somebody other than us is handling this signal. SIG_DFL and SIG_IGN both
+ * read as a null handler through either arm of the union. */
+static int sig_is_taken(const struct sigaction *sa)
+{
+    if ((sa->sa_flags & SA_SIGINFO) != 0)
+        return sa->sa_sigaction != NULL && sa->sa_sigaction != crash_signal;
+    return sa->sa_handler != SIG_DFL && sa->sa_handler != SIG_IGN;
+}
+
 static int crash_arm(void)
 {
     /* A stack overflow is the one crash a handler on the overflowed stack
@@ -2616,6 +2625,20 @@ static int crash_arm(void)
         struct sigaction old;
         int slot;
 
+        memset(&old, 0, sizeof old);
+        /* SIGFPE is not always a crash in this program, and whoever already
+         * holds it is the one who knows. The DS has no divide instruction, so
+         * a division by zero is a call the cartridge's runtime answers -- the
+         * game does it on purpose, and the engine's handler repairs the fault
+         * in place and resumes. Taking the signal off it means writing a
+         * report about a division that was going to come out fine and then
+         * killing the process it had already fixed, which is what a Super
+         * Contest did on the frame its dress-up round scrolled in. Nothing
+         * else having taken it means the fault really is one, and then the
+         * report below is the only account of it. */
+        if (sigs[i] == SIGFPE && sigaction(SIGFPE, NULL, &old) == 0 &&
+            sig_is_taken(&old))
+            continue;
         memset(&old, 0, sizeof old);
         if (sigaction(sigs[i], &sa, &old) != 0)
             continue;

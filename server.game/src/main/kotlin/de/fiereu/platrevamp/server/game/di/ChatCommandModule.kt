@@ -14,6 +14,7 @@ import de.fiereu.platrevamp.server.game.services.command.GiftCommand
 import de.fiereu.platrevamp.server.game.services.command.GmCommand
 import de.fiereu.platrevamp.server.game.services.command.HandbookCommand
 import de.fiereu.platrevamp.server.game.services.command.HelpCommand
+import de.fiereu.platrevamp.server.game.services.command.ImportsCommand
 import de.fiereu.platrevamp.server.game.services.command.KitCommand
 import de.fiereu.platrevamp.server.game.services.command.ListCommand
 import de.fiereu.platrevamp.server.game.services.command.MenuCommand
@@ -24,12 +25,16 @@ import de.fiereu.platrevamp.server.game.services.command.PcCommand
 import de.fiereu.platrevamp.server.game.services.command.PosCommand
 import de.fiereu.platrevamp.server.game.services.command.QuestCommand
 import de.fiereu.platrevamp.server.game.services.command.QueueCommand
+import de.fiereu.platrevamp.server.game.services.command.RequeueImportCommand
+import de.fiereu.platrevamp.server.game.services.command.RollbackImportCommand
 import de.fiereu.platrevamp.server.game.services.command.SeasonCommand
 import de.fiereu.platrevamp.server.game.services.command.ShopCommand
 import de.fiereu.platrevamp.server.game.services.command.StoryCommand
 import de.fiereu.platrevamp.server.game.services.command.SyncCommand
 import de.fiereu.platrevamp.server.game.services.command.TestBattleCommand
 import de.fiereu.platrevamp.server.game.services.command.UiCommand
+import de.fiereu.platrevamp.server.game.services.command.UndoImportCommand
+import de.fiereu.platrevamp.server.game.services.command.VerifyCommand
 import de.fiereu.platrevamp.server.game.services.command.ViolationsCommand
 import de.fiereu.platrevamp.server.game.services.command.WarpCommand
 import de.fiereu.platrevamp.server.game.services.command.YesNoCommand
@@ -51,6 +56,16 @@ interface ChatCommandModule {
   @Binds @IntoSet fun pcCommand(command: PcCommand): ChatCommand
 
   @Binds @IntoSet fun violationsCommand(command: ViolationsCommand): ChatCommand
+
+  @Binds @IntoSet fun importsCommand(command: ImportsCommand): ChatCommand
+
+  @Binds @IntoSet fun rollbackImportCommand(command: RollbackImportCommand): ChatCommand
+
+  @Binds @IntoSet fun requeueImportCommand(command: RequeueImportCommand): ChatCommand
+
+  @Binds @IntoSet fun undoImportCommand(command: UndoImportCommand): ChatCommand
+
+  @Binds @IntoSet fun verifyCommand(command: VerifyCommand): ChatCommand
 
   @Binds @IntoSet fun testBattleCommand(command: TestBattleCommand): ChatCommand
 

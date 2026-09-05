@@ -18,12 +18,14 @@
  
              PlayerAvatar_ClearMoveState(fieldSystem->playerAvatar);
              MapObjectMan_PauseAllMovement(fieldSystem->mapObjMan);
-@@ -220,6 +226,8 @@
+@@ -220,6 +226,10 @@
          }
  
          if (ov5_021DFDE0(fieldSystem, fieldSystem->playerAvatar, direction, playerEvent) == TRUE) {
 +            extern void platrevamp_maybe_strength_push(void *playerAvatar, int dir, int playerEvent);
++            extern void platrevamp_maybe_water_ride(void *playerAvatar);
 +            platrevamp_maybe_strength_push(fieldSystem->playerAvatar, (int)direction, playerEvent);
++            platrevamp_maybe_water_ride(fieldSystem->playerAvatar);
              return TRUE;
          }
      }

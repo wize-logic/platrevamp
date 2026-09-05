@@ -28,6 +28,7 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "BUTTONS",      MMO_LAUNCH_ROW_CHOICE },
     { "DISCORD",      MMO_LAUNCH_ROW_CHOICE },
     { "PLAY",         MMO_LAUNCH_ROW_ACTION },
+    { "PLAY OFFLINE", MMO_LAUNCH_ROW_ACTION },
     { "QUIT",         MMO_LAUNCH_ROW_ACTION },
 };
 
@@ -242,6 +243,8 @@ int mmo_launch_menu_key(mmo_launch_menu *m, int key)
             return MMO_LAUNCH_MENU_QUIT;
         if (m->sel == MMO_LAUNCH_R_PLAY)
             return MMO_LAUNCH_MENU_PLAY;
+        if (m->sel == MMO_LAUNCH_R_PLAY_OFFLINE)
+            return MMO_LAUNCH_MENU_PLAY_OFFLINE;
         if (m->sel == MMO_LAUNCH_R_ROM)
             return MMO_LAUNCH_MENU_PICK_ROM;
         if (rows[m->sel].kind == MMO_LAUNCH_ROW_TEXT ||

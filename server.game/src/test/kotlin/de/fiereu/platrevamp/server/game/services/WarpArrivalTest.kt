@@ -266,6 +266,35 @@ class WarpArrivalTest :
         }
       }
 
+      test("a warp onto a map numbered above 127 leaves the session on that map's address") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val charId = store.player()
+          val session =
+              FakeSession(characterId = charId, bankId = 51, mapId = 3).useScope(backgroundScope)
+          val f = Fixture(store)
+          // Half of Sinnoh's headers, and every ported one, have a map byte the JVM reads as
+          // negative. The session's address is ints, and a negative one answers to no map.
+          val high = f.mapManager.all().first { it.regionId.toInt() == 3 && it.mapId < 0 }
+
+          f.warps.executeWarp(
+              session,
+              charId,
+              warpTo(high.bankId, high.mapId).copy(targetRegionId = high.regionId),
+          )
+          runCurrent()
+
+          session.state().regionId shouldBe 3
+          session.state().bankId shouldBe (high.bankId.toInt() and 0xFF)
+          session.state().mapId shouldBe (high.mapId.toInt() and 0xFF)
+          f.mapManager.getMap(
+              session.state().regionId,
+              session.state().bankId,
+              session.state().mapId,
+          ) shouldBe high
+        }
+      }
+
       test("a warp carries the elevation of its destination to the arrival") {
         runTest {
           val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)

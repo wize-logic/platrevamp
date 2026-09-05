@@ -123,6 +123,16 @@ constructor(
       return
     }
     invites[foeId] = PendingInvite(charId, foeId, self.info.name, System.currentTimeMillis())
+    // A duel is the one door the mark does not close. Nothing changes hands in a friendly battle,
+    // so refusing it would take a player's own progress away from them for nothing; what the other
+    // player is owed is the chance to know before they say yes, so each side hears about the other
+    // and hears it before the box goes up.
+    if (self.pokemon.partyHoldsOfflineOrigin()) {
+      foeSession.send(notice(offlineOriginNotice(self.info.name)))
+    }
+    if (foe.pokemon.partyHoldsOfflineOrigin()) {
+      session.send(notice(offlineOriginNotice(foe.info.name)))
+    }
     foeSession.send(DuelInvitePacket(flags = 0, requestType = 0, name = self.info.name))
     foeSession.send(notice("${self.info.name} wants to battle! Answer the challenge."))
     session.send(notice("Waiting for ${foe.info.name} to answer..."))

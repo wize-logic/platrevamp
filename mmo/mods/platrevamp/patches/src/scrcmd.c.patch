@@ -1,5 +1,5 @@
---- a/src/scrcmd.c	2026-09-02 11:19:02.514143428 -0400
-+++ b/src/scrcmd.c	2026-09-02 11:22:52.729337506 -0400
+--- a/src/scrcmd.c
++++ b/src/scrcmd.c
 @@ -1855,6 +1855,12 @@
      u8 entryStringID = ScriptContext_ReadByte(ctx);
      u8 entryIndex = ScriptContext_ReadByte(ctx);
@@ -103,7 +103,143 @@
      CommClub_StartBattleServer(fieldSystem, commType, v2, v3);
      ctx->data[0] = destVarID;
      ScriptContext_Pause(ctx, sub_0204300C);
-@@ -4145,6 +4213,24 @@
+@@ -4006,12 +4074,102 @@
+     return FALSE;
+ }
+ 
++/* platrevamp: the four commands below are the whole of how this game stages a wild
++ * fight from a script -- the lake trio, the creation trio, Heatran, Regigigas,
++ * Darkrai, the Regis, the Windworks Drifloon, the Old Chateau's Rotom, the
++ * Hallowed Tower's Spiritomb, the Distortion World's Giratina and Shaymin in
++ * the Flower Paradise -- and a battle is the server's to deal, so the command
++ * asks across instead of computing one. Everything either side of it is this
++ * cartridge's own bytecode, unchanged: the cry, the message, the CheckWonBattle
++ * after it, the RemoveObject and the flag that hide the site. What the four
++ * differ in -- the legendary music, Giratina's Origin Forme, the fateful mark a
++ * legitimacy check reads -- is the engine's to build, so each still goes
++ * through its own door with the species and the level the SERVER named.
++ *
++ * The fight still starts on ctx->task, the way the engine's own lines below do,
++ * because a scene's task is the only place a script can be suspended and
++ * resumed. mmo/mods/platrevamp/src/platrevamp_static.c. */
++enum PlatrevampStaticKind {
++    PLATREVAMP_STATIC_WILD = 0,
++    PLATREVAMP_STATIC_LEGENDARY,
++    PLATREVAMP_STATIC_GIRATINA_ORIGIN,
++    PLATREVAMP_STATIC_FATEFUL,
++};
++
++static void platrevamp_static_battle_start(ScriptContext *ctx, u16 species, u8 level, int *resultMaskPtr)
++{
++    switch (ctx->data[0]) {
++    case PLATREVAMP_STATIC_GIRATINA_ORIGIN:
++        Encounter_NewVsGiratinaOrigin(ctx->task, species, level, resultMaskPtr, TRUE);
++        break;
++    case PLATREVAMP_STATIC_FATEFUL:
++        Encounter_NewFatefulVsSpeciesAtLevel(ctx->task, species, level, resultMaskPtr, TRUE);
++        break;
++    case PLATREVAMP_STATIC_LEGENDARY:
++        Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, resultMaskPtr, TRUE);
++        break;
++    default:
++        Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, resultMaskPtr, FALSE);
++        break;
++    }
++}
++
++static BOOL platrevamp_static_battle_poll(ScriptContext *ctx)
++{
++    extern int platrevamp_static_script_ready(int *species, int *level);
++    extern void platrevamp_static_script_took(int *result, int species, int level);
++
++    int species = (int)ctx->data[1];
++    int level = (int)ctx->data[2];
++    int *battleResultMaskPtr = FieldSystem_GetScriptMemberPtr(ctx->fieldSystem, SCRIPT_MANAGER_BATTLE_RESULT);
++    int got = platrevamp_static_script_ready(&species, &level);
++
++    if (got == 0) {
++        return FALSE;
++    }
++    if (got < 0) {
++        /* Nothing came. The species and level the script itself names are what
++         * this cartridge would have fought, so fight that rather than leave a
++         * player standing in front of a legendary for ever. */
++        species = (int)ctx->data[1];
++        level = (int)ctx->data[2];
++    }
++    /* Either way this is the scene's fight, and the mod tracks it as one: the
++     * outcome comes off the mask, the word goes to the server, and an answer
++     * that lands after the wait ran out is matched to it rather than fought
++     * a second time. */
++    platrevamp_static_script_took(battleResultMaskPtr, species, level);
++
++    platrevamp_static_battle_start(ctx, (u16)species, (u8)level, battleResultMaskPtr);
++    return TRUE;
++}
++
++/* 1 when the server was asked, so the command waits for it. */
++static BOOL platrevamp_static_battle_take(ScriptContext *ctx, u16 species, u8 level, int kind)
++{
++    extern int platrevamp_static_script_ask(void);
++
++    if (!platrevamp_static_script_ask()) {
++        return FALSE;
++    }
++
++    ctx->data[0] = (u32)kind;
++    ctx->data[1] = species;
++    ctx->data[2] = level;
++    ScriptContext_Pause(ctx, platrevamp_static_battle_poll);
++    return TRUE;
++}
++
+ static BOOL ScrCmd_StartWildBattle(ScriptContext *ctx)
+ {
+     int *battleResultMaskPtr = FieldSystem_GetScriptMemberPtr(ctx->fieldSystem, SCRIPT_MANAGER_BATTLE_RESULT);
+     u16 species = ScriptContext_GetVar(ctx);
+     u8 level = (u8)ScriptContext_GetVar(ctx);
+ 
++    if (platrevamp_static_battle_take(ctx, species, level, PLATREVAMP_STATIC_WILD)) {
++        return TRUE;
++    }
++
+     Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, battleResultMaskPtr, FALSE);
+     return TRUE;
+ }
+@@ -4022,6 +4180,10 @@
+     u16 species = ScriptContext_GetVar(ctx);
+     u8 level = (u8)ScriptContext_GetVar(ctx);
+ 
++    if (platrevamp_static_battle_take(ctx, species, level, PLATREVAMP_STATIC_LEGENDARY)) {
++        return TRUE;
++    }
++
+     Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, battleResultMaskPtr, TRUE);
+     return TRUE;
+ }
+@@ -4032,6 +4194,10 @@
+     u16 species = ScriptContext_GetVar(ctx);
+     u8 level = (u8)ScriptContext_GetVar(ctx);
+ 
++    if (platrevamp_static_battle_take(ctx, species, level, PLATREVAMP_STATIC_GIRATINA_ORIGIN)) {
++        return TRUE;
++    }
++
+     Encounter_NewVsGiratinaOrigin(ctx->task, species, level, battleResultMaskPtr, TRUE);
+     return TRUE;
+ }
+@@ -4042,6 +4208,10 @@
+     u16 species = ScriptContext_GetVar(ctx);
+     u8 level = (u8)ScriptContext_GetVar(ctx);
+ 
++    if (platrevamp_static_battle_take(ctx, species, level, PLATREVAMP_STATIC_FATEFUL)) {
++        return TRUE;
++    }
++
+     Encounter_NewFatefulVsSpeciesAtLevel(ctx->task, species, level, battleResultMaskPtr, TRUE);
+     return TRUE;
+ }
+@@ -4145,6 +4315,24 @@
  
  static BOOL ScrCmd_131(ScriptContext *ctx)
  {
@@ -128,7 +264,7 @@
      ov5_021DDBC8(ctx->task);
      return TRUE;
  }
-@@ -6369,6 +6455,15 @@
+@@ -6369,6 +6557,15 @@
      u16 *destVar = ScriptContext_GetVarPointer(ctx);
      FieldSystem *fieldSystem = ctx->fieldSystem;
  
@@ -144,7 +280,7 @@
      switch (obstacle) {
      case 0:
          ov6_0224899C(fieldSystem, destVar, 0, HEAP_ID_FIELD3);
-@@ -6379,6 +6474,11 @@
+@@ -6379,6 +6576,11 @@
      case 2:
          ov6_0224899C(fieldSystem, destVar, 2, HEAP_ID_FIELD3);
          break;

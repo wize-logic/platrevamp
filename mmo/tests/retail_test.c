@@ -391,7 +391,7 @@ static void test_client_to_server(void)
     mmo_wbuf w;
     mmo_wbuf_init(&w);
     /* Retail's step: from tile (13,2), heading DOWN, walking. */
-    mmo_game_write_movement(&w, 13, 2, 0, 0);
+    mmo_game_write_movement(&w, 13, 2, 0, 0, 1);
     CHECK(n == 5 && w.len == n && memcmp(w.data, want, n) == 0,
           "MovementPacket matches the retail body byte for byte");
     mmo_wbuf_free(&w);

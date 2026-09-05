@@ -55,6 +55,16 @@ interface CharacterRepository {
 
   /** Deletes a character owned by the user. */
   suspend fun deleteById(userId: Int, id: Long): Boolean
+
+  /**
+   * Which of [seeds] some character other than [exceptOwner] is holding.
+   *
+   * A personality value is a monster's identity, so a save that still names one this server has
+   * already moved to somebody else is a save written before the trade. Only what is on disk is
+   * seen: a monster a live session has not flushed yet does not answer here, and the answer being
+   * incomplete is safe -- it lets a copy through, it never invents one.
+   */
+  suspend fun seedsHeldElsewhere(seeds: Set<Int>, exceptOwner: Long): Set<Int>
 }
 
 @Singleton private val log = KotlinLogging.logger {}
@@ -113,6 +123,19 @@ constructor(
             .execute() == 1
       }
 
+  override suspend fun seedsHeldElsewhere(seeds: Set<Int>, exceptOwner: Long): Set<Int> {
+    if (seeds.isEmpty()) return emptySet()
+    return withContext(dispatcher) {
+      dsl.selectDistinct(POKEMON.SEED)
+          .from(POKEMON)
+          .where(POKEMON.SEED.`in`(seeds))
+          .and(POKEMON.OWNER_ID.ne(exceptOwner))
+          .fetch()
+          .mapNotNull { it.value1() }
+          .toSet()
+    }
+  }
+
   private fun writeChanges(
       tx: DSLContext,
       previous: StoredCharacter?,
@@ -167,11 +190,12 @@ constructor(
   }
 
   private fun StoredCharacter?.monstersById(): Map<Long, Pokemon> =
-      this?.let { (it.pokemon + it.pcStorage).associateBy { monster -> monster.id } }.orEmpty()
+      this?.let { (it.pokemon + it.pcStorage + it.daycare).associateBy { monster -> monster.id } }
+          .orEmpty()
 
   private fun insert(tx: DSLContext, stored: StoredCharacter) {
     tx.insertInto(CHARACTERS).set(stored.info.toRecord()).execute()
-    val monsters = stored.pokemon + stored.pcStorage
+    val monsters = stored.pokemon + stored.pcStorage + stored.daycare
     if (monsters.isNotEmpty()) {
       tx.batchInsert(monsters.map { it.toRecord() }).execute()
     }
@@ -238,11 +262,20 @@ constructor(
             .mapValues { (_, skins) -> skins.associateBy { it.slot } }
     return rows.map { row ->
       val monsters = monstersByOwner[row.id].orEmpty()
-      val (party, pc) = monsters.partition { it.container == PokemonContainer.PARTY }
+      // Three ways, not two: a boarder at the day care is neither in the party nor in the PC, and
+      // the two-way split that put everything-but-the-party in the PC would have handed the box
+      // screen a monster the day care is still looking after.
+      val party = monsters.filter { it.container == PokemonContainer.PARTY }
+      val daycare = monsters.filter { it.container == PokemonContainer.DAYCARE }
+      val pc =
+          monsters.filter {
+            it.container !in setOf(PokemonContainer.PARTY, PokemonContainer.DAYCARE)
+          }
       StoredCharacter(
           info = row.toInfo(),
           pokemon = party.toMutableList(),
           pcStorage = pc.toMutableList(),
+          daycare = daycare.toMutableList(),
           items = itemsByOwner[row.id].orEmpty().toMutableMap(),
           storyFlags = flagsByOwner[row.id].orEmpty().toMutableSet(),
           storyVars = varsByOwner[row.id].orEmpty().toMutableMap(),
@@ -425,6 +458,7 @@ constructor(
           caughtMapId = caughtMapId.toShort(),
           friendship = friendship.toShort(),
           heldItemId = heldItemId,
+          offlineOrigin = offlineOrigin,
       )
 
   private fun PokemonRecord.toPokemon(): Pokemon =
@@ -472,6 +506,7 @@ constructor(
           caughtMapId = (caughtMapId ?: -1).toInt(),
           friendship = (friendship ?: DEFAULT_FRIENDSHIP.toShort()).toInt(),
           heldItemId = heldItemId ?: 0,
+          offlineOrigin = offlineOrigin ?: false,
       )
 
   private fun PokemonRecord.hydrateEvs(): EVs =

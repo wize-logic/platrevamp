@@ -171,6 +171,13 @@ extern "C" {
  * which is the screen the game already draws. arg: row<<8. */
 #define PLATREVAMP_HUD_MAIL_PAPER   4
 
+/* Leave the server and carry on offline: the guest writes the seated save
+ * image out where the front door's offline row will find it, says so beside
+ * it, and ends the session. The window asked because retail's Menu is where a
+ * player leaves a session from, and it confirmed first the way it does for
+ * Logout. No argument. */
+#define PLATREVAMP_HUD_CMD_EXPORT 12u
+
 #define PLATREVAMP_HUD_ACT_CHALLENGE 0
 #define PLATREVAMP_HUD_ACT_WHISPER   1
 #define PLATREVAMP_HUD_ACT_TRADE     2

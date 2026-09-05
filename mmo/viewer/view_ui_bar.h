@@ -42,6 +42,11 @@ struct view_ui_bar {
      * one button along from the label under the pointer. */
     struct view_ui_bar_layout  laid_bar;
     struct view_ui_menu_layout laid_menu;
+    /* The confirm box's, for the same reason and one of its own: the box is
+     * sized from the sentence it holds, which only the draw side can measure,
+     * so an event that placed its own would put Yes and No somewhere the
+     * player is not looking. */
+    struct view_ui_confirm_layout laid_confirm;
     int   laid;
     int   alpha;
     int   faded;
@@ -52,9 +57,10 @@ struct view_ui_bar {
      * for a while: a bag, a battle, a map reload. */
     int   poketch;
     int   quit;                 /* Menu > Exit was chosen */
-    /* Menu > Logout: retail confirms first (string 1160), then the guest
-     * takes the session back to character select. */
-    int   confirm_logout;
+    /* The command a modal confirm is standing in front of, or 0 for none.
+     * Retail asks before Logout (string 1160) and the two rows that end a
+     * session both go through the same box: Yes pushes THIS onto the page. */
+    unsigned confirm;
     char  notice[VIEW_UI_NOTICE_LEN];
     Uint64 notice_at;           /* when it went up, in SDL ticks */
 };

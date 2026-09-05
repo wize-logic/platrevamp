@@ -15,39 +15,13 @@ import de.fiereu.platrevamp.net.game.packets.MapData
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PlayerState
+import de.fiereu.platrevamp.server.game.session.setMapAddress
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
-
-/** Resolve a cardinal Gen-3 ledge hop to its tile two spaces away. */
-internal fun ledgeLanding(
-    map: MapDef,
-    fromX: Int,
-    fromY: Int,
-    direction: Direction,
-): Pair<Int, Int>? {
-  val expectedBehavior =
-      when (direction) {
-        Direction.DOWN -> TileBehavior.JUMP_SOUTH
-        Direction.UP -> TileBehavior.JUMP_NORTH
-        Direction.LEFT -> TileBehavior.JUMP_WEST
-        Direction.RIGHT -> TileBehavior.JUMP_EAST
-        Direction.DIVE,
-        Direction.EMERGE -> return null
-      }
-  val ledgeX = fromX + direction.dx
-  val ledgeY = fromY + direction.dy
-  if (map.tileAt(ledgeX, ledgeY)?.behavior != expectedBehavior) return null
-
-  val landingX = fromX + direction.dx * 2
-  val landingY = fromY + direction.dy * 2
-  if (landingX !in 0 until map.width || landingY !in 0 until map.height) return null
-  if (map.tileAt(landingX, landingY)?.blocksMovement() == true) return null
-  return landingX to landingY
-}
 
 @Singleton
 class MovementService
@@ -135,14 +109,9 @@ constructor(
     // Only once the step is accepted, so a locked player keeps the facing its script left.
     state.facingDirection = msg.direction
 
-    var toX = fromX + msg.direction.dx
-    var toY = fromY + msg.direction.dy
-
-    // Ledge hops land two tiles away.
-    ledgeLanding(currentMap, fromX, fromY, msg.direction)?.let { landing ->
-      toX = landing.first
-      toY = landing.second
-    }
+    // How far the step went. A walk is one tile, a ledge two, a Distortion World gap three, and a
+    // ramp throws a rider one or three depending on a gear only the client has.
+    val (toX, toY) = MapEventLayout.stepLanding(currentMap, fromX, fromY, msg.direction, msg.tiles)
 
     // Stairs and arrow warps fire from the tile the player stands on.
     val standingBehavior = currentMap.tileAt(fromX, fromY)?.behavior
@@ -154,9 +123,13 @@ constructor(
       }
     }
 
-    // Walking off the edge of a map hands the player to the neighbouring map, if there is one.
+    // Walking off the edge of a map hands the player to the neighbouring map, if there is one. A
+    // jump does not: a connection places the player by the crossing axis, which says nothing about
+    // where a three-tile hop over the edge would land, and Sinnoh puts no jump tile on a map edge.
     if (toX !in 0 until currentMap.width || toY !in 0 until currentMap.height) {
-      val connection = currentMap.connections.find { it.direction == msg.direction }
+      val connection =
+          if (msg.tiles != 1) null
+          else currentMap.connections.find { it.direction == msg.direction }
       // Connections stay inside one region.
       val targetMap =
           connection?.let {
@@ -214,7 +187,15 @@ constructor(
       return
     }
 
-    if (!isWalkable(currentMap, toX, toY, state, msg.direction)) {
+    // Collision, except where the surface this would check is not the one the player is on: the
+    // Distortion World's is a stack of floating platforms and the plane behind its header is a
+    // flattening of them that agrees with neither direction (MapEventLayout.surfaceIsClientOwned).
+    // Checking it there refused the tiles the engine walks and allowed the ones it does not, so the
+    // step is taken on the client's word inside the map's own bounds.
+    val clientOwned = MapEventLayout.surfaceIsClientOwned(currentMap)
+    if (clientOwned) {
+      log.debug { "UNMODELLED SURFACE: char=$charId stepping to ($toX, $toY) on its own word" }
+    } else if (!isWalkable(currentMap, toX, toY, state, msg.direction)) {
       log.debug { "WALL: char=$charId blocked at ($toX, $toY)" }
       sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
       return
@@ -274,10 +255,9 @@ constructor(
     val target = mapManager.getMap(from.regionId, bank, mapId) ?: return null
 
     val state = ctx.attributes[PLAYER_STATE]
-    if (state != null) {
-      state.bankId = bank.toInt()
-      state.mapId = mapId.toInt()
-    }
+    // A ported header is a byte above 127, so the address goes through the masking setter: the
+    // signed value would never equal the map's own id again, and every step after it is refused.
+    state?.setMapAddress(from.regionId.toInt(), bank.toInt(), mapId.toInt())
     characterStore.updatePosition(charId, x.toShort(), y.toShort(), bank, mapId)
     characterStore.flushCharacterAsync(charId)
     presenceService.refresh(ctx)
@@ -387,6 +367,10 @@ constructor(
   ): Boolean {
     if (x !in 0 until map.width || y !in 0 until map.height) return false
     if (fieldMoveService.boulderAt(state, map, x, y) != null) return false
+    // A bike ramp is an impassable tile a rider gets onto anyway: `PlayerAvatar_WillHitBikeRamp`
+    // answers before any set-movement function reads the collision bit, and the ramp's own forced
+    // movement throws the rider off again. On foot nothing reads it and the bit stands.
+    if (map.tileAt(x, y)?.behavior?.rampRidesToward == into) return true
     // A cell a matrix leaves empty carries no land data, so there is nothing there to stand on --
     // and on a shared plane a whole region's worth of them sit at the edges where the world stops.
     // `tileAt` cannot tell those from a map this server has no plane for at all, so the plane's
@@ -418,8 +402,7 @@ constructor(
 
     val state = ctx.attributes[PLAYER_STATE]
     if (state != null) {
-      state.bankId = targetBank.toInt()
-      state.mapId = targetMap.toInt()
+      state.setMapAddress(regionId.toInt(), targetBank.toInt(), targetMap.toInt())
       state.x = targetX.toShort()
       state.y = targetY.toShort()
     }

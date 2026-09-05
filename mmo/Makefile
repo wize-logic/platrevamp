@@ -796,6 +796,8 @@ LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/src/crypto.c $(ROOT)/src/platform.c \
              $(ROOT)/src/token.c \
              $(ROOT)/src/cartridge.c $(ROOT)/src/imports.c \
+             $(ROOT)/src/offline_import.c $(ROOT)/src/offline_chain.c \
+             $(ROOT)/src/codec.c \
              $(ROOT)/viewer/view_font.c
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
              $(ROOT)/launcher/soundcompose.h $(ROOT)/src/soundtables.gen.h \

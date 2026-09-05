@@ -35,6 +35,11 @@
 #   *.sha256                          beside each zip, as always
 #   feed-key.pem                      the public key, for anyone configuring
 #                                     a build-tree launcher by hand
+#   download.html                     the page a player lands on, listing the
+#                                     downloads that are actually there. It is
+#                                     download.html and not index.html because
+#                                     index.html belongs to whoever owns the
+#                                     folder; link it or serve it as the index
 #
 #   --host linux|windows|android   just the one (repeat it to name a set)
 #   --version V            name the release yourself (default: git describe)
@@ -301,6 +306,13 @@ fi
 cp -f "$WORK/feed-key.pem" "$DEST/feed-key.pem"
 
 rev=$(sed -n 's/.*<revision>\([0-9]*\)<.*/\1/p' "$WORK/chan-${HOSTS[0]}/main_feed.txt")
+# Last, and from DEST rather than from the build: the page offers the files
+# that are in the folder, so it cannot advertise a download this run did not
+# manage to copy.
+if ! "$ROOT/downloadpage.sh" "$DEST" "$VERSION" "$rev"; then
+    bad "the downloads are published but the page was not written"
+    exit 1
+fi
 say "revision $rev is live in $DEST"
 say "serve that folder at $URL -- players download a zip once and are"
 say "current on every Play after; nothing to configure on their side"

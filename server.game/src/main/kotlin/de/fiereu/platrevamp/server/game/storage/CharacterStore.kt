@@ -62,10 +62,24 @@ const val PC_BOX_SIZE = 30
 
 const val PC_STORAGE_SIZE = PC_BOX_COUNT * PC_BOX_SIZE
 
+/** Slots the day care holds, which is what the game's own day care building has room for. */
+const val DAYCARE_SIZE = 2
+
+/** The three containers a character's monsters sit in, as a rearrangement leaves them. */
+data class Containers(
+    val party: List<Pokemon>,
+    val pc: List<Pokemon>,
+    val daycare: List<Pokemon>,
+)
+
 data class StoredCharacter(
     val info: CharacterInfo,
     val pokemon: MutableList<Pokemon>,
     val pcStorage: MutableList<Pokemon>,
+    // Boarders at the day care. Its own list rather than part of the PC: nothing may battle, trade
+    // or list one while it is boarding, and a monster whose custody is nobody's is the monster the
+    // day care used to lose.
+    val daycare: MutableList<Pokemon> = mutableListOf(),
     val items: MutableMap<Int, Int>,
     // Story progression. Flags are set/unset booleans, vars are named integers that default to 0.
     // Keys are opaque strings supplied by the content layer, so the store stays game agnostic.
@@ -181,10 +195,11 @@ constructor(
         )
     val stored =
         StoredCharacter(
-            info,
-            mutableListOf(),
-            mutableListOf(),
-            mutableMapOf(),
+            info = info,
+            pokemon = mutableListOf(),
+            pcStorage = mutableListOf(),
+            daycare = mutableListOf(),
+            items = mutableMapOf(),
             storyFlags = start.storyFlags.toMutableSet(),
             storyVars = start.storyVars.toMutableMap(),
             skins = skins.toMap(),
@@ -466,19 +481,22 @@ constructor(
   }
 
   /**
-   * Rearrange a character's monsters between the party and the PC.
+   * Rearrange a character's monsters between the party, the PC and the day care.
    *
-   * [rearrange] is handed the two lists as they stand and returns the two it wants, or null to
+   * [rearrange] is handed the three lists as they stand and returns the three it wants, or null to
    * leave them alone. It runs inside the store's own update, so the lists it reads are the ones it
    * writes back and a concurrent catch or heal cannot land between the two.
    */
   fun rearrangeMonsters(
       characterId: Long,
-      rearrange: (party: List<Pokemon>, pc: List<Pokemon>) -> Pair<List<Pokemon>, List<Pokemon>>?,
+      rearrange: (party: List<Pokemon>, pc: List<Pokemon>, daycare: List<Pokemon>) -> Containers?,
   ): Boolean =
       mutate(characterId) { stored ->
-        val (party, pc) = rearrange(stored.pokemon, stored.pcStorage) ?: return@mutate null
-        stored.copy(pokemon = party.toMutableList(), pcStorage = pc.toMutableList())
+        val next = rearrange(stored.pokemon, stored.pcStorage, stored.daycare) ?: return@mutate null
+        stored.copy(
+            pokemon = next.party.toMutableList(),
+            pcStorage = next.pc.toMutableList(),
+            daycare = next.daycare.toMutableList())
       }
 
   /**
@@ -621,6 +639,59 @@ constructor(
             storyVars = snapshot.storyVars.toMutableMap(),
         )
       }
+    }
+  }
+
+  /**
+   * Replaces the whole character with what [replacement] makes of it, and writes it before
+   * answering, or leaves the character exactly as it was.
+   *
+   * This is the shape an import needs and no other caller has: everything a scene grants goes
+   * through a narrow mutator and can be replayed, while a whole-character replacement has one
+   * chance to be right. A failed write puts the character back rather than leaving a half-replaced
+   * one in memory for the next flush to make durable.
+   */
+  /**
+   * Which of [seeds] some character other than [exceptOwner] is holding, straight off the database.
+   * The cache is not consulted: the question is about every character on the server, and only a
+   * handful of them are loaded.
+   */
+  suspend fun seedsHeldElsewhere(seeds: Set<Int>, exceptOwner: Long): Set<Int> =
+      repository.seedsHeldElsewhere(seeds, exceptOwner)
+
+  suspend fun replaceDurably(
+      characterId: Long,
+      replacement: (StoredCharacter) -> StoredCharacter,
+  ): Boolean {
+    var before: StoredCharacter? = null
+    return mutateDurably(
+        characterId,
+        apply = {
+          before = it
+          replacement(it)
+        },
+        rollback = { before ?: it },
+    )
+  }
+
+  /**
+   * Runs [block] with the character loaded, for a change that arrives while its player may not be
+   * here: a replay verdict hours after the upload, the money it gives back, a moderator's undo.
+   *
+   * Every mutator in this store works on the cache, and a player who has left is not in it, so the
+   * write is dropped with a warning -- which is what happened to the first verdict a worker ever
+   * reached on 2026-09-04. A character loaded here is written and let go again once [block] is
+   * done, so nothing stays cached for somebody who is not online; one that was already here is left
+   * as it was found. Null when there is no such character.
+   */
+  suspend fun <T> withLoaded(characterId: Long, block: suspend () -> T): T? {
+    val wasCached = characters.containsKey(characterId)
+    val wasLeaving = pendingUnload.contains(characterId)
+    getOrLoadCharacter(characterId) ?: return null
+    try {
+      return block()
+    } finally {
+      if (!wasCached || wasLeaving) unloadCharacterAsync(characterId)
     }
   }
 

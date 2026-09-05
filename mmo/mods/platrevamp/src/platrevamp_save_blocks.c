@@ -59,10 +59,19 @@
  * report of what changed after — for the same reason: the client runs the scene
  * that writes them, so the client is the writer and the server is the record.
  *
- * WHAT IS DELIBERATELY LEFT OUT. GAME_RECORDS is also unseated and also holds
- * contest counters, but it holds live ones too (steps taken, saves made), so a
- * diff over it would be a packet every few seconds for numbers only a record
- * book reads. It stays where it is until something wants it.
+ * WHAT IS DELIBERATELY LEFT OUT. RIBBONS: fourteen bytes saying which
+ * description belongs to each of the seven event ribbons. Two things in this
+ * engine write it and this client can reach neither -- the mystery gift script
+ * command, and the wireless callback that merges another cartridge's copy into
+ * ours -- so a wire for it would carry the minted zeros and nothing else.
+ *
+ * And everything in MISC except the berry patches carved out of it below.
+ * `rivalName` is written on every trainer seat from a name compiled into this
+ * build, so a whole MISC would let a stored name beat a changed default with
+ * nothing to say so; `persistedMapFeatures` is scratch the engine clears on
+ * every map change; the extra-save keys describe a second storage area this
+ * build does not have. What goes with them is the favourite Pokemon and the
+ * union room greeting, and nothing reads either back.
  */
 
 #include <stdio.h>
@@ -71,12 +80,15 @@
 #include "constants/savedata/save_table.h"
 
 #include "field/field_system.h"
+
+#include "berry_patches.h"
 #include "field_system.h"
 #include "game_options.h"
 #include "sound.h"
 #include "trainer_info.h"
 #include "save_player.h"
 #include "savedata.h"
+#include "savedata_misc.h"
 
 #include "../../../include/client.h"
 
@@ -124,9 +136,24 @@ extern void platrevamp_poketch_seat(SaveData *save, const platrevamp_script_stat
  * next join roll again. */
 #define PLATREVAMP_SAVE_BLOCK_TRAINER_ID 0xC1
 
+/* The hundred and twenty-eight berry patches: what is planted in each, how far
+ * it has grown, how damp the soil is and how good the crop will be. Part of
+ * MISC, and carved out of it for the same reason the two above are carved out
+ * of PLAYER -- another seat already writes a field of that block. Here it is
+ * the rival's name, which platrevamp_boot.c writes from a build constant every
+ * time it seats the trainer; a whole MISC would put a stored name back over it
+ * and the change would be invisible. The rest of what that block holds is
+ * named at the top of this file.
+ *
+ * A patch is only touched by planting in it, watering it, picking it, or a
+ * minute of growth passing, so unlike the three blocks with a hold below
+ * this one changes at a rate a player could count. */
+#define PLATREVAMP_SAVE_BLOCK_BERRY_PATCHES 0xC3
+
 typedef char platrevamp_save_blocks_own_ids[
     (PLATREVAMP_SAVE_BLOCK_OPTIONS >= SAVE_TABLE_ENTRY_MAX &&
-     PLATREVAMP_SAVE_BLOCK_TRAINER_ID >= SAVE_TABLE_ENTRY_MAX) ? 1 : -1];
+     PLATREVAMP_SAVE_BLOCK_TRAINER_ID >= SAVE_TABLE_ENTRY_MAX &&
+     PLATREVAMP_SAVE_BLOCK_BERRY_PATCHES >= SAVE_TABLE_ENTRY_MAX) ? 1 : -1];
 
 /* NOT a save block, and it rides here because the wire has no op left of its
  * own: the world's date and time, stated by the server on every join. It is
@@ -143,15 +170,43 @@ static int block_is_minted(int id)
     return id == PLATREVAMP_SAVE_BLOCK_TRAINER_ID;
 }
 
+/* A report pass comes round every REPORT_INTERVAL frames, half a second, and
+ * for most of these blocks that is the right clock: they change because the
+ * player did something, and the change should reach the server while the thing
+ * that caused it is still on the screen.
+ *
+ * Three of them are not like that, because the engine writes them while the
+ * player is only walking. GAME_RECORDS counts every step taken, ENCOUNTERS
+ * counts a repel down by one per tile, and DAYCARE runs a step counter of its
+ * own whether or not anything is boarding -- so on the ordinary clock each is
+ * a packet twice a second for as long as the session lasts, and each one costs
+ * the server a read of the character's blocks and a write of the blob. So a
+ * block may name a hold: how many further passes it sits out after one of its
+ * own reports has gone. Its shadow is not advanced while it holds, so nothing
+ * is dropped -- the whole diff goes out when the hold runs down -- and what
+ * the hold costs is that a client which loses its connection loses up to that
+ * many passes of walking.
+ *
+ * A hold never delays the first report after a quiet spell: the count only
+ * starts when a report goes out, so a block sitting still since its last one
+ * still reports on the very next pass. */
+#define HOLD_NONE  0
+#define HOLD_STEPS 30 /* ~15 s: a block a single footstep writes */
+
+typedef struct {
+    int id;
+    int hold;
+} kept_block;
+
 /* The blocks this file keeps. Order is the report's order and nothing depends
  * on it. Adding one here is the whole change: the wire, the store and the seat
  * are all keyed by the engine's own SaveTableEntryID. */
-static const int kBlocks[] = {
-    SAVE_TABLE_ENTRY_IMAGE_CLIPS,
-    SAVE_TABLE_ENTRY_POFFINS,
-    SAVE_TABLE_ENTRY_SEAL_CASE,
-    SAVE_TABLE_ENTRY_LINK_CONTEST_RECORDS,
-    SAVE_TABLE_ENTRY_POKEDEX,
+static const kept_block kBlocks[] = {
+    { SAVE_TABLE_ENTRY_IMAGE_CLIPS, HOLD_NONE },
+    { SAVE_TABLE_ENTRY_POFFINS, HOLD_NONE },
+    { SAVE_TABLE_ENTRY_SEAL_CASE, HOLD_NONE },
+    { SAVE_TABLE_ENTRY_LINK_CONTEST_RECORDS, HOLD_NONE },
+    { SAVE_TABLE_ENTRY_POKEDEX, HOLD_NONE },
     /* The Poketch, which is a settings struct with a registry of which apps
      * the player has been given. Nothing else records that: the story flag
      * behind the device says the president handed it over, and there is no
@@ -159,25 +214,107 @@ static const int kBlocks[] = {
      * Solaceon daycare's checker and the Poketch Co terminals all call
      * RegisterPoketchApp, which writes here and nowhere else. Without this
      * every one of them was re-offered on the next join. */
-    SAVE_TABLE_ENTRY_POKETCH,
-    PLATREVAMP_SAVE_BLOCK_OPTIONS,
-    PLATREVAMP_SAVE_BLOCK_TRAINER_ID,
+    { SAVE_TABLE_ENTRY_POKETCH, HOLD_NONE },
+    /* The day care, which is the block the boarders themselves live in: the
+     * copy of each one the building took in, the steps it has walked them for
+     * and the bill so far. Who owns a boarder is the server's (they stand in
+     * its own day care container, and platrevamp_pc.c reports a deposit as the
+     * move it is); this is the working copy behind that, and without it a
+     * rejoin handed the day care back empty while the server still had two
+     * monsters boarding in it. */
+    { SAVE_TABLE_ENTRY_DAYCARE, HOLD_STEPS },
+    /* Everything the world puts in a player's way that is not a wild table:
+     * the two roamers and where each of them is standing, the honey trees and
+     * how long each has left to shake, the day's Great Marsh and swarm rolls,
+     * the trophy garden pair, the Poke Radar chain, and the repel still
+     * counting down. Minted fresh every join, so a roamer the player had
+     * chased across Sinnoh was somewhere else the moment they came back, and
+     * a tree slathered before a break was never slathered at all. */
+    { SAVE_TABLE_ENTRY_ENCOUNTERS, HOLD_STEPS },
+    /* The adventure journal: ten dated pages of where the player went and
+     * what they did there. The engine hands the field a pointer straight into
+     * this block and writes through it all session, and the block was minted
+     * fresh at every join, so nothing a session wrote survived it. Only
+     * written once the story says the journal has been handed over -- until
+     * then the engine hands out no page at all -- and only by the things it
+     * records, which are events and not steps. */
+    { SAVE_TABLE_ENTRY_JOURNAL, HOLD_NONE },
+    /* The record book, and the one thing on this list a player reads without
+     * opening it: the trainer card takes its score from here, and the counts
+     * behind the villa's furniture and the ranking boards are the same rows.
+     * Left out until now because a step writes it; the hold above is what
+     * makes that affordable rather than what makes it wrong. */
+    { SAVE_TABLE_ENTRY_GAME_RECORDS, HOLD_STEPS },
+    /* The Battle Frontier: the current and best streak at each of the five
+     * buildings, in both modes, with the print and symbol they earned. The
+     * whole point of a frontier run is the streak, and starting from zero on
+     * every join is the same as never having played one. */
+    { SAVE_TABLE_ENTRY_FRONTIER, HOLD_NONE },
+    /* The Underground, which is one block for everything earned down there:
+     * the spheres and their sizes, the treasure, the goods in the bag and in
+     * the storage PC, the traps the player owns and the ones already set on
+     * the floor, the secret base with its furniture and boulders, where each
+     * buried thing is, and the counters the records screen reads. None of it
+     * was kept, so a wall dug out was dug out for nothing and the trap menu
+     * could only ever be empty. Its own step counter runs once per tile walked
+     * below ground (comm_player_manager.c), which is what the hold is for. */
+    { SAVE_TABLE_ENTRY_UNDERGROUND, HOLD_STEPS },
+    { PLATREVAMP_SAVE_BLOCK_BERRY_PATCHES, HOLD_NONE },
+    { PLATREVAMP_SAVE_BLOCK_OPTIONS, HOLD_NONE },
+    { PLATREVAMP_SAVE_BLOCK_TRAINER_ID, HOLD_NONE },
 };
 
 #define BLOCK_COUNT ((int)(sizeof kBlocks / sizeof kBlocks[0]))
 
-/* One frame may carry every block this file keeps; the wire's own cap is what
- * would stop it, so say here that it does not. */
+/* One frame may carry every block this file keeps AND the world clock, which
+ * is not a block but rides the seat as one (game.h, MMO_SAVE_BLOCK_MAX), so the
+ * room asked for here is one more than the count. Checked against the count
+ * alone, the next block added compiled and dropped the clock from every seat
+ * again, which is the bug 8b54c57d fixed. */
 typedef char platrevamp_save_blocks_fit[
-    (BLOCK_COUNT <= MMO_SAVE_BLOCK_MAX) ? 1 : -1];
+    (BLOCK_COUNT + 1 <= MMO_SAVE_BLOCK_MAX) ? 1 : -1];
 
 static u8 s_shadow[BLOCK_COUNT][MMO_SAVE_BLOCK_BYTES];
 static int s_len[BLOCK_COUNT];   /* this build's size for the block, once known */
 static int s_wide[BLOCK_COUNT];  /* the block is past the wire's width; skipped */
 static int s_owed[BLOCK_COUNT];  /* minted here; the server has yet to hear it */
+static int s_hold[BLOCK_COUNT];  /* passes still to sit out after a report */
 static int s_watching;
 static unsigned s_applied;       /* the seat generation already written */
 static int s_reported;
+
+/* Whether the day care may find an egg. It may not, in a session.
+ *
+ * An egg is a monster made out of nothing, and every other monster this client
+ * holds got here by the server agreeing to it: a capture and a scripted gift
+ * are both reported and granted a row, and the party seat then hands the party
+ * back as the server holds it. An egg has neither half. The seat skips an egg
+ * outright (platrevamp_encounter.c, seat_engine_party), so one conceived here
+ * would be wiped by the next seat; and reporting it as an ordinary grant would
+ * put a hatched monster in the player's hands where the egg was, because
+ * nothing on the wire says a record is an egg on the way up or says when it
+ * stops being one on the way down.
+ *
+ * So the pair board, and grow, and the bill runs, and the day care never finds
+ * an egg -- said once and by name rather than left as a thing that mysteriously
+ * does not happen. Without a session this is the vanilla port and the engine's
+ * own roll stands.
+ *
+ * Called from the engine's Daycare_Update (patches/src/overlay005/daycare.c). */
+int platrevamp_daycare_may_conceive(void)
+{
+    extern int platrevamp_session_configured(void);
+    static int said;
+
+    if (!platrevamp_session_configured())
+        return 1;
+    if (!said) {
+        printf("platrevamp: the day care will not find an egg -- the wire has no"
+               " way to say a monster is one, or when it hatches\n");
+        said = 1;
+    }
+    return 0;
+}
 
 void platrevamp_save_blocks_reset(void)
 {
@@ -185,6 +322,7 @@ void platrevamp_save_blocks_reset(void)
     memset(s_len, 0, sizeof s_len);
     memset(s_wide, 0, sizeof s_wide);
     memset(s_owed, 0, sizeof s_owed);
+    memset(s_hold, 0, sizeof s_hold);
     s_watching = 0;
     s_applied = 0;
     s_reported = 0;
@@ -207,6 +345,9 @@ static u8 *block_body(SaveData *save, int id, int *out_len)
 
         len = (int)sizeof(u32);
         at = (info != NULL) ? (u8 *)&info->id : NULL;
+    } else if (id == PLATREVAMP_SAVE_BLOCK_BERRY_PATCHES) {
+        len = (int)(sizeof(BerryPatch) * MAX_BERRY_PATCHES);
+        at = (u8 *)MiscSaveBlock_GetBerryPatches(save);
     } else {
         len = SaveTableEntry_BodySize(id);
         at = SaveData_SaveTable(save, id);
@@ -227,12 +368,12 @@ static u8 *block_at(SaveData *save, int i, int *out_len)
 
     if (s_wide[i])
         return NULL;
-    at = block_body(save, kBlocks[i], &len);
+    at = block_body(save, kBlocks[i].id, &len);
     if (len <= 0)
         return NULL;
     if (len > MMO_SAVE_BLOCK_BYTES) {
         printf("platrevamp: save block %d is %d bytes, past the wire's %d —"
-               " not kept\n", kBlocks[i], len, MMO_SAVE_BLOCK_BYTES);
+               " not kept\n", kBlocks[i].id, len, MMO_SAVE_BLOCK_BYTES);
         s_wide[i] = 1;
         return NULL;
     }
@@ -272,9 +413,9 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
 
         if (at == NULL)
             continue;
-        s_owed[i] = block_is_minted(kBlocks[i]);
+        s_owed[i] = block_is_minted(kBlocks[i].id);
         for (k = 0; k < st->block_count; k++) {
-            if (st->block[k].id != kBlocks[i])
+            if (st->block[k].id != kBlocks[i].id)
                 continue;
             /* A block the server holds at a different width is a record from
              * another build. Half a struct written over a live save is worse
@@ -282,17 +423,18 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
             if (st->block[k].len != len) {
                 printf("platrevamp: save block %d seated at %d bytes, this build"
                        " holds %d — refused\n",
-                       kBlocks[i], st->block[k].len, len);
+                       kBlocks[i].id, st->block[k].len, len);
                 break;
             }
             memcpy(at, st->block[k].data, (size_t)len);
             s_owed[i] = 0;
-            if (kBlocks[i] == PLATREVAMP_SAVE_BLOCK_OPTIONS)
+            if (kBlocks[i].id == PLATREVAMP_SAVE_BLOCK_OPTIONS)
                 options_seated = 1;
             seated++;
             break;
         }
         memcpy(s_shadow[i], at, (size_t)len);
+        s_hold[i] = 0;
     }
 
     /* The one setting in the options block that is not re-read where it is
@@ -326,6 +468,36 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
         printf("platrevamp: %d save block(s) seated of %d sent\n", seated, i);
     s_applied = st->seq;
     s_watching = 1;
+}
+
+/* Every block this client keeps, whole, with no shadow and no hold.
+ *
+ * The report a save file crosses on wants all of them at once rather than what
+ * has changed since the last frame, and it is reading a save nobody is playing,
+ * so the diff machinery above has nothing to say about it. Same table, same
+ * sizes, same refusal of a block wider than the wire: one list of blocks, not
+ * two. The entries point into `save` and are valid for as long as it is.
+ *
+ * Returns how many were filled in. */
+int platrevamp_save_blocks_all(SaveData *save, mmo_save_block *out, int cap)
+{
+    int n = 0;
+    int i;
+
+    if (save == NULL || out == NULL)
+        return 0;
+    for (i = 0; i < BLOCK_COUNT && n < cap; i++) {
+        int len = 0;
+        const u8 *at = block_at(save, i, &len);
+
+        if (at == NULL)
+            continue;
+        out[n].id = kBlocks[i].id;
+        out[n].len = len;
+        out[n].data = at;
+        n++;
+    }
+    return n;
 }
 
 /* Which blocks the last collect queued, so a send that succeeded can advance
@@ -366,15 +538,26 @@ int platrevamp_save_blocks_collect(void *fieldSystemVoid, platrevamp_client *c,
     if (!s_watching)
         return 0;
 
+    /* Every hold runs down on its own pass, not inside the loop below: that
+     * one stops at the wire's cap, and a hold that stopped with it would be
+     * held for longer the busier the report was. */
+    for (i = 0; i < BLOCK_COUNT; i++) {
+        if (s_hold[i] > 0)
+            s_hold[i]--;
+    }
+
     for (i = 0; i < BLOCK_COUNT && n < cap; i++) {
         int len = 0;
-        const u8 *at = block_at(save, i, &len);
+        const u8 *at;
 
+        if (s_hold[i] > 0)
+            continue;
+        at = block_at(save, i, &len);
         if (at == NULL)
             continue;
         if (!s_owed[i] && memcmp(at, s_shadow[i], (size_t)len) == 0)
             continue;
-        out[n].id = kBlocks[i];
+        out[n].id = kBlocks[i].id;
         out[n].len = len;
         out[n].data = at;
         s_queued[n] = i;
@@ -397,15 +580,16 @@ void platrevamp_save_blocks_commit(void *fieldSystemVoid)
     for (k = 0; k < s_queued_n; k++) {
         int i = s_queued[k];
         int len = s_len[i];
-        const u8 *at = block_body(fs->saveData, kBlocks[i], NULL);
+        const u8 *at = block_body(fs->saveData, kBlocks[i].id, NULL);
 
         if (at == NULL || len <= 0)
             continue;
         memcpy(s_shadow[i], at, (size_t)len);
         s_owed[i] = 0;
+        s_hold[i] = kBlocks[i].hold;
         s_reported++;
         printf("platrevamp: save block %d reported (%d bytes, %d this session)\n",
-               kBlocks[i], len, s_reported);
+               kBlocks[i].id, len, s_reported);
     }
     s_queued_n = 0;
 }

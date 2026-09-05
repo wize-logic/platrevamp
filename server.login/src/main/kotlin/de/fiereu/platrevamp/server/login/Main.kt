@@ -17,6 +17,9 @@ fun main(args: Array<String>) {
   val config = ConfigLoader.load()
   val component = DaggerLoginServerComponent.factory().create(config)
   component.databaseBootstrap().migrate()
+  // Before the port opens, for the same reason: an update feed this server was told to hold clients
+  // to and cannot read is a refusal that would otherwise never happen, silently.
+  component.clientRevisionFloor()
   runBlocking {
     // After the migrations, so the dev seed's cleanup still matches the rows it names by their old
     // hash, and before the port opens, so nothing serves a table that is still its own credential.

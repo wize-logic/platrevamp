@@ -21,6 +21,7 @@ import de.fiereu.platrevamp.server.login.auth.RememberMeTokens
 import de.fiereu.platrevamp.server.login.auth.UserService
 import de.fiereu.platrevamp.server.login.catalog.GameServerCatalog
 import de.fiereu.platrevamp.server.login.session.AUTHED_USER_ID
+import de.fiereu.platrevamp.server.login.update.ClientRevisionFloor
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,7 @@ constructor(
     private val tokenIssuer: SessionTokenIssuer,
     private val rememberMe: RememberMeTokens,
     private val attempts: LoginAttemptLimiter,
+    private val updates: ClientRevisionFloor,
     scope: CoroutineScope,
 ) : CoroutineProtocolHandler<LoginProtocol>(LoginProtocol, Side.SERVER, scope) {
 
@@ -45,6 +47,22 @@ constructor(
   }
 
   internal suspend fun onLoginRequest(event: PacketEvent<LoginRequestPacket>) {
+    // Ahead of the credential, and ahead of the rate limiter, because this is a property of the
+    // client rather than of the attempt: a build that cannot play should not spend a password check
+    // to find that out, and should not use up an account's attempts doing it either.
+    //
+    // The installation revision is the one compared, not the client revision beside it. The client
+    // revision names the wire format a build speaks and never moves; the installation revision is
+    // what the front door read out of the install's revision.txt, which is the same series the
+    // feed's floor is written in.
+    if (!updates.admits(event.packet.installationRevision)) {
+      log.info {
+        "Refusing ${event.packet.username}: revision ${event.packet.installationRevision}" +
+            " is below ${updates.current()}"
+      }
+      event.session.send(LoginResponsePacket(LoginState.CLIENT_OUT_OF_DATE))
+      return
+    }
     when (val method = event.packet.method) {
       is PasswordLogin -> onPasswordLogin(event, method)
       is TokenLogin -> onTokenLogin(event, method)

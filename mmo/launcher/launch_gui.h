@@ -21,6 +21,26 @@ struct launch_gui_host {
     unsigned             conn_colour;
     /* Return 0 if the session ran, -1 if it would not start. */
     int                (*play)(void *ctx);
+    /* The second row: the same, with no server, no update and no feed gate. */
+    int                (*play_offline)(void *ctx);
+    /* The earlier saved games kept beside the offline one, newest first, and
+     * putting one of them back. Both NULL in a host that has no save folder. */
+    int                (*saves)(void *ctx, char out[][MMO_LAUNCH_STAMP],
+                                int max);
+    int                (*restore)(void *ctx, const char *stamp);
+    /*
+     * The offline save, when it is newer than the copy the server was last
+     * handed. `offer` fills in the two play times and returns 1 when there is
+     * one worth taking online; the window then draws the box that asks, and
+     * `take` carries the answer back. NULL in a host with no save folder.
+     *
+     * A box rather than a dialog, and off by default, because it is the one
+     * press here that overwrites something: a player who wants their offline
+     * progress on the server ticks it, and a player who does not never meets a
+     * modal in front of the game.
+     */
+    int                (*offer)(void *ctx, mmo_launch_import *out);
+    void               (*take)(void *ctx, int yes);
     void                 *ctx;
 };
 

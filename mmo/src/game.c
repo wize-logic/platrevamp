@@ -158,11 +158,15 @@ int mmo_game_dir_to_ds(u8 wire_dir)
     }
 }
 
-void mmo_game_write_movement(mmo_wbuf *body, s16 x, s16 y, u8 wire_dir, int running)
+void mmo_game_write_movement(mmo_wbuf *body, s16 x, s16 y, u8 wire_dir,
+                             int running, int tiles)
 {
+    int span = tiles < 1 ? 1 : tiles > 3 ? 3 : tiles;
+
     mmo_put_s16le(body, x);
     mmo_put_s16le(body, y);
-    mmo_put_u8(body, (u8)((wire_dir & 0x03) | (running ? 0x80 : 0)));
+    mmo_put_u8(body, (u8)((wire_dir & 0x03) | (running ? 0x80 : 0)
+                          | ((span - 1) << 2)));
 }
 
 void mmo_game_write_face(mmo_wbuf *body, u8 wire_dir)
@@ -1714,6 +1718,89 @@ int mmo_game_write_script_state(mmo_wbuf *w,
             mmo_put_u8(w, blocks[i].data[k]);
     }
     return w->err ? -1 : 0;
+}
+
+/* OfflineSaveReport (c2s 0xCA): one piece of a save report. The pieces are
+ * numbered so the far end refuses a report assembled out of order rather than
+ * silently mis-joining one -- a report joined wrong is a character. */
+int mmo_game_write_offline_report(mmo_wbuf *w, int sequence, int last,
+                                  const u8 *chunk, size_t len)
+{
+    if (sequence < 0 || sequence > 0xffff)
+        return -1;
+    if (len > 0xffff || (len > 0 && chunk == NULL))
+        return -1;
+    mmo_put_u16le(w, (u16)sequence);
+    mmo_put_bool(w, last);
+    mmo_put_u16le(w, (u16)len);
+    if (len > 0)
+        mmo_put_bytes(w, chunk, len);
+    return w->err ? -1 : 0;
+}
+
+/* One UTF-8 string with a U16LE byte-count prefix, into `dst` (always
+ * NUL-terminated). Returns the length the wire claimed, which may be longer
+ * than what was kept. */
+static int get_text_u16(mmo_rbuf *r, char *dst, size_t cap)
+{
+    u16 n = mmo_get_u16le(r);
+    size_t kept = 0;
+
+    for (u16 i = 0; i < n; i++) {
+        u8 ch = mmo_get_u8(r);
+
+        if (dst != NULL && kept + 1 < cap)
+            dst[kept++] = (char)ch;
+    }
+    if (dst != NULL && cap > 0)
+        dst[kept] = '\0';
+    return r->err ? -1 : (int)n;
+}
+
+/* OfflineImportResult (s2c 0xCE): the one answer to a whole report. Notes past
+ * `note_cap` are counted in *out_nnotes_sent and dropped, so a caller can say
+ * "and eleven more" rather than believing it read them all. */
+int mmo_game_read_offline_result(const u8 *body, size_t n, int *out_status,
+                                 char *message, size_t message_cap,
+                                 char *notes, size_t note_stride, int note_cap,
+                                 int *out_nnotes, int *out_nnotes_sent,
+                                 int *out_wants_chain)
+{
+    mmo_rbuf r;
+    int status;
+    int sent;
+    int kept = 0;
+
+    mmo_rbuf_init(&r, body, n);
+    status = mmo_get_u8(&r);
+    if (get_text_u16(&r, message, message_cap) < 0)
+        return -1;
+    sent = mmo_get_u16le(&r);
+    if (r.err)
+        return -1;
+    for (int i = 0; i < sent; i++) {
+        char *dst = (notes != NULL && kept < note_cap)
+                        ? notes + (size_t)kept * note_stride
+                        : NULL;
+
+        if (get_text_u16(&r, dst, dst != NULL ? note_stride : 0) < 0)
+            return -1;
+        if (dst != NULL)
+            kept++;
+    }
+    if (out_status != NULL)
+        *out_status = status;
+    if (out_nnotes != NULL)
+        *out_nnotes = kept;
+    if (out_nnotes_sent != NULL)
+        *out_nnotes_sent = sent;
+    /* Whether this server would look at the session records behind the save.
+     * A trailing field, so a server that predates it simply reads as one that
+     * wants nothing -- which is the honest answer for one that cannot replay
+     * anything either. */
+    if (out_wants_chain != NULL)
+        *out_wants_chain = r.err ? 0 : (mmo_get_u8(&r) != 0 && !r.err);
+    return 0;
 }
 
 int mmo_game_read_script_state(const u8 *body, size_t n,

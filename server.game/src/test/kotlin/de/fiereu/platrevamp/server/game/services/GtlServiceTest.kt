@@ -37,6 +37,7 @@ import de.fiereu.platrevamp.server.game.storage.GTL_STATE_ACTIVE
 import de.fiereu.platrevamp.server.game.storage.GTL_STATE_CLOSED
 import de.fiereu.platrevamp.server.game.storage.GTL_STATE_SOLD
 import de.fiereu.platrevamp.server.game.storage.GtlListing
+import de.fiereu.platrevamp.server.game.storage.InMemoryImportRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeGtlRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
@@ -56,7 +57,12 @@ private const val TACKLE: Short = 33
 /** The fee the service charges per unit: price / 40, floored at 100, capped at 50000. */
 private fun fee(price: Int): Int = (price / 40).coerceAtLeast(100).coerceAtMost(50_000)
 
-private fun mon(ownerId: Long, dexId: Int, level: Byte = 50): Pokemon =
+private fun mon(
+    ownerId: Long,
+    dexId: Int,
+    level: Byte = 50,
+    offlineOrigin: Boolean = false,
+): Pokemon =
     Pokemon(
         id = EntityIdService().newMonsterId(),
         ownerId = ownerId,
@@ -81,6 +87,7 @@ private fun mon(ownerId: Long, dexId: Int, level: Byte = 50): Pokemon =
         isFatefulEncounter = false,
         isRaidEncounter = false,
         caughtAt = LocalDateTime.now(),
+        offlineOrigin = offlineOrigin,
     )
 
 private class GtlFixture(scope: CoroutineScope) {
@@ -88,7 +95,8 @@ private class GtlFixture(scope: CoroutineScope) {
   val store = CharacterStore(repo, EntityIdService(), scope)
   val sessions = SessionRegistry()
   val shelf = FakeGtlRepository()
-  val gtl = GtlService(sessions, store, shelf, SpeciesRegistry(), BattleRegistry())
+  val imports = InMemoryImportRepository()
+  val gtl = GtlService(sessions, store, shelf, SpeciesRegistry(), BattleRegistry(), imports)
 
   suspend fun seated(
       name: String,
@@ -148,6 +156,22 @@ class GtlServiceTest :
           row.fee shouldBe fee(5000)
           row.pokemon.shouldNotBeNull().dexId shouldBe 4
           red.results().last().code shouldBe GtlResultPacket.CODE_LISTED
+        }
+      }
+
+      test("a monster brought in from a save cannot be listed") {
+        runTest {
+          val fx = GtlFixture(backgroundScope)
+          val (red, redId) = fx.seated("Red", 1, 1, money = 500)
+          fx.store.addPokemon(redId, mon(redId, 4, offlineOrigin = true))
+          val marked = fx.store.getCharacter(redId)!!.pokemon.first { it.dexId == 4 }
+          fx.listMon(red, marked.id, 5000)
+          red.replies().last() shouldContain "offline save"
+          // Refused before the monster leaves the party, so there is no take-back to get wrong and
+          // no fee to give back.
+          fx.partyDex(redId) shouldBe listOf(1, 4)
+          fx.money(redId) shouldBe 500
+          fx.shelf.rows.values.shouldBeEmpty()
         }
       }
 

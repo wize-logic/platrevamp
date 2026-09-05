@@ -275,4 +275,38 @@ else
     tail -5 "$tmp/pinned-build.log" | sed 's/^/       /'
 fi
 
+# --------------------------------------------------- the page beside the feed
+# The wording is the release's promise to a player, so it is held here rather
+# than only read: what the page says about the three cartridges, and about what
+# an offline save may and may not do once it is online, is the same claim the
+# launcher and the server enforce.
+mkdir -p "$tmp/dest"
+printf 'a zip\n' > "$tmp/dest/platrevamp-v9-linux-x86_64.zip"
+sha256sum "$tmp/dest/platrevamp-v9-linux-x86_64.zip" \
+    > "$tmp/dest/platrevamp-v9-linux-x86_64.zip.sha256"
+if "$ROOT/downloadpage.sh" "$tmp/dest" v9 5 > /dev/null; then
+    page=$(cat "$tmp/dest/download.html")
+    ok "the download page is written from what the publish left in the folder"
+    case $page in
+        *platrevamp-v9-linux-x86_64.zip*) ok "and it links the download that is there";;
+        *) bad "and it links the download that is there";;
+    esac
+    miss=''
+    for word in Platinum HeartGold Black offline ranked GTL Sinnoh; do
+        case $page in *"$word"*) ;; *) miss="$miss $word";; esac
+    done
+    if [ -z "$miss" ]; then
+        ok "and it still says offline play, the fence, and the three cartridges"
+    else
+        bad "the download page no longer mentions:$miss"
+    fi
+else
+    bad "the download page is written from what the publish left in the folder"
+fi
+if "$ROOT/downloadpage.sh" "$tmp/dest" v10 5 > /dev/null 2>&1; then
+    bad "a version with nothing to download is refused rather than advertised"
+else
+    ok "a version with nothing to download is refused rather than advertised"
+fi
+
 exit $fail

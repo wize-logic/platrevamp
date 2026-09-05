@@ -3,7 +3,6 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
-import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.net.game.packets.DuelInvitePacket
 import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
@@ -16,7 +15,9 @@ import de.fiereu.platrevamp.net.game.packets.TradeStatePacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.ImportRepository
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -113,6 +114,7 @@ constructor(
     private val store: CharacterStore,
     private val battles: BattleService,
     private val duels: DuelService,
+    private val imports: ImportRepository,
 ) {
   /** Standing offers, keyed by the character they were made to. */
   private val offers = ConcurrentHashMap<Long, PendingOffer>()
@@ -235,6 +237,12 @@ constructor(
         }
     if (mon == null) {
       session.send(notice("That slot is empty."))
+      return
+    }
+    // The chair, not the settlement: a monster out of a save file never reaches the table at all,
+    // so each side is refused its own pick and neither learns anything about the other's party.
+    if (mon.offlineOrigin) {
+      session.send(notice(refusedForOfflineOrigin(mon)))
       return
     }
     table.selected[charId] = mon.id
@@ -416,6 +424,21 @@ constructor(
       bSession?.send(notice("An offered monster moved; the trade was cancelled."))
       return
     }
+    // Read again at the write. Each pick was refused when it was made, and the only way a marked
+    // monster can be sitting on the table now is an import that landed between the two -- which is
+    // the one moment a trade could carry one across.
+    val marked = listOf(aMon, bMon).firstOrNull { it.offlineOrigin }
+    if (marked != null) {
+      close(table)
+      aSession?.send(stateOnly(TradeStatePacket.STATE_CANCELLED))
+      bSession?.send(stateOnly(TradeStatePacket.STATE_CANCELLED))
+      aSession?.send(notice(refusedForOfflineOrigin(marked)))
+      bSession?.send(notice(refusedForOfflineOrigin(marked)))
+      log.warn {
+        "Trade char=$aId<->$bId cancelled: monster=${marked.id} came from an offline save"
+      }
+      return
+    }
     val fromA = store.swapPartyMonster(aId, aMon.id, bMon)
     if (fromA == null) {
       close(table)
@@ -433,6 +456,12 @@ constructor(
       refuse(aSession, bSession)
       return
     }
+    // Both sides have now given a monster away, so neither can quietly undo the save import that
+    // may have brought it: putting the old record back would make a second copy of something the
+    // other player is holding.
+    val at = LocalDateTime.now()
+    imports.seal(aId, at, "a trade with ${b.info.name}")
+    imports.seal(bId, at, "a trade with ${a.info.name}")
     aSession?.let { resendParty(it, aId) }
     bSession?.let { resendParty(it, bId) }
     aSession?.send(TradeStatePacket(TradeStatePacket.STATE_COMPLETED, 0, 0, b.info.name))
@@ -501,6 +530,4 @@ constructor(
       lapsed
     }
   }
-
-  private fun Pokemon.nick(): String = nickname.ifEmpty { "No. $dexId" }
 }

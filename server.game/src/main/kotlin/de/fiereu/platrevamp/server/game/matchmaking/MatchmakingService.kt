@@ -253,6 +253,14 @@ constructor(
 
     synchronized(lock) { standing[charId] = wanted }
     log.info { "char=$charId signed up for ${wanted.joinToString(", ")}" }
+    // The unranked half takes a team holding a monster brought in from an offline save, and says so
+    // rather than letting the player find out by being turned away from the ranked queue next to
+    // it.
+    if (wanted.any { !it.ranked } && party.any { it.offlineOrigin }) {
+      session.send(
+          notice(
+              "Pokemon brought in from an offline save can battle here, but not in a ranked queue."))
+    }
     session.send(
         MatchmakingSignupResultPacket(
             queueCount = wanted.size.toByte(),

@@ -16,20 +16,27 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 private val log = KotlinLogging.logger {}
 
 /**
- * The wild fights HeartGold stages by script: the Red Gyarados, the Lapras under Union Cave, the
- * three Electrodes, the birds, Mewtwo, the Hoenn trio, Suicune -- a person whose script leads up to
- * a `WildBattle` and sets the person's own flag once it is won.
+ * The wild fights a script stages, in both cartridges.
  *
- * A battle is this server's to deal and never the client's to stage, so the porter's fold ends
- * every such scene on the fight's doorstep and the codegen marks the person
- * `static:<species>:<level>` ([PortedTerrainParser]). The press arrives here like any press on a
- * ported person; the fight is a wild battle at the script's own species and level, catchable and
- * escapable as the source's is; and once it is won, or the Pokemon caught, the site is hidden for
- * this character -- the npc's own hide flag, one of the character's story flags -- and taken off
- * the map. The client hides its copy behind a flag of the porter's static band when it sees the
- * same end (platrevamp_static.c), so the two sides agree without a word between them. A lost or fled
- * fight leaves the Pokemon where it stands, which is what the source does for all but the fleeing
- * beasts.
+ * HeartGold's are the Red Gyarados, the Lapras under Union Cave, the three Electrodes, the birds,
+ * Mewtwo, the Hoenn trio and Suicune; this game's own are the lake trio, the creation trio,
+ * Heatran, Regigigas, Darkrai, the Regis, the Valley Windworks Drifloon, the Old Chateau's Rotom
+ * and the Hallowed Tower's Spiritomb. Each is a person or a sign whose script leads up to a wild
+ * battle and sets the game's own flag once it is won.
+ *
+ * A battle is this server's to deal and never the client's to compute. On a ported map the fold
+ * ends the scene on the fight's doorstep; on this game's own maps the scene is the engine's and the
+ * client asks across at the command that would have computed the battle. Either way the codegen
+ * marks the person or the sign `static:<species>:<level>` ([PortedTerrainParser],
+ * [PlatinumNdsParser]); the press arrives here like any other; and the fight is a wild battle at
+ * the script's own species and level, catchable and escapable as the source's is.
+ *
+ * Once it is won, or the Pokemon caught, a person is hidden for this character -- the npc's own
+ * hide flag, one of the character's story flags -- and taken off the map, and the client hides its
+ * copy when it sees the same end (platrevamp_static.c), so the two sides agree without a word between
+ * them. A sign has nothing to hide here: its scene is the client's own and the flags that scene
+ * sets are the record. A lost or fled fight leaves the Pokemon where it stands, which is what both
+ * sources do for all but the fleeing beasts.
  */
 @Singleton
 class StaticEncounterService
@@ -39,11 +46,15 @@ constructor(
     private val battleService: BattleService,
     private val characterStore: CharacterStore,
 ) {
-  /** A site fight the server dealt: the instance, the person, and where they stand. */
+  /**
+   * A site fight the server dealt: the instance, the person, and where they stand. [npc] is null
+   * for a site that is scenery rather than a person -- the orbs on the Spear Pillar, the Old
+   * Chateau's television, the Hallowed Tower -- which has no hide flag here and nothing to despawn.
+   */
   internal class Running(
       val battle: BattleInstance,
       val session: SessionContext,
-      val npc: NpcDef,
+      val npc: NpcDef?,
       val regionId: Int,
       val bankId: Int,
       val mapId: Int,
@@ -56,7 +67,6 @@ constructor(
    * The press on a static site. Answers whether the npc was one; a site already won by this
    * character, or a character already fighting, is answered with nothing.
    */
-  @OptIn(ExperimentalCoroutinesApi::class)
   fun challenge(
       session: SessionContext,
       state: PlayerState,
@@ -64,24 +74,49 @@ constructor(
       regionId: Int,
       bankId: Int,
       mapId: Int,
+  ): Boolean = deal(session, state, npc.script, npc, regionId, bankId, mapId)
+
+  /**
+   * The press on a site that is scenery rather than a person. The bg event carries the same mark,
+   * and the only difference here is that there is nothing to hide: the scene is the client's own,
+   * its script sets the game's own flags on a win, and those flags are the record.
+   */
+  fun challengeScenery(
+      session: SessionContext,
+      state: PlayerState,
+      script: String,
+      regionId: Int,
+      bankId: Int,
+      mapId: Int,
+  ): Boolean = deal(session, state, script, null, regionId, bankId, mapId)
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun deal(
+      session: SessionContext,
+      state: PlayerState,
+      script: String,
+      npc: NpcDef?,
+      regionId: Int,
+      bankId: Int,
+      mapId: Int,
   ): Boolean {
-    val site = siteOf(npc.script) ?: return false
+    val site = siteOf(script) ?: return false
     val charId = state.characterId ?: return true
     if (battleService.inBattle(charId)) return true
-    if (npc.hideFlag.isNotEmpty() &&
-        characterStore.getCharacter(charId)?.storyFlags?.contains(npc.hideFlag) == true) {
-      log.info { "char=$charId presses a static site already won (${npc.hideFlag})" }
+    val hideFlag = npc?.hideFlag.orEmpty()
+    if (hideFlag.isNotEmpty() &&
+        characterStore.getCharacter(charId)?.storyFlags?.contains(hideFlag) == true) {
+      log.info { "char=$charId presses a static site already won ($hideFlag)" }
       return true
     }
     val (dexId, level) = site
     val battle = battleService.startStaticBattle(session, dexId, level)
     if (battle == null) {
-      log.warn { "char=$charId presses a static site and no fight would start: ${npc.script}" }
+      log.warn { "char=$charId presses a static site and no fight would start: $script" }
       return true
     }
     log.info {
-      "char=$charId fights the static site at (${npc.x}, ${npc.y}) on $regionId:$bankId:$mapId:" +
-          " species $dexId level $level"
+      "char=$charId fights the static site on $regionId:$bankId:$mapId: species $dexId level $level"
     }
     val run = Running(battle, session, npc, regionId, bankId, mapId)
     running[charId] = run
@@ -118,11 +153,12 @@ constructor(
 
   private fun markDone(charId: Long, run: Running, how: String) {
     val npc = run.npc
-    val already =
-        npc.hideFlag.isNotEmpty() &&
-            characterStore.getCharacter(charId)?.storyFlags?.contains(npc.hideFlag) == true
-    if (already) return
-    if (npc.hideFlag.isNotEmpty()) characterStore.setStoryFlag(charId, npc.hideFlag)
+    if (npc == null || npc.hideFlag.isEmpty()) {
+      log.info { "char=$charId ends the static site's fight $how" }
+      return
+    }
+    if (characterStore.getCharacter(charId)?.storyFlags?.contains(npc.hideFlag) == true) return
+    characterStore.setStoryFlag(charId, npc.hideFlag)
     npcService.despawnNpc(run.session, run.regionId, run.bankId, run.mapId, npc.entityIdx)
     log.info { "char=$charId ends the static site's fight $how; ${npc.hideFlag} is set" }
   }

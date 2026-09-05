@@ -40,6 +40,10 @@ class PlatinumNdsParser(
   // Init script archives by id, for the same reason: 113 headers name the empty one.
   private val initScripts = mutableMapOf<String, InitScripts>()
 
+  // Script archives by id, read for the fights their entries stage. Cached because several
+  // headers share one and because most of them stage nothing at all.
+  private val staticSites = mutableMapOf<String, Map<Int, Pair<Int, Int>>>()
+
   fun parseAll(): ParsedRegion {
     val defines = readTerrainDefines()
     val terrainOffset = defines.getValue("TERRAIN_ATTRIBUTES_OFFSET")
@@ -89,10 +93,15 @@ class PlatinumNdsParser(
           )
         }
 
+    val staged =
+        maps.sumOf { map ->
+          map.visibleNpcs.count { it.script.startsWith(STATIC_MARK) } +
+              map.bgEvents.count { it.script.startsWith(STATIC_MARK) }
+        }
     println(
         "[maps] ${region.name}: ${maps.size} headers over ${matrices.size} matrices, " +
             "${chunks.size} land data chunks, ${maps.sumOf { it.warps.size }} warps, " +
-            "${maps.sumOf { it.visibleNpcs.size }} objects")
+            "${maps.sumOf { it.visibleNpcs.size }} objects, $staged staged fight(s)")
     return ParsedRegion(
         maps = maps,
         terrainChunks = chunks.values.sortedBy { it.name },
@@ -338,6 +347,94 @@ class PlatinumNdsParser(
   private fun scriptId(token: String, file: File): String = constant(token, file).toString()
 
   /**
+   * The fights a map's own scripts stage, by the script entry that reaches one: `entry index ->
+   * (national dex id, level)`.
+   *
+   * This game stages a wild fight from a script with four commands and no table:
+   * `StartLegendaryBattle` for the lake trio, the creation trio, Heatran, Regigigas, Darkrai,
+   * Arceus, the Regis and the Valley Windworks Drifloon; `StartWildBattle` for the Old Chateau's
+   * Rotom and the Hallowed Tower's Spiritomb; `StartGiratinaOriginBattle` for the Distortion
+   * World's mandatory Giratina; and `StartFatefulEncounter` for Shaymin in the Flower Paradise. A
+   * battle is this server's to deal and never the client's to compute, so the person or the sign
+   * whose script reaches one is marked `static:<species>:<level>` and the press arrives here as
+   * [StaticEncounterService]'s ([InteractionService]).
+   *
+   * **The command is several branches in, not the first line of the entry.** Every one of these
+   * scenes checks a story var first -- the ruins want their dots lit and a fateful Regigigas in the
+   * party, the tower wants its counter at 32 -- so the walk follows this assembler's own jumps
+   * (`GoTo`, `GoToIf*`, `Call`, `CallIf*`, whose target is the last argument) from the entry label
+   * through the file's other labels. An entry that reaches two different fights would have no one
+   * answer and stops the build rather than picking one.
+   *
+   * The entry index is one-based, which is how an object event's `script` field numbers them.
+   */
+  private fun readStaticSites(
+      fields: Map<String, String>,
+      speciesIds: Map<String, Int>,
+  ): Map<Int, Pair<Int, Int>> {
+    val archive = fields["scriptsArchiveID"] ?: return emptyMap()
+    return staticSites.getOrPut(archive) {
+      val file = File(fieldDir, "scripts/$archive.s")
+      if (!file.exists()) return@getOrPut emptyMap()
+      val text = file.readText()
+      if (!STATIC_BATTLE.containsMatchIn(text)) return@getOrPut emptyMap()
+
+      val entries = SCRIPT_ENTRY.findAll(text).map { it.groupValues[1] }.toList()
+      val labels = SCRIPT_LABEL.findAll(text).associate { it.groupValues[1] to it.range.first }
+      val ordered = labels.entries.sortedBy { it.value }
+      val bodies =
+          ordered.withIndex().associate { (index, entry) ->
+            val end = ordered.getOrNull(index + 1)?.value ?: text.length
+            entry.key to text.substring(entry.value, end)
+          }
+
+      fun walk(label: String, seen: MutableSet<String>): Set<Pair<Int, Int>> {
+        if (!seen.add(label)) return emptySet()
+        val body = bodies[label] ?: return emptySet()
+        val here =
+            STATIC_BATTLE.findAll(body)
+                .map { match ->
+                  val species = match.groupValues[1]
+                  val dexId =
+                      requireNotNull(speciesIds[species]) {
+                        "${file.path} stages a fight against $species, which is not in " +
+                            "generated/species.txt"
+                      }
+                  dexId to constant(match.groupValues[2], file)
+                }
+                .toSet()
+        return here + SCRIPT_JUMP.findAll(body).flatMap { walk(it.groupValues[1], seen) }
+      }
+
+      val byEntry =
+          entries
+              .withIndex()
+              .mapNotNull { (index, label) ->
+                val reached = walk(label, mutableSetOf())
+                require(reached.size <= 1) {
+                  "${file.path}'s entry $label reaches ${reached.size} different fights " +
+                      "($reached); nothing here can say which one the press deals"
+                }
+                reached.singleOrNull()?.let { (index + 1) to it }
+              }
+              .toMap()
+
+      // A fight in the file that no entry reaches is a jump form this walk does not follow, and a
+      // silently unmarked site would be a fight the client computed on its own. Say so instead.
+      val staged = STATIC_BATTLE.findAll(text).map { it.groupValues[1] }.toSet()
+      val marked = byEntry.values.map { it.first }.toSet()
+      require(staged.size == marked.size) {
+        "${file.path} stages ${staged.size} fight(s) ($staged) but only ${marked.size} of them is " +
+            "reachable from a script entry; the walk is missing a jump"
+      }
+      byEntry
+    }
+  }
+
+  /** The mark a site's script carries here, in place of the script id nothing looks up for it. */
+  private fun staticMark(site: Pair<Int, Int>): String = "$STATIC_MARK${site.first}:${site.second}"
+
+  /**
    * A decimal or hex literal, or one of the few named constants the tables use. An unknown name
    * stops the build rather than becoming a zero that quietly matches a fresh save.
    */
@@ -405,6 +502,7 @@ class PlatinumNdsParser(
     val mapType = fields["mapType"] ?: "MAP_TYPE_NONE"
     val archive = readEncounterArchive(fields)
     val init = readInitScripts(fields)
+    val sites = readStaticSites(fields, tables.speciesIds)
     return ParsedMap(
         regionName = region.name,
         sourceName = name.removePrefix("MAP_HEADER_").lowercase(),
@@ -438,8 +536,9 @@ class PlatinumNdsParser(
                 tables.movementIds,
                 tables.trainerTypes,
                 tables.trainerIds,
+                sites,
             ),
-        bgEvents = readBgEvents(events),
+        bgEvents = readBgEvents(events, sites),
         onTransitionScript = init.onTransition,
         healLocation = null,
         onFrameScripts = init.onFrame,
@@ -499,6 +598,7 @@ class PlatinumNdsParser(
       movementIds: Map<String, Int>,
       trainerTypes: Map<String, Int>,
       trainerIds: Map<String, Int>,
+      sites: Map<Int, Pair<Int, Int>>,
   ): List<ParsedNpc> =
       events["object_events"]?.jsonArray.orEmpty().mapIndexed { index, element ->
         val obj = element.jsonObject
@@ -526,7 +626,14 @@ class PlatinumNdsParser(
             facing =
                 FACING_BY_DIR[obj["initial_dir"]?.jsonPrimitive?.intOrNull ?: 0]
                     ?: "Direction.DOWN",
-            script = obj["script"]?.jsonPrimitive?.intOrNull?.toString() ?: "0",
+            // A person whose own script stages a wild fight carries the fight in place of the
+            // script id, because that fight is the server's to deal and nothing here looks the
+            // script up for one: the client plays the scene on its own engine and asks across at
+            // the command that would have computed the battle.
+            script =
+                obj["script"]?.jsonPrimitive?.intOrNull?.let { id ->
+                  sites[id]?.let(::staticMark) ?: id.toString()
+                } ?: "0",
             hideFlag = if (hidden.toIntOrNull() != null) "" else "${region.name}/$hidden",
             rawMovementId = movementIds[movement] ?: 0,
             sightRange = obj["data"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.intOrNull ?: 0,
@@ -534,14 +641,25 @@ class PlatinumNdsParser(
         )
       }
 
-  private fun readBgEvents(events: JsonObject): List<ParsedBgEvent> =
+  /**
+   * A map's signs and its interactable scenery. Three of this game's staged fights are one of these
+   * rather than a person -- the orbs on the Spear Pillar, the Old Chateau's television, the
+   * Hallowed Tower -- so a bg event carries the same mark a person does.
+   */
+  private fun readBgEvents(
+      events: JsonObject,
+      sites: Map<Int, Pair<Int, Int>>,
+  ): List<ParsedBgEvent> =
       events["bg_events"]?.jsonArray.orEmpty().map { element ->
         val obj = element.jsonObject
         ParsedBgEvent(
             x = obj.getValue("x").jsonPrimitive.int,
             y = obj.getValue("z").jsonPrimitive.int,
             facingDir = obj["player_facing_dir"]?.jsonPrimitive?.contentOrNull ?: "",
-            script = obj["script"]?.jsonPrimitive?.intOrNull?.toString() ?: "0",
+            script =
+                obj["script"]?.jsonPrimitive?.intOrNull?.let { id ->
+                  sites[id]?.let(::staticMark) ?: id.toString()
+                } ?: "0",
         )
       }
 
@@ -707,6 +825,30 @@ class PlatinumNdsParser(
         Regex(
             """^\s*InitScriptGoToIfEqual\s+(\w+)\s*,\s*(\w+)\s*,\s*(\w+)""", RegexOption.MULTILINE)
 
+    /** The mark a static site's script carries, the same one the ported regions use. */
+    const val STATIC_MARK = "static:"
+
+    /**
+     * The four commands that stage a wild fight from a script, and their species and level. The
+     * last two differ from the first two only in what the engine builds -- Giratina's Origin Forme,
+     * and the fateful-encounter mark a legitimacy check reads -- which is the client's business;
+     * the species and the level are the same question here.
+     */
+    private val STATIC_BATTLE =
+        Regex(
+            """Start(?:LegendaryBattle|WildBattle|GiratinaOriginBattle|FatefulEncounter)""" +
+                """\s+(\w+)\s*,\s*(\w+)""")
+
+    /** A script archive's entry table, in the order an event's script id numbers it from one. */
+    private val SCRIPT_ENTRY = Regex("""^\s*ScriptEntry\s+(\w+)\s*$""", RegexOption.MULTILINE)
+
+    /** A label in a script archive, which is where a body starts. */
+    private val SCRIPT_LABEL = Regex("""^(\w+):\s*$""", RegexOption.MULTILINE)
+
+    /** A jump within one archive. Every form of it puts the target last. */
+    private val SCRIPT_JUMP =
+        Regex("""^\s*(?:GoTo|Call)(?:If\w+)?\s+[^\n]*?(\w+)\s*$""", RegexOption.MULTILINE)
+
     private val TERRAIN_DEFINES =
         listOf(
             "TERRAIN_ATTRIBUTES_OFFSET",
@@ -828,6 +970,20 @@ class PlatinumNdsParser(
             "TILE_BEHAVIOR_JUMP_WEST" to "JUMP_WEST",
             "TILE_BEHAVIOR_JUMP_NORTH" to "JUMP_NORTH",
             "TILE_BEHAVIOR_JUMP_SOUTH" to "JUMP_SOUTH",
+            // The Distortion World's wide gaps, which are three tiles across rather than two. The
+            // distance is the engine's own arithmetic, not a reading of the name:
+            // `MovementAction_JumpDistortionWorldNorth_Step0` inits the jump at two units a frame
+            // for 8 * 3 frames, and a tile is sixteen units, so the hop covers three of them where
+            // `JUMP_FAR` (two units for 16 frames) covers two.
+            "TILE_BEHAVIOR_JUMP_NORTH_TWICE" to "JUMP_NORTH_TWICE",
+            "TILE_BEHAVIOR_JUMP_SOUTH_TWICE" to "JUMP_SOUTH_TWICE",
+            "TILE_BEHAVIOR_JUMP_WEST_TWICE" to "JUMP_WEST_TWICE",
+            "TILE_BEHAVIOR_JUMP_EAST_TWICE" to "JUMP_EAST_TWICE",
+            // A bike ramp. `PlayerAvatar_WillHitBikeRamp` returns the ramp collision for the tile
+            // ahead whatever its collision bit says, so a rider gets onto a tile the terrain calls
+            // impassable; on foot no set-movement function reads that bit and it stays a wall.
+            "TILE_BEHAVIOR_BIKE_RAMP_EASTWARD" to "BIKE_RAMP_EAST",
+            "TILE_BEHAVIOR_BIKE_RAMP_WESTWARD" to "BIKE_RAMP_WEST",
             "TILE_BEHAVIOR_DOOR" to "DOOR",
             "TILE_BEHAVIOR_WARP_ENTRANCE_EAST" to "NON_ANIMATED_DOOR",
             "TILE_BEHAVIOR_WARP_ENTRANCE_WEST" to "NON_ANIMATED_DOOR",

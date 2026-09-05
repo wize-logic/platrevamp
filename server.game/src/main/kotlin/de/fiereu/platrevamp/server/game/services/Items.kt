@@ -15,3 +15,11 @@ package de.fiereu.platrevamp.server.game.services
  * pocket), which is why the fact lives here as a constant with its receipt.
  */
 val KEY_ITEM_IDS = 5428..5467
+
+/*
+ * Where the engine's own item table starts on this wire. An item's id here is this base plus its
+ * index in the engine's `generated/items.txt`, where an entry's index is its line less one -- the
+ * same join the key items pocket above is cut from. HM01 is line 421 there and 5420 here; the
+ * Secret Key is line 468 and 5467.
+ */
+const val ITEM_ID_BASE = 5000

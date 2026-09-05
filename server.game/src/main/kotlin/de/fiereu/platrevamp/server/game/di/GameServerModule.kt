@@ -7,18 +7,40 @@ import dagger.Provides
 import de.fiereu.platrevamp.common.auth.SessionTokenVerifier
 import de.fiereu.platrevamp.common.io.PemKeyLoader
 import de.fiereu.platrevamp.common.io.pemStream
+import de.fiereu.platrevamp.pokemon.EvolutionRegistry
 import de.fiereu.platrevamp.server.game.config.GameServerConfig
+import de.fiereu.platrevamp.server.game.offline.verify.ExportAnchorService
+import de.fiereu.platrevamp.server.game.offline.verify.NoReplayRunner
+import de.fiereu.platrevamp.server.game.offline.verify.ProcessReplayRunner
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayLimits
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayRunner
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayStores
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayVerificationService
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayWorker
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayWorkerConfig
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
+import de.fiereu.platrevamp.server.game.storage.ChainRepository
 import de.fiereu.platrevamp.server.game.storage.CharacterRepository
+import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.ExportRepository
 import de.fiereu.platrevamp.server.game.storage.GtlRepository
+import de.fiereu.platrevamp.server.game.storage.ImportRepository
+import de.fiereu.platrevamp.server.game.storage.JooqChainRepository
 import de.fiereu.platrevamp.server.game.storage.JooqCharacterRepository
+import de.fiereu.platrevamp.server.game.storage.JooqExportRepository
 import de.fiereu.platrevamp.server.game.storage.JooqGtlRepository
+import de.fiereu.platrevamp.server.game.storage.JooqImportRepository
 import de.fiereu.platrevamp.server.game.storage.JooqMailRepository
 import de.fiereu.platrevamp.server.game.storage.JooqPcRepository
+import de.fiereu.platrevamp.server.game.storage.JooqRequestRepository
 import de.fiereu.platrevamp.server.game.storage.JooqSaveBlockRepository
+import de.fiereu.platrevamp.server.game.storage.JooqViolationRepository
 import de.fiereu.platrevamp.server.game.storage.MailRepository
 import de.fiereu.platrevamp.server.game.storage.PcRepository
+import de.fiereu.platrevamp.server.game.storage.RequestRepository
 import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
+import de.fiereu.platrevamp.server.game.storage.ViolationRepository
 import de.fiereu.platrevamp.server.game.world.interest.InterestPolicy
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
 import io.netty.channel.EventLoopGroup
@@ -81,6 +103,84 @@ object GameServerModule {
   @Provides
   @Singleton
   fun saveBlockRepository(impl: JooqSaveBlockRepository): SaveBlockRepository = impl
+
+  @Provides @Singleton fun importRepository(impl: JooqImportRepository): ImportRepository = impl
+
+  @Provides @Singleton fun chainRepository(impl: JooqChainRepository): ChainRepository = impl
+
+  @Provides @Singleton fun exportRepository(impl: JooqExportRepository): ExportRepository = impl
+
+  @Provides @Singleton fun requestRepository(impl: JooqRequestRepository): RequestRepository = impl
+
+  @Provides @Singleton fun replayLimits(): ReplayLimits = ReplayLimits.fromEnvironment()
+
+  /**
+   * The replay worker, or the one that holds no builds.
+   *
+   * A server with `VERIFY_*` unset gets [NoReplayRunner] and checks nothing, which is the default
+   * and not a degraded mode: an unverified import is marked, and marked is where every import
+   * starts. Asked for by name in `main()` rather than built lazily, so an operator who configured
+   * this badly hears about it at start instead of at the first save somebody brings online.
+   */
+  @Provides
+  @Singleton
+  fun replayRunner(): ReplayRunner =
+      ReplayWorkerConfig.fromEnvironment()?.let { ProcessReplayRunner(it) } ?: NoReplayRunner
+
+  @Provides
+  @Singleton
+  fun replayVerification(
+      stores: ReplayStores,
+      characters: CharacterStore,
+      runner: ReplayRunner,
+      limits: ReplayLimits,
+      entityIds: EntityIdService,
+      evolutions: EvolutionRegistry,
+  ): ReplayVerificationService =
+      ReplayVerificationService(
+          stores.chains,
+          stores.imports,
+          characters,
+          runner,
+          limits,
+          entityIds,
+          stores.exports,
+          Dispatchers.IO,
+          stores.requests,
+          evolutions)
+
+  /**
+   * The lanes that replay the queue. Asked for by name in `main()`, before the port opens, so that
+   * the first player bringing a save online is not what builds it.
+   */
+  @Provides
+  @Singleton
+  fun replayWorker(
+      service: ReplayVerificationService,
+      limits: ReplayLimits,
+      scope: CoroutineScope,
+  ): ReplayWorker = ReplayWorker(service, limits, scope)
+
+  /**
+   * The keeper of offline copies, which boots each one in the same worker the replays run in. With
+   * no worker it keeps nothing and says so, which is the state every character was in.
+   */
+  @Provides
+  @Singleton
+  fun exportAnchors(
+      exports: ExportRepository,
+      characters: CharacterStore,
+      runner: ReplayRunner,
+      limits: ReplayLimits,
+      entityIds: EntityIdService,
+      scope: CoroutineScope,
+  ): ExportAnchorService =
+      ExportAnchorService(
+          exports, characters, runner, entityIds, scope, Dispatchers.IO, limits.cores)
+
+  @Provides
+  @Singleton
+  fun violationRepository(impl: JooqViolationRepository): ViolationRepository = impl
 
   // Never touch the database while building the Dagger graph. The explicit
   // migrate() call in main() is the fail-fast connection check.

@@ -35,6 +35,7 @@ import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.setMapAddress
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
@@ -55,8 +56,8 @@ private val log = KotlinLogging.logger {}
  */
 private const val MAX_SAVE_BLOCK_BYTES = 8192
 
-/** Distinct save block ids one character may hold. The client keeps eight. */
-private const val MAX_SAVE_BLOCK_IDS = 16
+/** Distinct save block ids one character may hold. The client keeps fourteen. */
+private const val MAX_SAVE_BLOCK_IDS = 24
 
 /**
  * What one script-state report may carry, which is what the client's own reporter will send.
@@ -72,7 +73,7 @@ private const val MAX_SAVE_BLOCK_IDS = 16
  */
 private const val MAX_FLAGS_PER_REPORT = 192
 private const val MAX_VARS_PER_REPORT = 64
-private const val MAX_BLOCKS_PER_REPORT = 8
+private const val MAX_BLOCKS_PER_REPORT = 16
 
 /**
  * The most one battle outcome may raise a single contest condition by.
@@ -150,6 +151,7 @@ constructor(
     private val violations: ViolationLog,
     private val warpNeighbours: WarpNeighbours,
     private val saveBlockRepository: SaveBlockRepository,
+    private val fieldMoveService: FieldMoveService,
 ) {
 
   /**
@@ -254,13 +256,13 @@ constructor(
             " not store (empty, or past $MAX_SAVE_BLOCK_BYTES bytes)"
       }
     }
-    // A block id is the game's own save table id and the client keeps eight of them, but nothing
-    // here checked that, so a report could name any id in the field and each one became a row.
-    // Eight a report and a story-write allowance bound the rate; this bounds the total, which is
-    // what a client writing ids rather than blocks actually costs. The ceiling is well over the
-    // eight, so adding a block is still one line of a list on each side, and the ids themselves
-    // are deliberately not mirrored here: pinning the engine's enum in Kotlin would be a second
-    // copy to keep true.
+    // A block id is the game's own save table id and the client keeps fourteen of them, but
+    // nothing here checked that, so a report could name any id in the field and each one became a
+    // row. What one report carries and a story-write allowance bound the rate; this bounds the
+    // total, which is what a client writing ids rather than blocks actually costs. The ceiling is
+    // well over the fourteen, so adding a block is still one line of a list on each side, and the
+    // ids themselves are deliberately not mirrored here: pinning the engine's enum in Kotlin would
+    // be a second copy to keep true.
     val known = saveBlockRepository.load(characterId)
     val fresh = blocks.keys.count { it !in known }
     if (fresh > 0 && known.size + fresh > MAX_SAVE_BLOCK_IDS) {
@@ -390,6 +392,13 @@ constructor(
           undergroundTalkService.onLeftUnderground(characterId)
           null
         }
+    // Strength and this visit's boulder positions die with the map, the way the decomp clears
+    // FLAG_STRENGTH_ACTIVE in field_map_change_flags.c. A push is remembered against the map
+    // object's index, and two maps' boulders share those, so carrying one over would put the next
+    // map's rock wherever this one's was pushed to.
+    if (stored.info.positionBankId != bank || stored.info.positionMapId != map) {
+      fieldMoveService.onMapChange(session, state)
+    }
     presenceService.leave(session)
     characterStore.updateCharacter(
         stored.info.copy(
@@ -400,12 +409,17 @@ constructor(
             positionFacing = facing,
         ))
     characterStore.flushCharacterAsync(characterId)
-    state.bankId = bank.toInt()
-    state.mapId = map.toInt()
+    state.setMapAddress(state.regionId, bank.toInt(), map.toInt())
     state.x = msg.x
     state.y = msg.y
     state.elevation = target.tileAt(msg.x.toInt(), msg.y.toInt())?.elevation ?: 0
     state.facingDirection = facing
+    // Surf is a scene like any other: the engine runs the script, mounts its own avatar and rides
+    // it onto the water, and this report is the only thing the server hears about it. The tile it
+    // landed on says whether the player is on the water, so the mount is derived from it here the
+    // same way a login derives one -- without which the ride ended with the server still holding a
+    // player on foot, and its answer put the client's avatar back on foot in the middle of a lake.
+    fieldMoveService.syncMountToTile(session, state)
     // The client already asked for the destination's players by loading it; entering the new map
     // group is what makes this player visible to them.
     presenceService.enter(session)
@@ -986,9 +1000,8 @@ constructor(
     if (rolled != null) {
       val stored = characterStore.getCharacter(characterId)
       val twin =
-          (stored?.pokemon.orEmpty() + stored?.pcStorage.orEmpty()).firstOrNull {
-            it.seed == rolled.seed && it.dexId == msg.dexId
-          }
+          (stored?.pokemon.orEmpty() + stored?.pcStorage.orEmpty() + stored?.daycare.orEmpty())
+              .firstOrNull { it.seed == rolled.seed && it.dexId == msg.dexId }
       if (twin != null) {
         log.warn {
           "char=$characterId re-reported the grant of dex ${msg.dexId} seed ${msg.seed}" +
@@ -1000,9 +1013,11 @@ constructor(
                 hasChange = true,
                 delete = false,
                 pokemon =
-                    (if (twin.container == PokemonContainer.PC) stored?.pcStorage
-                        else stored?.pokemon)
-                        .orEmpty(),
+                    when (twin.container) {
+                      PokemonContainer.PC -> stored?.pcStorage
+                      PokemonContainer.DAYCARE -> stored?.daycare
+                      else -> stored?.pokemon
+                    }.orEmpty(),
             ))
         return
       }

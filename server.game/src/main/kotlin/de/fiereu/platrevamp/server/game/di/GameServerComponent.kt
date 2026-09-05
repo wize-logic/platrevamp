@@ -6,6 +6,8 @@ import de.fiereu.platrevamp.server.game.GameServer
 import de.fiereu.platrevamp.server.game.config.GameServerConfig
 import de.fiereu.platrevamp.server.game.db.DatabaseBootstrap
 import de.fiereu.platrevamp.server.game.handler.GameAppHandler
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayRunner
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayWorker
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import javax.inject.Provider
@@ -24,6 +26,10 @@ interface GameServerComponent {
   fun databaseBootstrap(): DatabaseBootstrap
 
   fun characterStore(): CharacterStore
+
+  fun replayRunner(): ReplayRunner
+
+  fun replayWorker(): ReplayWorker
 
   @Component.Factory
   fun interface Factory {

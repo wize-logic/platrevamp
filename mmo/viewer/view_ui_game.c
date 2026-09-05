@@ -113,14 +113,19 @@ static const struct view_ui_menu_def menus[VIEW_UI_MENU_N] = {
         { "Tournaments",        NULL, 0, VIEW_UI_ACT_NOTICE, 0, NULL },
         { "PvP Statistics",     NULL, 0, VIEW_UI_ACT_NOTICE, 0, NULL }
       } },
-    /* SEVEN, NOT EIGHT: no Logout row. The action behind it is a fresh boot
-     * of the program, which the desktop does by exec and an app cannot do at
-     * all -- and the attempt to give the app one of its own disturbed the
-     * running session in ways nobody wanted before a release. Exit stays,
-     * because leaving is a thing a player must always be able to do. The
-     * action and its confirm are left wired (VIEW_UI_ACT_LOGOUT), so putting
-     * the row back is this list and this number. */
-    { "Menu", 7, {
+    /* STILL NO LOGOUT ROW. The action behind it is a fresh boot of the
+     * program, which the desktop does by exec and an app cannot do at all --
+     * and the attempt to give the app one of its own disturbed the running
+     * session in ways nobody wanted before a release. Exit stays, because
+     * leaving is a thing a player must always be able to do. The action and
+     * its confirm are left wired (VIEW_UI_ACT_LOGOUT), so putting the row back
+     * is this list and this number.
+     *
+     * Continue Offline is not retail's and is second to last on purpose: it
+     * ends the session too, and the two ways of leaving belong together. It is
+     * the online half of the offline mode -- the game writes the seated save
+     * out and quits, and the front door's PLAY OFFLINE plays it. */
+    { "Menu", 8, {
         { "Party", NULL, 0, VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_PARTY,
           NULL },
         { "Settings", NULL, 0, VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_OPTIONS,
@@ -130,6 +135,8 @@ static const struct view_ui_menu_def menus[VIEW_UI_MENU_N] = {
         { "Instance Info", NULL, 0, VIEW_UI_ACT_WINDOW, VIEW_UI_WIN_INSTANCE,
           NULL },
         { "Support Request", NULL, 0, VIEW_UI_ACT_NOTICE, 0, NULL },
+        { "Continue Offline", NULL, 0, VIEW_UI_ACT_EXPORT, 0,
+          "Continue Offline is not available at this time." },
         { "Exit", NULL, 0, VIEW_UI_ACT_QUIT, 0, NULL }
       } },
     /* The two cards. The screen command's slot byte carries the region
@@ -162,6 +169,34 @@ static const struct view_ui_win_def wins[VIEW_UI_WIN_N] = {
      * Body form need the height. The body is view_ui_mail.c's. */
     { "Mail", 660, 520 }
 };
+
+/* Offline the window is the same window, minus everything that would have to
+ * ask a server. It is set once from the command line and never changes, so
+ * the layout below can read it as a constant of the run. */
+static int g_offline;
+
+void view_ui_offline_set(int on)
+{
+    g_offline = on ? 1 : 0;
+}
+
+int view_ui_offline(void)
+{
+    return g_offline;
+}
+
+int view_ui_bar_shown(int i)
+{
+    if (i < 0 || i >= VIEW_UI_BAR_N)
+        return 0;
+    if (!g_offline)
+        return 1;
+    /* The four with nobody on the other end. Bag, Trainer, Pokedex and Menu
+     * are the engine's own screens and are drawn from the save file; the
+     * Poketch is a window preference; the two notices are notices. */
+    return i != VIEW_UI_BAR_COMMUNITY && i != VIEW_UI_BAR_PVP
+        && i != VIEW_UI_BAR_TRADE && i != VIEW_UI_BAR_MAIL;
+}
 
 const struct view_ui_item *view_ui_bar_item(int i)
 {
@@ -221,6 +256,7 @@ void view_ui_bar_place(const struct platrevamp_rect *canvas,
     struct platrevamp_rect c;
     int w[VIEW_UI_BAR_N];
     int i, min_w, icon, margin, total, avail, x;
+    int shown = 0;
 
     if (out == NULL)
         return;
@@ -257,14 +293,24 @@ void view_ui_bar_place(const struct platrevamp_rect *canvas,
     if (avail < 1)
         avail = c.w;
 
+    /* A hidden button is width 0 and takes no gap either, so the strip is as
+     * wide as the buttons that are on it rather than carrying the holes where
+     * the others were. */
     total = 0;
     for (i = 0; i < VIEW_UI_BAR_N; i++) {
+        if (!view_ui_bar_shown(i)) {
+            w[i] = 0;
+            continue;
+        }
+        shown++;
         w[i] = label_w(measure, ctx, bar_items[i].label, out->text_px) + icon;
         if (w[i] < min_w)
             w[i] = min_w;
         total += w[i];
     }
-    total += (VIEW_UI_BAR_N - 1) * out->gap + 2 * out->pad;
+    if (shown < 1)
+        return;
+    total += (shown - 1) * out->gap + 2 * out->pad;
 
     /* Full labels first; the short forms next, floored at what one of them
      * needs rather than at retail's icon-sized 66. */
@@ -274,27 +320,31 @@ void view_ui_bar_place(const struct platrevamp_rect *canvas,
         out->shortened = 1;
         total = 0;
         for (i = 0; i < VIEW_UI_BAR_N; i++) {
+            if (w[i] == 0)
+                continue;
             w[i] = label_w(measure, ctx, view_ui_bar_label(i, 1),
                            out->text_px) + 2 * out->text_px;
             if (w[i] < floor_w)
                 w[i] = floor_w;
             total += w[i];
         }
-        total += (VIEW_UI_BAR_N - 1) * out->gap + 2 * out->pad;
+        total += (shown - 1) * out->gap + 2 * out->pad;
     }
 
     /* A window too narrow even for those keeps every button rather than
      * dropping the last three off the edge: the row shrinks evenly and the
      * labels clip inside their own rects. */
     if (total > avail) {
-        int room = avail - (VIEW_UI_BAR_N - 1) * out->gap - 2 * out->pad;
+        int room = avail - (shown - 1) * out->gap - 2 * out->pad;
         int sum = 0;
 
-        if (room < VIEW_UI_BAR_N)
-            room = VIEW_UI_BAR_N;
+        if (room < shown)
+            room = shown;
         for (i = 0; i < VIEW_UI_BAR_N; i++)
             sum += w[i];
         for (i = 0; i < VIEW_UI_BAR_N; i++) {
+            if (w[i] == 0)
+                continue;
             w[i] = w[i] * room / (sum > 0 ? sum : 1);
             if (w[i] < 1)
                 w[i] = 1;
@@ -302,7 +352,7 @@ void view_ui_bar_place(const struct platrevamp_rect *canvas,
         total = 0;
         for (i = 0; i < VIEW_UI_BAR_N; i++)
             total += w[i];
-        total += (VIEW_UI_BAR_N - 1) * out->gap + 2 * out->pad;
+        total += (shown - 1) * out->gap + 2 * out->pad;
     }
 
     out->bar = view_ui_place(&c, VIEW_UI_BOTTOM_RIGHT, margin, total,
@@ -311,6 +361,18 @@ void view_ui_bar_place(const struct platrevamp_rect *canvas,
     for (i = 0; i < VIEW_UI_BAR_N; i++) {
         int right = out->bar.x + out->bar.w - out->pad;
 
+        /* A hidden button is placed with no width rather than left at the
+         * origin: view_ui_hit refuses a rect narrower than a pixel, so it is
+         * not drawn, not hit and not tabbed to, and every property the strip
+         * has -- inside the bar, left to right, never overlapping -- still
+         * holds over the row as a whole. */
+        if (w[i] == 0) {
+            out->btn[i].x = x;
+            out->btn[i].y = out->bar.y + out->pad;
+            out->btn[i].w = 0;
+            out->btn[i].h = 0;
+            continue;
+        }
         out->btn[i].x = x;
         out->btn[i].y = out->bar.y + out->pad;
         out->btn[i].w = w[i];

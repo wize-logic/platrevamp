@@ -3,6 +3,7 @@ package de.fiereu.platrevamp.server.game.services.command
 import de.fiereu.platrevamp.common.auth.AccountRole
 import de.fiereu.platrevamp.server.game.services.ViolationLog
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.ViolationRepository
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,6 +19,7 @@ class ViolationsCommand
 @Inject
 constructor(
     private val violations: ViolationLog,
+    private val durable: ViolationRepository,
     private val characters: CharacterStore,
 ) : ChatCommand {
   override val name = "violations"
@@ -47,6 +49,15 @@ constructor(
               counts.entries
                   .sortedByDescending { it.value }
                   .joinToString { "${it.key}=${it.value}" })
+    }
+    // And the part the ring cannot answer. Everything above turns over in ten minutes and was
+    // empty at the last restart; this is the same refusals counted since the account first made
+    // one, which is the question anybody asking about a player is actually asking.
+    val heaviest = durable.worst(wanted)
+    if (heaviest.isEmpty()) return
+    ctx.reply("Since the beginning, heaviest first:")
+    for (row in heaviest) {
+      ctx.reply("${nameOf(row.characterId)} ${row.kind} x${row.total}, last: ${row.lastDetail}")
     }
   }
 

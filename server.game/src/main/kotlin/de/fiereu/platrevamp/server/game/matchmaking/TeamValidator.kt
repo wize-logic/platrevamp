@@ -29,7 +29,8 @@ sealed interface TeamVerdict {
  *
  * Nine of the thirteen clauses are a query over a party and belong here; three are rules a running
  * fight has to obey and one is a disclosure rule the team-preview screen honours, and none of those
- * four is this class's business.
+ * four is this class's business. A tenth rule is checked beside them and is not a clause at all:
+ * [QueueRules.noOfflineOrigin] is ours, the wire has no byte for it, and the reasoning is there.
  *
  * **Two of the nine cannot be answered from what a monster record holds.** Nothing marks a monster
  * as a rental, so No Summoned and Only One Summoned have no data to check. This class does not
@@ -83,6 +84,13 @@ constructor(
 
     if (fighters.any { !tiers.permits(rules.checkGroup, it.dexId, it.form) }) {
       return TeamVerdict.Refused(SignupOutcome.TIERING_OR_BAN)
+    }
+    // A monster brought in from an offline save is legal: it was checked against everything the
+    // cartridge can produce before it landed. But it was rolled on dice this server never saw, and
+    // a ranked result is a claim about every other player on the board. Retail's own vocabulary
+    // has the sentence already -- MONSTER_BANNED is "one of the party is banned from matchmaking".
+    if (rules.noOfflineOrigin && fighters.any { it.offlineOrigin }) {
+      return TeamVerdict.Refused(SignupOutcome.MONSTER_BANNED)
     }
 
     settingFor(rules, Clause.UNIQUE_SPECIES)?.let {

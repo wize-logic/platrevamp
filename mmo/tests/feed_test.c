@@ -361,6 +361,15 @@ static void test_sanitize(void)
           "a path that climbs out of the root is refused");
     CHECK(mmo_feed_sanitize("a/../b", out, sizeof out) != 0,
           "and so is one that climbs and comes back");
+    CHECK(mmo_feed_sanitize("save/platinum.sav", out, sizeof out) != 0,
+          "save/ is refused: an update never writes the player's own game");
+    CHECK(mmo_feed_sanitize("SAVE/sessions/1.inp", out, sizeof out) != 0,
+          "and case-blind, because the same feed installs on Windows");
+    CHECK(mmo_feed_sanitize("saves/x", out, sizeof out) == 0 &&
+          strcmp(out, "saves/x") == 0,
+          "by whole segment, so a folder that merely starts with it is fine");
+    CHECK(mmo_feed_sanitize("bin/save/x", out, sizeof out) == 0,
+          "and only at the top: save/ deeper down is an ordinary name");
     CHECK(mmo_feed_sanitize("trailing./x", out, sizeof out) != 0,
           "a segment ending in a dot is refused");
     CHECK(mmo_feed_sanitize("trailing /x", out, sizeof out) != 0,

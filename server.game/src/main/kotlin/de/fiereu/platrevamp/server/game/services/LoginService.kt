@@ -36,6 +36,7 @@ import de.fiereu.platrevamp.server.game.session.PENDING_MAP_LOAD
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
+import de.fiereu.platrevamp.server.game.session.setMapAddress
 import de.fiereu.platrevamp.server.game.storage.CharacterNameTakenException
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
@@ -382,9 +383,8 @@ constructor(
       }
     }
 
-    state.regionId = info.positionRegionId.toInt()
-    state.bankId = info.positionBankId.toInt()
-    state.mapId = info.positionMapId.toInt()
+    state.setMapAddress(
+        info.positionRegionId.toInt(), info.positionBankId.toInt(), info.positionMapId.toInt())
     state.x = info.positionX
     state.y = info.positionY
     state.facingDirection = info.positionFacing
@@ -458,9 +458,7 @@ constructor(
     val bankId = info.positionBankId.toInt()
     val mapId = info.positionMapId.toInt()
     val regionId = info.positionRegionId.toInt()
-    state.regionId = regionId
-    state.bankId = bankId
-    state.mapId = mapId
+    state.setMapAddress(regionId, bankId, mapId)
     state.x = info.positionX
     state.y = info.positionY
 

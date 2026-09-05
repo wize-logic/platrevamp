@@ -111,6 +111,7 @@ typedef enum {
     PLATREVAMP_EV_ENTITY_STEP,    /* commit one tile: .entity.{x,z} is the new tile */
     PLATREVAMP_EV_ENTITY_TURN,    /* face .entity.dir without moving */
     PLATREVAMP_EV_ENTITY_DESPAWN, /* delete the avatar in .entity.slot */
+    PLATREVAMP_EV_ENTITY_PLACE,   /* set the avatar down on .entity.{x,z}, no walk */
     /* The server rejected or corrected the LOCAL player's movement. The overworld
      * is server-authoritative: the client predicts each step and animates it at
      * once, then sends it up, but the server owns the verdict. It stays silent on
@@ -406,6 +407,8 @@ typedef struct {
         int localid;   /* map-object local id: 0x100 + slot (the remote-avatar band) */
         int x, z;      /* tile the event refers to (field x, field z) */
         int dir;       /* engine facing DIR_* (NORTH=0/SOUTH=1/WEST=2/EAST=3) */
+        int speed;     /* PLATREVAMP_ENTITY_SPEED_*: the pace the model timed this
+                        * step at, and the pace the host has to draw it at */
         int gender;    /* which trainer model to build the avatar from, as the
                         * spawn packet gave it: 0 male, 1 female */
         int version;   /* dp-sprite selector; no packet carries one yet */
@@ -911,6 +914,9 @@ typedef struct {
  * which is how the game client applies one. */
 #define PLATREVAMP_STORAGE_MAX 660
 
+/* The day care's slots, which is what the building holds. */
+#define PLATREVAMP_DAYCARE_MAX 2
+
 typedef struct {
     int valid;      /* 1 once a PC container has been received */
     int count;      /* monsters held */
@@ -1396,6 +1402,16 @@ int platrevamp_client_attach_fd(platrevamp_client *c, int fd, const platrevamp_c
 int platrevamp_client_send_move(platrevamp_client *c, int from_x, int from_z,
                              int dir, int running);
 
+/* Send a step that covered more than one tile. `tiles` is 1..3, the number the
+ * engine's own movement action moves the avatar: a walk is 1, a ledge hop
+ * (JUMP_FAR) 2, a Distortion World gap (JUMP_DISTORTION_WORLD) or a top-gear
+ * ramp jump (JUMP_FARTHER) 3. The server works the length out of its own terrain
+ * wherever the terrain settles it and only reads this on a bike ramp, where the
+ * cycling gear decides between 1 and 3 and nothing on the wire carries a gear.
+ * platrevamp_client_send_move is this with tiles = 1. */
+int platrevamp_client_send_move_tiles(platrevamp_client *c, int from_x, int from_z,
+                                   int dir, int running, int tiles);
+
 /* Send a turn in place. `dir` is the engine facing DIR_* the avatar is now
  * looking. Frames a FaceDirectionPacket. No-op returning -1 unless IN_GAME;
  * returns 0 on success, or -1 (tearing the session down) if the send failed. */
@@ -1452,6 +1468,17 @@ const platrevamp_party *platrevamp_client_party(const platrevamp_client *c);
  * first PC container arrives. The pointer is owned by the client and stays live
  * until the next start(). */
 const platrevamp_storage *platrevamp_client_storage(const platrevamp_client *c);
+
+/* Who the server says is boarding at the day care, in the same shape as the PC
+ * and seated from the same container packet. Never NULL; `valid` is 0 until the
+ * first day care container arrives.
+ *
+ * This is the custody record and not the boarder itself: the game keeps its own
+ * copy of a boarded monster (that copy is what gains the levels and runs up the
+ * bill) and this says whose it is and which slot it sits in, so a withdrawal
+ * puts back the monster the server already knows about instead of minting a
+ * second one. */
+const platrevamp_storage *platrevamp_client_daycare(const platrevamp_client *c);
 
 /* The server-owned bag (see platrevamp_bag). Never NULL; `valid` is 0 until the
  * first item snapshot arrives. The pointer is owned by the client and stays
@@ -1678,16 +1705,17 @@ int platrevamp_client_shop_sell(platrevamp_client *c, s64 item_entity_id,
 int platrevamp_client_use_item(platrevamp_client *c, u16 item_id,
                             s64 target_entity_id);
 
-/* The two containers a move can name. They are the wire's own container bytes. */
+/* The three containers a move can name. They are the wire's own container bytes. */
 #define PLATREVAMP_CONTAINER_PC    0
 #define PLATREVAMP_CONTAINER_PARTY 1
+#define PLATREVAMP_CONTAINER_DAYCARE 3
 
 /* Move one monster from a container slot onto another: a deposit, a withdrawal,
  * or a reorder, which are one gesture on the wire. A destination that is already
  * occupied swaps with the source rather than overwriting it.
  *
- * Slots address the container, not the list: a party slot is 0..5 and a PC slot
- * is 0..659. The server decides — nothing is applied locally, and the containers
+ * Slots address the container, not the list: a party slot is 0..5, a PC slot is
+ * 0..659 and a day care slot is 0..1. The server decides — nothing is applied locally, and the containers
  * it sends back are what the client then holds, so a refused move simply leaves
  * the PC and party as they were. Frames a PokemonMovePacket and queues it.
  *
@@ -2323,6 +2351,93 @@ int platrevamp_client_send_script_state(platrevamp_client *c,
                                      const mmo_script_flag *flags, int nflags,
                                      const mmo_script_var *vars, int nvars,
                                      const mmo_save_block *blocks, int nblocks);
+
+/* Offer a whole save file to the server, as this character.
+ *
+ * `report` is the encoded blob offline_import.h writes -- the same bytes the
+ * server joins back together -- and it goes up in pieces, because a save with
+ * eighteen full boxes in it is far larger than one packet. The server answers
+ * once, on MMO_GAME_OP_OFFLINE_RESULT, and that answer lands in the fields
+ * below; nothing here waits for it.
+ *
+ * No-op returning -1 unless IN_GAME. Returns 0 when every piece went out, or
+ * -1 (tearing the session down) if one failed. */
+int platrevamp_client_send_offline_report(platrevamp_client *c,
+                                       const u8 *report, size_t len);
+
+/* Offer the session records behind that save, as the evidence for it.
+ *
+ * `chain` is the encoded blob offline_chain.h describes -- the anchor the
+ * offline play started from and every session since, each with its own input
+ * recording. It goes up the same channel as the report and in the same pieces;
+ * the server can tell the two apart because each names itself in its first
+ * bytes.
+ *
+ * Send it only after a save has LANDED and only when the answer to it set
+ * `wants_chain`: the chain is evidence for an import that exists, and a server
+ * that is not replaying anything would only be made to read megabytes it will
+ * throw away. The answer comes back on the same opcode as the import's, with a
+ * MMO_IMPORT_STATUS_CHECK_* status.
+ *
+ * No-op returning -1 unless IN_GAME. Returns 0 when every piece went out, or
+ * -1 (tearing the session down) if one failed. */
+int platrevamp_client_send_offline_chain(platrevamp_client *c,
+                                      const u8 *chain, size_t len);
+
+/* Offer the image a session just wrote out for offline play, encoded as
+ * offline_chain.h's offline-copy blob, in the same numbered pieces. The
+ * answer lands in the same place as the other two. */
+int platrevamp_client_send_offline_export(platrevamp_client *c,
+                                       const u8 *blob, size_t len);
+
+/* What the server said about the last save this client offered.
+ *
+ * `status` is one of MMO_IMPORT_STATUS_*; MMO_IMPORT_STATUS_NONE until an
+ * answer arrives. `notes` are the clamps and drops the door made on the way
+ * through, which the player is meant to read -- a save that landed with half a
+ * million of its money left behind has landed, and saying only "it landed"
+ * would be saying the wrong thing. */
+#define MMO_IMPORT_STATUS_NONE      (-1)
+#define MMO_IMPORT_STATUS_LANDED    0
+#define MMO_IMPORT_STATUS_TRY_AGAIN 1
+#define MMO_IMPORT_STATUS_REFUSED   2
+/* The two answers to a session chain rather than to a save: what the server
+ * did with the evidence offered for the import that just landed. Neither says
+ * anything about the save, which has already landed either way. */
+#define MMO_IMPORT_STATUS_CHECK_QUEUED   3
+#define MMO_IMPORT_STATUS_CHECK_DECLINED 4
+/* The two answers to the offline copy a session sends as it leaves: whether
+ * the server kept the image, to check the offline play that follows against.
+ * The copy on the player's disk is theirs either way. */
+#define MMO_IMPORT_STATUS_EXPORT_KEPT     5
+#define MMO_IMPORT_STATUS_EXPORT_DECLINED 6
+/* The session records behind the save are on file; nothing is replayed until
+ * the player asks for a monster, or for everything, and pays for the stretch. */
+#define MMO_IMPORT_STATUS_CHAIN_KEPT      7
+/* One past the last status. An answer at or past this is one this build has
+ * no word for and reads as no answer at all; grow it with the list above, and
+ * the table of words in platrevamp_import.c grows with it by construction. */
+#define MMO_IMPORT_STATUS_COUNT 8
+
+#define MMO_IMPORT_NOTE_MAX  32
+#define MMO_IMPORT_TEXT_MAX  256
+
+typedef struct {
+    int  status;
+    char message[MMO_IMPORT_TEXT_MAX];
+    char notes[MMO_IMPORT_NOTE_MAX][MMO_IMPORT_TEXT_MAX];
+    int  nnotes;
+    /* How many notes the server sent, which may be more than were kept. */
+    int  nnotes_sent;
+    /* Set on a landed save when this server would look at the session records
+     * behind it. Nothing is owed either way: a server that is not checking is
+     * one where the import simply stays marked, so a client that sends nothing
+     * loses nothing but the chance to have the mark lifted. */
+    int  wants_chain;
+} platrevamp_import_answer;
+
+/* The last answer, or NULL before one has arrived. */
+const platrevamp_import_answer *platrevamp_client_import_answer(const platrevamp_client *c);
 
 /* Report that a local script (or a local door) has already changed map.
  * `header` is the engine map header id, `dir` an engine DIR_*. The server moves

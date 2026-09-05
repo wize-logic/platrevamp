@@ -89,6 +89,21 @@ data class PlayerState(
 /** The npc setHasPartner named, kept so a map change can spawn them again. */
 data class PartnerFollow(val entityId: Long, val npc: NpcDef)
 
-/** Packs a map address into one key for [PlayerState.loadedMaps]. */
+/**
+ * Where the player is, from three numbers that reached here as signed bytes.
+ *
+ * Every id on the wire is one unsigned byte and a stored `Byte.toInt()` is negative above 127 --
+ * Sinnoh's Pokemon Centers are map 159 and every ported Johto map is over 128, so this is the
+ * common case rather than an edge. An unmasked id disagrees with the same address written by a
+ * warp, which is enough to put two players on one map into different presence buckets and to make
+ * `mapManager.getMap` answer nothing for the map the player is standing on.
+ */
+fun PlayerState.setMapAddress(regionId: Int, bankId: Int, mapId: Int) {
+  this.regionId = regionId and 0xFF
+  this.bankId = bankId and 0xFF
+  this.mapId = mapId and 0xFF
+}
+
+/** Packs a map address into one key for [PlayerState.loadedMaps]. Masked for the same reason. */
 fun mapCacheKey(regionId: Int, bankId: Int, mapId: Int): Int =
-    (regionId shl 16) or (bankId shl 8) or mapId
+    ((regionId and 0xFF) shl 16) or ((bankId and 0xFF) shl 8) or (mapId and 0xFF)

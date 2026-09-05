@@ -99,12 +99,24 @@ typedef struct {
     mmo_skin_set skins; /* kept verbatim from LoadEntity */
 } platrevamp_entity_appearance;
 
+/* Move speeds, the engine's CommPlayerLocation.moveSpeed. Each is an index into
+ * the frames-per-tile table (comm_player_manager.c:677) and, on the drawing
+ * side, picks the movement action a peer crosses the tile with -- the two have
+ * to agree or the animation is cut short or left hanging. */
+enum {
+    PLATREVAMP_ENTITY_SPEED_FASTEST = 0, /* 2 frames a tile */
+    PLATREVAMP_ENTITY_SPEED_RUN = 1,     /* 4, MOVEMENT_ACTION_RUN */
+    PLATREVAMP_ENTITY_SPEED_WALK = 2,    /* 8, MOVEMENT_ACTION_WALK_NORMAL */
+    PLATREVAMP_ENTITY_SPEED_SLOW = 3,    /* 16, MOVEMENT_ACTION_WALK_SLOW */
+};
+
 /* What the model asks the glue to do to a real avatar this frame. */
 typedef enum {
     PLATREVAMP_ENTITY_EV_SPAWN = 1, /* create the avatar at (x,z) facing dir */
     PLATREVAMP_ENTITY_EV_STEP,      /* commit one tile: (x,z) is the new tile, dir the heading */
     PLATREVAMP_ENTITY_EV_TURN,      /* face dir without moving */
     PLATREVAMP_ENTITY_EV_DESPAWN,   /* delete the avatar */
+    PLATREVAMP_ENTITY_EV_PLACE,     /* set the avatar down at (x,z); no walk to it */
 } platrevamp_entity_ev_kind;
 
 typedef struct {
@@ -113,6 +125,7 @@ typedef struct {
     int localid;     /* PLATREVAMP_ENTITY_LOCALID_BASE + slot */
     int x, z;        /* tile the event refers to */
     int dir;         /* PLATREVAMP_DIR_* */
+    int speed;       /* PLATREVAMP_ENTITY_SPEED_*, the pace this step was timed at */
     platrevamp_entity_appearance appearance; /* meaningful on SPAWN */
 } platrevamp_entity_event;
 
@@ -125,6 +138,7 @@ typedef struct {
     int tx, tz, tdir; /* server-target tile */
     int speed;        /* 0..4, index into the cadence table */
     int move_timer;   /* frames until the next step is allowed */
+    int pending_place; /* the target was set down at, not walked to */
     platrevamp_entity_appearance appearance;
 } platrevamp_entity_slot;
 
@@ -148,6 +162,13 @@ int platrevamp_entity_spawn(platrevamp_entity_mgr *m, uint32_t id, int x, int z,
  * or -1 if no slot holds id — the model never auto-spawns from a move. */
 int platrevamp_entity_set_target(platrevamp_entity_mgr *m, uint32_t id, int x, int z, int dir,
                               int speed);
+
+/* Put an entity down on (x,z) facing dir rather than walking it there -- what a
+ * whole-pose update asks for, and what the game client does with one: it drops
+ * the entity's queued walk and places it. Returns 0, or -1 if no slot holds id.
+ * The next _tick() emits a PLACE, or folds it into a spawn that has not gone
+ * out yet. */
+int platrevamp_entity_place(platrevamp_entity_mgr *m, uint32_t id, int x, int z, int dir);
 
 /* Turn an entity in place to face dir, without moving it (an EntityFaceTurn).
  * Leaves the target tile untouched and only updates the target facing, so the

@@ -157,6 +157,15 @@
  * between them, which this server does not read a byte of. */
 #define MMO_GAME_OP_CONTEST_UP         0xC6 /* c2s ContestComm: queue, relay and result */
 #define MMO_GAME_OP_CONTEST_DOWN       0xCC /* s2c ContestComm: waiting, seat and relay */
+/* A save file coming back online. Two ids for one exchange, the same split the
+ * registered key item below makes and for the same reason: no id is free in
+ * both directions of both tables any more, so the report takes an id 31914's
+ * c2s table leaves free and the answer one its s2c table leaves free, and
+ * neither is in retail's s2c 06 / E0-EF entity-update family. 31914 has no
+ * offline play at all -- its save IS the server's record -- so there is no
+ * retail shape to follow. DIVERGENCE.md carries the row. */
+#define MMO_GAME_OP_OFFLINE_REPORT     0xCA /* c2s OfflineSaveReport: one piece of a blob */
+#define MMO_GAME_OP_OFFLINE_RESULT     0xCE /* s2c OfflineImportResult: the one answer */
 #define MMO_GAME_OP_BAG_DELTA          0xDD /* c2s BagDelta: the engine consumed or gained an item */
 #define MMO_GAME_OP_MONEY_DELTA        0xDE /* c2s MoneyDelta: the engine spent or earned cash */
 #define MMO_GAME_OP_POKEMON_RELEASE    0xDF /* c2s PokemonRelease: the box screen let a monster go */
@@ -538,10 +547,19 @@ int mmo_game_dir_to_ds(u8 wire_dir);
 
 /* Write a MovementPacket body (no opcode): the from-tile x,y (S16LE each) — the
  * tile the player just LEFT — then a packed U8 state = (wire_dir & 0x03) |
- * (running ? 0x80 : 0), where wire_dir is a server Direction ordinal (see
- * mmo_game_dir_from_ds). Mirrors MovementPacketCodec: "the tile I left and the
- * way I went". */
-void mmo_game_write_movement(mmo_wbuf *body, s16 x, s16 y, u8 wire_dir, int running);
+ * (running ? 0x80 : 0) | ((tiles - 1) << 2), where wire_dir is a server
+ * Direction ordinal (see mmo_game_dir_from_ds) and `tiles` is how many tiles the
+ * step covered, 1..3. Mirrors MovementPacketCodec: "the tile I left and the way
+ * I went".
+ *
+ * The tile count rides two bits the 225 captured retail bodies leave clear, and
+ * `tiles` of 1 writes them clear, so it reads exactly as it always did. The
+ * server works the length out of its own terrain and only asks for this one
+ * thing: a bike ramp throws a rider three tiles in the top cycling gear and one
+ * in the lower, and the gear is not on the wire. mmo/DIVERGENCE.md has the
+ * register entry. */
+void mmo_game_write_movement(mmo_wbuf *body, s16 x, s16 y, u8 wire_dir,
+                             int running, int tiles);
 
 /* Write a FaceDirectionPacket body (no opcode): one U8 server Direction
  * ordinal. Mirrors FaceDirectionPacketCodec / the 31914 client's f/GT.d02. */
@@ -1519,7 +1537,17 @@ typedef struct { u16 id; u16 value; } mmo_script_var;
  * the wire did not keep: the policy said the server owned them and nothing ever
  * seated or reported one, so a contest ribbon's accessory, a cooked poffin and a
  * link contest's record all lasted exactly one session. */
-#define MMO_SAVE_BLOCK_MAX   8      /* blocks one frame may carry */
+/* Blocks one frame may carry. Sixteen, and the number is not the count of
+ * blocks the client keeps: the seat the server sends on join carries every
+ * block it has stored PLUS the world clock, which is not a save block at all
+ * and rides the same op, so the seat is always one longer than the report. A
+ * cap equal to the kept count therefore drops the last entry of a seat for a
+ * character that has reported them all -- silently, because the drop is only a
+ * counter -- and the last entry by id is the clock. Fifteen are kept
+ * (mods/platrevamp/src/platrevamp_save_blocks.c), so sixteen is the seat and this is
+ * exactly it; that file's own check asks for its count plus one, so the next
+ * block added fails to compile there rather than dropping the clock here. */
+#define MMO_SAVE_BLOCK_MAX   16
 /* The widest block this client will sync. 8192 rather than a tighter number
  * because the engine's own biggest candidate is the battle frontier's, measured
  * at 5,672 bytes in this build (`BattleFrontierSave_Size`), of which about 350
@@ -1545,6 +1573,21 @@ int mmo_game_write_script_state(mmo_wbuf *w,
  * *out_*_stored says how many were kept. A stored block's `data` points into
  * `body`, so a caller that keeps one copies it out. Returns 0, or -1 on a
  * malformed frame. */
+/* OfflineSaveReport (c2s 0xCA), one piece of an encoded save report:
+ * U16LE sequence, U8 last, then the piece with a U16LE byte count. */
+int mmo_game_write_offline_report(mmo_wbuf *w, int sequence, int last,
+                                  const u8 *chunk, size_t len);
+
+/* OfflineImportResult (s2c 0xCE): U8 status, the sentence, then the door's
+ * notes -- each a UTF-8 string with a U16LE byte count. `notes` is a flat
+ * array of `note_cap` strings `note_stride` bytes apart; notes past it are
+ * counted in *out_nnotes_sent and dropped. 0 on success, -1 on a short body. */
+int mmo_game_read_offline_result(const u8 *body, size_t n, int *out_status,
+                                 char *message, size_t message_cap,
+                                 char *notes, size_t note_stride, int note_cap,
+                                 int *out_nnotes, int *out_nnotes_sent,
+                                 int *out_wants_chain);
+
 int mmo_game_read_script_state(const u8 *body, size_t n,
                                mmo_script_flag *flags, int flag_cap,
                                int *out_nflags, int *out_flags_stored,
@@ -2393,6 +2436,9 @@ void mmo_game_write_item_use(mmo_wbuf *w, u16 item_id, s64 target,
  * here (its party table holds 6, its PC table 660). */
 #define MMO_CONTAINER_PC    0
 #define MMO_CONTAINER_PARTY 1
+/* The day care, which is one of the seven containers the join block carries.
+ * Two slots, the same two the game's day care building has. */
+#define MMO_CONTAINER_DAYCARE 3
 
 /* Moves per record: four slots always go on the wire, empty ones included. */
 #define MMO_MON_MOVES 4

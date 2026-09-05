@@ -28,6 +28,17 @@ data class QueueRules(
     val queue: MatchmakingQueue,
     val checkGroup: TierGroup,
     val clauses: List<ClauseSetting>,
+    /**
+     * Whether a party holding a monster brought in from an offline save may enter.
+     *
+     * Ours, and not a [Clause]: the competitive wire numbers exactly thirteen clauses and names
+     * each one out of a string table the client already holds, so a fourteenth would be a byte and
+     * two sentences invented for a client that cannot render either. It rides here instead, on by
+     * default for every ranked queue and off for every unranked one, because a ranked result moves
+     * a rating that everybody else is measured against while an unranked one is two people agreeing
+     * to a battle.
+     */
+    val noOfflineOrigin: Boolean = queue.ranked,
 ) {
   /** The clauses this queue expects the team check to answer for. */
   val teamClauses: List<ClauseSetting>

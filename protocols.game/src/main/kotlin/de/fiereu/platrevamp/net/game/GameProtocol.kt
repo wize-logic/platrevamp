@@ -659,6 +659,15 @@ object GameProtocol : Protocol() {
     // opens, are the engine's own -- this server is only the console that decides the pairing and
     // the wire the two engines then talk over. `mmo/DIVERGENCE.md` carries the row.
     bidi<UndergroundTalkPacket>(0xC9u, UndergroundTalkPacketCodec)
+
+    // A save file coming back online. c2s CA and s2c CE, which is the same split the registered
+    // key item below makes and for the same reason: no id is free in both directions of both
+    // tables any more, so the report takes an id 31914's c2s table leaves free and the answer one
+    // its s2c table leaves free, and neither is in retail's s2c 06 / E0-EF entity-update family.
+    // 31914 has no offline play at all -- its save IS the server's record -- so there is no retail
+    // shape to follow here. `mmo/DIVERGENCE.md` carries the row.
+    c2s<OfflineSaveReportPacket>(0xCAu, OfflineSaveReportPacketCodec)
+    s2c<OfflineImportResultPacket>(0xCEu, OfflineImportResultPacketCodec)
     c2s<BagDeltaPacket>(0xDDu, BagDeltaPacketCodec)
     c2s<MoneyDeltaPacket>(0xDEu, MoneyDeltaPacketCodec)
     c2s<PokemonReleasePacket>(0xDFu, PokemonReleasePacketCodec)

@@ -2,6 +2,8 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.enums.TileBehavior
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
@@ -9,6 +11,7 @@ import de.fiereu.platrevamp.maps.NpcDef
 import de.fiereu.platrevamp.net.game.packets.EntityTransportationPacket
 import de.fiereu.platrevamp.net.game.packets.StoryFlagUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.TRANSPORTATION_SURFING
+import de.fiereu.platrevamp.server.game.script.Badge
 import de.fiereu.platrevamp.server.game.script.MovementStep
 import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
@@ -70,13 +73,31 @@ constructor(
    * clears it when it does not), so both ends answer this question the same way from the same data.
    */
   fun restoreFromTile(state: PlayerState) {
-    val map = currentMap(state) ?: return
-    val surfable =
-        map.tileAt(state.x.toInt(), state.y.toInt())?.behavior == TileBehavior.SURFABLE_WATER
     state.transportation =
-        if (surfable) TRANSPORTATION_SURFING
+        if (standingOnWater(state)) TRANSPORTATION_SURFING
         else (state.transportation.toInt() and TRANSPORTATION_SURFING.toInt().inv()).toByte()
   }
+
+  /**
+   * The same derivation as [restoreFromTile], for a client that walked itself onto or off the water
+   * and said so.
+   *
+   * A field move runs on the client now: the engine dispatches its own Surf script, mounts its own
+   * avatar and rides it out onto the lake, and the only thing the server hears is the tile the
+   * scene finished on. Without this the mount was the one part of that nobody owned — the server
+   * kept a dry player and said so on the wire, and the client, which seats its avatar from what the
+   * server says it is riding, put that avatar back on foot in the middle of the water.
+   *
+   * The tile is still the whole answer and it is still the server's, so this decides rather than
+   * believes: a scene that reports a shore dismounts, one that reports water mounts, and a report
+   * of anywhere else is refused before it ever reaches here.
+   */
+  fun syncMountToTile(session: SessionContext, state: PlayerState) =
+      setSurfing(session, state, standingOnWater(state))
+
+  /** Whether the tile under the player is water, which is the whole of the mount question. */
+  private fun standingOnWater(state: PlayerState): Boolean =
+      currentMap(state)?.tileAt(state.x.toInt(), state.y.toInt())?.behavior?.isWater == true
 
   /**
    * The decomp's `DoStrengthFunc FIELD_MOVE_FUNC_SET_ACTIVE`. Strength is visit-scoped: a map
@@ -103,9 +124,9 @@ constructor(
       }
 
   /**
-   * Slide the boulder on [toX], [toY] one tile along [into] if Strength is on and that tile can
-   * hold it. The player stays put: the decomp's push is walk-on-spot, not a step onto the rock.
-   * Returns true when the boulder moved.
+   * Slide the boulder on [toX], [toY] one tile along [into] if the player can move one and that
+   * tile can hold it. The player stays put: the decomp's push is walk-on-spot, not a step onto the
+   * rock. Returns true when the boulder moved.
    */
   fun tryPushBoulder(
       session: SessionContext,
@@ -115,8 +136,8 @@ constructor(
       toY: Int,
       into: Direction,
   ): Boolean {
-    if (!state.strengthActive) return false
     val boulder = boulderAt(state, map, toX, toY) ?: return false
+    if (!state.strengthActive && !canUseStrength(state)) return false
     val destX = toX + into.dx
     val destY = toY + into.dy
     if (!boulderCanLand(state, map, destX, destY)) return false
@@ -124,6 +145,27 @@ constructor(
     scriptMovement.repositionNpc(session, state, boulder.entityIdx, destX, destY)
     log.debug { "Strength pushed boulder ${boulder.entityIdx} to ($destX, $destY)" }
     return true
+  }
+
+  /**
+   * Whether this player could turn Strength on where they stand, which is the two facts
+   * `FieldMoves_CheckStrength` reads: the Mine Badge, and a party member that knows the move.
+   *
+   * The engine asks the same question of the same data — the server seats both the badges and the
+   * party into the save it reads — and then keeps the answer in its own `FLAG_STRENGTH_ACTIVE`,
+   * which is a visit-scoped flag no packet carries up. So the server cannot wait to be told the
+   * move went on; it re-derives it from what it already owns, and a boulder slides here for exactly
+   * the player the engine would have slid one for. Being asked once per visit is the client's half
+   * of the rule and stays there: nothing pushes without the engine's own script running first.
+   */
+  private fun canUseStrength(state: PlayerState): Boolean {
+    val charId = state.characterId ?: return false
+    val stored = characterStore.getCharacter(charId) ?: return false
+    val region = Region.byWireValue(stored.info.positionRegionId)?.name?.lowercase() ?: return false
+    if (Badge.MINE.keyIn(region) !in stored.storyFlags) return false
+    return stored.pokemon.any {
+      it.container == PokemonContainer.PARTY && it.moves.any { move -> move.id == MOVE_STRENGTH }
+    }
   }
 
   private fun setStrength(session: SessionContext, state: PlayerState, active: Boolean) {
@@ -220,6 +262,8 @@ constructor(
     const val STRENGTH_BOULDER_SCRIPT = "10002"
     /** Sinnoh's region id on the wire. */
     const val SINNOH_REGION: Byte = 3
+    /** `MOVE_STRENGTH`, the move `FieldMoves_CheckStrength` looks for in the party. */
+    const val MOVE_STRENGTH: Short = 70
     /**
      * The decomp's `FLAG_STRENGTH_ACTIVE`. Sent live on 0x2A so the fused client can set the engine
      * sysflag; not a persisted story flag.

@@ -42,6 +42,7 @@ import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.storage.InMemorySaveBlockRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
+import de.fiereu.platrevamp.server.game.testsupport.fieldMoveService
 import de.fiereu.platrevamp.server.game.testsupport.testGameConfig
 import de.fiereu.platrevamp.server.game.world.WarpNeighbours
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
@@ -120,6 +121,7 @@ class LocalScriptServiceTest :
               ViolationLog(),
               WarpNeighbours(maps),
               InMemorySaveBlockRepository(),
+              fieldMoveService(store, maps),
           )
 
       test("a reported flag and var are stored, and seat back as the same ids") {

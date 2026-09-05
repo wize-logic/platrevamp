@@ -86,7 +86,7 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
             PokemonContainer.PC to stored.pcStorage,
             PokemonContainer.BATTLE_BOX_1 to emptyList(),
             PokemonContainer.BATTLE_BOX_2 to emptyList(),
-            PokemonContainer.DAYCARE to emptyList(),
+            PokemonContainer.DAYCARE to stored.daycare,
             PokemonContainer.UNKNOWN_13 to emptyList(),
             PokemonContainer.UNKNOWN_14 to emptyList(),
         )

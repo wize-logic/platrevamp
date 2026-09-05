@@ -34,6 +34,7 @@
 #include "field/field_system.h" /* FieldSystem: mapObjMan, playerAvatar, task */
 #include "field_system.h"       /* FieldSystem_HasChildProcess */
 #include "field_task.h"         /* FieldSystem_IsRunningFieldMap */
+#include "overlay005/ov5_021DFB54.h" /* PlayerAvatar_SetTransitionState/RequestChangeState */
 #include "player_avatar.h"      /* PlayerAvatar_New/Delete/TryFace/GetMapObject/GetXPos */
 #include "player_move.h"        /* PlayerAvatar_SetMapObjMovement/GetMovementActionAnimCode */
 #include "map_header_data.h"  /* MapHeaderData_GetNumObjectEvents */
@@ -247,6 +248,15 @@ extern void platrevamp_underground_forget(void);
 extern int platrevamp_underground_active(void);
 extern void platrevamp_underground_tick(int latency_ms);
 extern void platrevamp_underground_note_step(int running);
+
+/* platrevamp_offline.c: the engine's own save, out to the file the front door
+ * named, so a session can be carried on with no server. The ask is held until
+ * the field is standing still, so the tick is what answers it. */
+extern void platrevamp_offline_export_request(const char *character);
+extern int platrevamp_offline_export_tick(platrevamp_client *c);
+/* platrevamp_import.c: a save read on the way out, and one offered on the way in.
+ * Answers 1 on the frame the session should end on a save the server took. */
+extern int platrevamp_import_tick(platrevamp_client *c);
 
 /* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
  * client's copy of that arithmetic to be checked against. Off unless asked for,
@@ -903,6 +913,11 @@ static int g_seat_reload;
 static int g_local_landing_header = -1;
 static int g_local_landing_frames;
 #define LOCAL_LANDING_FRAMES 240
+/* What the server said the player was riding when that report went out. While
+ * this still matches, the report has not been answered and the mount the engine
+ * has is newer than the one the server is talking about (apply_local_mount). */
+static int g_landing_mount;
+static int local_is_surfing(void);
 /* The seat the engine's own transition is fulfilling. Its landing is not
  * snapped to the server's tile: the transition ends on the door tile and
  * the walk out of the door is a step that follows, so a seat applied the
@@ -1215,6 +1230,15 @@ void platrevamp_lobby_set_active(int on)
 /* Hide the Platinum wordmark, the grayscale Pokemon logo, and GAME
  * FREAK Presents. The PRESS START layer carries the name we just set. */
 int platrevamp_title_present(void)
+{
+    return session_configured();
+}
+
+/* Whether this build was asked to talk to a server at all. The one predicate
+ * that answers before anything has connected, which is what a caller deciding
+ * between the engine's own behaviour and the server's needs -- the vanilla port
+ * boots through here too and must keep every one of its own answers. */
+int platrevamp_session_configured(void)
 {
     return session_configured();
 }
@@ -1625,6 +1649,35 @@ void platrevamp_maybe_strength_push(void *playerAvatar, int dir, int playerEvent
                              PlayerAvatar_GetZPos(av), dir, 0);
 }
 
+/* A ride that starts from the water is a field task with no script behind it,
+ * and neither PlayerAvatar_SetMovement nor the end of a script ever fires for
+ * one -- so the server keeps the tile the ride started on. There are two:
+ * riding a waterfall DOWN (walking into the falls from above), and stepping
+ * ashore, which dismounts. Riding one UP is a script (FIELD_MOVES 6) and
+ * reports itself.
+ *
+ * On Victory Road's B1F the descent was a loop: fall, step, refused from a tile
+ * the player had left, snapped back to the top, fall again. The dismount was
+ * quieter and worse -- the server still had the player on the water, so it kept
+ * telling the client it was surfing, and the avatar stood on the shore in the
+ * surfing state it cannot walk out of.
+ *
+ * Marking the scene reports the landing on the next settled frame, which is the
+ * same 0xCC every local scene ends with; on a ride the engine refused after all
+ * the position has not moved and the report is a no-op. */
+void platrevamp_maybe_water_ride(void *playerAvatar)
+{
+    PlayerAvatar *av = playerAvatar;
+
+    if (av == NULL || g_client == NULL || !g_seated)
+        return;
+    if (PlayerAvatar_GetPlayerState(av) != PLAYER_AVATAR_SURFING)
+        return;
+    printf("platrevamp: a ride from (%d,%d) the step hook cannot see\n",
+           PlayerAvatar_GetXPos(av), PlayerAvatar_GetZPos(av));
+    g_scene_ran = 1;
+}
+
 int platrevamp_allow_on_frame_script(unsigned scriptID)
 {
     static int logged;
@@ -1744,6 +1797,31 @@ static int action_is_on_spot(int a)
     return 0;
 }
 
+/* How many tiles one step action moves the avatar.
+ *
+ * Not a reading of the name: MovementAction_Init{Jump,...} takes a per-frame
+ * distance and a frame count, and a tile is sixteen units, so the count is
+ * (distance * frames) / 16 off the engine's own numbers --
+ *
+ *   JUMP_NEAR_*        2 units x  8 frames = 1 tile
+ *   JUMP_FAR_*         2 units x 16 frames = 2 tiles   (a ledge)
+ *   JUMP_DISTORTION_*  2 units x 24 frames = 3 tiles   (a distortion-world gap)
+ *   JUMP_FARTHER_*     4 units x 12 frames = 3 tiles   (a ramp in top gear)
+ *   JUMP_NEAR_SLOW_*   1 unit  x 16 frames = 1 tile    (a ramp in the lower one)
+ *
+ * Everything else a step -- every walk and run -- covers one. */
+static int action_step_tiles(int a)
+{
+    if (a >= MOVEMENT_ACTION_JUMP_FAR_NORTH && a <= MOVEMENT_ACTION_JUMP_FAR_EAST)
+        return 2;
+    if (a >= MOVEMENT_ACTION_JUMP_DISTORTION_WORLD_NORTH
+        && a <= MOVEMENT_ACTION_JUMP_DISTORTION_WORLD_EAST)
+        return 3;
+    if (a == MOVEMENT_ACTION_JUMP_FARTHER_WEST || a == MOVEMENT_ACTION_JUMP_FARTHER_EAST)
+        return 3;
+    return 1;
+}
+
 static int action_is_step(int a)
 {
     if (action_is_idle_face(a) || action_is_on_spot(a))
@@ -1854,7 +1932,7 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
 {
     PlayerAvatar *av = playerAvatar;
     FieldSystem *fs;
-    int x, z, dir, running;
+    int x, z, dir, running, tiles, below;
 
     (void)mapObj;
     (void)speed;
@@ -1882,6 +1960,21 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
     if (session_in_dialog())
         return;
 
+    /* Below ground the tiles are the cavern's own 480x480 grid, and the server
+     * still holds the surface tile the descent left -- it is not told about the
+     * trip, because the Underground is one player's own place. So a step
+     * reported from down there is a step from a tile the server cannot agree
+     * with: it answers with a correction onto the surface tile, the avatar is
+     * snapped there inside the cavern map, which has no land at those
+     * coordinates, and the next step reads the behaviour underfoot as tall
+     * grass and asks for a grass effect the Underground never loaded the
+     * billboard for. That is a segfault on the second step, every time.
+     *
+     * The player comes back up on the tile they left, which is the one the
+     * server has held throughout, so nothing needs re-syncing on the way out.
+     * The step still has to be counted below, for the cavern's dwell timer. */
+    below = platrevamp_underground_active();
+
     dir = MovementAction_GetDirFromAction((enum MovementAction)movementAction);
     if (dir == DIR_NONE)
         return;
@@ -1895,7 +1988,7 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
          * player stuck on this side of a door the server owns. */
         if (!platrevamp_local_warps_enabled() && warp_bump(av, dir)) {
             printf("platrevamp: warp-bump from (%d,%d) dir %d\n", x, z, dir);
-            if (g_client != NULL && g_seated)
+            if (g_client != NULL && g_seated && !below)
                 platrevamp_client_send_move(g_client, x, z, dir, 0);
             return;
         }
@@ -1916,7 +2009,7 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
                            z + MapObject_GetDzFromDir(dir)),
                        MapHeaderData_GetIndexOfWarpEventAtPos(fs, x, z));
         }
-        if (g_client != NULL && g_seated)
+        if (g_client != NULL && g_seated && !below)
             platrevamp_client_send_face(g_client, dir);
         return;
     }
@@ -1926,12 +2019,14 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
 
     running = (movementAction >= MOVEMENT_ACTION_RUN_NORTH
                && movementAction <= MOVEMENT_ACTION_RUN_EAST);
-    printf("platrevamp: step from (%d,%d) dir %d run=%d\n", x, z, dir, running);
+    tiles = action_step_tiles(movementAction);
+    printf("platrevamp: step from (%d,%d) dir %d run=%d tiles=%d\n",
+           x, z, dir, running, tiles);
     /* The Underground counts dwell off the comm slot's step timer, and nothing
      * else down there knows a step started (platrevamp_underground.c). */
     platrevamp_underground_note_step(running);
-    if (g_client != NULL && g_seated)
-        platrevamp_client_send_move(g_client, x, z, dir, running);
+    if (g_client != NULL && g_seated && !below)
+        platrevamp_client_send_move_tiles(g_client, x, z, dir, running, tiles);
 }
 
 /* Kick off a session if PLATREVAMP_SESSION asks for one. Unset is the default: no
@@ -2172,6 +2267,20 @@ static void rejoin_attempt(void)
         fprintf(stderr, "platrevamp: rejoin attempt %d\n", g_rejoin.tries);
 }
 
+/* The session ends here, on purpose, with the process. Continue Offline and a
+ * landed save both leave this way: the launcher is what runs next, and it reads
+ * what the session left on disk. The card is hung up before the exit so it does
+ * not outlive the session that put it there. */
+static void leave_session(const char *why)
+{
+    printf("platrevamp: %s\n", why);
+    if (g_client != NULL)
+        platrevamp_client_disconnect(g_client);
+    platrevamp_presence_shutdown();
+    fflush(NULL);
+    exit(0);
+}
+
 /* True if p lies inside the emulated DS main RAM — the region every engine named
  * heap is carved from. Checks both the main arena and the extended arena, since
  * heap.c allocates HEAP_ID_* from OS_AllocFromMainExArenaHi as well as the low
@@ -2376,6 +2485,16 @@ static void apply_hud_cmds(void)
              * drawing a world nobody is connected to. */
             fprintf(stderr, "platrevamp: logout exec failed; leaving\n");
             exit(0);
+        } else if (kind == PLATREVAMP_HUD_CMD_EXPORT) {
+            /* Carry on offline. The save itself waits for a field that is
+             * standing still (platrevamp_offline_export_tick, below), so this
+             * only remembers who asked. */
+            const platrevamp_world_state *ws =
+                (g_client != NULL) ? platrevamp_client_world_state(g_client)
+                                   : NULL;
+
+            platrevamp_offline_export_request(
+                (ws != NULL && ws->valid) ? ws->name : NULL);
         }
     }
 }
@@ -3366,6 +3485,7 @@ static void report_local_warp(FieldSystem *fs, int header)
            header, x, z, dir);
     g_local_landing_header = header;
     g_local_landing_frames = LOCAL_LANDING_FRAMES;
+    g_landing_mount = local_is_surfing();
     platrevamp_client_send_script_warp(g_client, header, x, z, dir);
     /* The seat must move with us. It still named the last map the SERVER put
      * us on, and PLATREVAMP_EV_SELF_CORRECT re-arms it wholesale — so a scene
@@ -3503,24 +3623,28 @@ static int local_strength_active(void)
 
 /* Put FLAG_STRENGTH_ACTIVE where the engine reads it before it will slide a
  * boulder. Safe to call every frame: the engine also clears the flag on a map
- * change, and without this the server's set would not survive that clear. */
+ * change, and without this the server's set would not survive that clear.
+ *
+ * IT ONLY EVER RAISES THE FLAG. Turning it off again is the engine's, on the
+ * map change the decomp clears it on -- because the boulder's own script is
+ * what turns Strength on now, and this ran the frame after it and took it
+ * straight back off. Victory Road's 2F was 16 boulders none of which would
+ * ever move: the script asked, the player said yes, and the next frame the
+ * move was off again. The server never sees the answer either, so it decides a
+ * push from the badge and the party instead of from a flag nobody sends it. */
 static void apply_local_strength(FieldSystem *fs)
 {
     VarsFlags *vf;
-    int want, have;
 
     if (fs == NULL || fs->saveData == NULL || g_client == NULL)
         return;
-    vf = SaveData_GetVarsFlags(fs->saveData);
-    want = local_strength_active();
-    have = VarsFlags_CheckFlag(vf, MMO_FLAG_STRENGTH_ACTIVE);
-    if (want == have)
+    if (!local_strength_active())
         return;
-    if (want)
-        VarsFlags_SetFlag(vf, MMO_FLAG_STRENGTH_ACTIVE);
-    else
-        VarsFlags_ClearFlag(vf, MMO_FLAG_STRENGTH_ACTIVE);
-    printf("platrevamp: strength %s\n", want ? "on" : "off");
+    vf = SaveData_GetVarsFlags(fs->saveData);
+    if (VarsFlags_CheckFlag(vf, MMO_FLAG_STRENGTH_ACTIVE))
+        return;
+    VarsFlags_SetFlag(vf, MMO_FLAG_STRENGTH_ACTIVE);
+    printf("platrevamp: strength on\n");
 }
 
 /* Put FLAG_HAS_PARTNER where LockAll and item-use read it. The walk is
@@ -3839,37 +3963,54 @@ static void apply_npcs(FieldSystem *fs)
     }
 }
 
-/* Put the avatar in the state the server says it is riding, and draw it from
- * that state's own sprite.
+/* Put the avatar in the state the server says it is riding, through the
+ * engine's own state change.
  *
- * This is what `PlayerAvatar_RequestStateSurf` does with the mount animation
- * left out: the state, the sprite for the state and the gender, and the speed
- * cleared. The state is the load-bearing half — the engine reads it before it
- * lets the player walk onto water at all (`player_move.c`), so without it the
- * server can allow a step the pad can never take. Safe to call every frame. */
+ * This used to set the state and swap the sprite by hand, and BOTH halves of
+ * a mount are more than that. `PlayerAvatar_RequestStateSurf` also builds the
+ * surf mount's renderer, and the state seated without one is a player sitting
+ * on nothing: the mount never draws, and the engine's own dismount task reads
+ * that renderer with no null check (ov5_021E03C8 -> SurfMountRenderer_SetSyncPos),
+ * so the first ride ashore killed the process. Measured on Victory Road, and
+ * reachable from a plain login: a character stored in the middle of a lake is
+ * mounted from the tile under it before anything is drawn.
+ *
+ * The transition is the engine's own public pair, the one scrcmd, fishing and
+ * the bicycle go through, so surfing builds the renderer and walking finishes
+ * it.
+ * The walking arm redraws Lucas or Dawn; apply_local_body runs straight after
+ * and puts the catalog body the player picked back over it.
+ *
+ * NOT while a field task owns the avatar, and not the moment a scene has just
+ * reported where it left us. The engine's own Surf script mounts the player as
+ * part of the ride, and the server does not hear about that ride until the
+ * scene ends and reports its tile — so a per-frame correction during the script
+ * tore the mount off mid-animation and the player rode out onto the water on
+ * foot, and one on the first settled frame after it did the same for as long as
+ * the round trip took. So a correction waits for the report to be answered --
+ * which is the first frame the server's word about the mount is not the word it
+ * had when we reported. Both directions need it: a ride ashore dismounts on the
+ * client the same way, and without the wait the server put the mount straight
+ * back on and left the avatar surfing on dry land, where it will not walk. */
 static void apply_local_mount(FieldSystem *fs)
 {
     int want, have;
 
     if (!field_has_avatar(fs) || g_client == NULL)
         return;
+    if (!field_settled(fs))
+        return;
     want = local_is_surfing() ? PLAYER_AVATAR_SURFING : PLAYER_AVATAR_WALKING;
     have = PlayerAvatar_GetPlayerState(fs->playerAvatar);
     if (want == have)
         return;
-    PlayerAvatar_SetPlayerState(fs->playerAvatar, want);
-    PlayerAvatar_ClearSpeed(fs->playerAvatar);
-    /* Only the mount draws itself. Walking off it leaves the sprite to
-     * apply_local_body, which runs straight after this and knows the catalog
-     * body the player picked -- the walking sprite from this table is Lucas or
-     * Dawn, and seating it here would undress everyone who chose a look. */
-    if (want == PLAYER_AVATAR_SURFING) {
-        MapObject *obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
-
-        if (obj != NULL)
-            sub_02061AD4(obj, Player_GetSpriteFromStateAndGender(
-                                  want, PlayerAvatar_GetGender(fs->playerAvatar)));
-    }
+    if (g_local_landing_frames > 0 && local_is_surfing() == g_landing_mount)
+        return;
+    PlayerAvatar_SetTransitionState(fs->playerAvatar,
+                                    want == PLAYER_AVATAR_SURFING
+                                        ? PLAYER_TRANSITION_SURFING
+                                        : PLAYER_TRANSITION_WALKING);
+    PlayerAvatar_RequestChangeState(fs->playerAvatar);
     printf("platrevamp: avatar state %d -> %d\n", have, want);
 }
 
@@ -3886,8 +4027,14 @@ static void apply_local_body(FieldSystem *fs)
     /* A mount owns the sprite while it lasts. Both of these want to be the one
      * that says what the avatar is drawn from, and a body seated over the surf
      * sprite is a player walking on the water. The catalog body comes back on
-     * its own the moment the mount is cleared, because that is a change too. */
-    if (local_is_surfing())
+     * its own the moment the mount is cleared, because that is a change too.
+     *
+     * The avatar's OWN state, not what the server says the player is riding.
+     * The engine's Surf script mounts before the server has heard a thing, so
+     * asking the server here put Lucas back over the surf sprite for the whole
+     * ride -- and the state is what every other mount (the bicycle, fishing,
+     * the Poketch) draws from too. */
+    if (PlayerAvatar_GetPlayerState(fs->playerAvatar) != PLAYER_AVATAR_WALKING)
         return;
     obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
     if (obj == NULL)
@@ -4326,6 +4473,31 @@ static void heap_report_tick(const FieldSystem *fs, int settled, int mapId)
 /* Map an engine facing DIR_* to the D-pad key the engine's movement-action lookup
  * expects, so a step reuses PlayerAvatar_GetMovementActionAnimCode exactly as
  * CommPlayer_MoveClient does. */
+/* The movement action a peer crosses a tile with, given the pace the model
+ * timed the step at. The engine's own remote-player renderer does exactly this
+ * (comm_player_manager.c:1034): a running peer is drawn with the run key held,
+ * which is what turns a fast walk into MOVEMENT_ACTION_RUN, and the action's
+ * own frame count then matches the model's timer -- four frames for a run,
+ * eight for a walk. Draw every peer walking, as this did, and a peer who runs
+ * is animated slower than they are moving and their walk cycle is cut off
+ * mid-stride every tile.
+ *
+ * `pad` is in/out: the run key is part of the answer. */
+static int peer_action_speed(int speed, u16 *pad)
+{
+    switch (speed) {
+    case PLATREVAMP_ENTITY_SPEED_RUN:
+        *pad |= PAD_BUTTON_B;
+        return PLAYER_ACTION_SPEED_NORMAL;
+    case PLATREVAMP_ENTITY_SPEED_WALK:
+        return PLAYER_ACTION_SPEED_SLOWER;
+    case PLATREVAMP_ENTITY_SPEED_SLOW:
+        return PLAYER_ACTION_SPEED_NOT_MOVING;
+    default:
+        return PLAYER_ACTION_SPEED_FAST;
+    }
+}
+
 static u16 pad_from_dir(int dir)
 {
     switch (dir) {
@@ -4490,17 +4662,37 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         PlayerAvatar *av;
         u16 pad;
         u32 anim;
+        int action;
 
         if (!avatar_live(fs, slot))
             break;
         av = g_avatars[slot];
         pad = pad_from_dir(ev->entity.dir);
-        /* actionSpeed 2 = walk, isRunning 1, collision 0 — the normal-step call
-         * from CommPlayer_MoveClient. The action both animates and advances the
-         * MapObject one tile, keeping the drawn avatar on the model's tile. */
-        anim = PlayerAvatar_GetMovementActionAnimCode(av, pad, pad, 2, 0, 0);
+        action = peer_action_speed(ev->entity.speed, &pad);
+        /* collision 0 — the normal-step call from CommPlayer_MoveClient. The
+         * action both animates and advances the MapObject one tile, keeping the
+         * drawn avatar on the model's tile. Running is asked for so that the run
+         * key the pace put in the pad is read. */
+        anim = PlayerAvatar_GetMovementActionAnimCode(av, pad, pad, action, 1, 0);
         if (anim != 0xff)
             PlayerAvatar_SetMapObjMovement(av, (enum MovementAction)anim, 1);
+        break;
+    }
+    case PLATREVAMP_EV_ENTITY_PLACE: {
+        platrevamp_event seat = *ev;
+
+        if (!avatar_live(fs, slot))
+            break;
+        /* Seated afresh rather than written onto the live object: a position
+         * write passes y = 0 and leaves the avatar standing at height zero
+         * wherever the ground is, and it clears the step the object is in the
+         * middle of. The spawn path asks the map for the height and is already
+         * the one that replaces an avatar in a slot. */
+        printf("platrevamp: peer slot %d set down at (%d,%d)\n",
+               slot, ev->entity.x, ev->entity.z);
+        fflush(stdout);
+        seat.kind = PLATREVAMP_EV_ENTITY_SPAWN;
+        apply_entity_event(fs, &seat);
         break;
     }
     case PLATREVAMP_EV_ENTITY_TURN: {
@@ -4571,7 +4763,7 @@ static void catch_up_peers(FieldSystem *fs)
         int slot = evs[i].entity.slot;
         PlayerAvatar *av;
         MapObject *obj;
-        int ax, az, dx, dz, dir;
+        int ax, az, dx, dz, dir, behind, action;
         u16 pad;
         u32 anim;
 
@@ -4619,6 +4811,11 @@ static void catch_up_peers(FieldSystem *fs)
             continue;
         }
 
+        /* More than one tile behind the model is the same catching-up the model
+         * itself runs to close, so the avatar closes it at the same pace rather
+         * than strolling further behind every frame. */
+        behind = (dx < 0 ? -dx : dx) + (dz < 0 ? -dz : dz);
+
         /* One axis at a time, the long one first, so a diagonal catch-up walks
          * the way a person would rather than zig-zagging. */
         if (dx != 0 && (dz == 0 || (dx < 0 ? -dx : dx) >= (dz < 0 ? -dz : dz)))
@@ -4631,7 +4828,10 @@ static void catch_up_peers(FieldSystem *fs)
             : dz > 0 ? PLATREVAMP_DIR_SOUTH
                      : PLATREVAMP_DIR_NORTH;
         pad = pad_from_dir(dir);
-        anim = PlayerAvatar_GetMovementActionAnimCode(av, pad, pad, 2, 0, 0);
+        action = peer_action_speed(behind > 1 ? PLATREVAMP_ENTITY_SPEED_RUN
+                                              : evs[i].entity.speed,
+                                   &pad);
+        anim = PlayerAvatar_GetMovementActionAnimCode(av, pad, pad, action, 1, 0);
         if (anim != 0xff)
             PlayerAvatar_SetMapObjMovement(av, (enum MovementAction)anim, 1);
     }
@@ -4718,6 +4918,9 @@ static void drive_fake_entity(FieldSystem *fs)
     }
 
     ev.kind = PLATREVAMP_EV_ENTITY_STEP;
+    /* A synthetic peer walks: zeroed memory is the engine's fastest
+     * pace, not its ordinary one. */
+    ev.entity.speed = PLATREVAMP_ENTITY_SPEED_WALK;
     ev.entity.dir = kDirs[(phase / 3) % 4];
     apply_entity_event(fs, &ev);
     phase++;
@@ -4807,6 +5010,9 @@ static void drive_fake_crowd(FieldSystem *fs)
 
         memset(&ev, 0, sizeof ev);
         ev.kind = PLATREVAMP_EV_ENTITY_STEP;
+        /* A synthetic peer walks: zeroed memory is the engine's fastest
+         * pace, not its ordinary one. */
+        ev.entity.speed = PLATREVAMP_ENTITY_SPEED_WALK;
         ev.entity.slot = i;
         ev.entity.localid = PLATREVAMP_ENTITY_LOCALID_BASE + i;
         ev.entity.dir = (phase & 1) ? DIR_SOUTH : DIR_NORTH;
@@ -4844,6 +5050,14 @@ void platrevamp_mod_frame(void)
     platrevamp_sprite_bind_overlay();
     platrevamp_sprite_dump_once();
     appearance_dump_once();
+
+    /* Before the session gate below: offline there is no client at all and the
+     * report of what the player has is exactly what an offline run owes. Online
+     * it answers once, on a save the server took: the window is drawing the
+     * character that save replaced, and the join is what reads the new one. */
+    if (platrevamp_import_tick(g_client))
+        leave_session("your save is this character now; back to the launcher,"
+                      " and Play carries on as it");
 
     if (g_client == NULL)
         return;
@@ -5078,6 +5292,12 @@ void platrevamp_mod_frame(void)
     platrevamp_fieldmove_tick(fs);
     watch_rival_name(fs);
 
+    /* The image the player asked to carry offline, once the field will stand
+     * for it. The session ends on a written one: the launcher adopts what
+     * landed there as the offline save and PLAY OFFLINE plays it. */
+    if (platrevamp_offline_export_tick(g_client))
+        leave_session("leaving the server; this game plays offline from here");
+
     int settled = field_settled(fs);
     int peers_ok = field_ready_for_peers(fs);
 
@@ -5205,6 +5425,17 @@ void platrevamp_mod_frame(void)
              * The client has already re-anchored the from-tile; put the engine
              * avatar on the same tile so the next predicted step is not a
              * desync. A snap that arrives mid-transition waits on the seat. */
+            /* Never below ground: the tile named is a surface one and the
+             * cavern has no land at it, so obeying it drops the avatar onto
+             * terrain that is not there. Nothing walked down here is reported
+             * (platrevamp_player_set_movement), so a correction that arrives now
+             * is one already in flight for a step taken on the surface, and
+             * the surface tile it names is where the climb comes out anyway. */
+            if (platrevamp_underground_active()) {
+                printf("platrevamp: ignoring a correction to (%d,%d) while"
+                       " below ground\n", ev.entity.x, ev.entity.z);
+                break;
+            }
             if (field_has_avatar(fs)) {
                 snap_avatar(fs, ev.entity.x, ev.entity.z, ev.entity.dir);
                 printf("platrevamp: snapped to (%d,%d) dir %d\n",
@@ -5258,6 +5489,24 @@ void platrevamp_mod_frame(void)
             if (platrevamp_fishing_take_battle(fs, g_client, foe, lv)) {
                 g_battle_ran = 1;
                 break;
+            }
+            /* And so did one of this game's own scripted sites: the paused
+             * script starts it on the task the scene is already running under
+             * (mods/platrevamp/src/platrevamp_static.c). */
+            {
+                extern int platrevamp_static_take_battle(int foe_species, int foe_level);
+                int taken = platrevamp_static_take_battle(foe, lv);
+
+                if (taken) {
+                    /* Landed after the scene gave up and fought its own: a
+                     * scene still up answers for it at its end, and one
+                     * already over is run from here, so the server's instance
+                     * closes either way and no second fight starts. */
+                    if (taken == 2)
+                        platrevamp_client_battle_run(g_client);
+                    g_battle_ran = 1;
+                    break;
+                }
             }
             if (platrevamp_encounter_start(fs, g_client, foe, lv) == 0) {
                 g_battle_ran = 1;
@@ -5473,8 +5722,16 @@ void platrevamp_mod_frame(void)
      * X keeps whatever that screen makes of it, the Underground keeps its
      * own X menu (traps, spheres, the radar — this client has no second
      * copy of that one), and a headless run keeps the console's own menu,
-     * which is its only UI. */
-    if (platrevamp_hud_windowed() && !platrevamp_underground_active()) {
+     * which is its only UI.
+     *
+     * And only with a session. Playing with no server the save file is the
+     * game, and SAVE is on that menu and nowhere else: the window's own has
+     * no such row, because a session has nothing to write. Gating this on
+     * the page rather than on the session left an offline player unable to
+     * save at all — measured, the menu simply does not open — so it is the
+     * session that decides, not whether somebody is watching. */
+    if (platrevamp_session_configured() && platrevamp_hud_windowed()
+        && !platrevamp_underground_active()) {
         FieldSystem *fs = pc_lab_field_system();
 
         if (fs != NULL && FieldSystem_IsRunningFieldMap(fs)

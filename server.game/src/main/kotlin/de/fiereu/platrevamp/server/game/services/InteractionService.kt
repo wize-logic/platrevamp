@@ -218,6 +218,12 @@ constructor(
           it.x == facingX && it.y == facingY && facingDirOk(it.facingDir, state.facingDirection)
         }
     if (bgEvent != null) {
+      // A sign whose script stages a wild fight -- the orbs on the Spear Pillar, the Old Chateau's
+      // television, the Hallowed Tower -- is dealt here for the same reason a person is.
+      if (bgEvent.script.startsWith(StaticEncounterService.MARK)) {
+        staticEncounters.challengeScenery(session, state, bgEvent.script, regionId, bankId, mapId)
+        return
+      }
       val script = scriptRegistry.forMap(regionId, bankId, mapId, bgEvent.script)
       if (script != null) {
         runScript(session, state, script, entityId = -1)

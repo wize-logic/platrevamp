@@ -53,7 +53,8 @@ enum {
     VIEW_SETTINGS,
     VIEW_GRAPHICS,
     VIEW_CONTROLS,
-    VIEW_BROWSE
+    VIEW_BROWSE,
+    VIEW_RESTORE
 };
 
 static const char *const layout_opts = "smart;stacked;wide;fill";
@@ -794,6 +795,108 @@ static int do_play(struct launch_gui_host *host, int *playing)
     return 1;
 }
 
+/* The other row, the same handover. */
+static int do_play_offline(struct launch_gui_host *host, int *playing)
+{
+    if (host->play_offline == NULL || *playing)
+        return 0;
+    *playing = 1;
+    EndDrawing();
+    host->play_offline(host->ctx);
+    ClearWindowState(FLAG_WINDOW_HIDDEN);
+    SetWindowFocused();
+    *playing = 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Going back to an earlier saved game                                 */
+/* ------------------------------------------------------------------ */
+
+/* The offline row keeps the last few images it played, stamped. This is the
+ * list of them and the one press that puts one back -- the whole of "restore
+ * an earlier save". Nothing here deletes anything: the image being replaced
+ * is kept first, so a wrong choice is one more restore to undo. */
+static struct {
+    char  stamp[MMO_LAUNCH_SAVE_KEEP][MMO_LAUNCH_STAMP];
+    char  shown[MMO_LAUNCH_SAVE_KEEP][32];
+    char *ptr[MMO_LAUNCH_SAVE_KEEP];
+    int   n;
+    int   active;
+    int   focus;
+    int   scroll;
+    int   loaded;
+} rs;
+
+/* `20260904-113015` as `2026-09-04 11:30:15`: the stamp is a file name and
+ * this is a date, and a player is being asked to recognise an afternoon. */
+static void stamp_pretty(const char *st, char *out, size_t cap)
+{
+    snprintf(out, cap, "%.4s-%.2s-%.2s %.2s:%.2s:%.2s",
+             st, st + 4, st + 6, st + 9, st + 11, st + 13);
+}
+
+static void restore_load(struct launch_gui_host *host)
+{
+    int i;
+
+    rs.n = 0;
+    rs.active = -1;
+    rs.scroll = 0;
+    rs.loaded = 1;
+    if (host->saves != NULL)
+        rs.n = host->saves(host->ctx, rs.stamp, MMO_LAUNCH_SAVE_KEEP);
+    if (rs.n > MMO_LAUNCH_SAVE_KEEP)
+        rs.n = MMO_LAUNCH_SAVE_KEEP;
+    for (i = 0; i < rs.n; i++) {
+        stamp_pretty(rs.stamp[i], rs.shown[i], sizeof rs.shown[i]);
+        rs.ptr[i] = rs.shown[i];
+    }
+    if (rs.n > 0)
+        rs.active = 0;
+}
+
+static int draw_restore(struct launch_gui_host *host)
+{
+    int sw = GetScreenWidth();
+    int sh = GetScreenHeight();
+    float ww = 460.0f, wh = 320.0f;
+    float wx, wy, by;
+    Rectangle panel, box;
+
+    if (!rs.loaded)
+        restore_load(host);
+    if (ww > (float)sw - 24.0f) ww = (float)sw - 24.0f;
+    if (wh > (float)sh - 24.0f) wh = (float)sh - 24.0f;
+    wx = ((float)sw - ww) * 0.5f;
+    wy = ((float)sh - wh) * 0.5f;
+    panel = (Rectangle){ wx, wy, ww, wh };
+    draw_frame(panel, "Restore a saved game");
+
+    text_at(0, rs.n > 0 ? "The games this machine kept, newest first."
+                        : "Nothing has been saved offline on this machine yet.",
+            wx + 20.0f, wy + 48.0f, 15.0f, (Color){ 206, 206, 206, 255 });
+
+    box = (Rectangle){ wx + 20.0f, wy + 74.0f, ww - 40.0f, wh - 74.0f - 62.0f };
+    GuiListViewEx(box, rs.ptr, rs.n, &rs.scroll, &rs.active, &rs.focus);
+
+    by = wy + wh - 44.0f;
+    if (rs.active < 0 || rs.active >= rs.n || host->restore == NULL)
+        GuiDisable();
+    if (GuiButton((Rectangle){ wx + 20.0f, by, 150, 28 }, "Restore this one")) {
+        host->restore(host->ctx, rs.stamp[rs.active]);
+        rs.loaded = 0;
+    }
+    if (rs.active < 0 || rs.active >= rs.n || host->restore == NULL)
+        GuiEnable();
+    if (GuiButton((Rectangle){ wx + ww - 110.0f, by, 90, 28 }, "Back")
+        || IsKeyPressed(KEY_ESCAPE)) {
+        rs.loaded = 0;
+        return VIEW_LOGIN;
+    }
+    return VIEW_RESTORE;
+}
+
 static void label_left(Rectangle r, const char *s)
 {
     GuiLabel(r, s);
@@ -861,6 +964,15 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     float col_w, gap, pad, top;
     int submitted = 0;
     int browse = 0;
+    int offline = 0;
+    int restore = 0;
+    /* Latched across frames: the answer is a session's, so it survives a
+     * repaint, and the poll behind it opens files and must not run per frame. */
+    static mmo_launch_import offer;
+    static int offered;
+    static int offer_asked;
+    static double offer_at;
+    static bool take;
     char rom_why[220];
     int rom_ok = rom_status(s, rom_why, sizeof rom_why);
     /* Only when it is this account's: a token minted for somebody else is not
@@ -894,9 +1006,25 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
         text_over_art(1, t, ((float)sw - ts.x) * 0.5f, logo_y, 42.0f, WHITE);
     }
 
+    /*
+     * Is there an offline save newer than the copy the server was last given?
+     * Asked once a second rather than every frame: it opens files, and the
+     * answer only changes when a game ends. `offered` latching means the box
+     * stays put while the player reads it rather than blinking with the poll.
+     */
+    if (host->offer != NULL &&
+        (!offer_asked || GetTime() - offer_at > 1.0)) {
+        offer_asked = 1;
+        offer_at = GetTime();
+        offered = host->offer(host->ctx, &offer);
+    }
+
     /* login-window: min 300x150, dialog padding 60,20,20,20, two columns. */
     ww = 440.0f;
-    wh = saved ? 268.0f : 214.0f;
+    /* Two rows on this door, so the panel carries the second one and the
+     * button that goes back to an earlier one of its saves. A save waiting to
+     * go online adds the line that says so and the box that answers it. */
+    wh = (saved ? 268.0f : 214.0f) + 44.0f + (offered ? 42.0f : 0.0f);
     if (ww > (float)sw - 40.0f)
         ww = (float)sw - 40.0f;
     wx = ((float)sw - ww) * 0.5f;
@@ -967,6 +1095,59 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
         submitted = 1;
     if (submitted && !rom_ok)
         return rom_browse(s, VIEW_LOGIN);
+
+    /*
+     * The second row. It asks for no account and reaches no server: the save
+     * file is the game. It still needs the cartridges, which is what the
+     * footer below is already saying, so it is disabled exactly when LOGIN
+     * would be turned into CHOOSE ROM.
+     */
+    if (offered) {
+        /*
+         * THE ONE PRESS ON THIS DOOR THAT OVERWRITES SOMETHING, so it says
+         * which side is newer in the numbers a player can check against their
+         * own trainer card, and it is off until they tick it. A save that
+         * never came from a session has no server-side reading to compare
+         * against and says so instead of showing a fake one.
+         */
+        Rectangle box = { wx + pad, wy + wh - 78.0f, 20.0f, 20.0f };
+        char line[160];
+
+        if (offer.server_seconds < 0)
+            snprintf(line, sizeof line,
+                     "Take your offline save online (%ldh %02ldm played)",
+                     offer.save_seconds / 3600,
+                     (offer.save_seconds / 60) % 60);
+        else
+            snprintf(line, sizeof line,
+                     "Take your offline save online (%ldh %02ldm, %ldh %02ldm"
+                     " newer)",
+                     offer.save_seconds / 3600, (offer.save_seconds / 60) % 60,
+                     (offer.save_seconds - offer.server_seconds) / 3600,
+                     ((offer.save_seconds - offer.server_seconds) / 60) % 60);
+        GuiCheckBox(box, line, &take);
+        if (host->take != NULL)
+            host->take(host->ctx, take);
+    }
+
+    {
+        Rectangle off_b = { wx + pad, wy + wh - 40.0f, col_w, 30.0f };
+        Rectangle res_b = { wx + pad + col_w + gap, wy + wh - 40.0f,
+                            col_w, 30.0f };
+
+        if (!rom_ok || host->play_offline == NULL)
+            GuiDisable();
+        if (GuiButton(off_b, "PLAY OFFLINE"))
+            offline = 1;
+        if (!rom_ok || host->play_offline == NULL)
+            GuiEnable();
+        if (host->saves == NULL)
+            GuiDisable();
+        if (GuiButton(res_b, "Restore save..."))
+            restore = 1;
+        if (host->saves == NULL)
+            GuiEnable();
+    }
 
     /*
      * WHY THIS IS HERE AT ALL. With a saved sign-in the player presses LOGIN
@@ -1075,8 +1256,12 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
 
     if (browse)
         return rom_browse(s, VIEW_LOGIN);
-    if (submitted)
+    if (offline)
+        do_play_offline(host, playing);
+    else if (submitted)
         do_play(host, playing);
+    if (restore)
+        return VIEW_RESTORE;
     return VIEW_LOGIN;
 }
 
@@ -1756,6 +1941,8 @@ int launch_gui_run(struct launch_gui_host *host)
             next = draw_browse(s);
         else if (view == VIEW_SETTINGS)
             next = draw_settings(host, edit);
+        else if (view == VIEW_RESTORE)
+            next = draw_restore(host);
         else if (view == VIEW_GRAPHICS)
             next = draw_graphics(host, gfx_from_settings);
         else if (view == VIEW_CONTROLS)

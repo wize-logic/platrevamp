@@ -18,6 +18,19 @@
  * undo each other. The server answers with both containers, the mirrors
  * refresh, and the next seat rebuilds this table.
  *
+ * The DAY CARE is the third container this file walks. Boarding one is the same
+ * gesture as a box deposit -- the monster leaves the party and stands in a slot
+ * somewhere else -- so it is reported as the same move pair, and the server is
+ * what says whose the boarder is. Two things make it not simply a small PC. The
+ * engine keeps its OWN copy of a boarded monster in the day care save block
+ * (that copy is what gains the levels and runs up the bill), so this side never
+ * seats a boarder into the block the way it seats the boxes; the block rides
+ * home on the save-block op instead and comes back whole. And the block is what
+ * comes back FIRST on a rejoin, so the only thing the day care container is read
+ * for is binding a server id to the slot the block is holding -- without which
+ * the next withdrawal would look like a monster nobody had ever seen and be
+ * granted a second row.
+ *
  * A RELEASE is never guessed from a disappearance — the first acting version
  * did that and let go of a Shinx its player still had. It is reported only on
  * the box screen's own word: the engine's release action ledgers the PID it
@@ -30,24 +43,36 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "constants/daycare.h"
 #include "constants/heap.h"
+#include "constants/pokemon.h"
+#include "daycare_save.h"
 #include "field/field_system.h"
 #include "field_system.h"
 #include "heap.h"
+#include "overlay005/daycare.h"
 #include "party.h"
 #include "pc_boxes.h"
 #include "pokemon.h"
 #include "savedata.h"
 #include "savedata/save_table.h"
+#include "string_template.h"
+#include "struct_defs/daycare.h"
 
 #include "../../../include/charcode.h"
 #include "../../../include/species_port.h"
 #include "../../../include/client.h"
 
 #define PC_ENGINE_SLOTS (MAX_PC_BOXES * MAX_MONS_PER_BOX) /* 18 * 30 = 540 */
-#define TRACK_MAX (PLATREVAMP_PARTY_MAX + PC_ENGINE_SLOTS)
+#define TRACK_MAX (PLATREVAMP_PARTY_MAX + PC_ENGINE_SLOTS + NUM_DAYCARE_MONS)
+
+/* The wire's day care holds what the building holds; say so once rather than
+ * letting the two drift. */
+typedef char platrevamp_pc_daycare_fits[
+    (PLATREVAMP_DAYCARE_MAX == NUM_DAYCARE_MONS) ? 1 : -1];
 
 typedef struct {
     u32 pid;
@@ -82,6 +107,15 @@ static struct {
     long sum_state;
 } s_last;
 static int s_last_valid;
+/* The same idea for the day care: a digest over the server's boarders and the
+ * personalities the engine's own block is holding, so the bind runs again
+ * whenever either side moves and not once a frame. */
+static long s_daycare_sum;
+static int s_daycare_valid;
+/* Boarders the server named that the engine's own day care block is not
+ * holding. The two disagreeing is a monster whose whereabouts nobody here can
+ * state, and the grant sweep must not mint one while that is true. */
+static int s_daycare_unbound;
 
 /* Grants sent whose answering containers have not landed: their PIDs, so the
  * next reconcile does not grant the same capture twice, each tagged with the
@@ -284,6 +318,35 @@ int platrevamp_pc_id_for_pid(u32 pid, s64 *out)
     return 0;
 }
 
+/* The monster boarding day care slot `slot`, or NULL for an empty slot. The
+ * engine holds a boarder as a BoxPokemon inside the day care save block, the
+ * same shape a box holds one, so its personality reads the same way. */
+static BoxPokemon *daycare_boarder(FieldSystem *fs, int slot)
+{
+    Daycare *dc;
+    BoxPokemon *bm;
+
+    if (slot < 0 || slot >= NUM_DAYCARE_MONS)
+        return NULL;
+    dc = SaveData_GetDaycare(fs->saveData);
+    if (dc == NULL)
+        return NULL;
+    bm = DaycareMon_GetBoxMon(Daycare_GetDaycareMon(dc, slot));
+    if (bm == NULL || !BoxPokemon_GetValue(bm, MON_DATA_SPECIES_EXISTS, NULL))
+        return NULL;
+    return bm;
+}
+
+static const char *cont_name(int cont)
+{
+    switch (cont) {
+    case PLATREVAMP_CONTAINER_PARTY:   return "party";
+    case PLATREVAMP_CONTAINER_PC:      return "pc";
+    case PLATREVAMP_CONTAINER_DAYCARE: return "daycare";
+    }
+    return "?";
+}
+
 /* Build one engine Pokemon from a mirror record: the party seat's own
  * builder (platrevamp_encounter.c), because a boxed monster is the same monster.
  * The copy that used to live here rolled a fresh personality and fresh IVs,
@@ -358,15 +421,157 @@ static void seat_pc(FieldSystem *fs, const platrevamp_storage *st)
            undrawable ? " (some are species this client cannot draw)" : "");
 }
 
+/* Bind the server's boarders to the slots the engine is holding them in.
+ *
+ * NOT a seat: the day care block is the engine's own and comes home on the
+ * save-block op with the levels and the bill inside it, so nothing here writes
+ * a boarder into the block. All this does is put the server's monster id
+ * against the personality already standing in each slot, which is what lets a
+ * withdrawal be reported as a move of a monster the server knows rather than as
+ * a monster appearing out of nowhere -- which would be granted a second row.
+ *
+ * Runs off both digests, the server's records and the engine's slots, because
+ * either can be the later of the two to arrive on a rejoin. */
+static void bind_daycare(FieldSystem *fs, const platrevamp_storage *dc)
+{
+    int i, bound = 0, unmatched = 0;
+
+    s_daycare_unbound = 0;
+
+    platrevamp_pc_track_reset_container(PLATREVAMP_CONTAINER_DAYCARE);
+    for (i = 0; i < dc->count && dc->mon != NULL; i++) {
+        const platrevamp_party_mon *m = &dc->mon[i];
+        BoxPokemon *bm;
+
+        if (m->slot < 0 || m->slot >= NUM_DAYCARE_MONS) {
+            unmatched++;
+            continue;
+        }
+        bm = daycare_boarder(fs, m->slot);
+        if (bm == NULL) {
+            unmatched++;
+            continue;
+        }
+        platrevamp_pc_track(BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY, NULL),
+                         m->id, PLATREVAMP_CONTAINER_DAYCARE, m->slot);
+        bound++;
+    }
+    s_daycare_unbound = unmatched;
+    printf("platrevamp: daycare bound %d boarder(s)%s\n", bound,
+           unmatched ? " (the day care block does not hold them all yet)" : "");
+}
+
+/* A measurement seam, off unless asked for: hand party slot N over the day care
+ * counter, or take day care slot N back, once, the first time the field is
+ * settled. Both go through the engine's own two functions -- the ones the
+ * Solaceon lady's script calls -- so what is watched afterwards is the real
+ * gesture and not a stand-in for it. The reconcile then reports the move like
+ * any other, which is the whole thing this station exists to make visible
+ * without walking to Solaceon and talking to somebody.
+ *
+ * PLATREVAMP_DAYCARE_BOARD=<party slot>, PLATREVAMP_DAYCARE_COLLECT=<day care slot>. */
+static void daycare_station(FieldSystem *fs)
+{
+    static int done;
+    const char *board, *collect;
+    Daycare *dc;
+    Party *party;
+
+    if (done)
+        return;
+    board = getenv("PLATREVAMP_DAYCARE_BOARD");
+    collect = getenv("PLATREVAMP_DAYCARE_COLLECT");
+    if ((board == NULL || board[0] == '\0')
+        && (collect == NULL || collect[0] == '\0'))
+        return;
+    done = 1;
+    dc = SaveData_GetDaycare(fs->saveData);
+    party = SaveData_GetParty(fs->saveData);
+    if (dc == NULL || party == NULL)
+        return;
+    if (board != NULL && board[0] != '\0') {
+        int slot = atoi(board);
+
+        if (slot < 0 || slot >= Party_GetCurrentCount(party)) {
+            printf("platrevamp: daycare station: party slot %d is empty\n", slot);
+            return;
+        }
+        Daycare_MoveToEmptySlotFromParty(party, slot, dc, fs->saveData);
+        printf("platrevamp: daycare station: handed party slot %d over the"
+               " counter\n", slot);
+        /* The lady's own path opens the party menu to choose with, and a menu
+         * closing is what arms the reconcile. This station opens none, so it
+         * says so itself -- otherwise the deposit sits unreported and the next
+         * party seat quietly puts the boarder back in the party as well. */
+        platrevamp_pc_request_reconcile();
+        return;
+    }
+    {
+        int slot = atoi(collect);
+        StringTemplate *tmpl;
+
+        if (daycare_boarder(fs, slot) == NULL) {
+            printf("platrevamp: daycare station: day care slot %d is empty\n",
+                   slot);
+            return;
+        }
+        /* A template of this station's own. The lady's path borrows the running
+         * script's (FieldSystem_GetScriptMemberPtr), and there is no script
+         * here -- asking for it dereferences a null field task and takes the
+         * process down. The engine's withdrawal only uses it to buffer the
+         * boarder's name for a line of dialogue nobody is about to read. */
+        tmpl = StringTemplate_New(1, MON_NAME_LEN + 1, HEAP_ID_FIELD2);
+        if (tmpl == NULL) {
+            printf("platrevamp: daycare station: no room for a string"
+                   " template\n");
+            return;
+        }
+        Daycare_MoveToPartyFromDaycareSlot(party, tmpl, dc, (u8)slot);
+        StringTemplate_Free(tmpl);
+        printf("platrevamp: daycare station: took day care slot %d back\n", slot);
+        platrevamp_pc_request_reconcile();
+    }
+}
+
 void platrevamp_pc_field_sync(FieldSystem *fs, const platrevamp_client *c)
 {
     const platrevamp_storage *st;
 
-    if (fs == NULL || fs->saveData == NULL || c == NULL || s_hold > 0)
+    if (fs == NULL || fs->saveData == NULL || c == NULL)
+        return;
+    if (s_hold > 0)
         return;
     if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
         || FieldSystem_HasChildProcess(fs))
         return;
+    {
+        const platrevamp_storage *dc = platrevamp_client_daycare(c);
+        long dsum = 0;
+        int i;
+
+        if (dc != NULL && dc->valid) {
+            for (i = 0; i < dc->count && dc->mon != NULL; i++)
+                dsum += (long)(dc->mon[i].id * (i + 1) + dc->mon[i].slot * 31);
+            for (i = 0; i < NUM_DAYCARE_MONS; i++) {
+                BoxPokemon *bm = daycare_boarder(fs, i);
+
+                if (bm != NULL)
+                    dsum += (long)BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY,
+                                                      NULL) * (i + 3);
+            }
+            if (!s_daycare_valid || s_daycare_sum != dsum) {
+                s_daycare_sum = dsum;
+                s_daycare_valid = 1;
+                bind_daycare(fs, dc);
+            }
+            /* After the bind and never before it: the station is standing in
+             * for a walk to Solaceon and a word with the lady, and by the time
+             * a player has done that the boarders have long been placed. Run
+             * ahead of it and the withdrawal is a monster in no table, which
+             * the sweep would grant a second row. */
+            daycare_station(fs);
+        }
+    }
     st = platrevamp_client_storage(c);
     if (st == NULL || !st->valid)
         return;
@@ -392,13 +597,34 @@ void platrevamp_pc_field_sync(FieldSystem *fs, const platrevamp_client *c)
     seat_pc(fs, st);
 }
 
-/* Where a tracked PID sits now, or -1. */
+/* Where a tracked PID sits now, or -1.
+ *
+ * The day care is looked in FIRST, and the order is the answer to one case: a
+ * monster handed over the counter is in the day care block straight away, but
+ * the server does not know that until this pass says so -- and a party seat
+ * landing in between (any container the server sends, for any reason) rebuilds
+ * the engine's party from the record it still holds, which puts the boarder
+ * back in the party as well. Both copies are then real, and whichever is found
+ * first is what gets reported. Finding the day care first makes the hand-over
+ * win, which is the one that matches what the player just did and the one the
+ * server can be brought round to; finding the party first would report nothing,
+ * leave the block and the record disagreeing, and hand the player two of it. */
 static int find_now(FieldSystem *fs, u32 pid, int *out_cont, int *out_slot)
 {
     Party *party = SaveData_GetParty(fs->saveData);
     PCBoxes *pc = SaveData_GetPCBoxes(fs->saveData);
     int i, n = Party_GetCurrentCount(party);
 
+    for (i = 0; i < NUM_DAYCARE_MONS; i++) {
+        BoxPokemon *bm = daycare_boarder(fs, i);
+
+        if (bm != NULL
+            && BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY, NULL) == pid) {
+            *out_cont = PLATREVAMP_CONTAINER_DAYCARE;
+            *out_slot = i;
+            return 1;
+        }
+    }
     for (i = 0; i < n; i++) {
         Pokemon *mon = Party_GetPokemonBySlotIndex(party, i);
 
@@ -456,11 +682,19 @@ static void print_layout(FieldSystem *fs)
                (unsigned)BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY, NULL),
                (int)BoxPokemon_GetValue(bm, MON_DATA_SPECIES, NULL));
     }
+    for (i = 0; i < NUM_DAYCARE_MONS; i++) {
+        BoxPokemon *bm = daycare_boarder(fs, i);
+
+        if (bm == NULL)
+            continue;
+        printf("platrevamp:   engine daycare:%d pid %08x species %d\n", i,
+               (unsigned)BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY, NULL),
+               (int)BoxPokemon_GetValue(bm, MON_DATA_SPECIES, NULL));
+    }
     for (i = 0; i < s_track_n; i++)
         printf("platrevamp:   tracked id %lld pid %08x at %s:%d\n",
                (long long)s_track[i].id, (unsigned)s_track[i].pid,
-               s_track[i].cont == PLATREVAMP_CONTAINER_PARTY ? "party" : "pc",
-               s_track[i].slot);
+               cont_name(s_track[i].cont), s_track[i].slot);
 }
 
 extern void platrevamp_party_rebind(FieldSystem *fs); /* platrevamp_encounter.c */
@@ -536,9 +770,7 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
             if (s_now_cont[i] == CONT_LOST)
                 printf("platrevamp: box sync lost monster id %lld, last seen at"
                        " %s:%d\n", (long long)s_track[i].id,
-                       s_track[i].cont == PLATREVAMP_CONTAINER_PARTY ? "party"
-                                                                  : "pc",
-                       s_track[i].slot);
+                       cont_name(s_track[i].cont), s_track[i].slot);
         printf("platrevamp: box sync stands down (%d lost%s), reseating from the"
                " server\n", lost,
                s_layout_partial ? ", last seat incomplete" : "");
@@ -611,11 +843,9 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
                 for (i = 0; i < n; i++)
                     printf("platrevamp: moved monster id %lld %s:%d -> %s:%d\n",
                            (long long)batch_id[i],
-                           batch[i].from_container == PLATREVAMP_CONTAINER_PARTY
-                               ? "party" : "pc",
+                           cont_name(batch[i].from_container),
                            batch[i].from_slot,
-                           batch[i].to_container == PLATREVAMP_CONTAINER_PARTY
-                               ? "party" : "pc",
+                           cont_name(batch[i].to_container),
                            batch[i].to_slot);
                 sent = n;
             }
@@ -644,6 +874,14 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
 
         if (platrevamp_trade_scene_up() || platrevamp_client_trade(c)->open)
             held = 1;
+        /* And while the day care and its block disagree. A boarder the server
+         * names and the block is not holding is a monster this side cannot
+         * place, and a party member that turns up while that is true is as
+         * likely to be that boarder come home as it is to be a capture --
+         * granting it is a second row for a monster that already has one. Held
+         * and said, the way an incoming trade is. */
+        if (!held && s_daycare_unbound)
+            held = 1;
         if (!held && mirror != NULL && mirror->valid) {
             for (i = 0; i < mirror->count && !held; i++) {
                 int t, known = 0;
@@ -660,8 +898,10 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
             }
         }
         if (held) {
-            printf("platrevamp: box sync holds its grants -- an incoming"
-                   " monster has not been seated yet\n");
+            printf("platrevamp: box sync holds its grants -- %s\n",
+                   s_daycare_unbound
+                       ? "the day care and its block do not agree"
+                       : "an incoming monster has not been seated yet");
             s_asked = 1;
             goto tail;
         }

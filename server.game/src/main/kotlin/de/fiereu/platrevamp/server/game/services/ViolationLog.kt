@@ -1,7 +1,10 @@
 package de.fiereu.platrevamp.server.game.services
 
+import de.fiereu.platrevamp.server.game.storage.InMemoryViolationRepository
+import de.fiereu.platrevamp.server.game.storage.ViolationRepository
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.Duration
+import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -36,10 +39,19 @@ private val log = KotlinLogging.logger {}
  * reconnecting.
  */
 @Singleton
-class ViolationLog(private val limits: Limits, private val clock: () -> Long) {
+class ViolationLog(
+    private val limits: Limits = Limits(),
+    private val clock: () -> Long = System::nanoTime,
+    /**
+     * Where the same refusals go to outlive the process. The counters below turn over in ten
+     * minutes and a restart used to be an amnesty; a moderator asking about an account a day later
+     * is asking [durable].
+     */
+    private val durable: ViolationRepository = InMemoryViolationRepository(),
+) {
 
-  /** What the server builds. The other constructor is for a test that drives its own clock. */
-  @Inject constructor() : this(Limits(), System::nanoTime)
+  /** What the server builds. The primary is for a test that drives its own clock. */
+  @Inject constructor(durable: ViolationRepository) : this(Limits(), System::nanoTime, durable)
 
   data class Limits(
       /** How long a refusal keeps counting against the character that made it. */
@@ -119,6 +131,7 @@ class ViolationLog(private val limits: Limits, private val clock: () -> Long) {
       log.warn { "$kind: $detail" }
       return
     }
+    durable.bump(characterId, kind.name, detail, LocalDateTime.now())
     val windowNanos = limits.window.toNanos()
     val updated =
         windows.compute(characterId to kind) { _, current ->

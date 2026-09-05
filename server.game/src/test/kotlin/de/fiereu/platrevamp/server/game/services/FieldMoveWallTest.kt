@@ -18,12 +18,14 @@ import de.fiereu.platrevamp.net.game.packets.NpcUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.TRANSPORTATION_SURFING
 import de.fiereu.platrevamp.net.game.packets.TileInteractPacket
 import de.fiereu.platrevamp.net.game.packets.dialog.DialogActionPacket
+import de.fiereu.platrevamp.server.game.script.Badge
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
+import de.fiereu.platrevamp.server.game.testsupport.fieldMoveService
 import de.fiereu.platrevamp.server.game.testsupport.movementService
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
 import de.fiereu.platrevamp.server.game.testsupport.staticEncounterService
@@ -242,6 +244,81 @@ class FieldMoveWallTest :
         val floor2 = checkNotNull(maps.getMap(3, 0, 245))
         room2.npcs.count { it.script == "10002" } shouldBe 10
         floor2.npcs.count { it.script == "10002" } shouldBe 16
+      }
+
+      /**
+       * The badge and the move, not a flag the server is never told about.
+       *
+       * `FLAG_STRENGTH_ACTIVE` is the decomp's, and the decomp's is set by the boulder's own script
+       * — which the client runs. Nothing carries that answer up, so a server waiting to be told
+       * left every one of Victory Road's 26 rocks a permanent wall: the script asked, the player
+       * said yes, the engine slid the rock and the server refused the step onto the tile it had
+       * left. `FieldMoves_CheckStrength` reads the Mine Badge and a party member with the move, and
+       * both of those are the server's own, so it answers the same question from the same data.
+       */
+      test("a boulder slides for the badge and the move, and stands for anyone without them") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val charId =
+              store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          val maps = MapManager()
+          // Victory Road 2F, the boulder at (9, 16). Stand west of it and walk east.
+          val floor2 = checkNotNull(maps.getMap(3, 0, 245))
+          floor2.npcs.any { it.script == "10002" && it.x == 9 && it.y == 16 } shouldBe true
+
+          val movement = movementService(store, maps)
+          store.updatePosition(charId, 8, 16, 0, (245 and 0xFF).toByte())
+          val session = FakeSession(characterId = charId, regionId = 3, bankId = 0, mapId = 245)
+          session.state().x = 8
+          session.state().y = 16
+
+          // A party that knows Strength is half of it; the badge is the other half.
+          store.addPokemon(charId, pusher(charId))
+          movement.onMovement(PacketEvent(MovementPacket(8, 16, Direction.RIGHT), session))
+          session.state().boulderTiles shouldBe emptyMap()
+
+          store.setStoryFlag(charId, Badge.MINE.keyIn("sinnoh"))
+          movement.onMovement(PacketEvent(MovementPacket(8, 16, Direction.RIGHT), session))
+          session.state().strengthActive shouldBe false
+          session.state().boulderTiles[12] shouldBe (10 to 16)
+          store.getCharacter(charId)!!.info.positionX.toInt() shouldBe 8
+        }
+      }
+
+      /**
+       * A field move runs on the client, so the only thing the server hears about a ride onto the
+       * water is the tile the scene finished on. It derives the mount from that tile, the way a
+       * login derives one — without which the ride ended with the server still holding a player on
+       * foot, and its answer put the client's avatar back on foot in the middle of the lake.
+       */
+      test("the tile a scene lands on decides the mount, both ways") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val charId =
+              store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          val maps = MapManager()
+          // Victory Road B1F: the shore at (13, 17) and the water one tile north of it.
+          val b1f = checkNotNull(maps.getMap(3, 0, 246))
+          b1f.tileAt(13, 17)?.behavior shouldBe TileBehavior.NORMAL
+          b1f.tileAt(13, 16)?.behavior shouldBe TileBehavior.SURFABLE_WATER
+
+          val moves = fieldMoveService(store, maps)
+          val session = FakeSession(characterId = charId, regionId = 3, bankId = 0, mapId = 246)
+          store.updatePosition(charId, 13, 16, 0, (246 and 0xFF).toByte())
+          session.state().x = 13
+          session.state().y = 16
+          moves.syncMountToTile(session, session.state())
+          session.state().transportation shouldBe TRANSPORTATION_SURFING
+
+          store.updatePosition(charId, 13, 17, 0, (246 and 0xFF).toByte())
+          session.state().x = 13
+          session.state().y = 17
+          moves.syncMountToTile(session, session.state())
+          session.state().transportation shouldBe 0.toByte()
+          session.sent.filterIsInstance<EntityTransportationPacket>().map {
+            it.transportation
+          } shouldBe listOf(TRANSPORTATION_SURFING, 0.toByte())
+        }
       }
 
       test("a Strength boulder is a wall until the move is on, and then it slides") {

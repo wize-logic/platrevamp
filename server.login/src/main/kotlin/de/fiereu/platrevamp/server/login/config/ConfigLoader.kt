@@ -73,6 +73,7 @@ object ConfigLoader {
         rootKeyResource = config.getString("server.rootKeyResource"),
         rootKey = config.stringOrNull("server.rootKey"),
         rootKeyFile = config.stringOrNull("server.rootKeyFile"),
+        clientFeed = config.stringOrNull("server.clientFeed")?.trim()?.ifEmpty { null },
         sessionSecret = secret.toByteArray(Charsets.UTF_8),
         rememberMeMaxAge = rememberMeMaxAge,
         db =

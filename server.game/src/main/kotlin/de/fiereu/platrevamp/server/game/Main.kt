@@ -25,6 +25,15 @@ fun main(args: Array<String>) {
   component.databaseBootstrap().migrate()
   val characterStore = component.characterStore()
   characterStore.startPeriodicFlush()
+  // Asked for by name before the port opens: a singleton is built on first use, and first use of
+  // the replay worker would otherwise be the first player bringing a save online. An operator who
+  // configured VERIFY_* badly hears about it here, in the log, at start.
+  log.info {
+    val revisions = component.replayRunner().revisions()
+    if (revisions.isEmpty()) "Offline play will not be replayed: no worker is configured"
+    else "Offline play is replayed for client revisions ${revisions.sorted()}"
+  }
+  component.replayWorker().start()
   Runtime.getRuntime()
       .addShutdownHook(
           Thread {

@@ -39,6 +39,7 @@ import de.fiereu.platrevamp.net.game.packets.MatchmakingLanguagePrefsPacket
 import de.fiereu.platrevamp.net.game.packets.MoneyDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
 import de.fiereu.platrevamp.net.game.packets.NullPacket
+import de.fiereu.platrevamp.net.game.packets.OfflineSaveReportPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.net.game.packets.PokemonReleasePacket
 import de.fiereu.platrevamp.net.game.packets.RegisteredItemPacket
@@ -125,6 +126,7 @@ import de.fiereu.platrevamp.server.game.services.LoginService
 import de.fiereu.platrevamp.server.game.services.MailService
 import de.fiereu.platrevamp.server.game.services.MovementService
 import de.fiereu.platrevamp.server.game.services.MultiplayerService
+import de.fiereu.platrevamp.server.game.services.OfflineImportSessionService
 import de.fiereu.platrevamp.server.game.services.PokemonStorageService
 import de.fiereu.platrevamp.server.game.services.PresenceService
 import de.fiereu.platrevamp.server.game.services.ShopService
@@ -181,6 +183,7 @@ constructor(
     private val pokemonStorageService: PokemonStorageService,
     private val scriptRunner: ScriptRunner,
     private val localScriptService: LocalScriptService,
+    private val offlineImportService: OfflineImportSessionService,
     private val sessionRegistry: SessionRegistry,
     private val characterStore: CharacterStore,
     scope: CoroutineScope,
@@ -208,6 +211,9 @@ constructor(
     onSuspend<MoneyDeltaPacket> { event -> localScriptService.onMoneyDelta(event) }
     onSuspend<PokemonReleasePacket> { event -> localScriptService.onPokemonRelease(event) }
     on<RegisteredItemPacket> { event -> localScriptService.onRegisteredItem(event) }
+
+    // A whole save file, in pieces, offered as this character (OfflineImportSessionService).
+    onSuspend<OfflineSaveReportPacket> { event -> offlineImportService.onSaveReport(event) }
 
     onSuspend<EntityInteractPacket> { event -> interactionService.onEntityInteract(event) }
     onSuspend<TileInteractPacket> { event -> interactionService.onTileInteract(event) }

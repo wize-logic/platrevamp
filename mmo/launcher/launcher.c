@@ -66,6 +66,11 @@ struct ui {
      * comes back to try again. Empty before any session has run. */
     char     conn[192];
     uint32_t conn_colour;
+    /* The one thing the front door asks about a save, and the answer is only
+     * ever this session's: it is not written to the settings file, so the box
+     * comes up clear every time and a save is never carried online twice by a
+     * preference nobody remembers setting. */
+    int      take_save_online;
 };
 
 /*
@@ -638,13 +643,22 @@ static int play(const mmo_launch_plan *p, struct ui *u)
 /*
  * Save, check the feed, build the plan, run it. The window is hidden for the
  * session when there is one; --script presses Play with no window of our own.
+ *
+ * The session is also given somewhere to write itself out to: Menu > Continue
+ * Offline ends the game with the seated image on disk, and the adopt below is
+ * what makes that image the file the offline row plays. A session that was
+ * never asked to carry on offline leaves no marker and adopts nothing.
  */
 static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
                       const char *port_exe, const char *view_exe)
 {
     mmo_launch_plan plan;
+    mmo_launch_export exp;
+    char root[MMO_LAUNCH_PATH];
+    char stamp[MMO_LAUNCH_STAMP];
     char err[192];
     char feed_msg[MMO_FEED_MESSAGE];
+    int rc, adopted;
 
     if (mmo_launch_save(cfg_path, &u->set) != 0)
         say(u, 1, "settings not saved to %s", cfg_path);
@@ -667,12 +681,135 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         say(u, 1, "%s", err);
         return -1;
     }
-    if (mmo_launch_plan_build(&u->set, port_exe, view_exe, NULL,
-                              (long)mmo_plat_pid(), &plan, err, sizeof err) != 0) {
+    /* A name that will not clear is said and played through WITHOUT an export
+     * rather than played with one that might be an old image: the session is
+     * what the player pressed Play for, and Continue Offline can wait for a
+     * launch that could tidy up after the last one. */
+    if (mmo_launch_export_open(port_exe, (long)mmo_plat_pid(), &exp,
+                               err, sizeof err) != 0) {
+        say(u, 1, "%s", err);
+        memset(&exp, 0, sizeof exp);
+    }
+    /*
+     * The offline save, when it is newer than the copy the server was last
+     * handed. The answer is the player's -- `take_save_online` is what the box
+     * on the front door set, and nothing is offered without it -- and the game
+     * carries the report up once it has a character to land it on.
+     */
+    if (u->take_save_online) {
+        mmo_launch_import offer;
+
+        if (mmo_launch_import_offer(port_exe, &offer)) {
+            char chain[MMO_LAUNCH_PATH];
+            char cerr[MMO_LAUNCH_TEXT];
+
+            snprintf(exp.import, sizeof exp.import, "%s", offer.report);
+            say(u, 0, "your offline save goes online with this session");
+            /* And the sessions behind it, so the server can check the save
+             * against the play that produced it. Never a reason not to offer
+             * the save: without them it lands the same way and stays marked,
+             * which is where every imported save starts. */
+            if (mmo_launch_chain_collect(port_exe, chain, sizeof chain,
+                                         cerr, sizeof cerr) == 1)
+                snprintf(exp.chain, sizeof exp.chain, "%s", chain);
+            else if (cerr[0] != '\0')
+                say(u, 1, "%s", cerr);
+        } else {
+            say(u, 1, "there is no offline save newer than the one this"
+                      " character was last given, so none is being offered");
+        }
+    }
+    if (exp.save[0] != '\0')
+        rc = mmo_launch_plan_build_export(&u->set, port_exe, view_exe, NULL,
+                                          (long)mmo_plat_pid(), &exp, &plan,
+                                          err, sizeof err);
+    else
+        rc = mmo_launch_plan_build(&u->set, port_exe, view_exe, NULL,
+                                   (long)mmo_plat_pid(), &plan, err, sizeof err);
+    if (rc != 0) {
+        say(u, 1, "%s", err);
+        mmo_launch_export_close(&exp);
+        return -1;
+    }
+    rc = play(&plan, u);
+    mmo_launch_install_root(port_exe, root, sizeof root);
+    adopted = mmo_launch_export_adopt(&exp, NULL,
+                                      mmo_feed_installed_revision(root),
+                                      stamp, sizeof stamp, err, sizeof err);
+    mmo_launch_export_close(&exp);
+    if (adopted < 0)
+        say(u, 1, "%s", err);
+    else if (adopted > 0)
+        say(u, 0, "your game is saved for offline play; PLAY OFFLINE picks it"
+                  " up, and any earlier save is under Restore save");
+    /* A save the session took online: the game sets the report aside on the
+     * server's word and comes back here, because the character it was drawing
+     * is the one the save replaced. The box was answered for that save, so it
+     * is cleared rather than left to warn about a report that is gone. */
+    if (exp.import[0] != '\0' && mmo_launch_import_landed(exp.import)) {
+        u->take_save_online = 0;
+        say(u, 0, "your offline save is on the server now; PLAY carries on"
+                  " as that character");
+    }
+    return rc;
+}
+
+/*
+ * The same, with no server behind it.
+ *
+ * NO UPDATE AND NO FEED GATE, on purpose. Both hold the install to a signed
+ * feed and refuse Play when a file is missing, mismatched or the launcher is
+ * below the published floor -- protection for a session, and nothing but a
+ * locked door in front of a game that needs no server at all. A dead mirror,
+ * an interrupted update or an install a feed calls stale must never stand
+ * between a player and their own save file. The soundtrack is still composed:
+ * that is the player's own cartridges, and its absence is a missing file the
+ * game would fail on either way.
+ *
+ * The session is written down before the game starts and closed after it
+ * ends, so a crash still leaves a record of what was played.
+ */
+static int start_play_offline(struct ui *u, const char *cfg_path,
+                              const char *argv0, const char *port_exe,
+                              const char *view_exe)
+{
+    mmo_launch_plan plan;
+    mmo_launch_offline off;
+    char root[MMO_LAUNCH_PATH];
+    char err[192];
+    int rc;
+
+    (void)argv0;
+    if (mmo_launch_save(cfg_path, &u->set) != 0)
+        say(u, 1, "settings not saved to %s", cfg_path);
+    if (mmo_soundcompose_ensure(&u->set, port_exe, note_say, u,
+                                err, sizeof err) != 0) {
         say(u, 1, "%s", err);
         return -1;
     }
-    return play(&plan, u);
+    if (mmo_launch_offline_open(port_exe, NULL, &off, err, sizeof err) != 0) {
+        say(u, 1, "%s", err);
+        return -1;
+    }
+    mmo_launch_install_root(port_exe, root, sizeof root);
+    if (mmo_launch_offline_begin(&off, mmo_feed_installed_revision(root),
+                                 err, sizeof err) != 0) {
+        say(u, 1, "%s", err);
+        return -1;
+    }
+    if (mmo_launch_plan_build_offline(&u->set, port_exe, view_exe, NULL,
+                                      (long)mmo_plat_pid(), &off, &plan,
+                                      err, sizeof err) != 0) {
+        say(u, 1, "%s", err);
+        return -1;
+    }
+    rc = play(&plan, u);
+    /* Whatever the session did, the record of it is closed and the image it
+     * left is kept: a game that ended badly is exactly the one whose backup
+     * matters. */
+    if (mmo_launch_offline_end(&off, err, sizeof err) != 0)
+        say(u, 1, "%s", err);
+    return rc;
 }
 
 struct gui_play_args {
@@ -688,6 +825,58 @@ static int gui_play_cb(void *ctx)
     struct gui_play_args *a = ctx;
 
     return start_play(a->u, a->cfg, a->argv0, a->port, a->view);
+}
+
+static int gui_play_offline_cb(void *ctx)
+{
+    struct gui_play_args *a = ctx;
+
+    return start_play_offline(a->u, a->cfg, a->argv0, a->port, a->view);
+}
+
+/* The stamped images the offline row can go back to, newest first. */
+static int gui_saves_cb(void *ctx, char out[][MMO_LAUNCH_STAMP], int max)
+{
+    struct gui_play_args *a = ctx;
+    char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8];
+
+    mmo_launch_install_root(a->port, root, sizeof root);
+    snprintf(dir, sizeof dir, "%s/save", root);
+    return mmo_launch_offline_list(dir, out, max);
+}
+
+/* Is there an offline save newer than the copy the server was last given?
+ * The window asks once a second while the front door is up. */
+static int gui_offer_cb(void *ctx, mmo_launch_import *out)
+{
+    struct gui_play_args *a = ctx;
+
+    return mmo_launch_import_offer(a->port, out);
+}
+
+/* The player's answer to it, which lives for this session and is not written
+ * to the settings file: a save is carried online because somebody ticked the
+ * box this time, never because of a preference nobody remembers setting. */
+static void gui_take_cb(void *ctx, int yes)
+{
+    struct gui_play_args *a = ctx;
+
+    a->u->take_save_online = yes;
+}
+
+static int gui_restore_cb(void *ctx, const char *stamp)
+{
+    struct gui_play_args *a = ctx;
+    char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8], err[192];
+
+    mmo_launch_install_root(a->port, root, sizeof root);
+    snprintf(dir, sizeof dir, "%s/save", root);
+    if (mmo_launch_offline_restore(dir, stamp, NULL, err, sizeof err) != 0) {
+        say(a->u, 1, "%s", err);
+        return -1;
+    }
+    say(a->u, 0, "restored the saved game from %s", stamp);
+    return 0;
 }
 
 /* One line per key, the same names the usage string uses. `text ...` types
@@ -985,6 +1174,21 @@ static void usage(const char *argv0)
            "                 test drives; Play composes on its own\n"
            "  --play         press Play on the saved settings without opening\n"
            "                 the menu, and exit when the session ends\n"
+           "  --play-offline the other row: no server, no update and no feed\n"
+           "                 check. The save file under save/ is the game, the\n"
+           "                 clock is this machine's, and the session is\n"
+           "                 recorded beside it\n"
+           "  --list-saves   the earlier saved games kept under save/, newest\n"
+           "                 first, and exit\n"
+           "  --take-save-online\n"
+           "                 with --play: offer the offline save to the server\n"
+           "                 as the character this session picks, if it is\n"
+           "                 newer than the copy the server was last given.\n"
+           "                 The window asks this with a box; this is the same\n"
+           "                 answer, said on the command line\n"
+           "  --restore-save STAMP\n"
+           "                 put one of those back as the save file, keeping\n"
+           "                 the one it replaces, and exit\n"
            "  --script FILE  apply keys to the menu (one per line: up, down,\n"
            "                 left, right, enter, esc, backspace, or\n"
            "                 `text ...`) and then --shot / --play / the\n"
@@ -1046,6 +1250,8 @@ int main(int argc, char **argv)
     struct ui u;
     char feed_msg[MMO_FEED_MESSAGE];
     int print_plan = 0, play_now = 0, check_feed = 0, do_update = 0;
+    int play_offline = 0, list_saves = 0;
+    const char *restore_stamp = NULL;
     int ask_latest = 0, i, rc;
     int script_act = MMO_LAUNCH_MENU_NONE;
 
@@ -1092,6 +1298,14 @@ int main(int argc, char **argv)
             print_plan = 1;
         } else if (strcmp(a, "--play") == 0) {
             play_now = 1;
+        } else if (strcmp(a, "--play-offline") == 0) {
+            play_offline = 1;
+        } else if (strcmp(a, "--take-save-online") == 0) {
+            u.take_save_online = 1;
+        } else if (strcmp(a, "--list-saves") == 0) {
+            list_saves = 1;
+        } else if (strcmp(a, "--restore-save") == 0 && i + 1 < argc) {
+            restore_stamp = argv[++i];
         } else if (strcmp(a, "--check-feed") == 0) {
             check_feed = 1;
         } else if (strcmp(a, "--update") == 0) {
@@ -1266,9 +1480,25 @@ int main(int argc, char **argv)
 
     if (print_plan) {
         mmo_launch_plan plan;
+        mmo_launch_export exp;
+        int built;
 
-        if (mmo_launch_plan_build(&u.set, port_exe, view_exe, NULL,
-                                  (long)mmo_plat_pid(), &plan, err, sizeof err) != 0) {
+        /* The plan Play would run, including where Continue Offline would
+         * write: a printed plan that leaves a name out is a plan nobody can
+         * reproduce by hand. Naming it makes the save folder and clears this
+         * process's own handoff, which is what Play does too. */
+        if (mmo_launch_export_open(port_exe, (long)mmo_plat_pid(), &exp,
+                                   err, sizeof err) != 0)
+            memset(&exp, 0, sizeof exp);
+        if (exp.save[0] != '\0')
+            built = mmo_launch_plan_build_export(&u.set, port_exe, view_exe,
+                                                 NULL, (long)mmo_plat_pid(),
+                                                 &exp, &plan, err, sizeof err);
+        else
+            built = mmo_launch_plan_build(&u.set, port_exe, view_exe, NULL,
+                                          (long)mmo_plat_pid(), &plan,
+                                          err, sizeof err);
+        if (built != 0) {
             fprintf(stderr, "platrevamp-launch: %s\n", err);
             return 1;
         }
@@ -1282,6 +1512,43 @@ int main(int argc, char **argv)
      * only way the handoff itself can be exercised without a person pressing a
      * key — so it is also how a run checks it.
      */
+    if (list_saves) {
+        char stamps[MMO_LAUNCH_SAVE_KEEP][MMO_LAUNCH_STAMP];
+        char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8];
+        int n, k;
+
+        mmo_launch_install_root(port_exe, root, sizeof root);
+        snprintf(dir, sizeof dir, "%s/save", root);
+        n = mmo_launch_offline_list(dir, stamps, MMO_LAUNCH_SAVE_KEEP);
+        for (k = 0; k < n; k++)
+            printf("%s\n", stamps[k]);
+        if (n == 0)
+            fprintf(stderr, "platrevamp-launch: no saved games kept in %s\n", dir);
+        return 0;
+    }
+
+    if (restore_stamp != NULL) {
+        char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8];
+
+        mmo_launch_install_root(port_exe, root, sizeof root);
+        snprintf(dir, sizeof dir, "%s/save", root);
+        if (mmo_launch_offline_restore(dir, restore_stamp, NULL,
+                                       err, sizeof err) != 0) {
+            fprintf(stderr, "platrevamp-launch: %s\n", err);
+            return 1;
+        }
+        printf("platrevamp-launch: restored the saved game from %s\n",
+               restore_stamp);
+        return 0;
+    }
+
+    if (play_offline) {
+        rc = start_play_offline(&u, cfg_path, argv[0], port_exe, view_exe);
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n",
+                u.menu.status);
+        return rc == 0 ? 0 : 1;
+    }
+
     if (play_now) {
         mmo_launch_plan plan;
 
@@ -1316,6 +1583,15 @@ int main(int argc, char **argv)
             fprintf(stderr, "platrevamp-launch: could not write %s\n", cfg_path);
         return 0;
     }
+    if (script_act == MMO_LAUNCH_MENU_PLAY_OFFLINE) {
+        rc = start_play_offline(&u, cfg_path, argv[0], port_exe, view_exe);
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n",
+                u.menu.status);
+        if (shot != NULL && ui_write_shot(&u, shot) != 0)
+            fprintf(stderr, "platrevamp-launch: cannot write %s: %s\n",
+                    shot, strerror(errno));
+        return rc == 0 ? 0 : 1;
+    }
     if (script_act == MMO_LAUNCH_MENU_PLAY) {
         rc = start_play(&u, cfg_path, argv[0], port_exe, view_exe);
         fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", u.menu.status);
@@ -1348,6 +1624,11 @@ int main(int argc, char **argv)
         host.conn = u.conn;
         host.conn_colour = u.conn_colour;
         host.play = gui_play_cb;
+        host.play_offline = gui_play_offline_cb;
+        host.saves = gui_saves_cb;
+        host.restore = gui_restore_cb;
+        host.offer = gui_offer_cb;
+        host.take = gui_take_cb;
         host.ctx = &gp;
         launch_gui_run(&host);
     }

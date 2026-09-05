@@ -40,6 +40,7 @@
 extern int platrevamp_move_served(unsigned move);
 extern void platrevamp_static_battle_started(FieldSystem *fs);      /* platrevamp_static.c */
 extern void platrevamp_static_battle_ended(FieldSystem *fs, u32 result);
+extern int platrevamp_static_script_result(void);
 
 extern void platrevamp_script_gave_pokemon_named(int species, int level, int hp,
                                               const void *nick_charcodes); /* platrevamp_boot.c */
@@ -92,6 +93,9 @@ static int s_slots;
  * newer half until the next settled frame reseats. */
 static platrevamp_party s_seated_from;
 static int s_seated;
+/* How many of that mirror the engine could actually hold. Not the same
+ * number: a member this build has no species table for is dropped. */
+static int s_seated_count;
 
 int platrevamp_encounter_scene_up(void)
 {
@@ -373,6 +377,7 @@ static int seat_engine_party(SaveData *save, const platrevamp_party *p)
      * pair holds the newer party (platrevamp_party_seat_is_current). */
     s_seated_from = *p;
     s_seated = 1;
+    s_seated_count = n;
     return n;
 }
 
@@ -668,6 +673,9 @@ void platrevamp_encounter_mark_started(void)
 {
     s_scene = 1;
     s_saw_child = 0;
+    /* The last fight's mask is not this one's. Without this a scene that ends
+     * in a run reports the previous fight's win. */
+    s_result = BATTLE_IN_PROGRESS;
 }
 
 /* Whether the field could not open a fight right now for a reason that
@@ -836,17 +844,18 @@ void platrevamp_party_field_sync(FieldSystem *fs, const platrevamp_client *c)
         return;
     /* The count check catches a save rebuilt under an unchanged mirror:
      * GameStartNewSave re-inits the party on every join, and a rejoin whose
-     * mirror bytes matched the last session's would otherwise never reseat. */
-    {
-        int want = 0, i;
-
-        for (i = 0; i < p->count; i++)
-            if (p->mon[i].species != 0 && !p->mon[i].egg)
-                want++;
-        if (s_seated && memcmp(&s_seated_from, p, sizeof s_seated_from) == 0
-            && Party_GetCurrentCount(SaveData_GetParty(fs->saveData)) == want)
-            return;
-    }
+     * mirror bytes matched the last session's would otherwise never reseat.
+     *
+     * It asks for the number the LAST SEAT PUT THERE, not the number the
+     * mirror holds. A member this build has no species table for is dropped,
+     * so the two disagree for the whole session -- and asking for the
+     * mirror's count meant rebuilding the party from scratch on every settled
+     * frame for ever, a Party_Init and a Pokemon_New each time. Measured with
+     * a party of three Unova species and no imports package: 5,055 seats in
+     * one 60,000-frame run. */
+    if (s_seated && memcmp(&s_seated_from, p, sizeof s_seated_from) == 0
+        && Party_GetCurrentCount(SaveData_GetParty(fs->saveData)) == s_seated_count)
+        return;
     /* The seat records what it was built from, so there is nothing to note
      * here: a seat that fails leaves the pair as it was and this asks again
      * on the next settled frame. */
@@ -874,6 +883,19 @@ void platrevamp_encounter_poll(FieldSystem *fs, platrevamp_client *c)
     }
     if (!s_scene)
         return;
+    /* A fight this file did not build the transfer for -- one of this game's own
+     * scripted sites, started on the script's own task -- keeps its outcome in
+     * the engine's result mask instead, and the encounter writes that mask on
+     * the task step AFTER the child returns (CheckPlayerWonEncounter), so
+     * reading it only while the child is up reads a zero every time. The window
+     * that works is the whole of the scene: the mask lives in the script
+     * manager, which is alive exactly while the scene's task is. */
+    if (s_dto == NULL && fs != NULL && fs->task != NULL) {
+        u32 scripted = (u32)platrevamp_static_script_result();
+
+        if (scripted != BATTLE_IN_PROGRESS)
+            s_result = scripted;
+    }
     if (fs != NULL && FieldSystem_HasChildProcess(fs)) {
         s_saw_child = 1;
         if (s_dto != NULL && s_dto->resultMask != BATTLE_IN_PROGRESS)

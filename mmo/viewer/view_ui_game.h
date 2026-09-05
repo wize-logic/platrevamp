@@ -67,6 +67,7 @@ enum view_ui_act {
     VIEW_UI_ACT_WINDOW, /* arg: a view_ui_win_id — raise that frame */
     VIEW_UI_ACT_NOTICE, /* say why not, the way retail does */
     VIEW_UI_ACT_LOGOUT, /* back to character select, after retail's confirm */
+    VIEW_UI_ACT_EXPORT, /* leave the server and carry on offline, after one */
     VIEW_UI_ACT_QUIT,   /* end the session */
     VIEW_UI_ACT_POKETCH /* show or hide the game's own second screen */
 };
@@ -115,6 +116,21 @@ enum view_ui_bar_id {
 };
 
 const struct view_ui_item *view_ui_bar_item(int i);
+
+/*
+ * Playing with no server. Set once from the command line before the window
+ * opens: the bar drops every button that would have to ask a server
+ * (Community, PvP, Trade, Mail), the remaining entries that open one of the
+ * window's own server panels answer with the sentence instead, and the chat
+ * box is not built at all. Everything left -- Bag, Trainer, Pokedex, the
+ * Poketch and the Menu -- is the game's own and is drawn from the save file.
+ */
+void view_ui_offline_set(int on);
+int  view_ui_offline(void);
+
+/* Whether button `i` is on the bar at all. False only offline, and only for
+ * the four above; the ids never move, so a hidden one is still itself. */
+int view_ui_bar_shown(int i);
 
 /* The label to print for button `i`: its short form when the layout says the
  * bar had to shorten, its own otherwise. */

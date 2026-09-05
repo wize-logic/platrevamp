@@ -508,6 +508,76 @@ static void test_bar_place(void)
     CHECK(ok_hit, "a click in a button is that button, and nowhere else is");
 }
 
+/* Offline the same bar carries only the buttons that need nobody: Bag,
+ * Trainer, Pokedex, the Poketch, the two notices and the Menu. The four that
+ * would have to ask a server are not drawn, not clickable and have no key,
+ * and every property the strip had still holds over what is left. */
+static void test_bar_offline(void)
+{
+    static const int gone[] = {
+        VIEW_UI_BAR_COMMUNITY, VIEW_UI_BAR_PVP,
+        VIEW_UI_BAR_TRADE, VIEW_UI_BAR_MAIL
+    };
+    int i, k, g;
+    int ok_shown = 1, ok_inside = 1, ok_order = 1, ok_hit = 1, ok_narrow = 1;
+
+    for (k = 0; k < VIEW_UI_BAR_N; k++)
+        if (!view_ui_bar_shown(k))
+            ok_shown = 0;
+    CHECK(ok_shown, "with a server behind it every button is on the bar");
+
+    view_ui_offline_set(1);
+    CHECK(view_ui_offline(), "the window can be told there is no server");
+    ok_shown = 1;
+    for (g = 0; g < (int)(sizeof gone / sizeof gone[0]); g++)
+        if (view_ui_bar_shown(gone[g]))
+            ok_shown = 0;
+    CHECK(ok_shown, "Community, PvP, Trade and Mail come off it");
+    ok_shown = view_ui_bar_shown(VIEW_UI_BAR_BAG)
+        && view_ui_bar_shown(VIEW_UI_BAR_TRAINER)
+        && view_ui_bar_shown(VIEW_UI_BAR_DEX)
+        && view_ui_bar_shown(VIEW_UI_BAR_POKETCH)
+        && view_ui_bar_shown(VIEW_UI_BAR_MENU);
+    CHECK(ok_shown, "and the game's own screens stay: Bag, Trainer, Pokedex,"
+                    " the Poketch and the Menu");
+
+    for (i = 0; i < WIN_N; i++) {
+        struct platrevamp_rect c = win_canvas(i);
+        struct view_ui_bar_layout L;
+        int prev = -1;
+
+        view_ui_bar_place(&c, NULL, NULL, &L);
+        if (!rect_inside(&L.bar, &c))
+            ok_inside = 0;
+        for (k = 0; k < VIEW_UI_BAR_N; k++) {
+            if (!rect_inside(&L.btn[k], &L.bar))
+                ok_inside = 0;
+            if (!view_ui_bar_shown(k)) {
+                /* No width is what makes it unhittable -- view_ui_hit
+                 * refuses a rect narrower than a pixel -- so this is the
+                 * property, not the drawing. */
+                if (L.btn[k].w != 0)
+                    ok_narrow = 0;
+                if (view_ui_bar_hit(&L, L.btn[k].x, L.bar.y + L.bar.h / 2)
+                    == k)
+                    ok_hit = 0;
+                continue;
+            }
+            if (prev >= 0 && L.btn[k].x < L.btn[prev].x + L.btn[prev].w)
+                ok_order = 0;
+            prev = k;
+            if (L.btn[k].w > 0 && L.btn[k].h > 0 &&
+                view_ui_bar_hit(&L, mid_x(&L.btn[k]), mid_y(&L.btn[k])) != k)
+                ok_hit = 0;
+        }
+    }
+    CHECK(ok_inside, "the shorter bar and its buttons stay inside the canvas");
+    CHECK(ok_order, "what is left still runs left to right without overlapping");
+    CHECK(ok_narrow, "a button that is off the bar is placed with no width");
+    CHECK(ok_hit, "so a click where one used to be hits nothing");
+    view_ui_offline_set(0);
+}
+
 static void test_menu_place(void)
 {
     int i, m, ok_inside = 1, ok_above = 1, ok_hit = 1;
@@ -577,13 +647,17 @@ static void test_menu_defs(void)
      * release: the action behind it reboots the program, and an app cannot.
      * Exit still ends the list and still ends the game, which is the part
      * that has to stay true. Checked by NAME as well as by count, so putting
-     * Logout back is caught here rather than silently shifting Exit. */
+     * Logout back is caught here rather than silently shifting Exit. Continue
+     * Offline is ours and sits beside Exit, because it ends the session too. */
     d = view_ui_menu_def(VIEW_UI_MENU_GAME);
-    ok = d != NULL && d->n == 7 && strcmp(d->item[0].label, "Party") == 0 &&
+    ok = d != NULL && d->n == 8 && strcmp(d->item[0].label, "Party") == 0 &&
          strcmp(d->item[4].label, "Instance Info") == 0 &&
-         strcmp(d->item[6].label, "Exit") == 0 &&
-         d->item[6].act == VIEW_UI_ACT_QUIT;
-    CHECK(ok, "Menu is retail's list without Logout, and Exit still ends it");
+         strcmp(d->item[6].label, "Continue Offline") == 0 &&
+         d->item[6].act == VIEW_UI_ACT_EXPORT &&
+         strcmp(d->item[7].label, "Exit") == 0 &&
+         d->item[7].act == VIEW_UI_ACT_QUIT;
+    CHECK(ok, "Menu is retail's list without Logout, plus the offline row, and"
+              " Exit still ends it");
     {
         int i, found = 0;
 
@@ -1085,6 +1159,7 @@ int view_ui_tests_run(void)
     test_scale();
     test_bar_table();
     test_bar_place();
+    test_bar_offline();
     test_menu_place();
     test_menu_defs();
     test_notice_text();

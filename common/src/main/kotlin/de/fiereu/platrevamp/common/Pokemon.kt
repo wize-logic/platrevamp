@@ -89,6 +89,18 @@ data class Pokemon(
      * the item, so a monster handed one forgot it at the next join.
      */
     val heldItemId: Int = 0,
+    /**
+     * True while this monster arrived from a save file rather than from this server's own dice.
+     *
+     * It is set once, when an import brings the monster across, and it is not a judgement about the
+     * player: a save that has been checked against everything the cartridge can produce still
+     * cannot be told apart from one somebody edited to obey the same rules, so the honest answer is
+     * to let it in and keep it out of the places where one player's file is spent on another
+     * player's game. A marked monster fights, evolves, holds an item and travels like any other; it
+     * may not be traded, listed, mailed or taken into a ranked queue, and a duel challenge says so
+     * to the other player before they answer.
+     */
+    val offlineOrigin: Boolean = false,
 ) {
   // seed is an unsigned 32-bit value on the wire, so mask before the modulo to avoid a negative
   // index when the high bit is set.

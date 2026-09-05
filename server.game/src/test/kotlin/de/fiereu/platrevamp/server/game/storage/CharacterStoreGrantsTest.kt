@@ -140,7 +140,7 @@ class CharacterStoreGrantsTest :
                         container = PokemonContainer.PC,
                         containerSlot = it.toShort())
               }
-          store.rearrangeMonsters(id) { party, _ -> party to full }
+          store.rearrangeMonsters(id) { party, _, _ -> Containers(party, full, emptyList()) }
 
           store.addPokemon(id, monster(id).copy(container = PokemonContainer.PC)) shouldBe null
         }

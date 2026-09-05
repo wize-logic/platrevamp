@@ -21,9 +21,13 @@
  * (PARTY, BAG, VARS_FLAGS, PC_BOXES and their kin); IMAGE_CLIPS, POFFINS,
  * SEAL_CASE and LINK_CONTEST_RECORDS got theirs from
  * mods/platrevamp/src/platrevamp_save_blocks.c, which carries a whole block on the
- * script-state op. A SERVER block with no such wire is still a promise this
- * table is making and the wire has not kept, and it is where a misplaced
- * SERVICE block would first be observable. */
+ * script-state op, and so since then have POKEDEX, POKETCH, DAYCARE,
+ * ENCOUNTERS, JOURNAL, GAME_RECORDS, FRONTIER, UNDERGROUND and MISC's berry
+ * patches. A
+ * SERVER block with no such wire is still a promise this table is making and
+ * the wire has not kept, and it is where a misplaced SERVICE block would first
+ * be observable -- so where one is left without a wire deliberately, the row
+ * says why. */
 
 #include <stdio.h>
 
@@ -61,7 +65,7 @@ static const save_entry sEntries[] = {
     [MMO_SAVE_ENTRY_SEAL_CASE] = { MMO_SAVE_SERVER, "SEAL_CASE" },
     [MMO_SAVE_ENTRY_CHATOT] = { MMO_SAVE_LOCAL, "CHATOT" }, /* recorded cry: a local audio capture */
     [MMO_SAVE_ENTRY_FRONTIER] = { MMO_SAVE_SERVER, "FRONTIER" },
-    [MMO_SAVE_ENTRY_RIBBONS] = { MMO_SAVE_SERVER, "RIBBONS" },
+    [MMO_SAVE_ENTRY_RIBBONS] = { MMO_SAVE_SERVER, "RIBBONS" }, /* still without a wire on purpose: only the mystery gift command and the wireless record merge write it, and this client reaches neither */
     [MMO_SAVE_ENTRY_ENCOUNTERS] = { MMO_SAVE_SERVER, "ENCOUNTERS" },
     [MMO_SAVE_ENTRY_GLOBAL_TRADE] = { MMO_SAVE_SERVICE, "GLOBAL_TRADE" }, /* GTS */
     [MMO_SAVE_ENTRY_TV_BROADCAST] = { MMO_SAVE_SERVER, "TV_BROADCAST" },

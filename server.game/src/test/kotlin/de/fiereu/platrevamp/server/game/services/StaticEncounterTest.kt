@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.items.ItemRegistry
+import de.fiereu.platrevamp.maps.BgEventDef
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.maps.NpcDef
@@ -28,6 +29,7 @@ import de.fiereu.platrevamp.server.game.testsupport.trainerSightService
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainAll
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import java.time.LocalDateTime
@@ -49,6 +51,23 @@ class StaticEncounterTest :
                 map.npcs
                     .asSequence()
                     .filter { it.script.startsWith(StaticEncounterService.MARK) }
+                    .map { map to it }
+              }
+              .firstOrNull()
+
+      /** A site of this game's own that is scenery rather than a person, faced from the south. */
+      fun scenery(maps: MapManager): Pair<MapDef, BgEventDef>? =
+          maps
+              .all()
+              .asSequence()
+              .filterNot { it.ported }
+              .flatMap { map ->
+                map.bgEvents
+                    .asSequence()
+                    .filter { it.script.startsWith(StaticEncounterService.MARK) }
+                    .filter {
+                      it.facingDir == "BG_EVENT_DIR_ALL" || it.facingDir == "BG_EVENT_DIR_NORTH"
+                    }
                     .map { map to it }
               }
               .firstOrNull()
@@ -75,8 +94,13 @@ class StaticEncounterTest :
                 statics,
             )
 
-        /** A player with one monster, standing below the site and facing it. */
-        suspend fun player(map: MapDef, site: NpcDef, name: String): Pair<FakeSession, Long> {
+        /** A player with one monster, standing below (x, y) and facing it. */
+        suspend fun playerAt(
+            map: MapDef,
+            x: Int,
+            y: Int,
+            name: String,
+        ): Pair<FakeSession, Long> {
           val id = store.createCharacter(1, name, CharacterGender.MALE, Region.SINNOH).info.id
           store.addPokemon(
               id,
@@ -104,7 +128,7 @@ class StaticEncounterTest :
                   caughtAt = LocalDateTime.now(),
               ))
           store.updatePosition(
-              id, site.x.toShort(), (site.y + 1).toShort(), map.bankId, map.mapId, Direction.UP)
+              id, x.toShort(), (y + 1).toShort(), map.bankId, map.mapId, Direction.UP)
           val session =
               FakeSession(
                   characterId = id,
@@ -115,11 +139,14 @@ class StaticEncounterTest :
           state.regionId = map.regionId.toInt()
           state.bankId = map.bankId.toInt()
           state.mapId = map.mapId.toInt()
-          state.x = site.x.toShort()
-          state.y = (site.y + 1).toShort()
+          state.x = x.toShort()
+          state.y = (y + 1).toShort()
           state.facingDirection = Direction.UP
           return session to id
         }
+
+        suspend fun player(map: MapDef, site: NpcDef, name: String): Pair<FakeSession, Long> =
+            playerAt(map, site.x, site.y, name)
 
         fun press(session: FakeSession) =
             interactions.onTileInteract(PacketEvent(TileInteractPacket(), session))
@@ -232,6 +259,58 @@ class StaticEncounterTest :
           fx.battles.inBattle(winnerId) shouldBe false
           // And a win reported with no fight dealt is nothing.
           fx.statics.onWon(winner)
+        }
+      }
+
+      test("this game's own sites carry the species and level its own scripts name") {
+        val maps = MapManager()
+        val marks =
+            maps
+                .all()
+                .filterNot { it.ported }
+                .flatMap { map ->
+                  (map.npcs.map { it.script } + map.bgEvents.map { it.script })
+                      .filter { it.startsWith(StaticEncounterService.MARK) }
+                      .map { map.name to StaticEncounterService.siteOf(it).shouldNotBeNull() }
+                }
+        // The lake trio's two catchable members, the creation trio, Giratina in Turnback Cave,
+        // Heatran, the Windworks Drifloon and the Old Chateau's Rotom, at the source's own levels.
+        marks shouldContainAll
+            listOf(
+                "acuity_cavern" to (480 to 50),
+                "valor_cavern" to (482 to 50),
+                "spear_pillar_dialga" to (483 to 70),
+                "spear_pillar_palkia" to (484 to 70),
+                "stark_mountain_room_3" to (485 to 50),
+                "snowpoint_temple_b5f" to (486 to 1),
+                "turnback_cave_giratina_room" to (487 to 47),
+                "valley_windworks_outside" to (425 to 15),
+                "old_chateau_back_middle_west_room" to (479 to 20),
+            )
+        // Mesprit is not one of them: its scene never stages a fight, it flees and roams.
+        marks.map { it.second.first } shouldNotContain 481
+        marks.forEach { (_, it) -> it.second shouldBe it.second.coerceIn(1, 100) }
+      }
+
+      test("a press on a sign that stages a fight deals it, and nothing is hidden here") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (map, sign) = scenery(fx.maps).shouldNotBeNull()
+          val (dexId, level) = StaticEncounterService.siteOf(sign.script).shouldNotBeNull()
+          val (session, charId) = fx.playerAt(map, sign.x, sign.y, "Lucas")
+          session.attributes[SCRIPT_SCOPE] = backgroundScope
+
+          fx.press(session)
+          val run = fx.statics.running[charId].shouldNotBeNull()
+          run.battle.opponent.single().species.id shouldBe dexId
+          run.battle.opponent.single().level shouldBe level
+
+          // A sign is nobody, so there is no person to hide and no hide flag to set: the scene the
+          // client plays sets the game's own flags and those are the record.
+          run.npc shouldBe null
+          fx.statics.onWon(session)
+          run.battle.completion.complete(BattleResult.FLED)
+          fx.statics.running[charId] shouldBe null
         }
       }
     })

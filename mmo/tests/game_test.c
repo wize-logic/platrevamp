@@ -385,7 +385,7 @@ static void test_movement_encode(void)
     static const u8 up_run[5] = { 0x64, 0x00, 0xFA, 0x00, 0x81 };
     mmo_wbuf b;
     mmo_wbuf_init(&b);
-    mmo_game_write_movement(&b, 100, 250, mmo_game_dir_from_ds(0), 1);
+    mmo_game_write_movement(&b, 100, 250, mmo_game_dir_from_ds(0), 1, 1);
     CHECK(!b.err, "encoder reported no error");
     CHECK(b.len == sizeof up_run, "encoded length is 5 bytes");
     CHECK(b.len == sizeof up_run && memcmp(b.data, up_run, sizeof up_run) == 0,
@@ -395,7 +395,7 @@ static void test_movement_encode(void)
     /* A plain walk south clears the running bit; state = DOWN(0). */
     static const u8 down_walk[5] = { 0x64, 0x00, 0xFA, 0x00, 0x00 };
     mmo_wbuf_init(&b);
-    mmo_game_write_movement(&b, 100, 250, mmo_game_dir_from_ds(1), 0);
+    mmo_game_write_movement(&b, 100, 250, mmo_game_dir_from_ds(1), 0, 1);
     CHECK(b.len == sizeof down_walk && memcmp(b.data, down_walk, sizeof down_walk) == 0,
           "SOUTH walking clears the running bit and packs DOWN");
     mmo_wbuf_free(&b);
@@ -403,9 +403,28 @@ static void test_movement_encode(void)
     /* Negative from-tile coordinates are S16LE two's complement. */
     static const u8 neg[5] = { 0xFF, 0xFF, 0x00, 0x00, 0x03 };
     mmo_wbuf_init(&b);
-    mmo_game_write_movement(&b, -1, 0, mmo_game_dir_from_ds(3), 0);
+    mmo_game_write_movement(&b, -1, 0, mmo_game_dir_from_ds(3), 0, 1);
     CHECK(b.len == sizeof neg && memcmp(b.data, neg, sizeof neg) == 0,
           "a negative x packs as S16LE and EAST maps to RIGHT");
+    mmo_wbuf_free(&b);
+
+    /* A step longer than one tile packs (tiles - 1) into bits 2..3, which the
+     * captured retail bodies leave clear -- so a one-tile step is byte-identical
+     * to what this encoder wrote before the field existed (the three vectors
+     * above), and a three-tile ramp jump east reads 0x0B. */
+    static const u8 ramp_east[5] = { 0x64, 0x00, 0xFA, 0x00, 0x0B };
+    mmo_wbuf_init(&b);
+    mmo_game_write_movement(&b, 100, 250, mmo_game_dir_from_ds(3), 0, 3);
+    CHECK(b.len == sizeof ramp_east && memcmp(b.data, ramp_east, sizeof ramp_east) == 0,
+          "a three-tile step east packs the span above the direction");
+    mmo_wbuf_free(&b);
+
+    /* Out of range is clamped rather than allowed to bleed into the run bit. */
+    static const u8 clamped[5] = { 0x64, 0x00, 0xFA, 0x00, 0x0B };
+    mmo_wbuf_init(&b);
+    mmo_game_write_movement(&b, 100, 250, mmo_game_dir_from_ds(3), 0, 9);
+    CHECK(b.len == sizeof clamped && memcmp(b.data, clamped, sizeof clamped) == 0,
+          "a span past three is clamped to three");
     mmo_wbuf_free(&b);
 }
 
@@ -3280,6 +3299,18 @@ static void test_pokemon_move_encode(void)
     CHECK(mmo_game_write_pokemon_move(&b, batch, 2) == 0, "a two-pair batch encodes");
     CHECK(b.len == 1 + 2 * 6, "the batch is one count byte and six bytes a pair");
     CHECK(b.len > 0 && b.data[0] == 2, "the count is the pair count");
+    mmo_wbuf_free(&b);
+
+    /* Handing one over the day care counter is the same pair with the day care's
+     * own container byte, which is 3 -- the fourth of the seven containers the
+     * join block carries, and the position `PokemonContainer.DAYCARE` has. */
+    static const u8 board[7] = { 0x01, 0x01, 0x04, 0x00, 0x03, 0x01, 0x00 };
+    mmo_pokemon_move hand_over = { MMO_CONTAINER_PARTY, 4, MMO_CONTAINER_DAYCARE, 1 };
+    mmo_wbuf_init(&b);
+    CHECK(mmo_game_write_pokemon_move(&b, &hand_over, 1) == 0,
+          "a day care hand-over encodes");
+    CHECK(b.len == sizeof board && memcmp(b.data, board, sizeof board) == 0,
+          "and it is the same pair with container 3 as the destination");
     mmo_wbuf_free(&b);
 
     /* The batches the game client will not send. */

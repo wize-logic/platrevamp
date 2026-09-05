@@ -69,6 +69,8 @@ struct view_opts {
     int aspect;
     int fullscreen;
     int no_audio;
+    int offline;              /* no server behind the window: no chat, and no
+                               * bar button that would have to ask one */
     const char *audio_device;
     const char *shot;         /* write one composed frame here and exit */
     const char *shots;        /* where F12 writes; NULL means here */
@@ -1733,6 +1735,8 @@ static void usage(const char *argv0)
            "  --audio-device NAME  play the sound on this device\n"
            "  --list-audio-devices  print this machine's devices, exit\n"
            "  --no-audio     open no audio device (also PLATREVAMP_VIEW_NO_AUDIO=1)\n"
+           "  --offline      no server behind this window: no chat box, and\n"
+           "                 no Community, PvP, Trade or Mail on the bar\n"
            "  --shots DIR    where F12 screenshots go (default: here)\n"
            "  --hud-dump     print each hud-page snapshot as it arrives\n"
            "  --shot PATH    write one composed frame as a binary PPM and\n"
@@ -1815,6 +1819,8 @@ int main(int argc, char **argv)
             want_list = 1;
         } else if (strcmp(a, "--no-audio") == 0) {
             o.no_audio = 1;
+        } else if (strcmp(a, "--offline") == 0) {
+            o.offline = 1;
         } else if (strcmp(a, "--integer") == 0) {
             o.integer = 1;
         } else if (strcmp(a, "--stretch") == 0) {
@@ -1941,6 +1947,7 @@ int main(int argc, char **argv)
      * events walk it the other way. mmo/UI.md is the guide to adding one. */
     view_ui_layer_init(&vw.ui);
     vw.ui.canvas_mode = o.ui_screen;
+    view_ui_offline_set(o.offline);
     view_ui_chat_init(&vw.ui_chat, &vw.hud);
     view_ui_party_init(&vw.ui_party, &vw.hud);
     view_ui_wins_init(&vw.ui_wins, &vw.hud);
@@ -1955,7 +1962,12 @@ int main(int argc, char **argv)
          * the chat box is above it, and the bar and its popup are above
          * everything, which is where a control strip belongs. */
         view_ui_layer_add(&vw.ui, &party);
-        view_ui_layer_add(&vw.ui, &chat);
+        /* Offline the box is never built into the layer at all rather than
+         * drawn empty: Enter is then the game's, and the bar below gets the
+         * whole floor instead of leaving room for a panel nobody can type
+         * into. */
+        if (!o.offline)
+            view_ui_layer_add(&vw.ui, &chat);
         view_ui_layer_add(&vw.ui, &wins);
         view_ui_layer_add(&vw.ui, &bar);
     }

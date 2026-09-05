@@ -160,6 +160,35 @@ refusal of an unsigned answer.
 `mmo_feed_installed_revision` parses. A missing or unparseable file is still
 "unknown" and still asks for a full update; a packaged tree no longer is.
 
+## The login server reads the same floor, and the page beside it
+
+`<min_revision>` is the operator's lever twice over. The launcher uses it to
+decide a full repair; the login server reads the same tag out of the same
+document and refuses a client whose installation revision is below it, with
+`LoginState.CLIENT_OUT_OF_DATE`, which the client turns into one sentence
+telling the player to update. `server.clientFeed`
+(`PLATREVAMP_CLIENT_FEED`) names the published `main_feed.txt`; unset is no gate
+at all, which is what a checkout wants. The file is re-read when it changes, so
+a publish that raises the floor takes effect without a restart.
+
+It is a path on the operator's own disk rather than a fetch, so no signature is
+checked there: the document is theirs, at the same level of trust as the
+server's configuration file. A path that is named and cannot be read stops the
+server at start rather than at the first login it should have refused. What the
+client reports is its own claim and nothing stops it lying, which is why this is
+a gate for getting players onto a current build and not a fence; the fences are
+on the game server.
+
+**PLAY OFFLINE never asks any of it.** That row states `PLATREVAMP_SESSION=0` and
+carries no account (`tests/launcher_test.c`, "PLATREVAMP_SESSION is STATED as 0"),
+so it opens no session, reaches no login server, and runs no update.
+
+**`downloadpage.sh` writes the page a player lands on**, from the downloads that
+are actually in DEST once publish.sh has copied them: a page cannot advertise a
+build the publish did not manage to write, and a version with nothing to
+download is refused rather than published empty. It is `download.html` and not
+`index.html` for the reason publish.sh replaces only the release's own names.
+
 ## Where retail's answer was not copied
 
 **`needsRepair` is inverted.** The retail updater's own line is

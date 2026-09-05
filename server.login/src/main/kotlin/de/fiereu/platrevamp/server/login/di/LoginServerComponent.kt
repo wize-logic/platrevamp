@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.server.login.auth.UserService
 import de.fiereu.platrevamp.server.login.config.LoginServerConfig
 import de.fiereu.platrevamp.server.login.db.DatabaseBootstrap
 import de.fiereu.platrevamp.server.login.handler.LoginAppHandler
+import de.fiereu.platrevamp.server.login.update.ClientRevisionFloor
 import javax.inject.Provider
 import javax.inject.Singleton
 
@@ -22,6 +23,13 @@ interface LoginServerComponent {
   fun handlerProvider(): Provider<LoginAppHandler>
 
   fun databaseBootstrap(): DatabaseBootstrap
+
+  /**
+   * Asked for in main() before the port opens, for the reason migrate() is: a provider is built on
+   * first use, and first use here is the first client that connects. A named feed that cannot be
+   * read has to stop the server, not the login it should have refused.
+   */
+  fun clientRevisionFloor(): ClientRevisionFloor
 
   fun adminAccountBootstrap(): AdminAccountBootstrap
 

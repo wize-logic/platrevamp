@@ -187,6 +187,9 @@ struct platrevamp_client {
      * Seated by the server's 0xCB on join; the deltas after that run the other
      * way, because the VM writing them is this client's. */
     platrevamp_script_state script_state;
+    /* What the server said about the last save this client offered (0xCE).
+     * `import_answer.status` is MMO_IMPORT_STATUS_NONE until one arrives. */
+    platrevamp_import_answer import_answer;
     /* The server-owned party (see platrevamp_party), seated from every party
      * container the server sends and never written back. */
     platrevamp_party party;
@@ -195,6 +198,10 @@ struct platrevamp_client {
      * the client; `ct_scratch` holds one packet's worth of decoded records, which
      * is too large to stand on the stack. */
     platrevamp_storage storage;
+    /* Who the server says is boarding at the day care (see platrevamp_storage),
+     * seated from every day care container. Two slots, so `mon` is allocated at
+     * PLATREVAMP_DAYCARE_MAX rather than the PC's 660. */
+    platrevamp_storage daycare;
     /* The server-owned bag (see platrevamp_bag), seated from every 0x40 snapshot
      * and every 0x42 stack update, and never written back. */
     platrevamp_bag bag;
@@ -1126,6 +1133,34 @@ static void handle_characters_list(platrevamp_client *c, const u8 *body, size_t 
  * table is counted and dropped: a server that grew a wider id space than this
  * build's `generated/vars_flags.h` has is a mismatch to report, not one to
  * write past the end of an array for. */
+/* The server's one answer to a save this client offered. Recorded, never acted
+ * on here: what happens next is the caller's -- the CLI prints it, and the
+ * window's front door shows it beside the row the player pressed. */
+static void seat_import_answer(platrevamp_client *c, size_t n)
+{
+    platrevamp_import_answer *a = &c->import_answer;
+
+    if (mmo_game_read_offline_result(c->gbuf, n, &a->status,
+                                     a->message, sizeof a->message,
+                                     &a->notes[0][0], sizeof a->notes[0],
+                                     MMO_IMPORT_NOTE_MAX,
+                                     &a->nnotes, &a->nnotes_sent,
+                                     &a->wants_chain) != 0) {
+        a->status = MMO_IMPORT_STATUS_NONE;
+        a->nnotes = 0;
+        a->nnotes_sent = 0;
+        a->wants_chain = 0;
+        return;
+    }
+    /* A status this build has no word for reads as no answer at all, which is
+     * what a caller waiting on one already handles. Bounded by the count
+     * rather than listed one by one: the two check answers were added to the
+     * list and not here, and a chain offered to a live server sat unanswered
+     * for the whole frame budget. */
+    if (a->status < 0 || a->status >= MMO_IMPORT_STATUS_COUNT)
+        a->status = MMO_IMPORT_STATUS_NONE;
+}
+
 static void seat_script_state(platrevamp_client *c, size_t n)
 {
     /* Static, not automatic: a whole seat is 9.9 KB of scratch and this runs on
@@ -2898,15 +2933,20 @@ static int seat_shop(platrevamp_client *c, size_t n)
  * rest merging into it. */
 #define STORAGE_RECORDS_PER_PACKET 255
 
-/* Apply a PC container to the storage the client holds, on the same terms the
+/* Apply one flat container to a store the client holds, on the same terms the
  * party is applied on: a delete empties it, `hasChange` replaces it before the
  * records land, and without that flag each record is merged in, keyed by the
  * monster's own id. Entries are kept in slot order, so a caller reading the list
- * reads the boxes left to right. Returns 1 if the PC changed. */
-static int seat_storage(platrevamp_client *c, size_t n)
+ * reads the boxes left to right. Returns 1 if that store changed.
+ *
+ * `want` is the container byte this store answers for and `cap` how many records
+ * it holds; a packet for any other container is not this store's and is left
+ * alone. The PC and the day care are the same shape, which is why one reader
+ * seats both. */
+static int seat_container(platrevamp_client *c, size_t n, int want,
+                          platrevamp_storage *s, int cap)
 {
     mmo_pokemon_container ct;
-    platrevamp_storage *s = &c->storage;
 
     if (!c->ct_scratch) {
         c->ct_scratch = calloc(STORAGE_RECORDS_PER_PACKET, sizeof *c->ct_scratch);
@@ -2915,12 +2955,17 @@ static int seat_storage(platrevamp_client *c, size_t n)
     }
     if (mmo_game_read_pokemon_container(c->gbuf, n, &ct, c->ct_scratch,
                                         STORAGE_RECORDS_PER_PACKET) != 0) {
-        s->malformed++;
-        s->valid = 1;
+        /* A body this reader cannot walk names no container, so it is counted
+         * against the store the caller asked about and nowhere else -- counting
+         * it in every store would report one malformed packet three times. */
+        if (want == MMO_CONTAINER_PC) {
+            s->malformed++;
+            s->valid = 1;
+        }
         return 0;
     }
-    if (ct.container != MMO_CONTAINER_PC)
-        return 0;                         /* the party or a box: not the PC */
+    if (ct.container != want)
+        return 0;                         /* somebody else's container */
 
     s->valid = 1;
     s->trailing = ct.trailing;
@@ -2930,7 +2975,7 @@ static int seat_storage(platrevamp_client *c, size_t n)
         return 1;
     }
     if (!s->mon) {
-        s->mon = calloc(PLATREVAMP_STORAGE_MAX, sizeof *s->mon);
+        s->mon = calloc((size_t)cap, sizeof *s->mon);
         if (!s->mon) {
             s->malformed++;
             return 0;
@@ -2950,7 +2995,7 @@ static int seat_storage(platrevamp_client *c, size_t n)
             }
         }
         if (at < 0) {
-            if (s->count >= PLATREVAMP_STORAGE_MAX) {
+            if (s->count >= cap) {
                 s->dropped++;
                 continue;
             }
@@ -2970,6 +3015,18 @@ static int seat_storage(platrevamp_client *c, size_t n)
         s->mon[j + 1] = held;
     }
     return 1;
+}
+
+static int seat_storage(platrevamp_client *c, size_t n)
+{
+    return seat_container(c, n, MMO_CONTAINER_PC, &c->storage,
+                          PLATREVAMP_STORAGE_MAX);
+}
+
+static int seat_daycare(platrevamp_client *c, size_t n)
+{
+    return seat_container(c, n, MMO_CONTAINER_DAYCARE, &c->daycare,
+                          PLATREVAMP_DAYCARE_MAX);
 }
 
 /* Apply the incubator slots the server sent. Wear is the server's count, not a
@@ -3074,6 +3131,7 @@ static void seat_world_state(platrevamp_client *c, u8 opcode, size_t n)
     case MMO_GAME_OP_POKEMON_CONTAINER:
         seat_party(c, n);
         seat_storage(c, n);
+        seat_daycare(c, n);
         break;
     case MMO_GAME_OP_EGG_INCUBATORS:
         seat_incubators(c, n);
@@ -3883,13 +3941,12 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
             self_correct(c, sn.bank_id, sn.map_id, sn.x, sn.y, sn.direction);
             break;
         }
-        /* The game client drops the entity's queued walk and places it. The
-         * model has no teleport, so a remote pose is seated as a target and
-         * walked to — right for the one-tile hops a cutscene uses, visibly
-         * wrong for a long reposition. */
-        platrevamp_entity_set_target(&c->ent, sn.entity_id, sn.x, sn.y,
-                                  mmo_game_dir_to_ds((u8)sn.direction),
-                                  sn.movement_mode);
+        /* A whole pose, not a step: the game client drops the entity's queued
+         * walk and places it, so this is a set-down rather than a target to
+         * walk to. Walking one was right for the one-tile hops a cutscene
+         * uses and a slide through the scenery for anything longer. */
+        platrevamp_entity_place(&c->ent, sn.entity_id, sn.x, sn.y,
+                             mmo_game_dir_to_ds((u8)sn.direction));
         break;
     }
     case MMO_GAME_OP_ENTITY_TURN: {
@@ -4402,6 +4459,11 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
             if (e) { e->storage.count = c->storage.count;
                      e->storage.total = c->storage.total; }
         }
+        /* The day care raises no event of its own: nothing draws it, and the
+         * one reader it has (the box sync, which binds a boarder's server id to
+         * the slot the game is holding it in) reads the store on its own tick
+         * the way it already reads the PC. */
+        seat_daycare(c, n);
         return;
     }
 
@@ -5355,6 +5417,14 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
 
+    /* The one answer to a save this client offered (0xCE). Recorded and not
+     * acted on: what happens next belongs to whoever asked -- the CLI prints
+     * it, the game prints it beside the row the player pressed. */
+    if (opcode == MMO_GAME_OP_OFFLINE_RESULT) {
+        seat_import_answer(c, n);
+        return;
+    }
+
     /* A story flag the server set or cleared under the player (a script advancing
      * progression). Progression is server-owned: update the store to match, then
      * surface the change so a host can re-evaluate story-conditional content. */
@@ -5423,6 +5493,7 @@ static void tick_entities(platrevamp_client *c)
         case PLATREVAMP_ENTITY_EV_STEP:    k = PLATREVAMP_EV_ENTITY_STEP;    break;
         case PLATREVAMP_ENTITY_EV_TURN:    k = PLATREVAMP_EV_ENTITY_TURN;    break;
         case PLATREVAMP_ENTITY_EV_DESPAWN: k = PLATREVAMP_EV_ENTITY_DESPAWN; break;
+        case PLATREVAMP_ENTITY_EV_PLACE:   k = PLATREVAMP_EV_ENTITY_PLACE;   break;
         default: continue;
         }
         platrevamp_event *e = evq_push(c, k);
@@ -5433,6 +5504,7 @@ static void tick_entities(platrevamp_client *c)
         e->entity.x = me->x;
         e->entity.z = me->z;
         e->entity.dir = me->dir;
+        e->entity.speed = me->speed;
         e->entity.gender = me->appearance.gender;
         e->entity.version = me->appearance.version;
         e->entity.has_body = me->appearance.has_body;
@@ -5479,6 +5551,9 @@ platrevamp_client *platrevamp_client_new(void)
     mmo_net_init(&c->net);
     c->ph = P_IDLE;
     c->status = PLATREVAMP_DISCONNECTED;
+    /* Zero is a real status (LANDED), so the "no answer yet" one is set here
+     * rather than left to the calloc. */
+    c->import_answer.status = MMO_IMPORT_STATUS_NONE;
     return c;
 }
 
@@ -5489,6 +5564,7 @@ void platrevamp_client_free(platrevamp_client *c)
     mmo_net_close(&c->net);
     mmo_net_read_reset(&c->acc);
     free(c->storage.mon);
+    free(c->daycare.mon);
     free(c->ct_scratch);
     free(c->sync_xfer);
     free(c);
@@ -5592,6 +5668,9 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     platrevamp_party_mon *held = c->storage.mon;
     memset(&c->storage, 0, sizeof c->storage);
     c->storage.mon = held;
+    platrevamp_party_mon *boarders = c->daycare.mon;
+    memset(&c->daycare, 0, sizeof c->daycare);
+    c->daycare.mon = boarders;
 }
 
 int platrevamp_client_start(platrevamp_client *c, const platrevamp_config *cfg)
@@ -5643,15 +5722,25 @@ void platrevamp_client_disconnect(platrevamp_client *c)
 int platrevamp_client_send_move(platrevamp_client *c, int from_x, int from_z,
                              int dir, int running)
 {
+    return platrevamp_client_send_move_tiles(c, from_x, from_z, dir, running, 1);
+}
+
+int platrevamp_client_send_move_tiles(platrevamp_client *c, int from_x, int from_z,
+                                   int dir, int running, int tiles)
+{
     if (!c || c->ph != P_IN_GAME)
         return -1;
     if (platrevamp_client_in_dialog(c))
         return -1;
+    if (tiles < 1)
+        tiles = 1;
+    else if (tiles > 3)
+        tiles = 3;
 
     mmo_wbuf body;
     mmo_wbuf_init(&body);
     mmo_game_write_movement(&body, (s16)from_x, (s16)from_z,
-                            mmo_game_dir_from_ds(dir), running);
+                            mmo_game_dir_from_ds(dir), running, tiles);
     int rc = body.err
                  ? (fail(c, "move: could not frame MovementPacket"), -1)
                  : send_game_packet(c, MMO_GAME_OP_MOVEMENT, body.data, body.len,
@@ -5659,17 +5748,17 @@ int platrevamp_client_send_move(platrevamp_client *c, int from_x, int from_z,
     mmo_wbuf_free(&body);
 
     /* The server never echoes an accepted step, so the from-tile has to move
-     * here or the next send is a desync. One tile in `dir`; a ledge hop that
-     * lands two tiles away heals on the snap-back. An off-edge step then
-     * predicts the crossing the server will run (it sends no LoadMap). */
+     * here or the next send is a desync. `tiles` tiles in `dir` -- the caller
+     * moved that far, so this has to. An off-edge step then predicts the
+     * crossing the server will run (it sends no LoadMap). */
     if (rc == 0) {
         int nx = from_x, nz = from_z;
 
         switch (dir) {
-        case 0: nz--; break; /* NORTH */
-        case 1: nz++; break; /* SOUTH */
-        case 2: nx--; break; /* WEST */
-        case 3: nx++; break; /* EAST */
+        case 0: nz -= tiles; break; /* NORTH */
+        case 1: nz += tiles; break; /* SOUTH */
+        case 2: nx -= tiles; break; /* WEST */
+        case 3: nx += tiles; break; /* EAST */
         default: break;
         }
         c->self_x = nx;
@@ -5729,6 +5818,84 @@ int platrevamp_client_send_script_state(platrevamp_client *c,
                               "script: could not send ScriptState");
     mmo_wbuf_free(&body);
     return rc;
+}
+
+/* Offer a whole save file, in pieces.
+ *
+ * The pieces are as large as one packet's length prefix allows, so a report of
+ * eighteen full boxes is a couple of dozen of them rather than hundreds. Each
+ * one is numbered and the last says so; the server refuses a report whose
+ * pieces did not arrive in order rather than joining them anyway.
+ *
+ * Nothing waits here. The answer comes back on its own opcode and lands in
+ * c->import_answer, which platrevamp_client_import_answer() reads. */
+#define OFFLINE_REPORT_CHUNK 4096
+
+/* One blob up this channel, in numbered pieces. Which blob it is is the blob's
+ * own business: both formats open with a length-prefixed four-byte magic, so
+ * the far end knows what it has joined before it reads a field of either, and
+ * neither end needs a second opcode to say so. */
+static int send_offline_blob(platrevamp_client *c, const u8 *blob, size_t len)
+{
+    size_t sent = 0;
+    int sequence = 0;
+
+    if (!c || c->ph != P_IN_GAME)
+        return -1;
+    if (blob == NULL || len == 0)
+        return -1;
+
+    c->import_answer.status = MMO_IMPORT_STATUS_NONE;
+    c->import_answer.message[0] = '\0';
+    c->import_answer.nnotes = 0;
+    c->import_answer.nnotes_sent = 0;
+    c->import_answer.wants_chain = 0;
+
+    while (sent < len) {
+        size_t take = len - sent;
+        mmo_wbuf body;
+        int rc;
+
+        if (take > OFFLINE_REPORT_CHUNK)
+            take = OFFLINE_REPORT_CHUNK;
+        mmo_wbuf_init(&body);
+        if (mmo_game_write_offline_report(&body, sequence, sent + take >= len,
+                                          blob + sent, take) != 0)
+            rc = (fail(c, "import: could not frame OfflineSaveReport"), -1);
+        else
+            rc = send_game_packet(c, MMO_GAME_OP_OFFLINE_REPORT, body.data,
+                                  body.len,
+                                  "import: could not send OfflineSaveReport");
+        mmo_wbuf_free(&body);
+        if (rc != 0)
+            return rc;
+        sent += take;
+        sequence++;
+    }
+    return 0;
+}
+
+int platrevamp_client_send_offline_report(platrevamp_client *c,
+                                       const u8 *report, size_t len)
+{
+    return send_offline_blob(c, report, len);
+}
+
+int platrevamp_client_send_offline_chain(platrevamp_client *c,
+                                      const u8 *chain, size_t len)
+{
+    return send_offline_blob(c, chain, len);
+}
+
+int platrevamp_client_send_offline_export(platrevamp_client *c,
+                                       const u8 *blob, size_t len)
+{
+    return send_offline_blob(c, blob, len);
+}
+
+const platrevamp_import_answer *platrevamp_client_import_answer(const platrevamp_client *c)
+{
+    return c ? &c->import_answer : NULL;
 }
 
 int platrevamp_client_send_script_warp(platrevamp_client *c, int header, int x, int z,
@@ -6186,14 +6353,17 @@ int platrevamp_client_send_battle_chat(platrevamp_client *c, const char *text)
     return rc;
 }
 
-/* The slot range a container addresses. Both come from the game client: it sizes
- * container 0 at 660 and container 1 at the party's six. */
+/* The slot range a container addresses. All three come from the game client: it
+ * sizes container 0 at 660 and container 1 at the party's six, and the day care
+ * building has two. */
 static int container_slots(int container)
 {
     if (container == PLATREVAMP_CONTAINER_PC)
         return PLATREVAMP_STORAGE_MAX;
     if (container == PLATREVAMP_CONTAINER_PARTY)
         return PLATREVAMP_PARTY_MAX;
+    if (container == PLATREVAMP_CONTAINER_DAYCARE)
+        return PLATREVAMP_DAYCARE_MAX;
     return 0;
 }
 
@@ -6437,6 +6607,11 @@ const platrevamp_party *platrevamp_client_party(const platrevamp_client *c)
 const platrevamp_storage *platrevamp_client_storage(const platrevamp_client *c)
 {
     return c ? &c->storage : NULL;
+}
+
+const platrevamp_storage *platrevamp_client_daycare(const platrevamp_client *c)
+{
+    return c ? &c->daycare : NULL;
 }
 
 const platrevamp_bag *platrevamp_client_bag(const platrevamp_client *c)
@@ -7579,6 +7754,7 @@ int platrevamp_client_live_entities(const platrevamp_client *c, platrevamp_event
         out[i].entity.x = evs[i].x;
         out[i].entity.z = evs[i].z;
         out[i].entity.dir = evs[i].dir;
+        out[i].entity.speed = evs[i].speed;
         out[i].entity.gender = evs[i].appearance.gender;
         out[i].entity.version = evs[i].appearance.version;
         out[i].entity.has_body = evs[i].appearance.has_body;

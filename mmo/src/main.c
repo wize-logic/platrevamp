@@ -29,6 +29,8 @@
 #include "cartridge.h"
 #include "platform.h"
 #include "imports.h"
+#include "offline_chain.h"
+#include "offline_import.h"
 #include "region.h"
 #include "appearance.h"
 #include "battle_anim.h"
@@ -178,12 +180,15 @@ static int usage(const char *argv0)
         "                    if left off); report the party and bag the server\n"
         "                    sends back\n"
         "  storage --user U --pass W \\\n"
-        "          [--deposit PARTY_SLOT | --withdraw PC_SLOT] [--to SLOT]\n"
-        "                    join and report the server-owned party and PC; with a\n"
-        "                    move, send it and report both containers again once\n"
-        "                    the server has sent them back. --to names the\n"
-        "                    destination slot (the first free one if left off); a\n"
-        "                    taken one is the swap the box screen draws\n"
+        "          [--deposit PARTY_SLOT | --withdraw PC_SLOT |\n"
+        "           --board PARTY_SLOT | --collect DAYCARE_SLOT] [--to SLOT]\n"
+        "                    join and report the server-owned party, PC and day\n"
+        "                    care; with a move, send it and report the containers\n"
+        "                    again once the server has sent them back. --board\n"
+        "                    hands a party member over the day care counter and\n"
+        "                    --collect takes one back. --to names the destination\n"
+        "                    slot (the first free one if left off); a taken one is\n"
+        "                    the swap the box screen draws\n"
         "  movelearn --user U --pass W [--slot N]\n"
         "                    join and answer the server's move offer: report the\n"
         "                    four moves the monster is choosing between, drop slot\n"
@@ -220,6 +225,7 @@ static int usage(const char *argv0)
         "                    unavailable one is greyed out. No server\n"
         "  appearances       print the bodies a character can look like, with the\n"
         "                    reason each greyed row is not offered. No server\n"
+        "  import-save --report FILE [--chain FILE] [--character N]\n"
         "  imports [DIR...] [--found MANIFEST]\n"
         "                    print what each content package takes out of a\n"
         "                    cartridge and whether one has filled it; exits\n"
@@ -2453,6 +2459,24 @@ done:
  * the server has sent the containers back, so a deposit or a withdrawal is a
  * round trip that can be watched without a window. */
 
+/* Who the server says is boarding at the day care. Printed with the other two
+ * because a boarder is neither in the party nor in the PC and the whole point of
+ * the container is that it can be seen to be somewhere. */
+static void print_daycare(const platrevamp_client *c)
+{
+    const platrevamp_storage *d = platrevamp_client_daycare(c);
+
+    if (!d->valid) {
+        printf("  daycare: no container received\n");
+        return;
+    }
+    printf("  daycare: %d boarding\n", d->count);
+    for (int i = 0; i < d->count; i++)
+        printf("    slot %d: #%d %s lv%d (id %lld)\n", d->mon[i].slot,
+               d->mon[i].dex_id, d->mon[i].nickname, d->mon[i].level,
+               (long long)d->mon[i].id);
+}
+
 static void print_containers(const platrevamp_client *c, const char *when)
 {
     const platrevamp_party *p = platrevamp_client_party(c);
@@ -2475,6 +2499,7 @@ static void print_containers(const platrevamp_client *c, const char *when)
         printf("    slot %d: #%d %s lv%d (id %lld)\n", s->mon[i].slot,
                s->mon[i].dex_id, s->mon[i].nickname, s->mon[i].level,
                (long long)s->mon[i].id);
+    print_daycare(c);
 }
 
 /* The lowest slot in a container nothing sits on. -1 if it is full. */
@@ -2484,8 +2509,12 @@ static int first_free_slot(const platrevamp_client *c, int container)
         const platrevamp_party *p = platrevamp_client_party(c);
         return p->count < PLATREVAMP_PARTY_MAX ? p->count : -1;
     }
-    const platrevamp_storage *s = platrevamp_client_storage(c);
-    for (int slot = 0; slot < PLATREVAMP_STORAGE_MAX; slot++) {
+    const platrevamp_storage *s = container == PLATREVAMP_CONTAINER_DAYCARE
+                                   ? platrevamp_client_daycare(c)
+                                   : platrevamp_client_storage(c);
+    int slots = container == PLATREVAMP_CONTAINER_DAYCARE ? PLATREVAMP_DAYCARE_MAX
+                                                       : PLATREVAMP_STORAGE_MAX;
+    for (int slot = 0; slot < slots; slot++) {
         int taken = 0;
         for (int i = 0; i < s->count; i++)
             if (s->mon[i].slot == slot) { taken = 1; break; }
@@ -2496,7 +2525,7 @@ static int first_free_slot(const platrevamp_client *c, int container)
 }
 
 static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw,
-                         int to_slot)
+                         int board, int collect, int to_slot)
 {
     platrevamp_client *c = platrevamp_client_new();
     if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
@@ -2541,13 +2570,23 @@ static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw
         }
 
         if (joined && !sent) {
-            if (deposit < 0 && withdraw < 0)
+            if (deposit < 0 && withdraw < 0 && board < 0 && collect < 0)
                 goto done;                /* report only */
-            int from_c = deposit >= 0 ? PLATREVAMP_CONTAINER_PARTY
-                                      : PLATREVAMP_CONTAINER_PC;
-            int to_c = deposit >= 0 ? PLATREVAMP_CONTAINER_PC
-                                    : PLATREVAMP_CONTAINER_PARTY;
-            int from_s = deposit >= 0 ? deposit : withdraw;
+            int from_c = PLATREVAMP_CONTAINER_PARTY, to_c = PLATREVAMP_CONTAINER_PC;
+            int from_s = deposit;
+
+            if (withdraw >= 0) {
+                from_c = PLATREVAMP_CONTAINER_PC;
+                to_c = PLATREVAMP_CONTAINER_PARTY;
+                from_s = withdraw;
+            } else if (board >= 0) {
+                to_c = PLATREVAMP_CONTAINER_DAYCARE;
+                from_s = board;
+            } else if (collect >= 0) {
+                from_c = PLATREVAMP_CONTAINER_DAYCARE;
+                to_c = PLATREVAMP_CONTAINER_PARTY;
+                from_s = collect;
+            }
             /* Named or the first free one. Naming a taken slot is the swap the
              * box screen draws, and it is the gesture that once wedged the
              * server's flusher, so it has to be drivable from here. */
@@ -2589,21 +2628,32 @@ static int cmd_storage(int argc, char **argv)
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
-    int deposit = -1, withdraw = -1, to_slot = -1;
+    int deposit = -1, withdraw = -1, board = -1, collect = -1, to_slot = -1;
+    int named = 0;
     for (int i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
-        if (strcmp(argv[i], "--deposit") == 0 && has_next)
+        if (strcmp(argv[i], "--deposit") == 0 && has_next) {
             deposit = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--withdraw") == 0 && has_next)
+            named++;
+        } else if (strcmp(argv[i], "--withdraw") == 0 && has_next) {
             withdraw = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--to") == 0 && has_next)
+            named++;
+        } else if (strcmp(argv[i], "--board") == 0 && has_next) {
+            board = atoi(argv[++i]);
+            named++;
+        } else if (strcmp(argv[i], "--collect") == 0 && has_next) {
+            collect = atoi(argv[++i]);
+            named++;
+        } else if (strcmp(argv[i], "--to") == 0 && has_next) {
             to_slot = atoi(argv[++i]);
+        }
     }
-    if (deposit >= 0 && withdraw >= 0) {
-        fprintf(stderr, "error: --deposit and --withdraw are one move each\n");
+    if (named > 1) {
+        fprintf(stderr, "error: --deposit, --withdraw, --board and --collect"
+                        " are one move each\n");
         return 1;
     }
-    return drive_storage(&cfg, deposit, withdraw, to_slot);
+    return drive_storage(&cfg, deposit, withdraw, board, collect, to_slot);
 }
 
 /* Join as a developer, open a mart via /shop, and optionally buy or sell. */
@@ -5468,6 +5518,172 @@ static int cmd_evolve(int argc, char **argv)
     return drive_evolve(&cfg, accept);
 }
 
+/* --- import-save: a save file offered to the server as this character --------
+ *
+ * The report is the blob the game wrote when it read a save (offline_import.h);
+ * this joins, streams it, and prints what the door said. It is the headless
+ * half of the front door's own row -- the same packets, the same answer -- so
+ * an import can be driven and read without a window.
+ *
+ * The character it lands on is the one this session picked, which is what makes
+ * both halves of the human test the same command: `--character N` over an
+ * existing one replaces it, and a character created first takes the save as its
+ * own. */
+static int drive_import_save(const platrevamp_config *cfg, const char *report_path,
+                             const char *chain_path)
+{
+    platrevamp_client *c;
+    u8 *report = NULL;
+    u8 *chain = NULL;
+    size_t len = 0;
+    size_t chain_len = 0;
+    s32 play_seconds = 0;
+    char sha[65];
+    int rc = 1, sent = 0, offered_chain = 0;
+
+    /* Line buffered before anything is written, not after: setvbuf on a stream
+     * that has already been printed to is undefined, and what it did here was
+     * drop everything said so far when the output was a file. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    if (mmo_import_report_read(report_path, &report, &len) != 0)
+        return 1;
+    /* Read before the session opens, so a chain that is not one is a refusal
+     * here rather than a session torn down half way through an upload. */
+    if (chain_path != NULL &&
+        mmo_chain_read(chain_path, &chain, &chain_len) != 0) {
+        free(report);
+        return 1;
+    }
+    sha[0] = '\0';
+    if (mmo_import_report_stamp(report, len, &play_seconds, sha) != 0) {
+        free(report);
+        free(chain);
+        return 1;
+    }
+    printf("offering %s: %zu bytes, %d seconds played, save %s\n",
+           report_path, len, play_seconds, sha[0] ? sha : "(unhashed)");
+    if (chain != NULL)
+        printf("with %zu bytes of session records from %s\n", chain_len,
+               chain_path);
+
+    c = platrevamp_client_new();
+    if (!c) {
+        fprintf(stderr, "error: out of memory\n");
+        free(report);
+        free(chain);
+        return 1;
+    }
+    platrevamp_client_start(c, cfg);
+
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        platrevamp_client_pump(c);
+
+        platrevamp_event ev;
+        while (platrevamp_client_poll_event(c, &ev)) {
+            switch (ev.kind) {
+            case PLATREVAMP_EV_STATUS:
+                printf("-> %s\n", platrevamp_status_name(ev.status));
+                break;
+            case PLATREVAMP_EV_CHAT:
+                print_chat_line(NULL, &ev);
+                break;
+            case PLATREVAMP_EV_JOINED:
+                if (!sent) {
+                    if (platrevamp_client_send_offline_report(c, report, len) != 0) {
+                        fprintf(stderr, "error: the save could not be sent\n");
+                        goto done;
+                    }
+                    sent = 1;
+                    printf("save offered; waiting for the answer\n");
+                }
+                break;
+            case PLATREVAMP_EV_FAILED:
+                fprintf(stderr, "error: %s\n", ev.message); goto done;
+            case PLATREVAMP_EV_DISCONNECTED:
+                fprintf(stderr, "session ended: %s\n", ev.message); goto done;
+            default:
+                break;
+            }
+        }
+        if (sent) {
+            const platrevamp_import_answer *a = platrevamp_client_import_answer(c);
+
+            if (a != NULL && a->status != MMO_IMPORT_STATUS_NONE) {
+                static const char *const WORD[MMO_IMPORT_STATUS_COUNT] = {
+                    "landed", "try again", "refused",
+                    "check queued", "check declined",
+                    "copy kept", "copy declined", "records kept"
+                };
+
+                printf("%s: %s\n", WORD[a->status], a->message);
+                for (int i = 0; i < a->nnotes; i++)
+                    printf("  %s\n", a->notes[i]);
+                if (a->nnotes_sent > a->nnotes)
+                    printf("  (and %d more)\n", a->nnotes_sent - a->nnotes);
+                /* The save's answer first, then the records behind it, on the
+                 * same channel and with an answer of their own. Only when the
+                 * save landed and the server said it would look. */
+                if (a->status == MMO_IMPORT_STATUS_LANDED && !offered_chain &&
+                    chain != NULL) {
+                    if (!a->wants_chain) {
+                        printf("the server is not checking offline play, so"
+                               " the session records were not sent\n");
+                        rc = 0;
+                        goto done;
+                    }
+                    offered_chain = 1;
+                    if (platrevamp_client_send_offline_chain(c, chain,
+                                                          chain_len) != 0) {
+                        fprintf(stderr, "error: the session records could not"
+                                " be sent\n");
+                        goto done;
+                    }
+                    printf("session records offered; waiting for the answer\n");
+                    continue;
+                }
+                rc = (a->status == MMO_IMPORT_STATUS_LANDED ||
+                      a->status == MMO_IMPORT_STATUS_CHECK_QUEUED ||
+                      a->status == MMO_IMPORT_STATUS_CHAIN_KEPT) ? 0 : 2;
+                goto done;
+            }
+        }
+        usleep(2000);
+    }
+    fprintf(stderr, "error: no answer to the save before the frame budget ran out\n");
+
+done:
+    platrevamp_client_disconnect(c);
+    platrevamp_client_free(c);
+    free(report);
+    free(chain);
+    return rc;
+}
+
+static int cmd_import_save(int argc, char **argv)
+{
+    platrevamp_config cfg;
+    const char *report = NULL;
+    const char *chain = NULL;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.user = "admin";
+    cfg.pass = "admin";
+    cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--report") == 0 && i + 1 < argc)
+            report = argv[++i];
+        else if (strcmp(argv[i], "--chain") == 0 && i + 1 < argc)
+            chain = argv[++i];
+    }
+    parse_opts(argc, argv, &cfg);
+    if (report == NULL) {
+        fprintf(stderr, "import-save: --report FILE names the save report to"
+                " offer (the game writes one beside its save)\n");
+        return 2;
+    }
+    return drive_import_save(&cfg, report, chain);
+}
+
 static int cmd_flags(int argc, char **argv)
 {
     platrevamp_config cfg;
@@ -7212,6 +7428,8 @@ int main(int argc, char **argv)
         return cmd_regions(argc - 2, argv + 2);
     if (strcmp(argv[1], "appearances") == 0)
         return cmd_appearances(argc - 2, argv + 2);
+    if (strcmp(argv[1], "import-save") == 0)
+        return cmd_import_save(argc - 2, argv + 2);
     if (strcmp(argv[1], "imports") == 0)
         return cmd_imports(argc - 2, argv + 2);
     if (strcmp(argv[1], "cartridges") == 0)

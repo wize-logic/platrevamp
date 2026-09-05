@@ -188,6 +188,15 @@ jteCodegen {
           "$region|${decompDir(decomp).asFile.absolutePath}"
         })
   }
+  // What one Platinum cartridge can produce by itself, and the most money a playthrough can hold.
+  // Both are the door an offline save is measured against when it comes back online, and both are
+  // read out of the cartridge's own tables rather than typed: a hand written species list is the
+  // one thing that could turn an honest save away.
+  register("offline") {
+    mainClass.set("de.fiereu.platrevamp.codegen.offline.Main")
+    inputDirs.from(ndsDataDir)
+    extraArgs.set(listOf(ndsDataDir.asFile.absolutePath))
+  }
   register("typechart") {
     mainClass.set("de.fiereu.platrevamp.codegen.typechart.Main")
     inputDirs.from(sourceDecompDir)
