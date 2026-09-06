@@ -35,6 +35,7 @@
 #include "location.h"
 #include "play_time.h"
 #include "player_avatar.h"
+#include "save_player.h"
 #include "savedata.h"
 #include "system_flags.h"
 #include "applications/poketch/poketch_system.h"

@@ -10,12 +10,15 @@ import de.fiereu.bytecodec.PacketCodec
 import de.fiereu.bytecodec.ReadBuffer
 import de.fiereu.bytecodec.S16LE
 import de.fiereu.bytecodec.S32LE
+import de.fiereu.bytecodec.S64LE
 import de.fiereu.bytecodec.U16LE
 import de.fiereu.bytecodec.U8
 import de.fiereu.bytecodec.WriteBuffer
 import de.fiereu.bytecodec.bytesPrefixed
 import de.fiereu.bytecodec.listPrefixed
 import de.fiereu.bytecodec.stringPrefixed
+import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.ContestType
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.PokemonStat
 import java.nio.charset.StandardCharsets
@@ -45,6 +48,12 @@ data class OfflineSaveWire(
     val badges: Int,
     val playTimeSeconds: Int,
     val position: WirePosition,
+    /**
+     * The engine's black-out warp id: a 1-based row of the cartridge's own spawn table and not a
+     * tile, so it is a place only that table can name. 0 for a save that has never been in a
+     * Pokemon Center. [de.fiereu.platrevamp.maps.generated.sinnoh.SpawnLocations] is the row.
+     */
+    val blackOutWarpId: Int,
     val monsters: List<OfflineMonster>,
     val bag: List<OfflineItem>,
     val dexSeen: Set<Int>,
@@ -62,13 +71,13 @@ data class OfflineSaveWire(
 ) {
   companion object {
     const val MAGIC = "OMIR"
-    const val VERSION = 1
+    const val VERSION = 3
 
     /**
      * What a client can send at all, which is not what an honest save holds -- the door below is
      * the one that knows that. These are only here so a malformed or hostile report is a refusal
      * rather than an allocation: six in the party and eighteen boxes of thirty is 546 monsters, a
-     * Platinum bag has under a thousand kinds, and the client reports fourteen save blocks.
+     * Platinum bag has under a thousand kinds, and the client reports fifteen save blocks.
      */
     const val MAX_MONSTERS = 1024
     const val MAX_BAG_LINES = 2048
@@ -161,6 +170,17 @@ private val MonsterCodec: Codec<OfflineMonster> =
         // silently move a boxed monster into the party.
         val container = field(U8) { if (it.container == PokemonContainer.PARTY) 0 else 1 }
         val containerSlot = field(U16LE) { it.containerSlot }
+        // The contest half, in the same shape the live monster record carries it: five condition
+        // bytes in ContestType order, sheen, and the ribbon mask whole. The mask is the engine's
+        // own `ribbonsDS2` and twenty of its sixty-four bits are ribbons; the rest mean nothing,
+        // and it is the door that says so rather than this codec.
+        val conditions = ContestType.entries.map { t -> field(U8) { it.conditions[t] and 0xFF } }
+        val sheen = field(U8) { it.sheen and 0xFF }
+        val superContestRibbons = field(S64LE) { it.superContestRibbons }
+        val metLocationLabel = field(U16LE) { it.metLocationLabel }
+        val ballItemId = field(U16LE) { it.ballItemId }
+        val pokerus = field(U8) { it.pokerus and 0xFF }
+        val markings = field(U8) { it.markings and 0xFF }
         return OfflineMonster(
             pid = pid,
             dexId = dexId,
@@ -183,6 +203,13 @@ private val MonsterCodec: Codec<OfflineMonster> =
             eggCyclesLeft = eggCyclesLeft,
             container = if (container == 0) PokemonContainer.PARTY else PokemonContainer.PC,
             containerSlot = containerSlot,
+            conditions = ContestConditions.ofList(conditions),
+            sheen = sheen,
+            superContestRibbons = superContestRibbons,
+            metLocationLabel = metLocationLabel,
+            ballItemId = ballItemId,
+            pokerus = pokerus,
+            markings = markings,
         )
       }
     }
@@ -254,6 +281,7 @@ object OfflineSaveWireCodec : PacketCodec<OfflineSaveWire>() {
     val badges = field(S32LE) { it.badges }
     val playTimeSeconds = field(S32LE) { it.playTimeSeconds }
     val position = field(PositionCodec) { it.position }
+    val blackOutWarpId = field(U16LE) { it.blackOutWarpId }
     val monsters = field(MonsterCodec.listPrefixed(U16LE)) { it.monsters }
     val bag = field(ItemCodec.listPrefixed(U16LE)) { it.bag }
     val dexSeen = field(U16LE.listPrefixed(U16LE)) { it.dexSeen.sorted() }
@@ -268,6 +296,7 @@ object OfflineSaveWireCodec : PacketCodec<OfflineSaveWire>() {
         badges = badges,
         playTimeSeconds = playTimeSeconds,
         position = position,
+        blackOutWarpId = blackOutWarpId,
         monsters = monsters,
         bag = bag,
         dexSeen = dexSeen.toSet(),

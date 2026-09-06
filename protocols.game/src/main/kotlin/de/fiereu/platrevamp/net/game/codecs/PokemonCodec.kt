@@ -42,6 +42,19 @@ private const val TAIL_TAG_HELD_ITEM = 3
 private const val HELD_ITEM_BYTES = 2
 
 /**
+ * The engine's own location label for where the monster was caught, one little-endian 16-bit value.
+ *
+ * A separate entry from [TAIL_TAG_CAUGHT_WHERE] rather than a fourth value inside it, because it is
+ * a different fact and not a fourth coordinate: a label names up to 46 map headers at once, so it
+ * cannot be derived from the triple and the triple cannot be derived from it. A monster caught on
+ * this server carries the triple and no label; one brought across from a save file carries the
+ * label and no triple, because the label is all the file holds.
+ */
+private const val TAIL_TAG_CAUGHT_LABEL = 4
+
+private const val CAUGHT_LABEL_BYTES = 2
+
+/**
  * A monster with no ribbons and no recorded catch place writes no tail at all, so every record this
  * server sent before either existed stays byte-for-byte what it was.
  */
@@ -74,6 +87,14 @@ private fun encodeTail(p: Pokemon): ByteArray {
     out.add((p.heldItemId and 0xFF).toByte())
     out.add(((p.heldItemId shr 8) and 0xFF).toByte())
   }
+  // Label 0 is the one the game draws as the Mystery Zone, which is what a record with no entry
+  // already gets, so writing it would say nothing and cost two bytes on every monster.
+  if (p.caughtLocationLabel != 0) {
+    out.add(TAIL_TAG_CAUGHT_LABEL.toByte())
+    out.add(CAUGHT_LABEL_BYTES.toByte())
+    out.add((p.caughtLocationLabel and 0xFF).toByte())
+    out.add(((p.caughtLocationLabel shr 8) and 0xFF).toByte())
+  }
   return out.toByteArray()
 }
 
@@ -104,6 +125,12 @@ private fun decodeSuperContestRibbons(tail: ByteArray): Long {
 /** The wire item id the monster is carrying, or 0 where the record carries none. */
 private fun decodeHeldItem(tail: ByteArray): Int {
   val v = tailEntry(tail, TAIL_TAG_HELD_ITEM, HELD_ITEM_BYTES) ?: return 0
+  return (v[0].toInt() and 0xFF) or ((v[1].toInt() and 0xFF) shl 8)
+}
+
+/** The location label the record carries, or 0 where it carries none. */
+private fun decodeCaughtLabel(tail: ByteArray): Int {
+  val v = tailEntry(tail, TAIL_TAG_CAUGHT_LABEL, CAUGHT_LABEL_BYTES) ?: return 0
   return (v[0].toInt() and 0xFF) or ((v[1].toInt() and 0xFF) shl 8)
 }
 
@@ -265,6 +292,7 @@ object PokemonCodec : PacketCodec<Pokemon>() {
         caughtRegionId = caughtRegionId,
         caughtBankId = caughtBankId,
         caughtMapId = caughtMapId,
+        caughtLocationLabel = decodeCaughtLabel(tail),
         friendship = friendship.toInt().coerceIn(0, MAX_FRIENDSHIP),
         heldItemId = decodeHeldItem(tail),
     )

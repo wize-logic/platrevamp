@@ -320,6 +320,17 @@ static void print_party(const platrevamp_party *p)
             printf("    holding: wire %d -> engine %u%s\n", m->held_item,
                    (unsigned)m->held_item_engine,
                    m->held_item_engine ? "" : " (no engine id)");
+        /* Where it was caught, printed only when the record said. A record
+         * carries one of two things and never both: a place, which the seat has
+         * already crossed to an engine map header and the engine turns into a
+         * location label of its own, or a location label, which is all a save
+         * file keeps of it. Which of the two is printed, because they are not
+         * the same number and a label does not name one map. */
+        if (m->caught_location_label > 0)
+            printf("    caught: location label %d\n",
+                   m->caught_location_label);
+        else if (m->caught_map_header >= 0)
+            printf("    caught: engine map header %d\n", m->caught_map_header);
         printf("    IV %d/%d/%d/%d/%d/%d  EV %d/%d/%d/%d/%d/%d (hp/atk/def/spe/spa/spd)\n",
                m->iv[0], m->iv[1], m->iv[2], m->iv[3], m->iv[4], m->iv[5],
                m->ev[0], m->ev[1], m->ev[2], m->ev[3], m->ev[4], m->ev[5]);

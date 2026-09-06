@@ -108,6 +108,7 @@ void platrevamp_script_state_reset(void);
 void platrevamp_follow_tick(void *fieldSystemVoid, int fieldReady);
 void platrevamp_follow_reset(void);
 void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c);
+void platrevamp_script_state_flush(void *fieldSystemVoid, platrevamp_client *c);
 
 FS_EXTERN_OVERLAY(game_start);
 
@@ -1012,21 +1013,28 @@ static void seat_trainer_money(TrainerInfo *info, s32 money)
  * over a region constant, back when it ran the cutscene. It does not run the
  * cutscene any more, so the constant has to live where the VM can read it.
  * Seated beside the trainer, on the same event, because both are "who this save
- * says the people are". It is a default, not the player's choice, and it stops
- * being one the day a character carries a rival name the server can send.
+ * says the people are".
  *
- * WRITTEN ON EVERY SEAT, AND THAT IS THE WHOLE POINT. `seat_trainer` runs twice:
+ * A DEFAULT AND ONLY A DEFAULT, which is what the empty test below buys. MISC
+ * now crosses whole and is stored per character (platrevamp_save_blocks.c), so the
+ * name a character already has is the name they keep; the constant fills a
+ * block nobody has written yet. Writing it unconditionally would put this
+ * build's idea of the rival back over a stored one every join, which is the
+ * two-writer problem that kept the whole block off the wire in the first place.
+ *
+ * ASKED ON EVERY SEAT, AND THAT IS STILL THE POINT. `seat_trainer` runs twice:
  * once before `GameStartNewSave` is enqueued, and again from the field once that
  * path has rolled its own. `MiscSaveBlock_Init` is in between, and it does not
- * merely clear the block -- it fills `rivalName` with CHAR_EOS explicitly. A
+ * merely clear the block -- it fills `rivalName` with MMO_CHAR_EOS explicitly. A
  * one-shot latch here therefore wrote the name into the copy that gets wiped and
  * never into the one a scene reads, which is a rival with no name on the play
  * path while a --world boot, whose ordering is the other way round, looked
  * fixed. Cheap enough to redo; the log line is what is kept to once. */
-static void seat_rival_name(SaveData *save)
+void platrevamp_rival_name_default(SaveData *save)
 {
     static int announced;
     MiscSaveBlock *misc;
+    const charcode_t *have;
     mmo_charcode buf[TRAINER_NAME_LEN + 2];
     String *name;
 
@@ -1034,6 +1042,9 @@ static void seat_rival_name(SaveData *save)
         return;
     misc = SaveData_MiscSaveBlock(save);
     if (misc == NULL)
+        return;
+    have = MiscSaveBlock_RivalName(misc);
+    if (have != NULL && have[0] != MMO_CHAR_EOS)
         return;
     name = String_Init(TRAINER_NAME_LEN + 2, HEAP_ID_APPLICATION);
     if (name == NULL)
@@ -1118,7 +1129,7 @@ static void seat_trainer(SaveData *save)
      * (platrevamp_save_blocks.c); the full character id is what the log and the
      * world-state snapshot carry. */
     seat_trainer_money(info, ws->money);
-    seat_rival_name(save);
+    platrevamp_rival_name_default(save);
 
     if (!s_player_announced
         || s_player_id != ws->character_id
@@ -1243,18 +1254,31 @@ int platrevamp_session_configured(void)
     return session_configured();
 }
 
-/* Whether the overworld may start a wild encounter on its own. It may not: the
- * server owns whether and when a wild encounter happens, so the field's per-step
- * random roll is cut and a battle begins only when the server sends one. The
- * engine's Field_CheckWildEncounter consults this (a mod patch), so with local
- * encounters off the RNG roll is never even reached.
+/* Whether the overworld may start a wild encounter on its own.
  *
- * PLATREVAMP_LOCAL_ENCOUNTERS=1 restores the engine's own roll — a measurement seam
- * for comparing the two behaviours, not a mode the client runs in. Default off. */
+ * In a session it may not: the server owns whether and when a wild encounter
+ * happens, so the field's per-step random roll is cut and a battle begins only
+ * when the server sends one. The engine's Field_CheckWildEncounter consults
+ * this (a mod patch), so with local encounters off the RNG roll is never even
+ * reached -- and that one gate is the whole door, because grass, caves, water,
+ * the radar, a swarm and the Marsh all arrive through the same call.
+ *
+ * With no session there is nobody else to ask. Offline play is the cartridge's
+ * own game, and grass that never rustles is not it, so the roll is the
+ * engine's again. Everything downstream of it already works without a server:
+ * the fight is computed and presented in this process either way.
+ *
+ * PLATREVAMP_LOCAL_ENCOUNTERS overrides in both directions, which is the seam for
+ * comparing the two behaviours on one boot. It is not a mode the client runs
+ * in. */
 int platrevamp_local_encounters_enabled(void)
 {
     const char *s = getenv("PLATREVAMP_LOCAL_ENCOUNTERS");
-    return s != NULL && s[0] != '\0' && s[0] != '0';
+
+    if (s != NULL && s[0] != '\0')
+        return s[0] != '0';
+
+    return !session_configured();
 }
 
 /* The server has moved this session into a battle. The window does not
@@ -2267,14 +2291,46 @@ static void rejoin_attempt(void)
         fprintf(stderr, "platrevamp: rejoin attempt %d\n", g_rejoin.tries);
 }
 
+/* How long a parting report may take to leave. A frame is 16 ms and the report
+ * is one small packet, so this is the socket being wedged rather than the
+ * report being large -- and a quarter of a second is under the notice the
+ * window is already showing. */
+#define LEAVE_FLUSH_MS 250
+
+/* The last thing the server hears from this session: whatever the last seconds
+ * wrote, then the hang-up.
+ *
+ * Both halves are needed and neither is obvious. The report itself is paced and
+ * holds blocks back a few seconds at a time (platrevamp_script.c), so the ordinary
+ * tick is guaranteed to be owed something at any given frame; and the send only
+ * queues, while platrevamp_client_disconnect frees the queue -- so a report framed
+ * here and not flushed is a report thrown away with the socket. */
+static void report_and_hang_up(void)
+{
+    if (g_client == NULL)
+        return;
+    platrevamp_script_state_flush(pc_lab_field_system(), g_client);
+    platrevamp_client_flush(g_client, LEAVE_FLUSH_MS);
+    platrevamp_client_disconnect(g_client);
+}
+
+/* Whether the state this session is holding is still the state the server
+ * should keep. It is, for every deliberate leave but one: a landed import has
+ * already replaced the server's copy of this character out of the save file,
+ * and a parting report of the session it replaced would put the old blocks
+ * back over the new ones (OfflineImportService replaces them wholesale). */
+enum { LEAVE_SUPERSEDED = 0, LEAVE_REPORT = 1 };
+
 /* The session ends here, on purpose, with the process. Continue Offline and a
  * landed save both leave this way: the launcher is what runs next, and it reads
  * what the session left on disk. The card is hung up before the exit so it does
  * not outlive the session that put it there. */
-static void leave_session(const char *why)
+static void leave_session(const char *why, int report)
 {
     printf("platrevamp: %s\n", why);
-    if (g_client != NULL)
+    if (report)
+        report_and_hang_up();
+    else if (g_client != NULL)
         platrevamp_client_disconnect(g_client);
     platrevamp_presence_shutdown();
     fflush(NULL);
@@ -2471,8 +2527,7 @@ static void apply_hud_cmds(void)
              * the guest's own flags, where the host's headers are hidden
              * (PC_HIDE_WIN32) and a <unistd.h> does not exist. */
             printf("platrevamp: logout -- back to character select\n");
-            if (g_client != NULL)
-                platrevamp_client_disconnect(g_client);
+            report_and_hang_up();
             mmo_plat_unsetenv("PLATREVAMP_CHARACTER");
             mmo_plat_unsetenv("PLATREVAMP_BOOT_WORLD");
             /* Hang up before the exec: the card must not outlive the session
@@ -5057,7 +5112,7 @@ void platrevamp_mod_frame(void)
      * character that save replaced, and the join is what reads the new one. */
     if (platrevamp_import_tick(g_client))
         leave_session("your save is this character now; back to the launcher,"
-                      " and Play carries on as it");
+                      " and Play carries on as it", LEAVE_SUPERSEDED);
 
     if (g_client == NULL)
         return;
@@ -5296,7 +5351,8 @@ void platrevamp_mod_frame(void)
      * for it. The session ends on a written one: the launcher adopts what
      * landed there as the offline save and PLAY OFFLINE plays it. */
     if (platrevamp_offline_export_tick(g_client))
-        leave_session("leaving the server; this game plays offline from here");
+        leave_session("leaving the server; this game plays offline from here",
+                      LEAVE_REPORT);
 
     int settled = field_settled(fs);
     int peers_ok = field_ready_for_peers(fs);
@@ -5804,7 +5860,11 @@ void platrevamp_mod_frame(void)
             g_status_flags &= ~(uint32_t)PLATREVAMP_STATUS_F_REJOIN;
             /* The hush below held every player at zero; the reseat's map
              * reload restarts the BGM, this puts the levels back. */
-            platrevamp_mixer_apply();
+            {
+                extern void platrevamp_mixer_apply(void); /* platrevamp_mixer.c */
+
+                platrevamp_mixer_apply();
+            }
         }
 
         /* Raw states, not platrevamp_status_over: once F_REJOIN is up, over()
@@ -5869,7 +5929,14 @@ void platrevamp_mod_frame(void)
      * nobody is connected to. Publish first (the launcher reads the page),
      * then leave. A refusal before we ever authenticated stays on the title
      * so the shell can say so; that path is not a dead window. Reached only
-     * once the rejoin campaign above has given up. */
+     * once the rejoin campaign above has given up.
+     *
+     * Nothing is reported on the way out of here, unlike the deliberate leaves
+     * above, and that is the link's decision rather than ours: this predicate
+     * is FAILED or a DISCONNECTED that was live, and the client sets ph to
+     * P_FAILED / P_DEAD as it sets either, which is exactly what every send
+     * refuses on. Whatever the last seconds wrote went down with the
+     * connection some seconds ago, which is what the rejoin campaign was for. */
     if (g_started && g_client != NULL
         && (g_status_flags & PLATREVAMP_STATUS_F_WAS_LIVE)
         && platrevamp_status_over((uint32_t)platrevamp_client_status(g_client),

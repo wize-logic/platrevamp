@@ -9,11 +9,16 @@
 # headless drive can all be green and the Android build still refuses it. That
 # happened on 2026-08-26 (1d53f32, fixed in 1709a03) and cost a release build.
 #
-# This puts the two warning classes back, and only those two, so the SDK headers
-# the port also compiles under -w stay quiet. Nothing here builds an object; each
-# file is compiled to /dev/null with the same command line the fused build would
-# have used, taken from `make -n` rather than reconstructed, so it cannot drift
-# from the real one.
+# This makes the two classes errors, and errors are all it reads. Nothing here
+# builds an object; each file is compiled to /dev/null with the same command
+# line the fused build would have used, taken from `make -n` rather than
+# reconstructed, so it cannot drift from the real one -- less its -w. The first
+# draft kept -w and added the two -Werror= beside it, and gcc 13 inhibits a
+# warning under -w even when the same flag promotes it to an error, so every
+# file passed whatever it called: the leave a landed save takes called the
+# answer printer above its definition for a day, this gate said ok, and the
+# NDK refused the APK (2026-09-05). The SDK headers' own warnings now print and
+# are ignored; only an `error:` line naming the file counts.
 set -u
 
 MMO_ROOT=${1:-}
@@ -74,9 +79,9 @@ echo "the mod sources declare what they call:"
 for src in $srcs; do
     base=$(basename "$src" .c)
     line=${template//$first_base/$base}
-    # Keep -w, then re-arm exactly the two classes that are fatal downstream.
-    line=${line// -w / -w -Werror=implicit-function-declaration -Werror=implicit-int }
-    out=$(eval "$line -o /dev/null" 2>&1 | grep -E "$(basename "$src")" | head -4)
+    # -w goes, or gcc keeps quiet under it; the two classes become errors.
+    line=${line// -w / -Werror=implicit-function-declaration -Werror=implicit-int }
+    out=$(eval "$line -o /dev/null" 2>&1 | grep -E "$(basename "$src").*error:" | head -4)
     if [ -z "$out" ]; then
         ok "$(basename "$src")"
     else

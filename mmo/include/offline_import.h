@@ -21,12 +21,21 @@
 /* The magic and the version at the head of every report. A reader that does
  * not know the version says so and refuses; it never guesses at the fields. */
 #define MMO_IMPORT_MAGIC   "OMIR"
-#define MMO_IMPORT_VERSION 1
+#define MMO_IMPORT_VERSION 3
 
 /* Six stats, in the server's own PokemonStat order: HP, ATK, DEF, SPA, SPD,
  * SPE. The save has exactly six of each and the client has no id space to name
  * them by, so the order is the agreement. */
 #define MMO_IMPORT_STATS 6
+
+/* The five contest conditions, in contest-type order: cool, beauty, cute,
+ * smart, tough. Four ranks of Super Contest ribbon per condition, so the
+ * ribbon mask is twenty bits. The same numbers as the live wire's
+ * MMO_MON_CONDITIONS and MMO_MON_RIBBON_RANKS, and the server's ContestType
+ * and ContestRank; kept here rather than included because this header is the
+ * launcher's too and it knows nothing else about the game wire. */
+#define MMO_IMPORT_CONDITIONS   5
+#define MMO_IMPORT_RIBBON_RANKS 4
 
 /* What one report may hold. These are the client's own ceilings and the server
  * carries the same numbers: six in the party plus eighteen boxes of thirty is
@@ -72,6 +81,24 @@ typedef struct {
     u8  egg_cycles;
     u8  box;
     u16 slot;
+    /* What a poffin and a contest left behind: the five conditions the visual
+     * and dance rounds score on, how saturated with poffins it is, and a bit
+     * per Super Contest ribbon at bit `type * MMO_IMPORT_RIBBON_RANKS + rank`,
+     * which is the engine's own `ribbonsDS2` layout. */
+    u8  cond[MMO_IMPORT_CONDITIONS];
+    u8  sheen;
+    u64 ribbons_super;
+    /* Where the save says it was caught, which is a location LABEL and not a
+     * map: the engine stamps a caught monster with the label of the map the
+     * battle was on (`BattleSystem_SetPokemonCatchData`), and 593 map headers
+     * share 125 labels, so there is no map to read back out of it. Carried as
+     * the number the file holds; 0 is the label retail itself draws as the
+     * Mystery Zone. */
+    u16 met_location;
+    /* The ball it is in, as a wire item id, or 0 for a ball with none. */
+    u16 ball;
+    u8  pokerus;
+    u8  markings;
 } mmo_import_mon;
 
 typedef struct {
@@ -112,6 +139,12 @@ typedef struct {
     s32  badges;          /* the engine's own bitfield, one bit a badge */
     s32  play_seconds;
     mmo_import_pos position;
+    /* Where a white out would have put the player: the engine's black-out warp
+     * id, which is a 1-based row of its own spawn table (`spawn_locations.c`)
+     * and not a map. The engine sets it on the way into any map the table
+     * names, so a save's copy is the last Pokemon Center its owner walked into.
+     * 0 is a save that has never been in one, and means "nothing to say". */
+    u16  black_out_warp;
 
     const mmo_import_mon  *monsters;
     int                    nmonsters;
@@ -135,7 +168,13 @@ int mmo_import_report_encode(mmo_wbuf *w, const mmo_import_report *r);
 
 /* Write the encoded report to `path`, through a temporary and a rename so a
  * crash mid-write never leaves half a report where a whole one was. 0 on
- * success; -1 with a line on stderr saying which step refused. */
+ * success; -1 with a line on stderr saying which step refused.
+ *
+ * A report the server took is set aside under `<path>.landed` rather than
+ * deleted, and that name is the answer the front door reads. This clears it,
+ * because a report written here is a LATER save than the one that answer was
+ * about: the two must never stand together, or a refused offer reads as a
+ * taken one. */
 int mmo_import_report_write(const char *path, const mmo_import_report *r);
 
 /* Read a report file whole. On success *out is malloc'd and *n is its length;

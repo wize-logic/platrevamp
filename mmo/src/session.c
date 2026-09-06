@@ -1,4 +1,4 @@
-/* session.c — the MonMMO transport session handshake. See session.h. */
+/* session.c — the PlatRevamp transport session handshake. See session.h. */
 #include "session.h"
 
 #include "platform.h"

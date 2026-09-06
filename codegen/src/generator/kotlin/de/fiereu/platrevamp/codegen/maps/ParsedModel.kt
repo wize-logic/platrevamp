@@ -90,6 +90,12 @@ data class ParsedRegion(
      * `sRareTreeLUT_*`, as -1 nothing, 0 common, 1 rare. Empty for every other region.
      */
     val headbuttLuts: Map<Int, List<List<Int>>> = emptyMap(),
+    /**
+     * The cartridge's spawn table, for a DS region whose respawns are a table rather than scripts.
+     */
+    val spawnLocations: List<ParsedSpawnLocation> = emptyList(),
+    /** Where [spawnLocations] is rendered; empty when there are none. */
+    val spawnPackage: String = "",
 )
 
 /**
@@ -110,6 +116,21 @@ data class ParsedHealLocation(
     val map: Int,
     val x: Int,
     val y: Int,
+)
+
+/**
+ * One row of Platinum's `sSpawnLocations[]` (`src/spawn_locations.c`): where a white out lands and
+ * where Fly does, in the engine's own 1-based order. [heal] is the black-out half, keyed by the map
+ * whose entry sets it; [isWarpPos] is the engine's own test for whether entering that map sets the
+ * respawn (`GetMapBlackOutWarpId`).
+ */
+data class ParsedSpawnLocation(
+    val id: Int,
+    val heal: ParsedHealLocation,
+    val flyHeader: Int,
+    val flyX: Int,
+    val flyZ: Int,
+    val isWarpPos: Boolean,
 )
 
 data class ParsedFrameScript(

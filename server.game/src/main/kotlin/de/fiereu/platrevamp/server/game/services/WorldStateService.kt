@@ -3,9 +3,11 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.utils.hexToBytes
+import de.fiereu.platrevamp.maps.generated.sinnoh.SpawnLocations
 import de.fiereu.platrevamp.net.game.packets.LocalPlayerStatePacket
-import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.RegisteredItemPacket
+import de.fiereu.platrevamp.net.game.packets.ScriptFlagEntry
+import de.fiereu.platrevamp.net.game.packets.ScriptVarEntry
 import de.fiereu.platrevamp.net.game.packets.WorldFlagTableResetPacket
 import de.fiereu.platrevamp.server.game.script.Badge
 import de.fiereu.platrevamp.server.game.script.Pokedex
@@ -78,7 +80,9 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
             stored.info.positionRegionId,
             stored.storyFlags,
             stored.storyVars,
-            saveBlocks + (WORLD_CLOCK_BLOCK to worldClockBytes())))
+            saveBlocks + (WORLD_CLOCK_BLOCK to worldClockBytes()),
+            syntheticFlags = badgeRows(stored),
+            syntheticVars = respawnRows(stored)))
 
     val containers =
         mapOf(
@@ -90,15 +94,7 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
             PokemonContainer.UNKNOWN_13 to emptyList(),
             PokemonContainer.UNKNOWN_14 to emptyList(),
         )
-    for ((container, pokemon) in containers) {
-      ctx.send(
-          PokemonContainerPacket(
-              container = container,
-              hasChange = true,
-              delete = false,
-              pokemon = pokemon,
-          ))
-    }
+    for ((container, pokemon) in containers) ctx.sendContainer(container, pokemon)
 
     // The real server sends the bag stacks interleaved with the containers, so the client has the
     // items before entering the world.
@@ -108,6 +104,28 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
     // seat: sent even when it is none, so a client holding a stale register clears it.
     ctx.send(RegisteredItemPacket(stored.info.registeredItem.toInt()))
   }
+
+  /**
+   * The Sinnoh badges as the synthetic flag rows of the 0xCB seat, so the client's reporter starts
+   * from what the server holds and the engine's own `TrainerInfo` is seated from the same list
+   * `earnedBadges` sends. Only the home region's eight: the row ids are Platinum's badge order.
+   */
+  private fun badgeRows(stored: StoredCharacter): List<ScriptFlagEntry> =
+      Badge.entries.take(Badge.PER_REGION).mapIndexedNotNull { i, badge ->
+        if (badge.key in stored.storyFlags)
+            ScriptFlagEntry((SyntheticRows.BADGE_BASE + i).toShort(), true)
+        else null
+      }
+
+  /**
+   * The respawn as the engine's own warp id, when the character's last heal location is one of
+   * Platinum's spawn rows. A location this table does not know (the new-game seed, a GBA Center)
+   * sends no row, and the engine keeps its default.
+   */
+  private fun respawnRows(stored: StoredCharacter): List<ScriptVarEntry> =
+      SpawnLocations.idFor(stored.info.lastHealLocation)?.let {
+        listOf(ScriptVarEntry(SyntheticRows.RESPAWN.toShort(), it.toShort()))
+      } ?: emptyList()
 
   /**
    * The badges this character has earned, as the wire's own list of badge ids. They live in the

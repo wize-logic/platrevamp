@@ -31,6 +31,7 @@
 #include "heap.h"
 #include "list_menu.h"
 #include "render_window.h"
+#include "save_player.h"
 #include "sound_playback.h"
 #include "string_gf.h"
 #include "string_list.h"

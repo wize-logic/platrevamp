@@ -413,7 +413,12 @@ static struct platrevamp_view_geom view_geom_of(const struct view_opts *o)
  * and the UI layer are the whole picture — and the bar's Poketch button (K)
  * asks for it back. The device itself always runs in the guest, vanilla,
  * which is exactly how the guest knows to say so; a run with no hud page
- * keeps the console's own two screens. */
+ * keeps the console's own two screens.
+ *
+ * Offline the same button answers, because the bar is up on a settled field
+ * with no server behind it too (view_ui_bar_live). It was not, once, and the
+ * touch screen was then hidden for the whole of an offline session with
+ * nothing on either screen able to bring it back. */
 static int viewer_hides_second(const struct viewer *vw)
 {
     return vw->hud.any &&

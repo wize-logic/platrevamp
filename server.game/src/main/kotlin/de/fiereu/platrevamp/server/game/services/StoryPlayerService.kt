@@ -104,15 +104,10 @@ constructor(
     session.send(SocialListEntryAddPacket(pokemon))
     species.get(dexId)?.let { session.send(acquiredMonsterDelta(pokemon, it)) }
     val fresh = characters.getCharacter(characterId)
-    session.send(
-        PokemonContainerPacket(
-            container = container,
-            hasChange = true,
-            delete = false,
-            pokemon =
-                (if (container == PokemonContainer.PC) fresh?.pcStorage else fresh?.pokemon)
-                    ?: listOf(pokemon),
-        ))
+    session.sendContainer(
+        container,
+        (if (container == PokemonContainer.PC) fresh?.pcStorage else fresh?.pokemon)
+            ?: listOf(pokemon))
     return pokemon
   }
 

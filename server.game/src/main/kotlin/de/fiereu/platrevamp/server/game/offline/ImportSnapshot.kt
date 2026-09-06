@@ -41,7 +41,7 @@ data class CharacterCopy(val character: StoredCharacter, val blocks: Map<Int, By
  */
 object ImportSnapshot {
 
-  const val VERSION = 1
+  const val VERSION = 2
 
   /** Written last and checked first, so a truncated or half-written blob is refused. */
   private const val TRAILER = 0x4F4D5342 // "OMSB"
@@ -281,6 +281,7 @@ object ImportSnapshot {
     out.writeInt(monster.caughtRegionId)
     out.writeInt(monster.caughtBankId)
     out.writeInt(monster.caughtMapId)
+    out.writeInt(monster.caughtLocationLabel)
     out.writeInt(monster.friendship)
     out.writeInt(monster.heldItemId)
     out.writeBoolean(monster.offlineOrigin)
@@ -323,6 +324,7 @@ object ImportSnapshot {
           caughtRegionId = input.readInt(),
           caughtBankId = input.readInt(),
           caughtMapId = input.readInt(),
+          caughtLocationLabel = input.readInt(),
           friendship = input.readInt(),
           heldItemId = input.readInt(),
           offlineOrigin = input.readBoolean(),

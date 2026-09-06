@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.server.game.offline
 
+import de.fiereu.platrevamp.common.ContestConditions
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.PokemonStat
 
@@ -40,6 +41,28 @@ data class OfflineMonster(
     val eggCyclesLeft: Int,
     val container: PokemonContainer,
     val containerSlot: Int,
+    /** What Poffins raised, one per contest type. */
+    val conditions: ContestConditions = ContestConditions.NONE,
+    /** How saturated with Poffins it is; nothing can raise a condition past what this leaves. */
+    val sheen: Int = 0,
+    /** Super Contest ribbons, in the mask layout `superContestRibbonBit` describes. */
+    val superContestRibbons: Long = 0L,
+    /**
+     * Where the file says it was caught, as the engine's own location LABEL.
+     *
+     * It is not a map and cannot be turned into one: a caught monster is stamped with the label of
+     * the map the battle was on, and the game's 593 map headers share 125 labels, so reading a map
+     * back out of it would be naming one of the up to 46 places that answer to the name. Carried,
+     * and nothing reads it yet -- the monster record keeps a region, bank and map, which is a
+     * different thing, and 0 is the label the game itself draws as the Mystery Zone.
+     */
+    val metLocationLabel: Int = 0,
+    /** The ball it is in, as a wire item id. Carried; the record has no home for it yet. */
+    val ballItemId: Int = 0,
+    /** The Pokerus byte, strain and days left as the file packs them. Carried, not read. */
+    val pokerus: Int = 0,
+    /** The six box markings, a bit each. Carried, not read. */
+    val markings: Int = 0,
 )
 
 /** One line of the bag. */
@@ -69,6 +92,13 @@ data class OfflineSave(
     val dexSeen: Set<Int>,
     val dexCaught: Set<Int>,
     val position: OfflinePosition,
+    /**
+     * Where a white out would have put the player, as the engine's own black-out warp id: a 1-based
+     * row of the cartridge's spawn table, 0 for a save that has never been in a Pokemon Center. It
+     * is not a position and cannot be derived from one -- a save left on a route names no row at
+     * all -- and the table is the only thing that turns it back into a place.
+     */
+    val blackOutWarpId: Int = 0,
     val playTimeSeconds: Int,
     /**
      * The script VM's own flags, by the key the story store gives them. They cross as they stand:

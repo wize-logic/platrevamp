@@ -26,8 +26,20 @@ object MonsterBirth {
 
   /** The monster of [pid] in [report], or null when it is not there or the report will not read. */
   fun find(report: ByteArray, pid: Int): OfflineMonster? =
+      monsters(report)?.firstOrNull { it.pid == pid }
+
+  /**
+   * Every personality [report] holds, or null when the report will not read.
+   *
+   * Null and empty are different answers and the caller has to tell them apart: an empty set is a
+   * play that ended holding nothing, and null is a report this server could not read, which says
+   * nothing about the play at all.
+   */
+  fun pids(report: ByteArray): Set<Int>? = monsters(report)?.mapTo(mutableSetOf()) { it.pid }
+
+  private fun monsters(report: ByteArray): List<OfflineMonster>? =
       try {
-        OfflineSaveWire.decode(report).monsters.firstOrNull { it.pid == pid }
+        OfflineSaveWire.decode(report).monsters
       } catch (_: RuntimeException) {
         null
       }

@@ -1,6 +1,6 @@
 /* codec_test.c — known-answer and round-trip checks for the wire codec.
  *
- * The oracle is the MonMMO server's own byte layer: the 112-byte LoginRequest
+ * The oracle is the PlatRevamp server's own byte layer: the 112-byte LoginRequest
  * body for user "test"/password "test" and the `05 00 AA BB CC` frame are the
  * bytes the server's bytecodec produces, transcribed here as fixtures. If these
  * pass, the C codec agrees with the server on the wire, field for field. */

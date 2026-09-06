@@ -1,4 +1,4 @@
-/* checksum.h — the two frame-checksum profiles the MonMMO transport negotiates.
+/* checksum.h — the two frame-checksum profiles the PlatRevamp transport negotiates.
  *
  * After the handshake, every frame carries a checksum tag over its (ciphertext)
  * payload, appended before the length prefix. The server picks one of two

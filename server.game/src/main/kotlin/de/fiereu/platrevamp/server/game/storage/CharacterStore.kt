@@ -65,6 +65,24 @@ const val PC_STORAGE_SIZE = PC_BOX_COUNT * PC_BOX_SIZE
 /** Slots the day care holds, which is what the game's own day care building has room for. */
 const val DAYCARE_SIZE = 2
 
+/**
+ * Whether some live session is playing a character right now.
+ *
+ * The store keeps only connected characters in memory, and it loads one back for a change that
+ * arrives while its player is away. Whether it may let that character go again is really the
+ * question "is anybody holding it", and only the session layer knows. It is a port rather than a
+ * direct dependency because the store sits under the sessions rather than beside them, and because
+ * a store built without one -- a test, a tool -- has an honest answer to give.
+ */
+fun interface CharacterPresence {
+  fun isOnline(characterId: Long): Boolean
+
+  companion object {
+    /** Nobody is connected, which is the answer for a store with no session layer over it. */
+    val NOBODY = CharacterPresence { false }
+  }
+}
+
 /** The three containers a character's monsters sit in, as a rearrangement leaves them. */
 data class Containers(
     val party: List<Pokemon>,
@@ -110,6 +128,7 @@ constructor(
     private val repository: CharacterRepository,
     private val entityIds: EntityIdService,
     scope: CoroutineScope,
+    private val presence: CharacterPresence = CharacterPresence.NOBODY,
 ) {
   private val flushJob = SupervisorJob()
   private val flushScope = CoroutineScope(scope.coroutineContext + flushJob)
@@ -121,6 +140,10 @@ constructor(
   private val persisted = ConcurrentHashMap<Long, StoredCharacter>()
   private val dirtySince = ConcurrentHashMap<Long, Long>()
   private val pendingUnload = ConcurrentHashMap.newKeySet<Long>()
+  // Characters some [withLoaded] is in the middle of. An eviction that lands while one is out is
+  // held until it comes back, for the same reason a durable mutation does not evict: the borrower
+  // is still writing, and a write to an evicted character is dropped.
+  private val loans = ConcurrentHashMap<Long, Loan>()
   private val flushLocks = ConcurrentHashMap<Long, Mutex>()
   // Held across the whole of a creation: without it two accounts submitting the same name
   // at once both read it free and both insert. The database's unique index is the backstop
@@ -675,6 +698,11 @@ constructor(
   }
 
   /**
+   * One or more [withLoaded] calls out on the same character, and what to do when the last ends.
+   */
+  private class Loan(var count: Int, val letGo: Boolean)
+
+  /**
    * Runs [block] with the character loaded, for a change that arrives while its player may not be
    * here: a replay verdict hours after the upload, the money it gives back, a moderator's undo.
    *
@@ -683,15 +711,41 @@ constructor(
    * reached on 2026-09-04. A character loaded here is written and let go again once [block] is
    * done, so nothing stays cached for somebody who is not online; one that was already here is left
    * as it was found. Null when there is no such character.
+   *
+   * Whether to let go is decided again at the end, against [presence], rather than taken from what
+   * the cache held at the start. A replay lane holds a character for as long as a boot takes, which
+   * is ample time for its player to log in behind it, and letting go of a character somebody is
+   * playing evicts it from under them: every write after that is dropped, and the session goes on
+   * as though they had landed. For the same reason an unload that arrives while [block] runs waits
+   * for it rather than pulling the character out mid-change.
    */
   suspend fun <T> withLoaded(characterId: Long, block: suspend () -> T): T? {
-    val wasCached = characters.containsKey(characterId)
-    val wasLeaving = pendingUnload.contains(characterId)
+    val letGo = !characters.containsKey(characterId) || pendingUnload.contains(characterId)
     getOrLoadCharacter(characterId) ?: return null
+    // The first borrower's answer is the one that counts: a second one arriving after the first
+    // loaded the character would otherwise find it cached and leave it that way for good.
+    loans.compute(characterId) { _, held -> held?.also { it.count++ } ?: Loan(1, letGo) }
     try {
       return block()
     } finally {
-      if (!wasCached || wasLeaving) unloadCharacterAsync(characterId)
+      var lastOut: Loan? = null
+      loans.computeIfPresent(characterId) { _, held ->
+        held.count--
+        if (held.count > 0) held
+        else {
+          lastOut = held
+          null
+        }
+      }
+      val ended = lastOut
+      if (ended != null) {
+        if (ended.letGo && !presence.isOnline(characterId)) {
+          unloadCharacterAsync(characterId)
+        } else if (pendingUnload.contains(characterId)) {
+          // Their player left while this ran and the eviction was held off. Finish it now.
+          flushCharacterAsync(characterId)
+        }
+      }
     }
   }
 
@@ -824,7 +878,9 @@ constructor(
 
   private fun maybeEvict(id: Long) {
     if (!pendingUnload.remove(id)) return
-    if (dirtySince.containsKey(id)) {
+    // A borrower still writing is put back on the queue exactly like an unwritten change: whoever
+    // clears the reason -- the next flush, or the loan coming back -- evicts then.
+    if (dirtySince.containsKey(id) || loans.containsKey(id)) {
       pendingUnload.add(id)
       return
     }

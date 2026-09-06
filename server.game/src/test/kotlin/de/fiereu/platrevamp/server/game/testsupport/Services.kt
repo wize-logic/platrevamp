@@ -132,14 +132,18 @@ fun trainerSightService(
  * character-creation handlers touch only the store and the session, so nothing here is faked; the
  * token secret is any non-empty one, since a join is not what this builds.
  */
+/** The secret a [loginService] built here verifies session tokens against. */
+val loginTestSecret: ByteArray = "a test secret".toByteArray()
+
 fun loginService(
     store: CharacterStore,
     mapManager: MapManager = MapManager(),
+    /** Pass one to be able to ask what the service bound while answering. */
+    sessions: SessionRegistry = SessionRegistry(),
 ): LoginService {
   val mapLoad = MapLoadService(mapManager)
   val interest = InterestManager()
   val presence = PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
-  val sessions = SessionRegistry()
   val story = StoryService(store)
   return LoginService(
       mapLoad,
@@ -158,7 +162,7 @@ fun loginService(
           blackoutService(store) { scriptRunner(store, mapManager, interest) },
           fieldMoveService(store, mapManager, presence),
       ),
-      SessionTokenVerifier("a test secret".toByteArray()),
+      SessionTokenVerifier(loginTestSecret),
       WorldStateService(WorldClock()),
       InMemorySaveBlockRepository(),
       fieldMoveService(store, mapManager, presence),

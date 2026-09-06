@@ -64,6 +64,7 @@ class ImportSnapshotTest :
               caughtRegionId = 3,
               caughtBankId = 1,
               caughtMapId = 86,
+              caughtLocationLabel = 91,
               friendship = 199,
               heldItemId = 5217,
               offlineOrigin = true,
@@ -115,7 +116,9 @@ class ImportSnapshotTest :
           mapOf(0xC2 to byteArrayOf(1, 2, 3, -1, 0), 0xCB to ByteArray(300) { it.toByte() })
 
       test("a fully populated character comes back exactly as it went in") {
-        val copy = ImportSnapshot.decode(ImportSnapshot.encode(CharacterCopy(character, blocks)), 1)
+        val copy =
+            ImportSnapshot.decode(
+                ImportSnapshot.encode(CharacterCopy(character, blocks)), ImportSnapshot.VERSION)
 
         copy.character.info shouldBe character.info
         copy.character.pokemon shouldBe character.pokemon
@@ -136,7 +139,9 @@ class ImportSnapshotTest :
                 .copy(eVs = spread, iVs = IVs().also { it.atk = 7 })
         val one = character.copy(pokemon = mutableListOf(monsterWith))
 
-        val back = ImportSnapshot.decode(ImportSnapshot.encode(CharacterCopy(one, emptyMap())), 1)
+        val back =
+            ImportSnapshot.decode(
+                ImportSnapshot.encode(CharacterCopy(one, emptyMap())), ImportSnapshot.VERSION)
 
         back.character.pokemon.single().eVs.hp shouldBe 252
         back.character.pokemon.single().eVs.atk shouldBe 0
@@ -154,7 +159,9 @@ class ImportSnapshotTest :
       test("a blob that stops short of its trailer is refused") {
         val blob = ImportSnapshot.encode(CharacterCopy(character, emptyMap()))
 
-        shouldThrow<Exception> { ImportSnapshot.decode(blob.copyOf(blob.size - 8), 1) }
+        shouldThrow<Exception> {
+          ImportSnapshot.decode(blob.copyOf(blob.size - 8), ImportSnapshot.VERSION)
+        }
       }
 
       // The gate that outlives everything above. A new field on one of these classes is a field the
@@ -162,7 +169,7 @@ class ImportSnapshotTest :
       // before a rollback quietly drops it.
       test("every class the codec writes by hand still has the fields it was written for") {
         withClue("CharacterInfo") { fieldsOf(CharacterInfo::class.java) shouldBe 28 }
-        withClue("Pokemon") { fieldsOf(Pokemon::class.java) shouldBe 33 }
+        withClue("Pokemon") { fieldsOf(Pokemon::class.java) shouldBe 34 }
         withClue("StoredCharacter") { fieldsOf(StoredCharacter::class.java) shouldBe 8 }
         withClue("PokemonMove") { fieldsOf(PokemonMove::class.java) shouldBe 2 }
         withClue("ContestConditions") { fieldsOf(ContestConditions::class.java) shouldBe 5 }

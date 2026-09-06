@@ -19,7 +19,9 @@ import de.fiereu.platrevamp.server.game.offline.verify.ReplayVerificationService
 import de.fiereu.platrevamp.server.game.offline.verify.ReplayWorker
 import de.fiereu.platrevamp.server.game.offline.verify.ReplayWorkerConfig
 import de.fiereu.platrevamp.server.game.script.ScriptRegistry
+import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.ChainRepository
+import de.fiereu.platrevamp.server.game.storage.CharacterPresence
 import de.fiereu.platrevamp.server.game.storage.CharacterRepository
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
@@ -177,6 +179,15 @@ object GameServerModule {
   ): ExportAnchorService =
       ExportAnchorService(
           exports, characters, runner, entityIds, scope, Dispatchers.IO, limits.cores)
+
+  /**
+   * Who is online, for the store's own decision about letting a character go. The registry answers
+   * it because the registry is where a character is bound to a session; the store takes the
+   * question rather than the registry so that it keeps knowing nothing about sockets.
+   */
+  @Provides
+  @Singleton
+  fun characterPresence(sessions: SessionRegistry): CharacterPresence = sessions
 
   @Provides
   @Singleton

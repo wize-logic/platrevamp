@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.server.game.offline
 
+import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.PokemonStat
@@ -37,6 +38,7 @@ import io.kotest.matchers.collections.shouldContain as shouldHold
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import java.time.LocalDateTime
@@ -78,6 +80,7 @@ class OfflineImportServiceTest :
           level: Int = 20,
           container: PokemonContainer = PokemonContainer.PARTY,
           slot: Int = 0,
+          metLocation: Int = 0,
       ) =
           OfflineMonster(
               pid = pid,
@@ -104,6 +107,7 @@ class OfflineImportServiceTest :
               eggCyclesLeft = 0,
               container = container,
               containerSlot = slot,
+              metLocationLabel = metLocation,
           )
 
       fun save(
@@ -111,6 +115,7 @@ class OfflineImportServiceTest :
           money: Int = 50_000,
           badges: Int = 2,
           flags: Set<String> = setOf("sinnoh/BADGE_ID_COAL", "sinnoh/BADGE_ID_FOREST"),
+          blackOutWarpId: Int = 0,
       ) =
           OfflineSave(
               trainerId = TRAINER_ID,
@@ -121,6 +126,7 @@ class OfflineImportServiceTest :
               dexSeen = setOf(TURTWIG),
               dexCaught = setOf(TURTWIG),
               position = here,
+              blackOutWarpId = blackOutWarpId,
               playTimeSeconds = 7200,
               storyFlags = flags,
               storyVars = mapOf("sinnoh/LEAGUE_VICTORIES" to 1),
@@ -195,6 +201,70 @@ class OfflineImportServiceTest :
           stored.items shouldBe mutableMapOf(SUN_STONE to 2)
           stored.storyFlags shouldHold "sinnoh/BADGE_ID_COAL"
           rig.blocks.load(id).keys shouldBe setOf(0xC2)
+        }
+      }
+
+      test("a save keyed to a region that is not the character's is refused whole") {
+        runTest {
+          val (rig, id) = rigWithCharacter(backgroundScope)
+          val before = checkNotNull(rig.store.getCharacter(id))
+          val elsewhere = save().let { it.copy(position = it.position.copy(regionId = 1)) }
+
+          val outcome = rig.service.import(request(id, elsewhere))
+
+          outcome.shouldBeInstanceOf<ImportOutcome.Refused>()
+          // And nothing of it landed: the character is still the one the store made.
+          val after = checkNotNull(rig.store.getCharacter(id))
+          after.info.money shouldBe before.info.money
+          after.pokemon.shouldBeEmpty()
+        }
+      }
+
+      test("the place a save says a monster was caught crosses onto the record as a label") {
+        runTest {
+          val (rig, id) = rigWithCharacter(backgroundScope)
+
+          // 34 is Eterna Forest in the game's own location names, and the save is the only thing
+          // that knows it: the file keeps the label a catch stamped and never the map it was on.
+          rig.service.import(
+              request(id, save(monsters = listOf(monster(0x11111111, metLocation = 34)))))
+
+          val landed = checkNotNull(rig.store.getCharacter(id)).pokemon.single()
+          landed.caughtLocationLabel shouldBe 34
+          // And the triple stays absent rather than being invented from the label: up to 46 map
+          // headers share one label, so there is no map to put here.
+          landed.caughtMapId shouldBe -1
+        }
+      }
+
+      test("a monster a save records no place for keeps the label the game draws as unknown") {
+        runTest {
+          val (rig, id) = rigWithCharacter(backgroundScope)
+
+          rig.service.import(request(id, save()))
+
+          checkNotNull(rig.store.getCharacter(id)).pokemon.single().caughtLocationLabel shouldBe 0
+        }
+      }
+
+      test("the save's black-out row becomes where a white out brings the character back to") {
+        runTest {
+          val (rig, id) = rigWithCharacter(backgroundScope)
+          val started = checkNotNull(rig.store.getCharacter(id)).info.lastHealLocation
+
+          // Row 2 of the cartridge's spawn table is Sandgem Town's Pokemon Center, bank 1 map 164
+          // at 8,6. The position cannot stand in for it: a save left on a route names no row, and
+          // the row is the only thing in the file that says where a white out lands.
+          rig.service.import(request(id, save(blackOutWarpId = 2)))
+
+          val healed = HealLocation(regionId = 3, bankId = 1, mapId = 164.toByte(), x = 8, y = 6)
+          checkNotNull(rig.store.getCharacter(id)).info.lastHealLocation shouldBe healed
+          healed shouldNotBe started
+
+          // A save that has never been in a Center says row 0, which is no row at all: the
+          // character keeps where it last healed rather than being sent to whatever 0 rounds to.
+          rig.service.import(request(id, save()))
+          checkNotNull(rig.store.getCharacter(id)).info.lastHealLocation shouldBe healed
         }
       }
 

@@ -1,6 +1,6 @@
 #ifndef PLATREVAMP_IDMAP_H
 #define PLATREVAMP_IDMAP_H
-/* idmap.h — translate ids between the MonMMO server and the pokeplatinum engine.
+/* idmap.h — translate ids between the PlatRevamp server and the pokeplatinum engine.
  *
  * The server's world state is sourced from several decompilations — species,
  * moves and maps from the GBA trees and pokeplatinum, its item catalogue from

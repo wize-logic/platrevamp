@@ -1,6 +1,6 @@
 /* p256.h — the P-256 (secp256r1) public-key operations the handshake needs.
  *
- * The MonMMO session handshake (see the transport notes) authenticates the
+ * The PlatRevamp session handshake (see the transport notes) authenticates the
  * server and agrees a session secret over NIST P-256:
  *
  *   - the server signs its 65-byte ephemeral public point with the server ROOT

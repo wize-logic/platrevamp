@@ -168,6 +168,64 @@ static void test_malformed_frame(void)
     mmo_net_close(&n);
 }
 
+/* What a send does and does not do, and what a close does to what it did not.
+ *
+ * mmo_net_send only queues; the bytes reach the socket in a later pump, and
+ * mmo_net_close frees the queue. So the last thing a session sends -- the
+ * report a deliberate leave makes on its way out -- goes nowhere unless it is
+ * drained first, and the sender cannot tell, because its send() returned 0.
+ * The oracle is the far end of the socketpair: what the peer reads is what was
+ * really sent, and end-of-stream with nothing read is the loss. */
+static void test_send_needs_a_drain(void)
+{
+    printf("a queued send reaches the peer only if it is drained:\n");
+    static const u8 msg[] = "the last report";
+    u8 got[64];
+    mmo_net n;
+    int peer;
+    ssize_t r;
+
+    if (make_pair(&n, &peer) != 0) { CHECK(0, "socketpair"); return; }
+    CHECK(mmo_net_send(&n, msg, sizeof msg) == 0, "send accepts the bytes");
+    CHECK(mmo_net_pending(&n) == sizeof msg, "and they are queued, not sent");
+    mmo_net_close(&n);
+    r = recv(peer, got, sizeof got, MSG_DONTWAIT);
+    CHECK(r == 0, "closing without a drain loses them: the peer reads EOF");
+    close(peer);
+
+    if (make_pair(&n, &peer) != 0) { CHECK(0, "socketpair"); return; }
+    CHECK(mmo_net_send(&n, msg, sizeof msg) == 0, "send accepts them again");
+    CHECK(mmo_net_drain(&n, 250) == 0, "the drain empties the queue");
+    mmo_net_close(&n);
+    r = recv(peer, got, sizeof got, MSG_DONTWAIT);
+    CHECK(r == (ssize_t)sizeof msg && memcmp(got, msg, sizeof msg) == 0,
+          "and the peer reads exactly what was sent");
+    r = recv(peer, got, sizeof got, MSG_DONTWAIT);
+    CHECK(r == 0, "then end of stream, with nothing else invented");
+    close(peer);
+}
+
+/* A peer that has gone ends the wait rather than serving it out. The hang-up
+ * path drains whatever the link's state, so a session leaving a server that
+ * already dropped it must not sit out the whole budget -- and what could not be
+ * sent is returned rather than swallowed, which is what makes the caller's
+ * warning true. */
+static void test_drain_gives_up_on_a_dead_peer(void)
+{
+    printf("a drain onto a dead peer gives up and says what is left:\n");
+    static const u8 msg[] = "the last report";
+    mmo_net n;
+    int peer;
+
+    if (make_pair(&n, &peer) != 0) { CHECK(0, "socketpair"); return; }
+    CHECK(mmo_net_send(&n, msg, sizeof msg) == 0, "queued while the link was live");
+    close(peer);
+    CHECK(mmo_net_drain(&n, 5000) == sizeof msg,
+          "the drain returns the bytes that could not go");
+    mmo_net_close(&n);
+    CHECK(mmo_net_pending(&n) == 0, "and a closed link has nothing queued");
+}
+
 /* provenance: transport | net_tests_run — frame reads over the confirmed envelope */
 int net_tests_run(void)
 {
@@ -177,6 +235,8 @@ int net_tests_run(void)
     test_dropped_before_frame();
     test_timeout_when_silent();
     test_malformed_frame();
+    test_send_needs_a_drain();
+    test_drain_gives_up_on_a_dead_peer();
     if (failures == 0)
         printf("net: all checks passed\n");
     return failures;

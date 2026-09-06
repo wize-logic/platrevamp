@@ -1,5 +1,7 @@
 package de.fiereu.platrevamp.server.game.storage
 
+import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.DEFAULT_FRIENDSHIP
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.EVs
@@ -112,6 +114,12 @@ interface GtlRepository {
 
   /** The seller's own shelf: active listings, newest first. Sold ones pay out on login instead. */
   suspend fun ownPage(sellerId: Long, offset: Int, limit: Int): GtlPage
+
+  /**
+   * One of the seller's own listings by its id, on the same terms [ownPage] shows them: a listing
+   * closed with nothing owed on it is off their shelf, and somebody else's is never theirs.
+   */
+  suspend fun findOwn(sellerId: Long, id: Long): GtlListing?
 
   /** The cheapest active listings of one item, for a market buy that fills across sellers. */
   suspend fun cheapestItemListings(itemId: Int, limit: Int): List<GtlListing>
@@ -262,6 +270,18 @@ constructor(
                 .map { it.toListing() }
                 .toList()
         GtlPage(total, rows)
+      }
+
+  override suspend fun findOwn(sellerId: Long, id: Long): GtlListing? =
+      withContext(dispatcher) {
+        dsl.selectFrom(GTL_LISTINGS)
+            .where(GTL_LISTINGS.ID.eq(id))
+            .and(GTL_LISTINGS.SELLER_ID.eq(sellerId))
+            .and(
+                GTL_LISTINGS.STATE.ne(GTL_STATE_CLOSED.toShort())
+                    .or(GTL_LISTINGS.UNCLAIMED_UNITS.gt(0)))
+            .fetchOne()
+            ?.toListing()
       }
 
   override suspend fun cheapestItemListings(itemId: Int, limit: Int): List<GtlListing> =
@@ -515,6 +535,19 @@ constructor(
           monMove4Pp = pokemon?.moves?.getOrNull(3)?.pp?.toShort(),
           monHeldItemId = pokemon?.heldItemId,
           monOfflineOrigin = pokemon?.offlineOrigin,
+          monForm = pokemon?.form?.toShort(),
+          monCondCool = pokemon?.conditions?.cool?.toShort(),
+          monCondBeauty = pokemon?.conditions?.beauty?.toShort(),
+          monCondCute = pokemon?.conditions?.cute?.toShort(),
+          monCondSmart = pokemon?.conditions?.smart?.toShort(),
+          monCondTough = pokemon?.conditions?.tough?.toShort(),
+          monSheen = pokemon?.sheen?.toShort(),
+          monSuperContestRibbons = pokemon?.superContestRibbons,
+          monCaughtRegionId = pokemon?.caughtRegionId?.toShort(),
+          monCaughtBankId = pokemon?.caughtBankId?.toShort(),
+          monCaughtMapId = pokemon?.caughtMapId?.toShort(),
+          monCaughtLocationLabel = pokemon?.caughtLocationLabel?.toShort(),
+          monFriendship = pokemon?.friendship?.toShort(),
           monIsShiny = pokemon?.isShiny,
           monHasHiddenAbility = pokemon?.hasHiddenAbility,
           monIsAlpha = pokemon?.isAlpha,
@@ -624,6 +657,22 @@ constructor(
                         ),
                     heldItemId = monHeldItemId ?: 0,
                     offlineOrigin = monOfflineOrigin ?: false,
+                    form = (monForm ?: 0).toInt(),
+                    conditions =
+                        ContestConditions(
+                            cool = (monCondCool ?: 0).toInt(),
+                            beauty = (monCondBeauty ?: 0).toInt(),
+                            cute = (monCondCute ?: 0).toInt(),
+                            smart = (monCondSmart ?: 0).toInt(),
+                            tough = (monCondTough ?: 0).toInt(),
+                        ),
+                    sheen = (monSheen ?: 0).toInt(),
+                    superContestRibbons = monSuperContestRibbons ?: 0L,
+                    caughtRegionId = (monCaughtRegionId ?: -1).toInt(),
+                    caughtBankId = (monCaughtBankId ?: -1).toInt(),
+                    caughtMapId = (monCaughtMapId ?: -1).toInt(),
+                    caughtLocationLabel = (monCaughtLocationLabel ?: 0).toInt(),
+                    friendship = (monFriendship ?: DEFAULT_FRIENDSHIP.toShort()).toInt(),
                     isShiny = monIsShiny ?: false,
                     hasHiddenAbility = monHasHiddenAbility ?: false,
                     isAlpha = monIsAlpha ?: false,

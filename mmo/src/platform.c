@@ -1595,6 +1595,19 @@ void mmo_plat_stamp(char *out, size_t cap)
              (unsigned)t.wHour, (unsigned)t.wMinute, (unsigned)t.wSecond);
 }
 
+long long mmo_plat_unix_time(void)
+{
+    FILETIME ft;
+    ULARGE_INTEGER u;
+
+    /* kernel32 on every Windows since 2000, so the XP exe still loads. */
+    GetSystemTimeAsFileTime(&ft);
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    /* 100 ns ticks since 1601-01-01, to seconds since 1970-01-01. */
+    return (long long)(u.QuadPart / 10000000ULL) - 11644473600LL;
+}
+
 /* Appended and closed each time: the file is opened for the first time by the
  * crash that writes it, so a run that ends well leaves nothing behind. */
 static void crash_emit(const char *buf, size_t n)
@@ -2438,6 +2451,16 @@ void mmo_plat_stamp(char *out, size_t cap)
     snprintf(out, cap, "%04d-%02d-%02d %02d:%02d:%02d",
              tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
              tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
+long long mmo_plat_unix_time(void)
+{
+    struct timespec ts;
+
+    /* CLOCK_REALTIME and not time(), as above. */
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+        return 0;
+    return (long long)ts.tv_sec;
 }
 
 /* open/write/close and nothing else: every call here is on the list of what a

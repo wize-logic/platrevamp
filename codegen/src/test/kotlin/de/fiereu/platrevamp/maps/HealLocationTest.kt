@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.maps
 
 import de.fiereu.platrevamp.common.HealLocation
+import de.fiereu.platrevamp.maps.generated.sinnoh.SpawnLocations
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -33,5 +34,37 @@ class HealLocationTest :
       test("a map that sets a different respawn down each branch carries none") {
         // InsideOfTruck picks the player's own bedroom by gender, which is a script's decision.
         maps.getMap(1, 75, 40).shouldNotBeNull().healLocation shouldBe null
+      }
+
+      // Platinum has no setrespawn: sSpawnLocations[] in src/spawn_locations.c, indexed by the
+      // save's black-out warp id, and entering a row's map sets that id. Header numbers are the
+      // row's index in generated/map_headers.txt, split bank:map as the wire does.
+      test("a Sinnoh Pokemon Center sets the respawn the spawn table gives it") {
+        // Row 2: MAP_HEADER_SANDGEM_TOWN_POKECENTER_1F (header 420, bank 1 map 164) at 8,6.
+        maps.getMap(3, 1, 164).shouldNotBeNull().healLocation shouldBe
+            HealLocation(regionId = 3, bankId = 1, mapId = 164.toByte(), x = 8, y = 6)
+      }
+
+      test("the player's own house in Twinleaf is the first row, at the bed") {
+        // Row 1: MAP_HEADER_TWINLEAF_TOWN_PLAYER_HOUSE_1F (header 414, bank 1 map 158) at 8,8.
+        maps.getMap(3, 1, 158).shouldNotBeNull().healLocation shouldBe
+            HealLocation(regionId = 3, bankId = 1, mapId = 158.toByte(), x = 8, y = 8)
+      }
+
+      test("a Sinnoh town sets no respawn, only the Center inside it does") {
+        // MAP_HEADER_TWINLEAF_TOWN is header 411, bank 1 map 155.
+        maps.getMap(3, 1, 155).shouldNotBeNull().healLocation shouldBe null
+      }
+
+      test("the spawn table answers a warp id by row and a row by its location") {
+        SpawnLocations.ROWS.size shouldBe 20
+        SpawnLocations.healLocation(2) shouldBe
+            HealLocation(regionId = 3, bankId = 1, mapId = 164.toByte(), x = 8, y = 6)
+        SpawnLocations.idFor(SpawnLocations.healLocation(14)) shouldBe 14
+        SpawnLocations.healLocation(0) shouldBe null
+        SpawnLocations.healLocation(21) shouldBe null
+        SpawnLocations.idFor(
+            HealLocation(regionId = 3, bankId = 1, mapId = 155.toByte(), x = 116, y = 886)) shouldBe
+            null
       }
     })

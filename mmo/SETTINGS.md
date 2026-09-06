@@ -8,7 +8,7 @@
 Three programs in this project hold settings — the front door
 (`launcher/launch_plan.c`, `$XDG_CONFIG_HOME/platrevamp/launcher.cfg`), the window
 (`viewer/`, its argv) and the game itself (the engine's own OPTIONS screen,
-written into the save) — and a fourth, the MonMMO server, holds the ones that
+written into the save) — and a fourth, the PlatRevamp server, holds the ones that
 are account state rather than preferences. A returning PokeMMO player arrives
 expecting a fifth arrangement: 31914's, where one `config/main.properties`
 holds all 220 of them.
@@ -153,17 +153,36 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 ## What the front door keeps
 
-`launcher.cfg`, 37 keys, nine of them retired and read as nothing, named
+The Android app's front door (`mmo/android/src/mmo_frontdoor.c`) keeps the
+same file under the same keys in the app's own config directory, so either
+file reads as the other. It draws the rows a device has a use for: 3D
+resolution, viewport, filter, render scale, layout, UI scale, music, SFX, the
+mixer, button mode, the drawn pad's three, and soundtrack; pacing, window
+scale, fit, fullscreen, Discord, the feed trio, theme and the key map are the
+desktop's. It asks for the same three cartridges through the system document
+picker, one slot at a time, and cuts each into the app's own directory for
+the boot and for the soundtrack composer. Its login face carries the
+desktop's second row and neighbours: PLAY OFFLINE, the take-my-save-online
+box while an offline save is newer than the server's copy, and RESTORE SAVE.
+The steps the desktop takes after a session (closing the offline record,
+adopting an exported image, saying that the server took a save) happen at
+the next front door there, because on the device the game and the door are
+one process and the game ends it.
+
+`launcher.cfg`, 38 keys, nine of them retired and read as nothing, named
 at the end of this section — unknown key refused rather than dropped:
 `user`, `rom`, `rom-hg`, `rom-bw`,
-`audio-device`, `feed`, `feed-key`, `feed-url`, `scale`, `viewport`, `camera-distance`,
+`audio-device`, `feed`, `feed-key`, `feed-url`, `feed-ca`, `scale`, `viewport`, `camera-distance`,
 `render-scale`, `hd3d`, `pace`, `layout`,
 `filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `sound`, `soundtrack`,
-`soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`. The `feed` trio is the update
+`soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`. The `feed` rows are the update
 inventory: the directory of signed documents, the public key they verify
-under, and the http URL a Play fetches them (and stale files) from first.
-A release compiles all three in and a player sets none of them; each row
-overrides its compiled half for a tester — all of it in FEED.md. scale is
+under, the URL (https, or plain http for a server on a laptop) a Play fetches
+them (and stale files) from first, and `feed-ca`, a PEM file of certificates
+trusted beside the compiled-in roots for an https channel under a private
+authority. A release compiles the first three in and a player sets none of
+them; each row overrides its compiled half for a tester -- all of it in
+FEED.md. scale is
 auto (the default: a 16:9 size
 from the display table) or 1–8. viewport is auto (default, PC_ASPECT=auto),
 native, 16:9, 16:10, 4:3 or a width. auto follows the window's own shape as
@@ -186,19 +205,19 @@ console's own 1x is no longer on offer. It was the DS's resolution on a
 screen many times its size, and every machine we ship to holds its frames a
 step above it, so a config file still holding the old number is read and
 moved up one, once: 1 becomes sd, 2 or more becomes hd, and the next save
-writes the name. The port itself rasterizes to 4 and the front door stops at
-3, because the measured Windows machine cannot hold half its frames at 4 and
-draws a smeared 3D layer there, a compose-side fault still open, so 4 is reached
-by setting PC_HD3D beside a port started directly, `mmo/play.sh`, and not
-through this door. pace is console (default) or unlimited
+writes the name. The port itself rasterizes to 4, and since the rasterizer
+stopped smearing wide frames there the front door offers it as **ultra**
+(PC_HD3D=4); a machine that cannot hold its frames at 4 drops pictures rather
+than pacing, so the row is the player's to try. pace is console (default) or unlimited
 (PC_PACE, the port's pacer). layout is fill (default), smart, stacked or
 wide. In every layout the second screen draws as nothing while the game
 would show the Poketch on it; bag, battle
 and the lobby put the second screen in a band of its own. An existing
 `launcher.cfg` is not rewritten when compiled defaults change — delete it
 or edit it. render-scale defaults to 2 and filter to linear. `music` and `sfx` are 0–100 (default 100) and travel as
-`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`. `sound` is **hd** (default) or **ds**: what
-the game's mixer puts out. hd mixes at 48,000 samples a second with cubic
+`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`. `sound` is **ds** (default) or **hd**: what
+the game's mixer puts out, the Mixer control beside Soundtrack on the Settings
+panel. hd mixes at 48,000 samples a second with cubic
 interpolation between a channel's samples, travelling as `PC_AUDIO_RATE=48000`
 and `PC_AUDIO_INTERP=cubic`, so the window opens its device at that rate and
 plays the stream as it is; ds is the console's own 32,728 Hz sample-and-hold

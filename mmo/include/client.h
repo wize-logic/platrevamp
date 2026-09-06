@@ -770,6 +770,8 @@ typedef struct {
     int vars_set;                                     /* non-zero vars */
     int out_of_range;                                 /* ids the seat could not hold */
     int running_shoes;                                /* synthetic flag 3000, see below */
+    unsigned badges;                                  /* bit i = Sinnoh badge i, flags 3001.. */
+    int respawn;                                      /* synthetic var 3009; 0 = none seated */
     /* Save blocks seated whole (game.h, mmo_save_block). Held by value because
      * the frame they arrived in is reused before the field this seats into
      * exists: a seat lands in the join burst, ahead of the map. */
@@ -797,6 +799,18 @@ typedef struct {
  * here falls outside it. A new synthetic id goes in this band and nowhere
  * else. */
 #define MMO_SCRIPT_FLAG_RUNNING_SHOES 3000
+/* The eight Sinnoh badges, one flag each: 3001 is the Coal Badge and 3008 the
+ * Beacon Badge. They are TrainerInfo bits the gym scripts set, and nothing
+ * reported them, so a badge earned online was gone at the next login and every
+ * HM gate refused again. The seat carries them too, so the reporter's shadow
+ * starts as what the server already holds. */
+#define MMO_SCRIPT_FLAG_BADGE_BASE 3001
+#define MMO_SCRIPT_BADGE_COUNT 8
+/* The engine's black-out warp id (spawn_locations.c, 1..20), as a synthetic
+ * VAR row in the same band: FieldOverworldState is not on the wire, and a
+ * fresh save answers 1 -- the player's own bed in Twinleaf -- for every white
+ * out of the session, however far the character has come. */
+#define MMO_SCRIPT_VAR_RESPAWN 3009
 
 /* --- the server-owned party ---------------------------------------------- *
  *
@@ -881,6 +895,13 @@ typedef struct {
      * that call needs the engine, so the mod makes it. `caught_at` is unix
      * seconds, 0 where the record carried none. */
     int caught_map_header;
+    /* The engine's own location label, where the record carries one in place of
+     * a map; 0 for a record that carries none. It crosses unchanged: the file it
+     * came from is this engine's own save, so its label is already an index into
+     * this engine's location names. The seat prefers it to the label it would
+     * work out from `caught_map_header`, because a record only ever carries one
+     * of the two. */
+    int caught_location_label;
     s32 caught_at;
 } platrevamp_party_mon;
 
@@ -1378,6 +1399,12 @@ int platrevamp_client_poll_event(platrevamp_client *c, platrevamp_event *ev);
 
 /* The current coarse status, for a connection indicator. */
 platrevamp_status platrevamp_client_status(const platrevamp_client *c);
+
+/* Give whatever has already been queued up to ms milliseconds to reach the
+ * server. Returns 0 once nothing is left, -1 if something never went (and says
+ * so on stderr). The last thing a session sends needs this: the disconnect
+ * below frees the send queue rather than emptying it. */
+int platrevamp_client_flush(platrevamp_client *c, int ms);
 
 /* Close the session (TCP FIN) and return the client to DISCONNECTED. Safe to
  * call at any time; a fresh start() reuses the same handle. */

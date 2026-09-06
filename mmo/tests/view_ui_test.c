@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "hud_channel.h"
+#include "status_channel.h"
 #include "view_ui.h"
 #include "view_ui_game.h"
 #include "view_ui_theme.h"
@@ -575,7 +576,61 @@ static void test_bar_offline(void)
     CHECK(ok_order, "what is left still runs left to right without overlapping");
     CHECK(ok_narrow, "a button that is off the bar is placed with no width");
     CHECK(ok_hit, "so a click where one used to be hits nothing");
+
+    /* And it gets the whole floor. There is no chat box offline -- the element
+     * is never built into the layer -- so the bar that was still leaving room
+     * for one lost about half the window and printed short labels on a shape
+     * with room for the full ones. 856x480, the smallest window the launcher
+     * will open, is such a shape. */
+    {
+        struct platrevamp_rect c = { 0, 0, 856, 480 };
+        struct view_ui_bar_layout L;
+        struct view_ui_chat_layout C;
+
+        view_ui_chat_place(&c, &C);
+        view_ui_bar_place(&c, NULL, NULL, &L);
+        CHECK(L.bar.x < C.box.x + C.box.w,
+              "offline the bar may reach across where the chat box would be");
+        CHECK(!L.shortened,
+              "and prints its full labels where the floor has room for them");
+        view_ui_offline_set(0);
+        view_ui_bar_place(&c, NULL, NULL, &L);
+        CHECK(L.bar.x >= C.box.x + C.box.w,
+              "with a chat box on that floor the bar still stops short of it");
+        view_ui_offline_set(1);
+    }
     view_ui_offline_set(0);
+}
+
+/* Whether the bar is drawn at all, which is the same question as whether its
+ * keys answer -- K among them, the one that hides and restores the touch
+ * screen. Online it is the session's state; offline the state is DISCONNECTED
+ * for the whole run and the field is what says so instead. */
+static void test_bar_live(void)
+{
+    struct platrevamp_hud_snap s;
+
+    memset(&s, 0, sizeof s);
+    CHECK(!view_ui_bar_live(NULL), "no snapshot at all is not a live bar");
+
+    s.net.state = PLATREVAMP_ST_IN_GAME;
+    s.lower = PLATREVAMP_HUD_LOWER_GUEST;
+    CHECK(view_ui_bar_live(&s), "in the world the bar is up");
+    s.net.state = PLATREVAMP_ST_JOINING_GAME;
+    CHECK(!view_ui_bar_live(&s), "on the way in it is not");
+    s.net.state = PLATREVAMP_ST_DISCONNECTED;
+    CHECK(!view_ui_bar_live(&s), "and with no session there is nothing to draw");
+
+    view_ui_offline_set(1);
+    s.lower = PLATREVAMP_HUD_LOWER_POKETCH;
+    CHECK(view_ui_bar_live(&s),
+          "offline a settled field is what puts it up, not the session");
+    s.lower = PLATREVAMP_HUD_LOWER_GUEST;
+    CHECK(!view_ui_bar_live(&s),
+          "and the title, a battle and the Underground take it down again");
+    view_ui_offline_set(0);
+    CHECK(!view_ui_bar_live(&s),
+          "with a server behind it the field alone is not enough");
 }
 
 static void test_menu_place(void)
@@ -1160,6 +1215,7 @@ int view_ui_tests_run(void)
     test_bar_table();
     test_bar_place();
     test_bar_offline();
+    test_bar_live();
     test_menu_place();
     test_menu_defs();
     test_notice_text();

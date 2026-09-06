@@ -359,15 +359,30 @@ constructor(
     log.info { "Player ${state.characterId} disconnected." }
     val charId = state.characterId
     if (charId != null) {
-      // The battle flush must land before the unload evicts the character from the cache, and
-      // before the rollback, which would otherwise be overwritten by the party it persists.
-      battleService.onDisconnect(session)
-      duelService.onDisconnect(session)
-      matchmakingService.onDisconnect(session)
-      tradeService.onDisconnect(session)
-      undergroundTalkService.onDisconnect(session)
-      session.attributes[PLAYER_STATE]?.characterId?.let(encounterService::onLeave)
-      contestService.onDisconnect(session)
+      // Give this session's hold on the character up first, and find out whether it still had one.
+      // A session displaced by a later join on the same account is torn down whenever its socket
+      // finally goes, which for a client that died without closing one is minutes after the
+      // newcomer started playing — so the character this is about may be one somebody else is out
+      // in the world with. Everything guarded below acts on the character rather than on this
+      // socket: the rollback would undo their scene, the unload would evict the copy they are
+      // playing from under them, the battle teardown would forfeit their battle and write a stale
+      // party over it, and the announcements would tell their friends they had left. Whoever holds
+      // the binding last does all of it, when they go.
+      val ours = sessionRegistry.unbindCharacter(charId, session)
+      if (!ours) {
+        log.info { "Character $charId is on a newer session; leaving its teardown to that one" }
+      }
+      if (ours) {
+        // The battle flush must land before the unload evicts the character from the cache, and
+        // before the rollback, which would otherwise be overwritten by the party it persists.
+        battleService.onDisconnect(session)
+        duelService.onDisconnect(session)
+        matchmakingService.onDisconnect(session)
+        tradeService.onDisconnect(session)
+        undergroundTalkService.onDisconnect(session)
+        encounterService.onLeave(charId)
+        contestService.onDisconnect(session)
+      }
       // Undo the interrupted script here rather than leaving it to the coroutine's own cleanup,
       // which runs on another thread and would race the flush below. The undo itself is handed to
       // the store with the unload, so that it, the last write and the eviction happen in that
@@ -375,15 +390,19 @@ constructor(
       // without the story var that says they were given, and the next login gives them again.
       val unfinishedScript = scriptRunner.takeRollback(session)
       state.inDialog = false
-      presenceService.leave(session)
-      characterStore.getCharacter(charId)?.info?.name?.let { name ->
-        socialService.announcePresence(name, false)
+      // The interest group is this socket's and has to be left either way, or a dead session goes
+      // on being sent every movement on the map it remembers. The departure it announces is the
+      // character's, and must not be announced for one somebody else is standing on.
+      presenceService.leave(session, announceDeparture = ours)
+      if (ours) {
+        characterStore.getCharacter(charId)?.info?.name?.let { name ->
+          socialService.announcePresence(name, false)
+        }
+        guildService.announcePresence(charId, false)
+        linkService.onDisconnect(charId)
+        surfaceIfUnderground(charId, state)
+        characterStore.unloadCharacterAsync(charId, unfinishedScript)
       }
-      guildService.announcePresence(charId, false)
-      linkService.onDisconnect(charId)
-      surfaceIfUnderground(charId, state)
-      sessionRegistry.unbindCharacter(charId, session)
-      characterStore.unloadCharacterAsync(charId, unfinishedScript)
     }
     sessionRegistry.unregister(session)
     multiplayerService.broadcastMessage(

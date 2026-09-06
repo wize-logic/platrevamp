@@ -169,16 +169,25 @@ class ReplayVerifier(
  * instead: a crash in the port, a wall-clock kill, a queue that ran out of week, a refusal before a
  * frame was run. Nobody pays for our bugs, and nobody gets a free retry by editing a save until the
  * worker falls over.
+ *
+ * [saidWhatItHeld] is the one way a VERIFIED answer can still be about this server. A chain that
+ * agreed session for session but whose last quit the worker could not read names nothing the
+ * verdict can speak for, so no mark comes off and the hours were spent proving something the player
+ * cannot use. An ask about one monster always said what it held: the player named it.
  */
-fun refundFor(verdict: ReplayVerdict, paid: Int): Int =
+fun keepsTheFee(verdict: ReplayVerdict, saidWhatItHeld: Boolean): Boolean =
     when (verdict) {
-      ReplayVerdict.VERIFIED,
-      ReplayVerdict.DIVERGED -> 0
+      ReplayVerdict.VERIFIED -> saidWhatItHeld
+      ReplayVerdict.DIVERGED -> true
       ReplayVerdict.INCONCLUSIVE,
-      ReplayVerdict.UNVERIFIABLE -> paid
+      ReplayVerdict.UNVERIFIABLE -> false
       ReplayVerdict.HELD,
-      ReplayVerdict.PENDING -> 0
+      ReplayVerdict.PENDING -> true
     }
+
+/** What goes back of [paid], which is all of it or none. */
+fun refundFor(verdict: ReplayVerdict, paid: Int, saidWhatItHeld: Boolean = true): Int =
+    if (keepsTheFee(verdict, saidWhatItHeld)) 0 else paid
 
 /** The one verdict that takes the provenance mark off anything. */
 fun clearsTheMark(verdict: ReplayVerdict): Boolean = verdict == ReplayVerdict.VERIFIED

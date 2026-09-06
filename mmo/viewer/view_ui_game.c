@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "status_channel.h"
+
 int view_ui_scale(int v, int text_px)
 {
     if (text_px < 1)
@@ -198,6 +200,31 @@ int view_ui_bar_shown(int i)
         && i != VIEW_UI_BAR_TRADE && i != VIEW_UI_BAR_MAIL;
 }
 
+/* Whether the bar is up at all.
+ *
+ * With a server behind the window that is the session being in the world and
+ * never in the lobby: the buttons name screens that need a character standing
+ * on a map.
+ *
+ * Offline there is no session for the state to be about, and the page carries
+ * DISCONNECTED for the whole run -- the game publishes the state of a client
+ * it never started. What it carries either way is who owns the second screen,
+ * and the game only says POKETCH from a field that is up, settled and not the
+ * Underground, which is the same standing-on-a-map the state means online.
+ * So that is the offline arm, and without one the bar never drew with no
+ * server behind the window: no Bag, no Trainer, no Pokedex, no Menu, and no
+ * Poketch button either -- which left the touch screen hidden for the whole
+ * session with nothing able to bring it back.
+ */
+int view_ui_bar_live(const struct platrevamp_hud_snap *s)
+{
+    if (s == NULL)
+        return 0;
+    if (g_offline)
+        return s->lower == PLATREVAMP_HUD_LOWER_POKETCH;
+    return s->net.state == PLATREVAMP_ST_IN_GAME;
+}
+
 const struct view_ui_item *view_ui_bar_item(int i)
 {
     if (i < 0 || i >= VIEW_UI_BAR_N)
@@ -281,8 +308,15 @@ void view_ui_bar_place(const struct platrevamp_rect *canvas,
     /* What is left of the floor once the chat box has had its share. Retail
      * sizes both by hand -- a fixed 630 bar beside a fixed chat frame -- and
      * both of ours scale, so the bar asks the chat box where it ends rather
-     * than growing across it on every window narrower than about 1600. */
-    {
+     * than growing across it on every window narrower than about 1600.
+     *
+     * Offline there is no box on that floor to leave room for: the element is
+     * never built into the layer at all. Subtracting it anyway cost the bar
+     * about half the width of the window and shortened its labels on shapes
+     * wide enough to print them -- 1280x720 among them. */
+    if (g_offline) {
+        avail = c.w - 2 * margin;
+    } else {
         struct view_ui_chat_layout chat;
 
         view_ui_chat_place(&c, &chat);

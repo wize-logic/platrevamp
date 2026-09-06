@@ -6,7 +6,7 @@
  *   - a second ECDSA case is the published RFC 6979 A.2.5 P-256 / SHA-256
  *     "sample" vector, independently confirmed to verify under OpenSSL.
  * If our derive/ECDH/verify agree with these, the field and group arithmetic
- * agrees with the reference the MonMMO server's Java crypto is built on. The
+ * agrees with the reference the PlatRevamp server's Java crypto is built on. The
  * negative cases prove a tampered signature and an off-curve point are
  * rejected rather than silently accepted. */
 #include <stdio.h>

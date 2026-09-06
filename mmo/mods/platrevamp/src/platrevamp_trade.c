@@ -32,6 +32,7 @@
 #include "field_transition.h"
 #include "heap.h"
 #include "sound.h"
+#include "sound_playback.h"
 #include "savedata/save_table.h"
 #include "save_player.h"
 #include "trainer_info.h"

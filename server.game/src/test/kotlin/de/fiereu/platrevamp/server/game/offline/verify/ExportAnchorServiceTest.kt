@@ -112,6 +112,7 @@ class ExportAnchorServiceTest :
                   badges = 0,
                   playTimeSeconds = 60,
                   position = WirePosition(1, 86, 4, 4),
+                  blackOutWarpId = 0,
                   monsters = monsters,
                   bag = emptyList(),
                   dexSeen = emptySet(),

@@ -15,6 +15,7 @@ import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.items.ItemRegistry
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.maps.generated.sinnoh.SpawnLocations
 import de.fiereu.platrevamp.moves.MoveRegistry
 import de.fiereu.platrevamp.net.game.packets.BagDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.BattleOutcomeMon
@@ -30,6 +31,7 @@ import de.fiereu.platrevamp.net.game.packets.ScriptStatePacket
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.pokemon.EvolutionRegistry
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
+import de.fiereu.platrevamp.pokemon.MoveSourceRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
@@ -48,16 +50,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
-
-/**
- * The widest save block this server will store, matching the client's own `MMO_SAVE_BLOCK_BYTES`.
- * It is a sanity bound on a blob, not a schema: the real check is on the client, which refuses a
- * seat whose length disagrees with what its own build says the block is.
- */
-private const val MAX_SAVE_BLOCK_BYTES = 8192
-
-/** Distinct save block ids one character may hold. The client keeps fourteen. */
-private const val MAX_SAVE_BLOCK_IDS = 24
 
 /**
  * What one script-state report may carry, which is what the client's own reporter will send.
@@ -140,6 +132,7 @@ constructor(
     private val presenceService: PresenceService,
     private val storyPlayerService: StoryPlayerService,
     private val learnsets: LearnsetRegistry,
+    private val moveSources: MoveSourceRegistry,
     private val undergroundTalkService: UndergroundTalkService,
     private val items: ItemRegistry,
     private val species: SpeciesRegistry,
@@ -200,7 +193,22 @@ constructor(
     if (event.session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
     val state = event.session.attributes[PLAYER_STATE] ?: return
     val characterId = state.characterId ?: return
-    val regionId = state.regionId.toByte()
+    // These rows are keyed under the CHARACTER's region, never the region the session's avatar
+    // happens to be standing in. The seat that sends them back reads the record's own field, and so
+    // do the Pokedex and the offline import, so a report keyed any other way writes rows nothing
+    // reads again -- silently, because an unknown region simply prefixes them with the empty
+    // string. The session's copy starts life as Hoenn and is only filled in when a map address is
+    // seated; the warp report below already reads the record for the same reason.
+    val stored = characterStore.getCharacter(characterId)
+    if (stored == null) {
+      // A disconnect evicts the character while its last packets are still draining. The story
+      // rows would be dropped by the store anyway; the save blocks would not, and half a scene --
+      // the game's structs without the story that says which scene wrote them -- is worse than
+      // none, so the report is refused whole.
+      log.warn { "char=$characterId reported a script state but is no longer loaded; dropped" }
+      return
+    }
+    val regionId = stored.info.positionRegionId
     val msg = event.packet
 
     // A report wider than the reporter can build is not one, so it is refused whole rather than
@@ -232,15 +240,34 @@ constructor(
     }
 
     for (flag in msg.flags) {
-      val key = VmStoryKeys.flag(regionId, flag.id.toInt() and 0xFFFF)
+      val id = flag.id.toInt() and 0xFFFF
+      val badge = SyntheticRows.badgeOf(id)
+      if (badge != null) {
+        // A badge is the character's, held under its own key (Badge) where the trainer card, the
+        // HM gates and the offline import read it, not as a vm number. Monotone: the engine never
+        // takes one away, so an off row is a fresh save's zero rather than a fact.
+        if (flag.on) {
+          storyService.setFlag(characterId, badge.key)
+          log.info { "char=$characterId earned the ${badge.name} badge" }
+        }
+        continue
+      }
+      val key = VmStoryKeys.flag(regionId, id)
       if (flag.on) storyService.setFlag(characterId, key)
       else storyService.clearFlag(characterId, key)
     }
     for (v in msg.vars) {
+      val id = v.id.toInt() and 0xFFFF
+      if (id == SyntheticRows.RESPAWN) {
+        // The engine's black-out warp id, kept as the heal location the server-run white out and
+        // the one-hop check read. A number off the spawn table is nothing to store.
+        SpawnLocations.healLocation(v.value.toInt() and 0xFFFF)?.let {
+          characterStore.setHealLocation(characterId, it)
+        }
+        continue
+      }
       storyService.setVar(
-          characterId,
-          VmStoryKeys.variable(regionId, v.id.toInt() and 0xFFFF),
-          v.value.toInt() and 0xFFFF)
+          characterId, VmStoryKeys.variable(regionId, id), v.value.toInt() and 0xFFFF)
     }
     // Whole save blocks, recorded as the bytes they arrived as. Nothing here reads inside one and
     // nothing should: the block is the game's struct, and the id is the game's own save table id.
@@ -256,11 +283,11 @@ constructor(
             " not store (empty, or past $MAX_SAVE_BLOCK_BYTES bytes)"
       }
     }
-    // A block id is the game's own save table id and the client keeps fourteen of them, but
+    // A block id is the game's own save table id and the client keeps fifteen of them, but
     // nothing here checked that, so a report could name any id in the field and each one became a
     // row. What one report carries and a story-write allowance bound the rate; this bounds the
     // total, which is what a client writing ids rather than blocks actually costs. The ceiling is
-    // well over the fourteen, so adding a block is still one line of a list on each side, and the
+    // well over the fifteen, so adding a block is still one line of a list on each side, and the
     // ids themselves are deliberately not mirrored here: pinning the engine's enum in Kotlin would
     // be a second copy to keep true.
     val known = saveBlockRepository.load(characterId)
@@ -562,14 +589,25 @@ constructor(
       // Across an evolution both learnsets count. The engine levels the monster up, teaches it
       // what the species it still is learns at that level, and only then evolves it, so a report
       // can honestly carry a move from either side of the change.
-      val learnable =
-          (mon.moves.map { it.id.toInt() } +
-                  learnsets.movesAt(mon.dexId, level) +
-                  if (dexId != mon.dexId) learnsets.movesAt(dexId, level) else emptyList())
-              .toSet()
+      // Everything the species and everything it evolved from learns AT OR BELOW the level, plus
+      // what a machine, a tutor or an egg teaches any of them: the same door the offline import
+      // keeps. The first shape of this asked for moves learned at exactly the reported level and
+      // knew no machines, so a gym fight that gained two levels, or Surf, was refused, the whole
+      // moveset thrown away and the player written down as a cheat -- and the reseat that
+      // followed took the HM off the engine's copy too. A species no table knows is allowed
+      // through and said so: "cannot learn it" and "nothing here knows" are different answers.
+      val chain = (withPreEvolutions(dexId) + withPreEvolutions(mon.dexId)).distinct()
+      val levelUp =
+          chain.flatMap { id -> learnsets.get(id).filter { it.level <= level }.map { it.moveId } }
+      val taught = chain.mapNotNull { moveSources.get(it) }
+      val hasTable = levelUp.isNotEmpty() || taught.isNotEmpty()
+      val learnable = (mon.moves.map { it.id.toInt() } + levelUp).toSet()
       val reportedMoves = entry.moves.filter { it.id != 0 }
       val unlearnable =
-          reportedMoves.filter { it.id !in learnable || moveRegistry.get(it.id) == null }
+          reportedMoves.filter { m ->
+            moveRegistry.get(m.id) == null ||
+                (hasTable && m.id !in learnable && taught.none { it.teaches(m.id) })
+          }
       val moves =
           if (unlearnable.isEmpty()) {
             reportedMoves.map {
@@ -581,8 +619,9 @@ constructor(
                 characterId,
                 ViolationLog.Kind.ILLEGAL_MOVESET,
                 "reports monster ${entry.id} (dex ${mon.dexId}) knowing" +
-                    " ${unlearnable.joinToString { "${it.id}" }}, which nothing at level $level" +
-                    " could have taught it; the stored moveset stands")
+                    " ${unlearnable.joinToString { "${it.id}" }}, which nothing up to level" +
+                    " $level, no machine, no tutor and no egg could have taught it; the stored" +
+                    " moveset stands")
             emptyList()
           }
       // The contest half of the same report. All three only ever go up: a Poffin adds to a
@@ -720,6 +759,17 @@ constructor(
    * those is allowed. That still bounds the claim to a species this one really becomes: a Magikarp
    * cannot report itself a Dragonite, and it cannot report itself a Gyarados at level 5.
    */
+  /** [dexId] and everything it evolved from, which learned what a stage cannot re-learn. */
+  private fun withPreEvolutions(dexId: Int): List<Int> {
+    val chain = mutableListOf(dexId)
+    var frontier = listOf(dexId)
+    repeat(EvolutionRegistry.MAX_EVOLUTION_STEPS) {
+      frontier = frontier.flatMap { evolutions.preEvolutionsOf(it) }.filter { it !in chain }
+      chain += frontier
+    }
+    return chain
+  }
+
   private fun evolvedDexId(
       characterId: Long,
       mon: Pokemon,
@@ -908,18 +958,8 @@ constructor(
       }
     }
     characterStore.getCharacter(characterId)?.let { fresh ->
-      session.send(
-          PokemonContainerPacket(
-              container = PokemonContainer.PARTY,
-              hasChange = true,
-              delete = false,
-              pokemon = fresh.pokemon))
-      session.send(
-          PokemonContainerPacket(
-              container = PokemonContainer.PC,
-              hasChange = true,
-              delete = false,
-              pokemon = fresh.pcStorage))
+      session.sendContainer(PokemonContainer.PARTY, fresh.pokemon)
+      session.sendContainer(PokemonContainer.PC, fresh.pcStorage)
     }
   }
 
@@ -1007,18 +1047,13 @@ constructor(
           "char=$characterId re-reported the grant of dex ${msg.dexId} seed ${msg.seed}" +
               " (already monster ${twin.id}); refused"
         }
-        session.send(
-            PokemonContainerPacket(
-                container = twin.container,
-                hasChange = true,
-                delete = false,
-                pokemon =
-                    when (twin.container) {
-                      PokemonContainer.PC -> stored?.pcStorage
-                      PokemonContainer.DAYCARE -> stored?.daycare
-                      else -> stored?.pokemon
-                    }.orEmpty(),
-            ))
+        session.sendContainer(
+            twin.container,
+            when (twin.container) {
+              PokemonContainer.PC -> stored?.pcStorage
+              PokemonContainer.DAYCARE -> stored?.daycare
+              else -> stored?.pokemon
+            }.orEmpty())
         return
       }
     }

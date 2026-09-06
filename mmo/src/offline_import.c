@@ -2,7 +2,7 @@
  *
  * The layout mirrors server.game's OfflineSaveWire.kt field for field, and the
  * two are kept in step by OfflineSaveWireTest.kt on that side, whose vector is
- * a report this encoder wrote (a run of it from 2026-09-04) read back field for
+ * a report this encoder wrote (a run of it from 2026-09-05) read back field for
  * field: a change on either side the other did not make fails it on the field.
  * That is one direction; nothing on this side decodes.
  *
@@ -11,6 +11,7 @@
  * a trainer name -- has already been through the engine's charmap into ASCII
  * on the way here, so the encode is a copy.
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +90,17 @@ static void put_mon(mmo_wbuf *w, const mmo_import_mon *m)
     mmo_put_u8(w, m->egg_cycles);
     mmo_put_u8(w, m->box ? 1 : 0);
     mmo_put_u16le(w, m->slot);
+    for (i = 0; i < MMO_IMPORT_CONDITIONS; i++)
+        mmo_put_u8(w, m->cond[i]);
+    mmo_put_u8(w, m->sheen);
+    /* Signed on the wire because the server reads it with S64LE, the same way
+     * the live monster record's mask crosses. Twenty of the sixty-four bits
+     * are ribbons and the rest are the engine's own spare room. */
+    mmo_put_s64le(w, (s64)m->ribbons_super);
+    mmo_put_u16le(w, m->met_location);
+    mmo_put_u16le(w, m->ball);
+    mmo_put_u8(w, m->pokerus);
+    mmo_put_u8(w, m->markings);
 }
 
 int mmo_import_report_encode(mmo_wbuf *w, const mmo_import_report *r)
@@ -108,6 +120,7 @@ int mmo_import_report_encode(mmo_wbuf *w, const mmo_import_report *r)
     mmo_put_u16le(w, r->position.map);
     mmo_put_s16le(w, r->position.x);
     mmo_put_s16le(w, r->position.y);
+    mmo_put_u16le(w, r->black_out_warp);
 
     if (put_count_u16(w, r->nmonsters, MMO_IMPORT_MAX_MONSTERS, "monsters") != 0)
         return -1;
@@ -170,6 +183,7 @@ int mmo_import_report_write(const char *path, const mmo_import_report *r)
 {
     mmo_wbuf w;
     char tmp[1024];
+    char answered[sizeof tmp + 16];
     FILE *f;
     size_t wrote;
     int rc = -1;
@@ -207,6 +221,16 @@ int mmo_import_report_write(const char *path, const mmo_import_report *r)
         fprintf(stderr, "platrevamp: cannot put the save report at %s\n", path);
         remove(tmp);
     } else {
+        /* A report the server took is set aside under `<path>.landed`, and
+         * that name is what the front door reads to say whether the save it
+         * offered was taken. A report standing here again is a LATER save, so
+         * the answer about the one before it is not about this one -- left
+         * where it is, the next offer the server REFUSES still reads as
+         * landed, and the player is told their game is on the server. */
+        snprintf(answered, sizeof answered, "%s.landed", path);
+        if (remove(answered) != 0 && errno != ENOENT)
+            fprintf(stderr, "platrevamp: the answer about the last save could not"
+                    " be cleared at %s\n", answered);
         rc = 0;
     }
     mmo_wbuf_free(&w);

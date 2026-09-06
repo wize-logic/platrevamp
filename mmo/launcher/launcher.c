@@ -136,6 +136,21 @@ static void note_say(void *ud, const char *line)
     launch_gui_progress(line);
 }
 
+/* The other half of note_say: a line the player is meant to notice rather
+ * than watch go by. */
+static void note_warn(void *ud, const char *line)
+{
+    say(ud, 1, "%s", line);
+}
+
+/* And the same in the ordinary colour, for a caller that reports what it did
+ * rather than how far it has got: no frame is pumped, because nothing behind
+ * this one is blocking the window. */
+static void note_good(void *ud, const char *line)
+{
+    say(ud, 0, "%s", line);
+}
+
 static void note_print(void *ud, const char *line)
 {
     (void)ud;
@@ -681,64 +696,36 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         say(u, 1, "%s", err);
         return -1;
     }
-    /* A name that will not clear is said and played through WITHOUT an export
-     * rather than played with one that might be an old image: the session is
-     * what the player pressed Play for, and Continue Offline can wait for a
-     * launch that could tidy up after the last one. */
-    if (mmo_launch_export_open(port_exe, (long)mmo_plat_pid(), &exp,
-                               err, sizeof err) != 0) {
-        say(u, 1, "%s", err);
-        memset(&exp, 0, sizeof exp);
-    }
-    /*
-     * The offline save, when it is newer than the copy the server was last
-     * handed. The answer is the player's -- `take_save_online` is what the box
-     * on the front door set, and nothing is offered without it -- and the game
-     * carries the report up once it has a character to land it on.
-     */
-    if (u->take_save_online) {
-        mmo_launch_import offer;
-
-        if (mmo_launch_import_offer(port_exe, &offer)) {
-            char chain[MMO_LAUNCH_PATH];
-            char cerr[MMO_LAUNCH_TEXT];
-
-            snprintf(exp.import, sizeof exp.import, "%s", offer.report);
-            say(u, 0, "your offline save goes online with this session");
-            /* And the sessions behind it, so the server can check the save
-             * against the play that produced it. Never a reason not to offer
-             * the save: without them it lands the same way and stays marked,
-             * which is where every imported save starts. */
-            if (mmo_launch_chain_collect(port_exe, chain, sizeof chain,
-                                         cerr, sizeof cerr) == 1)
-                snprintf(exp.chain, sizeof exp.chain, "%s", chain);
-            else if (cerr[0] != '\0')
-                say(u, 1, "%s", cerr);
-        } else {
-            say(u, 1, "there is no offline save newer than the one this"
-                      " character was last given, so none is being offered");
-        }
-    }
-    if (exp.save[0] != '\0')
-        rc = mmo_launch_plan_build_export(&u->set, port_exe, view_exe, NULL,
-                                          (long)mmo_plat_pid(), &exp, &plan,
-                                          err, sizeof err);
-    else
-        rc = mmo_launch_plan_build(&u->set, port_exe, view_exe, NULL,
-                                   (long)mmo_plat_pid(), &plan, err, sizeof err);
+    mmo_launch_install_root(port_exe, root, sizeof root);
+    /* What an earlier launch could not adopt and kept instead. Before this
+     * session names its own handoff, because the name is the launcher's
+     * process id and a repeated one would clear a game nobody has picked up
+     * yet -- and because a full disk that has since been emptied is all that
+     * stood between that game and the offline row. */
+    if (mmo_launch_export_sweep(port_exe, mmo_feed_installed_revision(root),
+                                note_warn, u) > 0)
+        say(u, 0, "a game from an earlier session is saved for offline play;"
+                  " PLAY OFFLINE picks it up, and any earlier save is under"
+                  " Restore save");
+    rc = mmo_launch_plan_build_session(&u->set, port_exe, view_exe, NULL,
+                                       (long)mmo_plat_pid(),
+                                       u->take_save_online,
+                                       note_good, note_warn, u, &exp, &plan,
+                                       err, sizeof err);
     if (rc != 0) {
         say(u, 1, "%s", err);
         mmo_launch_export_close(&exp);
         return -1;
     }
     rc = play(&plan, u);
-    mmo_launch_install_root(port_exe, root, sizeof root);
     adopted = mmo_launch_export_adopt(&exp, NULL,
                                       mmo_feed_installed_revision(root),
                                       stamp, sizeof stamp, err, sizeof err);
-    mmo_launch_export_close(&exp);
     if (adopted < 0)
         say(u, 1, "%s", err);
+    if (mmo_launch_export_settle(&exp, adopted))
+        say(u, 1, "the game you just played is still at %s, and nothing has"
+                  " been thrown away", exp.save);
     else if (adopted > 0)
         say(u, 0, "your game is saved for offline play; PLAY OFFLINE picks it"
                   " up, and any earlier save is under Restore save");
@@ -787,11 +774,19 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
         say(u, 1, "%s", err);
         return -1;
     }
+    mmo_launch_install_root(port_exe, root, sizeof root);
+    /* Here too, and here it decides which game is played: a handoff an earlier
+     * launch kept is the newest session there is, and the row below opens the
+     * offline save as it stands. Sweeping after it would play the older one
+     * and adopt over the top of it at the next Play. */
+    if (mmo_launch_export_sweep(port_exe, mmo_feed_installed_revision(root),
+                                note_warn, u) > 0)
+        say(u, 0, "a game from an earlier session was picked up, and any"
+                  " earlier save is under Restore save");
     if (mmo_launch_offline_open(port_exe, NULL, &off, err, sizeof err) != 0) {
         say(u, 1, "%s", err);
         return -1;
     }
-    mmo_launch_install_root(port_exe, root, sizeof root);
     if (mmo_launch_offline_begin(&off, mmo_feed_installed_revision(root),
                                  err, sizeof err) != 0) {
         say(u, 1, "%s", err);
@@ -1043,7 +1038,8 @@ static int update_gate(const mmo_launch_settings *s, const char *argv0,
     for (i = 0; self[i] != '\0'; i++)
         if (self[i] == '\\')
             self[i] = '/';
-    return mmo_update_run(url, dir, &key, root, self, note, tick, ud,
+    return mmo_update_run(url, s->feed_ca[0] != '\0' ? s->feed_ca : NULL,
+                          dir, &key, root, self, note, tick, ud,
                           &self_updated, msg, cap);
 }
 
@@ -1079,8 +1075,9 @@ static int latest_gate(const mmo_launch_settings *s, const char *argv0,
     }
     if (load_feed_key(s, &key, msg, cap) != 0)
         return -1;
-    if (mmo_update_latest_revision(url, &key, &latest, line,
-                                   sizeof line) != 0) {
+    if (mmo_update_latest_revision(url,
+                                   s->feed_ca[0] != '\0' ? s->feed_ca : NULL,
+                                   &key, &latest, line, sizeof line) != 0) {
         snprintf(msg, cap, "%s", line);
         return -1;
     }
@@ -1481,23 +1478,43 @@ int main(int argc, char **argv)
     if (print_plan) {
         mmo_launch_plan plan;
         mmo_launch_export exp;
+        mmo_launch_offline off;
         int built;
 
-        /* The plan Play would run, including where Continue Offline would
-         * write: a printed plan that leaves a name out is a plan nobody can
-         * reproduce by hand. Naming it makes the save folder and clears this
-         * process's own handoff, which is what Play does too. */
-        if (mmo_launch_export_open(port_exe, (long)mmo_plat_pid(), &exp,
-                                   err, sizeof err) != 0)
-            memset(&exp, 0, sizeof exp);
-        if (exp.save[0] != '\0')
-            built = mmo_launch_plan_build_export(&u.set, port_exe, view_exe,
-                                                 NULL, (long)mmo_plat_pid(),
-                                                 &exp, &plan, err, sizeof err);
-        else
-            built = mmo_launch_plan_build(&u.set, port_exe, view_exe, NULL,
-                                          (long)mmo_plat_pid(), &plan,
-                                          err, sizeof err);
+        /* Asked for the offline row, print the offline row. It is the launch
+         * that most needs reading before it is started -- it names the save
+         * file the game opens and the recording it writes beside it -- and
+         * what came out instead was the online plan, with a session, an
+         * account and PC_SAVE=none. Naming the row makes the save folder, as
+         * the export below does; only the session record is left unwritten,
+         * because printing a plan does not start a session. */
+        if (play_offline) {
+            if (mmo_launch_offline_open(port_exe, NULL, &off, err,
+                                        sizeof err) != 0) {
+                fprintf(stderr, "platrevamp-launch: %s\n", err);
+                return 1;
+            }
+            if (mmo_launch_plan_build_offline(&u.set, port_exe, view_exe, NULL,
+                                              (long)mmo_plat_pid(), &off, &plan,
+                                              err, sizeof err) != 0) {
+                fprintf(stderr, "platrevamp-launch: %s\n", err);
+                return 1;
+            }
+            mmo_launch_plan_print(&plan, stdout);
+            return 0;
+        }
+        /* The plan Play would run, built by the same call Play builds it
+         * with: where Continue Offline would write, and the save
+         * --take-save-online would carry up. A printed plan that leaves a name
+         * out is a plan nobody can reproduce by hand. Naming them makes the
+         * save folder and clears this process's own handoff, which is what
+         * Play does too; nothing is said along the way, because printing a
+         * plan is not the moment to narrate one. */
+        built = mmo_launch_plan_build_session(&u.set, port_exe, view_exe, NULL,
+                                              (long)mmo_plat_pid(),
+                                              u.take_save_online, NULL, NULL,
+                                              NULL, &exp, &plan,
+                                              err, sizeof err);
         if (built != 0) {
             fprintf(stderr, "platrevamp-launch: %s\n", err);
             return 1;
@@ -1505,13 +1522,6 @@ int main(int argc, char **argv)
         mmo_launch_plan_print(&plan, stdout);
         return 0;
     }
-    /*
-     * Play without the menu: the same settings, the same plan, the same fork,
-     * with no window of our own in the way. It is what a shortcut or a packaged
-     * artifact runs when a player has already chosen everything, and it is the
-     * only way the handoff itself can be exercised without a person pressing a
-     * key — so it is also how a run checks it.
-     */
     if (list_saves) {
         char stamps[MMO_LAUNCH_SAVE_KEEP][MMO_LAUNCH_STAMP];
         char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8];
@@ -1549,32 +1559,23 @@ int main(int argc, char **argv)
         return rc == 0 ? 0 : 1;
     }
 
+    /*
+     * Play without the menu: the same settings, the same plan, the same fork,
+     * with no window of our own in the way. It is what a shortcut or a packaged
+     * artifact runs when a player has already chosen everything, and it is the
+     * only way the handoff itself can be exercised without a person pressing a
+     * key -- so it is also how a run checks it.
+     *
+     * Through the menu's own Play, not a launch of its own. The copy it used
+     * to run was the gates and a bare plan, so a session started this way had
+     * nowhere to write itself out to, ignored --take-save-online, and left
+     * nothing for the next launch to adopt. Every line it says goes to the
+     * launcher's log; the last one is printed here.
+     */
     if (play_now) {
-        mmo_launch_plan plan;
-
-        /* Before the plan, not after: a game that should not start should not
-         * have a command line composed for it either. */
-        if (update_gate(&u.set, argv[0], note_print, NULL, NULL, feed_msg,
-                        sizeof feed_msg) != 0)
-            fprintf(stderr, "platrevamp-launch: %s\n", feed_msg);
-        else if (feed_msg[0] != '\0')
-            printf("platrevamp-launch: %s\n", feed_msg);
-        if (feed_gate(&u.set, argv[0], port_exe, feed_msg, sizeof feed_msg) != 0) {
-            fprintf(stderr, "platrevamp-launch: %s\n", feed_msg);
-            return 1;
-        }
-        if (mmo_soundcompose_ensure(&u.set, port_exe, note_print, NULL,
-                                    err, sizeof err) != 0) {
-            fprintf(stderr, "platrevamp-launch: %s\n", err);
-            return 1;
-        }
-        if (mmo_launch_plan_build(&u.set, port_exe, view_exe, NULL,
-                                  (long)mmo_plat_pid(), &plan, err, sizeof err) != 0) {
-            fprintf(stderr, "platrevamp-launch: %s\n", err);
-            return 1;
-        }
-        rc = play(&plan, &u);
-        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", u.menu.status);
+        rc = start_play(&u, cfg_path, argv[0], port_exe, view_exe);
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n",
+                u.menu.status);
         return rc == 0 ? 0 : 1;
     }
 

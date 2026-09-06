@@ -47,8 +47,11 @@ for f in "$DEST"/platrevamp-"$VERSION"-*; do
         *.apk)    apk=1;;
         *)        desktop=1;;
     esac
-    sha=''
-    [ -f "$f.sha256" ] && sha=$(cut -d' ' -f1 < "$f.sha256")
+    # The archive's own hash, taken from the file that is in the folder. The
+    # .sha256 beside a desktop zip is package.sh's manifest of the unpacked
+    # tree, not the zip's digest, and this used to read a sidecar under a
+    # name nothing wrote, so the column stayed empty on every release.
+    sha=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)
     size=$(( ( $(stat -c %s "$f" 2>/dev/null || stat -f %z "$f") + 1048575 ) / 1048576 ))
     rows="$rows      <tr><td><a href=\"$(printf '%s' "$name" | esc)\">$(label "$name" | esc)</a></td>"
     rows="$rows<td>${size} MB</td><td class=\"sha\">$(printf '%s' "$sha" | esc)</td></tr>

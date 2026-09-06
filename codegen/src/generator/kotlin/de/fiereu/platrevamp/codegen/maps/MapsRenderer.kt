@@ -29,6 +29,7 @@ class MapsRenderer(
     regions.filter { it.terrainPackage.isNotEmpty() }.forEach(::renderTerrain)
     regions.mapNotNull { it.marts }.forEach(::renderMarts)
     regions.map { it.headbuttLuts }.filter { it.isNotEmpty() }.forEach(::renderHeadbuttLuts)
+    regions.filter { it.spawnLocations.isNotEmpty() }.forEach(::renderSpawnLocations)
 
     val references = mutableListOf<String>()
     for (map in maps) {
@@ -84,6 +85,45 @@ class MapsRenderer(
                   "          listOf(${it.joinToString(", ")}),\n"
                 } +
                 "      )\n" +
+                "}\n")
+  }
+
+  /**
+   * The cartridge's spawn table, in its own order, so a row's index is the engine's own warp id.
+   * Plain data, written rather than templated, and public because the server reads it: a respawn
+   * the client reports is this id and a respawn the server seats is looked up by its location.
+   */
+  private fun renderSpawnLocations(region: ParsedRegion) {
+    val dir = File(outputDir, region.spawnPackage.replace('.', '/'))
+    dir.mkdirs()
+    File(dir, "SpawnLocations.kt")
+        .writeText(
+            "package ${region.spawnPackage}\n\n" +
+                "import de.fiereu.platrevamp.common.HealLocation\n\n" +
+                "/**\n" +
+                " * The cartridge's `sSpawnLocations[]`, one row per place a white out can land, in the\n" +
+                " * engine's own order: the save's black-out warp id is a 1-based index into [ROWS].\n" +
+                " * [FLY] is the same table's other half, the tile Fly lands on, by the same id.\n" +
+                " */\n" +
+                "object SpawnLocations {\n" +
+                "  val ROWS: List<HealLocation> =\n      listOf(\n" +
+                region.spawnLocations.joinToString("") {
+                  "          HealLocation(regionId = ${it.heal.region}.toByte(), " +
+                      "bankId = ${it.heal.bank}.toByte(), mapId = ${it.heal.map}.toByte(), " +
+                      "x = ${it.heal.x}.toShort(), y = ${it.heal.y}.toShort()),\n"
+                } +
+                "      )\n\n" +
+                "  /** Fly's landing per row: header, x, z. */\n" +
+                "  val FLY: List<Triple<Int, Int, Int>> =\n      listOf(\n" +
+                region.spawnLocations.joinToString("") {
+                  "          Triple(${it.flyHeader}, ${it.flyX}, ${it.flyZ}),\n"
+                } +
+                "      )\n\n" +
+                "  /** Where warp id [id] lands, or null for an id off the table. */\n" +
+                "  fun healLocation(id: Int): HealLocation? = ROWS.getOrNull(id - 1)\n\n" +
+                "  /** The warp id whose row is [location], or null for a location that is no row. */\n" +
+                "  fun idFor(location: HealLocation?): Int? =\n" +
+                "      location?.let { ROWS.indexOf(it).takeIf { i -> i >= 0 }?.plus(1) }\n" +
                 "}\n")
   }
 

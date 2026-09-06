@@ -908,14 +908,8 @@ constructor(
     // on screen until the next join. The cartridge says so in the battle text too.
     if (caught.container == PokemonContainer.PC) {
       emitter.sendNotice(battle, "${battle.opponentMon().species.name} was transferred to a Box.")
-      battle.session.send(
-          PokemonContainerPacket(
-              container = PokemonContainer.PC,
-              hasChange = true,
-              delete = false,
-              pokemon = characterStore.getCharacter(battle.charId)?.pcStorage.orEmpty(),
-          ),
-      )
+      battle.session.sendContainer(
+          PokemonContainer.PC, characterStore.getCharacter(battle.charId)?.pcStorage.orEmpty())
     }
     Pokedex.markCaught(characterStore, battle.session, battle.charId, caught.dexId)
     endBattle(battle, BattleResult.CAUGHT)

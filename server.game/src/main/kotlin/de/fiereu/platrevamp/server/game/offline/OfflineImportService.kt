@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.server.game.offline
 
 import de.fiereu.platrevamp.common.CharacterInfo
+import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.EVs
@@ -8,6 +9,7 @@ import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.PokemonStat
 import de.fiereu.platrevamp.common.enums.Region
+import de.fiereu.platrevamp.maps.generated.sinnoh.SpawnLocations
 import de.fiereu.platrevamp.offline.CartridgeLimits
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
@@ -148,6 +150,18 @@ class OfflineImportService(
         characters.getOrLoadCharacter(request.characterId)
             ?: return ImportOutcome.Refused("that character is not on this server")
     val userId = stored.info.userId
+    // The save's keys must already be the character's own. Everything downstream assumes it: the
+    // badges before and after are counted under two different names otherwise, the story rows the
+    // door keeps are matched by a prefix that would not be the one they were written under, and
+    // the position becomes the character's stored region. Refused rather than re-keyed here,
+    // because a caller that got this wrong got it wrong about the whole save.
+    if (request.save.position.regionId != stored.info.positionRegionId.toInt()) {
+      log.warn {
+        "char=${request.characterId} offered a save keyed to region" +
+            " ${request.save.position.regionId}, not its own ${stored.info.positionRegionId}"
+      }
+      return ImportOutcome.Refused("that save is not keyed to this character's region")
+    }
 
     val busy = whatIsInTheWay(stored)
     if (busy != null) return ImportOutcome.TryAgain(busy)
@@ -450,6 +464,7 @@ class OfflineImportService(
                 positionMapId = checked.position.mapId.toByte(),
                 positionX = checked.position.x.toShort(),
                 positionY = checked.position.y.toShort(),
+                lastHealLocation = healPointOf(checked, regionId) ?: info.lastHealLocation,
             ),
         pokemon = party.toMutableList(),
         pcStorage = box.toMutableList(),
@@ -508,10 +523,38 @@ class OfflineImportService(
         form = monster.form,
         friendship = monster.friendship,
         heldItemId = monster.heldItemId,
+        // What the save's own contests and Poffins left on it. The ball it is in, the Pokerus it
+        // is carrying and its box markings come across too and stop here: the record has nowhere
+        // to keep them.
+        conditions = monster.conditions,
+        sheen = monster.sheen,
+        superContestRibbons = monster.superContestRibbons,
+        // Where the file says it was caught. A label and not a map: the file keeps no map, and the
+        // 125 labels the game's 593 headers share cannot be told apart, so the triple the record
+        // usually carries stays empty and the client draws this instead.
+        caughtLocationLabel = monster.metLocationLabel,
         // The fence. Every monster an import brings wears it, and only a replayed session takes it
         // off; what it costs is the market and the ranked ladder, and nothing else.
         offlineOrigin = true,
     )
+  }
+
+  /**
+   * Where the save says a white out would land, as the location this server keeps.
+   *
+   * The file carries the engine's own black-out warp id, which is a row of `spawn_locations.c`'s
+   * table and not a tile: a save left standing on a route names no place at all, so the position
+   * cannot stand in for it. [SpawnLocations] is that same table, generated from the same decomp the
+   * client's engine is built from, and it is the only thing that turns a row back into a place --
+   * which is why this is Sinnoh's alone, the region that table belongs to.
+   *
+   * Null for a save that has never been in a Pokemon Center (row 0) and for a row this table does
+   * not have, which is a report from a build whose table is not this one. Both leave the character
+   * with the heal location it already had rather than inventing one.
+   */
+  private fun healPointOf(save: OfflineSave, regionId: Byte): HealLocation? {
+    if (regionId != Region.SINNOH.wireValue) return null
+    return SpawnLocations.healLocation(save.blackOutWarpId)
   }
 
   private fun byteOf(value: Int?): Byte = (value ?: 0).coerceIn(0, 255).toByte()

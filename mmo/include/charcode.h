@@ -8,7 +8,7 @@
  * charcode_t buffers — a trainer name is 7 glyphs, a Pokemon nickname 10 — each
  * declared charcode_t[LEN + 1], the +1 being the EOS slot.
  *
- * The MonMMO server speaks UTF-16LE names of its own length: character names
+ * The PlatRevamp server speaks UTF-16LE names of its own length: character names
  * and Pokemon nicknames are VARCHAR(32) and account usernames up to 32
  * characters, so up to 32 code points. None of that fits a 7-glyph field, and
  * the engine's TrainerInfo.name buffer still holds only the first seven — but

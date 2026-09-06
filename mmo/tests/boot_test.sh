@@ -35,6 +35,13 @@
 #   5. PLATREVAMP_FAKE_CHARS: the title leaves for the lobby, the
 #      character list is empty (so NEW CHARACTER), and the naming
 #      screen is not launched.
+#   6. no session, so grass rustles. In a session the server owns whether
+#      a wild encounter happens and the field's per-step roll is cut; with
+#      nobody to ask, offline play is the cartridge's own game and the
+#      engine rolls again. Measured as a pair on one save: a walk up and
+#      down Route 201's grass reaches a battle, and the same walk with the
+#      roll forced off reaches none while taking the same hundred-odd
+#      steps.
 #
 # SKIPs when there is no fused build or no ROM.
 #
@@ -259,6 +266,79 @@ elif grep -q 'character select: 0 character(s)' "$tmp/chars.log" \
 else
     bad "the title leaves for an empty character select, not the naming screen"
     grep -E 'character select|character lobby|naming|Naming' "$tmp/chars.log" || true
+fi
+
+
+echo "with no server to ask, the grass rolls its own encounters:"
+
+CONT="$ENGINE/pc/replays/lab-continue.txt"
+SETTLE="$ENGINE/pc/replays/lab-settle.txt"
+
+if [ ! -f "$CONT" ] || [ ! -f "$SETTLE" ]; then
+    echo "  SKIP (no input scripts under $ENGINE)"
+else
+    # Route 201, in the wide patch north of the Trainer Tips sign: the column
+    # at x 143 is grass from z 842 to z 851, there is no trainer on the route
+    # to start a fight of its own, and the lead cannot be knocked out. The
+    # recipe's own scan of the tile it landed on is the guard -- 02 is the
+    # encounter behavior, so a map that moves under this fails here instead of
+    # passing quietly on bare ground.
+    printf 'name GRASS\nparty 445 100 0\nmap 342 143 845 1\n' > "$tmp/grass.lab"
+    mrc=0
+    env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 \
+        PC_ROM="$ROM" PC_SAVE="$tmp/grass.sav" PC_LAB="$tmp/grass.lab" \
+        PC_LAB_AT=1800 PC_PACE=0 PC_INPUT="$SETTLE" \
+        PC_LAB_MAPSCAN="$tmp/grass.scan" PC_LAB_MAPSCAN_R=1 \
+        "$FUSED" > "$tmp/grass.mint.log" 2>&1 || mrc=$?
+    if [ "$mrc" -ne 0 ]; then
+        bad "the lab mints a save standing in Route 201 grass (exit $mrc)"
+        tail -2 "$tmp/grass.mint.log" | sed 's/^/       /'
+    elif grep -q '^player 143 845 dir . behavior 02$' "$tmp/grass.scan"; then
+        ok "the recipe stands the player on a Route 201 encounter tile"
+    else
+        bad "the recipe stands the player on a Route 201 encounter tile"
+        sed -n '2p' "$tmp/grass.scan" | sed 's/^/       /'
+    fi
+
+    # CONTINUE, then up and down the column for the rest of the run.
+    # Alternating is what keeps the player inside the patch.
+    cat "$CONT" > "$tmp/graze.in"
+    gf=2600
+    gd=UP
+    while [ "$gf" -lt 5000 ]; do
+        printf '%d keys %s\n' "$gf" "$gd" >> "$tmp/graze.in"
+        if [ "$gd" = UP ]; then gd=DOWN; else gd=UP; fi
+        gf=$((gf + 32))
+    done
+
+    # graze TAG [LOCAL] -- one offline boot through that walk, echoing how many
+    # commands the battle scene executed. The seam's trace is only opened when
+    # there is a fight to record, so no file is no fight.
+    graze() {
+        cp "$tmp/grass.sav" "$tmp/$1.sav"
+        env PLATREVAMP_SESSION=0 PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 \
+            ${2:+PLATREVAMP_LOCAL_ENCOUNTERS=$2} \
+            PC_ROM="$ROM" PC_SAVE="$tmp/$1.sav" PC_FRAMES=5000 PC_PACE=0 \
+            PC_INPUT="$tmp/graze.in" PLATREVAMP_BATTLE_TRACE="$tmp/$1.trace" \
+            "$FUSED" > "$tmp/$1.log" 2>&1 || echo "the $1 walk exited $?" >&2
+        awk '$1 == "present"' "$tmp/$1.trace" 2>/dev/null | wc -l
+    }
+
+    lit=$(graze rustle)
+    dark=$(graze quiet 0)
+    walked=$(awk '/platrevamp: step from/' "$tmp/quiet.log" | wc -l)
+
+    if [ "$lit" -gt 0 ]; then
+        ok "an offline walk through the grass meets a wild battle ($lit scene command(s))"
+    else
+        bad "an offline walk through the grass meets a wild battle"
+        tail -2 "$tmp/rustle.log" | sed 's/^/       /'
+    fi
+    if [ "$dark" -eq 0 ] && [ "$walked" -gt 100 ]; then
+        ok "and the same walk with the roll cut takes $walked steps and meets none"
+    else
+        bad "and the same walk with the roll cut meets none ($walked steps, $dark scene command(s))"
+    fi
 fi
 
 if [ "$fail" -eq 0 ]; then

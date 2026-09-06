@@ -3241,6 +3241,29 @@ static void test_monster_detail_fields(void)
           ct.trailing == 0 && m[0].held_item == 5234,
           "a held-item entry reads back as the item, beside the ribbons");
 
+    /* The location label rides the same list, on its own entry rather than as a
+     * fourth value of the place: a label names up to 46 map headers at once, so
+     * neither of the two reads back out of the other. A record for a monster
+     * this server caught carries the place; one for a monster read out of a save
+     * file carries the label, which is all the file keeps. */
+    CHECK(m[0].caught_location_label == 0,
+          "a record with no location-label entry carries none");
+
+    static const u8 label_tail[] = {
+        MMO_MON_TLV_CAUGHT_LABEL, 2, 0x22, 0x00,  /* label 34 */
+        MMO_MON_TLV_HELD_ITEM, 2, 0x72, 0x14,
+    };
+    u8 labelled[sizeof body + sizeof label_tail];
+    memcpy(labelled, body, sizeof body);
+    labelled[sizeof body - 1] = (u8)sizeof label_tail;
+    memcpy(labelled + sizeof body, label_tail, sizeof label_tail);
+    CHECK(mmo_game_read_pokemon_container(labelled, sizeof labelled, &ct, m, 1) == 0 &&
+          ct.trailing == 0 && m[0].caught_location_label == 34 &&
+          m[0].held_item == 5234,
+          "a location-label entry reads back as the label, beside the held item");
+    CHECK(m[0].caught_map == -1,
+          "and it leaves the place absent rather than standing in for one");
+
     /* A tag this build does not know is stepped over by its length, so a newer
      * server can add one without stranding an older client — and the entry
      * after it still reads. */

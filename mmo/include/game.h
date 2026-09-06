@@ -1766,6 +1766,15 @@ void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id);
  * else: the retail reader crosses every field at its own width and not one of
  * them is an item, and the summary screen has no held-item label. */
 #define MMO_MON_TLV_HELD_ITEM     3  /* 2 bytes: wire item id */
+/* The engine's own location label for where the monster was caught, one U16LE.
+ * A separate entry from the triple above and not a fourth coordinate of it: a
+ * label names up to 46 map headers at once (593 headers, 125 labels), so it
+ * does not reverse into a map and a map is not needed to read it. A record
+ * caught on the server carries the triple and no label; one for a monster
+ * brought across from a save file carries the label and no triple, the label
+ * being the only place the file keeps. Absent means label 0, which is what the
+ * engine draws as the Mystery Zone. */
+#define MMO_MON_TLV_CAUGHT_LABEL  4  /* 2 bytes: engine location label */
 
 /* BattleOutcome (0xCF), c2s only: what an engine-run scene left each party
  * member as. U8 count, then per monster: S64LE server monster id, U8 level,
@@ -2504,6 +2513,9 @@ typedef struct {
     int caught_region;
     int caught_bank;
     int caught_map;
+    /* The engine's own location label, where the record carries one instead of
+     * a place; 0 for a record that carries none. See MMO_MON_TLV_CAUGHT_LABEL. */
+    int caught_location_label;
     int egg;
 } mmo_monster;
 

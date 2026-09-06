@@ -114,6 +114,10 @@ SDL2_CONFIG := android-sdl2-config
 # skipping.
 ENGINE_MAKEFILE = $(ENGINE)/pc/Makefile.android
 
+# mbedTLS for the device (mmo/Makefile, MBEDTLS_*): the launcher's TLS, built
+# with the app's own ABI flags so its objects and tls.o agree on every struct.
+MBEDTLS_FLAGS := $(ABI) -O2 -std=gnu99 -w
+
 include $(NROOT)/Makefile
 
 # --------------------------------------------------------------- the gate
@@ -243,14 +247,19 @@ VIEWSRCS := viewer.c view_geom.c view_font.c view_input.c view_status.c \
             view_ui_game.c view_ui_bar.c view_ui_wins.c view_ui_party.c \
             view_ui_gtl.c view_ui_mail.c view_ui_theme.c
 VIEWOBJS := $(VIEWSRCS:%.c=$(VIEWOBJ)/%.o) $(APPOBJ)/sdlshim.o \
-            $(APPOBJ)/mmo_frontdoor.o $(APPOBJ)/mmo_update_notice.o
+            $(APPOBJ)/mmo_frontdoor.o $(APPOBJ)/mmo_frontdoor_launch.o \
+            $(APPOBJ)/mmo_update_notice.o
+# The endpoint pin is on the viewer's path since the bar started reading
+# DEV_FEATURES out of it (view_ui_game.h); this build's gen/ holds one pin
+# of each kind and nothing else, so the directory is safe to name here.
 VIEWCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -MMD -MP \
               -I$(NROOT)/android/sdlshim -I$(NROOT)/include \
-              -I$(NROOT)/viewer -I$(FT_ANDROID)/include/freetype2
+              -I$(NROOT)/viewer -I$(FT_ANDROID)/include/freetype2 \
+              -I$(dir $(PIN))
 
 $(VIEWOBJ)/viewer.o: EXTRA_VIEWFLAGS := -Dmain=platrevamp_viewer_main
 
-$(VIEWOBJ)/%.o: $(NROOT)/viewer/%.c
+$(VIEWOBJ)/%.o: $(NROOT)/viewer/%.c $(PIN)
 	@mkdir -p $(dir $@)
 	$(CC) $(VIEWCFLAGS) $(EXTRA_VIEWFLAGS) -c -o $@ $<
 
@@ -259,10 +268,18 @@ $(APPOBJ)/sdlshim.o: $(NROOT)/android/sdlshim/sdlshim.c
 	$(CC) $(VIEWCFLAGS) -c -o $@ $<
 
 # The front door speaks the viewer's language (SDL.h, the ui primitives),
-# so it compiles with the viewer's flags even though it lives with the app.
-$(APPOBJ)/mmo_frontdoor.o: $(NROOT)/android/src/mmo_frontdoor.c
+# so it compiles with the viewer's flags even though it lives with the app;
+# the launcher's headers are on its path for the plan library's names.
+$(APPOBJ)/mmo_frontdoor.o: $(NROOT)/android/src/mmo_frontdoor.c $(PIN)
 	@mkdir -p $(dir $@)
-	$(CC) $(VIEWCFLAGS) -c -o $@ $<
+	$(CC) $(VIEWCFLAGS) -I$(NROOT)/launcher -c -o $@ $<
+
+# The thin half that points the desktop plan library at the app's own
+# directory and turns its answers into the door's sentences.
+$(APPOBJ)/mmo_frontdoor_launch.o: $(NROOT)/android/src/mmo_frontdoor_launch.c \
+                                  $(PIN)
+	@mkdir -p $(dir $@)
+	$(CC) $(VIEWCFLAGS) -I$(NROOT)/launcher -c -o $@ $<
 
 # ------------------------------------------------- reading the channel
 #
@@ -273,12 +290,31 @@ $(APPOBJ)/mmo_frontdoor.o: $(NROOT)/android/src/mmo_frontdoor.c
 # door learns a newer build exists and offers its player the download.
 # mmo/FEED.md, "the android channel", says why that is a check and not an
 # update. They are the app's flags, not the viewer's: no SDL, no freetype.
-FEEDSRCS := feed.c feed_verify.c fetch.c update.c
+FEEDSRCS := feed.c feed_verify.c fetch.c update.c tls.c
 FEEDOBJS := $(FEEDSRCS:%.c=$(APPOBJ)/feed/%.o)
 
 $(APPOBJ)/feed/%.o: $(NROOT)/launcher/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(APPCFLAGS) -I$(NROOT)/launcher -c -o $@ $<
+	$(CC) $(APPCFLAGS) -I$(NROOT)/launcher $(MBEDTLS_CFLAGS) -I$(BUILD)/gen \
+	    -c -o $@ $<
+
+# tls.c compiles the roots in and reads the library's configuration.
+$(APPOBJ)/feed/tls.o: $(ROOTSGEN) $(MBEDTLS_CONF)
+
+# TWO MORE OF THE DESKTOP FRONT DOOR, FOR THE HALF THAT PLAYS. The plan
+# library names the offline save, writes a session down, adopts the image a
+# session leaves on its way out, offers that save back and puts an earlier
+# one back; the composer builds a soundtrack package out of the player's own
+# cartridges. Both are plain C over files, so the device links the desktop's
+# own files rather than a copy that could drift (mmo_frontdoor_launch.c is
+# what points them at the app's directory). The composer's tables live in
+# src/, hence the second include.
+PLANSRCS := launch_plan.c soundcompose.c
+PLANOBJS := $(PLANSRCS:%.c=$(APPOBJ)/plan/%.o)
+
+$(APPOBJ)/plan/%.o: $(NROOT)/launcher/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(APPCFLAGS) -I$(NROOT)/launcher -I$(NROOT)/src -c -o $@ $<
 
 # The notice speaks both languages -- the viewer's primitives to draw the
 # panel, the launcher's headers to ask the question -- so it takes the
@@ -298,7 +334,8 @@ $(APPOBJ)/mmo_update_notice.o: $(NROOT)/android/src/mmo_update_notice.c \
 # names EXTRA_OBJS as '$(LIB) $(EXTRA_FUSED_OBJS)', and an archive resolves
 # nothing for an object listed after it. The feed objects sit with them for
 # the same reason -- they need $(LIB)'s sockets and sha256.
-EXTRA_FUSED_OBJS := $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(LIB) \
+EXTRA_FUSED_OBJS := $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) \
+                    $(PLANOBJS) $(LIB) \
                     $(FT_ANDROID)/lib/libfreetype.a
 FUSED_NAME := libpokeplatinum.so
 FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio'
@@ -317,15 +354,17 @@ $(APPOBJ)/android_native_app_glue.o: $(APPGLUE)/android_native_app_glue.c
 	@mkdir -p $(dir $@)
 	$(CC) $(APPCFLAGS) -Wno-deprecated-declarations -c -o $@ $<
 
-.PHONY: appobjs viewobjs feedobjs
+.PHONY: appobjs viewobjs feedobjs planobjs
 appobjs: $(APPOBJS)
 viewobjs: $(VIEWOBJS)
 feedobjs: $(FEEDOBJS)
+planobjs: $(PLANOBJS)
 
 # The .d files the flags above emit: one per object, listing every header it
 # read. Without this include they are written and never consulted, which is
 # the same as not having them.
-ANDROID_DEPS := $(APPOBJS:.o=.d) $(VIEWOBJS:.o=.d) $(FEEDOBJS:.o=.d)
+ANDROID_DEPS := $(APPOBJS:.o=.d) $(VIEWOBJS:.o=.d) $(FEEDOBJS:.o=.d) \
+                $(PLANOBJS:.o=.d)
 -include $(ANDROID_DEPS)
 
 # ------------------------------------------------------------ packaging
@@ -498,7 +537,8 @@ $(BUILD)/classes.dex: $(JAVA_SRC)
 	   $(BUILD)/classes/org/platrevamp/handheld/*.class
 	@echo "  DEX     $@"
 
-$(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(SIGN_DEP) $(APKRES) \
+$(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
+        $(SIGN_DEP) $(APKRES) \
         $(BUILD)/classes.dex FORCE
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) fused
 	@# A TRANSLATION UNIT THE COMPILER REFUSED IS NOT A WARNING HERE. The

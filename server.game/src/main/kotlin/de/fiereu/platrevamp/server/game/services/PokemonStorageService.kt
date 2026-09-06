@@ -5,7 +5,6 @@ import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.enums.PokemonContainer
-import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.PokemonMove
 import de.fiereu.platrevamp.net.game.packets.PokemonMovePacket
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
@@ -19,9 +18,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
-
-/** One record per packet is capped at a byte, so a full PC crosses in several. */
-private const val RECORDS_PER_PACKET = 255
 
 /**
  * Deposits, withdrawals and reorders, which are one gesture on the wire: a monster is picked up
@@ -174,31 +170,8 @@ constructor(
    */
   fun resend(session: SessionContext, charId: Long) {
     val stored = characterStore.getCharacter(charId) ?: return
-    session.send(
-        PokemonContainerPacket(
-            container = PokemonContainer.PARTY,
-            hasChange = true,
-            delete = false,
-            pokemon = stored.pokemon,
-        ))
-    session.send(
-        PokemonContainerPacket(
-            container = PokemonContainer.DAYCARE,
-            hasChange = true,
-            delete = false,
-            pokemon = stored.daycare,
-        ))
-    // The first packet replaces the container, the rest merge into it by monster id, which is how
-    // the client applies a container that does not fit in one.
-    val pc = stored.pcStorage.chunked(RECORDS_PER_PACKET).ifEmpty { listOf(emptyList()) }
-    pc.forEachIndexed { i, chunk ->
-      session.send(
-          PokemonContainerPacket(
-              container = PokemonContainer.PC,
-              hasChange = i == 0,
-              delete = false,
-              pokemon = chunk,
-          ))
-    }
+    session.sendContainer(PokemonContainer.PARTY, stored.pokemon)
+    session.sendContainer(PokemonContainer.DAYCARE, stored.daycare)
+    session.sendContainer(PokemonContainer.PC, stored.pcStorage)
   }
 }

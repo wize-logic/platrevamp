@@ -32,10 +32,18 @@ constructor(
     spawnInto(ctx, key)
   }
 
-  /** Despawn the player from its map observers and drop it from the map group. */
-  fun leave(ctx: SessionContext) {
+  /**
+   * Despawn the player from its map observers and drop it from the map group.
+   *
+   * Pass false for [announceDeparture] when the session has already lost its character to a later
+   * one on the same account. The map group is this socket's and it still has to be left, but the
+   * entity id is the character's, and the session holding it now is standing on the map -- saying
+   * that entity has gone would take a live player off everybody else's screen, and off their own.
+   */
+  fun leave(ctx: SessionContext, announceDeparture: Boolean = true) {
     val key = currentMapKey(ctx) ?: mapKeyFor(ctx) ?: return
     interestManager.leave(ctx, key)
+    if (!announceDeparture) return
     val entityId = entityIdOf(ctx) ?: return
     for (other in observers(ctx, key)) other.send(EntityLeavePacket(entityId))
   }

@@ -230,7 +230,7 @@ SERVER_ROOT_KEY="${SERVER_ROOT_KEY:-}"
 # live r818 on the owner's Desktop, downgrading away the very build under
 # test and repointing it at the live server (2026-08-27). Empty must stay
 # empty; only unset takes the default.
-RELEASE_FEED_URL="${RELEASE_FEED_URL-http://mmods.net/updates}"
+RELEASE_FEED_URL="${RELEASE_FEED_URL-https://mmods.net/updates}"
 RELEASE_FEED_KEY="${RELEASE_FEED_KEY-$ROOT/feed-key.pem}"
 
 # --local: no channel at all, whatever the environment or the defaults say.

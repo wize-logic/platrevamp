@@ -38,6 +38,7 @@
 #include "savedata.h"
 #include "save_player.h"
 #include "struct_defs/player_data.h"
+#include "trainer_info.h"
 #include "vars_flags.h"
 
 #include "../../../include/client.h"
@@ -46,6 +47,14 @@
  * this stops compiling here rather than silently truncating a seat. */
 typedef char platrevamp_script_flag_fit[
     (MMO_SCRIPT_FLAG_MAX == NUM_FLAGS) ? 1 : -1];
+/* The badge rows and the respawn row sit in the same band (client.h). */
+typedef char platrevamp_badge_rows_in_band[
+    (MMO_SCRIPT_FLAG_BADGE_BASE >= PLATREVAMP_SYNTHETIC_FLAGS_START
+     && MMO_SCRIPT_FLAG_BADGE_BASE + MMO_SCRIPT_BADGE_COUNT
+        <= PORTED_TRAINER_DEFEATED_FLAGS_START
+     && MMO_SCRIPT_VAR_RESPAWN >= PLATREVAMP_SYNTHETIC_FLAGS_START
+     && MMO_SCRIPT_VAR_RESPAWN
+        < PORTED_TRAINER_DEFEATED_FLAGS_START) ? 1 : -1];
 typedef char platrevamp_script_var_fit[
     (MMO_SCRIPT_VAR_MAX == NUM_VARS) ? 1 : -1];
 typedef char platrevamp_script_var_base_fit[
@@ -81,6 +90,12 @@ static int s_watching;        /* the shadow is live and diffs are worth sending 
 static unsigned s_applied;    /* the seat generation already written to the save */
 static int s_reported;        /* rows sent this session, for the one-line summary */
 static int s_countdown;       /* frames until the next diff */
+/* Two things the engine keeps outside VarsFlags and this report carries as
+ * synthetic rows (client.h): the badge bits in TrainerInfo, and the black-out
+ * warp id in FieldOverworldState. Shadows, like the block's, seeded from the
+ * seat so only what the play changes goes out. */
+static unsigned s_shadow_badges;
+static int s_shadow_respawn;
 
 /* A flag the VM keeps but the server must not: MAP_LOCAL_FLAGS (1..64) is
  * scratch the engine memsets on every map change, and MAP_LOCAL_VARS
@@ -112,6 +127,8 @@ void platrevamp_script_state_reset(void)
     platrevamp_save_blocks_reset();
     memset(s_shadow_flags, 0, sizeof s_shadow_flags);
     memset(s_shadow_vars, 0, sizeof s_shadow_vars);
+    s_shadow_badges = 0;
+    s_shadow_respawn = 0;
     s_watching = 0;
     s_applied = 0;
     s_reported = 0;
@@ -216,6 +233,18 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
             PlayerData_SetRunningShoes(pd, TRUE);
             printf("platrevamp: running shoes seated\n");
         }
+        /* The badges are seated from the world state (platrevamp_boot.c
+         * seat_badges); the seat's rows only tell the shadow what the server
+         * already holds, so a seated badge is not reported straight back. */
+        s_shadow_badges = st->badges;
+        /* The respawn: a fresh save answers 1, the bed in Twinleaf, and
+         * FieldOverworldState never crosses on its own. */
+        s_shadow_respawn = st->respawn;
+        if (st->respawn > 0) {
+            FieldOverworldState_SetBlackOutWarpId(
+                SaveData_GetFieldOverworldState(fs->saveData), (u16)st->respawn);
+            printf("platrevamp: respawn seated (warp %d)\n", st->respawn);
+        }
         return;
     }
     if (!s_watching)
@@ -259,6 +288,41 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
         nvars++;
     }
 
+    /* Badges: TrainerInfo bits a gym script sets. Nothing else carried them,
+     * so a badge earned online was gone at the next login. Only a newly set
+     * bit goes out; the engine never clears one. */
+    {
+        const TrainerInfo *info = SaveData_GetTrainerInfo(fs->saveData);
+        unsigned now = 0;
+        int b;
+
+        for (b = 0; info != NULL && b < MMO_SCRIPT_BADGE_COUNT; b++) {
+            if (TrainerInfo_HasBadge(info, b))
+                now |= 1u << b;
+        }
+        for (b = 0; b < MMO_SCRIPT_BADGE_COUNT && nflags < REPORT_FLAGS_MAX; b++) {
+            if (((now & ~s_shadow_badges) & (1u << b)) == 0)
+                continue;
+            s_shadow_badges |= 1u << b;
+            flags[nflags].id = (u16)(MMO_SCRIPT_FLAG_BADGE_BASE + b);
+            flags[nflags].on = 1;
+            nflags++;
+        }
+    }
+    /* The respawn: the engine sets it on entering a Pokemon Center
+     * (GetMapBlackOutWarpId), and the server keeps it as the heal location. */
+    {
+        int respawn = FieldOverworldState_GetBlackOutWarpId(
+            SaveData_GetFieldOverworldState(fs->saveData));
+
+        if (respawn != s_shadow_respawn && nvars < REPORT_VARS_MAX) {
+            s_shadow_respawn = respawn;
+            vars[nvars].id = (u16)MMO_SCRIPT_VAR_RESPAWN;
+            vars[nvars].value = (u16)respawn;
+            nvars++;
+        }
+    }
+
     nblocks = platrevamp_save_blocks_collect(fs, c, blocks, MMO_SAVE_BLOCK_MAX);
 
     if (nflags == 0 && nvars == 0 && nblocks == 0)
@@ -281,4 +345,26 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
                " (%d this session)\n",
                nflags, fwhere, nvars, vwhere, s_reported);
     }
+}
+
+/* The last report of a session, on the way out.
+ *
+ * The ordinary tick above is paced: it reports once every REPORT_INTERVAL
+ * frames, and it steps over a save block sitting out a hold. Both are right
+ * while the session runs, and both assume another frame is coming. At a
+ * deliberate exit none is, so the countdown is spent and the holds are dropped,
+ * and what the last seconds wrote leaves with the session rather than with the
+ * process.
+ *
+ * The frame still has to reach the socket. The caller hangs up straight after
+ * this, and a disconnect frees the send queue, so it flushes in between --
+ * platrevamp_client_flush().
+ */
+void platrevamp_script_state_flush(void *fieldSystemVoid, platrevamp_client *c)
+{
+    extern void platrevamp_save_blocks_release_holds(void);
+
+    platrevamp_save_blocks_release_holds();
+    s_countdown = 1; /* the tick's own pre-decrement then reaches zero */
+    platrevamp_script_state_tick(fieldSystemVoid, c);
 }

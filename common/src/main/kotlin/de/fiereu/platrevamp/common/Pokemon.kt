@@ -69,6 +69,20 @@ data class Pokemon(
     val caughtBankId: Int = -1,
     val caughtMapId: Int = -1,
     /**
+     * The engine's own location LABEL for where this monster was caught, or 0 for none.
+     *
+     * It is not a second copy of [caughtMapId] and does not reverse into one: a caught monster is
+     * stamped with the label of the map the battle was on, and the game's 593 map headers share 125
+     * labels, so up to 46 places answer to one number here. This exists because a save file carries
+     * the label and nothing else -- the map it was really caught on is not in the file -- so a
+     * monster brought across from one would otherwise have no place at all. A monster this server
+     * caught leaves it 0 and the client works the label out from the triple above.
+     *
+     * 0 is the number the cartridge itself draws as the Mystery Zone, so an absent label reads the
+     * same as it always did.
+     */
+    val caughtLocationLabel: Int = 0,
+    /**
      * How much this monster likes its trainer, 0..[MAX_FRIENDSHIP].
      *
      * Walking with it raises this, so does a level up and a contest win; fainting and surviving

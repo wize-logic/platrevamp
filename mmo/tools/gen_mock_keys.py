@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the pinned keypair fixtures for the mock server double.
 
-The mock server double (mmo/src/mockserver.c) stands in for a real MonMMO
+The mock server double (mmo/src/mockserver.c) stands in for a real PlatRevamp
 server so a test needs no live server, no DB and no network. To do that it must
 answer the session handshake as the server: it hands the client a ServerHello
 carrying a P-256 ephemeral point and an ECDSA signature over that point, then

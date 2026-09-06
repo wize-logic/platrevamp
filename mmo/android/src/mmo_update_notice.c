@@ -68,6 +68,11 @@
 #define PLATREVAMP_APK_REVISION 0
 #endif
 
+int mmo_update_notice_revision(void)
+{
+    return (int)PLATREVAMP_APK_REVISION;
+}
+
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_up;                /* the answer came back, and it was newer */
 static int g_latest;            /* what the channel publishes */
@@ -90,7 +95,7 @@ static void *ask_thread(void *unused)
         LOGE("the compiled-in feed key is unusable: %s", err);
         return NULL;
     }
-    if (mmo_update_latest_revision(PLATREVAMP_PIN_FEED_URL, &key, &latest,
+    if (mmo_update_latest_revision(PLATREVAMP_PIN_FEED_URL, NULL, &key, &latest,
                                    err, sizeof err) != 0) {
         /* Offline is the usual reason and it is not a fault: the player is
          * at a login screen, about to find out whether the network works. */

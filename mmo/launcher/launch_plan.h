@@ -150,10 +150,16 @@ typedef struct {
      * read without a key is a feed nobody vouched for. */
     char feed[MMO_LAUNCH_PATH];         /* directory holding the four feed files */
     char feed_key[MMO_LAUNCH_PATH];     /* PEM public key the feeds are signed by */
-    char feed_url[MMO_LAUNCH_PATH];     /* http:// base the update is fetched from;
-                                         * empty = the install only checks, never
-                                         * fetches. Plain http on purpose: the
-                                         * signature is the trust (update.h). */
+    char feed_url[MMO_LAUNCH_PATH];     /* https:// (or http://) base the update
+                                         * is fetched from; empty = the install
+                                         * only checks, never fetches. The
+                                         * signature is the trust either way
+                                         * (update.h); TLS keeps the path honest
+                                         * (fetch.h). */
+    char feed_ca[MMO_LAUNCH_PATH];      /* PEM certificates trusted beside the
+                                         * compiled-in roots, for an https
+                                         * channel under a private authority;
+                                         * empty = the public roots alone */
     int  scale;                         /* 0 = auto, else 1..MMO_LAUNCH_SCALE_MAX */
     char viewport[MMO_LAUNCH_VIEWPORT]; /* auto, native, 16:9, 16:10, 4:3, or N */
     int  camera;                        /* field camera distance, percent of
@@ -512,6 +518,11 @@ int mmo_launch_export_open(const char *port_exe, long pid,
  * oldest past MMO_LAUNCH_SAVE_KEEP dropped, and the chain's anchor written to
  * `sessions/<stamp>.export` so an offline session that boots from this image
  * can say where it came from. `stamp` takes that name.
+ *
+ * The replaced image's `.report` and the `.report.landed` beside it go with
+ * it: both describe a save that is no longer at that name, and either one
+ * outliving it is a wrong answer from mmo_launch_import_offer or
+ * mmo_launch_import_landed below.
  */
 int mmo_launch_export_adopt(const mmo_launch_export *x, const char *wall,
                             int revision, char *stamp, size_t stampcap,
@@ -519,6 +530,24 @@ int mmo_launch_export_adopt(const mmo_launch_export *x, const char *wall,
 
 /* Drop the handoff and its marker, whatever the session did with them. */
 void mmo_launch_export_close(const mmo_launch_export *x);
+
+/*
+ * The same, once the adopt above has had its answer: the pair goes, UNLESS
+ * the adopt refused and the image is still where the game left it. 1 when the
+ * image was kept and the caller should say where it is, 0 when it was dropped.
+ */
+int mmo_launch_export_settle(const mmo_launch_export *x, int adopted);
+
+/*
+ * Every handoff an earlier launch kept, adopted now. A refused adopt leaves
+ * the image and its marker where the game wrote them (mmo_launch_export_settle
+ * above), which is only worth anything if somebody comes back for them: this
+ * is who comes back. Oldest marker first, so the newest session is the one
+ * left standing as the offline save. Returns how many landed; `note` is told
+ * about the ones that did not, and may be NULL.
+ */
+int mmo_launch_export_sweep(const char *port_exe, int revision,
+                            void (*note)(void *ud, const char *line), void *ud);
 
 /* ------------------------------------------------------------------ */
 /* Taking an offline save back online                                  */
@@ -633,6 +662,30 @@ int mmo_launch_plan_build_export(const mmo_launch_settings *s,
                                  const char *chan, long pid,
                                  const mmo_launch_export *x,
                                  mmo_launch_plan *p, char *err, size_t errcap);
+
+/*
+ * The whole of a session launch in one call: name the handoff this session may
+ * write itself out to, offer the offline save when `take_save_online` says the
+ * player asked for it, and build the plan around whichever of the two exist.
+ * `x` is filled in for the caller to adopt and settle after the session ends.
+ *
+ * This is one function because it was three: Play built the plan one way, the
+ * printed plan built it another, and playing from the command line built it
+ * with no handoff at all -- so a session started without the menu could not be
+ * carried offline afterwards and the box on the front door did nothing.
+ *
+ * `note` and `warn` take the lines a player is meant to read; either may be
+ * NULL, which is what printing a plan passes. Returns 0, or -1 with a reason
+ * in `err`.
+ */
+int mmo_launch_plan_build_session(const mmo_launch_settings *s,
+                                  const char *port_exe, const char *view_exe,
+                                  const char *chan, long pid,
+                                  int take_save_online,
+                                  void (*note)(void *ud, const char *line),
+                                  void (*warn)(void *ud, const char *line),
+                                  void *ud, mmo_launch_export *x,
+                                  mmo_launch_plan *p, char *err, size_t errcap);
 
 /*
  * The plan as text, one `chan` / `env` / `port` / `view` line each. The

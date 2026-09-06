@@ -304,6 +304,36 @@ size_t mmo_net_available(const mmo_net *n)
     return n->rx.len - n->rx.head;
 }
 
+size_t mmo_net_pending(const mmo_net *n)
+{
+    return n->tx.len - n->tx.head;
+}
+
+/* Everything queued, actually out.
+ *
+ * mmo_net_send() only appends: the bytes reach the socket in a later pump, and
+ * only on a poll that says the socket will take them. mmo_net_close() below
+ * frees the queue, so anything sent after the last pump of a session is thrown
+ * away instead of sent -- which is invisible, because the sender's send()
+ * returned 0. Waiting here is what makes a parting message a message.
+ *
+ * The wait is in short sleeps rather than a blocking poll so a socket whose
+ * peer has stopped reading costs the caller ms and not the process. */
+size_t mmo_net_drain(mmo_net *n, int ms)
+{
+    int waited = 0;
+
+    while (mmo_net_pending(n) > 0) {
+        if (mmo_net_pump(n) != 0)
+            break; /* the link is gone; nothing more will leave */
+        if (mmo_net_pending(n) == 0 || waited >= ms)
+            break;
+        mmo_plat_sleep_us(1000);
+        waited++;
+    }
+    return mmo_net_pending(n);
+}
+
 void mmo_net_close(mmo_net *n)
 {
     if (n->fd >= 0)

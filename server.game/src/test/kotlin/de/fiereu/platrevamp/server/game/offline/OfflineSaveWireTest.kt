@@ -1,8 +1,14 @@
 package de.fiereu.platrevamp.server.game.offline
 
 import de.fiereu.bytecodec.CodecException
+import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.ContestRank
+import de.fiereu.platrevamp.common.ContestType
+import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.PokemonStat
+import de.fiereu.platrevamp.common.superContestRibbonBit
+import de.fiereu.platrevamp.maps.generated.sinnoh.SpawnLocations
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -13,7 +19,7 @@ import io.kotest.matchers.string.shouldContain
  * The save report, read as the CLIENT writes it.
  *
  * [VECTOR] is not a value this file made up: it is the output of the C encoder
- * (`mmo/src/offline_import.c`), taken from a run of it on 2026-09-04, and it is here because the
+ * (`mmo/src/offline_import.c`), taken from a run of it on 2026-09-05, and it is here because the
  * two ends of this format are written in different languages and nothing else compares them. A
  * change on either side that the other did not make shows up as this test failing on a field, which
  * is the cheap half of the check; the expensive half is driving a real save through a running
@@ -31,6 +37,10 @@ class OfflineSaveWireTest :
         wire.badges shouldBe 0x07
         wire.playTimeSeconds shouldBe 7265
         wire.position shouldBe WirePosition(bankId = 1, mapId = 155, x = 116, y = 886)
+        // Not a position: row 2 of the cartridge's spawn table, which is Sandgem Town's Pokemon
+        // Center. The save was left standing in Twinleaf Town, which is no row at all, so a reader
+        // that took the black-out warp from the position would have nothing to take.
+        wire.blackOutWarpId shouldBe 2
 
         wire.monsters.size shouldBe 2
         val lead = wire.monsters[0]
@@ -62,6 +72,23 @@ class OfflineSaveWireTest :
         lead.isEgg shouldBe false
         lead.container shouldBe PokemonContainer.PARTY
         lead.containerSlot shouldBe 0
+        // The contest half. The five conditions are in ContestType order, so a swap on either side
+        // lands here as Beauty holding what Cool should.
+        lead.conditions shouldBe
+            ContestConditions(cool = 10, beauty = 20, cute = 30, smart = 40, tough = 50)
+        lead.sheen shouldBe 60
+        // Three ranks of Cool and the last rank of Tough: the first three bits of the twenty and
+        // the last one, which is where a mask read a byte short would lose it.
+        lead.superContestRibbons shouldBe
+            (superContestRibbonBit(ContestType.COOL, ContestRank.NORMAL) or
+                superContestRibbonBit(ContestType.COOL, ContestRank.GREAT) or
+                superContestRibbonBit(ContestType.COOL, ContestRank.ULTRA) or
+                superContestRibbonBit(ContestType.TOUGH, ContestRank.MASTER))
+        // A location label and not a map: 16 is the game's own label for Route 201.
+        lead.metLocationLabel shouldBe 16
+        lead.ballItemId shouldBe 5004
+        lead.pokerus shouldBe 0x24
+        lead.markings shouldBe 0x05
 
         // An egg keeps its remaining cycles where a hatched monster keeps its friendship, so the
         // client sends one or the other and never both.
@@ -71,6 +98,12 @@ class OfflineSaveWireTest :
         egg.friendship shouldBe 0
         egg.container shouldBe PokemonContainer.PC
         egg.containerSlot shouldBe 31
+        // An egg has been to no contest and was caught nowhere, so its half of all this is zero --
+        // which is the case a reader that is one field out of step gets wrong quietly.
+        egg.conditions shouldBe ContestConditions.NONE
+        egg.superContestRibbons shouldBe 0L
+        egg.metLocationLabel shouldBe 0
+        egg.ballItemId shouldBe 0
 
         wire.bag shouldBe listOf(OfflineItem(5017, 10), OfflineItem(5013, 3))
         wire.dexSeen shouldBe setOf(387, 390, 393)
@@ -140,6 +173,18 @@ class OfflineSaveWireTest :
         landed.position.regionId shouldBe 3
         landed.position.bankId shouldBe 1
         landed.position.mapId shouldBe 155
+        landed.blackOutWarpId shouldBe 2
+      }
+
+      // The row is a place only the spawn table can name, and the table is generated from the same
+      // decomp the client's engine is built from. Sandgem Town's Center is bank 1 map 164 at 8,6,
+      // which HealLocationTest pins against that decomp from the other side.
+      "the save's black-out row names the heal location this server keeps" {
+        val save = OfflineImportRequests.toSave(OfflineSaveWire.decode(hex(VECTOR)), regionId = 3)
+        SpawnLocations.healLocation(save.blackOutWarpId) shouldBe
+            HealLocation(regionId = 3, bankId = 1, mapId = 164.toByte(), x = 8, y = 6)
+        // A save that has never been in a Center says 0, which is no row and no location.
+        SpawnLocations.healLocation(0) shouldBe null
       }
     })
 
@@ -147,10 +192,12 @@ private fun hex(s: String): ByteArray =
     ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
 private const val VECTOR =
-    "044f4d49520100400061366633353935653633373531383064623831613566363336363464373362363631" +
-        "63316338333130343530613134363864653732626465343034316263653229000000686000004" +
-        "0e2010007000000611c0000019b0074007603020078563412830100169829000001020304050600020406" +
-        "080a0221001e012d002800070054555254574947050050524f4245686000004100001501991346000000" +
-        "000012345678890100058700000000000000000000000000000001370028000300454747050050524f42" +
-        "456860000000000000000000000114011f00020099130a00951303000300830186018901020083018901" +
-        "030001000f0100100200934003001040feff01170400deadbeef"
+    "044f4d495203004000613666333539356536333735313830646238316135663633363634643733" +
+        "623636316331633833313034353061313436386465373262646534303431626365322900000068" +
+        "60000040e2010007000000611c0000019b00740076030200020078563412830100169829000001" +
+        "020304050600020406080a0221001e012d002800070054555254574947050050524f4245686000" +
+        "00410000150199134600000000000a141e28323c070008000000000010008c1324051234567889" +
+        "0100058700000000000000000000000000000001370028000300454747050050524f4245686000" +
+        "0000000000000000000114011f000000000000000000000000000000000000000000020099130a" +
+        "00951303000300830186018901020083018901030001000f0100100200934003001040feff0117" +
+        "0400deadbeef"

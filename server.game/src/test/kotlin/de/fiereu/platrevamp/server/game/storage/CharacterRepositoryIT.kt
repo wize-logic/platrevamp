@@ -69,6 +69,9 @@ class CharacterRepositoryIT :
               isFatefulEncounter = true,
               isRaidEncounter = false,
               caughtAt = now(),
+              // Origin Forme, so the round-trip below is what proves a forme outlives the session
+              // that set it: the Distortion World's script turns Giratina and nothing else does.
+              form = 1,
               // Marked, so the round-trip below is what proves the column exists and carries. A
               // monster that came out of a save file is the only kind that ever sets this.
               offlineOrigin = true,

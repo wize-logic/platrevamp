@@ -509,6 +509,9 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
         else if (strcmp(key, "feed-url") == 0)
             rc = copy_field(s->feed_url, sizeof s->feed_url, v, line, key,
                             err, errcap);
+        else if (strcmp(key, "feed-ca") == 0)
+            rc = copy_field(s->feed_ca, sizeof s->feed_ca, v, line, key,
+                            err, errcap);
         else if (strcmp(key, "audio-device") == 0)
             rc = copy_field(s->audio_device, sizeof s->audio_device, v, line,
                             key, err, errcap);
@@ -630,6 +633,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     if (s->feed[0] != '\0')         addf(out, cap, &at, "feed %s\n", s->feed);
     if (s->feed_key[0] != '\0')     addf(out, cap, &at, "feed-key %s\n", s->feed_key);
     if (s->feed_url[0] != '\0')     addf(out, cap, &at, "feed-url %s\n", s->feed_url);
+    if (s->feed_ca[0] != '\0')      addf(out, cap, &at, "feed-ca %s\n", s->feed_ca);
     if (s->bind[0] != '\0')         addf(out, cap, &at, "bind %s\n", s->bind);
     if (s->scale == MMO_LAUNCH_SCALE_AUTO)
         addf(out, cap, &at, "scale auto\n");
@@ -1027,6 +1031,12 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         (s->feed[0] == '\0' || s->feed_key[0] == '\0')) {
         fail(err, errcap, 0, "a feed URL needs both feed and feed-key set",
              NULL);
+        return -1;
+    }
+    /* A certificate authority for a channel nothing here fetches from is a
+     * setting that reads as trust while doing nothing. */
+    if (s->feed_ca[0] != '\0' && s->feed_url[0] == '\0') {
+        fail(err, errcap, 0, "a feed-ca needs a feed-url to use it for", NULL);
         return -1;
     }
     if (s->scale < MMO_LAUNCH_SCALE_AUTO || s->scale > MMO_LAUNCH_SCALE_MAX ||
@@ -2451,11 +2461,80 @@ done:
     return rc;
 }
 
+int mmo_launch_plan_build_session(const mmo_launch_settings *s,
+                                  const char *port_exe, const char *view_exe,
+                                  const char *chan, long pid,
+                                  int take_save_online,
+                                  void (*note)(void *ud, const char *line),
+                                  void (*warn)(void *ud, const char *line),
+                                  void *ud, mmo_launch_export *x,
+                                  mmo_launch_plan *p, char *err, size_t errcap)
+{
+    /* A name that will not clear is said and played through WITHOUT an export
+     * rather than played with one that might be an old image: the session is
+     * what the player pressed Play for, and Continue Offline can wait for a
+     * launch that could tidy up after the last one. */
+    if (mmo_launch_export_open(port_exe, pid, x, err, errcap) != 0) {
+        if (warn != NULL)
+            warn(ud, err);
+        memset(x, 0, sizeof *x);
+    }
+    /*
+     * The offline save, when it is newer than the copy the server was last
+     * handed. The answer is the player's -- `take_save_online` is what the box
+     * on the front door set, and nothing is offered without it -- and the game
+     * carries the report up once it has a character to land it on.
+     */
+    if (take_save_online) {
+        mmo_launch_import offer;
+
+        if (mmo_launch_import_offer(port_exe, &offer)) {
+            char chain[MMO_LAUNCH_PATH];
+            /* Cleared first: a collect that found nothing to gather leaves
+             * this alone, and the test below reads it either way. */
+            char cerr[MMO_LAUNCH_TEXT] = "";
+
+            snprintf(x->import, sizeof x->import, "%s", offer.report);
+            if (note != NULL)
+                note(ud, "your offline save goes online with this session");
+            /* And the sessions behind it, so the server can check the save
+             * against the play that produced it. Never a reason not to offer
+             * the save: without them it lands the same way and stays marked,
+             * which is where every imported save starts. */
+            if (mmo_launch_chain_collect(port_exe, chain, sizeof chain,
+                                         cerr, sizeof cerr) == 1)
+                snprintf(x->chain, sizeof x->chain, "%s", chain);
+            else if (cerr[0] != '\0' && warn != NULL)
+                warn(ud, cerr);
+        } else if (warn != NULL) {
+            warn(ud, "there is no offline save newer than the one this"
+                     " character was last given, so none is being offered");
+        }
+    }
+    /* Both names ride the same plan, so a handoff that could not be named
+     * takes the offer down with it. Said rather than dropped quietly: a player
+     * who answered the box is owed the difference between "your save is going
+     * up" and nothing happening. */
+    if (x->save[0] == '\0' && x->import[0] != '\0') {
+        if (warn != NULL)
+            warn(ud, "your offline save is not going online with this session:"
+                     " it has nowhere to write itself out to");
+        x->import[0] = '\0';
+        x->chain[0] = '\0';
+    }
+    if (x->save[0] != '\0')
+        return mmo_launch_plan_build_export(s, port_exe, view_exe, chan, pid,
+                                            x, p, err, errcap);
+    return mmo_launch_plan_build(s, port_exe, view_exe, chan, pid, p, err,
+                                 errcap);
+}
+
 int mmo_launch_export_adopt(const mmo_launch_export *x, const char *wall,
                             int revision, char *stamp, size_t stampcap,
                             char *err, size_t errcap)
 {
     char live[MMO_LAUNCH_PATH + 16];
+    char stale[MMO_LAUNCH_PATH + 32];
     char kept[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 16];
     char anchor[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
     char now[MMO_LAUNCH_TEXT];
@@ -2509,6 +2588,16 @@ int mmo_launch_export_adopt(const mmo_launch_export *x, const char *wall,
              live);
         return -1;
     }
+    /* The report an offline session wrote is about the image that has just
+     * been replaced -- that file's hash and that session's play time, neither
+     * of which describes what is now at this name. Left standing it would be
+     * offered to the server as this save, which is a game the player no longer
+     * has; and the answer beside it would be read as the answer about that
+     * offer. Both go with the image they were written about. */
+    snprintf(stale, sizeof stale, "%s.report", live);
+    remove(stale);
+    snprintf(stale, sizeof stale, "%s.report.landed", live);
+    remove(stale);
     prune_images(x->dir, MMO_LAUNCH_SAVE_KEEP);
     /* The anchor: what an offline session booting from this image started
      * from. Its hash is the file's own, read back after it landed rather than
@@ -2550,4 +2639,141 @@ void mmo_launch_export_close(const mmo_launch_export *x)
     remove(x->mark);
     remove(tmp);
     remove(x->save);
+}
+
+int mmo_launch_export_settle(const mmo_launch_export *x, int adopted)
+{
+    /*
+     * A refused adopt that left the image where the game wrote it is the one
+     * case the pair does NOT go. Until it has been adopted that image is the
+     * only copy of the session the player just played, and the reasons an
+     * adopt refuses -- a full disk, a folder that will not take a write, a
+     * clock that will not read as a date -- are all reasons to try again in
+     * a minute rather than reasons to throw a game away.
+     *
+     * The image being gone is the other half of it: an adopt that got as far
+     * as putting the image in place and then failed on the anchor has already
+     * moved it, so there is nothing left to keep and the marker goes with the
+     * rest. Otherwise the marker would ask for an adopt that can never
+     * succeed, every launch, for ever.
+     */
+    if (x != NULL && adopted < 0 && x->save[0] != '\0'
+        && access(x->save, R_OK) == 0)
+        return 1;
+    mmo_launch_export_close(x);
+    return 0;
+}
+
+/*
+ * Eight handoffs in one pass. A ninth is not lost, only late: the marker is
+ * still beside its image and the next launch is another sweep.
+ */
+#define EXPORT_SWEEP_MAX 8
+
+int mmo_launch_export_sweep(const char *port_exe, int revision,
+                            void (*note)(void *ud, const char *line), void *ud)
+{
+    char root[MMO_LAUNCH_PATH];
+    char dir[MMO_LAUNCH_PATH + 8];
+    struct {
+        char name[64];
+        long long when;
+    } marks[EXPORT_SWEEP_MAX], hold;
+    char err[MMO_LAUNCH_TEXT];
+    char stamp[MMO_LAUNCH_STAMP];
+    DIR *d;
+    struct dirent *e;
+    int n = 0, i, j, landed = 0;
+
+    if (port_exe == NULL || port_exe[0] == '\0')
+        return 0;
+    mmo_launch_install_root(port_exe, root, sizeof root);
+    snprintf(dir, sizeof dir, "%s/save", root);
+    /* Names first, all of them: the adopt renames and the settle removes, and
+     * a directory being read is not one to change under the reader. */
+    d = opendir(dir);
+    if (d == NULL)
+        return 0;
+    while ((e = readdir(d)) != NULL && n < EXPORT_SWEEP_MAX) {
+        char path[MMO_LAUNCH_PATH + 72];
+        struct stat st;
+        size_t len = strlen(e->d_name);
+
+        /* export-<something>.sav.ok, with the something there: the marker is
+         * what says an image is a handoff, and the image is its name less the
+         * three characters that make it one. */
+        if (strncmp(e->d_name, "export-", 7) != 0 || len < 15
+            || strcmp(e->d_name + len - 7, ".sav.ok") != 0
+            || len >= sizeof marks[0].name)
+            continue;
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        snprintf(marks[n].name, sizeof marks[n].name, "%s", e->d_name);
+        marks[n].when = stat(path, &st) == 0 ? (long long)st.st_mtime : 0;
+        n++;
+    }
+    closedir(d);
+    /* Oldest first, by when the game wrote the marker. The last one adopted is
+     * the one PLAY OFFLINE ends up with, so the order has to be the clock's:
+     * the name carries a process id, which is nobody's order, and readdir
+     * carries none at all. Two in the same second fall back to the name so
+     * there is still exactly one answer. */
+    for (i = 1; i < n; i++) {
+        hold = marks[i];
+        for (j = i; j > 0 && (marks[j - 1].when > hold.when
+                              || (marks[j - 1].when == hold.when
+                                  && strcmp(marks[j - 1].name, hold.name) > 0));
+             j--)
+            marks[j] = marks[j - 1];
+        marks[j] = hold;
+    }
+    /* sessions/, before anything moves. The adopt puts the image in place and
+     * only then writes the anchor beside it, so a missing folder is an adopt
+     * that refuses with the image already gone -- a save with no record of
+     * where it came from, and nothing said. mmo_launch_export_open makes this
+     * folder for the session it names; a handoff swept up from an install that
+     * never got that far has nobody else to make it. */
+    if (n > 0) {
+        char seed[MMO_LAUNCH_PATH + 24];
+
+        snprintf(seed, sizeof seed, "%s/sessions/x", dir);
+        if (mkdir_parents(seed) != 0) {
+            if (note != NULL) {
+                char line[MMO_LAUNCH_PATH + 96];
+
+                snprintf(line, sizeof line, "a game played earlier is waiting"
+                         " in %s, and the folder to write it down in could"
+                         " not be made", dir);
+                note(ud, line);
+            }
+            return 0;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        mmo_launch_export x;
+        int rc;
+
+        memset(&x, 0, sizeof x);
+        snprintf(x.dir, sizeof x.dir, "%s", dir);
+        snprintf(x.mark, sizeof x.mark, "%s/%s", dir, marks[i].name);
+        snprintf(x.save, sizeof x.save, "%.*s", (int)(strlen(x.mark) - 3),
+                 x.mark);
+        err[0] = '\0';
+        rc = mmo_launch_export_adopt(&x, NULL, revision, stamp, sizeof stamp,
+                                     err, sizeof err);
+        if (rc > 0)
+            landed++;
+        else if (rc < 0 && note != NULL)
+            note(ud, err);
+        /* Kept again, and that is the whole point of keeping it: the marker is
+         * what this sweep looks for and it stays beside the image, so the
+         * launch after this one asks once more. */
+        if (mmo_launch_export_settle(&x, rc) && note != NULL) {
+            char line[MMO_LAUNCH_PATH + 96];
+
+            snprintf(line, sizeof line, "a game played earlier is still at %s,"
+                     " and nothing has been thrown away", x.save);
+            note(ud, line);
+        }
+    }
+    return landed;
 }

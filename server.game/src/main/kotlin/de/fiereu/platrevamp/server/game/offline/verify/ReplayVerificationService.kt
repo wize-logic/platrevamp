@@ -186,7 +186,7 @@ class ReplayVerificationService(
           monsterOf(characterId, pid)
               ?: return RequestOutcome.Refused("no monster of yours has that personality")
       if (!monster.offlineOrigin) return RequestOutcome.Refused("that monster is already trusted")
-    } else if (chain.verdict == ReplayVerdict.VERIFIED) {
+    } else if (chain.verdict == ReplayVerdict.VERIFIED && !stillMarked(characterId)) {
       return RequestOutcome.Refused("the play behind your save has been checked to its end")
     }
     val sessions =
@@ -327,13 +327,25 @@ class ReplayVerificationService(
       }
       if (from.link >= sessions.links.lastIndex) {
         // Nothing left to replay and the monster was not at the frontier.
+        if (pid != null) {
+          return finish(
+              request,
+              ReplayVerdict.UNVERIFIABLE,
+              "the play behind this save holds no such monster in its party or boxes",
+              from.link,
+              0)
+        }
+        // The whole chain, with every session already agreed with: what the play ended holding is
+        // read off the image the frontier stands on.
+        val report =
+            from.image?.let { image -> withContext(blocking) { reportOf(image, sessions) } }
         return finish(
             request,
-            if (pid == null) ReplayVerdict.VERIFIED else ReplayVerdict.UNVERIFIABLE,
-            if (pid == null) null
-            else "the play behind this save holds no such monster in its party or boxes",
+            ReplayVerdict.VERIFIED,
+            null,
             from.link,
-            0)
+            0,
+            report?.let { MonsterBirth.pids(it) })
       }
       val until: ((ByteArray) -> Boolean)? =
           pid?.let { { report -> MonsterBirth.holds(report, it) } }
@@ -363,7 +375,15 @@ class ReplayVerificationService(
             chains.mark(chain.id, ReplayVerdict.VERIFIED, null, null, null)
           }
           if (pid == null) {
-            return finish(request, ReplayVerdict.VERIFIED, null, result.stoppedAt, result.framesRun)
+            // The last session's quit is the save that was imported, so the monsters it names are
+            // the ones this play produced -- and they are the only ones the verdict speaks for.
+            return finish(
+                request,
+                ReplayVerdict.VERIFIED,
+                null,
+                result.stoppedAt,
+                result.framesRun,
+                result.report?.let { MonsterBirth.pids(it) })
           }
           val born = result.report?.let { MonsterBirth.find(it, pid) }
           if (born == null) {
@@ -440,6 +460,24 @@ class ReplayVerificationService(
     return RequeueOutcome.Queued(request.id)
   }
 
+  /**
+   * Whether the character still wears the mark somewhere a verified chain could take it off.
+   *
+   * The party and the boxes are what an import replaces, so a mark still on one of them after the
+   * chain was checked to its end is a mark the check could not reach -- a play whose last quit
+   * would not read is the way there -- and the ask is worth taking again for nothing, since the
+   * frontier is already at the end. The chat command reaches one monster only by party slot, so
+   * without this a marked monster in a box has no route at all.
+   *
+   * The day care is left out on purpose. It survives an import, so a boarder from an older one is
+   * marked for a reason this chain says nothing about; counting it would hold the ask open for ever
+   * on a chain that can never clear it.
+   */
+  private suspend fun stillMarked(characterId: Long): Boolean {
+    val stored = characters.getOrLoadCharacter(characterId) ?: return false
+    return (stored.pokemon + stored.pcStorage).any { it.offlineOrigin }
+  }
+
   /** The monster of [pid] the character holds, wherever it is, or null. */
   private suspend fun monsterOf(characterId: Long, pid: Int): Pokemon? {
     val stored = characters.getOrLoadCharacter(characterId) ?: return null
@@ -513,6 +551,14 @@ class ReplayVerificationService(
    * found early is play nobody had to replay, and a verdict about this server rather than the save
    * costs nothing. The row's refunded total only ever grows, so a request refunded once and put
    * back cannot be refunded again.
+   *
+   * [playHeld] is every personality the verified play ended holding, for a request about the whole
+   * chain: the mark comes off those and off nothing else. A monster the character has that the play
+   * never held is a monster this chain says nothing about -- the day care survives an import while
+   * the party and the boxes do not, so an older import's monster can be sitting there while a newer
+   * one's chain is checked -- and clearing it would launder it. Null is a play whose monsters could
+   * not be read: nothing is cleared on it, and because that is this server failing to answer rather
+   * than the save failing to hold up, the whole fee goes back with it.
    */
   private suspend fun finish(
       request: StoredRequest,
@@ -520,13 +566,15 @@ class ReplayVerificationService(
       reason: String?,
       stoppedLink: Int?,
       framesRun: Long,
+      playHeld: Set<Int>? = null,
   ) {
+    // Exactly what this verdict speaks for: the one monster that was asked about, or the monsters
+    // the verified play ended holding.
+    val born = request.monsterPid?.let { setOf(it) } ?: playHeld
     val kept =
-        when (verdict) {
-          ReplayVerdict.VERIFIED,
-          ReplayVerdict.DIVERGED -> limits.fee(framesRun, request.freeFramesLeft)
-          else -> 0
-        }
+        if (keepsTheFee(verdict, saidWhatItHeld = born != null))
+            limits.fee(framesRun, request.freeFramesLeft)
+        else 0
     val refund = (request.feeHeld - kept).coerceAtLeast(0)
     val settled =
         requests.settle(
@@ -550,7 +598,14 @@ class ReplayVerificationService(
     }
 
     val clears = clearsTheMark(verdict) && chain != null && standsNewest(chain)
-    if (refund == 0 && !clears) return
+    if (clears && born == null) {
+      log.warn {
+        "request ${request.id}: the play behind character ${request.characterId}'s save verified," +
+            " but what it ended holding could not be read, so no mark came off and the fee went" +
+            " back"
+      }
+    }
+    if (refund == 0 && !(clears && born != null)) return
     // The player is usually gone by the time a verdict lands, so the character is reached where it
     // is: loaded for this if it has to be, and let go again after.
     val reached =
@@ -561,11 +616,10 @@ class ReplayVerificationService(
                   " ${request.characterId}"
             }
           }
-          if (clears) {
-            val pid = request.monsterPid
+          if (clears && born != null) {
             characters.rearrangeMonsters(request.characterId) { party, pc, daycare ->
               fun List<Pokemon>.cleared() = map {
-                if (pid == null || it.seed == pid) it.copy(offlineOrigin = false) else it
+                if (it.seed in born) it.copy(offlineOrigin = false) else it
               }
               Containers(party.cleared(), pc.cleared(), daycare.cleared())
             }

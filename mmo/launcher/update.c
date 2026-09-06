@@ -121,9 +121,8 @@ static void url_escape(const char *name, char *out, size_t cap)
 }
 
 /* One document (or signature) off the server, into fresh memory. */
-static void *fetch_doc(const char *host, const char *port, const char *base,
-                       const char *name, size_t cap, long *len,
-                       char *msg, size_t msgcap)
+static void *fetch_doc(const mmo_fetch_origin *o, const char *name,
+                       size_t cap, long *len, char *msg, size_t msgcap)
 {
     char path[MMO_FETCH_PATH], err[MMO_FETCH_ERR];
     void *buf = malloc(cap);
@@ -133,8 +132,8 @@ static void *fetch_doc(const char *host, const char *port, const char *base,
         fail(msg, msgcap, "out of memory", NULL, NULL);
         return NULL;
     }
-    snprintf(path, sizeof path, "%s/%s", base, name);
-    n = mmo_fetch_buf(host, port, path, buf, cap, err, sizeof err);
+    snprintf(path, sizeof path, "%s/%s", o->base, name);
+    n = mmo_fetch_buf(o, path, buf, cap, err, sizeof err);
     if (n < 0) {
         free(buf);
         fail(msg, msgcap, "%.100s cannot be fetched: %.350s", name, err);
@@ -160,7 +159,7 @@ static void docs_free(struct feed_docs *d)
     memset(d, 0, sizeof *d);
 }
 
-static int docs_fetch(const char *host, const char *port, const char *base,
+static int docs_fetch(const mmo_fetch_origin *o,
                       const mmo_rsa_pubkey *key, struct feed_docs *d,
                       mmo_feed_main *m, mmo_feed_update *u,
                       char *msg, size_t msgcap)
@@ -168,19 +167,19 @@ static int docs_fetch(const char *host, const char *port, const char *base,
     char err[192];
 
     memset(d, 0, sizeof *d);
-    d->main_txt = fetch_doc(host, port, base, "main_feed.txt", DOC_CAP,
+    d->main_txt = fetch_doc(o, "main_feed.txt", DOC_CAP,
                             &d->main_len, msg, msgcap);
     if (d->main_txt == NULL)
         return -1;
-    d->main_sig = fetch_doc(host, port, base, "main_feed.sig256", SIG_CAP,
+    d->main_sig = fetch_doc(o, "main_feed.sig256", SIG_CAP,
                             &d->main_siglen, msg, msgcap);
     if (d->main_sig == NULL)
         goto bad;
-    d->upd_txt = fetch_doc(host, port, base, "update_feed.txt", DOC_CAP,
+    d->upd_txt = fetch_doc(o, "update_feed.txt", DOC_CAP,
                            &d->upd_len, msg, msgcap);
     if (d->upd_txt == NULL)
         goto bad;
-    d->upd_sig = fetch_doc(host, port, base, "update_feed.sig256", SIG_CAP,
+    d->upd_sig = fetch_doc(o, "update_feed.sig256", SIG_CAP,
                            &d->upd_siglen, msg, msgcap);
     if (d->upd_sig == NULL)
         goto bad;
@@ -229,11 +228,12 @@ bad:
  * no statics anywhere in here -- because the caller that needs this is a
  * phone's front door running it on a worker thread.
  */
-int mmo_update_latest_revision(const char *url, const mmo_rsa_pubkey *key,
+int mmo_update_latest_revision(const char *url, const char *ca,
+                               const mmo_rsa_pubkey *key,
                                int *revision, char *msg, size_t msgcap)
 {
     mmo_feed_main main_feed;
-    char host[MMO_FETCH_HOST], port[16], base[MMO_FETCH_PATH];
+    mmo_fetch_origin o;
     char err[MMO_FETCH_ERR];
     char *txt = NULL, *sig = NULL;
     long txtlen = 0, siglen = 0;
@@ -243,16 +243,14 @@ int mmo_update_latest_revision(const char *url, const mmo_rsa_pubkey *key,
         *revision = 0;
     if (msg != NULL && msgcap > 0)
         msg[0] = '\0';
-    if (mmo_fetch_split(url, host, sizeof host, port, sizeof port,
-                        base, sizeof base, err, sizeof err) != 0)
+    if (mmo_fetch_split(url, &o, err, sizeof err) != 0)
         return fail(msg, msgcap, "%.400s", err, NULL);
+    o.ca = ca;
 
-    txt = fetch_doc(host, port, base, "main_feed.txt", DOC_CAP, &txtlen,
-                    msg, msgcap);
+    txt = fetch_doc(&o, "main_feed.txt", DOC_CAP, &txtlen, msg, msgcap);
     if (txt == NULL)
         goto done;
-    sig = fetch_doc(host, port, base, "main_feed.sig256", SIG_CAP, &siglen,
-                    msg, msgcap);
+    sig = fetch_doc(&o, "main_feed.sig256", SIG_CAP, &siglen, msg, msgcap);
     if (sig == NULL)
         goto done;
     /* The signature first, exactly as docs_fetch and mmo_feed_load do it: a
@@ -322,7 +320,7 @@ static int write_whole(const char *path, const void *data, size_t n)
     return (fclose(f) == 0 && ok) ? 0 : -1;
 }
 
-int mmo_update_run(const char *url, const char *feed_dir,
+int mmo_update_run(const char *url, const char *ca, const char *feed_dir,
                    const mmo_rsa_pubkey *key, const char *root,
                    const char *self_rel,
                    void (*note)(void *ud, const char *line),
@@ -335,7 +333,7 @@ int mmo_update_run(const char *url, const char *feed_dir,
     static int want[MMO_FEED_MAX_FILES];
     mmo_feed_main main_feed;
     struct feed_docs docs;
-    char host[MMO_FETCH_HOST], port[16], base[MMO_FETCH_PATH];
+    mmo_fetch_origin o;
     char path[MMO_LAUNCH_PATH + MMO_FEED_NAME];
     char stage[MMO_LAUNCH_PATH + MMO_FEED_NAME];
     char forcefile[MMO_LAUNCH_PATH + 16];
@@ -364,11 +362,10 @@ int mmo_update_run(const char *url, const char *feed_dir,
     snprintf(forcefile, sizeof forcefile, "%s/.forceupdate", root);
     force = access(forcefile, F_OK) == 0;
 
-    if (mmo_fetch_split(url, host, sizeof host, port, sizeof port,
-                        base, sizeof base, err, sizeof err) != 0)
+    if (mmo_fetch_split(url, &o, err, sizeof err) != 0)
         return fail(msg, msgcap, "%.400s", err, NULL);
-    if (docs_fetch(host, port, base, key, &docs, &main_feed, &upd, msg,
-                   msgcap) != 0)
+    o.ca = ca;
+    if (docs_fetch(&o, key, &docs, &main_feed, &upd, msg, msgcap) != 0)
         return -1;
 
     if (force && note != NULL)
@@ -412,10 +409,10 @@ int mmo_update_run(const char *url, const char *feed_dir,
             note(ud, line);
         }
         url_escape(f->name, esc, sizeof esc);
-        snprintf(fileurl, sizeof fileurl, "%s/files/%s?%s", base, esc,
+        snprintf(fileurl, sizeof fileurl, "%s/files/%s?%s", o.base, esc,
                  f->sha256);
         snprintf(stage, sizeof stage, "%s/update.staging/f%d", root, w);
-        got = mmo_fetch_file(host, port, fileurl, stage, f->size,
+        got = mmo_fetch_file(&o, fileurl, stage, f->size,
                              dl_tick, &t, err, sizeof err);
         if (got < 0) {
             docs_free(&docs);

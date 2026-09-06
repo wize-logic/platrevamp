@@ -13,3 +13,8 @@
 	path = decomp/pokediamond
 	url = https://github.com/wize-logic/pokediamond
 	branch = pc-port/static-recompiler
+[submodule "mmo/third_party/mbedtls"]
+	path = mmo/third_party/mbedtls
+	url = https://github.com/Mbed-TLS/mbedtls
+	branch = mbedtls-3.6
+	shallow = true

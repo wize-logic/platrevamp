@@ -7,8 +7,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "status_channel.h"
-
 /* How long retail's own popup message stays up. Long enough to read a
  * sentence, short enough that it is gone before the next thing is clicked. */
 #define NOTICE_MS 4000u
@@ -32,13 +30,14 @@ int view_ui_bar_poketch(const struct view_ui_bar *b)
     return b != NULL && b->poketch;
 }
 
-/* Up while the session is in the world, and never in the lobby: the buttons
- * name screens that need a character standing on a map. */
+/* Up while the session is in the world, and never in the lobby; offline, up
+ * on a settled field. The rule itself is view_ui_game.c's, which is the half
+ * the suite can run; this is the page it reads. */
 static int bar_live(const struct view_ui_bar *b)
 {
     if (b == NULL || b->hud == NULL || !b->hud->any)
         return 0;
-    return b->hud->snap.net.state == PLATREVAMP_ST_IN_GAME;
+    return view_ui_bar_live(&b->hud->snap);
 }
 
 static void say(struct view_ui_bar *b, const struct view_ui_item *it)

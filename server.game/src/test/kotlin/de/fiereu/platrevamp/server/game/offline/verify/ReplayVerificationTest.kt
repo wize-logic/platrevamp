@@ -13,6 +13,7 @@ import de.fiereu.platrevamp.server.game.offline.OfflineMove
 import de.fiereu.platrevamp.server.game.offline.OfflineSaveWire
 import de.fiereu.platrevamp.server.game.offline.WirePosition
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.Containers
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.storage.ImportRecord
 import de.fiereu.platrevamp.server.game.storage.InMemoryChainRepository
@@ -393,6 +394,11 @@ class ReplayVerificationTest :
           refundFor(ReplayVerdict.UNVERIFIABLE, 5000) shouldBe 5000
         }
 
+        test("a chain that verified without saying what it held answered about this server too") {
+          refundFor(ReplayVerdict.VERIFIED, 5000, saidWhatItHeld = false) shouldBe 5000
+          refundFor(ReplayVerdict.DIVERGED, 5000, saidWhatItHeld = false) shouldBe 0
+        }
+
         test("only a verified chain takes the mark off anything") {
           ReplayVerdict.entries.filter { clearsTheMark(it) } shouldBe listOf(ReplayVerdict.VERIFIED)
         }
@@ -544,6 +550,7 @@ class ReplayVerificationTest :
                     badges = 0,
                     playTimeSeconds = 60,
                     position = WirePosition(1, 86, 4, 4),
+                    blackOutWarpId = 0,
                     monsters = monsters,
                     bag = emptyList(),
                     dexSeen = emptySet(),
@@ -590,7 +597,7 @@ class ReplayVerificationTest :
           }
         }
 
-        test("asking for everything replays to the end, takes every mark off, and costs what ran") {
+        test("asking for everything replays to the end, clears what it held, and costs what ran") {
           runTest {
             val quit = "the only quit".toByteArray()
             val mon = monster(0, 0x1111)
@@ -615,6 +622,99 @@ class ReplayVerificationTest :
             checkNotNull(rig.imports.find(4343L)).replayVerdict shouldBe "VERIFIED"
             rig.marked(who, 0x1111) shouldBe false
             rig.money(who) shouldBe before - limits.feePerHour
+          }
+        }
+
+        test("a marked monster the play never held keeps its mark when the chain is verified") {
+          runTest {
+            val quit = "the only quit".toByteArray()
+            val mine = monster(0, 0x1111)
+            val boarder = monster(0, 0x9999)
+            val rig = Rig(backgroundScope, mapOf(0 to quit), reports(quit to listOf(born(mine))))
+            val who = rig.character("Boarder")
+            rig.store.addPokemon(who, mine)
+            // An earlier import's monster, sitting in the day care -- which an import replaces the
+            // party and the boxes around, so it outlives the play it arrived with.
+            rig.store.rearrangeMonsters(who) { party, pc, daycare ->
+              Containers(
+                  party,
+                  pc,
+                  daycare + boarder.copy(ownerId = who, container = PokemonContainer.DAYCARE))
+            } shouldBe true
+            rig.store.addMoney(who, 100_000)
+            onFile(rig, who, 4848L, listOf(quit))
+
+            val asked = rig.service.request(who, null).shouldBeInstanceOf<RequestOutcome.Queued>()
+            rig.service.runNext() shouldBe true
+
+            checkNotNull(rig.requests.find(asked.requestId)).verdict shouldBe ReplayVerdict.VERIFIED
+            rig.marked(who, 0x1111) shouldBe false
+            checkNotNull(rig.store.getCharacter(who)).daycare.single().offlineOrigin shouldBe true
+          }
+        }
+
+        test("a verified chain whose last quit will not read takes no mark off at all") {
+          runTest {
+            val quit = "the only quit".toByteArray()
+            val mon = monster(0, 0x1111)
+            // The replay agrees session for session, but the worker cannot say what it ended
+            // holding; a mark taken off on that would be taken off on nothing.
+            val rig = Rig(backgroundScope, mapOf(0 to quit))
+            val who = rig.character("Unread")
+            rig.store.addPokemon(who, mon)
+            rig.store.addMoney(who, 100_000)
+            val before = rig.money(who)
+            val chainId = onFile(rig, who, 4949L, listOf(quit))
+
+            val asked = rig.service.request(who, null).shouldBeInstanceOf<RequestOutcome.Queued>()
+            asked.fee shouldBe limits.feePerHour
+            rig.service.runNext() shouldBe true
+
+            val done = checkNotNull(rig.requests.find(asked.requestId))
+            done.verdict shouldBe ReplayVerdict.VERIFIED
+            checkNotNull(rig.chains.find(chainId)).verdict shouldBe ReplayVerdict.VERIFIED
+            rig.marked(who, 0x1111) shouldBe true
+            // Nothing came off, so the hours proved nothing the player can use and the fee is not
+            // earned.
+            done.feeRefunded shouldBe limits.feePerHour
+            rig.money(who) shouldBe before
+          }
+        }
+
+        test("and the ask is still open, so a worker that can read the play clears it") {
+          runTest {
+            val quit = "the only quit".toByteArray()
+            val mon = monster(0, 0x1111)
+            var reads = false
+            val rig =
+                Rig(backgroundScope, mapOf(0 to quit)) { image ->
+                  if (reads) report(image, listOf(born(mon))) else null
+                }
+            val who = rig.character("Again")
+            rig.store.addPokemon(who, mon)
+            rig.store.addMoney(who, 100_000)
+            onFile(rig, who, 5050L, listOf(quit))
+            rig.service.request(who, null).shouldBeInstanceOf<RequestOutcome.Queued>()
+            rig.service.runNext() shouldBe true
+            rig.marked(who, 0x1111) shouldBe true
+            val before = rig.money(who)
+
+            // The chain is checked to its end, so the second ask replays nothing and costs nothing;
+            // it only boots the image the frontier stands on and reads it again.
+            reads = true
+            val again = rig.service.request(who, null).shouldBeInstanceOf<RequestOutcome.Queued>()
+            again.frames shouldBe 0
+            again.fee shouldBe 0
+            rig.service.runNext() shouldBe true
+
+            checkNotNull(rig.requests.find(again.requestId)).verdict shouldBe ReplayVerdict.VERIFIED
+            rig.marked(who, 0x1111) shouldBe false
+            rig.money(who) shouldBe before
+            // And with nothing left wearing the mark there is nothing left to ask.
+            rig.service
+                .request(who, null)
+                .shouldBeInstanceOf<RequestOutcome.Refused>()
+                .why shouldContain "checked to its end"
           }
         }
 

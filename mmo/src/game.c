@@ -2801,6 +2801,10 @@ static int read_monster(mmo_rbuf *r, mmo_monster *out)
             out->held_item = mmo_get_u16le(r);
             continue;
         }
+        if (tag == MMO_MON_TLV_CAUGHT_LABEL && len == 2) {
+            out->caught_location_label = mmo_get_u16le(r);
+            continue;
+        }
         for (int i = 0; i < len; i++)
             mmo_get_u8(r);
     }

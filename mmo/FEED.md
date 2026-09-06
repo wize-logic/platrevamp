@@ -56,30 +56,30 @@ signature failure printed in hex is not.
 `--check-feed` runs exactly this and exits 0 or 1, with no display and no fork,
 which is how a run drives it.
 
-## The fetch, and why it speaks plain http
+## The fetch, and what https adds to a signed feed
 
 The download half is `launcher/fetch.c` (one HTTP GET over the client's own
-socket layer) and `launcher/update.c` (the sequencing). Its suite is
+socket layer, plain or under TLS), `launcher/tls.c` (the TLS session, on
+mbedTLS) and `launcher/update.c` (the sequencing). Its suite is
 `tests/update_test.sh`: feedgen signs a channel, a stock python server serves
-it, and the real binary updates a stale install — and is shown refusing an
-unsigned feed, a payload with the wrong bytes, and an https URL.
+it over http and then over https, and the real binary updates a stale install,
+and is shown refusing an unsigned feed, a payload with the wrong bytes, a
+certificate no trusted root signed, and a redirect from https back down to
+plain http.
 
-An earlier revision of this page refused to write a fetch at all, "until it
-can be done honestly", and named three preconditions. They are met, and the
-third dissolved the first:
-
-* **The mirror is configuration — and a release compiles it in.** A player
+* **The mirror is configuration, and a release compiles it in.** A player
   configures nothing: `make FEED_URL=... FEED_KEY=...` generates
   `feed_pin.h` the way the server pin works (`endpoint_pin.h`), so the zip a
   player unpacks already knows its channel and the key it verifies under,
   and keeps its feed under `feed/` in the install root. `launcher.cfg`'s
   `feed-url` / `feed` / `feed-key` rows override each for a tester (the
-  first two need each other at parse). The Makefile refuses a URL with no
-  key — a fetch nobody vouches for — and both empty, every working build's
-  default, means no fetch at all. `--update` runs just the fetch; Play runs
-  it before the gate, and a fetch that fails (server down, offline) is
-  reported and played through — the gate still holds whatever is on disk to
-  the local feed.
+  first two need each other at parse), and `feed-ca` names a PEM file of
+  certificates trusted beside the compiled-in roots, for an https channel
+  under a private authority. The Makefile refuses a URL with no key, a fetch
+  nobody vouches for, and both empty, every working build's default, means
+  no fetch at all. `--update` runs just the fetch; Play runs it before the
+  gate, and a fetch that fails (server down, offline) is reported and played
+  through: the gate still holds whatever is on disk to the local feed.
 * **Staging before install.** Both documents are verified against the pinned
   key before either is parsed; every stale file lands in `update.staging/`
   and is hashed against the signed inventory there; only when every download
@@ -87,17 +87,54 @@ third dissolved the first:
   written into the local feed dir last, so a crash mid-install leaves the old
   feed refusing the mix. The launcher's own binary is swapped by rename
   (`.old` beside it until the next run), so the running image survives.
-* **No TLS, on purpose rather than for lack of one.** The trust in an update
-  is the operator's signature and the sha256 the signed feed holds for every
-  file; the transport can only fail, not lie. TLS here would authenticate a
-  mirror we deliberately do not need to trust. So the fetch speaks plain
-  http and refuses an `https://` URL by name — behind a proxy that forces
-  https (Cloudflare's "Always Use HTTPS"), the update path gets a rule
-  exempting it, and the 3xx error says so.
+* **TLS, verified, with the signature still underneath.** An `https://`
+  channel is fetched under TLS 1.3 (1.2 where a server has nothing newer),
+  and the server's certificate must chain to one of the roots compiled in
+  and carry the host the URL names: `MBEDTLS_SSL_VERIFY_REQUIRED`, the
+  library's default profile (SHA-256 and up, RSA 2048 and up, P-256 and up).
+  The roots are Mozilla's store as curl publishes it, `third_party/cacert.pem`,
+  refreshed by `tools/roots.sh` and compiled in at build (`tls_roots.gen.h`),
+  so a release ships the roots of its day and the next release ships the
+  next. What the signature already guaranteed does not move: nothing fetched
+  is used before it verifies. What TLS adds is what a signature cannot:
+  nobody on the path reads which files a player fetches, replays an old but
+  signed feed to hold an install at a revision the operator has moved past,
+  or blocks the update while looking like a dead mirror. An earlier revision
+  of this page held that the transport could only fail, not lie. It could
+  also hold, and holding was the residual that revision named.
+* **A redirect is followed up, never down.** A proxy that forces https
+  answers a plain URL with a 301, and the fetch follows it: http to https,
+  http to http, https to https, three hops at most. https back to plain http
+  is refused by name, so a channel that started under TLS is not let out of
+  it by whoever answers on the path. Plain http still works end to end, for
+  a tester's server on a laptop; a release bakes https, and the site in
+  front of a channel can keep Always Use HTTPS on for every path.
 
-A replayed old-but-signed feed is the residual: it cannot corrupt an install,
-only hold it at the revision it names, and `min_revision` is the operator's
-lever against that.
+The library is mbedTLS 3.6 (the LTS line), a shallow git submodule at
+`third_party/mbedtls` pinned to the tag the build compiles, under our own
+configuration in `launcher/mmo_mbedtls_config.h`: a client and nothing else,
+no session tickets, no file I/O, one AEAD family, and the three things it
+would otherwise take from the host supplied by us -- the clock (`time()` is
+the DS stack's in the fused binary, so it is `mmo_plat_unix_time`), the
+calendar (a gmtime of our own, because the two C runtimes spell it
+differently), and the random source (`mmo_plat_random`, so the Windows
+launcher imports no bcrypt.dll). It is Apache-2.0 (dual GPL-2.0-or-later)
+beside our AGPLv3 and the port's GPLv3; the root bundle is MPL-2.0
+(`third_party/cacert.LICENSE`). A build machine without the submodule checked
+out fetches it once, which the Makefile does itself
+(`git submodule update --init -- mmo/third_party/mbedtls`).
+
+**A feed that names a lower revision than the install is followed, not
+refused.** That is deliberate, twice over. A rollback is an operator's
+legitimate act, and the revision is the publishing checkout's commit count
+(`revision.txt`, `package.sh`), which two checkouts do not share: the live
+channel said r896 on 2026-09-05 while this tree counted 1078, so a launcher
+that refused to go backwards would strand every install the moment the
+channel was published from the other machine. What a lower revision can cost
+is a wasted download, since every file still has to match the signed
+inventory; what it cannot cost is a corrupted install. The cache in front of
+a channel is the one thing that can move installs backwards without anyone
+meaning it to, and publish.sh's read-back names that case by revision.
 
 **`.forceupdate` beside the install is a full repair** — the retail updater's
 own trigger, honoured on both hosts. With it present the hash shortcut is

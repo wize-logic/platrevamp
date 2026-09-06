@@ -64,6 +64,9 @@ static const char *const button_opts = "normal;start-is-x;l-is-a";
 /* The launch_plan soundtrack enum, in its order, spelled the way the
  * cartridges are named on the box (mmo/CARTRIDGES' slot names). */
 static const char *const soundtrack_opts = "Platinum;Heart Gold;Black & White";
+/* The mixer's output, launch_plan.c's sound_names in the same order: the
+ * console's own rate, or 48 kHz with cubic interpolation between samples. */
+static const char *const mixer_opts = "DS mixer;HD mixer";
 /* The three 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. The
  * multiplier behind each one is the plan's business, not the panel's. */
 static const char *const hd3d_opts   = "SD;HD;ULTRA";
@@ -1365,7 +1368,16 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
      * mods folder. The instruments follow the tracks: pinning a font away
      * from its own soundtrack is not finished and has no row here. */
     label_left((Rectangle){ lx, y, 120, 26 }, "Soundtrack");
-    GuiComboBox((Rectangle){ fx, y, fw, 26 }, soundtrack_opts, &s->soundtrack);
+    {
+        float half = (fw - 12.0f) * 0.5f;
+
+        GuiComboBox((Rectangle){ fx, y, half, 26 }, soundtrack_opts,
+                    &s->soundtrack);
+        /* Beside it, the mixer: until now only the file and the keyboard
+         * face could set it, so the HD output was a row nobody found. */
+        GuiComboBox((Rectangle){ fx + half + 12.0f, y, half, 26 }, mixer_opts,
+                    &s->sound);
+    }
 
     if (GuiButton((Rectangle){ wx + 24.0f, wy + wh - 44.0f, 120, 28 }, "Graphics"))
         return VIEW_GRAPHICS;

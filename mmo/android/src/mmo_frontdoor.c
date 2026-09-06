@@ -41,6 +41,8 @@
 #include "view_ui_draw.h"
 #include "view_ui_theme.h"
 
+#include "mmo_frontdoor_launch.h"
+
 #define FD_USER_MAX 64
 #define FD_PASS_MAX 64
 
@@ -52,8 +54,7 @@ enum { FOCUS_NONE = 0, FOCUS_USER, FOCUS_PASS };
  */
 struct fd_settings {
     char user[FD_USER_MAX];
-    int camera;        /* 100..130, step 5 */
-    int hd3d;          /* 2 sd, 3 hd; sd or hd in the file */
+    int hd3d;          /* 2 sd, 3 hd, 4 ultra; sd, hd or ultra in the file */
     int sound;         /* 0 ds, 1 hd; ds or hd in the file: the mixer's output */
     int viewport;      /* 0 auto, 1 native */
     int filter;        /* 0 nearest, 1 linear, 2 scale2x */
@@ -67,6 +68,8 @@ struct fd_settings {
                           squirrelled into the app's hidden directory kept
                           sessions booting after the visible file was
                           deleted, and nothing could explain why. */
+    char rom_hg[512];  /* the Heart Gold cartridge, the desktop's rom-hg */
+    char rom_bw[512];  /* the Black cartridge, the desktop's rom-bw */
     int touch;         /* 0 off, 1 auto, 2 on -- the drawn pad */
     int touch_alpha;   /* 0..100 */
     int touch_size;    /* 60..140, percent */
@@ -126,6 +129,29 @@ struct frontdoor {
     int on_rom;                  /* the drawn fallback browser owns the face */
     struct fd_rom rom;
     struct fd_settings set;
+    /* The three cartridge slots, each asked every frame the way rom_ok is,
+     * and the slot the picker that is up is answering for. */
+    int slot_ok[3];
+    char slot_why[3][160];
+    int rom_slot;                /* the slot the picker that is up answers for */
+    int first_missing;           /* the slot the big button asks for next */
+    int on_carts;                /* the cartridges face owns the glass */
+    int on_restore;              /* the restore face does */
+    /* One line under the panel: what the last run left, what this press
+     * did, what is being copied or composed right now. */
+    char note[240];
+    /* The offline save waiting to go online, asked about once a second the
+     * way the desktop's face asks, and the box the player ticks. */
+    int offered, offer_age, take;
+    long offer_save, offer_server;
+    /* The stamped saves the restore face lists. */
+    char saves[MMO_LAUNCH_SAVE_KEEP][MMO_LAUNCH_STAMP];
+    int nsaves;
+    int offline;                 /* PLAY OFFLINE was the press */
+    /* What a progress line is drawn over while a press is being prepared. */
+    int sw, sh;
+    const struct fd_rects *R;
+    const char *who;
 };
 
 /* ------------------------------------------------------------------ */
@@ -195,7 +221,7 @@ static const char *const fd_layouts[4] = { "smart", "stacked", "wide",
                                            "fill" };
 static const char *const fd_filters[3] = { "nearest", "linear", "scale2x" };
 static const char *const fd_buttons[3] = { "normal", "start-is-x", "l-is-a" };
-static const char *const fd_hd3d[2]    = { "sd", "hd" };
+static const char *const fd_hd3d[3]    = { "sd", "hd", "ultra" };
 static const char *const fd_sound[2]   = { "ds", "hd" };
 /* AUTO IS THE DEFAULT AND IS NOT A FENCE-SIT: a phone never sends a gamepad
  * keycode and keeps the drawn pad, a handheld with sticks sends one on its
@@ -212,9 +238,9 @@ static const char *const fd_track_pkg[3] = { "pt", "hg", "bw" };
 static void fd_settings_defaults(struct fd_settings *s)
 {
     memset(s, 0, sizeof *s);
-    s->camera = 130;
     s->hd3d = 2;
-    s->sound = 1;              /* hd: 48,000 Hz, cubic between samples */
+    s->sound = 0;              /* the console's own mixer, the desktop's
+                                  default since the launcher made it so */
     s->touch = 1;              /* auto: the device decides, see fd_touch */
     s->touch_alpha = 100;
     s->touch_size = 100;
@@ -271,8 +297,9 @@ static int fd_hd3d_value(const char *v)
 
     if (strcmp(v, "sd") == 0) return 2;
     if (strcmp(v, "hd") == 0) return 3;
+    if (strcmp(v, "ultra") == 0) return 4;
     n = atoi(v);
-    return n <= 1 ? 2 : 3;
+    return n <= 1 ? 2 : n >= 4 ? 4 : n;
 }
 
 static void fd_settings_load(struct fd_settings *s)
@@ -295,14 +322,18 @@ static void fd_settings_load(struct fd_settings *s)
         *sp = '\0';
         if (strcmp(line, "user") == 0)
             snprintf(s->user, sizeof s->user, "%s", sp + 1);
-        else if (strcmp(line, "camera-distance") == 0)
-            s->camera = fd_clampi(atoi(sp + 1), 100, 130);
+        /* camera-distance is read as nothing, the desktop's own retirement
+         * of it: the field camera stands at 130 percent in every session. */
         else if (strcmp(line, "hd3d") == 0)
             s->hd3d = fd_hd3d_value(sp + 1);
         else if (strcmp(line, "sound") == 0)
             s->sound = fd_name_index(fd_sound, 2, sp + 1, 1);
         else if (strcmp(line, "rom") == 0)
             snprintf(s->rom, sizeof s->rom, "%s", sp + 1);
+        else if (strcmp(line, "rom-hg") == 0)
+            snprintf(s->rom_hg, sizeof s->rom_hg, "%s", sp + 1);
+        else if (strcmp(line, "rom-bw") == 0)
+            snprintf(s->rom_bw, sizeof s->rom_bw, "%s", sp + 1);
         else if (strcmp(line, "touch") == 0)
             s->touch = fd_name_index(fd_touch, 3, sp + 1, 1);
         else if (strcmp(line, "touch-alpha") == 0)
@@ -351,7 +382,6 @@ static void fd_settings_save(const struct fd_settings *s)
     fprintf(f, "# platrevamp settings; delete this file for defaults\n");
     if (s->user[0] != '\0')
         fprintf(f, "user %s\n", s->user);
-    fprintf(f, "camera-distance %d\n", s->camera);
     fprintf(f, "hd3d %s\n", fd_hd3d[s->hd3d - 2]);
     fprintf(f, "sound %s\n", fd_sound[s->sound]);
     fprintf(f, "viewport %s\n", s->viewport ? "native" : "auto");
@@ -364,6 +394,10 @@ static void fd_settings_save(const struct fd_settings *s)
     fprintf(f, "button-mode %s\n", fd_buttons[s->button]);
     if (s->rom[0] != '\0')
         fprintf(f, "rom %s\n", s->rom);
+    if (s->rom_hg[0] != '\0')
+        fprintf(f, "rom-hg %s\n", s->rom_hg);
+    if (s->rom_bw[0] != '\0')
+        fprintf(f, "rom-bw %s\n", s->rom_bw);
     fprintf(f, "touch %s\n", fd_touch[s->touch]);
     fprintf(f, "touch-alpha %d\n", s->touch_alpha);
     fprintf(f, "touch-size %d\n", s->touch_size);
@@ -388,11 +422,26 @@ int mmo_android_rom_picked(char *out, size_t cap);
 int mmo_android_rom_uri_ok(const char *uri);
 int mmo_android_rom_uri_fd(const char *uri);
 
-/* Ask for a cartridge: the system picker when the device has one, the drawn
- * browser when it does not. Every choose-a-rom press funnels through here so
- * the two routes cannot drift. */
+/* Ask for a cartridge for one slot: the system picker when the device has
+ * one, the drawn browser when it does not. Every choose-a-rom press funnels
+ * through here so the two routes cannot drift. */
 struct frontdoor;
-static void fd_rom_ask(struct frontdoor *d);
+static void fd_rom_ask(struct frontdoor *d, int slot);
+
+/* The slot a setting belongs to, both ways. */
+static const char *fd_slot_get(const struct fd_settings *s, int slot)
+{
+    return slot == MMO_LAUNCH_CART_HEARTGOLD ? s->rom_hg
+         : slot == MMO_LAUNCH_CART_BLACK     ? s->rom_bw : s->rom;
+}
+
+static void fd_slot_set(struct fd_settings *s, int slot, const char *v)
+{
+    char *dst = slot == MMO_LAUNCH_CART_HEARTGOLD ? s->rom_hg
+              : slot == MMO_LAUNCH_CART_BLACK     ? s->rom_bw : s->rom;
+
+    snprintf(dst, sizeof s->rom, "%s", v);
+}
 
 /* content:// has no path for stat to see, so its name for the footer is dug
  * out of the URI itself: percent-decode, then take what follows the last
@@ -450,46 +499,134 @@ static int fd_rom_file(const char *path, char *out, size_t cap)
     return access(out, R_OK) == 0 ? 0 : -1;
 }
 
-static int fd_rom_status(const struct fd_settings *s, char *out, size_t cap)
+/* A granted document's header, read off its descriptor: a picked cartridge
+ * has no path, and sixteen bytes say what it is without copying it. */
+static int fd_uri_slot_ok(const char *uri, int slot, char *why, size_t cap)
 {
-    char romfile[512];
+    unsigned char hdr[16];
+    ssize_t n;
+    int fd;
+
+    if (!mmo_android_rom_uri_ok(uri)) {
+        snprintf(why, cap, "That %s cartridge cannot be read",
+                 mmo_launch_cart_name(slot));
+        return 0;
+    }
+    fd = mmo_android_rom_uri_fd(uri);
+    if (fd < 0) {
+        snprintf(why, cap, "That %s cartridge cannot be read",
+                 mmo_launch_cart_name(slot));
+        return 0;
+    }
+    n = read(fd, hdr, sizeof hdr);
+    close(fd);
+    return fdl_slot_header(slot, hdr, n > 0 ? (size_t)n : 0, why, cap);
+}
+
+/* The folder a Platinum named by path sits in, for the desktop's own
+ * convenience of finding the other two beside it. */
+static int fd_platinum_dir(const struct fd_settings *s, char *out, size_t cap)
+{
+    char file[512];
+    char *sep;
+
+    if (strncmp(s->rom, "content://", 10) == 0
+        || fd_rom_file(s->rom, file, sizeof file) != 0)
+        return -1;
+    sep = strrchr(file, '/');
+    if (sep == NULL)
+        return -1;
+    *sep = '\0';
+    snprintf(out, cap, "%s", file);
+    return 0;
+}
+
+/*
+ * One cartridge slot's line, the desktop's rom_status per slot: what it is
+ * when it works, what is wrong when it does not. Platinum may be named by
+ * folder; Heart Gold and Black may sit beside a Platinum named by path, the
+ * way the launcher finds them; a picked document is a binder call, so it is
+ * cached and re-asked about once a second rather than every frame -- still
+ * fast enough that a deleted file flips the face while you watch.
+ */
+static int fd_slot_status(const struct fd_settings *s, int slot, char *out,
+                          size_t cap)
+{
+    static char last[3][512];
+    static char last_why[3][160];
+    static int last_ok[3], age[3];
+    const char *v = fd_slot_get(s, slot);
+    const char *name = mmo_launch_cart_name(slot);
+    char file[512], why[160], dir[512];
     const char *base;
     struct stat st;
 
-    if (s->rom[0] == '\0') {
-        snprintf(out, cap, "No ROM chosen yet");
+    if (v[0] == '\0') {
+        if (slot != MMO_LAUNCH_CART_PLATINUM
+            && fd_platinum_dir(s, dir, sizeof dir) == 0
+            && mmo_launch_cart_scan(dir, slot, file, sizeof file)) {
+            base = strrchr(file, '/');
+            snprintf(out, cap, "%s ready: %s (beside Platinum)", name,
+                     base != NULL ? base + 1 : file);
+            return 1;
+        }
+        snprintf(out, cap, "No %s cartridge chosen yet", name);
         return 0;
     }
-    if (strncmp(s->rom, "content://", 10) == 0) {
-        /* A picked document. The probe is a binder call, so it is cached and
-         * re-asked about once a second rather than every frame -- still fast
-         * enough that a deleted file flips the face while you watch. */
-        static char last[512];
-        static int last_ok, age;
-
-        if (strcmp(last, s->rom) != 0 || ++age >= 30) {
-            snprintf(last, sizeof last, "%s", s->rom);
-            last_ok = mmo_android_rom_uri_ok(s->rom);
-            age = 0;
+    if (strncmp(v, "content://", 10) == 0) {
+        if (strcmp(last[slot], v) != 0 || ++age[slot] >= 30) {
+            snprintf(last[slot], sizeof last[slot], "%s", v);
+            last_ok[slot] = fd_uri_slot_ok(v, slot, last_why[slot],
+                                           sizeof last_why[slot]);
+            age[slot] = 0;
         }
-        if (!last_ok) {
-            snprintf(out, cap, "That ROM cannot be read");
+        if (!last_ok[slot]) {
+            snprintf(out, cap, "%s", last_why[slot]);
             return 0;
         }
-        fd_uri_name(s->rom, romfile, sizeof romfile);
-        snprintf(out, cap, "ROM ready: %s", romfile);
+        fd_uri_name(v, file, sizeof file);
+        snprintf(out, cap, "%s ready: %s", name, file);
         return 1;
     }
-    if (fd_rom_file(s->rom, romfile, sizeof romfile) != 0) {
-        if (stat(s->rom, &st) == 0 && S_ISDIR(st.st_mode))
-            snprintf(out, cap, "No pokeplatinum.us.nds in that folder");
-        else
-            snprintf(out, cap, "That ROM cannot be read");
+    if (slot == MMO_LAUNCH_CART_PLATINUM) {
+        if (fd_rom_file(v, file, sizeof file) != 0) {
+            if (stat(v, &st) == 0 && S_ISDIR(st.st_mode))
+                snprintf(out, cap, "No pokeplatinum.us.nds in that folder");
+            else
+                snprintf(out, cap, "That Platinum cartridge cannot be read");
+            return 0;
+        }
+    } else {
+        snprintf(file, sizeof file, "%s", v);
+    }
+    if (!fdl_slot_file(slot, file, why, sizeof why)) {
+        snprintf(out, cap, "%s", why);
         return 0;
     }
-    base = strrchr(romfile, '/');
-    snprintf(out, cap, "ROM ready: %s", base != NULL ? base + 1 : romfile);
+    base = strrchr(file, '/');
+    snprintf(out, cap, "%s ready: %s", name, base != NULL ? base + 1 : file);
     return 1;
+}
+
+/* All three slots, into the door: the footer names the first one that is
+ * not ready, or says so when they all are. */
+static void fd_slots_status(struct frontdoor *d)
+{
+    int slot, first = -1;
+
+    for (slot = 0; slot < 3; slot++) {
+        d->slot_ok[slot] = fd_slot_status(&d->set, slot, d->slot_why[slot],
+                                          sizeof d->slot_why[slot]);
+        if (!d->slot_ok[slot] && first < 0)
+            first = slot;
+    }
+    d->rom_ok = first < 0;
+    if (d->rom_ok)
+        snprintf(d->rom_why, sizeof d->rom_why,
+                 "Platinum, Heart Gold and Black ready");
+    else
+        snprintf(d->rom_why, sizeof d->rom_why, "%s", d->slot_why[first]);
+    d->first_missing = first < 0 ? 0 : first;
 }
 
 /*
@@ -499,8 +636,11 @@ static int fd_rom_status(const struct fd_settings *s, char *out, size_t cap)
  * on success, so a copy that dies cannot leave a truncated cartridge under
  * the real name.
  */
-static int fd_rom_cache(int fd, const char *uri, char *out, size_t cap)
+static int fd_rom_cache(int fd, const char *uri, int slot, char *out,
+                        size_t cap)
 {
+    static const char *const names[3] = { "rom-cache.nds", "rom-cache-hg.nds",
+                                          "rom-cache-bw.nds" };
     const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
     char cache[560], stamp[572], tmp[572], want[700], have[700];
     struct stat st;
@@ -511,7 +651,9 @@ static int fd_rom_cache(int fd, const char *uri, char *out, size_t cap)
 
     if (ext == NULL || ext[0] == '\0' || fstat(fd, &st) != 0)
         return -1;
-    snprintf(cache, sizeof cache, "%s/rom-cache.nds", ext);
+    if (slot < 0 || slot > 2)
+        slot = 0;
+    snprintf(cache, sizeof cache, "%s/%s", ext, names[slot]);
     snprintf(stamp, sizeof stamp, "%s.stamp", cache);
     n = snprintf(want, sizeof want, "%s %lld", uri, (long long)st.st_size);
     if (n < 0 || (size_t)n >= sizeof want)
@@ -576,8 +718,9 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     int rs;
 
     fd_settings_load(&s);
-    snprintf(buf, sizeof buf, "%d", s.camera);
-    setenv("PLATREVAMP_CAMERA_DISTANCE", buf, 0);
+    /* Fixed at 130 the way the desktop plan fixes it (mmo/SETTINGS.md): a
+     * choice here went wrong twice on the desktop, and the device follows. */
+    setenv("PLATREVAMP_CAMERA_DISTANCE", "130", 0);
     snprintf(buf, sizeof buf, "%d", s.hd3d);
     setenv("PC_HD3D", buf, 0);
     /* The mixer's output: hd is 48,000 a second with cubic interpolation
@@ -619,7 +762,8 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
             fprintf(stderr, "frontdoor: cartridge fd %d for %.90s\n",
                     fd, s.rom);
             if (fd >= 0
-                && fd_rom_cache(fd, s.rom, romfile, sizeof romfile) == 0) {
+                && fd_rom_cache(fd, s.rom, MMO_LAUNCH_CART_PLATINUM, romfile,
+                                sizeof romfile) == 0) {
                 setenv("PLATREVAMP_ROM", romfile, 0);
             }
             if (fd >= 0)
@@ -891,14 +1035,30 @@ static void fd_rom_up(struct fd_rom *r)
 struct fd_rects {
     struct platrevamp_rect panel, user_b, pass_b, rem_b, login_b, out_b, exit_b;
     struct platrevamp_rect settings_b, rom_b;
+    /* The desktop's second row and its two neighbours: PLAY OFFLINE, the
+     * restore button beside it, and the take-my-save-online box above. */
+    struct platrevamp_rect off_b, restore_b, take_b;
     int saved;
+};
+
+/* The cartridges face: three slots, each with its line and a CHOOSE. */
+struct fd_crects {
+    struct platrevamp_rect panel, choose[3], done_b;
+    int row_y[3];
+};
+
+/* The restore face: the stamped saves, newest first, a RESTORE each. */
+struct fd_vrects {
+    struct platrevamp_rect panel, row[MMO_LAUNCH_SAVE_KEEP],
+        put[MMO_LAUNCH_SAVE_KEEP], back_b;
 };
 
 /*
  * The settings face: the device-shaped rows of the desktop panel, each a
  * value between < and > at a finger's size, in the order a player meets
- * their effects -- the camera first because it is the one whose absence was
- * noticed, the window rows after, sound last.
+ * their effects -- the picture first, the window rows after, sound last. The
+ * camera is not a row: it stands at 130 percent everywhere, the desktop's
+ * own retirement of the choice (mmo/SETTINGS.md).
  */
 #define FD_SROWS 14
 
@@ -991,15 +1151,18 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
                           size_t cap)
 {
     switch (i) {
-    case 0: snprintf(out, cap, "%d%%", s->camera); break;
-    case 1: snprintf(out, cap, "%s", s->hd3d >= 3 ? "HD" : "SD"); break;
-    case 2: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
-    case 3: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
-    case 4: snprintf(out, cap, "%dx", s->rs); break;
-    case 5: snprintf(out, cap, "%s", fd_layouts[s->layout]); break;
-    case 6: snprintf(out, cap, "%dx", s->ui_scale); break;
-    case 7: snprintf(out, cap, "%d", s->music); break;
-    case 8: snprintf(out, cap, "%d", s->sfx); break;
+    case 0: snprintf(out, cap, "%s", s->hd3d >= 4 ? "ULTRA"
+                                     : s->hd3d >= 3 ? "HD" : "SD"); break;
+    case 1: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
+    case 2: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
+    case 3: snprintf(out, cap, "%dx", s->rs); break;
+    case 4: snprintf(out, cap, "%s", fd_layouts[s->layout]); break;
+    case 5: snprintf(out, cap, "%dx", s->ui_scale); break;
+    case 6: snprintf(out, cap, "%d", s->music); break;
+    case 7: snprintf(out, cap, "%d", s->sfx); break;
+    /* The mixer's output, the desktop's SOUND row: the console's own rate,
+     * or 48,000 a second with cubic interpolation between samples. */
+    case 8: snprintf(out, cap, "%s", s->sound ? "HD" : "DS"); break;
     /* EXPLICIT, not the default it used to be. The default arm here and in
      * fd_srow_step is the button mode, so a row added without a case of its
      * own does not sit inert -- it silently edits the buttons instead. */
@@ -1014,15 +1177,18 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
 static void fd_srow_step(struct fd_settings *s, int i, int dir)
 {
     switch (i) {
-    case 0: s->camera = fd_clampi(s->camera + dir * 5, 100, 130); break;
-    case 1: s->hd3d = fd_clampi(s->hd3d + dir, 2, 3); break;
-    case 2: s->viewport = !s->viewport; break;
-    case 3: s->filter = (s->filter + dir + 3) % 3; break;
-    case 4: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
-    case 5: s->layout = (s->layout + dir + 4) % 4; break;
-    case 6: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
-    case 7: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
-    case 8: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
+    /* Up to the port's own 4x, the desktop's ultra: the port drops pictures
+     * rather than pacing when a device cannot keep up, so the row is the
+     * player's to try. */
+    case 0: s->hd3d = fd_clampi(s->hd3d + dir, 2, 4); break;
+    case 1: s->viewport = !s->viewport; break;
+    case 2: s->filter = (s->filter + dir + 3) % 3; break;
+    case 3: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
+    case 4: s->layout = (s->layout + dir + 4) % 4; break;
+    case 5: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
+    case 6: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
+    case 7: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
+    case 8: s->sound = !s->sound; break;
     case 9: s->button = (s->button + dir + 3) % 3; break;
     case 10: s->touch = (s->touch + dir + 3) % 3; break;
     case 11: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
@@ -1034,13 +1200,14 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
 }
 
 static const char *const fd_srow_label[FD_SROWS] = {
-    "Camera distance", "3D resolution", "Viewport", "Filter", "Render scale",
-    "Layout", "UI scale (next start)", "Music", "SFX", "Button mode",
+    "3D resolution", "Viewport", "Filter", "Render scale", "Layout",
+    "UI scale (next start)", "Music", "SFX", "Sound mixer", "Button mode",
     "Touch controls", "Pad opacity", "Pad size", "Soundtrack"
 };
 
-static void fd_rom_ask(struct frontdoor *d)
+static void fd_rom_ask(struct frontdoor *d, int slot)
 {
+    d->rom_slot = slot;
     if (mmo_android_rom_pick() == 0) {
         d->rom_wait = 1;
         return;
@@ -1100,8 +1267,12 @@ static void fd_draw_rom(struct frontdoor *d, int sw, int sh,
                  22, 26, 32, 255);
     view_ui_border(d->ren, R->panel.x, R->panel.y, R->panel.w, R->panel.h,
                    74, 85, 96);
-    fd_text(d, R->panel.x + 14, R->panel.y + 10, "CHOOSE YOUR CARTRIDGE",
-            0xF2F2F2u);
+    snprintf(line, sizeof line, "CHOOSE YOUR %s CARTRIDGE",
+             mmo_launch_cart_name(d->rom_slot));
+    for (i = 0; line[i] != '\0'; i++)
+        if (line[i] >= 'a' && line[i] <= 'z')
+            line[i] = (char)(line[i] - 'a' + 'A');
+    fd_text(d, R->panel.x + 14, R->panel.y + 10, line, 0xF2F2F2u);
 
     if (r->denied) {
         /*
@@ -1200,6 +1371,11 @@ static void fd_layout(struct frontdoor *d, int sw, int sh, int saved,
     int pad = 20, top = 52, gap = 16, col_w;
     int wx, wy;
 
+    /* The desktop's own arithmetic: a row for PLAY OFFLINE, and one more
+     * for the offer while a save is waiting to go online. */
+    wh += 44;
+    if (d->offered)
+        wh += 42;
     if (ww > sw - 40)
         ww = sw - 40;
     col_w = (ww - pad * 2 - gap) / 2;
@@ -1223,16 +1399,136 @@ static void fd_layout(struct frontdoor *d, int sw, int sh, int saved,
                                         col_w, 50 };
     o->out_b = (struct platrevamp_rect){ wx + ww - pad - 86,
                                       wy + top + 112 + 13, 86, 24 };
+    o->off_b = (struct platrevamp_rect){ wx + pad, wy + wh - 40, col_w, 30 };
+    o->restore_b = (struct platrevamp_rect){ wx + pad + col_w + gap, wy + wh - 40,
+                                          col_w, 30 };
+    o->take_b = (struct platrevamp_rect){ wx + pad, wy + wh - 40 - 36, 20, 20 };
     /* The right rail, stacked from the bottom the way the desktop's is. */
     o->exit_b = (struct platrevamp_rect){ sw - 208, sh - 34, 200, 26 };
     o->settings_b = (struct platrevamp_rect){ sw - 208, sh - 66, 200, 26 };
     o->rom_b = (struct platrevamp_rect){ sw - 208, sh - 98, 200, 26 };
 }
 
+static void fd_clayout(int sw, int sh, struct fd_crects *o)
+{
+    int ww = 480, wh = 52 + 3 * 70 + 56;
+    int wx, wy, i;
+
+    if (ww > sw - 40)
+        ww = sw - 40;
+    wx = (sw - ww) / 2;
+    wy = (sh - wh) / 2;
+    if (wy < 4)
+        wy = 4;
+    o->panel = (struct platrevamp_rect){ wx, wy, ww, wh };
+    for (i = 0; i < 3; i++) {
+        o->row_y[i] = wy + 46 + i * 70;
+        o->choose[i] = (struct platrevamp_rect){ wx + ww - 16 - 120,
+                                              o->row_y[i] + 4, 120, 32 };
+    }
+    o->done_b = (struct platrevamp_rect){ wx + ww - 16 - 120, wy + wh - 44,
+                                       120, 32 };
+}
+
+static void fd_vlayout(int sw, int sh, int n, struct fd_vrects *o)
+{
+    int ww = 460, pitch = 36, wh = 52 + (n > 0 ? n : 1) * pitch + 76;
+    int wx, wy, i;
+
+    if (ww > sw - 40)
+        ww = sw - 40;
+    if (wh > sh - 8) {
+        pitch = (sh - 8 - 52 - 76) / (n > 0 ? n : 1);
+        if (pitch < 22)
+            pitch = 22;
+        wh = 52 + (n > 0 ? n : 1) * pitch + 76;
+    }
+    wx = (sw - ww) / 2;
+    wy = (sh - wh) / 2;
+    if (wy < 4)
+        wy = 4;
+    o->panel = (struct platrevamp_rect){ wx, wy, ww, wh };
+    for (i = 0; i < MMO_LAUNCH_SAVE_KEEP; i++) {
+        int ry = wy + 46 + i * pitch;
+
+        o->row[i] = (struct platrevamp_rect){ wx + 16, ry, ww - 32, pitch - 4 };
+        o->put[i] = (struct platrevamp_rect){ wx + ww - 16 - 110, ry + 1, 110,
+                                           pitch - 6 };
+    }
+    o->back_b = (struct platrevamp_rect){ wx + ww - 16 - 120, wy + wh - 44,
+                                       120, 32 };
+}
+
+/* `YYYYmmdd-HHMMSS` the way a person reads a clock. */
+static void fd_stamp_text(const char *stamp, char *out, size_t cap)
+{
+    if (strlen(stamp) < 15) {
+        snprintf(out, cap, "%s", stamp);
+        return;
+    }
+    snprintf(out, cap, "%.4s-%.2s-%.2s %.2s:%.2s", stamp, stamp + 4,
+             stamp + 6, stamp + 9, stamp + 11);
+}
+
+static void fd_draw_carts(struct frontdoor *d, int sw, int sh,
+                          const struct fd_crects *C)
+{
+    int i;
+
+    SDL_SetRenderDrawColor(d->ren, 0x1c, 0x22, 0x28, 255);
+    SDL_RenderClear(d->ren);
+    if (d->bg != NULL) {
+        SDL_Rect dst = { 0, 0, sw, sh };
+
+        SDL_RenderCopy(d->ren, d->bg, NULL, &dst);
+    }
+    fd_frame(d, &C->panel, "CARTRIDGES");
+    for (i = 0; i < 3; i++) {
+        fd_text(d, C->panel.x + 16, C->row_y[i] + 2, mmo_launch_cart_name(i),
+                0xF2F2F2u);
+        fd_text(d, C->panel.x + 16, C->row_y[i] + 24, d->slot_why[i],
+                d->slot_ok[i] ? 0x96DE96u : 0xF0B096u);
+        fd_button(d, &C->choose[i], "CHOOSE...");
+    }
+    fd_text(d, C->panel.x + 16, C->done_b.y + 8,
+            "Your own backups of all three; Play needs every one.", 0x929AA2u);
+    fd_button(d, &C->done_b, "DONE");
+    SDL_RenderPresent(d->ren);
+}
+
+static void fd_draw_saves(struct frontdoor *d, int sw, int sh,
+                          const struct fd_vrects *V)
+{
+    int i;
+
+    SDL_SetRenderDrawColor(d->ren, 0x1c, 0x22, 0x28, 255);
+    SDL_RenderClear(d->ren);
+    if (d->bg != NULL) {
+        SDL_Rect dst = { 0, 0, sw, sh };
+
+        SDL_RenderCopy(d->ren, d->bg, NULL, &dst);
+    }
+    fd_frame(d, &V->panel, "RESTORE SAVE");
+    if (d->nsaves == 0)
+        fd_text(d, V->row[0].x, V->row[0].y + 5, "No earlier save is kept yet.",
+                0x929AA2u);
+    for (i = 0; i < d->nsaves; i++) {
+        char when[40];
+
+        fd_stamp_text(d->saves[i], when, sizeof when);
+        fd_text(d, V->row[i].x, V->row[i].y + 5, when, 0xF2F2F2u);
+        fd_button(d, &V->put[i], "RESTORE");
+    }
+    fd_text(d, V->panel.x + 16, V->back_b.y + 8,
+            "The save being replaced is kept first.", 0x929AA2u);
+    fd_button(d, &V->back_b, "BACK");
+    SDL_RenderPresent(d->ren);
+}
+
 static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
                     const struct fd_rects *R)
 {
-    char masked[FD_PASS_MAX], line[MMO_TOKEN_NAME + 40];
+    char masked[FD_PASS_MAX], line[MMO_TOKEN_NAME + 120];
     size_t i;
 
     /* The picture, covering the window the way the desktop door covers
@@ -1302,14 +1598,61 @@ static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
     fd_text(d, R->rem_b.x + R->rem_b.w + 8, R->rem_b.y + 1,
             "Remember My Name", 0xF2F2F2u);
 
-    /* The desktop's own move: the big button IS the rom flow until a rom is
-     * ready, so choosing one never means finding the right small button
-     * first. */
-    fd_button(d, &R->login_b, d->rom_ok ? "LOGIN" : "CHOOSE ROM...");
+    /* The desktop's own move: the big button IS the cartridge flow until all
+     * three are ready, so choosing one never means finding the right small
+     * button first, and it names the slot it will ask for. */
+    if (d->rom_ok) {
+        fd_button(d, &R->login_b, "LOGIN");
+    } else {
+        char want[48];
 
-    /* And its footer, in the desktop's colours: the ROM's one line, because
-     * a first run cannot start without one and a player should never have to
-     * guess which of these is missing. Green when the game could start. */
+        snprintf(want, sizeof want, "CHOOSE %s...",
+                 mmo_launch_cart_name(d->first_missing));
+        for (i = 0; want[i] != '\0'; i++)
+            if (want[i] >= 'a' && want[i] <= 'z')
+                want[i] = (char)(want[i] - 'a' + 'A');
+        fd_button(d, &R->login_b, want);
+    }
+
+    /* The offer, in the desktop's words: the offline save is newer than the
+     * copy the server was last given, and the box is the player's answer. */
+    if (d->offered) {
+        char line[120];
+
+        view_ui_fill(d->ren, R->take_b.x, R->take_b.y, R->take_b.w,
+                     R->take_b.h, 0x16, 0x1a, 0x20, 255);
+        view_ui_border(d->ren, R->take_b.x, R->take_b.y, R->take_b.w,
+                       R->take_b.h, 0x6a, 0x88, 0x9b);
+        if (d->take)
+            view_ui_fill(d->ren, R->take_b.x + 4, R->take_b.y + 4,
+                         R->take_b.w - 8, R->take_b.h - 8, 0x81, 0xdd, 0xf1,
+                         255);
+        if (d->offer_server < 0)
+            snprintf(line, sizeof line,
+                     "Take my offline save online (%ld:%02ld played)",
+                     d->offer_save / 3600, (d->offer_save / 60) % 60);
+        else
+            snprintf(line, sizeof line,
+                     "Take my offline save online (%ld:%02ld played,"
+                     " %ld:%02ld newer)",
+                     d->offer_save / 3600, (d->offer_save / 60) % 60,
+                     (d->offer_save - d->offer_server) / 3600,
+                     ((d->offer_save - d->offer_server) / 60) % 60);
+        fd_text(d, R->take_b.x + R->take_b.w + 8, R->take_b.y + 1, line,
+                0xF2F2F2u);
+    }
+    fd_button(d, &R->off_b, "PLAY OFFLINE");
+    if (d->nsaves > 0)
+        fd_button(d, &R->restore_b, "RESTORE SAVE...");
+
+    /* And its footer, in the desktop's colours: the cartridges' one line,
+     * because a first run cannot start without them and a player should
+     * never have to guess which is missing. Green when the game could start.
+     * Above it, what the last run left behind or what this press is doing. */
+    if (d->note[0] != '\0') {
+        snprintf(line, sizeof line, "%.100s", d->note);
+        fd_text(d, 12, sh - 48, line, 0x81DDF1u);
+    }
     fd_text(d, 12, sh - 26, d->rom_why,
             d->rom_ok ? 0x96DE96u : 0xF0B096u);
 
@@ -1368,6 +1711,103 @@ static void fd_type(char *buf, size_t cap, const char *text)
     buf[at] = '\0';
 }
 
+/* The file a cartridge slot resolves to for a reader that wants a path: a
+ * picked document is cut into the app's own directory, stamped so an
+ * unchanged source is copied once; a path is itself, or the file beside
+ * Platinum the desktop would have found. 0 with the path, or -1. */
+static int fd_slot_cache(const struct fd_settings *s, int slot, char *out,
+                         size_t cap)
+{
+    const char *v = fd_slot_get(s, slot);
+    char dir[512];
+
+    if (v[0] == '\0') {
+        if (slot != MMO_LAUNCH_CART_PLATINUM
+            && fd_platinum_dir(s, dir, sizeof dir) == 0
+            && mmo_launch_cart_scan(dir, slot, out, cap))
+            return 0;
+        return -1;
+    }
+    if (strncmp(v, "content://", 10) == 0) {
+        int fd = mmo_android_rom_uri_fd(v), rc;
+
+        if (fd < 0)
+            return -1;
+        rc = fd_rom_cache(fd, v, slot, out, cap);
+        close(fd);
+        return rc;
+    }
+    if (slot == MMO_LAUNCH_CART_PLATINUM)
+        return fd_rom_file(v, out, cap);
+    snprintf(out, cap, "%s", v);
+    return access(out, R_OK) == 0 ? 0 : -1;
+}
+
+/* A line of progress, drawn at once: the copies and the compose below run
+ * on this thread for seconds, and a face that says what it is doing is not
+ * a face that hung. */
+static void fd_progress(void *ud, const char *line)
+{
+    struct frontdoor *d = ud;
+
+    snprintf(d->note, sizeof d->note, "%s", line);
+    if (d->R != NULL)
+        fd_draw(d, d->sw, d->sh, d->who, d->R);
+}
+
+/*
+ * The press. The soundtrack's package first, when one is named and is not
+ * already on the device: the composer reads files, so the cartridges it
+ * needs are cut into the app's directory (Black is a quarter of a gigabyte,
+ * once), then the desktop's own composer writes the package under the app's
+ * mods folder. Then the session's environment, online or offline. 0 to go,
+ * -1 to stay on the face with the note saying why -- a missing cartridge
+ * refuses by name and the face stays standing, the desktop's rule.
+ */
+static int fd_go(struct frontdoor *d)
+{
+    char paths[3][512], err[192], probe[600];
+    const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
+    FILE *f;
+
+    d->note[0] = '\0';
+    snprintf(probe, sizeof probe, "%s/mods/sound_%s_%s/mod.toml",
+             ext != NULL ? ext : ".", fd_track_pkg[d->set.soundtrack],
+             fd_track_pkg[d->set.soundtrack]);
+    f = d->set.soundtrack != 0 ? fopen(probe, "rb") : NULL;
+    if (f != NULL)
+        fclose(f);
+    if (d->set.soundtrack != 0 && f == NULL) {
+        int slot;
+
+        for (slot = 0; slot < 3; slot++) {
+            char line[160];
+
+            snprintf(line, sizeof line, "Copying your %s cartridge into the"
+                     " app...", mmo_launch_cart_name(slot));
+            fd_progress(d, line);
+            if (fd_slot_cache(&d->set, slot, paths[slot],
+                              sizeof paths[slot]) != 0) {
+                snprintf(d->note, sizeof d->note, "The %s cartridge could not"
+                         " be copied, so the %s soundtrack cannot be composed",
+                         mmo_launch_cart_name(slot),
+                         fd_tracks[d->set.soundtrack]);
+                return -1;
+            }
+        }
+        fd_progress(d, "Composing the soundtrack from your cartridges...");
+        if (fdl_compose(d->set.soundtrack, paths[0], paths[1], paths[2],
+                        fd_progress, d, err, sizeof err) != 0) {
+            snprintf(d->note, sizeof d->note, "%s", err);
+            return -1;
+        }
+        d->note[0] = '\0';
+    }
+    if (d->offline)
+        return fdl_prepare_offline(d->note, sizeof d->note);
+    return fdl_prepare_online(d->take, d->note, sizeof d->note);
+}
+
 int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                       char *pass, size_t pcap)
 {
@@ -1387,6 +1827,14 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
         snprintf(buf, sizeof buf, "%d", d.set.ui_scale);
         setenv("PLATREVAMP_UI_SCALE", buf, 0);
     }
+    /* The plan library's install root is the app's own directory, and the
+     * last run's leftovers are dealt with before the face is up: the record
+     * an offline session left open, the image a session wrote on its way
+     * out, the report the server took. Each is one sentence on the face. */
+    fdl_root(getenv("PLATREVAMP_EXTERNAL_DIR"));
+    fdl_housekeep(d.note, sizeof d.note);
+    d.nsaves = fdl_saves(d.saves, MMO_LAUNCH_SAVE_KEEP);
+    d.offered = fdl_offer(&d.offer_save, &d.offer_server);
     win = SDL_CreateWindow("platrevamp", 0, 0, 0, 0, 0);
     d.ren = SDL_CreateRenderer(win, -1, 0);
     if (d.ren == NULL)
@@ -1403,9 +1851,10 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
     d.remember = d.user[0] != '\0';
 
     /* No auto-opened browser: the desktop never does that either. With no
-     * rom chosen the big button reads CHOOSE ROM... and the footer says why,
-     * which is the whole path. Force-firing a picker Intent at a player who
-     * has not touched anything yet is how an app feels broken. */
+     * cartridge chosen the big button reads CHOOSE PLATINUM... and the
+     * footer says why, which is the whole path. Force-firing a picker Intent
+     * at a player who has not touched anything yet is how an app feels
+     * broken. */
 
     /* Ask the channel whether this build is behind, on a thread of its own
      * so a slow answer costs the door nothing. The panel appears if and when
@@ -1417,6 +1866,8 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
         SDL_Event ev;
         struct fd_rects R;
         struct fd_srects S;
+        struct fd_crects C;
+        struct fd_vrects V;
         const char *saved_who = NULL;
         int saved;
 
@@ -1432,18 +1883,26 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                 /* Empty is the player backing out of the picker, which is a
                  * decision, not an error. */
                 if (uri[0] != '\0') {
-                    snprintf(d.set.rom, sizeof d.set.rom, "%s", uri);
+                    fd_slot_set(&d.set, d.rom_slot, uri);
                     fd_settings_save(&d.set);
                 }
             }
         }
-        d.rom_ok = fd_rom_status(&d.set, d.rom_why, sizeof d.rom_why);
+        fd_slots_status(&d);
+        /* The offer only changes when a game ends, so once a second is
+         * plenty and every frame would be a file read per frame. */
+        if (++d.offer_age >= 60) {
+            d.offer_age = 0;
+            d.offered = fdl_offer(&d.offer_save, &d.offer_server);
+        }
         saved = mmo_token_who(who, sizeof who) && d.user[0] != '\0'
                 && mmo_token_name_is(who, d.user);
         if (saved)
             saved_who = who;
         fd_layout(&d, sw, sh, saved, &R);
         fd_slayout(sw, sh, &S);
+        fd_clayout(sw, sh, &C);
+        fd_vlayout(sw, sh, d.nsaves, &V);
 
         if (d.on_rom) {
             struct fd_rrects RR;
@@ -1501,9 +1960,11 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                                  * footer now answers for it. No copy: what
                                  * the player deletes is gone, and the face
                                  * says so the next frame. */
-                                snprintf(d.set.rom, sizeof d.set.rom,
-                                         "%s/%s", d.rom.dir,
-                                         d.rom.e[at].name);
+                                char path[FD_ROM_PATH];
+
+                                snprintf(path, sizeof path, "%s/%s",
+                                         d.rom.dir, d.rom.e[at].name);
+                                fd_slot_set(&d.set, d.rom_slot, path);
                                 fd_settings_save(&d.set);
                                 d.on_rom = 0;
                             }
@@ -1514,6 +1975,59 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
             }
             fd_draw_rom(&d, sw, sh, &RR);
             SDL_RenderPresent(d.ren);
+            continue;
+        }
+
+        if (d.on_carts) {
+            while (SDL_PollEvent(&ev)) {
+                int i;
+
+                if (ev.type == SDL_QUIT) {
+                    want_exit = 1;
+                } else if (ev.type == SDL_KEYDOWN
+                           && ev.key.keysym.sym == SDLK_ESCAPE) {
+                    d.on_carts = 0;
+                } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
+                    if (fd_hit(&C.done_b, ev.button.x, ev.button.y))
+                        d.on_carts = 0;
+                    for (i = 0; i < 3; i++)
+                        if (fd_hit(&C.choose[i], ev.button.x, ev.button.y))
+                            fd_rom_ask(&d, i);
+                }
+            }
+            /* The system picker is another activity over this one, so the
+             * face keeps drawing under it; the drawn browser, when that is
+             * the route, owns the glass from the next frame. */
+            if (!d.on_rom)
+                fd_draw_carts(&d, sw, sh, &C);
+            continue;
+        }
+
+        if (d.on_restore) {
+            while (SDL_PollEvent(&ev)) {
+                int i;
+
+                if (ev.type == SDL_QUIT) {
+                    want_exit = 1;
+                } else if (ev.type == SDL_KEYDOWN
+                           && ev.key.keysym.sym == SDLK_ESCAPE) {
+                    d.on_restore = 0;
+                } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
+                    if (fd_hit(&V.back_b, ev.button.x, ev.button.y))
+                        d.on_restore = 0;
+                    for (i = 0; i < d.nsaves; i++) {
+                        if (!fd_hit(&V.put[i], ev.button.x, ev.button.y))
+                            continue;
+                        d.note[0] = '\0';
+                        fdl_restore(d.saves[i], d.note, sizeof d.note);
+                        d.nsaves = fdl_saves(d.saves, MMO_LAUNCH_SAVE_KEEP);
+                        d.offer_age = 60;
+                        d.on_restore = 0;
+                        break;
+                    }
+                }
+            }
+            fd_draw_saves(&d, sw, sh, &V);
             continue;
         }
 
@@ -1568,15 +2082,35 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                 } else if (fd_hit(&R.rem_b, ev.button.x, ev.button.y)) {
                     d.remember = !d.remember;
                 } else if (fd_hit(&R.login_b, ev.button.x, ev.button.y)) {
-                    /* NO ROM, NO LOGIN -- the desktop's rule: the press that
-                     * cannot start the game opens the browser instead, which
-                     * is what the button said it would do. */
+                    /* NO CARTRIDGES, NO LOGIN -- the desktop's rule: the
+                     * press that cannot start the game asks for the first
+                     * missing one instead, which is what the button said it
+                     * would do. */
                     if (d.rom_ok) {
+                        d.offline = 0;
                         submitted = 1;
                     } else {
                         fd_focus(&d, FOCUS_NONE);
-                        fd_rom_ask(&d);
+                        fd_rom_ask(&d, d.first_missing);
                     }
+                } else if (fd_hit(&R.off_b, ev.button.x, ev.button.y)) {
+                    /* The second row. Every cartridge still, and no account
+                     * at all: the game is the port with its own save. */
+                    fd_focus(&d, FOCUS_NONE);
+                    if (d.rom_ok) {
+                        d.offline = 1;
+                        submitted = 1;
+                    } else {
+                        fd_rom_ask(&d, d.first_missing);
+                    }
+                } else if (d.nsaves > 0
+                           && fd_hit(&R.restore_b, ev.button.x,
+                                     ev.button.y)) {
+                    fd_focus(&d, FOCUS_NONE);
+                    d.on_restore = 1;
+                } else if (d.offered
+                           && fd_hit(&R.take_b, ev.button.x, ev.button.y)) {
+                    d.take = !d.take;
                 } else if (saved
                            && fd_hit(&R.out_b, ev.button.x, ev.button.y)) {
                     mmo_token_clear();
@@ -1585,7 +2119,7 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                     d.on_settings = 1;
                 } else if (fd_hit(&R.rom_b, ev.button.x, ev.button.y)) {
                     fd_focus(&d, FOCUS_NONE);
-                    fd_rom_ask(&d);
+                    d.on_carts = 1;
                 } else if (fd_hit(&R.exit_b, ev.button.x, ev.button.y)) {
                     want_exit = 1;
                 } else {
@@ -1613,10 +2147,11 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                         fd_focus(&d, FOCUS_PASS);
                     else if (d.focus != FOCUS_NONE) {
                         if (d.rom_ok) {
+                            d.offline = 0;
                             submitted = 1;
                         } else {
                             fd_focus(&d, FOCUS_NONE);
-                            fd_rom_ask(&d);
+                            fd_rom_ask(&d, d.first_missing);
                         }
                     }
                 } else if (ev.key.keysym.sym == SDLK_ESCAPE) {
@@ -1628,13 +2163,28 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
             }
         }
 
-        /* An empty name cannot be a session; the press just keeps the form. */
-        if (submitted && d.user[0] == '\0') {
+        /* An empty name cannot be a session; the press just keeps the form.
+         * Offline needs none. */
+        if (submitted && !d.offline && d.user[0] == '\0') {
             submitted = 0;
             fd_focus(&d, FOCUS_USER);
         }
 
         fd_draw(&d, sw, sh, saved_who, &R);
+
+        /* The press itself, with the face still up to say what it is doing.
+         * A press that cannot go leaves the note saying why and the face
+         * standing, which is the desktop's answer too. */
+        if (submitted) {
+            fd_focus(&d, FOCUS_NONE);
+            d.sw = sw;
+            d.sh = sh;
+            d.who = saved_who;
+            d.R = &R;
+            if (fd_go(&d) != 0)
+                submitted = 0;
+            d.R = NULL;
+        }
     }
 
     fd_focus(&d, FOCUS_NONE);
@@ -1649,6 +2199,8 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
     view_ui_gpu_free(&d.gpu);
     if (want_exit)
         return 1;
+    if (d.offline)
+        return 2;
     snprintf(user, ucap, "%s", d.user);
     snprintf(pass, pcap, "%s", d.pass);
     return 0;

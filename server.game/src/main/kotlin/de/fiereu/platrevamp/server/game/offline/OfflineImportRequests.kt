@@ -20,7 +20,13 @@ import de.fiereu.platrevamp.server.game.services.VmStoryKeys
  */
 internal object OfflineImportRequests {
 
-  /** The report as a save to check, keyed under [regionId]'s own prefix. */
+  /**
+   * The report as a save to check, keyed under [regionId]'s own prefix.
+   *
+   * [regionId] is the CHARACTER's region as the record holds it, never the region the session's
+   * avatar happens to be standing in. These keys outlive the session, and the same field is what
+   * the script seat and the Pokedex read them back under.
+   */
   fun toSave(wire: OfflineSaveWire, regionId: Byte): OfflineSave =
       OfflineSave(
           trainerId = wire.trainerId,
@@ -38,6 +44,7 @@ internal object OfflineImportRequests {
                   x = wire.position.x,
                   y = wire.position.y,
               ),
+          blackOutWarpId = wire.blackOutWarpId,
           playTimeSeconds = wire.playTimeSeconds,
           storyFlags = wire.flagIds.map { VmStoryKeys.flag(regionId, it) }.toSet(),
           storyVars =

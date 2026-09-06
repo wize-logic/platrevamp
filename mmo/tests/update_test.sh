@@ -5,9 +5,11 @@
 # serves it, and the real launcher binary is asked to update a stale copy.
 # The claims held here are the security ordering FEED.md promises: a feed
 # the key did not sign moves nothing, a payload whose bytes are not the
-# signed ones moves nothing, an https URL is refused by name — and the happy
-# path leaves the install byte-identical to what was published, the verified
-# documents beside it, and --check-feed agreeing.
+# signed ones moves nothing, an https channel is fetched under a certificate
+# the launcher verifies (and refused under one nothing vouches for), a
+# proxy's redirect up to https is followed and one back down to plain http is
+# refused -- and the happy path leaves the install byte-identical to what was
+# published, the verified documents beside it, and --check-feed agreeing.
 #
 # Usage: update_test.sh <mmo-root> <build-dir>
 set -u
@@ -31,7 +33,11 @@ done
 fail=0
 tmp=$(mktemp -d)
 server_pid=''
-trap '[ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null; rm -rf "$tmp"' EXIT
+# The https servers below are started inside a command substitution, whose
+# variables never reach this shell, so their pids are written to a file the
+# trap reads: a `pids` variable here stayed empty and leaked one server per
+# check.
+trap '[ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null; [ -f "$tmp/pids" ] && kill $(cat "$tmp/pids") 2>/dev/null; rm -rf "$tmp"' EXIT
 
 ok()  { echo "  ok   $1"; }
 bad() { echo "  FAIL $1"; fail=1; }
@@ -222,16 +228,111 @@ else
     fi
 fi
 
-sed -i "s|feed-url http://|feed-url https://|" "$tmp/launcher.cfg"
-if run --update > "$tmp/https.log" 2>&1; then
-    bad "an https URL is refused by name"
+# ------------------------------------------------------------------- https
+#
+# The same channel under TLS. A throwaway certificate for 127.0.0.1 stands in
+# for the operator's, named to the launcher through feed-ca the way a private
+# authority would be, and python's ssl module serves the channel over it. The
+# operator's document is put back first: the evil payload above is not what
+# this half is about.
+cp "$tmp/pub/bin/game" "$tmp/out/files/bin/game"
+cat > "$tmp/serve.py" <<'PYEOF'
+import functools, http.server, ssl, sys
+# serve.py <dir> [<cert> <key>]                  a static server, https with a pair
+# serve.py redirect <target> [<cert> <key>]      every GET is a 301 to target+path
+class Redirect(http.server.BaseHTTPRequestHandler):
+    target = ''
+    def do_GET(self):
+        self.send_response(301)
+        self.send_header('Location', self.target + self.path)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+    def log_message(self, *a):
+        pass
+if sys.argv[1] == 'redirect':
+    Redirect.target = sys.argv[2]
+    handler = Redirect
+    pair = sys.argv[3:5]
+else:
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler,
+                                directory=sys.argv[1])
+    pair = sys.argv[2:4]
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+if pair:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(pair[0], pair[1])
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+print('port', srv.server_address[1], flush=True)
+srv.serve_forever()
+PYEOF
+serve() {  # serve <log> <serve.py args...>: echoes the port it took, or nothing
+    log=$1; shift
+    python3 -u "$tmp/serve.py" "$@" > "$log" 2>&1 &
+    echo $! >> "$tmp/pids"
+    p=''
+    for _ in $(seq 1 50); do
+        p=$(sed -n 's/^port \([0-9]*\)$/\1/p' "$log" | head -1)
+        [ -n "$p" ] && break
+        sleep 0.1
+    done
+    echo "$p"
+}
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout "$tmp/tls.key" -out "$tmp/tls.crt" -days 2 -subj /CN=platrevamp-test \
+    -addext subjectAltName=IP:127.0.0.1,DNS:localhost > /dev/null 2>&1 || exit 1
+sport=$(serve "$tmp/https.log" "$tmp/out" "$tmp/tls.crt" "$tmp/tls.key")
+if [ -z "$sport" ]; then
+    echo "  SKIP python's https server did not start"
 else
-    if grep -q "speaks plain http" "$tmp/https.log"; then
-        ok "an https URL is refused by name"
+    printf 'the game, v4\n' > "$tmp/root/bin/game"      # stale again
+    sed -i "s|^feed-url .*|feed-url https://127.0.0.1:$sport|" "$tmp/launcher.cfg"
+    printf 'feed-ca %s\n' "$tmp/tls.crt" >> "$tmp/launcher.cfg"
+    if run --update > "$tmp/tls-update.log" 2>&1 \
+       && cmp -s "$tmp/pub/bin/game" "$tmp/root/bin/game"; then
+        ok "an https channel updates under the authority feed-ca names"
     else
-        bad "an https URL is refused by name (wrong reason)"
-        sed 's/^/       /' "$tmp/https.log"
+        bad "an https channel updates under the authority feed-ca names"
+        sed 's/^/       /' "$tmp/tls-update.log"
     fi
+
+    # Without the row nothing vouches for a certificate that signed itself.
+    sed -i '/^feed-ca /d' "$tmp/launcher.cfg"
+    if run --latest > "$tmp/tls-untrusted.log" 2>&1; then
+        bad "a certificate no trusted root signed is refused"
+    else
+        if grep -q "certificate is not trusted" "$tmp/tls-untrusted.log"; then
+            ok "a certificate no trusted root signed is refused"
+        else
+            bad "a certificate no trusted root signed is refused (wrong reason)"
+            sed 's/^/       /' "$tmp/tls-untrusted.log"
+        fi
+    fi
+
+    # A proxy that forces https answers a plain URL with a redirect. The fetch
+    # follows it up, and only up.
+    printf 'feed-ca %s\n' "$tmp/tls.crt" >> "$tmp/launcher.cfg"
+    rport=$(serve "$tmp/redirect.log" redirect "https://127.0.0.1:$sport")
+    sed -i "s|^feed-url .*|feed-url http://127.0.0.1:$rport|" "$tmp/launcher.cfg"
+    if run --latest 2>&1 | grep -q "this build is current at r5"; then
+        ok "a forced-https redirect is followed"
+    else
+        bad "a forced-https redirect is followed"
+    fi
+    dport=$(serve "$tmp/downgrade.log" redirect "http://127.0.0.1:$port" \
+                  "$tmp/tls.crt" "$tmp/tls.key")
+    sed -i "s|^feed-url .*|feed-url https://127.0.0.1:$dport|" "$tmp/launcher.cfg"
+    if run --latest > "$tmp/tls-downgrade.log" 2>&1; then
+        bad "a redirect from https back to plain http is refused"
+    else
+        if grep -q "redirects to plain http" "$tmp/tls-downgrade.log"; then
+            ok "a redirect from https back to plain http is refused"
+        else
+            bad "a redirect from https back to plain http is refused (wrong reason)"
+            sed 's/^/       /' "$tmp/tls-downgrade.log"
+        fi
+    fi
+    sed -i '/^feed-ca /d' "$tmp/launcher.cfg"
+    sed -i "s|^feed-url .*|feed-url http://127.0.0.1:$port|" "$tmp/launcher.cfg"
 fi
 
 # A .forceupdate that has nowhere to fetch from is said out loud, because a
@@ -280,16 +381,24 @@ fi
 # than only read: what the page says about the three cartridges, and about what
 # an offline save may and may not do once it is online, is the same claim the
 # launcher and the server enforce.
+# The hash column is the archive's own digest, taken from the file in the
+# folder: the .sha256 beside a desktop zip is package.sh's manifest of the
+# unpacked tree, and the page used to read a sidecar under a name nothing
+# wrote, so the column stayed empty on every release.
 mkdir -p "$tmp/dest"
 printf 'a zip\n' > "$tmp/dest/platrevamp-v9-linux-x86_64.zip"
-sha256sum "$tmp/dest/platrevamp-v9-linux-x86_64.zip" \
-    > "$tmp/dest/platrevamp-v9-linux-x86_64.zip.sha256"
+printf 'a manifest, not the zip hash\n' > "$tmp/dest/platrevamp-v9-linux-x86_64.sha256"
+zipsha=$(sha256sum "$tmp/dest/platrevamp-v9-linux-x86_64.zip" | cut -d' ' -f1)
 if "$ROOT/downloadpage.sh" "$tmp/dest" v9 5 > /dev/null; then
     page=$(cat "$tmp/dest/download.html")
     ok "the download page is written from what the publish left in the folder"
     case $page in
         *platrevamp-v9-linux-x86_64.zip*) ok "and it links the download that is there";;
         *) bad "and it links the download that is there";;
+    esac
+    case $page in
+        *"$zipsha"*) ok "and shows the archive's own hash";;
+        *) bad "and shows the archive's own hash";;
     esac
     miss=''
     for word in Platinum HeartGold Black offline ranked GTL Sinnoh; do

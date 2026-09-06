@@ -21,6 +21,7 @@ import de.fiereu.platrevamp.server.game.offline.verify.OfferOutcome
 import de.fiereu.platrevamp.server.game.offline.verify.ReplayVerificationService
 import de.fiereu.platrevamp.server.game.offline.verify.SessionChainWire
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.ImportRepository
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
@@ -60,6 +61,7 @@ constructor(
     private val importRecords: ImportRepository,
     private val verification: ReplayVerificationService,
     private val anchors: ExportAnchorService,
+    private val characters: CharacterStore,
 ) {
 
   suspend fun onSaveReport(event: PacketEvent<OfflineSaveReportPacket>) {
@@ -134,7 +136,20 @@ constructor(
           return
         }
 
-    val save = OfflineImportRequests.toSave(wire, state.regionId.toByte())
+    // The character's own region, off the record, and never the session's live map address. The
+    // keys this builds are durable -- `sinnoh/vm/flag/1234` -- and the region in them decides both
+    // where the story lands and, through the position, the region the character is LEFT in. The
+    // session's field is only where the avatar is standing this second, and it starts life as
+    // Hoenn, which draws real maps of its own -- so a report keyed off it before the map address
+    // is set would rewrite a Sinnoh save as a Hoenn one and put the character on a map no Sinnoh
+    // player can walk back from. The record's region is what the script seat and the Pokedex
+    // already read these keys under.
+    val stored = characters.getOrLoadCharacter(characterId)
+    if (stored == null) {
+      answer(event, OfflineImportStatus.REFUSED, "that character could not be read")
+      return
+    }
+    val save = OfflineImportRequests.toSave(wire, stored.info.positionRegionId)
     val outcome =
         imports.import(
             ImportRequest(

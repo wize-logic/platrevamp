@@ -10,7 +10,6 @@ import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.MarketBoardPagePacket
 import de.fiereu.platrevamp.net.game.packets.MarketListingsRequestPacket
 import de.fiereu.platrevamp.net.game.packets.MarketSearchFilterPacket
-import de.fiereu.platrevamp.net.game.packets.PokemonContainerPacket
 import de.fiereu.platrevamp.net.game.packets.SceneObjectFrame
 import de.fiereu.platrevamp.net.game.packets.SceneObjectState
 import de.fiereu.platrevamp.net.game.packets.SceneObjectStatesPacket
@@ -332,6 +331,9 @@ constructor(
       session.send(notice("The listing could not be written."))
       return
     }
+    // The stack is in escrow now, for the same reason the monster above it is: a bag a save
+    // brought can be sold and then quietly un-imported, and the buyer would keep the copy.
+    imports.seal(charId, LocalDateTime.now(), "goods were listed on the market")
     session.send(itemStackUpdatePacket(itemId, store.getCharacter(charId)?.items?.get(itemId) ?: 0))
     sendMoney(session, charId)
     session.send(GtlResultPacket(GtlResultPacket.CODE_LISTED, inserted.id, fee))
@@ -418,6 +420,9 @@ constructor(
       total += units.toLong() * row.price
     }
     if (total > 0) {
+      // Somebody is holding what this paid for, so an undo of the import behind it would put the
+      // goods back beside the money they sold for.
+      imports.seal(charId, LocalDateTime.now(), "money was claimed from the market")
       sendMoney(session, charId)
       session.send(GtlResultPacket(GtlResultPacket.CODE_CLAIMED, total, 0))
     } else {
@@ -550,8 +555,7 @@ constructor(
     log.debug { "gtl legacy 0xE1 create ignored (${event.packet.categoryIndex})" }
   }
 
-  private suspend fun ownRow(charId: Long, id: Long): GtlListing? =
-      shelf.ownPage(charId, 0, LISTING_CAP * 2).listings.firstOrNull { it.id == id }
+  private suspend fun ownRow(charId: Long, id: Long): GtlListing? = shelf.findOwn(charId, id)
 
   private suspend fun buy(
       session: SessionContext,
@@ -616,6 +620,10 @@ constructor(
             unitPrice = listing.price,
             soldAt = LocalDateTime.now(),
         ))
+    // The seller is holding this money now and no undo of ours can reach it, so the import that
+    // may have brought it can no longer be taken back: that would leave the payment behind as a
+    // second copy of money this character no longer has.
+    imports.seal(charId, LocalDateTime.now(), "money was spent on the market")
     sendMoney(session, charId)
     if (!quiet)
         session.send(GtlResultPacket(GtlResultPacket.CODE_BOUGHT, listingId, listing.price * units))
@@ -665,23 +673,8 @@ constructor(
 
   private fun resendContainers(session: SessionContext, charId: Long) {
     val stored = store.getCharacter(charId) ?: return
-    session.send(
-        PokemonContainerPacket(
-            container = PokemonContainer.PARTY,
-            hasChange = true,
-            delete = false,
-            pokemon = stored.pokemon,
-        ))
-    val pc = stored.pcStorage.chunked(255).ifEmpty { listOf(emptyList()) }
-    pc.forEachIndexed { i, chunk ->
-      session.send(
-          PokemonContainerPacket(
-              container = PokemonContainer.PC,
-              hasChange = i == 0,
-              delete = false,
-              pokemon = chunk,
-          ))
-    }
+    session.sendContainer(PokemonContainer.PARTY, stored.pokemon)
+    session.sendContainer(PokemonContainer.PC, stored.pcStorage)
   }
 
   private fun newListing(

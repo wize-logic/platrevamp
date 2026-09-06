@@ -40,6 +40,11 @@ extern "C" {
  */
 void mmo_update_notice_ask(void);
 
+/* The build's own revision, the commit count the APK's versionCode is, or 0
+ * for a tree with no git. The plan library writes it into every session
+ * record and export anchor the device makes. */
+int mmo_update_notice_revision(void);
+
 /* 1 while the panel should be on the screen: the answer came back, it was
  * ahead of this build, and the player has not answered it yet. */
 int mmo_update_notice_up(void);

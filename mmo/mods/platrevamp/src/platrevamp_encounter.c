@@ -213,8 +213,16 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
                      0);
     /* The engine keeps a location LABEL, not a map: several headers share one
      * name, and the summary screen prints the label's string. A record with no
-     * place keeps 0, which is the label retail itself shows as Mystery Zone. */
-    if (m->caught_map_header >= 0)
+     * place keeps 0, which is the label retail itself shows as Mystery Zone.
+     *
+     * A record carries one of the two and never both. A monster caught on the
+     * server has a map, and the label is a header lookup away. A monster read
+     * out of a save file has only the label -- the file keeps no map, and the
+     * label cannot be turned back into one because 593 headers share 125 of
+     * them -- so the label it carries is taken as it stands. */
+    if (m->caught_location_label > 0)
+        met_location = m->caught_location_label;
+    else if (m->caught_map_header >= 0)
         met_location = (int)MapHeader_GetMapLabelTextID(
             (enum MapHeaderID)m->caught_map_header);
     Pokemon_SetCatchData(mon, SaveData_GetTrainerInfo(save), ITEM_POKE_BALL,

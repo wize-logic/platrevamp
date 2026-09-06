@@ -76,7 +76,7 @@
          }
      }
  
-+    /* The server owns whether a wild encounter happens; the client no longer rolls one, so with local encounters off this returns before the engine's own random roll is reached. */
++    /* Who decides a wild encounter: the server while there is a session, the engine itself when there is not (mods/platrevamp/src/platrevamp_boot.c). With local encounters off this returns before the engine's own random roll is reached. */
 +    extern int platrevamp_local_encounters_enabled(void);
 +    if (!platrevamp_local_encounters_enabled()) {
 +        return FALSE;

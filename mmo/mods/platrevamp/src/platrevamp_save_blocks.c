@@ -65,13 +65,17 @@
  * command, and the wireless callback that merges another cartridge's copy into
  * ours -- so a wire for it would carry the minted zeros and nothing else.
  *
- * And everything in MISC except the berry patches carved out of it below.
- * `rivalName` is written on every trainer seat from a name compiled into this
- * build, so a whole MISC would let a stored name beat a changed default with
- * nothing to say so; `persistedMapFeatures` is scratch the engine clears on
- * every map change; the extra-save keys describe a second storage area this
- * build does not have. What goes with them is the favourite Pokemon and the
- * union room greeting, and nothing reads either back.
+ * MISC used to be on that list, carved down to the berry patches under an id
+ * of this client's, because `rivalName` was written from a compiled-in name on
+ * every trainer seat and a whole MISC would have put a stored name back over a
+ * changed default. The name is the world's now rather than the build's: the
+ * default is written only into a block that has none (platrevamp_boot.c), so the
+ * block can cross whole and the patches come with it. What else it carries is
+ * `persistedMapFeatures`, which is a gym puzzle's scratch and is cleared by
+ * every warp before anything reads it, the favourite Pokemon, the union room
+ * greeting, and the keys to a second storage area this build has no card for --
+ * read during the card load, long before any seat lands, and all of them
+ * `EXTRA_SAVE_TABLE_ENTRY_NONE` in a save this client wrote.
  */
 
 #include <stdio.h>
@@ -81,20 +85,26 @@
 
 #include "field/field_system.h"
 
-#include "berry_patches.h"
 #include "field_system.h"
 #include "game_options.h"
 #include "sound.h"
 #include "trainer_info.h"
 #include "save_player.h"
 #include "savedata.h"
-#include "savedata_misc.h"
 
 #include "../../../include/client.h"
 
 /* platrevamp_poketch.c: whether the device is switched on is the story's answer,
  * and it has to be asked again after this file writes the Poketch block. */
 extern void platrevamp_poketch_seat(SaveData *save, const platrevamp_script_state *st);
+
+/* platrevamp_boot.c: the rival's name, when the block that just landed carries
+ * none. MISC crosses whole, so the name a session ends with is the name the
+ * next one starts with -- but a stored block written before this client had
+ * anywhere to keep a name, or one imported from a save that never ran the
+ * opening, seats an empty one over the default the field had already written.
+ * Asked again here so the last word on the block is a name either way. */
+extern void platrevamp_rival_name_default(SaveData *save);
 
 /* The in-game Settings screen: text speed, sound mode, battle scene, battle
  * style and the frame. Not a save table entry of its own -- the engine keeps
@@ -136,24 +146,9 @@ extern void platrevamp_poketch_seat(SaveData *save, const platrevamp_script_stat
  * next join roll again. */
 #define PLATREVAMP_SAVE_BLOCK_TRAINER_ID 0xC1
 
-/* The hundred and twenty-eight berry patches: what is planted in each, how far
- * it has grown, how damp the soil is and how good the crop will be. Part of
- * MISC, and carved out of it for the same reason the two above are carved out
- * of PLAYER -- another seat already writes a field of that block. Here it is
- * the rival's name, which platrevamp_boot.c writes from a build constant every
- * time it seats the trainer; a whole MISC would put a stored name back over it
- * and the change would be invisible. The rest of what that block holds is
- * named at the top of this file.
- *
- * A patch is only touched by planting in it, watering it, picking it, or a
- * minute of growth passing, so unlike the three blocks with a hold below
- * this one changes at a rate a player could count. */
-#define PLATREVAMP_SAVE_BLOCK_BERRY_PATCHES 0xC3
-
 typedef char platrevamp_save_blocks_own_ids[
     (PLATREVAMP_SAVE_BLOCK_OPTIONS >= SAVE_TABLE_ENTRY_MAX &&
-     PLATREVAMP_SAVE_BLOCK_TRAINER_ID >= SAVE_TABLE_ENTRY_MAX &&
-     PLATREVAMP_SAVE_BLOCK_BERRY_PATCHES >= SAVE_TABLE_ENTRY_MAX) ? 1 : -1];
+     PLATREVAMP_SAVE_BLOCK_TRAINER_ID >= SAVE_TABLE_ENTRY_MAX) ? 1 : -1];
 
 /* NOT a save block, and it rides here because the wire has no op left of its
  * own: the world's date and time, stated by the server on every join. It is
@@ -163,11 +158,20 @@ typedef char platrevamp_save_blocks_own_ids[
  * platrevamp_worldclock.c keeps it; mmo/DIVERGENCE.md registers it. */
 #define PLATREVAMP_SAVE_BLOCK_WORLD_CLOCK 0xC2
 
-/* Whether a block's engine default is a fresh roll rather than a fixed
- * struct, and so has to reach the server on the first join that has one. */
+/* Whether what this client starts a block at is something the server cannot
+ * work out for itself, and so has to reach it on the first join that has one
+ * rather than waiting for a change.
+ *
+ * TRAINER_ID because the engine's default there is a fresh roll: leaving it
+ * unreported is what makes the next join roll again. MISC because the rival's
+ * name in it is written here from a name compiled into the build, and a diff
+ * never sees it -- the field writes it before the seat takes its shadow, so
+ * the two already agree and the block sits still. Without this the server
+ * holds no MISC, the block seats empty on every join, and the default that is
+ * meant to fill an empty block fills every block for ever. */
 static int block_is_minted(int id)
 {
-    return id == PLATREVAMP_SAVE_BLOCK_TRAINER_ID;
+    return id == PLATREVAMP_SAVE_BLOCK_TRAINER_ID || id == SAVE_TABLE_ENTRY_MISC;
 }
 
 /* A report pass comes round every REPORT_INTERVAL frames, half a second, and
@@ -259,7 +263,16 @@ static const kept_block kBlocks[] = {
      * could only ever be empty. Its own step counter runs once per tile walked
      * below ground (comm_player_manager.c), which is what the hold is for. */
     { SAVE_TABLE_ENTRY_UNDERGROUND, HOLD_STEPS },
-    { PLATREVAMP_SAVE_BLOCK_BERRY_PATCHES, HOLD_NONE },
+    /* Everything the engine files under MISC. The hundred and twenty-eight
+     * berry patches are the part of it a player watches -- what is planted in
+     * each, how far it has grown, how damp the soil is and how good the crop
+     * will be -- and a patch is only touched by planting, watering, picking or
+     * a minute of growth passing, so this changes at a rate a player could
+     * count and wants no hold. Riding with them are the rival's name, the
+     * favourite Pokemon, the union room greeting and a gym puzzle's scratch;
+     * the head of this file says why they cross together rather than carved
+     * apart. */
+    { SAVE_TABLE_ENTRY_MISC, HOLD_NONE },
     { PLATREVAMP_SAVE_BLOCK_OPTIONS, HOLD_NONE },
     { PLATREVAMP_SAVE_BLOCK_TRAINER_ID, HOLD_NONE },
 };
@@ -345,9 +358,6 @@ static u8 *block_body(SaveData *save, int id, int *out_len)
 
         len = (int)sizeof(u32);
         at = (info != NULL) ? (u8 *)&info->id : NULL;
-    } else if (id == PLATREVAMP_SAVE_BLOCK_BERRY_PATCHES) {
-        len = (int)(sizeof(BerryPatch) * MAX_BERRY_PATCHES);
-        at = (u8 *)MiscSaveBlock_GetBerryPatches(save);
     } else {
         len = SaveTableEntry_BodySize(id);
         at = SaveData_SaveTable(save, id);
@@ -455,6 +465,9 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
      * stays on and this only closes the gap. platrevamp_poketch.c. */
     platrevamp_poketch_seat(save, st);
 
+    /* Likewise the rival, whose name is in the block this loop just wrote. */
+    platrevamp_rival_name_default(save);
+
     if (st->blocks_dropped)
         printf("platrevamp: %d seated save block(s) past this client's caps were"
                " dropped\n", st->blocks_dropped);
@@ -498,6 +511,20 @@ int platrevamp_save_blocks_all(SaveData *save, mmo_save_block *out, int cap)
         n++;
     }
     return n;
+}
+
+/* Every hold, dropped.
+ *
+ * A hold is this client deciding not to report a block again for a few seconds
+ * because a footstep writes it and another report is coming anyway. At the last
+ * frame of a session none is coming, so the reasoning runs out: a wall dug out
+ * or a berry watered in the fifteen seconds before the player leaves would go
+ * with the process. Called on the way out and nowhere else -- while the session
+ * runs, the hold is what keeps a walked tile off the wire thirty times a second.
+ */
+void platrevamp_save_blocks_release_holds(void)
+{
+    memset(s_hold, 0, sizeof s_hold);
 }
 
 /* Which blocks the last collect queued, so a send that succeeded can advance

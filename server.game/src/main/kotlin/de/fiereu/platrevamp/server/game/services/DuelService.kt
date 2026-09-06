@@ -14,6 +14,7 @@ import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -25,6 +26,9 @@ private const val INVITE_TTL_MS = 60_000L
 
 /** `MMO_LINK_BLOB_MAX`, the widest link battle blob the receiving client will accept. */
 private const val MAX_LINK_BLOB_BYTES = 512
+
+/** What both sides hear when nothing opened. */
+private const val COULD_NOT_START = "The battle could not start."
 
 /** The three answers the challenger can hear. Retail's byte has no measured meaning. */
 private const val OUTCOME_DECLINED: Byte = 0
@@ -53,6 +57,14 @@ private class LinkBattle(
     val guestId: Long,
 ) {
   val result = ConcurrentHashMap<Long, Int>()
+
+  /**
+   * Set once the fight has been settled, so a second report changes nothing.
+   *
+   * Atomic rather than a plain flag because the two results arrive on different event-loop threads
+   * and a check-then-act lets both through: both sides then heard their own result twice.
+   */
+  val settled = AtomicBoolean(false)
 
   fun peerOf(charId: Long): Long? =
       when (charId) {
@@ -241,8 +253,9 @@ constructor(
    * The challenge path calls this on an accept; matchmaking calls it when a round pairs two
    * signups. Nothing here asks whether they wanted it -- that question belongs to the caller.
    *
-   * Returns false when the pair could not be seated at all, which is a party that cannot fight. A
-   * pair that falls back to the server-side turn engine counts as seated.
+   * Returns false when the pair could not be seated at all: a party that cannot fight, or a player
+   * who is already fighting. A pair that falls back to the server-side turn engine counts as
+   * seated.
    */
   fun seat(
       hostSession: SessionContext,
@@ -255,9 +268,21 @@ constructor(
     val hostParty = host.pokemon.filter { it.container == PokemonContainer.PARTY }
     val guestParty = guest.pokemon.filter { it.container == PokemonContainer.PARTY }
     if (hostParty.isEmpty() || guestParty.isEmpty()) {
-      hostSession.send(notice("The battle could not start."))
-      guestSession.send(notice("The battle could not start."))
-      return false
+      return refuse(hostSession, guestSession, COULD_NOT_START)
+    }
+    // Whoever is already fighting is not free to be seated again, however the caller reached here.
+    // A challenge is checked when it is offered and answered up to a minute later, and a queue's
+    // round pairs off a snapshot taken before the round began, so neither caller's own check still
+    // holds by the time it gets here.
+    val busy =
+        when {
+          battles.inBattle(hostId) || running.containsKey(hostId) -> host.info.name
+          battles.inBattle(guestId) || running.containsKey(guestId) -> guest.info.name
+          else -> null
+        }
+    if (busy != null) {
+      log.info { "Duel char=$hostId vs char=$guestId refused: $busy is already in a battle" }
+      return refuse(hostSession, guestSession, "$busy is already in a battle.")
     }
     // A link battle needs two engines. Anything else keeps the server-side turn engine.
     if (hostSession.attributes[CLIENT_RUNS_SCRIPTS] != true ||
@@ -267,8 +292,10 @@ constructor(
       return true
     }
     val battle = LinkBattle(nextId.getAndIncrement(), hostId, guestId)
-    running[hostId] = battle
-    running[guestId] = battle
+    if (!claim(battle)) {
+      log.warn { "Duel char=$hostId vs char=$guestId lost the race for a seat" }
+      return refuse(hostSession, guestSession, COULD_NOT_START)
+    }
     // Each side is told the *other* party: its own it already holds, and both build the same two
     // from the same records.
     hostSession.send(
@@ -292,6 +319,8 @@ constructor(
    * because nothing on this side computed the fight and there is no third account of it.
    */
   private fun finish(battle: LinkBattle) {
+    // Exactly one thread ends it, whichever gets here first with both reports in.
+    if (!battle.settled.compareAndSet(false, true)) return
     val hostResult = battle.result[battle.hostId] ?: 0
     val guestResult = battle.result[battle.guestId] ?: 0
     close(battle)
@@ -306,6 +335,31 @@ constructor(
     sessions.getByCharacterId(battle.hostId)?.send(notice(resultLine(hostResult, guestName)))
     sessions.getByCharacterId(battle.guestId)?.send(notice(resultLine(guestResult, hostName)))
     log.info { "Link battle ${battle.id} ended: $hostName=$hostResult $guestName=$guestResult" }
+  }
+
+  /** Tell both sides nothing opened, and answer [seat] with it. */
+  private fun refuse(host: SessionContext, guest: SessionContext, message: String): Boolean {
+    host.send(notice(message))
+    guest.send(notice(message))
+    return false
+  }
+
+  /**
+   * Take both seats or neither.
+   *
+   * Two `putIfAbsent`s rather than a pair of plain puts: the check above is a moment old by the
+   * time it gets here, and a put that lands on a seat somebody else is holding leaves that battle's
+   * peer inside a fight with nothing on the other side of it and nothing left that can close it --
+   * they stay [inLinkBattle] for as long as the session lasts, which also shuts them out of trading
+   * and of every queue.
+   */
+  private fun claim(battle: LinkBattle): Boolean {
+    if (running.putIfAbsent(battle.hostId, battle) != null) return false
+    if (running.putIfAbsent(battle.guestId, battle) != null) {
+      running.remove(battle.hostId, battle)
+      return false
+    }
+    return true
   }
 
   private fun close(battle: LinkBattle) {

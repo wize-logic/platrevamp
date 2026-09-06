@@ -259,6 +259,14 @@ int mmo_plat_log_path(const char *name, char *out, size_t cap);
 void mmo_plat_stamp(char *out, size_t cap);
 
 /*
+ * Seconds since 1970-01-01 00:00:00 UTC, from the operating system's clock.
+ * NOT time(), for the reason mmo_plat_stamp gives: in the fused binary that
+ * name is the DS network library's and answers 0 for the whole run. This is
+ * what dates a certificate (launcher/tls.c).
+ */
+long long mmo_plat_unix_time(void);
+
+/*
  * Leave a crash report in the logs folder rather than dying silently: a
  * signal on one host, an unhandled structured exception on the other, and one
  * file either way naming the reason, the faulting address and the return

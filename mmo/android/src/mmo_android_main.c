@@ -401,6 +401,9 @@ static void engine_go(struct android_app *app);
 static void engine_env(struct android_app *app);
 
 static int g_viewer_started;
+/* Set by the engine's thread when main() has returned, which is the port
+ * having run its own exit -- the card flushed, the report written. */
+static volatile int g_engine_done;
 
 static int viewer_on(void)
 {
@@ -572,6 +575,7 @@ static void *engine_thread(void *arg)
     LOGI("engine: entering main()");
     main(1, argv);
     LOGE("engine: main() returned -- the game has stopped");
+    g_engine_done = 1;
     return NULL;
 }
 
@@ -651,15 +655,25 @@ static void *viewer_thread(void *arg)
 
             snprintf(art, sizeof art, "%s/launcher",
                      ext != NULL ? ext : "");
-            if (mmo_frontdoor_run(art, fd_user, sizeof fd_user, fd_pass,
-                                  sizeof fd_pass) != 0) {
+            int door = mmo_frontdoor_run(art, fd_user, sizeof fd_user,
+                                         fd_pass, sizeof fd_pass);
+
+            if (door == 1) {
                 LOGI("front door: exit");
                 exit(0);
             }
-            LOGI("front door: playing as %s%s", fd_user,
-                 fd_pass[0] == '\0' ? " (saved sign-in)" : "");
-            setenv("PLATREVAMP_USER", fd_user, 1);
-            setenv("PLATREVAMP_PASS", fd_pass, 1);
+            if (door == 2) {
+                /* PLAY OFFLINE. The door has already named the save, the
+                 * clock and the recording and said there is no session
+                 * (mmo_frontdoor_launch.c); there is no account to hand
+                 * over, and the game is the port with its own file. */
+                LOGI("front door: playing offline");
+            } else {
+                LOGI("front door: playing as %s%s", fd_user,
+                     fd_pass[0] == '\0' ? " (saved sign-in)" : "");
+                setenv("PLATREVAMP_USER", fd_user, 1);
+                setenv("PLATREVAMP_PASS", fd_pass, 1);
+            }
         }
     }
     /* The settings become the game's environment and the window's rows, the
@@ -2303,6 +2317,32 @@ void android_main(struct android_app *app)
                      presented);
                 audio_stop();
                 egl_down();
+                /* THE ACTIVITY ENDING IS THE GAME ENDING, and the port has
+                 * to hear it: its card is written through a flush that runs
+                 * at exit, and so is the report an offline save is offered
+                 * back to the server with (platrevamp_import.c). Returning
+                 * here left the process to be killed with neither written.
+                 * So the game is asked to quit the way the desktop window
+                 * asks it -- the page's own quit flag -- given a few seconds
+                 * to run its exit, and then the process exits either way,
+                 * which runs those handlers too. */
+                if (g_engine_started) {
+                    struct platrevamp_view_shm *p = page();
+                    int waited;
+
+                    if (p != NULL) {
+                        p->in_quit = 1;
+                    }
+                    for (waited = 0; waited < 40 && !g_engine_done; waited++) {
+                        struct timespec ts = { 0, 100000000 };
+
+                        nanosleep(&ts, NULL);
+                    }
+                    LOGI("android_main: exiting so the game's save and report"
+                         " are written (%s)", g_engine_done ? "the game quit"
+                                                            : "after a wait");
+                    exit(0);
+                }
                 return;
             }
             timeout = 0;

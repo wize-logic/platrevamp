@@ -65,6 +65,9 @@ typedef enum {
 } phase;
 
 #define EVQ_CAP 32
+/* The inflate scratch: one whole decoded game frame. Matches the server's
+ * inflate ceiling (network/.../CompressionDecoder.kt DEFAULT_MAX_INFLATED). */
+#define PLATREVAMP_GBUF_CAP ((size_t)0xFFFF * 16)
 
 /* A preloaded/loaded map's server-side scene and grid, keyed by (bank,map) inside
  * the current region. The server preloads the spawn map's neighbours (and a warp
@@ -317,8 +320,12 @@ struct platrevamp_client {
     int map_region;
     /* Scratch for decoding one game frame. The S->C inflater is stateful, so
      * every compressed frame in the join-to-world burst must be inflated in full
-     * even when its body is ignored; this holds the largest such frame. */
-    u8 gbuf[65536];
+     * even when its body is ignored; this holds the largest such frame. Heap,
+     * and as wide as the server's own inflate ceiling (CompressionDecoder's
+     * DEFAULT_MAX_INFLATED, 0xFFFF * 16): a fixed 64 KiB here was under one
+     * chunk of a full PC with long names, and the join failed to decode. */
+    u8 *gbuf;
+    size_t gbuf_cap;
 
     platrevamp_event evq[EVQ_CAP];
     int           evq_head, evq_tail;
@@ -801,7 +808,7 @@ static void handle_gs_nodes(platrevamp_client *c, const u8 *body, size_t blen)
 static size_t recv_game_frame(platrevamp_client *c, const u8 *body, size_t blen, u8 *opcode)
 {
     return mmo_game_recv(&c->sess.crypto, &c->gstream, body, blen,
-                         opcode, c->gbuf, sizeof c->gbuf);
+                         opcode, c->gbuf, c->gbuf_cap);
 }
 
 /* JoinResponse accepted: the account is in, but the client is not yet standing in
@@ -1217,6 +1224,12 @@ static void seat_script_state(platrevamp_client *c, size_t n)
             c->script_state.running_shoes = flags[i].on ? 1 : 0;
             continue;
         }
+        if (id >= MMO_SCRIPT_FLAG_BADGE_BASE
+            && id < MMO_SCRIPT_FLAG_BADGE_BASE + MMO_SCRIPT_BADGE_COUNT) {
+            if (flags[i].on)
+                c->script_state.badges |= 1u << (id - MMO_SCRIPT_FLAG_BADGE_BASE);
+            continue;
+        }
         if (id < 0 || id >= MMO_SCRIPT_FLAG_MAX) {
             c->script_state.out_of_range++;
             continue;
@@ -1228,6 +1241,11 @@ static void seat_script_state(platrevamp_client *c, size_t n)
     }
     for (int i = 0; i < vstored; i++) {
         int id = (int)vars[i].id - MMO_SCRIPT_VAR_BASE;
+        if ((int)vars[i].id == MMO_SCRIPT_VAR_RESPAWN) {
+            /* Synthetic, like the shoes: the engine's black-out warp id. */
+            c->script_state.respawn = vars[i].value;
+            continue;
+        }
         if (id < 0 || id >= MMO_SCRIPT_VAR_MAX) {
             c->script_state.out_of_range++;
             continue;
@@ -1329,6 +1347,10 @@ static void seat_mon(platrevamp_party_mon *d, const mmo_monster *m)
         d->caught_map_header = mmo_id_map_header_from_server(
             m->caught_region, m->caught_bank, m->caught_map, &why);
     }
+    /* Straight across, with no id map: a label is an index into the engine's own
+     * location names and the save it was read from is a save this engine wrote,
+     * so the number already means what it says. */
+    d->caught_location_label = m->caught_location_label;
     d->caught_at = m->caught_at;
 }
 
@@ -5548,6 +5570,12 @@ platrevamp_client *platrevamp_client_new(void)
     platrevamp_client *c = calloc(1, sizeof *c);
     if (!c)
         return NULL;
+    c->gbuf_cap = PLATREVAMP_GBUF_CAP;
+    c->gbuf = malloc(c->gbuf_cap);
+    if (!c->gbuf) {
+        free(c);
+        return NULL;
+    }
     mmo_net_init(&c->net);
     c->ph = P_IDLE;
     c->status = PLATREVAMP_DISCONNECTED;
@@ -5567,6 +5595,7 @@ void platrevamp_client_free(platrevamp_client *c)
     free(c->daycare.mon);
     free(c->ct_scratch);
     free(c->sync_xfer);
+    free(c->gbuf);
     free(c);
 }
 
@@ -5707,6 +5736,20 @@ int platrevamp_client_attach_fd(platrevamp_client *c, int fd, const platrevamp_c
     mmo_net_attach(&c->net, fd);
     begin_handshake(c, P_LOGIN_HELLO, PLATREVAMP_HANDSHAKING);
     return 0;
+}
+
+int platrevamp_client_flush(platrevamp_client *c, int ms)
+{
+    size_t left;
+
+    if (!c)
+        return 0;
+    left = mmo_net_drain(&c->net, ms);
+    if (left == 0)
+        return 0;
+    fprintf(stderr, "platrevamp: %u byte(s) never left for the server before the"
+                    " disconnect\n", (unsigned)left);
+    return -1;
 }
 
 void platrevamp_client_disconnect(platrevamp_client *c)

@@ -34,7 +34,10 @@ int mmo_update_load_key(const char *path, mmo_rsa_pubkey *key,
  * Bring the install at `root` up to what the server at `url` publishes,
  * verifying everything under `key`. The caller resolves both — a
  * launcher.cfg row, or the channel compiled into the build (feed_pin.h) —
- * so this file has one story whichever way it was configured. `self_rel` is
+ * so this file has one story whichever way it was configured. `ca`, NULL or
+ * a PEM file, is the operator's own certificate authority for an https
+ * channel the public roots do not cover (launcher.cfg `feed-ca`; fetch.h).
+ * `self_rel` is
  * this launcher's own binary as the feed would name it ("" when it lives
  * outside the install): that one is swapped through a rename so the running
  * program keeps its image, and `*self_updated` says it happened. `note`,
@@ -46,7 +49,7 @@ int mmo_update_load_key(const char *path, mmo_rsa_pubkey *key,
  * the gate that follows holds the install to what was just fetched. Returns
  * 0 with the outcome in `msg`, or -1 with the reason there.
  */
-int mmo_update_run(const char *url, const char *feed_dir,
+int mmo_update_run(const char *url, const char *ca, const char *feed_dir,
                    const mmo_rsa_pubkey *key, const char *root,
                    const char *self_rel,
                    void (*note)(void *ud, const char *line),
@@ -76,7 +79,8 @@ int mmo_update_run(const char *url, const char *feed_dir,
  * Returns 0 with the published revision in `*revision` and a player-readable
  * line in `msg`, or -1 with the reason there.
  */
-int mmo_update_latest_revision(const char *url, const mmo_rsa_pubkey *key,
+int mmo_update_latest_revision(const char *url, const char *ca,
+                               const mmo_rsa_pubkey *key,
                                int *revision, char *msg, size_t msgcap);
 
 #ifdef __cplusplus

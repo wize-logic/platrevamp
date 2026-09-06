@@ -1,4 +1,4 @@
-/* codec.h — wire buffer primitives and framing for the MonMMO protocol.
+/* codec.h — wire buffer primitives and framing for the PlatRevamp protocol.
  *
  * These mirror the server's byte layer (its bytecodec Atoms/Combinators): every
  * multi-byte integer is little-endian, strings are UTF-16LE terminated by a

@@ -46,15 +46,20 @@ constructor(
    * Collision was checked on every step and the position was always the server's, so this was never
    * a way through a wall. It was a way to cross Sinnoh in the time it takes to cross a room:
    * nothing above the socket asked how *often* a step arrived, and the pipeline's flood limiter
-   * sits at a few hundred frames a second, which is thirty times the pace the client's own
-   * animation walks at (250ms a tile, 130ms running: `ScriptMovementService`).
+   * sits at a few hundred frames a second.
    *
-   * Twelve a second is half again the fastest the game moves anyone, and the burst is three seconds
-   * of them, so a connection that goes quiet and then delivers a handful at once is not refused.
-   * Past that the step is dropped and the client is snapped back to the tile the server has, which
-   * is the same correction a desync gets.
+   * The ceiling is set against the engine's own movement actions, not against the rough animation
+   * constants `ScriptMovementService` walks a cutscene at. In `MovementAction_InitWalk` a tile is
+   * eight frames walking (7.5 a second), four running, surfing or sliding on ice (15), and two on
+   * the bike's top gear or a fast ice slide (30). Twelve a second, the first number here, was half
+   * again the walking pace and a third of the bike's: a Cycling Road ride spent the burst in two
+   * seconds and every third step after that was dropped, snapped back and written down as a cheat.
+   * Thirty-two leaves the fastest honest pace a margin and still sits far under the frame limiter.
+   * The burst is a second and a bit of it, so a connection that goes quiet and then delivers a
+   * handful at once is not refused. Past that the step is dropped and the client is snapped back to
+   * the tile the server has, which is the same correction a desync gets.
    */
-  private val pace = PaceLimit(burst = 40.0, perSecond = 12.0)
+  private val pace = PaceLimit(burst = 40.0, perSecond = 32.0)
 
   /** One step. The client sends the tile it left and the direction, the server derives the rest. */
   fun onMovement(event: PacketEvent<MovementPacket>) {

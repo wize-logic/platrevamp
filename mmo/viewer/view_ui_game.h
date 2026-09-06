@@ -132,6 +132,10 @@ int  view_ui_offline(void);
  * the four above; the ids never move, so a hidden one is still itself. */
 int view_ui_bar_shown(int i);
 
+/* Whether the bar is up at all, from the page the game publishes. Both arms
+ * of it are here rather than in view_ui_bar.c so the suite can hold them. */
+int view_ui_bar_live(const struct platrevamp_hud_snap *s);
+
 /* The label to print for button `i`: its short form when the layout says the
  * bar had to shorten, its own otherwise. */
 const char *view_ui_bar_label(int i, int shortened);

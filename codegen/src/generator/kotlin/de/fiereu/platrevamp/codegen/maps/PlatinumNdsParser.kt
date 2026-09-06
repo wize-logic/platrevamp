@@ -58,6 +58,11 @@ class PlatinumNdsParser(
 
     val headerIds = readHeaderIds()
     val headerFields = readHeaderFields()
+    val spawns = readSpawnLocations(headerIds)
+    // The engine's own rule (GetMapBlackOutWarpId): entering a row's black-out map sets the
+    // respawn to that row, when the row says it is a warp position.
+    val spawnByHeader =
+        spawns.filter { it.isWarpPos }.associateBy { (it.heal.bank shl 8) or it.heal.map }
     val speciesIds = readEnumTable("species.txt")
     val graphicsIds = readEnumTable("object_events_gfx.txt")
     val movementIds = readEnumTable("movement_types.txt")
@@ -90,6 +95,7 @@ class PlatinumNdsParser(
               matrix = matrices.getValue(fields.getValue("mapMatrixID")),
               events = events.getValue(name),
               tables = tables,
+              spawn = spawnByHeader[id],
           )
         }
 
@@ -108,10 +114,54 @@ class PlatinumNdsParser(
         terrainMatrices = matrices.values.sortedBy { it.name },
         tileBehaviors = behaviors,
         terrainPackage = "$GENERATED_PACKAGE.${region.name}.terrain",
+        spawnLocations = spawns,
+        spawnPackage = "$GENERATED_PACKAGE.${region.name}",
     )
   }
 
   // ---------------------------------------------------------------- sources
+
+  /**
+   * `src/spawn_locations.c`'s `sSpawnLocations[]`, one row per Pokemon Center (and the player's
+   * house, Pal Park and the League's two), in the engine's 1-based order: `Location_InitBlackOut`
+   * indexes it with the save's `blackOutWarpId`, and `GetMapBlackOutWarpId` sets that id on entry
+   * to a row's map. The Fly half rides along for whoever implements Fly.
+   */
+  private fun readSpawnLocations(headerIds: Map<String, Int>): List<ParsedSpawnLocation> {
+    val file = File(rootDir, "src/spawn_locations.c")
+    require(file.exists()) { "${file.path} is missing; the respawn table comes out of it" }
+    val row =
+        Regex(
+            """\{\s*(MAP_HEADER_\w+),\s*(\w+),\s*(\w+),\s*(MAP_HEADER_\w+),\s*(\w+),\s*(\w+),""" +
+                """\s*(\w+),\s*(\w+),\s*(\w+)\s*\}""")
+    fun num(s: String): Int =
+        if (s.startsWith("0x", ignoreCase = true)) s.substring(2).toInt(16) else s.toInt()
+    val rows =
+        row.findAll(file.readText()).mapIndexed { index, m ->
+          val (healName, x, z, flyName, flyX, flyZ, isWarpPos) = m.destructured
+          val healHeader =
+              headerIds[healName] ?: error("$healName in ${file.path} is not a map header")
+          val flyHeader =
+              headerIds[flyName] ?: error("$flyName in ${file.path} is not a map header")
+          ParsedSpawnLocation(
+              id = index + 1,
+              heal =
+                  ParsedHealLocation(
+                      healLocationId = healName,
+                      region = region.regionId,
+                      bank = healHeader shr 8,
+                      map = healHeader and 0xFF,
+                      x = num(x),
+                      y = num(z)),
+              flyHeader = flyHeader,
+              flyX = num(flyX),
+              flyZ = num(flyZ),
+              isWarpPos = num(isWarpPos) != 0)
+        }
+    val parsed = rows.toList()
+    require(parsed.isNotEmpty()) { "${file.path} holds no spawn rows this reader recognises" }
+    return parsed
+  }
 
   private fun readTerrainDefines(): Map<String, Int> {
     val file = File(rootDir, "include/constants/field/map.h")
@@ -498,6 +548,7 @@ class PlatinumNdsParser(
       matrix: ParsedTerrainMatrix,
       events: JsonObject,
       tables: Tables,
+      spawn: ParsedSpawnLocation?,
   ): ParsedMap {
     val mapType = fields["mapType"] ?: "MAP_TYPE_NONE"
     val archive = readEncounterArchive(fields)
@@ -540,7 +591,10 @@ class PlatinumNdsParser(
             ),
         bgEvents = readBgEvents(events, sites),
         onTransitionScript = init.onTransition,
-        healLocation = null,
+        // Platinum keeps no `setrespawn`: the respawn is a table row keyed by the map whose entry
+        // sets it, and every Sinnoh map read null here, so a white out went to Twinleaf for the
+        // whole run and an honest one was refused as an impossible position.
+        healLocation = spawn?.heal,
         onFrameScripts = init.onFrame,
         coordScripts = readCoordScripts(events),
         terrainRef = "$GENERATED_PACKAGE.${region.name}.terrain.${matrix.name.uppercase()}",

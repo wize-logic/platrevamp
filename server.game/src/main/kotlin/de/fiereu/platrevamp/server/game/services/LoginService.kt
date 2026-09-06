@@ -86,6 +86,19 @@ constructor(
 
   fun onJoinGame(event: PacketEvent<JoinPacket>) {
     val ctx = event.session
+    // One join per connection, which is what a client sends: every captured session carries
+    // exactly one, and the way back to the character list is a Logout that disconnects. A second
+    // one used to replace this session's own state, which left the character it had already
+    // selected bound to it in the registry, loaded, and answering to a state that no longer named
+    // it -- and, with a token minted for another account, played one user's character under
+    // another user's roles. Refused rather than closed: the connection belongs to somebody who is
+    // playing on it, and dropping them for a packet they did not need to send is the same harm
+    // twice.
+    val joined = ctx.attributes[PLAYER_STATE]
+    if (joined != null) {
+      log.warn { "Session already joined as user ${joined.userId} asked to join again — refused" }
+      return
+    }
     val authData = event.packet.authData
 
     if (authData !is NewAuthData) {

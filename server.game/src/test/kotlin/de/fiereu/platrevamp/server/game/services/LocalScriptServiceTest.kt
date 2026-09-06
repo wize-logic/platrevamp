@@ -30,6 +30,7 @@ import de.fiereu.platrevamp.net.game.packets.ScriptVarEntry
 import de.fiereu.platrevamp.net.game.packets.ScriptWarpArrivedPacket
 import de.fiereu.platrevamp.pokemon.EvolutionRegistry
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
+import de.fiereu.platrevamp.pokemon.MoveSourceRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleRng
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
@@ -110,6 +111,7 @@ class LocalScriptServiceTest :
                   ItemRegistry(),
               ),
               LearnsetRegistry(),
+              MoveSourceRegistry(),
               UndergroundTalkService(SessionRegistry()),
               ItemRegistry(),
               SpeciesRegistry(),
@@ -148,6 +150,45 @@ class LocalScriptServiceTest :
           stored.storyVars["sinnoh/vm/var/16400"] shouldBe 7
 
           val seat = StoryClientState.scriptState(3, stored.storyFlags, stored.storyVars)
+          seat.flags shouldBe listOf(ScriptFlagEntry(2408, true))
+          seat.vars shouldBe listOf(ScriptVarEntry(16400, 7))
+        }
+      }
+
+      /**
+       * The seat sends these rows under the character's own region, so the report has to write them
+       * under the same one. A session carries a region of its own that is only filled in when a map
+       * address is seated, and until then it reads as Hoenn. Rows keyed that way are never sent
+       * back, and nothing says so, because an unknown region prefixes them with the empty string.
+       */
+      test("a report is keyed to the character's region, not the session's") {
+        runTest {
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          val session =
+              FakeSession(characterId = id, regionId = 1, bankId = 51, mapId = 3).also {
+                it.attributes[CLIENT_RUNS_SCRIPTS] = true
+              }
+
+          service(store, MapManager())
+              .onScriptState(
+                  PacketEvent(
+                      ScriptStatePacket(
+                          flags = listOf(ScriptFlagEntry(2408, true)),
+                          vars = listOf(ScriptVarEntry(16400, 7)),
+                      ),
+                      session,
+                  ))
+
+          val stored = store.getCharacter(id)!!
+          ("sinnoh/vm/flag/2408" in stored.storyFlags) shouldBe true
+          stored.storyVars["sinnoh/vm/var/16400"] shouldBe 7
+          stored.storyFlags.none { it.startsWith("hoenn/") } shouldBe true
+          stored.storyVars.keys.none { it.startsWith("hoenn/") } shouldBe true
+
+          val seat =
+              StoryClientState.scriptState(
+                  stored.info.positionRegionId, stored.storyFlags, stored.storyVars)
           seat.flags shouldBe listOf(ScriptFlagEntry(2408, true))
           seat.vars shouldBe listOf(ScriptVarEntry(16400, 7))
         }

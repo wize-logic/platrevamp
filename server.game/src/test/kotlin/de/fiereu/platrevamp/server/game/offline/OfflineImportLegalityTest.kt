@@ -14,6 +14,7 @@ import de.fiereu.platrevamp.pokemon.MoveSourceRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.services.ITEM_ID_BASE
+import de.fiereu.platrevamp.server.game.services.MAX_SAVE_BLOCK_IDS
 import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import de.fiereu.platrevamp.server.game.storage.PC_STORAGE_SIZE
 import io.kotest.assertions.withClue
@@ -416,6 +417,27 @@ class OfflineImportLegalityTest :
               .position shouldBe home
         }
 
+        test("a map out of another cartridge becomes the last place the character healed") {
+          // Azalea Town, a real drawable map on a real standable tile -- and one no offline save
+          // was ever written on, because it is a ported header (594 and up) and the offline game
+          // is this cartridge's own region.
+          val azalea = checkNotNull(maps.getMap(3, 2, 156))
+          azalea.ported shouldBe true
+          val tile =
+              (0 until azalea.height)
+                  .flatMap { y -> (0 until azalea.width).map { x -> x to y } }
+                  .first { (x, y) ->
+                    val t = azalea.tileAt(x, y)
+                    t != null &&
+                        !t.blocksMovement() &&
+                        t.behavior != TileBehavior.SURFABLE_WATER &&
+                        t.behavior != TileBehavior.WATERFALL
+                  }
+          val there = OfflinePosition(3, 2, 156, tile.first, tile.second)
+
+          checkNotNull(read(save(position = there)).save).position shouldBe home
+        }
+
         test("a tile nobody can stand on becomes the last place the character healed") {
           val offMap = here.copy(x = route201.width + 10)
           checkNotNull(read(save(position = offMap)).save).position shouldBe home
@@ -463,6 +485,34 @@ class OfflineImportLegalityTest :
               .filterIsInstance<Dropped>()
               .single { it.what == "save block $DAYCARE_BLOCK" }
               .why textShouldContain "withdraw"
+        }
+
+        test("a block wider than any this game writes is dropped rather than carried") {
+          // The file's own format says a block's length in sixteen bits, so an edited save can
+          // hand over sixty-four kilobytes of one. Carried, it lands in the store whole and the
+          // seat built from it on the next join is too wide to frame -- the character is then
+          // unjoinable and stays that way, which is why this is the door that has to say no.
+          val blocks = mapOf(POKEDEX_BLOCK to ByteArray(0xFFFF), JOURNAL_BLOCK to ByteArray(8))
+          val result = read(save(blocks = blocks))
+
+          checkNotNull(result.save).blocks.keys shouldBe setOf(JOURNAL_BLOCK)
+          result.verdicts
+              .filterIsInstance<Dropped>()
+              .single { it.what == "save block $POKEDEX_BLOCK" }
+              .why textShouldContain "65535 bytes"
+        }
+
+        test("more block ids than a character may hold are clamped to what fits") {
+          val blocks = (100..149).associateWith { ByteArray(8) }
+          val result = read(save(blocks = blocks))
+          val kept = checkNotNull(result.save).blocks
+
+          // The five that never cross are still the character's afterwards, so the room the file
+          // is given is the ceiling less those.
+          kept.keys shouldBe (100 until 100 + MAX_SAVE_BLOCK_IDS - 5).toSet()
+          val clamp =
+              result.verdicts.filterIsInstance<Clamped>().single { it.what == "save blocks" }
+          clamp.to shouldBe "${MAX_SAVE_BLOCK_IDS - 5}"
         }
       }
 
@@ -532,6 +582,7 @@ class OfflineImportLegalityTest :
 
     /** `save_table.h` ids, and the id the mod had to invent for the settings screen. */
     const val POKEDEX_BLOCK = 7
+    const val JOURNAL_BLOCK = 18
     const val DAYCARE_BLOCK = 8
     const val UNDERGROUND_BLOCK = 12
     const val POFFINS_BLOCK = 16

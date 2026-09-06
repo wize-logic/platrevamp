@@ -20,12 +20,24 @@
 #              build, and root's build leaves root-owned objects in mmo/build
 #              that your next ordinary build cannot overwrite. Both are
 #              refused before the build starts rather than after it.
-# URL          the public http:// address DEST_DIR is served at. It is baked
-#              into the launchers (feed_pin.h) beside the server pin, so a
-#              player configures NOTHING: unzip, run, and every Play fetches
-#              <URL>/linux or <URL>/windows. Plain http on purpose -- the
-#              signature is the trust (mmo/FEED.md) -- so behind Cloudflare
-#              the path needs a rule exempting it from Always Use HTTPS.
+# URL          the public address DEST_DIR is served at, https:// (or http://
+#              for a server on a laptop). It is baked into the launchers
+#              (feed_pin.h) beside the server pin, so a player configures
+#              NOTHING: unzip, run, and every Play fetches <URL>/linux or
+#              <URL>/windows. The signature is the trust either way
+#              (mmo/FEED.md); an https channel is verified against the roots
+#              the launcher compiles in and needs no rule at the proxy. ONE
+#              CARRY-OVER: a launcher from before 2026-09-05 speaks plain
+#              http only and refuses a redirect, so the http path has to
+#              stay open until every installed one has updated itself once.
+#              The read-back at the end says whether it still is.
+#
+# The last thing this does is ask every channel back through URL with the
+# launcher it just built -- the same fetch, roots and signature check a Play
+# makes -- and it exits 1 if a channel does not answer with the revision it
+# just signed. A folder can be right while the address is wrong: a proxy
+# caching yesterday's documents, a certificate the roots do not reach, a
+# path the site does not serve.
 #
 # DEST_DIR afterwards:
 #
@@ -81,8 +93,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-say() { printf '\033[1mpublish:\033[0m %s\n' "$1"; }
-bad() { printf '\033[31mpublish:\033[0m %s\n' "$1" >&2; }
+say()  { printf '\033[1mpublish:\033[0m %s\n' "$1"; }
+warn() { printf '\033[33mpublish:\033[0m %s\n' "$1" >&2; }
+bad()  { printf '\033[31mpublish:\033[0m %s\n' "$1" >&2; }
 
 if [[ ! -f "$KEY" ]]; then
     bad "no private key at $(realpath -m -- "$KEY")"
@@ -91,9 +104,11 @@ if [[ ! -f "$KEY" ]]; then
     exit 1
 fi
 case "$URL" in
-    http://*) ;;
-    https://*) bad "the launcher speaks plain http (the signature is the trust; mmo/FEED.md) -- bake the http:// address"; exit 1;;
-    *) bad "$URL is not an http:// URL"; exit 1;;
+    https://*) ;;
+    http://*)  warn "$URL is plain http: every fetch a player's launcher makes"
+               warn "will be readable on the path. Fine for a server on a laptop;"
+               warn "a release bakes an https:// address (mmo/FEED.md)";;
+    *) bad "$URL is not an https:// or http:// URL"; exit 1;;
 esac
 command -v openssl >/dev/null || { bad "no openssl"; exit 1; }
 command -v rsync   >/dev/null || { bad "no rsync -- apt install rsync"; exit 1; }
@@ -314,6 +329,87 @@ if ! "$ROOT/downloadpage.sh" "$DEST" "$VERSION" "$rev"; then
     exit 1
 fi
 say "revision $rev is live in $DEST"
+
+# ------------------------------------------------------------- the read-back
+#
+# ASK EACH CHANNEL BACK THROUGH THE ADDRESS THAT WAS BAKED. Everything above
+# wrote a folder; what a player's launcher meets is a URL, and the two part
+# company in every way that shows up late: a proxy caching yesterday's
+# main_feed.txt over today's files, a certificate the compiled-in roots do
+# not chain to, a path the site does not actually serve. So the last step is
+# the launcher's own read of every channel -- the same fetch, the same
+# roots, the same signature check a Play makes, out through the proxy and
+# back -- and it has to answer with the revision this run just signed. The
+# launcher that asks is the one this run built when the linux host is in
+# the set; otherwise the tree's own release build stands in, and a tree
+# with neither says so and skips. A read that fails is exit 1: the files
+# are live either way, and this is the moment the operator can still act.
+checker=""
+if [[ " ${HOSTS[*]} " == *" linux "* ]]; then
+    staged=("$WORK"/platrevamp-dist-*/pkg-linux/platrevamp/bin/platrevamp-launch)
+    [[ -x "${staged[0]}" ]] && checker="${staged[0]}"
+fi
+if [[ -z "$checker" && -x "$ROOT/build-release/platrevamp-launch" ]]; then
+    checker="$ROOT/build-release/platrevamp-launch"
+fi
+readback=0
+if [[ -z "$checker" ]]; then
+    warn "no linux launcher to read the channels back with (build the linux"
+    warn "host in this publish, or make -C mmo launcher RELEASE=1) -- skipped"
+else
+    mkdir -p "$WORK/check"
+    printf 'probe\n' > "$WORK/check/rom.probe"
+    for host in "${HOSTS[@]}"; do
+        want=$(sed -n 's/.*<revision>\([0-9]*\)<.*/\1/p' "$WORK/chan-$host/main_feed.txt")
+        printf 'rom %s/check/rom.probe\nfeed %s/check/feed\nfeed-key %s/feed-key.pem\nfeed-url %s/%s\n' \
+            "$WORK" "$WORK" "$WORK" "$URL" "$host" > "$WORK/check/launcher.cfg"
+        line=$(PLATREVAMP_ROOT="$WORK/check" "$checker" --config "$WORK/check/launcher.cfg" \
+                   --latest 2>&1 | head -1)
+        got=$(printf '%s\n' "$line" | sed -n 's/.*the channel publishes r\([0-9]*\).*/\1/p')
+        if [[ -n "$got" && "$got" == "$want" ]]; then
+            say "$URL/$host answers r$got, signed by this key"
+        elif [[ -n "$got" ]]; then
+            bad "$URL/$host still answers r$got, not the r$want just written:"
+            bad "something between here and the player is caching the channel"
+            bad "documents. Purge $URL/$host/main_feed.txt, update_feed.txt and"
+            bad "their .sig256 at the proxy, then ask again"
+            readback=1
+        elif [[ "$line" == *"speaks plain http"* ]]; then
+            warn "the launcher at $checker predates https and cannot ask --"
+            warn "build the linux host in this publish; the read-back is skipped"
+            break
+        else
+            bad "$URL/$host does not answer as published:"
+            bad "  ${line#platrevamp-launch: }"
+            readback=1
+        fi
+    done
+fi
+
+# THE PATH A LAUNCHER FROM BEFORE 2026-09-05 STILL DIALS. Those speak plain
+# http only and refuse a redirect, so whether http still answers on the
+# update path is whether an install from that era can bring itself up to
+# this release -- after which it speaks https like this one. Asked with curl
+# and redirects not followed, because the question is exactly whether there
+# is one. A plain-http URL has nothing to ask.
+if [[ "$URL" == https://* ]] && command -v curl > /dev/null; then
+    plain="http://${URL#https://}/${HOSTS[0]}/main_feed.txt"
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --max-redirs 0 --max-time 20 \
+                "$plain" 2>/dev/null || true)
+    case "$code" in
+        200) say "plain http still answers on the update path, so a launcher"
+             say "from before 2026-09-05 (http only, no redirects) can still"
+             say "update itself to this release; close it once none is left";;
+        301|302|303|307|308)
+             warn "plain http on the update path redirects (HTTP $code): a"
+             warn "launcher from before 2026-09-05 refuses a redirect and will"
+             warn "not update itself. Expected once every install is newer than"
+             warn "that; until then, exempt the path from the forced https";;
+        *)   warn "plain http on the update path answers ${code:-nothing}: a"
+             warn "launcher from before 2026-09-05 cannot update through it";;
+    esac
+fi
+
 say "serve that folder at $URL -- players download a zip once and are"
 say "current on every Play after; nothing to configure on their side"
 for h in "${HOSTS[@]}"; do
@@ -322,3 +418,4 @@ for h in "${HOSTS[@]}"; do
     say "update itself -- the package installer owns an APK -- so $URL/android"
     say "is what says which revision is current, and a new one is a new install."
 done
+exit $readback

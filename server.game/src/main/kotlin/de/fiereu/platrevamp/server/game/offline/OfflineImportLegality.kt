@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.server.game.offline
 
+import de.fiereu.platrevamp.common.ALL_SUPER_CONTEST_RIBBONS
 import de.fiereu.platrevamp.common.MAX_FRIENDSHIP
 import de.fiereu.platrevamp.common.MAX_MOVE_SLOTS
 import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
@@ -22,6 +23,8 @@ import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.services.ITEM_ID_BASE
 import de.fiereu.platrevamp.server.game.services.KEY_ITEM_IDS
+import de.fiereu.platrevamp.server.game.services.MAX_SAVE_BLOCK_BYTES
+import de.fiereu.platrevamp.server.game.services.MAX_SAVE_BLOCK_IDS
 import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import de.fiereu.platrevamp.server.game.storage.PC_STORAGE_SIZE
 import javax.inject.Inject
@@ -194,6 +197,17 @@ constructor(
         }
 
     val friendship = clamp(monster.friendship, 0, MAX_FRIENDSHIP, "$name friendship", verdicts)
+    // The conditions and sheen are single bytes on the wire and the game's own ceiling is 255, so
+    // there is nothing to bring into range. The ribbon mask is sixty-four bits of which twenty are
+    // ribbons, and a bit outside them is not a ribbon this game has ever awarded.
+    val ribbons = monster.superContestRibbons and ALL_SUPER_CONTEST_RIBBONS
+    if (ribbons != monster.superContestRibbons) {
+      verdicts +=
+          Clamped(
+              "$name contest ribbons",
+              "0x%x".format(monster.superContestRibbons),
+              "0x%x".format(ribbons))
+    }
     val eggCycles =
         if (monster.isEgg) clamp(monster.eggCyclesLeft, 0, def.eggCycles, "$name egg", verdicts)
         else monster.eggCyclesLeft
@@ -209,6 +223,7 @@ constructor(
         hasHiddenAbility = false,
         heldItemId = heldItem,
         friendship = friendship,
+        superContestRibbons = ribbons,
         eggCyclesLeft = eggCycles,
         moves = movesOf(monster, def, level, name, verdicts),
         nickname = clampName(monster.nickname, MON_NAME_LEN, def.name, "$name nickname", verdicts),
@@ -370,6 +385,13 @@ constructor(
   /**
    * Where the save left the player, if this server can draw it and they can stand there; the last
    * place they healed otherwise, which is where a blackout would have put them anyway.
+   *
+   * A ported map is refused as well, and it is the only one of the three that is not simply a
+   * broken address. The offline game is this cartridge's own region and nothing else, so a save
+   * cannot honestly have been written on a header out of another one -- but a ported map IS a
+   * header of this game's, 594 and up ([MapDef.ported]), so it is drawable and standable and would
+   * otherwise be taken. Landing there is a walk into a region the offline player never travelled
+   * to, out of a save that says they did.
    */
   private fun position(
       position: OfflinePosition,
@@ -377,8 +399,13 @@ constructor(
       verdicts: MutableList<ImportVerdict>,
   ): OfflinePosition {
     val map = maps.getMap(position.regionId, position.bankId, position.mapId)
-    if (map != null && canStandAt(map, position.x, position.y)) return position
-    val why = if (map == null) "a map this server cannot draw" else "a tile nobody can stand on"
+    if (map != null && !map.ported && canStandAt(map, position.x, position.y)) return position
+    val why =
+        when {
+          map == null -> "a map this server cannot draw"
+          map.ported -> "a map out of another cartridge, which no offline save was written on"
+          else -> "a tile nobody can stand on"
+        }
     verdicts += Clamped("position", why, "the last place this character healed")
     return context.lastHealLocation
   }
@@ -401,20 +428,49 @@ constructor(
           "${save.storyFlags.size} flags and ${save.storyVars.size} variables cross as the" +
               " script left them")
 
-  /** The engine blocks that cross: everything but [blocksKeptHere], whose server copies stand. */
+  /**
+   * The engine blocks that cross: everything but [blocksKeptHere], whose server copies stand, and
+   * nothing wider or more numerous than the script report's own ceilings.
+   *
+   * The width and the count matter here more than they do on the report, because this is the door a
+   * player's own file comes through. [OfflineSaveWire] bounds a block at what its length prefix can
+   * say -- 65,535 bytes -- and the report at sixty-four of them, and an import writes what it takes
+   * as the whole of a character's blocks. Without a ceiling, an edited file could put megabytes on
+   * a character, and the seat built out of them on the next join would be too wide to frame: the
+   * join would then die at the seat, every time, with nothing the player could do about it. So the
+   * same [MAX_SAVE_BLOCK_BYTES] and [MAX_SAVE_BLOCK_IDS] the reporter is held to apply, and the
+   * count is measured against the blocks kept here as well, since the import writes its own around
+   * those.
+   */
   private fun blocks(
       blocks: Map<Int, ByteArray>,
       context: ImportContext,
       verdicts: MutableList<ImportVerdict>,
   ): Map<Int, ByteArray> {
     val stays = blocksKeptHere(context.firstImport)
-    val kept = blocks.filterKeys { it !in stays }
-    for (id in blocks.keys - kept.keys) {
+    val crossing = blocks.filterKeys { it !in stays }
+    for (id in blocks.keys - crossing.keys) {
       verdicts +=
           Dropped(
               "save block $id",
               BLOCKS_THAT_DO_NOT_CROSS[id] ?: "this character keeps the trainer id it already had")
     }
+    val sized =
+        crossing.filterValues { it.isNotEmpty() && it.size <= MAX_SAVE_BLOCK_BYTES }.toSortedMap()
+    for ((id, data) in crossing) {
+      if (id in sized) continue
+      verdicts +=
+          Dropped(
+              "save block $id",
+              if (data.isEmpty()) "the file carries no bytes for it"
+              else
+                  "${data.size} bytes, and no block this game writes is past" +
+                      " $MAX_SAVE_BLOCK_BYTES")
+    }
+    val room = MAX_SAVE_BLOCK_IDS - stays.size
+    if (sized.size <= room) return sized
+    val kept = sized.entries.take(room).associate { it.key to it.value }
+    verdicts += Clamped("save blocks", "${sized.size} the file carries", "$room")
     return kept
   }
 

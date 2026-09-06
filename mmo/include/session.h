@@ -1,4 +1,4 @@
-/* session.h — the MonMMO transport session handshake and its crypto state.
+/* session.h — the PlatRevamp transport session handshake and its crypto state.
  *
  * Before any application packet flows, the client runs a three-message
  * handshake over the plaintext-framed socket (the cipher and checksum are the
@@ -38,7 +38,7 @@
 #define MMO_HS_SEED         16   /* a directional session seed / AES-128 key */
 #define MMO_HS_MAX_SIG      72   /* max DER ECDSA-P256 signature (2x 33B INTs) */
 
-/* The pinned MonMMO server ROOT public key: the uncompressed P-256 point of the
+/* The pinned PlatRevamp server ROOT public key: the uncompressed P-256 point of the
  * key in the server's game.private.pem, used to authenticate every ServerHello.
  * A ServerHello whose signature does not verify under this key is rejected. */
 extern const u8 mmo_root_pubkey[MMO_P256_POINT];

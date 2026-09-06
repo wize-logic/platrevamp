@@ -446,6 +446,7 @@ constructor(
           isRaidEncounter = isRaidEncounter,
           isEgg = isEgg,
           caughtAt = caughtAt,
+          form = form.toShort(),
           condCool = conditions.cool.toShort(),
           condBeauty = conditions.beauty.toShort(),
           condCute = conditions.cute.toShort(),
@@ -456,6 +457,7 @@ constructor(
           caughtRegionId = caughtRegionId.toShort(),
           caughtBankId = caughtBankId.toShort(),
           caughtMapId = caughtMapId.toShort(),
+          caughtLocationLabel = caughtLocationLabel.toShort(),
           friendship = friendship.toShort(),
           heldItemId = heldItemId,
           offlineOrigin = offlineOrigin,
@@ -491,6 +493,7 @@ constructor(
           isRaidEncounter = isRaidEncounter ?: false,
           isEgg = isEgg ?: false,
           caughtAt = caughtAt,
+          form = (form ?: 0).toInt(),
           conditions =
               ContestConditions(
                   cool = (condCool ?: 0).toInt(),
@@ -504,6 +507,7 @@ constructor(
           caughtRegionId = (caughtRegionId ?: -1).toInt(),
           caughtBankId = (caughtBankId ?: -1).toInt(),
           caughtMapId = (caughtMapId ?: -1).toInt(),
+          caughtLocationLabel = (caughtLocationLabel ?: 0).toInt(),
           friendship = (friendship ?: DEFAULT_FRIENDSHIP.toShort()).toInt(),
           heldItemId = heldItemId ?: 0,
           offlineOrigin = offlineOrigin ?: false,

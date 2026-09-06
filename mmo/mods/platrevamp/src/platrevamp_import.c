@@ -77,6 +77,11 @@ extern int platrevamp_session_configured(void);
 /* platrevamp_save_blocks.c: every block this client keeps, whole. */
 extern int platrevamp_save_blocks_all(SaveData *save, mmo_save_block *out, int cap);
 
+/* Below, after the answers it prints; named here because the leave that
+ * follows a landed save prints one first. An implicit declaration is a
+ * warning the desktop's -w hides and an error the NDK's clang does not. */
+void platrevamp_import_print_answer(const platrevamp_import_answer *a);
+
 /* The eight badges a Sinnoh save can hold. The server reads the bitfield and
  * writes one story flag per bit; a ninth would be a badge this cartridge has
  * no BADGE_ID_ for. */
@@ -198,6 +203,31 @@ static int read_mon(BoxPokemon *bm, int box, int slot, mmo_import_mon *out)
         out->friendship = 0;
     out->box = (u8)box;
     out->slot = (u16)slot;
+    /* What a poffin and a contest left behind. The engine keeps the ribbons
+     * as one mask (`ribbonsDS2`) whose bit n is MON_DATA_SUPER_COOL_RIBBON + n,
+     * which is the layout both the live wire and the server's own ribbon bit
+     * already use, so the mask crosses unchanged. */
+    for (i = 0; i < MMO_IMPORT_CONDITIONS; i++)
+        out->cond[i] = (u8)BoxPokemon_GetValue(bm, MON_DATA_COOL + i, NULL);
+    out->sheen = (u8)BoxPokemon_GetValue(bm, MON_DATA_SHEEN, NULL);
+    out->ribbons_super = 0;
+    for (i = 0; i < MMO_IMPORT_CONDITIONS * MMO_IMPORT_RIBBON_RANKS; i++) {
+        if (BoxPokemon_GetValue(bm, MON_DATA_SUPER_COOL_RIBBON + i, NULL))
+            out->ribbons_super |= (u64)1 << i;
+    }
+    /* The place, which the file holds as a location label rather than as a
+     * map: what a caught monster is stamped with is the label of the map the
+     * battle was on. Carried as the number it is. */
+    out->met_location =
+        (u16)BoxPokemon_GetValue(bm, MON_DATA_MET_LOCATION_PTHGSS, NULL);
+    {
+        const char *why = NULL;
+        u32 ball = BoxPokemon_GetValue(bm, MON_DATA_POKEBALL, NULL);
+
+        out->ball = ball != 0 ? mmo_id_item_to_server((u16)ball, &why) : 0;
+    }
+    out->pokerus = (u8)BoxPokemon_GetValue(bm, MON_DATA_POKERUS, NULL);
+    out->markings = (u8)BoxPokemon_GetValue(bm, MON_DATA_MARKINGS, NULL);
     return 1;
 }
 
@@ -365,8 +395,8 @@ static int write_report(SaveData *save, const char *save_path)
                              + (s32)PlayTime_GetSeconds(pt);
     }
     {
-        Location *loc = FieldOverworldState_GetPlayerLocation(
-            SaveData_GetFieldOverworldState(save));
+        FieldOverworldState *field = SaveData_GetFieldOverworldState(save);
+        Location *loc = FieldOverworldState_GetPlayerLocation(field);
 
         if (loc != NULL) {
             /* The same split the local warp report lands on: the engine's map
@@ -377,6 +407,15 @@ static int write_report(SaveData *save, const char *save_path)
             r.position.x = (s16)loc->x;
             r.position.y = (s16)loc->z;
         }
+        /* Where a white out lands, which is a row of the engine's spawn table
+         * and not a tile. The engine writes it on the way into any map that
+         * table names (`FieldMapChange_UpdateGameData`), so it is the last
+         * Pokemon Center this save walked into, and the server turns the row
+         * back into the heal location it keeps for the character. It cannot be
+         * read off the position: a save left standing on a route names no row
+         * at all. */
+        if (field != NULL)
+            r.black_out_warp = FieldOverworldState_GetBlackOutWarpId(field);
     }
 
     r.nmonsters = read_party(save, mons, IMPORT_MON_MAX);
@@ -460,9 +499,9 @@ static int write_report(SaveData *save, const char *save_path)
         goto out;
     printf("platrevamp: this save is ready to take online: %s\n", path);
     printf("platrevamp:   %d in the party and the boxes, %d bag lines, %d money,"
-           " badges 0x%02x, %d caught, %d seconds played\n",
+           " badges 0x%02x, %d caught, %d seconds played, spawn row %d\n",
            r.nmonsters, r.nbag, r.money, (unsigned)r.badges, r.ndex_caught,
-           r.play_seconds);
+           r.play_seconds, (int)r.black_out_warp);
     rc = 0;
 
 out:

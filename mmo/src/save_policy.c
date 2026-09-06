@@ -22,8 +22,7 @@
  * SEAL_CASE and LINK_CONTEST_RECORDS got theirs from
  * mods/platrevamp/src/platrevamp_save_blocks.c, which carries a whole block on the
  * script-state op, and so since then have POKEDEX, POKETCH, DAYCARE,
- * ENCOUNTERS, JOURNAL, GAME_RECORDS, FRONTIER, UNDERGROUND and MISC's berry
- * patches. A
+ * ENCOUNTERS, JOURNAL, GAME_RECORDS, FRONTIER, UNDERGROUND and MISC. A
  * SERVER block with no such wire is still a promise this table is making and
  * the wire has not kept, and it is where a misplaced SERVICE block would first
  * be observable -- so where one is left without a wire deliberately, the row
