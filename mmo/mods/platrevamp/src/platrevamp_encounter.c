@@ -15,12 +15,14 @@
 #include "constants/battle.h"
 #include "constants/heap.h"
 #include "constants/items.h"
+#include "constants/species.h"
 #include "encounter.h"
 #include "field/field_system.h"
 #include "field_battle_data_transfer.h"
 #include "field_system.h"
 #include "heap.h"
 #include "map_header.h"
+#include "message.h"
 #include "overlay006/wild_encounters.h"
 #include "party.h"
 #include "pokemon.h"
@@ -44,7 +46,6 @@ extern int platrevamp_static_script_result(void);
 
 extern void platrevamp_script_gave_pokemon_named(int species, int level, int hp,
                                               const void *nick_charcodes); /* platrevamp_boot.c */
-extern u32 platrevamp_mon_personality(s64 id, int nature); /* platrevamp_link.c */
 
 /* Set when the engine consumed an item (platrevamp_bag.c) — the party may have
  * been healed by it; cleared by whichever report next carries the party. */
@@ -78,9 +79,9 @@ static int s_deferred_lv;
 static int s_deferred_frames;
 
 /* Which server monster each seated engine slot is, so the outcome of a fight
- * can be written back onto the record it belongs to. Sparse server slots
- * (eggs, untranslatable species) are skipped at seat time, so engine slot i
- * is NOT server slot i and the id is the only honest key. */
+ * can be written back onto the record it belongs to. Sparse server slots (an
+ * untranslatable species) are skipped at seat time, so engine slot i is NOT
+ * server slot i and the id is the only honest key. */
 static s64 s_slot_id[PLATREVAMP_PARTY_MAX];
 static int s_slots;
 
@@ -163,11 +164,28 @@ static void met_date_of(s32 unix_seconds, u8 *year, u8 *month, u8 *day)
  * both across (client.h, platrevamp_party_mon), and a record that carries neither
  * still gets the honest zero rather than a place the monster was never in.
  *
- * The shiny bit is the one field of the record still not expressed. Gen 4 has
- * no shiny flag -- it is a function of the personality and the OT id -- and
- * here the personality is spoken for by the nature and the OT id has to stay
- * the player's. The link seat (platrevamp_link.c), whose monsters are nobody's,
- * spends the OT id on it instead. */
+ * THE PERSONALITY IS THE RECORD'S OWN, not one derived from its id. Gen 4
+ * stores no gender, no ability slot and no nature: it reads all three out of
+ * the personality, so a seat that derives one hands the monster a gender and
+ * an ability it never had -- stable, but a fiction, and a different fiction
+ * from the one the save it was caught in holds. The record carries the word
+ * the engine rolled at the catch (`seed`, client.h), and the server reads its
+ * nature out of the same word, so seating it is the one answer every side
+ * already agrees on.
+ *
+ * The shiny bit is expressed on the personality and not on the OT id. Gen 4 has
+ * no shiny flag -- it is a function of the two together -- and the OT id here
+ * is not free: Pokemon_SetCatchData below writes the player's own id over
+ * whatever the seat was given, and a party whose id is not the player's is a
+ * party of traded monsters, which disobey above a badge level and take boosted
+ * experience. So the id is the fixed side and mmo_mon_shiny_personality (game.h)
+ * moves the personality around it, keeping the nature the record holds and the
+ * low byte the gender and the ability come off. It has nothing to move for a
+ * monster this player caught, whose record was reported under this same OT id;
+ * a monster traded in shiny was shiny under somebody else's, and there the
+ * high half moves and the gender and the ability still do not. The link seat
+ * (platrevamp_link.c), whose monsters are nobody's, spends the OT id on it
+ * instead. */
 /* A record whose species this build's tables cannot hold is not seated, and
  * the refusal says so once per species per run and names the cure. Without
  * this the seat walked pl_personal, the icon table and the name bank with an
@@ -195,6 +213,7 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
 {
     int level = m->level;
     int met_location = 0;
+    u32 otid;
     int s;
 
     if (level < 1)
@@ -205,12 +224,17 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
     if (!platrevamp_species_seat_live(m->species))
         return 0;
 
+    /* Read before the monster exists, because the personality below is chosen
+     * against it: this is the id Pokemon_SetCatchData is about to stamp on. */
+    otid = TrainerInfo_ID(SaveData_GetTrainerInfo(save));
+
     Pokemon_Init(mon);
     /* Victini and Snivy are 650 and 651 inside the engine (species_port.h). */
     Pokemon_InitWith(mon, (u16)mmo_species_port_engine_id(m->species), level,
                      INIT_IVS_RANDOM, TRUE,
-                     platrevamp_mon_personality(m->id, m->nature), OTID_NOT_SET,
-                     0);
+                     mmo_mon_shiny_personality(m->seed, otid, m->shiny,
+                                               m->nature),
+                     OTID_NOT_SET, 0);
     /* The engine keeps a location LABEL, not a map: several headers share one
      * name, and the summary screen prints the label's string. A record with no
      * place keeps 0, which is the label retail itself shows as Mystery Zone.
@@ -327,6 +351,31 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
         Pokemon_SetValue(mon, MON_DATA_NICKNAME_AND_FLAG, nick);
     }
 
+    /* An egg, and the engine is what hatches one. Daycare_Update pays a cycle
+     * out of the friendship byte every 255 steps of the field's step chain and
+     * runs the hatch scene when the last one is spent, so an egg the seat left
+     * out of the party was an egg that could never hatch -- which is what
+     * every egg this server gave was. The friendship written above IS the
+     * cycle count for one; Egg_CreateEgg keeps it in the same byte, which is
+     * also why the count survives a relog without a field of its own.
+     *
+     * The name goes with the bit. Pokemon_InitWith left the species name in
+     * the nickname and the party screen prints it, which gives the surprise
+     * away; retail writes the egg's own name there without the nickname flag,
+     * and the hatch writes the species name back (Egg_CreateHatchedMon). It is
+     * written after the record's nickname on purpose -- an egg cannot be
+     * nicknamed until it hatches. */
+    if (m->egg) {
+        charcode_t egg_name[MON_NAME_LEN + 1];
+        u8 is_egg = TRUE;
+        u8 has_nickname = FALSE;
+
+        MessageLoader_GetSpeciesName(SPECIES_EGG, HEAP_ID_SYSTEM, egg_name);
+        Pokemon_SetValue(mon, MON_DATA_NICKNAME, egg_name);
+        Pokemon_SetValue(mon, MON_DATA_HAS_NICKNAME, &has_nickname);
+        Pokemon_SetValue(mon, MON_DATA_IS_EGG, &is_egg);
+    }
+
     /* Last, over the experience and the IVs and EVs above, because every one
      * of them moves a stat. Then the HP: the stat calculation writes a full
      * bar, and the record's own current HP is what the overworld starts from.
@@ -338,6 +387,17 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
         u32 maxhp = Pokemon_GetValue(mon, MON_DATA_MAX_HP, NULL);
         u16 hp = (u16)(m->hp > (int)maxhp ? (int)maxhp : m->hp);
         Pokemon_SetValue(mon, MON_DATA_HP, &hp);
+    }
+    /* What it is suffering from. The record keeps the engine's own condition
+     * word, so this is the number going straight back where it came from. Until
+     * it did, a party that walked out of a cave poisoned walked back in from the
+     * next join perfectly well: the poison, the burn and the paralysis all lived
+     * inside the session, and the four steps a poisoned party pays per hit point
+     * were paid for something the record never held. */
+    {
+        u32 status = (u32)m->status & MMO_MON_STATUS_MASK;
+
+        Pokemon_SetValue(mon, MON_DATA_STATUS, &status);
     }
     return 1;
 }
@@ -363,7 +423,7 @@ static int seat_engine_party(SaveData *save, const platrevamp_party *p)
     for (i = 0; i < p->count; i++) {
         const platrevamp_party_mon *m = &p->mon[i];
 
-        if (m->species == 0 || m->egg)
+        if (m->species == 0)
             continue;
         if (!platrevamp_seat_build_mon(mon, save, m))
             continue;
@@ -390,9 +450,9 @@ static int seat_engine_party(SaveData *save, const platrevamp_party *p)
 }
 
 /* Which engine party slot holds server monster `id`, or -1 for one the engine
- * is not holding. The seat skips eggs and species this client cannot draw, so
- * engine slot i is not server slot i (see s_slot_id above) and anything
- * pairing the two by index reads a neighbour's numbers: one egg in the first
+ * is not holding. The seat skips species this client cannot draw, so engine
+ * slot i is not server slot i (see s_slot_id above) and anything pairing the
+ * two by index reads a neighbour's numbers: one dropped member in the first
  * slot shifted every card after it by one. */
 int platrevamp_party_engine_slot(s64 id)
 {
@@ -513,10 +573,10 @@ static int report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
 
         if (p != NULL && p->valid) {
             for (k = 0; k < p->count; k++)
-                if (p->mon[k].species != 0 && !p->mon[k].egg)
+                if (p->mon[k].species != 0)
                     live++;
             for (k = 0, j = 0; k < p->count && j < s_slots; k++) {
-                if (p->mon[k].species == 0 || p->mon[k].egg)
+                if (p->mon[k].species == 0)
                     continue;
                 if (live == s_slots && s_slot_id[j] == 0) {
                     Pokemon *held = Party_GetPokemonBySlotIndex(party, j);
@@ -575,6 +635,20 @@ static int report_battle_outcome(FieldSystem *fs, platrevamp_client *c)
          * conditions are, that this side cannot tell which of them just ran. */
         out[n].friendship =
             (s16)Pokemon_GetValue(mon, MON_DATA_FRIENDSHIP, NULL);
+        /* Whether the engine still holds it as an egg. The hatch is the
+         * engine's own scene end to end -- the step chain spends the last
+         * cycle, common script 31 runs it, and it clears the bit when the
+         * scene closes -- so this is the only thing that tells the server an
+         * egg stopped being one. Sent on every row, like the species and the
+         * friendship: this side cannot tell which scene just ran, and a row
+         * for a monster that was never an egg says so harmlessly. */
+        out[n].egg = (u8)(Pokemon_GetValue(mon, MON_DATA_IS_EGG, NULL) != 0);
+        /* What the fight, or the Center, or the Full Heal left it as. Read on
+         * every report like the rest of this row: a status is set and cleared in
+         * a dozen places that are all the engine's, and this side cannot tell
+         * which of them just ran. */
+        out[n].status = (u16)(Pokemon_GetValue(mon, MON_DATA_STATUS, NULL)
+                              & MMO_MON_STATUS_MASK);
         /* What it is carrying now. The party menu's GIVE and TAKE are what move
          * this, and each of them moves the bag as well. That half is already
          * a BagDelta of its own, so this row says only where the item ended up.
@@ -775,11 +849,58 @@ static void watch_friendship_steps(FieldSystem *fs)
     have_last = 1;
 }
 
+/* An egg the engine has hatched. The whole of a hatch runs on a field task --
+ * the scene calls FieldTransition_FinishMap first, which flags the field map
+ * NOT running for its duration -- so the "a child process is over a running
+ * field" rule that marks a potion or a fight misses it the way it misses the
+ * walking, and the hatch would wait for the friendship counter's next wrap, up
+ * to 128 steps off. A session that closed inside that window handed the egg
+ * back.
+ *
+ * The mirror says which members are eggs, so the question is only ever asked of
+ * those: a party carrying none costs nothing at all, and one carrying an egg
+ * costs a single block decryption a frame. */
+static void watch_hatched_eggs(FieldSystem *fs, const platrevamp_client *c)
+{
+    const platrevamp_party *p;
+    Party *party;
+    int k, held;
+
+    if (s_party_touched || s_scene || fs == NULL || fs->saveData == NULL
+        || c == NULL)
+        return;
+    if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)
+        || FieldSystem_HasChildProcess(fs))
+        return;
+    p = platrevamp_client_party(c);
+    if (p == NULL || !p->valid)
+        return;
+    party = SaveData_GetParty(fs->saveData);
+    held = Party_GetCurrentCount(party);
+    for (k = 0; k < p->count; k++) {
+        Pokemon *mon;
+        int slot;
+
+        if (!p->mon[k].egg)
+            continue;
+        slot = platrevamp_party_engine_slot(p->mon[k].id);
+        if (slot < 0 || slot >= held)
+            continue;
+        mon = Party_GetPokemonBySlotIndex(party, slot);
+        if (mon == NULL || Pokemon_GetValue(mon, MON_DATA_IS_EGG, NULL))
+            continue;
+        printf("platrevamp: the egg in party slot %d hatched\n", slot);
+        platrevamp_party_mark_touched();
+        return;
+    }
+}
+
 void platrevamp_party_report_if_touched(FieldSystem *fs, platrevamp_client *c)
 {
     extern void platrevamp_pc_request_reconcile(void); /* platrevamp_pc.c */
 
     watch_friendship_steps(fs);
+    watch_hatched_eggs(fs, c);
     if (!s_party_touched || s_scene)
         return;
     if (fs == NULL || fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)

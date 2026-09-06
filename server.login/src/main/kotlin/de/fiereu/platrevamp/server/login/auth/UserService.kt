@@ -11,15 +11,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 interface UserService {
-  data class AuthResult(val state: LoginState, val userId: Int? = null, val tokenEpoch: Int = 0)
+  data class AuthResult(val state: LoginState, val userId: Int? = null)
 
-  /** Identity a remember me token resolves to, with the epoch that token has to still match. */
-  data class TokenUser(
-      val id: Int,
-      val username: String,
-      val displayName: String,
-      val tokenEpoch: Int,
-  )
+  /** Identity a remember me token resolves to. */
+  data class TokenUser(val id: Int, val username: String, val displayName: String)
 
   suspend fun authenticate(username: String, password: String): AuthResult
 
@@ -62,7 +57,6 @@ class InMemoryUserStore @Inject constructor() : UserService {
       val id: Int,
       val passwordHash: String,
       val username: String,
-      val tokenEpoch: Int = 0,
       val roles: AccountRoles = AccountRoles.NONE,
   )
 
@@ -94,7 +88,7 @@ class InMemoryUserStore @Inject constructor() : UserService {
     if (!PasswordHash.verify(user.passwordHash, password)) {
       return UserService.AuthResult(LoginState.INVALID_PASSWORD)
     }
-    return UserService.AuthResult(LoginState.AUTHED, user.id, user.tokenEpoch)
+    return UserService.AuthResult(LoginState.AUTHED, user.id)
   }
 
   override suspend fun getUserId(username: String): Int? = users[username.lowercase()]?.id
@@ -102,9 +96,7 @@ class InMemoryUserStore @Inject constructor() : UserService {
   override suspend fun findForToken(userId: Int): UserService.TokenUser? =
       users.values
           .firstOrNull { it.id == userId }
-          ?.let {
-            UserService.TokenUser(it.id, it.username.lowercase(), it.username, it.tokenEpoch)
-          }
+          ?.let { UserService.TokenUser(it.id, it.username.lowercase(), it.username) }
 }
 
 /**

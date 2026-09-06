@@ -68,6 +68,12 @@ data class PlayerState(
      * clears it while the script is parked on the map load.
      */
     @field:Volatile var scriptOwnsMapEntry: Boolean = false,
+    /**
+     * A white out this player is owed, because the battle that wiped their party was one a script
+     * staged and that script still owns the connection. The script runner clears it and runs the
+     * white out on its own coroutine once the script has ended.
+     */
+    @field:Volatile var pendingBlackOut: Boolean = false,
     /** Maps the client already holds. A warp sends deleteCache, which empties this. */
     val loadedMaps: MutableSet<Int> = ConcurrentHashMap.newKeySet(),
     /**

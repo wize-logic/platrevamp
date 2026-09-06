@@ -9,6 +9,7 @@ import de.fiereu.network.SessionPhase
 import de.fiereu.network.Side
 import de.fiereu.network.StaleClientHelloException
 import de.fiereu.network.TypedProtocolHandler
+import de.fiereu.network.UngreetedClientReadyException
 import de.fiereu.network.addBeforeProtocolLogger
 import de.fiereu.network.cipher.AesCtrSessionCipher
 import de.fiereu.network.handlers.ChecksumFrameDecoder
@@ -52,7 +53,13 @@ internal class ServerSessionHandshakeHandler(
           EcKeys.toUncompressedPoint(
               ephemeralKeyPair.public as java.security.interfaces.ECPublicKey,
           )
-      val signature = EcKeys.sign(rootPrivate, publicBytes)
+      // Signed with the size and the client's own hello timestamp, not the point alone: see
+      // HandshakeSignature. Both are plaintext on the wire and neither used to be covered.
+      val signature =
+          EcKeys.sign(
+              rootPrivate,
+              HandshakeSignature.payload(publicBytes, options.checksumSize, event.packet.timestamp),
+          )
       event.session.send(
           ServerHelloPacket(
               ephemeralPublic = ephemeralKeyPair.public as java.security.interfaces.ECPublicKey,
@@ -63,6 +70,16 @@ internal class ServerSessionHandshakeHandler(
     }
 
     on<ClientReadyPacket> { event ->
+      // In order, or not at all. A ready on its own used to be answered: the server derived a key
+      // against its own ephemeral private, installed the cipher and moved the session to
+      // ESTABLISHED. The peer could not talk afterwards -- it never saw the server's public half,
+      // so nothing it sent would check out -- but reaching ESTABLISHED is exactly what
+      // [de.fiereu.network.handlers.ConnectionGuard]'s handshake deadline looks for, so one frame
+      // bought a socket that would then be held for as long as the peer liked, and a key agreement
+      // on the way past.
+      if (!greeted) {
+        throw UngreetedClientReadyException()
+      }
       val crypto =
           SessionCryptoState.derive(
               localPrivate = ephemeralKeyPair.private,

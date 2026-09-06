@@ -67,6 +67,7 @@ class ImportSnapshotTest :
               caughtLocationLabel = 91,
               friendship = 199,
               heldItemId = 5217,
+              status = 0x88,
               offlineOrigin = true,
           )
 
@@ -169,7 +170,7 @@ class ImportSnapshotTest :
       // before a rollback quietly drops it.
       test("every class the codec writes by hand still has the fields it was written for") {
         withClue("CharacterInfo") { fieldsOf(CharacterInfo::class.java) shouldBe 28 }
-        withClue("Pokemon") { fieldsOf(Pokemon::class.java) shouldBe 34 }
+        withClue("Pokemon") { fieldsOf(Pokemon::class.java) shouldBe 35 }
         withClue("StoredCharacter") { fieldsOf(StoredCharacter::class.java) shouldBe 8 }
         withClue("PokemonMove") { fieldsOf(PokemonMove::class.java) shouldBe 2 }
         withClue("ContestConditions") { fieldsOf(ContestConditions::class.java) shouldBe 5 }

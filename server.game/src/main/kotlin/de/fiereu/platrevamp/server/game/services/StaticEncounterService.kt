@@ -28,8 +28,9 @@ private val log = KotlinLogging.logger {}
  * ends the scene on the fight's doorstep; on this game's own maps the scene is the engine's and the
  * client asks across at the command that would have computed the battle. Either way the codegen
  * marks the person or the sign `static:<species>:<level>` ([PortedTerrainParser],
- * [PlatinumNdsParser]); the press arrives here like any other; and the fight is a wild battle at
- * the script's own species and level, catchable and escapable as the source's is.
+ * [PlatinumNdsParser]) -- or the MAP, for the two of this game's whose scene nobody on the map
+ * stands for; the press arrives here like any other; and the fight is a wild battle at the script's
+ * own species and level, catchable and escapable as the source's is.
  *
  * Once it is won, or the Pokemon caught, a person is hidden for this character -- the npc's own
  * hide flag, one of the character's story flags -- and taken off the map, and the client hides its
@@ -77,9 +78,14 @@ constructor(
   ): Boolean = deal(session, state, npc.script, npc, regionId, bankId, mapId)
 
   /**
-   * The press on a site that is scenery rather than a person. The bg event carries the same mark,
-   * and the only difference here is that there is nothing to hide: the scene is the client's own,
-   * its script sets the game's own flags on a win, and those flags are the record.
+   * The press on a site that is not a person: a sign, or the map itself.
+   *
+   * A bg event carries the same mark a person does -- the orbs on the Spear Pillar, the Old
+   * Chateau's television, the Hallowed Tower. A map carries one when its scripts stage a fight that
+   * neither a person nor a sign on it carries, which is the Hall of Origin's Arceus (a coord event
+   * the player walks onto) and the Distortion World's Giratina (a map with no event table at all).
+   * Either way the only difference from a person is that there is nothing to hide: the scene is the
+   * client's own, its script sets the game's own flags on a win, and those flags are the record.
    */
   fun challengeScenery(
       session: SessionContext,

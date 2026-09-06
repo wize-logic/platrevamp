@@ -527,7 +527,7 @@ typedef struct {
     struct {
         int count;                    /* characters the account now holds */
         s64 id;                       /* the list's first id, 0 if still empty */
-        char name[33];                /* the name that was submitted */
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)]; /* the name that was submitted */
         int gender;                   /* 0 male, 1 female — as submitted */
         int region;                   /* starting region as submitted */
     } character;                      /* valid for PLATREVAMP_EV_CHARACTERS */
@@ -535,8 +535,8 @@ typedef struct {
         int type;                     /* MMO_CHAT_* wire byte */
         int language;                 /* Language ordinal, or -1 */
         s64 sender_id;
-        char sender[MMO_CHAR_NAME_MAX + 1];
-        char text[MMO_CHAT_TEXT_MAX + 1];
+        char sender[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
+        char text[MMO_TEXT_BYTES(MMO_CHAT_TEXT_MAX)];
     } chat;                           /* valid for PLATREVAMP_EV_CHAT */
     struct {
         int open;                     /* 1 if a box with a text id is up */
@@ -571,7 +571,7 @@ typedef struct {
         s64 player;                   /* the row this packet named; 0 on a replace */
         int added;                    /* 1 if 0x64 inserted a new name */
         int removed;                  /* 1 if 0x65 dropped a name */
-        char name[MMO_CHAR_NAME_MAX + 1];
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     } friends;                        /* valid for PLATREVAMP_EV_FRIENDS */
     struct {
         int in_guild;                 /* 1 if 0x80 said we are in one */
@@ -580,9 +580,9 @@ typedef struct {
         s64 guild_id;
         int added;                    /* 1 if 0x83 inserted a name */
         int removed;                  /* 1 if 0x85 dropped a name */
-        char name[MMO_GUILD_NAME_MAX + 1];
-        char tag[MMO_GUILD_TAG_MAX + 1];
-        char member[MMO_CHAR_NAME_MAX + 1];
+        char name[MMO_TEXT_BYTES(MMO_GUILD_NAME_MAX)];
+        char tag[MMO_TEXT_BYTES(MMO_GUILD_TAG_MAX)];
+        char member[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     } guild;                          /* valid for PLATREVAMP_EV_GUILD */
     struct {
         int sent;                     /* 1 if the held page is the sent box */
@@ -592,8 +592,8 @@ typedef struct {
         int result;                   /* 0x96 sj1 byte; -1 if this was not one */
         s64 mail_id;                  /* the opened letter, or 0 */
         int is_detail;
-        char subject[MMO_MAIL_SUBJECT_MAX + 1];
-        char other[MMO_CHAR_NAME_MAX + 1];
+        char subject[MMO_TEXT_BYTES(MMO_MAIL_SUBJECT_MAX)];
+        char other[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     } mail;                           /* valid for PLATREVAMP_EV_MAIL */
     struct {
         int present;                  /* 1 if 0xD0 said we are in one */
@@ -601,7 +601,7 @@ typedef struct {
         s64 leader;                   /* 0 when not in a link */
         int added;                    /* 1 if 0xD1 inserted a name */
         int removed;                  /* 1 if 0xD2 dropped a name */
-        char name[MMO_CHAR_NAME_MAX + 1];
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     } link;                           /* valid for PLATREVAMP_EV_LINK */
     struct {
         int opcode;                   /* the s2c that updated the store */
@@ -691,7 +691,7 @@ typedef struct {
     s32 money;
     int gender;
     s64 character_id;         /* the selected character's id; 0 until pick */
-    char name[33];            /* Latin-1, as the list / SelectedCharacter carried it */
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)]; /* as the list / SelectedCharacter carried it */
     int party_count;          /* party members present (<= 6) */
     u16 party_species[6];     /* engine species ids; 0 = untranslatable */
     int party_untranslatable; /* party species with no engine id */
@@ -836,8 +836,8 @@ typedef struct {
     int hp;                   /* current HP */
     s32 xp;
     int egg;
-    char nickname[32];        /* empty when the species name is shown */
-    char ot[32];              /* original trainer */
+    char nickname[MMO_TEXT_BYTES(MMO_MON_NAME)]; /* empty when the species name is shown */
+    char ot[MMO_TEXT_BYTES(MMO_MON_NAME)];       /* original trainer */
     u16 move_id[4];           /* server move ids; 0 = empty slot */
     u16 move[4];              /* engine move ids; 0 = empty slot or untranslatable */
     u8  move_pp[4];
@@ -863,6 +863,16 @@ typedef struct {
     u8  cond[MMO_MON_CONDITIONS];
     u8  sheen;
     u64 ribbons_super;
+    /* The personality the engine rolled for this monster when it was caught,
+     * carried on the record ever since. It is not decoration and it is not a
+     * seed the client may re-roll: Gen 4 keeps no gender, no ability slot and
+     * no nature of its own, it reads all three out of this one word -- the
+     * nature is `seed % 25` (which is where `nature` above comes from, on the
+     * server as well as here), the ability is bit 0, and the gender is the low
+     * byte against the species' ratio. So a seat that invents a personality
+     * invents a gender and an ability to go with it, and the same monster is a
+     * different one on the next client to draw it. */
+    u32 seed;
     int nature;               /* 0..24, engine nature ids (identical numbering) */
     int friendship;           /* 0..255 */
     /* What it is carrying, both ways round: the server's wire id and the engine
@@ -903,6 +913,14 @@ typedef struct {
      * of the two. */
     int caught_location_label;
     s32 caught_at;
+    /* What it is suffering from, as the engine's own condition word: the sleep
+     * counter in the bottom three bits, then poison, burn, freeze, paralysis
+     * and bad poison a bit each, and the bad poison's own counter above them.
+     * 0 is a healthy monster. Every rule that sets or clears one is the engine's
+     * (a move, a Full Heal, a Center, the step chain a poisoned party pays), so
+     * the record keeps the engine's number rather than a name of the server's
+     * and the seat writes it straight back onto MON_DATA_STATUS. */
+    int status;
 } platrevamp_party_mon;
 
 typedef struct {
@@ -1147,7 +1165,7 @@ typedef struct {
     s64 player;
     s32 unknown;
     int online;
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     u8  unk0;
     s32 last_seen;
     u8  kind;
@@ -1180,7 +1198,7 @@ typedef struct {
     s64 entity_id;
     s32 joined_at;
     int online;
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     u8  unk0;
     s32 last_seen;
     u8  kind;
@@ -1386,8 +1404,16 @@ void platrevamp_client_free(platrevamp_client *c);
 /* Begin the session described by cfg (copied). Non-blocking: it kicks off the
  * connect and returns 0. Returns -1 only if the connect could not even be
  * started, in which case the status is already FAILED and an PLATREVAMP_EV_FAILED
- * event is queued. */
+ * event is queued. Safe to call on a client that has already run a session:
+ * whatever socket it still holds is closed first. */
 int platrevamp_client_start(platrevamp_client *c, const platrevamp_config *cfg);
+
+/* The state byte (MMO_LOGIN_* in login.h) of the last LoginResponse that
+ * refused this client, or -1 if the current session has not been refused.
+ * Cleared by every start. A caller that redials a broken link reads this to
+ * tell a server that is down -- worth retrying -- from one that is up and has
+ * answered no. */
+int platrevamp_client_login_refusal(const platrevamp_client *c);
 
 /* Advance the session by one frame's worth of I/O. Never blocks, never sleeps.
  * Call once per frame; it is a no-op on a terminal (DISCONNECTED/FAILED) client. */
@@ -1418,6 +1444,18 @@ const char *platrevamp_status_name(platrevamp_status s);
  * for a host that opens its own socket. cfg is copied as in start(); its host and
  * ports are unused. Returns 0, or -1 if the client is not idle. */
 int platrevamp_client_attach_fd(platrevamp_client *c, int fd, const platrevamp_config *cfg);
+
+/* Say `timestamp` in every ClientHello this client sends from now on, instead of
+ * reading the clock. The ServerHello's signature covers the timestamp the client
+ * sent, so a test driving the FSM against a ServerHello signed once, offline,
+ * has to be able to say the millisecond it was signed for. Zero (the default)
+ * means the clock.
+ *
+ * This is not the predictable-key hazard mmo_session_start_seeded carries: the
+ * ephemeral key still comes from OS entropy, and the timestamp is a plaintext
+ * field on the wire either way. What it costs is the server's skew check, which
+ * a pinned timestamp will eventually fail — so it is for offline fixtures. */
+void platrevamp_client_pin_hello_time(platrevamp_client *c, s64 timestamp);
 
 /* Send the local player's confirmed one-tile step to the server. `from_x`/`from_z`
  * are the tile the player just LEFT (the field's x and z map axes; z is the

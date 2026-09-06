@@ -101,6 +101,11 @@ static void put_mon(mmo_wbuf *w, const mmo_import_mon *m)
     mmo_put_u16le(w, m->ball);
     mmo_put_u8(w, m->pokerus);
     mmo_put_u8(w, m->markings);
+    /* The condition word last, where the live wire carries it too. It arrives
+     * here masked to the bits the engine defines; the server masks it again on
+     * the way in, because what a report says is never what this side promised
+     * it would say. */
+    mmo_put_u16le(w, m->status);
 }
 
 int mmo_import_report_encode(mmo_wbuf *w, const mmo_import_report *r)

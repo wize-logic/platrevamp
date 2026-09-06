@@ -32,9 +32,17 @@ private val log = KotlinLogging.logger {}
  * and current HP, which the engine rewrites in ordinary play and which buy an editor nothing the
  * fence cares about.
  *
- * [pid] is the personality the ENGINE holds, which for a seated record is [SeatPersonality] of its
- * id and nature and not the server's seed. Measured 2026-09-04: an honest export of one Turtwig
- * read MISMATCH on nothing but that field until this side derived it the way the seat does.
+ * [pid] is the personality the ENGINE holds, which is the record's own `seed`: the seat hands the
+ * engine the word the monster was caught with, because Gen 4 reads the nature, the gender and the
+ * ability out of it and a derived one would give the monster three fields it never had. So an
+ * imported save's personalities and an exported copy's are the same key, and it is the key
+ * `/verify` and the birth sweep already ask by.
+ *
+ * The one personality this does not predict is a shiny one the player did not catch: the seat can
+ * only express a shiny bit by moving the personality against the OT id it is about to be stamped
+ * with, so a monster traded in shiny is seated with the same low byte and the same nature and a
+ * different high half. Such a copy reads MISMATCH here and anchors nothing until this side is given
+ * the trainer id to redo that move with.
  */
 data class MonsterPrint(
     val pid: Int,
@@ -59,7 +67,7 @@ data class ExportExpectation(val monsters: List<MonsterPrint>, val money: Int) {
 
     fun printOf(p: Pokemon): MonsterPrint =
         MonsterPrint(
-            pid = SeatPersonality.of(p.id, p.nature.ordinal),
+            pid = p.seed,
             dexId = p.dexId,
             form = p.form,
             level = p.level.toInt() and 0xFF,
@@ -171,6 +179,31 @@ class ExportAnchorService(
   /** The hash of the newest copy a check agreed with, or null: the character's anchor. */
   suspend fun anchorOf(characterId: Long): String? = exports.newestChecked(characterId)?.sha256
 
+  /**
+   * EVERY copy a check agreed with, newest first -- each of them a point a chain may honestly start
+   * from.
+   *
+   * Only the newest used to count, and that was right while a saved game lived on one machine: the
+   * next thing that happened to a character was always the play after its last export. It stopped
+   * being right the day a game could be carried to another machine. The copy that travelled is the
+   * one the far machine's play starts from, and by the time it comes home this character may well
+   * have carried another game out here -- so the anchor the chain names is an older one, honestly,
+   * and refusing it would mark a fortnight of real play with nothing the player could have done
+   * differently.
+   *
+   * Nothing is loosened by this. An anchor is still a copy THIS server wrote and booted and agreed
+   * with; the replay still starts from the image here rather than from anything uploaded
+   * ([ReplayVerifier]), and a chain still has to arrive at the save it claims. All that changes is
+   * that the character's older starting points stay starting points for as long as the images are
+   * kept ([KEEP]).
+   */
+  suspend fun anchorsOf(characterId: Long): Set<String> =
+      exports
+          .listFor(characterId, KEEP)
+          .filter { it.verdict == ExportVerdict.CHECKED }
+          .map { it.sha256 }
+          .toSet()
+
   /** Boot the copy, read what it holds, and say whether that is the character. */
   suspend fun check(export: StoredExport, image: ByteArray, expected: ExportExpectation) {
     val (verdict, reason) =
@@ -250,8 +283,22 @@ class ExportAnchorService(
      */
     const val CHECK_FRAMES = 5L
 
-    /** Copies a character keeps. The newest checked one is the anchor; the rest are history. */
-    const val KEEP = 3
+    /**
+     * Copies a character keeps. Every checked one of them is an anchor a chain may start from.
+     *
+     * TEN, RAISED FROM THREE ON 2026-09-06, and the reason is the launcher's new row for carrying a
+     * saved game to another machine. A copy that leaves this server is the point the play after it
+     * is checked from, and that play can now happen somewhere else and take weeks to come back --
+     * on a laptop taken away, on a second computer, on a machine that is not opened every day.
+     * Three copies is a weekend of pressing Continue Offline, and a fourth press used to make the
+     * one that travelled unverifiable: not refused, and not a fault the player could see, just a
+     * chain that could never lift its mark.
+     *
+     * Ten copies is five megabytes a character, which is the whole of the cost. It is a number to
+     * raise again rather than a rule; what it must never be is smaller than the number of times a
+     * player carries a game out while one copy of it is away.
+     */
+    const val KEEP = 10
 
     /**
      * What the copy holds that the character did not, in a sentence, or null for nothing.
@@ -321,10 +368,12 @@ class ExportAnchorService(
     const val ENGINE_SPECIES = 493
 
     /**
-     * A monster the field seat never puts in the engine's party or boxes, so one the copy cannot
-     * hold however honest it is: an egg, which the seat skips outright (`platrevamp_encounter.c`), and
-     * a species past the engine's own tables. Left out of what the copy is expected to hold, or a
-     * character with one could never anchor and nobody would be told why.
+     * A monster the copy cannot be held to however honest it is: an egg, whose bit the engine
+     * clears itself the moment the session walks the last of its cycles off, so the file may
+     * honestly hold the hatched monster where this record still holds the egg; and a species past
+     * the engine's own tables, which the field seat never puts in the party or the boxes at all.
+     * Left out of what the copy is expected to hold, or a character with one could never anchor and
+     * nobody would be told why.
      */
     fun seatSkips(print: MonsterPrint): Boolean = print.isEgg || print.dexId > ENGINE_SPECIES
 

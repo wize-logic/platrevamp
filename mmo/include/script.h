@@ -32,7 +32,7 @@ typedef struct {
     platrevamp_script_op op;
     int  arg;         /* AWAIT_STATUS: platrevamp_status; AWAIT_EVENT: platrevamp_event_kind;
                        * FRAMES: count (>0); MOVE: facing DIR_* (0..3) */
-    char text[128];   /* CHAT: the line to send */
+    char text[MMO_TEXT_BYTES(MMO_CHAT_TEXT_MAX)]; /* CHAT: the line to send */
     int  line;        /* 1-based source line, for the executor's trace */
 } platrevamp_script_action;
 

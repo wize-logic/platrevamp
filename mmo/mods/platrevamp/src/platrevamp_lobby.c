@@ -166,7 +166,7 @@ static void Lobby_SetBanks(void)
     GXLayers_SetBanks(&banks);
 }
 
-static String *Lobby_Latin1(enum HeapID heap, const char *s)
+static String *Lobby_Utf8(enum HeapID heap, const char *s)
 {
     mmo_charcode buf[64];
     String *out = String_Init(64, heap);
@@ -179,7 +179,7 @@ static String *Lobby_Latin1(enum HeapID heap, const char *s)
 static void Lobby_PrintColor(Window *window, enum HeapID heap, const char *s,
                              u32 x, u32 y, TextColor color)
 {
-    String *str = Lobby_Latin1(heap, s);
+    String *str = Lobby_Utf8(heap, s);
 
     Text_AddPrinterWithParamsAndColor(window, FONT_SYSTEM, str, x, y,
                                       TEXT_SPEED_NO_TRANSFER, color, NULL);
@@ -191,24 +191,14 @@ static void Lobby_Print(Window *window, enum HeapID heap, const char *s, u32 x, 
     Lobby_PrintColor(window, heap, s, x, y, TEXT_COLOR(1, 2, 15));
 }
 
-static void Lobby_Latin1FromString(const String *src, char *dst, size_t cap)
+static void Lobby_Utf8FromString(const String *src, char *dst, size_t cap)
 {
-    uint8_t utf16[96];
-    mmo_charcode_result r;
-    size_t i, n = 0;
-
-    if (cap == 0)
+    if (dst == NULL || cap == 0)
         return;
     dst[0] = '\0';
     if (src == NULL)
         return;
-    r = mmo_charcode_to_utf16le(String_GetData(src), utf16, sizeof utf16);
-    for (i = 0; i + 1 < r.written * 2 && n + 1 < cap; i += 2) {
-        unsigned cp = (unsigned)utf16[i] | ((unsigned)utf16[i + 1] << 8);
-
-        dst[n++] = (cp < 256) ? (char)cp : '?';
-    }
-    dst[n] = '\0';
+    mmo_charcode_to_utf8(String_GetData(src), dst, cap);
 }
 
 static void Lobby_CycleFocus(Lobby *lobby)
@@ -370,7 +360,7 @@ static void Lobby_PrintPair(Window *window, enum HeapID heap,
     u32 x;
 
     Lobby_PrintColor(window, heap, label, 8, y, color);
-    vs = Lobby_Latin1(heap, value != NULL ? value : "");
+    vs = Lobby_Utf8(heap, value != NULL ? value : "");
     x = (u32)Window_GetWidth(window) * 8
         - Font_CalcStringWidth(FONT_SYSTEM, vs, 0) - 8;
     Text_AddPrinterWithParamsAndColor(window, FONT_SYSTEM, vs, x, y,
@@ -809,7 +799,7 @@ static void Lobby_BuildMenu(Lobby *lobby)
 
         if (!mmo_creator_row_at(c, i, &row))
             continue;
-        s = Lobby_Latin1(lobby->heapID, row.text);
+        s = Lobby_Utf8(lobby->heapID, row.text);
         StringList_AddFromString(lobby->choices, s, (u32)i);
         String_Free(s);
     }
@@ -853,7 +843,6 @@ static void Lobby_PaintCreate(Lobby *lobby)
 {
     mmo_creator *c = platrevamp_lobby_creator();
 
-    Lobby_PaintTitle(lobby, mmo_creator_title(c), 1);
     if (c->step == MMO_CREATOR_WAIT) {
         Lobby_FreeMenu(lobby);
         Lobby_FreeCards(lobby);
@@ -867,6 +856,12 @@ static void Lobby_PaintCreate(Lobby *lobby)
     } else {
         Lobby_BuildMenu(lobby);
     }
+    /* Last, because both branches reach Lobby_FreeCards and that clears the
+     * whole of BG_LAYER_MAIN_0's tilemap -- the heading's own entries with it.
+     * Painted first, the heading was written and then wiped in the same call,
+     * and since Lobby_Paint only runs when the step or the character count
+     * moves, nothing put it back: the creator ran headingless. */
+    Lobby_PaintTitle(lobby, mmo_creator_title(c), 1);
     lobby->drawnStep = c->step;
     lobby->drawnHeld = c->list.held;
     lobby->drawnCursor = c->cursor;
@@ -1044,11 +1039,11 @@ static void Lobby_LaunchName(Lobby *lobby)
 static void Lobby_FinishName(Lobby *lobby)
 {
     mmo_creator *c = platrevamp_lobby_creator();
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
 
     if (lobby->namingArgs != NULL
         && lobby->namingArgs->returnCode == NAMING_SCREEN_CODE_OK) {
-        Lobby_Latin1FromString(lobby->namingArgs->textInputStr, name, sizeof name);
+        Lobby_Utf8FromString(lobby->namingArgs->textInputStr, name, sizeof name);
         if (!mmo_creator_set_name(c, name))
             mmo_creator_back(c);
     } else {

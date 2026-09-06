@@ -32,12 +32,16 @@
 #              stay open until every installed one has updated itself once.
 #              The read-back at the end says whether it still is.
 #
-# The last thing this does is ask every channel back through URL with the
-# launcher it just built -- the same fetch, roots and signature check a Play
-# makes -- and it exits 1 if a channel does not answer with the revision it
-# just signed. A folder can be right while the address is wrong: a proxy
+# The last thing this does is fetch every channel back through URL with the
+# launcher it just built -- the same fetch, roots, signature and hash checks a
+# Play makes -- into a throwaway install, and then hold that install to the
+# feed the way the gate does. It exits 1 if a channel does not answer with the
+# revision it just signed, or if what it serves does not make an install the
+# gate accepts. A folder can be right while the address is wrong: a proxy
 # caching yesterday's documents, a certificate the roots do not reach, a
-# path the site does not serve.
+# path the site does not serve, a file the sweep took away. It costs one
+# download of each release, which is the only way to learn that the files
+# behind the documents are really there.
 #
 # DEST_DIR afterwards:
 #
@@ -65,8 +69,8 @@
 # under today's channel.
 #
 # A client that fetches while this is copying fails closed (the hashes will
-# not agree) and is current on its next Play; the channel documents are
-# synced last to keep that window small.
+# not agree) and is current on its next Play; a channel lands in three steps
+# (sync_channel below) to keep that window as small as a folder can make it.
 
 set -uo pipefail
 
@@ -216,6 +220,48 @@ if ! TMPDIR="$WORK" RELEASE_FEED_URL="$URL" \
     exit 1
 fi
 
+# A CHANNEL LANDS IN THREE STEPS, AND THE ORDER IS THE POINT. Until the four
+# documents are replaced, what the folder serves is the PREVIOUS release's
+# inventory, and a launcher mid-update is fetching the files THAT one names.
+# So the new files go in beside the old ones first (a file nothing names yet
+# costs a reader nothing), then the documents, and only then does the sweep
+# take what the new inventory does not list. The --delete used to ride the
+# copy, which took a file the live documents still named out from under a
+# launcher and answered its fetch with a 404 -- measured, on a release that
+# drops a file. A file the new release only CHANGES still has a window, and
+# always will while a channel serves a file at its name: for the moment
+# between the copy and the documents its bytes are not the ones the live
+# inventory signed, and the launcher that meets that says so and installs
+# nothing. That one fails closed and retries on the next Play; the file that
+# went away was a 404 for the same window and is the one this order removes.
+#
+# NOTHING HERE IS DECIDED BY A TIMESTAMP. rsync's quick check is size and
+# mtime, and both collide in this folder: a .sig256 is the key's modulus
+# length in every release that will ever be published, and a rollback (which
+# FEED.md says is a legitimate act) copies an older build over a newer one.
+# Two files that differ only in content then look identical to it and it
+# skips them, which serves a document its own signature does not match, or a
+# payload the inventory does not vouch for. Both were measured, with fixtures
+# minutes old. So the payload is compared by content, which is what a channel
+# addressed by sha256 means, and the four documents are simply always written.
+#
+# Inventory before revision, so a reader that catches the swap mid-way holds
+# a new inventory against an old revision rather than the other way round.
+sync_channel() {
+    local host=$1 doc
+
+    mkdir -p "$DEST/$host" || return 1
+    rsync -a --checksum "$WORK/chan-$host/files/" "$DEST/$host/files/" \
+        || return 1
+    for doc in update_feed.txt update_feed.sig256 \
+               main_feed.txt main_feed.sig256; do
+        rsync -a --ignore-times "$WORK/chan-$host/$doc" \
+              "$DEST/$host/$doc" || return 1
+    done
+    rsync -a --checksum --delete "$WORK/chan-$host/files/" \
+          "$DEST/$host/files/" || return 1
+}
+
 for host in "${HOSTS[@]}"; do
     if [[ "$host" == android ]]; then
         # THE ANDROID CHANNEL IS A STATEMENT, NOT AN INSTALL. The desktop
@@ -256,13 +302,7 @@ for host in "${HOSTS[@]}"; do
             bad "feedgen failed for android"
             exit 1
         fi
-        mkdir -p "$DEST/android"
-        rsync -a --delete "$WORK/chan-android/files/" \
-              "$DEST/android/files/" || exit 1
-        for doc in main_feed.txt main_feed.sig256 update_feed.txt \
-                   update_feed.sig256; do
-            cp "$WORK/chan-android/$doc" "$DEST/android/$doc" || exit 1
-        done
+        sync_channel android || exit 1
         continue
     fi
 
@@ -277,13 +317,7 @@ for host in "${HOSTS[@]}"; do
         bad "feedgen failed for $host"
         exit 1
     fi
-    # Files first, the four documents last: a launcher that reads mid-copy
-    # sees a feed whose files are all still there, or fails closed on hashes.
-    mkdir -p "$DEST/$host"
-    rsync -a --delete "$WORK/chan-$host/files/" "$DEST/$host/files/" || exit 1
-    for doc in main_feed.txt main_feed.sig256 update_feed.txt update_feed.sig256; do
-        cp "$WORK/chan-$host/$doc" "$DEST/$host/$doc" || exit 1
-    done
+    sync_channel "$host" || exit 1
 done
 
 # The zips are the first install; everything after arrives through the feed.
@@ -332,18 +366,26 @@ say "revision $rev is live in $DEST"
 
 # ------------------------------------------------------------- the read-back
 #
-# ASK EACH CHANNEL BACK THROUGH THE ADDRESS THAT WAS BAKED. Everything above
-# wrote a folder; what a player's launcher meets is a URL, and the two part
-# company in every way that shows up late: a proxy caching yesterday's
+# INSTALL EACH CHANNEL BACK THROUGH THE ADDRESS THAT WAS BAKED. Everything
+# above wrote a folder; what a player's launcher meets is a URL, and the two
+# part company in every way that shows up late: a proxy caching yesterday's
 # main_feed.txt over today's files, a certificate the compiled-in roots do
-# not chain to, a path the site does not actually serve. So the last step is
-# the launcher's own read of every channel -- the same fetch, the same
-# roots, the same signature check a Play makes, out through the proxy and
-# back -- and it has to answer with the revision this run just signed. The
-# launcher that asks is the one this run built when the linux host is in
-# the set; otherwise the tree's own release build stands in, and a tree
-# with neither says so and skips. A read that fails is exit 1: the files
-# are live either way, and this is the moment the operator can still act.
+# not chain to, a path the site does not actually serve, a file the sweep
+# took while the documents still named it. So the last step is a whole
+# update, driven into a throwaway root -- the same fetch, the same roots, the
+# same signature and per-file hashes a Play makes, out through the proxy and
+# back -- and it has to answer with the revision this run just signed. Then
+# the gate is asked about the install it produced, because "the bytes
+# arrived" and "this is an install that starts" are two claims and only the
+# second one is the release. Reading the documents alone proved neither: a
+# channel whose files a sweep had taken answered perfectly.
+#
+# The launcher that asks is the one this run built when the linux host is in
+# the set; otherwise the tree's own release build stands in, and a tree with
+# neither says so and skips. It runs from OUTSIDE the throwaway root, so the
+# update has no self to swap and this program's own binary is never in it.
+# A read that fails is exit 1: the files are live either way, and this is the
+# moment the operator can still act.
 checker=""
 if [[ " ${HOSTS[*]} " == *" linux "* ]]; then
     staged=("$WORK"/platrevamp-dist-*/pkg-linux/platrevamp/bin/platrevamp-launch)
@@ -361,13 +403,35 @@ else
     printf 'probe\n' > "$WORK/check/rom.probe"
     for host in "${HOSTS[@]}"; do
         want=$(sed -n 's/.*<revision>\([0-9]*\)<.*/\1/p' "$WORK/chan-$host/main_feed.txt")
-        printf 'rom %s/check/rom.probe\nfeed %s/check/feed\nfeed-key %s/feed-key.pem\nfeed-url %s/%s\n' \
-            "$WORK" "$WORK" "$WORK" "$URL" "$host" > "$WORK/check/launcher.cfg"
-        line=$(PLATREVAMP_ROOT="$WORK/check" "$checker" --config "$WORK/check/launcher.cfg" \
-                   --latest 2>&1 | head -1)
-        got=$(printf '%s\n' "$line" | sed -n 's/.*the channel publishes r\([0-9]*\).*/\1/p')
+        into="$WORK/check/$host"
+        rm -rf "$into"
+        mkdir -p "$into" || exit 1
+        printf 'rom %s\nfeed %s/feed\nfeed-key %s/feed-key.pem\nfeed-url %s/%s\n' \
+            "$WORK/check/rom.probe" "$into" "$WORK" "$URL" "$host" \
+            > "$WORK/check/$host.cfg"
+        say "fetching $URL/$host back into a throwaway install"
+        PLATREVAMP_ROOT="$into" "$checker" --config "$WORK/check/$host.cfg" \
+            --update > "$WORK/check/$host.log" 2>&1
+        rc=$?
+        # The verdict is the LAST line: an update says what it is downloading
+        # as it goes, and only then what it did. The revision is read out of
+        # it only when the update itself succeeded, so no failure that happens
+        # to name a number is mistaken for an answer.
+        line=$(tail -1 "$WORK/check/$host.log")
+        got=''
+        [[ $rc -eq 0 ]] && got=$(printf '%s\n' "$line" |
+                                 sed -n 's/.*revision \([0-9]*\).*/\1/p')
         if [[ -n "$got" && "$got" == "$want" ]]; then
-            say "$URL/$host answers r$got, signed by this key"
+            if PLATREVAMP_ROOT="$into" "$checker" --config "$WORK/check/$host.cfg" \
+                   --check-feed >> "$WORK/check/$host.log" 2>&1; then
+                say "$URL/$host serves r$got whole: it installed, and the gate"
+                say "a Play applies accepts what it installed"
+            else
+                bad "$URL/$host serves r$got, but the install it makes is not"
+                bad "one this launcher will start:"
+                bad "  $(tail -1 "$WORK/check/$host.log" | sed 's/^platrevamp-launch: //')"
+                readback=1
+            fi
         elif [[ -n "$got" ]]; then
             bad "$URL/$host still answers r$got, not the r$want just written:"
             bad "something between here and the player is caching the channel"
@@ -383,6 +447,9 @@ else
             bad "  ${line#platrevamp-launch: }"
             readback=1
         fi
+        # It has said everything it is going to, and the next host wants the
+        # room: a filled install is the whole release over again on disk.
+        rm -rf "$into"
     done
 fi
 

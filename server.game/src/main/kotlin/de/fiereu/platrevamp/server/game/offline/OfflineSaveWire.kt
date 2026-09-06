@@ -19,6 +19,7 @@ import de.fiereu.bytecodec.listPrefixed
 import de.fiereu.bytecodec.stringPrefixed
 import de.fiereu.platrevamp.common.ContestConditions
 import de.fiereu.platrevamp.common.ContestType
+import de.fiereu.platrevamp.common.MON_STATUS_MASK
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.PokemonStat
 import java.nio.charset.StandardCharsets
@@ -71,7 +72,7 @@ data class OfflineSaveWire(
 ) {
   companion object {
     const val MAGIC = "OMIR"
-    const val VERSION = 3
+    const val VERSION = 4
 
     /**
      * What a client can send at all, which is not what an honest save holds -- the door below is
@@ -181,6 +182,11 @@ private val MonsterCodec: Codec<OfflineMonster> =
         val ballItemId = field(U16LE) { it.ballItemId }
         val pokerus = field(U8) { it.pokerus and 0xFF }
         val markings = field(U8) { it.markings and 0xFF }
+        // The condition word last, where the live monster record carries it too. Twelve of its
+        // sixteen bits are ones the client engine defines and the rest are not a condition it can
+        // be given back, so the mask is the encoding rather than a judgement -- the same way
+        // BattleOutcomePacket carries the same word.
+        val status = field(U16LE) { it.status and MON_STATUS_MASK }
         return OfflineMonster(
             pid = pid,
             dexId = dexId,
@@ -210,6 +216,7 @@ private val MonsterCodec: Codec<OfflineMonster> =
             ballItemId = ballItemId,
             pokerus = pokerus,
             markings = markings,
+            status = status and MON_STATUS_MASK,
         )
       }
     }

@@ -14,7 +14,6 @@ plugins {
 rootProject.name = "platrevamp"
 
 include(":keys")
-include(":launcher")
 include(":common")
 include(":bytecodec")
 include(":common.test")

@@ -32,6 +32,7 @@
 #include "field_task.h"
 #include "overlay005/fishing.h"
 
+#include "../../../include/endpoint.h"
 #include "../../../include/client.h"
 
 extern int platrevamp_encounter_build_wild(FieldSystem *fs, const platrevamp_client *c,
@@ -46,19 +47,34 @@ extern int platrevamp_underground_active(void);                    /* platrevamp
 #define FISH_VERDICT_FRAMES 600
 #define FISH_BATTLE_FRAMES  900
 
+/* How long after the line came back empty a battle the server opens is still
+ * this cast's. Past the wait above the rod is away and there is no minigame
+ * left to hang a fight on, so a late one is run closed rather than fought --
+ * but it has to be recognised as the fish, because the wild path would
+ * otherwise open a battle on a player who is walking away from the water.
+ * Bounded so that one cast the server answered late cannot claim the grass
+ * roll of a walk a minute later. */
+#define FISH_LATE_FRAMES    1800
+
 enum {
     FISH_IDLE = 0,
     FISH_CAST,     /* the request went up; waiting for the verdict */
     FISH_TOLD,     /* the verdict is in (s_bite says which); the minigame plays */
     FISH_HOOKED,   /* the reel-in landed and was reported; waiting for the battle */
     FISH_BATTLE,   /* the server opened it; the DTO is built and waiting to be taken */
+    FISH_LATE,     /* the wait ran out; an open that still arrives is this cast's */
 };
+
+/* pc/src/pc_video.c's VBlank counter: the clock the field task and an answer
+ * that arrives after it is gone share. */
+extern unsigned long long pc_irq_frames(void);
 
 static platrevamp_client *s_client;
 static int s_state;
 static int s_bite;
 static int s_frames;
 static int s_rod;
+static unsigned long long s_late_frame;
 static FieldBattleDTO *s_dto;
 
 static int session_up(void)
@@ -69,6 +85,18 @@ static int session_up(void)
         return 0;
     ws = platrevamp_client_world_state(s_client);
     return ws != NULL && ws->valid;
+}
+
+/* A battle the server opened that nothing here will fight: it is run rather
+ * than left standing, the way a held fight that will not start is. A send that
+ * fails is said out loud and left to the overworld's own hold, which re-arms
+ * on the battle's next queued event. */
+static void run_it_closed(void)
+{
+    if (s_client == NULL)
+        return;
+    if (platrevamp_client_battle_run(s_client) != 0)
+        printf("platrevamp: fishing: the battle could not be run\n");
 }
 
 static void drop_dto(void)
@@ -132,7 +160,11 @@ int platrevamp_fishing_cast(FieldSystem *fs, int rodType)
     (void)fs;
     if (!session_up())
         return 0;
-    if (s_state != FISH_IDLE) {
+    if (s_state == FISH_LATE) {
+        /* The last cast's answer never came and this one supersedes it, so
+         * one slow answer cannot leave every cast after it looking late. */
+        s_state = FISH_IDLE;
+    } else if (s_state != FISH_IDLE) {
         printf("platrevamp: fishing cast while a cast is still live (state %d)\n",
                s_state);
         s_state = FISH_IDLE;
@@ -173,7 +205,12 @@ int platrevamp_fishing_verdict(FieldSystem *fs)
 
 /* The reel-in landed. Says so, and answers 1 when the battle is the server's
  * to open -- the task then waits on platrevamp_fishing_battle -- or 0 when this
- * cast was the engine's own roll and the engine's own DTO is the fight. */
+ * cast was the engine's own roll and the engine's own DTO is the fight.
+ *
+ * -1 is a server-rolled cast whose reel-in could not be reported: no fight is
+ * coming, and 0 would send the task down the engine's line, which reads the
+ * party out of a transfer this cast never built. The caller ends the line
+ * instead. */
 int platrevamp_fishing_hooked(FieldSystem *fs)
 {
     (void)fs;
@@ -182,7 +219,7 @@ int platrevamp_fishing_hooked(FieldSystem *fs)
     if (platrevamp_client_ug_talk_send(s_client, MMO_UG_TALK_FISH_HOOKED, 0, NULL, 0) != 0) {
         printf("platrevamp: fishing: the reel-in could not be reported\n");
         s_state = FISH_IDLE;
-        return 0;
+        return -1;
     }
     s_state = FISH_HOOKED;
     s_frames = 0;
@@ -211,11 +248,27 @@ int platrevamp_fishing_take_battle(FieldSystem *fs, const platrevamp_client *c,
 {
     FieldBattleDTO *dto = NULL;
 
+    if (s_state == FISH_LATE) {
+        if (pc_irq_frames() - s_late_frame > (unsigned long long)FISH_LATE_FRAMES) {
+            s_state = FISH_IDLE;
+            return 0;
+        }
+        s_state = FISH_IDLE;
+        printf("platrevamp: fishing: the battle (species %d at level %d) arrived"
+               " after the line came back empty; running it\n",
+               foe_species, foe_level);
+        run_it_closed();
+        return 1;
+    }
     if (s_state != FISH_HOOKED)
         return 0;
     if (platrevamp_encounter_build_wild(fs, c, foe_species, foe_level, &dto) != 0) {
-        printf("platrevamp: fishing: the server's fish cannot be drawn; the line comes back empty\n");
+        /* The server is holding this one open, and the caller takes a 1 for
+         * a fight that started, so nothing else would ever answer it. */
+        printf("platrevamp: fishing: the server's fish cannot be drawn; the line"
+               " comes back empty and the battle is run\n");
         s_state = FISH_IDLE;
+        run_it_closed();
         return 1;
     }
     drop_dto();
@@ -249,7 +302,10 @@ int platrevamp_fishing_battle(FieldSystem *fs, FieldBattleDTO **out)
     if (++s_frames > FISH_BATTLE_FRAMES) {
         printf("platrevamp: fishing: no battle in %d frames; the line comes back empty\n",
                FISH_BATTLE_FRAMES);
-        s_state = FISH_IDLE;
+        /* Not back to IDLE: the reel-in was reported, so the battle is still
+         * the server's to open and an open that lands now is this cast's. */
+        s_state = FISH_LATE;
+        s_late_frame = pc_irq_frames();
         return -1;
     }
     return 0;
@@ -257,7 +313,7 @@ int platrevamp_fishing_battle(FieldSystem *fs, FieldBattleDTO **out)
 
 int platrevamp_fishing_active(void)
 {
-    return s_state != FISH_IDLE;
+    return s_state != FISH_IDLE && s_state != FISH_LATE;
 }
 
 /* PLATREVAMP_FISH_AT="<frame>:<rod>[:<casts>]" casts a rod from the field at
@@ -277,7 +333,7 @@ void platrevamp_fishing_tick(FieldSystem *fs, platrevamp_client *c)
     (void)c;
     s_frame_count++;
     if (!s_lab_parsed) {
-        const char *s = getenv("PLATREVAMP_FISH_AT");
+        const char *s = platrevamp_dev_env("PLATREVAMP_FISH_AT");
         int n = 1;
 
         s_lab_parsed = 1;

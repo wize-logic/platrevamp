@@ -119,8 +119,16 @@ static void name_utf8(const u16 *name, char *dst, size_t cap)
 }
 
 /* One monster out of a BoxPokemon, which is what both a party member and a
- * stored one are underneath. Returns 0 when the slot holds nothing. */
-static int read_mon(BoxPokemon *bm, int box, int slot, mmo_import_mon *out)
+ * stored one are underneath. Returns 0 when the slot holds nothing.
+ *
+ * `mon` is the party record the box half came out of, or NULL for a stored
+ * monster. Everything a save keeps about a monster is in the box half except
+ * the condition it is in, which lives in the party half the boxes do not have
+ * (`PartyPokemon.status`) -- and asking the box reader for it does not fail,
+ * it answers 0 through its own default case, which is how a status could go
+ * missing here without a word. */
+static int read_mon(BoxPokemon *bm, Pokemon *mon, int box, int slot,
+                    mmo_import_mon *out)
 {
     u16 name[32];
     u32 species;
@@ -228,6 +236,15 @@ static int read_mon(BoxPokemon *bm, int box, int slot, mmo_import_mon *out)
     }
     out->pokerus = (u8)BoxPokemon_GetValue(bm, MON_DATA_POKERUS, NULL);
     out->markings = (u8)BoxPokemon_GetValue(bm, MON_DATA_MARKINGS, NULL);
+    /* What it is suffering from, read through the party record because that is
+     * the only place a save keeps one. Until it crossed, a party that saved
+     * poisoned came back off the file perfectly well and the four steps a
+     * poisoned party pays per hit point were paid for nothing. A stored monster
+     * has no condition at all: the file has no room for one. */
+    out->status = (mon != NULL)
+                      ? (u16)(Pokemon_GetValue(mon, MON_DATA_STATUS, NULL)
+                              & MMO_MON_STATUS_MASK)
+                      : 0;
     return 1;
 }
 
@@ -246,7 +263,7 @@ static int read_party(SaveData *save, mmo_import_mon *out, int cap)
 
         if (mon == NULL)
             continue;
-        if (read_mon(Pokemon_GetBoxPokemon(mon), 0, i, &out[n]))
+        if (read_mon(Pokemon_GetBoxPokemon(mon), mon, 0, i, &out[n]))
             n++;
     }
     return n;
@@ -267,7 +284,7 @@ static int read_boxes(SaveData *save, mmo_import_mon *out, int cap)
             /* The boxes are numbered straight through, so box 2 slot 0 is slot
              * 30: the record has one storage container and this is the index
              * into it. */
-            if (read_mon(bm, 1, (int)(b * MAX_MONS_PER_BOX + s), &out[n]))
+            if (read_mon(bm, NULL, 1, (int)(b * MAX_MONS_PER_BOX + s), &out[n]))
                 n++;
         }
     }

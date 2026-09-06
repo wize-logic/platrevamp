@@ -6,14 +6,15 @@
  * value?" — if so the server owns it and it is never trusted from a local file.
  *
  * The rule that keeps this table honest rather than guessed: a block is LOCAL
- * only where Phase 1 named it as state the client legitimately keeps (settings
- * and device identity); a block is SERVICE only where its feature is inherently
- * networked and the engine's own path for it is stubbed (the Wi-Fi / GTS /
- * mystery-gift / mail family); everything else defaults to SERVER. That default
- * is the safe one: a block wrongly called SERVER is merely re-fetched from the
- * server when it could have been kept, which wastes nothing a player can see; a
- * block wrongly called LOCAL would let a forged local value stand, which is the
- * exploit this whole split exists to close.
+ * only where the client legitimately keeps the whole of it -- the device's own
+ * identity, and the cry the microphone recorded; a block is SERVICE only where
+ * its feature is inherently networked and the engine's own path for it is
+ * stubbed (the Wi-Fi / GTS / mystery-gift / mail family); everything else
+ * defaults to SERVER. That default is the safe one: a block wrongly called
+ * SERVER is merely re-fetched from the server when it could have been kept,
+ * which wastes nothing a player can see; a block wrongly called LOCAL would
+ * let a forged local value stand, which is the exploit this whole split exists
+ * to close.
  *
  * The SERVER vs SERVICE line began with no persist/seat consequence — both are
  * kept off the local disk — and it acquires one block at a time as each SERVER
@@ -45,7 +46,7 @@ static const save_entry sEntries[] = {
     [MMO_SAVE_ENTRY_PARTY] = { MMO_SAVE_SERVER, "PARTY" },
     [MMO_SAVE_ENTRY_BAG] = { MMO_SAVE_SERVER, "BAG" },
     [MMO_SAVE_ENTRY_VARS_FLAGS] = { MMO_SAVE_SERVER, "VARS_FLAGS" }, /* story/quest progression */
-    [MMO_SAVE_ENTRY_POKETCH] = { MMO_SAVE_LOCAL, "POKETCH" }, /* selected app: a client-side UI choice */
+    [MMO_SAVE_ENTRY_POKETCH] = { MMO_SAVE_SERVER, "POKETCH" }, /* which apps the player has been given: a gift app has no story flag behind it, so this block is the only record and it crosses on the wire */
     [MMO_SAVE_ENTRY_FIELD_PLAYER_STATE] = { MMO_SAVE_SERVER, "FIELD_PLAYER_STATE" }, /* Location: mapHeaderID/warp/x/z/dir */
     [MMO_SAVE_ENTRY_POKEDEX] = { MMO_SAVE_SERVER, "POKEDEX" },
     [MMO_SAVE_ENTRY_DAYCARE] = { MMO_SAVE_SERVER, "DAYCARE" },

@@ -50,12 +50,21 @@ sealed interface RequestAdmission {
 /**
  * What this server knows that the chain cannot tell it.
  *
- * [trustedAnchor] is the hash of the last export this server itself wrote for the character and
- * still holds, or null for one that has never been online -- and null is a real anchor, not a
- * missing one: a chain that starts from no file at all starts from a New Game, which the worker
- * reproduces by starting with none.
+ * [trustedAnchors] are the hashes of the exports this server itself wrote for the character,
+ * booted, agreed with and still holds -- every one of them a point a chain may start from. An EMPTY
+ * set is a character that has never carried a game out from here, and a chain that starts from no
+ * file at all is then honest: that is a New Game, which the worker reproduces by starting with
+ * none.
+ *
+ * ALL OF THEM RATHER THAN THE NEWEST, since 2026-09-06. While a saved game lived on one machine the
+ * newest was the only one that could be honest, because the next thing to happen to a character was
+ * always the play after its last export. A game can now be carried to another machine, played there
+ * for as long as the player likes and brought back -- and by then this character may have carried
+ * another game out here, so the chain that comes home names an older copy, truthfully. Nothing is
+ * loosened: an anchor is still an image this server wrote and checked, and [ReplayVerifier] still
+ * boots that image rather than anything uploaded.
  */
-data class VerifierState(val trustedAnchor: String?, val pinnedRevisions: Set<Int>)
+data class VerifierState(val trustedAnchors: Set<String>, val pinnedRevisions: Set<Int>)
 
 /** What this server knows about the character asking, at the moment they ask. */
 data class RequestState(
@@ -100,18 +109,26 @@ object ReplayAdmission {
           "the chain is ${chain.bytes} bytes, over the ${limits.chainBytes} this server takes")
     }
 
-    // The root. A chain whose first session booted from anything but the anchor has nowhere honest
-    // to start, and no amount of replaying fixes that.
+    // The root. A chain whose first session booted from anything but the anchor it names has
+    // nowhere honest to start, and no amount of replaying fixes that.
     val first = chain.links.first()
-    if (chain.anchorSha256 != state.trustedAnchor) {
+    val anchor = chain.anchorSha256
+    if (anchor == null) {
+      // No file at all, which is a New Game -- honest only from a character that has never had a
+      // copy handed to it here. One that has is claiming its play began before a game this server
+      // itself wrote out.
+      if (state.trustedAnchors.isNotEmpty()) {
+        return no("the chain says it started from no saved game, and this character was handed one")
+      }
+    } else if (anchor !in state.trustedAnchors) {
       return no("the chain claims an anchor this server did not write")
     }
-    if (first.bootSha256 != state.trustedAnchor) {
+    if (first.bootSha256 != anchor) {
       return no(
-          if (state.trustedAnchor == null)
+          if (anchor == null)
               "the first session booted from a save that was here before it, so there is nothing to" +
                   " start from: play once online, or start a new file"
-          else "the first session did not boot from the save this server last handed out")
+          else "the first session did not boot from the copy the chain says it started from")
     }
 
     var frames = 0L

@@ -375,16 +375,20 @@ int mmo_creator_back(mmo_creator *c)
     }
 }
 
-int mmo_creator_set_name(mmo_creator *c, const char *latin1)
+int mmo_creator_set_name(mmo_creator *c, const char *name)
 {
     size_t n;
 
-    if (!c || !latin1 || c->step != MMO_CREATOR_NAME)
+    if (!c || !name || c->step != MMO_CREATOR_NAME)
         return 0;
-    n = strlen(latin1);
-    if (n == 0 || n > MMO_CHAR_NAME_MAX)
+    n = strlen(name);
+    if (n == 0 || mmo_utf16_units(name) > MMO_CHAR_NAME_MAX)
         return 0;
-    memcpy(c->name, latin1, n);
+    /* Three bytes a unit bounds the cap above, so this cannot fire; refusing
+     * beats trusting the arithmetic with a fixed buffer behind it. */
+    if (n >= sizeof c->name)
+        return 0;
+    memcpy(c->name, name, n);
     c->name[n] = '\0';
     set_step(c, MMO_CREATOR_GENDER, c->gender & 1);
     return 1;

@@ -192,4 +192,37 @@ class EndToEndHandshakeTest :
         drain(serverChannel, clientChannel)
         clientApp.received shouldBe listOf(Echo(0xBABE))
       }
+
+      test("a client refuses a session whose frame tag could not authenticate it") {
+        val rootKeyPair = EcKeys.generateEphemeralKeyPair()
+        val rootPrivate = rootKeyPair.private as ECPrivateKey
+        val rootPublic = rootKeyPair.public as ECPublicKey
+
+        // The keyless CRC-16. The server signs it, so the refusal is not about the signature: it
+        // is the client declining to open a session on a tag that says nothing about who wrote it.
+        val options = PipelineOptions(checksumSize = 2)
+
+        val serverChannel =
+            embedded(
+                Side.SERVER,
+                SessionIdentity.ServerRoot(rootPrivate),
+                EchoProtocol,
+                CollectingHandler(Side.SERVER),
+                options,
+            )
+        val clientChannel =
+            embedded(
+                Side.CLIENT,
+                SessionIdentity.ClientTrust(rootPublic),
+                EchoProtocol,
+                CollectingHandler(Side.CLIENT),
+                options,
+            )
+
+        drain(clientChannel, serverChannel)
+        drain(serverChannel, clientChannel)
+
+        clientChannel.attr(SESSION_KEY).get().phase shouldBe SessionPhase.HANDSHAKE
+        clientChannel.isOpen shouldBe false
+      }
     })

@@ -206,6 +206,7 @@ $(PIN): FORCE
 	  '#endif' > $@.new
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv -f $@.new $@; fi
 
+$(BUILD)/obj/devenv.o: $(PIN)
 $(BUILD)/obj/endpoint.o: $(PIN)
 $(BUILD)/obj/session.o: $(PIN)
 
@@ -622,7 +623,8 @@ TRACE  := $(ROOT)/traces/login-admin.trace
 test: $(TESTBIN) $(TARGET)
 	@$(TESTBIN)
 	@$(ROOT)/tests/realbin_test.sh $(TARGET) $(TRACE)
-	@$(ROOT)/tests/ci_test.sh $(ROOT)/ci.sh $(ROOT)/../.github/workflows/client.yml
+	@$(ROOT)/tests/ci_test.sh $(ROOT)/ci.sh $(ROOT)/../.github/workflows/client.yml \
+	    $(ROOT)/../start-server.sh
 	@$(ROOT)/tests/package_test.sh $(ROOT)
 	@$(ROOT)/tests/viewer_test.sh $(ROOT) $(BUILD)
 	@$(ROOT)/tests/crowd_test.sh $(ROOT) $(BUILD) $(ENGINE)
@@ -732,6 +734,7 @@ VIEWSRC := $(ROOT)/viewer/viewer.c $(ROOT)/viewer/view_geom.c \
            $(ROOT)/viewer/view_ui_theme.c \
            $(ROOT)/src/charcode.c \
            $(ROOT)/src/deflate.c \
+           $(ROOT)/src/devenv.c \
            $(ROOT)/src/platform.c
 VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
            $(ROOT)/viewer/view_input.h $(ROOT)/viewer/view_status.h \
@@ -794,13 +797,16 @@ LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/fetch.c $(ROOT)/launcher/update.c \
              $(ROOT)/launcher/tls.c \
              $(ROOT)/src/sockets.c \
-             $(ROOT)/src/crypto.c $(ROOT)/src/platform.c \
+             $(ROOT)/src/crypto.c $(ROOT)/src/devenv.c \
+             $(ROOT)/src/platform.c \
              $(ROOT)/src/token.c \
              $(ROOT)/src/cartridge.c $(ROOT)/src/imports.c \
              $(ROOT)/src/offline_import.c $(ROOT)/src/offline_chain.c \
+             $(ROOT)/src/save_bundle.c \
              $(ROOT)/src/codec.c \
              $(ROOT)/viewer/view_font.c
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
+             $(ROOT)/include/save_bundle.h \
              $(ROOT)/launcher/soundcompose.h $(ROOT)/src/soundtables.gen.h \
              $(ROOT)/include/cartridge.h $(ROOT)/include/imports.h \
              $(ROOT)/launcher/launch_gui.h \
@@ -921,7 +927,7 @@ $(ROOTSGEN): $(ROOT)/third_party/cacert.pem
 
 launcher: $(LAUNCHER)
 
-$(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR) $(FEEDPIN) $(ROOTSGEN) $(MBEDTLS_LIB)
+$(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR) $(PIN) $(FEEDPIN) $(ROOTSGEN) $(MBEDTLS_LIB)
 	@if [ -z "$(RAYLIB_LIBS)" ]; then \
 	   echo "launcher: *** raylib not found — brew install raylib (or put it on PKG_CONFIG_PATH)"; \
 	   exit 1; \
@@ -973,11 +979,12 @@ $(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR) $(FEEDPIN) $(ROOTSGEN) $(MBEDTLS_LIB)
 # rather than a copy, so it exercises what the window ships.
 VIEWDRIVE    := $(BUILD)/platrevamp-viewdrive
 VIEWDRIVESRC := $(ROOT)/tests/view_drive.c $(ROOT)/viewer/view_input.c \
-                $(ROOT)/viewer/view_geom.c $(ROOT)/src/platform.c
+                $(ROOT)/viewer/view_geom.c $(ROOT)/src/platform.c \
+                $(ROOT)/src/devenv.c
 
-$(VIEWDRIVE): $(VIEWDRIVESRC) $(VIEWHDR)
+$(VIEWDRIVE): $(VIEWDRIVESRC) $(VIEWHDR) $(PIN)
 	@mkdir -p $(BUILD)
-	$(CC) $(VIEWFLAGS) $(SDL_CFLAGS) -o $@ $(VIEWDRIVESRC) \
+	$(CC) $(VIEWFLAGS) $(SDL_CFLAGS) -I$(BUILD)/gen -o $@ $(VIEWDRIVESRC) \
 	    $(SDL_LIBS) -lm
 
 # Where SDL2 is installed, `make test` builds these three and viewer_test.sh

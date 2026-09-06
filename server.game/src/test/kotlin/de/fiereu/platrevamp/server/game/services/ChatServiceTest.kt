@@ -35,7 +35,10 @@ class ChatServiceTest :
           registry.bindCharacter(b, blue)
           val chat =
               ChatService(
-                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+                  ChatCommandService(store, setOf(HelpCommand())),
+                  registry,
+                  store,
+                  ChatLimits(ViolationLog()))
 
           chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "hello", message = null))
 
@@ -64,7 +67,10 @@ class ChatServiceTest :
           registry.bindCharacter(elsewhere, blue)
           val chat =
               ChatService(
-                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+                  ChatCommandService(store, setOf(HelpCommand())),
+                  registry,
+                  store,
+                  ChatLimits(ViolationLog()))
 
           chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "anyone here?", message = null))
 
@@ -86,7 +92,10 @@ class ChatServiceTest :
           registry.bindCharacter(elsewhere, blue)
           val chat =
               ChatService(
-                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+                  ChatCommandService(store, setOf(HelpCommand())),
+                  registry,
+                  store,
+                  ChatLimits(ViolationLog()))
 
           chat.onSend(a, ChatMessageSendPacket(mode = 6, target = "hello world", message = null))
           chat.onSend(a, ChatMessageSendPacket(mode = 5, target = "wts pearls", message = null))
@@ -108,7 +117,10 @@ class ChatServiceTest :
           registry.bindCharacter(b, blue)
           val chat =
               ChatService(
-                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+                  ChatCommandService(store, setOf(HelpCommand())),
+                  registry,
+                  store,
+                  ChatLimits(ViolationLog()))
 
           chat.onSend(a, ChatMessageSendPacket(mode = 0, target = "/help", message = null))
 
@@ -129,7 +141,10 @@ class ChatServiceTest :
           registry.bindCharacter(b, blue)
           val chat =
               ChatService(
-                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+                  ChatCommandService(store, setOf(HelpCommand())),
+                  registry,
+                  store,
+                  ChatLimits(ViolationLog()))
 
           chat.onSend(a, ChatMessageSendPacket(mode = 4, target = "Blue", message = "psst"))
 
@@ -160,7 +175,10 @@ class ChatServiceTest :
           registry.bindCharacter(b, blue)
           val chat =
               ChatService(
-                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+                  ChatCommandService(store, setOf(HelpCommand())),
+                  registry,
+                  store,
+                  ChatLimits(ViolationLog()))
 
           // 16 SYSTEM_ANNOUNCEMENTS, 17 GAME_NOTIFICATIONS, 18 BATTLE, which is scoped to a battle
           // by its own packet and would arrive here only to get around that.
@@ -188,7 +206,10 @@ class ChatServiceTest :
           registry.bindCharacter(a, red)
           val chat =
               ChatService(
-                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+                  ChatCommandService(store, setOf(HelpCommand())),
+                  registry,
+                  store,
+                  ChatLimits(ViolationLog()))
 
           chat.onSend(
               a, ChatMessageSendPacket(mode = 6, target = "A".repeat(30_000), message = null))
@@ -209,7 +230,10 @@ class ChatServiceTest :
           registry.bindCharacter(b, blue)
           val chat =
               ChatService(
-                  ChatCommandService(store, setOf(HelpCommand())), registry, store, ViolationLog())
+                  ChatCommandService(store, setOf(HelpCommand())),
+                  registry,
+                  store,
+                  ChatLimits(ViolationLog()))
 
           chat.onSend(a, ChatMessageSendPacket(mode = 4, target = "Missing", message = "hi"))
 

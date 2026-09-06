@@ -33,6 +33,11 @@ dependencies {
 tasks.named<JavaExec>("run") {
   listOf(
           "PLATREVAMP_SESSION_SECRET",
+          // Whether the secret this repository ships with is allowed. On this list because it
+          // is a setting like the rest -- .env can hold it, and .env is what this list is for;
+          // the fork does also inherit an exported one through the daemon, but that is the
+          // caller's shell surviving two hops rather than anything declared here.
+          "PLATREVAMP_ALLOW_DEV_SECRET",
           "PLATREVAMP_ADMIN_USERNAME",
           "PLATREVAMP_ADMIN_PASSWORD",
           "LOGIN_HOST",

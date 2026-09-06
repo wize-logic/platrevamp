@@ -32,6 +32,7 @@ import de.fiereu.platrevamp.pokemon.EvolutionRegistry
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.MoveSourceRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
+import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleRng
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
@@ -95,6 +96,7 @@ class LocalScriptServiceTest :
           store: CharacterStore,
           maps: MapManager,
           budget: GrantBudget = budget(),
+          battles: BattleRegistry = BattleRegistry(),
       ) =
           LocalScriptService(
               StoryService(store),
@@ -124,6 +126,7 @@ class LocalScriptServiceTest :
               WarpNeighbours(maps),
               InMemorySaveBlockRepository(),
               fieldMoveService(store, maps),
+              battles,
           )
 
       test("a reported flag and var are stored, and seat back as the same ids") {
@@ -620,6 +623,64 @@ class LocalScriptServiceTest :
             // A client making no claim leaves it where it is.
             report(friendship = -1)
             store.getCharacter(id)!!.pokemon.single().friendship shouldBe 200
+          }
+        }
+
+        /**
+         * The engine hatches an egg itself, end to end: an egg's remaining cycles ride the record's
+         * friendship byte, exactly where the game's own `Egg_CreateEgg` keeps them, the field's
+         * step chain spends one every 255 steps, and the game's hatch scene clears the bit. The
+         * report is the only thing that carries that here, and until it did every egg this server
+         * handed out stayed an egg for good.
+         */
+        test("a battle outcome hatches an egg and cannot turn a monster back into one") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            // An Eevee egg with its last cycle spent, which is what the client seats and walks.
+            val egg =
+                store.addPokemon(
+                    id,
+                    factory
+                        .create(133, 1, BattleRng(seed = 1))!!
+                        .copy(isEgg = true, friendship = 0))!!
+            egg.isEgg shouldBe true
+
+            fun report(isEgg: Boolean, friendship: Int) =
+                svc.onBattleOutcome(
+                    PacketEvent(
+                        BattleOutcomePacket(
+                            listOf(
+                                BattleOutcomeMon(
+                                    egg.id,
+                                    level = 1,
+                                    xp = egg.xp,
+                                    hp = 1,
+                                    moves = List(4) { BattleOutcomeMove(0, 0) },
+                                    friendship = friendship,
+                                    isEgg = isEgg))),
+                        session,
+                    ))
+
+            // Still counting down: the bit stands and the cycles left stand with it.
+            report(isEgg = true, friendship = 0)
+            store.getCharacter(id)!!.pokemon.single().isEgg shouldBe true
+
+            // The hatch the engine ran. It leaves a hatched monster liking its trainer at 120.
+            report(isEgg = false, friendship = 120)
+            store.getCharacter(id)!!.pokemon.single().isEgg shouldBe false
+            store.getCharacter(id)!!.pokemon.single().friendship shouldBe 120
+
+            // And nothing puts it back. An egg is the one shape whose level, moves and catch place
+            // a client could otherwise reset by hand.
+            report(isEgg = true, friendship = 120)
+            store.getCharacter(id)!!.pokemon.single().isEgg shouldBe false
           }
         }
 
@@ -1184,6 +1245,69 @@ class LocalScriptServiceTest :
             store.getCharacter(id)!!.pokemon.map { it.id } shouldBe listOf(only.id)
             // The engine already played its goodbye, so the refusal has to reach the screen as
             // the containers it must snap back to, not only the log.
+            session.sent.filterIsInstance<PokemonContainerPacket>().map { it.container } shouldBe
+                listOf(PokemonContainer.PARTY, PokemonContainer.PC)
+          }
+        }
+
+        /**
+         * A release is the third gesture that takes a monster out of a container, and the two
+         * places it may not land are the two a box move and a shelf listing are already refused
+         * from: a battle writes its own copy of the party back when it ends, and a settlement at a
+         * trade table is two writes with a window between them.
+         */
+        test("a release while the character is at a trade table is refused") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val svc = service(store, MapManager())
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)
+            val boxed =
+                store.addPokemon(
+                    id,
+                    factory
+                        .create(396, 5, BattleRng(seed = 2))!!
+                        .copy(container = PokemonContainer.PC))!!
+            session.state().atTradeTable = true
+
+            session.sent.clear()
+            svc.onPokemonRelease(PacketEvent(PokemonReleasePacket(boxed.id), session))
+
+            store.getCharacter(id)!!.pcStorage.map { it.id } shouldBe listOf(boxed.id)
+            session.sent.filterIsInstance<PokemonContainerPacket>().map { it.container } shouldBe
+                listOf(PokemonContainer.PARTY, PokemonContainer.PC)
+          }
+        }
+
+        test("a release while the character is in a battle is refused") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val battles = BattleRegistry()
+            val svc = service(store, MapManager(), battles = battles)
+            val factory =
+                WildMonFactory(
+                    SpeciesRegistry(), MoveRegistry(), LearnsetRegistry(), EntityIdService())
+            store.addPokemon(id, factory.create(387, 20, BattleRng(seed = 1))!!)
+            val boxed =
+                store.addPokemon(
+                    id,
+                    factory
+                        .create(396, 5, BattleRng(seed = 2))!!
+                        .copy(container = PokemonContainer.PC))!!
+            battles.create(id, session, emptyList(), emptyList(), BattleRng(seed = 3))
+
+            session.sent.clear()
+            svc.onPokemonRelease(PacketEvent(PokemonReleasePacket(boxed.id), session))
+
+            store.getCharacter(id)!!.pcStorage.map { it.id } shouldBe listOf(boxed.id)
             session.sent.filterIsInstance<PokemonContainerPacket>().map { it.container } shouldBe
                 listOf(PokemonContainer.PARTY, PokemonContainer.PC)
           }

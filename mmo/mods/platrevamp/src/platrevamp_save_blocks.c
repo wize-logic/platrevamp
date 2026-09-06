@@ -301,12 +301,15 @@ static int s_reported;
  * An egg is a monster made out of nothing, and every other monster this client
  * holds got here by the server agreeing to it: a capture and a scripted gift
  * are both reported and granted a row, and the party seat then hands the party
- * back as the server holds it. An egg has neither half. The seat skips an egg
- * outright (platrevamp_encounter.c, seat_engine_party), so one conceived here
- * would be wiped by the next seat; and reporting it as an ordinary grant would
- * put a hatched monster in the player's hands where the egg was, because
- * nothing on the wire says a record is an egg on the way up or says when it
- * stops being one on the way down.
+ * back as the server holds it. An egg has neither half. Nothing on the wire
+ * says a record has BECOME an egg, so one conceived here would be wiped by the
+ * next seat, and reporting it as an ordinary grant would put a hatched monster
+ * in the player's hands where the egg was.
+ *
+ * The other direction is answered: an egg the server gave is seated with its
+ * bit and its remaining cycles, the engine hatches it, and the outcome report
+ * says so (platrevamp_encounter.c). It is making one that is still nobody's to do
+ * here.
  *
  * So the pair board, and grow, and the bill runs, and the day care never finds
  * an egg -- said once and by name rather than left as a thing that mysteriously
@@ -323,7 +326,7 @@ int platrevamp_daycare_may_conceive(void)
         return 1;
     if (!said) {
         printf("platrevamp: the day care will not find an egg -- the wire has no"
-               " way to say a monster is one, or when it hatches\n");
+               " way to say a monster has become one\n");
         said = 1;
     }
     return 0;

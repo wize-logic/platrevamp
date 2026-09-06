@@ -16,7 +16,10 @@ This fills all of them but the cry, and says what the cry does.
     poketool/pokegra/pl_pokegra.narc     2964 members -> 936 appended at 2964
     poketool/pokegra/height.narc         1976 members -> 624 appended at 1976
   and, through tools/portmoves.py, the six a MOVE id indexes: the 16-byte table,
-  three text banks, the animation scripts and the battle stubs, 468..559.
+  three text banks, the animation scripts and the battle stubs, 468..559,
+  and, through tools/portabilities.py, the three an ABILITY id indexes:
+
+    msgdata/pl_msg.narc members 610, 611, 612    124 entries -> 41 appended at 124
 
 The fill is ALL OF THEM OR NONE. Every one of those seven is read for a species
 the client is asked to draw, so a package holding some of them is a package this
@@ -42,6 +45,12 @@ the fill refuses whole if any of them does not come out the way it was measured.
     not assumed either: it is read off the 494 names the bank already holds
     against the decomp's own spelling of them, and a Gen 5 name using a
     character no shared name does is refused rather than guessed.
+  * THE EVOLUTIONS ARE CARRIED, and the oracle is the archive itself: all 493
+    shared species are rebuilt out of the cartridge and held against this game's
+    own evo.narc, where 492 come back byte for byte. The one that does not is
+    Feebas, whose Prism Scale trade Gen 5 added. Two rows are dropped by name --
+    Karrablast's and Shelmet's trade for each other is Gen 5's own method, which
+    this game has no number and no mechanic for.
 
   * THE BATTLE SPRITE IS ASSEMBLED, by tools/portsprites.py: Black draws a
     species out of cells and animation banks every frame, and this game reads
@@ -74,7 +83,14 @@ WHERE THE FIELDS COME FROM, and what Gen 5 means differently:
     dropped    the Great Marsh flee rate, which is a different quantity in Gen
                5, and the TM and HM flags, because Gen 5's TM list is not this
                game's. Both are written as zero rather than as a number that
-               would mean something else here.
+               would mean something else here. Gen 5 keeps its flags at bytes
+               0x28..0x34, 13 bytes for 104 bits -- located on 2026-09-06 by
+               correlating every bit of Black's entry against this game's known
+               TM columns over the 493 shared species, 64 of the 100 exact. That
+               places them and does not carry them: the list was renumbered, so
+               a bit has to be matched by the MOVE it teaches, and Black's TM
+               item -> move table (a/0/2/4, 627 members of 36 bytes) has not
+               been read. mmo/TABLES holds the rest of that note.
 
     portspecies.py --rom PATH [--engine DIR] [--host-rom PATH]
                    [--package DIR] [--check]
@@ -100,24 +116,49 @@ import gen5_tables  # noqa: E402  (same directory: it owns the cartridge's own t
 import porticons  # noqa: E402  (and it owns the icon half)
 import portsprites  # noqa: E402  (and it owns the icon half)
 import portmoves  # noqa: E402  (the 92 moves: table, text, animation, stub)
+import portabilities  # noqa: E402  (and the 41 abilities they and the species name)
 
 PERSONAL_NARC = "poketool/personal/pl_personal.narc"
 PERSONAL_NARC_BLACK = gen5_tables.PERSONAL_NARC
 
-# The other two archives pokemon.c indexes by species. Neither carries anything
-# a ported species needs -- the server owns both its moveset and its evolutions,
-# and platrevamp_seat_build_mon overwrites the moves the engine would have chosen --
-# but both are READ on every seat, so an id past their end is a read off the end
-# rather than a missing feature. They are filled with an empty learnset and no
-# evolutions, which is the true answer as well as the safe one.
+# The learnset archive pokemon.c indexes by species carries nothing a ported
+# species needs -- the server owns a monster's moveset and platrevamp_seat_build_mon
+# overwrites the moves the engine would have chosen -- but it is READ on every
+# seat, so an id past its end is a read off the end rather than a missing
+# feature. It is filled with an empty learnset, which is the true answer as well
+# as the safe one.
 #
 # A Gen 5 learnset could not be carried even if it were wanted: this game packs a
 # learnset entry as `u16 move : 9; u16 level : 7`, and nine bits stop at move 511
 # where Black's table reaches 559.
 LEARNSET_NARC = "poketool/personal/wotbl.narc"
-EVOLUTION_NARC = "poketool/personal/evo.narc"
 EMPTY_LEARNSET = b"\xff\xff\xff\xff"
-EMPTY_EVOLUTIONS = bytes(44)
+
+# THE EVOLUTION ARCHIVE IS CARRIED, since 2026-09-06. It used to be filled empty
+# beside the learnset and for the same stated reason, and that reason was wrong:
+# the server does NOT own whether a monster evolves. Nothing on the server ever
+# sends the evolution prompt -- EvolutionPromptPacket has a codec and no sender --
+# because the CLIENT runs the game's own evolution screen off this archive and
+# the server only holds the report against its table afterwards
+# (LocalScriptService.evolvedDexId -> EvolutionRegistry.isReachable). So an empty
+# member here was not "the true answer", it was a Gen 5 monster that levels up
+# forever and never evolves, with a server standing ready to accept a report that
+# could not arrive.
+#
+# The format is the same shape in both games -- seven rows of u16 method, u16
+# parameter, u16 target -- and the method numbers agree below Gen 5's inserted
+# trade-for-a-species, which gen5_tables.server_method maps. The oracle is the
+# whole shared range rebuilt from the cartridge and held against this game's own
+# archive: see check_evolutions.
+EVOLUTION_NARC = "poketool/personal/evo.narc"
+EVOLUTION_NARC_BLACK = gen5_tables.EVOLUTION_NARC
+# `MAX_EVOLUTIONS` and `sizeof(SpeciesEvolution)` in the engine's own
+# include/struct_defs/species.h. Gen 5 stores the same seven rows in 42 bytes and
+# this game pads the member to 44; the two spare bytes are zero in every one of
+# this game's 508, which the rebuild below proves rather than assumes.
+EVOLUTION_ROWS = 7
+EVOLUTION_ROW_SIZE = 6
+G4_EVO_SIZE = 44
 ICON_NARC = porticons.ICON_NARC_PLATINUM
 MESSAGE_NARC = "msgdata/pl_msg.narc"
 
@@ -256,6 +297,89 @@ def check_personal(gen5, gen4):
     return failures
 
 
+# ---------------------------------------------------------------- evolutions
+
+def engine_species(species):
+    """A wire species as the ENGINE numbers it.
+
+    Two of the ids a fill appends are spent here already: SPECIES_EGG is 494 and
+    SPECIES_BAD_EGG is 495, where Black puts Victini and Snivy, so inside the
+    engine those two live past Genesect. An evolution TARGET is written straight
+    into MON_DATA_SPECIES, so it has to be the engine's number and not the
+    wire's. mmo/include/species_port.h is the other half of this and the two
+    constants below are its.
+    """
+    if species == LAST_GEN4_SPECIES + 1:      # MMO_PORTED_EGG_ID
+        return 650                            # MMO_PORTED_VICTINI_ENGINE_ID
+    if species == LAST_GEN4_SPECIES + 2:      # MMO_PORTED_BAD_EGG_ID
+        return 651                            # MMO_PORTED_SNIVY_ENGINE_ID
+    return species
+
+
+def evolution_member(gen5):
+    """One Gen 4 evolution member, built from a Gen 5 one.
+
+    Rows keep their order and their parameter. The method is Gen 5's mapped back
+    through the trade-for-a-species it inserted at 7; a row whose method has no
+    Gen 4 number is DROPPED rather than bent onto one that would fire on the
+    wrong thing, which is Karrablast and Shelmet and nothing else. The parameter
+    needs no translation: it is a level, or an item id, and the shared range
+    witnesses that Gen 5 numbers both the way this game does (see the evolution
+    parameter check in gen5_tables.py).
+    """
+    out = bytearray(G4_EVO_SIZE)
+    written = 0
+    for i in range(EVOLUTION_ROWS):
+        method, param, target = struct.unpack_from("<HHH", gen5, i * EVOLUTION_ROW_SIZE)
+        if not method:
+            continue
+        mapped = gen5_tables.server_method(method)
+        if mapped is None:
+            continue
+        struct.pack_into("<HHH", out, written * EVOLUTION_ROW_SIZE,
+                         mapped, param, engine_species(target))
+        written += 1
+    return bytes(out)
+
+
+def check_evolutions(gen5, gen4):
+    """Rebuild every shared species' evolutions and hold them against this game's.
+
+    This is the whole oracle for the method mapping, the row order and the two
+    spare bytes at once: 492 of the 493 come back byte for byte. The one that
+    does not is Feebas, which Gen 5 gave a second way to become Milotic (the
+    Prism Scale trade) -- a row Gen 5 added and not a row this decodes wrongly,
+    and the same species gen5_tables.py already has written down for the same
+    reason. Anything else differing means the mapping moved.
+    """
+    failures = []
+    changed = []
+    for species in range(1, LAST_GEN4_SPECIES + 1):
+        if species >= len(gen5) or species >= len(gen4):
+            failures.append("species %d is past one of the evolution archives" % species)
+            continue
+        theirs = bytes(gen4[species])
+        if len(theirs) != G4_EVO_SIZE:
+            failures.append("species %d is %d bytes in this game's evolution archive, "
+                            "not %d" % (species, len(theirs), G4_EVO_SIZE))
+            continue
+        if evolution_member(gen5[species]) != theirs:
+            changed.append(species)
+    want = sorted(EVOLUTION_ROWS_ADDED)
+    if changed != want:
+        failures.append("the shared range rebuilds every evolution member but %s, and "
+                        "%s were measured" % (changed or "none", want))
+    return failures
+
+
+# The shared species whose evolutions Gen 5 CHANGED, so their members cannot come
+# back byte for byte and their disagreement is the measurement rather than a
+# fault. Feebas gained the Prism Scale trade beside its beauty evolution; nothing
+# else in the 493 moved. gen5_tables.EVOLUTION_ROWS_CHANGED names the same one by
+# its decomp constant, and these two have to stay in step.
+EVOLUTION_ROWS_ADDED = {349}
+
+
 # ----------------------------------------------------------------- name bank
 
 def read_bank(blob):
@@ -369,11 +493,13 @@ def main(argv):
     gen4 = plat.narc_members(PERSONAL_NARC)
     learnsets = plat.narc_members(LEARNSET_NARC)
     evolutions = plat.narc_members(EVOLUTION_NARC)
+    black_evolutions = rom.narc_members(EVOLUTION_NARC_BLACK)
     black_icons = rom.narc_members(porticons.ICON_NARC_BLACK)
     plat_icons = plat.narc_members(ICON_NARC)
     messages_narc = plat.narc_members(MESSAGE_NARC)
     black_sprites = rom.narc_members(portsprites.SPRITE_NARC_BLACK)
     move_rows, move_names, move_descs = portmoves.black_moves(rom)
+    ability_names, ability_uppers, ability_descs = portabilities.black_abilities(rom)
     anims = portmoves.read_anims(MMO / "MOVE_ANIMS")
     plat_pokegra = plat.narc_members(portsprites.POKEGRA_NARC)
     plat_height = plat.narc_members(portsprites.HEIGHT_NARC)
@@ -391,6 +517,11 @@ def main(argv):
           "%d fields Gen 5 changed and %d this fill drops"
           % (len(EXPECTED_DIFFS), len(DROPPED)))
 
+    failures += check_evolutions(black_evolutions, evolutions)
+    print("  evolutions: %d of %d shared species rebuild this game's own member byte "
+          "for byte; the rest are the rows Gen 5 added"
+          % (LAST_GEN4_SPECIES - len(EVOLUTION_ROWS_ADDED), LAST_GEN4_SPECIES))
+
     sprite_failures, sprite_lines = portsprites.check(black_sprites, plat_pokegra, plat_height)
     failures += sprite_failures
     for line in sprite_lines:
@@ -398,6 +529,11 @@ def main(argv):
     move_failures, move_lines = portmoves.check(move_rows, move_names, move_descs, plat, engine, anims)
     failures += move_failures
     for line in move_lines:
+        print("  " + line)
+    ability_failures, ability_lines = portabilities.check(
+        ability_names, ability_uppers, ability_descs, plat, engine)
+    failures += ability_failures
+    for line in ability_lines:
         print("  " + line)
 
     seed, messages = read_bank(messages_narc[SPECIES_NAME_BANK])
@@ -442,7 +578,8 @@ def main(argv):
         i = species - (LAST_GEN4_SPECIES + 1)
         write_member(pkg, PERSONAL_NARC, PERSONAL_MEMBERS + i, synthesise(gen5[species]))
         write_member(pkg, LEARNSET_NARC, PERSONAL_MEMBERS + i, EMPTY_LEARNSET)
-        write_member(pkg, EVOLUTION_NARC, PERSONAL_MEMBERS + i, EMPTY_EVOLUTIONS)
+        write_member(pkg, EVOLUTION_NARC, PERSONAL_MEMBERS + i,
+                     evolution_member(black_evolutions[species]))
         source = icon_rows[species][0]
         write_member(pkg, ICON_NARC, ICON_MEMBERS + i,
                      porticons.rewrite(black_icons[source]))
@@ -450,10 +587,15 @@ def main(argv):
         print("  " + line)
     for line in portmoves.fill(pkg, move_rows, move_names, move_descs, plat, engine, anims, write_member):
         print("  " + line)
+    for line in portabilities.fill(pkg, ability_names, ability_uppers, ability_descs,
+                                   plat, engine, write_member):
+        print("  " + line)
     count = LAST_GEN5_SPECIES - LAST_GEN4_SPECIES
-    print("  filled %s: %d personal, %d learnset, %d evolution, %d icon members "
-          "and a %d entry name bank"
-          % (pkg, count, count, count, count, len(grown)))
+    evolving = sum(1 for s in range(LAST_GEN4_SPECIES + 1, LAST_GEN5_SPECIES + 1)
+                   if evolution_member(black_evolutions[s]) != bytes(G4_EVO_SIZE))
+    print("  filled %s: %d personal, %d learnset, %d evolution members (%d of them "
+          "with somewhere to go), %d icon members and a %d entry name bank"
+          % (pkg, count, count, count, evolving, count, len(grown)))
     return 0
 
 

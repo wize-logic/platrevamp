@@ -54,7 +54,9 @@ size_t mmo_checksum_calc(u8 size, const u8 *key, u32 *round,
  * profile, advancing *round for the HMAC profile exactly as calc does (the
  * server increments its verify counter unconditionally, so we must too, even on
  * a mismatch). Returns 0 if the tag matches — trivially so for size 0 — and -1
- * on any mismatch or a `taglen` that disagrees with the profile. */
+ * on any mismatch or a `taglen` that disagrees with the profile. The tag
+ * comparison reads every byte whatever it finds, so how long a rejection takes
+ * says nothing about how much of the tag was right. */
 int mmo_checksum_verify(u8 size, const u8 *key, u32 *round,
                         const u8 *data, size_t n,
                         const u8 *tag, size_t taglen);

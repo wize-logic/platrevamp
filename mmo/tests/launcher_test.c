@@ -32,6 +32,7 @@
 #include "launch_plan.h"
 #include "../include/offline_chain.h"
 #include "../include/offline_import.h"
+#include "../include/save_bundle.h"
 
 static int failures;
 
@@ -561,6 +562,23 @@ static void check_refusals(void)
                       "Diamond does not: the Heart Gold slot is named as missing");
                 write_rom(dir, ROM_HG_NAME, "IPKE");
                 write_rom(dir, ROM_BW_NAME, "IRBO");
+            }
+            /* The accepted codes are the registry's rows, not a second list
+             * kept here: the first three characters are the game and the
+             * fourth is the language, so a build of the same game the
+             * registry has never opened still counts as owning it, and a
+             * code naming no game at all does not. */
+            {
+                CHECK(mmo_launch_cart_is(MMO_LAUNCH_CART_HEARTGOLD, "IPKJ")
+                      && mmo_launch_cart_is(MMO_LAUNCH_CART_HEARTGOLD, "IPKD"),
+                      "another language of Heart Gold is still Heart Gold");
+                CHECK(!mmo_launch_cart_is(MMO_LAUNCH_CART_HEARTGOLD, "ZZZZ")
+                      && !mmo_launch_cart_is(MMO_LAUNCH_CART_BLACK, "IPKE"),
+                      "a code naming no game, and the wrong game, are refused");
+                CHECK(mmo_launch_cart_is(MMO_LAUNCH_CART_PLATINUM, "CPUE")
+                      && !mmo_launch_cart_is(MMO_LAUNCH_CART_PLATINUM, "CPUJ"),
+                      "the Platinum slot takes the one build the engine is, "
+                      "and no other");
             }
             /* The Platinum slot: the wrong game, or nothing at all. */
             {
@@ -1306,7 +1324,7 @@ static void check_offline(void)
     }
     snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
 
-    CHECK(mmo_launch_offline_open(path, "2026-09-04 11:30:15", &o,
+    CHECK(mmo_launch_offline_open(path, 1, "2026-09-04 11:30:15", &o,
                                   err, sizeof err) == 0,
           "a session names itself from the clock it will be played on");
     CHECK(strcmp(o.stamp, "20260904-113015") == 0,
@@ -1317,9 +1335,31 @@ static void check_offline(void)
     CHECK(access(o.dir, R_OK) == 0, "and it is made rather than assumed");
     snprintf(line, sizeof line, "%s/save/sessions", dir);
     CHECK(access(line, R_OK) == 0, "with sessions/ inside it");
-    CHECK(mmo_launch_offline_open(path, "not a date", &o, err, sizeof err) != 0,
+
+    /* One session at a time owns the save. Two launchers on one install both
+     * write it and both keep a stamped copy of what the other left, so the
+     * game a player is in the middle of is the one that loses. */
+    {
+        mmo_launch_offline two;
+
+        CHECK(mmo_launch_offline_open(path, 1, "2026-09-04 11:31:00", &two,
+                                      err, sizeof err) != 0
+                  && strstr(err, "another launcher") != NULL,
+              "a second launcher is refused the save the first has open, and"
+              " told which it is");
+        mmo_launch_offline_close(&o);
+        CHECK(mmo_launch_offline_open(path, 1, "2026-09-04 11:31:00", &two,
+                                      err, sizeof err) == 0,
+              "and takes it the moment the first session lets go");
+        mmo_launch_offline_close(&two);
+        mmo_launch_offline_close(&two);
+        CHECK(1, "letting go twice is not an error: a session that never"
+                 " started is closed on every way out of the row");
+    }
+
+    CHECK(mmo_launch_offline_open(path, 1, "not a date", &o, err, sizeof err) != 0,
           "a clock that does not read as a date is refused, not guessed at");
-    CHECK(mmo_launch_offline_open(path, "2026-09-04 11:30:15", &o,
+    CHECK(mmo_launch_offline_open(path, 1, "2026-09-04 11:30:15", &o,
                                   err, sizeof err) == 0, "and back");
 
     /* The plan. */
@@ -1439,6 +1479,59 @@ static void check_offline(void)
     CHECK(access(path, R_OK) == 0,
           "and the one it replaced was kept first, so a wrong choice is one"
           " more restore to undo");
+
+    /* And never under a session playing that file. A restore that landed
+     * there would leave the live session writing out a game it never loaded,
+     * over the top of the one the player has only just asked to have back. */
+    {
+        mmo_launch_offline two;
+        char exe[512];
+
+        snprintf(exe, sizeof exe, "%s/bin/pokeplatinum", dir);
+        snprintf(path, sizeof path, "%s/save/platinum.sav.20260906-000000",
+                 dir);
+        write_file(path, "the one to go back to next");
+        write_file(o.save, "the game being played");
+        CHECK(mmo_launch_offline_open(exe, 1, "2026-09-06 09:00:00", &two,
+                                      err, sizeof err) == 0,
+              "another launcher opens the save a restore would replace");
+        {
+            /* Through a buffer the size a caller declares, not the roomy one
+             * this file uses: half a sentence is worse than none, and the
+             * front door's own `err` is exactly this wide. */
+            char tight[MMO_LAUNCH_TEXT];
+
+            CHECK(mmo_launch_offline_restore(o.dir, "20260906-000000",
+                                             "2026-09-06 09:01:00",
+                                             tight, sizeof tight) != 0
+                      && strstr(tight, "another launcher") != NULL,
+                  "a restore is refused while that session has it, and the"
+                  " whole sentence fits the buffer a caller declares");
+        }
+        CHECK(link_line(o.save, 0, line, sizeof line) == 0 &&
+              strcmp(line, "the game being played") == 0,
+              "so the game being played is still the one at the name");
+        snprintf(path, sizeof path, "%s/save/platinum.sav.20260906-090100",
+                 dir);
+        CHECK(access(path, F_OK) != 0,
+              "nothing was set aside for a restore that did not happen");
+        snprintf(path, sizeof path, "%s/save/platinum.sav.restore", dir);
+        CHECK(link_line(path, 2, line, sizeof line) == 0 &&
+              strcmp(line, "at 20260905-080000") == 0,
+              "and the marker still stands over the restore that did: a"
+              " refusal is not written down as one");
+        snprintf(path, sizeof path, "%s/save/platinum.sav.20260906-000000",
+                 dir);
+        CHECK(access(path, R_OK) == 0,
+              "with the image asked for still under its own stamp");
+        mmo_launch_offline_close(&two);
+        CHECK(mmo_launch_offline_restore(o.dir, "20260906-000000",
+                                         "2026-09-06 09:02:00",
+                                         err, sizeof err) == 0 &&
+              link_line(o.save, 0, line, sizeof line) == 0 &&
+              strcmp(line, "the one to go back to next") == 0,
+              "and the row works the moment that session lets go");
+    }
     CHECK(mmo_launch_offline_restore(o.dir, "../../etc/passwd", NULL,
                                      err, sizeof err) != 0,
           "a name that is not a stamp is refused before anything is opened");
@@ -1481,7 +1574,7 @@ static void check_export(void)
     }
     snprintf(exe, sizeof exe, "%s/bin/pokeplatinum", dir);
 
-    CHECK(mmo_launch_export_open(exe, 4321, &x, err, sizeof err) == 0,
+    CHECK(mmo_launch_export_open(exe, 1, 4321, &x, err, sizeof err) == 0,
           "a session names somewhere to write itself out to");
     snprintf(line, sizeof line, "%s/save/export-4321.sav", dir);
     CHECK(strcmp(x.save, line) == 0,
@@ -1514,12 +1607,12 @@ static void check_export(void)
 
     /* An old image at the handoff name would be LOADED as a player save. */
     write_file(x.save, "somebody else's game");
-    CHECK(mmo_launch_export_open(exe, 4321, &x, err, sizeof err) == 0 &&
+    CHECK(mmo_launch_export_open(exe, 1, 4321, &x, err, sizeof err) == 0 &&
           access(x.save, F_OK) != 0,
           "an image left at the name is cleared before the game can load it");
     snprintf(path, sizeof path, "%s/save/export-4321.sav.tmp", dir);
     write_file(path, "half a write from last time");
-    CHECK(mmo_launch_export_open(exe, 4321, &x, err, sizeof err) == 0,
+    CHECK(mmo_launch_export_open(exe, 1, 4321, &x, err, sizeof err) == 0,
           "and so is the temporary the engine would adopt under that name");
     snprintf(path, sizeof path, "%s/save/export-4321.sav.tmp", dir);
     CHECK(access(path, F_OK) != 0, "which is the one a crash leaves behind");
@@ -1577,7 +1670,7 @@ static void check_export(void)
     snprintf(answered, sizeof answered, "%s/save/platinum.sav.report.landed",
              dir);
     write_file(answered, "an answer about a save older still");
-    CHECK(mmo_launch_export_open(exe, 4321, &x, err, sizeof err) == 0,
+    CHECK(mmo_launch_export_open(exe, 1, 4321, &x, err, sizeof err) == 0,
           "the paths are named the same way next time");
     write_file(x.save, "the second export");
     write_file(x.mark, "character Probe\nnot a field\n");
@@ -1589,7 +1682,7 @@ static void check_export(void)
     {
         mmo_launch_import offer;
 
-        CHECK(mmo_launch_import_offer(exe, &offer) == 0,
+        CHECK(mmo_launch_import_offer(exe, 1, &offer) == 0,
               "so nothing offers the server a game the player no longer has");
     }
     snprintf(path, sizeof path, "%s/save/platinum.sav.20260905-093000", dir);
@@ -1607,7 +1700,7 @@ static void check_export(void)
                  dir, i + 1);
         write_file(path, "old");
     }
-    CHECK(mmo_launch_export_open(exe, 4321, &x, err, sizeof err) == 0, "again");
+    CHECK(mmo_launch_export_open(exe, 1, 4321, &x, err, sizeof err) == 0, "again");
     write_file(x.save, "the third export");
     write_file(x.mark, "");
     CHECK(mmo_launch_export_adopt(&x, "2026-09-06 09:30:00", -1, line,
@@ -1633,7 +1726,7 @@ static void check_export(void)
 
         snprintf(anchor, sizeof anchor,
                  "%s/save/sessions/20260906-093000.export", dir);
-        CHECK(mmo_launch_offline_open(exe, "2026-09-06 10:00:00", &o,
+        CHECK(mmo_launch_offline_open(exe, 1, "2026-09-06 10:00:00", &o,
                                       err, sizeof err) == 0
                   && mmo_launch_offline_begin(&o, 7, err, sizeof err) == 0,
               "an offline session opens on the adopted game");
@@ -1642,10 +1735,11 @@ static void check_export(void)
                   && strcmp(boot + 12, line + 14) == 0,
               "and its boot-sha256 is the export's own hash: the chain starts"
               " where the session left the server");
+        mmo_launch_offline_close(&o);
     }
 
     /* A marker with no image is a failure worth a sentence. */
-    CHECK(mmo_launch_export_open(exe, 4321, &x, err, sizeof err) == 0, "once more");
+    CHECK(mmo_launch_export_open(exe, 1, 4321, &x, err, sizeof err) == 0, "once more");
     write_file(x.mark, "character Probe\n");
     CHECK(mmo_launch_export_adopt(&x, "2026-09-07 09:30:00", 7, line,
                                   sizeof line, err, sizeof err) == -1
@@ -1669,7 +1763,7 @@ static void check_export(void)
         char sdir[512];
 
         snprintf(sdir, sizeof sdir, "%s/save", dir);
-        CHECK(mmo_launch_export_open(exe, 4321, &x, err, sizeof err) == 0,
+        CHECK(mmo_launch_export_open(exe, 1, 4321, &x, err, sizeof err) == 0,
               "a last session names its handoff");
         write_file(x.save, "the session that was refused");
         write_file(x.mark, "character Probe\n");
@@ -1771,6 +1865,60 @@ static void check_export(void)
               strcmp(line, "the game a full disk refused") == 0,
               "and the game nobody could put away is the one PLAY OFFLINE"
               " picks up");
+    }
+
+    /* And a session in the middle of playing the file an adopt replaces. Two
+     * writers of one save that cannot see each other: the offline session
+     * writes it as it goes, and the adopt renames over it and keeps what was
+     * there. An adopt that landed under a live session would leave that
+     * session writing out a game it never loaded, over the top of the one the
+     * player has only just carried home. */
+    {
+        mmo_launch_offline o;
+        int said = 0;
+
+        snprintf(path, sizeof path, "%s/save/platinum.sav", dir);
+        CHECK(mmo_launch_export_open(exe, 1, 77, &x, err, sizeof err) == 0,
+              "a session carries a game home");
+        write_file(x.save, "the game carried home mid-session");
+        write_file(x.mark, "character Probe\nplay-time 400\n");
+        CHECK(mmo_launch_offline_open(exe, 1, "2026-09-09 09:00:00", &o,
+                                      err, sizeof err) == 0,
+              "and another launcher opens the save it would replace");
+        {
+            /* Through a buffer the size a caller declares, not the roomy one
+             * this file uses: half a sentence is worse than none, and the
+             * sweep's own `err` is exactly this wide. */
+            char tight[MMO_LAUNCH_TEXT];
+
+            CHECK(mmo_launch_export_adopt(&x, "2026-09-09 09:01:00", 7, line,
+                                          sizeof line, tight, sizeof tight)
+                          == -1
+                      && strstr(tight, "another launcher") != NULL
+                      && strstr(tight, "at the next launch") != NULL,
+                  "the adopt is refused while that session has it, and the"
+                  " whole sentence fits the buffer a caller declares");
+        }
+        CHECK(link_line(path, 0, line, sizeof line) == 0 &&
+              strcmp(line, "the game a full disk refused") == 0,
+              "so the game being played is still the one at the name");
+        CHECK(mmo_launch_export_settle(&x, -1) == 1
+                  && access(x.save, F_OK) == 0 && access(x.mark, F_OK) == 0,
+              "and the game carried home is kept for the launch after this"
+              " one, marker and all");
+        CHECK(mmo_launch_export_sweep(exe, 7, count_note, &said) == 0
+                  && said == 1,
+              "a sweep is refused the same way, and says so once for the pass"
+              " rather than once for every handoff in it");
+        CHECK(access(x.save, F_OK) == 0 && access(x.mark, F_OK) == 0,
+              "with every marker still beside its image");
+        mmo_launch_offline_close(&o);
+        CHECK(mmo_launch_export_sweep(exe, 7, count_note, &said) == 1,
+              "and the sweep lands it the moment that session lets go: the"
+              " claim is the pass's, not the launcher's");
+        CHECK(link_line(path, 0, line, sizeof line) == 0 &&
+              strcmp(line, "the game carried home mid-session") == 0,
+              "so the game that waited is the one PLAY OFFLINE picks up");
     }
 
     /* A sweep of an install that never named a handoff of its own. Nothing
@@ -2020,6 +2168,82 @@ static void check_import_landed(void)
     }
 }
 
+/*
+ * Which side is newer, and what the front door does when it cannot tell. The
+ * comparison is between the offline save's own play time and the play time the
+ * marker of the last export wrote down -- and a marker that will not open, or
+ * one with no play time in it, is a character the server DOES have whose clock
+ * this cannot read. Reading either as "no export at all" offers the server a
+ * save nothing has compared against the game it would replace.
+ */
+static void check_import_offer(void)
+{
+    char root[] = "/tmp/platrevamp-offer-XXXXXX";
+    char exe[600], path[700];
+    mmo_launch_import offer;
+    mmo_import_report r;
+    char *dir;
+
+    printf("an offline save is offered only when it is the newer of two:\n");
+
+    dir = mkdtemp(root);
+    if (dir == NULL) {
+        CHECK(0, "a temporary install root could be made");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/save", dir);
+    if (mkdir(path, 0700) != 0) {
+        CHECK(0, "a temporary save folder could be made");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/save/sessions", dir);
+    CHECK(mkdir(path, 0700) == 0, "an install with a save folder");
+    snprintf(exe, sizeof exe, "%s/bin/pokeplatinum", dir);
+
+    memset(&r, 0, sizeof r);
+    r.client_revision = -1;
+    r.play_seconds = 5000;
+    snprintf(r.sha256, sizeof r.sha256,
+             "3333333333333333333333333333333333333333333333333333333333333333");
+    snprintf(path, sizeof path, "%s/save/platinum.sav.report", dir);
+    CHECK(mmo_import_report_write(path, &r) == 0,
+          "and an offline save that wrote a report of itself");
+
+    CHECK(mmo_launch_import_offer(exe, 1, &offer) == 1 &&
+              offer.server_seconds == -1 && offer.unsure[0] == '\0',
+          "with no export behind it the save is a New Game played offline, and"
+          " it is offered");
+
+    snprintf(path, sizeof path, "%s/save/sessions/20260101-000000.export", dir);
+    write_file(path, "version 1\nplay-time 4000\n");
+    CHECK(mmo_launch_import_offer(exe, 1, &offer) == 1 &&
+              offer.save_seconds == 5000 && offer.server_seconds == 4000,
+          "a save played on since the server handed it over is offered, and"
+          " both clocks are said");
+
+    snprintf(path, sizeof path, "%s/save/sessions/20260102-000000.export", dir);
+    write_file(path, "version 1\nplay-time 6000\n");
+    CHECK(mmo_launch_import_offer(exe, 1, &offer) == 0 && offer.unsure[0] == '\0',
+          "one the server is already ahead of is not, and that is the ordinary"
+          " no rather than a doubt");
+
+    snprintf(path, sizeof path, "%s/save/sessions/20260103-000000.export", dir);
+    write_file(path, "version 1\ncharacter Probe\n");
+    CHECK(mmo_launch_import_offer(exe, 1, &offer) == 0 &&
+              strstr(offer.unsure, "does not say") != NULL,
+          "a marker with no play time in it is a character the server HAS,"
+          " whose clock this cannot read: nothing is offered and it says so");
+
+    /* A folder at the marker's name: unopenable, or openable and unreadable,
+     * whichever the host does -- and not a permission a test has to be able to
+     * take away. */
+    snprintf(path, sizeof path, "%s/save/sessions/20260104-000000.export", dir);
+    CHECK(mkdir(path, 0700) == 0, "a marker that cannot be read at all");
+    CHECK(mmo_launch_import_offer(exe, 1, &offer) == 0 &&
+              strstr(offer.unsure, "could not be") != NULL,
+          "reads as a doubt too, never as the New Game an absent one is");
+}
+
 static void check_chain(void)
 {
     mmo_launch_offline o;
@@ -2027,6 +2251,7 @@ static void check_chain(void)
     char err[192];
     char path[640];
     char blob[512];
+    char line[256];
     u8 *bytes = NULL;
     size_t n = 0;
     char *dir;
@@ -2045,27 +2270,27 @@ static void check_chain(void)
     }
     snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
 
-    CHECK(mmo_launch_chain_collect(path, blob, sizeof blob, err, sizeof err)
+    CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err, sizeof err)
               == 0 && blob[0] == '\0',
           "an install nobody has played offline has nothing to gather");
 
     /* Two sessions, the second after the first. Each writes its own record and
      * its own recording, which is what the launcher does around a real run. */
-    CHECK(mmo_launch_offline_open(path, "2026-09-04 09:00:00", &o,
+    CHECK(mmo_launch_offline_open(path, 1, "2026-09-04 09:00:00", &o,
                                   err, sizeof err) == 0 &&
               mmo_launch_offline_begin(&o, 12, err, sizeof err) == 0,
           "a first session is opened and written down");
     write_file(o.record, "0 keys none\n120 keys A\n");
     CHECK(mmo_launch_offline_end(&o, err, sizeof err) == 0,
           "and closed");
-    CHECK(mmo_launch_offline_open(path, "2026-09-04 11:00:00", &o,
+    CHECK(mmo_launch_offline_open(path, 1, "2026-09-04 11:00:00", &o,
                                   err, sizeof err) == 0 &&
               mmo_launch_offline_begin(&o, 12, err, sizeof err) == 0,
           "a second one after it");
     write_file(o.record, "0 keys none\n60 keys UP\n900 keys none\n");
     CHECK(mmo_launch_offline_end(&o, err, sizeof err) == 0, "and closed too");
 
-    CHECK(mmo_launch_chain_collect(path, blob, sizeof blob, err, sizeof err)
+    CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err, sizeof err)
               == 1,
           "both of them are gathered");
     CHECK(mmo_chain_read(blob, &bytes, &n) == 0,
@@ -2093,7 +2318,7 @@ static void check_chain(void)
                "export-sha256 "
                "1111111111111111111111111111111111111111111111111111111111111111\n");
     snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
-    CHECK(mmo_launch_chain_collect(path, blob, sizeof blob, err, sizeof err)
+    CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err, sizeof err)
               == 1 && mmo_chain_read(blob, &bytes, &n) == 0,
           "the chain is gathered again");
     if (bytes != NULL) {
@@ -2111,7 +2336,7 @@ static void check_chain(void)
     snprintf(path, sizeof path, "%s/save/sessions/20260904-110000.inp", dir);
     CHECK(remove(path) == 0, "the second session's recording is taken away");
     snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
-    CHECK(mmo_launch_chain_collect(path, blob, sizeof blob, err, sizeof err)
+    CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err, sizeof err)
               == 1 && mmo_chain_read(blob, &bytes, &n) == 0,
           "the session is still gathered without it");
     if (bytes != NULL) {
@@ -2119,6 +2344,49 @@ static void check_chain(void)
               "a session whose recording is gone goes up all the same, so the"
               " gap is the server's to see rather than the client's to hide");
         free(bytes);
+    }
+
+    /*
+     * And a save put back from an earlier copy. The sessions after a restore
+     * did not start from the image the anchor names, so replaying them cannot
+     * arrive at the save being offered -- evidence for a game the player no
+     * longer has is worse than none, and the refusal says which it was.
+     */
+    {
+        char save[512], mark[512];
+
+        snprintf(save, sizeof save, "%s/save/platinum.sav", dir);
+        write_file(save, "the game as it stands");
+        snprintf(path, sizeof path, "%s/save/platinum.sav.20260904-120000",
+                 dir);
+        write_file(path, "the one to go back to");
+        snprintf(mark, sizeof mark, "%s/save", dir);
+        CHECK(mmo_launch_offline_restore(mark, "20260904-120000",
+                                         "2026-09-04 13:00:00",
+                                         err, sizeof err) == 0,
+              "an earlier game is put back");
+        snprintf(mark, sizeof mark, "%s/save/platinum.sav.restore", dir);
+        CHECK(link_line(mark, 2, line, sizeof line) == 0 &&
+                  strcmp(line, "at 20260904-130000") == 0 &&
+                  link_line(mark, 3, line, sizeof line) == 0 &&
+                  strcmp(line, "image 20260904-120000") == 0,
+              "and says when, and which copy: a restore nobody wrote down is"
+              " one the chain cannot know about");
+        snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
+        CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err,
+                                       sizeof err) == -1 &&
+                  strstr(err, "put back") != NULL,
+              "so the chain is refused rather than sent about a game the"
+              " player no longer has");
+        write_file(mark, "version 1\nrtc 2026-09-04 13:00:00\nat nonsense\n");
+        CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err,
+                                       sizeof err) == -1,
+              "a marker that cannot be read is refused too: it is there, so a"
+              " restore happened, and only WHEN is missing");
+        CHECK(remove(mark) == 0, "the marker goes with the image it is about");
+        CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err,
+                                       sizeof err) == 1,
+              "and the chain is gathered again once it does");
     }
 }
 
@@ -2240,6 +2508,273 @@ static void check_session_plan(void)
     }
 }
 
+/*
+ * One install, four saved games.
+ *
+ * A slot is a whole save folder, and slot 1 is the folder that was always
+ * there -- which is the property that matters most here, because everything an
+ * existing install holds is in it and no migration ever runs. The rest is that
+ * the folders really are separate: the lock is named from the folder, so two
+ * slots are two locks and a session in one does not refuse a session in the
+ * other.
+ */
+static void check_slots(void)
+{
+    mmo_launch_settings s;
+    mmo_launch_offline one, two;
+    char root[] = "/tmp/platrevamp-slots-XXXXXX";
+    char out[MMO_LAUNCH_PATH];
+    char err[192];
+    char path[640];
+    char text[4096];
+    char *dir;
+
+    printf("an install holds more than one saved game:\n");
+
+    mmo_launch_slot_dir("/i", 1, out, sizeof out);
+    CHECK(strcmp(out, "/i/save") == 0,
+          "slot 1 is save/, the folder every install already has");
+    mmo_launch_slot_dir("/i", 2, out, sizeof out);
+    CHECK(strcmp(out, "/i/save/slot2") == 0, "slot 2 is save/slot2");
+    mmo_launch_slot_dir("/i", 0, out, sizeof out);
+    CHECK(strcmp(out, "/i/save") == 0, "slot 0 is slot 1, not a refusal");
+    mmo_launch_slot_dir("/i", MMO_LAUNCH_SLOTS + 1, out, sizeof out);
+    CHECK(strcmp(out, "/i/save") == 0,
+          "and so is one past the end: a number nobody can play is the game"
+          " everybody has, never a front door that will not open");
+
+    mmo_launch_defaults(&s);
+    CHECK(s.slot == 1, "the default is the slot that was always there");
+    CHECK(mmo_launch_parse("slot 3\n", &s, err, sizeof err) == 0 && s.slot == 3,
+          "a config file names one");
+    CHECK(mmo_launch_parse("slot 99\n", &s, err, sizeof err) == 0 && s.slot == 1,
+          "and one this build does not have is read as slot 1 rather than"
+          " stopping the front door");
+    s.slot = 3;
+    CHECK(mmo_launch_format(&s, text, sizeof text) > 0 &&
+              strstr(text, "\nslot 3\n") != NULL,
+          "the file remembers it");
+    s.slot = 1;
+    CHECK(mmo_launch_format(&s, text, sizeof text) > 0 &&
+              strstr(text, "slot ") == NULL,
+          "and says nothing at all about the one everybody is on");
+
+    dir = mkdtemp(root);
+    if (dir == NULL) {
+        CHECK(0, "a temporary install root could be made");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/bin", dir);
+    if (mkdir(path, 0700) != 0) {
+        CHECK(0, "a temporary bin/ could be made");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
+
+    CHECK(mmo_launch_offline_open(path, 1, "2026-09-06 10:00:00", &one,
+                                  err, sizeof err) == 0,
+          "a session opens on slot 1");
+    /* The whole point: the second lock is a different file, so this is not the
+     * refusal a second launcher on ONE slot gets. */
+    CHECK(mmo_launch_offline_open(path, 2, "2026-09-06 10:00:01", &two,
+                                  err, sizeof err) == 0,
+          "and another opens on slot 2 while it is held");
+    snprintf(text, sizeof text, "%s/save/slot2", dir);
+    CHECK(strcmp(two.dir, text) == 0, "playing its own folder");
+    CHECK(strstr(one.save, "/save/platinum.sav") != NULL &&
+              strstr(two.save, "/save/slot2/platinum.sav") != NULL,
+          "and its own save file, under it");
+    mmo_launch_offline_close(&one);
+    mmo_launch_offline_close(&two);
+
+    /* A handoff left in slot 2 is picked up by a sweep run from anywhere: it
+     * belongs to the slot whose session wrote it, and a front door that only
+     * swept the slot it was about to play would leave it there. */
+    snprintf(path, sizeof path, "%s/save/slot2/export-9.sav", dir);
+    write_file(path, "an image a session carried out");
+    snprintf(path, sizeof path, "%s/save/slot2/export-9.sav.ok", dir);
+    write_file(path, "version 1\ncharacter Probe\nplay-time 100\n");
+    snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
+    CHECK(mmo_launch_export_sweep(path, 7, NULL, NULL) == 1,
+          "a game carried out of a session on slot 2 is adopted by the sweep");
+    snprintf(path, sizeof path, "%s/save/slot2/platinum.sav", dir);
+    CHECK(access(path, R_OK) == 0, "into slot 2's own saved game");
+    snprintf(path, sizeof path, "%s/save/platinum.sav", dir);
+    CHECK(access(path, R_OK) != 0, "and slot 1 is left alone");
+}
+
+/*
+ * A saved game carried to another machine.
+ *
+ * The image on its own travels already -- it is a backup chip. What has to
+ * travel WITH it is the folder around it: the report, so the far front door
+ * can offer the save without playing it first; the anchor, so the play behind
+ * it is still checkable there; and the session records themselves. This is
+ * that round trip, between two installs that share nothing.
+ */
+static void check_bundle(void)
+{
+    mmo_launch_offline o;
+    mmo_launch_import offer;
+    mmo_launch_bundle_info info;
+    mmo_import_report r;
+    char here[] = "/tmp/platrevamp-carry-a-XXXXXX";
+    char there[] = "/tmp/platrevamp-carry-b-XXXXXX";
+    char err[192];
+    char landed[256];
+    char path[640];
+    char file[700];
+    char blob[512];
+    char *a, *b;
+    char aexe[560], bexe[560];
+    FILE *f;
+    int n;
+
+    printf("a saved game is carried to another machine whole:\n");
+
+    a = mkdtemp(here);
+    b = mkdtemp(there);
+    if (a == NULL || b == NULL) {
+        CHECK(0, "two temporary install roots could be made");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/bin", a);
+    if (mkdir(path, 0700) != 0) {
+        CHECK(0, "a temporary bin/ could be made");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/bin", b);
+    if (mkdir(path, 0700) != 0) {
+        CHECK(0, "a second temporary bin/ could be made");
+        return;
+    }
+    snprintf(aexe, sizeof aexe, "%s/bin/pokeplatinum", a);
+    snprintf(bexe, sizeof bexe, "%s/bin/pokeplatinum", b);
+    snprintf(file, sizeof file, "%s/carried.omsb", a);
+
+    CHECK(mmo_launch_bundle_write(aexe, 1, file, err, sizeof err) == -1 &&
+              strstr(err, "no saved game") != NULL,
+          "an empty slot has nothing to carry, and says so");
+
+    /* An install with a game in it: the save, the report the game wrote of it,
+     * the anchor the play started from, and one session since. */
+    CHECK(mmo_launch_offline_open(aexe, 1, "2026-09-06 09:00:00", &o,
+                                  err, sizeof err) == 0 &&
+              mmo_launch_offline_begin(&o, 12, err, sizeof err) == 0,
+          "a machine with an offline session on it");
+    write_file(o.save, "a backup chip, as far as this program is concerned");
+    write_file(o.record, "0 keys none\n120 keys A\n");
+    CHECK(mmo_launch_offline_end(&o, err, sizeof err) == 0, "and closed");
+    snprintf(path, sizeof path, "%s/save/sessions/20260906-080000.export", a);
+    write_file(path,
+               "version 1\nrevision 12\nrtc 2026-09-06 08:00:00\n"
+               "export-sha256 "
+               "abababababababababababababababababababababababababababababababab\n"
+               "character Probe\nplay-time 4000\n");
+    memset(&r, 0, sizeof r);
+    r.client_revision = 12;
+    r.play_seconds = 5000;
+    snprintf(r.sha256, sizeof r.sha256,
+             "3333333333333333333333333333333333333333333333333333333333333333");
+    snprintf(path, sizeof path, "%s/save/platinum.sav.report", a);
+    CHECK(mmo_import_report_write(path, &r) == 0,
+          "with a report of what is in the save beside it");
+
+    CHECK(mmo_launch_bundle_write(aexe, 1, file, err, sizeof err) == 0,
+          "the whole slot goes out to one file");
+    f = fopen(file, "rb");
+    n = 0;
+    if (f != NULL) {
+        n = (int)fread(blob, 1, 16, f);
+        fclose(f);
+    }
+    CHECK(n >= 7 && (unsigned char)blob[0] == 4 &&
+              memcmp(blob + 1, MMO_BUNDLE_MAGIC, 4) == 0,
+          "which names itself in its first bytes, like every other blob of"
+          " ours");
+
+    CHECK(mmo_launch_bundle_look(file, &info, err, sizeof err) == 0 &&
+              strcmp(info.from, "Probe") == 0 && info.sessions == 1 &&
+              info.has_report && info.has_anchor,
+          "and can be read without unpacking: whose game, how much play, and"
+          " whether it can still be checked");
+
+    /* The other machine. Nothing of this game has ever been on it. */
+    CHECK(mmo_launch_import_offer(bexe, 1, &offer) == 0,
+          "the far machine has nothing to offer the server yet");
+    CHECK(mmo_launch_bundle_read(bexe, 1, file, landed, sizeof landed,
+                                 err, sizeof err) == 0,
+          "the file is brought in there");
+    snprintf(path, sizeof path, "%s/save/platinum.sav", b);
+    n = 0;
+    f = fopen(path, "rb");
+    if (f != NULL) {
+        n = (int)fread(blob, 1, sizeof blob - 1, f);
+        blob[n > 0 ? n : 0] = '\0';
+        fclose(f);
+    }
+    CHECK(n > 0 && strncmp(blob, "a backup chip", 13) == 0,
+          "and the game itself landed");
+    snprintf(path, sizeof path, "%s/save/platinum.sav.report", b);
+    CHECK(access(path, R_OK) == 0,
+          "with the report beside it, so the save can go online there without"
+          " being played first");
+    snprintf(path, sizeof path, "%s/save/sessions/20260906-080000.export", b);
+    CHECK(access(path, R_OK) == 0, "the anchor it started from");
+    snprintf(path, sizeof path, "%s/save/sessions/20260906-090000.link", b);
+    CHECK(access(path, R_OK) == 0, "the session played since");
+    snprintf(path, sizeof path, "%s/save/sessions/20260906-090000.inp", b);
+    CHECK(access(path, R_OK) == 0, "and what the pad did in it");
+
+    /*
+     * The sentence this was built for. With no marker the far front door reads
+     * a save with no export beside it as a New Game -- true on a machine that
+     * has never been online, false about a fortnight of play that arrived in a
+     * file.
+     */
+    CHECK(mmo_launch_import_offer(bexe, 1, &offer) == 1 &&
+              offer.from_elsewhere == 1 &&
+              strcmp(offer.from, "Probe") == 0,
+          "the far machine offers the save, and knows it came from another"
+          " one");
+    CHECK(offer.save_seconds == 5000 && offer.server_seconds == 4000,
+          "and compares it against the copy the server handed over, which is"
+          " the anchor that travelled with it");
+    CHECK(mmo_launch_chain_collect(bexe, 1, blob, sizeof blob,
+                                   err, sizeof err) == 1,
+          "the play behind it is gathered there exactly as it would have been"
+          " at home: a second machine of the same account is not a second"
+          " player");
+
+    /* Bringing one in over a game that is already there. The one being
+     * replaced is kept, which is what makes a wrong import undoable. */
+    {
+        char stamps[MMO_LAUNCH_SAVE_KEEP][MMO_LAUNCH_STAMP];
+        int kept;
+
+        snprintf(path, sizeof path, "%s/save", b);
+        kept = mmo_launch_offline_list(path, stamps, MMO_LAUNCH_SAVE_KEEP);
+        CHECK(mmo_launch_bundle_read(bexe, 1, file, landed, sizeof landed,
+                                     err, sizeof err) == 0,
+              "the same file again");
+        CHECK(mmo_launch_offline_list(path, stamps, MMO_LAUNCH_SAVE_KEEP)
+                  == kept + 1,
+              "keeps the game it replaced, so a wrong file is one restore to"
+              " undo");
+    }
+
+    /* Anything that is not one of ours. Refused before the save is touched:
+     * the read happens before the lock is taken for exactly this. */
+    snprintf(path, sizeof path, "%s/notours.omsb", a);
+    write_file(path, "this is not a saved game at all");
+    CHECK(mmo_launch_bundle_read(bexe, 2, path, landed, sizeof landed,
+                                 err, sizeof err) == -1 &&
+              strstr(err, "not a saved game") != NULL,
+          "a file that is not one of ours is refused by name");
+    snprintf(path, sizeof path, "%s/save/slot2/platinum.sav", b);
+    CHECK(access(path, R_OK) != 0, "and nothing was written where it would go");
+}
+
 int launcher_tests_run(void)
 {
     failures = 0;
@@ -2253,10 +2788,13 @@ int launcher_tests_run(void)
     check_menu_keys();
     check_offline();
     check_export();
+    check_import_offer();
     check_chain();
     check_export_blob();
     check_report_file();
     check_import_landed();
     check_session_plan();
+    check_slots();
+    check_bundle();
     return failures;
 }

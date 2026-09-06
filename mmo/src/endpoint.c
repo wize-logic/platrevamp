@@ -141,11 +141,6 @@ int platrevamp_endpoint_is_pinned(void)
 #endif
 }
 
-int platrevamp_dev_features(void)
-{
-#if PLATREVAMP_PIN_DEV_FEATURES
-    return 1;
-#else
-    return 0;
-#endif
-}
+/* platrevamp_dev_features() and platrevamp_dev_env() were here and are now
+ * src/devenv.c: the window and the front door need the gate and must not
+ * carry the address. */

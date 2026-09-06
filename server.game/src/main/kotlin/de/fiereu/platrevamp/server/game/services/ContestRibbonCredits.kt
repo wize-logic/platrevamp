@@ -18,9 +18,9 @@ import javax.inject.Singleton
  *
  * [ContestService] already knows the answer, and knows it the only honest way there is. Every seat
  * computes the whole contest from the same relayed inputs, and the placements are taken only when
- * every seat still present reports the same vector. That agreement is the event. This is the note
- * it leaves: one credit per seat when a contest settles, spent by the first new ribbon that turns
- * up afterwards.
+ * every seat that did not walk out reports the same vector. That agreement is the event. This is
+ * the note it leaves: one credit per seat when a contest settles, spent by the first new ribbon
+ * that turns up afterwards.
  *
  * Kept in memory rather than in a row, because a credit is worth one report that follows within the
  * same play. A restart that loses one costs a player the ribbon for a contest they finished, which

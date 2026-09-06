@@ -100,11 +100,15 @@ struct platrevamp_client {
      * refusal means the token is spent and not that anyone typed anything
      * wrong. */
     int          used_token;
+    /* The state byte of the last LoginResponse that refused this session, or -1
+     * before one has. A caller retrying a broken link needs to tell a server
+     * that is down from one that answered and said no. */
+    int          login_refusal;
     platrevamp_mode mode;
     int          local_scripts;  /* this client runs the field scripts itself */
     int          timeout_s;
     int          allow_undrawable_region;
-    char         create_name[MMO_CHAR_NAME_MAX + 1];
+    char         create_name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     int          create_gender;
     int          create_region;
     int          create_skin_region;
@@ -112,7 +116,7 @@ struct platrevamp_client {
     u16          create_skin_word[MMO_SKIN_SLOTS];
     int          create_name_overflow;
     int          char_count_before;
-    char         select_name[MMO_CHAR_NAME_MAX + 1];
+    char         select_name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     int          select_index;
     int          select_region;
     int          select_how;
@@ -125,6 +129,9 @@ struct platrevamp_client {
     platrevamp_status     status;
     mmo_net            net;
     mmo_session        sess;
+    /* Nonzero pins every ClientHello's timestamp instead of reading the clock,
+     * so an offline fixture can be signed for one (platrevamp_client_pin_hello_time). */
+    s64                pinned_hello_time;
     mmo_game_stream    gstream;
     mmo_gs_nodes       nodes;
     mmo_buf            acc;        /* frame accumulator across pumps */
@@ -462,7 +469,7 @@ static void begin_handshake(platrevamp_client *c, phase next, platrevamp_status 
 
     mmo_wbuf out;
     mmo_wbuf_init(&out);
-    if (mmo_session_start(&c->sess, &out) != 0) {
+    if (mmo_session_start_at(&c->sess, &out, c->pinned_hello_time) != 0) {
         mmo_wbuf_free(&out);
         fail(c, c->sess.errmsg[0] ? c->sess.errmsg : "handshake: no entropy");
         return;
@@ -739,6 +746,8 @@ static void handle_login_response(platrevamp_client *c, const u8 *body, size_t b
     int state = mmo_login_read_response_state(plain + 1, n - 1);
     if (state != MMO_LOGIN_AUTHED) {
         char why[128];
+
+        c->login_refusal = state;
 
         /*
          * A token the server will not take is spent: drop it so the next
@@ -1318,6 +1327,10 @@ static void seat_mon(platrevamp_party_mon *d, const mmo_monster *m)
         d->cond[i] = m->cond[i];
     d->sheen = m->sheen;
     d->ribbons_super = m->ribbons_super;
+    /* Straight across as an unsigned word: the record's field is signed on the
+     * wire, but it is a personality, and the nature both sides read out of it
+     * is `(u32)seed % 25` rather than a signed remainder. */
+    d->seed = (u32)m->seed;
     d->nature = m->nature;
     d->friendship = m->friendship;
     /* The item it is carrying, crossed here with every other id. An item the
@@ -1352,6 +1365,9 @@ static void seat_mon(platrevamp_party_mon *d, const mmo_monster *m)
      * so the number already means what it says. */
     d->caught_location_label = m->caught_location_label;
     d->caught_at = m->caught_at;
+    /* The engine's own condition word, straight across for the same reason: it
+     * is the engine's number to begin with and the server keeps it as one. */
+    d->status = m->status;
 }
 
 /* Recount what the engine cannot draw, over the party as it now stands. Counted
@@ -3675,10 +3691,19 @@ static void handle_enter_window(platrevamp_client *c, const u8 *body, size_t ble
 
     /* The player's own LoadEntity arrives first in this burst; remember its id and
      * spawn tile so the in-game stream never spawns a second avatar for ourselves,
-     * and so the local player has an authoritative from-tile to move off of. */
-    if (opcode == MMO_GAME_OP_LOAD_ENTITY && !c->have_self) {
+     * and so the local player has an authoritative from-tile to move off of.
+     *
+     * Which row is ours is asked of the id, not of the order: the presence
+     * snapshot of everyone already standing on the map lands in this same
+     * window, so "the first LoadEntity" is only ours while nothing goes wrong.
+     * A player's entity id is their character id narrowed to the low 32 bits
+     * (the wire carries all 64 and this codec keeps half), so the comparison is
+     * against that half of the id the select seated. */
+    if (opcode == MMO_GAME_OP_LOAD_ENTITY && !c->have_self
+        && c->ws.character_id != 0) {
         mmo_load_entity le;
-        if (mmo_game_read_load_entity(c->gbuf, n, &le) == 0) {
+        if (mmo_game_read_load_entity(c->gbuf, n, &le) == 0
+            && le.entity_id == (u32)c->ws.character_id) {
             c->self_entity_id = le.entity_id;
             c->have_self = 1;
             /* Server (x,y) -> field (x,z), the axis convention entity.c and the
@@ -4403,8 +4428,13 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
      * nothing here draws yet. */
     if (opcode == MMO_GAME_OP_ENTITY_PRESENCE) {
         mmo_entity_presence pr;
+        /* entity_is_self, not have_self: the flag says the spawn tile has been
+         * re-seated, and a warp clears it while keeping the id. A battle that
+         * ends by warping the player -- a whiteout is exactly that -- sends its
+         * "the overworld is back" row into that window, and dropping it leaves
+         * the client holding a battle nobody is in. */
         if (mmo_game_read_entity_presence(c->gbuf, n, &pr) == 0 &&
-            c->have_self && pr.entity_id == c->self_entity_id)
+            entity_is_self(c, pr.entity_id))
             apply_self_presence(c, pr.status);
         return;
     }
@@ -4614,7 +4644,7 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
     }
     if (opcode == MMO_GAME_OP_FRIEND_DELETE) {
         s64 player = 0;
-        char name[MMO_CHAR_NAME_MAX + 1];
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
 
         name[0] = '\0';
         if (seat_friend_delete(c, n, &player, name, sizeof name)) {
@@ -4634,7 +4664,7 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
     if (opcode == MMO_GAME_OP_FRIEND_ONLINE) {
         s64 player = 0;
         u8 bit = 0;
-        char name[MMO_CHAR_NAME_MAX + 1];
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
 
         name[0] = '\0';
         if (seat_friend_online(c, n, &player, &bit, name, sizeof name)) {
@@ -4693,7 +4723,7 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
     if (opcode == MMO_GAME_OP_GUILD_RANK_CHANGE) {
-        char name[MMO_CHAR_NAME_MAX + 1];
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
 
         name[0] = '\0';
         if (seat_guild_rank_change(c, n, NULL, NULL, name, sizeof name)) {
@@ -4706,7 +4736,7 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
     if (opcode == MMO_GAME_OP_GUILD_MEMBER_DROP) {
-        char name[MMO_CHAR_NAME_MAX + 1];
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
 
         name[0] = '\0';
         if (seat_guild_member_drop(c, n, NULL, name, sizeof name)) {
@@ -4720,7 +4750,7 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
     if (opcode == MMO_GAME_OP_GUILD_PRESENCE) {
-        char name[MMO_CHAR_NAME_MAX + 1];
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
 
         name[0] = '\0';
         if (seat_guild_presence(c, n, NULL, NULL, name, sizeof name)) {
@@ -4796,7 +4826,7 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
         return;
     }
     if (opcode == MMO_GAME_OP_LINK_REMOVE) {
-        char name[MMO_CHAR_NAME_MAX + 1];
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
 
         name[0] = '\0';
         if (seat_link_remove(c, n, NULL, name, sizeof name)) {
@@ -5578,6 +5608,7 @@ platrevamp_client *platrevamp_client_new(void)
     }
     mmo_net_init(&c->net);
     c->ph = P_IDLE;
+    c->login_refusal = -1;
     c->status = PLATREVAMP_DISCONNECTED;
     /* Zero is a real status (LANDED), so the "no answer yet" one is set here
      * rather than left to the calloc. */
@@ -5614,7 +5645,8 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     snprintf(c->create_name, sizeof c->create_name,
              "%s", cfg->create_name ? cfg->create_name : "");
     c->create_name_overflow =
-        cfg->create_name && strlen(cfg->create_name) > MMO_CHAR_NAME_MAX;
+        cfg->create_name &&
+        mmo_utf16_units(cfg->create_name) > MMO_CHAR_NAME_MAX;
     c->create_gender = cfg->create_gender;
     c->create_region = cfg->create_region;
     c->create_skin_region = cfg->create_skin_region;
@@ -5634,6 +5666,7 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->have_chars = 0;
     c->create_error[0] = '\0';
     c->delete_error[0] = '\0';
+    c->login_refusal = -1;
     c->self_mount = MMO_TRANSPORT_NONE;
     c->evq_head = c->evq_tail = 0;
     c->chat_head = c->chat_count = 0;
@@ -5706,6 +5739,14 @@ int platrevamp_client_start(platrevamp_client *c, const platrevamp_config *cfg)
 {
     if (!c || !cfg)
         return -1;
+    /* A start is also a restart: the same client object is dialled again after
+     * a link breaks. Neither fail() nor disconnected() hangs up, and
+     * mmo_net_connect reinitialises the mmo_net rather than closing it, so
+     * without this the old descriptor and both its buffers are dropped on the
+     * floor -- one leaked socket per attempt. The close cannot live inside
+     * mmo_net_connect, which is also called on structs a caller has only just
+     * declared. */
+    mmo_net_close(&c->net);
     adopt_config(c, cfg);
     mmo_net_read_reset(&c->acc);
 
@@ -5736,6 +5777,17 @@ int platrevamp_client_attach_fd(platrevamp_client *c, int fd, const platrevamp_c
     mmo_net_attach(&c->net, fd);
     begin_handshake(c, P_LOGIN_HELLO, PLATREVAMP_HANDSHAKING);
     return 0;
+}
+
+int platrevamp_client_login_refusal(const platrevamp_client *c)
+{
+    return c ? c->login_refusal : -1;
+}
+
+void platrevamp_client_pin_hello_time(platrevamp_client *c, s64 timestamp)
+{
+    if (c)
+        c->pinned_hello_time = timestamp;
 }
 
 int platrevamp_client_flush(platrevamp_client *c, int ms)
@@ -7858,7 +7910,8 @@ int platrevamp_client_create_character(platrevamp_client *c,
 
     if (!c || c->ph != P_GAME_PICK || !in || !in->name)
         return -1;
-    if (in->name[0] == '\0' || strlen(in->name) > MMO_CHAR_NAME_MAX)
+    if (in->name[0] == '\0' ||
+        mmo_utf16_units(in->name) > MMO_CHAR_NAME_MAX)
         return -1;
     snprintf(c->create_name, sizeof c->create_name, "%s", in->name);
     c->create_name_overflow = 0;

@@ -11,6 +11,7 @@ import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.common.enums.SkinSlot
+import de.fiereu.platrevamp.server.game.services.bagStackLimit
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
@@ -558,6 +559,12 @@ constructor(
           apply = { stored ->
             val newQuantity = (stored.items[itemId] ?: 0) + amount
             if (newQuantity < 0) return@mutateDurably null
+            // The bag the client hands this to refuses a slot past its pocket's ceiling
+            // (`Bag_TryAddItem`), and skips the whole stack when it does, so a deeper one here is
+            // an item the player owns and cannot see. Only a grant is measured against it: a take
+            // has to stay possible for a stack that is already over, or an old bag locks its own
+            // items away.
+            if (amount > 0 && newQuantity > bagStackLimit(itemId)) return@mutateDurably null
             val items = stored.items.toMutableMap()
             if (newQuantity == 0) items.remove(itemId) else items[itemId] = newQuantity
             stored.copy(items = items)

@@ -26,9 +26,13 @@
 # two Gen 4 games -- is a guess between three bits in Gen 5, which is most of
 # why the answer is what it is.
 #
-# SKIPs when either checkout is absent, like datacheck and world; the Gen 5 half
-# SKIPs without a cartridge (PLATREVAMP_GEN5_ROM) or python3. The refusal checks
-# never SKIP.
+# SKIPs PER BLOCK when a checkout is absent, like datacheck and world. That is
+# the whole of the difference between this and a page nobody counts: everything
+# below that reads only this repository -- the generated tables, MAPWALLS,
+# TERRAIN_MAP, the header rule a ported region rests on and the porter's own
+# ids -- still runs on a machine with no decomp, where it used to leave through
+# one gate two thirds of the way down. The Gen 5 half SKIPs without a cartridge
+# (PLATREVAMP_GEN5_ROM) or python3. The refusal checks never SKIP.
 #
 # Usage: mapformat_test.sh <mmo-root> [engine-dir]
 set -eu
@@ -49,6 +53,11 @@ DOC="$ROOT/MAPFORMATS.md"
 # checkout's measurement became a claim about another.
 PL=$("$ROOT/tools/decomp_dir.sh" pokeplatinum 2>/dev/null || echo "")
 HG=$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null || echo "")
+# A checkout that is not here still names itself in every path built out of it,
+# so a skipped block says which tree it wanted rather than naming a file at the
+# root of the filesystem.
+PL=${PL:-no-pokeplatinum-checkout}
+HG=${HG:-no-pokeheartgold-checkout}
 
 PL_SCRCMD="$PL/include/data/scripts/scrcmd.h"
 HG_SCRCMD="$HG/src/data/fieldmap/script_cmd_table.h"
@@ -68,15 +77,32 @@ echo "  (heartgold $HG)"
 ok()  { echo "  ok   $1"; }
 bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
 
+# have <file>... -- every file named is readable, and $absent holds the first
+# that was not. A block reading a decomp tree guards on this and SKIPs alone.
+# The decomp half used to leave through a single gate two thirds of the way
+# down instead, which took everything after it out too: the generated tables,
+# MAPWALLS, TERRAIN_MAP and the header rule a ported region rests on all read
+# this repository and nothing else, and none of them ran on a machine with no
+# checkout.
+absent=
+have() {
+    for f in "$@"; do
+        if [ ! -f "$f" ]; then absent=$f; return 1; fi
+    done
+    return 0
+}
+
 # The terrain verdict on that page was wrong once because it was measured
 # against the frozen submodules while the repo read the maintained trees. The
 # guard against that happening again is that the enums the new verdict rests on
 # have to still be there, in the tree this run actually read.
 check_enum() {
-    if [ -f "$2" ] && grep -q "$3" "$2"; then
+    if [ ! -f "$2" ]; then
+        echo "  SKIP ($1; no $2)"
+    elif grep -q "$3" "$2"; then
         ok "$1"
     else
-        bad "$1 (looked in $2)"
+        bad "$1 (it is in $2 and does not say so)"
     fi
 }
 check_enum "platinum still names its tile behaviours" \
@@ -519,95 +545,124 @@ PYEOF
 fi
 
 
-for f in "$DOC" "$PL_SCRCMD" "$HG_SCRCMD" "$PL_HEADERS" "$HG_HEADERS" \
-         "$PL_ATTRS" "$HG_ATTRS" "$PL_MATRIX" "$HG_MATRIX" "$PL_LAND"; do
-    if [ ! -f "$f" ]; then
-        echo "mapformat: SKIP (no $f -- the decomp half only)"
-        if [ "$fail" -eq 0 ]; then
-            echo "mapformat: all checks passed (decomp half skipped)"
-        else
-            echo "mapformat: $fail check(s) FAILED"
-        fi
-        exit "$fail"
-    fi
-done
+if [ ! -f "$DOC" ]; then
+    echo "mapformat: MAPFORMATS.md is missing; the page is what this checks"
+    exit 1
+fi
 
 # --- terrain attributes: the four-byte step that starts the whole comparison ---
-pl_off=$(awk '/define TERRAIN_ATTRIBUTES_OFFSET/ { print $3 }' "$PL_ATTRS")
-hg_off=$(awk '/define TERRAIN_ATTRIBUTES_OFFSET/ { print $3 }' "$HG_ATTRS")
-same "Platinum's terrain-attribute offset" "$pl_off" "0x10"
-same "HeartGold's terrain-attribute offset" "$hg_off" "0x14"
-pl_sz=$(awk '/define TERRAIN_ATTRIBUTES_SIZE/ { print $3 }' "$PL_ATTRS")
-hg_sz=$(awk '/define TERRAIN_ATTRIBUTES_SIZE/ { print $3 }' "$HG_ATTRS")
-same "Platinum's terrain-attribute block" "$pl_sz" "0x800"
-same "HeartGold's terrain-attribute block" "$hg_sz" "0x800"
+if have "$PL_ATTRS" "$HG_ATTRS"; then
+    pl_off=$(awk '/define TERRAIN_ATTRIBUTES_OFFSET/ { print $3 }' "$PL_ATTRS")
+    hg_off=$(awk '/define TERRAIN_ATTRIBUTES_OFFSET/ { print $3 }' "$HG_ATTRS")
+    same "Platinum's terrain-attribute offset" "$pl_off" "0x10"
+    same "HeartGold's terrain-attribute offset" "$hg_off" "0x14"
+    pl_sz=$(awk '/define TERRAIN_ATTRIBUTES_SIZE/ { print $3 }' "$PL_ATTRS")
+    hg_sz=$(awk '/define TERRAIN_ATTRIBUTES_SIZE/ { print $3 }' "$HG_ATTRS")
+    same "Platinum's terrain-attribute block" "$pl_sz" "0x800"
+    same "HeartGold's terrain-attribute block" "$hg_sz" "0x800"
+
+    # The behaviour/collision split the page calls free is Platinum's own.
+    grep -q 'define TERRAIN_ATTRIBUTES_COLLISION_SHIFT *15' "$PL_ATTRS" \
+        && ok "the collision bit is still 15" \
+        || bad "Platinum moved TERRAIN_ATTRIBUTES_COLLISION_SHIFT off 15"
+    grep -q 'define TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK *0xFF' "$PL_ATTRS" \
+        && ok "the behaviour mask is still the low byte" \
+        || bad "Platinum moved TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK off 0xFF"
+
+    # This used to be a tripwire waiting for a terrain-behaviour enum to appear,
+    # because while neither tree named a value the page's "no oracle" held. Both
+    # trees name them now -- check_enum above is that fact -- so what is left worth
+    # holding is WHERE the names live: not beside the attribute layout, which is
+    # why the wall looked solid for as long as it did.
+    # A value name would be a bare TILE_BEHAVIOR_<something>; the one hit these
+    # headers do have is TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK, which is layout.
+    # Counted rather than grep -v'd: an inverted grep over an empty pipe exits 0
+    # here and would pass for the wrong reason.
+    strays=$(cat "$PL_ATTRS" "$HG_ATTRS" 2>/dev/null \
+             | grep -c 'TILE_BEHAVIOR_' || true)
+    masks=$(cat "$PL_ATTRS" "$HG_ATTRS" 2>/dev/null \
+            | grep -c 'TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK' || true)
+    same "behaviour names defined beside the attribute layout" \
+         "$((strays - masks))" "0"
+else
+    echo "  SKIP (terrain attributes; no $absent)"
+fi
+
 says "0x800 bytes, 32 × 32 \`u16\`" "the page still calls the block 32 by 32"
 
-# The behaviour/collision split the page calls free is Platinum's own.
-grep -q 'define TERRAIN_ATTRIBUTES_COLLISION_SHIFT *15' "$PL_ATTRS" \
-    && ok "the collision bit is still 15" \
-    || bad "Platinum moved TERRAIN_ATTRIBUTES_COLLISION_SHIFT off 15"
-grep -q 'define TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK *0xFF' "$PL_ATTRS" \
-    && ok "the behaviour mask is still the low byte" \
-    || bad "Platinum moved TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK off 0xFF"
-
-# This used to be a tripwire waiting for a terrain-behaviour enum to appear,
-# because while neither tree named a value the page's "no oracle" held. Both
-# trees name them now -- check_enum above is that fact -- so what is left worth
-# holding is WHERE the names live: not beside the attribute layout, which is
-# why the wall looked solid for as long as it did.
-# A value name would be a bare TILE_BEHAVIOR_<something>; the one hit these
-# headers do have is TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK, which is layout.
-# Counted rather than grep -v'd: an inverted grep over an empty pipe exits 0
-# here and would pass for the wrong reason.
-strays=$(cat "$PL_ATTRS" "$HG_ATTRS" 2>/dev/null \
-         | grep -c 'TILE_BEHAVIOR_' || true)
-masks=$(cat "$PL_ATTRS" "$HG_ATTRS" 2>/dev/null \
-        | grep -c 'TERRAIN_ATTRIBUTES_TILE_BEHAVIOR_MASK' || true)
-same "behaviour names defined beside the attribute layout" \
-     "$((strays - masks))" "0"
-
 # --- land data: the header order the page prints, read back out of the loader ---
-order=$(sed -n '/LandDataHeader_Load(NARC/,/^}/p' "$PL_LAND" \
-        | sed -n 's/.*landDataHeader->\([A-Za-z]*\)Size.*/\1/p' | tr '\n' ' ')
-same "Platinum's land-data header order" \
-     "$(echo $order)" "terrainAttributes mapProps mapModel bdhc"
+if have "$PL_LAND"; then
+    order=$(sed -n '/LandDataHeader_Load(NARC/,/^}/p' "$PL_LAND" \
+            | sed -n 's/.*landDataHeader->\([A-Za-z]*\)Size.*/\1/p' | tr '\n' ' ')
+    same "Platinum's land-data header order" \
+         "$(echo $order)" "terrainAttributes mapProps mapModel bdhc"
+else
+    echo "  SKIP (the land-data header order; no $absent)"
+fi
 
 # --- matrix: the one ceiling the page says is in the engine, not the data ---
-pl_w=$(awk '/define MAP_MATRIX_MAX_WIDTH/ { print $3 }' "$PL_MATRIX")
-hg_max=$(awk '/define MAP_MATRIX_MAX_SIZE/ { print $3 }' "$HG_MATRIX")
-same "Platinum's matrix width cap" "$pl_w" "30"
-same "HeartGold's matrix cell cap" "$hg_max" "799"
+if have "$PL_MATRIX" "$HG_MATRIX"; then
+    pl_w=$(awk '/define MAP_MATRIX_MAX_WIDTH/ { print $3 }' "$PL_MATRIX")
+    hg_max=$(awk '/define MAP_MATRIX_MAX_SIZE/ { print $3 }' "$HG_MATRIX")
+    same "Platinum's matrix width cap" "$pl_w" "30"
+    same "HeartGold's matrix cell cap" "$hg_max" "799"
+else
+    echo "  SKIP (the matrix caps; no $absent)"
+fi
+
 says "47 × 17 = 799 cells" "the page still names HeartGold's world matrix"
 
 # --- script commands: the count that says there is no conversion ---
-pl_cmds=$(grep -c '^ *ScriptCommand(' "$PL_SCRCMD")
-hg_cmds=$(sed 's,//.*,,' "$HG_SCRCMD" | grep -c '^ *[A-Za-z_][A-Za-z0-9_]*, *$')
-same "Platinum's script command count" "$pl_cmds" "840"
-same "HeartGold's script command count" "$hg_cmds" "853"
+if have "$PL_SCRCMD" "$HG_SCRCMD"; then
+    pl_cmds=$(grep -c '^ *ScriptCommand(' "$PL_SCRCMD")
+    hg_cmds=$(sed 's,//.*,,' "$HG_SCRCMD" | grep -c '^ *[A-Za-z_][A-Za-z0-9_]*, *$')
+    same "Platinum's script command count" "$pl_cmds" "840"
+    same "HeartGold's script command count" "$hg_cmds" "853"
 
-# Same handler name at the same opcode, compared position for position.
-sed -n 's/^ *ScriptCommand( *[A-Za-z0-9_]* *, *ScrCmd_\([A-Za-z0-9_]*\) *).*/\1/p' \
-    "$PL_SCRCMD" | tr 'A-Z' 'a-z' > "${TMPDIR:-/tmp}/mapfmt.pl.$$"
-sed 's,//.*,,' "$HG_SCRCMD" \
-    | sed -n 's/^ *ScrCmd_\([A-Za-z0-9_]*\), *$/\1/p' | tr 'A-Z' 'a-z' \
-    > "${TMPDIR:-/tmp}/mapfmt.hg.$$"
-agree=$(paste "${TMPDIR:-/tmp}/mapfmt.pl.$$" "${TMPDIR:-/tmp}/mapfmt.hg.$$" \
-        | awk -F'\t' '$1 != "" && $1 == $2' | wc -l | tr -d ' ')
-rm -f "${TMPDIR:-/tmp}/mapfmt.pl.$$" "${TMPDIR:-/tmp}/mapfmt.hg.$$"
-same "opcodes holding the same handler in both" "$agree" "26"
+    # Same handler name at the same opcode, compared position for position.
+    sed -n 's/^ *ScriptCommand( *[A-Za-z0-9_]* *, *ScrCmd_\([A-Za-z0-9_]*\) *).*/\1/p' \
+        "$PL_SCRCMD" | tr 'A-Z' 'a-z' > "${TMPDIR:-/tmp}/mapfmt.pl.$$"
+    sed 's,//.*,,' "$HG_SCRCMD" \
+        | sed -n 's/^ *ScrCmd_\([A-Za-z0-9_]*\), *$/\1/p' | tr 'A-Z' 'a-z' \
+        > "${TMPDIR:-/tmp}/mapfmt.hg.$$"
+    agree=$(paste "${TMPDIR:-/tmp}/mapfmt.pl.$$" "${TMPDIR:-/tmp}/mapfmt.hg.$$" \
+            | awk -F'\t' '$1 != "" && $1 == $2' | wc -l | tr -d ' ')
+    rm -f "${TMPDIR:-/tmp}/mapfmt.pl.$$" "${TMPDIR:-/tmp}/mapfmt.hg.$$"
+    same "opcodes holding the same handler in both" "$agree" "26"
+else
+    echo "  SKIP (the script command tables; no $absent)"
+fi
 
 # --- map headers: the counts the table publishes ---
-pl_maps=$(grep -c '^ *\[MAP_[A-Z0-9_]*\] *= *{' "$PL_HEADERS")
-hg_maps=$(grep -c '^ *\[MAP_[A-Z0-9_]*\] *= *{' "$HG_HEADERS")
-same "Platinum's map header count" "$pl_maps" "593"
-same "HeartGold's map header count" "$hg_maps" "540"
+if have "$PL_HEADERS" "$HG_HEADERS"; then
+    pl_maps=$(grep -c '^ *\[MAP_[A-Z0-9_]*\] *= *{' "$PL_HEADERS")
+    hg_maps=$(grep -c '^ *\[MAP_[A-Z0-9_]*\] *= *{' "$HG_HEADERS")
+    same "Platinum's map header count" "$pl_maps" "593"
+    same "HeartGold's map header count" "$hg_maps" "540"
+    # And the band the client will resolve a header in, which is those two
+    # counts plus the authored hub sitting in the slot between them. idmap.c
+    # refuses anything above it, so a header the porter grows past this bound
+    # would arrive and be turned away as if the map did not exist.
+    first=$(sed -n 's/^#define MMO_MAP_HEADER_PORTED_FIRST *\([0-9]*\).*/\1/p' \
+            "$ROOT/include/idmap.h")
+    count=$(sed -n 's/^#define MMO_MAP_HEADER_PORTED_COUNT *\([0-9]*\).*/\1/p' \
+            "$ROOT/include/idmap.h")
+    same "the ported band starts after the image and its hub" \
+        "$first" "$((pl_maps + 1))"
+    same "the ported band is HeartGold's whole header table" "$count" "$hg_maps"
+else
+    echo "  SKIP (the map header counts; no $absent)"
+fi
 
 # --- the one field at the same offset, which is the whole map-header claim ---
-grep -q 'u16 eventsArchiveID;' "$PL/include/map_header.h" \
-    && grep -q 'u16 eventsBank;' "$HG/include/map_header.h" \
-    && ok "both map headers still carry an events bank" \
-    || bad "a map header renamed its events bank; the 0x10 row is stale"
+if have "$PL/include/map_header.h" "$HG/include/map_header.h"; then
+    grep -q 'u16 eventsArchiveID;' "$PL/include/map_header.h" \
+        && grep -q 'u16 eventsBank;' "$HG/include/map_header.h" \
+        && ok "both map headers still carry an events bank" \
+        || bad "a map header renamed its events bank; the 0x10 row is stale"
+else
+    echo "  SKIP (the events bank field; no $absent)"
+fi
 
 # --- the three tables a map port reads besides TERRAIN_MAP ---
 #
@@ -642,24 +697,29 @@ do
 done
 
 # The camera templates cross twice: mmo/CAMERAS for the porter and a C block
-# in the field_camera patch for the engine. The generator prints the block,
-# and every line of it has to be in the patch verbatim.
+# for the engine. The block lands in two files: the rows are designated
+# initializers inside the engine's own template array, so they are in the
+# field_camera patch, and the look-at offsets are an array of our own, so they
+# are in the mod source that applies them. The generator prints both halves and
+# every line of it has to be in one of the two verbatim.
 if [ -n "$HG" ] && [ -d "$HG" ] && command -v python3 >/dev/null 2>&1; then
     campatch="$ROOT/mods/platrevamp/patches/src/overlay005/field_camera.c.patch"
+    camsrc="$ROOT/mods/platrevamp/src/platrevamp_camera.c"
     camblock="${TMPDIR:-/tmp}/mapfmt.cameras.$$"
     if python3 "$ROOT/tools/gen_cameras.py" "$HG" --c > "$camblock" 2>/dev/null; then
         cammissing=0
         while IFS= read -r camline; do
             [ -z "$camline" ] && continue
-            if ! grep -qF -- "$camline" "$campatch"; then
+            if ! grep -qF -- "$camline" "$campatch" && ! grep -qF -- "$camline" "$camsrc"; then
                 cammissing=$((cammissing + 1))
             fi
         done < "$camblock"
         if [ "$cammissing" -eq 0 ]; then
-            ok "the field_camera patch carries every line of the generated camera block"
+            ok "the camera patch and mod source carry every line of the generated block"
         else
-            bad "the field_camera patch is missing $cammissing line(s) of the generated" \
-                "camera block; rerun tools/gen_cameras.py --c and paste"
+            bad "$cammissing line(s) of the generated camera block are in neither" \
+                "the field_camera patch nor platrevamp_camera.c; rerun" \
+                "tools/gen_cameras.py --c and paste"
         fi
     else
         bad "tools/gen_cameras.py --c refused"
@@ -718,6 +778,9 @@ if [ ! -f "$TMAP" ]; then
     bad "mmo/TERRAIN_MAP is missing; the terrain verdict rests on it"
 elif ! command -v python3 >/dev/null 2>&1; then
     ok "TERRAIN_MAP left unchecked (no python3 to regenerate it with)"
+elif ! have "$PL/include/constants/field/map_tile_behaviors.h" \
+            "$HG/include/constants/metatile_behavior.h"; then
+    echo "  SKIP (TERRAIN_MAP; no $absent to regenerate it from)"
 else
     gen="${TMPDIR:-/tmp}/mapfmt.terrain.$$"
     if python3 "$ROOT/tools/gen_terrain_map.py" "$PL" "$HG" "$gen" >/dev/null 2>&1
@@ -927,7 +990,11 @@ echo "a ported map's wild encounters rest on two trees agreeing:"
 # agrees about them, because the id that lands in a table is served to a client
 # that looks it up in its own. So: every species both headers name, at the same
 # number, or the count of disagreements says so.
-if command -v python3 >/dev/null 2>&1; then
+if ! command -v python3 >/dev/null 2>&1; then
+    ok "the species agreement left unchecked (no python3)"
+elif ! have "$HG/include/constants/species.h" "$PL/generated/species.txt"; then
+    echo "  SKIP (the species agreement; no $absent)"
+else
     agree=$(python3 - "$HG" "$PL" <<'EOF'
 import re, sys
 from pathlib import Path
@@ -948,8 +1015,6 @@ EOF
 )
     same "species both games name, at the same number" \
          "$(echo "$agree" | awk '{print ($1 == $3) ? "all" : "not all"}')" "all"
-else
-    ok "the species agreement left unchecked (no python3)"
 fi
 
 # And the join. A map meets something when its header names an encounter bank,
@@ -988,6 +1053,9 @@ if [ ! -f "$SCRCMD" ]; then
     bad "mmo/SCRCMD is missing; a ported script rests on it"
 elif ! command -v python3 >/dev/null 2>&1; then
     ok "SCRCMD left unchecked (no python3 to regenerate it with)"
+elif ! have "$HG/include/constants/std_script.h" \
+            "$PL/include/data/scripts/scrcmd.h"; then
+    echo "  SKIP (SCRCMD; no $absent to regenerate it from)"
 else
     gen="${TMPDIR:-/tmp}/mapfmt.scrcmd.$$"
     if python3 "$ROOT/tools/gen_scripts.py" "$HG" "$PL" "$gen" >/dev/null 2>&1
@@ -1070,18 +1138,22 @@ fi
 # the patched engine reads it out of the package, so those ids must run
 # contiguously from the count with no hole for the archive to refuse.
 classes=$(grep -c '^hg ' "$TRC" 2>/dev/null || :)
-plclasses=$(grep -c 'TRAINER_CLASS_[A-Z_0-9]* *= *[0-9]' \
-    "$PL/build/rom/generated/trainer_classes.h" 2>/dev/null || :)
-over=$(awk -v n="${plclasses:-0}" \
-       '$1 == "hg" && $4 != "appended" && $3 + 0 >= n { c++ }
-       END { print c + 0 }' "$TRC" 2>/dev/null)
-same "rows sending a trainer past this game's ${plclasses:-?} classes unappended" \
-     "${over:-?}" "0"
-runs=$(awk -v n="${plclasses:-0}" \
-       '$1 == "hg" && $4 == "appended" { seen[$3 + 0] = 1; k++ }
-       END { ok = (k > 0); for (i = n; i < n + k; i++) if (!seen[i]) ok = 0;
-             print ok ? "contiguously" : "with a hole" }' "$TRC" 2>/dev/null)
-same "the appended classes run from ${plclasses:-?}" "${runs:-?}" "contiguously"
+if have "$PL/build/rom/generated/trainer_classes.h"; then
+    plclasses=$(grep -c 'TRAINER_CLASS_[A-Z_0-9]* *= *[0-9]' \
+        "$PL/build/rom/generated/trainer_classes.h")
+    over=$(awk -v n="${plclasses:-0}" \
+           '$1 == "hg" && $4 != "appended" && $3 + 0 >= n { c++ }
+           END { print c + 0 }' "$TRC" 2>/dev/null)
+    same "rows sending a trainer past this game's ${plclasses:-?} classes unappended" \
+         "${over:-?}" "0"
+    runs=$(awk -v n="${plclasses:-0}" \
+           '$1 == "hg" && $4 == "appended" { seen[$3 + 0] = 1; k++ }
+           END { ok = (k > 0); for (i = n; i < n + k; i++) if (!seen[i]) ok = 0;
+                 print ok ? "contiguously" : "with a hole" }' "$TRC" 2>/dev/null)
+    same "the appended classes run from ${plclasses:-?}" "${runs:-?}" "contiguously"
+else
+    echo "  SKIP (the class ceiling; no $absent)"
+fi
 same "classes the table pairs or stands in for" \
      "$(test "${classes:-0}" -ge 100 && echo many || echo few)" "many"
 
@@ -1090,8 +1162,14 @@ same "classes the table pairs or stands in for" \
 # 3000 and `_std_npc_trainer_2` 5000 there, SCRIPT_ID_OFFSET_SINGLE_BATTLES and
 # _DOUBLE_BATTLES here. A tree that moved one would silently send every ported
 # trainer to somebody else's fight.
+if ! have "$HG/include/constants/std_script.h" "$PL/include/script_manager.h"
+then
+    echo "  SKIP (the two script-id bases; no $absent)"
+fi
 for pair in "SINGLE _std_npc_trainer SCRIPT_ID_OFFSET_SINGLE_BATTLES" \
             "DOUBLE _std_npc_trainer_2 SCRIPT_ID_OFFSET_DOUBLE_BATTLES"; do
+    have "$HG/include/constants/std_script.h" "$PL/include/script_manager.h" \
+        || continue
     set -- $pair
     hgv=$(sed -n "s/^#define $2  *\([0-9][0-9]*\).*/\1/p" \
           "$HG/include/constants/std_script.h" 2>/dev/null | head -1)
@@ -1108,6 +1186,7 @@ done
 # number past that to a block of its own at the top of the array. If the
 # porter's idea of "how many this game shipped" and the block's width disagree,
 # the first ported trainer beaten sets a flag of this game's story.
+if have "$PL/build/rom/generated/vars_flags.h"; then
 shipped=$(python3 - "$PL" <<'EOS' 2>/dev/null
 import re, sys
 from pathlib import Path
@@ -1120,7 +1199,10 @@ print(b - a + 1 if a is not None and b is not None else "?")
 EOS
 )
 ours=$(sed -n 's/^PL_TRAINER_COUNT = \([0-9]*\).*/\1/p' "$ROOT/tools/porttrainers.py")
-same "trainers this game ships a defeated flag for" "${shipped:-?}" "${ours:-?}"
+    same "trainers this game ships a defeated flag for" "${shipped:-?}" "${ours:-?}"
+else
+    echo "  SKIP (the defeated-flag count; no $absent)"
+fi
 
 PATCH=$ROOT/mods/platrevamp/patches/include/vars_flags.h.patch
 portmax=$(sed -n 's/^+#define PLATREVAMP_PORTED_TRAINERS_MAX  *\([0-9]*\).*/\1/p' \
@@ -1199,7 +1281,9 @@ fi
 # the fill lands past the block and says nothing.
 hgtrainers=$(grep -c '^#define TRAINER_[A-Z_0-9]*  *[0-9]' \
     "$HG/include/constants/trainers.h" 2>/dev/null || :)
-if [ "${portmax:-0}" -ge "${hgtrainers:-99999}" ]; then
+if ! have "$HG/include/constants/trainers.h"; then
+    echo "  SKIP (the ported flag block's ceiling; no $absent)"
+elif [ "${portmax:-0}" -ge "${hgtrainers:-99999}" ]; then
     ok "the ported flag block holds all ${hgtrainers} of heartgold's trainers"
 else
     bad "the ported flag block is ${portmax} and heartgold has ${hgtrainers}"

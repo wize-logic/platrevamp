@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "cartridge.h"
 #include "mmo_update_notice.h"
 #include "platform.h"
 #include "soundcompose.h"
@@ -19,12 +20,24 @@ static char s_exe[MMO_LAUNCH_PATH + 24];
 /* The report the last offer named, so the take can be answered. */
 static char s_report[MMO_LAUNCH_PATH];
 
+/*
+ * Which of the install's saved games this door plays.
+ *
+ * ONE, AND SAID RATHER THAN ASSUMED. The desktop front door holds
+ * MMO_LAUNCH_SLOTS of them and a row for choosing; this door has no such row
+ * yet, and a handheld with one player is the case it was built for. Slot 1 is
+ * the folder that was always there, so this is the game every version of this
+ * app has played -- naming it here is what keeps that true the day the desktop
+ * default moves.
+ */
+#define FDL_SLOT 1
+
 void fdl_root(const char *external_dir)
 {
     if (external_dir == NULL || external_dir[0] == '\0')
         return;
     snprintf(s_root, sizeof s_root, "%s", external_dir);
-    snprintf(s_dir, sizeof s_dir, "%s/save", s_root);
+    mmo_launch_slot_dir(s_root, FDL_SLOT, s_dir, sizeof s_dir);
     snprintf(s_exe, sizeof s_exe, "%s/bin/pokeplatinum", s_root);
     setenv("PLATREVAMP_ROOT", s_root, 0);
 }
@@ -152,24 +165,14 @@ void fdl_housekeep(char *note, size_t cap)
     say_landed(note, cap);
 }
 
-/* What a header code is, for the sentence that refuses it. */
+/* What a header code is, for the sentence that refuses it. The registry
+ * names every cartridge this client knows, so the phone's refusal and the
+ * desktop's are the same words about the same image. */
 static const char *code_name(const char *code)
 {
-    if (strncmp(code, "CPU", 3) == 0)
-        return "Platinum";
-    if (strncmp(code, "ADA", 3) == 0)
-        return "Diamond";
-    if (strncmp(code, "APA", 3) == 0)
-        return "Pearl";
-    if (strncmp(code, "IPK", 3) == 0)
-        return "Heart Gold";
-    if (strncmp(code, "IPG", 3) == 0)
-        return "Soul Silver";
-    if (strncmp(code, "IRB", 3) == 0)
-        return "Black";
-    if (strncmp(code, "IRA", 3) == 0)
-        return "White";
-    return "another game";
+    const MmoCartridge *c = mmo_cartridge_slot_of(code);
+
+    return c != NULL ? c->name : "another game";
 }
 
 int fdl_slot_header(int slot, const unsigned char *hdr, size_t n,
@@ -216,7 +219,7 @@ int fdl_offer(long *save_seconds, long *server_seconds)
 
     if (s_root[0] == '\0')
         return 0;
-    r = mmo_launch_import_offer(s_exe, &o);
+    r = mmo_launch_import_offer(s_exe, FDL_SLOT, &o);
     if (save_seconds != NULL)
         *save_seconds = o.save_seconds;
     if (server_seconds != NULL)
@@ -255,7 +258,8 @@ int fdl_prepare_online(int take, char *note, size_t cap)
      * export, the desktop's own rule: the session is what the player
      * pressed for, and Continue Offline can wait for a launch that could
      * tidy up after the last one. */
-    if (mmo_launch_export_open(s_exe, (long)getpid(), &x, err, sizeof err) != 0)
+    if (mmo_launch_export_open(s_exe, FDL_SLOT, (long)getpid(), &x, err,
+                               sizeof err) != 0)
         note_add(note, cap, err);
     else
         setenv("PLATREVAMP_EXPORT", x.save, 0);
@@ -266,8 +270,8 @@ int fdl_prepare_online(int take, char *note, size_t cap)
         /* And the sessions behind it, so the server can check the save
          * against the play that produced it. Never a reason not to offer
          * the save: without them it lands the same way and stays marked. */
-        if (mmo_launch_chain_collect(s_exe, chain, sizeof chain, cerr,
-                                     sizeof cerr) == 1)
+        if (mmo_launch_chain_collect(s_exe, FDL_SLOT, chain, sizeof chain,
+                                     cerr, sizeof cerr) == 1)
             setenv("PLATREVAMP_IMPORT_CHAIN", chain, 0);
         else if (cerr[0] != '\0')
             note_add(note, cap, cerr);
@@ -283,13 +287,20 @@ int fdl_prepare_offline(char *note, size_t cap)
 
     if (s_root[0] == '\0')
         return -1;
-    if (mmo_launch_offline_open(s_exe, NULL, &o, err, sizeof err) != 0) {
+    if (mmo_launch_offline_open(s_exe, FDL_SLOT, NULL, &o, err,
+                                sizeof err) != 0) {
         note_add(note, cap, err);
         return -1;
     }
     if (mmo_launch_offline_begin(&o, mmo_update_notice_revision(), err,
                                  sizeof err) != 0) {
         note_add(note, cap, err);
+        /* The open above claimed the save for a session that is not going to
+         * start. Held from here it would be held for the life of the app --
+         * the door the game goes through never comes back -- and the rows
+         * that ask for the same file, PLAY OFFLINE and RESTORE SAVE, would
+         * both be refused against a game nobody is playing. */
+        mmo_launch_offline_close(&o);
         return -1;
     }
     /* Overwriting, for the reason fdl_prepare_online gives. */

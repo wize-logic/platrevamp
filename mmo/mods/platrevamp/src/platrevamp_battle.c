@@ -72,6 +72,8 @@
 #include "battle/battle_lib.h"
 #include "battle/battle_system.h"
 
+#include "../../../include/endpoint.h"
+
 void BattleController_SendMessage(BattleSystem *battleSys, int recipient,
     int battler, void *message, u8 size);
 
@@ -150,7 +152,7 @@ static void platrevamp_battle_init(void)
         fprintf(sTrace, "platrevamp-battle 1\n");
     }
 
-    path = getenv("PLATREVAMP_BATTLE_SOURCE");
+    path = platrevamp_dev_env("PLATREVAMP_BATTLE_SOURCE");
     if (path != NULL && path[0] != '\0') {
         char head[32];
 
@@ -167,7 +169,7 @@ static void platrevamp_battle_init(void)
     }
 
     if (!sHalt) {
-        path = getenv("PLATREVAMP_BATTLE_HALT");
+        path = platrevamp_dev_env("PLATREVAMP_BATTLE_HALT");
         if (path != NULL && path[0] != '\0' && path[0] != '0') {
             sHalt = 1;
         }

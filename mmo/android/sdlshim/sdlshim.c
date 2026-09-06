@@ -1626,20 +1626,23 @@ static void pad_release_locked(void)
  * and neither owner should have to be told about a variable -- a phone never
  * sends a gamepad keycode and keeps the pad, an RG556 sends one on the first
  * press and drops it.
+ *
+ * ASKED EVERY TIME, NOT ONCE. This used to cache the first answer in a
+ * static, and the first answer is the one from before the front door has
+ * had a word: the door draws on this shim, so the pad is already answering
+ * for its own touches while the settings that decide the pad are still in a
+ * file. Whichever way the player had it set, the run got the default until
+ * the app was killed and started again -- and the reading is a getenv, so
+ * there was nothing to cache it for.
  */
 static int pad_mode(void)
 {
-    static int v = -1;
+    const char *e = getenv("PLATREVAMP_TOUCH_PAD");
 
-    if (v < 0) {
-        const char *e = getenv("PLATREVAMP_TOUCH_PAD");
-
-        if (e == NULL || *e == '\0')      v = 2;   /* auto */
-        else if (e[0] == '0')             v = 0;
-        else if (e[0] == '1')             v = 1;
-        else                              v = 2;
-    }
-    return v;
+    if (e == NULL || *e == '\0') return 2;      /* auto */
+    if (e[0] == '0')             return 0;
+    if (e[0] == '1')             return 1;
+    return 2;
 }
 
 static int pad_on(void)
@@ -2532,9 +2535,21 @@ static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static AAudioStream *g_stream;
 static SDL_AudioSpec g_spec;
 static int g_audio_paused = 1;          /* SDL opens devices paused */
+static int g_audio_open;                /* a device is open: reopens allowed */
+static int g_audio_reopens;             /* consecutive ones that delivered
+                                           nothing; only AAudio's own
+                                           callbacks touch it, and AAudio.h
+                                           promises never two at once */
 static int g_out_rate;
 static double g_res_pos;
 static int16_t g_res_scratch[4096 * 2];
+
+/* How many reopens in a row may deliver no audio at all before the shim
+ * stops trying. A route change that works resets this from the data
+ * callback, so this is only ever reached by a stream that dies as fast as
+ * it can be opened -- and answering that with silence and a line in the log
+ * beats answering it with a thread every 200 ms for the rest of the run. */
+enum { AUDIO_REOPEN_MAX = 8 };
 
 static aaudio_data_callback_result_t audio_cb(AAudioStream *stream,
                                               void *user, void *data,
@@ -2545,6 +2560,9 @@ static aaudio_data_callback_result_t audio_cb(AAudioStream *stream,
     (void)stream; (void)user;
     if (frames <= 0)
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    /* This stream is delivering, so whatever it took to get here worked and
+     * the next disconnection starts its own count. */
+    g_audio_reopens = 0;
     pthread_mutex_lock(&g_audio_lock);
     if (g_audio_paused || g_background || g_spec.callback == NULL) {
         memset(data, 0, (size_t)frames * 4);
@@ -2587,63 +2605,178 @@ static aaudio_data_callback_result_t audio_cb(AAudioStream *stream,
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
+/*
+ * A STREAM THAT DIES IS OPENED AGAIN, ON A THREAD OF ITS OWN.
+ *
+ * AAudio reports every disconnection through the error callback -- headphones
+ * pulled, a bluetooth speaker taken away, the route changed under the app --
+ * and the stream is finished from that moment: no further data callback ever
+ * arrives, so the game plays to nobody for the rest of the session and the
+ * only cure is killing the app. Nothing above notices, because the mixer is
+ * still being asked for samples right up to the disconnection and never
+ * again after it.
+ *
+ * WHERE the recovery happens is not ours to choose. AAudio.h forbids
+ * requestStop, requestPause, close and waitForStateChange inside the error
+ * callback and says in as many words: "In response, this function should
+ * signal or create another thread to stop and close this stream. The other
+ * thread could then reopen a stream on another device." So the callback
+ * hands the dead stream to a detached thread and returns.
+ */
+static void audio_err_cb(AAudioStream *stream, void *user,
+                         aaudio_result_t err);
+
+/* Build, open and start a stream for the rate the game asked for, and say
+ * what the device gave back. Holds no lock: opening blocks, and the data
+ * callback wants that lock. */
+static AAudioStream *audio_stream_open(int freq, int *rate)
+{
+    AAudioStreamBuilder *b = NULL;
+    AAudioStream *s = NULL;
+
+    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK)
+        return NULL;
+    AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setChannelCount(b, 2);
+    AAudioStreamBuilder_setSampleRate(b, freq);
+    AAudioStreamBuilder_setPerformanceMode(b,
+                                           AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setDataCallback(b, audio_cb, NULL);
+    AAudioStreamBuilder_setErrorCallback(b, audio_err_cb, NULL);
+    if (AAudioStreamBuilder_openStream(b, &s) != AAUDIO_OK) {
+        AAudioStreamBuilder_delete(b);
+        return NULL;
+    }
+    AAudioStreamBuilder_delete(b);
+    *rate = AAudioStream_getSampleRate(s);
+    if (AAudioStream_requestStart(s) != AAUDIO_OK) {
+        AAudioStream_close(s);
+        return NULL;
+    }
+    return s;
+}
+
+/* The recovery. `arg` is the stream the error arrived on, which is this
+ * thread's to stop and close and nobody else's. */
+static void *audio_restart(void *arg)
+{
+    AAudioStream *dead = arg, *fresh;
+    struct timespec ts;
+    int freq, rate = 0;
+
+    pthread_mutex_lock(&g_audio_lock);
+    if (g_stream != dead) {        /* closed, or already replaced */
+        pthread_mutex_unlock(&g_audio_lock);
+        return NULL;
+    }
+    g_stream = NULL;
+    freq = g_spec.freq;
+    pthread_mutex_unlock(&g_audio_lock);
+
+    AAudioStream_requestStop(dead);
+    AAudioStream_close(dead);
+
+    /* A moment for the route to settle. A device in the middle of being
+     * swapped refuses the open, and the wait is also what stops a stream
+     * that dies the instant it starts from spinning threads here. */
+    ts.tv_sec = 0;
+    ts.tv_nsec = 200 * 1000 * 1000;
+    nanosleep(&ts, NULL);
+
+    fresh = audio_stream_open(freq, &rate);
+    pthread_mutex_lock(&g_audio_lock);
+    if (fresh == NULL) {
+        pthread_mutex_unlock(&g_audio_lock);
+        LOGE("audio: the stream disconnected and would not reopen");
+        return NULL;
+    }
+    if (!g_audio_open || g_stream != NULL) {
+        /* The game closed the device while this was opening, or something
+         * else got there first: this stream has no owner. */
+        pthread_mutex_unlock(&g_audio_lock);
+        AAudioStream_requestStop(fresh);
+        AAudioStream_close(fresh);
+        return NULL;
+    }
+    g_stream = fresh;
+    g_out_rate = rate;
+    g_res_pos = 0.0;
+    pthread_mutex_unlock(&g_audio_lock);
+    LOGI("audio: reopened, device at %d Hz (%d wanted)", rate, freq);
+    return NULL;
+}
+
+static void audio_err_cb(AAudioStream *stream, void *user,
+                         aaudio_result_t err)
+{
+    pthread_t t;
+
+    (void)user;
+    LOGI("audio: stream error %s", AAudio_convertResultToText(err));
+    if (++g_audio_reopens > AUDIO_REOPEN_MAX) {
+        LOGE("audio: %d reopens delivered nothing; leaving it silent",
+             AUDIO_REOPEN_MAX);
+        return;
+    }
+    if (pthread_create(&t, NULL, audio_restart, stream) != 0)
+        LOGE("audio: no thread to reopen the stream on");
+    else
+        pthread_detach(t);
+}
+
 SDL_AudioDeviceID SDL_OpenAudioDevice(const char *device, int iscapture,
                                       const SDL_AudioSpec *want,
                                       SDL_AudioSpec *obtained,
                                       int allowed_changes)
 {
-    AAudioStreamBuilder *b = NULL;
+    AAudioStream *s;
+    int rate = 0;
 
     (void)device; (void)iscapture; (void)allowed_changes;
     if (want == NULL || g_stream != NULL) {
         set_err("audio: already open");
         return 0;
     }
-    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) {
-        set_err("audio: no stream builder");
-        return 0;
-    }
-    AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
-    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
-    AAudioStreamBuilder_setChannelCount(b, 2);
-    AAudioStreamBuilder_setSampleRate(b, want->freq);
-    AAudioStreamBuilder_setPerformanceMode(b,
-                                           AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-    AAudioStreamBuilder_setDataCallback(b, audio_cb, NULL);
-    if (AAudioStreamBuilder_openStream(b, &g_stream) != AAUDIO_OK) {
-        AAudioStreamBuilder_delete(b);
-        g_stream = NULL;
+    g_spec = *want;
+    g_res_pos = 0.0;
+    g_audio_paused = 1;
+    g_audio_reopens = 0;
+    s = audio_stream_open(want->freq, &rate);
+    if (s == NULL) {
         set_err("audio: cannot open a stream");
         return 0;
     }
-    AAudioStreamBuilder_delete(b);
-    g_spec = *want;
-    g_out_rate = AAudioStream_getSampleRate(g_stream);
-    g_res_pos = 0.0;
-    g_audio_paused = 1;
+    pthread_mutex_lock(&g_audio_lock);
+    g_stream = s;
+    g_out_rate = rate;
+    g_audio_open = 1;
+    pthread_mutex_unlock(&g_audio_lock);
     if (obtained != NULL) {
         *obtained = *want;
         /* The resampler above keeps the callback at want->freq whatever the
          * device runs, which is SDL's own no-changes-allowed promise. */
     }
-    if (AAudioStream_requestStart(g_stream) != AAUDIO_OK) {
-        AAudioStream_close(g_stream);
-        g_stream = NULL;
-        set_err("audio: cannot start");
-        return 0;
-    }
-    LOGI("audio: %d Hz wanted, device at %d Hz%s", want->freq, g_out_rate,
-         g_out_rate == want->freq ? "" : " (resampled)");
+    LOGI("audio: %d Hz wanted, device at %d Hz%s", want->freq, rate,
+         rate == want->freq ? "" : " (resampled)");
     return 1;
 }
 
 void SDL_CloseAudioDevice(SDL_AudioDeviceID dev)
 {
+    AAudioStream *s;
+
     (void)dev;
-    if (g_stream != NULL) {
-        AAudioStream_requestStop(g_stream);
-        AAudioStream_close(g_stream);
-        g_stream = NULL;
+    /* Cleared under the lock and closed outside it: closing waits for the
+     * data callback to return, and that callback holds this lock. */
+    pthread_mutex_lock(&g_audio_lock);
+    s = g_stream;
+    g_stream = NULL;
+    g_audio_open = 0;
+    pthread_mutex_unlock(&g_audio_lock);
+    if (s != NULL) {
+        AAudioStream_requestStop(s);
+        AAudioStream_close(s);
     }
 }
 

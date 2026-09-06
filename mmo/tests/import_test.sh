@@ -216,9 +216,11 @@ fi
 
 # The species fill's own checks: the personal entries this game already has
 # rebuilt out of the cartridge's, the name bank rewritten unchanged byte for
-# byte, and every letter of a ported name witnessed by a species both games
-# hold. The tool writes nothing if any of them fails, so running it in --check
-# is the gate. Needs both images and SKIPs without either.
+# byte, every letter of a ported name witnessed by a species both games hold,
+# the EVOLUTION members of all 493 shared species rebuilt byte for byte bar the
+# one row Gen 5 added, and the 123 ability names both games hold spelled
+# identically on each side. The tool writes nothing if any of them fails, so
+# running it in --check is the gate. Needs both images and SKIPs without either.
 if ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP (no python3 to check the species fill)"
 elif [ ! -f "$SRC5" ]; then
@@ -227,9 +229,9 @@ elif [ ! -f "$ROM" ]; then
     echo "  SKIP (no built image at $ROM)"
 elif python3 "$ROOT/tools/portspecies.py" --rom "$SRC5" --engine "$ENGINE" \
         --host-rom "$ROM" --check > "$tmp/species.log" 2>&1; then
-    ok "the species fill's three oracles hold on this cartridge"
+    ok "the species fill's oracles hold on this cartridge"
 else
-    bad "the species fill's three oracles hold on this cartridge"
+    bad "the species fill's oracles hold on this cartridge"
     tail -4 "$tmp/species.log"
 fi
 
@@ -556,14 +558,29 @@ else
     # verdict; these are readings, and the client's own table says the same.
     if [ -x "$CLIENT" ]; then
         agree=1
+        why=
         for code in CPUE ADAE IRBO; do
             slot=$("$CLIENT" cartridges "$code" 2>/dev/null | head -1 | cut -d' ' -f2)
-            grep -q "$slot" "$ROOT/CARTRIDGES" || agree=0
+            # An empty slot searched for is `grep -q ""`, which matches any file
+            # there is: a client that printed nothing at all would agree with the
+            # registry about every code. And the slot has to be the one on THAT
+            # code's row rather than a word occurring somewhere in the file --
+            # `platinum` appears on the Pearl row's prose too.
+            if [ -z "$slot" ]; then
+                agree=0
+                why="$why
+       $code: the client named no slot"
+            elif ! grep -q "^$code  *$slot\([ 	]\|$\)" "$ROOT/CARTRIDGES"; then
+                agree=0
+                why="$why
+       $code: the client says $slot, its registry row does not"
+            fi
         done
         if [ "$agree" = 1 ]; then
             ok "the client and the registry name the same slot for a code"
         else
             bad "the client and the registry name the same slot for a code"
+            printf '%s\n' "$why" | sed '/^$/d'
         fi
     else
         echo "  SKIP (no client binary to compare the registry against)"

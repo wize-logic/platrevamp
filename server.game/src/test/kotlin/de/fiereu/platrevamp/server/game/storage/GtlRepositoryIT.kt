@@ -123,6 +123,7 @@ class GtlRepositoryIT :
               caughtLocationLabel = 88,
               friendship = 254,
               heldItemId = 234,
+              status = 0x48,
               offlineOrigin = false,
           )
 

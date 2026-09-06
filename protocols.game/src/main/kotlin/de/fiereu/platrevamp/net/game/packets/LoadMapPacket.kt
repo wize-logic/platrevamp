@@ -200,11 +200,11 @@ object LoadMapPacketCodec : PacketCodec<LoadMapPacket>() {
  *
  * The length here is a signed 32-bit field off the wire, unlike every other blob on this protocol,
  * which is prefixed by a U8 or a U16LE and goes through the shared `bytesPrefixed`. Sizing an
- * allocation from it directly was an out of memory in one packet: this codec is registered for both
- * directions, and a decode runs on any frame whose opcode is known, before a handler is looked up
- * and before the session has authenticated, so an unnamed peer could send forty bytes that said two
- * billion and have the server go and look for them. The same shape has been fixed twice before
- * here, on the input batch and on the chunked transfer.
+ * allocation from it directly was an out of memory in one packet: a decode runs on any frame whose
+ * opcode is known, before a handler is looked up and before the session has authenticated, so a
+ * peer that had this codec in its direction could send forty bytes that said two billion and have
+ * the reader go and look for them. The same shape has been fixed twice before here, on the input
+ * batch and on the chunked transfer.
  *
  * A frame cannot be wider than the framing layer's ceiling, so what is left in the buffer is the
  * only honest upper bound there is, and a length past it describes a packet nobody sent.

@@ -4,6 +4,7 @@ import de.fiereu.platrevamp.common.DEFAULT_FRIENDSHIP
 import de.fiereu.platrevamp.common.MAX_FRIENDSHIP
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
+import de.fiereu.platrevamp.common.enums.Ability
 import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
@@ -28,6 +29,8 @@ private const val SWIFT: Short = 129
 private const val QUICK_ATTACK: Short = 98
 private const val SPLASH: Short = 150
 private const val PECK: Short = 64
+private const val WATER_GUN: Short = 55
+private const val EARTHQUAKE: Short = 89
 // Black's moves, on the shared numbering (codegen/gen5/moves.json).
 private const val HONE_CLAWS: Short = 468
 private const val GUARD_SPLIT: Short = 470
@@ -53,6 +56,8 @@ private fun pokemon(
     moves: List<Short>,
     id: Long,
     friendship: Int = DEFAULT_FRIENDSHIP,
+    seed: Int = 0,
+    hiddenAbility: Boolean = false,
 ): Pokemon {
   val moveRegistry = MoveRegistry()
   val padded = List(4) { i -> moves.getOrNull(i) ?: 0 }
@@ -62,7 +67,7 @@ private fun pokemon(
       container = PokemonContainer.PARTY,
       containerSlot = 0,
       dexId = dexId,
-      seed = 0,
+      seed = seed,
       ot = "",
       nickname = "",
       level = level.toByte(),
@@ -72,7 +77,7 @@ private fun pokemon(
       iVs = IVs(),
       moves = padded.map { PokemonMove(it, (moveRegistry.get(it.toInt())?.pp ?: 0).toByte()) },
       isShiny = false,
-      hasHiddenAbility = false,
+      hasHiddenAbility = hiddenAbility,
       isAlpha = false,
       isSecret = false,
       isFatefulEncounter = false,
@@ -88,9 +93,13 @@ private fun state(
     moves: List<Short>,
     id: Long,
     friendship: Int = DEFAULT_FRIENDSHIP,
+    // The personality value's low bit picks the second ability slot, which is how a monster gets
+    // one that is not its species' first; the Dream World bit picks the third.
+    seed: Int = 0,
+    hiddenAbility: Boolean = false,
 ): BattleMonState {
   val def = speciesRegistry.get(dexId)!!
-  val mon = pokemon(dexId, level, moves, id, friendship)
+  val mon = pokemon(dexId, level, moves, id, friendship, seed, hiddenAbility)
   return BattleMonState(
       id, def, if (id == PLAYER_ID) 0 else null, mon, StatCalculator.computeAll(def, mon))
 }
@@ -478,6 +487,116 @@ class TurnEngineTest :
           return best
         }
         maxDealt(EXTRASENSORY) shouldBeGreaterThan maxDealt(PSYSHOCK)
+      }
+
+      // ------------------------------------------------------------------ abilities
+
+      test("a monster fights with its own ability and not its species' first") {
+        // Azumarill is Thick Fat then Huge Power, and until abilities were wired every battle drew
+        // the first slot for everybody. The low bit of the personality value is what picks.
+        state(184, 30, listOf(TACKLE), PLAYER_ID, seed = 0).ability shouldBe Ability.THICK_FAT
+        state(184, 30, listOf(TACKLE), PLAYER_ID, seed = 1).ability shouldBe Ability.HUGE_POWER
+        // The Dream World slot wins over both, and a species without one keeps what it had.
+        state(184, 30, listOf(TACKLE), PLAYER_ID, seed = 1, hiddenAbility = true).ability shouldBe
+            Ability.SAP_SIPPER
+        state(92, 30, listOf(TACKLE), PLAYER_ID, seed = 1, hiddenAbility = true).ability shouldBe
+            Ability.LEVITATE
+      }
+
+      test("levitate refuses a ground move, and mold breaker takes it anyway") {
+        val gastly = state(92, 40, listOf(SPLASH), WILD_ID)
+        val digger = state(50, 40, listOf(EARTHQUAKE), PLAYER_ID)
+        val floated = engine.resolveTurn(battle(digger, gastly, seed = 3), EARTHQUAKE)
+        floated
+            .filterIsInstance<BattleEvent.DamageDealt>()
+            .none { it.targetId == WILD_ID }
+            .shouldBeTrue()
+        floated.filterIsInstance<BattleEvent.MoveFailed>().shouldNotBeEmpty()
+
+        // Pinsir's second slot is Mold Breaker, so the same move lands on the same target.
+        val breaker = state(127, 40, listOf(EARTHQUAKE), PLAYER_ID, seed = 1)
+        breaker.ability shouldBe Ability.MOLD_BREAKER
+        val target = state(92, 40, listOf(SPLASH), WILD_ID)
+        engine
+            .resolveTurn(battle(breaker, target, seed = 3), EARTHQUAKE)
+            .filterIsInstance<BattleEvent.DamageDealt>()
+            .first { it.targetId == WILD_ID }
+      }
+
+      test("wonder guard lets only a super effective move through") {
+        val shedinja = state(292, 40, listOf(SPLASH), WILD_ID)
+        shedinja.ability shouldBe Ability.WONDER_GUARD
+        // Water is neutral on Bug/Ghost, so Wonder Guard turns it away though the chart does not.
+        engine
+            .resolveTurn(
+                battle(state(7, 40, listOf(WATER_GUN), PLAYER_ID), shedinja, seed = 2), WATER_GUN)
+            .filterIsInstance<BattleEvent.DamageDealt>()
+            .none { it.targetId == WILD_ID }
+            .shouldBeTrue()
+        // Flying is, so it lands.
+        engine
+            .resolveTurn(
+                battle(
+                    state(16, 40, listOf(PECK), PLAYER_ID),
+                    state(292, 40, listOf(SPLASH), WILD_ID),
+                    seed = 2),
+                PECK)
+            .filterIsInstance<BattleEvent.DamageDealt>()
+            .first { it.targetId == WILD_ID }
+      }
+
+      test("huge power doubles the physical hit its species would otherwise land") {
+        fun best(seed: Int): Int {
+          var most = 0
+          for (roll in 0L until 60L) {
+            val player = state(184, 40, listOf(TACKLE), PLAYER_ID, seed = seed)
+            val wild = state(143, 40, listOf(SPLASH), WILD_ID)
+            val before = wild.currentHp
+            val hit =
+                engine
+                    .resolveTurn(battle(player, wild, roll), TACKLE)
+                    .filterIsInstance<BattleEvent.DamageDealt>()
+                    .firstOrNull { it.targetId == WILD_ID } ?: continue
+            if (!hit.crit) most = maxOf(most, before - hit.newHp)
+          }
+          return most
+        }
+        val plain = best(0)
+        val huge = best(1)
+        plain shouldBeGreaterThan 0
+        // Doubling the attack stat does not quite double the damage -- the formula adds two after
+        // the division -- so the claim is that it is far more than half again, not exactly twice.
+        (huge > plain * 3 / 2).shouldBeTrue()
+      }
+
+      test("sturdy holds a knockout at one hit point, but only from full health") {
+        val sudowoodo = state(185, 5, listOf(SPLASH), WILD_ID)
+        sudowoodo.ability shouldBe Ability.STURDY
+        val events =
+            engine.resolveTurn(
+                battle(state(6, 80, listOf(EARTHQUAKE), PLAYER_ID), sudowoodo, seed = 5),
+                EARTHQUAKE)
+        events
+            .filterIsInstance<BattleEvent.DamageDealt>()
+            .first { it.targetId == WILD_ID }
+            .newHp shouldBe 1
+        events.filterIsInstance<BattleEvent.Fainted>().isEmpty().shouldBeTrue()
+
+        // The same blow on a monster already below full goes all the way through.
+        val hurt = state(185, 5, listOf(SPLASH), WILD_ID)
+        hurt.currentHp = hurt.stats.hp - 1
+        engine
+            .resolveTurn(
+                battle(state(6, 80, listOf(EARTHQUAKE), PLAYER_ID), hurt, seed = 5), EARTHQUAKE)
+            .filterIsInstance<BattleEvent.Fainted>()
+            .shouldNotBeEmpty()
+      }
+
+      test("contrary turns a drop into a rise") {
+        val snivy = state(495, 30, listOf(SPLASH), WILD_ID, hiddenAbility = true)
+        snivy.ability shouldBe Ability.CONTRARY
+        engine.resolveTurn(battle(state(1, 30, listOf(GROWL), PLAYER_ID), snivy, seed = 4), GROWL)
+        snivy.stage(BattleStat.ATTACK) shouldBe 1
       }
 
       test("storm throw is a critical hit every time") {

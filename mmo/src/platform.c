@@ -28,6 +28,8 @@
 
 #include "platform.h"
 
+#include "endpoint.h" /* platrevamp_dev_env, for the one-process page */
+
 #include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -152,7 +154,7 @@ void mmo_shm_one_process(int on)
 int mmo_shm_is_one_process(void)
 {
     if (g_one_process < 0) {
-        const char *e = getenv("PLATREVAMP_ONE_PROCESS");
+        const char *e = platrevamp_dev_env("PLATREVAMP_ONE_PROCESS");
 
 #if defined(__ANDROID__)
         /* Not a default so much as the only thing there is: an app is one
@@ -417,6 +419,7 @@ void mmo_shm_unlink(const char *name)
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <io.h>
 #include <process.h>
 #include <signal.h>
 
@@ -1258,6 +1261,66 @@ int mmo_plat_rename_over(const char *from, const char *to)
     return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
 }
 
+struct mmo_plat_lock {
+    HANDLE h;
+};
+
+/* _commit is the CRT's FlushFileBuffers, and it is the one that knows about
+ * the FILE's own buffer having just been flushed into the handle. */
+int mmo_plat_fsync(FILE *f)
+{
+    int fd;
+
+    if (f == NULL || fflush(f) != 0)
+        return -1;
+    fd = _fileno(f);
+    if (fd < 0)
+        return -1;
+    return _commit(fd) == 0 ? 0 : -1;
+}
+
+/*
+ * A share mode of 0: no other process may open this file at all while the
+ * handle is up, which is what makes a second launcher's take fail rather than
+ * quietly succeed. The file is left behind on purpose -- it holds nothing, and
+ * deleting it on close would race a second launcher opening the name it is
+ * about to take.
+ */
+int mmo_plat_lock_take(const char *path, mmo_plat_lock **out)
+{
+    HANDLE h;
+
+    if (out == NULL)
+        return -1;
+    *out = NULL;
+    if (path == NULL || path[0] == '\0')
+        return -1;
+    h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+
+        fail("CreateFile");
+        return (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED)
+                   ? 1 : -1;
+    }
+    *out = (mmo_plat_lock *)calloc(1, sizeof **out);
+    if (*out == NULL) {
+        CloseHandle(h);
+        return -1;
+    }
+    (*out)->h = h;
+    return 0;
+}
+
+void mmo_plat_lock_drop(mmo_plat_lock *l)
+{
+    if (l == NULL)
+        return;
+    CloseHandle(l->h);
+    free(l);
+}
+
 /* The profile is already the owner's here, so there is no mode to set: this
  * only has to leave an empty file behind for the caller to write. */
 int mmo_plat_private_file(const char *path)
@@ -1752,6 +1815,7 @@ static int crash_arm(void)
 #include <fcntl.h>
 #include <link.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -2126,6 +2190,73 @@ int mmo_plat_mkdir(const char *path)
 int mmo_plat_rename_over(const char *from, const char *to)
 {
     return rename(from, to) == 0 ? 0 : -1;
+}
+
+struct mmo_plat_lock {
+    int fd;
+};
+
+int mmo_plat_fsync(FILE *f)
+{
+    int fd;
+
+    if (f == NULL || fflush(f) != 0)
+        return -1;
+    fd = fileno(f);
+    if (fd < 0)
+        return -1;
+    return fsync(fd) == 0 ? 0 : -1;
+}
+
+/*
+ * flock rather than fcntl: an fcntl lock belongs to the PROCESS, so a second
+ * open in the same program takes it again without noticing, and closing any
+ * descriptor on the file drops it. A flock belongs to the open file itself,
+ * which is what "one holder" means here.
+ *
+ * O_CLOEXEC because the launcher execs the game while it holds this: without
+ * it the child inherits the descriptor and the lock outlives the launcher.
+ */
+int mmo_plat_lock_take(const char *path, mmo_plat_lock **out)
+{
+    int fd;
+
+    if (out == NULL)
+        return -1;
+    *out = NULL;
+    if (path == NULL || path[0] == '\0')
+        return -1;
+    fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        snprintf(plat_err, sizeof plat_err, "open %s failed: %s", path,
+                 strerror(errno));
+        return -1;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int held = (errno == EWOULDBLOCK || errno == EAGAIN);
+
+        snprintf(plat_err, sizeof plat_err, "lock %s failed: %s", path,
+                 strerror(errno));
+        close(fd);
+        return held ? 1 : -1;
+    }
+    *out = (mmo_plat_lock *)calloc(1, sizeof **out);
+    if (*out == NULL) {
+        close(fd);
+        return -1;
+    }
+    (*out)->fd = fd;
+    return 0;
+}
+
+void mmo_plat_lock_drop(mmo_plat_lock *l)
+{
+    if (l == NULL)
+        return;
+    /* The close is the unlock: the last descriptor on the open file releases
+     * it, and this is the only one there is. */
+    close(l->fd);
+    free(l);
 }
 
 /* 0600 at creation rather than a chmod afterwards, so there is no moment when
@@ -3141,6 +3272,61 @@ int mmo_plat_pick_file(const char *title, const char *start_dir,
     return put(out, cap, chosen) == 0 ? 0 : -1;
 }
 
+int mmo_plat_pick_save_file(const char *title, const char *start_dir,
+                            const char *suggest, const char *filter_name,
+                            const char *filter_glob, char *out, size_t cap)
+{
+    OPENFILENAMEA ofn;
+    char chosen[1024];
+    char filter[256];
+    size_t at = 0;
+
+    if (out == NULL || cap == 0)
+        return -1;
+    /* The name the dialog opens with is the buffer it answers in, which is why
+     * the suggestion is copied into it rather than passed separately. */
+    chosen[0] = '\0';
+    if (suggest != NULL && suggest[0] != '\0')
+        snprintf(chosen, sizeof chosen, "%s", suggest);
+
+    if (filter_name != NULL && filter_glob != NULL) {
+        int n = snprintf(filter + at, sizeof filter - at, "%s (%s)",
+                         filter_name, filter_glob);
+
+        if (n < 0 || (size_t)n >= sizeof filter - at)
+            return -1;
+        at += (size_t)n + 1;
+        n = snprintf(filter + at, sizeof filter - at, "%s", filter_glob);
+        if (n < 0 || (size_t)n >= sizeof filter - at)
+            return -1;
+        at += (size_t)n + 1;
+    }
+    at += (size_t)snprintf(filter + at, sizeof filter - at,
+                           "All files (*.*)") + 1;
+    at += (size_t)snprintf(filter + at, sizeof filter - at, "*.*") + 1;
+    if (at >= sizeof filter)
+        return -1;
+    filter[at] = '\0';
+
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = NULL;
+    ofn.lpstrFilter = filter;
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = chosen;
+    ofn.nMaxFile = (DWORD)sizeof chosen;
+    ofn.lpstrTitle = title;
+    ofn.lpstrInitialDir = (start_dir != NULL && start_dir[0] != '\0')
+        ? start_dir : NULL;
+    /* PATHMUSTEXIST but never FILEMUSTEXIST: the answer is a name that is not
+     * there yet. NOCHANGEDIR for the reason the open dialog gives. */
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR
+        | OFN_HIDEREADONLY;
+    if (!GetSaveFileNameA(&ofn))
+        return 1;
+    return put(out, cap, chosen) == 0 ? 0 : -1;
+}
+
 #else /* !_WIN32 */
 
 /* Is there such a program on PATH? execvp would answer too, but only after
@@ -3285,6 +3471,90 @@ int mmo_plat_pick_file(const char *title, const char *start_dir,
         argv[n++] = (char *)"--title";
         argv[n++] = (char *)title;
         argv[n++] = (char *)"--getopenfilename";
+        argv[n++] = here[0] != '\0' ? here : (char *)".";
+        argv[n++] = kfilter;
+        argv[n] = NULL;
+        {
+            int rc = run_picker(argv, out, cap);
+
+            if (rc >= 0)
+                return rc;
+        }
+    }
+    return -1;
+}
+
+int mmo_plat_pick_save_file(const char *title, const char *start_dir,
+                            const char *suggest, const char *filter_name,
+                            const char *filter_glob, char *out, size_t cap)
+{
+    static const char *const zenity_like[] = {
+        "zenity", "qarma", "matedialog", "yad", NULL
+    };
+    char here[1024];
+    char filter[256];
+    char kfilter[128];
+    int i;
+
+    if (out == NULL || cap == 0)
+        return -1;
+    if (title == NULL || title[0] == '\0')
+        title = "Save as";
+
+    /* A whole path, not a folder: the save dialog opens ON a name, and one
+     * ending in a separator would open on a folder with the name field empty.
+     */
+    if (start_dir != NULL && start_dir[0] != '\0' && suggest != NULL
+        && suggest[0] != '\0')
+        snprintf(here, sizeof here, "%s/%s", start_dir, suggest);
+    else if (suggest != NULL && suggest[0] != '\0')
+        snprintf(here, sizeof here, "%s", suggest);
+    else if (start_dir != NULL && start_dir[0] != '\0')
+        snprintf(here, sizeof here, "%s/", start_dir);
+    else
+        here[0] = '\0';
+    if (filter_name != NULL && filter_glob != NULL) {
+        snprintf(filter, sizeof filter, "%s | %s", filter_name, filter_glob);
+        snprintf(kfilter, sizeof kfilter, "%s|%s", filter_glob, filter_name);
+    } else {
+        snprintf(filter, sizeof filter, "All files | *");
+        snprintf(kfilter, sizeof kfilter, "*|All files");
+    }
+
+    for (i = 0; zenity_like[i] != NULL; i++) {
+        char *argv[12];
+        int n = 0;
+
+        if (!have_prog(zenity_like[i]))
+            continue;
+        argv[n++] = (char *)zenity_like[i];
+        argv[n++] = (char *)"--file-selection";
+        argv[n++] = (char *)"--save";
+        argv[n++] = (char *)"--confirm-overwrite";
+        argv[n++] = (char *)"--title";
+        argv[n++] = (char *)title;
+        if (here[0] != '\0') {
+            argv[n++] = (char *)"--filename";
+            argv[n++] = here;
+        }
+        argv[n++] = (char *)"--file-filter";
+        argv[n++] = filter;
+        argv[n] = NULL;
+        {
+            int rc = run_picker(argv, out, cap);
+
+            if (rc >= 0)
+                return rc;
+        }
+    }
+    if (have_prog("kdialog")) {
+        char *argv[7];
+        int n = 0;
+
+        argv[n++] = (char *)"kdialog";
+        argv[n++] = (char *)"--title";
+        argv[n++] = (char *)title;
+        argv[n++] = (char *)"--getsavefilename";
         argv[n++] = here[0] != '\0' ? here : (char *)".";
         argv[n++] = kfilter;
         argv[n] = NULL;

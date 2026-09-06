@@ -55,7 +55,7 @@ typedef struct {
     mmo_character_list list;
     int               cursor;
     int               scroll;
-    char              name[MMO_CHAR_NAME_MAX + 1];
+    char              name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     int               gender;     /* 0 boy, 1 girl */
     int               region;     /* wire region id */
     int               appear;     /* catalog index, offered */
@@ -92,7 +92,7 @@ int mmo_creator_back(mmo_creator *c);
 
 /* Commit the typed name (Latin-1, at most 32). Empty or too long is
  * refused and the step stays NAME. */
-int mmo_creator_set_name(mmo_creator *c, const char *latin1);
+int mmo_creator_set_name(mmo_creator *c, const char *name);
 
 /* Hide the screens (a pick or a create has gone on the wire). */
 void mmo_creator_begin_wait(mmo_creator *c);

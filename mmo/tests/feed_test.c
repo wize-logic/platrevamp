@@ -8,16 +8,16 @@
  * for. Neither can be shown by round-tripping our own code.
  *
  * So the oracle is external in both directions. `main_feed.txt` and
- * `update_feed.txt` under `launcher/src/test/resources/fixtures/feeds/` are the
- * live PokeMMO feeds at revision 32763 with the detached signatures the
- * operator published, and the key they verify under is the first of the two
- * the retail client ships. The same four files verify under
+ * `update_feed.txt` under `mmo/tests/fixtures/feeds/` are the live PokeMMO
+ * feeds at revision 32763 with the detached signatures the operator published,
+ * and the key they verify under is the first of the two the retail client
+ * ships. The same four files verify under
  * `openssl dgst -sha256 -verify`, which is an implementation this project did
  * not write; a bug in the RSA below that openssl does not share would show up
  * as this suite passing where openssl fails, so the two were run against each
  * other when it landed.
  *
- * The fixtures are read from the repository rather than copied here, the way
+ * The fixtures are read from the repository rather than compiled in, the way
  * retail_test.c reads the capture tree, and a missing one FAILS: they are
  * tracked files and their absence means something is wrong, not that there is
  * nothing to check.
@@ -38,9 +38,8 @@
 #define MMO_REPO_ROOT "."
 #endif
 
-#define FEEDS MMO_REPO_ROOT "/launcher/src/test/resources/fixtures/feeds/"
-#define KEYS  MMO_REPO_ROOT \
-    "/launcher/src/main/kotlin/de/fiereu/platrevamp/launcher/client/PokemmoFeedKeys.kt"
+#define FEEDS MMO_REPO_ROOT "/mmo/tests/fixtures/feeds/"
+#define KEYS  FEEDS "pokemmo_keys.txt"
 
 /* provenance: retail | feed_tests_run — main_feed.txt, update_feed.txt and both
    .sig256 files are the live PokeMMO feeds at revision 32763 and the operator's
@@ -85,39 +84,32 @@ static char *slurp(const char *path, size_t *len)
 }
 
 /*
- * The two feed public keys, read out of the Kotlin module that already holds
- * them rather than copied into a fixture of our own. One source of truth: if
- * that list is ever corrected, this suite follows it instead of pinning a key
- * the rest of the project has stopped trusting. `which` is 0 or 1.
+ * The two feed public keys, read out of the fixture beside the feeds rather
+ * than compiled in, so a key this project has stopped trusting cannot be
+ * pinned in one place and corrected in another. One key per line, `#` starts
+ * a comment, and `which` is 0 or 1.
  */
 static int retail_key(int which, mmo_rsa_pubkey *key, char *err, size_t errcap)
 {
     char *text = slurp(KEYS, NULL);
-    const char *p;
-    int i, rc = -1;
+    char *line, *save;
+    int seen = 0, rc = -1;
 
     if (text == NULL) {
         snprintf(err, errcap, "%s is not readable", KEYS);
         return -1;
     }
-    p = text;
-    for (i = 0; i <= which; i++) {
-        p = strstr(p, "\"MII");
-        if (p == NULL) {
-            snprintf(err, errcap, "no key %d in %s", which, KEYS);
-            free(text);
-            return -1;
-        }
-        p++;
+    for (line = strtok_r(text, "\r\n", &save); line != NULL;
+         line = strtok_r(NULL, "\r\n", &save)) {
+        if (line[0] == '#' || line[0] == '\0')
+            continue;
+        if (seen++ != which)
+            continue;
+        rc = mmo_rsa_pubkey_text(line, strlen(line), key, err, errcap);
+        break;
     }
-    {
-        const char *e = strchr(p, '"');
-
-        if (e != NULL)
-            rc = mmo_rsa_pubkey_text(p, (size_t)(e - p), key, err, errcap);
-        else
-            snprintf(err, errcap, "unterminated key literal");
-    }
+    if (seen <= which)
+        snprintf(err, errcap, "no key %d in %s", which, KEYS);
     free(text);
     return rc;
 }

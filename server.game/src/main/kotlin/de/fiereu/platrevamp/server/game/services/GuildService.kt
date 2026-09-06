@@ -4,7 +4,6 @@ import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.GuildPermission
 import de.fiereu.platrevamp.common.enums.GuildRank
-import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogEntry
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPageRequestPacket
@@ -36,6 +35,12 @@ import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
 
+/**
+ * What founding a team asks the founder to have. It is checked and not taken: [GuildStore] keeps
+ * its guilds in memory, so a restart loses the team while the charge would stay on a wallet that is
+ * written down, and the founder would be paying again for the same team every time the server came
+ * back. The deduction belongs here the moment guilds are persisted.
+ */
 private const val GUILD_FOUND_COST = 15000
 
 // The entries list is length-prefixed with a single byte, so a page holds at most 255 entries.
@@ -114,9 +119,6 @@ constructor(
       log.info { "Insufficient funds to found a guild (need $GUILD_FOUND_COST)" }
       return
     }
-    if (!characterStore.addMoney(charId, -GUILD_FOUND_COST)) return
-    val after = characterStore.getCharacter(charId)
-    if (after != null) ctx.send(LocalCharacterDeltaPacket(money = after.info.money))
     val guild = guildStore.createGuild(name, tag, charId, stored.info.name)
     ctx.send(buildMembership(guild))
     ctx.send(buildMemberSync(guild))

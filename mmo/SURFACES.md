@@ -185,6 +185,9 @@ is the server's `PcBoxRenamePacket`: a packet the retail client cannot send.
 
 `tests/surfaces_test.sh` reads these back out of `GameProtocol.kt` and fails when
 one closes without this page being updated. It needs nothing but this repository.
+A gap that has closed entirely is written `none` rather than left blank: a blank
+line is one the test failed to read, and it fails on that rather than passing
+with nothing to compare.
 
     c2s-server-missing 3E
     c2s-server-only B2 B4 B9 CA CB CC CD CE CF DC DD DE DF

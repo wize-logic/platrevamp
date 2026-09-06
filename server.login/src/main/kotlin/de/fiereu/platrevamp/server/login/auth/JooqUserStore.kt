@@ -38,7 +38,7 @@ constructor(
                 .execute()
             log.info { "Rewrote the stored credential for user ${user.id}" }
           }
-          UserService.AuthResult(LoginState.AUTHED, user.id, user.tokenEpoch ?: 0)
+          UserService.AuthResult(LoginState.AUTHED, user.id)
         }
       }
 
@@ -71,7 +71,7 @@ constructor(
   override suspend fun findForToken(userId: Int): UserService.TokenUser? =
       withContext(dispatcher) {
         dsl.selectFrom(USERS).where(USERS.ID.eq(userId)).fetchOne()?.let {
-          UserService.TokenUser(it.id!!, it.username, it.displayName, it.tokenEpoch ?: 0)
+          UserService.TokenUser(it.id!!, it.username, it.displayName)
         }
       }
 

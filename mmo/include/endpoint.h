@@ -56,4 +56,20 @@ int platrevamp_endpoint_is_pinned(void);
  * and this is what says so (mmo/Makefile, DEV_FEATURES). */
 int platrevamp_dev_features(void);
 
+/* getenv for a variable that must do nothing in a release.
+ *
+ * A player runs the same binary a developer does, so every PLATREVAMP_* the
+ * program reads is a door they can reach. Most of them only turn on a printf
+ * and can stay open. The ones that change what the game DOES -- a local new
+ * save instead of a session, a synthetic crowd, a fight or a trade asked for
+ * on join, the crowd cull off -- go through here instead of getenv, and in a
+ * release read as unset whatever the environment holds. Setting one anyway
+ * gets a line saying so, because a door that is ignored in silence comes back
+ * as a bug report about the door.
+ *
+ * The rule for choosing: if the variable only makes the program SAY more, it
+ * is a report and plain getenv is right. If it makes the program DO something
+ * different, it is a development build's and belongs here. */
+const char *platrevamp_dev_env(const char *name);
+
 #endif /* MMO_ENDPOINT_H */

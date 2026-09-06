@@ -40,6 +40,7 @@
 
 #include "../../../include/charcode.h"
 #include "../../../include/client.h"
+#include "../../../include/idmap.h"
 
 #define DIALOG_STRING_CHARS 256
 /* A local prompt's line: a name off this server is up to 32 code points and
@@ -218,15 +219,30 @@ static int start_menu(FieldSystem *fs, DialogBox *box)
     if (n > 8)
         n = 8;
 
+    /* A list of places: each entry is a map header, named by its label. */
+    labels = (box->kind == 3 && box->choice_bank == MMO_DIALOG_BANK_MAP_LABEL);
+    if (labels) {
+        bank = TEXT_BANK_LOCATION_NAMES;
+    } else if (box->kind == 3) {
+        /* The wire's own bank. game.c refuses one the archive does not hold,
+         * and this asks again rather than trusting that: the value indexes the
+         * archive's member table, and a bank past its end is a read into
+         * whatever follows it. Asked before anything is loaded, so a refused
+         * list draws nothing and leaves nothing behind. */
+        if (!mmo_id_text_bank_valid(box->choice_bank)) {
+            printf("platrevamp: dialog list names text bank %d, which this build's"
+                   " archive does not hold -- not drawn\n",
+                   (int)box->choice_bank);
+            return 0;
+        }
+        bank = (u16)box->choice_bank;
+    } else {
+        bank = TEXT_BANK_SPECIES_NAME;
+    }
+
     LoadStandardWindowGraphics(fs->bgConfig, BG_LAYER_MAIN_3,
                                MENU_FRAME_TILE, MENU_FRAME_PAL,
                                STANDARD_WINDOW_SYSTEM, HEAP_ID_FIELD2);
-
-    bank = (box->kind == 3) ? (u16)box->choice_bank : TEXT_BANK_SPECIES_NAME;
-    /* A list of places: each entry is a map header, named by its label. */
-    labels = (box->kind == 3 && bank == MMO_DIALOG_BANK_MAP_LABEL);
-    if (labels)
-        bank = TEXT_BANK_LOCATION_NAMES;
     names = MessageLoader_Init(MSG_LOADER_LOAD_ON_DEMAND,
                                NARC_INDEX_MSGDATA__PL_MSG,
                                bank, HEAP_ID_FIELD2);

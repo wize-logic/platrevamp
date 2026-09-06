@@ -136,6 +136,14 @@ fi
 # The font's own ceiling, so a ROM whose font is smaller than the character map
 # is reported here rather than as mysterious question marks. The half-width band
 # runs to charcode 0x01EA = 490, so anything below that cannot draw the table.
+#
+# The count first: with no line to read, the loop below runs no iterations and
+# reports nothing, which is a boot that loaded no font passing as a boot whose
+# every font was wide enough.
+fonts=$(grep -c 'platrevamp: font glyphs' "$tmp/short.log" || true)
+if [ "${fonts:-0}" -lt 1 ]; then
+    bad "the boot reported the size of a font at all (no 'font glyphs' line)"
+fi
 for n in $(grep 'platrevamp: font glyphs' "$tmp/short.log" | sed 's/.*glyphs //'); do
     if [ "$n" -lt 490 ]; then
         bad "every font can draw the whole half-width band (one has $n glyphs, needs 490)"

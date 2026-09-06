@@ -130,6 +130,7 @@
 #include "unk_02099500.h"
 
 #include "../../../include/charcode.h"
+#include "../../../include/endpoint.h"
 #include "../../../include/client.h"
 
 /* The one overlay this file names. The engine's own declaration of it lives
@@ -767,9 +768,11 @@ int platrevamp_underground_item_menu(FieldSystem *fs, void *menuVoid)
 #define UG_COMM_HEAP_SIZE    ug_heap_size("PLATREVAMP_UG_COMM_HEAP", UG_COMM_HEAP_DEFAULT)
 #define UG_TEXT_HEAP_SIZE    ug_heap_size("PLATREVAMP_UG_TEXT_HEAP", UG_TEXT_HEAP_DEFAULT)
 
+/* Both callers are doors, so this reads platrevamp_dev_env (endpoint.h) and a
+ * release keeps the two sizes above. */
 static u32 ug_heap_size(const char *name, u32 fallback)
 {
-    const char *v = getenv(name);
+    const char *v = platrevamp_dev_env(name);
     char *end;
     unsigned long n;
 
@@ -912,6 +915,25 @@ TrainerInfo *platrevamp_ug_trainer_info(int netId)
         return NULL;
 
     return SaveData_GetTrainerInfo(fs->saveData);
+}
+
+/* Who a net id is when there is no comm information block at all: the whole
+ * of the engine's answer, since the block only exists after a DS comm boot this
+ * client never runs (src/communication_information.c).
+ *
+ * A link contest asks for every seat's before the contest starts, to read
+ * whether that player has finished the story and holds the National Dex, which
+ * are the two answers that pick the rival set; so a seat is asked about first,
+ * and the cavern answers everything else. */
+TrainerInfo *platrevamp_comm_trainer_info(int netId)
+{
+    extern TrainerInfo *platrevamp_contest_trainer_info(int netId);
+    TrainerInfo *contestant = platrevamp_contest_trainer_info(netId);
+
+    if (contestant != NULL)
+        return contestant;
+
+    return platrevamp_ug_trainer_info(netId);
 }
 
 int platrevamp_ug_send(int cmd, const void *data, int size)

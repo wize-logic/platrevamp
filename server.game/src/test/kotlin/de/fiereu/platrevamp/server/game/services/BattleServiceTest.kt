@@ -40,11 +40,14 @@ import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattlePacketEmitter
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
+import de.fiereu.platrevamp.server.game.battle.BattleResult
 import de.fiereu.platrevamp.server.game.battle.BattleRewards
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
+import de.fiereu.platrevamp.server.game.script.Script
+import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
@@ -52,6 +55,7 @@ import de.fiereu.platrevamp.server.game.storage.PC_STORAGE_SIZE
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.blackoutService
+import de.fiereu.platrevamp.server.game.testsupport.safariService
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.trainer.TrainerDef
@@ -118,8 +122,7 @@ private class Fixture(scope: CoroutineScope) {
   val interestManager = InterestManager()
   val registry = BattleRegistry()
   val mapManager = MapManager()
-  val blackout =
-      blackoutService(store) { scriptRunner(store, mapManager, interestManager, service) }
+  val blackout = blackoutService(store) { runner }
   val service: BattleService =
       BattleService(
           characterStore = store,
@@ -139,7 +142,14 @@ private class Fixture(scope: CoroutineScope) {
           blackout = blackout,
           budget = GrantBudget(),
           violations = ViolationLog(),
+          safariService = safariService(store, mapManager),
+          chatLimits = ChatLimits(ViolationLog()),
       )
+
+  /** The runner a deferred white out is handed to, holding the same [blackout] as the service. */
+  val runner: ScriptRunner by lazy {
+    scriptRunner(store, mapManager, interestManager, service) { blackout }
+  }
 
   suspend fun playerWithParty(
       level: Byte = 50,
@@ -674,6 +684,81 @@ class BattleServiceTest :
           after.info.positionX shouldBe 4.toShort()
           after.info.positionY shouldBe 2.toShort()
           after.info.money shouldBe moneyBefore / 2
+        }
+      }
+
+      /**
+       * A battle that has already been decided is only waiting for the client to be shown out of
+       * it. Losing the connection in that window used to report the disconnect as the outcome, so
+       * the defeat the player had already taken carried no white out and they came back fainted
+       * where they fell, with nothing in the party able to walk them to a Pokemon Center.
+       */
+      test("a defeat taken before the connection went is still a defeat") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (session, charId) = fx.playerWithParty(level = 2, hp = 1)
+          fx.store.updatePosition(charId, 9, 9, ELSEWHERE_BANK, ELSEWHERE_MAP)
+          val moneyBefore = fx.store.getCharacter(charId).shouldNotBeNull().info.money
+
+          session.startBattle(fx.service, dexId = RATTATA, level = 50)
+          var rounds = 0
+          while (fx.registry.byChar(charId)?.pendingResult == null && rounds < 10) {
+            session.act(fx.service, BattleAction.MOVE, TACKLE)
+            rounds += 1
+          }
+          fx.registry.byChar(charId)?.pendingResult shouldBe BattleResult.DEFEAT
+
+          // The socket goes before the client ever acknowledges the map it is being sent back to.
+          session.dropChannel()
+          fx.service.onDisconnect(session)
+          advanceUntilIdle()
+
+          val after = fx.store.getCharacter(charId).shouldNotBeNull()
+          after.pokemon.single().hp shouldBe 13.toShort()
+          after.info.positionBankId shouldBe RESPAWN_BANK
+          after.info.positionMapId shouldBe RESPAWN_MAP
+          after.info.money shouldBe moneyBefore / 2
+        }
+      }
+
+      /**
+       * The cartridge runs its white out inside the script task that staged the battle
+       * (`ScrCmd_BlackOutFromBattle`). A second script here would interleave its writes with the
+       * one still running, so it waits for that script to end and runs on its coroutine.
+       */
+      test("a white out owed to a running script waits for the script to end") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (session, charId) = fx.playerWithParty(level = 2, hp = 1)
+          session.attributes[SCRIPT_SCOPE] = backgroundScope
+          fx.store.updatePosition(charId, 9, 9, ELSEWHERE_BANK, ELSEWHERE_MAP)
+          // A scene is running and owns the connection, the way a trainer's does.
+          session.state().inDialog = true
+
+          session.startBattle(fx.service, dexId = RATTATA, level = 50)
+          var rounds = 0
+          while (fx.registry.byChar(charId)?.pendingResult == null && rounds < 10) {
+            session.act(fx.service, BattleAction.MOVE, TACKLE)
+            rounds += 1
+          }
+          session.finishBattleTransition(fx.service)
+          runCurrent()
+          advanceUntilIdle()
+
+          // Still where it fell, and marked.
+          fx.store.getCharacter(charId).shouldNotBeNull().info.positionBankId shouldBe
+              ELSEWHERE_BANK
+          session.state().pendingBlackOut shouldBe true
+
+          // The scene ends.
+          fx.runner.run(session, session.state(), Script {}, entityId = -1)
+          runCurrent()
+          advanceUntilIdle()
+
+          val after = fx.store.getCharacter(charId).shouldNotBeNull()
+          after.pokemon.single().hp shouldBe 13.toShort()
+          after.info.positionBankId shouldBe RESPAWN_BANK
+          after.info.positionMapId shouldBe RESPAWN_MAP
         }
       }
 

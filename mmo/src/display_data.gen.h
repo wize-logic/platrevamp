@@ -2,7 +2,9 @@
  *
  * The engine's ability, move and species display tables. Ability names
  * and descriptions come from res/text/ability_{names,descriptions}.json,
- * in generated/abilities.txt order. Move names, descriptions and types
+ * in generated/abilities.txt order, and past the engine's last one from
+ * codegen/gen5/enums.json, which mmo/tools/gen5_tables.py reads out of a
+ * Black cartridge. Move names, descriptions and types
  * come from res/moves/<name>/data.json, in generated/moves.txt order
  * stopping before MAX_MOVES. Species typings come from
  * res/pokemon/<name>/data.json, in generated/species.txt order, skipping
@@ -11,7 +13,7 @@
  * first; this file is the Gen-4 fill underneath.
  */
 
-#define MMO_DISPLAY_ABILITY_COUNT 124
+#define MMO_DISPLAY_ABILITY_COUNT 165
 #define MMO_DISPLAY_MOVE_COUNT    468
 #define MMO_DISPLAY_SPECIES_COUNT 494
 
@@ -140,6 +142,47 @@ static const char *const MMO_DISPLAY_ABILITY_NAME[MMO_DISPLAY_ABILITY_COUNT] = {
     "Multitype", /* 121 ABILITY_MULTITYPE */
     "Flower Gift", /* 122 ABILITY_FLOWER_GIFT */
     "Bad Dreams", /* 123 ABILITY_BAD_DREAMS */
+    "Pickpocket", /* 124 ABILITY_PICKPOCKET */
+    "Sheer Force", /* 125 ABILITY_SHEER_FORCE */
+    "Contrary", /* 126 ABILITY_CONTRARY */
+    "Unnerve", /* 127 ABILITY_UNNERVE */
+    "Defiant", /* 128 ABILITY_DEFIANT */
+    "Defeatist", /* 129 ABILITY_DEFEATIST */
+    "Cursed Body", /* 130 ABILITY_CURSED_BODY */
+    "Healer", /* 131 ABILITY_HEALER */
+    "Friend Guard", /* 132 ABILITY_FRIEND_GUARD */
+    "Weak Armor", /* 133 ABILITY_WEAK_ARMOR */
+    "Heavy Metal", /* 134 ABILITY_HEAVY_METAL */
+    "Light Metal", /* 135 ABILITY_LIGHT_METAL */
+    "Multiscale", /* 136 ABILITY_MULTISCALE */
+    "Toxic Boost", /* 137 ABILITY_TOXIC_BOOST */
+    "Flare Boost", /* 138 ABILITY_FLARE_BOOST */
+    "Harvest", /* 139 ABILITY_HARVEST */
+    "Telepathy", /* 140 ABILITY_TELEPATHY */
+    "Moody", /* 141 ABILITY_MOODY */
+    "Overcoat", /* 142 ABILITY_OVERCOAT */
+    "Poison Touch", /* 143 ABILITY_POISON_TOUCH */
+    "Regenerator", /* 144 ABILITY_REGENERATOR */
+    "Big Pecks", /* 145 ABILITY_BIG_PECKS */
+    "Sand Rush", /* 146 ABILITY_SAND_RUSH */
+    "Wonder Skin", /* 147 ABILITY_WONDER_SKIN */
+    "Analytic", /* 148 ABILITY_ANALYTIC */
+    "Illusion", /* 149 ABILITY_ILLUSION */
+    "Imposter", /* 150 ABILITY_IMPOSTER */
+    "Infiltrator", /* 151 ABILITY_INFILTRATOR */
+    "Mummy", /* 152 ABILITY_MUMMY */
+    "Moxie", /* 153 ABILITY_MOXIE */
+    "Justified", /* 154 ABILITY_JUSTIFIED */
+    "Rattled", /* 155 ABILITY_RATTLED */
+    "Magic Bounce", /* 156 ABILITY_MAGIC_BOUNCE */
+    "Sap Sipper", /* 157 ABILITY_SAP_SIPPER */
+    "Prankster", /* 158 ABILITY_PRANKSTER */
+    "Sand Force", /* 159 ABILITY_SAND_FORCE */
+    "Iron Barbs", /* 160 ABILITY_IRON_BARBS */
+    "Zen Mode", /* 161 ABILITY_ZEN_MODE */
+    "Victory Star", /* 162 ABILITY_VICTORY_STAR */
+    "Turboblaze", /* 163 ABILITY_TURBOBLAZE */
+    "Teravolt", /* 164 ABILITY_TERAVOLT */
 };
 
 static const char *const MMO_DISPLAY_ABILITY_DESC[MMO_DISPLAY_ABILITY_COUNT] = {
@@ -267,6 +310,47 @@ static const char *const MMO_DISPLAY_ABILITY_DESC[MMO_DISPLAY_ABILITY_COUNT] = {
     "Changes type to match\nthe held Plate.", /* 121 */
     "Powers up party Pokémon\nwhen it is sunny.", /* 122 */
     "Reduces a sleeping foe’s\nHP.", /* 123 */
+    "Steals an item when hit by another Pokémon.", /* 124 */
+    "Removes added effects to increase move damage.", /* 125 */
+    "Makes stat changes have an opposite effect.", /* 126 */
+    "Makes the foe nervous and unable to eat Berries.", /* 127 */
+    "When its stats are lowered its Attack increases.", /* 128 */
+    "Lowers stats when HP becomes half or less.", /* 129 */
+    "May disable a move used on the Pokémon.", /* 130 */
+    "May heal an ally's status conditions.", /* 131 */
+    "Reduces damage done to allies.", /* 132 */
+    "Physical attacks lower Defense and raise Speed.", /* 133 */
+    "Doubles the Pokémon's weight.", /* 134 */
+    "Halves the Pokémon's weight.", /* 135 */
+    "Reduces damage when HP is full.", /* 136 */
+    "Powers up physical attacks when poisoned.", /* 137 */
+    "Powers up special attacks when burned.", /* 138 */
+    "May create another Berry after one is used.", /* 139 */
+    "Anticipates an ally's attack and dodges it.", /* 140 */
+    "Raises one stat and lowers another.", /* 141 */
+    "Protects the Pokémon from damage from weather.", /* 142 */
+    "May poison targets when a Pokémon makes contact.", /* 143 */
+    "Restores a little HP when withdrawn from battle.", /* 144 */
+    "Protects the Pokémon from Defense-lowering attacks.", /* 145 */
+    "Boosts the Pokémon's Speed in a sandstorm.", /* 146 */
+    "Makes status-changing moves more likely to miss.", /* 147 */
+    "Boosts move power when the Pokémon moves last.", /* 148 */
+    "Comes out disguised as the Pokémon in back.", /* 149 */
+    "It transforms itself into the Pokémon it is facing.", /* 150 */
+    "Passes through the foe's barrier and strikes.", /* 151 */
+    "Contact with this Pokémon spreads this Ability.", /* 152 */
+    "Boosts Attack after knocking out any Pokémon.", /* 153 */
+    "Raises Attack when hit by a Dark-type move.", /* 154 */
+    "Some move types scare it and boost its Speed.", /* 155 */
+    "Reflects status- changing moves.", /* 156 */
+    "Boosts Attack when hit by a Grass-type move.", /* 157 */
+    "Gives priority to a status move.", /* 158 */
+    "Boosts certain moves' power in a sandstorm.", /* 159 */
+    "Inflicts damage to the Pokémon on contact.", /* 160 */
+    "Changes the Pokémon's shape when HP is halved.", /* 161 */
+    "Boosts the accuracy of its allies and itself.", /* 162 */
+    "Moves can be used regardless of Abilities.", /* 163 */
+    "Moves can be used regardless of Abilities.", /* 164 */
 };
 
 static const char *const MMO_DISPLAY_MOVE_NAME[MMO_DISPLAY_MOVE_COUNT] = {

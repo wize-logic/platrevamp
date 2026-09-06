@@ -442,7 +442,7 @@ constructor(
     val fromA = store.swapPartyMonster(aId, aMon.id, bMon)
     if (fromA == null) {
       close(table)
-      refuse(aSession, bSession)
+      refuse(aSession, aId, bSession, bId)
       return
     }
     val fromB = store.swapPartyMonster(bId, bMon.id, fromA)
@@ -453,7 +453,7 @@ constructor(
       if (store.swapPartyMonster(aId, bMon.id, fromA) == null) {
         log.error { "Trade char=$aId<->$bId: half-applied and the undo did not persist" }
       }
-      refuse(aSession, bSession)
+      refuse(aSession, aId, bSession, bId)
       return
     }
     // Both sides have now given a monster away, so neither can quietly undo the save import that
@@ -474,11 +474,19 @@ constructor(
     }
   }
 
-  private fun refuse(aSession: SessionContext?, bSession: SessionContext?) {
+  /**
+   * A settlement that could not be written, told to both screens along with the parties the record
+   * now holds. The undo above can itself fail, and even when it lands one side has had a monster
+   * swapped out and back under a screen that was never told; a client left drawing what it had
+   * before is then showing a party the server disagrees with until something else resends it.
+   */
+  private fun refuse(aSession: SessionContext?, aId: Long, bSession: SessionContext?, bId: Long) {
     aSession?.send(stateOnly(TradeStatePacket.STATE_CANCELLED))
     bSession?.send(stateOnly(TradeStatePacket.STATE_CANCELLED))
     aSession?.send(notice("The trade could not be written."))
     bSession?.send(notice("The trade could not be written."))
+    aSession?.let { resendParty(it, aId) }
+    bSession?.let { resendParty(it, bId) }
   }
 
   private fun resendParty(session: SessionContext, charId: Long) {

@@ -13,7 +13,16 @@ object CreateAccount {
     data class Rejected(val reason: String) : Outcome()
   }
 
-  fun validate(username: String, password: String): String? {
+  /**
+   * Why this is not a name any account here has, or null when it could be one.
+   *
+   * Apart from account creation this is what the login wire is held to. A username arrives as a
+   * null-terminated string with no ceiling of its own, so one frame is about thirty thousand
+   * characters of it, and every one of those was carried into a rate limiter key and a database
+   * query before anything asked whether an account could be called that. A name no account can have
+   * is refused on its shape, which costs the caller a round trip and this server nothing.
+   */
+  fun validateUsername(username: String): String? {
     val name = username.trim()
     if (name.isEmpty()) return "username must not be blank"
     if (name.length > USERNAME_MAX) {
@@ -21,6 +30,13 @@ object CreateAccount {
     }
     if (name.any { it.isISOControl() || it.isWhitespace() }) {
       return "username cannot contain spaces or control characters"
+    }
+    return null
+  }
+
+  fun validate(username: String, password: String): String? {
+    validateUsername(username)?.let {
+      return it
     }
     if (password.isBlank()) return "password must not be blank"
     return null

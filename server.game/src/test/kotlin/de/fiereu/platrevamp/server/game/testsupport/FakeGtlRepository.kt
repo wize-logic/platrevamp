@@ -257,9 +257,4 @@ class FakeGtlRepository : GtlRepository {
     }
     return done
   }
-
-  override suspend fun soldUnpaid(sellerId: Long): List<GtlListing> =
-      rows.values
-          .filter { it.sellerId == sellerId && it.state == GTL_STATE_SOLD }
-          .sortedBy { it.soldAt }
 }

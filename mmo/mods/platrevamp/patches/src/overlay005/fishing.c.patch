@@ -39,24 +39,34 @@
      case 1:
          if (IsDoneFishing(fishingContext->sysTask) == TRUE) {
              int caughtFish = HasCaughtFish(fishingContext->sysTask);
-@@ -136,6 +163,16 @@
+@@ -136,6 +163,26 @@
              FishingSysTask_Free(fishingContext->sysTask);
  
              if (caughtFish == TRUE) {
 +                /* platrevamp: a server-rolled fish is the server's battle to
-+                 * open; the reel-in is reported and the task waits (state 3). */
++                 * open; the reel-in is reported and the task waits (state 3).
++                 * A report that could not be sent has no fight coming and no
++                 * transfer to read a party out of, so the line comes back
++                 * empty instead of running the two lines below on a null. */
 +                {
 +                    extern int platrevamp_fishing_hooked(FieldSystem *fs);
++                    int hooked = platrevamp_fishing_hooked(fieldSystem);
 +
-+                    if (platrevamp_fishing_hooked(fieldSystem)) {
++                    if (hooked > 0) {
 +                        fishingContext->state = 3;
 +                        break;
++                    }
++                    if (hooked < 0) {
++                        MapObjectMan_UnpauseAllMovement(fieldSystem->mapObjMan);
++                        Heap_Free(fishingContext);
++
++                        return TRUE;
 +                    }
 +                }
                  Pokemon *wildFish = Party_GetPokemonBySlotIndex(fishingContext->fishEncounterDTO->parties[1], 0);
                  FieldSystem_SaveTVSegment_WhatsFishing(fieldSystem, TRUE, fishingContext->fishingRodItemID, wildFish);
  
-@@ -147,6 +184,12 @@
+@@ -147,6 +194,12 @@
                  return FALSE;
              }
  
@@ -69,7 +79,7 @@
              if (fishingContext->fishEncounterDTO != NULL) {
                  FieldBattleDTO_Free(fishingContext->fishEncounterDTO);
              }
-@@ -157,6 +200,32 @@
+@@ -157,6 +210,32 @@
              return TRUE;
          }
          break;

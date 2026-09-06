@@ -97,6 +97,8 @@ constructor(
     private val blackout: BlackoutService,
     private val budget: GrantBudget,
     private val violations: ViolationLog,
+    private val safariService: SafariService,
+    private val chatLimits: ChatLimits,
 ) {
 
   private val pokeBallItemId: Short by lazy { items.idOf(Items.POKE_BALL).toShort() }
@@ -116,7 +118,11 @@ constructor(
   fun onBattleChat(event: PacketEvent<BattleChatMessagePacket>) {
     val session = event.session
     val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
-    val text = event.packet.message.trim()
+    // The same rate and the same ceiling ordinary chat goes through. This packet had neither: its
+    // string is null-terminated with no ceiling of its own, so a full frame of text went to the
+    // other side of the battle as fast as a socket would carry it.
+    if (!chatLimits.allow(charId)) return
+    val text = chatLimits.cut(charId, event.packet.message).trim()
     if (text.isEmpty()) return
     val battle = battles.byChar(charId)
     if (battle == null) {
@@ -146,6 +152,15 @@ constructor(
     val active = if (isFoe) battle.opponentMon() else battle.activeMon()
     // While the active mon is fainted the player owes a replacement and may only switch.
     if (active.fainted && action.action != BattleAction.SWITCH) return
+    // A Safari game has no fight in it. The cartridge builds this battle from
+    // `FieldBattleDTO_NewSafari`, whose menu is a ball, bait, mud and run -- never a move -- so a
+    // move arriving here is a client offering one the Great Marsh does not have.
+    if (battle.safari && action.action == BattleAction.MOVE) {
+      log.warn { "char=$charId picked a move in a Safari battle" }
+      emitter.sendNotice(battle, "There is no battling in the Great Marsh!")
+      emitter.sendPrompt(battle)
+      return
+    }
     // The move id is the client's, and the engine looked it up in the whole move table rather than
     // in the monster's four. A level 5 starter could fire Explosion every turn, and a move it does
     // not know costs no pp because there is no slot to take it from.
@@ -255,13 +270,18 @@ constructor(
     val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
     pendingLearns.values.removeIf { it.charId == charId }
     val battle = battles.byChar(charId) ?: return
+    // A battle that already has a result is one the client is only being shown out of. It is over,
+    // and what it settled was settled before the connection went: the white out a defeat owes, and
+    // the branch a script waiting on it takes. Read before the forfeit below, which writes a result
+    // of its own.
+    val result = battle.pendingResult ?: BattleResult.DISCONNECTED
     if (battle.isPvp) {
       forfeit(battle, foeForfeited = charId == battle.foeCharId)
-      finishBattle(battle, BattleResult.DISCONNECTED)
+      finishBattle(battle, result)
       return
     }
     persistParty(battle)
-    finishBattle(battle, BattleResult.DISCONNECTED)
+    finishBattle(battle, result)
   }
 
   /** Resumes scripts after returning to the overworld. */
@@ -276,8 +296,8 @@ constructor(
   /** True while the character has a battle running, so callers can skip starting another. */
   fun inBattle(charId: Long): Boolean = battles.byChar(charId) != null
 
-  fun startWildBattle(session: SessionContext, dexId: Int, level: Int) {
-    createWildBattle(session, dexId, level, catchable = true, escapable = true)
+  fun startWildBattle(session: SessionContext, dexId: Int, level: Int, safari: Boolean = false) {
+    createWildBattle(session, dexId, level, catchable = true, escapable = true, safari = safari)
   }
 
   /**
@@ -405,8 +425,14 @@ constructor(
       catchable: Boolean,
       escapable: Boolean,
       moveIds: List<Int> = emptyList(),
+      safari: Boolean = false,
   ): BattleInstance? =
-      createBattle(session, listOf(OpponentSpec(dexId, level, moveIds)), catchable, escapable)
+      createBattle(
+          session,
+          listOf(OpponentSpec(dexId, level, moveIds)),
+          catchable,
+          escapable,
+          safari = safari)
 
   private fun partyFrom(
       stored: StoredCharacter,
@@ -434,6 +460,7 @@ constructor(
       catchable: Boolean,
       escapable: Boolean,
       trainer: TrainerDef? = null,
+      safari: Boolean = false,
   ): BattleInstance? {
     val charId = session.attributes[PLAYER_STATE]?.characterId ?: return null
     if (battles.byChar(charId) != null) {
@@ -487,7 +514,12 @@ constructor(
     }
     val battle =
         battles.create(
-            charId, session, party, enemies, rng, BattleRules(catchable, escapable, trainer))
+            charId,
+            session,
+            party,
+            enemies,
+            rng,
+            BattleRules(catchable, escapable, trainer, safari))
             ?: run {
               session.send(notice(ALREADY_IN_BATTLE))
               return null
@@ -526,6 +558,18 @@ constructor(
       return
     }
     if (item.isBall) {
+      // In the Great Marsh the ball is the game's, not the bag's: the allowance pays for it, and
+      // what is thrown is a Safari Ball whichever ball the client named, because that is the only
+      // one the marsh hands out (SafariService).
+      if (battle.safari) {
+        if (!safariService.spendBall(battle.charId)) {
+          emitter.sendNotice(battle, "You have no Safari Balls left!")
+          emitter.sendPrompt(battle)
+          return
+        }
+        catchWild(battle, Items.SAFARI_BALL)
+        return
+      }
       // A ball has to be in the bag and leaves it when it is thrown. Neither was asked before, so
       // one packet naming any ball id caught anything, from an empty bag, as often as you liked.
       val ballId = action.moveOrItemId.toInt()

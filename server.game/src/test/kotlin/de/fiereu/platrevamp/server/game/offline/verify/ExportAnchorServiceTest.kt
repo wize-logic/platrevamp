@@ -80,7 +80,7 @@ class ExportAnchorServiceTest :
       /** The report the game's own reader would write of a copy holding [p], seated by the game. */
       fun offline(p: Pokemon) =
           OfflineMonster(
-              pid = SeatPersonality.of(p.id, p.nature.ordinal),
+              pid = p.seed,
               dexId = p.dexId,
               form = p.form,
               level = p.level.toInt(),
@@ -339,17 +339,32 @@ class ExportAnchorServiceTest :
         }
       }
 
-      test("a character keeps its newest few copies and the anchor is the newest checked one") {
+      test("a character keeps its newest few copies, and every one it kept still anchors") {
         runTest {
           val rig = Rig(backgroundScope, reportOf = { report(sha(it), 30_000, emptyList()) })
           val who = rig.store.createCharacter(1, "Prolific", CharacterGender.MALE, Region.SINNOH)
-          val copies = (0 until 5).map { n -> ByteArray(64) { (it + n).toByte() } }
+          val copies =
+              (0 until ExportAnchorService.KEEP + 2).map { n ->
+                ByteArray(64) { (it + n).toByte() }
+              }
           for (c in copies) {
             rig.service.keep(who.info.id, c).shouldBeInstanceOf<KeepOutcome.Kept>()
             rig.drain()
           }
-          rig.exports.listFor(who.info.id, 10).size shouldBe ExportAnchorService.KEEP
+          val kept = rig.exports.listFor(who.info.id, 64)
+          kept.size shouldBe ExportAnchorService.KEEP
           rig.service.anchorOf(who.info.id) shouldBe sha(copies.last())
+          // Not only the newest: every copy still here anchors. A saved game carried to another
+          // machine is played from the copy it left on and comes home naming that one, by which
+          // time this character may have carried another out from here.
+          //
+          // Read back from the rows rather than from the copies that went in, because WHICH ten
+          // survive is the repository's business -- ids made in one millisecond order by a
+          // counter, so a run can keep a different ten -- and what this test is about is that
+          // every one it kept is an anchor.
+          rig.service.anchorsOf(who.info.id) shouldBe kept.map { it.sha256 }.toSet()
+          rig.service.anchorsOf(who.info.id).size shouldBe ExportAnchorService.KEEP
+          rig.service.anchorsOf(who.info.id).contains(sha(copies.last())) shouldBe true
         }
       }
 

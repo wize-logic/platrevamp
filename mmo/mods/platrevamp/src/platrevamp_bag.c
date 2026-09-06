@@ -27,6 +27,7 @@
 #include "savedata.h"
 #include "unk_0203D1B8.h"
 
+#include "../../../include/endpoint.h"
 #include "../../../include/client.h"
 #include "../../../include/idmap.h"
 
@@ -632,7 +633,7 @@ void platrevamp_bag_try_open(FieldSystem *fs)
 
     if (opened || fs == NULL)
         return;
-    env = getenv("PLATREVAMP_BAG");
+    env = platrevamp_dev_env("PLATREVAMP_BAG");
     if (env == NULL || env[0] == '\0' || env[0] == '0')
         return;
     if (fs->task != NULL || !FieldSystem_IsRunningFieldMap(fs)

@@ -24,10 +24,18 @@
  *     mods/platrevamp/src/platrevamp_cries.c plays them where the engine's clamp
  *     to Bulbasaur's would have been. Without that fill the clamp stands,
  *     audible on purpose.
- *   - the learnset and the evolutions. Both are filled EMPTY on purpose: the
- *     server owns a monster's moves and whether it evolves, and this game's
- *     learnset entry packs a move into nine bits, which stops at 511 where the
- *     Gen 5 table reaches 559.
+ *   - the learnset, which is filled EMPTY on purpose: the server owns a
+ *     monster's moves, and this game's learnset entry packs a move into nine
+ *     bits, which stops at 511 where the Gen 5 table reaches 559.
+ *
+ * The evolutions were filled empty beside it until 2026-09-06, on the same
+ * stated grounds, and those grounds were wrong. The server does not own whether
+ * a monster evolves: nothing on it ever sends the evolution prompt, because
+ * THIS side runs the game's own evolution off evo.narc and the server only holds
+ * the report against its table afterwards. An empty member was a Gen 5 monster
+ * that levels up forever and never evolves. tools/portspecies.py carries the
+ * cartridge's own rows now, and the member arithmetic below is what puts them
+ * where the patched LoadSpeciesEvolutions looks.
  *
  * The trap contract is sprite.h's and idmap.h's. Every entry point either
  * answers or returns non-zero and, when `why` is non-NULL, points `*why` at a

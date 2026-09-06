@@ -397,6 +397,11 @@ extern int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
 extern void mmo_frontdoor_apply(char *view_args, size_t cap)
     __attribute__((weak));
 
+/* The game's own frame, stopped and started again inside the engine
+ * (mmo/mods/platrevamp/src/platrevamp_boot.c). Weak for the same reason as the
+ * rest: an APK built without the mod objects still runs the surface. */
+extern void platrevamp_mod_pause(int on) __attribute__((weak));
+
 static void engine_go(struct android_app *app);
 static void engine_env(struct android_app *app);
 
@@ -815,6 +820,39 @@ static void engine_start(struct android_app *app)
         }
     }
 
+    /* Where the token and launcher.cfg live: the desktop keeps them under
+     * the config home, so point that inside the sandbox and both sides of
+     * the client (token.c here, the mod's mint on a password login) agree
+     * on the same file.
+     *
+     * AHEAD OF THE CARTRIDGE SCAN, because the scan is allowed to fail and
+     * the run where it does is a first run: no cartridge yet, the door up,
+     * and the player about to choose one. This block used to sit after the
+     * scan, on the path that survived it, so on exactly that run nothing
+     * ever pointed the config home into the sandbox -- and with neither
+     * XDG_CONFIG_HOME nor a home of its own, mmo_plat_config_home either
+     * refuses (and fd_settings_save returns without a word) or names a
+     * directory outside the sandbox that the app cannot write. Either way
+     * the cartridge the player had just chosen and the sign-in they had
+     * just given were gone by the next launch. The one launch that needs
+     * these files most was the one launch without them. */
+    if (app->activity->internalDataPath != NULL) {
+        /* CREATED HERE, NOT ASSUMED. The framework makes this directory
+         * lazily, for apps that ask through Context.getFilesDir() -- which a
+         * C app never does. On a fresh install it does not exist, and every
+         * write under it -- the settings, the sign-in token, the cartridge
+         * choice -- failed SILENTLY: the player picked a rom, watched the
+         * face go green, logged in, and booted into a game that had never
+         * heard of it, then retyped a password the token save had also
+         * dropped. One mkdir ends the whole family. */
+        if (mkdir(app->activity->internalDataPath, 0700) != 0
+            && errno != EEXIST) {
+            LOGE("config: cannot create %s: %s",
+                 app->activity->internalDataPath, strerror(errno));
+        }
+        setenv("XDG_CONFIG_HOME", app->activity->internalDataPath, 0);
+    }
+
     /* SCANNED BEFORE THE DOOR, AND AGAIN AFTER IT. The door now carries a
      * cartridge picker (mmo_frontdoor.c), so a player with no ROM can supply
      * one without leaving the app -- and the file that was not there when
@@ -834,27 +872,6 @@ static void engine_start(struct android_app *app)
     /* Paced by the game's own clock, not by this thread's swap: the two are
      * separate on purpose, so a dropped picture never slows the game down. */
     engine_env(app);
-    /* Where the token and launcher.cfg live: the desktop keeps them under
-     * the config home, so point that inside the sandbox and both sides of
-     * the client (token.c here, the mod's mint on a password login) agree
-     * on the same file. */
-    if (app->activity->internalDataPath != NULL) {
-        /* CREATED HERE, NOT ASSUMED. The framework makes this directory
-         * lazily, for apps that ask through Context.getFilesDir() -- which a
-         * C app never does. On a fresh install it does not exist, and every
-         * write under it -- the settings, the sign-in token, the cartridge
-         * choice -- failed SILENTLY: the player picked a rom, watched the
-         * face go green, logged in, and booted into a game that had never
-         * heard of it, then retyped a password the token save had also
-         * dropped. One mkdir ends the whole family. */
-        if (mkdir(app->activity->internalDataPath, 0700) != 0
-            && errno != EEXIST) {
-            LOGE("config: cannot create %s: %s",
-                 app->activity->internalDataPath, strerror(errno));
-        }
-        setenv("XDG_CONFIG_HOME", app->activity->internalDataPath, 0);
-    }
-
     viewer_start(app);
     if (!viewer_on()) {
         /* No viewer, no front door: the old path boots the engine now. */
@@ -2023,6 +2040,41 @@ static void audio_report(void)
     last_frames = g_aa_frames;
 }
 
+/* Whether this run has a session, asked exactly as the game asks it
+ * (platrevamp_boot.c, session_configured): set, not empty, and not starting
+ * with a zero. The front door writes its answer before the engine thread
+ * starts, so by the time an activity command arrives this is the run's
+ * settled answer and not a guess about one. */
+static int session_configured(void)
+{
+    const char *s = getenv("PLATREVAMP_SESSION");
+
+    return s != NULL && s[0] != '\0' && s[0] != '0';
+}
+
+/*
+ * The engine's loop, parked while the app is away and only when there is no
+ * server on the other end of it. Online the loop IS the session: parking it
+ * stops the heartbeat, and the far side ends a client that has gone quiet, so
+ * a player who glances at a message comes back to a dead link. Offline
+ * nothing is waiting, and a game that keeps running behind another app walks
+ * the character, mixes into a ring nobody drains and holds the cores up.
+ *
+ * Resuming never asks the question: whatever was parked is unparked, so this
+ * cannot leave the game stopped on a run where the answer moved.
+ */
+static void engine_pause(int on)
+{
+    if (platrevamp_mod_pause == NULL) {
+        return;
+    }
+    if (on && (!g_engine_started || session_configured())) {
+        return;
+    }
+    platrevamp_mod_pause(on);
+    LOGI("engine: %s", on ? "parked while the app is away" : "running again");
+}
+
 static void on_cmd(struct android_app *app, int32_t cmd)
 {
     /* Unconditional and NOT behind key_log(): lifecycle commands arrive
@@ -2053,15 +2105,16 @@ static void on_cmd(struct android_app *app, int32_t cmd)
         break;
     case APP_CMD_PAUSE:
         /* A backgrounded game that keeps playing is a game somebody hears
-         * from another app. The engine keeps running: it is a session on a
-         * server and stopping it is a disconnection. */
+         * from another app. */
         if (viewer_on()) {
             mmo_sdlshim_background(1);
         } else {
             audio_stop();
         }
+        engine_pause(1);
         break;
     case APP_CMD_RESUME:
+        engine_pause(0);
         if (viewer_on()) {
             mmo_sdlshim_background(0);
         } else {

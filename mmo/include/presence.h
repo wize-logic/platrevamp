@@ -84,7 +84,8 @@
  * deployment and is pinned by whoever builds the release; which GAME it is does
  * not, and a second application id would only mean a second card for the same
  * program. PLATREVAMP_DISCORD_APP overrides it for anyone testing against an
- * application of their own.
+ * application of their own; it is a development build's (endpoint.h,
+ * platrevamp_dev_env) and a release carries this identity and no other.
  */
 #define MMO_PRESENCE_APP_ID "1458308439121068104"
 
@@ -103,7 +104,9 @@ typedef struct {
     /* PLATREVAMP_DISCORD_IPC: one path (or pipe name) that replaces the whole
      * sweep. The suite points it at a socket it owns, and on WSL -- where
      * Discord is a Windows program and there is no socket to find -- it is the
-     * only way to reach one at all. */
+     * only way to reach one at all. A development build's (endpoint.h,
+     * platrevamp_dev_env): a release sweeps the host's own directories or finds
+     * nothing, and says which in the log either way. */
     char   path[MMO_PRESENCE_PATH];
     char   location[MMO_PRESENCE_LINE];
     char   player[MMO_PRESENCE_LINE];
@@ -119,8 +122,8 @@ typedef struct {
     size_t rx_len;
 } mmo_presence;
 
-/* This build's application id: PLATREVAMP_DISCORD_APP if the environment names
- * one, else MMO_PRESENCE_APP_ID. */
+/* This build's application id: PLATREVAMP_DISCORD_APP if a development build's
+ * environment names one, else MMO_PRESENCE_APP_ID. */
 const char *mmo_presence_app_id(void);
 
 /* Ready one. An empty or absent app_id leaves it OFF for good: a build with no

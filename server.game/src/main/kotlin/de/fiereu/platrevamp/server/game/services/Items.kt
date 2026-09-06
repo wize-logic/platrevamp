@@ -23,3 +23,24 @@ val KEY_ITEM_IDS = 5428..5467
  * Secret Key is line 468 and 5467.
  */
 const val ITEM_ID_BASE = 5000
+
+/*
+ * The TMs and HMs. They are the one pocket with a shorter stack than the rest, and they are as
+ * contiguous as the key items above: TM01 is line 329 of the engine's `generated/items.txt` and
+ * HM08 line 428, so on this wire (the index, which is the line less one, plus [ITEM_ID_BASE]) they
+ * run 5328..5427 and end exactly where the key items begin.
+ */
+val TMHM_ITEM_IDS = 5328..5427
+
+/*
+ * How deep a bag stack goes, from the engine's `src/bag.c`: BAG_MAX_QUANTITY_ITEM for every pocket
+ * but the TMs and HMs, which get a tenth of it. `Bag_TryAddItem` refuses an add that would take a
+ * slot past its pocket's ceiling rather than clamping it, and a stack the bag refuses is a stack
+ * the player cannot see, so the ceiling belongs on the side that hands the bag out.
+ */
+const val BAG_MAX_QUANTITY_ITEM = 999
+const val BAG_MAX_QUANTITY_TMHM = 99
+
+/** The deepest stack of [itemId] the client's bag will take. */
+fun bagStackLimit(itemId: Int): Int =
+    if (itemId in TMHM_ITEM_IDS) BAG_MAX_QUANTITY_TMHM else BAG_MAX_QUANTITY_ITEM

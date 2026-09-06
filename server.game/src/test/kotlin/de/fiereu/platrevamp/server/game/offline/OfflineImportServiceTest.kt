@@ -81,6 +81,7 @@ class OfflineImportServiceTest :
           container: PokemonContainer = PokemonContainer.PARTY,
           slot: Int = 0,
           metLocation: Int = 0,
+          status: Int = 0,
       ) =
           OfflineMonster(
               pid = pid,
@@ -108,6 +109,7 @@ class OfflineImportServiceTest :
               container = container,
               containerSlot = slot,
               metLocationLabel = metLocation,
+              status = status,
           )
 
       fun save(
@@ -234,6 +236,22 @@ class OfflineImportServiceTest :
           // And the triple stays absent rather than being invented from the label: up to 46 map
           // headers share one label, so there is no map to put here.
           landed.caughtMapId shouldBe -1
+        }
+      }
+
+      test("a monster the save left poisoned comes online still poisoned") {
+        runTest {
+          val (rig, id) = rigWithCharacter(backgroundScope)
+
+          // Badly poisoned, three turns in: the client engine's own condition word, whose top
+          // four bits are the count of turns. Nothing here reads it -- every rule that sets or
+          // clears a condition is the client's -- so the record's job is to hand back the same
+          // number, and healing it at the door would pay off the four steps a poisoned party owes
+          // per hit point for free.
+          rig.service.import(
+              request(id, save(monsters = listOf(monster(0x11111111, status = 0x380)))))
+
+          checkNotNull(rig.store.getCharacter(id)).pokemon.single().status shouldBe 0x380
         }
       }
 

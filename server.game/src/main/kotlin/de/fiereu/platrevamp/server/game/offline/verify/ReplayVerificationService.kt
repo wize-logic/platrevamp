@@ -7,6 +7,7 @@ import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.Containers
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.storage.ExportRepository
+import de.fiereu.platrevamp.server.game.storage.ExportVerdict
 import de.fiereu.platrevamp.server.game.storage.ImportRepository
 import de.fiereu.platrevamp.server.game.storage.InMemoryExportRepository
 import de.fiereu.platrevamp.server.game.storage.InMemoryRequestRepository
@@ -121,7 +122,15 @@ class ReplayVerificationService(
     val now = clock()
     val state =
         VerifierState(
-            trustedAnchor = exports.newestChecked(offer.characterId)?.sha256,
+            // Every checked copy this character still has here, not only the newest: a game
+            // carried to another machine comes home naming the copy it LEFT on, and this character
+            // may well have carried another one out in the meantime.
+            trustedAnchors =
+                exports
+                    .listFor(offer.characterId, ExportAnchorService.KEEP)
+                    .filter { it.verdict == ExportVerdict.CHECKED }
+                    .map { it.sha256 }
+                    .toSet(),
             pinnedRevisions = runner.revisions())
     val admission = ReplayAdmission.check(offer.chain, offer.uploadedSaveSha256, state, limits, now)
     if (admission is Admission.Unverifiable) {

@@ -20,6 +20,8 @@ data class BattleRules(
     val catchable: Boolean = true,
     val escapable: Boolean = true,
     val trainer: TrainerDef? = null,
+    /** A Great Marsh encounter: balls out of the Safari allowance, and no attacking. */
+    val safari: Boolean = false,
 )
 
 /** The other player in a player battle. */
@@ -42,6 +44,12 @@ class BattleInstance(
     /** The trainer who owns [opponent], or null for a wild encounter. */
     val trainer: TrainerDef? = null,
     val pvp: PvpFoe? = null,
+    /**
+     * A Safari game's encounter. The cartridge builds this one from `FieldBattleDTO_NewSafari`
+     * rather than the ordinary wild constructor, and what it takes away is the fight: there is no
+     * move to pick, and the ball comes out of the game's own allowance instead of the bag.
+     */
+    val safari: Boolean = false,
 ) {
   val key: BattleInterestKey = BattleInterestKey(battleId)
   val foeSession: SessionContext? = pvp?.session

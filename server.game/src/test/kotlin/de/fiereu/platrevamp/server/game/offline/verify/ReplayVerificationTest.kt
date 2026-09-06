@@ -91,7 +91,10 @@ class ReplayVerificationTest :
       }
 
       fun state(anchor: String? = null, revisions: Set<Int> = setOf(12)) =
-          VerifierState(anchor, revisions)
+          VerifierState(setOfNotNull(anchor), revisions)
+
+      fun states(vararg anchors: String, revisions: Set<Int> = setOf(12)) =
+          VerifierState(anchors.toSet(), revisions)
 
       fun ask(
           spent: Long = 0,
@@ -260,6 +263,27 @@ class ReplayVerificationTest :
           val answer = ReplayAdmission.check(c, save, state(anchor = null), limits, now)
           answer.shouldBeInstanceOf<Admission.Unverifiable>()
           answer.why shouldContain "anchor"
+        }
+
+        test("a chain that says it started from no file, from a character that was handed one") {
+          val c = chain(listOf(save))
+          val answer = ReplayAdmission.check(c, save, state(anchor = "e".repeat(64)), limits, now)
+          answer.shouldBeInstanceOf<Admission.Unverifiable>()
+          answer.why shouldContain "started from no saved game"
+        }
+
+        /*
+         * The one a carried saved game needs. A game taken to another machine is played from the
+         * copy it LEFT on, and by the time it comes back this character may well have carried
+         * another out here -- so the anchor the chain names is honestly an older one. It was
+         * refused while only the newest copy counted, which marked a fortnight of real play for
+         * something the player could not have done differently.
+         */
+        test("a chain anchored on an older copy this server still holds is admitted") {
+          val older = "e".repeat(64)
+          val c = chain(listOf(save), anchor = older)
+          val answer = ReplayAdmission.check(c, save, states(older, "f".repeat(64)), limits, now)
+          answer.shouldBeInstanceOf<Admission.Kept>()
         }
 
         test("an honest chain is kept, and its frames are what it would cost to run whole") {

@@ -248,6 +248,20 @@ constructor(
       return
     }
 
+    // A fight this map's own scripts stage that nobody on the map carries. Two of Sinnoh's are
+    // like that: the Hall of Origin's Arceus runs off a coord event the player walks onto, and the
+    // Distortion World's Giratina stands on a map with no event table at all. The client plays
+    // either scene on its own engine and asks across at the battle command the only way it can, by
+    // pressing the tile it faces -- so the press lands here having resolved to nobody, and the map
+    // is what names the fight. It is safe to answer a press that found nothing with it because the
+    // client only ever sends one deliberately: an ordinary A press on a map of this game's own is
+    // the engine's own business and never crosses (platrevamp_on_field_interact).
+    if (currentMap.staticSite.isNotEmpty() &&
+        staticEncounters.challengeScenery(
+            session, state, currentMap.staticSite, regionId, bankId, mapId)) {
+      return
+    }
+
     log.debug { "Tile interaction at ($facingX, $facingY) has no bg event" }
   }
 

@@ -2,6 +2,7 @@ package de.fiereu.platrevamp.server.game.battle
 
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
+import de.fiereu.platrevamp.common.enums.Ability
 import de.fiereu.platrevamp.net.game.packets.battle.BattleMonBlock
 import de.fiereu.platrevamp.net.game.packets.battle.BattleOpponentBlock
 import de.fiereu.platrevamp.pokemon.SpeciesDef
@@ -23,6 +24,21 @@ class BattleMonState(
   var currentHp: Int = source.hp.toInt().coerceIn(0, stats.hp)
   val moves: MutableList<PokemonMove> =
       source.moves.map { PokemonMove(it.id, it.pp) }.toMutableList()
+
+  /**
+   * The ability this monster actually has, which is what [AbilityTable] is asked about and what the
+   * wire is told. Every battle used to draw the species' FIRST ability, so half the dex fought with
+   * one it does not have -- the block below is the game's own rule and the same one
+   * `OfflineImportLegality.abilityOf` keeps: the low bit of the personality value picks the second
+   * slot where there is one, and a Dream World monster has the third instead.
+   */
+  val ability: Ability
+    get() =
+        when {
+          source.hasHiddenAbility && species.abilityHidden != Ability.NONE -> species.abilityHidden
+          species.ability2 != Ability.NONE && (source.seed and 1) == 1 -> species.ability2
+          else -> species.ability1
+        }
 
   private val stages = EnumMap<BattleStat, Int>(BattleStat::class.java)
 
@@ -96,7 +112,7 @@ class BattleMonState(
           species = species.id.toShort(),
           level = source.level,
           gender = gender,
-          abilityId = species.ability1.ordinal.toShort(),
+          abilityId = ability.ordinal.toShort(),
           maxHp = stats.hp.toShort(),
           currentHp = currentHp.toShort(),
           movesPresent = movesPresent,

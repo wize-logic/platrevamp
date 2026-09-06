@@ -25,6 +25,7 @@
 #define MMO_PLATFORM_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 /* The longest channel name any of this passes around, Local\ prefix and page
  * suffix included. Channels are "platrevamp-<pid>" plus a short suffix. */
@@ -75,8 +76,11 @@ typedef struct {
  *
  * Off by default. `on` < 0 reads PLATREVAMP_ONE_PROCESS from the environment
  * instead, which is how the suite drives the same binary both ways; anything
- * else is the answer. Decide before the first page is made — a session that
- * switched halfway would have one publisher in each world.
+ * else is the answer. That variable is a development build's (endpoint.h,
+ * platrevamp_dev_env), so a release reads it as unset and takes the default --
+ * off on a desktop, and on Android the one arrangement bionic allows. Decide
+ * before the first page is made — a session that switched halfway would have
+ * one publisher in each world.
  */
 void mmo_shm_one_process(int on);
 
@@ -325,6 +329,35 @@ int mmo_plat_mkdir(const char *path);
 int mmo_plat_rename_over(const char *from, const char *to);
 
 /*
+ * Push everything written to `f` down to the disk itself. 0 or -1.
+ *
+ * For the write-beside-then-rename above: the rename is ordered against the
+ * file's METADATA, not its contents, so a host that loses power between the
+ * two can bring back the new name over a file whose bytes never landed --
+ * which is a save file full of zeroes where there used to be a good one. Call
+ * this before the fclose that precedes the rename.
+ */
+int mmo_plat_fsync(FILE *f);
+
+/*
+ * One holder at a time for a file two programs would otherwise both write.
+ *
+ * The lock is taken on a file of its own beside the thing being protected,
+ * never on the thing itself: Windows enforces a share mode on the handle, so
+ * an exclusive open of the save file would stop the GAME opening it, which is
+ * the one program that has to.
+ *
+ * 0 took it, 1 somebody else holds it, -1 the lock file could not be opened at
+ * all. `*out` is the holder on 0 and NULL otherwise; the handle closes -- and
+ * the lock drops -- in mmo_plat_lock_drop. A holder is not inherited by a
+ * child, so the game the launcher starts does not keep it alive.
+ */
+typedef struct mmo_plat_lock mmo_plat_lock;
+
+int mmo_plat_lock_take(const char *path, mmo_plat_lock **out);
+void mmo_plat_lock_drop(mmo_plat_lock *l);
+
+/*
  * Create or truncate `path` so that only this user can read it, before
  * anything is written to it. 0 or -1.
  *
@@ -383,6 +416,22 @@ int mmo_plat_ui_font(int bold, char *out, size_t cap);
 int mmo_plat_pick_file(const char *title, const char *start_dir,
                        const char *filter_name, const char *filter_glob,
                        char *out, size_t cap);
+
+/*
+ * The same window with the other question: where should this be WRITTEN. Used
+ * by the row that carries a saved game out to a file of the player's choosing,
+ * which is a name that does not exist yet -- so the open dialog above, which
+ * refuses a file that is not there, cannot ask it. `suggest` is the name it
+ * opens with; the rest is as above, and the host is asked to confirm an
+ * overwrite where it knows how.
+ *
+ * Same three answers, and the -1 matters more here than it does above: a
+ * machine with no portal has no list this could fall back on (there is nothing
+ * to list), so the caller writes to a name of its own and says where it put it.
+ */
+int mmo_plat_pick_save_file(const char *title, const char *start_dir,
+                            const char *suggest, const char *filter_name,
+                            const char *filter_glob, char *out, size_t cap);
 
 /*
  * Fill `buf` with entropy the operating system stands behind. 0 on success,

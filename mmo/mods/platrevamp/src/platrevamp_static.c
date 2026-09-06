@@ -43,11 +43,14 @@
 #include <stdio.h>
 
 #include "constants/battle.h"
+#include "encounter.h"
 #include "field/field_system.h"
+#include "field_script_context.h"
 #include "field_system.h"
 #include "map_object.h"
 #include "player_avatar.h"
 #include "savedata.h"
+#include "script_manager.h"
 #include "vars_flags.h"
 
 /* The site faced when the last held fight began: its band flag and its local
@@ -70,17 +73,22 @@ enum {
 /* Frames the paused script waits for the server. Measured against the running
  * server, the fight lands within a frame or two of the ask, so this is almost
  * all headroom for a slow link -- and it is also the pause a site the server
- * cannot resolve costs, which is why it is three seconds rather than ten. The
- * one such site is the Distortion World's Giratina, whose room carries no
- * event table at all (eventsArchiveID = events_empty), so there is no row for
- * the press to land on and the scene stages its own fight after the wait. */
+ * cannot resolve costs, which is why it is three seconds rather than ten.
+ *
+ * Every one of this game's seventeen sites resolves now. Two of them are not
+ * reached by pressing anybody -- the Hall of Origin's Arceus runs off a coord
+ * event the player walks onto, and the Distortion World's Giratina stands in a
+ * room with no event table at all -- and the ask below still presses the faced
+ * tile, so both used to sit out the whole wait and then stage their own
+ * uncatchable fight. The server carries those two on the MAP rather than on a
+ * person, so a press that resolves to nobody deals the map's own site. */
 #define SCRIPT_SITE_FRAMES 180
 
 /* How long after the scene gave up an answer is still recognised as the
  * scene's. It is told apart from a wild fight by naming the scene's own species
  * and level, which the server read off the same script; the bound is only so
- * that a site the server never answers for (Giratina's room) cannot leave the
- * next site's answer wearing the wrong name a session later. */
+ * that a site the server never answers for cannot leave the next site's answer
+ * wearing the wrong name a session later. */
 #define SCRIPT_LATE_FRAMES 3600
 
 /* pc/src/pc_video.c's VBlank counter: the one clock a paused scene and a
@@ -243,12 +251,13 @@ void platrevamp_static_battle_ended(FieldSystem *fs, u32 result)
 /* The command was reached. Ask the server to deal the fight, by pressing the
  * tile the player is facing -- which is the site, because that press is what
  * started this scene. The server resolves the person or the sign standing
- * there and reads the species and the level off its own copy of this script,
- * so nothing this side names can widen the fight.
+ * there -- or, where the scene is nobody's, the map itself -- and reads the
+ * species and the level off its own copy of this script, so nothing this side
+ * names can widen the fight.
  *
  * Answers 0 when there is nobody to ask, and then the engine stages its own
  * fight exactly as the cartridge does. */
-int platrevamp_static_script_ask(void)
+static int platrevamp_static_script_ask(void)
 {
     extern int platrevamp_static_press_send(void); /* platrevamp_boot.c */
 
@@ -306,7 +315,7 @@ int platrevamp_static_take_battle(int foe_species, int foe_level)
 
 /* The paused script, once a frame: 1 with the server's fight in hand, 0 still
  * waiting, -1 given up and the engine's own fight is the answer. */
-int platrevamp_static_script_ready(int *species, int *level)
+static int platrevamp_static_script_ready(int *species, int *level)
 {
     if (s_script_state == SCRIPT_SITE_READY) {
         if (species != NULL)
@@ -336,7 +345,7 @@ int platrevamp_static_script_ready(int *species, int *level)
  * written -- the wild path's transfer belongs to the engine here, not to this
  * build. `species` and `level` are what the fight is, and after a wait that
  * ran out they are what a late answer is matched against. */
-void platrevamp_static_script_took(int *result, int species, int level)
+static void platrevamp_static_script_took(int *result, int species, int level)
 {
     extern void platrevamp_encounter_mark_started(void); /* platrevamp_encounter.c */
 
@@ -359,4 +368,102 @@ void platrevamp_static_script_took(int *result, int species, int level)
 int platrevamp_static_script_result(void)
 {
     return s_script_result != NULL ? *s_script_result : BATTLE_IN_PROGRESS;
+}
+
+/* The four commands themselves. Each is the smallest thing scrcmd.c can hold,
+ * a declaration and a call, and this is what they call.
+ *
+ * The kind is which door the fight goes through once the server has named it:
+ * the legendary music, Giratina's Origin Forme, the fateful mark a legitimacy
+ * check reads are all the engine's to build, so each command keeps its own.
+ * Everything either side of the command is this cartridge's own bytecode,
+ * unchanged: the cry, the message, the CheckWonBattle after it, the
+ * RemoveObject and the flag that hide the site.
+ *
+ * The fight starts on ctx->task, the way the engine's own line does, because a
+ * scene's task is the only place a script can be suspended and resumed. */
+enum {
+    STATIC_KIND_WILD = 0,
+    STATIC_KIND_LEGENDARY,
+    STATIC_KIND_GIRATINA_ORIGIN,
+    STATIC_KIND_FATEFUL,
+};
+
+static void script_battle_start(ScriptContext *ctx, u16 species, u8 level, int *resultMaskPtr)
+{
+    switch (ctx->data[0]) {
+    case STATIC_KIND_GIRATINA_ORIGIN:
+        Encounter_NewVsGiratinaOrigin(ctx->task, species, level, resultMaskPtr, TRUE);
+        break;
+    case STATIC_KIND_FATEFUL:
+        Encounter_NewFatefulVsSpeciesAtLevel(ctx->task, species, level, resultMaskPtr, TRUE);
+        break;
+    case STATIC_KIND_LEGENDARY:
+        Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, resultMaskPtr, TRUE);
+        break;
+    default:
+        Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, resultMaskPtr, FALSE);
+        break;
+    }
+}
+
+static BOOL script_battle_poll(ScriptContext *ctx)
+{
+    int species = (int)ctx->data[1];
+    int level = (int)ctx->data[2];
+    int *battleResultMaskPtr = FieldSystem_GetScriptMemberPtr(ctx->fieldSystem, SCRIPT_MANAGER_BATTLE_RESULT);
+    int got = platrevamp_static_script_ready(&species, &level);
+
+    if (got == 0) {
+        return FALSE;
+    }
+    if (got < 0) {
+        /* Nothing came. The species and level the script itself names are what
+         * this cartridge would have fought, so fight that rather than leave a
+         * player standing in front of a legendary for ever. */
+        species = (int)ctx->data[1];
+        level = (int)ctx->data[2];
+    }
+    /* Either way this is the scene's fight, and it is tracked as one: the
+     * outcome comes off the mask, the word goes to the server, and an answer
+     * that lands after the wait ran out is matched to it rather than fought a
+     * second time. */
+    platrevamp_static_script_took(battleResultMaskPtr, species, level);
+
+    script_battle_start(ctx, (u16)species, (u8)level, battleResultMaskPtr);
+    return TRUE;
+}
+
+/* TRUE when the server was asked, so the command waits for it. */
+static BOOL script_battle_take(ScriptContext *ctx, u16 species, u8 level, int kind)
+{
+    if (!platrevamp_static_script_ask()) {
+        return FALSE;
+    }
+
+    ctx->data[0] = (u32)kind;
+    ctx->data[1] = species;
+    ctx->data[2] = level;
+    ScriptContext_Pause(ctx, script_battle_poll);
+    return TRUE;
+}
+
+BOOL platrevamp_static_battle_take_wild(ScriptContext *ctx, u16 species, u8 level)
+{
+    return script_battle_take(ctx, species, level, STATIC_KIND_WILD);
+}
+
+BOOL platrevamp_static_battle_take_legendary(ScriptContext *ctx, u16 species, u8 level)
+{
+    return script_battle_take(ctx, species, level, STATIC_KIND_LEGENDARY);
+}
+
+BOOL platrevamp_static_battle_take_giratina_origin(ScriptContext *ctx, u16 species, u8 level)
+{
+    return script_battle_take(ctx, species, level, STATIC_KIND_GIRATINA_ORIGIN);
+}
+
+BOOL platrevamp_static_battle_take_fateful(ScriptContext *ctx, u16 species, u8 level)
+{
+    return script_battle_take(ctx, species, level, STATIC_KIND_FATEFUL);
 }

@@ -45,10 +45,13 @@
 #include "constants/heap.h"
 #include "contest.h"
 #include "field/field_system.h"
+#include "field_script_context.h"
 #include "field_system.h"
+#include "generated/vars_flags.h"
 #include "heap.h"
 #include "save_player.h"
 #include "savedata.h"
+#include "script_manager.h"
 #include "trainer_info.h"
 
 #include "../../../include/charcode.h"
@@ -111,10 +114,25 @@ static int s_asked_frames;          /* frames the lobby's script has been waitin
  * no input that reaches them. At 60 frames a second this is a minute. */
 #define CONTEST_ASK_FRAMES 3600
 
-/* The barrier. `s_sync_seen[i]` is the last number seat i announced, and -1
- * before it has announced anything. A barrier is passed when every seat that is
- * still here is sitting on the same number. */
-static int s_sync_seen[MMO_CONTEST_SEATS];
+/* The barriers: one marker per seat per sync number, and the released number.
+ *
+ * A single "last number seat i announced" loses one. A peer passes a barrier
+ * the frame this client announces it, arms the next and announces that, and
+ * both can land before the engine next asks -- so the number it is waiting on
+ * has been overwritten and its `Contest_IsSyncState` never comes true again.
+ * The DS does not lose it because a release is an event there rather than a
+ * comparison made afresh: net id 0 collects each seat's number and broadcasts
+ * the one every connected seat has reached, and each system latches that in a
+ * single `syncState` that nothing clears. This is the same thing locally -- a
+ * mark per number, kept, and `s_sync_state` set the moment every seat still
+ * here has marked it.
+ *
+ * Keeping a mark is only safe because nothing arms a number twice: the comm
+ * task's own state machine walks 5 through 18 once each (its one loop turns
+ * back on a step with no barrier in it), and the contest scripts arm 0, 3, 4
+ * and 19 through 26 once each. */
+static u8 s_sync_bits[MMO_CONTEST_SEATS][32];
+static int s_sync_state = -1;
 
 /* A TrainerInfo per seat, answered to CommInfo_TrainerInfo. The name and the
  * gender are real; the story-cleared and national-dex bits are not, and the
@@ -213,10 +231,44 @@ int platrevamp_contest_send(int cmd, const void *data, int size)
 
 /* ---- the barrier --------------------------------------------------------- */
 
-static void sync_note(int seat, int no)
+static void sync_mark(int seat, int no)
 {
     if (seat >= 0 && seat < MMO_CONTEST_SEATS)
-        s_sync_seen[seat] = no;
+        s_sync_bits[seat][(no & 0xFF) >> 3] |= (u8)(1u << (no & 7));
+}
+
+static int sync_marked(int seat, int no)
+{
+    if (seat < 0 || seat >= MMO_CONTEST_SEATS)
+        return 0;
+    return (s_sync_bits[seat][(no & 0xFF) >> 3] >> (no & 7)) & 1;
+}
+
+/* Released once every seat still here has announced this number. A seat that
+ * left is one the engine has already been told to stop waiting for. */
+static void sync_release(int no)
+{
+    int i;
+
+    for (i = 0; i < s_humans; i++) {
+        if (s_gone[i])
+            continue;
+        if (!sync_marked(i, no))
+            return;
+    }
+    s_sync_state = no & 0xFF;
+}
+
+/* Every barrier this client has armed, re-run. Called when a seat goes away,
+ * because the one it was the last holdout for releases now or never; ascending,
+ * so what is left standing is the highest number that has come through. */
+static void sync_release_all(void)
+{
+    int i;
+
+    for (i = 0; i < 256; i++)
+        if (sync_marked(s_seat, i))
+            sync_release(i);
 }
 
 /* 1 when this barrier is ours, so the engine's own CommTiming stays out of it:
@@ -229,29 +281,22 @@ int platrevamp_contest_sync_start(int syncNo)
     if (!s_pipe)
         return 0;
     s_table_up = 1;
-    sync_note(s_seat, syncNo);
+    sync_mark(s_seat, syncNo);
     tag = (u8)syncNo;
     if (s_client != NULL)
         platrevamp_client_contest_send(s_client, MMO_CONTEST_KIND_SYNC, &tag, 1);
+    /* The others may already be sitting on this one, in which case the barrier
+     * is passed the moment it is armed. */
+    sync_release(syncNo);
     return 1;
 }
 
-/* 1 / 0 when this barrier is ours, -1 when it is not. Every seat still here has
- * to be sitting on the same number; a seat that left is one the engine has
- * already been told to stop waiting for. */
+/* 1 / 0 when this barrier is ours, -1 when it is not. */
 int platrevamp_contest_sync_state(int syncState)
 {
-    int i;
-
     if (!s_pipe)
         return -1;
-    for (i = 0; i < s_humans; i++) {
-        if (s_gone[i])
-            continue;
-        if (s_sync_seen[i] != syncState)
-            return 0;
-    }
-    return 1;
+    return s_sync_state == (syncState & 0xFF) ? 1 : 0;
 }
 
 /* ---- who the others are -------------------------------------------------- */
@@ -309,8 +354,6 @@ static void peer_seat(int seat, const platrevamp_contest *ct)
 
 void platrevamp_contest_link_reset(void)
 {
-    int i;
-
     peers_free();
     memset(s_q, 0, sizeof s_q);
     s_q_head = 0;
@@ -323,8 +366,8 @@ void platrevamp_contest_link_reset(void)
     s_seat = 0;
     s_humans = 0;
     memset(s_gone, 0, sizeof s_gone);
-    for (i = 0; i < MMO_CONTEST_SEATS; i++)
-        s_sync_seen[i] = -1;
+    memset(s_sync_bits, 0, sizeof s_sync_bits);
+    s_sync_state = -1;
 }
 
 /* The server seated this client. Everything below the pipe is the engine's from
@@ -360,6 +403,12 @@ void platrevamp_contest_link_close(void)
     if (!s_pipe)
         return;
     printf("platrevamp: link contest down (%d command(s) dropped)\n", s_q_dropped);
+    /* Say so, rather than letting the session carry the seat. Nothing else
+     * does: the connection outlives the contest, so a server told nothing holds
+     * this seat until the player logs out -- and the seats that did report are
+     * waiting on it before the result can be taken. */
+    if (s_client != NULL)
+        platrevamp_client_contest_leave(s_client);
     platrevamp_contest_link_reset();
 }
 
@@ -447,12 +496,16 @@ void platrevamp_contest_link_pump(void)
             contest_queue(msg.seat, msg.data, msg.len);
             break;
         case MMO_CONTEST_KIND_SYNC:
-            if (msg.len >= 1)
-                sync_note(msg.seat, msg.data[0]);
+            if (msg.len >= 1) {
+                sync_mark(msg.seat, msg.data[0]);
+                sync_release(msg.data[0]);
+            }
             break;
         case MMO_CONTEST_KIND_LEAVE:
-            if (msg.seat >= 0 && msg.seat < MMO_CONTEST_SEATS)
+            if (msg.seat >= 0 && msg.seat < MMO_CONTEST_SEATS) {
                 s_gone[msg.seat] = 1;
+                sync_release_all();
+            }
             printf("platrevamp: contest — seat %d left\n", msg.seat);
             break;
         default:
@@ -491,8 +544,8 @@ void platrevamp_contest_link_pump(void)
 
 /* The engine's own comm-club return codes, which the lobby's script branches
  * on: 0 keeps waiting, 1 is the player backing out, 2 is a group, 3 is an
- * error. Restated rather than included because generated/comm_club_ret_codes.h
- * is a ROM-build header this file has no other reason to pull in. */
+ * error. Restated rather than pulling generated/comm_club_ret_codes.h in for
+ * four names. */
 #define CONTEST_CLUB_WAIT   0
 #define CONTEST_CLUB_CANCEL 1
 #define CONTEST_CLUB_OK     2
@@ -501,8 +554,8 @@ void platrevamp_contest_link_pump(void)
 /* COMM_TYPE_CONTEST. */
 #define CONTEST_COMM_TYPE 8
 
-int platrevamp_contest_club_start(int commType, int contestType, int contestRank,
-                               int partySlot)
+static int platrevamp_contest_club_start(int commType, int contestType,
+                                      int contestRank, int partySlot)
 {
     if (commType != CONTEST_COMM_TYPE)
         return 0;   /* not a contest: the engine's own comm club has it */
@@ -525,7 +578,7 @@ int platrevamp_contest_club_start(int commType, int contestType, int contestRank
 /* Polled every frame while the lobby's script waits. The pipe comes up the
  * moment a seat arrives, so the script's own branch is what starts the contest
  * from there. */
-int platrevamp_contest_club_result(void)
+static int platrevamp_contest_club_result(void)
 {
     const platrevamp_contest *ct;
 
@@ -559,4 +612,44 @@ int platrevamp_contest_club_result(void)
         return CONTEST_CLUB_ERROR;
     }
     return CONTEST_CLUB_WAIT;
+}
+
+/* The two script commands themselves. Retail's pair open the DS communication
+ * club, "join a group" or "become the leader", and wait for a wireless
+ * group to form. This client's group is its server and its queue, so for a
+ * contest both mean the same thing: ask to be put in one, and wait for a seat.
+ * Everything either side of them is the lobby's own bytecode, unchanged,
+ * including the yes/no in front and the branch on the code that comes back.
+ *
+ * The party slot the player already registered is in VAR_MAP_LOCAL_0x02: the
+ * lobby's script picks the Pokemon BEFORE it forms the group
+ * (Contests_OfficialContestRegisterMon runs before Contests_OfficialContestStart),
+ * so by the time either command runs there is a monster chosen. */
+static BOOL contest_club_poll(ScriptContext *ctx)
+{
+    u16 *destVar = FieldSystem_GetVarPointer(ctx->fieldSystem, ctx->data[0]);
+    int code = platrevamp_contest_club_result();
+
+    if (code == CONTEST_CLUB_WAIT) {
+        return FALSE;
+    }
+
+    *destVar = code;
+    return TRUE;
+}
+
+/* TRUE when this client took the door, so the retail comm club stays out of it. */
+BOOL platrevamp_contest_club_take(ScriptContext *ctx, int commType, int contestType,
+    int contestRank, u16 destVarID)
+{
+    u16 *slotVar = FieldSystem_GetVarPointer(ctx->fieldSystem, VAR_MAP_LOCAL_0x02);
+    int slot = slotVar != NULL ? (int)*slotVar : 0;
+
+    if (!platrevamp_contest_club_start(commType, contestType, contestRank, slot)) {
+        return FALSE;
+    }
+
+    ctx->data[0] = destVarID;
+    ScriptContext_Pause(ctx, contest_club_poll);
+    return TRUE;
 }

@@ -4,6 +4,7 @@ import de.fiereu.bytecodec.*
 import de.fiereu.platrevamp.common.ContestConditions
 import de.fiereu.platrevamp.common.ContestType
 import de.fiereu.platrevamp.common.MAX_FRIENDSHIP
+import de.fiereu.platrevamp.common.MON_STATUS_MASK
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.*
@@ -55,6 +56,19 @@ private const val TAIL_TAG_CAUGHT_LABEL = 4
 private const val CAUGHT_LABEL_BYTES = 2
 
 /**
+ * What the monster is suffering from, one little-endian 16-bit copy of the client engine's own
+ * condition word.
+ *
+ * On the tail for the same reason the held item is: the record's own reader crosses every field at
+ * its own width and not one of them is a status. Sixteen bits rather than the byte it looks like,
+ * because the word is twelve wide — the bad poison keeps a counter above the six condition bits,
+ * and a byte would hand a badly poisoned monster back with its counter reset.
+ */
+private const val TAIL_TAG_STATUS = 5
+
+private const val STATUS_BYTES = 2
+
+/**
  * A monster with no ribbons and no recorded catch place writes no tail at all, so every record this
  * server sent before either existed stays byte-for-byte what it was.
  */
@@ -95,6 +109,15 @@ private fun encodeTail(p: Pokemon): ByteArray {
     out.add((p.caughtLocationLabel and 0xFF).toByte())
     out.add(((p.caughtLocationLabel shr 8) and 0xFF).toByte())
   }
+  // A healthy monster writes no entry, so its record is byte-for-byte what it was before this tag
+  // existed — which is what nearly every record is.
+  val status = p.status and MON_STATUS_MASK
+  if (status != 0) {
+    out.add(TAIL_TAG_STATUS.toByte())
+    out.add(STATUS_BYTES.toByte())
+    out.add((status and 0xFF).toByte())
+    out.add(((status shr 8) and 0xFF).toByte())
+  }
   return out.toByteArray()
 }
 
@@ -132,6 +155,12 @@ private fun decodeHeldItem(tail: ByteArray): Int {
 private fun decodeCaughtLabel(tail: ByteArray): Int {
   val v = tailEntry(tail, TAIL_TAG_CAUGHT_LABEL, CAUGHT_LABEL_BYTES) ?: return 0
   return (v[0].toInt() and 0xFF) or ((v[1].toInt() and 0xFF) shl 8)
+}
+
+/** The engine condition word the record carries, or 0 for a healthy monster. */
+private fun decodeStatus(tail: ByteArray): Int {
+  val v = tailEntry(tail, TAIL_TAG_STATUS, STATUS_BYTES) ?: return 0
+  return ((v[0].toInt() and 0xFF) or ((v[1].toInt() and 0xFF) shl 8)) and MON_STATUS_MASK
 }
 
 /** region, bank, map — or three -1s where the record carries no place. */
@@ -295,6 +324,7 @@ object PokemonCodec : PacketCodec<Pokemon>() {
         caughtLocationLabel = decodeCaughtLabel(tail),
         friendship = friendship.toInt().coerceIn(0, MAX_FRIENDSHIP),
         heldItemId = decodeHeldItem(tail),
+        status = decodeStatus(tail),
     )
   }
 }

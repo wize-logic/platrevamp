@@ -47,6 +47,19 @@ and they should stay that shape. A patch has two failure modes and only one is l
   its blank context line had lost its leading space. `make -C mmo patchcheck`
   is what catches that now, and `make -C mmo fused` runs it.
 
+**And the context has to name ONE place.** `patch` finds a hunk by its context;
+the line in the `@@` header is only where it starts looking. The TRAVEL hook in
+`scrcmd.c` carried three lines of context, `return FALSE;`, `}` and a blank,
+which occur at five sites in that one file, one of them thirty lines away and
+declaring the identical local, so a shift would have put the hook into every
+ordinary script menu and compiled. `tools/patch_sites.py` counts the sites and
+`patchcheck` fails on more than one; carry the context out to the function
+signature. **Keep the two sides the same length while you do it:** GNU patch
+2.7.6 matched a hunk with four leading and three trailing context lines only at
+fuzz 1, every line byte-identical, so widening one side alone puts the hunk on
+fuzz, which is the thing being fixed. Cut the diff with `diff -u -U<n>`, or
+widen both ends by the same amount.
+
 There is one place the loud mode goes quiet: `pc/stubs.list` gives 144 symbols
 a weak trap stub, so a dropped object whose symbols are on that list still
 *links* and traps at run time instead. **Check that list before patching a new
@@ -86,8 +99,36 @@ phase.
 
 ## What is patched today, and why each one is a patch
 
-Every one of these is the same shape — a declaration and a call into `src/`,
-nothing more — because that is the only shape whose failure is loud (above).
+Most of these are the same shape, a declaration and a call into `src/` and
+nothing more, because that is the only shape whose failure is loud (above).
+Some are not, and the test is not how long the hunk is: it is what the body is
+built out of. A body that only reaches engine symbols a HEADER exports can move,
+and several have: `scrcmd.c`'s two script state machines, the map-prop clone
+machinery into `src/platrevamp_propanim.c`, the ported camera offsets and the
+distance stance into `src/platrevamp_camera.c`, the A-press cascade and the
+northward warp into `src/platrevamp_boot.c`, and `pokemon.c`'s repeated
+species-archive hooks into `src/platrevamp_species.c` and `src/platrevamp_sprite.c`.
+
+A body built out of the patched file's OWN statics cannot. `StartMenu_OpenApp`
+is assembled from eight of `start_menu.c`'s, the parser in `pc/src/pc_modfs.c`
+from three of its, and `communication_system.c`'s hunks from one file-static
+object. `fishing.c`'s added states are a state machine over `FishingContext`, a
+typedef local to that file (the header exports only `void *FishingContext_Init`),
+calling two file statics. And `communication_information.c` is not a body at
+all: eleven `if (sCommInfo == NULL)` guards on a file static, each of them
+shorter than the extern and call that would replace it. Those stay in the diff,
+where a name going out from under them is a compile error rather than a link
+error.
+
+**Where a moved body needs a signature checked at both ends, declare it in the
+engine header the patch already amends** rather than as an `extern` in the
+patched source. `include/overlay005/map_prop_animation.h.patch` does this for the
+six `platrevamp_prop_anim_*` functions: the engine file and the mod source both
+include that header, so a signature that stops matching is a compile error. An
+inline `extern` leaves the mod source with no declaration at all and a drift
+becomes a silent ABI bug. It is not free, since a header patch rots as quietly
+as a source patch, so pay it for pointer-heavy signatures and not for
+`int f(void)`.
 
 | file | the call | what it moves |
 |---|---|---|
@@ -95,7 +136,10 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/sound.c` | `platrevamp_mix_player_volume()` | music and sfx 0–100 compose with cartridge ducking on the eight sequence players |
 | `src/applications/title_screen.c` | `platrevamp_title_name()`, `_hold()`, `_present()`, `_leave()`, `_exit()` | the name on the title, that Continue / New Game is not the play path, and that the title leaves for character select (or the field, on a named join) |
 | `src/player_move.c` | `platrevamp_player_set_movement()` | a committed tile step or turn goes up; the pad does not |
-| `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()`, `platrevamp_local_field_scripts_enabled()`, `platrevamp_allow_local_warp()`, `platrevamp_on_field_interact()`, `platrevamp_maybe_strength_push()` | who decides a wild encounter, a trainer lock, a local warp, an A-press, and a Strength push |
+| `src/overlay005/field_control.c` | `platrevamp_local_encounters_enabled()`, `platrevamp_local_trainer_battles_enabled()`, `platrevamp_allow_local_warp()`, `platrevamp_field_interact_taken()`, `platrevamp_forced_move_taken()`, `platrevamp_warp_north_tile()`/`_taken()`, `platrevamp_fieldmove_tree_try()` | who decides a wild encounter, a trainer lock, a local warp, an A-press, a move the field made rather than one the player walked, and a warp walked into northward |
+| `src/overlay005/field_camera.c` | `platrevamp_camera_scale_distance()`, `platrevamp_camera_offset_lookat()` | how far back the host holds the field camera, and the look-at offset a ported template carries; the ported rows themselves stay, being initializers in a file-static array |
+| `src/overlay005/map_prop_animation.c` | six `platrevamp_prop_anim_*` declared in the header patch | one animated model placed many times in a room: every placement gets its own clone of the slot's animation object |
+| `src/pokemon.c` | `platrevamp_species_member_index()`, `platrevamp_species_sprite_read()`, `platrevamp_species_no_sinnoh_dex()`, `platrevamp_sprite_undrawable()`, `platrevamp_sprite_drawable_species()` | which member of a species-indexed archive to read for a species this cartridge never shipped with, and what a species with no sprite sheet draws |
 | `src/script_manager.c` | `platrevamp_allow_local_script()`, `platrevamp_allow_on_frame_script()` | who starts a FieldTask cutscene — and, since the Underground, whether a cavern script starts at all |
 | `src/field_map_change.c` | `platrevamp_map_object_capacity()`, `platrevamp_prepare_dynamic_map_features()`, `platrevamp_underground_menu_exit()` | how many people one map may hold, the Distortion World / platform-lift overlay id the cut VM used to write, and the Underground menu's own GO UP |
 | `src/overlay005/fieldmap.c` | `platrevamp_texture_slot_capacity()`, `platrevamp_overworld_anim_capacity()`, `platrevamp_heap_size()`, `platrevamp_on_distortion_floor_change()` | how many appearances, how many animating objects, how big the field's own heap is, and a Distortion World floor change |
@@ -118,7 +162,7 @@ nothing more — because that is the only shape whose failure is loud (above).
 | `src/battle/battle_controller_player.c` | `platrevamp_battle_compute()` | whether the local arithmetic runs at all |
 | `src/battle/battle_io_command.c` | `platrevamp_battle_present()` | what the scene actually executed, as it executes it |
 | `src/communication_system.c` | `platrevamp_link_battle_net_id()`, `_connected()`, `platrevamp_underground_comm_up()`, `platrevamp_ug_send()`, `platrevamp_ug_net_id()`, `platrevamp_ug_queued()`, `platrevamp_ug_player_connected()`, `platrevamp_underground_set_movement_state()` | which net id a link battle runs under, how many of us there are, that the Underground's top screen may draw the local marker, who is present down there (which is how a talk menu notices the other player has gone), and the pipe every one of the Underground's own commands goes round |
-| `src/communication_information.c` | `platrevamp_ug_trainer_info()` and two `sCommInfo` guards | who a net id is when the cavern's own text asks for a name, and a link battle result written into a record store the comm boot never made |
+| `src/communication_information.c` | `platrevamp_comm_trainer_info()` and eleven `sCommInfo` guards | who a net id is when the cavern's own text asks for a name, and a link battle result written into a record store the comm boot never made |
 | `src/unk_0207A6DC.c` | `platrevamp_link_battle_active()` | the comm command table is not registered for a battle whose transport is our own |
 | `src/underground/manager.c` | `platrevamp_underground_talk_interact()` and an `sUndergroundMan` guard | who is standing on the tile an A press faced, when the comm slots hold nobody and the person there is one of the server's entities; and the top screen's per-frame message drain, on a cavern whose comm resources were never allocated |
 | `src/underground/player_talk.c` | `UndergroundTalk_IsActive()` | whether either talk menu is on the screen, which is when the field is given back and the other end is told it ended |
@@ -327,8 +371,11 @@ which is where this project was at 43 commits).
 1. **`make -C mmo pincheck`, and read the diff of every path it names.** Not the
    6,080-file diff — the two or three that reached this build. `git -C $ENGINE_DIR
    log --oneline <pin>..HEAD -- <path>` is printed for each.
-2. **`make -C mmo patchcheck`** — every hunk still on exact context. Fatal, and
-   the one that catches a patch landing in the wrong place with the build silent.
+2. **`make -C mmo patchcheck`**, every hunk still on exact context and every
+   hunk's context still naming ONE site in the file. Fatal, and the one that
+   catches a patch landing in the wrong place with the build silent. An offset
+   is printed and is not fatal: exact context at another line is what an engine
+   that gained a line above the hunk looks like, and ten of ours are there today.
 3. **`make -C mmo fused` builds, and the five fused checks in `make test` boot
    it** — `crowd`, `heap`, `name`, `label`, `ceiling`. A clean link is not a boot.
 4. **`make -C mmo abicheck`** — the flags the client compiles `-m32` with are

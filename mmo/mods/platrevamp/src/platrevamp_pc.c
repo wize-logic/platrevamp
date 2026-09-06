@@ -64,6 +64,7 @@
 
 #include "../../../include/charcode.h"
 #include "../../../include/species_port.h"
+#include "../../../include/endpoint.h"
 #include "../../../include/client.h"
 
 #define PC_ENGINE_SLOTS (MAX_PC_BOXES * MAX_MONS_PER_BOX) /* 18 * 30 = 540 */
@@ -479,8 +480,8 @@ static void daycare_station(FieldSystem *fs)
 
     if (done)
         return;
-    board = getenv("PLATREVAMP_DAYCARE_BOARD");
-    collect = getenv("PLATREVAMP_DAYCARE_COLLECT");
+    board = platrevamp_dev_env("PLATREVAMP_DAYCARE_BOARD");
+    collect = platrevamp_dev_env("PLATREVAMP_DAYCARE_COLLECT");
     if ((board == NULL || board[0] == '\0')
         && (collect == NULL || collect[0] == '\0'))
         return;

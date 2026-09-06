@@ -63,6 +63,14 @@ data class OfflineMonster(
     val pokerus: Int = 0,
     /** The six box markings, a bit each. Carried, not read. */
     val markings: Int = 0,
+    /**
+     * What the file left it suffering from: the client engine's own condition word, 0 for a healthy
+     * one, in the layout [de.fiereu.platrevamp.common.Pokemon.status] describes.
+     *
+     * Only a party member can carry one. The engine keeps the condition in the half of the record a
+     * stored monster does not have, so a monster out of a box is always 0 here.
+     */
+    val status: Int = 0,
 )
 
 /** One line of the bag. */

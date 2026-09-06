@@ -75,18 +75,45 @@ if [ -n "$modinc" ] && [ ! -f "$modinc/pc_modfs.h" ]; then
     exit 1
 fi
 
+# The substitution below is the whole test, and it is a text substitution: gcc
+# under -w reports neither class however they are promoted, so a compile line
+# that stopped carrying ` -w ` -- a flag reordered, -w landing last with no
+# space after it -- leaves every source compiling quietly and passing. Read it
+# once here rather than discovering it as 90 clean files.
+case "$template" in
+*' -w '*) ;;
+*)
+    echo "modwarn: the fused compile line no longer carries \` -w \` to remove:" >&2
+    echo "modwarn:   $template" >&2
+    echo "modwarn: (the promotion below would substitute nothing and every" >&2
+    echo "modwarn:  source would pass whatever it called -- nothing was checked)" >&2
+    exit 1 ;;
+esac
+
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+
 echo "the mod sources declare what they call:"
 for src in $srcs; do
     base=$(basename "$src" .c)
     line=${template//$first_base/$base}
     # -w goes, or gcc keeps quiet under it; the two classes become errors.
     line=${line// -w / -Werror=implicit-function-declaration -Werror=implicit-int }
-    out=$(eval "$line -o /dev/null" 2>&1 | grep -E "$(basename "$src").*error:" | head -4)
-    if [ -z "$out" ]; then
+    if eval "$line -o /dev/null" > "$log" 2>&1; then
         ok "$(basename "$src")"
-    else
+        continue
+    fi
+    out=$(grep -E "$(basename "$src").*error:" "$log" | head -4)
+    if [ -n "$out" ]; then
         bad "$(basename "$src")"
         printf '%s\n' "$out" | sed 's/^/       /'
+    else
+        # A compile that failed with no error line naming this file is not a mod
+        # defect and it is not a pass either: it is a header, a toolchain or a
+        # generated include, and reading only the grep's output made every one
+        # of those look like a clean source.
+        bad "$(basename "$src") did not compile at all"
+        tail -4 "$log" | sed 's/^/       /'
     fi
 done
 

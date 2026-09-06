@@ -12,6 +12,28 @@
  * lives on the Poketch. The client's own
  * header is reached by a relative include (a mod's sources compile with the
  * game's include path); the engine's video headers are on that path.
+ *
+ * THE PLATREVAMP_* VARIABLES THIS FILE READS split three ways, and the split is
+ * what platrevamp_dev_env (endpoint.h) is for.
+ *
+ *   Plumbing, read in every build.  PLATREVAMP_SESSION, PLATREVAMP_USER,
+ *   PLATREVAMP_PASS and PLATREVAMP_CHARACTER: the launcher's own handoff, which is
+ *   how a session starts at all.
+ *
+ *   Reports, read in every build.  APPEARANCE_DUMP, INTERACT_REPORT,
+ *   PEER_REPORT, SETTLE_TRACE and the HUD switch. They make the program say
+ *   more; none of them makes it do anything different, and a player who wants
+ *   a log is welcome to one.
+ *
+ *   Doors, through platrevamp_dev_env and shut in a release.  BOOT_WORLD,
+ *   LOCAL_ENCOUNTERS, LOCAL_WARPS, LOCAL_SCRIPTS, LOCAL_TRAINERS,
+ *   CROWD_NO_CULL, FAKE_GFX, FAKE_ENTITY, FAKE_NAME, FAKE_CROWD, FAKE_CHARS,
+ *   TESTBATTLE, DUEL, TRADE_WITH, SHOP, DIALOG, YESNO, MENU, MOVE, OSK. Each
+ *   of these changes what the game does -- a world booted with no server
+ *   behind it, an encounter the server never rolled, a fight or a trade asked
+ *   for on join, the map-object cull off -- and a player runs the same binary
+ *   the suite does. In a build from this tree they all still answer, so every
+ *   check and every headless drive is unaffected.
  */
 
 #include <errno.h>
@@ -69,10 +91,12 @@
 #include "../../../include/client.h"
 #include "../../../include/platform.h"
 #include "../../../include/creator.h"
+#include "../../../include/endpoint.h"
 #include "../../../include/entity.h"
 #include "../../../include/entry.h"
 #include "../../../include/hud_channel.h"
 #include "../../../include/idmap.h"
+#include "../../../include/login.h"
 #include "../../../include/osk.h"
 #include "../../../include/status_channel.h"
 #include "../../../include/text_channel.h"
@@ -126,9 +150,12 @@ extern void platrevamp_pc_field_sync(FieldSystem *fs, const platrevamp_client *c
 extern void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c);
 extern int platrevamp_encounter_scene_up(void);
 
+/* platrevamp_static.c: an A press on a person whose script stages a wild fight. */
+extern int platrevamp_static_press_try(FieldSystem *fs);
+
 /* platrevamp_label.c: a peer's name projected onto the world and painted over it. */
-extern void platrevamp_label_set(int slot, const char *latin1);
-extern const char *platrevamp_label_latin1(int slot);
+extern void platrevamp_label_set(int slot, const char *name);
+extern const char *platrevamp_label_text(int slot);
 extern void platrevamp_label_clear(int slot);
 extern void platrevamp_label_clear_all(void);
 extern void platrevamp_label_draw_for(int slot, const MapObject *obj);
@@ -431,7 +458,7 @@ static int g_testbattle_round;
  * aftermath can say so; any other on-value keeps the two-round default. */
 static int testbattle_rounds(void)
 {
-    const char *t = getenv("PLATREVAMP_TESTBATTLE");
+    const char *t = platrevamp_dev_env("PLATREVAMP_TESTBATTLE");
     int n;
 
     if (t == NULL)
@@ -816,11 +843,12 @@ static int session_configured(void)
  *
  * Gated on PLATREVAMP_BOOT_WORLD. That is a measurement seam (the save lab
  * and the crowd/heap boots), not the path a player meets: a local new
- * save is not the game. The play path is platrevamp_boot_kind() == 2.
+ * save is not the game. The play path is platrevamp_boot_kind() == 2, and
+ * platrevamp_dev_env is why a release cannot be talked into this one.
  */
 int platrevamp_boot_into_world(void *saveDataVoid)
 {
-    const char *s = getenv("PLATREVAMP_BOOT_WORLD");
+    const char *s = platrevamp_dev_env("PLATREVAMP_BOOT_WORLD");
 
     if (s == NULL || s[0] == '\0' || s[0] == '0')
         return 0;
@@ -1270,10 +1298,14 @@ int platrevamp_session_configured(void)
  *
  * PLATREVAMP_LOCAL_ENCOUNTERS overrides in both directions, which is the seam for
  * comparing the two behaviours on one boot. It is not a mode the client runs
- * in. */
+ * in, and it is a development build's: forced on during a session it hands the
+ * engine's own roll back (Field_CheckWildEncounter), and a monster caught out
+ * of that fight is granted by the container reconcile like any other
+ * (platrevamp_encounter.c), so a shipped build that honoured it would let a
+ * player mint encounters the server never rolled. */
 int platrevamp_local_encounters_enabled(void)
 {
-    const char *s = getenv("PLATREVAMP_LOCAL_ENCOUNTERS");
+    const char *s = platrevamp_dev_env("PLATREVAMP_LOCAL_ENCOUNTERS");
 
     if (s != NULL && s[0] != '\0')
         return s[0] != '0';
@@ -1317,7 +1349,7 @@ static int session_in_dialog(void)
  * sight check keeps its own predicate below. */
 int platrevamp_local_warps_enabled(void)
 {
-    const char *s = getenv("PLATREVAMP_LOCAL_WARPS");
+    const char *s = platrevamp_dev_env("PLATREVAMP_LOCAL_WARPS");
     if (s != NULL && s[0] != '\0')
         return s[0] != '0';
     return 1;
@@ -1325,7 +1357,7 @@ int platrevamp_local_warps_enabled(void)
 
 int platrevamp_local_field_scripts_enabled(void)
 {
-    const char *s = getenv("PLATREVAMP_LOCAL_SCRIPTS");
+    const char *s = platrevamp_dev_env("PLATREVAMP_LOCAL_SCRIPTS");
     if (s != NULL && s[0] != '\0')
         return s[0] != '0';
     return 1;
@@ -1346,7 +1378,7 @@ int platrevamp_local_field_scripts_enabled(void)
  * blind from the overworld, which is what a playtest used to get. */
 int platrevamp_local_trainer_battles_enabled(void)
 {
-    const char *s = getenv("PLATREVAMP_LOCAL_TRAINERS");
+    const char *s = platrevamp_dev_env("PLATREVAMP_LOCAL_TRAINERS");
     if (s != NULL && s[0] != '\0')
         return s[0] != '0';
     return 1;
@@ -1700,6 +1732,62 @@ void platrevamp_maybe_water_ride(void *playerAvatar)
     printf("platrevamp: a ride from (%d,%d) the step hook cannot see\n",
            PlayerAvatar_GetXPos(av), PlayerAvatar_GetZPos(av));
     g_scene_ran = 1;
+}
+
+/* Who takes an A press over the field, in the order the press is offered.
+ *
+ * A person standing in front of the player is this client's own menu whichever
+ * half is running scripts: a person is not a script. Failing that, a session
+ * whose scripts are the server's reports the press and the engine's own
+ * interaction never runs. Failing that the engine's does run, and the only
+ * thing this client adds to it is that a script staging a wild fight has to
+ * cross first, because the fight is the server's even when the scene is not.
+ *
+ * 1 when the press was taken here and the engine should stop. */
+int platrevamp_field_interact_taken(FieldSystem *fs)
+{
+    if (platrevamp_field_interact_peer()) {
+        return 1;
+    }
+
+    if (!platrevamp_local_field_scripts_enabled()) {
+        platrevamp_on_field_interact();
+        return 1;
+    }
+
+    platrevamp_static_press_try(fs);
+    return 0;
+}
+
+/* A move the field made for the player rather than one they walked: a Strength
+ * boulder going in, or a ride the step hook cannot see. Both are reported off
+ * the same frame. */
+void platrevamp_forced_move_taken(void *playerAvatar, int dir, int playerEvent)
+{
+    platrevamp_maybe_strength_push(playerAvatar, dir, playerEvent);
+    platrevamp_maybe_water_ride(playerAvatar);
+}
+
+/* A warp walked into NORTHWARD. This game's own maps have none, a north
+ * entrance is a door, so the engine's warp chain never asked about the tile,
+ * and a visitor stood on HeartGold's station stairs, or its Pokemon Center
+ * stairs, facing a wall.
+ *
+ * The chain asks twice and the two questions are not the same one. The first
+ * pass only decides whether the player is walking the right way for the tile
+ * they are on, and it answers for any map: that arm returns before
+ * Field_MapConnection, which is not a query: it writes the save's entrance
+ * location, so folding the map test in here would move that write on a map
+ * with a north tile the client did not port. The second pass is the one that
+ * takes the warp, and only a ported map may. */
+int platrevamp_warp_north_tile(u8 tileBehavior)
+{
+    return TileBehavior_IsWarpEntranceNorth(tileBehavior) || TileBehavior_IsWarpNorth(tileBehavior);
+}
+
+int platrevamp_warp_north_taken(u8 tileBehavior)
+{
+    return platrevamp_warp_north_tile(tileBehavior) && platrevamp_on_ported_map();
 }
 
 int platrevamp_allow_on_frame_script(unsigned scriptID)
@@ -2064,12 +2152,12 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
  * skips the in-engine picker; empty / unset holds at the list so a person can
  * pick or create. */
 /* Copy an environment string into a static buffer, or fall back to a default.
- * The client keeps the pointer for the session's lifetime, so it cannot borrow
- * the volatile getenv() return. */
-static const char *env_or(const char *name, const char *fallback,
+ * The caller reads the variable, so which kind of read a name gets is decided
+ * beside the name; the client keeps the pointer for the session's lifetime, so
+ * it cannot borrow the volatile getenv() return. */
+static const char *env_or(const char *v, const char *fallback,
                           char *buf, size_t bufsz)
 {
-    const char *v = getenv(name);
     if (v == NULL || v[0] == '\0')
         return fallback;
     size_t n = strlen(v);
@@ -2195,8 +2283,8 @@ static void maybe_start_from_env(void)
      */
     platrevamp_config cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.user = env_or("PLATREVAMP_USER", "", user, sizeof(user));
-    cfg.pass = env_or("PLATREVAMP_PASS", "", pass, sizeof(pass));
+    cfg.user = env_or(getenv("PLATREVAMP_USER"), "", user, sizeof(user));
+    cfg.pass = env_or(getenv("PLATREVAMP_PASS"), "", pass, sizeof(pass));
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     /* This binary carries the engine's script VM, so say so: the server will
      * not start the same cutscene from its own corpus. A build told to leave
@@ -2207,7 +2295,7 @@ static void maybe_start_from_env(void)
         const char *ch = getenv("PLATREVAMP_CHARACTER");
 
         if (ch != NULL && ch[0] != '\0') {
-            cfg.select_name = env_or("PLATREVAMP_CHARACTER", "",
+            cfg.select_name = env_or(getenv("PLATREVAMP_CHARACTER"), "",
                                      character, sizeof(character));
             cfg.select_how = PLATREVAMP_SELECT_NAME;
         } else {
@@ -2266,8 +2354,8 @@ static void rejoin_attempt(void)
     platrevamp_config cfg;
 
     memset(&cfg, 0, sizeof cfg);
-    cfg.user = env_or("PLATREVAMP_USER", "", user, sizeof user);
-    cfg.pass = env_or("PLATREVAMP_PASS", "", pass, sizeof pass);
+    cfg.user = env_or(getenv("PLATREVAMP_USER"), "", user, sizeof user);
+    cfg.pass = env_or(getenv("PLATREVAMP_PASS"), "", pass, sizeof pass);
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     cfg.local_scripts = platrevamp_local_field_scripts_enabled();
     if (g_rejoin.character[0] != '\0') {
@@ -2570,15 +2658,11 @@ static void drive_text_page(void)
         osk_feed(&g_osk, platrevamp_text_kind(ev[i]), platrevamp_text_unit(ev[i]));
 }
 
-/* Drive the on-screen keyboard from the engine's already-debounced input
- * and from the host keyboard on the .text page. gSystem holds this frame's
- * edges (pressedKeys), autorepeat (for held D-pad navigation) and the
- * calibrated pen; the widget turns them into navigation, activation and
- * taps. Host events are applied first so a typed character and a pad tap
- * in the same frame both land. Reading gSystem here — not in the renderer
- * — keeps the renderer a pure function of mod state, the same rule the
- * HUD follows. */
-static void osk_line_latin1(const osk_state *k, char *dst, size_t cap)
+/* The typed line, as UTF-8: the keyboard accumulates UTF-16 code units (the
+ * text page carries them, osk.h holds them) and everything downstream of here
+ * -- the wire codec, the glyph bridge, the host panel -- is UTF-8. A character
+ * that does not fit whole is left out rather than cut in half. */
+static void osk_line_utf8(const osk_state *k, char *dst, size_t cap)
 {
     size_t i, n = 0, len;
 
@@ -2588,15 +2672,29 @@ static void osk_line_latin1(const osk_state *k, char *dst, size_t cap)
     if (k == NULL)
         return;
     len = osk_text_len(k);
-    for (i = 0; i < len && n + 1 < cap; i++) {
-        unsigned u = k->text[i];
+    for (i = 0; i < len;) {
+        char seq[4];
+        unsigned used = 1;
+        unsigned w = platrevamp_text_utf16_to_utf8(&k->text[i],
+                                                (unsigned)(len - i), seq, &used);
 
-        if (u != 0 && u < 256)
-            dst[n++] = (char)u;
+        if (w == 0 || n + w + 1 > cap)
+            break;
+        memcpy(dst + n, seq, w);
+        n += w;
+        i += used;
     }
     dst[n] = '\0';
 }
 
+/* Drive the on-screen keyboard from the engine's already-debounced input
+ * and from the host keyboard on the .text page. gSystem holds this frame's
+ * edges (pressedKeys), autorepeat (for held D-pad navigation) and the
+ * calibrated pen; the widget turns them into navigation, activation and
+ * taps. Host events are applied first so a typed character and a pad tap
+ * in the same frame both land. Reading gSystem here — not in the renderer
+ * — keeps the renderer a pure function of mod state, the same rule the
+ * HUD follows. */
 static void drive_osk(void)
 {
     u32 rep = gSystem.pressedKeysRepeatable;
@@ -2630,7 +2728,7 @@ static void drive_osk(void)
     if (osk_committed(&g_osk)) {
         char line[OSK_MAX_TEXT + 1];
 
-        osk_line_latin1(&g_osk, line, sizeof line);
+        osk_line_utf8(&g_osk, line, sizeof line);
         printf("platrevamp: keyboard committed \"%s\"\n", line);
         if (mmo_creator_needs_entry(&g_creator)) {
             if (!mmo_creator_set_name(&g_creator, line))
@@ -3434,7 +3532,7 @@ static int platrevamp_remote_at(FieldSystem *fs, int x, int z, char *name, int c
         if (PlayerAvatar_GetXPos(g_avatars[i]) != x
             || PlayerAvatar_GetZPos(g_avatars[i]) != z)
             continue;
-        label = platrevamp_label_latin1(i);
+        label = platrevamp_label_text(i);
         snprintf(name, (size_t)cap, "%s",
                  (label != NULL && label[0] != '\0') ? label : "?");
         return 1;
@@ -4108,33 +4206,6 @@ static void apply_local_body(FieldSystem *fs)
            (int)MapObject_GetGraphicsID(obj));
 }
 
-/* A trace probe, not a fix: say the frame the rival's name appears in the
- * MiscSaveBlock and the frame it goes away again. The name held on the first
- * map and was empty by the mother's line downstairs (playtest 2026-08-20),
- * and nothing in the map-change path is *supposed* to touch this block — so
- * whichever frame flips this line is the culprit's address. */
-static void watch_rival_name(FieldSystem *fs)
-{
-    static int last = -1; /* -1 unseen, 0 empty, 1 named */
-    const MiscSaveBlock *misc;
-    const charcode_t *name;
-    int now;
-
-    if (fs == NULL || fs->saveData == NULL)
-        return;
-    misc = SaveData_MiscSaveBlock(fs->saveData);
-    if (misc == NULL)
-        return;
-    name = MiscSaveBlock_RivalName(misc);
-    now = (name != NULL && name[0] != 0xFFFF) ? 1 : 0; /* 0xFFFF is CHAR_EOS */
-    if (now == last)
-        return;
-    printf("platrevamp: rival name is %s (header %d)\n",
-           now ? "set" : "EMPTY",
-           fs->location != NULL ? (int)fs->location->mapHeaderID : -1);
-    last = now;
-}
-
 /* How far the avatar may be moved without reloading the ground under it: half
  * a land-data chunk, which is 32 tiles square. */
 #define SEAT_SNAP_TILES 16
@@ -4626,8 +4697,9 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
          * engine run out of objects is a write through NULL. PLATREVAMP_CROWD_NO_CULL
          * takes it off, which is how tests/crowd_test.sh reaches the engine's own
          * trap on purpose -- a guard nothing ever gets past is a guard nobody has
-         * seen work. */
-        if (getenv("PLATREVAMP_CROWD_NO_CULL") == NULL
+         * seen work. Through platrevamp_dev_env, because the trap a test wants to
+         * reach on purpose is the crash a player must not be able to ask for. */
+        if (platrevamp_dev_env("PLATREVAMP_CROWD_NO_CULL") == NULL
             && map_objects_free(fs) <= PLATREVAMP_MAP_OBJECT_RESERVE) {
             static int said;
             if (!said) {
@@ -4655,7 +4727,7 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
             MapObject *obj = PlayerAvatar_GetMapObject(av);
             u32 before = MapObject_GetGraphicsID(obj);
             int want = ev->entity.has_body ? ev->entity.gfx : -1;
-            const char *fg = getenv("PLATREVAMP_FAKE_GFX");
+            const char *fg = platrevamp_dev_env("PLATREVAMP_FAKE_GFX");
 
             /* PLATREVAMP_FAKE_GFX=N applies one id to the whole crowd; a
              * comma-list cycles. A body on the event wins. */
@@ -5076,6 +5148,29 @@ static void drive_fake_crowd(FieldSystem *fs)
     phase++;
 }
 
+/*
+ * THE GAME, STOPPED WHERE IT STANDS, at the platform's word.
+ *
+ * A handheld takes the app away without asking: the player answers a message,
+ * the screen locks, something else comes to the front. The window goes with
+ * it, but the engine's loop does not -- it keeps walking the character, keeps
+ * mixing sound into a ring nobody is draining and keeps four cores warm behind
+ * a surface that is gone. Offline that is nothing but harm, so the host asks
+ * for the loop to stand still and the next frame stops here, before it has
+ * done anything, and carries on from the same place when the app comes back.
+ *
+ * ONLY OFFLINE, and the host is the one that knows: a session owes the server
+ * its side of the conversation, and a client parked mid-session is a
+ * disconnection with extra steps. The caller (the handheld app's
+ * mmo_android_main.c) asks the same question the boot did before deciding.
+ */
+static volatile int g_host_paused;
+
+void platrevamp_mod_pause(int on)
+{
+    g_host_paused = on ? 1 : 0;
+}
+
 /* Called once per frame from the engine's main loop, beside CommSys_Update.
  * platrevamp_client_pump does exactly one poll(timeout=0) and a bounded frame
  * decode: a dead or silent server costs this frame a single non-blocking system
@@ -5086,6 +5181,11 @@ void platrevamp_mod_frame(void)
     static int primed;
     static int rearmed;
     static int was_settled;
+
+    /* Before anything this frame would do, including the crash handler and
+     * the session pump: a parked frame is one that has not started. */
+    while (g_host_paused)
+        mmo_plat_sleep_us(20 * 1000);
 
     /*
      * The engine takes SIGSEGV, SIGBUS, SIGILL and SIGFPE for itself in
@@ -5130,7 +5230,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *o = getenv("PLATREVAMP_OSK");
+            const char *o = platrevamp_dev_env("PLATREVAMP_OSK");
             g_osk_on = (o != NULL && o[0] != '\0' && o[0] != '0');
             if (g_osk_on) {
                 if (o[0] == 'n' || o[0] == 'N')
@@ -5147,20 +5247,20 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *f = getenv("PLATREVAMP_FAKE_ENTITY");
+            const char *f = platrevamp_dev_env("PLATREVAMP_FAKE_ENTITY");
             g_fake_entity = (f != NULL && f[0] != '\0' && f[0] != '0');
             if (g_fake_entity)
                 printf("platrevamp: synthetic remote entity enabled (PLATREVAMP_FAKE_ENTITY)\n");
         }
 
         {
-            const char *n = getenv("PLATREVAMP_FAKE_NAME");
+            const char *n = platrevamp_dev_env("PLATREVAMP_FAKE_NAME");
 
             g_fake_name = n; /* NULL = unset (default "Player"); "" = empty */
         }
 
         {
-            const char *c = getenv("PLATREVAMP_FAKE_CROWD");
+            const char *c = platrevamp_dev_env("PLATREVAMP_FAKE_CROWD");
 
             g_fake_crowd = (c != NULL && c[0] != '\0') ? atoi(c) : 0;
             if (g_fake_crowd > PLATREVAMP_ENTITY_NETID_CEIL) {
@@ -5177,7 +5277,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *t = getenv("PLATREVAMP_TESTBATTLE");
+            const char *t = platrevamp_dev_env("PLATREVAMP_TESTBATTLE");
 
             g_testbattle = (t != NULL && t[0] != '\0' && t[0] != '0');
             if (g_testbattle)
@@ -5185,7 +5285,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *d = getenv("PLATREVAMP_DUEL");
+            const char *d = platrevamp_dev_env("PLATREVAMP_DUEL");
 
             if (d != NULL && d[0] != '\0') {
                 g_duel_target = d;
@@ -5194,7 +5294,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *t = getenv("PLATREVAMP_TRADE_WITH");
+            const char *t = platrevamp_dev_env("PLATREVAMP_TRADE_WITH");
 
             if (t != NULL && t[0] != '\0') {
                 g_trade_target = t;
@@ -5203,7 +5303,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *s = getenv("PLATREVAMP_SHOP");
+            const char *s = platrevamp_dev_env("PLATREVAMP_SHOP");
 
             g_ask_shop = (s != NULL && s[0] != '\0' && s[0] != '0');
             if (g_ask_shop) {
@@ -5213,7 +5313,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *d = getenv("PLATREVAMP_DIALOG");
+            const char *d = platrevamp_dev_env("PLATREVAMP_DIALOG");
 
             g_ask_dialog = (d != NULL && d[0] != '\0' && d[0] != '0');
             if (g_ask_dialog) {
@@ -5223,7 +5323,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *yn = getenv("PLATREVAMP_YESNO");
+            const char *yn = platrevamp_dev_env("PLATREVAMP_YESNO");
 
             g_ask_yesno = (yn != NULL && yn[0] != '\0' && yn[0] != '0');
             if (g_ask_yesno) {
@@ -5233,7 +5333,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *mn = getenv("PLATREVAMP_MENU");
+            const char *mn = platrevamp_dev_env("PLATREVAMP_MENU");
 
             g_ask_menu = (mn != NULL && mn[0] != '\0' && mn[0] != '0');
             if (g_ask_menu) {
@@ -5243,7 +5343,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *m = getenv("PLATREVAMP_MOVE");
+            const char *m = platrevamp_dev_env("PLATREVAMP_MOVE");
 
             g_ask_move = (m != NULL && m[0] != '\0' && m[0] != '0');
             if (g_ask_move) {
@@ -5253,7 +5353,7 @@ void platrevamp_mod_frame(void)
         }
 
         {
-            const char *f = getenv("PLATREVAMP_FAKE_CHARS");
+            const char *f = platrevamp_dev_env("PLATREVAMP_FAKE_CHARS");
 
             if (f != NULL && f[0] != '\0' && f[0] != '0') {
                 mmo_creator_reset(&g_creator);
@@ -5345,7 +5445,6 @@ void platrevamp_mod_frame(void)
     platrevamp_fishing_tick(fs, g_client);
     platrevamp_apricorn_tick(fs);
     platrevamp_fieldmove_tick(fs);
-    watch_rival_name(fs);
 
     /* The image the player asked to carry offline, once the field will stand
      * for it. The session ends on a written one: the launcher adopts what
@@ -5801,7 +5900,7 @@ void platrevamp_mod_frame(void)
         int composing = mmo_chatwin_composing(&g_chat);
 
         if (composing)
-            osk_line_latin1(&g_osk, typed, sizeof typed);
+            osk_line_utf8(&g_osk, typed, sizeof typed);
         else
             typed[0] = '\0';
         platrevamp_hud_publish_now(g_client, g_status_flags, g_message,
@@ -5896,7 +5995,23 @@ void platrevamp_mod_frame(void)
              * through JOINING and is left to run against its own phase
              * deadlines, which fire in the fused build now (client.c). */
             if (st == PLATREVAMP_ST_FAILED || st == PLATREVAMP_ST_DISCONNECTED) {
-                if (now - g_rejoin.lost_s > REJOIN_GIVE_UP_S) {
+                /* A refusal is not an outage. The campaign exists for a link
+                 * that is DOWN, and a login server that answered at all proves
+                 * the radio came back; "that account is already signed in" then
+                 * says somebody holds the session -- our own corpse or another
+                 * client -- and every further attempt either fails the same way
+                 * or evicts whoever holds it. End it here and let the notice
+                 * carry the server's own words. */
+                if (platrevamp_client_login_refusal(g_client)
+                    == MMO_LOGIN_ALREADY_LOGGED_IN) {
+                    g_rejoin.gave_up = 1;
+                    g_rejoin.active = 0;
+                    g_status_flags &= ~(uint32_t)PLATREVAMP_STATUS_F_REJOIN;
+                    fprintf(stderr,
+                            "platrevamp: stopped rejoining after %d attempt(s): "
+                            "the account is signed in elsewhere\n",
+                            g_rejoin.tries);
+                } else if (now - g_rejoin.lost_s > REJOIN_GIVE_UP_S) {
                     g_rejoin.gave_up = 1;
                     g_rejoin.active = 0;
                     g_status_flags &= ~(uint32_t)PLATREVAMP_STATUS_F_REJOIN;

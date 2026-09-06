@@ -81,5 +81,75 @@ flags  missing 32782-32784                                    FR_VAR_0x800E..0x8
 # Telekinesis, Soak, Heal Pulse, the guards, After You, Quash). No Gen 5 move
 # has an animation of its own: each borrows a Gen 4 move's, named row by row in
 # mmo/MOVE_ANIMS.
+# THE EVOLUTIONS AND THE ABILITY NAMES CROSSED ON 2026-09-06, and both were
+# holes rather than decisions.
+#
+# evo.narc was filled with 44 zero bytes a species on the stated grounds that
+# "the server owns whether a monster evolves". It does not. Nothing on the
+# server ever sends the evolution prompt -- EvolutionPromptPacket has a codec
+# and no sender -- because the CLIENT runs the game's own evolution screen off
+# that archive and the server only holds the report against its table
+# afterwards (EvolutionRegistry.isReachable). So a Gen 5 monster levelled up
+# forever and never evolved, with a server standing ready to accept a report
+# that could not arrive. tools/portspecies.py carries the cartridge's own rows
+# now: 72 of the 156 have somewhere to go, and the oracle is the archive itself
+# -- 492 of the 493 shared species rebuild this game's own member byte for byte
+# out of Black, the one exception being Feebas, which Gen 5 gave the Prism Scale
+# trade beside its beauty evolution. Two rows are dropped by name: Karrablast
+# and Shelmet trade for each other, which is Gen 5's own method and has no Gen 4
+# number and no mechanic here. The evolution TARGET is written as the ENGINE's
+# species id, so it goes through the Victini/Snivy translation in
+# mmo/include/species_port.h; nothing in Gen 5 evolves into either, and the
+# translation is there so it stays right.
+#
+# The ability NAME banks (610, 611, 612) stopped at Bad Dreams, 123, while the
+# personal entries tools/portspecies.py synthesises had been carrying Gen 5
+# ability ids since the species port. So every ported species named an ability
+# nothing could draw, and the client's own display table said so by name
+# ("ability: id has no name in the engine's 124 or the 31914 overlay").
+# tools/portabilities.py fills all three from the cartridge, 124..164. Its
+# oracle is that all 123 ids both games name are spelled IDENTICALLY in Black's
+# bank and in this game's -- a shift of one slot would break all 123 at once --
+# plus the measured rule that the upper case bank is the title one upper-cased,
+# which holds over this game's 124 and Black's 165. mmo/src/display_data.gen.h
+# is grown to 165 from the same text, committed under codegen/gen5 so that
+# generator still runs on the engine tree alone.
+#
+# What an ability still does NOT do on the client is anything in a battle: the
+# engine's own battle code has no case past ABILITY_BAD_DREAMS (its
+# generated/abilities.h defines exactly 124), so a Gen 5 ability is inert in a
+# client-run fight. The SERVER decides what an ability does in the fights it
+# runs (PvP, duels, static battles), and since 2026-09-06 it decides something:
+# server.game/.../battle/AbilityTable.kt is the same three-pile split
+# EffectTable.kt keeps. Real: the mould breakers, the type immunities and Wonder
+# Guard, the attack and power multipliers (Huge Power, Pure Power, Hustle,
+# Defeatist, the four pinch abilities, Technician, Sheer Force, Reckless,
+# Analytic, Rivalry), Adaptability, Tinted Lens, Filter, Solid Rock, Multiscale,
+# Thick Fat, Heatproof, Dry Skin, the crit abilities (Battle Armor, Shell Armor,
+# Super Luck, Sniper, Anger Point), the accuracy ones (Compound Eyes, No Guard,
+# Victory Star, Wonder Skin), the stage ones (Clear Body, White Smoke, Hyper
+# Cutter, Keen Eye, Big Pecks, Contrary, Simple, Unaware, Defiant), Moxie,
+# Justified, Rattled, Weak Armor, Rough Skin, Iron Barbs, Sturdy, Damp,
+# Prankster, Stall, Serene Grace and Shield Dust. Inert, each waiting on a
+# system the turn engine has not got: everything needing weather, a status
+# condition, a held item, healing, a switch-in hook, a turn counter or an ally.
+# AbilityTable.INERT is that list and it is meant to shorten.
+#
+# Two things a battle got right for the first time with it: a monster now fights
+# with ITS OWN ability rather than its species' first (the personality value
+# picks the second slot, the Dream World bit the third), and BattleMonBlock's
+# abilityId on the wire is that same answer, so a battle and the import legality
+# check no longer disagree about what a monster has.
+#
+# STILL LEFT, and measured rather than guessed: the TM and HM flags. Gen 5 keeps
+# them at bytes 0x28..0x34 of its personal entry, 13 bytes for 104 bits -- found
+# by correlating every bit of Black's entry against this game's known TM columns
+# over the 493 shared species, where the best matches land on bytes 40..52 and 64
+# of the 100 are exact. That is enough to locate them and NOT enough to carry
+# them: Gen 5 renumbered the TM list, so a bit has to be matched by the MOVE it
+# teaches, and Black's TM item -> move table has not been read yet (a/0/2/4 is
+# the item archive, 627 members of 36 bytes). The server has no TM, tutor or egg
+# move rows for 494-649 either (GeneratedMoveSources holds none), so teaching a
+# ported species a machine is a two-sided gap and neither side is written.
 species  extra  494-649   Black's, from mmo/tools/gen5_tables.py; the client names and draws them once a cartridge is imported, battle sprite included -- and since 2026-08-30 every species' battle sprite is Black's looping one, baked to eight frames a face (mmo/ASSETS.md)
 moves    extra  468-559   Black's, from mmo/tools/gen5_tables.py; the client names and serves them once a cartridge is imported (tools/portmoves.py): table, name, description, a borrowed animation (mmo/MOVE_ANIMS), and HIT or Splash's nothing for an effect the engine does not have

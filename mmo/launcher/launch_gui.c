@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "endpoint.h" /* platrevamp_dev_env, for the screenshot the suite takes */
 #include "platform.h"
 
 #include "raylib.h"
@@ -813,13 +814,19 @@ static int do_play_offline(struct launch_gui_host *host, int *playing)
 }
 
 /* ------------------------------------------------------------------ */
-/* Going back to an earlier saved game                                 */
+/* The saved games: which one is played, going back, and carrying one  */
 /* ------------------------------------------------------------------ */
 
 /* The offline row keeps the last few images it played, stamped. This is the
  * list of them and the one press that puts one back -- the whole of "restore
  * an earlier save". Nothing here deletes anything: the image being replaced
- * is kept first, so a wrong choice is one more restore to undo. */
+ * is kept first, so a wrong choice is one more restore to undo.
+ *
+ * The same window is where a slot is chosen and where a saved game is carried
+ * out to a file or brought in from one, because all four are the same
+ * question: which of this machine's games, and where does it go. The front
+ * door keeps its two rows.
+ */
 static struct {
     char  stamp[MMO_LAUNCH_SAVE_KEEP][MMO_LAUNCH_STAMP];
     char  shown[MMO_LAUNCH_SAVE_KEEP][32];
@@ -859,13 +866,31 @@ static void restore_load(struct launch_gui_host *host)
         rs.active = 0;
 }
 
+/* `1;2;3;4`, built rather than written out, so the row is however many slots
+ * MMO_LAUNCH_SLOTS says there are. */
+static const char *slot_labels(void)
+{
+    static char text[MMO_LAUNCH_SLOTS * 2 + 1];
+    int i, at = 0;
+
+    for (i = 1; i <= MMO_LAUNCH_SLOTS; i++) {
+        if (i > 1)
+            text[at++] = ';';
+        text[at++] = (char)('0' + i);
+    }
+    text[at] = '\0';
+    return text;
+}
+
 static int draw_restore(struct launch_gui_host *host)
 {
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = 460.0f, wh = 320.0f;
-    float wx, wy, by;
+    float ww = 520.0f, wh = 392.0f;
+    float wx, wy, by, listy;
     Rectangle panel, box;
+    int slot = host->slot != NULL ? host->slot(host->ctx) : 1;
+    int chosen;
 
     if (!rs.loaded)
         restore_load(host);
@@ -874,16 +899,64 @@ static int draw_restore(struct launch_gui_host *host)
     wx = ((float)sw - ww) * 0.5f;
     wy = ((float)sh - wh) * 0.5f;
     panel = (Rectangle){ wx, wy, ww, wh };
-    draw_frame(panel, "Restore a saved game");
+    draw_frame(panel, "Saved games");
 
-    text_at(0, rs.n > 0 ? "The games this machine kept, newest first."
-                        : "Nothing has been saved offline on this machine yet.",
-            wx + 20.0f, wy + 48.0f, 15.0f, (Color){ 206, 206, 206, 255 });
+    listy = wy + 74.0f;
+    if (host->slot != NULL && host->set_slot != NULL) {
+        Rectangle cell = { wx + 74.0f, wy + 44.0f, 34.0f, 24.0f };
 
-    box = (Rectangle){ wx + 20.0f, wy + 74.0f, ww - 40.0f, wh - 74.0f - 62.0f };
+        text_at(0, "Slot", wx + 20.0f, wy + 48.0f, 15.0f,
+                (Color){ 206, 206, 206, 255 });
+        chosen = slot - 1;
+        GuiToggleGroup(cell, slot_labels(), &chosen);
+        /* A slot is a whole other saved game, so the list under it is a list
+         * of another game's copies: reloaded on the press rather than left
+         * showing the one that was there. */
+        if (chosen + 1 != slot && chosen >= 0 && chosen < MMO_LAUNCH_SLOTS) {
+            host->set_slot(host->ctx, chosen + 1);
+            rs.loaded = 0;
+        }
+        text_at(0, "each slot is a saved game of its own",
+                cell.x + (float)MMO_LAUNCH_SLOTS * 36.0f + 8.0f, wy + 48.0f,
+                14.0f, (Color){ 146, 154, 162, 255 });
+        listy = wy + 104.0f;
+    }
+
+    text_at(0, rs.n > 0 ? "The games this slot kept, newest first."
+                        : "Nothing has been saved offline in this slot yet.",
+            wx + 20.0f, listy - 26.0f, 15.0f, (Color){ 206, 206, 206, 255 });
+
+    box = (Rectangle){ wx + 20.0f, listy, ww - 40.0f,
+                       wy + wh - listy - 96.0f };
     GuiListViewEx(box, rs.ptr, rs.n, &rs.scroll, &rs.active, &rs.focus);
 
-    by = wy + wh - 44.0f;
+    /*
+     * Carrying the game to another machine, which is the row that needs the
+     * sentence: the file this writes holds the play behind the save as well as
+     * the save, and that is what lets the far machine's server still check it.
+     * A bare `platinum.sav` copied by hand arrives with none of that.
+     */
+    by = wy + wh - 76.0f;
+    if (host->save_export == NULL)
+        GuiDisable();
+    if (GuiButton((Rectangle){ wx + 20.0f, by, 190, 28 },
+                  "Carry out to a file...")) {
+        host->save_export(host->ctx);
+        rs.loaded = 0;
+    }
+    if (host->save_export == NULL)
+        GuiEnable();
+    if (host->save_import == NULL)
+        GuiDisable();
+    if (GuiButton((Rectangle){ wx + 220.0f, by, 190, 28 },
+                  "Bring one in from a file...")) {
+        host->save_import(host->ctx);
+        rs.loaded = 0;
+    }
+    if (host->save_import == NULL)
+        GuiEnable();
+
+    by = wy + wh - 40.0f;
     if (rs.active < 0 || rs.active >= rs.n || host->restore == NULL)
         GuiDisable();
     if (GuiButton((Rectangle){ wx + 20.0f, by, 150, 28 }, "Restore this one")) {
@@ -1114,17 +1187,26 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
          * against and says so instead of showing a fake one.
          */
         Rectangle box = { wx + pad, wy + wh - 78.0f, 20.0f, 20.0f };
-        char line[160];
+        char line[192];
+        /*
+         * WHOSE SAVE IT IS. A save with no export beside it used to be read
+         * out here as a New Game played offline, which is the truth on an
+         * install that has never been online and a lie on the machine the save
+         * was carried to -- where the box would have told a player their
+         * fortnight of play was a new file, in the one press on this door that
+         * overwrites a character. A save that came in from a file says so.
+         */
+        const char *what = offer.from_elsewhere
+            ? "Take the save from another machine online"
+            : "Take your offline save online";
 
         if (offer.server_seconds < 0)
-            snprintf(line, sizeof line,
-                     "Take your offline save online (%ldh %02ldm played)",
+            snprintf(line, sizeof line, "%s (%ldh %02ldm played)", what,
                      offer.save_seconds / 3600,
                      (offer.save_seconds / 60) % 60);
         else
             snprintf(line, sizeof line,
-                     "Take your offline save online (%ldh %02ldm, %ldh %02ldm"
-                     " newer)",
+                     "%s (%ldh %02ldm, %ldh %02ldm newer)", what,
                      offer.save_seconds / 3600, (offer.save_seconds / 60) % 60,
                      (offer.save_seconds - offer.server_seconds) / 3600,
                      ((offer.save_seconds - offer.server_seconds) / 60) % 60);
@@ -1137,16 +1219,26 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
         Rectangle off_b = { wx + pad, wy + wh - 40.0f, col_w, 30.0f };
         Rectangle res_b = { wx + pad + col_w + gap, wy + wh - 40.0f,
                             col_w, 30.0f };
+        char play_off[32];
+        int slot = host->slot != NULL ? host->slot(host->ctx) : 1;
 
+        /* The slot only where it is not the one everybody has. A player who
+         * has never opened that window is not being asked to learn what a
+         * slot is; a player on slot 2 is being told which game PLAY OFFLINE
+         * is about to open. */
+        if (slot > 1)
+            snprintf(play_off, sizeof play_off, "PLAY OFFLINE (SLOT %d)", slot);
+        else
+            snprintf(play_off, sizeof play_off, "PLAY OFFLINE");
         if (!rom_ok || host->play_offline == NULL)
             GuiDisable();
-        if (GuiButton(off_b, "PLAY OFFLINE"))
+        if (GuiButton(off_b, play_off))
             offline = 1;
         if (!rom_ok || host->play_offline == NULL)
             GuiEnable();
         if (host->saves == NULL)
             GuiDisable();
-        if (GuiButton(res_b, "Restore save..."))
+        if (GuiButton(res_b, "Saved games..."))
             restore = 1;
         if (host->saves == NULL)
             GuiEnable();
@@ -1917,9 +2009,9 @@ int launch_gui_run(struct launch_gui_host *host)
         SetTextureFilter(gui_bg, TEXTURE_FILTER_BILINEAR);
     if (wordmark.id != 0)
         SetTextureFilter(wordmark, TEXTURE_FILTER_BILINEAR);
-    shot_path = getenv("PLATREVAMP_LAUNCH_SHOT");
+    shot_path = platrevamp_dev_env("PLATREVAMP_LAUNCH_SHOT");
     if (shot_path != NULL && shot_path[0] != '\0') {
-        const char *shot_view = getenv("PLATREVAMP_LAUNCH_SHOT_VIEW");
+        const char *shot_view = platrevamp_dev_env("PLATREVAMP_LAUNCH_SHOT_VIEW");
 
         shot_left = 10;
         if (shot_view != NULL) {

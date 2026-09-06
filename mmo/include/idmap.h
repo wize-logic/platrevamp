@@ -93,13 +93,21 @@
                                     * questions; past 467 the second is move_port.h's, off
                                     * the live archives a fill grows (tools/portmoves.py). */
 /* The last header the image itself carries is MAP_HEADER_ROCK_PEAK_RUINS at
- * 592. A runtime package may append past it -- the hub does, and so does a
- * ported map -- and those headers are answered by the game's own getters, so
- * refusing them here would refuse a map the engine can draw. The bound is what
- * the packet can address (two bytes) rather than what the image shipped with;
- * a header with nothing behind it fails at load with the engine's own reason
- * instead of a bounds message that would be wrong about why. */
-#define MMO_MAP_HEADER_MAX   0xFFFF
+ * 592. A runtime package appends past it -- 593 is the authored hub's, and a
+ * ported map takes 594 upwards, one per row of mmo/MAPS -- and those headers
+ * are answered by the game's own getters, so refusing them here would refuse a
+ * map the engine can draw. So the bound is the last APPENDED header rather
+ * than the image's own last one. It is not the two bytes the packet has room
+ * for: a bank byte and a map byte cannot address above 0xFFFF, so a ceiling
+ * there is a check that can never fire, and the trap below said "past the last
+ * one the engine draws" about a bound that was nothing of the kind.
+ * tools/portmap.py holds the same two numbers -- FIRST_FREE_HEADER, and one
+ * ported map per row -- and mapformat_test.sh checks both against the two
+ * decompilations they come from. */
+#define MMO_MAP_HEADER_PORTED_FIRST 594 /* after the image's 593 and the hub's one */
+#define MMO_MAP_HEADER_PORTED_COUNT 540 /* HeartGold's whole map header table */
+#define MMO_MAP_HEADER_MAX \
+    (MMO_MAP_HEADER_PORTED_FIRST + MMO_MAP_HEADER_PORTED_COUNT - 1)
 #define MMO_ITEM_REGION      5     /* item wire ids arrive in the region-5 block */
 #define MMO_ITEM_REGION_MUL  1000  /* wire id = region*1000 + Gen-5 item index */
 
@@ -123,6 +131,12 @@ u16 mmo_id_item_to_server(u16 ds,        const char **why);
  * *why points at a static reason and the out-params are left alone. */
 int mmo_id_text_from_server(u32 wire, u16 *bank, u16 *entry, const char **why);
 int mmo_id_text_to_server(u16 bank, u16 entry, u32 *wire,    const char **why);
+
+/* 1 if the engine's text archive holds this bank at all. The bank a list menu
+ * carries arrives without a message index to check it against, so this is the
+ * whole of what can be asked about it -- and it is the question that keeps an
+ * invented bank out of the archive's member table. */
+int mmo_id_text_bank_valid(int bank);
 
 /* A DS map id is the platinum header split across the two bytes the packet
  * has room for. Returns that header (0 .. MMO_MAP_HEADER_MAX), or -1 on a

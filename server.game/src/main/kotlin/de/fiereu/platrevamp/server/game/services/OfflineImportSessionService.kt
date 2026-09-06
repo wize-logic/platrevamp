@@ -164,7 +164,7 @@ constructor(
             event,
             OfflineImportStatus.LANDED,
             "your save is this character now: ${outcome.record.partyCount} in the party," +
-                " ${outcome.record.boxCount} in the boxes",
+                " ${outcome.record.boxCount} in the boxes. ${whyMarked(characterId)}",
             outcome.verdicts.map { it.toString() },
             // Asking for the session records only when there is something here that could replay
             // them. A client that is told no keeps its recordings and its uplink, and the import
@@ -258,6 +258,35 @@ constructor(
             is KeepOutcome.Declined -> answer(event, OfflineImportStatus.EXPORT_DECLINED, kept.why)
           }
     }
+  }
+
+  /**
+   * Why what just landed is marked, in one sentence the player reads on the way out.
+   *
+   * Every import lands marked -- that is layer 2, and it is what keeps an edited save out of the
+   * market and off the ladder. What was missing was the reason, and the reason is not always the
+   * same one: a server with no replay worker will never lift it, a character that has never carried
+   * a game out from here has no copy for a chain to start from, and a character that has one is
+   * simply waiting for the sessions behind the save to be checked against it.
+   *
+   * Told HERE rather than left to the chain's own answer, because the chain is a second blob the
+   * client may not send at all -- a bare save copied to another machine by hand has no sessions
+   * behind it -- and a player whose monsters are fenced is owed the reason whether or not anything
+   * followed the save up the wire.
+   */
+  private suspend fun whyMarked(characterId: Long): String {
+    if (!verification.replays()) {
+      return "What it brought is marked as caught offline, and this server does not replay offline" +
+          " play, so the mark stays."
+    }
+    val anchors = anchors.anchorsOf(characterId).size
+    if (anchors == 0) {
+      return "What it brought is marked as caught offline until the play behind it is checked." +
+          " This character has never carried a game out from here, so only play from a new file" +
+          " can be checked."
+    }
+    return "What it brought is marked as caught offline until the play behind it is checked" +
+        " against the $anchors game(s) this character carried out from here."
   }
 
   private fun answer(

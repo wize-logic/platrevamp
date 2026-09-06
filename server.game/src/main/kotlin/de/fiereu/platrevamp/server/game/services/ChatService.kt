@@ -43,17 +43,6 @@ private val SENDABLE_CHANNELS =
         ChatType.LINK,
     )
 
-/**
- * The longest line this server passes on, which is `MMO_CHAT_TEXT_MAX`, the client's own ceiling.
- *
- * A line is copied to every session on its channel, so its length is multiplied by the number of
- * players online before it leaves. The codec reads a null-terminated string with no ceiling of its
- * own, so one full frame is about 32,000 characters and nothing between there and here shortened
- * it. Cut rather than refused: the client cannot exceed this, so a line that does was built by
- * something else, and cutting it costs a real player nothing.
- */
-private const val MAX_CHAT_CHARS = 128
-
 @Singleton
 class ChatService
 @Inject
@@ -61,18 +50,8 @@ constructor(
     private val commands: ChatCommandService,
     private val sessions: SessionRegistry,
     private val characters: CharacterStore,
-    private val violations: ViolationLog,
+    private val limits: ChatLimits,
 ) {
-
-  /**
-   * How fast a player may say things.
-   *
-   * The length of a line was capped and the rate was not, and length is the smaller half: a line is
-   * copied to every session on its channel, so a global one costs the server the number of players
-   * online for every packet the sender pays for. That is the largest amplification on this wire.
-   * One a second with six in hand is faster than anybody types and far slower than a socket.
-   */
-  private val pace = PaceLimit(burst = 6.0, perSecond = 1.0)
 
   /**
    * A line the player typed. A leading `/` is a server command and stays on this session.
@@ -82,23 +61,22 @@ constructor(
    * [BattleService.onBattleChat].)
    */
   suspend fun onSend(session: SessionContext, packet: ChatMessageSendPacket) {
-    val raw = packet.message ?: packet.target
+    val charId = session.attributes[PLAYER_STATE]?.characterId
+    // Ahead of the command dispatch, not behind it. A `/` line is answered and never broadcast, so
+    // it used to reach the handler without passing either limit: it was the one thing a player
+    // could send at socket speed, and the argument it carried was whatever a frame held.
+    if (charId != null && !limits.allow(charId)) return
+    val raw = limits.cut(charId, packet.message ?: packet.target)
     if (commands.tryHandle(session, raw)) return
 
     val text = raw.trim()
     if (text.isEmpty()) return
 
     val state = session.attributes[PLAYER_STATE] ?: return
-    val charId = state.characterId
-    if (charId != null && !pace.allow(charId)) {
-      violations.record(
-          charId, ViolationLog.Kind.IMPOSSIBLE_PACE, "is talking faster than anybody types")
-      return
-    }
-    val me = state.characterId?.let(characters::getCharacter) ?: return
+    val me = charId?.let(characters::getCharacter) ?: return
     val type = typeForMode(packet.mode) ?: return
     val body =
-        (if (type == ChatType.WHISPER) (packet.message ?: "").trim() else text).cut(me.info.id)
+        if (type == ChatType.WHISPER) limits.cut(charId, packet.message ?: "").trim() else text
     if (body.isEmpty()) return
 
     val outgoing =
@@ -111,7 +89,7 @@ constructor(
         )
 
     if (type == ChatType.WHISPER) {
-      deliverWhisper(session, packet.target.trim(), outgoing)
+      deliverWhisper(session, limits.cut(charId, packet.target).trim(), outgoing)
     } else {
       // The local channel is the sender's map; the named channels are the whole server.
       val local = type == ChatType.NORMAL
@@ -152,11 +130,5 @@ constructor(
     if (type in SENDABLE_CHANNELS) return type
     log.warn { "A client asked to speak on $type, which is not a channel it may send on" }
     return null
-  }
-
-  private fun String.cut(charId: Long): String {
-    if (length <= MAX_CHAT_CHARS) return this
-    log.warn { "char=$charId sent a $length character line, cut to $MAX_CHAT_CHARS" }
-    return take(MAX_CHAT_CHARS)
   }
 }

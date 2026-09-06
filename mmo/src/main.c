@@ -331,6 +331,18 @@ static void print_party(const platrevamp_party *p)
                    m->caught_location_label);
         else if (m->caught_map_header >= 0)
             printf("    caught: engine map header %d\n", m->caught_map_header);
+        /* Only when it is suffering from something, the same bargain again. The
+         * word is the engine's own, printed as the bits it is: a Center clears
+         * every one of them and a healthy party prints no line at all. */
+        if (m->status)
+            printf("    status: %s%s%s%s%s%s0x%03x\n",
+                   (m->status & 0x07) ? "asleep " : "",
+                   (m->status & 0x08) ? "poisoned " : "",
+                   (m->status & 0x10) ? "burned " : "",
+                   (m->status & 0x20) ? "frozen " : "",
+                   (m->status & 0x40) ? "paralysed " : "",
+                   (m->status & 0x80) ? "badly poisoned " : "",
+                   (unsigned)m->status);
         printf("    IV %d/%d/%d/%d/%d/%d  EV %d/%d/%d/%d/%d/%d (hp/atk/def/spe/spa/spd)\n",
                m->iv[0], m->iv[1], m->iv[2], m->iv[3], m->iv[4], m->iv[5],
                m->ev[0], m->ev[1], m->ev[2], m->ev[3], m->ev[4], m->ev[5]);
@@ -1064,7 +1076,7 @@ static int cmd_create(int argc, char **argv)
         fprintf(stderr, "create: --name is required\n");
         return 2;
     }
-    if (strlen(cfg.create_name) > MMO_CHAR_NAME_MAX) {
+    if (mmo_utf16_units(cfg.create_name) > MMO_CHAR_NAME_MAX) {
         fprintf(stderr, "create: a name is longer than 32 characters\n");
         return 2;
     }
@@ -1436,7 +1448,9 @@ typedef struct {
     int got_blob;
     int blob_from;
     int asked;
+    int requeued;
     int refused;
+    int left;
     int peer_gone;
     int failed;
 } contest_side;
@@ -1522,12 +1536,20 @@ static void contest_drain(contest_side *s)
  * walks out once the contest is seated and A has to be told. That is the case
  * that hangs if it is wrong -- every barrier in a contest waits for every seat,
  * so a seat that goes away without the others hearing stops the contest for
- * everyone still in it, and no amount of driving the happy path would notice. */
+ * everyone still in it, and no amount of driving the happy path would notice.
+ *
+ * The order is the point of the rest of it. A reports FIRST and B walks out
+ * after, so the seat everyone was still waiting for is the one that goes: the
+ * report that arrives while a seat is missing has an answer to look at, and the
+ * one that arrives before it does not, and it is the leave that has to come back
+ * and look. Whether the server did is not on the wire, but the seat is -- a
+ * player it still has in a contest is refused the next one -- so asking for a
+ * second contest is how the settlement is read from out here. */
 static int drive_contest(const platrevamp_config *ca, const platrevamp_config *cb,
                          int rank, int type, int drop)
 {
     enum { PH_JOIN, PH_REFUSED, PH_QUEUE, PH_SEATED, PH_RELAY, PH_RESULT,
-           PH_DONE } ph = PH_JOIN;
+           PH_DROP, PH_SETTLE, PH_DONE } ph = PH_JOIN;
     contest_side a = { .tag = "A", .c = platrevamp_client_new() };
     contest_side b = { .tag = "B", .c = platrevamp_client_new() };
     int b_started = 0, phase_frames = 0, rc = 1;
@@ -1537,6 +1559,9 @@ static int drive_contest(const platrevamp_config *ca, const platrevamp_config *c
      * few seconds behind, so waiting to be seated is the one step that takes
      * longer than a round trip. At the 2ms pacing below this is ~50 seconds. */
     const int SEAT_WAIT = 25000;
+    /* A refusal comes back within one round trip, so this is only long enough
+     * that a loopback which hiccups is not read as a pass. */
+    const int SETTLE_WAIT = 500;
 
     if (!a.c || !b.c) {
         fprintf(stderr, "error: out of memory\n");
@@ -1623,12 +1648,13 @@ static int drive_contest(const platrevamp_config *ca, const platrevamp_config *c
 
         case PH_SEATED: {
             if (drop) {
-                /* B is gone. The server hears the socket close and tells
-                 * everyone still seated, which is what the engine reads as
-                 * CommSys_IsPlayerConnected turning false for that seat. */
-                platrevamp_client_disconnect(b.c);
-                printf("B: left without finishing\n");
-                ph = PH_RELAY;
+                /* A plays its contest out and says so while B is still seated,
+                 * so B is the seat the result is waiting on when it goes. */
+                static const u8 alone[2] = { 0, 1 };
+
+                platrevamp_client_contest_result(a.c, alone, 2);
+                printf("A: reported the placements while B was still in\n");
+                ph = PH_DROP;
                 phase_frames = 0;
                 break;
             }
@@ -1647,21 +1673,36 @@ static int drive_contest(const platrevamp_config *ca, const platrevamp_config *c
             break;
         }
 
-        case PH_RELAY:
-            if (drop) {
-                if (a.peer_gone) {
-                    printf("contest: a seat that walked out was announced to"
-                           " the one still in it\n");
-                    rc = 0;
-                    goto done;
-                }
-                if (phase_frames > STEP_WAIT) {
-                    fprintf(stderr, "error: B left and A was never told; every"
-                                    " barrier after this would wait forever\n");
-                    goto done;
-                }
+        case PH_DROP:
+            /* Far enough after the report that the server has taken it: the two
+             * travel on different sockets, so nothing but the gap orders them. */
+            if (!b.left) {
+                if (phase_frames < 100)
+                    break;
+                b.left = 1;
+                /* B is gone. The server hears the socket close and tells
+                 * everyone still seated, which is what the engine reads as
+                 * CommSys_IsPlayerConnected turning false for that seat. */
+                platrevamp_client_disconnect(b.c);
+                printf("B: left without finishing\n");
+                phase_frames = 0;
                 break;
             }
+            if (a.peer_gone) {
+                printf("contest: a seat that walked out was announced to the"
+                       " one still in it\n");
+                ph = PH_SETTLE;
+                phase_frames = 0;
+                break;
+            }
+            if (phase_frames > STEP_WAIT) {
+                fprintf(stderr, "error: B left and A was never told; every"
+                                " barrier after this would wait forever\n");
+                goto done;
+            }
+            break;
+
+        case PH_RELAY:
             if (b.got_blob) {
                 if (b.blob_from != a.seat) {
                     fprintf(stderr, "error: B was told the blob came from seat"
@@ -1696,6 +1737,29 @@ static int drive_contest(const platrevamp_config *ca, const platrevamp_config *c
             phase_frames = 0;
             break;
         }
+
+        case PH_SETTLE:
+            if (!a.requeued) {
+                a.requeued = 1;
+                a.asked = 1;
+                platrevamp_client_contest_queue(a.c, rank, type, 0);
+                phase_frames = 0;
+                break;
+            }
+            if (a.refused) {
+                fprintf(stderr, "error: A is still in a contest nobody is left"
+                                " to finish; the result it reported was never"
+                                " taken\n");
+                goto done;
+            }
+            if (phase_frames > SETTLE_WAIT) {
+                printf("contest: the seat that stayed was released once it"
+                       " reported\n");
+                platrevamp_client_contest_cancel(a.c);
+                rc = 0;
+                goto done;
+            }
+            break;
 
         case PH_DONE:
             if (phase_frames > 120) {

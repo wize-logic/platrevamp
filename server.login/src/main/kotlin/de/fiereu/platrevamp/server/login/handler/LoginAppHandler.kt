@@ -16,6 +16,7 @@ import de.fiereu.platrevamp.net.login.packets.PasswordLogin
 import de.fiereu.platrevamp.net.login.packets.RequestGameServerListPacket
 import de.fiereu.platrevamp.net.login.packets.SentCredentialsPacket
 import de.fiereu.platrevamp.net.login.packets.TokenLogin
+import de.fiereu.platrevamp.server.login.auth.CreateAccount
 import de.fiereu.platrevamp.server.login.auth.LoginAttemptLimiter
 import de.fiereu.platrevamp.server.login.auth.RememberMeTokens
 import de.fiereu.platrevamp.server.login.auth.UserService
@@ -63,6 +64,15 @@ constructor(
       event.session.send(LoginResponsePacket(LoginState.CLIENT_OUT_OF_DATE))
       return
     }
+    // A name no account here could have is refused on its shape, before it is carried into a rate
+    // limiter key or a query. The wire's string has no ceiling of its own, so without this a login
+    // could name thirty thousand characters and every layer below would carry them.
+    val badName = CreateAccount.validateUsername(event.packet.username)
+    if (badName != null) {
+      log.info { "Refusing a login: $badName" }
+      event.session.send(LoginResponsePacket(LoginState.INVALID_PASSWORD))
+      return
+    }
     when (val method = event.packet.method) {
       is PasswordLogin -> onPasswordLogin(event, method)
       is TokenLogin -> onTokenLogin(event, method)
@@ -99,6 +109,16 @@ constructor(
 
   private suspend fun onTokenLogin(event: PacketEvent<LoginRequestPacket>, method: TokenLogin) {
     val username = event.packet.username
+    val address = addressOf(event)
+    // The same counter a password goes through. A token is thirty-two random bytes, so this is not
+    // about guessing one; it is that the lookup is a database round trip, and an unnamed peer could
+    // buy one per packet at whatever rate the socket ran at. A remembered login is a thing a client
+    // does once.
+    if (!attempts.allow(username, address)) {
+      log.warn { "Too many failed logins for $username from $address" }
+      event.session.send(LoginResponsePacket(LoginState.RATE_LIMITED))
+      return
+    }
     // Spending it is the lookup, so the token that just arrived is now used up whatever happens
     // next. A copy somebody else took stops working the moment the owner signs in, and the other
     // way round, which is the point of a credential that lives in a row rather than in a signature.
@@ -106,10 +126,12 @@ constructor(
     val user = userId?.let { users.findForToken(it) }
     if (user == null || !user.username.equals(username, ignoreCase = true)) {
       log.warn { "Rejected token login for $username" }
+      attempts.recordFailure(username, address)
       event.session.send(LoginResponsePacket(LoginState.INVALID_SAVED_CREDENTIALS))
       return
     }
     log.info { "Token login for ${user.displayName}: AUTHED" }
+    attempts.recordSuccess(username, address)
     event.session.attributes[AUTHED_USER_ID] = user.id
     // Sliding expiry, so a player who keeps logging in never has to type a password again.
     sendRememberMeToken(event, user.id, user.displayName)

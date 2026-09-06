@@ -4,6 +4,7 @@
 # Safe to run twice: anything already listening is left alone.
 #
 #   ./start-server.sh                 # start everything that is not up
+#   ./start-server.sh --dry-run       # print what it would do, start nothing
 #   PLATREVAMP_GAMEPORT=7777 ./start-server.sh
 #
 # "Everything" includes the website, because the front page's status panel and
@@ -13,28 +14,22 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-LOGIN_PORT="${PLATREVAMP_LOGIN_PORT:-2106}"
+say()  { printf '\033[1m[platrevamp]\033[0m %s\n' "$1"; }
+warn() { printf '\033[33m[platrevamp]\033[0m %s\n' "$1"; }
+die()  { printf '\033[31m[platrevamp]\033[0m %s\n' "$1" >&2; exit 1; }
 
-# WHERE THE GAME SERVER LISTENS IS NOT A LOCAL PREFERENCE. Every client is
-# told an address by the LOGIN server, and what the login server says is
-# .env's GAME_SERVER_PORT -- so that is the port the game server has to bind,
-# or the one place a client looks is the one place nothing is.
-#
-# This used to default to the local launcher's `gameport` instead, which is
-# the config of one machine's own client and says nothing about what anybody
-# is told. With no such line it fell through to 7777 while .env advertised
-# 7778, so a plain `./start-server.sh` came up refusing every client on the
-# machine and both halves logged success. Cost a play session on 2026-09-01,
-# twice, and had been papered over that morning with a one-off
-# PLATREVAMP_GAMEPORT= in front of the command.
-#
-# Read out of .env rather than sourced, because .env is sourced later and
-# only for the game server's own environment.
-LAUNCHER_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/platrevamp/launcher.cfg"
-cfg_port="$(awk '$1 == "gameport" { print $2 }' "$LAUNCHER_CFG" 2>/dev/null | tail -1)"
-env_port="$(awk -F= '$1 == "GAME_SERVER_PORT" { gsub(/[^0-9]/, "", $2); print $2 }' \
-    .env 2>/dev/null | tail -1)"
-GAME_PORT="${PLATREVAMP_GAMEPORT:-${env_port:-${cfg_port:-7777}}}"
+# --dry-run makes every decision this script makes -- the two ports, whether
+# systemd owns the servers, whether the secret this repository ships with is
+# allowed -- prints them, and starts nothing. It wants no database, no JDK and
+# no free port, which is what makes those decisions checkable.
+DRY_RUN=0
+case "${1:-}" in
+    "")        ;;
+    --dry-run) DRY_RUN=1 ;;
+    *)         die "unknown argument: $1 (the only one is --dry-run)" ;;
+esac
+
+LOGIN_PORT="${PLATREVAMP_LOGIN_PORT:-2106}"
 
 # LISTEN ON IPv4 AS WELL AS IPv6, or a Windows client cannot reach this at all.
 #
@@ -53,11 +48,9 @@ JAVA_HOME="${JAVA_HOME:-$HOME/.jdks/jdk-25.0.4+7}"
 LOG_DIR="${PLATREVAMP_LOG_DIR:-/tmp}"
 LOGIN_LOG="$LOG_DIR/platrevamp-login-server.log"
 GAME_LOG="$LOG_DIR/platrevamp-game-server.log"
+WEB_PORT="${PLATREVAMP_WEB_PORT:-8088}"
+WEB_LOG="$LOG_DIR/platrevamp-web-server.log"
 WAIT_SECS="${PLATREVAMP_WAIT_SECS:-120}"
-
-say()  { printf '\033[1m[platrevamp]\033[0m %s\n' "$1"; }
-warn() { printf '\033[33m[platrevamp]\033[0m %s\n' "$1"; }
-die()  { printf '\033[31m[platrevamp]\033[0m %s\n' "$1" >&2; exit 1; }
 
 listening() { ss -ltn 2>/dev/null | grep -q ":$1 "; }
 
@@ -68,6 +61,11 @@ listening() { ss -ltn 2>/dev/null | grep -q ":$1 "; }
 # racing it for the ports.
 if systemctl cat platrevamp.target &>/dev/null && [[ "${PLATREVAMP_IGNORE_SYSTEMD:-0}" != 1 ]]; then
     say "this machine runs PlatRevamp under systemd"
+    if (( DRY_RUN )); then
+        say "would start platrevamp.target (databases, login, game, website)"
+        say "nothing started (--dry-run)"
+        exit 0
+    fi
     say "starting platrevamp.target (databases, login, game, website)"
     sudo systemctl start platrevamp.target
     systemctl --no-pager --lines=0 status 'platrevamp-*' | grep -E '^(●|×|\s+Active)' || true
@@ -77,12 +75,60 @@ fi
 
 [[ -f .env ]] || die ".env not found. It holds the local database and key settings."
 
+# EVERY DECISION BELOW IS MADE OUT OF .env, SO READ IT BEFORE MAKING ONE. This
+# used to be sourced much further down and for the game server alone, which left
+# the secret test below it asking a shell that never has the secret: the answer
+# was "nothing configured" on every machine, so the refusal that guards a public
+# signing key was waived even where a real secret was set.
+set -a
+# shellcheck disable=SC1091
+. ./.env
+set +a
+
+# WHERE THE GAME SERVER LISTENS IS NOT A LOCAL PREFERENCE. Every client is
+# told an address by the LOGIN server, and what the login server says is
+# .env's GAME_SERVER_PORT -- so that is the port the game server has to bind,
+# or the one place a client looks is the one place nothing is.
+#
+# This used to default to the local launcher's `gameport` instead, which is
+# the config of one machine's own client and says nothing about what anybody
+# is told. With no such line it fell through to 7777 while .env advertised
+# 7778, so a plain `./start-server.sh` came up refusing every client on the
+# machine and both halves logged success. Cost a play session on 2026-09-01,
+# twice, and had been papered over that morning with a one-off
+# PLATREVAMP_GAMEPORT= in front of the command.
+LAUNCHER_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/platrevamp/launcher.cfg"
+cfg_port="$(awk '$1 == "gameport" { print $2 }' "$LAUNCHER_CFG" 2>/dev/null | tail -1)"
+GAME_PORT="${PLATREVAMP_GAMEPORT:-${GAME_SERVER_PORT:-${cfg_port:-7777}}}"
+
 # Both servers refuse to start on the session secret this repository ships with, because a public
 # secret is a signing key anybody can use to mint a join ticket for any account. A desk does not
 # need a real one, so say so here rather than making every checkout set one before it can play.
+#
+# Set to nothing is not the same as not set, and only one of the two plays: an empty value
+# replaces the built-in default with an empty string, and both servers then exit on
+# "server.sessionSecret must not be empty" a minute later and a log file away. .env.example
+# ships the line empty for setup.sh to fill in, so a hand-copied one lands here.
 if [[ -z "${PLATREVAMP_SESSION_SECRET:-}" ]]; then
-  export PLATREVAMP_ALLOW_DEV_SECRET=1
+    if [[ -n "${PLATREVAMP_SESSION_SECRET+set}" ]]; then
+        die "PLATREVAMP_SESSION_SECRET is set to nothing in .env, which both servers read as a \
+secret of length zero and refuse. Run ./setup.sh to generate one, or delete the line to play \
+on the secret this repository ships with."
+    fi
+    export PLATREVAMP_ALLOW_DEV_SECRET=1
 fi
+
+if (( DRY_RUN )); then
+    say "login on $LOGIN_PORT, game on $GAME_PORT, website on $WEB_PORT"
+    if [[ -n "${PLATREVAMP_SESSION_SECRET:-}" ]]; then
+        say "session secret: configured, so the shipped one is refused"
+    else
+        say "session secret: unset, so the shipped one is allowed"
+    fi
+    say "nothing started (--dry-run)"
+    exit 0
+fi
+
 [[ -x "$JAVA_HOME/bin/java" ]] || die "No JDK at $JAVA_HOME. Set JAVA_HOME to a JDK 25."
 command -v docker &>/dev/null || die "docker not found; the databases run in containers."
 export JAVA_HOME
@@ -101,10 +147,9 @@ if listening "$LOGIN_PORT"; then
     say "login server already listening on $LOGIN_PORT"
 else
     say "starting login server on $LOGIN_PORT (log: $LOGIN_LOG)"
-    # The login server takes its own copy of this in server.login/build.gradle.kts,
-    # because it runs under gradle's `run` task -- which forwards a fixed list of
-    # variables, no JVM arguments, and whose fork inherits the daemon's
-    # environment rather than this line's.
+    # Whatever this server needs out of .env is named in server.login/build.gradle.kts,
+    # because `run` reads .env there and .env is never in this shell's environment.
+    # PLATREVAMP_ALLOW_DEV_SECRET is on that list for the decision made above.
     ./gradlew :server.login:run </dev/null >"$LOGIN_LOG" 2>&1 &
 fi
 
@@ -121,12 +166,8 @@ else
     ./gradlew :server.game:installDist </dev/null >"$GAME_LOG" 2>&1 \
         || { tail -20 "$GAME_LOG"; die "the game server would not build"; }
 
-    # The database settings and the session secret come from .env; the signing
-    # key is left blank there, so point at the one in the tree.
-    set -a
-    # shellcheck disable=SC1091
-    . ./.env
-    set +a
+    # The database settings and the session secret came from .env at the top;
+    # the signing key is left blank there, so point at the one in the tree.
     : "${PLATREVAMP_GAME_PRIVATE_KEY_FILE:=$PWD/server.game/src/main/resources/game.private.pem}"
     export PLATREVAMP_GAME_PRIVATE_KEY_FILE
 
@@ -140,8 +181,6 @@ fi
 # so a server pair without it has no way to make an account and no online count.
 # Installed, it is a systemd service; in a checkout it is the installed
 # distribution run in the foreground. Either way, skip it if the port is taken.
-WEB_PORT="${PLATREVAMP_WEB_PORT:-8088}"
-WEB_LOG="$LOG_DIR/platrevamp-web-server.log"
 start_website() {
     if listening "$WEB_PORT"; then
         say "website already listening on $WEB_PORT"

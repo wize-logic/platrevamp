@@ -1,6 +1,7 @@
 /* game.c — game server transport (compression framing) and JoinPacket. See
  * game.h. */
 #include "game.h"
+#include "idmap.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -619,8 +620,8 @@ int mmo_game_write_create_character(mmo_wbuf *w, const mmo_create_character *in)
 {
     if (!w || !in || !in->name)
         return -1;
-    size_t nlen = strlen(in->name);
-    if (nlen == 0 || nlen > MMO_CHAR_NAME_MAX)
+    if (in->name[0] == '\0' ||
+        mmo_utf16_units(in->name) > MMO_CHAR_NAME_MAX)
         return -1;
     if (in->gender != 0 && in->gender != 1)
         return -1;
@@ -2084,6 +2085,8 @@ void mmo_game_write_battle_outcome(mmo_wbuf *w,
         mmo_put_u16le(w, mons[i].species);
         mmo_put_s16le(w, mons[i].friendship);
         mmo_put_s16le(w, mons[i].held_item);
+        mmo_put_u8(w, (u8)(mons[i].egg != 0));
+        mmo_put_u16le(w, (u16)(mons[i].status & MMO_MON_STATUS_MASK));
     }
 }
 
@@ -2442,7 +2445,7 @@ static int read_dialog_arg(mmo_rbuf *r, int depth, mmo_dialog_action *out)
             if (!r->err)
                 out->strvar_count++;
         } else {
-            char sink[MMO_DIALOG_STRVAR_CHARS + 1];
+            char sink[MMO_TEXT_BYTES(MMO_DIALOG_STRVAR_CHARS)];
             mmo_get_utf16_nt(r, sink, sizeof sink);
         }
         return r->err ? -1 : 0;
@@ -2499,7 +2502,12 @@ int mmo_game_read_dialog_action(const u8 *body, size_t n,
         (void)mmo_get_u8(&r); /* bG1: unused, carried */
         (void)mmo_get_u8(&r); /* KK0: unused, carried */
         bank = mmo_get_s16le(&r);
-        if (bank < 0)
+        /* An allowlist, not a sign test. The bank is handed straight to the
+         * engine's message loader, which indexes the text archive's members
+         * with it, so one the archive does not hold is a read past the end of
+         * that table. The only bank outside it that is legal here is the
+         * map-label sentinel, which names no archive member at all. */
+        if (bank != MMO_DIALOG_BANK_MAP_LABEL && !mmo_id_text_bank_valid(bank))
             return -1;
         count = mmo_get_u8(&r);
         if (count > MMO_DIALOG_MENU_MAX)
@@ -2693,6 +2701,58 @@ void mmo_game_write_item_use(mmo_wbuf *w, u16 item_id, s64 target, s32 trailer)
 #define MMO_MON_TAIL_MAX  127
 #define MMO_MON_LIST_MAX  255
 
+/* origin: retail | Pokemon_IsPersonalityShiny — the rule transcribed */
+int mmo_mon_is_shiny(u32 otid, u32 personality)
+{
+    return ((((otid >> 16) ^ (otid & 0xFFFFu)
+              ^ (personality >> 16) ^ (personality & 0xFFFFu)) & 0xFFFFu) < 8);
+}
+
+/* Solving that rule for the personality, with the trainer id fixed (game.h).
+ *
+ * Two things have to survive the move. The nature is one: the record holds it
+ * and the engine reads it back out of `personality % 25`. The low byte is the
+ * other, since the gender is that byte against the species' ratio and the
+ * ability is its bottom bit, and a monster whose gender changed the day it went
+ * shiny would be a worse bug than the one this fixes.
+ *
+ * So the low byte is held and the low half is `low + 256 * j`. The high half is
+ * then free, and the shiny rule says exactly what to put in it: the two halves
+ * of the personality and the two of the trainer id must exclusive-or to
+ * something below eight to be shiny, and to eight or more not to be — so the
+ * high half is the low half exclusive-or'd with the trainer's two halves and
+ * with the answer wanted. What is left is the nature, and since 65536 leaves 11
+ * over 25, the personality's residue is `(11 * high + low) % 25`. Two hundred
+ * and fifty-six low halves times eight answers is two thousand and forty-eight
+ * candidates for a residue one in twenty-five of them lands on, so a search that
+ * finds nothing is not a case this arithmetic has; `base` is the honest answer
+ * if one ever turns up. */
+u32 mmo_mon_shiny_personality(u32 base, u32 otid, int shiny, int nature)
+{
+    u32 low = base & 0xFFu;
+    u32 fold = ((otid >> 16) ^ (otid & 0xFFFFu)) & 0xFFFFu;
+    int first = shiny ? 0 : 8;
+    int last = shiny ? 8 : 16;
+    int j, k;
+
+    if (nature < 0 || nature >= MMO_MON_NATURES)
+        nature = 0;
+    /* The ordinary monster keeps the personality it has always had. */
+    if (!shiny == !mmo_mon_is_shiny(otid, base))
+        return base;
+    for (j = 0; j < 256; j++) {
+        u32 lo = low + (u32)j * 256u;
+
+        for (k = first; k < last; k++) {
+            u32 hi = (lo ^ fold ^ (u32)k) & 0xFFFFu;
+
+            if ((11u * hi + lo) % 25u == (u32)nature)
+                return (hi << 16) | lo;
+        }
+    }
+    return base;
+}
+
 /* Walk one monster record, the way the client's own reader walks it. Every field
  * is crossed at its own width — the ones without an established meaning too,
  * since the point of the walk is to end exactly where the client ends. Returns 0,
@@ -2803,6 +2863,10 @@ static int read_monster(mmo_rbuf *r, mmo_monster *out)
         }
         if (tag == MMO_MON_TLV_CAUGHT_LABEL && len == 2) {
             out->caught_location_label = mmo_get_u16le(r);
+            continue;
+        }
+        if (tag == MMO_MON_TLV_STATUS && len == 2) {
+            out->status = mmo_get_u16le(r) & MMO_MON_STATUS_MASK;
             continue;
         }
         for (int i = 0; i < len; i++)

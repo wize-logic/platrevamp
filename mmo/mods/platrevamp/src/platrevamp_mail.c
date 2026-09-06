@@ -39,6 +39,7 @@
 #include "text.h"
 
 #include "../../../include/charcode.h"
+#include "../../../include/endpoint.h"
 #include "../../../include/client.h"
 #include "../../../include/hud_channel.h"
 
@@ -47,6 +48,8 @@ typedef char platrevamp_mail_charcode_width_check[
 
 extern const ApplicationManagerTemplate gMailAppArgsTemplate;
 extern const struct platrevamp_hud_mail_send *platrevamp_hud_mail_args(void);
+/* platrevamp_hud.c: the letter a row verb named, out of the ring slot it rode. */
+extern s64 platrevamp_hud_cmd_row_id(int32_t arg);
 
 /* Defined below, and called by platrevamp_mail_attach above it. Without this the
  * call is an implicit int(), which the definition then conflicts with -- a
@@ -65,12 +68,12 @@ static int s_show;
 static int s_pending;   /* the stationery was asked for; open when settled */
 static s64 s_want_id;   /* which letter it was asked for; 0 = the first */
 static s64 s_asked_id;
-static char s_subject[MMO_MAIL_SUBJECT_MAX + 1];
-static char s_body[MMO_MAIL_BODY_MAX + 1];
+static char s_subject[MMO_TEXT_BYTES(MMO_MAIL_SUBJECT_MAX)];
+static char s_body[MMO_TEXT_BYTES(MMO_MAIL_BODY_MAX)];
 
 static int want_open(void)
 {
-    const char *env = getenv("PLATREVAMP_MAIL");
+    const char *env = platrevamp_dev_env("PLATREVAMP_MAIL");
 
     if (env == NULL || env[0] == '\0' || env[0] == '0')
         return 0;
@@ -121,14 +124,6 @@ static const mmo_mail *pick_letter(const platrevamp_mail *box)
     if (box->count > 0)
         return &box->entry[0];
     return NULL;
-}
-
-/* The row the window means, against the page the window was drawn from. */
-static const mmo_mail *row_letter(const platrevamp_mail *box, int row)
-{
-    if (box == NULL || !box->valid || row < 0 || row >= box->count)
-        return NULL;
-    return &box->entry[row];
 }
 
 static const char *letter_name(const platrevamp_mail *box, const mmo_mail *letter)
@@ -361,17 +356,19 @@ int platrevamp_mail_try_open(FieldSystem *fs)
     return 1;
 }
 
-/* One command from the window's Mail frame (PLATREVAMP_HUD_CMD_MAIL). Row verbs
- * resolve against the same held page the snapshot was published from, so the
- * window and the guest can never name different letters; a compose's three
- * strings ride the page's cmd_mail slot, written before the command word. */
+/* One command from the window's Mail frame (PLATREVAMP_HUD_CMD_MAIL). A verb
+ * naming a letter carries the letter's own id: the held page here is replaced
+ * whole by every 0x97 that lands, so the row the window drew is not reliably
+ * the row this store has by the time the click arrives. The row number is kept
+ * for the log line only. A compose's three strings ride the page's cmd_mail
+ * slot, written before the command word. */
 void platrevamp_mail_window_cmd(unsigned arg)
 {
     const struct platrevamp_hud_mail_send *wide = platrevamp_hud_mail_args();
     unsigned verb = arg & 0xFFu;
     int row = (int)((arg >> 8) & 0xFFu);
+    s64 id = platrevamp_hud_cmd_row_id((int32_t)arg);
     const platrevamp_mail *box;
-    const mmo_mail *letter;
 
     if (s_client == NULL)
         return;
@@ -387,23 +384,20 @@ void platrevamp_mail_window_cmd(unsigned arg)
         return;
     }
     case PLATREVAMP_HUD_MAIL_READ:
-        letter = row_letter(box, row);
-        if (letter == NULL) {
-            printf("platrevamp: mail row %d is off the page\n", row);
+        if (id == 0) {
+            printf("platrevamp: mail row %d named no letter\n", row);
             return;
         }
-        printf("platrevamp: mail window opens %lld\n", (long long)letter->mail_id);
-        platrevamp_client_mail_read(s_client, letter->mail_id);
+        printf("platrevamp: mail window opens %lld\n", (long long)id);
+        platrevamp_client_mail_read(s_client, id);
         return;
     case PLATREVAMP_HUD_MAIL_DELETE:
-        letter = row_letter(box, row);
-        if (letter == NULL) {
-            printf("platrevamp: mail row %d is off the page\n", row);
+        if (id == 0) {
+            printf("platrevamp: mail row %d named no letter\n", row);
             return;
         }
-        printf("platrevamp: mail window deletes %lld\n",
-               (long long)letter->mail_id);
-        platrevamp_client_mail_delete(s_client, letter->mail_id, box->page);
+        printf("platrevamp: mail window deletes %lld\n", (long long)id);
+        platrevamp_client_mail_delete(s_client, id, box->page);
         return;
     case PLATREVAMP_HUD_MAIL_SEND: {
         struct platrevamp_hud_mail_send m;
@@ -419,14 +413,12 @@ void platrevamp_mail_window_cmd(unsigned arg)
         return;
     }
     case PLATREVAMP_HUD_MAIL_PAPER:
-        letter = row_letter(box, row);
-        if (letter == NULL) {
-            printf("platrevamp: mail row %d is off the page\n", row);
+        if (id == 0) {
+            printf("platrevamp: mail row %d named no letter\n", row);
             return;
         }
-        platrevamp_mail_request(letter->mail_id);
-        printf("platrevamp: mail stationery asked for %lld\n",
-               (long long)letter->mail_id);
+        platrevamp_mail_request(id);
+        printf("platrevamp: mail stationery asked for %lld\n", (long long)id);
         return;
     default:
         printf("platrevamp: mail verb %u is not one of ours\n", verb);

@@ -77,7 +77,8 @@ finds them.
 | tests/session_test.c | CLIENT_HELLO_FRAME | transport | 19 bytes, opcode 0x00, framed — the shape retail sends; the body is our own derivation |
 | tests/session_test.c | test_client_ready | transport | opcode 0x02 and the length-prefixed P-256 point |
 | tests/session_test.c | test_derive | provisional | the tripleHash KDF and its AES-CTR seeds, from the server's implementation |
-| tests/session_test.c | SERVER_HELLO_BODY | provisional | a live ServerHello from our login server; the signature check under the pinned root is real, the field layout is the server's. The pin is the build's `SERVER_ROOT_KEY`, so a suite built for another server's key fails this row by design — build the tests with the default |
+| tests/session_test.c | SERVER_HELLO_BODY | provisional | a live ServerHello from our login server, back when the signature covered the point alone; it is now the vector for the refusal. The field layout is still the server's |
+| tests/session_test.c | SERVER_HELLO_BOUND16, SERVER_HELLO_BOUND2 | transport | the same captured point, signed by `openssl dgst -sha256 -sign` over (point ‖ checksum size ‖ big-endian hello timestamp) under the key the client pins. The pin is the build's `SERVER_ROOT_KEY`, so a suite built for another server's key fails these rows by design — build the tests with the default |
 | tests/login_test.c | LOGIN_REQ_HEAD_HEX | retail | the head of login/c2s/11/login_request_31914.bin — the username, with manualLogin the client's own value |
 | tests/login_test.c | LOGIN_REQ_TAIL_HEX | retail | the tail of the same capture from the method tag on, including both revisions and the os byte |
 | tests/handoff_test.c | handoff_tests_run | provisional | built from the server's GameServerList/GameServerNodes codecs |
@@ -128,11 +129,11 @@ finds them.
 | tests/game_test.c | test_chat_decode | spec | ChatMessage (s2c 0x09) follows the 31914 client's own reader (`f/lU1.qP1`): type byte, then either just the message (system, wire 16) or sender id, sender name, language, one unknown byte, message; whisper send is mode 4, target, then message |
 | tests/game_test.c | test_incubator_decode | spec | the incubator list follows the 31914 client's own reader — a byte count, then per slot an id it reads at full width and discards before the halfword of wear its widget draws against 500 |
 | tests/game_test.c | test_breeding_codecs | spec | the whole breeding group follows the 31914 client's own reader and writers: the forecast field by field (including the flag byte a pairing it will not breed stops at), the two-parent request with the signed gender byte its buttons send, and the submit whose parent array carries no count; the field meanings are that client's own screen and text ids |
-| tests/client_test.c | SERVER_HELLO_BODY | provisional | the same live ServerHello as session_test.c |
+| tests/client_test.c | SERVER_HELLO_BODY | transport | the same signed ServerHello as session_test.c's SERVER_HELLO_BOUND16 |
 | tests/story_test.c | block0 | provisional | flag-table blocks built to the server's WorldFlagTableReset shape; a retail table is decoded in retail_test.c |
 | tests/story_test.c | short_block | spec | a flag block whose bit-array length runs one byte past the block, to prove the reader refuses what the 31914 client's own reader could not cross |
 | tests/game_test.c | snap | spec | an NpcUpdate body built to the 31914 client's own 0x11 reader; no capture in the set holds one |
-| tests/feed_test.c | feed_tests_run | retail | the two update feeds and their detached signatures are the live PokeMMO ones at revision 32763, read out of `launcher/src/test/resources/fixtures/feeds/`; nothing here is ours, down to the signature, and the same four files verify under `openssl dgst -sha256 -verify` |
+| tests/feed_test.c | feed_tests_run | retail | the two update feeds and their detached signatures are the live PokeMMO ones at revision 32763, read out of `mmo/tests/fixtures/feeds/`; nothing here is ours, down to the signature, and the same four files verify under `openssl dgst -sha256 -verify` |
 | tests/feed_test.c | test_refusals | spec | the feeds built inline are laid out to the retail updater's own `FeedManager.parseUpdateFiles`, one per branch it drops an entry on — an optional component, an unsafe name, a missing hash, an unusable size — none of which any live feed in hand exercises |
 | tests/idmap_test.c | idmap_tests_run | provisional | the ids are the engine's own item, move and species tables against the server's own item names, and the item ids in it are the ones a running server answers with |
 | tests/mockserver_test.c | mockserver_tests_run | provisional | the double's scripted replies are our server's shapes; the ECDSA and ECDH checks inside it are real |
@@ -167,7 +168,7 @@ These carry no wire claim, so they have no class.
 - exempt: tests/status_channel_test.c — the local session-state page, no wire bytes; its oracle is `client.h`'s own status enum, which the page repeats and this compiles beside it
 - exempt: tests/launcher_test.c — the front door's settings and launch plan, no wire bytes; its oracle is the two programs' own argument parsers (`viewer.c`'s options and the port's PLATREVAMP_* environment)
 - exempt: tests/realbin_test.sh — drives the shipped binary over the trace asset
-- exempt: tests/ci_test.sh — checks the CI gate's own consistency
+- exempt: tests/ci_test.sh — checks the CI gate's own consistency, and the decisions start-server.sh makes out of .env; no wire bytes, and its oracles are the two scripts' own dry runs
 - exempt: tests/package_test.sh — what a release contains, over stub binaries; no wire bytes, and its oracle is the game's and the launcher's own path lookups
 - exempt: tests/view_drive.c — the other end of the window: a synthetic frame page and a headless player, no wire bytes; its oracle is the picture the real window composes and the page the game's own publisher writes
 - exempt: tests/crowd_test.sh — drives the fused engine+client build over the port's own save lab; no wire bytes, and its oracles are the engine's own pool capacities and the exit status of a run that overruns one

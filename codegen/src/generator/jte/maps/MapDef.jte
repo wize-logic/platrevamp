@@ -60,6 +60,7 @@ internal val ${objectName}: MapDef =
         healLocation = ${RenderUtil.INSTANCE.healLocation(map.getHealLocation())},
         onFrameScripts = ${RenderUtil.INSTANCE.frameScripts(map.getOnFrameScripts())},
         coordScripts = ${RenderUtil.INSTANCE.coordScripts(map.getCoordScripts())},
+        staticSite = "${map.getStaticSite()}",
 @if(!map.getTerrainRef().isEmpty())
         hasGrass = ${map.getHasGrass()},
         terrain = ${map.getTerrainRef()},

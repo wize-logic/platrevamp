@@ -282,8 +282,8 @@ int platrevamp_link_sync_state(int syncState)
 
 /* A 64-bit id folded to 32 bits. Any stable mixing does; this one is
  * splitmix64's finaliser, which spreads consecutive ids (the server hands them
- * out in sequence) across the whole range so the derived nature bend and the
- * derived shiny bend do not correlate with the order monsters were caught in. */
+ * out in sequence) across the whole range, so the OT id a link battle gives a
+ * monster does not correlate with the order monsters were caught in. */
 static u32 link_mix(s64 id, u32 salt)
 {
     u64 z = (u64)id + 0x9E3779B97F4A7C15ULL + (u64)salt * 0xBF58476D1CE4E5B9ULL;
@@ -297,25 +297,14 @@ static u32 link_mix(s64 id, u32 salt)
 /* Build one battle monster from one server record, with nothing rolled.
  *
  * `species` has already crossed the id map; a record the map cannot name is
- * refused by the caller rather than drawn as some other monster. */
-/* The personality one server record gets: derived from the record's own id,
- * then bent to the nature the server holds, because Gen 4 reads the nature out
- * of the personality (`personality % 25`) and the server's nature is the one
- * the summary screen and the stat calculation have to agree on.
+ * refused by the caller rather than drawn as some other monster.
  *
- * Derived rather than rolled so the same record builds the same monster
- * everywhere -- both halves of a link battle, and the field party seat in
- * platrevamp_encounter.c, which takes this one too. A rolled personality made a
- * monster a different gender and a different nature every time it was seated. */
-u32 platrevamp_mon_personality(s64 id, int nature)
-{
-    u32 pid = link_mix(id, 1);
-
-    if (nature < 0 || nature >= 25)
-        nature = 0;
-    return pid - (pid % 25) + (u32)nature;
-}
-
+ * The personality is the record's own: the word the engine rolled when the
+ * monster was caught, which the record has carried ever since and which the
+ * server reads its nature out of (`seed % 25`). Gen 4 keeps the nature, the
+ * ability and the gender nowhere else, so this is what makes the monster the
+ * other player sees the monster its owner sees. It is a function of the record
+ * alone, so both halves of the link build the same one. */
 static int link_build_mon(Pokemon *mon, const platrevamp_party_mon *m)
 {
     u32 pid, otid, otlo, x;
@@ -324,7 +313,7 @@ static int link_build_mon(Pokemon *mon, const platrevamp_party_mon *m)
     if (m->species == 0 || m->egg)
         return 0;
 
-    pid = platrevamp_mon_personality(m->id, m->nature);
+    pid = m->seed;
 
     /* OT id: derived, then bent to the shiny bit. Gen 4 has no shiny flag --
      * a monster is shiny when the two halves of the OT id and the two halves

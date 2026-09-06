@@ -26,6 +26,7 @@
 
 #include "message.h"
 #include "message_util.h"
+#include "narc.h"
 #include "pc_modfs.h"
 #include "pokemon.h"
 #include "string_gf.h"
@@ -61,6 +62,22 @@ int platrevamp_species_member(int species, int *member)
 
     bind_once();
     return mmo_species_port_member(species, member, &why) == 0;
+}
+
+/* The member of the four species-indexed personal archives to read for one
+ * species: the fill's appended one where a fill served it, and the species id
+ * itself everywhere else, which is the engine's own arithmetic unchanged. The
+ * patched engine reads through this rather than around it, so a build with no
+ * fill takes exactly the member it always took. */
+int platrevamp_species_member_index(int species)
+{
+    int member;
+
+    if (platrevamp_species_member(species, &member)) {
+        return member;
+    }
+
+    return species;
 }
 
 int platrevamp_species_icon_member(unsigned species, unsigned *out)
@@ -121,6 +138,18 @@ int platrevamp_species_sprite_data(unsigned species, void *out)
     data->faceAnims[1].animation = 1;
     data->shadowSize = 2;
     return 1;
+}
+
+/* The engine's own read of that row, with the fabricated one in front of it.
+ * A ported species never reaches the archive; every other species reads the
+ * member it always read. */
+void platrevamp_species_sprite_read(NARC *narc, u16 species, void *out)
+{
+    if (platrevamp_species_sprite_data(species, out)) {
+        return;
+    }
+
+    NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), out);
 }
 
 int platrevamp_species_name_entry(unsigned species, unsigned *out)

@@ -29,14 +29,17 @@
  * change and sends ScriptWarpArrived, and the server moves its record to
  * where we said we are.
  *
- * PLATREVAMP_DEBUG_MENU=1 gives the button out. It is OFF by default, and that
- * is not a nicety: everything on this menu is a thing the server then keeps.
- * A flag set here goes into the VarsFlags block, the shadow diff reports it as
- * c2s 0xCB, and it survives a relog; a warp here is seen by platrevamp_boot.c and
- * sent as ScriptWarpArrived, and the record moves. Shipped on, that is a story
- * editor and a teleporter on one keypress for every player who ever runs the
- * build, which is a strange thing to hand out and a stranger one to then defend
- * against on the wire. A tester sets the variable.
+ * PLATREVAMP_DEBUG_MENU=1 gives the button out, in a build from this tree. It is
+ * OFF by default, and that is not a nicety: everything on this menu is a thing
+ * the server then keeps. A flag set here goes into the VarsFlags block, the
+ * shadow diff reports it as c2s 0xCB, and it survives a relog; a warp here is
+ * seen by platrevamp_boot.c and sent as ScriptWarpArrived, and the record moves.
+ * Shipped on, that is a story editor and a teleporter on one keypress for every
+ * player who ever runs the build, which is a strange thing to hand out and a
+ * stranger one to then defend against on the wire. Shipped behind the variable
+ * alone it is the same thing one line of shell away, so the variable is read
+ * through platrevamp_dev_env (endpoint.h) and a release cannot be told to open it
+ * at all. A tester sets the variable; a player has nothing to set.
  */
 
 #include <stdint.h>
@@ -84,6 +87,7 @@
 #include "vars_flags.h"
 
 #include "../../../include/charcode.h"
+#include "../../../include/endpoint.h"
 #include "../../../include/client.h"
 
 extern int platrevamp_underground_enter(FieldSystem *fs, FieldTask *caller);
@@ -294,9 +298,14 @@ void platrevamp_debug_attach(platrevamp_client *c)
 
 static int debug_enabled(void)
 {
-    const char *v = getenv("PLATREVAMP_DEBUG_MENU");
+    /* Two conditions, and the variable is the weaker of them. A shipped build
+     * is not a tester's build however the environment is set, so the door goes
+     * through platrevamp_dev_env (endpoint.h) and reads as absent in a release --
+     * everything on this menu is a warp the server stores and a story flag it
+     * keeps, which is a teleporter and a save editor on one keypress. Absent
+     * means off in a development build too: a tester asks for it. */
+    const char *v = platrevamp_dev_env("PLATREVAMP_DEBUG_MENU");
 
-    /* Absent means off. A shipped build is not a tester's build. */
     if (v == NULL || v[0] == '\0')
         return 0;
     return v[0] != '0';
@@ -312,7 +321,7 @@ void platrevamp_debug_request_open(void)
     s_want_open = 1;
 }
 
-static String *latin1(const char *s)
+static String *utf8_string(const char *s)
 {
     mmo_charcode buf[DEBUG_ROW_CHARS + 1];
     String *out = String_Init(DEBUG_ROW_CHARS + 1, DEBUG_HEAP);
@@ -469,7 +478,7 @@ static int paint_menu(FieldSystem *fs, DebugMenu *d, const char *const *labels,
     if (d->choices == NULL)
         return 0;
     for (i = 0; i < n; i++) {
-        d->rowStr[i] = latin1(labels[i]);
+        d->rowStr[i] = utf8_string(labels[i]);
         if (d->rowStr[i] == NULL)
             return 0;
         StringList_AddFromString(d->choices, d->rowStr[i], (u32)i);
@@ -545,7 +554,7 @@ static int paint_list(FieldSystem *fs, DebugMenu *d)
             snprintf(line, sizeof line, "%c %s",
                      VarsFlags_CheckFlag(vf, (u16)id) ? '*' : '-',
                      short_name(name));
-            d->rowStr[n] = latin1(line);
+            d->rowStr[n] = utf8_string(line);
             if (d->rowStr[n] == NULL)
                 return 0;
             d->rowId[n] = (u16)id;
@@ -564,7 +573,7 @@ static int paint_list(FieldSystem *fs, DebugMenu *d)
             }
             snprintf(line, sizeof line, "%u %s",
                      (unsigned)vf->vars[id], short_name(name));
-            d->rowStr[n] = latin1(line);
+            d->rowStr[n] = utf8_string(line);
             if (d->rowStr[n] == NULL)
                 return 0;
             d->rowId[n] = (u16)id;
@@ -627,7 +636,7 @@ static int paint_message(FieldSystem *fs, DebugMenu *d, const char *text)
         String_Free(d->msgStr);
         d->msgStr = NULL;
     }
-    d->msgStr = latin1(text);
+    d->msgStr = utf8_string(text);
     if (d->msgStr == NULL)
         return 0;
     FieldMessage_AddWindow(fs->bgConfig, &d->msgWin, BG_LAYER_MAIN_3);

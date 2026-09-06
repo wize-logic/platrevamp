@@ -21,6 +21,7 @@ import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.battleService
+import de.fiereu.platrevamp.server.game.testsupport.safariService
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.kotest.core.spec.style.FunSpec
@@ -72,7 +73,14 @@ class FishingTest :
         val maps = MapManager()
         val items = ItemRegistry()
         val battles = battleService(store, InterestManager(), maps)
-        val service = EncounterService(store, battles, WorldClock(), items, maps)
+        val service =
+            EncounterService(
+                store,
+                battles,
+                items,
+                maps,
+                EncounterVariantService(WorldClock()),
+                safariService(store, maps))
 
         suspend fun angler(
             withRod: Boolean,

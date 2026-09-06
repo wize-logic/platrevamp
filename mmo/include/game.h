@@ -573,6 +573,17 @@ void mmo_game_write_face(mmo_wbuf *body, u8 wire_dir);
  * mmo_game_read_character_list instead. */
 int mmo_game_read_first_character_id(const u8 *body, size_t n, s64 *out_id);
 
+/* Every text cap below counts UTF-16 code units, because that is the unit the
+ * far end counts in: a name column is VARCHAR(32) and a chat line is measured
+ * against a Java String's length. The buffers that hold the text are UTF-8, so
+ * they are sized from the cap rather than declared at it -- three bytes per
+ * unit is the worst case, since a code point in the Basic Multilingual Plane
+ * takes at most three and one above it takes four bytes across the two units of
+ * its surrogate pair -- plus a byte for the terminator. Declaring the buffer at
+ * the cap instead cuts a name of full-width characters to a third of the length
+ * that was allowed: a 32-character one arrived in ten. */
+#define MMO_TEXT_BYTES(units) ((units) * 3 + 1)
+
 /* The name the server accepts on CreateCharacter, and the twelve cosmetic slots
  * a SkinSet can populate. Type is 10 bits and colour is 6, packed into one
  * little-endian word per present slot. */
@@ -612,7 +623,7 @@ typedef struct {
 } mmo_skin_set;
 
 typedef struct {
-    const char  *name;             /* Latin-1, at most MMO_CHAR_NAME_MAX */
+    const char  *name;             /* UTF-8; at most MMO_CHAR_NAME_MAX units */
     int          gender;           /* 0 male, 1 female */
     int          starting_region;  /* wire region id */
     mmo_skin_set appearance;
@@ -623,7 +634,7 @@ typedef struct {
 typedef struct {
     int  count;
     s64  id;
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     int  gender;
 } mmo_character_ref;
 
@@ -645,7 +656,7 @@ int mmo_game_read_first_character(const u8 *body, size_t n, mmo_character_ref *o
  * the CharacterInfo ended before those fields. */
 typedef struct {
     s64  id;
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     int  gender; /* rivalSex */
     int  region; /* positionRegionId */
     mmo_skin_set appearance; /* first SkinSet on the list row; empty if none */
@@ -735,8 +746,8 @@ typedef struct {
     int  entity_state;   /* small enum, 0 = none; meaning unestablished */
     int  has_follower;   /* flags & 0x04 */
     int  follower_dex;   /* followerDexId when has_follower, else 0 */
-    char name[64];
-    char name_prefix[32]; /* flags & 0x10; drawn as "[prefix]name" */
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
+    char name_prefix[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)]; /* flags & 0x10; drawn as "[prefix]name" */
 } mmo_load_entity;
 int mmo_game_read_load_entity(const u8 *body, size_t n, mmo_load_entity *out);
 
@@ -1201,8 +1212,8 @@ typedef struct {
     int language;   /* Language ordinal, or -1 on the system short form */
     int unknown;    /* the S8 after language; -1 when omitted */
     s64 sender_id;
-    char sender[MMO_CHAR_NAME_MAX + 1];
-    char text[MMO_CHAT_TEXT_MAX + 1];
+    char sender[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
+    char text[MMO_TEXT_BYTES(MMO_CHAT_TEXT_MAX)];
 } mmo_chat;
 
 /* A ChatMessagePacket (0x09) body. System announcements (type 16) are just
@@ -1646,7 +1657,7 @@ typedef struct {
     int type;
     int humans;                     /* 2..4; the engine fills the rest */
     struct {
-        char name[MMO_CHAR_NAME_MAX];
+        char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
         int gender;
         int flags;                  /* MMO_CONTEST_SEAT_* */
     } seat[MMO_CONTEST_SEATS];
@@ -1775,6 +1786,22 @@ void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id);
  * being the only place the file keeps. Absent means label 0, which is what the
  * engine draws as the Mystery Zone. */
 #define MMO_MON_TLV_CAUGHT_LABEL  4  /* 2 bytes: engine location label */
+/* What the monster is suffering from, one U16LE of the engine's own condition
+ * word — the value `MON_DATA_STATUS` holds, bit for bit. Bits 0 to 2 are the
+ * sleep counter, then poison, burn, freeze, paralysis and bad poison one bit
+ * each, and bits 8 to 11 count how long the bad poison has been running. Twelve
+ * bits, so it does not fit the byte a status looks like it should be.
+ *
+ * It crosses as the engine's number rather than as a name of this project's
+ * because there is nothing to translate it to: the server has no status of its
+ * own and every rule that sets or clears one — a move, a Full Heal, a Pokemon
+ * Center, four steps of walking with a poisoned party — is the client engine's.
+ * Absent, not zero, from a healthy monster, so a record for one is byte for
+ * byte what it was before this tag existed. */
+#define MMO_MON_TLV_STATUS        5  /* 2 bytes: engine condition word */
+/* The bits of that word the engine defines. A value with anything else in it is
+ * not a condition the engine can be given back, so what crosses is masked. */
+#define MMO_MON_STATUS_MASK       0x0FFFu
 
 /* BattleOutcome (0xCF), c2s only: what an engine-run scene left each party
  * member as. U8 count, then per monster: S64LE server monster id, U8 level,
@@ -1814,7 +1841,24 @@ void mmo_game_write_pokemon_release(mmo_wbuf *w, s64 id);
  * engine id with no item data behind it, idmap.h). Every one of the game's own
  * hold-item rules reads it back off the seat: an Everstone stops an evolution,
  * a Razor Claw is the whole of one, Leftovers heal each turn and an Exp. Share
- * pays a monster that never came out. */
+ * pays a monster that never came out.
+ *
+ * The egg bit on the end is the sixth, and it only ever falls. A party egg is
+ * seated with the bit set and its remaining cycles in the friendship byte, and
+ * the engine spends them a step at a time and runs the hatch itself, so this is
+ * the one thing that says an egg has stopped being one. The server takes a 0
+ * over a record that holds an egg and nothing else: a 1 cannot make a monster
+ * into an egg.
+ *
+ * The condition word after it is the seventh, and it is what a fight leaves
+ * behind that the hit points do not say. Poison, a burn, paralysis and sleep
+ * are all set by the engine's own battle and cleared by its own Centers, items
+ * and step chain, and none of it reached the record: a party that came out of a
+ * cave poisoned came back from a relog perfectly well, and the four steps a
+ * poisoned party pays per hit point were paid for nothing. Sent on every row
+ * like the species and the friendship, because this side cannot tell which
+ * scene just ran; a healthy monster sends 0, which is the ordinary answer and
+ * is a claim like any other. */
 typedef struct {
     s64 id;
     u8  level;
@@ -1828,6 +1872,8 @@ typedef struct {
     u16 species;                  /* server id; 0 claims nothing */
     s16 friendship;               /* 0..255; -1 claims nothing */
     s16 held_item;                /* wire item id; 0 = nothing, -1 claims nothing */
+    u8  egg;                      /* the engine still holds it as an egg */
+    u16 status;                   /* engine condition word; see MMO_MON_TLV_STATUS */
 } mmo_battle_mon_outcome;
 
 void mmo_game_write_battle_outcome(mmo_wbuf *w,
@@ -1962,7 +2008,7 @@ int mmo_game_read_shop_catalog(const u8 *body, size_t n,
 
 typedef struct {
     int  slot;
-    char text[MMO_DIALOG_STRVAR_CHARS + 1];
+    char text[MMO_TEXT_BYTES(MMO_DIALOG_STRVAR_CHARS)];
 } mmo_dialog_strvar;
 
 /* origin: retail | mmo_dialog_action — s2c 0x21 walked from 31914's
@@ -2063,7 +2109,7 @@ typedef struct {
     s64 player;
     s32 unknown;
     u8  online;
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     u8  unk0;
     s32 last_seen;
     u8  kind;
@@ -2102,7 +2148,7 @@ void mmo_game_write_friend_name(mmo_wbuf *w, const char *name);
 #define MMO_GUILD_LOG_MAX         32
 
 typedef struct {
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     u8  unk0;
     s32 last_seen;
     u8  kind;
@@ -2120,21 +2166,21 @@ typedef struct {
 
 typedef struct {
     s64 guild_id;
-    char name[MMO_GUILD_NAME_MAX + 1];
-    char tag[MMO_GUILD_TAG_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_GUILD_NAME_MAX)];
+    char tag[MMO_TEXT_BYTES(MMO_GUILD_TAG_MAX)];
     s32 founded_at;
-    char message[MMO_GUILD_MOTD_MAX + 1];
+    char message[MMO_TEXT_BYTES(MMO_GUILD_MOTD_MAX)];
     s32 unknown;
     s16 perm[MMO_GUILD_PERM_COUNT];
     s32 expiry;
     int rank_count;
-    char rank_label[MMO_GUILD_RANK_MAX][MMO_GUILD_RANK_LABEL_MAX + 1];
+    char rank_label[MMO_GUILD_RANK_MAX][MMO_TEXT_BYTES(MMO_GUILD_RANK_LABEL_MAX)];
 } mmo_guild_profile;
 
 typedef struct {
     u8  type;
-    char actor[MMO_CHAR_NAME_MAX + 1];
-    char target[MMO_CHAR_NAME_MAX + 1];
+    char actor[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
+    char target[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     s32 timestamp;
 } mmo_guild_log_entry;
 
@@ -2184,11 +2230,11 @@ typedef struct {
     s64 recipient_id;
     s64 sender_id;
     u8  staff_kind;
-    char sender[MMO_CHAR_NAME_MAX + 1];
-    char recipient[MMO_CHAR_NAME_MAX + 1];
+    char sender[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
+    char recipient[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     s32 sent_at;
-    char subject[MMO_MAIL_SUBJECT_MAX + 1];
-    char body[MMO_MAIL_BODY_MAX + 1];
+    char subject[MMO_TEXT_BYTES(MMO_MAIL_SUBJECT_MAX)];
+    char body[MMO_TEXT_BYTES(MMO_MAIL_BODY_MAX)];
     u8  unread;
     u8  has_attachments;
 } mmo_mail;
@@ -2220,7 +2266,7 @@ void mmo_game_write_mail_delete(mmo_wbuf *w, s64 mail_id, s16 page);
 
 typedef struct {
     s64 entity_id;
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     u8  unk0;
     s32 last_seen;
     u8  kind;
@@ -2270,7 +2316,7 @@ typedef struct {
 
 typedef struct {
     s64 entity_id;
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
 } mmo_ui_name;
 
 /* origin: retail | mmo_name_choices — s2c 0x5A walked from 31914's
@@ -2300,7 +2346,7 @@ typedef struct {
 typedef struct {
     s8  row_type;
     s16 value[5];
-    char label[MMO_UI_LABEL_MAX + 1];
+    char label[MMO_TEXT_BYTES(MMO_UI_LABEL_MAX)];
     s16 extra;
 } mmo_ui_row;
 
@@ -2487,8 +2533,8 @@ typedef struct {
     int slot;                    /* containerSlot */
     u16 dex_id;                  /* server National Dex (cross via the id map) */
     s32 seed;
-    char ot[MMO_MON_NAME];       /* original trainer */
-    char nickname[MMO_MON_NAME]; /* empty when the species name is shown */
+    char ot[MMO_TEXT_BYTES(MMO_MON_NAME)];       /* original trainer */
+    char nickname[MMO_TEXT_BYTES(MMO_MON_NAME)]; /* empty when the species name is shown */
     int level;
     int hp;                      /* current HP */
     s32 xp;
@@ -2516,6 +2562,9 @@ typedef struct {
     /* The engine's own location label, where the record carries one instead of
      * a place; 0 for a record that carries none. See MMO_MON_TLV_CAUGHT_LABEL. */
     int caught_location_label;
+    /* The engine's own condition word, 0 for a healthy monster. See
+     * MMO_MON_TLV_STATUS. */
+    int status;
     int egg;
 } mmo_monster;
 
@@ -2529,6 +2578,33 @@ typedef struct {
 #define MMO_RARITY_ALPHA          0x0004
 #define MMO_RARITY_SECRET_SHINY   0x0008
 #define MMO_RARITY_FATEFUL        0x0010
+
+/* The personality that makes a record's shiny bit true against a given trainer.
+ *
+ * Gen 4 keeps no shiny flag. A monster is shiny when the two halves of its
+ * trainer id and the two halves of its personality exclusive-or below eight, so
+ * a record that carries the fact as a flag has to be turned back into one of
+ * those two numbers before the engine can draw it. Where the monsters are
+ * nobody's the trainer id is the one to spend; where they are a player's party
+ * it is not free — the game writes the player's own id over every one of them
+ * and a party whose id is not the player's is a party of traded monsters, which
+ * disobey above a badge level and take boosted experience. So this moves the
+ * personality instead, and `otid` is the trainer id the monster will be given.
+ *
+ * `base` is the personality the record would otherwise get. What comes back
+ * keeps its low byte, which is the gender (against the species' ratio) and the
+ * ability, and keeps `nature`, which the server holds and the stat calculation
+ * reads; only the rest moves. A record that is not shiny nearly always keeps
+ * `base` exactly, since eight personalities in 65536 collide with any one
+ * trainer id.
+ *
+ * `nature` outside 0..24 is read as 0, the way the record's own reader reads it.
+ */
+u32 mmo_mon_shiny_personality(u32 base, u32 otid, int shiny, int nature);
+
+/* Whether that pair is shiny, by the rule the engine's own
+ * `Pokemon_IsPersonalityShiny` uses. */
+int mmo_mon_is_shiny(u32 otid, u32 personality);
 
 /* A PokemonContainerPacket (0x13). `has_change` asks the client to replace the
  * container before applying the records; without it the records are merged into
@@ -2573,7 +2649,7 @@ int mmo_game_read_monster(const u8 *body, size_t n, mmo_monster *out);
 typedef struct {
     int  flags;
     int  request_type;
-    char name[MMO_MON_NAME];
+    char name[MMO_TEXT_BYTES(MMO_MON_NAME)];
 } mmo_duel_invite;
 
 int mmo_game_read_duel_invite(const u8 *body, size_t n, mmo_duel_invite *out);
@@ -2601,7 +2677,7 @@ int mmo_game_read_duel_outcome(const u8 *body, size_t n, int *out_packed);
 typedef struct {
     int  battle_id;
     int  net_id;
-    char peer_name[MMO_MON_NAME];
+    char peer_name[MMO_TEXT_BYTES(MMO_MON_NAME)];
     int  peer_gender; /* 0 male, 1 female: the sprite the other side is drawn as */
     int  total;   /* records on the wire */
     int  count;   /* records stored (<= cap) */
@@ -2667,7 +2743,7 @@ typedef struct {
     int  state;
     int  role;        /* 0 or 1: this side's net id at the table */
     int  peer_gender; /* 0 male, 1 female */
-    char peer[MMO_MON_NAME];
+    char peer[MMO_TEXT_BYTES(MMO_MON_NAME)];
 } mmo_trade_state;
 
 int mmo_game_read_trade_state(const u8 *body, size_t n, mmo_trade_state *out);
@@ -3002,7 +3078,7 @@ typedef struct {
     s64 id;
     s8  kind;
     s8  type;
-    char name[MMO_TOURNEY_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_TOURNEY_NAME_MAX)];
     s16 capacity;
     s16 format;                /* the client refuses a format its own tier disagrees with */
     s64 start_time;
@@ -3061,7 +3137,7 @@ typedef struct {
  * a marking byte, and one short per stat slot carrying a 10-bit value and a
  * 6-bit second field, with 1023 and 63 meaning absent. */
 typedef struct {
-    char name[MMO_CHAR_NAME_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     s8  u8_a;
     s32 s32_a;
     s8  u8_b;
@@ -3175,8 +3251,8 @@ void mmo_game_write_score_board_req(mmo_wbuf *w, s8 category);
  * length and not kept. `status` indexes an enum the lookup panel colours by. */
 typedef struct {
     s64 entity_id;
-    char name[MMO_GM_TEXT_MAX + 1];
-    char secondary[MMO_GM_TEXT_MAX + 1];
+    char name[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
+    char secondary[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
     s64 s64_a;
     s32 i32[MMO_GM_SESSION_S32];
     s16 i16[MMO_GM_SESSION_S16];
@@ -3192,8 +3268,8 @@ typedef struct {
 typedef struct {
     s64 entity_id;
     s32 value;
-    char name_a[MMO_GM_TEXT_MAX + 1];
-    char name_b[MMO_GM_TEXT_MAX + 1];
+    char name_a[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
+    char name_b[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
 } mmo_gm_character;
 
 /* origin: retail | mmo_gm_lookup — s2c 0xA1 walked from 31914's f/sy0.qP1:
@@ -3206,15 +3282,15 @@ typedef struct {
     s8  rank;
     int has_account;
     s8  rank_extra[3];
-    char address[MMO_GM_TEXT_MAX + 1];
+    char address[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
     s64 playtime;
     s32 account_id;
-    char account_a[MMO_GM_TEXT_MAX + 1];
-    char account_b[MMO_GM_TEXT_MAX + 1];
-    char account_c[MMO_GM_TEXT_MAX + 1];
+    char account_a[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
+    char account_b[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
+    char account_c[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
     int has_detail;
     s32 detail_value;             /* read and dropped by 31914 */
-    char detail_text[MMO_GM_TEXT_MAX + 1];
+    char detail_text[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
     int count;
     mmo_gm_character entry[MMO_GM_CHAR_MAX];
 } mmo_gm_lookup;
@@ -3234,9 +3310,9 @@ typedef struct {
 #define MMO_GM_PANEL_MENU       102
 
 typedef struct {
-    char label[MMO_GM_TEXT_MAX + 1];
+    char label[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
     int option_count;
-    char option[MMO_GM_PANEL_OPT_MAX][MMO_GM_TEXT_MAX + 1];
+    char option[MMO_GM_PANEL_OPT_MAX][MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
     s8  option_kind[MMO_GM_PANEL_OPT_MAX];
 } mmo_gm_panel_row;
 
@@ -3258,9 +3334,9 @@ typedef struct {
     s8  variant;
     int known;
     s64 entity_id;
-    char text_a[MMO_GM_TEXT_MAX + 1];
-    char text_b[MMO_GM_TEXT_MAX + 1];
-    char text_c[MMO_GM_TEXT_MAX + 1];
+    char text_a[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
+    char text_b[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
+    char text_c[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
     s32 value;
     s8  s8_a;
     s16 s16_a;
@@ -3285,8 +3361,8 @@ typedef struct {
  * A non-zero byte is the clear and carries nothing. */
 typedef struct {
     s8  clear;
-    char label[MMO_GM_TEXT_MAX + 1];
-    char value[MMO_GM_TEXT_MAX + 1];
+    char label[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
+    char value[MMO_TEXT_BYTES(MMO_GM_TEXT_MAX)];
     s32 count;
 } mmo_gm_panel_entry;
 

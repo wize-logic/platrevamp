@@ -37,6 +37,7 @@ constructor(
     private val mapScriptService: MapScriptService,
     private val trainerSightService: TrainerSightService,
     private val fieldMoveService: FieldMoveService,
+    private val safariService: SafariService,
     private val violations: ViolationLog,
 ) {
 
@@ -226,10 +227,15 @@ constructor(
         movePacket(charId, map, toX, toY, msg.direction),
     )
 
+    // The Great Marsh's allowance is paid by the step itself, whatever else the step goes on to
+    // trigger, the way `Field_UpdateSafari` pays it out of `Field_ProcessStep`. A step that spends
+    // the last of it meets nothing on its way out.
+    val safariOver = safariService.onStep(ctx, state, map)
+
     // A trainer noticing the player comes first, then a story coordinate event, then a random
     // encounter — the order `Field_CheckStandardInput` runs them in.
     if (trainerSightService.onStep(ctx, state, map, toX, toY)) return
-    if (!mapScriptService.onStep(ctx, state, map, toX, toY)) {
+    if (!mapScriptService.onStep(ctx, state, map, toX, toY) && !safariOver) {
       encounterService.onStep(ctx, charId, map, toX, toY)
     }
   }

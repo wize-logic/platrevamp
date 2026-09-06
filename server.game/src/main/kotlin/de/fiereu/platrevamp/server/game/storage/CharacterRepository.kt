@@ -460,6 +460,7 @@ constructor(
           caughtLocationLabel = caughtLocationLabel.toShort(),
           friendship = friendship.toShort(),
           heldItemId = heldItemId,
+          status = status.toShort(),
           offlineOrigin = offlineOrigin,
       )
 
@@ -510,6 +511,7 @@ constructor(
           caughtLocationLabel = (caughtLocationLabel ?: 0).toInt(),
           friendship = (friendship ?: DEFAULT_FRIENDSHIP.toShort()).toInt(),
           heldItemId = heldItemId ?: 0,
+          status = (status ?: 0).toInt(),
           offlineOrigin = offlineOrigin ?: false,
       )
 

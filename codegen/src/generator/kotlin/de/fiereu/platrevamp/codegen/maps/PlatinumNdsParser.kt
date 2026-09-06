@@ -104,10 +104,12 @@ class PlatinumNdsParser(
           map.visibleNpcs.count { it.script.startsWith(STATIC_MARK) } +
               map.bgEvents.count { it.script.startsWith(STATIC_MARK) }
         }
+    val loose = maps.count { it.staticSite.isNotEmpty() }
     println(
         "[maps] ${region.name}: ${maps.size} headers over ${matrices.size} matrices, " +
             "${chunks.size} land data chunks, ${maps.sumOf { it.warps.size }} warps, " +
-            "${maps.sumOf { it.visibleNpcs.size }} objects, $staged staged fight(s)")
+            "${maps.sumOf { it.visibleNpcs.size }} objects, $staged staged fight(s) " +
+            "and $loose on a map rather than on a person")
     return ParsedRegion(
         maps = maps,
         terrainChunks = chunks.values.sortedBy { it.name },
@@ -116,6 +118,8 @@ class PlatinumNdsParser(
         terrainPackage = "$GENERATED_PACKAGE.${region.name}.terrain",
         spawnLocations = spawns,
         spawnPackage = "$GENERATED_PACKAGE.${region.name}",
+        dailyEncounters = readDailyEncounters(headerIds, speciesIds),
+        dailyPackage = "$GENERATED_PACKAGE.${region.name}",
     )
   }
 
@@ -554,6 +558,16 @@ class PlatinumNdsParser(
     val archive = readEncounterArchive(fields)
     val init = readInitScripts(fields)
     val sites = readStaticSites(fields, tables.speciesIds)
+    val npcs =
+        readNpcs(
+            events,
+            tables.graphicsIds,
+            tables.movementIds,
+            tables.trainerTypes,
+            tables.trainerIds,
+            sites,
+        )
+    val bgEvents = readBgEvents(events, sites)
     return ParsedMap(
         regionName = region.name,
         sourceName = name.removePrefix("MAP_HEADER_").lowercase(),
@@ -580,16 +594,8 @@ class PlatinumNdsParser(
         encounterType = "EncounterType.RANDOM",
         connections = emptyList(),
         warps = readWarps(events, tables.headerIds, tables.eventsByHeader),
-        visibleNpcs =
-            readNpcs(
-                events,
-                tables.graphicsIds,
-                tables.movementIds,
-                tables.trainerTypes,
-                tables.trainerIds,
-                sites,
-            ),
-        bgEvents = readBgEvents(events, sites),
+        visibleNpcs = npcs,
+        bgEvents = bgEvents,
         onTransitionScript = init.onTransition,
         // Platinum keeps no `setrespawn`: the respawn is a table row keyed by the map whose entry
         // sets it, and every Sinnoh map read null here, so a white out went to Twinleaf for the
@@ -598,7 +604,45 @@ class PlatinumNdsParser(
         onFrameScripts = init.onFrame,
         coordScripts = readCoordScripts(events),
         terrainRef = "$GENERATED_PACKAGE.${region.name}.terrain.${matrix.name.uppercase()}",
+        staticSite = looseSite(name, sites, npcs, bgEvents),
     )
+  }
+
+  /**
+   * The fight a map's scripts stage that nobody on the map carries, or "" when every one of them is
+   * on a person or a sign.
+   *
+   * Two of Sinnoh's seventeen sites are not reached by pressing anything. The Hall of Origin's
+   * Arceus is a *coord event*: the player walks onto the band at (30..32, 35) and the scene runs
+   * itself, and the Arceus standing at (31, 27) carries script 0. The Distortion World's Giratina
+   * has no event table at all -- `eventsArchiveID = events_empty` -- because every person in that
+   * world is added from a table in `overlay009` rather than from the map's events, so there is
+   * nothing for a mark to sit on. Both scenes still reach a battle command, and the client still
+   * asks across at it by pressing the tile it faces (platrevamp_static.c), so both presses resolved to
+   * nothing and both fights fell back to the client's own after a three second wait: an uncatchable
+   * Giratina and an uncatchable Arceus, neither of them in the dex and neither of them a fight this
+   * server ever heard about.
+   *
+   * So a fight nothing carries belongs to the MAP. It needs no tile, which is the point: the Hall
+   * of Origin's has no tile to sit on, and the Distortion World's would need this parser to read a
+   * position out of an overlay's C source. Measured over all 593 headers, every script archive that
+   * stages a fight stages exactly one, and only these two headers leave theirs unattached -- so a
+   * map with two of them would be a new shape, and stops the build rather than picking one.
+   */
+  private fun looseSite(
+      name: String,
+      sites: Map<Int, Pair<Int, Int>>,
+      npcs: List<ParsedNpc>,
+      bgEvents: List<ParsedBgEvent>,
+  ): String {
+    if (sites.isEmpty()) return ""
+    val carried = (npcs.map { it.script } + bgEvents.map { it.script }).toSet()
+    val loose = sites.values.map(::staticMark).toSet() - carried
+    require(loose.size <= 1) {
+      "$name stages $loose, none of which is on a person or a sign; nothing here can say which " +
+          "one a press that resolves to no one deals"
+    }
+    return loose.firstOrNull() ?: ""
   }
 
   private fun weatherRef(weather: String?): String {
@@ -737,8 +781,8 @@ class PlatinumNdsParser(
 
   /**
    * The map's encounter archive, or null where it has none or holds no fixed tables. The Great
-   * Marsh and the Trophy Garden rotate their tables daily and store them in a shape of their own;
-   * nothing here invents a fixed table for them.
+   * Marsh's lookout archive is the one with no `land_encounters` at all: it is the rotating half of
+   * the marsh, in a shape of its own, and [readDailyEncounters] is what reads it.
    */
   private fun readEncounterArchive(fields: Map<String, String>): JsonObject? {
     val archive = fields["wildEncountersArchiveID"] ?: return null
@@ -753,6 +797,87 @@ class PlatinumNdsParser(
         null
       }
     }
+  }
+
+  /**
+   * The extra archive's members 8, 9 and 10, which belong to no map: the Trophy Garden's sixteen
+   * and the Great Marsh's two lists of thirty-two.
+   *
+   * They are read out of the two source files the archive is built from rather than out of any
+   * map's own -- `encdata_ex.order` names the members, and `encounters_great_marsh_lookout.json`
+   * and the `daily_encounters` of `encounters_trophy_garden.json` are what the build turns into
+   * them. The lengths and the marsh's bit width are the engine's own, read back from it here, so a
+   * change on that side stops this build rather than cutting an index out of the wrong number.
+   */
+  private fun readDailyEncounters(
+      headerIds: Map<String, Int>,
+      speciesIds: Map<String, Int>,
+  ): ParsedDailyEncounters {
+    fun archive(name: String): Pair<File, JsonObject> {
+      val file = File(fieldDir, "encounters/$name.json")
+      require(file.exists()) { "${file.path} is missing; the daily pairs come out of it" }
+      return file to json.parseToJsonElement(file.readText()).jsonObject
+    }
+    fun species(file: File, obj: JsonObject, key: String): List<Int> {
+      val names = obj[key]?.jsonArray ?: error("${file.path} no longer carries \"$key\"")
+      return names.map { element ->
+        val name = element.jsonPrimitive.contentOrNull
+        speciesIds[name] ?: error("unknown species $name in ${file.path}")
+      }
+    }
+    fun header(name: String): Int =
+        headerIds[name] ?: error("$name is no longer a map header; the daily pairs are keyed by it")
+
+    val (marshFile, marsh) = archive(MARSH_LOOKOUT_ARCHIVE)
+    val (trophyFile, trophy) = archive(TROPHY_GARDEN_ARCHIVE)
+    val nationalDex = species(marshFile, marsh, "after_national_dex")
+    val local = species(marshFile, marsh, "before_national_dex")
+    val trophyMons = species(trophyFile, trophy, "daily_encounters")
+
+    val (bits, mask) = marshIndexCut()
+    require(nationalDex.size == mask + 1 && local.size == mask + 1) {
+      "the marsh cuts a ${mask + 1} entry index out of the day's roll, and ${marshFile.path} " +
+          "holds ${nationalDex.size} and ${local.size}"
+    }
+    val areas = MARSH_AREA_HEADERS.map(::header)
+    require(bits * areas.size <= Int.SIZE_BITS) {
+      "${areas.size} areas of $bits bits do not fit in the day's roll"
+    }
+    require(trophyMons.size == trophyGardenSlots()) {
+      "${trophyFile.path} holds ${trophyMons.size} daily species for ${trophyGardenSlots()} slots"
+    }
+    return ParsedDailyEncounters(
+        marshNationalDex = nationalDex,
+        marshLocal = local,
+        marshAreaHeaders = areas,
+        marshAreaBits = bits,
+        trophyGardenMons = trophyMons,
+        trophyGardenHeader = header(TROPHY_GARDEN_HEADER),
+        regionId = region.regionId,
+    )
+  }
+
+  /** How `ReplaceGreatMarshDailyEncounters` cuts an area's index out of the day's roll. */
+  private fun marshIndexCut(): Pair<Int, Int> {
+    val file = File(rootDir, "src/overlay006/great_marsh_daily_encounters.c")
+    require(file.exists()) { "${file.path} is missing; the marsh index is cut there" }
+    val cut =
+        Regex("""dailyMon >> \((\d+) \* areaNum\)\) & (0x[0-9a-fA-F]+)""").find(file.readText())
+            ?: error("${file.path} no longer cuts the marsh index out of the day's roll")
+    return cut.groupValues[1].toInt() to cut.groupValues[2].substring(2).toInt(16)
+  }
+
+  /** `NUM_TROPHY_GARDEN_SPECIAL_MONS`, which is how many the day's pair is drawn from. */
+  private fun trophyGardenSlots(): Int {
+    val file = File(rootDir, "include/special_encounter.h")
+    require(file.exists()) {
+      "${file.path} is missing; the Trophy Garden's count is declared there"
+    }
+    return Regex("""#define NUM_TROPHY_GARDEN_SPECIAL_MONS\s+(\d+)""")
+        .find(file.readText())
+        ?.groupValues
+        ?.get(1)
+        ?.toInt() ?: error("${file.path} no longer declares NUM_TROPHY_GARDEN_SPECIAL_MONS")
   }
 
   private fun readEncounters(
@@ -865,6 +990,15 @@ class PlatinumNdsParser(
 
   companion object {
     private const val GENERATED_PACKAGE = "de.fiereu.platrevamp.maps.generated"
+
+    /** The two sources the extra encounter archive's daily members are built from. */
+    private const val MARSH_LOOKOUT_ARCHIVE = "encounters_great_marsh_lookout"
+    private const val TROPHY_GARDEN_ARCHIVE = "encounters_trophy_garden"
+
+    /** The marsh areas in the order `GreatMarsh_GetAreaNumFromMapId` numbers them. */
+    private val MARSH_AREA_HEADERS = (1..6).map { "MAP_HEADER_GREAT_MARSH_$it" }
+
+    private const val TROPHY_GARDEN_HEADER = "MAP_HEADER_TROPHY_GARDEN"
     private const val EMPTY_CELL = "MAP_NONE"
 
     /** Where Weather's gen 4 block starts; platinum's own ids run from there. */

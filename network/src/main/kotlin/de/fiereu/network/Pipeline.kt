@@ -7,6 +7,7 @@ import de.fiereu.network.handlers.ChecksumFrameEncoder
 import de.fiereu.network.handlers.CipherDecoder
 import de.fiereu.network.handlers.CipherEncoder
 import de.fiereu.network.handlers.ConnectionGuard
+import de.fiereu.network.handlers.IdleSessionCloser
 import de.fiereu.network.handlers.InboundRateLimiter
 import de.fiereu.network.handlers.PacketFrameDecoder
 import de.fiereu.network.handlers.PacketFrameEncoder
@@ -18,6 +19,7 @@ import io.netty.channel.ChannelHandler
 import io.netty.channel.ChannelPipeline
 import io.netty.handler.logging.LogLevel
 import io.netty.handler.logging.LoggingHandler
+import io.netty.handler.timeout.IdleStateHandler
 import io.netty.handler.timeout.WriteTimeoutHandler
 import java.util.concurrent.TimeUnit
 
@@ -73,6 +75,15 @@ fun installPipeline(
       PipelineNames.WRITE_TIMEOUT,
       WriteTimeoutHandler(options.writeTimeout.inWholeSeconds, TimeUnit.SECONDS),
   )
+  // Beside the guard, and measuring raw bytes rather than packets, so it covers a session before
+  // and after the handshake: the guard's deadline stops there, and nothing stopped anything after.
+  if (options.idleTimeout.isPositive()) {
+    pipeline.addLast(
+        PipelineNames.IDLE_TIMEOUT,
+        IdleStateHandler(0, 0, options.idleTimeout.inWholeSeconds, TimeUnit.SECONDS),
+    )
+    pipeline.addLast(PipelineNames.IDLE_CLOSER, IdleSessionCloser())
+  }
   if (options.frameLogging) {
     pipeline.addLast(PipelineNames.FRAME_LOGGER, LoggingHandler(LogLevel.TRACE))
   }

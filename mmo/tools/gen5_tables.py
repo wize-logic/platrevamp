@@ -111,7 +111,15 @@ TEXT_NARC = "a/0/0/2"
 # Members of the text archive. Each holds one block of one string per id.
 TEXT_SPECIES_NAMES = 70
 TEXT_MOVE_NAMES = 203
+# Gen 5 breaks a line with U+FFFE, one below the terminator; portmoves.py calls
+# the same character GEN5_NEWLINE.
+GEN5_NEWLINE = "\ufffe"
+
 TEXT_ABILITY_NAMES = 182
+# Beside it, found by sweeping the archive for the members holding 165 entries
+# and reading them: 183 is the descriptions and 285 the upper case names.
+# tools/portabilities.py carries all three into this game's own banks.
+TEXT_ABILITY_DESCRIPTIONS = 183
 
 # Where Platinum stops and Black carries on. Both bounds are inclusive.
 LAST_GEN4_SPECIES = 493
@@ -724,6 +732,8 @@ def build(rom, engine):
     species_names = read_names(rom, TEXT_SPECIES_NAMES, LAST_GEN5_SPECIES + 1, "species names")
     move_names = read_names(rom, TEXT_MOVE_NAMES, LAST_GEN5_MOVE + 1, "move names")
     ability_names = read_names(rom, TEXT_ABILITY_NAMES, LAST_GEN5_ABILITY + 1, "ability names")
+    ability_descriptions = read_names(rom, TEXT_ABILITY_DESCRIPTIONS,
+                                      LAST_GEN5_ABILITY + 1, "ability descriptions")
 
     new_species = range(LAST_GEN4_SPECIES + 1, LAST_GEN5_SPECIES + 1)
     new_moves = range(LAST_GEN4_MOVE + 1, LAST_GEN5_MOVE + 1)
@@ -851,6 +861,19 @@ def build(rom, engine):
 
     new_abilities = {aid: constant_name(ability_names[aid])
                      for aid in range(LAST_GEN4_ABILITY + 1, LAST_GEN5_ABILITY + 1)}
+    # The same 41 as text a screen can print, because the ability an appended
+    # species carries had no name anywhere on the client: the engine's three
+    # banks stop at 124 and so does mmo/src/display_data.gen.h. tools/gen_
+    # display_data.py reads these to grow that table, and tools/portabilities.py
+    # fills the ROM banks straight from the cartridge for the screens the engine
+    # draws. The description is flat here -- one line, Gen 5's own break folded
+    # to a space -- because the client that reads this table lays out its own
+    # text and the 31914 overlay beside it is flat too. The DS summary box wants
+    # two lines of 26 and portabilities.py wraps it there, where that box is.
+    ability_text = {
+        aid: {"name": ability_names[aid],
+              "description": ability_descriptions[aid].replace(GEN5_NEWLINE, " ")}
+        for aid in range(LAST_GEN4_ABILITY + 1, LAST_GEN5_ABILITY + 1)}
 
     # The hidden ability, for the whole dex rather than the Gen 5 half of it.
     # Gen 4's species data has no slot for one, so there is nothing here to
@@ -883,6 +906,7 @@ def build(rom, engine):
          "hidden_abilities": {str(k): v for k, v in sorted(hidden.items())}},
         {"source": source,
          "abilities": {str(k): v for k, v in sorted(new_abilities.items())},
+         "ability_text": {str(k): v for k, v in sorted(ability_text.items())},
          "move_effects": {str(k): v for k, v in sorted(new_effects.items())}},
         dropped_evolutions,
     )

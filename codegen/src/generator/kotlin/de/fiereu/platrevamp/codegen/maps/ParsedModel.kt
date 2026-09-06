@@ -48,7 +48,12 @@ data class ParsedMap(
      */
     val terrainRef: String = "",
     // Whether the map holds a tall-grass tile; only a cave map is asked.
-    val hasGrass: Boolean = false
+    val hasGrass: Boolean = false,
+    /**
+     * `static:<species>:<level>` for a fight this map's scripts stage that no person and no sign on
+     * the map carries, and "" for every other map. See [PlatinumNdsParser.readStaticSites].
+     */
+    val staticSite: String = "",
 )
 
 /** One land data file's terrain attribute plane, as it is stored: little endian u16 a tile. */
@@ -96,6 +101,33 @@ data class ParsedRegion(
     val spawnLocations: List<ParsedSpawnLocation> = emptyList(),
     /** Where [spawnLocations] is rendered; empty when there are none. */
     val spawnPackage: String = "",
+    /** The rotating pairs of the region's two daily maps, or null where it has none. */
+    val dailyEncounters: ParsedDailyEncounters? = null,
+    /** Where [dailyEncounters] is rendered; empty when there are none. */
+    val dailyPackage: String = "",
+)
+
+/**
+ * The species lists that belong to no map's own encounter archive: the extra archive's Trophy
+ * Garden sixteen and the Great Marsh's two lists of thirty-two.
+ *
+ * The cartridge reads them over slots 6 and 7 of the grass table it has just built
+ * (`WildEncounters_ReplaceTrophyGardenEncounters` and `ReplaceGreatMarshDailyEncounters`), which is
+ * why they are a table beside the maps rather than an override on one: the map's archive does not
+ * carry them and the slots they write are the game's own constants.
+ *
+ * [marshLocal] is read before the national dex and [marshNationalDex] after; [marshAreaHeaders] is
+ * the six marsh headers in the order `GreatMarsh_GetAreaNumFromMapId` numbers them, because the
+ * day's index is cut out of one roll [marshAreaBits] bits per area.
+ */
+data class ParsedDailyEncounters(
+    val marshNationalDex: List<Int>,
+    val marshLocal: List<Int>,
+    val marshAreaHeaders: List<Int>,
+    val marshAreaBits: Int,
+    val trophyGardenMons: List<Int>,
+    val trophyGardenHeader: Int,
+    val regionId: Int,
 )
 
 /**

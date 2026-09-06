@@ -29,6 +29,7 @@ import de.fiereu.platrevamp.server.game.testsupport.trainerSightService
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainAll
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -310,6 +311,76 @@ class StaticEncounterTest :
           run.npc shouldBe null
           fx.statics.onWon(session)
           run.battle.completion.complete(BattleResult.FLED)
+          fx.statics.running[charId] shouldBe null
+        }
+      }
+
+      test("a scene nobody on the map stands for is the map's own site") {
+        val maps = MapManager()
+        val loose =
+            maps
+                .all()
+                .filter { it.staticSite.isNotEmpty() }
+                .map { it.name to StaticEncounterService.siteOf(it.staticSite).shouldNotBeNull() }
+        // Arceus off the Hall of Origin's coord event, and the Distortion World's mandatory
+        // Giratina, whose room carries no event table for a mark to sit on. Nothing else in the
+        // cartridge stages a fight that neither a person nor a sign carries.
+        loose shouldContainExactlyInAnyOrder
+            listOf(
+                "hall_of_origin" to (493 to 80),
+                "distortion_world_giratina_room" to (487 to 47),
+            )
+        // And a map's own site is only ever the fight nobody carries: no map holds both.
+        maps.all().forEach { map ->
+          if (map.staticSite.isNotEmpty()) {
+            (map.npcs.map { it.script } + map.bgEvents.map { it.script }).filter {
+              it.startsWith(StaticEncounterService.MARK)
+            } shouldBe emptyList()
+          }
+        }
+      }
+
+      test("a press that resolves to nobody deals the map's own site") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val map = fx.maps.byName("distortion_world_giratina_room").shouldNotBeNull()
+          // The tile Giratina stands on: the overlay that adds it puts it at (15, 13), and it is
+          // on no event list here because the map has no event list.
+          val (session, charId) = fx.playerAt(map, 15, 13, "Dawn")
+          session.attributes[SCRIPT_SCOPE] = backgroundScope
+          fx.npcs.visibleNpcAt(
+              session, map.regionId.toInt(), map.bankId.toInt(), map.mapId.toInt(), 15, 13) shouldBe
+              null
+
+          fx.press(session)
+          val run = fx.statics.running[charId].shouldNotBeNull()
+          run.battle.opponent.single().species.id shouldBe 487
+          run.battle.opponent.single().level shouldBe 47
+          run.npc shouldBe null
+          run.battle.completion.complete(BattleResult.FLED)
+          fx.statics.running[charId] shouldBe null
+        }
+      }
+
+      test("a press on a map with no site of its own deals nothing") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val map = fx.maps.byName("turnback_cave_giratina_room").shouldNotBeNull()
+          map.staticSite shouldBe ""
+          // A tile with nobody on it and no sign: the fight there is on a person, and only that
+          // person's tile answers for it.
+          val empty =
+              (0 until map.width step 4)
+                  .flatMap { x -> (0 until map.height step 4).map { y -> x to y } }
+                  .first { (x, y) ->
+                    map.npcs.none { it.x == x && it.y == y } &&
+                        map.bgEvents.none { it.x == x && it.y == y }
+                  }
+          val (session, charId) = fx.playerAt(map, empty.first, empty.second, "Barry")
+          session.attributes[SCRIPT_SCOPE] = backgroundScope
+
+          fx.press(session)
+          fx.battles.inBattle(charId) shouldBe false
           fx.statics.running[charId] shouldBe null
         }
       }

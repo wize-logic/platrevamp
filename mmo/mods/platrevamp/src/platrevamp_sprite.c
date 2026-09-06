@@ -36,6 +36,7 @@
 #include <string.h>
 
 #include "constants/narc.h"
+#include "constants/species.h"
 
 #include "pokemon.h"
 #include "pokemon_icon.h"
@@ -321,6 +322,22 @@ int platrevamp_sprite_undrawable(unsigned species)
 {
     platrevamp_sprite_bind_overlay();
     return mmo_sprite_form_count((int)species, NULL) < 0;
+}
+
+/* The same question as an answer, for the two sprite-template builders. Species
+ * 494 computes member 2964 of an archive with 2964, and the read after it is
+ * guarded by one assertion this port used to discard (mmo/ASSETS.md). That was
+ * unreachable while the two halves stopped at the same species; the server's
+ * table now names 649, so a monster the archive has no sheet for can be sitting
+ * in a box. The placeholder the icon path has always used for the same case is
+ * what those species draw. */
+u16 platrevamp_sprite_drawable_species(u16 species)
+{
+    if (platrevamp_sprite_undrawable(species)) {
+        return SPECIES_NONE;
+    }
+
+    return species;
 }
 
 void platrevamp_sprite_dump_once(void)

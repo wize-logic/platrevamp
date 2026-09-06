@@ -25,6 +25,7 @@ import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.services.BattleService
+import de.fiereu.platrevamp.server.game.services.ChatLimits
 import de.fiereu.platrevamp.server.game.services.DuelService
 import de.fiereu.platrevamp.server.game.services.GrantBudget
 import de.fiereu.platrevamp.server.game.services.ViolationLog
@@ -35,6 +36,7 @@ import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.blackoutService
+import de.fiereu.platrevamp.server.game.testsupport.safariService
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.trainer.TrainerRegistry
@@ -107,6 +109,8 @@ private class ChallengeFixture(scope: CoroutineScope) {
               blackoutService(store) { scriptRunner(store, mapManager, interestManager, battles) },
           budget = GrantBudget(),
           violations = ViolationLog(),
+          safariService = safariService(store, mapManager),
+          chatLimits = ChatLimits(ViolationLog()),
       )
   val duels = DuelService(sessions, store, battles)
   val command = ChallengeCommand(battles, duels, sessions, store)

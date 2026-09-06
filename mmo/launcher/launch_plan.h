@@ -206,6 +206,17 @@ typedef struct {
      * row it is handed, written by the launcher's Controls panel. Empty is
      * every key at its default. */
     char bind[MMO_LAUNCH_BIND];
+    /*
+     * Which offline saved game this install plays, 1..MMO_LAUNCH_SLOTS.
+     *
+     * One install used to have exactly one: `save/platinum.sav`, one lock
+     * beside it, one folder of session records. That is one saved game for a
+     * machine, not for a person, and two people on one computer -- or one
+     * person who wants a second run -- had nowhere to put the other. A slot is
+     * a whole save folder of its own, and slot 1 IS the folder that was always
+     * there, so nothing an install already holds moves.
+     */
+    int  slot;
 } mmo_launch_settings;
 
 /* The window's own names for the cycled settings; NULL for an out-of-range id. */
@@ -411,6 +422,18 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
  */
 #define MMO_LAUNCH_STAMP     20     /* YYYYmmdd-HHMMSS and a terminator */
 #define MMO_LAUNCH_SAVE_KEEP 10
+/*
+ * How many offline saved games one install holds. Four, because the list is
+ * drawn as a row of buttons a player reads at a glance and because every slot
+ * costs the disk another ten kept images; the number is not a limit anything
+ * in the format cares about, so it can grow the day somebody wants it to.
+ *
+ * SLOT 1 IS THE FOLDER THAT WAS ALWAYS THERE. An install written before slots
+ * existed has its game in `save/`, and that is slot 1 for ever: no migration,
+ * no move, and an install downgraded to an older launcher still finds its
+ * saved game exactly where that launcher looks.
+ */
+#define MMO_LAUNCH_SLOTS     4
 
 typedef struct {
     char stamp[MMO_LAUNCH_STAMP];   /* this session's name on disk */
@@ -419,6 +442,10 @@ typedef struct {
     char record[MMO_LAUNCH_PATH];   /* PC_RECORD_INPUT */
     char link[MMO_LAUNCH_PATH];     /* the record of this session */
     char rtc[MMO_LAUNCH_TEXT];      /* PC_RTC, as mmo_plat_stamp writes it */
+    /* Held for as long as this session owns the save file, and dropped by
+     * _end or _close. Never copied: a struct with this in it names one lock,
+     * and the copy would drop a lock it does not own. */
+    struct mmo_plat_lock *lock;
 } mmo_launch_offline;
 
 /*
@@ -430,12 +457,37 @@ typedef struct {
 void mmo_launch_install_root(const char *port_exe, char *out, size_t cap);
 
 /*
- * Name a session and make its folders. `wall` is the local clock as
- * mmo_plat_stamp writes it (`YYYY-MM-DD HH:MM:SS`); NULL asks the host. The
- * stamp is that same reading with the punctuation taken out, so the recording
- * and the clock a replay would need are one answer and not two.
+ * Where one slot's saved game lives, given the install root: `<root>/save` for
+ * slot 1 and `<root>/save/slot<n>` for the rest. A slot outside 1..SLOTS is
+ * clamped rather than refused -- a config file naming a slot this build does
+ * not have must not stop the front door starting, and slot 1 is the game
+ * everybody has.
+ *
+ * INSIDE `save/` RATHER THAN BESIDE IT, so that everything a player would ever
+ * copy, back up or delete is still one folder, and so that an install with a
+ * slot 2 in it still reads to an older launcher as a save folder with a
+ * directory in it that it does not know about.
  */
-int mmo_launch_offline_open(const char *port_exe, const char *wall,
+void mmo_launch_slot_dir(const char *root, int slot, char *out, size_t cap);
+
+/* The same from the game's own path, which is what every caller has. */
+void mmo_launch_save_dir(const char *port_exe, int slot, char *out,
+                         size_t cap);
+
+/*
+ * Name a session and make its folders, and take the save file for it. `wall`
+ * is the local clock as mmo_plat_stamp writes it (`YYYY-MM-DD HH:MM:SS`);
+ * NULL asks the host. The stamp is that same reading with the punctuation
+ * taken out, so the recording and the clock a replay would need are one
+ * answer and not two.
+ *
+ * ONE SESSION AT A TIME OWNS THE SAVE. Two launchers on one install both play
+ * `save/platinum.sav`, both write it, and both keep a stamped copy of what the
+ * other left -- so the game a player was in the middle of is the one that
+ * loses. The second open is refused with a sentence saying so. The lock is
+ * dropped by _end, or by _close for a session that never started.
+ */
+int mmo_launch_offline_open(const char *port_exe, int slot, const char *wall,
                             mmo_launch_offline *o, char *err, size_t errcap);
 
 /*
@@ -449,10 +501,19 @@ int mmo_launch_offline_begin(const mmo_launch_offline *o, int revision,
 /*
  * Close it: hash the recording and the image the session left, keep a stamped
  * copy of that image beside the save, and drop the oldest past
- * MMO_LAUNCH_SAVE_KEEP. Nothing here ever writes the save file itself.
+ * MMO_LAUNCH_SAVE_KEEP. The save file is released whether or not any of that
+ * worked. Nothing here ever writes the save file itself.
  */
-int mmo_launch_offline_end(const mmo_launch_offline *o, char *err,
-                           size_t errcap);
+int mmo_launch_offline_end(mmo_launch_offline *o, char *err, size_t errcap);
+
+/*
+ * Let the save file go without writing anything down. For the paths between a
+ * successful _open and a session that never started -- a record that would not
+ * write, a plan that would not build, a plan only printed -- which would
+ * otherwise hold the save for as long as the front door stayed open. Calling
+ * it twice, or on a session already ended, does nothing.
+ */
+void mmo_launch_offline_close(mmo_launch_offline *o);
 
 /*
  * The stamped images in `dir`, newest first, as the "restore an earlier save"
@@ -465,6 +526,20 @@ int mmo_launch_offline_list(const char *dir,
  * Put `stamp` back as the save file. The image being replaced is kept first,
  * under a stamp of its own, so restoring the wrong one is itself one restore
  * to undo.
+ *
+ * A restore also writes `<install>/save/platinum.sav.restore`, and writes it
+ * BEFORE the save file moves. The chain below is every session played since
+ * the save came down from the server, offered as the play that produced it --
+ * and a save that was put back from an earlier copy is not what that play
+ * produced. The marker is how the chain finds that out; without it the
+ * evidence would describe a game the player no longer has, silently. It is
+ * cleared by the next export adopt, which replaces the save outright.
+ *
+ * The save is claimed for the whole of it, the way the offline row and the
+ * adopt claim it, and a restore asked for while another launcher is playing
+ * that file is refused with a sentence rather than landing under it. Nothing
+ * moves on that refusal: the image asked for is still under its own stamp and
+ * the row works once that game is closed.
  */
 int mmo_launch_offline_restore(const char *dir, const char *stamp,
                                const char *wall, char *err, size_t errcap);
@@ -509,7 +584,7 @@ typedef struct {
  * a reason when a name will not clear: the caller plays on WITHOUT an export
  * rather than with one it cannot trust.
  */
-int mmo_launch_export_open(const char *port_exe, long pid,
+int mmo_launch_export_open(const char *port_exe, int slot, long pid,
                            mmo_launch_export *x, char *err, size_t errcap);
 
 /*
@@ -523,6 +598,12 @@ int mmo_launch_export_open(const char *port_exe, long pid,
  * it: both describe a save that is no longer at that name, and either one
  * outliving it is a wrong answer from mmo_launch_import_offer or
  * mmo_launch_import_landed below.
+ *
+ * The live save is claimed for the whole of it, on the same lock an offline
+ * session takes (mmo_launch_offline_open above): replacing a file somebody is
+ * playing would leave that session writing over a game it never loaded. A
+ * refusal moves nothing, so the settle after it keeps the image and the next
+ * launch asks again.
  */
 int mmo_launch_export_adopt(const mmo_launch_export *x, const char *wall,
                             int revision, char *stamp, size_t stampcap,
@@ -545,6 +626,16 @@ int mmo_launch_export_settle(const mmo_launch_export *x, int adopted);
  * is who comes back. Oldest marker first, so the newest session is the one
  * left standing as the offline save. Returns how many landed; `note` is told
  * about the ones that did not, and may be NULL.
+ *
+ * The save is claimed once for the whole pass, not once per handoff: an
+ * offline session holding it stops the sweep before it starts, with a line for
+ * `note` and every marker left where it was.
+ *
+ * EVERY SLOT, not the one being played. A handoff is written into the folder of
+ * the slot whose session made it, and a player who carried a game out to slot 2
+ * and then started the front door on slot 1 must not find that game waiting
+ * for ever. Each slot is claimed and swept on its own, so one being played
+ * stops that slot and not the pass.
  */
 int mmo_launch_export_sweep(const char *port_exe, int revision,
                             void (*note)(void *ud, const char *line), void *ud);
@@ -565,24 +656,51 @@ int mmo_launch_export_sweep(const char *port_exe, int revision,
  *
  * `server_seconds` is -1 when this save never came from a session at all,
  * which is a New Game played offline: there is nothing of the character on the
- * server for the import to replace, so the offer stands on its own.
+ * server for the import to replace, so the offer stands on its own. It is -1
+ * with `unsure` filled in when there IS such a session and its marker could
+ * not be read -- a different answer, and one that must not be played as a New
+ * Game.
  */
 typedef struct {
     char report[MMO_LAUNCH_PATH];   /* the report to offer, when there is one */
     long save_seconds;              /* the offline save's own play time */
     long server_seconds;            /* the last export's, or -1 for none */
+    /* Why the two sides could not be compared, or empty. An export marker
+     * that will not open, or one with no play time in it, is not the same
+     * thing as no export at all: it is a character the server does have, whose
+     * clock this front door cannot read. Offering the save then would ask the
+     * player to overwrite a character with something that might be older, so
+     * nothing is offered and this says why. */
+    char unsure[MMO_LAUNCH_TEXT];
+    /*
+     * 1 when this saved game was carried in from a file rather than played
+     * here (mmo_launch_bundle_read below wrote the marker that says so), and
+     * the name it was carried out under.
+     *
+     * WHAT THIS IS FOR IS A SENTENCE THAT WAS A LIE. `server_seconds` is -1
+     * for a save with no export beside it, and the box on the front door reads
+     * that as "a New Game played offline" -- correct on an install that has
+     * never been online, and false on the very next machine the save is copied
+     * to, where it would tell a player their weeks of play are a new file.
+     * A save that came from elsewhere says so instead.
+     */
+    int  from_elsewhere;
+    char from[MMO_LAUNCH_TEXT];
 } mmo_launch_import;
 
 /*
  * 1 when there is a save worth offering and `out` is filled in, 0 when there
  * is not. Never an error: a front door that cannot read a report simply does
- * not offer one, and the player plays.
+ * not offer one, and the player plays. A 0 with `out->unsure` set is one the
+ * caller should repeat to the player -- it is the front door declining to
+ * guess, not the ordinary "the server already has this".
  *
  * "Worth offering" is deliberately narrow. A report that is not newer than the
  * copy the server was handed is one the server already has, and offering it
  * would ask a player to overwrite their own character with something older.
  */
-int mmo_launch_import_offer(const char *port_exe, mmo_launch_import *out);
+int mmo_launch_import_offer(const char *port_exe, int slot,
+                            mmo_launch_import *out);
 
 /*
  * 1 when the report at `report` was taken by the server during the session
@@ -608,9 +726,92 @@ int mmo_launch_import_landed(const char *report);
  * session since the anchor), -1 with a sentence in `err`. A failure here never
  * stops the save itself going up: evidence is what makes a save CHECKABLE, not
  * what makes it allowed.
+ *
+ * A save put back from an earlier copy since the anchor is one of those
+ * failures. The sessions after a restore did not start from the image the
+ * chain's anchor names, so replaying them cannot arrive at the save being
+ * offered -- and a chain that says it does is worse than no chain at all. The
+ * restore marker mmo_launch_offline_restore leaves is what says so.
  */
-int mmo_launch_chain_collect(const char *port_exe, char *out, size_t outcap,
-                             char *err, size_t errcap);
+int mmo_launch_chain_collect(const char *port_exe, int slot, char *out,
+                             size_t outcap, char *err, size_t errcap);
+
+/* ------------------------------------------------------------------ */
+/* Carrying a saved game to another machine                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A slot's whole save folder, out to one file and back.
+ *
+ * The image alone is portable already -- it is a Platinum backup chip, and a
+ * player who copies `platinum.sav` to a stick has their game. What they do not
+ * have is everything the folder around it holds: the report the game wrote of
+ * what is in the file, the anchor naming the export the play started from, and
+ * the session records and recordings since. Without those the front door on
+ * the far machine has nothing to offer until the game has been played there
+ * once, it calls the save a New Game, and the play behind it can never be
+ * checked -- so everything it brings online stays marked for ever, however
+ * honestly it was played.
+ *
+ * So the row that carries a save to another machine writes a bundle
+ * (save_bundle.h), and the row on the far machine reads one. A save that
+ * travels this way keeps its chain, and a chain that reaches the server with
+ * the anchor still on it is one the server can replay: the same account's
+ * second computer is not a different player, and this is what stops it looking
+ * like one.
+ *
+ * NEITHER OF THESE IS A TRUST BOUNDARY. A bundle is not signed and not
+ * encrypted, and anybody may write one: what stops an edited save hurting
+ * somebody else is the server's own door and the provenance mark behind it,
+ * never a checksum in a file the editor is also holding. The reader refuses
+ * malformed files, not dishonest ones.
+ */
+
+/*
+ * Write slot `slot` of this install to `path`. The live save is claimed for
+ * the read the way every other toucher of it claims it, so a bundle can never
+ * be half of a game a session is in the middle of writing.
+ *
+ * 0, or -1 with a sentence in `err`. Nothing on this side is changed either
+ * way: an export is a read.
+ */
+int mmo_launch_bundle_write(const char *port_exe, int slot, const char *path,
+                            char *err, size_t errcap);
+
+/*
+ * Read `path` into slot `slot`, replacing what is there.
+ *
+ * THE GAME BEING REPLACED IS KEPT FIRST, under a stamp of its own, exactly as
+ * a restore keeps it -- so importing the wrong file is one press of "restore
+ * an earlier save" to undo. The session records the bundle carries land beside
+ * it under their own stamps, the anchor with them, and a marker is written
+ * saying the game came from elsewhere (the `from_elsewhere` field above).
+ *
+ * `landed` takes a sentence for the player about what came across, and may be
+ * NULL. 0, or -1 with a sentence in `err` and nothing moved.
+ */
+int mmo_launch_bundle_read(const char *port_exe, int slot, const char *path,
+                           char *landed, size_t landedcap,
+                           char *err, size_t errcap);
+
+/*
+ * What a bundle says about itself, without unpacking it: the character it was
+ * carried out as, its play time, and the slot's name for it. For the row that
+ * asks "replace this saved game with that one?" before it does.
+ *
+ * 0 and `out` filled, or -1 with a sentence in `err`.
+ */
+typedef struct {
+    char from[MMO_LAUNCH_TEXT];   /* the character it was carried out as */
+    long play_seconds;            /* its play time, or -1 */
+    long written;                 /* the unix time it was written, or -1 */
+    int  sessions;                /* how many offline sessions travel with it */
+    int  has_report;              /* whether it can be offered without a play */
+    int  has_anchor;              /* whether its play can still be checked */
+} mmo_launch_bundle_info;
+
+int mmo_launch_bundle_look(const char *path, mmo_launch_bundle_info *out,
+                           char *err, size_t errcap);
 
 /*
  * The two command lines and the environment between them. Every pointer in the

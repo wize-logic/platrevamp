@@ -58,6 +58,7 @@
 #include "text.h"
 
 #include "../../../include/charcode.h"
+#include "../../../include/endpoint.h"
 
 typedef char platrevamp_font_charcode_width_check[sizeof(mmo_charcode) == sizeof(charcode_t) ? 1 : -1];
 
@@ -94,9 +95,13 @@ static int sFatal = -1;
 static int sOwnColors = -1;
 static int sClobber = -1;
 
-static int EnvFlag(const char *name, const char *want)
+/* A variable's VALUE against the word that turns it on, rather than its name:
+ * PLATREVAMP_FONT_REPORT only makes this file say more and is read in every
+ * build, while the three below change what is drawn and go through
+ * platrevamp_dev_env (endpoint.h). Taking the value keeps that choice at the call
+ * site, beside the name it is being made about. */
+static int EnvFlag(const char *v, const char *want)
 {
-    const char *v = getenv(name);
     return v != NULL && strcmp(v, want) == 0;
 }
 
@@ -165,8 +170,8 @@ static void NoteMissing(charcode_t c)
 charcode_t platrevamp_glyph_index(charcode_t c, u32 numGlyphs)
 {
     if (sReport < 0) {
-        sReport = EnvFlag("PLATREVAMP_FONT_REPORT", "1");
-        sFatal = EnvFlag("PLATREVAMP_FONT", "fatal");
+        sReport = EnvFlag(getenv("PLATREVAMP_FONT_REPORT"), "1");
+        sFatal = EnvFlag(platrevamp_dev_env("PLATREVAMP_FONT"), "fatal");
 
         if (sReport) {
             atexit(ReportAtExit);
@@ -229,7 +234,7 @@ unsigned long platrevamp_font_missing_count(void)
 void platrevamp_glyph_colors(void)
 {
     if (sOwnColors < 0) {
-        sOwnColors = !EnvFlag("PLATREVAMP_GLYPH_COLORS", "0");
+        sOwnColors = !EnvFlag(platrevamp_dev_env("PLATREVAMP_GLYPH_COLORS"), "0");
     }
 
     if (sOwnColors) {
@@ -253,7 +258,7 @@ void platrevamp_glyph_colors(void)
 void platrevamp_glyph_clobber(void)
 {
     if (sClobber < 0) {
-        sClobber = EnvFlag("PLATREVAMP_GLYPH_CLOBBER", "1");
+        sClobber = EnvFlag(platrevamp_dev_env("PLATREVAMP_GLYPH_CLOBBER"), "1");
     }
 
     if (sClobber) {
@@ -374,45 +379,6 @@ int platrevamp_font_width_utf8(const char *s)
         return 0;
     }
     r = mmo_utf8_to_charcode(s, text, FONT_DRAW_MAX + 1);
-    return WidthCodes((const charcode_t *)text, (int)r.written);
-}
-
-int platrevamp_font_draw_latin1(uint32_t *surf, int x, int y, const char *s,
-                             uint32_t fg)
-{
-    uint8_t utf16[FONT_DRAW_MAX * 2];
-    mmo_charcode text[FONT_DRAW_MAX + 1];
-    mmo_charcode_result r;
-    size_t n = 0;
-
-    if (s == NULL) {
-        return x;
-    }
-    while (s[n] != '\0' && n < FONT_DRAW_MAX) {
-        utf16[n * 2] = (uint8_t)s[n];
-        utf16[n * 2 + 1] = 0;
-        n++;
-    }
-    r = mmo_utf16le_to_charcode(utf16, n * 2, text, FONT_DRAW_MAX + 1);
-    return DrawCodes(surf, x, y, (const charcode_t *)text, (int)r.written, fg);
-}
-
-int platrevamp_font_width_latin1(const char *s)
-{
-    uint8_t utf16[FONT_DRAW_MAX * 2];
-    mmo_charcode text[FONT_DRAW_MAX + 1];
-    mmo_charcode_result r;
-    size_t n = 0;
-
-    if (s == NULL) {
-        return 0;
-    }
-    while (s[n] != '\0' && n < FONT_DRAW_MAX) {
-        utf16[n * 2] = (uint8_t)s[n];
-        utf16[n * 2 + 1] = 0;
-        n++;
-    }
-    r = mmo_utf16le_to_charcode(utf16, n * 2, text, FONT_DRAW_MAX + 1);
     return WidthCodes((const charcode_t *)text, (int)r.written);
 }
 

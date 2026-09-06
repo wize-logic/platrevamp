@@ -19,7 +19,7 @@ import io.kotest.matchers.string.shouldContain
  * The save report, read as the CLIENT writes it.
  *
  * [VECTOR] is not a value this file made up: it is the output of the C encoder
- * (`mmo/src/offline_import.c`), taken from a run of it on 2026-09-05, and it is here because the
+ * (`mmo/src/offline_import.c`), taken from a run of it on 2026-09-06, and it is here because the
  * two ends of this format are written in different languages and nothing else compares them. A
  * change on either side that the other did not make shows up as this test failing on a field, which
  * is the cheap half of the check; the expensive half is driving a real save through a running
@@ -89,6 +89,10 @@ class OfflineSaveWireTest :
         lead.ballItemId shouldBe 5004
         lead.pokerus shouldBe 0x24
         lead.markings shouldBe 0x05
+        // Badly poisoned with the counter three turns in. The counter lives in bits 8 to 11, so a
+        // reader that took the twelve-bit condition word for a byte would land here reading a
+        // plain poison and lose everything the bad one had built up.
+        lead.status shouldBe (MON_CONDITION_TOXIC or (3 shl MON_CONDITION_TOXIC_COUNTER_SHIFT))
 
         // An egg keeps its remaining cycles where a hatched monster keeps its friendship, so the
         // client sends one or the other and never both.
@@ -104,6 +108,9 @@ class OfflineSaveWireTest :
         egg.superContestRibbons shouldBe 0L
         egg.metLocationLabel shouldBe 0
         egg.ballItemId shouldBe 0
+        // An egg is in no condition at all, and so is every monster in a box: the client engine
+        // keeps a condition in the half of the record only a party member has.
+        egg.status shouldBe 0
 
         wire.bag shouldBe listOf(OfflineItem(5017, 10), OfflineItem(5013, 3))
         wire.dexSeen shouldBe setOf(387, 390, 393)
@@ -188,16 +195,24 @@ class OfflineSaveWireTest :
       }
     })
 
+/**
+ * The client engine's own condition bits, which the report carries verbatim: bad poison at bit 7,
+ * and the count of turns it has been running at bits 8 to 11.
+ */
+private const val MON_CONDITION_TOXIC = 1 shl 7
+
+private const val MON_CONDITION_TOXIC_COUNTER_SHIFT = 8
+
 private fun hex(s: String): ByteArray =
     ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
 private const val VECTOR =
-    "044f4d495203004000613666333539356536333735313830646238316135663633363634643733" +
-        "623636316331633833313034353061313436386465373262646534303431626365322900000068" +
-        "60000040e2010007000000611c0000019b00740076030200020078563412830100169829000001" +
-        "020304050600020406080a0221001e012d002800070054555254574947050050524f4245686000" +
-        "00410000150199134600000000000a141e28323c070008000000000010008c1324051234567889" +
-        "0100058700000000000000000000000000000001370028000300454747050050524f4245686000" +
-        "0000000000000000000114011f000000000000000000000000000000000000000000020099130a" +
-        "00951303000300830186018901020083018901030001000f0100100200934003001040feff0117" +
-        "0400deadbeef"
+    "044f4d4952040040006136663335393565363337353138306462383161356636333636346437" +
+        "3362363631633163383331303435306131343638646537326264653430343162636532290000" +
+        "006860000040e2010007000000611c0000019b00740076030200020078563412830100169829" +
+        "000001020304050600020406080a0221001e012d002800070054555254574947050050524f42" +
+        "4568600000410000150199134600000000000a141e28323c070008000000000010008c132405" +
+        "8003123456788901000587000000000000000000000000000000013700280003004547470500" +
+        "50524f42456860000000000000000000000114011f0000000000000000000000000000000000" +
+        "000000000000020099130a00951303000300830186018901020083018901030001000f010010" +
+        "0200934003001040feff01170400deadbeef"

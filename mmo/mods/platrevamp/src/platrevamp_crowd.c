@@ -43,6 +43,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../../include/endpoint.h"
 #include "../../../include/platform.h"
 
 /* What this build uses. The engine's own numbers are 64, 32 and 80.
@@ -92,9 +93,13 @@ enum {
     ASSERT_WARN = 0,
 };
 
+/* A ceiling out of the environment. Every caller of this is a door -- the
+ * three below resize the engine's own map-object, texture and animation
+ * tables -- so the read goes through platrevamp_dev_env (endpoint.h) and a
+ * release keeps the numbers it was built with whatever the environment says. */
 static int env_int(const char *name, int fallback, int lo, int hi)
 {
-    const char *v = getenv(name);
+    const char *v = platrevamp_dev_env(name);
     char *end;
     long n;
 
@@ -188,7 +193,7 @@ static int assert_mode(void)
     static int mode = -1;
 
     if (mode < 0) {
-        const char *v = getenv("PLATREVAMP_ASSERT");
+        const char *v = platrevamp_dev_env("PLATREVAMP_ASSERT");
         mode = (v != NULL && strcmp(v, "fatal") == 0) ? ASSERT_FATAL : ASSERT_WARN;
     }
 

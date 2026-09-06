@@ -129,6 +129,7 @@ import de.fiereu.platrevamp.server.game.services.MultiplayerService
 import de.fiereu.platrevamp.server.game.services.OfflineImportSessionService
 import de.fiereu.platrevamp.server.game.services.PokemonStorageService
 import de.fiereu.platrevamp.server.game.services.PresenceService
+import de.fiereu.platrevamp.server.game.services.SafariService
 import de.fiereu.platrevamp.server.game.services.ShopService
 import de.fiereu.platrevamp.server.game.services.SocialService
 import de.fiereu.platrevamp.server.game.services.StaticEncounterService
@@ -173,6 +174,7 @@ constructor(
     private val gtlService: GtlService,
     private val undergroundTalkService: UndergroundTalkService,
     private val encounterService: EncounterService,
+    private val safariService: SafariService,
     private val apricornService: ApricornService,
     private val fieldEncounterService: FieldEncounterService,
     private val staticEncounterService: StaticEncounterService,
@@ -381,6 +383,7 @@ constructor(
         tradeService.onDisconnect(session)
         undergroundTalkService.onDisconnect(session)
         encounterService.onLeave(charId)
+        safariService.onLeave(charId)
         contestService.onDisconnect(session)
       }
       // Undo the interrupted script here rather than leaving it to the coroutine's own cleanup,

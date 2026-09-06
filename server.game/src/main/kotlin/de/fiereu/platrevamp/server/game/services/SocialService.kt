@@ -9,7 +9,6 @@ import de.fiereu.platrevamp.net.game.packets.ContactOnlineStatePacket
 import de.fiereu.platrevamp.net.game.packets.FriendAppearance
 import de.fiereu.platrevamp.net.game.packets.FriendListEntry
 import de.fiereu.platrevamp.net.game.packets.FriendListPacket
-import de.fiereu.platrevamp.net.game.packets.FriendProfileRequestPacket
 import de.fiereu.platrevamp.net.game.packets.PartyMemberJoinPacket
 import de.fiereu.platrevamp.net.game.packets.PartyMemberLeavePacket
 import de.fiereu.platrevamp.net.game.packets.RemoveFriendPacket
@@ -92,10 +91,6 @@ constructor(
     val removed = socialStore.unblock(state.userId, name)
     log.info { "UnblockPlayer user=${state.userId} name='$name' removed=$removed" }
     ctx.send(PartyMemberLeavePacket(memberId = syntheticId(name)))
-  }
-
-  fun onFriendProfileRequest(event: PacketEvent<FriendProfileRequestPacket>) {
-    log.info { "FriendProfileRequest targetEntityId=${event.packet.targetEntityId}" }
   }
 
   fun onRequestSocialProfile(event: PacketEvent<RequestSocialProfilePacket>) {

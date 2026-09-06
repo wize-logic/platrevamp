@@ -55,7 +55,7 @@ void platrevamp_travel_attach(platrevamp_client *c)
     /* The debug door the other server prompts have (PLATREVAMP_DIALOG and
      * friends, platrevamp_boot.c): ask for the travel list once the field
      * settles, so a headless run reaches the list without a PC. */
-    if (getenv("PLATREVAMP_TRAVEL") != NULL) {
+    if (platrevamp_dev_env("PLATREVAMP_TRAVEL") != NULL) {
         s_requested = 1;
         printf("platrevamp: will ask the server for the PC travel list after join\n");
     }
@@ -104,7 +104,7 @@ void platrevamp_travel_tick(FieldSystem *fs, int seated)
     /* The debug door does not wait for the seat: PLATREVAMP_BOOT_WORLD's path
      * never raises it, and the probe's whole point is a session with nobody
      * at a PC. A real pick still waits. */
-    if (!seated && getenv("PLATREVAMP_TRAVEL") == NULL)
+    if (!seated && platrevamp_dev_env("PLATREVAMP_TRAVEL") == NULL)
         return;
     /* The PC's own script is still logging off while fs->task is set; a
      * list opened under it would be a box inside a box. */

@@ -77,6 +77,17 @@ class MapDef(
      */
     val hasGrass: Boolean = false,
     val terrain: TerrainPlane? = null,
+    /**
+     * A `static:<species>:<level>` fight this map's own scripts stage that no person and no sign on
+     * the map carries, or "" for every other map.
+     *
+     * Two of Sinnoh's staged fights are not started by pressing anyone. The Hall of Origin's Arceus
+     * runs off a coord event the player walks onto, and the Distortion World's Giratina stands on a
+     * map with no event table at all -- its people come from an overlay's own table rather than
+     * from the map's events. The client asks this server for either fight the only way it can, by
+     * pressing the tile it faces, so the press arrives naming nobody; this is what it deals.
+     */
+    val staticSite: String = "",
     /** The tiles of this map's headbutt trees, on a ported map that has any; see [HeadbuttTree]. */
     val headbuttTrees: List<HeadbuttTree> = emptyList(),
     /** What a smashed rock may leave behind here, or null where the rubble is only rubble. */

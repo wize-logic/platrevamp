@@ -163,6 +163,17 @@ int mmo_id_text_to_server(u16 bank, u16 entry, u32 *wire, const char **why)
     return 0;
 }
 
+/* Is this a bank the engine's text archive actually has? The pair above answer
+ * for a whole text id and need the bank's length; a list menu is handed a bank
+ * on its own, with the message indices beside it, so it only gets to ask the
+ * first of the three questions -- and a bank the archive does not hold is the
+ * one that must not reach MessageLoader_Init, which would read past the end of
+ * the NARC's members. */
+int mmo_id_text_bank_valid(int bank)
+{
+    return bank >= 0 && bank < MMO_TEXT_BANK_COUNT;
+}
+
 /* A Platinum header is the two map bytes concatenated. Twinleaf bedroom is
  * 415, so bank 1 map 159. Only a region this engine draws has a header at
  * all: a GBA bank/map is a different id space, and guessing one would seat

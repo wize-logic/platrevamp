@@ -59,7 +59,10 @@ object GameProtocol : Protocol() {
     c2s<PokemonListAddPacket>(0x0Fu, PokemonListAddPacketCodec)
     s2c<EntityPresencePacket>(0x0Fu, EntityPresencePacketCodec)
 
-    bidi<LoadMapPacket>(0x10u, LoadMapPacketCodec)
+    // s2c only: a map is something the server hands out. Retail's c2s 0x10 is a one-byte packet
+    // and nothing on this side reads a map from a client, so registering it both ways only exposed
+    // the decoder below to anyone who had opened a socket.
+    s2c<LoadMapPacket>(0x10u, LoadMapPacketCodec)
 
     c2s<PartyMemberSelectPacket>(0x11u, PartyMemberSelectPacketCodec)
     s2c<NpcUpdatePacket>(0x11u, NpcUpdatePacketCodec)

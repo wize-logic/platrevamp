@@ -38,6 +38,7 @@
 #include "trainer_info.h"
 
 #include "../../../include/charcode.h"
+#include "../../../include/endpoint.h"
 #include "../../../include/client.h"
 #include "../../../include/game.h"
 
@@ -138,7 +139,7 @@ void platrevamp_trade_attach(platrevamp_client *c)
  * player is always asked on the box. */
 void platrevamp_trade_offer(const char *name)
 {
-    const char *aa = getenv("PLATREVAMP_TRADE_ACCEPT");
+    const char *aa = platrevamp_dev_env("PLATREVAMP_TRADE_ACCEPT");
 
     snprintf(s_offer_from, sizeof s_offer_from, "%s", name != NULL ? name : "");
     if (aa != NULL && aa[0] != '\0' && aa[0] != '0') {

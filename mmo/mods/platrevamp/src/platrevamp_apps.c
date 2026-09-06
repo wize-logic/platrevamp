@@ -39,6 +39,7 @@
 #include "savedata.h"
 #include "start_menu.h"
 
+#include "../../../include/endpoint.h"
 #include "../../../include/hud_channel.h"
 #include "../../../include/platform.h"
 
@@ -218,7 +219,7 @@ static void card_lab(void)
     static int read_once;
 
     if (!read_once) {
-        const char *v = getenv("PLATREVAMP_CARD_AT");
+        const char *v = platrevamp_dev_env("PLATREVAMP_CARD_AT");
 
         read_once = 1;
         if (v != NULL && sscanf(v, "%ld:%d", &s_card_at, &s_card_region) >= 1)
@@ -241,7 +242,7 @@ static void gear_lab(void)
     static int read_once;
 
     if (!read_once) {
-        const char *v = getenv("PLATREVAMP_POKEGEAR_AT");
+        const char *v = platrevamp_dev_env("PLATREVAMP_POKEGEAR_AT");
 
         read_once = 1;
         if (v != NULL && sscanf(v, "%ld", &s_gear_at) == 1)

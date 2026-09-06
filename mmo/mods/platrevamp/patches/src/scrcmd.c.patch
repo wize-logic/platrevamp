@@ -13,7 +13,13 @@
      FieldMenuManager_AddMenuEntry(*fieldMenuMan, entryStringID, entryIndex);
      return FALSE;
  }
-@@ -1891,6 +1897,11 @@
+@@ -1885,18 +1891,23 @@
+ static BOOL ResumeOnMenuSelection(ScriptContext *ctx)
+ {
+     FieldSystem *fieldSystem = ctx->fieldSystem;
+     u16 *selectedOptionPtr = FieldSystem_GetVarPointer(fieldSystem, ctx->data[0]);
+ 
+     if (*selectedOptionPtr == LIST_MENU_NO_SELECTION_YET) {
          return FALSE;
      }
  
@@ -25,221 +31,117 @@
      return TRUE;
  }
  
-@@ -3812,6 +3823,55 @@
-     return TRUE;
- }
- 
-+/* platrevamp: the Contest Hall's link door.
-+ *
-+ * Retail's two commands here open the DS communication club -- "join a group"
-+ * or "become the leader" -- and wait for a wireless group to form. This client's
-+ * group is its server and its queue, so for a contest both commands mean the
-+ * same thing: ask to be put in one, and wait for a seat. Everything either side
-+ * of this is the lobby's own bytecode, unchanged, including the yes/no in front
-+ * of it and the branch on the code that comes back.
-+ *
-+ * The party slot the player already registered is in VAR_MAP_LOCAL_0x02: the
-+ * lobby's script picks the Pokemon BEFORE it forms the group
-+ * (Contests_OfficialContestRegisterMon runs before Contests_OfficialContestStart),
-+ * so by the time either command runs there is a monster chosen.
-+ * mmo/mods/platrevamp/src/platrevamp_contest_link.c. */
-+static BOOL platrevamp_contest_club_poll(ScriptContext *ctx)
-+{
-+    extern int platrevamp_contest_club_result(void);
-+
-+    FieldSystem *fieldSystem = ctx->fieldSystem;
-+    u16 *destVar = FieldSystem_GetVarPointer(fieldSystem, ctx->data[0]);
-+    int code = platrevamp_contest_club_result();
-+
-+    if (code == COMM_CLUB_RET_0) {
-+        return FALSE;
-+    }
-+
-+    *destVar = code;
-+    return TRUE;
-+}
-+
-+/* 1 when this client took the door, so the retail comm club stays out of it. */
-+static BOOL platrevamp_contest_club_take(ScriptContext *ctx, int commType,
-+    int contestType, int contestRank, u16 destVarID)
-+{
-+    extern int platrevamp_contest_club_start(int commType, int contestType,
-+        int contestRank, int partySlot);
-+
-+    u16 *slotVar = FieldSystem_GetVarPointer(ctx->fieldSystem, VAR_MAP_LOCAL_0x02);
-+    int slot = slotVar != NULL ? (int)*slotVar : 0;
-+
-+    if (!platrevamp_contest_club_start(commType, contestType, contestRank, slot)) {
-+        return FALSE;
-+    }
-+
-+    ctx->data[0] = destVarID;
-+    ScriptContext_Pause(ctx, platrevamp_contest_club_poll);
-+    return TRUE;
-+}
-+
- static BOOL ScrCmd_StartBattleClient(ScriptContext *ctx)
+ static BOOL ScrCmd_ShowUnionRoomMenu(ScriptContext *ctx)
  {
      FieldSystem *fieldSystem = ctx->fieldSystem;
-@@ -3820,6 +3880,10 @@
+     FieldMenuManager **fieldMenuMan = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_FIELD_MENU_MANAGER);
+ 
+     FieldMenuManager_ShowSingleColumnMenu(*fieldMenuMan);
+@@ -3820,6 +3831,17 @@
      u16 v3 = ScriptContext_GetVar(ctx);
      u16 destVarID = ScriptContext_ReadHalfWord(ctx);
  
-+    if (platrevamp_contest_club_take(ctx, commType, v2, v3, destVarID)) {
-+        return TRUE;
++    /* platrevamp: the Contest Hall's link door. This client's group is its server
++     * and its queue (mods/platrevamp/src/platrevamp_contest_link.c). */
++    {
++        extern BOOL platrevamp_contest_club_take(ScriptContext *ctx, int commType,
++            int contestType, int contestRank, u16 destVarID);
++
++        if (platrevamp_contest_club_take(ctx, commType, v2, v3, destVarID)) {
++            return TRUE;
++        }
 +    }
 +
      CommClub_StartBattleClient(fieldSystem, commType, v2, v3);
      ctx->data[0] = destVarID;
      ScriptContext_Pause(ctx, sub_02042F74);
-@@ -3850,6 +3914,10 @@
+@@ -3849,6 +3871,17 @@
+     u16 v2 = ScriptContext_GetVar(ctx);
      u16 v3 = ScriptContext_GetVar(ctx);
      u16 destVarID = ScriptContext_ReadHalfWord(ctx);
- 
-+    if (platrevamp_contest_club_take(ctx, commType, v2, v3, destVarID)) {
-+        return TRUE;
-+    }
 +
++    /* platrevamp: the Contest Hall's link door. This client's group is its server
++     * and its queue (mods/platrevamp/src/platrevamp_contest_link.c). */
++    {
++        extern BOOL platrevamp_contest_club_take(ScriptContext *ctx, int commType,
++            int contestType, int contestRank, u16 destVarID);
++
++        if (platrevamp_contest_club_take(ctx, commType, v2, v3, destVarID)) {
++            return TRUE;
++        }
++    }
+ 
      CommClub_StartBattleServer(fieldSystem, commType, v2, v3);
      ctx->data[0] = destVarID;
-     ScriptContext_Pause(ctx, sub_0204300C);
-@@ -4006,12 +4074,102 @@
-     return FALSE;
- }
- 
-+/* platrevamp: the four commands below are the whole of how this game stages a wild
-+ * fight from a script -- the lake trio, the creation trio, Heatran, Regigigas,
-+ * Darkrai, the Regis, the Windworks Drifloon, the Old Chateau's Rotom, the
-+ * Hallowed Tower's Spiritomb, the Distortion World's Giratina and Shaymin in
-+ * the Flower Paradise -- and a battle is the server's to deal, so the command
-+ * asks across instead of computing one. Everything either side of it is this
-+ * cartridge's own bytecode, unchanged: the cry, the message, the CheckWonBattle
-+ * after it, the RemoveObject and the flag that hide the site. What the four
-+ * differ in -- the legendary music, Giratina's Origin Forme, the fateful mark a
-+ * legitimacy check reads -- is the engine's to build, so each still goes
-+ * through its own door with the species and the level the SERVER named.
-+ *
-+ * The fight still starts on ctx->task, the way the engine's own lines below do,
-+ * because a scene's task is the only place a script can be suspended and
-+ * resumed. mmo/mods/platrevamp/src/platrevamp_static.c. */
-+enum PlatrevampStaticKind {
-+    PLATREVAMP_STATIC_WILD = 0,
-+    PLATREVAMP_STATIC_LEGENDARY,
-+    PLATREVAMP_STATIC_GIRATINA_ORIGIN,
-+    PLATREVAMP_STATIC_FATEFUL,
-+};
-+
-+static void platrevamp_static_battle_start(ScriptContext *ctx, u16 species, u8 level, int *resultMaskPtr)
-+{
-+    switch (ctx->data[0]) {
-+    case PLATREVAMP_STATIC_GIRATINA_ORIGIN:
-+        Encounter_NewVsGiratinaOrigin(ctx->task, species, level, resultMaskPtr, TRUE);
-+        break;
-+    case PLATREVAMP_STATIC_FATEFUL:
-+        Encounter_NewFatefulVsSpeciesAtLevel(ctx->task, species, level, resultMaskPtr, TRUE);
-+        break;
-+    case PLATREVAMP_STATIC_LEGENDARY:
-+        Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, resultMaskPtr, TRUE);
-+        break;
-+    default:
-+        Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, resultMaskPtr, FALSE);
-+        break;
-+    }
-+}
-+
-+static BOOL platrevamp_static_battle_poll(ScriptContext *ctx)
-+{
-+    extern int platrevamp_static_script_ready(int *species, int *level);
-+    extern void platrevamp_static_script_took(int *result, int species, int level);
-+
-+    int species = (int)ctx->data[1];
-+    int level = (int)ctx->data[2];
-+    int *battleResultMaskPtr = FieldSystem_GetScriptMemberPtr(ctx->fieldSystem, SCRIPT_MANAGER_BATTLE_RESULT);
-+    int got = platrevamp_static_script_ready(&species, &level);
-+
-+    if (got == 0) {
-+        return FALSE;
-+    }
-+    if (got < 0) {
-+        /* Nothing came. The species and level the script itself names are what
-+         * this cartridge would have fought, so fight that rather than leave a
-+         * player standing in front of a legendary for ever. */
-+        species = (int)ctx->data[1];
-+        level = (int)ctx->data[2];
-+    }
-+    /* Either way this is the scene's fight, and the mod tracks it as one: the
-+     * outcome comes off the mask, the word goes to the server, and an answer
-+     * that lands after the wait ran out is matched to it rather than fought
-+     * a second time. */
-+    platrevamp_static_script_took(battleResultMaskPtr, species, level);
-+
-+    platrevamp_static_battle_start(ctx, (u16)species, (u8)level, battleResultMaskPtr);
-+    return TRUE;
-+}
-+
-+/* 1 when the server was asked, so the command waits for it. */
-+static BOOL platrevamp_static_battle_take(ScriptContext *ctx, u16 species, u8 level, int kind)
-+{
-+    extern int platrevamp_static_script_ask(void);
-+
-+    if (!platrevamp_static_script_ask()) {
-+        return FALSE;
-+    }
-+
-+    ctx->data[0] = (u32)kind;
-+    ctx->data[1] = species;
-+    ctx->data[2] = level;
-+    ScriptContext_Pause(ctx, platrevamp_static_battle_poll);
-+    return TRUE;
-+}
-+
- static BOOL ScrCmd_StartWildBattle(ScriptContext *ctx)
- {
-     int *battleResultMaskPtr = FieldSystem_GetScriptMemberPtr(ctx->fieldSystem, SCRIPT_MANAGER_BATTLE_RESULT);
+@@ -4012,6 +4045,16 @@
      u16 species = ScriptContext_GetVar(ctx);
      u8 level = (u8)ScriptContext_GetVar(ctx);
  
-+    if (platrevamp_static_battle_take(ctx, species, level, PLATREVAMP_STATIC_WILD)) {
-+        return TRUE;
++    /* platrevamp: a fight is the server's to deal, so the command asks across
++     * instead of computing one (mods/platrevamp/src/platrevamp_static.c). */
++    {
++        extern BOOL platrevamp_static_battle_take_wild(ScriptContext *ctx, u16 species, u8 level);
++
++        if (platrevamp_static_battle_take_wild(ctx, species, level)) {
++            return TRUE;
++        }
 +    }
 +
      Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, battleResultMaskPtr, FALSE);
      return TRUE;
  }
-@@ -4022,6 +4180,10 @@
+@@ -4021,6 +4064,16 @@
+     int *battleResultMaskPtr = FieldSystem_GetScriptMemberPtr(ctx->fieldSystem, SCRIPT_MANAGER_BATTLE_RESULT);
      u16 species = ScriptContext_GetVar(ctx);
      u8 level = (u8)ScriptContext_GetVar(ctx);
- 
-+    if (platrevamp_static_battle_take(ctx, species, level, PLATREVAMP_STATIC_LEGENDARY)) {
-+        return TRUE;
-+    }
 +
++    /* platrevamp: a fight is the server's to deal, so the command asks across
++     * instead of computing one (mods/platrevamp/src/platrevamp_static.c). */
++    {
++        extern BOOL platrevamp_static_battle_take_legendary(ScriptContext *ctx, u16 species, u8 level);
++
++        if (platrevamp_static_battle_take_legendary(ctx, species, level)) {
++            return TRUE;
++        }
++    }
+ 
      Encounter_NewVsSpeciesAtLevel(ctx->task, species, level, battleResultMaskPtr, TRUE);
      return TRUE;
- }
-@@ -4032,6 +4194,10 @@
+@@ -4032,6 +4085,16 @@
      u16 species = ScriptContext_GetVar(ctx);
      u8 level = (u8)ScriptContext_GetVar(ctx);
  
-+    if (platrevamp_static_battle_take(ctx, species, level, PLATREVAMP_STATIC_GIRATINA_ORIGIN)) {
-+        return TRUE;
++    /* platrevamp: a fight is the server's to deal, so the command asks across
++     * instead of computing one (mods/platrevamp/src/platrevamp_static.c). */
++    {
++        extern BOOL platrevamp_static_battle_take_giratina_origin(ScriptContext *ctx, u16 species, u8 level);
++
++        if (platrevamp_static_battle_take_giratina_origin(ctx, species, level)) {
++            return TRUE;
++        }
 +    }
 +
      Encounter_NewVsGiratinaOrigin(ctx->task, species, level, battleResultMaskPtr, TRUE);
      return TRUE;
  }
-@@ -4042,6 +4208,10 @@
+@@ -4041,6 +4104,16 @@
+     int *battleResultMaskPtr = FieldSystem_GetScriptMemberPtr(ctx->fieldSystem, SCRIPT_MANAGER_BATTLE_RESULT);
      u16 species = ScriptContext_GetVar(ctx);
      u8 level = (u8)ScriptContext_GetVar(ctx);
- 
-+    if (platrevamp_static_battle_take(ctx, species, level, PLATREVAMP_STATIC_FATEFUL)) {
-+        return TRUE;
-+    }
 +
++    /* platrevamp: a fight is the server's to deal, so the command asks across
++     * instead of computing one (mods/platrevamp/src/platrevamp_static.c). */
++    {
++        extern BOOL platrevamp_static_battle_take_fateful(ScriptContext *ctx, u16 species, u8 level);
++
++        if (platrevamp_static_battle_take_fateful(ctx, species, level)) {
++            return TRUE;
++        }
++    }
+ 
      Encounter_NewFatefulVsSpeciesAtLevel(ctx->task, species, level, battleResultMaskPtr, TRUE);
      return TRUE;
- }
-@@ -4145,6 +4315,24 @@
+@@ -4145,6 +4218,24 @@
  
  static BOOL ScrCmd_131(ScriptContext *ctx)
  {
@@ -264,7 +166,7 @@
      ov5_021DDBC8(ctx->task);
      return TRUE;
  }
-@@ -6369,6 +6557,15 @@
+@@ -6369,6 +6460,15 @@
      u16 *destVar = ScriptContext_GetVarPointer(ctx);
      FieldSystem *fieldSystem = ctx->fieldSystem;
  
@@ -280,15 +182,15 @@
      switch (obstacle) {
      case 0:
          ov6_0224899C(fieldSystem, destVar, 0, HEAP_ID_FIELD3);
-@@ -6379,6 +6576,11 @@
+@@ -6378,6 +6478,11 @@
+         break;
      case 2:
          ov6_0224899C(fieldSystem, destVar, 2, HEAP_ID_FIELD3);
-         break;
++        break;
 +    case 3:
 +        /* HeartGold's headbutted tree, the fourth row of the same table
 +         * (mods/platrevamp/src/platrevamp_headbutt_effect.c). */
 +        ov6_0224899C(fieldSystem, destVar, 3, HEAP_ID_FIELD3);
-+        break;
+         break;
      default:
          GF_ASSERT(FALSE);
-         break;

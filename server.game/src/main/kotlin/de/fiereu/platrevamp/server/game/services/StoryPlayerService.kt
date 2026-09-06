@@ -115,6 +115,13 @@ constructor(
    * The decomp's `GiveEgg`: the same grant as [givePokemon] with the egg bit set, which is the one
    * field that separates the two on the wire (`PokemonCodec`'s `eggBits`). It hatches into a level
    * 1 of its species, so that is the level it is rolled at.
+   *
+   * The friendship it is rolled with is replaced by the species' hatch cycles, because for an egg
+   * that byte is not friendship at all: it is the countdown, exactly where the game's own
+   * `Egg_CreateEgg` puts it. The client seats the egg into the engine's party with the byte as it
+   * stands, the field's step chain spends a cycle every 255 steps, and the report brings the number
+   * back — so the count survives a relog without a field of its own, and an egg handed out with a
+   * species' base friendship of 70 would have taken three and a half times as long as it should.
    */
   suspend fun giveEgg(session: SessionContext, state: PlayerState, dexId: Int): Pokemon? {
     val characterId = state.characterId ?: return null
@@ -126,6 +133,7 @@ constructor(
             container = PokemonContainer.PARTY,
             ot = stored.info.name,
             isEgg = true,
+            friendship = species.get(dexId)?.eggCycles ?: rolled.friendship,
         )
     val egg = characters.addPokemon(characterId, offered) ?: return null
     session.send(SocialListEntryAddPacket(egg))
@@ -140,8 +148,22 @@ constructor(
   }
 
   fun healParty(session: SessionContext, state: PlayerState) {
-    val characterId = state.characterId ?: return
-    val stored = characters.getCharacter(characterId) ?: return
+    val healed = healPartyStored(state.characterId ?: return) ?: return
+    session.send(
+        PokemonContainerPacket(
+            container = PokemonContainer.PARTY,
+            hasChange = true,
+            delete = false,
+            pokemon = healed,
+        ))
+  }
+
+  /**
+   * The half of [healParty] that writes, for a caller with nobody to tell. Returns the healed party
+   * so the caller can send it, or null when the character is not loaded.
+   */
+  fun healPartyStored(characterId: Long): List<Pokemon>? {
+    val stored = characters.getCharacter(characterId) ?: return null
     val healed =
         stored.pokemon.map { pokemon ->
           val definition = species.get(pokemon.dexId) ?: return@map pokemon
@@ -155,13 +177,7 @@ constructor(
           )
         }
     healed.forEach { characters.updatePokemon(characterId, it) }
-    session.send(
-        PokemonContainerPacket(
-            container = PokemonContainer.PARTY,
-            hasChange = true,
-            delete = false,
-            pokemon = healed,
-        ))
+    return healed
   }
 
   /** The decomp's `CheckItem`: whether the bag holds at least [quantity] of [item]. */
@@ -225,7 +241,14 @@ constructor(
   }
 }
 
-/** Builds a stable full bag snapshot. */
+/**
+ * Builds a stable full bag snapshot.
+ *
+ * The count is sixteen bits wide here and the client narrows it again to the bag's own ceiling, so
+ * a stack deeper than [BAG_MAX_QUANTITY_ITEM] is shown as that rather than cast into whatever the
+ * low sixteen bits happen to say. Nothing this server grants can reach it any more, but a bag
+ * filled before it could not is still a bag someone is carrying.
+ */
 fun storyItemStacksPacket(items: Map<Int, Int>) =
     itemStacksPacket(
         items.entries
@@ -234,9 +257,13 @@ fun storyItemStacksPacket(items: Map<Int, Int>) =
               ItemStack(
                   objectId = (itemId.toLong() shl 16) or ITEM_ENTITY_TAG,
                   itemId = itemId.toShort(),
-                  quantity = quantity.toShort(),
+                  quantity = wireQuantity(quantity),
               )
             })
+
+/** A bag count as the wire carries it, held to what the client's own bag can show. */
+private fun wireQuantity(quantity: Int): Short =
+    quantity.coerceIn(0, BAG_MAX_QUANTITY_ITEM).toShort()
 
 /**
  * A bag stack, not a monster. The open shop window only refreshes its count when the update arrives
@@ -249,7 +276,7 @@ fun itemStackUpdatePacket(itemId: Int, quantity: Int) =
             BattleAddPokemon(
                 entityId = (itemId.toLong() shl 16) or ITEM_ENTITY_TAG,
                 frontSpriteId = itemId.toShort(),
-                backSpriteId = quantity.toShort(),
+                backSpriteId = wireQuantity(quantity),
                 side = 1,
                 slot = 0,
                 partyIndex = -1,

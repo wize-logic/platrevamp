@@ -30,6 +30,7 @@ class MapsRenderer(
     regions.mapNotNull { it.marts }.forEach(::renderMarts)
     regions.map { it.headbuttLuts }.filter { it.isNotEmpty() }.forEach(::renderHeadbuttLuts)
     regions.filter { it.spawnLocations.isNotEmpty() }.forEach(::renderSpawnLocations)
+    regions.filter { it.dailyEncounters != null }.forEach(::renderDailyEncounters)
 
     val references = mutableListOf<String>()
     for (map in maps) {
@@ -79,7 +80,7 @@ class MapsRenderer(
                 "object PortedMarts {\n" +
                 "  val COMMON: List<Pair<Int, Int>> =\n      listOf(\n" +
                 marts.commonTiers.joinToString("") { "          ${it.first} to ${it.second},\n" } +
-                "      )\n\n" +
+                END_LIST +
                 "  val SPECIALTIES: List<List<Int>> =\n      listOf(\n" +
                 marts.specialties.joinToString("") {
                   "          listOf(${it.joinToString(", ")}),\n"
@@ -112,18 +113,71 @@ class MapsRenderer(
                       "bankId = ${it.heal.bank}.toByte(), mapId = ${it.heal.map}.toByte(), " +
                       "x = ${it.heal.x}.toShort(), y = ${it.heal.y}.toShort()),\n"
                 } +
-                "      )\n\n" +
+                END_LIST +
                 "  /** Fly's landing per row: header, x, z. */\n" +
                 "  val FLY: List<Triple<Int, Int, Int>> =\n      listOf(\n" +
                 region.spawnLocations.joinToString("") {
                   "          Triple(${it.flyHeader}, ${it.flyX}, ${it.flyZ}),\n"
                 } +
-                "      )\n\n" +
+                END_LIST +
                 "  /** Where warp id [id] lands, or null for an id off the table. */\n" +
                 "  fun healLocation(id: Int): HealLocation? = ROWS.getOrNull(id - 1)\n\n" +
                 "  /** The warp id whose row is [location], or null for a location that is no row. */\n" +
                 "  fun idFor(location: HealLocation?): Int? =\n" +
                 "      location?.let { ROWS.indexOf(it).takeIf { i -> i >= 0 }?.plus(1) }\n" +
+                "}\n")
+  }
+
+  /**
+   * The species the extra encounter archive keeps for the two maps that rotate: the Great Marsh's
+   * thirty-two per dex and the Trophy Garden's sixteen. Plain data, written rather than templated,
+   * and public because the pair is picked on the server -- the day's roll is the world's, so a
+   * client that kept its own would meet something nobody else could.
+   */
+  private fun renderDailyEncounters(region: ParsedRegion) {
+    val daily = region.dailyEncounters ?: return
+    val dir = File(outputDir, region.dailyPackage.replace('.', '/'))
+    dir.mkdirs()
+    fun list(name: String, doc: String, values: List<Int>): String =
+        "$doc  val $name: List<Int> =\n      listOf(\n" +
+            values.chunked(8).joinToString("") { "          ${it.joinToString(", ")},\n" } +
+            END_LIST
+    File(dir, "DailyEncounters.kt")
+        .writeText(
+            "package ${region.dailyPackage}\n\n" +
+                "/**\n" +
+                " * The species no map's own encounter archive carries: the extra archive's members\n" +
+                " * 8, 9 and 10, which the cartridge reads over slots 6 and 7 of the grass table of\n" +
+                " * the Great Marsh and of the Trophy Garden.\n" +
+                " *\n" +
+                " * The marsh reads [MARSH_NATIONAL_DEX] once the national dex is obtained and\n" +
+                " * [MARSH_LOCAL] before it, both slots taking the SAME species: the index is\n" +
+                " * [AREA_BITS] bits of the day's roll, cut at the area's own position in\n" +
+                " * [MARSH_AREAS]. The Trophy Garden takes two of [TROPHY_GARDEN_MONS], and only\n" +
+                " * once the national dex is obtained.\n" +
+                " */\n" +
+                "object DailyEncounters {\n" +
+                "  /** The wire region these headers belong to. */\n" +
+                "  const val REGION: Int = ${daily.regionId}\n\n" +
+                "  /** The six marsh headers, in the order the cartridge numbers the areas. */\n" +
+                "  val MARSH_AREAS: List<Int> = listOf(${daily.marshAreaHeaders.joinToString(", ")})\n\n" +
+                "  /** The Trophy Garden's header. */\n" +
+                "  const val TROPHY_GARDEN: Int = ${daily.trophyGardenHeader}\n\n" +
+                "  /** How many bits of the day's roll one marsh area's index is cut out of. */\n" +
+                "  const val AREA_BITS: Int = ${daily.marshAreaBits}\n\n" +
+                "  /** The mask that index is taken with. */\n" +
+                "  const val AREA_MASK: Int = ${daily.marshNationalDex.size - 1}\n\n" +
+                list(
+                    "MARSH_NATIONAL_DEX",
+                    "  /** Member 9: the marsh once the national dex is obtained. */\n",
+                    daily.marshNationalDex) +
+                list(
+                    "MARSH_LOCAL", "  /** Member 10: the marsh before it. */\n", daily.marshLocal) +
+                list(
+                        "TROPHY_GARDEN_MONS",
+                        "  /** Member 8: what Mr. Backlot's garden may hold. */\n",
+                        daily.trophyGardenMons)
+                    .removeSuffix("\n") +
                 "}\n")
   }
 
@@ -217,5 +271,8 @@ class MapsRenderer(
   companion object {
     private const val BASE_PACKAGE = "de.fiereu.platrevamp.maps.generated"
     private const val MARTS_PACKAGE = "$BASE_PACKAGE.ported"
+
+    /** Closing a rendered `listOf(` and leaving a blank line before the next member. */
+    private const val END_LIST = "      )\n\n"
   }
 }

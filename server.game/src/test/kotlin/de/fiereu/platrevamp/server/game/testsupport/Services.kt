@@ -18,8 +18,10 @@ import de.fiereu.platrevamp.server.game.script.ScriptRegistry
 import de.fiereu.platrevamp.server.game.script.ScriptRunner
 import de.fiereu.platrevamp.server.game.services.BattleService
 import de.fiereu.platrevamp.server.game.services.BlackoutService
+import de.fiereu.platrevamp.server.game.services.ChatLimits
 import de.fiereu.platrevamp.server.game.services.DialogService
 import de.fiereu.platrevamp.server.game.services.EncounterService
+import de.fiereu.platrevamp.server.game.services.EncounterVariantService
 import de.fiereu.platrevamp.server.game.services.FieldMoveService
 import de.fiereu.platrevamp.server.game.services.GrantBudget
 import de.fiereu.platrevamp.server.game.services.GuildService
@@ -32,6 +34,7 @@ import de.fiereu.platrevamp.server.game.services.MovementService
 import de.fiereu.platrevamp.server.game.services.MultiplayerService
 import de.fiereu.platrevamp.server.game.services.NpcService
 import de.fiereu.platrevamp.server.game.services.PresenceService
+import de.fiereu.platrevamp.server.game.services.SafariService
 import de.fiereu.platrevamp.server.game.services.ScriptMovementService
 import de.fiereu.platrevamp.server.game.services.ScriptWarpService
 import de.fiereu.platrevamp.server.game.services.ShopService
@@ -84,7 +87,13 @@ fun movementService(
       presence,
       mapManager,
       store,
-      EncounterService(store, battles, WorldClock(), ItemRegistry(), mapManager),
+      EncounterService(
+          store,
+          battles,
+          ItemRegistry(),
+          mapManager,
+          EncounterVariantService(WorldClock()),
+          safariService(store, mapManager, presence)),
       MapScriptService(
           entryScripts,
           scriptRunner(store, mapManager, interest, battles, scripts),
@@ -93,6 +102,7 @@ fun movementService(
       ),
       trainerSightService(store, mapManager, interest, battles, scripts),
       fieldMoveService(store, mapManager, presence),
+      safariService(store, mapManager, presence),
       ViolationLog(),
   )
 }
@@ -175,7 +185,20 @@ fun loginService(
  * start a battle, and the battle service that ends one holds this.
  */
 fun blackoutService(store: CharacterStore, runner: () -> ScriptRunner): BlackoutService =
-    BlackoutService(store, Provider { runner() })
+    BlackoutService(store, storyPlayerService(store), Provider { runner() })
+
+/** A real [StoryPlayerService] over [store]. */
+fun storyPlayerService(store: CharacterStore): StoryPlayerService {
+  val species = SpeciesRegistry()
+  val moves = MoveRegistry()
+  return StoryPlayerService(
+      store,
+      WildMonFactory(species, moves, LearnsetRegistry(), EntityIdService()),
+      species,
+      moves,
+      ItemRegistry(),
+  )
+}
 
 /**
  * A real [ScriptRunner]. It launches on whatever scope the session carries under SCRIPT_SCOPE, so
@@ -187,6 +210,13 @@ fun scriptRunner(
     interest: InterestManager = InterestManager(),
     battles: BattleService = battleService(store, interest),
     scripts: ScriptRegistry = ScriptRegistry(emptyMap()),
+    /**
+     * The white out a script may leave owed. Its own runner factory is never reached from here: the
+     * deferred white out runs on the coroutine that is already inside this runner.
+     */
+    blackout: () -> BlackoutService = {
+      blackoutService(store) { error("this fixture's white out starts no script of its own") }
+    },
 ): ScriptRunner {
   val mapLoad = MapLoadService(mapManager)
   val presence = PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
@@ -208,6 +238,7 @@ fun scriptRunner(
       MapEntryScripts(scripts, story),
       ShopService(store, items),
       FieldMoveService(mapManager, store, presence, ScriptMovementService(mapManager, npcs, store)),
+      Provider { blackout() },
   )
 }
 
@@ -218,10 +249,23 @@ fun staticEncounterService(
     battles: BattleService = battleService(store, interest, mapManager),
 ): StaticEncounterService = StaticEncounterService(NpcService(mapManager, store), battles, store)
 
+/**
+ * A real [SafariService]; its warp out of the marsh needs the same collaborators a script's does.
+ */
+fun safariService(
+    store: CharacterStore,
+    mapManager: MapManager = MapManager(),
+    presence: PresenceService =
+        PresenceService(
+            InterestManager(), PassThroughInterestPolicy(), MapLoadService(mapManager), store),
+): SafariService =
+    SafariService(store, ScriptWarpService(mapManager, MapLoadService(mapManager), store, presence))
+
 fun battleService(
     store: CharacterStore,
     interest: InterestManager,
     mapManager: MapManager = MapManager(),
+    safari: SafariService = safariService(store, mapManager),
 ): BattleService {
   val species = SpeciesRegistry()
   val moves = MoveRegistry()
@@ -244,6 +288,8 @@ fun battleService(
           blackout = blackout,
           budget = GrantBudget(),
           violations = ViolationLog(),
+          safariService = safari,
+          chatLimits = ChatLimits(ViolationLog()),
       )
   return battles
 }

@@ -50,6 +50,8 @@
 #include "constants/heap.h"
 #include "heap.h"
 
+#include "../../../include/endpoint.h"
+
 /* How much bigger than the engine's own each field heap is built, in bytes.
  *
  * These are adjustments and not sizes: the engine's number for FIELD1 varies by
@@ -100,9 +102,13 @@
 
 int platrevamp_heap_report_enabled(void);
 
+/* An adjustment out of the environment. Every caller of this is a door: a heap
+ * sized from outside is one a player could shrink until a map load fails, so
+ * the read goes through platrevamp_dev_env (endpoint.h) and a release keeps the
+ * defaults above. */
 static long env_delta(const char *name, long fallback)
 {
-    const char *v = getenv(name);
+    const char *v = platrevamp_dev_env(name);
     char *end;
     long n;
 

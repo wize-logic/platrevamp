@@ -91,7 +91,7 @@ private class Contest(
  *
  * **What the server owns is the settlement, and it owns it by agreement.** Every client runs the
  * whole contest from the same relayed inputs and arrives at the same placements or none of them is
- * right, so the vector is taken only when every seat that is still present reports the same one. A
+ * right, so the vector is taken only when every seat that did not walk out reports the same one. A
  * disagreement means the engines were not in the same contest, and guessing which to believe is
  * worse than recording neither.
  */
@@ -367,6 +367,11 @@ constructor(
       sessions.getByCharacterId(otherId)?.send(out)
     }
     log.info { "char=$charId left link contest ${contest.id} from seat $seat" }
+    // The seat that walked out can be the only one anybody was still waiting on. Nothing else came
+    // back to look: a contest whose last unreported seat left settled nothing, so everybody who did
+    // finish it lost the ribbon they had earned and stayed seated -- unable to enter another --
+    // until they logged out.
+    trySettle(contest)
     if (contest.gone.size >= contest.seats.size) {
       running.remove(contest.id)
       log.info { "Link contest ${contest.id} is empty and is over" }
@@ -391,12 +396,28 @@ constructor(
       return
     }
     contest.reported[seat] = placement
+    trySettle(contest)
+  }
+
+  /**
+   * Take the result once there is nothing left to wait for.
+   *
+   * Called from the last report and from a seat walking out, because either can be what completes
+   * the set. A seat that reported still counts after it has gone: it ran the whole contest and said
+   * so, and the client sends its placements and then closes the pipe, so which of the two lands
+   * first is a race rather than a difference.
+   */
+  private fun trySettle(contest: Contest) {
+    if (contest.settled.get()) return
 
     // Read each seat's answer once and keep it, rather than testing for presence and reading again:
     // a seat can leave between the two, and then the set that decided this was complete is not the
     // set being compared.
-    val present = contest.seats.indices.filter { it !in contest.gone }
-    val answers = present.map { contest.reported[it] ?: return }.distinct()
+    val answered = contest.seats.indices.mapNotNull { s -> contest.reported[s]?.let { s to it } }
+    val heard = answered.map { it.first }.toSet()
+    if (contest.seats.indices.any { it !in heard && it !in contest.gone }) return
+    if (answered.isEmpty()) return
+    val answers = answered.map { it.second }.distinct()
 
     // Exactly one thread settles, whichever gets here first with the set complete.
     if (!contest.settled.compareAndSet(false, true)) return
@@ -415,7 +436,7 @@ constructor(
       // was typed. This agreement is that way: it is the only moment the server can say a contest
       // really happened, so it is where the entitlement to a ribbon is issued. Every seat that
       // stayed to the end gets one, and the first new ribbon reported afterwards spends it.
-      for (seat in present) ribbonCredits.award(contest.seats[seat])
+      for ((seat, _) in answered) ribbonCredits.award(contest.seats[seat])
     }
     running.remove(contest.id)
     for (id in contest.seats) seatedIn.remove(id)

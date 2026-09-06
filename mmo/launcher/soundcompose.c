@@ -2225,10 +2225,10 @@ int mmo_sound_slot_status(const mmo_launch_settings *s, int slot,
         if (path[0] != '\0') {
             char code[5] = "";
             const char *nm = file_cart_name(path, code);
-            int right = (slot == 1 && (strncmp(code, "IPK", 3) == 0
-                                       || strncmp(code, "IPG", 3) == 0))
-                     || (slot == 2 && (strncmp(code, "IRB", 3) == 0
-                                       || strncmp(code, "IRA", 3) == 0));
+            /* The same gate the front door uses, off the same registry: the
+             * settings face and a refusal must not disagree about what a
+             * cartridge is. */
+            int right = mmo_launch_cart_is(slot, code);
             const char *base = mmo_plat_last_sep(path);
             FILE *mf = fopen(path, "rb");
             char magic[4] = "";

@@ -40,7 +40,7 @@ class ClientRevisionFloorTest :
         // The operator's own live document, signature and all, as it was served. It carries
         // min_ipa_revision beside min_revision, which is exactly the pair a reader that went
         // looking for the first "min...revision" it could see would get wrong.
-        val fixture = repoRoot().resolve("launcher/src/test/resources/fixtures/feeds/main_feed.txt")
+        val fixture = repoRoot().resolve("mmo/tests/fixtures/feeds/main_feed.txt")
         Files.exists(fixture) shouldBe true
         val floor = ClientRevisionFloor(fixture)
         floor.current() shouldBe 32763

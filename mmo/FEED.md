@@ -16,11 +16,10 @@ The format is the PokeMMO 31914 updater's, recovered from its own
 one for three reasons, in this order:
 
 * **There is an oracle.** Two real feeds and the operator's own detached
-  signatures over them are committed at
-  `launcher/src/test/resources/fixtures/feeds/`. A format of our own would have
-  had no signed document to test against until we published one, which means
-  the signature path would have gone in untested — and that is the one part of
-  this where a bug is silent.
+  signatures over them are committed at `mmo/tests/fixtures/feeds/`. A format of
+  our own would have had no signed document to test against until we published
+  one, which means the signature path would have gone in untested — and that is
+  the one part of this where a bug is silent.
 * **There is already a server for it.** The Kotlin `:launcher` module reads,
   writes and serves this format, so the two halves of a release can be checked
   against each other without a second implementation appearing first.
@@ -269,7 +268,7 @@ a key with no feed is a check that never runs, and each of those reads as
 protection while being none. A build tree configures neither and the check is
 skipped.
 
-The two RSA-3072 keys the retail client trusts are already in the tree at
-`launcher/src/main/kotlin/de/fiereu/platrevamp/launcher/client/PokemmoFeedKeys.kt`;
-the C suite reads them from there rather than keeping a second copy, so if that
-list is ever corrected the suite follows it.
+The two RSA-3072 keys the retail client trusts are in the tree at
+`mmo/tests/fixtures/feeds/pokemmo_keys.txt`, beside the feeds they verify; the C
+suite reads them from there rather than compiling a copy in, so if that list is
+ever corrected the suite follows it.

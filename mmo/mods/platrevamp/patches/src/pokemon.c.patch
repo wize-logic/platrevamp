@@ -1,281 +1,166 @@
 --- a/src/pokemon.c
 +++ b/src/pokemon.c
-@@ -2834,6 +2834,21 @@
+@@ -56,6 +56,18 @@
+ #include "res/pokemon/regional_pokedex_size.h"
+ #include "res/trainers/classes/trbgra.naix"
+ 
++/* platrevamp: a species this cartridge never shipped with. Every archive below is
++ * indexed by species id, stops at 494, and none of the reads has a ceiling of
++ * its own, so a monster the server named reads past the end of one. What to
++ * read instead is mods/platrevamp/src/platrevamp_species.c and platrevamp_sprite.c; each
++ * of these answers the engine's own value for a species this game does have, so
++ * a build with no fill reads exactly what it always read. */
++extern int platrevamp_species_member_index(int species);
++extern void platrevamp_species_sprite_read(NARC *narc, u16 species, void *out);
++extern int platrevamp_species_no_sinnoh_dex(unsigned species);
++extern int platrevamp_sprite_undrawable(unsigned species);
++extern u16 platrevamp_sprite_drawable_species(u16 species);
++
+ #define FATEFUL_ENCOUNTER_LOCATION 3002
+ 
+ static const s8 sNatureFlavorAffinities[][5] = {
+@@ -2834,6 +2846,9 @@
  
  void BuildPokemonSpriteTemplate(PokemonSpriteTemplate *spriteTemplate, u16 species, u8 gender, u8 face, u8 shiny, u8 form, u32 personality)
  {
-+    /* platrevamp: this function has no ceiling of its own. Species 494 computes
-+     * member 2964 of an archive with 2964, and the read after it is guarded by
-+     * one assertion this port used to discard (mmo/ASSETS.md). That was
-+     * unreachable while the two halves stopped at the same species; the
-+     * server's table now names 649, so a monster the archive has no sheet for
-+     * can be sitting in a box. Ask first, and fall back to the placeholder the
-+     * icon path has always used for the same case. */
-+    {
-+        extern int platrevamp_sprite_undrawable(unsigned species);
-+
-+        if (platrevamp_sprite_undrawable(species)) {
-+            species = SPECIES_NONE;
-+        }
-+    }
++    /* platrevamp: a species with no sheet draws the placeholder. */
++    species = platrevamp_sprite_drawable_species(species);
 +
      spriteTemplate->spindaSpots = 0;
      spriteTemplate->dummy = 0;
      spriteTemplate->personality = 0;
-@@ -3030,6 +3045,21 @@
+@@ -3030,6 +3045,9 @@
   */
  static void BuildPokemonSpriteTemplateDP(PokemonSpriteTemplate *spriteTemplate, u16 species, u8 gender, u8 face, u8 shiny, u8 form, u32 personality)
  {
-+    /* platrevamp: this function has no ceiling of its own. Species 494 computes
-+     * member 2964 of an archive with 2964, and the read after it is guarded by
-+     * one assertion this port used to discard (mmo/ASSETS.md). That was
-+     * unreachable while the two halves stopped at the same species; the
-+     * server's table now names 649, so a monster the archive has no sheet for
-+     * can be sitting in a box. Ask first, and fall back to the placeholder the
-+     * icon path has always used for the same case. */
-+    {
-+        extern int platrevamp_sprite_undrawable(unsigned species);
-+
-+        if (platrevamp_sprite_undrawable(species)) {
-+            species = SPECIES_NONE;
-+        }
-+    }
++    /* platrevamp: a species with no sheet draws the placeholder. */
++    species = platrevamp_sprite_drawable_species(species);
 +
      spriteTemplate->spindaSpots = 0;
      spriteTemplate->dummy = 0;
      spriteTemplate->personality = 0;
-@@ -3190,6 +3220,19 @@
+@@ -3190,6 +3208,12 @@
  
  u8 LoadPokemonSpriteYOffset(u16 species, u8 gender, u8 face, u8 form, u32 personality)
  {
-+    /* platrevamp: one byte per (species, face, gender) with no ceiling, so a
-+     * species past the archive's last reads past its end and the sprite is
-+     * seated on whatever came back. A species the sprite overlay does not
-+     * serve draws the placeholder anyway; seat that at zero. With a fill the
-+     * member is the overlay's and the read below is the engine's own. */
-+    {
-+        extern int platrevamp_sprite_undrawable(unsigned species);
-+
-+        if (platrevamp_sprite_undrawable(species)) {
-+            return 0;
-+        }
++    /* platrevamp: one byte per (species, face, gender) with no ceiling. A species
++     * with no sheet draws the placeholder, which is seated at zero. */
++    if (platrevamp_sprite_undrawable(species)) {
++        return 0;
 +    }
 +
      form = Pokemon_SanitizeFormId(species, form);
  
      enum NarcID narcID;
-@@ -3278,6 +3321,19 @@
+@@ -3278,6 +3302,11 @@
  
  static u8 LoadPokemonDPSpriteHeight(u16 species, u8 gender, u8 face, u8 form, u32 personality)
  {
-+    /* platrevamp: one byte per (species, face, gender) with no ceiling, so a
-+     * species past the archive's last reads past its end and the sprite is
-+     * seated on whatever came back. A species the sprite overlay does not
-+     * serve draws the placeholder anyway; seat that at zero. With a fill the
-+     * member is the overlay's and the read below is the engine's own. */
-+    {
-+        extern int platrevamp_sprite_undrawable(unsigned species);
-+
-+        if (platrevamp_sprite_undrawable(species)) {
-+            return 0;
-+        }
++    /* platrevamp: likewise, in the Diamond and Pearl sprite path. */
++    if (platrevamp_sprite_undrawable(species)) {
++        return 0;
 +    }
 +
      // TODO enum values?
      form = Pokemon_SanitizeFormId(species, form);
  
-@@ -4079,6 +4135,19 @@
+@@ -4079,6 +4108,14 @@
  {
      u16 result;
  
-+    /* platrevamp: this table is ONE member covering species 0..493, indexed by
-+     * byte offset, so a ported species reads past the end of it rather than
-+     * past the end of an archive. Sinnoh does not have those species and zero
-+     * is what every caller reads as "not in this dex", so this is the true
-+     * answer as well as the bounded one. */
-+    {
-+        extern int platrevamp_species_no_sinnoh_dex(unsigned species);
-+
-+        if (platrevamp_species_no_sinnoh_dex(species)) {
-+            return 0;
-+        }
++    /* platrevamp: ONE member covering species 0..493, indexed by byte offset, so a
++     * ported species reads past the end of the member rather than of the
++     * archive. Zero is what every caller reads as "not in this dex", which is
++     * the true answer for those species as well as the bounded one. */
++    if (platrevamp_species_no_sinnoh_dex(species)) {
++        return 0;
 +    }
 +
      NARC_ReadFromMemberByIndexPair(&result, NARC_INDEX_POKETOOL__PL_POKEZUKAN, 0, species * 2, 2);
  
      return result;
-@@ -4585,6 +4654,18 @@
+@@ -4585,7 +4622,7 @@
  void Pokemon_LoadLevelUpMovesOf(int monSpecies, int monForm, u16 *monLevelUpMoves)
  {
      monSpecies = Pokemon_GetFormNarcIndex(monSpecies, monForm);
-+    /* platrevamp: a species a fill appended lives past the end of this archive,
-+     * at a base the fill and the client share (mmo/src/species_port.gen.h).
-+     * Without a fill this answers no and the read is the engine's own. */
-+    {
-+        extern int platrevamp_species_member(int species, int *member);
-+        int ported;
-+
-+        if (platrevamp_species_member(monSpecies, &ported)) {
-+            monSpecies = ported;
-+        }
-+    }
-+
-     NARC_ReadWholeMemberByIndexPair(monLevelUpMoves, NARC_INDEX_POKETOOL__PERSONAL__WOTBL, monSpecies);
+-    NARC_ReadWholeMemberByIndexPair(monLevelUpMoves, NARC_INDEX_POKETOOL__PERSONAL__WOTBL, monSpecies);
++    NARC_ReadWholeMemberByIndexPair(monLevelUpMoves, NARC_INDEX_POKETOOL__PERSONAL__WOTBL, platrevamp_species_member_index(monSpecies));
  }
  
-@@ -4800,17 +4881,53 @@
+ void PlayCryWithParams(ChatotCry *chatotCry, enum PokemonCryMod cryMod, u16 species, int form, int pan, int volume, int forceDefaultChatot, enum HeapID heapID)
+@@ -4800,18 +4837,18 @@
  
  static void SpeciesData_LoadSpecies(int monSpecies, SpeciesData *speciesData)
  {
-+    /* platrevamp: a species a fill appended lives past the end of this archive,
-+     * at a base the fill and the client share (mmo/src/species_port.gen.h).
-+     * Without a fill this answers no and the read is the engine's own. */
-+    {
-+        extern int platrevamp_species_member(int species, int *member);
-+        int ported;
-+
-+        if (platrevamp_species_member(monSpecies, &ported)) {
-+            monSpecies = ported;
-+        }
-+    }
-+
-     NARC_ReadWholeMemberByIndexPair(speciesData, NARC_INDEX_POKETOOL__PERSONAL__PL_PERSONAL, monSpecies);
+-    NARC_ReadWholeMemberByIndexPair(speciesData, NARC_INDEX_POKETOOL__PERSONAL__PL_PERSONAL, monSpecies);
++    NARC_ReadWholeMemberByIndexPair(speciesData, NARC_INDEX_POKETOOL__PERSONAL__PL_PERSONAL, platrevamp_species_member_index(monSpecies));
  }
  
  static void SpeciesData_LoadForm(int monSpecies, int monForm, SpeciesData *speciesData)
  {
      monSpecies = Pokemon_GetFormNarcIndex(monSpecies, monForm);
-+    /* platrevamp: a species a fill appended lives past the end of this archive,
-+     * at a base the fill and the client share (mmo/src/species_port.gen.h).
-+     * Without a fill this answers no and the read is the engine's own. */
-+    {
-+        extern int platrevamp_species_member(int species, int *member);
-+        int ported;
-+
-+        if (platrevamp_species_member(monSpecies, &ported)) {
-+            monSpecies = ported;
-+        }
-+    }
-+
-     NARC_ReadWholeMemberByIndexPair(speciesData, NARC_INDEX_POKETOOL__PERSONAL__PL_PERSONAL, monSpecies);
+-    NARC_ReadWholeMemberByIndexPair(speciesData, NARC_INDEX_POKETOOL__PERSONAL__PL_PERSONAL, monSpecies);
++    NARC_ReadWholeMemberByIndexPair(speciesData, NARC_INDEX_POKETOOL__PERSONAL__PL_PERSONAL, platrevamp_species_member_index(monSpecies));
  }
  
  static void LoadSpeciesEvolutions(int monSpecies, SpeciesEvolution speciesEvolutions[MAX_EVOLUTIONS])
  {
-+    /* platrevamp: a species a fill appended lives past the end of this archive,
-+     * at a base the fill and the client share (mmo/src/species_port.gen.h).
-+     * Without a fill this answers no and the read is the engine's own. */
-+    {
-+        extern int platrevamp_species_member(int species, int *member);
-+        int ported;
-+
-+        if (platrevamp_species_member(monSpecies, &ported)) {
-+            monSpecies = ported;
-+        }
-+    }
-+
-     NARC_ReadWholeMemberByIndexPair(speciesEvolutions, NARC_INDEX_POKETOOL__PERSONAL__EVO, monSpecies);
+-    NARC_ReadWholeMemberByIndexPair(speciesEvolutions, NARC_INDEX_POKETOOL__PERSONAL__EVO, monSpecies);
++    NARC_ReadWholeMemberByIndexPair(speciesEvolutions, NARC_INDEX_POKETOOL__PERSONAL__EVO, platrevamp_species_member_index(monSpecies));
  }
  
-@@ -5131,7 +5248,15 @@
+ static void Pokemon_EncryptData(void *data, u32 bytes, u32 seed)
+@@ -5131,7 +5168,7 @@
      int face = Pokemon_Face(clientType);
  
      SpeciesSpriteData data;
 -    NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+    /* platrevamp: a ported species has no row in this table of 494; the plugin
-+     * answers a neutral one for it (mmo/ASSETS.md, "Black's loops"). */
-+    {
-+        extern int platrevamp_species_sprite_data(unsigned species, void *out);
-+
-+        if (!platrevamp_species_sprite_data(species, &data)) {
-+            NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+        }
-+    }
++    platrevamp_species_sprite_read(narc, species, &data);
      MI_CpuCopy8(data.faceAnims[face].frames, frames, sizeof(SpriteAnimFrame) * MAX_ANIMATION_FRAMES);
  }
  
-@@ -5140,7 +5265,15 @@
+@@ -5140,7 +5177,7 @@
      int faceType = (face == FACE_FRONT) ? 0 : 1;
  
      SpeciesSpriteData spriteData;
 -    NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &spriteData);
-+    /* platrevamp: a ported species has no row in this table of 494; the plugin
-+     * answers a neutral one for it (mmo/ASSETS.md, "Black's loops"). */
-+    {
-+        extern int platrevamp_species_sprite_data(unsigned species, void *out);
-+
-+        if (!platrevamp_species_sprite_data(species, &spriteData)) {
-+            NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &spriteData);
-+        }
-+    }
++    platrevamp_species_sprite_read(narc, species, &spriteData);
  
      PokemonAnimTemplate animTemplate;
      animTemplate.animation = spriteData.faceAnims[faceType].animation;
-@@ -5155,7 +5288,15 @@
+@@ -5155,7 +5192,7 @@
      int face = Pokemon_Face(clientType);
  
      SpeciesSpriteData data;
 -    NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+    /* platrevamp: a ported species has no row in this table of 494; the plugin
-+     * answers a neutral one for it (mmo/ASSETS.md, "Black's loops"). */
-+    {
-+        extern int platrevamp_species_sprite_data(unsigned species, void *out);
-+
-+        if (!platrevamp_species_sprite_data(species, &data)) {
-+            NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+        }
-+    }
++    platrevamp_species_sprite_read(narc, species, &data);
  
      *cryDelay = data.faceAnims[face].cryDelay;
  }
-@@ -5164,7 +5305,15 @@
+@@ -5164,7 +5201,7 @@
  {
      SpeciesSpriteData data;
  
 -    NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+    /* platrevamp: a ported species has no row in this table of 494; the plugin
-+     * answers a neutral one for it (mmo/ASSETS.md, "Black's loops"). */
-+    {
-+        extern int platrevamp_species_sprite_data(unsigned species, void *out);
-+
-+        if (!platrevamp_species_sprite_data(species, &data)) {
-+            NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+        }
-+    }
++    platrevamp_species_sprite_read(narc, species, &data);
      *yOffset = data.yOffset;
  }
  
-@@ -5172,7 +5321,15 @@
+@@ -5172,7 +5209,7 @@
  {
      SpeciesSpriteData data;
  
 -    NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+    /* platrevamp: a ported species has no row in this table of 494; the plugin
-+     * answers a neutral one for it (mmo/ASSETS.md, "Black's loops"). */
-+    {
-+        extern int platrevamp_species_sprite_data(unsigned species, void *out);
-+
-+        if (!platrevamp_species_sprite_data(species, &data)) {
-+            NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+        }
-+    }
++    platrevamp_species_sprite_read(narc, species, &data);
      *xOffsetShadow = data.xOffsetShadow;
  }
  
-@@ -5180,7 +5337,15 @@
+@@ -5180,7 +5217,7 @@
  {
      SpeciesSpriteData data;
  
 -    NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+    /* platrevamp: a ported species has no row in this table of 494; the plugin
-+     * answers a neutral one for it (mmo/ASSETS.md, "Black's loops"). */
-+    {
-+        extern int platrevamp_species_sprite_data(unsigned species, void *out);
-+
-+        if (!platrevamp_species_sprite_data(species, &data)) {
-+            NARC_ReadFromMember(narc, 0, species * sizeof(SpeciesSpriteData), sizeof(SpeciesSpriteData), &data);
-+        }
-+    }
++    platrevamp_species_sprite_read(narc, species, &data);
      *shadowSize = data.shadowSize;
  }
  

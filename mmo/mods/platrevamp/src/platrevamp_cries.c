@@ -26,6 +26,7 @@
 #include "sound_playback.h"
 #include "constants/heap.h"
 
+#include "../../../include/endpoint.h"
 #include "../../../include/species_port.h"
 
 #define CRIES_MAGIC "OCRY"
@@ -108,7 +109,7 @@ static void bind_once(void)
 void platrevamp_cries_debug_tick(int settled)
 {
     static int done;
-    const char *want = getenv("PLATREVAMP_CRY");
+    const char *want = platrevamp_dev_env("PLATREVAMP_CRY");
     int species;
 
     if (done || !settled || want == NULL || want[0] == '\0')

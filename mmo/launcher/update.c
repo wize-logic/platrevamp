@@ -442,13 +442,26 @@ int mmo_update_run(const char *url, const char *ca, const char *feed_dir,
         if (is_self) {
             char old[sizeof path + 4];
 
+            /* A running image cannot be replaced on Windows, but it can be
+             * renamed out of the way -- and the `.old` an earlier update left
+             * is a destination that already exists, which is the one case a
+             * plain rename() refuses there. A root with no launcher in it yet
+             * is not a failure: there is nothing to step aside. */
             snprintf(old, sizeof old, "%s.old", path);
-            remove(old);
-            rename(path, old);
-        } else {
-            remove(path);
+            if (mmo_plat_rename_over(path, old) != 0 &&
+                access(path, F_OK) == 0) {
+                docs_free(&docs);
+                return fail(msg, msgcap, "%.300s is in the way and cannot be "
+                                         "moved aside -- close any other "
+                                         "PlatRevamp and try again", f->name,
+                            NULL);
+            }
         }
-        if (rename(stage, path) != 0) {
+        /* One call, not remove-then-rename: the replacement either happens or
+         * it does not, and a failure leaves the file that was there. Removing
+         * first opens a window in which the install has neither, and it is
+         * the window a crash or a denied rename stops in. */
+        if (mmo_plat_rename_over(stage, path) != 0) {
             docs_free(&docs);
             return fail(msg, msgcap, "%.300s cannot be replaced -- the "
                                      "install may need a repair", f->name,

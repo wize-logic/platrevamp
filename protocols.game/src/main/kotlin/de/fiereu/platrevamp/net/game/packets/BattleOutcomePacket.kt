@@ -3,6 +3,7 @@ package de.fiereu.platrevamp.net.game.packets
 import de.fiereu.bytecodec.*
 import de.fiereu.platrevamp.common.ContestConditions
 import de.fiereu.platrevamp.common.ContestType
+import de.fiereu.platrevamp.common.MON_STATUS_MASK
 
 /**
  * What an engine-run scene left each party member as.
@@ -18,7 +19,11 @@ import de.fiereu.platrevamp.common.ContestType
  * an empty slot. The species on the tail is what the engine holds the monster as now, which is the
  * only way an evolution the engine ran reaches this server, and the friendship after it is the same
  * for the walking and the level ups that raise it. The held item on the end is the monster half of
- * a GIVE or a TAKE; the bag half arrives on its own report.
+ * a GIVE or a TAKE; the bag half arrives on its own report, and the egg bit after it is how a hatch
+ * reaches the record: the engine counts an egg's cycles down and runs the hatch itself. The
+ * condition word last is what the fight left behind that the hit points do not say — poison, a
+ * burn, paralysis, sleep, a freeze — which lived and died inside the session until the record had
+ * somewhere to keep it.
  *
  * This packet is not retail's; see `mmo/DIVERGENCE.md`.
  */
@@ -66,6 +71,32 @@ data class BattleOutcomeMon(
      * this catalogue blanked out, or an engine id with no item data behind it.
      */
     val heldItemId: Int = -1,
+    /**
+     * Whether the engine still holds this monster as an egg.
+     *
+     * A party egg is seated with the bit set and its remaining cycles in the friendship byte,
+     * exactly where the game's own `Egg_CreateEgg` keeps them; the field's step chain spends a
+     * cycle every 255 steps and runs the hatch scene when the last one goes, and that scene is what
+     * clears the bit. So this is the only thing on the wire that says an egg has stopped being one.
+     *
+     * It falls and never rises: the server takes a `false` over a record that holds an egg and
+     * ignores a `true` outright, because nothing a client can do turns a monster back into one.
+     */
+    val isEgg: Boolean = false,
+    /**
+     * What the scene left the monster suffering from: the client engine's own condition word, 0 for
+     * a healthy one.
+     *
+     * A fight leaves poison, a burn, paralysis, sleep or a freeze behind, and a Pokemon Center, a
+     * Full Heal or a monster that fainted takes one away. All of that is the engine's, in a dozen
+     * places, and none of it is describable as an event on this wire — so the report carries the
+     * word the engine currently holds, the same way it carries the friendship and the contest
+     * conditions. 0 is a claim like any other and the ordinary one.
+     *
+     * It is not spent against anything. Nothing here is bought by being ill, and clearing a status
+     * is something the player's own Center does for free, so what a client says is what is written.
+     */
+    val status: Int = 0,
 )
 
 data class BattleOutcomePacket(
@@ -93,6 +124,8 @@ private val BattleOutcomeMonCodec =
         val species = field(U16LE) { it.species }
         val friendship = field(S16LE) { it.friendship.toShort() }
         val heldItemId = field(S16LE) { it.heldItemId.toShort() }
+        val isEgg = field(Bool) { it.isEgg }
+        val status = field(U16LE) { it.status and MON_STATUS_MASK }
         return BattleOutcomeMon(
             id,
             level,
@@ -110,6 +143,8 @@ private val BattleOutcomeMonCodec =
             species = species,
             friendship = friendship.toInt(),
             heldItemId = heldItemId.toInt(),
+            isEgg = isEgg,
+            status = status and MON_STATUS_MASK,
         )
       }
     }

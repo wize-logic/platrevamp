@@ -484,9 +484,12 @@ class OfflineImportService(
    *
    * A new id every time: the personality value is the monster's identity and the row id is this
    * server's, so re-importing the same save twice must not try to reuse a row a rollback may have
-   * taken away. It arrives at full health -- the save's own current hp is not one of the fields the
-   * door reads, and a monster that came back fainted from a file would be a strange thing to
-   * inflict on somebody who just came online.
+   * taken away. It arrives at full hit points -- the save's own current hp is not one of the fields
+   * the door reads, and a monster that came back fainted from a file would be a strange thing to
+   * inflict on somebody who just came online -- but it keeps the CONDITION the file left it in,
+   * which is a different thing: the poison, the burn and the paralysis are the client engine's to
+   * clear, at a Pokemon Center or with a Full Heal, and healing them here for free would pay a bill
+   * the player still owes.
    */
   private fun monsterFor(characterId: Long, monster: OfflineMonster, at: LocalDateTime): Pokemon {
     val evs =
@@ -523,6 +526,7 @@ class OfflineImportService(
         form = monster.form,
         friendship = monster.friendship,
         heldItemId = monster.heldItemId,
+        status = monster.status,
         // What the save's own contests and Poffins left on it. The ball it is in, the Pokerus it
         // is carrying and its box markings come across too and stop here: the record has nowhere
         // to keep them.

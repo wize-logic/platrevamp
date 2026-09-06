@@ -78,8 +78,10 @@ for _ in $(seq 1 50); do
     sleep 0.1
 done
 if [ -z "$port" ]; then
+    # The signature checks above already ran, so leaving with 0 here would
+    # throw away a real failure on the way out. Skip the rest, keep the verdict.
     echo "  SKIP python's http.server did not start"
-    exit 0
+    exit "$fail"
 fi
 
 # --------------------------------------------------------- the player's side
@@ -374,6 +376,67 @@ if make -C "$ROOT" launcher LAUNCHER="$tmp/platrevamp-launch-pinned" \
 else
     bad "a pinned launcher builds (make launcher FEED_URL=... FEED_KEY=...)"
     tail -5 "$tmp/pinned-build.log" | sed 's/^/       /'
+fi
+
+# ------------------------------------------------ what the publish reads back
+# publish.sh ends by driving this same --update against a throwaway root over
+# the address it baked, and it decides whether the channel is live by taking
+# the revision out of the LAST line. That makes the wording a coupling between
+# two files: a verdict that stopped naming the revision, or a progress line
+# arriving after it, would leave a publish unable to tell a channel it just
+# wrote from one a proxy is still caching.
+rm -rf "$tmp/root4"
+mkdir -p "$tmp/root4"
+PLATREVAMP_ROOT="$tmp/root4" "$LAUNCHER" --config "$tmp/launcher.cfg" --update \
+    > "$tmp/empty.log" 2>&1
+got=$(tail -1 "$tmp/empty.log" | sed -n 's/.*revision \([0-9]*\).*/\1/p')
+if [ "$got" = "5" ] && [ -f "$tmp/root4/res/data.bin" ]; then
+    ok "an empty root fills from the channel and its last line names the revision"
+else
+    bad "an empty root fills from the channel and its last line names the revision"
+    sed 's/^/       /' "$tmp/empty.log"
+fi
+
+# ------------------------------------------------------ replacing the running
+# THE ONE FILE AN UPDATE CANNOT SIMPLY REPLACE is the launcher's own binary,
+# which is running while it is being replaced: it steps aside to `.old` and the
+# new image takes its name. A repair does it again with a `.old` already there,
+# which is the case a plain rename refuses on the host this exists for. The
+# channel publishes a copy of the launcher under test and the install's own
+# copy is what runs, so the feed names the running image.
+mkdir -p "$tmp/pub5/bin" "$tmp/root5/bin"
+cp "$LAUNCHER" "$tmp/pub5/bin/platrevamp-launch"
+printf 'a byte the installed copy does not have\n' >> "$tmp/pub5/bin/platrevamp-launch"
+printf '5\n' > "$tmp/pub5/revision.txt"
+cp "$LAUNCHER" "$tmp/root5/bin/platrevamp-launch"
+port5=''
+if "$ROOT/feedgen.sh" "$tmp/pub5" "$tmp/private.pem" "$tmp/out5" > /dev/null; then
+    port5=$(serve "$tmp/self-server.log" "$tmp/out5")
+fi
+if [ -z "$port5" ]; then
+    echo "  SKIP no server for the launcher's own channel"
+else
+    printf 'rom %s\nfeed %s/root5/feed\nfeed-key %s/feed-key.pem\nfeed-url http://127.0.0.1:%s\n' \
+        "$tmp/rom.nds" "$tmp" "$tmp" "$port5" > "$tmp/self.cfg"
+    swap() { "$tmp/root5/bin/platrevamp-launch" --config "$tmp/self.cfg" --update; }
+    if swap > "$tmp/self1.log" 2>&1 \
+       && grep -q "the launcher itself among them" "$tmp/self1.log" \
+       && cmp -s "$tmp/pub5/bin/platrevamp-launch" "$tmp/root5/bin/platrevamp-launch" \
+       && [ -f "$tmp/root5/bin/platrevamp-launch.old" ]; then
+        ok "the running launcher steps aside and the published one takes its name"
+    else
+        bad "the running launcher steps aside and the published one takes its name"
+        sed 's/^/       /' "$tmp/self1.log"
+    fi
+    touch "$tmp/root5/.forceupdate"
+    if swap > "$tmp/self2.log" 2>&1 \
+       && cmp -s "$tmp/pub5/bin/platrevamp-launch" "$tmp/root5/bin/platrevamp-launch" \
+       && [ ! -f "$tmp/root5/.forceupdate" ]; then
+        ok "and a repair does it again over the .old an earlier one left"
+    else
+        bad "and a repair does it again over the .old an earlier one left"
+        sed 's/^/       /' "$tmp/self2.log"
+    fi
 fi
 
 # --------------------------------------------------- the page beside the feed

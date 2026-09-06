@@ -12,7 +12,7 @@ import java.security.SecureRandom
  * verified as one verified as the other, because nothing in the tag said which it was; and the game
  * server holds that secret, so a compromise there could mint thirty day credentials for every
  * account. Nothing could withdraw one either, because a stateless signature is valid until it
- * expires and `token_epoch`, the column written to make revocation possible, was never written.
+ * expires, and the column meant to invalidate a batch of them was never written.
  *
  * So it is a row now rather than a signature. The token is [TOKEN_BYTES] of randomness, the server
  * keeps only its hash, and revoking one is deleting it. No key is involved, so no other server can

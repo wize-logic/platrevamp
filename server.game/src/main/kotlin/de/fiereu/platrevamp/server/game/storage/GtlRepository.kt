@@ -177,9 +177,6 @@ interface GtlRepository {
 
   /** Put a just-closed listing back on the shelf, for a take-back whose return had no room. */
   suspend fun reopen(id: Long, sellerId: Long): Boolean
-
-  /** The seller's sold-unpaid listings, oldest first, for paying out on their next session. */
-  suspend fun soldUnpaid(sellerId: Long): List<GtlListing>
 }
 
 class JooqGtlRepository
@@ -480,16 +477,6 @@ constructor(
             .execute() == 1
       }
 
-  override suspend fun soldUnpaid(sellerId: Long): List<GtlListing> =
-      withContext(dispatcher) {
-        dsl.selectFrom(GTL_LISTINGS)
-            .where(GTL_LISTINGS.SELLER_ID.eq(sellerId))
-            .and(GTL_LISTINGS.STATE.eq(GTL_STATE_SOLD.toShort()))
-            .orderBy(GTL_LISTINGS.SOLD_AT.asc())
-            .fetch()
-            .map { it.toListing() }
-      }
-
   private fun GtlListing.toRecord(): GtlListingsRecord =
       GtlListingsRecord(
           id = id,
@@ -548,6 +535,7 @@ constructor(
           monCaughtMapId = pokemon?.caughtMapId?.toShort(),
           monCaughtLocationLabel = pokemon?.caughtLocationLabel?.toShort(),
           monFriendship = pokemon?.friendship?.toShort(),
+          monStatus = pokemon?.status?.toShort(),
           monIsShiny = pokemon?.isShiny,
           monHasHiddenAbility = pokemon?.hasHiddenAbility,
           monIsAlpha = pokemon?.isAlpha,
@@ -673,6 +661,7 @@ constructor(
                     caughtMapId = (monCaughtMapId ?: -1).toInt(),
                     caughtLocationLabel = (monCaughtLocationLabel ?: 0).toInt(),
                     friendship = (monFriendship ?: DEFAULT_FRIENDSHIP.toShort()).toInt(),
+                    status = (monStatus ?: 0).toInt(),
                     isShiny = monIsShiny ?: false,
                     hasHiddenAbility = monHasHiddenAbility ?: false,
                     isAlpha = monIsAlpha ?: false,

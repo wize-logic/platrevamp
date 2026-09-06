@@ -45,27 +45,37 @@ fi
 # and main class so a compiling gradle daemon, and anything else on this
 # machine, are left alone.
 #
-# `pkill -f` on its own is not "anything else is left alone", and that is worth
-# stating because it cost a working session. -f matches the WHOLE command line
-# of every process on the machine, so a plain `pkill -TERM -f ':server.game:run'`
-# also kills anything that merely quotes that string -- a wrapper script, an
-# editor holding the file, a long-running command that took the task name as an
-# argument. They die mid-work with no message, which reads as a crash.
+# `pgrep -f` cannot ask this question, and that is worth stating because it cost
+# a working session. -f matches the WHOLE command line of every process on the
+# machine, so `pgrep -f ':server.game:run'` also finds anything that merely
+# quotes that string -- a wrapper script, an editor holding the file, a long
+# running command that took the task name as an argument. Signalled from here
+# they die mid-work with no message, which reads as a crash.
 #
-# The pattern is therefore a first pass and `comm` is the check: one of these
-# servers is always a java process, and nothing that only carries the words in
-# its arguments survives that test.
+# So the walk is over /proc and `comm` is the first test, the same way
+# kill-servers.sh does it: one of these servers is always a java process, and
+# nothing that only carries the words in its arguments gets past that line. The
+# command line is then read from the process itself rather than from a pattern
+# somebody else's arguments can satisfy.
 kill_servers() {
-    local sig="$1" pat pid comm hit=0
-    for pat in ':server.login:run' \
-               ':server.game:run' \
-               'de.fiereu.platrevamp.server.login.MainKt' \
-               'de.fiereu.platrevamp.server.game.MainKt'; do
-        for pid in $(pgrep -f "$pat" 2>/dev/null); do
-            comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
-            [[ "$comm" == java ]] || continue
-            kill "-$sig" "$pid" 2>/dev/null && hit=1
-        done
+    local sig="$1" d pid cmd hit=0
+    for d in /proc/[0-9]*; do
+        pid=${d#/proc/}
+        [[ "$(cat "$d/comm" 2>/dev/null)" == java ]] || continue
+        cmd=$(tr '\0' '\n' < "$d/cmdline" 2>/dev/null) || continue
+        case "$cmd" in
+            # Spared first, so a daemon is spared even if a task name has found
+            # its way into its arguments. A daemon never holds a port.
+            *org.gradle.launcher.daemon.bootstrap.GradleDaemon*) continue ;;
+            *org.jetbrains.kotlin.daemon.KotlinCompileDaemon*)   continue ;;
+        esac
+        case "$cmd" in
+            *de.fiereu.platrevamp.server.login.MainKt*|\
+            *de.fiereu.platrevamp.server.game.MainKt*|\
+            *gradle-wrapper.jar*:server.login:run*|\
+            *gradle-wrapper.jar*:server.game:run*)
+                kill "-$sig" "$pid" 2>/dev/null && hit=1 ;;
+        esac
     done
     return $(( ! hit ))
 }

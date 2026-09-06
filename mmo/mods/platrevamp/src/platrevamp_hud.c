@@ -47,6 +47,8 @@ static struct platrevamp_hud_shm *g_hud;
 static uint32_t g_cmd_tail;
 static int g_font_sent;
 
+/* Copy as much of a UTF-8 string as fits, cutting between characters: a page
+ * field that ends halfway through a sequence is one the window cannot draw. */
 static void put_str(char *dst, size_t cap, const char *src)
 {
     size_t n = 0;
@@ -56,9 +58,12 @@ static void put_str(char *dst, size_t cap, const char *src)
     if (src == NULL)
         src = "";
     while (src[n] != '\0' && n + 1 < cap) {
-        dst[n] = src[n];
         n++;
     }
+    while (n > 0 && ((unsigned char)src[n] & 0xC0u) == 0x80u) {
+        n--;
+    }
+    memcpy(dst, src, n);
     dst[n] = '\0';
 }
 
@@ -189,24 +194,14 @@ static void fill_chat(struct platrevamp_hud_snap *s, const platrevamp_client *c)
     }
 }
 
-static void latin1_from_string(const String *src, char *dst, size_t cap)
+static void utf8_from_string(const String *src, char *dst, size_t cap)
 {
-    uint8_t utf16[96];
-    mmo_charcode_result r;
-    size_t i, n = 0;
-
     if (dst == NULL || cap == 0)
         return;
     dst[0] = '\0';
     if (src == NULL)
         return;
-    r = mmo_charcode_to_utf16le(String_GetData(src), utf16, sizeof utf16);
-    for (i = 0; i + 1 < r.written * 2 && n + 1 < cap; i += 2) {
-        unsigned cp = (unsigned)utf16[i] | ((unsigned)utf16[i + 1] << 8);
-
-        dst[n++] = (cp < 256) ? (char)cp : '?';
-    }
-    dst[n] = '\0';
+    mmo_charcode_to_utf8(String_GetData(src), dst, cap);
 }
 
 static void party_name(const platrevamp_party_mon *mon, char *dst, size_t cap)
@@ -229,7 +224,7 @@ static void party_name(const platrevamp_party_mon *mon, char *dst, size_t cap)
     if (mon->species != 0) {
         s = MessageUtil_SpeciesName(mon->species, HEAP_ID_SYSTEM);
         if (s != NULL) {
-            latin1_from_string(s, dst, cap);
+            utf8_from_string(s, dst, cap);
             String_Free(s);
             if (dst[0] != '\0')
                 return;
@@ -265,9 +260,9 @@ static void party_name(const platrevamp_party_mon *mon, char *dst, size_t cap)
  * container that stops being true, and the mirror's own HP -- a Centre heal,
  * a server-run battle -- shows immediately, without waiting for the reseat.
  *
- * PAIRED BY ID, NOT BY INDEX. The seat skips eggs and species this client
- * cannot draw, so engine slot i is not server slot i; one egg in the first
- * slot used to shift every card after it onto a neighbour's numbers. A slot
+ * PAIRED BY ID, NOT BY INDEX. The seat skips species this client cannot draw,
+ * so engine slot i is not server slot i; one dropped member in the first slot
+ * used to shift every card after it onto a neighbour's numbers. A slot
  * the engine is not holding publishes a zero maximum, which the window draws
  * as a full bar rather than an empty one. */
 static void fill_party_engine(struct platrevamp_hud_snap *s, const platrevamp_client *c,
@@ -362,7 +357,7 @@ static void item_label(u16 server_item, char *dst, size_t cap)
 
         if (str != NULL) {
             Item_LoadName(str, engine_item, HEAP_ID_SYSTEM);
-            latin1_from_string(str, dst, cap);
+            utf8_from_string(str, dst, cap);
             String_Free(str);
         }
     }
@@ -385,7 +380,7 @@ static void species_label(u16 dex, char *dst, size_t cap)
         String *str = MessageUtil_SpeciesName(engine_species, HEAP_ID_SYSTEM);
 
         if (str != NULL) {
-            latin1_from_string(str, dst, cap);
+            utf8_from_string(str, dst, cap);
             String_Free(str);
         }
     }
@@ -415,6 +410,9 @@ static void fill_gtl(struct platrevamp_hud_snap *s, const platrevamp_client *c)
         const platrevamp_gtl_row *r = &g->row[i];
         struct platrevamp_hud_gtl_row *d = &s->gtl.row[i];
 
+        /* The window clicks listings by id, so every drawn row carries one. */
+        d->id_lo = (uint32_t)((u64)r->listing_id & 0xFFFFFFFFu);
+        d->id_hi = (uint32_t)(((u64)r->listing_id >> 32) & 0xFFFFFFFFu);
         d->kind = r->kind == MMO_GTL_KIND_ITEM ? 1u : 0u;
         d->price = r->price > 0 ? (uint32_t)r->price : 0u;
         d->quantity = r->quantity > 0 ? (uint32_t)r->quantity : 0u;
@@ -702,7 +700,10 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
                              uint32_t send_type)
 {
     FieldSystem *fs = pc_lab_field_system();
-    struct platrevamp_hud_snap snap;
+    /* Static, not automatic: the snapshot is seventy kilobytes of text rows and
+     * this runs on a field task's stack. It is cleared before every use and
+     * nothing here reenters. */
+    static struct platrevamp_hud_snap snap;
 
     if (g_hud == NULL)
         return;
@@ -777,4 +778,18 @@ const char *platrevamp_hud_cmd_name(int32_t arg)
     if (g_hud == NULL)
         return "";
     return platrevamp_hud_player_name(g_hud, arg);
+}
+
+/* The listing, letter or item a consumed row verb named. Zero with no page,
+ * and zero from a command that named nothing: the caller refuses on it rather
+ * than falling back to the row index, which is the position on a page the
+ * window drew and this guest may no longer hold. */
+s64 platrevamp_hud_cmd_row_id(int32_t arg)
+{
+    uint32_t lo = 0, hi = 0;
+
+    if (g_hud == NULL)
+        return 0;
+    platrevamp_hud_cmd_id(g_hud, arg, &lo, &hi);
+    return (s64)(((u64)hi << 32) | (u64)lo);
 }

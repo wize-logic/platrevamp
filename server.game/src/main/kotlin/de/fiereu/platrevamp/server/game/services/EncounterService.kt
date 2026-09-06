@@ -11,6 +11,7 @@ import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.maps.WildEncounterSlot
 import de.fiereu.platrevamp.maps.WildEncounterTable
+import de.fiereu.platrevamp.maps.WildExpansion
 import de.fiereu.platrevamp.net.game.packets.UndergroundTalkPacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.PlayerState
@@ -47,9 +48,10 @@ class EncounterService
 constructor(
     private val characterStore: CharacterStore,
     private val battleService: BattleService,
-    private val worldClock: WorldClock,
     private val items: ItemRegistry,
     private val mapManager: MapManager,
+    private val variants: EncounterVariantService,
+    private val safari: SafariService,
 ) {
 
   private val random: Random = Random.Default
@@ -67,12 +69,17 @@ constructor(
     val table = map.encounterTable(method) ?: return
     if (!hasUsablePartyMon(charId)) return
     if (!rollsEncounter(table)) return
-    val slot = pickSlot(table.slotsAt(worldClock.timeOfDay())) ?: return
+    val conditions = variants.conditionsFor(characterStore.getCharacter(charId), map)
+    val slot = pickSlot(WildExpansion.rolledSlots(map, table, conditions)) ?: return
     val level = random.nextInt(slot.minLevel, slot.maxLevel + 1)
+    // In the Great Marsh the encounter is a Safari game's, which is caught out of an allowance of
+    // balls rather than fought (SafariService).
+    val isSafari = safari.isGreatMarsh(map)
     log.info {
-      "Wild encounter for char=$charId at ($x, $y) by $method: species ${slot.speciesId} level $level"
+      "Wild encounter for char=$charId at ($x, $y) by $method: species ${slot.speciesId}" +
+          " level $level${if (isSafari) " (Safari)" else ""}"
     }
-    battleService.startWildBattle(session, slot.speciesId, level)
+    battleService.startWildBattle(session, slot.speciesId, level, safari = isSafari)
   }
 
   /**
@@ -179,7 +186,10 @@ constructor(
       }
       return answerCast(session, false)
     }
-    val slot = pickSlot(table.slotsAt(worldClock.timeOfDay())) ?: return answerCast(session, false)
+    val conditions = variants.conditionsFor(characterStore.getCharacter(charId), map)
+    val slot =
+        pickSlot(WildExpansion.rolledSlots(map, table, conditions))
+            ?: return answerCast(session, false)
     val level = random.nextInt(slot.minLevel, slot.maxLevel + 1)
     holds[charId] = FishingHold(slot.speciesId, level, System.currentTimeMillis() + FISHING_HOLD_MS)
     log.info { "char=$charId hooks species ${slot.speciesId} level $level by $method" }

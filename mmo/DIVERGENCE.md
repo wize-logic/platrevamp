@@ -138,7 +138,8 @@ have to pay, and arriving somewhere we should not follow by default.
 | four players in one contest | **a contest of its own, and it is a battle.** 31914 has a contest — `f/Xn0.java` builds a `contestgui` over `sz extends tc`, the battle-state class, when the battle type says contest, and `f/hz.java` errors on an undefined `ContestSkillEffect`. So retail's contest is a server-run scene streamed to a presenter, on the battle wire, exactly the shape its PvP has | the same reason as the PvP row: its client has no game code, so a contest *has* to be computed for it. Ours is the engine's own Super Contest — three rounds, the judging, the scoring, out of two overlays — and the link mode of it wants a group of two to four consoles that can broadcast fourteen commands and step through a shared barrier. Rebuilding the judging in Kotlin to reach retail's shape would throw away a contest system the engine ships whole | this server as that group: a queue keyed by rank and type, a lobby that seats two to four, and a relay that does not read a byte (`mods/platrevamp/src/platrevamp_contest_link.c`, `server.game/.../ContestService.kt`). One packet across **c2s 0xC6 and s2c 0xCC** — no id is free in both directions of both tables any more and `RegisteredItem` already splits the same way; both halves are free in the direction used and outside retail's `s2c 06 / E0–EF` family. The result is taken by **agreement**: every client computes the whole contest from the same relayed inputs, so the placements are written only when every seat still present reports the same vector, and a disagreement records nothing rather than picking a winner |
 | travelling between regions | **the town map**: 31914 flies from a map screen of its own, and a region is reached by its own transport (`SURFACES.md`); there is no PC option and no packet for one | a Sinnoh character reaches Johto and Kanto only by standing in them, and nothing on the retail wire says how a player gets from one region's ground to another's -- the ported regions are ours (`WORLD.md`), so the way in is too | **the PC.** Every PC menu carries one more row than the cartridge's, TRAVEL, and it opens the game's own list menu of the places this character has logged into a PC, newest first, plus the first Pokemon Center of each ported region so that a region has a way in. The pick is a warp onto the tile they stood on. Opening any PC is what puts a place on the list (`/pc here`); the row is added in `patches/src/scrcmd.c.patch`, the list is the 0x31 text list with a bank that means "each entry is a map header, name it by its label" (`MMO_DIALOG_BANK_MAP_LABEL`, `mods/platrevamp/src/platrevamp_travel.c`, `platrevamp_dialog.c`), and the server keeps the table (`server.game/.../PcCommand.kt`, `PcBook.kt`, `character_pcs`) A working build's door: a release client builds no TRAVEL row and the server answers `/pc` only to a developer account (`DEV_FEATURES`, `PcCommand.role`) |
 | flying, and the rest of the Pokegear | **the town map**: 31914 flies from a map screen of its own (`SURFACES.md`); it has no phone and no radio, because the trainer phone is a cartridge conceit | a ported region's screens are its own cartridge's, and HeartGold's Pokegear is four cards in one application -- the map that flies, the phone, the radio, the skins -- none of which the wire knows | **HeartGold's Pokegear, derived** (`mods/platrevamp/src/platrevamp_pokegear*.c`, marked `decomp`), on its own HUD button and key (`M`). A Fly is a client warp onto the town's landing tile, reported to the server the way a door is; every town is open (the visited flags are a save's); the map's markings and roamers, the field's own Fly map, the radio's Rocket signal and encounter effects, incoming calls, the manual contact sort and every side effect a call has on a save are not carried. The contacts are the story's own callers, always present, and each caller's lines fold to the cleared story like the scripts do (Mom's savings talk and the Johto dex evaluation go with them). Sound effects are this game's nearest (`PokegearApp_PlaySE`), and the skin lives for the session A working build's screen: a release is a Sinnoh client and builds no Pokegear |
-| boarding a Pokemon at the day care | **a container and no gesture.** 31914's join block carries seven monster containers and `DAYCARE` is the fourth of them (byte `0x03`, measured live against both servers), so retail's wire has somewhere for a boarder to stand. What it has nowhere for is the act: both opcode tables were swept for a "deposit into the day care" packet and an egg-step packet and neither holds one. An egg there is a monster record with the egg flag set, and a hatch is that flag coming off a re-sent container | the building is the engine's -- two slots, a bill that grows with the levels it gives, a pair that eventually finds an egg -- and it keeps all of that in its own save block. Left there the boarder existed only in the local save, so a rejoin either lost it or, after the party seat put it back, handed the player two of it | **the hand-over is the move gesture already on the wire**: `PokemonMovePacket` names the day care's own container byte the way it names the PC's, and the server keeps custody of the row (`server.game/.../PokemonStorageService.kt`). The engine's block rides the save-block list on `0xCB` like the poffin case, so the steps, the levels and the bill come home whole; the fee is the script's own `RemoveMoney2`, which the money gate already reports. **The egg is refused**, out loud and by name: nothing on this wire says a record is an egg on the way up or says when it stops being one, and the party seat drops an egg outright, so one conceived here would be wiped by the next seat and one reported as an ordinary grant would put a hatched monster in the player's hands. The pair board and grow and the day care never finds an egg until the server can say both (`mods/platrevamp/src/platrevamp_pc.c`, `platrevamp_save_blocks.c`, `patches/src/overlay005/daycare.c`, `patches/src/scrcmd_daycare.c`) |
+| boarding a Pokemon at the day care | **a container and no gesture.** 31914's join block carries seven monster containers and `DAYCARE` is the fourth of them (byte `0x03`, measured live against both servers), so retail's wire has somewhere for a boarder to stand. What it has nowhere for is the act: both opcode tables were swept for a "deposit into the day care" packet and an egg-step packet and neither holds one. An egg there is a monster record with the egg flag set, and a hatch is that flag coming off a re-sent container | the building is the engine's -- two slots, a bill that grows with the levels it gives, a pair that eventually finds an egg -- and it keeps all of that in its own save block. Left there the boarder existed only in the local save, so a rejoin either lost it or, after the party seat put it back, handed the player two of it | **the hand-over is the move gesture already on the wire**: `PokemonMovePacket` names the day care's own container byte the way it names the PC's, and the server keeps custody of the row (`server.game/.../PokemonStorageService.kt`). The engine's block rides the save-block list on `0xCB` like the poffin case, so the steps, the levels and the bill come home whole; the fee is the script's own `RemoveMoney2`, which the money gate already reports. **Conceiving one is still refused**, out loud and by name: nothing on this wire says a record has BECOME an egg, so one the building found here would be wiped by the next seat and one reported as an ordinary grant would put a hatched monster in the player's hands. The pair board and grow and the day care never finds an egg until the server can say that. The other half of the question is answered: a party egg is seated with `MON_DATA_IS_EGG` set and its remaining cycles in the friendship byte, which is where `Egg_CreateEgg` keeps them too, the engine counts them off and runs its own hatch, and the outcome report carries the bit back -- falling only, because nothing turns a monster back into an egg (`mods/platrevamp/src/platrevamp_pc.c`, `platrevamp_save_blocks.c`, `patches/src/overlay005/daycare.c`, `patches/src/scrcmd_daycare.c`) |
+| what lives in Sinnoh's grass | **Platinum's own encounter archive, and nothing else.** 31914 reads `encdata` out of the player's cartridge and rolls against it; no wild table in that program carries a species the cartridge did not put there, and a Unova animal reaches a player only in the Unova it hosts separately | this is the one row on this page where retail's answer transfers perfectly and we are choosing differently anyway, so it is here to be argued with rather than to be relied on. One region is drawn by this engine (`WORLD.md`), so a player who wants a Sewaddle cannot go to Unova and get one; meanwhile all 156 of Black's species already have their data, learnset, icon, name, cry and an animated battle sheet in this client, filled from the Black cartridge the launcher already refuses to start without (`ASSETS.md`, `include/species_port.h`, `tools/portsprites.py`). They were catchable in a trade, on the GTL and in a link battle, and reachable nowhere in the ground | **the cartridge's table, then ours, in that order** (`codegen/src/main/kotlin/de/fiereu/platrevamp/maps/WildExpansion.kt`). A Sinnoh map is sorted by name into a habitat or a shore, the habitat names three to five Unova families, and their slots are APPENDED to whatever the cartridge's table produced -- after the hour, swarm, radar, second cartridge and daily-pair swaps have run, because every one of those writes into the twelve by a hardcoded index and a five-slot water table grown to eight before the marsh's daily write would have taken it on an appended slot. Level band and pick weight are read off the map's own slots, so no level here is a number anybody chose; which stage of a family shows up is the evolution table's plain level-up chain, so one line of data is Blitzle on Route 206 and Zebstrika on Coronet's hillside. Roughly one meeting in eight. No starter, no fossil, no legendary. Nothing reaches a ported map: Johto and Kanto keep their own cartridge's animals |
 
 ## What retail is right about, including one we have not taken
 
@@ -221,6 +222,21 @@ both while transcribing the feed and left them here to be listed.
 
 Neither is dated and neither follows from any architecture. They are bugs, and
 "retail does it" is at its weakest here.
+
+* **A ServerHello's signature covers only the ephemeral point.** `f/rN0.X91`
+  passes `Po1` — the 65-byte point and nothing else — to the ECDSA verify, so
+  the other two things a ServerHello decides are unsigned: the checksum size,
+  and which ClientHello it answers. Handshake frames are plaintext and carry no
+  tag of their own, so on that client anything on the path can rewrite the size
+  byte in flight, and a ServerHello recorded from one session verifies in
+  another. Ours signs `point ‖ size ‖ big-endian hello timestamp`
+  (`HandshakeSignature.kt`, `MMO_HS_SIGNED` in `mmo/include/session.h`), and the
+  client refuses a negotiated size under four bytes on top. **This is the one
+  place on this page where we deliberately do not speak retail's wire**: the
+  frame layout is unchanged and a retail client still parses a ServerHello of
+  ours, but it would not verify one, so the 31914 client can no longer complete
+  a handshake against our servers. It is a signature-coverage change, not a
+  format change, and both of our ends move together.
 
 ## Dated rather than architectural
 
@@ -354,6 +370,56 @@ than by measurement, and this is the list of what was defined (2026-08-24):
   published revision still sends the compiled-in one, so the capture the
   encoder is pinned against is unchanged, and a client driven out of a checkout
   sits above every floor an operator could set.
+
+* **The Great Marsh's Safari game is the server's, and the counters on
+  CharacterInfo are what it keeps it in** (2026-09-06). `remainingSafariSteps`
+  and `remainingSafariBalls` are retail's own fields (`CharacterInfoCodec`,
+  S16LE then S8), and the only thing 31914 does with them is print "Safari
+  Steps" on a staff panel (`f/E4.java`) -- so the wire says the server owns
+  them and says nothing about what a Safari game is. The Great Marsh is not
+  retail's problem at all: it is Sinnoh's, and this client's own engine
+  implements the whole of it (the attendant's script, `Field_UpdateSafari`,
+  `FieldBattleDTO_NewSafari`, the daily pair, the binoculars, the tram).
+
+  The engine's version was NOT taken, and the reason is the catch. A safari
+  battle the client runs is a monster the client decides it caught, and there
+  is nothing on this wire that would let the server tell a real one from a
+  claimed one; the Distortion World precedent (`MapEventLayout`) does not carry,
+  because a walkable surface is a picture and a caught Pokemon is the economy.
+  So the counters are the server's: walking into one of the six areas hands out
+  the cartridge's own allowance (30 balls, 500 steps, read off
+  `ScrCmd_StartEndSafariGame` and `Field_UpdateSafari`), every accepted step
+  spends one, running out of either ends the game and warps to the tile all
+  four endings of `scripts_safari_game.s` warp to, and a marsh battle refuses a
+  move and takes its ball out of the allowance rather than the bag.
+
+  Three things of the cartridge's are therefore NOT ours yet, and each is
+  named rather than approximated: **bait and mud** have no wire message and no
+  capture, so a marsh battle offers a ball, a run and nothing else; **the
+  daily marsh pair** over slots 6 and 7 comes out of a separate archive
+  (`encdata_ex` groups 9 and 10) that this server does not generate, so the
+  marsh rolls its authored table; and **the entrance fee** is charged by the
+  client's own script because the entrance is a script, not a shop.
+
+* **A swarm is the world's day, a second cartridge slot is the world's, and a
+  radar patch is nobody's** (2026-09-06). A wild table's conditional slots
+  (`WildEncounters.slotsAt`) are the cartridge's, applied at the cartridge's own
+  positions -- the hour over 2 and 3, the swarm over 0 and 1, the second GBA
+  cartridge over 8 and 9, the Poke Radar over 4, 5, 10 and 11 -- but what makes
+  each hold is state a cartridge reads off one console's save and one console's
+  slot two, and there is no such thing here.
+
+  So: the swarm's twenty-two maps are `sSwarmMapIdTable` verbatim and only the
+  roll is ours, derived from the date rather than from a save's RNG so that
+  every session agrees without shared state and a restart does not move it. The
+  second slot is one server-wide setting (`PLATREVAMP_GBA_SLOT`), empty by default
+  and refused loudly when it names a cartridge that is not one, because the wire
+  carries no cartridge field and inventing a per-player one would be inventing a
+  console per player. The radar's swap is written and tested and applied by
+  nothing: the patch is drawn by the client's own field code off a chain the
+  client keeps, so a step into one arrives here as an ordinary step, and a
+  server that took the client's word for "this one shook" would be taking its
+  word for which four species it met.
 
 ## The anchors
 

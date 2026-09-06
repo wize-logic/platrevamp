@@ -513,13 +513,39 @@ static int watch_take_over(struct sess_watch *w, const char *chan,
  */
 static mmo_proc *volatile live_port, *volatile live_view;
 static char live_chan[MMO_LAUNCH_NAME];
+static volatile sig_atomic_t stop_sig;
 
+/*
+ * Stop the session's children and let the launcher walk out through its own
+ * teardown, rather than leaving from here.
+ *
+ * It used to leave from here, and an offline session killed at the terminal or
+ * by a shutdown lost the half of its record that says how it ended and the
+ * backup of the image it left -- which is the session whose backup matters
+ * most. What the handler does now is ask (kill), set a flag, and return; the
+ * loop below sees the children go, and the caller closes the session the same
+ * way it does after a normal quit.
+ *
+ * Asked twice, or asked when there is nothing left to unwind, it goes the old
+ * way: a second Ctrl+C is somebody saying the polite exit is not working.
+ */
 static void reap_on_signal(int sig)
 {
     if (live_view != NULL) mmo_proc_stop(live_view);
     if (live_port != NULL) mmo_proc_stop(live_port);
-    if (live_chan[0] != '\0') channel_remove(live_chan);
-    _exit(128 + sig);
+    if (stop_sig != 0 || (live_port == NULL && live_view == NULL)) {
+        if (live_chan[0] != '\0') channel_remove(live_chan);
+        _exit(128 + sig);
+    }
+    stop_sig = sig;
+}
+
+/* Leave with the status the signal asked for, once whatever the caller had
+ * left to write down has been written down. Does nothing until one arrives. */
+static void leave_if_signalled(void)
+{
+    if (stop_sig != 0)
+        _exit(128 + (int)stop_sig);
 }
 
 /*
@@ -738,6 +764,7 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         say(u, 0, "your offline save is on the server now; PLAY carries on"
                   " as that character");
     }
+    leave_if_signalled();
     return rc;
 }
 
@@ -783,19 +810,27 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
                                 note_warn, u) > 0)
         say(u, 0, "a game from an earlier session was picked up, and any"
                   " earlier save is under Restore save");
-    if (mmo_launch_offline_open(port_exe, NULL, &off, err, sizeof err) != 0) {
+    if (mmo_launch_offline_open(port_exe, u->set.slot, NULL, &off, err,
+                                sizeof err) != 0) {
         say(u, 1, "%s", err);
         return -1;
     }
+    /* The save is this session's from the open above until the close below,
+     * and a row that never gets as far as starting a game gives it straight
+     * back -- otherwise the front door would go on holding it, and the next
+     * PLAY OFFLINE would be refused by the launcher the player is looking at.
+     */
     if (mmo_launch_offline_begin(&off, mmo_feed_installed_revision(root),
                                  err, sizeof err) != 0) {
         say(u, 1, "%s", err);
+        mmo_launch_offline_close(&off);
         return -1;
     }
     if (mmo_launch_plan_build_offline(&u->set, port_exe, view_exe, NULL,
                                       (long)mmo_plat_pid(), &off, &plan,
                                       err, sizeof err) != 0) {
         say(u, 1, "%s", err);
+        mmo_launch_offline_close(&off);
         return -1;
     }
     rc = play(&plan, u);
@@ -804,6 +839,7 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
      * matters. */
     if (mmo_launch_offline_end(&off, err, sizeof err) != 0)
         say(u, 1, "%s", err);
+    leave_if_signalled();
     return rc;
 }
 
@@ -833,10 +869,9 @@ static int gui_play_offline_cb(void *ctx)
 static int gui_saves_cb(void *ctx, char out[][MMO_LAUNCH_STAMP], int max)
 {
     struct gui_play_args *a = ctx;
-    char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8];
+    char dir[MMO_LAUNCH_PATH + 8];
 
-    mmo_launch_install_root(a->port, root, sizeof root);
-    snprintf(dir, sizeof dir, "%s/save", root);
+    mmo_launch_save_dir(a->port, a->u->set.slot, dir, sizeof dir);
     return mmo_launch_offline_list(dir, out, max);
 }
 
@@ -846,7 +881,7 @@ static int gui_offer_cb(void *ctx, mmo_launch_import *out)
 {
     struct gui_play_args *a = ctx;
 
-    return mmo_launch_import_offer(a->port, out);
+    return mmo_launch_import_offer(a->port, a->u->set.slot, out);
 }
 
 /* The player's answer to it, which lives for this session and is not written
@@ -862,15 +897,136 @@ static void gui_take_cb(void *ctx, int yes)
 static int gui_restore_cb(void *ctx, const char *stamp)
 {
     struct gui_play_args *a = ctx;
-    char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8], err[192];
+    char dir[MMO_LAUNCH_PATH + 8], err[192];
 
-    mmo_launch_install_root(a->port, root, sizeof root);
-    snprintf(dir, sizeof dir, "%s/save", root);
+    mmo_launch_save_dir(a->port, a->u->set.slot, dir, sizeof dir);
     if (mmo_launch_offline_restore(dir, stamp, NULL, err, sizeof err) != 0) {
         say(a->u, 1, "%s", err);
         return -1;
     }
     say(a->u, 0, "restored the saved game from %s", stamp);
+    return 0;
+}
+
+/* Which of this install's saved games the window is looking at, and the press
+ * that changes it. Written to the settings file at once rather than at the
+ * next Play: a player who picks slot 2, reads what is in it and closes the
+ * front door has chosen slot 2, and coming back to slot 1 would be the window
+ * forgetting the last thing they did. */
+static int gui_slot_cb(void *ctx)
+{
+    struct gui_play_args *a = ctx;
+
+    return a->u->set.slot;
+}
+
+static void gui_set_slot_cb(void *ctx, int slot)
+{
+    struct gui_play_args *a = ctx;
+
+    if (slot < 1 || slot > MMO_LAUNCH_SLOTS || slot == a->u->set.slot)
+        return;
+    a->u->set.slot = slot;
+    if (mmo_launch_save(a->cfg, &a->u->set) != 0)
+        say(a->u, 1, "settings not saved to %s", a->cfg);
+}
+
+/* The name a carried saved game is offered under. The slot is in it because
+ * two of them on one stick otherwise differ by nothing a person can see. */
+static void bundle_name(int slot, char *out, size_t cap)
+{
+    char wall[MMO_LAUNCH_TEXT];
+    char stamp[MMO_LAUNCH_STAMP];
+    size_t at = 0, i;
+
+    mmo_plat_stamp(wall, sizeof wall);
+    /* `YYYY-MM-DD HH:MM:SS` with the punctuation taken out, which is the same
+     * shape every other name under save/ carries. A clock that will not read
+     * leaves the date out rather than putting a colon in a file name. */
+    for (i = 0; wall[i] != '\0' && at + 1 < sizeof stamp; i++) {
+        if (wall[i] >= '0' && wall[i] <= '9')
+            stamp[at++] = wall[i];
+        else if (wall[i] == ' ')
+            stamp[at++] = '-';
+    }
+    stamp[at] = '\0';
+    if (at > 0)
+        snprintf(out, cap, "platrevamp-slot%d-%s.omsb", slot, stamp);
+    else
+        snprintf(out, cap, "platrevamp-slot%d.omsb", slot);
+}
+
+/*
+ * Carrying this slot out to a file, and bringing one in.
+ *
+ * The host's own file window where there is one; where there is not -- a Linux
+ * box with no desktop portal -- there is no list to fall back on the way the
+ * ROM picker has one, because the answer is a name that does not exist yet. So
+ * the row writes to a name of its own under save/ and says where it put it,
+ * and the import reads a name it tells the player to use. Both are still one
+ * press, and neither is a refusal.
+ */
+static int gui_save_export_cb(void *ctx)
+{
+    struct gui_play_args *a = ctx;
+    char dir[MMO_LAUNCH_PATH + 8];
+    char suggest[MMO_LAUNCH_NAME];
+    char chosen[MMO_LAUNCH_PATH];
+    char err[192];
+    int picked;
+
+    mmo_launch_save_dir(a->port, a->u->set.slot, dir, sizeof dir);
+    bundle_name(a->u->set.slot, suggest, sizeof suggest);
+    picked = mmo_plat_pick_save_file("Carry this saved game out to a file",
+                                     dir, suggest, "PlatRevamp saved game",
+                                     "*.omsb", chosen, sizeof chosen);
+    /* Closed without choosing: the player changed their mind, and a front door
+     * that announced something anyway would be answering a question nobody
+     * asked. */
+    if (picked == 1)
+        return 0;
+    if (picked != 0)
+        snprintf(chosen, sizeof chosen, "%s/%s", dir, suggest);
+    if (mmo_launch_bundle_write(a->port, a->u->set.slot, chosen,
+                                err, sizeof err) != 0) {
+        say(a->u, 1, "%s", err);
+        return -1;
+    }
+    say(a->u, 0, "slot %d is at %s; copy it to the other machine and bring it"
+                 " in there", a->u->set.slot, chosen);
+    return 0;
+}
+
+static int gui_save_import_cb(void *ctx)
+{
+    struct gui_play_args *a = ctx;
+    char dir[MMO_LAUNCH_PATH + 8];
+    char chosen[MMO_LAUNCH_PATH];
+    char landed[MMO_LAUNCH_TEXT * 2];
+    char err[192];
+    int picked;
+
+    mmo_launch_save_dir(a->port, a->u->set.slot, dir, sizeof dir);
+    picked = mmo_plat_pick_file("Bring a saved game in from a file", dir,
+                                "PlatRevamp saved game", "*.omsb",
+                                chosen, sizeof chosen);
+    if (picked == 1)
+        return 0;
+    if (picked != 0) {
+        snprintf(chosen, sizeof chosen, "%s/import.omsb", dir);
+        if (access(chosen, R_OK) != 0) {
+            say(a->u, 1, "this machine has no window for choosing a file, so"
+                         " put the saved game at %s and press this again",
+                chosen);
+            return -1;
+        }
+    }
+    if (mmo_launch_bundle_read(a->port, a->u->set.slot, chosen, landed,
+                               sizeof landed, err, sizeof err) != 0) {
+        say(a->u, 1, "%s", err);
+        return -1;
+    }
+    say(a->u, 0, "%s", landed);
     return 0;
 }
 
@@ -1177,6 +1333,20 @@ static void usage(const char *argv0)
            "                 recorded beside it\n"
            "  --list-saves   the earlier saved games kept under save/, newest\n"
            "                 first, and exit\n"
+           "  --slot N       which of this install's saved games to play,\n"
+           "                 list, restore, carry out or bring in. 1 is the\n"
+           "                 folder that was always there (save/); the rest\n"
+           "                 are save/slotN. Remembered in the settings\n"
+           "  --export-save FILE\n"
+           "                 write the whole of this slot -- the save, the\n"
+           "                 report beside it and every session record since\n"
+           "                 the last export -- to one file, and exit. That\n"
+           "                 file is what another machine brings in; the save\n"
+           "                 alone travels too, but arrives with no play\n"
+           "                 behind it and stays marked online\n"
+           "  --import-save FILE\n"
+           "                 put one of those into this slot, keeping the\n"
+           "                 game it replaces under Restore save, and exit\n"
            "  --take-save-online\n"
            "                 with --play: offer the offline save to the server\n"
            "                 as the character this session picks, if it is\n"
@@ -1249,6 +1419,8 @@ int main(int argc, char **argv)
     int print_plan = 0, play_now = 0, check_feed = 0, do_update = 0;
     int play_offline = 0, list_saves = 0;
     const char *restore_stamp = NULL;
+    const char *bundle_out = NULL, *bundle_in = NULL;
+    int slot_arg = 0;
     int ask_latest = 0, i, rc;
     int script_act = MMO_LAUNCH_MENU_NONE;
 
@@ -1303,6 +1475,14 @@ int main(int argc, char **argv)
             list_saves = 1;
         } else if (strcmp(a, "--restore-save") == 0 && i + 1 < argc) {
             restore_stamp = argv[++i];
+        } else if (strcmp(a, "--slot") == 0 && i + 1 < argc) {
+            /* Held rather than applied: the settings file is read further
+             * down and would put the remembered slot back over this one. */
+            slot_arg = atoi(argv[++i]);
+        } else if (strcmp(a, "--export-save") == 0 && i + 1 < argc) {
+            bundle_out = argv[++i];
+        } else if (strcmp(a, "--import-save") == 0 && i + 1 < argc) {
+            bundle_in = argv[++i];
         } else if (strcmp(a, "--check-feed") == 0) {
             check_feed = 1;
         } else if (strcmp(a, "--update") == 0) {
@@ -1354,6 +1534,18 @@ int main(int argc, char **argv)
          * started with settings nobody chose. */
         fprintf(stderr, "platrevamp-launch: %s: %s\n", cfg_path, err);
         return 1;
+    }
+    /* After the file, and refused rather than clamped: a person who typed a
+     * slot number meant that saved game, and quietly playing another one is
+     * how the wrong file gets overwritten. The config key clamps instead,
+     * because a file nobody typed today must not stop the door opening. */
+    if (slot_arg != 0) {
+        if (slot_arg < 1 || slot_arg > MMO_LAUNCH_SLOTS) {
+            fprintf(stderr, "platrevamp-launch: there are %d saved game slots,"
+                            " numbered from 1\n", MMO_LAUNCH_SLOTS);
+            return 1;
+        }
+        u.set.slot = slot_arg;
     }
     /*
      * An older file with the password still in it, written back out without
@@ -1489,14 +1681,22 @@ int main(int argc, char **argv)
          * the export below does; only the session record is left unwritten,
          * because printing a plan does not start a session. */
         if (play_offline) {
-            if (mmo_launch_offline_open(port_exe, NULL, &off, err,
+            int built;
+
+            if (mmo_launch_offline_open(port_exe, u.set.slot, NULL, &off, err,
                                         sizeof err) != 0) {
                 fprintf(stderr, "platrevamp-launch: %s\n", err);
                 return 1;
             }
-            if (mmo_launch_plan_build_offline(&u.set, port_exe, view_exe, NULL,
-                                              (long)mmo_plat_pid(), &off, &plan,
-                                              err, sizeof err) != 0) {
+            built = mmo_launch_plan_build_offline(&u.set, port_exe, view_exe,
+                                                  NULL, (long)mmo_plat_pid(),
+                                                  &off, &plan, err,
+                                                  sizeof err);
+            /* Printing a plan is not playing one, so the save goes back
+             * before this returns: a --print-plan that left it claimed would
+             * refuse the Play it was run to explain. */
+            mmo_launch_offline_close(&off);
+            if (built != 0) {
                 fprintf(stderr, "platrevamp-launch: %s\n", err);
                 return 1;
             }
@@ -1524,11 +1724,10 @@ int main(int argc, char **argv)
     }
     if (list_saves) {
         char stamps[MMO_LAUNCH_SAVE_KEEP][MMO_LAUNCH_STAMP];
-        char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8];
+        char dir[MMO_LAUNCH_PATH + 8];
         int n, k;
 
-        mmo_launch_install_root(port_exe, root, sizeof root);
-        snprintf(dir, sizeof dir, "%s/save", root);
+        mmo_launch_save_dir(port_exe, u.set.slot, dir, sizeof dir);
         n = mmo_launch_offline_list(dir, stamps, MMO_LAUNCH_SAVE_KEEP);
         for (k = 0; k < n; k++)
             printf("%s\n", stamps[k]);
@@ -1538,10 +1737,9 @@ int main(int argc, char **argv)
     }
 
     if (restore_stamp != NULL) {
-        char root[MMO_LAUNCH_PATH], dir[MMO_LAUNCH_PATH + 8];
+        char dir[MMO_LAUNCH_PATH + 8];
 
-        mmo_launch_install_root(port_exe, root, sizeof root);
-        snprintf(dir, sizeof dir, "%s/save", root);
+        mmo_launch_save_dir(port_exe, u.set.slot, dir, sizeof dir);
         if (mmo_launch_offline_restore(dir, restore_stamp, NULL,
                                        err, sizeof err) != 0) {
             fprintf(stderr, "platrevamp-launch: %s\n", err);
@@ -1549,6 +1747,29 @@ int main(int argc, char **argv)
         }
         printf("platrevamp-launch: restored the saved game from %s\n",
                restore_stamp);
+        return 0;
+    }
+
+    if (bundle_out != NULL) {
+        if (mmo_launch_bundle_write(port_exe, u.set.slot, bundle_out,
+                                    err, sizeof err) != 0) {
+            fprintf(stderr, "platrevamp-launch: %s\n", err);
+            return 1;
+        }
+        printf("platrevamp-launch: slot %d is at %s; copy it to the other"
+               " machine and bring it in there\n", u.set.slot, bundle_out);
+        return 0;
+    }
+
+    if (bundle_in != NULL) {
+        char landed[MMO_LAUNCH_TEXT * 2];
+
+        if (mmo_launch_bundle_read(port_exe, u.set.slot, bundle_in, landed,
+                                   sizeof landed, err, sizeof err) != 0) {
+            fprintf(stderr, "platrevamp-launch: %s\n", err);
+            return 1;
+        }
+        printf("platrevamp-launch: %s\n", landed);
         return 0;
     }
 
@@ -1630,6 +1851,10 @@ int main(int argc, char **argv)
         host.restore = gui_restore_cb;
         host.offer = gui_offer_cb;
         host.take = gui_take_cb;
+        host.slot = gui_slot_cb;
+        host.set_slot = gui_set_slot_cb;
+        host.save_export = gui_save_export_cb;
+        host.save_import = gui_save_import_cb;
         host.ctx = &gp;
         launch_gui_run(&host);
     }

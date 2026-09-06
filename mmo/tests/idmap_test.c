@@ -170,6 +170,16 @@ int idmap_tests_run(void)
             "a header past the image's own last one is carried, not refused");
         CHECK(mmo_id_map_header_from_server(3, 2, 82, &why_) == 594 && why_ == 0,
             "and an appended map's header (594) addresses as bank 2 map 82");
+        /* The band ends where HeartGold's own table does: 594 + 540 - 1. Past
+         * that no package this build cooks has a header, so it traps -- and
+         * the ceiling used to be 0xFFFF, which a bank byte and a map byte
+         * cannot exceed, so this check could not fire at all. */
+        CHECK(mmo_id_map_header_from_server(3, 4, 109, &why_) == 1133 && why_ == 0,
+            "the last ported header (1133) is bank 4 map 109");
+        CHECK(mmo_id_map_header_from_server(3, 4, 110, &why_) == -1 && why_ != 0,
+            "one past the last ported header traps");
+        CHECK(mmo_id_map_header_from_server(3, 255, 255, &why_) == -1 && why_ != 0,
+            "and so does every header a byte pair can still name");
         CHECK(mmo_id_map_header_from_server(3, 256, 0, &why_) == -1 && why_ != 0,
             "what a byte cannot hold is still refused");
         CHECK(mmo_id_map_header_from_server(0, 4, 1, &why_) == -1 && why_ != 0,

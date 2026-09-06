@@ -1,12 +1,14 @@
 package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
+import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.ContestConditions
 import de.fiereu.platrevamp.common.ContestRank
 import de.fiereu.platrevamp.common.ContestType
 import de.fiereu.platrevamp.common.MAX_CONTEST_STAT
 import de.fiereu.platrevamp.common.MAX_FRIENDSHIP
 import de.fiereu.platrevamp.common.MAX_PARTY_SIZE
+import de.fiereu.platrevamp.common.MON_STATUS_MASK
 import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.Direction
@@ -33,6 +35,7 @@ import de.fiereu.platrevamp.pokemon.EvolutionRegistry
 import de.fiereu.platrevamp.pokemon.LearnsetRegistry
 import de.fiereu.platrevamp.pokemon.MoveSourceRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
+import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
@@ -145,6 +148,7 @@ constructor(
     private val warpNeighbours: WarpNeighbours,
     private val saveBlockRepository: SaveBlockRepository,
     private val fieldMoveService: FieldMoveService,
+    private val battles: BattleRegistry,
 ) {
 
   /**
@@ -685,6 +689,21 @@ constructor(
             }
             else -> mon.superContestRibbons or newRibbons
           }
+      // Whether it is still an egg. The engine owns the whole of a hatch: the record's friendship
+      // byte is the egg's remaining cycles, the field's step chain spends one every 255 steps, and
+      // the game's own hatch scene clears the bit. So the report is the only thing that says an egg
+      // has stopped being one, and without it every egg this server ever gave stayed an egg for
+      // good.
+      //
+      // It falls and never rises. A `true` from a client is ignored rather than written, because
+      // there is no scene that turns a monster back into an egg and a record that could be put back
+      // into one is a record whose level, moves and catch place a client could reset by hand.
+      val isEgg = mon.isEgg && entry.isEgg
+      // What the scene left it suffering from. Taken as reported and only masked: nothing here is
+      // bought by being ill, and clearing a condition is what the player's own Center does for
+      // free, so there is nothing for a budget to hold back. What is refused is a word with bits
+      // the engine does not define, which is not a condition it could be handed back.
+      val status = entry.status and MON_STATUS_MASK
       val grown =
           mon.copy(
               dexId = dexId,
@@ -696,6 +715,8 @@ constructor(
               superContestRibbons = superContestRibbons,
               friendship = friendship,
               heldItemId = heldItemId,
+              isEgg = isEgg,
+              status = status,
           )
       // Hit points are the engine's arithmetic, but the ceiling is the server's stat calculation:
       // an hp past the maximum for the level being reported is a monster that cannot be knocked
@@ -708,7 +729,9 @@ constructor(
               " hp ${mon.hp}->$hp pp ${mon.moves.joinToString(",") { "${it.pp}" }}" +
               "->${grown.moves.joinToString(",") { "${it.pp}" }}" +
               (if (dexId != mon.dexId) " dex ${mon.dexId}->$dexId" else "") +
-              if (heldItemId != mon.heldItemId) " item ${mon.heldItemId}->$heldItemId" else ""
+              (if (heldItemId != mon.heldItemId) " item ${mon.heldItemId}->$heldItemId" else "") +
+              (if (status != mon.status) " status ${mon.status}->$status" else "") +
+              if (mon.isEgg && !isEgg) " hatched" else ""
       if (dexId != mon.dexId ||
           level.toByte() != mon.level ||
           cappedXp != mon.xp ||
@@ -718,7 +741,9 @@ constructor(
           grown.sheen != mon.sheen ||
           grown.superContestRibbons != mon.superContestRibbons ||
           grown.friendship != mon.friendship ||
-          grown.heldItemId != mon.heldItemId)
+          grown.heldItemId != mon.heldItemId ||
+          grown.isEgg != mon.isEgg ||
+          grown.status != mon.status)
           moved++
       written++
     }
@@ -940,14 +965,34 @@ constructor(
 
   /**
    * The box screen let a monster go. Removed from whichever container holds it; refused when it
-   * would empty the party, or names a monster this character does not own — in either case the
-   * containers are resent so the screen snaps back to the record.
+   * would empty the party, names a monster this character does not own, or comes while the
+   * character is somewhere a monster may not leave the record — in every case the containers are
+   * resent so the screen snaps back to the record.
    */
   suspend fun onPokemonRelease(event: PacketEvent<PokemonReleasePacket>) {
     val session = event.session
     if (session.attributes[CLIENT_RUNS_SCRIPTS] != true) return
     val state = session.attributes[PLAYER_STATE] ?: return
     val characterId = state.characterId ?: return
+    // A release is the third gesture that takes a monster out of a container, and the other two
+    // are already refused here. A battle holds its own copy of the party and writes it back when
+    // it ends, so a monster released out from under one is handed straight back; a settlement at a
+    // trade table is two single-character writes and a release landing between them leaves the
+    // second nothing to give back. `PokemonStorageService.onMove` carries the rest of the
+    // reasoning, and `GtlService.onCreateListing` refuses a listing for the same two.
+    val busy =
+        when {
+          battles.byChar(characterId) != null -> "in battle"
+          state.atTradeTable -> "at a trade table"
+          else -> null
+        }
+    if (busy != null) {
+      log.warn {
+        "Character $characterId asked to release monster ${event.packet.monsterId} while $busy"
+      }
+      reseatContainers(session, characterId)
+      return
+    }
     val released = characterStore.releasePokemon(characterId, event.packet.monsterId)
     if (released) {
       log.info { "Character $characterId released monster ${event.packet.monsterId}" }
@@ -957,6 +1002,11 @@ constructor(
             " which is refused"
       }
     }
+    reseatContainers(session, characterId)
+  }
+
+  /** Both stored containers back onto the screen, whatever the gesture that asked for them did. */
+  private fun reseatContainers(session: SessionContext, characterId: Long) {
     characterStore.getCharacter(characterId)?.let { fresh ->
       session.sendContainer(PokemonContainer.PARTY, fresh.pokemon)
       session.sendContainer(PokemonContainer.PC, fresh.pcStorage)

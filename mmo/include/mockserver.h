@@ -59,15 +59,29 @@ typedef struct {
     size_t             nreplies;
 } mmo_mock_server;
 
-/* Initialise the mock for a session using the given checksum profile (16 for the
- * login HMAC-16 profile, 2 for the game CRC-16 profile — the two the client
- * negotiates). Clears any scripted replies. */
+/* The one ClientHello timestamp the mock can answer, and the profiles it can
+ * offer. A ServerHello's signature covers the checksum size and the client's
+ * hello timestamp as well as the point, so the mock cannot make one up: it
+ * carries a table of signatures minted by openssl at generation time. A test
+ * therefore starts its client with mmo_session_start_seeded and this timestamp.
+ * The 2 in the table is deliberately under the client's keyed minimum — it is
+ * how a correctly signed ServerHello that still has to be refused is driven. */
+#define MMO_MOCK_HELLO_TS  ((s64)1700000000000LL)
+
+/* Initialise the mock for a session using the given checksum profile (2, 4, 8,
+ * 16 or 32; 16 is the login profile the servers deploy). A profile the fixture
+ * was not minted for is not refused here — mmo_mock_server_hello is where it
+ * fails, since that is where the missing signature is looked for. Clears any
+ * scripted replies. */
 void mmo_mock_server_init(mmo_mock_server *m, u8 checksum_size);
 
-/* Append the framed (plaintext) ServerHello to `out`. Constant for a given
- * checksum profile: the mock's fixed ephemeral point, the frozen signature over
- * it, and the profile byte. Call after init, before the client's ClientReady. */
-void mmo_mock_server_hello(mmo_mock_server *m, mmo_wbuf *out);
+/* Append the framed (plaintext) ServerHello to `out`, answering a ClientHello
+ * that carried `client_timestamp`. Constant for a given checksum profile: the
+ * mock's fixed ephemeral point, the pinned signature over (point, size,
+ * timestamp), and the profile byte. Call after init, before the client's
+ * ClientReady. Returns 0, or -1 having written nothing if the timestamp is not
+ * MMO_MOCK_HELLO_TS or the profile is not one the fixture was minted for. */
+int mmo_mock_server_hello(mmo_mock_server *m, mmo_wbuf *out, s64 client_timestamp);
 
 /* Consume the client's ClientReady frame body (opcode included, as
  * mmo_frame_get yields it): extract the client ephemeral point, run ECDH against

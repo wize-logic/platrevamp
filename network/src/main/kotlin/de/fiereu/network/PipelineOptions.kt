@@ -19,6 +19,13 @@ data class PipelineOptions(
      */
     val inboundBurst: Int = 512,
     val inboundPerSecond: Int = 256,
+    /**
+     * How long a session may go with no traffic in either direction before it is closed. See
+     * [de.fiereu.network.handlers.IdleSessionCloser]: it is well above any pause a player takes on
+     * a screen and well below forever, which is what a handshaked-but-silent socket used to get.
+     * Zero turns it off.
+     */
+    val idleTimeout: Duration = 10.minutes,
 )
 
 /**

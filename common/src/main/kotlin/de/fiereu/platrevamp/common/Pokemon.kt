@@ -23,6 +23,13 @@ const val DEFAULT_FRIENDSHIP = 70
 /** The ceiling the game clamps friendship to, and what Return reads as full power. */
 const val MAX_FRIENDSHIP = 255
 
+/**
+ * The bits the client engine's condition word defines: the sleep counter, the five conditions, and
+ * the counter the bad poison keeps above them. Anything outside it is not a condition the engine
+ * can be handed back, so what is stored and what goes on the wire are masked with this.
+ */
+const val MON_STATUS_MASK = 0x0FFF
+
 data class Pokemon(
     val id: Long,
     val ownerId: Long,
@@ -103,6 +110,19 @@ data class Pokemon(
      * the item, so a monster handed one forgot it at the next join.
      */
     val heldItemId: Int = 0,
+    /**
+     * What this monster is suffering from: the client engine's own condition word, 0 for a healthy
+     * one.
+     *
+     * Bits 0 to 2 are how many turns of sleep are left, then poison, a burn, a freeze, paralysis
+     * and bad poison one bit each, and bits 8 to 11 count how long the bad poison has been running.
+     * It is kept as the engine's number because there is nothing here to translate it to: this
+     * server has no status of its own and no rule that reads one, while every rule that sets or
+     * clears one is the client's — a move, a Full Heal, a Pokemon Center, and the four steps a
+     * poisoned party pays per hit point. It reaches here on a battle outcome report, the same way
+     * the friendship and the contest conditions do.
+     */
+    val status: Int = 0,
     /**
      * True while this monster arrived from a save file rather than from this server's own dice.
      *

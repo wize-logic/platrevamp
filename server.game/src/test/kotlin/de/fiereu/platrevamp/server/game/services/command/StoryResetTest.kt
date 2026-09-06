@@ -19,6 +19,7 @@ import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.services.BattleService
+import de.fiereu.platrevamp.server.game.services.ChatLimits
 import de.fiereu.platrevamp.server.game.services.GrantBudget
 import de.fiereu.platrevamp.server.game.services.MapLoadService
 import de.fiereu.platrevamp.server.game.services.PresenceService
@@ -33,6 +34,7 @@ import de.fiereu.platrevamp.server.game.storage.NewGameStarts
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.blackoutService
+import de.fiereu.platrevamp.server.game.testsupport.safariService
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
@@ -93,6 +95,8 @@ class StoryResetTest :
                     blackout = blackoutService(store) { scriptRunner(store, mapManager, interest) },
                     budget = GrantBudget(),
                     violations = ViolationLog(),
+                    safariService = safariService(store, mapManager),
+                    chatLimits = ChatLimits(ViolationLog()),
                 ),
             items = items,
         )

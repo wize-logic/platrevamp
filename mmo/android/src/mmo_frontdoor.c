@@ -364,19 +364,29 @@ static void fd_settings_load(struct fd_settings *s)
 
 static void fd_settings_save(const struct fd_settings *s)
 {
-    char path[560];
+    char path[560], tmp[576];
     FILE *f;
 
     fd_cfg_path(path, sizeof path);
     if (path[0] == '\0')
         return;
-    f = fopen(path, "w");
+    /* WRITTEN BESIDE IT AND RENAMED OVER IT. The old write opened
+     * launcher.cfg itself for truncation, so anything that stopped it part
+     * way -- the activity killed while the door saves, a full volume, a
+     * battery that goes -- left a file holding the first few rows and none
+     * of the ones underneath. Read back, that is a player whose cartridge,
+     * sign-in name and soundtrack quietly returned to the defaults, with
+     * the file still there and still parsing. A rename is atomic on the
+     * filesystems an app writes to here, so the settings are either the
+     * previous ones or the new ones and never half of each. */
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    f = fopen(tmp, "w");
     if (f == NULL) {
         /* Said out loud, because this exact failure once ate the settings,
          * the token and the cartridge choice at the same time and left
          * nothing anywhere naming it. */
         fprintf(stderr, "frontdoor: cannot save settings to %s: %s\n",
-                path, strerror(errno));
+                tmp, strerror(errno));
         return;
     }
     fprintf(f, "# platrevamp settings; delete this file for defaults\n");
@@ -402,7 +412,11 @@ static void fd_settings_save(const struct fd_settings *s)
     fprintf(f, "touch-alpha %d\n", s->touch_alpha);
     fprintf(f, "touch-size %d\n", s->touch_size);
     fprintf(f, "soundtrack %s\n", fd_tracks[s->soundtrack]);
-    fclose(f);
+    if (fclose(f) != 0 || rename(tmp, path) != 0) {
+        fprintf(stderr, "frontdoor: cannot save settings to %s: %s\n",
+                path, strerror(errno));
+        remove(tmp);
+    }
 }
 
 /*
@@ -647,6 +661,7 @@ static int fd_rom_cache(int fd, const char *uri, int slot, char *out,
     FILE *sf, *o;
     char *buf;
     ssize_t got;
+    long long copied = 0;
     int n;
 
     if (ext == NULL || ext[0] == '\0' || fstat(fd, &st) != 0)
@@ -689,11 +704,31 @@ static int fd_rom_cache(int fd, const char *uri, int slot, char *out,
             got = -1;
             break;
         }
+        copied += (long long)got;
     }
     free(buf);
     if (fclose(o) != 0 || got < 0) {
         remove(tmp);
         fprintf(stderr, "frontdoor: the cartridge copy failed\n");
+        return -1;
+    }
+    /* EVERY BYTE THE DOCUMENT SAID IT HAD, COUNTED BEFORE THE RENAME. A
+     * provider that dies mid-stream -- a card pulled, a cloud document whose
+     * download stops, a share revoked halfway -- ends the read at zero, which
+     * is byte for byte what a finished copy looks like from here. A short one
+     * would then be renamed into place AND stamped with the source's full
+     * size, and the stamp is what makes that permanent: it matches on every
+     * later boot, so the copy is never taken again and the engine reads a
+     * cartridge that stops in the middle, for good.
+     *
+     * The size has to be known for the count to mean anything, so a provider
+     * that reports none keeps the old behaviour -- the stamp beside it was
+     * already telling nobody anything. */
+    if (st.st_size > 0 && copied != (long long)st.st_size) {
+        remove(tmp);
+        fprintf(stderr, "frontdoor: the cartridge copy stopped at %lld of"
+                " %lld bytes; keeping the old one\n", copied,
+                (long long)st.st_size);
         return -1;
     }
     remove(cache);

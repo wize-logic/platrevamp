@@ -26,14 +26,15 @@ class GameCodecRoundtripTest :
     FunSpec({
       /**
        * The bytes are the fused client's own, written by `mmo_game_write_battle_outcome` and pinned
-       * beside this in `mmo/tests/game_test.c`. The species, the friendship and the held item are
-       * on the tail, which is how an evolution the engine ran, the walking behind it and a GIVE in
-       * the party menu reach a record; the two halves disagreeing about where any of them sits
-       * would read every field after it as something else.
+       * beside this in `mmo/tests/game_test.c`. The species, the friendship, the held item and the
+       * condition word are on the tail, which is how an evolution the engine ran, the walking
+       * behind it, a GIVE in the party menu and the poison a fight left reach a record; the two
+       * halves disagreeing about where any of them sits would read every field after it as
+       * something else.
        */
       test("BattleOutcomePacket reads the client's row, species and all") {
         // id, level 16, xp 3000, hp 22, one move (52, 24 pp), the five conditions, sheen 6,
-        // no ribbons, species 5, friendship 220, Leftovers (5234).
+        // no ribbons, species 5, friendship 220, Leftovers (5234), not an egg, badly poisoned.
         val row =
             ("01" +
                     "0807060504030201" +
@@ -49,7 +50,9 @@ class GameCodecRoundtripTest :
                     "0000000000000000" +
                     "0500" +
                     "dc00" +
-                    "7214")
+                    "7214" +
+                    "00" +
+                    "8800")
                 .hexToBytes()
         val mon =
             BattleOutcomeMon(
@@ -69,6 +72,7 @@ class GameCodecRoundtripTest :
                 species = 5,
                 friendship = 220,
                 heldItemId = 5234,
+                status = 0x88,
             )
         BattleOutcomePacketCodec.decodeBytes(row) shouldBe BattleOutcomePacket(listOf(mon))
         BattleOutcomePacketCodec.encodeToBytes(BattleOutcomePacket(listOf(mon))) shouldBe row

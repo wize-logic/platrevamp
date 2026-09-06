@@ -36,6 +36,7 @@ import de.fiereu.platrevamp.server.game.storage.InMemoryImportRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.blackoutService
+import de.fiereu.platrevamp.server.game.testsupport.safariService
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.trainer.TrainerRegistry
@@ -111,6 +112,8 @@ private class TradeFixture(scope: CoroutineScope) {
               blackoutService(store) { scriptRunner(store, mapManager, interestManager, battles) },
           budget = GrantBudget(),
           violations = ViolationLog(),
+          safariService = safariService(store, mapManager),
+          chatLimits = ChatLimits(ViolationLog()),
       )
   val duels = DuelService(sessions, store, battles)
   val imports = InMemoryImportRepository()
@@ -346,6 +349,15 @@ class TradeServiceTest :
           fx.partyDex(redId) shouldBe listOf(1)
           fx.partyDex(blueId) shouldBe listOf(4)
           red.states().last() shouldBe TradeStatePacket.STATE_CANCELLED
+          // A refusal hands both screens the record as it now stands. Red's party was swapped out
+          // and put back with nothing sent about either move, so a client still drawing the table
+          // it confirmed is showing a trade that never happened.
+          red.sent.filterIsInstance<PokemonContainerPacket>().single().pokemon.map {
+            it.dexId
+          } shouldBe listOf(1)
+          blue.sent.filterIsInstance<PokemonContainerPacket>().single().pokemon.map {
+            it.dexId
+          } shouldBe listOf(4)
         }
       }
 

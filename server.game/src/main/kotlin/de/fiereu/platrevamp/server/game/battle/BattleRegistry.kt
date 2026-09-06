@@ -34,6 +34,7 @@ class BattleRegistry @Inject constructor() {
             rules.escapable,
             rules.trainer,
             pvp,
+            rules.safari,
         )
     // Take both seats or neither. Every caller checks "is this character already fighting" first,
     // and that read and this write are far apart across suspension points, so two battle starts

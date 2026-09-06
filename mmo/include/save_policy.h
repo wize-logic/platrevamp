@@ -15,8 +15,9 @@
  * still dereferences the image, and a missing block faults. So the client keeps
  * the image, and this module says, per block, what is allowed to happen to it:
  *
- *   MMO_SAVE_LOCAL   - client-owned settings and device identity. The engine
- *                      reads and writes them; they persist to the local file.
+ *   MMO_SAVE_LOCAL   - the device's own identity and the cry it recorded. The
+ *                      engine reads and writes them; they persist to the local
+ *                      file.
  *   MMO_SAVE_SERVER  - server-authoritative game state. Seated into the image
  *                      from the server (Phase 4's WorldState) and read from
  *                      there, but never persisted locally: a save of one of

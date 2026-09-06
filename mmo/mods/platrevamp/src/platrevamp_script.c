@@ -118,6 +118,51 @@ static void shadow_sync(const VarsFlags *vf)
     memcpy(s_shadow_vars, vf->vars, sizeof s_shadow_vars);
 }
 
+/* Take the shadow to be the rows that LEFT, once the packet is on the wire.
+ *
+ * The diff below cannot advance the shadow as it walks, because the send it
+ * feeds can fail -- a report collected while the session is between maps finds
+ * `ph != P_IN_GAME` and never reaches the socket. A shadow advanced on the way
+ * past would then say the server had been told, and the write would never be
+ * found again: a badge earned in the last frames of a map, or an item flag set
+ * on the way out of a door, would be gone for good. So the rows are collected
+ * against an untouched shadow and only what went out advances it, which is how
+ * the save blocks sharing this packet have always worked
+ * (platrevamp_save_blocks_commit). A row that is deliberately not sent -- the
+ * map-local scratch -- advances in the loop instead, since it is never coming.
+ *
+ * The rows carry their own ids, so the synthetic ones sort themselves out: the
+ * badge band and the respawn var are outside NUM_FLAGS and VARS_START. */
+static void shadow_commit(const mmo_script_flag *flags, int nflags,
+                          const mmo_script_var *vars, int nvars)
+{
+    int i;
+
+    for (i = 0; i < nflags; i++) {
+        int id = flags[i].id;
+
+        if (id >= MMO_SCRIPT_FLAG_BADGE_BASE
+            && id < MMO_SCRIPT_FLAG_BADGE_BASE + MMO_SCRIPT_BADGE_COUNT) {
+            s_shadow_badges |= 1u << (id - MMO_SCRIPT_FLAG_BADGE_BASE);
+        } else if (id >= 0 && id < NUM_FLAGS) {
+            u8 bit = (u8)(1u << (id % 8));
+
+            if (flags[i].on)
+                s_shadow_flags[id / 8] |= bit;
+            else
+                s_shadow_flags[id / 8] &= (u8)~bit;
+        }
+    }
+    for (i = 0; i < nvars; i++) {
+        int id = vars[i].id;
+
+        if (id == MMO_SCRIPT_VAR_RESPAWN)
+            s_shadow_respawn = vars[i].value;
+        else if (id >= VARS_START && id < VARS_START + NUM_VARS)
+            s_shadow_vars[id - VARS_START] = vars[i].value;
+    }
+}
+
 void platrevamp_script_state_reset(void)
 {
     /* The save blocks this op also carries are reset with it: they share the
@@ -263,12 +308,15 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
 
             if ((diff & (1u << bit)) == 0)
                 continue;
-            /* Advance the shadow only for a row that goes out, so a batch that
-             * hits the cap leaves the rest to be found again next frame. */
-            s_shadow_flags[i] = (u8)((s_shadow_flags[i] & ~(1u << bit))
-                                     | (vf->flags[i] & (1u << bit)));
-            if (id == 0 || flag_is_map_local(id))
+            if (id == 0 || flag_is_map_local(id)) {
+                /* Never sent, so nothing waits on the wire for it. */
+                s_shadow_flags[i] = (u8)((s_shadow_flags[i] & ~(1u << bit))
+                                         | (vf->flags[i] & (1u << bit)));
                 continue;
+            }
+            /* Queued. The shadow advances in shadow_commit, so a batch that
+             * hits the cap -- or a send that fails -- leaves the rest to be
+             * found again next frame. */
             flags[nflags].id = (u16)id;
             flags[nflags].on = (u8)((vf->flags[i] >> bit) & 1);
             nflags++;
@@ -280,9 +328,10 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
 
         if (vf->vars[i] == s_shadow_vars[i])
             continue;
-        s_shadow_vars[i] = vf->vars[i];
-        if (var_is_map_local(id))
+        if (var_is_map_local(id)) {
+            s_shadow_vars[i] = vf->vars[i];
             continue;
+        }
         vars[nvars].id = (u16)id;
         vars[nvars].value = vf->vars[i];
         nvars++;
@@ -303,7 +352,6 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
         for (b = 0; b < MMO_SCRIPT_BADGE_COUNT && nflags < REPORT_FLAGS_MAX; b++) {
             if (((now & ~s_shadow_badges) & (1u << b)) == 0)
                 continue;
-            s_shadow_badges |= 1u << b;
             flags[nflags].id = (u16)(MMO_SCRIPT_FLAG_BADGE_BASE + b);
             flags[nflags].on = 1;
             nflags++;
@@ -316,7 +364,6 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
             SaveData_GetFieldOverworldState(fs->saveData));
 
         if (respawn != s_shadow_respawn && nvars < REPORT_VARS_MAX) {
-            s_shadow_respawn = respawn;
             vars[nvars].id = (u16)MMO_SCRIPT_VAR_RESPAWN;
             vars[nvars].value = (u16)respawn;
             nvars++;
@@ -330,6 +377,7 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
     if (platrevamp_client_send_script_state(c, flags, nflags, vars, nvars,
                                          blocks, nblocks) != 0)
         return;
+    shadow_commit(flags, nflags, vars, nvars);
     platrevamp_save_blocks_commit(fs);
     s_reported += nflags + nvars;
     /* Name the first of each, so a report that should not have happened can be

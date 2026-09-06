@@ -21,7 +21,7 @@
 /* The magic and the version at the head of every report. A reader that does
  * not know the version says so and refuses; it never guesses at the fields. */
 #define MMO_IMPORT_MAGIC   "OMIR"
-#define MMO_IMPORT_VERSION 3
+#define MMO_IMPORT_VERSION 4
 
 /* Six stats, in the server's own PokemonStat order: HP, ATK, DEF, SPA, SPD,
  * SPE. The save has exactly six of each and the client has no id space to name
@@ -99,6 +99,14 @@ typedef struct {
     u16 ball;
     u8  pokerus;
     u8  markings;
+    /* What it is suffering from: the engine's own twelve-bit condition word,
+     * already masked to the bits that engine defines, and 0 for a healthy one.
+     * Last in the row because that is where the live wire carries it too.
+     *
+     * Only a party member can have one. The engine keeps it in the half of the
+     * record a stored monster does not have, so a monster in a box carries 0
+     * here because there is nowhere in the file for it to have been. */
+    u16 status;
 } mmo_import_mon;
 
 typedef struct {

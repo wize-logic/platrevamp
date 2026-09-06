@@ -78,8 +78,9 @@ enum {
 #define PLATREVAMP_ENTITY_NETID_CEIL 12
 #define PLATREVAMP_ENTITY_LOCALID_BASE 0x100 /* 0xff + slot + 1, the remote-avatar local-id band */
 
-/* Bytes kept for a peer's display name, terminator included. */
-#define PLATREVAMP_ENTITY_NAME_MAX 48
+/* Bytes kept for a peer's display name, terminator included: the server's cap
+ * counts characters, so the buffer is three UTF-8 bytes per one of them. */
+#define PLATREVAMP_ENTITY_NAME_MAX MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)
 
 /* Per-entity appearance the glue draws from. Gender picks one of the two
  * trainer models; has_body/gfx seat an object-event sprite on top when the
@@ -88,11 +89,11 @@ enum {
 typedef struct {
     uint8_t gender;  /* passed to PlayerAvatar_New as TrainerInfo_Gender would be */
     uint8_t version; /* 0 or 1, the game-version split CommPlayer_Add derives */
-    /* The peer's display name, exactly as LoadEntity carried it: the codec keeps
-     * the server's UTF-16 name as the low byte of each code unit (codec.c,
-     * mmo_get_utf16_nt), so this is Latin-1 and NUL-terminated. A name that does
-     * not fit is cut rather than dropped; the wire's own field is 64 bytes and
-     * no name observed on it comes near that. Empty when the server sent none. */
+    /* The peer's display name, exactly as LoadEntity carried it: the codec
+     * transcodes the server's UTF-16 to UTF-8 (codec.c, mmo_get_utf16_nt), so
+     * this is NUL-terminated UTF-8. A name that does not fit is cut on a code
+     * point boundary rather than dropped, and a name at the server's own cap
+     * fits. Empty when the server sent none. */
     char name[PLATREVAMP_ENTITY_NAME_MAX];
     uint8_t has_body; /* 1 when gfx is an explicit catalog body, not the gender default */
     int     gfx;      /* object-event graphics id to seat; meaningful when has_body */

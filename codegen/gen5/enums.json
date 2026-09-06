@@ -46,6 +46,172 @@
     "163": "TURBOBLAZE",
     "164": "TERAVOLT"
   },
+  "ability_text": {
+    "124": {
+      "name": "Pickpocket",
+      "description": "Steals an item when hit by another Pok\u00e9mon."
+    },
+    "125": {
+      "name": "Sheer Force",
+      "description": "Removes added effects to increase move damage."
+    },
+    "126": {
+      "name": "Contrary",
+      "description": "Makes stat changes have an opposite effect."
+    },
+    "127": {
+      "name": "Unnerve",
+      "description": "Makes the foe nervous and unable to eat Berries."
+    },
+    "128": {
+      "name": "Defiant",
+      "description": "When its stats are lowered its Attack increases."
+    },
+    "129": {
+      "name": "Defeatist",
+      "description": "Lowers stats when HP becomes half or less."
+    },
+    "130": {
+      "name": "Cursed Body",
+      "description": "May disable a move used on the Pok\u00e9mon."
+    },
+    "131": {
+      "name": "Healer",
+      "description": "May heal an ally's status conditions."
+    },
+    "132": {
+      "name": "Friend Guard",
+      "description": "Reduces damage done to allies."
+    },
+    "133": {
+      "name": "Weak Armor",
+      "description": "Physical attacks lower Defense and raise Speed."
+    },
+    "134": {
+      "name": "Heavy Metal",
+      "description": "Doubles the Pok\u00e9mon's weight."
+    },
+    "135": {
+      "name": "Light Metal",
+      "description": "Halves the Pok\u00e9mon's weight."
+    },
+    "136": {
+      "name": "Multiscale",
+      "description": "Reduces damage when HP is full."
+    },
+    "137": {
+      "name": "Toxic Boost",
+      "description": "Powers up physical attacks when poisoned."
+    },
+    "138": {
+      "name": "Flare Boost",
+      "description": "Powers up special attacks when burned."
+    },
+    "139": {
+      "name": "Harvest",
+      "description": "May create another Berry after one is used."
+    },
+    "140": {
+      "name": "Telepathy",
+      "description": "Anticipates an ally's attack and dodges it."
+    },
+    "141": {
+      "name": "Moody",
+      "description": "Raises one stat and lowers another."
+    },
+    "142": {
+      "name": "Overcoat",
+      "description": "Protects the Pok\u00e9mon from damage from weather."
+    },
+    "143": {
+      "name": "Poison Touch",
+      "description": "May poison targets when a Pok\u00e9mon makes contact."
+    },
+    "144": {
+      "name": "Regenerator",
+      "description": "Restores a little HP when withdrawn from battle."
+    },
+    "145": {
+      "name": "Big Pecks",
+      "description": "Protects the Pok\u00e9mon from Defense-lowering attacks."
+    },
+    "146": {
+      "name": "Sand Rush",
+      "description": "Boosts the Pok\u00e9mon's Speed in a sandstorm."
+    },
+    "147": {
+      "name": "Wonder Skin",
+      "description": "Makes status-changing moves more likely to miss."
+    },
+    "148": {
+      "name": "Analytic",
+      "description": "Boosts move power when the Pok\u00e9mon moves last."
+    },
+    "149": {
+      "name": "Illusion",
+      "description": "Comes out disguised as the Pok\u00e9mon in back."
+    },
+    "150": {
+      "name": "Imposter",
+      "description": "It transforms itself into the Pok\u00e9mon it is facing."
+    },
+    "151": {
+      "name": "Infiltrator",
+      "description": "Passes through the foe's barrier and strikes."
+    },
+    "152": {
+      "name": "Mummy",
+      "description": "Contact with this Pok\u00e9mon spreads this Ability."
+    },
+    "153": {
+      "name": "Moxie",
+      "description": "Boosts Attack after knocking out any Pok\u00e9mon."
+    },
+    "154": {
+      "name": "Justified",
+      "description": "Raises Attack when hit by a Dark-type move."
+    },
+    "155": {
+      "name": "Rattled",
+      "description": "Some move types scare it and boost its Speed."
+    },
+    "156": {
+      "name": "Magic Bounce",
+      "description": "Reflects status- changing moves."
+    },
+    "157": {
+      "name": "Sap Sipper",
+      "description": "Boosts Attack when hit by a Grass-type move."
+    },
+    "158": {
+      "name": "Prankster",
+      "description": "Gives priority to a status move."
+    },
+    "159": {
+      "name": "Sand Force",
+      "description": "Boosts certain moves' power in a sandstorm."
+    },
+    "160": {
+      "name": "Iron Barbs",
+      "description": "Inflicts damage to the Pok\u00e9mon on contact."
+    },
+    "161": {
+      "name": "Zen Mode",
+      "description": "Changes the Pok\u00e9mon's shape when HP is halved."
+    },
+    "162": {
+      "name": "Victory Star",
+      "description": "Boosts the accuracy of its allies and itself."
+    },
+    "163": {
+      "name": "Turboblaze",
+      "description": "Moves can be used regardless of Abilities."
+    },
+    "164": {
+      "name": "Teravolt",
+      "description": "Moves can be used regardless of Abilities."
+    }
+  },
   "move_effects": {
     "277": "HONE_CLAWS",
     "278": "WIDE_GUARD",

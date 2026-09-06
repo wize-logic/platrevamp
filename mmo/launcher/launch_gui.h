@@ -41,6 +41,24 @@ struct launch_gui_host {
      */
     int                (*offer)(void *ctx, mmo_launch_import *out);
     void               (*take)(void *ctx, int yes);
+    /*
+     * Which of this install's saved games every row above is about, and the
+     * press that changes it. One install holds MMO_LAUNCH_SLOTS of them, each
+     * a whole save folder of its own, so a second person or a second run has
+     * somewhere to go; slot 1 is the folder that was always there. NULL in a
+     * host with no save folder, and the window then draws no chooser and stays
+     * on the one game.
+     */
+    int                (*slot)(void *ctx);
+    void               (*set_slot)(void *ctx, int slot);
+    /*
+     * The whole of a slot, out to a file and back: the save, the report beside
+     * it and the sessions behind it, so the game can be carried to another
+     * machine WITH the play that produced it. Each says what it did through
+     * the status line, so the window only has to press them.
+     */
+    int                (*save_export)(void *ctx);
+    int                (*save_import)(void *ctx);
     void                 *ctx;
 };
 

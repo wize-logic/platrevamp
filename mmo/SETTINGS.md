@@ -37,7 +37,7 @@ is answered here:
 | `client.hotbar.*` | 21 | nothing: there is no hotbar. **Phase 8** when the bag has one |
 | `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio`, `audio-device`, `music` and `sfx`. The last two are 0–100 (default 100) and scale the engine's sequence players — FIELD/BGM/ME versus SE/PV — through `Sound_SetPlayerVolume`. The engine's SOUND row is still stereo/mono. Retail defaults both volumes to 50 and also has a MIDI bank (a Java-synth GS/XG choice for its Gen 3 music, `client.sound_engine.midi.*`); our bank to choose is `soundtrack` — whose cartridge's music Sinnoh plays, composed per track rather than synthesized |
 | `client.mobile.*`, `client.android.*` | 9 | the app's on-screen pad, which is not retail's setting but answers the same question. A DS's twelve buttons are drawn on the glass when nothing else can send them: `PLATREVAMP_TOUCH_PAD` (auto — drawn until a real gamepad speaks, so a phone keeps it and a handheld with sticks drops it on the first press), `PLATREVAMP_TOUCH_ALPHA` (0–100), `PLATREVAMP_TOUCH_SIZE` (percent), and `PLATREVAMP_TOUCH_FACES` / `PLATREVAMP_TOUCH_DPAD` as `X,Y` or `X%,Y%`. `platrevamp.env` in the app's external directory is where an app with no command line reads them. ABXY is a diamond at the bottom right, riding above where one would naturally sit: the right-hand screen is the DS's touch panel, and because the pad claims a pointer before the pen sees it, a button over a menu is a menu that cannot be tapped at all. The lift is a default, not an answer — no position at the bottom right clears that panel, which is what the two position knobs are for |
-| `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports |
+| `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports. A report is all a shipped build answers: the `PLATREVAMP_*` variables that change what the game does rather than what it says go through `platrevamp_dev_env` (`include/endpoint.h`, which holds the rule for choosing) and read as unset unless the build is one from this tree. The plain list, the launcher's handoff and the reports, is in `tests/settings_test.sh`, which reads every `PLATREVAMP_*` name the mod sources hold and fails on one that is on neither side. The same rule holds outside the game, on its own shorter list: the install's own directories and the window's face and theme are a player's, while the one-process page, the Discord identity and socket and the window's self-screenshot are a development build's |
 | `client.gameplay.*` | 6 | `textspeed` is the engine's TEXT SPEED row (retail's scale is 0–4 with a default of 4; the engine's is three values); the rest are behaviours nothing here has |
 | `client.roms.*` | 5 | `launcher.cfg`'s `rom`: the Platinum image, or the folder that holds it; Heart Gold and Black are found beside it by header code (any file names) or named by `rom-hg` / `rom-bw`, and Play refuses until all three are there. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
 | `client.misc.*`, `client.mods.*` | 6 | `ignore_feed` is `launcher.cfg`'s `feed`/`feed-key` pair left unset — `FEED.md`. Runtime packages are `launcher.cfg`'s `mods` / `mods-dir` (`PC_MODS` / `PC_MODS_DIR`), not retail's zip-in-`data/mods/` |
@@ -85,12 +85,13 @@ registered item (`src/overlay005/field_control.c:128`, `:132`). START opens and
 closes chat compose, and **SELECT (Backspace) opens the debug menu**: warps to
 the Contest Hall and the Underground, the story flags either of them reads, and
 a way to start a contest or go underground outright
-(`mods/platrevamp/src/platrevamp_debug.c`). It is **off unless
-`PLATREVAMP_DEBUG_MENU=1`** is set, because everything on it is a thing the server
-then keeps: a flag written here is reported on c2s 0xCB and survives a relog,
-and a warp is reported as ScriptWarpArrived and moves the stored position. On by
-default it was a story editor and a teleporter on one keypress in every shipped
-build.
+(`mods/platrevamp/src/platrevamp_debug.c`). It is **off unless this is a build from
+this tree and `PLATREVAMP_DEBUG_MENU=1` is set**, because everything on it is a
+thing the server then keeps: a flag written here is reported on c2s 0xCB and
+survives a relog, and a warp is reported as ScriptWarpArrived and moves the
+stored position. On by default it was a story editor and a teleporter on one
+keypress in every shipped build, and on the variable alone it was the same thing
+one line of shell away.
 
 The other 22 retail bindings are for screens a DS does not have, and each is
 listed here so a phase that builds one knows what key a returning player will
@@ -164,14 +165,30 @@ picker, one slot at a time, and cuts each into the app's own directory for
 the boot and for the soundtrack composer. Its login face carries the
 desktop's second row and neighbours: PLAY OFFLINE, the take-my-save-online
 box while an offline save is newer than the server's copy, and RESTORE SAVE.
+It plays slot 1 and draws no chooser for the others (`FDL_SLOT`), which is
+the folder every version of the app has played.
 The steps the desktop takes after a session (closing the offline record,
 adopting an exported image, saying that the server took a save) happen at
 the next front door there, because on the device the game and the door are
 one process and the game ends it.
 
-`launcher.cfg`, 38 keys, nine of them retired and read as nothing, named
+**`slot` is which saved game, and it is the front door's, not the game's.**
+An install holds four (`MMO_LAUNCH_SLOTS`), each a whole save folder: slot 1
+is `save/`, the folder every install already has and the only one an older
+launcher knows about, and the rest are `save/slot2` and up. The lock that
+stops two launchers playing one file is named from the folder, so two slots
+are two locks and a session in one does not refuse a session in the other.
+Saved games... is where a slot is chosen, where the last ten images of it are
+put back, and where one is carried out to a file or brought in from one --
+one file holding the save, the report of what is in it and every session
+record since the last export, so a game moved to another machine arrives with
+the play behind it and can still be checked there. `--slot N`,
+`--export-save FILE` and `--import-save FILE` are the same three without the
+window.
+
+`launcher.cfg`, 39 keys, nine of them retired and read as nothing, named
 at the end of this section — unknown key refused rather than dropped:
-`user`, `rom`, `rom-hg`, `rom-bw`,
+`user`, `rom`, `rom-hg`, `rom-bw`, `slot`,
 `audio-device`, `feed`, `feed-key`, `feed-url`, `feed-ca`, `scale`, `viewport`, `camera-distance`,
 `render-scale`, `hd3d`, `pace`, `layout`,
 `filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `sound`, `soundtrack`,
@@ -259,7 +276,9 @@ which is why every headless run and the whole suite are silent. The
 application id is not a setting — it is the game's identity, compiled in
 beside the button that opens https://mmods.net/ (`mmo/include/presence.h`) —
 and where the socket is can be overridden with `PLATREVAMP_DISCORD_IPC`, which is
-how a WSL session reaches the Discord running on the Windows side.
+how a WSL session reaches the Discord running on the Windows side. That
+override is a development build's: a release searches the host's own temporary
+directories and nothing else, so a player never points the game at a socket.
 
 **A card that never appears is diagnosed from the game log**, not from
 guesswork, because the four causes look identical from outside: the setting is
