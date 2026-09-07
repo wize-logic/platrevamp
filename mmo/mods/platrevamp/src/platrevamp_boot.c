@@ -67,6 +67,7 @@
 #include "unk_020655F4.h"       /* MovementAction_GetDirFromAction */
 #include "generated/map_headers.h"      /* MAP_HEADER_UNDERGROUND */
 #include "generated/movement_actions.h" /* enum MovementAction */
+#include "generated/movement_types.h"   /* MOVEMENT_TYPE_NONE */
 #include "constants/map_object.h"       /* DIR_* */
 #include "constants/player_avatar.h"    /* PLAYER_AVATAR_WALKING/SURFING */
 #include "generated/object_events_gfx.h" /* OBJ_EVENT_GFX_* for the appearance probe */
@@ -93,6 +94,7 @@
 #include "../../../include/creator.h"
 #include "../../../include/endpoint.h"
 #include "../../../include/entity.h"
+#include "../../../include/follower.h"
 #include "../../../include/entry.h"
 #include "../../../include/hud_channel.h"
 #include "../../../include/idmap.h"
@@ -127,6 +129,10 @@ void platrevamp_presence_shutdown(void);
  * the server's seat written into VarsFlags, and what the VM writes reported
  * back. No header of its own; three rows are cheaper than a fourth file. */
 void platrevamp_script_state_reset(void);
+/* platrevamp_follow_talk.c. An A press on the tile the follower is standing on:
+ * 1 when the talk took it. */
+int platrevamp_follow_talk_try(void *fieldSystemVoid);
+
 /* platrevamp_follow.c. fs is a FieldSystem*; fieldReady is this file's own
  * field_ready_for_peers, so there is one definition of settled in the build. */
 void platrevamp_follow_tick(void *fieldSystemVoid, int fieldReady);
@@ -426,6 +432,13 @@ static int g_fake_entity;
 /* PLATREVAMP_FAKE_CROWD=N: the same injection, N at once, so the overworld's crowd
  * ceilings can be measured without N players. Default 0 = off. */
 static int g_fake_crowd;
+
+/* PLATREVAMP_FAKE_FOLLOWERS: give the synthetic crowd a Pokemon each, one distinct
+ * species per slot, so the peer-follower half and both of its culls can be
+ * driven without twelve players carrying twelve different parties. The ids are
+ * the follower band's own, so a run with no filled package seats nothing and
+ * says so -- which is the same answer a real crowd gets there. Default off. */
+static int g_fake_followers;
 
 /* PLATREVAMP_FAKE_NAME: the name a synthetic peer is labelled with, numbered per
  * slot. NULL (unset) leaves the default "Player"; empty is an empty name, so
@@ -1017,7 +1030,15 @@ int platrevamp_trainer_money_gate_take(u32 amount)
     return money_report(-(int)amount);
 }
 
-static void seat_trainer_money(TrainerInfo *info, s32 money)
+/*
+ * Not static any more: platrevamp_offline.c seats the OFFLINE wallet over the
+ * online one for the length of the export save, because the two homes keep
+ * separate wallets and the image this session writes is about to become the
+ * offline game. The seat is the one absolute writer of money -- SetMoney
+ * outside it is refused (platrevamp_trainer_money_may_write) -- so a caller that
+ * needs the engine's own number to change has to come through here.
+ */
+void platrevamp_seat_trainer_money(TrainerInfo *info, s32 money)
 {
     u32 value;
 
@@ -1156,7 +1177,7 @@ static void seat_trainer(SaveData *save)
      * the one GameStartNewSave rolls, kept across joins as a save block
      * (platrevamp_save_blocks.c); the full character id is what the log and the
      * world-state snapshot carry. */
-    seat_trainer_money(info, ws->money);
+    platrevamp_seat_trainer_money(info, ws->money);
     platrevamp_rival_name_default(save);
 
     if (!s_player_announced
@@ -1747,6 +1768,16 @@ void platrevamp_maybe_water_ride(void *playerAvatar)
 int platrevamp_field_interact_taken(FieldSystem *fs)
 {
     if (platrevamp_field_interact_peer()) {
+        return 1;
+    }
+
+    /* Then your own Pokemon, and BEFORE the scripts of either half. It is on
+     * a tile of the map like anything else and it has no script, so an engine
+     * that reached its interaction first would find an object with nothing to
+     * run and the press would end there -- which is what a follower did until
+     * now. HeartGold runs a script (std_following_mon) on exactly this press;
+     * ours is C on this side of it, and the difference stops there. */
+    if (platrevamp_follow_talk_try(fs)) {
         return 1;
     }
 
@@ -3403,9 +3434,14 @@ static void npc_seats_clear(void)
 }
 static long g_avatar_frees;   /* of those, ones that matched a cached avatar */
 
+/* Defined with the rest of the peer-follower half, further down; a forgotten
+ * avatar and a forgotten follower are one act and this is where it happens. */
+static void peer_followers_forget(void);
+
 static void forget_avatars(void)
 {
     memset(g_avatars, 0, sizeof g_avatars);
+    peer_followers_forget();
     platrevamp_label_clear_all();
 }
 
@@ -4664,6 +4700,189 @@ static int map_objects_free(FieldSystem *fs)
  * what says so if four turns out to be too few. PLATREVAMP_MAP_OBJECT_RESERVE
  * is defined with the npc seat table, so apply_npcs can see it. */
 
+/* ------------------------------------------------------------------ *
+ *  A peer's follower
+ * ------------------------------------------------------------------ */
+
+/* The fourth local-id band. 0x100 is the remote avatars, 0x200 the npcs, 0x300
+ * our own follower; a peer's is one per slot above those. */
+#define PLATREVAMP_PEER_FOLLOW_LOCALID_BASE 0x400
+
+/* HOW MANY OF THEM MAY DRAW AT ONCE, and it is the texture pool that decides.
+ *
+ * Twelve remote players cost the overworld's texture pool TWO slots, because a
+ * crowd wears one of two trainer models and the pool is keyed by graphics id
+ * (platrevamp_crowd.c). Twelve of their followers cost up to TWELVE, because no
+ * two players are carrying the same Pokemon. The pool is 32 and the map keeps
+ * `preload + 3` of it, so a map with twenty preloaded people leaves nine for
+ * everybody else -- which is where this eight comes from. It is a ceiling on
+ * the number DRAWN, not on the number known: the thirteenth peer still walks,
+ * with nobody behind them.
+ *
+ * PLATREVAMP_FOLLOWER_NO_CULL takes it off, which is how the suite reaches the
+ * pool's own limit on purpose. Through platrevamp_dev_env, because a trap a test
+ * wants is not one a player may ask for. */
+#define PLATREVAMP_PEER_FOLLOWERS_DRAWN 8
+
+/* And the object table. A follower is refused BEFORE a player is: a crowd of
+ * twelve where the last four walk alone is a working game, and one where the
+ * thirteenth object writes through a NULL is not. The reserve it is held to is
+ * the crowd's own plus room for every player who could still arrive, so the
+ * followers give way while there are still seats for people. */
+#define PLATREVAMP_FOLLOWER_OBJECT_RESERVE \
+    (PLATREVAMP_MAP_OBJECT_RESERVE + PLATREVAMP_ENTITY_NETID_CEIL)
+
+static int g_peer_follow_gfx[PLATREVAMP_ENTITY_NETID_CEIL];   /* 0 = none seated */
+
+static MapObject *peer_follower(FieldSystem *fs, int slot)
+{
+    return MapObjMan_LocalMapObjByIndex(fs->mapObjMan,
+                                        PLATREVAMP_PEER_FOLLOW_LOCALID_BASE + slot);
+}
+
+static int peer_followers_drawn(FieldSystem *fs)
+{
+    int i, n = 0;
+
+    for (i = 0; i < PLATREVAMP_ENTITY_NETID_CEIL; i++) {
+        if (peer_follower(fs, i) != NULL)
+            n++;
+    }
+    return n;
+}
+
+static void peer_follower_drop(FieldSystem *fs, int slot)
+{
+    MapObject *obj = peer_follower(fs, slot);
+
+    if (obj != NULL)
+        MapObject_Delete(obj);
+    g_peer_follow_gfx[slot] = 0;
+}
+
+/* Seat, or re-seat, the Pokemon behind one peer, on the tile the peer is
+ * standing on. It starts underfoot for the same reason ours does: the first
+ * step it takes is onto the tile the peer has just left, so a follower that
+ * starts under them is one that starts correctly rather than one placed behind
+ * a facing we would have to guess. */
+static void peer_follower_seat(FieldSystem *fs, const platrevamp_event *ev,
+                               enum MapHeaderID header)
+{
+    int slot = ev->entity.slot;
+    MapObject *obj;
+
+    peer_follower_drop(fs, slot);
+    if (!ev->entity.has_follower)
+        return;
+
+    if (platrevamp_dev_env("PLATREVAMP_FOLLOWER_NO_CULL") == NULL) {
+        if (peer_followers_drawn(fs) >= PLATREVAMP_PEER_FOLLOWERS_DRAWN) {
+            static int said;
+
+            if (!said) {
+                said = 1;
+                printf("platrevamp: %d peer followers are drawn already -- the"
+                       " next players walk alone\n",
+                       PLATREVAMP_PEER_FOLLOWERS_DRAWN);
+                fflush(stdout);
+            }
+            return;
+        }
+        if (map_objects_free(fs) <= PLATREVAMP_FOLLOWER_OBJECT_RESERVE) {
+            static int said;
+
+            if (!said) {
+                said = 1;
+                printf("platrevamp: the map's object table is down to %d free --"
+                       " peer followers give way to players\n",
+                       map_objects_free(fs));
+                fflush(stdout);
+            }
+            return;
+        }
+    }
+
+    /* MOVEMENT_TYPE_NONE, and that is the load-bearing line of this whole
+     * half: MOVEMENT_TYPE_FOLLOW_PLAYER follows the LOCAL avatar
+     * (MapObjectMan_GetPlayerMapObject), so a peer's follower given that type
+     * walks behind the wrong trainer. Its rule is the same rule with the
+     * target swapped, and the swap lives in peer_follower_step below. */
+    obj = MapObjectMan_AddMapObject(fs->mapObjMan, ev->entity.x, ev->entity.z,
+                                    ev->entity.dir,
+                                    (u32)ev->entity.follower_gfx,
+                                    MOVEMENT_TYPE_NONE, header);
+    if (obj == NULL)
+        return;
+    MapObject_SetLocalID(obj, (u32)(PLATREVAMP_PEER_FOLLOW_LOCALID_BASE + slot));
+    g_peer_follow_gfx[slot] = ev->entity.follower_gfx;
+    printf("platrevamp: peer slot %d walks with gfx %d\n", slot,
+           ev->entity.follower_gfx);
+    fflush(stdout);
+}
+
+/* One step of a peer's follower: onto the tile the peer was standing on before
+ * this step, at the pace the peer took it.
+ *
+ * `was_x`/`was_z` are read off the peer's own map object BEFORE the step is
+ * applied, which is the whole of the rule -- HeartGold's own move task
+ * (sub_02069D8C) watches the player's PREVIOUS tile and this watches the
+ * peer's. A follower that is somehow not next to that tile is set down on it
+ * rather than walked, because a walk action only ever crosses one tile and a
+ * peer who ran, warped or was corrected leaves a gap no single step closes. */
+static void peer_follower_step(FieldSystem *fs, int slot, int was_x, int was_z,
+                               int speed)
+{
+    MapObject *obj = peer_follower(fs, slot);
+    int fx, fz, dx, dz, dir, action;
+
+    if (obj == NULL)
+        return;
+    fx = MapObject_GetX(obj);
+    fz = MapObject_GetZ(obj);
+    dx = was_x - fx;
+    dz = was_z - fz;
+    if (dx == 0 && dz == 0)
+        return;
+
+    if ((dx != 0 && dz != 0) || dx < -1 || dx > 1 || dz < -1 || dz > 1) {
+        MapObject_SetPosDirFromCoords(obj, was_x, 0, was_z,
+                                      MapObject_GetFacingDir(obj));
+        return;
+    }
+
+    if (dz < 0)
+        dir = DIR_NORTH;
+    else if (dz > 0)
+        dir = DIR_SOUTH;
+    else if (dx < 0)
+        dir = DIR_WEST;
+    else
+        dir = DIR_EAST;
+
+    /* The same three paces the crowd draws a player with, so a follower keeps
+     * station with the trainer instead of arriving a beat late or early. */
+    switch (speed) {
+    case PLATREVAMP_ENTITY_SPEED_FASTEST:
+    case PLATREVAMP_ENTITY_SPEED_RUN:
+        action = MOVEMENT_ACTION_RUN_NORTH + dir;
+        break;
+    case PLATREVAMP_ENTITY_SPEED_SLOW:
+        action = MOVEMENT_ACTION_WALK_SLOW_NORTH + dir;
+        break;
+    default:
+        action = MOVEMENT_ACTION_WALK_NORMAL_NORTH + dir;
+        break;
+    }
+    LocalMapObj_SetAnimationCode(obj, (enum MovementAction)action);
+}
+
+/* Every peer's follower forgotten, for a map change or a session that ended.
+ * The objects go with the table; only the bookkeeping is ours to clear. */
+static void peer_followers_forget(void)
+{
+    memset(g_peer_follow_gfx, 0, sizeof g_peer_follow_gfx);
+}
+
 /* Apply one render event to the avatar in its slot. fs must already be settled. */
 static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
 {
@@ -4723,6 +4942,9 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         printf("platrevamp: named slot %d \"%s\"\n", slot,
                ev->entity.name[0] != '\0' ? ev->entity.name : "?");
         fflush(stdout);
+        peer_follower_seat(fs, ev, fs->location != NULL
+                                   ? fs->location->mapHeaderID
+                                   : (enum MapHeaderID)0);
         {
             MapObject *obj = PlayerAvatar_GetMapObject(av);
             u32 before = MapObject_GetGraphicsID(obj);
@@ -4791,9 +5013,15 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         u32 anim;
         int action;
 
+        int was_x, was_z;
+
         if (!avatar_live(fs, slot))
             break;
         av = g_avatars[slot];
+        /* Read BEFORE the step: the tile the peer is about to leave is the one
+         * its follower steps onto. */
+        was_x = PlayerAvatar_GetXPos(av);
+        was_z = PlayerAvatar_GetZPos(av);
         pad = pad_from_dir(ev->entity.dir);
         action = peer_action_speed(ev->entity.speed, &pad);
         /* collision 0 — the normal-step call from CommPlayer_MoveClient. The
@@ -4803,6 +5031,7 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         anim = PlayerAvatar_GetMovementActionAnimCode(av, pad, pad, action, 1, 0);
         if (anim != 0xff)
             PlayerAvatar_SetMapObjMovement(av, (enum MovementAction)anim, 1);
+        peer_follower_step(fs, slot, was_x, was_z, ev->entity.speed);
         break;
     }
     case PLATREVAMP_EV_ENTITY_PLACE: {
@@ -4836,6 +5065,7 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
             g_avatars[slot] = NULL; /* uncached first; see the spawn path above */
             PlayerAvatar_Delete(going);
         }
+        peer_follower_drop(fs, slot);
         platrevamp_label_clear(slot);
         break;
     }
@@ -5115,6 +5345,10 @@ static void drive_fake_crowd(FieldSystem *fs)
              * or outside ASCII gets driven onto a nameplate headlessly. */
             snprintf(ev.entity.name, sizeof ev.entity.name, "%s%d",
                      g_fake_name != NULL ? g_fake_name : "Player", i);
+            if (g_fake_followers) {
+                ev.entity.has_follower = 1;
+                ev.entity.follower_gfx = mmo_follower_gfx_base() + i;
+            }
             apply_entity_event(fs, &ev);
             if (avatar_live(fs, i))
                 live++;
@@ -5273,6 +5507,16 @@ void platrevamp_mod_frame(void)
                 g_fake_entity = 0; /* the crowd owns slot 0 */
                 printf("platrevamp: synthetic crowd of %d enabled (PLATREVAMP_FAKE_CROWD)\n",
                        g_fake_crowd);
+            }
+        }
+
+        {
+            const char *f = platrevamp_dev_env("PLATREVAMP_FAKE_FOLLOWERS");
+
+            g_fake_followers = (f != NULL && f[0] != '\0' && f[0] != '0');
+            if (g_fake_followers) {
+                printf("platrevamp: the synthetic crowd walks with a Pokemon each"
+                       " (PLATREVAMP_FAKE_FOLLOWERS)\n");
             }
         }
 
@@ -5756,7 +6000,7 @@ void platrevamp_mod_frame(void)
             break;
         case PLATREVAMP_EV_MONEY:
             if (fs != NULL && fs->saveData != NULL)
-                seat_trainer_money(SaveData_GetTrainerInfo(fs->saveData),
+                platrevamp_seat_trainer_money(SaveData_GetTrainerInfo(fs->saveData),
                                    ev.money.money);
             else
                 printf("platrevamp: money %d\n", ev.money.money);

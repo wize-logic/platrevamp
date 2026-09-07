@@ -30,16 +30,15 @@ object Pages {
       <title>${escape(title)} &middot; Pokemon Platinum Online</title>
       <meta name="robots" content="noindex, follow">
       <meta name="theme-color" content="#73ace2">
-      <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-      <link rel="stylesheet" href="/style.css?v=2">
+      <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
+      <link rel="stylesheet" href="/style.css?v=3">
       </head>
       <body>
       <header class="bar">
         <a class="brand" href="/"><span class="mark"></span>Pokemon Platinum Online</a>
         <nav>
           <a href="/">Home</a>
-          <a href="https://github.com/wize-logic/platrevamp">Download</a>
-          <a class="only-wide" href="https://github.com/wize-logic/platrevamp">Source</a>
+          <a href="/download.html">Download</a>
           <a class="cta" href="/register.html">Play now</a>
         </nav>
       </header>
@@ -48,8 +47,8 @@ object Pages {
       </main>
       <footer class="foot">
         <div class="footer-legal">
-          Pokemon Platinum Online is a fan project in development, built on PlatRevamp.<br>
-          Not affiliated with PokeMMO, Nintendo, or The Pok&eacute;mon Company. No ROMs or copyrighted
+          Pokemon Platinum Online is a free fan project in development.<br>
+          Not affiliated with Nintendo or The Pok&eacute;mon Company. No ROMs or copyrighted
           assets are distributed.<br>
           All logos, trademarks, and trade names used herein are the property of their respective
           owners.
@@ -68,7 +67,7 @@ object Pages {
             <h1>You're in, ${escape(username)}.</h1>
             <p>That name is yours. Get the client and sign in.</p>
             <p class="muted">Capitals don't matter when you sign in.</p>
-            <p><a class="button" href="https://github.com/wize-logic/platrevamp">Get the client &rarr;</a></p>
+            <p><a class="button" href="/download.html">Get the client &rarr;</a></p>
           </div>
           """
               .trimIndent())

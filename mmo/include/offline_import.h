@@ -191,10 +191,16 @@ int mmo_import_report_write(const char *path, const mmo_import_report *r);
 int mmo_import_report_read(const char *path, u8 **out, size_t *n);
 
 /* What a report says about itself, without decoding the rest of it: the play
- * time in seconds and the save hash. Either pointer may be NULL. This is what
- * the front door compares to decide which side is newer, so it deliberately
- * reads only the header and never the body. 0 on success. */
+ * time in seconds, the save hash and the wallet. Any pointer may be NULL. This
+ * is what the front door compares to decide which side is newer, so it
+ * deliberately reads only the header and never the body. 0 on success.
+ *
+ * The wallet is here because the two sides keep separate ones: money does not
+ * cross the import door, and a session carried out to a file must not write the
+ * ONLINE wallet over the offline game's either. The front door reads the
+ * offline wallet off this report and hands it to the session it is about to
+ * start, which puts it back on the way out (launch_plan.h's export block). */
 int mmo_import_report_stamp(const u8 *report, size_t n,
-                            s32 *play_seconds, char sha256[65]);
+                            s32 *play_seconds, char sha256[65], s32 *money);
 
 #endif /* MMO_OFFLINE_IMPORT_H */

@@ -37,6 +37,7 @@
 #include "player_avatar.h"
 #include "save_player.h"
 #include "savedata.h"
+#include "trainer_info.h"
 #include "system_flags.h"
 #include "applications/poketch/poketch_system.h"
 #include "overlay005/ov5_021EA714.h"
@@ -58,6 +59,11 @@ extern void pc_card_backup_sync(void);
  * about, generated on this client. A save taken there would resume into it
  * with no server behind it. */
 extern int platrevamp_underground_active(void);
+
+/* platrevamp_boot.c: the one absolute writer of the engine's money. A SetMoney
+ * outside it is refused, which is what keeps the server the owner of a
+ * session's wallet. */
+extern void platrevamp_seat_trainer_money(TrainerInfo *info, s32 money);
 
 /* platrevamp_import.c: the server's one sentence about a blob this client sent,
  * in the player's words. The offline copy is the third blob up that channel
@@ -215,7 +221,36 @@ static int export_now(const char *character)
     stamp_journal(fs->saveData, (int)fs->location->mapHeaderID);
     drop_pending_special_location(fs->saveData);
 
-    result = SaveData_Save(fs->saveData);
+    /*
+     * THE WALLET THIS IMAGE KEEPS IS THE OFFLINE GAME'S, NOT THIS SESSION'S.
+     *
+     * A session's money is the server's, and the two homes keep separate ones:
+     * the import door drops a save's wallet so an edited file cannot spend on
+     * anybody else's game, and this is the same door the other way round. Left
+     * alone, every "continue offline" would pour the online wallet into the
+     * offline game and leave it with no economy of its own.
+     *
+     * The front door works out which number that is and passes it here
+     * (launch_plan.c, offline_wallet); it says nothing when it cannot tell, and
+     * then this leaves the image with what it has. Put back straight after the
+     * write, because the session may go on: the save is a picture of the
+     * character, not the end of it.
+     */
+    {
+        const char *wallet = getenv("PLATREVAMP_EXPORT_MONEY");
+        TrainerInfo *info = SaveData_GetTrainerInfo(fs->saveData);
+        u32 live = 0;
+        int swapped = 0;
+
+        if (wallet != NULL && wallet[0] != '\0' && info != NULL) {
+            live = TrainerInfo_Money(info);
+            platrevamp_seat_trainer_money(info, (s32)strtol(wallet, NULL, 10));
+            swapped = 1;
+        }
+        result = SaveData_Save(fs->saveData);
+        if (swapped)
+            platrevamp_seat_trainer_money(info, (s32)live);
+    }
     if (result != SAVE_RESULT_OK) {
         printf("platrevamp: the offline copy could not be written (save result"
                " %d)\n", result);

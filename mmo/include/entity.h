@@ -98,6 +98,16 @@ typedef struct {
     uint8_t has_body; /* 1 when gfx is an explicit catalog body, not the gender default */
     int     gfx;      /* object-event graphics id to seat; meaningful when has_body */
     mmo_skin_set skins; /* kept verbatim from LoadEntity */
+    /* The Pokemon walking behind this peer, already resolved to the graphics id
+     * a filled package planted (mmo_follower_gfx). Resolved where the packet is
+     * read rather than where the object is seated, so the glue never has to
+     * know what a dex id is.
+     *
+     * The FLAG is what says there is one, not a sentinel in the id: zero is a
+     * real object-event graphics id, and an appearance built by a caller that
+     * predates this field is all zeroes. */
+    uint8_t has_follower;
+    int     follower_gfx;
 } platrevamp_entity_appearance;
 
 /* Move speeds, the engine's CommPlayerLocation.moveSpeed. Each is an index into

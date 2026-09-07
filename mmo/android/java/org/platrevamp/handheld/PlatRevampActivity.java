@@ -10,11 +10,71 @@
  * rather than a JNI callback, so the C side needs no RegisterNatives and no
  * threading care: it polls for the file on its own thread, which it was
  * already doing every frame for everything else.
+ *
+ * It has since gained a second job of the same shape -- hiding the system
+ * bars -- for the same reason: the call that does it on a modern Android is
+ * a framework object with no C entry point. See fullscreen() below.
  */
 package org.platrevamp.handheld;
 
 public class PlatRevampActivity extends android.app.NativeActivity {
     private static final int PICK_ROM = 41;
+
+    /*
+     * TAKING THE WHOLE PANEL, which used to be one line of C and no longer
+     * can be.
+     *
+     * android_main asks for AWINDOW_FLAG_FULLSCREEN, and that was enough
+     * while the app targeted 28: it hid the status and navigation bars and
+     * the surface was the whole glass. FLAG_FULLSCREEN was deprecated in API
+     * 30 and is IGNORED outright for an app targeting 35, which this one now
+     * does -- and 35 also makes every window edge-to-edge, so the bars are
+     * not merely back, they are composited ON TOP of the game. The C flag is
+     * left where it is because it is still the whole answer on API 26-29,
+     * where the controller below does not exist.
+     *
+     * BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE is the sticky-immersive one: a
+     * swipe from an edge shows the bars for a moment and they leave again on
+     * their own. Anything else and the first accidental swipe -- on a
+     * handheld, that is a thumb resting on the glass -- permanently gives up
+     * the bottom of the screen.
+     *
+     * Held in a nested class so the verifier never has to resolve an API 30
+     * type on a device that has none.
+     */
+    private static final class Bars {
+        static void hide(android.view.Window w) {
+            android.view.WindowInsetsController c = w.getInsetsController();
+
+            w.setDecorFitsSystemWindows(false);
+            if (c != null) {
+                c.hide(android.view.WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(android.view.WindowInsetsController
+                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        }
+    }
+
+    private void fullscreen() {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            Bars.hide(getWindow());
+        }
+    }
+
+    @Override protected void onCreate(android.os.Bundle state) {
+        super.onCreate(state);
+        fullscreen();
+    }
+
+    /* The bars come back on their own after a dialog, the document picker,
+     * or a swipe, and the surface is resized under the game each time they
+     * do. Re-asking on every focus gain is what makes it stay put. */
+    @Override public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (has) {
+            fullscreen();
+        }
+    }
 
     /* Called from C over JNI when the player asks to choose a cartridge. */
     public void pickRom() {

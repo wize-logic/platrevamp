@@ -30,6 +30,18 @@
 #   4. the height rule bites: a Steelix is one of the 31 large ones and the
 #      new-game bedroom is indoors, so it is refused BY NAME rather than drawn
 #      through a wall.
+#   5. it TALKS: an A press on the tile it is standing on runs a reaction out of
+#      the carried condition table, and the line it prints is that reaction's
+#      own -- checked against the package rather than against a number typed
+#      here, so the interpreter and the table cannot drift apart quietly.
+#   6. and an A press somewhere else is refused by name, so "the press never
+#      arrived" and "the press arrived and the Pokemon was elsewhere" are not
+#      the same silence.
+#   7. and the bubble is DRAWN: the reaction names one of HeartGold's fourteen
+#      emotes and a 32-wide quad the same drive did not have a moment earlier
+#      appears above the follower. Two boots of one script, which is sound
+#      because the run is deterministic; the poly list is the only place a
+#      headless run can see the 3D layer at all.
 #
 # SKIPs without a fused build, a Platinum image, the settle replay, python3, or
 # a filled follower package (PLATREVAMP_FOLLOWER_PKG) -- the last because this repo
@@ -207,6 +219,107 @@ elif grep -q 'platrevamp: follower gfx' "$tmp/steel.log"; then
 else
     bad "a large follower is refused indoors, by name"
     grep -h 'platrevamp: no follower' "$tmp/steel.log" | head -1 | sed 's/^/       /'
+fi
+
+# --- 5 and 6. talking to it ------------------------------------------------
+#
+# The walk above ends with the player standing still and the follower on the
+# tile behind. A SHORT tap of UP turns the player round without walking (a held
+# one walks, and the follower does not block), and then A is a press at it. The
+# press before the turn is the control: same button, wrong tile.
+cp "$SETTLE" "$tmp/talk.txt"
+printf '1560 keys DOWN\n1740 keys none\n1770 keys A\n1782 keys none\n1800 keys UP\n1804 keys none\n1900 keys A\n1912 keys none\n' \
+    >> "$tmp/talk.txt"
+env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 PLATREVAMP_LABELS=0 PLATREVAMP_LOCAL_SCRIPTS=0 \
+    PLATREVAMP_INTERACT_REPORT=1 \
+    PC_MODS_DIR="$MODS_DIR" PC_MODS="$MODS_ID" \
+    PC_ROM="$ROM" PC_SAVE="$tmp/bulb.sav" \
+    PC_FRAMES=2100 PC_PACE=0 PC_INPUT="$tmp/talk.txt" \
+    "$FUSED" > "$tmp/talk.log" 2>&1 || true
+
+said=$(sed -n 's/^platrevamp: follower says reaction \([0-9]*\) .*/\1/p' "$tmp/talk.log" | head -1)
+line=$(sed -n "s/^platrevamp: the follower's line \([0-9]*\)$/\1/p" "$tmp/talk.log" | head -1)
+if [ -n "$said" ] && [ -n "$line" ]; then
+    # The package's own header says where the reactions start; the reaction says
+    # which line its first step prints. Read rather than assumed, so this fails
+    # when the interpreter and the table disagree instead of when a constant
+    # typed here goes stale.
+    want=$(python3 -c '
+import struct, sys
+from pathlib import Path
+narc = Path(sys.argv[1]) / ".cooked/narc/platrevamp/follow_talk.narc"
+head = (narc / "0").read_bytes()
+react_base = struct.unpack_from("<H", head, 14)[0]
+row = (narc / str(react_base + int(sys.argv[2]) - 1)).read_bytes()
+print(struct.unpack_from("<H", row, 2)[0] - 1)
+' "$PKG" "$said")
+    if [ "$line" = "$want" ]; then
+        ok "an A press at it runs reaction $said and prints that reaction's own line ($line)"
+    else
+        bad "an A press at it prints the reaction's own line"
+        echo "       reaction $said printed line $line, the table says $want"
+    fi
+else
+    bad "an A press at it runs a reaction out of the carried table"
+    grep -h "platrevamp: .*follower" "$tmp/talk.log" | tail -3 | sed 's/^/       /'
+fi
+
+if grep -q "not the tile faced" "$tmp/talk.log"; then
+    ok "and an A press anywhere else is refused by name"
+else
+    bad "and an A press anywhere else is refused by name"
+fi
+
+# --- 7. the bubble ----------------------------------------------------------
+#
+# 1880 is after the walk and before the press; 1930 is while the emote is up
+# (it is created two frames in, rises, then holds thirty). The same script both
+# times, so everything that is not the bubble is identical.
+emote_at() {
+    env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 PLATREVAMP_LABELS=0 \
+        PLATREVAMP_LOCAL_SCRIPTS=0 \
+        PC_MODS_DIR="$MODS_DIR" PC_MODS="$MODS_ID" \
+        PC_ROM="$ROM" PC_SAVE="$tmp/bulb.sav" \
+        PC_FRAMES=1950 PC_PACE=0 PC_INPUT="$tmp/talk.txt" \
+        PC_DUMP_POLYS="$1-$1" PC_DUMP_POLYS_FILE="$2" \
+        "$FUSED" > /dev/null 2>&1
+}
+emote_at 1880 "$tmp/before.polys" || true
+emote_at 1930 "$tmp/during.polys" || true
+
+bubble=$(python3 - "$tmp/before.polys" "$tmp/during.polys" <<'PYEOF'
+import re, sys
+
+def rects(path):
+    out = []
+    try:
+        lines = open(path)
+    except OSError:
+        return out
+    for line in lines:
+        if not line.startswith('   '):
+            continue
+        vs = [t for t in line.split() if re.fullmatch(r'-?\d+,-?\d+', t)]
+        if len(vs) != 4:
+            continue
+        pts = [tuple(map(int, v.split(','))) for v in vs]
+        xs = sorted(set(p[0] for p in pts))
+        ys = sorted(set(p[1] for p in pts))
+        if len(xs) == 2 and len(ys) == 2:
+            out.append((xs[0], ys[0], xs[1] - xs[0], ys[1] - ys[0]))
+    return out
+
+base = set(rects(sys.argv[1]))
+new = [r for r in rects(sys.argv[2]) if r not in base]
+print(max((r[2] for r in new), default=0))
+PYEOF
+)
+if [ "$bubble" = "32" ]; then
+    ok "and the emote bubble is drawn: a 32-wide quad the frame before had not"
+else
+    bad "and the emote bubble is drawn (widest new quad: $bubble)"
+    grep -h "platrevamp: the follower's emote\|no emote" "$tmp/talk.log" | head -2 \
+        | sed 's/^/       /'
 fi
 
 if [ "$fail" -eq 0 ]; then

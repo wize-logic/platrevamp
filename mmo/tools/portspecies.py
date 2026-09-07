@@ -80,17 +80,26 @@ WHERE THE FIELDS COME FROM, and what Gen 5 means differently:
     folded     held items. Gen 5 has three slots and Gen 4 two; the 50% and 5%
                ones cross and a species with only a 1% item keeps it as its
                rare one. mmo/tools/gen5_tables.py carries the same fold.
-    dropped    the Great Marsh flee rate, which is a different quantity in Gen
-               5, and the TM and HM flags, because Gen 5's TM list is not this
-               game's. Both are written as zero rather than as a number that
-               would mean something else here. Gen 5 keeps its flags at bytes
-               0x28..0x34, 13 bytes for 104 bits -- located on 2026-09-06 by
-               correlating every bit of Black's entry against this game's known
-               TM columns over the 493 shared species, 64 of the 100 exact. That
-               places them and does not carry them: the list was renumbered, so
-               a bit has to be matched by the MOVE it teaches, and Black's TM
-               item -> move table (a/0/2/4, 627 members of 36 bytes) has not
-               been read. mmo/TABLES holds the rest of that note.
+    matched    the TM and HM flags, machine by machine and never by number.
+               Gen 5 renumbered the list -- its TM01 is Hone Claws where this
+               game's is Focus Punch -- so the two are paired by the MOVE each
+               teaches. 75 of this game's 100 machines are taught by both, and
+               the pairing is proved on the 493 shared species: 99.79% mean
+               agreement, 59 columns of 493 perfect, none below 95%. See
+               check_machines for what the wrong bit order looks like, because
+               the first reading of it was wrong.
+    dropped    the Great Marsh flee rate, which is a different quantity in Gen 5
+               and is written as zero rather than as a number that would mean
+               something else here.
+    no fact    the 25 of this game's machines that teach a move Gen 5 has no
+               machine for (Focus Punch, Water Pulse, Roost, Stealth Rock,
+               Dragon Pulse and 20 more). These are zero, and that is not a gap
+               to be filled later: whether Excadrill can be taught a Stealth
+               Rock TM is not a fact any of the three generations states, since
+               Gen 5 has no such machine and Gen 4 has no such species. Writing
+               zero is the same refusal-rather-than-guess the rest of this file
+               makes, and the question is closed rather than open. The fill
+               lists the 25 so the answer is visible instead of inferred.
 
     portspecies.py --rom PATH [--engine DIR] [--host-rom PATH]
                    [--package DIR] [--check]
@@ -198,6 +207,15 @@ G5_COLOR_MASK = 0x3F
 G4_SIZE = 44
 G4_FLIP_BIT = 0x80
 
+# The machine compatibility bitfields, 0x1C..0x2B here and 0x28..0x34 in Gen 5.
+# Gen 4 spends 100 of its 128 bits (TM01..TM92 then HM01..HM08) and Gen 5 spends
+# 101 of its 104 (TM01..TM95 then HM01..HM06); which bit is which machine is
+# gen5_tables.machine_bit, and it is not the order the cartridge's own table is
+# in. Both games number a machine's bit by its NUMBER.
+G4_MACHINES, G5_MACHINES = 0x1C, 0x28
+G4_MACHINE_COUNT = 100
+G4_TM_COUNT, G4_HM_COUNT = 92, 8
+
 # The EV yield word is six two-bit fields and nothing else. Gen 5 sets a bit
 # above them on two species (Diglett and Dugtrio); it is not an EV yield and is
 # masked off rather than carried into a field Gen 4 does not have.
@@ -237,8 +255,83 @@ def die(msg):
 
 # ------------------------------------------------------------------- personal
 
-def synthesise(gen5):
-    """One Gen 4 SpeciesData, built from a Gen 5 personal entry."""
+def machine_pairs(engine, rom_path):
+    """(this game's machine bit, the cartridge's) for every machine both teach.
+
+    Gen 4 keeps the move on the item (`res/items/data/tm01.json`'s teachesMove);
+    Gen 5 keeps one table in the ARM9. So the two are matched by the MOVE they
+    teach and never by their number, which moved: Gen 5's TM01 is Hone Claws
+    where this game's is Focus Punch.
+
+    The 25 of this game's 100 machines that teach a move Gen 5 has no machine
+    for are not in the result. Their bits cannot be read off a Black cartridge
+    at all and are left zero; the caller lists them.
+    """
+    moves = read_move_ids(engine)
+    table = gen5_tables.machine_moves(rom_path)
+    at = {move: index for index, move in enumerate(table)}
+    pairs, unknown = [], []
+    for i, name in enumerate(machine_files()):
+        teaches = read_item_move(engine, name, moves)
+        if teaches in at:
+            pairs.append((i, gen5_tables.machine_bit(at[teaches])))
+        else:
+            unknown.append((name.upper(), teaches))
+    return pairs, unknown
+
+
+def machine_files():
+    """This game's machines in bit order: TM01..TM92, then HM01..HM08."""
+    return (["tm%02d" % i for i in range(1, G4_TM_COUNT + 1)]
+            + ["hm%02d" % i for i in range(1, G4_HM_COUNT + 1)])
+
+
+def read_move_ids(engine):
+    """MOVE_* constant -> id, in the engine's own generated order."""
+    out = {}
+    path = Path(engine) / "generated" / "moves.txt"
+    if not path.is_file():
+        die("no %s to read this game's move numbering from" % path)
+    for line in path.read_text().splitlines():
+        name = line.strip()
+        if name.startswith("MOVE_"):
+            out[name] = len(out)
+    return out
+
+
+def read_item_move(engine, item, moves):
+    path = Path(engine) / "res" / "items" / "data" / (item + ".json")
+    if not path.is_file():
+        die("no %s; this game's machine list is read off its own item data" % path)
+    import json
+    teaches = json.loads(path.read_text()).get("teachesMove")
+    if teaches not in moves:
+        die("%s teaches %r, which is not a move this game numbers" % (item, teaches))
+    return moves[teaches]
+
+
+def bit_of(entry, base, index):
+    return (entry[base + index // 8] >> (index % 8)) & 1
+
+
+def machine_mask(gen5, pairs):
+    """This game's 16 machine bytes for one Gen 5 entry, or zeros with no pairs."""
+    out = bytearray(G4_SIZE - G4_MACHINES)
+    for mine, theirs in pairs:
+        if bit_of(gen5, G5_MACHINES, theirs):
+            out[mine // 8] |= 1 << (mine % 8)
+    return bytes(out)
+
+
+def synthesise(gen5, machines=()):
+    """One Gen 4 SpeciesData, built from a Gen 5 personal entry.
+
+    `machines` is machine_pairs()'s first half. Without it the machine bytes are
+    zero, which is what --header and the personal oracle want: that oracle is
+    about the SYNTHESIS of the fields Gen 5 stores in a different shape, and the
+    machine bytes are a different question with an oracle of its own
+    (check_machines), because Gen 5 genuinely changed what some species learn.
+    """
     out = bytearray(G4_SIZE)
     out[0:6] = gen5[0:6]
     out[6] = gen5_tables.server_type(gen5[G5_TYPE1])
@@ -258,9 +351,10 @@ def synthesise(gen5):
     out[21] = gen5[G5_EGG2]
     out[22] = gen5[G5_ABILITY1]
     out[23] = gen5[G5_ABILITY2]
-    # 0x18 flee rate and 0x1C..0x2B the TM masks stay zero; see the header.
+    # 0x18, the Great Marsh flee rate, stays zero; see the header.
     out[25] = (gen5[G5_COLOR] & G5_COLOR_MASK) | (
         G4_FLIP_BIT if gen5[G5_COLOR] & G5_FLIP_BIT else 0)
+    out[G4_MACHINES:] = machine_mask(gen5, machines)
     return bytes(out)
 
 
@@ -295,6 +389,58 @@ def check_personal(gen5, gen4):
             failures.append("byte 0x%02x was measured as differing and no longer does; "
                             "a gap that closes has to be written down as closed" % offset)
     return failures
+
+
+def check_machines(gen5, gen4, pairs, engine):
+    """Hold every machine both games teach to the 493 species both games hold.
+
+    This is the whole proof of the bit order, and it had to be, because the two
+    orders are NOT the same: Gen 5's own table runs TM01..TM92, HM01..HM06,
+    TM93..TM95 (the item ids two dropped HMs left behind), while the personal
+    entry numbers a machine by its NUMBER, TM01..TM95 then HM01..HM06. Reading
+    the table's order into the bitfield puts all six HMs on the wrong bit, which
+    is exactly what the first measurement showed: 43% to 75% agreement on the
+    HMs against 96% on the TMs. With the right order the same 75 columns come
+    out at 99.8% and 59 of them are perfect.
+
+    What is left disagreeing is Gen 5 changing what a species can be taught, and
+    the worst of them are named so a number that moves is noticed.
+    """
+    failures = []
+    total = agree_total = perfect = 0
+    worst = []
+    for mine, theirs in pairs:
+        agree = sum(1 for s in range(1, LAST_GEN4_SPECIES + 1)
+                    if bit_of(gen4[s], G4_MACHINES, mine)
+                    == bit_of(gen5[s], G5_MACHINES, theirs))
+        total += 1
+        agree_total += agree
+        perfect += agree == LAST_GEN4_SPECIES
+        worst.append((agree, mine))
+        if agree < LAST_GEN4_SPECIES * MACHINE_FLOOR // 100:
+            failures.append("machine bit %d agrees with the cartridge's %d on only %d of "
+                            "the %d shared species; the bit order has moved"
+                            % (mine, theirs, agree, LAST_GEN4_SPECIES))
+    if not total:
+        failures.append("no machine is taught by both games, which cannot be right")
+        return failures, []
+    mean = 100.0 * agree_total / total / LAST_GEN4_SPECIES
+    if mean < MACHINE_MEAN_FLOOR:
+        failures.append("the machines agree with the cartridge on %.2f%% of the shared "
+                        "species and %.2f%% was measured" % (mean, MACHINE_MEAN_FLOOR))
+    worst.sort()
+    lines = ["machines: %d of this game's %d are taught by both games and agree on %.2f%% of "
+             "the shared species, %d of them perfectly"
+             % (total, G4_MACHINE_COUNT, mean, perfect)]
+    return failures, lines
+
+
+# The floors the measurement of 2026-09-06 justifies, and nothing more: every
+# shared column was at or above 95%, the mean was 99.79%, and a wrong bit order
+# put six of them between 43% and 75%. A column that falls through the floor is
+# a decode that moved rather than a generation that changed its mind.
+MACHINE_FLOOR = 95
+MACHINE_MEAN_FLOOR = 99.0
 
 
 # ---------------------------------------------------------------- evolutions
@@ -517,6 +663,12 @@ def main(argv):
           "%d fields Gen 5 changed and %d this fill drops"
           % (len(EXPECTED_DIFFS), len(DROPPED)))
 
+    machines, unknown_machines = machine_pairs(engine, Path(args.rom))
+    machine_failures, machine_lines = check_machines(gen5, gen4, machines, engine)
+    failures += machine_failures
+    for line in machine_lines:
+        print("  " + line)
+
     failures += check_evolutions(black_evolutions, evolutions)
     print("  evolutions: %d of %d shared species rebuild this game's own member byte "
           "for byte; the rest are the rows Gen 5 added"
@@ -576,7 +728,8 @@ def main(argv):
                  write_bank(*grow_articles(messages_narc[ARTICLES_BANK], grown)))
     for species in range(LAST_GEN4_SPECIES + 1, LAST_GEN5_SPECIES + 1):
         i = species - (LAST_GEN4_SPECIES + 1)
-        write_member(pkg, PERSONAL_NARC, PERSONAL_MEMBERS + i, synthesise(gen5[species]))
+        write_member(pkg, PERSONAL_NARC, PERSONAL_MEMBERS + i,
+                     synthesise(gen5[species], machines))
         write_member(pkg, LEARNSET_NARC, PERSONAL_MEMBERS + i, EMPTY_LEARNSET)
         write_member(pkg, EVOLUTION_NARC, PERSONAL_MEMBERS + i,
                      evolution_member(black_evolutions[species]))
@@ -590,6 +743,12 @@ def main(argv):
     for line in portabilities.fill(pkg, ability_names, ability_uppers, ability_descs,
                                    plat, engine, write_member):
         print("  " + line)
+    if unknown_machines:
+        print("  %d of this game's %d machines teach a move Gen 5 has none for, so "
+              "whether a ported species could learn them is a fact no cartridge "
+              "states and every one is zero: %s"
+              % (len(unknown_machines), G4_MACHINE_COUNT,
+                 ", ".join(n for n, _ in unknown_machines)))
     count = LAST_GEN5_SPECIES - LAST_GEN4_SPECIES
     evolving = sum(1 for s in range(LAST_GEN4_SPECIES + 1, LAST_GEN5_SPECIES + 1)
                    if evolution_member(black_evolutions[s]) != bytes(G4_EVO_SIZE))

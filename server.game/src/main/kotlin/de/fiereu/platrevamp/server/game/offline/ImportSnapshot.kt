@@ -22,8 +22,19 @@ import java.io.DataOutputStream
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 
-/** A character exactly as it stood, plus the engine blocks it was carrying. */
-data class CharacterCopy(val character: StoredCharacter, val blocks: Map<Int, ByteArray>)
+/**
+ * A character exactly as it stood, plus the engine blocks it was carrying and how much of its bag
+ * had come out of a save file.
+ *
+ * [offlineItems] rides along because an undo has to put back the marks as well as the items: a
+ * rollback that restored the bag and left the newer marks on it would leave a character unable to
+ * sell things it earned here, and one that cleared them would make a file's items sellable.
+ */
+data class CharacterCopy(
+    val character: StoredCharacter,
+    val blocks: Map<Int, ByteArray>,
+    val offlineItems: Map<Int, Int> = emptyMap(),
+)
 
 /**
  * The character an import is about to replace, written down whole so it can be put back.
@@ -41,7 +52,7 @@ data class CharacterCopy(val character: StoredCharacter, val blocks: Map<Int, By
  */
 object ImportSnapshot {
 
-  const val VERSION = 3
+  const val VERSION = 4
 
   /** Written last and checked first, so a truncated or half-written blob is refused. */
   private const val TRAILER = 0x4F4D5342 // "OMSB"
@@ -80,6 +91,11 @@ object ImportSnapshot {
         out.writeInt(id)
         out.writeInt(data.size)
         out.write(data)
+      }
+      out.writeInt(copy.offlineItems.size)
+      for ((itemId, quantity) in copy.offlineItems) {
+        out.writeInt(itemId)
+        out.writeInt(quantity)
       }
       out.writeInt(TRAILER)
     }
@@ -120,6 +136,8 @@ object ImportSnapshot {
       val id = input.readInt()
       blocks[id] = ByteArray(input.readInt()).also { input.readFully(it) }
     }
+    val offlineItems = mutableMapOf<Int, Int>()
+    repeat(input.readInt()) { offlineItems[input.readInt()] = input.readInt() }
     if (input.readInt() != TRAILER) throw UnreadableSnapshot("snapshot ends short of its trailer")
     return CharacterCopy(
         StoredCharacter(
@@ -131,7 +149,8 @@ object ImportSnapshot {
             storyFlags = flags,
             storyVars = vars,
             skins = skins),
-        blocks)
+        blocks,
+        offlineItems)
   }
 
   // ---- the character's own row -----------------------------------------------------------------

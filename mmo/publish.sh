@@ -159,7 +159,7 @@ for h in "${HOSTS[@]}"; do
     missing=""
     [[ -d "${NDK:-$HOME/.local/opt/android-ndk-r27c}" ]] \
         || missing="the NDK at ${NDK:-$HOME/.local/opt/android-ndk-r27c}"
-    if [[ ! -x "${APKSIGNER:-$HOME/.local/opt/android-sdk/build-tools/34.0.0/apksigner}" ]]; then
+    if [[ ! -x "${APKSIGNER:-$HOME/.local/opt/android-sdk/build-tools/35.0.0/apksigner}" ]]; then
         missing="${missing:+$missing and }apksigner"
     fi
     # The third dependency, and the one nothing else names: a STATIC armeabi-v7a

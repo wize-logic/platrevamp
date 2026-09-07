@@ -37,20 +37,27 @@ import de.fiereu.platrevamp.server.game.battle.BattleRng
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayVerdict
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.ImportRecord
+import de.fiereu.platrevamp.server.game.storage.ImportRepository
+import de.fiereu.platrevamp.server.game.storage.InMemoryImportRepository
 import de.fiereu.platrevamp.server.game.storage.InMemorySaveBlockRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.fieldMoveService
+import de.fiereu.platrevamp.server.game.testsupport.staticEncounterService
 import de.fiereu.platrevamp.server.game.testsupport.testGameConfig
 import de.fiereu.platrevamp.server.game.world.WarpNeighbours
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import java.time.LocalDateTime
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 
@@ -92,18 +99,66 @@ class LocalScriptServiceTest :
             0L
           }
 
+      // Heatran, which is a static site in this game, and a Bidoof, which is every route.
+      val HEATRAN = 485
+      val BIDOOF = 399
+
+      /** A capture report of one species, as the client's engine sends one. */
+      fun grantOf(dexId: Int) =
+          ScriptGrantPacket(
+              dexId = dexId,
+              level = 50,
+              hp = -1,
+              container = 1,
+              slot = -1,
+              seed = 0,
+              ivBits = 0,
+              isShiny = false,
+              nickname = "",
+          )
+
+      /** An import standing on a character: the shape, not the contents, is what is read. */
+      fun importRow(characterId: Long) =
+          ImportRecord(
+              id = 1,
+              characterId = characterId,
+              importedAt = LocalDateTime.of(2026, 9, 6, 12, 0),
+              playTimeSeconds = 3600,
+              saveSha256 = "a".repeat(64),
+              clientRevision = 7,
+              trainerId = 42,
+              partyCount = 1,
+              boxCount = 0,
+              speciesCount = 1,
+              levelTotal = 50,
+              levelMax = 50,
+              moneyBefore = 0,
+              moneyAfter = 0,
+              badgesBefore = 0,
+              badgesAfter = 8,
+              verdicts = emptyList(),
+              snapshotVersion = 1,
+          )
+
       fun service(
           store: CharacterStore,
           maps: MapManager,
           budget: GrantBudget = budget(),
           battles: BattleRegistry = BattleRegistry(),
+          // The two the capture path asks about provenance: which static site's fight this catch
+          // belongs to, and whether the character is standing on an import nobody has replayed.
+          statics: StaticEncounterService? = null,
+          imports: ImportRepository = InMemoryImportRepository(),
       ) =
           LocalScriptService(
               StoryService(store),
               store,
               maps,
               PresenceService(
-                  InterestManager(), PassThroughInterestPolicy(), MapLoadService(maps), store),
+                  InterestManager(),
+                  PassThroughInterestPolicy(),
+                  MapLoadService(maps, SpeciesRegistry()),
+                  store),
               StoryPlayerService(
                   store,
                   WildMonFactory(
@@ -127,6 +182,8 @@ class LocalScriptServiceTest :
               InMemorySaveBlockRepository(),
               fieldMoveService(store, maps),
               battles,
+              statics ?: staticEncounterService(store, maps),
+              imports,
           )
 
       test("a reported flag and var are stored, and seat back as the same ids") {
@@ -1062,6 +1119,92 @@ class LocalScriptServiceTest :
             val after = store.getCharacter(id)!!.pokemon.single()
             val definition = SpeciesRegistry().get(after.dexId)!!
             after.hp shouldBe StatCalculator.computeAll(definition, after).hp.toShort()
+          }
+        }
+
+        /*
+         * The last road imported progress had into the market.
+         *
+         * Only the monsters an import brings wear the mark; its badges and story flags do not, and
+         * badges are what open a field move here. So a half-finished save -- eight badges, an
+         * uncaught legendary -- would have handed its holder a static site to take ONLINE, where
+         * nothing marked it. Three tests: the catch that must be marked, and the two neighbours
+         * that must not be, because marking an ordinary catch would tax every offline player for
+         * nothing.
+         */
+        test("a static site taken on an unverified import is marked") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val statics = staticEncounterService(store, MapManager())
+            val imports = InMemoryImportRepository()
+            imports.record(importRow(id), ByteArray(0))
+            statics.claims[id] = StaticEncounterService.Claim(HEATRAN)
+            val svc = service(store, MapManager(), statics = statics, imports = imports)
+
+            svc.onScriptGrant(PacketEvent(grantOf(HEATRAN), session))
+
+            store.getCharacter(id)!!.pokemon.single().offlineOrigin shouldBe true
+          }
+        }
+
+        test("the same catch on a character that imported nothing is not marked") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val statics = staticEncounterService(store, MapManager())
+            statics.claims[id] = StaticEncounterService.Claim(HEATRAN)
+            val svc = service(store, MapManager(), statics = statics)
+
+            svc.onScriptGrant(PacketEvent(grantOf(HEATRAN), session))
+
+            store.getCharacter(id)!!.pokemon.single().offlineOrigin shouldBe false
+          }
+        }
+
+        test("an ordinary catch on an unverified import is not marked, and spends no claim") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val statics = staticEncounterService(store, MapManager())
+            val imports = InMemoryImportRepository()
+            imports.record(importRow(id), ByteArray(0))
+            statics.claims[id] = StaticEncounterService.Claim(HEATRAN)
+            val svc = service(store, MapManager(), statics = statics, imports = imports)
+
+            // A Bidoof caught on the way to the site. The claim is the legendary's and stays put.
+            svc.onScriptGrant(PacketEvent(grantOf(BIDOOF), session))
+
+            store.getCharacter(id)!!.pokemon.single().offlineOrigin shouldBe false
+            statics.claims[id].shouldNotBeNull()
+          }
+        }
+
+        test("a verified import leaves the site's catch alone") {
+          runTest {
+            val store =
+                CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+            val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+            val session = playing(store, id)
+            val statics = staticEncounterService(store, MapManager())
+            val imports = InMemoryImportRepository()
+            val row = importRow(id)
+            imports.record(row, ByteArray(0))
+            // The play behind the import was replayed here and agreed with: there is nothing left
+            // to hold against what its badges opened.
+            imports.markReplay(row.id, ReplayVerdict.VERIFIED.name, null)
+            statics.claims[id] = StaticEncounterService.Claim(HEATRAN)
+            val svc = service(store, MapManager(), statics = statics, imports = imports)
+
+            svc.onScriptGrant(PacketEvent(grantOf(HEATRAN), session))
+
+            store.getCharacter(id)!!.pokemon.single().offlineOrigin shouldBe false
           }
         }
 

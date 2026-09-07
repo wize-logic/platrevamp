@@ -7,6 +7,7 @@ import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.packets.EntityLeavePacket
 import de.fiereu.platrevamp.net.game.packets.EntityMovePacket
 import de.fiereu.platrevamp.net.game.packets.LoadEntityPacket
+import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
@@ -35,7 +36,10 @@ class PresenceServiceTest :
             )
         val presence =
             PresenceService(
-                InterestManager(), PassThroughInterestPolicy(), MapLoadService(mapManager), store)
+                InterestManager(),
+                PassThroughInterestPolicy(),
+                MapLoadService(mapManager, SpeciesRegistry()),
+                store)
         return presence to store
       }
 

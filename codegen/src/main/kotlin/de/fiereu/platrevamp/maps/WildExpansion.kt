@@ -47,22 +47,52 @@ import de.fiereu.platrevamp.pokemon.EvolutionRegistry
  * though this game cannot perform their trade evolution, because being catchable and being
  * evolvable are different questions and the forest is where they belong.
  *
- * A note on scale. Each habitat adds between 12 and 16 points of weight to a table whose own slots
- * sum to 100, so roughly one wild meeting in eight is a Unova species and Sinnoh still reads as
- * Sinnoh. [pickSlot]'s weighting is a plain sum and needs no total of 100, which is what lets the
- * expansion dilute the natives in proportion rather than displacing any one of them.
+ * A note on scale. Every Unova encounter is rare, which is the owner's call and is expressed in the
+ * cartridge's own rarity tiers rather than as a fraction: see [pickWeight]. A habitat adds 4 to 6
+ * points to a table whose own slots sum to 100, so about one wild meeting in twenty is a Unova
+ * species and a particular one is nearer one in fifty. The roll's weighting is a plain sum and
+ * needs no total of 100, which is what lets the expansion dilute the natives in proportion rather
+ * than displacing any one of them.
  */
 object WildExpansion {
 
   /**
    * One family in a habitat's cohort: the first form met by day, the first form met at night, and
-   * the weight the slot pulls.
+   * how prominent it is where it lives.
+   *
+   * [rank] is NOT the pick weight. It is this family's standing within its habitat, written on the
+   * cartridge's own weight scale (its twelve slots run 20 down to 1) so that [bandFor] can match it
+   * against the native slots and borrow their levels; the weight the slot actually pulls comes from
+   * [pickWeight] and is far smaller. Keeping the two apart is what stopped making the additions
+   * rare from also making them the strongest thing on the map: had the rank been squashed down with
+   * the weight, every appended slot would have matched the table's weight-1 slots, and those hold a
+   * route's HIGHEST levels.
    *
    * [night] defaults to [day], which is the common case. Where the two differ the pair is chosen
    * the way the cartridge chooses its own slot 2 and 3 pair, as two animals that share a niche at
    * different hours: Pidove and Purrloin over a meadow, Rufflet and Vullaby over a cliff.
    */
-  data class Cohort(val day: Int, val weight: Int, val night: Int = day)
+  data class Cohort(val day: Int, val rank: Int, val night: Int = day)
+
+  /**
+   * What an appended slot actually pulls, out of a native table that sums to a hundred.
+   *
+   * EVERY UNOVA ENCOUNTER IS RARE (owner, 2026-09-06). That is expressed in the cartridge's own
+   * terms rather than as a fraction somebody picked: its rarest two tiers are weight 4 and weight
+   * 1, so a habitat's signature family carries 2 here and every other carries 1, putting each
+   * species at or below the rarity of the rarest thing the cartridge itself puts on that map. A
+   * habitat totals 4 to 6, so roughly one wild meeting in twenty is a Unova species and a
+   * particular one is nearer one in fifty.
+   *
+   * Rejected: scaling every rank down in proportion. It collapses a five-family cohort onto the
+   * same total as a three-family one, loses the ordering to a floor of 1, and would have left the
+   * signature family three times commoner than the rest, which is not what rare means.
+   */
+  private fun pickWeight(rank: Int): Int =
+      if (rank >= SIGNATURE_RANK) SIGNATURE_WEIGHT else RARE_WEIGHT
+
+  /** What [cohort] pulls, for the test that holds the rarity budget to what the owner asked for. */
+  internal fun pickWeightOf(cohort: Cohort): Int = pickWeight(cohort.rank)
 
   /**
    * A kind of place, and what Unova sends to live in it.
@@ -76,17 +106,17 @@ object WildExpansion {
     /** Open grass within a walk of a town: Route 201 through 204, 207, the windworks meadow. */
     MEADOW(
         listOf(
-            Cohort(day = PATRAT, weight = 6),
-            Cohort(day = LILLIPUP, weight = 5),
-            Cohort(day = PIDOVE, weight = 3, night = PURRLOIN),
+            Cohort(day = PATRAT, rank = 6),
+            Cohort(day = LILLIPUP, rank = 5),
+            Cohort(day = PIDOVE, rank = 3, night = PURRLOIN),
         )),
 
     /** The flowers below Floaroma, where the meadow turns into a garden. */
     FLOWER_MEADOW(
         listOf(
-            Cohort(day = PETILIL, weight = 6, night = COTTONEE),
-            Cohort(day = FOONGUS, weight = 4),
-            Cohort(day = SEWADDLE, weight = 2),
+            Cohort(day = PETILIL, rank = 6, night = COTTONEE),
+            Cohort(day = FOONGUS, rank = 4),
+            Cohort(day = SEWADDLE, rank = 2),
         )),
 
     /**
@@ -96,175 +126,185 @@ object WildExpansion {
      */
     ETERNA_FOREST(
         listOf(
-            Cohort(day = SEWADDLE, weight = 6),
-            Cohort(day = KARRABLAST, weight = 3),
-            Cohort(day = SHELMET, weight = 3),
-            Cohort(day = EMOLGA, weight = 2, night = JOLTIK),
-            Cohort(day = FOONGUS, weight = 1),
+            Cohort(day = SEWADDLE, rank = 6),
+            Cohort(day = KARRABLAST, rank = 3),
+            Cohort(day = SHELMET, rank = 3),
+            Cohort(day = EMOLGA, rank = 2, night = JOLTIK),
+            Cohort(day = FOONGUS, rank = 1),
         )),
 
     /** Wooded route: the trees along 205 north, 208, 209, 210 south and 211 west. */
     FOREST(
         listOf(
-            Cohort(day = SEWADDLE, weight = 5),
-            Cohort(day = DEERLING, weight = 4),
-            Cohort(day = EMOLGA, weight = 3, night = VENIPEDE),
-            Cohort(day = FOONGUS, weight = 2),
+            Cohort(day = SEWADDLE, rank = 5),
+            Cohort(day = DEERLING, rank = 4),
+            Cohort(day = EMOLGA, rank = 3, night = VENIPEDE),
+            Cohort(day = FOONGUS, rank = 2),
         )),
 
     /** Mr. Backlot's Trophy Garden, which collects the tame and the ornamental. */
     GARDEN(
         listOf(
-            Cohort(day = MINCCINO, weight = 6),
-            Cohort(day = AUDINO, weight = 4),
-            Cohort(day = PETILIL, weight = 3),
+            Cohort(day = MINCCINO, rank = 6),
+            Cohort(day = AUDINO, rank = 4),
+            Cohort(day = PETILIL, rank = 3),
         )),
 
     /** High open ground: 206, 210 north, 211 east, 214, 215 and the two Coronet hillsides. */
     MOUNTAIN(
         listOf(
-            Cohort(day = BLITZLE, weight = 6),
-            Cohort(day = BOUFFALANT, weight = 4),
-            Cohort(day = MIENFOO, weight = 3),
-            Cohort(day = RUFFLET, weight = 2, night = VULLABY),
+            Cohort(day = BLITZLE, rank = 6),
+            Cohort(day = BOUFFALANT, rank = 4),
+            Cohort(day = MIENFOO, rank = 3),
+            Cohort(day = RUFFLET, rank = 2, night = VULLABY),
         )),
 
     /** Snow: 216, 217, and the two shores at Acuity. */
     SNOW(
         listOf(
-            Cohort(day = VANILLITE, weight = 6),
-            Cohort(day = CUBCHOO, weight = 5),
-            Cohort(day = CRYOGONAL, weight = 2),
+            Cohort(day = VANILLITE, rank = 6),
+            Cohort(day = CUBCHOO, rank = 5),
+            Cohort(day = CRYOGONAL, rank = 2),
         )),
 
     /** The Great Marsh and the wet ends of Route 212. */
     MARSH(
         listOf(
-            Cohort(day = TYMPOLE, weight = 6),
-            Cohort(day = STUNFISK, weight = 4),
-            Cohort(day = FOONGUS, weight = 3),
-            Cohort(day = DUCKLETT, weight = 2),
+            Cohort(day = TYMPOLE, rank = 6),
+            Cohort(day = STUNFISK, rank = 4),
+            Cohort(day = FOONGUS, rank = 3),
+            Cohort(day = DUCKLETT, rank = 2),
         )),
 
     /** Sand and shingle within reach of a town: 213, 218, 221, 222. */
     COAST(
         listOf(
-            Cohort(day = DUCKLETT, weight = 6),
-            Cohort(day = DWEBBLE, weight = 5),
-            Cohort(day = PIDOVE, weight = 3),
+            Cohort(day = DUCKLETT, rank = 6),
+            Cohort(day = DWEBBLE, rank = 5),
+            Cohort(day = PIDOVE, rank = 3),
         )),
 
     /** The far islands and headlands past Sunyshore, where everything is already strong. */
     SEA_ROUTE(
         listOf(
-            Cohort(day = RUFFLET, weight = 5, night = VULLABY),
-            Cohort(day = THROH, weight = 4),
-            Cohort(day = SAWK, weight = 3),
-            Cohort(day = SCRAGGY, weight = 2),
+            Cohort(day = RUFFLET, rank = 5, night = VULLABY),
+            Cohort(day = THROH, rank = 4),
+            Cohort(day = SAWK, rank = 3),
+            Cohort(day = SCRAGGY, rank = 2),
         )),
 
     /**
      * Route 228, which is the one place in Sinnoh a Unova desert animal has any business being: the
      * map runs a permanent sandstorm and its own table is already Hippowdon and Rhyhorn.
+     *
+     * Drilbur is here for a reason worth writing down, because it is the one member of any cohort
+     * chosen for something other than where it belongs. Sand Rush and Sand Force need a sandstorm
+     * to do anything at all, and route_228 is the ONLY map in Sinnoh that runs one
+     * (`Weather.entries[28]`, GEN4_SANDSTORM, and no other Sinnoh header carries it); the other
+     * carriers of those two abilities live in caves, where the weather never comes. Without Drilbur
+     * here the pair were implemented and unwitnessable in a wild fight. The owner made that call on
+     * 2026-09-06 rather than either of the sessions that found it. This band puts Excadrill on the
+     * map, which is the form that carries Sand Rush.
      */
     DESERT(
         listOf(
-            Cohort(day = SANDILE, weight = 6),
-            Cohort(day = MARACTUS, weight = 4),
-            Cohort(day = DARUMAKA, weight = 3),
-            Cohort(day = SCRAGGY, weight = 2),
+            Cohort(day = SANDILE, rank = 6),
+            Cohort(day = MARACTUS, rank = 4),
+            Cohort(day = DRILBUR, rank = 4),
+            Cohort(day = DARUMAKA, rank = 3),
+            Cohort(day = SCRAGGY, rank = 2),
         )),
 
     /** The first holes in the ground: Oreburgh's mine and gate, and the Ravaged Path. */
     CAVE_EARLY(
         listOf(
-            Cohort(day = ROGGENROLA, weight = 6),
-            Cohort(day = WOOBAT, weight = 5),
-            Cohort(day = TIMBURR, weight = 3),
-            Cohort(day = DRILBUR, weight = 2),
+            Cohort(day = ROGGENROLA, rank = 6),
+            Cohort(day = WOOBAT, rank = 5),
+            Cohort(day = TIMBURR, rank = 3),
+            Cohort(day = DRILBUR, rank = 2),
         )),
 
     /** Ordinary cave: Wayward, lower Coronet, the Ruin Maniac's tunnel. */
     CAVE(
         listOf(
-            Cohort(day = ROGGENROLA, weight = 5),
-            Cohort(day = WOOBAT, weight = 5),
-            Cohort(day = DRILBUR, weight = 3),
-            Cohort(day = TIMBURR, weight = 2),
+            Cohort(day = ROGGENROLA, rank = 5),
+            Cohort(day = WOOBAT, rank = 5),
+            Cohort(day = DRILBUR, rank = 3),
+            Cohort(day = TIMBURR, rank = 2),
         )),
 
     /** Deep cave: upper Coronet and Turnback, where the light stops and the dragons start. */
     CAVE_DEEP(
         listOf(
-            Cohort(day = ROGGENROLA, weight = 5),
-            Cohort(day = SWOOBAT, weight = 4),
-            Cohort(day = TIMBURR, weight = 3),
-            Cohort(day = AXEW, weight = 2),
-            Cohort(day = DEINO, weight = 1),
+            Cohort(day = ROGGENROLA, rank = 5),
+            Cohort(day = SWOOBAT, rank = 4),
+            Cohort(day = TIMBURR, rank = 3),
+            Cohort(day = AXEW, rank = 2),
+            Cohort(day = DEINO, rank = 1),
         )),
 
     /** Victory Road, which is the last thing between a trainer and the league. */
     VICTORY_ROAD(
         listOf(
-            Cohort(day = TIMBURR, weight = 5),
-            Cohort(day = PAWNIARD, weight = 4),
-            Cohort(day = DRUDDIGON, weight = 3),
-            Cohort(day = AXEW, weight = 2),
-            Cohort(day = DEINO, weight = 1),
+            Cohort(day = TIMBURR, rank = 5),
+            Cohort(day = PAWNIARD, rank = 4),
+            Cohort(day = DRUDDIGON, rank = 3),
+            Cohort(day = AXEW, rank = 2),
+            Cohort(day = DEINO, rank = 1),
         )),
 
     /** Solaceon Ruins, where Unown are already the point and Unova keeps its own old things. */
     RUINS(
         listOf(
-            Cohort(day = YAMASK, weight = 5),
-            Cohort(day = SIGILYPH, weight = 4),
-            Cohort(day = GOLETT, weight = 4),
-            Cohort(day = ELGYEM, weight = 2),
+            Cohort(day = YAMASK, rank = 5),
+            Cohort(day = SIGILYPH, rank = 4),
+            Cohort(day = GOLETT, rank = 4),
+            Cohort(day = ELGYEM, rank = 2),
         )),
 
     /** Snowpoint Temple: the same idea as [RUINS], frozen, and much later. */
     ICE_RUINS(
         listOf(
-            Cohort(day = GOLETT, weight = 5),
-            Cohort(day = YAMASK, weight = 4),
-            Cohort(day = CRYOGONAL, weight = 4),
-            Cohort(day = ELGYEM, weight = 2),
+            Cohort(day = GOLETT, rank = 5),
+            Cohort(day = YAMASK, rank = 4),
+            Cohort(day = CRYOGONAL, rank = 4),
+            Cohort(day = ELGYEM, rank = 2),
         )),
 
     /** The Old Chateau and the Lost Tower, the two places in Sinnoh that are haunted on purpose. */
     HAUNTED(
         listOf(
-            Cohort(day = LITWICK, weight = 6),
-            Cohort(day = YAMASK, weight = 4),
-            Cohort(day = GOTHITA, weight = 3),
-            Cohort(day = ZORUA, weight = 1),
+            Cohort(day = LITWICK, rank = 6),
+            Cohort(day = YAMASK, rank = 4),
+            Cohort(day = GOTHITA, rank = 3),
+            Cohort(day = ZORUA, rank = 1),
         )),
 
     /** Stark Mountain, still burning. */
     VOLCANIC(
         listOf(
-            Cohort(day = DARUMAKA, weight = 5),
-            Cohort(day = HEATMOR, weight = 4),
-            Cohort(day = PANSEAR, weight = 3),
-            Cohort(day = LITWICK, weight = 2),
-            Cohort(day = LARVESTA, weight = 1),
+            Cohort(day = DARUMAKA, rank = 5),
+            Cohort(day = HEATMOR, rank = 4),
+            Cohort(day = PANSEAR, rank = 3),
+            Cohort(day = LITWICK, rank = 2),
+            Cohort(day = LARVESTA, rank = 1),
         )),
 
     /** Iron Island and the Fuego Ironworks: worked metal, and the things that live in it. */
     STEEL(
         listOf(
-            Cohort(day = KLINK, weight = 5),
-            Cohort(day = FERROSEED, weight = 5),
-            Cohort(day = DURANT, weight = 3),
-            Cohort(day = PAWNIARD, weight = 2),
+            Cohort(day = KLINK, rank = 5),
+            Cohort(day = FERROSEED, rank = 5),
+            Cohort(day = DURANT, rank = 3),
+            Cohort(day = PAWNIARD, rank = 2),
         )),
 
     /** The three lakes and Sendoff Spring, which Sinnoh already treats as places where minds go. */
     LAKE(
         listOf(
-            Cohort(day = MUNNA, weight = 6),
-            Cohort(day = SOLOSIS, weight = 4),
-            Cohort(day = DUCKLETT, weight = 3),
+            Cohort(day = MUNNA, rank = 6),
+            Cohort(day = SOLOSIS, rank = 4),
+            Cohort(day = DUCKLETT, rank = 3),
         )),
   }
 
@@ -286,47 +326,47 @@ object WildExpansion {
     FRESH(
         surf =
             listOf(
-                Cohort(day = BASCULIN, weight = 7),
-                Cohort(day = DUCKLETT, weight = 4),
-                Cohort(day = TYMPOLE, weight = 2),
+                Cohort(day = BASCULIN, rank = 7),
+                Cohort(day = DUCKLETT, rank = 4),
+                Cohort(day = TYMPOLE, rank = 2),
             ),
-        oldRod = listOf(Cohort(day = TYMPOLE, weight = 8)),
-        goodRod = listOf(Cohort(day = BASCULIN, weight = 7), Cohort(day = TYMPOLE, weight = 4)),
+        oldRod = listOf(Cohort(day = TYMPOLE, rank = 8)),
+        goodRod = listOf(Cohort(day = BASCULIN, rank = 7), Cohort(day = TYMPOLE, rank = 4)),
         superRod =
             listOf(
-                Cohort(day = BASCULIN, weight = 7),
-                Cohort(day = STUNFISK, weight = 3),
-                Cohort(day = TYMPOLE, weight = 2),
+                Cohort(day = BASCULIN, rank = 7),
+                Cohort(day = STUNFISK, rank = 3),
+                Cohort(day = TYMPOLE, rank = 2),
             )),
 
     /** Open salt water: the port towns, the beaches and every route past Sunyshore. */
     SEA(
         surf =
             listOf(
-                Cohort(day = FRILLISH, weight = 6),
-                Cohort(day = DUCKLETT, weight = 5),
-                Cohort(day = ALOMOMOLA, weight = 2),
+                Cohort(day = FRILLISH, rank = 6),
+                Cohort(day = DUCKLETT, rank = 5),
+                Cohort(day = ALOMOMOLA, rank = 2),
             ),
-        oldRod = listOf(Cohort(day = FRILLISH, weight = 8)),
-        goodRod = listOf(Cohort(day = FRILLISH, weight = 7), Cohort(day = ALOMOMOLA, weight = 4)),
+        oldRod = listOf(Cohort(day = FRILLISH, rank = 8)),
+        goodRod = listOf(Cohort(day = FRILLISH, rank = 7), Cohort(day = ALOMOMOLA, rank = 4)),
         superRod =
             listOf(
-                Cohort(day = ALOMOMOLA, weight = 7),
-                Cohort(day = FRILLISH, weight = 4),
-                Cohort(day = BASCULIN, weight = 1),
+                Cohort(day = ALOMOMOLA, rank = 7),
+                Cohort(day = FRILLISH, rank = 4),
+                Cohort(day = BASCULIN, rank = 1),
             )),
 
     /** The Great Marsh's own water, which is neither of the above and is full of mud. */
     MARSH_WATER(
         surf =
             listOf(
-                Cohort(day = TYMPOLE, weight = 7),
-                Cohort(day = STUNFISK, weight = 4),
-                Cohort(day = DUCKLETT, weight = 2),
+                Cohort(day = TYMPOLE, rank = 7),
+                Cohort(day = STUNFISK, rank = 4),
+                Cohort(day = DUCKLETT, rank = 2),
             ),
-        oldRod = listOf(Cohort(day = TYMPOLE, weight = 8)),
-        goodRod = listOf(Cohort(day = STUNFISK, weight = 6), Cohort(day = TYMPOLE, weight = 5)),
-        superRod = listOf(Cohort(day = STUNFISK, weight = 7), Cohort(day = TYMPOLE, weight = 5))),
+        oldRod = listOf(Cohort(day = TYMPOLE, rank = 8)),
+        goodRod = listOf(Cohort(day = STUNFISK, rank = 6), Cohort(day = TYMPOLE, rank = 5)),
+        superRod = listOf(Cohort(day = STUNFISK, rank = 7), Cohort(day = TYMPOLE, rank = 5))),
 
     /**
      * Sunyshore's bay, under the solar panels of the one city in Sinnoh that runs on electricity.
@@ -335,17 +375,17 @@ object WildExpansion {
     ELECTRIC_BAY(
         surf =
             listOf(
-                Cohort(day = FRILLISH, weight = 6),
-                Cohort(day = DUCKLETT, weight = 4),
-                Cohort(day = TYNAMO, weight = 3),
+                Cohort(day = FRILLISH, rank = 6),
+                Cohort(day = DUCKLETT, rank = 4),
+                Cohort(day = TYNAMO, rank = 3),
             ),
-        oldRod = listOf(Cohort(day = TYNAMO, weight = 8)),
-        goodRod = listOf(Cohort(day = TYNAMO, weight = 7), Cohort(day = FRILLISH, weight = 4)),
+        oldRod = listOf(Cohort(day = TYNAMO, rank = 8)),
+        goodRod = listOf(Cohort(day = TYNAMO, rank = 7), Cohort(day = FRILLISH, rank = 4)),
         superRod =
             listOf(
-                Cohort(day = TYNAMO, weight = 7),
-                Cohort(day = ALOMOMOLA, weight = 4),
-                Cohort(day = FRILLISH, weight = 1),
+                Cohort(day = TYNAMO, rank = 7),
+                Cohort(day = ALOMOMOLA, rank = 4),
+                Cohort(day = FRILLISH, rank = 1),
             ));
 
     fun cohortsFor(method: EncounterMethod): List<Cohort> =
@@ -382,13 +422,13 @@ object WildExpansion {
     if (cohorts.isEmpty()) return emptyList()
     val night = conditions.timeOfDay.isNight
     return cohorts.map { cohort ->
-      val band = bandFor(slots, cohort.weight)
+      val band = bandFor(slots, cohort.rank)
       val root = if (night) cohort.night else cohort.day
       WildEncounterSlot(
           speciesId = stageAt(root, band.first),
           minLevel = band.first,
           maxLevel = band.second,
-          weight = cohort.weight,
+          weight = pickWeight(cohort.rank),
       )
     }
   }
@@ -420,16 +460,16 @@ object WildExpansion {
   }
 
   /**
-   * The level band an appended slot of [weight] takes: the band of the native slot whose own weight
-   * is nearest to it.
+   * The level band an appended slot of [rank] takes: the band of the native slot whose own weight
+   * is nearest to it. The rank rather than the pick weight, for the reason [Cohort] gives.
    *
    * A Gen 4 table spends its weight on rarity and its levels on rarity too, so the rare slots hold
    * the higher levels. Matching on weight therefore gives a rare addition the levels the map gives
    * its own rare animals, and a common one the levels it gives its common ones, without this file
    * knowing a single number. Ties go to the earlier slot, which is the more common of the two.
    */
-  internal fun bandFor(slots: List<WildEncounterSlot>, weight: Int): Pair<Int, Int> {
-    val nearest = slots.minByOrNull { kotlin.math.abs(it.weight - weight) } ?: return 1 to 1
+  internal fun bandFor(slots: List<WildEncounterSlot>, rank: Int): Pair<Int, Int> {
+    val nearest = slots.minByOrNull { kotlin.math.abs(it.weight - rank) } ?: return 1 to 1
     return nearest.minLevel to nearest.maxLevel
   }
 
@@ -611,6 +651,13 @@ object WildExpansion {
 
   /** One more than the longest plain level-up chain in the table, so bad data cannot loop. */
   private const val MAX_STAGES = 4
+
+  /** The rank at or above which a family is its habitat's signature one. See [pickWeight]. */
+  private const val SIGNATURE_RANK = 5
+
+  /** What a signature family pulls, and what every other one does. Both are rare on purpose. */
+  private const val SIGNATURE_WEIGHT = 2
+  private const val RARE_WEIGHT = 1
 
   /**
    * The finished forms of the two pseudo-legendary families Unova adds, which no wild slot here

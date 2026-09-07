@@ -1,6 +1,6 @@
 --- a/src/battle/battle_script.c
 +++ b/src/battle/battle_script.c
-@@ -2142,7 +2142,14 @@
+@@ -2127,7 +2127,14 @@
          battleCtx->commandNext = BATTLE_CONTROL_UPDATE_MOVE_BUFFERS;
          BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__SUB_SEQ, subscript_no_target);
      } else {
@@ -16,7 +16,22 @@
      }
  
      return FALSE;
-@@ -3530,7 +3537,14 @@
+@@ -2892,8 +2899,13 @@
+                     }
+ 
+                     result = 1;
++                // platrevamp: Big Pecks is the third of these and the engine has no name
++                // for it (mods/platrevamp/src/platrevamp_ability.c). The message below reads
++                // the ability off the monster, so it names itself once the ability name
++                // bank is filled (tools/portabilities.py) with nothing to add here.
+                 } else if (AbilityBlocksSpecificStatReduction(battleCtx, statOffset, ABILITY_KEEN_EYE, BATTLE_STAT_ACCURACY)
+-                    || AbilityBlocksSpecificStatReduction(battleCtx, statOffset, ABILITY_HYPER_CUTTER, BATTLE_STAT_ATTACK)) {
++                    || AbilityBlocksSpecificStatReduction(battleCtx, statOffset, ABILITY_HYPER_CUTTER, BATTLE_STAT_ATTACK)
++                    || platrevamp_ability_blocks_stat_drop(battleCtx->battleMons[battleCtx->sideEffectMon].ability, statOffset)) {
+                     if (battleCtx->sideEffectType == SIDE_EFFECT_TYPE_ABILITY) {
+                         SetupNicknameAbilityNicknameAbilityMsg(battleCtx, BattleStrings_Text_PokemonsAbilitySuppressedPokemonsAbility_AllyAlly); // "{0}'s {1} suppressed {2}'s {3}!"
+                     } else {
+@@ -3515,7 +3527,14 @@
              BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__SUB_SEQ, subscript_no_target);
          } else {
              ATTACKER_ACTION[BATTLE_ACTION_CHOOSE_TARGET] = battleCtx->defender;
@@ -32,7 +47,7 @@
          }
      } else {
          battleCtx->selfTurnFlags[battleCtx->attacker].skipPressureCheck = TRUE;
-@@ -3694,13 +3708,19 @@
+@@ -3679,13 +3698,19 @@
      }
      }
  
@@ -55,3 +70,20 @@
      }
  
      Heap_Free(rawParty);
+@@ -8365,6 +8390,16 @@
+     BattleScript_Iter(battleCtx, 1);
+     int jumpNoEffect = BattleScript_Read(battleCtx);
+ 
++    // platrevamp: Sheer Force has already been paid 30% more power for this move's
++    // rider (mods/platrevamp/src/platrevamp_ability.c), so the rider does not land. It is
++    // refused here rather than rolled against zero, because the assert below reads
++    // a chance of zero as a script that should never have asked.
++    if (platrevamp_ability_spends_secondary(Battler_Ability(battleCtx, battleCtx->attacker))
++        && CURRENT_MOVE_DATA.effectChance != 0) {
++        BattleScript_Iter(battleCtx, jumpNoEffect);
++        return FALSE;
++    }
++
+     u16 effectChance;
+     if (Battler_Ability(battleCtx, battleCtx->attacker) == ABILITY_SERENE_GRACE) {
+         effectChance = CURRENT_MOVE_DATA.effectChance * 2;

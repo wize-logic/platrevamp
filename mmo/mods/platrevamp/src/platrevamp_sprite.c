@@ -44,6 +44,8 @@
 
 #include "pc_modfs.h"
 
+#include "platrevamp_spriteframe.h"
+
 #include <nnsys.h>
 
 #include "../../../include/sprite.h"
@@ -194,24 +196,29 @@ static void strip_decrypt(u8 *data, u32 bytes)
 /* Called where the sprite manager would decrypt a freshly read sheet. Answers 1
  * having decrypted a strip and laid its current frame into both halves of the
  * first pair; 0 for a plain sheet, which the engine then decrypts itself. */
-int platrevamp_sprite_strip_prepare(int slot, int character, void *charDataV, u8 *raw)
+int platrevamp_sprite_strip_prepare(int slot, int character, void *charDataV, u8 *raw, void *man)
 {
     NNSG2dCharacterData *cd = charDataV;
     struct strip_state *st;
     const u8 *file, *tail;
     u32 size, count, k, y;
     static u8 tmp[STRIP_HALF_BYTES * 80];
-    extern int platrevamp_blackanim_lay(int slot, int character, u8 *raw, u32 bytes);
+    extern int platrevamp_blackanim_lay(int slot, int character, u8 *raw, u32 bytes, int fw, int fh);
+    const struct platrevamp_spriteframe_layout *L = platrevamp_spriteframe_of(man);
 
     if (slot < 0 || slot >= MAX_MON_SPRITES || cd == NULL || raw == NULL)
         return 0;
     st = &s_strip[slot];
     /* The loop composed live out of the cartridge's own cells beats a baked
      * sample of it; the strip is what plays when the fill has no cells. */
-    if (platrevamp_blackanim_lay(slot, character, raw, cd->szByte)) {
+    /* It composes into the frame of the layout this manager draws through
+     * (platrevamp_spriteframe.c) and lays the 80x80 picture the OBJ mirror and the
+     * cartridge's own layout want into the pair. */
+    if (platrevamp_blackanim_lay(slot, character, raw, cd->szByte, L->frameW, L->frameH)) {
         st->frames = 0;
         return 1;
     }
+    platrevamp_spriteframe_composed_set(slot, NULL, 0, 0);
     file = raw - STRIP_HEADER;
     size = file[8] | file[9] << 8 | file[10] << 16 | (u32)file[11] << 24;
     if (cd->szByte < STRIP_PAIR_BYTES || cd->szByte % STRIP_PAIR_BYTES
@@ -249,19 +256,31 @@ int platrevamp_sprite_strip_prepare(int slot, int character, void *charDataV, u8
 }
 
 /* Once a frame, per drawn sprite. Answers 1 when the strip has moved on to its
- * next frame and the page wants buffering again. */
-int platrevamp_sprite_strip_tick(int slot)
+ * next frame and the page wants buffering again, 2 when it settled for a
+ * partial draw and the page must be rebuilt before this draw. */
+int platrevamp_sprite_strip_tick(int slot, int partial)
 {
     struct strip_state *st;
-    extern int platrevamp_blackanim_tick(int slot);
+    int step;
+    extern int platrevamp_blackanim_tick(int slot, int partial);
 
     if (slot < 0 || slot >= MAX_MON_SPRITES)
         return 0;
-    if (platrevamp_blackanim_tick(slot))
-        return 1;
+    step = platrevamp_blackanim_tick(slot, partial);
+    if (step)
+        return step;
     st = &s_strip[slot];
     if (st->frames < 2)
         return 0;
+    if (partial) {
+        /* the baked strip settles on its first frame for a partial draw */
+        if (st->frame != 0) {
+            st->frame = 0;
+            st->ticks = st->hold[0] ? st->hold[0] : 1;
+            return 2;
+        }
+        return 0;
+    }
     if (--st->ticks > 0)
         return 0;
     st->frame = (st->frame + 1) % st->frames;

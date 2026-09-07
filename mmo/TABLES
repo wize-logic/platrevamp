@@ -115,11 +115,43 @@ flags  missing 32782-32784                                    FR_VAR_0x800E..0x8
 # is grown to 165 from the same text, committed under codegen/gen5 so that
 # generator still runs on the engine tree alone.
 #
-# What an ability still does NOT do on the client is anything in a battle: the
-# engine's own battle code has no case past ABILITY_BAD_DREAMS (its
-# generated/abilities.h defines exactly 124), so a Gen 5 ability is inert in a
-# client-run fight. The SERVER decides what an ability does in the fights it
-# runs (PvP, duels, static battles), and since 2026-09-06 it decides something:
+# AND THE CLIENT'S OWN BATTLE ANSWERS FOR TEN OF THEM, since later the same day.
+# The engine's generated/abilities.h defines exactly 124 constants, so its battle
+# code had no case for anything past Bad Dreams and no name to write one with --
+# which mattered more than the server's half, because a wild or trainer fight is
+# computed HERE and only reported. mods/platrevamp/src/platrevamp_ability.c is the
+# answer and mods/platrevamp/include/platrevamp_ability_ids.h is where the ids come
+# from, generated out of the same codegen/gen5/enums.json the server's enum and
+# the display table are built from, so an id means one thing in all three.
+#
+# Every one of the ten sits at a site the engine already asked a question at, so
+# each patch is a clause added to a condition rather than a new mechanism:
+# Turboblaze and Teravolt in Battler_IgnorableAbility beside Mold Breaker,
+# Prankster on the priority the turn order compares, Sand Rush beside Swift Swim
+# and Chlorophyll, Defeatist on the attack stat beside Hustle and Guts, Sheer
+# Force and Sand Force on the move's power in the same block (and Sheer Force
+# again at BtlCmd_CheckEffectActivation, because a move paid 30% for its rider
+# does not also get the rider), Victory Star and Wonder Skin on the hit rate
+# beside Compound Eyes, Iron Barbs sharing Rough Skin's whole case through a
+# one-line rename that lasts for that switch alone, and Big Pecks beside Keen Eye
+# and Hyper Cutter -- whose message reads the ability off the monster, so it
+# names itself now that the bank is filled.
+#
+# THE OTHER SIXTEEN ARE NOT WRITTEN, and the reasons differ. Moxie, Defiant,
+# Justified and Weak Armor each raise or lower a stat with a message of their
+# own, which is a battle SUBSCRIPT and therefore script data in battle/skill/
+# rather than code; Cursed Body, Mummy and Poison Touch need an effect the engine
+# has no subscript for at all. Regenerator, Unnerve, Infiltrator and Overcoat
+# each want a site platrevamp_ability.c does not reach yet (a switch-out hook, the
+# berry check, the screen checks, the weather damage step) and are ordinary work.
+# Illusion needs the display layer rather than the battle one. Healer and
+# Telepathy act only on an ALLY and this client runs no double battles, so inert
+# is the correct answer for those two and not a gap.
+#
+# The SERVER decides what an ability does in the fights IT runs (PvP, duels,
+# static battles), and since 2026-09-06 it decides something too. The two lists
+# do not match and should not: the client's battle has weather, status, items and
+# healing, and the server's Gen 3 core has none of them.
 # server.game/.../battle/AbilityTable.kt is the same three-pile split
 # EffectTable.kt keeps. Real: the mould breakers, the type immunities and Wonder
 # Guard, the attack and power multipliers (Huge Power, Pure Power, Hustle,
@@ -141,15 +173,51 @@ flags  missing 32782-32784                                    FR_VAR_0x800E..0x8
 # abilityId on the wire is that same answer, so a battle and the import legality
 # check no longer disagree about what a monster has.
 #
-# STILL LEFT, and measured rather than guessed: the TM and HM flags. Gen 5 keeps
-# them at bytes 0x28..0x34 of its personal entry, 13 bytes for 104 bits -- found
-# by correlating every bit of Black's entry against this game's known TM columns
-# over the 493 shared species, where the best matches land on bytes 40..52 and 64
-# of the 100 are exact. That is enough to locate them and NOT enough to carry
-# them: Gen 5 renumbered the TM list, so a bit has to be matched by the MOVE it
-# teaches, and Black's TM item -> move table has not been read yet (a/0/2/4 is
-# the item archive, 627 members of 36 bytes). The server has no TM, tutor or egg
-# move rows for 494-649 either (GeneratedMoveSources holds none), so teaching a
-# ported species a machine is a two-sided gap and neither side is written.
+# THE MACHINES CROSSED THE SAME DAY, on both halves at once.
+#
+# Where Gen 5 keeps the table was the blocker and it is not on the items: Hone
+# Claws, 468, appears nowhere as a u16 in Black's whole item archive. It is one
+# table of 101 move ids in the ARM9, at 0x09AAA0, and it is the ONLY run of 101
+# consecutive distinct valid move ids in the 682 KB image, which is how
+# gen5_tables.machine_moves finds it rather than trusting an offset. Its layout
+# explains itself: TM01..TM92, then HM01..HM06, then TM93..TM95 -- this game's
+# own item-id block with two HMs dropped and three TMs put in the gap.
+#
+# THE PERSONAL ENTRY'S BIT ORDER IS A DIFFERENT ORDER, and reading the table's
+# order into it is the mistake this nearly made: bits 0..94 are TM01..TM95 and
+# bits 95..100 are HM01..HM06, so a machine's bit is its NUMBER. The bit columns
+# said so, not an assumption -- with the table's order the six HMs agreed with
+# this game's own columns on 43% to 75% of the shared species against 96% for
+# the TMs, and with the right order the same 75 columns come out at 99.79% mean,
+# 59 of them perfect and none below 95%. What is left disagreeing is Gen 5
+# changing its mind (Light Screen 95.9%, Safeguard 96.6%, Reflect 98.0%), and
+# portspecies.check_machines holds the floors that measurement justifies.
+#
+# Machines are paired by the MOVE they teach and never by number, because the
+# numbering is the one thing that does not cross: Gen 5's TM01 is Hone Claws
+# where this game's is Focus Punch. Both halves do that pairing from the same two
+# facts -- tools/gen5_tables.py commits the move ids a ported species can be
+# taught, and tools/portspecies.py writes this game's bitfield -- and the two
+# were checked against each other over all 156 species with zero disagreements.
+#
+# The server's half mattered more than it looks. GeneratedMoveSources held no row
+# at all for 494-649, and MoveSourceRegistry answering null is "nothing here
+# knows" -- but the level up learnsets for those species have been there since
+# the species port, so LocalScriptService already had a table to hold them to and
+# refused every move that was not on it. A ported species could not legally be
+# taught a machine move, and the report saying it had been was written down as a
+# cheat. 155 of the 156 have a machine list now.
+#
+# WHAT IS NOT CARRIED, and is not a gap: 25 of this game's 100 machines teach a
+# move Gen 5 has no machine for (Focus Punch, Water Pulse, Bullet Seed, Giga
+# Drain, Iron Tail, Roost, Dragon Pulse, Stealth Rock, Dark Pulse and 16 more).
+# Those bits are zero. Whether Excadrill could be taught a Stealth Rock TM is not
+# a fact sitting in an image nobody read -- Gen 5 has no such machine and Gen 4
+# has no such species, so no cartridge this project reads states it. Writing zero
+# is the same refusal-rather-than-guess the rest of these tables make, and the
+# question is closed rather than open. Egg moves and tutors are a different
+# absence: Black has no tutors at all, which is the true answer, and its egg move
+# archive has not been read, which is the same silence as before rather than a
+# claim that a ported species hatches knowing nothing.
 species  extra  494-649   Black's, from mmo/tools/gen5_tables.py; the client names and draws them once a cartridge is imported, battle sprite included -- and since 2026-08-30 every species' battle sprite is Black's looping one, baked to eight frames a face (mmo/ASSETS.md)
 moves    extra  468-559   Black's, from mmo/tools/gen5_tables.py; the client names and serves them once a cartridge is imported (tools/portmoves.py): table, name, description, a borrowed animation (mmo/MOVE_ANIMS), and HIT or Splash's nothing for an effect the engine does not have

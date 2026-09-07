@@ -1,0 +1,212 @@
+--- a/src/overlay005/ov5_021F5A10.c
++++ b/src/overlay005/ov5_021F5A10.c
+@@ -37,24 +37,38 @@
+     int unk_00;
+     int unk_04;
+     int unk_08;
+     int unk_0C;
+     int unk_10;
+     int unk_14;
+     VecFx32 unk_18;
+     VecFx32 unk_24;
+     UnkStruct_ov5_021F5D8C unk_30;
+     Billboard *unk_40;
+ } UnkStruct_ov5_021F5C4C;
+ 
++/* A THIRD SHEET, AND EVERY ONE PAST IT. This game draws two bubbles over a
++ * person's head and the game a follower Pokemon comes from draws fourteen, so
++ * an index of 2 or more is one of those and its picture comes out of a filled
++ * content package (mods/platrevamp/src/platrevamp_emote.c). Nothing else about the
++ * effect changes: the rise, the gravity, the thirty-frame hold and the sound
++ * are this routine's own, and they are already step for step what the source
++ * game's own emote does. */
++extern int platrevamp_emote_resource(int emote);
++extern int platrevamp_emote_drop(int emote, MapObject *mapObj);
++extern void platrevamp_emote_acquire(FieldEffectManager *fieldEffMan, int emote);
++extern void platrevamp_emote_release(FieldEffectManager *fieldEffMan, int emote);
++
++#define PLATREVAMP_EMOTE_FIRST 2
++
+ static void ov5_021F5A34(UnkStruct_ov5_021F5A34 *param0);
+ static void ov5_021F5A40(UnkStruct_ov5_021F5A34 *param0);
+ static void ov5_021F5A58(UnkStruct_ov5_021F5A34 *param0);
+ static void ov5_021F5A64(UnkStruct_ov5_021F5A34 *param0);
+ static void ov5_021F5A7C(UnkStruct_ov5_021F5A34 *param0, int param1);
+ static void ov5_021F5A90(UnkStruct_ov5_021F5A34 *param0, int param1);
+ static void ov5_021F5AB4(UnkStruct_ov5_021F5A34 *param0);
+ static void ov5_021F5B00(UnkStruct_ov5_021F5A34 *param0);
+ static void ov5_021F5B50(UnkStruct_ov5_021F5A34 *param0);
+ static void ov5_021F5B80(UnkStruct_ov5_021F5A34 *param0);
+ static void ov5_021F5BB0(UnkStruct_ov5_021F5A34 *param0);
+ static void ov5_021F5BC0(UnkStruct_ov5_021F5A34 *param0);
+@@ -100,33 +114,41 @@
+ {
+     param0->unk_02++;
+ }
+ 
+ static void ov5_021F5A64(UnkStruct_ov5_021F5A34 *param0)
+ {
+     param0->unk_02--;
+     GF_ASSERT(param0->unk_02 >= 0);
+ }
+ 
+ static void ov5_021F5A7C(UnkStruct_ov5_021F5A34 *param0, int param1)
+ {
++    if (param1 >= PLATREVAMP_EMOTE_FIRST) {
++        return; /* the carried sheets keep their own count */
++    }
++
+     if (param1 == 0) {
+         ov5_021F5A34(param0);
+     } else {
+         ov5_021F5A58(param0);
+     }
+ }
+ 
+ static void ov5_021F5A90(UnkStruct_ov5_021F5A34 *param0, int param1)
+ {
++    if (param1 >= PLATREVAMP_EMOTE_FIRST) {
++        return;
++    }
++
+     if (param1 == 0) {
+         ov5_021F5A40(param0);
+     } else {
+         ov5_021F5A64(param0);
+     }
+ }
+ 
+ void ov5_021F5AA4(FieldSystem *fieldSystem, BOOL param1)
+ {
+     UnkStruct_ov5_021F5A34 *v0 = FieldEffectManager_GetRendererContext(fieldSystem->fieldEffMan, 20);
+ 
+     v0->unk_06 = (u8)param1;
+@@ -199,44 +221,61 @@
+     }
+ }
+ 
+ static void ov5_021F5BE0(UnkStruct_ov5_021F5A34 *param0)
+ {
+     if (param0->unk_02 == 0) {
+         ov5_021F5B80(param0);
+     }
+ }
+ 
+ static void ov5_021F5BF0(UnkStruct_ov5_021F5A34 *param0, int param1)
+ {
++    if (param1 >= PLATREVAMP_EMOTE_FIRST) {
++        platrevamp_emote_acquire(param0->unk_08, param1 - PLATREVAMP_EMOTE_FIRST);
++        return;
++    }
++
+     if (param1 == 0) {
+         ov5_021F5BB0(param0);
+     } else {
+         ov5_021F5BC0(param0);
+     }
+ }
+ 
+ static void ov5_021F5C04(UnkStruct_ov5_021F5A34 *param0, int param1)
+ {
++    if (param1 >= PLATREVAMP_EMOTE_FIRST) {
++        platrevamp_emote_release(param0->unk_08, param1 - PLATREVAMP_EMOTE_FIRST);
++        return;
++    }
++
+     if (param1 == 0) {
+         ov5_021F5BD0(param0);
+     } else {
+         ov5_021F5BE0(param0);
+     }
+ }
+ 
+ static Billboard *ov5_021F5C18(FieldEffectManager *param0, int param1, VecFx32 *param2, u32 param3)
+ {
+     int v0[2] = { 1, 12 };
+-    Billboard *v1 = ov5_021DF84C(param0, v0[param1], param2);
++    int v6 = (param1 >= PLATREVAMP_EMOTE_FIRST)
++        ? platrevamp_emote_resource(param1 - PLATREVAMP_EMOTE_FIRST)
++        : v0[param1];
++    /* A carried sheet that is not there falls back to this game's own first
++     * bubble rather than to NULL: every caller here dereferences what comes
++     * back on the next line, and one wrong picture is a better answer than a
++     * write through nothing. platrevamp_emote.c says so once when it happens. */
++    Billboard *v1 = ov5_021DF84C(param0, v6 < 0 ? v0[0] : v6, param2);
+ 
+     if (param3 == 1) {
+         NNSG3dResMdl *v2 = Billboard_GetModel(v1);
+         NNS_G3dMdlSetMdlFogEnableFlagAll(v2, 0);
+     }
+ 
+     return v1;
+ }
+ 
+ int ov5_021F5C4C(OverworldAnimManager *param0)
+ {
+     UnkStruct_ov5_021F5C4C *v0 = OverworldAnimManager_GetFuncsContext(param0);
+@@ -400,25 +439,31 @@
+ static void ov5_021F5E58(OverworldAnimManager *param0, void *param1)
+ {
+     UnkStruct_ov5_021F5C4C *v0;
+     MapObject *v1;
+     VecFx32 v2;
+ 
+     v0 = param1;
+     v1 = v0->unk_30.unk_0C;
+ 
+     GF_ASSERT(sub_02062764(v1, v0->unk_08, v0->unk_0C) != 0);
+     ov5_021ECDA0(v1, &v2);
+ 
+-    v2.y += (FX32_ONE * 32);
++    /* 32 is the height of a CELL, and a person fills theirs. A follower
++     * Pokemon does not -- HeartGold's own Bulbasaur starts fifteen rows down a
++     * thirty-two row cell -- so its bubble comes back down by however much of
++     * its cell is empty above it. The art is what says by how much; 0 for
++     * everything this game already drew a bubble over. */
++    v2.y += (FX32_ONE * 32)
++        - (FX32_ONE * platrevamp_emote_drop(v0->unk_30.unk_00, v1));
+     v2.z += (FX32_ONE * 1);
+ 
+     switch (v0->unk_00) {
+     case 0:
+         v0->unk_18.y += v0->unk_24.y;
+ 
+         if (v0->unk_18.y) {
+             v0->unk_24.y -= FX32_ONE * 2;
+         } else {
+             v0->unk_24.y = 0;
+             v0->unk_00++;
+         }
+@@ -463,25 +508,31 @@
+ static void ov5_021F5F24(OverworldAnimManager *param0, void *param1)
+ {
+     UnkStruct_ov5_021F5C4C *v0;
+     MapObject *v1;
+     VecFx32 v2;
+ 
+     v0 = param1;
+     v1 = v0->unk_30.unk_0C;
+ 
+     GF_ASSERT(sub_02062764(v1, v0->unk_08, v0->unk_0C) != 0);
+     ov5_021ECDA0(v1, &v2);
+ 
+-    v2.y += (FX32_ONE * 32);
++    /* 32 is the height of a CELL, and a person fills theirs. A follower
++     * Pokemon does not -- HeartGold's own Bulbasaur starts fifteen rows down a
++     * thirty-two row cell -- so its bubble comes back down by however much of
++     * its cell is empty above it. The art is what says by how much; 0 for
++     * everything this game already drew a bubble over. */
++    v2.y += (FX32_ONE * 32)
++        - (FX32_ONE * platrevamp_emote_drop(v0->unk_30.unk_00, v1));
+     v2.z += (FX32_ONE * 1);
+ 
+     switch (v0->unk_00) {
+     case 0:
+     case 1:
+         v0->unk_00++;
+         break;
+     case 2:
+         v0->unk_40 = ov5_021F5C18(v0->unk_30.unk_04, v0->unk_30.unk_00, &v2, v0->unk_30.unk_08->unk_06);
+         Billboard_SetDrawFlag(v0->unk_40, 0);
+         v0->unk_00++;
+         break;

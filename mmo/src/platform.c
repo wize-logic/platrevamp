@@ -3148,9 +3148,11 @@ int mmo_plat_ui_font(int bold, char *out, size_t cap)
     FILE *f;
     int i = bold ? 1 : 0;
 
-    /* Named outright. An Android app has no directory beside the program and
-     * no distribution fonts at all, so the frontend points this at a face it
-     * carries; on the desktops it is simply an override that wins. */
+    /* Named outright: an override that wins everywhere. It is only ever a
+     * PREFERENCE, never the supply -- it is honoured if it opens and skipped
+     * if it does not, so a frontend may name a face it hopes is there
+     * without that being the reason the window has words in it. The Android
+     * block below is the supply. */
     {
         const char *env = getenv("PLATREVAMP_UI_FONT");
 
@@ -3184,6 +3186,64 @@ int mmo_plat_ui_font(int bold, char *out, size_t cap)
         fclose(f);
         return put(out, cap, posix_face[i]);
     }
+
+#if defined(__ANDROID__)
+    /*
+     * ANDROID'S OWN FACES, and without this the search above finds NOTHING.
+     * An app has no directory beside the program to keep a font in and no
+     * distribution fonts, so the two candidates already tried cannot match:
+     * there is no /usr/share/fonts on Android and nothing beside a library
+     * the framework placed. FreeType with no face is a window with no words,
+     * which draws every panel and every button correctly and puts no text on
+     * any of them.
+     *
+     * SEVERAL NAMES PER WEIGHT, tried in order, because which faces ship has
+     * moved between releases: Roboto became a variable font, Roboto-Bold.ttf
+     * stopped being installed, and DroidSans is the one pair that has been
+     * there since the beginning. Measured on the RG556 (GammaOS, Android
+     * 14): Roboto-Regular.ttf, RobotoStatic-Regular.ttf, DroidSans.ttf and
+     * DroidSans-Bold.ttf are present; Roboto-Bold.ttf, Roboto-Medium.ttf and
+     * NotoSans-Regular.ttf are not.
+     *
+     * A MISSING BOLD FALLS BACK TO THE REGULAR rather than to nothing. A
+     * heading in the wrong weight is a cosmetic complaint; no face at all is
+     * the bug this fixes, and a device that ships only one weight should not
+     * hit it.
+     */
+    {
+        static const char *const and_regular[] = {
+            "/system/fonts/Roboto-Regular.ttf",
+            "/system/fonts/RobotoStatic-Regular.ttf",
+            "/system/fonts/NotoSans-Regular.ttf",
+            "/system/fonts/DroidSans.ttf",
+            NULL
+        };
+        static const char *const and_bold[] = {
+            "/system/fonts/Roboto-Bold.ttf",
+            "/system/fonts/RobotoStatic-Bold.ttf",
+            "/system/fonts/NotoSans-Bold.ttf",
+            "/system/fonts/DroidSans-Bold.ttf",
+            NULL
+        };
+        const char *const *want = bold ? and_bold : and_regular;
+        int pass;
+
+        for (pass = 0; pass < 2; pass++) {
+            int k;
+
+            for (k = 0; want[k] != NULL; k++) {
+                f = fopen(want[k], "rb");
+                if (f != NULL) {
+                    fclose(f);
+                    return put(out, cap, want[k]);
+                }
+            }
+            if (want == and_regular)
+                break;          /* already the widest list there is */
+            want = and_regular;
+        }
+    }
+#endif
 
 #if defined(_WIN32)
     {

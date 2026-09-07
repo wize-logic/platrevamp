@@ -9,7 +9,6 @@ import javax.inject.Named
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.jooq.DSLContext
-import org.jooq.impl.DSL
 
 /**
  * One import, as a person reads it back.
@@ -75,8 +74,6 @@ interface ImportRepository {
    * still stand. A rolled back import took its money away again, so it must not keep occupying the
    * week's allowance.
    */
-  suspend fun moneyImportedSince(characterId: Long, since: LocalDateTime): Long
-
   /** Answers false when somebody already rolled it back, so two moderators cannot both do it. */
   suspend fun markRolledBack(id: Long, at: LocalDateTime, by: String): Boolean
 
@@ -98,6 +95,19 @@ interface ImportRepository {
 
   /** Imports of this character that still stand, newest first. */
   suspend fun newestStanding(characterId: Long): ImportRecord?
+
+  /**
+   * The other characters this exact file has already landed on, by the client's hash of it.
+   *
+   * NOT a refusal, and deliberately not: one player moving their own game from one character of
+   * theirs to another is the same two rows as a save file being passed around a chat, and this
+   * server cannot tell them apart. What it can do is say that the file is not new, which is the one
+   * signal that finds a shared save at all -- the identity test at the door
+   * ([OfflineImportLegality]) turns away a stranger's file over a character that already has a
+   * game, so what is left for a file to reach is brand-new characters, and a file reaching several
+   * of them is the shape worth a person's attention.
+   */
+  suspend fun charactersWithSave(sha256: String, exceptCharacterId: Long, limit: Int): List<Long>
 }
 
 class JooqImportRepository
@@ -135,21 +145,6 @@ constructor(
             .where(CHARACTER_IMPORTS.ID.eq(id))
             .fetchOne()
             ?.let { (blob, version) -> blob!! to version!! }
-      }
-
-  override suspend fun moneyImportedSince(characterId: Long, since: LocalDateTime): Long =
-      withContext(dispatcher) {
-        val gained =
-            DSL.greatest(
-                CHARACTER_IMPORTS.MONEY_AFTER.minus(CHARACTER_IMPORTS.MONEY_BEFORE), DSL.inline(0))
-        dsl.select(DSL.sum(gained))
-            .from(CHARACTER_IMPORTS)
-            .where(CHARACTER_IMPORTS.CHARACTER_ID.eq(characterId))
-            .and(CHARACTER_IMPORTS.IMPORTED_AT.ge(since))
-            .and(CHARACTER_IMPORTS.ROLLED_BACK_AT.isNull)
-            .fetchOne()
-            ?.value1()
-            ?.toLong() ?: 0L
       }
 
   override suspend fun markRolledBack(id: Long, at: LocalDateTime, by: String): Boolean =
@@ -192,6 +187,22 @@ constructor(
             .limit(1)
             .fetchOne()
             ?.toImport()
+      }
+
+  override suspend fun charactersWithSave(
+      sha256: String,
+      exceptCharacterId: Long,
+      limit: Int,
+  ): List<Long> =
+      withContext(dispatcher) {
+        dsl.selectDistinct(CHARACTER_IMPORTS.CHARACTER_ID)
+            .from(CHARACTER_IMPORTS)
+            .where(CHARACTER_IMPORTS.SAVE_SHA256.eq(sha256))
+            .and(CHARACTER_IMPORTS.CHARACTER_ID.ne(exceptCharacterId))
+            .and(CHARACTER_IMPORTS.ROLLED_BACK_AT.isNull)
+            .limit(limit.coerceAtLeast(1))
+            .fetch()
+            .map { it.value1() }
       }
 
   private fun ImportRecord.fill(tx: DSLContext, snapshot: ByteArray): CharacterImportsRecord =
@@ -276,11 +287,6 @@ class InMemoryImportRepository : ImportRepository {
     return blob to (rows[id]?.snapshotVersion ?: return null)
   }
 
-  override suspend fun moneyImportedSince(characterId: Long, since: LocalDateTime): Long =
-      rows.values
-          .filter { it.characterId == characterId && !it.importedAt.isBefore(since) && !it.undone }
-          .sumOf { it.moneyGained.toLong() }
-
   override suspend fun markRolledBack(id: Long, at: LocalDateTime, by: String): Boolean {
     val row = rows[id] ?: return false
     if (row.undone) return false
@@ -294,6 +300,17 @@ class InMemoryImportRepository : ImportRepository {
       rows[id] = row.copy(sealedAt = at, sealedReason = reason)
     }
   }
+
+  override suspend fun charactersWithSave(
+      sha256: String,
+      exceptCharacterId: Long,
+      limit: Int,
+  ): List<Long> =
+      rows.values
+          .filter { it.saveSha256 == sha256 && it.characterId != exceptCharacterId && !it.undone }
+          .map { it.characterId }
+          .distinct()
+          .take(limit.coerceAtLeast(1))
 
   override suspend fun markReplay(id: Long, verdict: String, frame: Long?): Boolean {
     val row = rows[id] ?: return false

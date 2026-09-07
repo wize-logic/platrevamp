@@ -43,7 +43,7 @@
 #include "field_system.h"
 #include "field_task.h"
 #include "font.h"
-#include "generated/sdat.h"
+#include "res/sound/pl_sound_data.naix" /* SEQ_*_sseq, the engine's own ids */
 #include "graphics.h"
 #include "gx_layers.h"
 #include "heap.h"
@@ -326,25 +326,25 @@ void PokegearApp_PlaySE(int which)
     switch (which) {
     case PG_SE_CURSOR:
     case PG_SE_MAPTOUCH:
-        Sound_PlayEffect(SEQ_SE_CONFIRM);
+        Sound_PlayEffect(SE_CONFIRM_sseq_3);
         break;
     case PG_SE_DECIDE:
     case PG_SE_APPCHANGE:
     case PG_SE_YBUTTON:
-        Sound_PlayEffect(SEQ_SE_DP_DECIDE);
+        Sound_PlayEffect(SEQ_SE_DP_DECIDE_sseq);
         break;
     case PG_SE_CANCEL:
-        Sound_PlayEffect(SEQ_SE_DP_BUTTON9);
+        Sound_PlayEffect(SEQ_SE_DP_BUTTON9_sseq);
         break;
     case PG_SE_RING:
-        Sound_PlayEffect(SEQ_SE_PL_CALL);
+        Sound_PlayEffect(SEQ_SE_PL_CALL_sseq);
         break;
     case PG_SE_HANGUP:
-        Sound_PlayEffect(SEQ_SE_DP_BOX03);
+        Sound_PlayEffect(SEQ_SE_DP_BOX03_sseq);
         break;
     case PG_SE_ZOOM_IN:
     case PG_SE_ZOOM_OUT:
-        Sound_PlayEffect(SEQ_SE_DP_SELECT78);
+        Sound_PlayEffect(SEQ_SE_DP_SELECT78_sseq);
         break;
     }
 }

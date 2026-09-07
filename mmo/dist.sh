@@ -491,7 +491,7 @@ check_apk() {  # check_apk <apk>
     local apk="$1" rc=0 so="$WORK/apk-lib.so" names
     # The same default Makefile.android's APKSIGNER has, so a tree that can
     # build an APK can also check the signature on one.
-    local signer="${APKSIGNER:-$HOME/.local/opt/android-sdk/build-tools/34.0.0/apksigner}"
+    local signer="${APKSIGNER:-$HOME/.local/opt/android-sdk/build-tools/35.0.0/apksigner}"
 
     names="$(unzip -Z1 "$apk" 2>/dev/null)" || {
         bad "$(basename "$apk") is not readable as a zip -- aapt2 wrote nothing usable"
@@ -548,6 +548,48 @@ check_apk() {  # check_apk <apk>
                     rc=1
                 fi
             fi
+            # SIXTEEN KILOBYTE PAGES, checked on the bytes that ship rather
+            # than on the flags that built them. Android 15 runs on devices
+            # whose page size is 16 KB, and a library whose LOAD segments are
+            # aligned to the old 4 KB cannot be mapped on one -- the app
+            # installs and dies in the linker naming only the library, which
+            # reads like a corrupt download. Two things have to hold and each
+            # fails alone: the link asks for the alignment (Makefile.android's
+            # PAGEALIGN) and the packaging keeps it (stored, never deflated,
+            # so the loader can map it out of the APK -- which is what
+            # extractNativeLibs="false" means, and that is the default from
+            # API 30).
+            if command -v readelf >/dev/null 2>&1; then
+                local aln
+                aln="$(readelf -lW "$so" 2>/dev/null \
+                       | awk '/LOAD/ { print $NF }' | sort -u)"
+                if [[ "$aln" != "0x4000" ]]; then
+                    bad "the packaged game's LOAD segments are aligned"
+                    bad "'${aln:-unreadable}', not 0x4000. A 16 KB-page device"
+                    bad "(Android 15 and later) installs it and then fails to"
+                    bad "load it."
+                    rc=1
+                fi
+            fi
+            # The method is READ and then compared, rather than grepped for
+            # with the answer inverted: an unreadable listing gives an empty
+            # pipe, and a `grep -q` that finds nothing in one is
+            # indistinguishable from a deflated library. Naming the method
+            # tells those two apart.
+            local method
+            method="$(unzip -lv "$apk" lib/armeabi-v7a/libpokeplatinum.so \
+                      2>/dev/null | awk '$NF == "lib/armeabi-v7a/libpokeplatinum.so" { print $2 }')"
+            case "$method" in
+                Stored) ;;
+                "") bad "the packaged game's zip entry could not be listed, so"
+                    bad "its compression is unknown."
+                    rc=1;;
+                *)  bad "the packaged game is '$method' in the APK, not Stored."
+                    bad "From API 30 the platform maps the library out of the"
+                    bad "package instead of unpacking it, and it can only do"
+                    bad "that with a stored, page-aligned entry."
+                    rc=1;;
+            esac
         else
             bad "the packaged game could not be read back out of $(basename "$apk")"
             rc=1

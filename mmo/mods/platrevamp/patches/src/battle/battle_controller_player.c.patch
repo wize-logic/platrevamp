@@ -41,7 +41,23 @@
                  battleCtx->moveFailFlags[battleCtx->attacker].taunted = TRUE;
  
                  LOAD_SUBSEQ(subscript_move_fail_taunted);
-@@ -3211,7 +3218,14 @@
+@@ -2941,6 +2948,15 @@
+         hitRate = hitRate * 80 / 100;
+     }
+ 
++    // platrevamp: Victory Star raises what its holder throws and Wonder Skin drags a
++    // status move down to a coin flip; this game has a name for neither
++    // (mods/platrevamp/src/platrevamp_ability.c). Both are read where Compound Eyes and
++    // Hustle are, so all four round the same way.
++    hitRate = hitRate
++        * platrevamp_ability_accuracy_percent(Battler_Ability(battleCtx, attacker),
++              Battler_Ability(battleCtx, defender), moveClass == CLASS_STATUS)
++        / 100;
++
+     if (Battler_IgnorableAbility(battleCtx, attacker, defender, ABILITY_TANGLED_FEET) == TRUE
+         && (battleCtx->battleMons[defender].statusVolatile & VOLATILE_CONDITION_CONFUSION)) {
+         hitRate = hitRate * 50 / 100;
+@@ -3211,7 +3227,14 @@
      } else {
          battleCtx->battleStatusMask2 |= SYSCTL_MOVE_SUCCEEDED;
  
@@ -57,7 +73,7 @@
          battleCtx->command = BATTLE_CONTROL_EXEC_SCRIPT;
          battleCtx->commandNext = BATTLE_CONTROL_TRY_MOVE;
  
-@@ -4049,7 +4063,17 @@
+@@ -4049,7 +4072,17 @@
      }
  
      if (battleType & BATTLE_TYPE_LINK) {

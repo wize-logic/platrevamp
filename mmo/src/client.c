@@ -35,6 +35,7 @@
 #include "endpoint.h"
 #include "game.h"
 #include "entity.h"
+#include "follower.h"
 #include "idmap.h"
 #include "region.h"
 #include "appearance.h"
@@ -3921,6 +3922,21 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
         memset(&ap, 0, sizeof ap);
         ap.gender = (uint8_t)(le.gender & 1);
         ap.skins = le.appearance;
+        /* Which picture walks behind them. The dex id is retail's own field and
+         * the three beside it are ours (flags & 0x20); a packet without them
+         * asks for the ordinary male coat, which is the picture retail draws. */
+        if (le.has_follower) {
+            int fg = mmo_follower_gfx(le.follower_dex, le.follower_form,
+                                      le.follower_gender, le.follower_shiny);
+
+            /* A species with no follower art, or one no package carries, is a
+             * peer with nobody behind them rather than a peer with the wrong
+             * Pokemon behind them. */
+            if (fg >= 0) {
+                ap.has_follower = 1;
+                ap.follower_gfx = fg;
+            }
+        }
         body_gfx = mmo_appearance_resolve(ap.gender, &le.appearance);
         if (body_gfx != mmo_appearance_gender_gfx(ap.gender)) {
             ap.has_body = 1;
@@ -5560,6 +5576,8 @@ static void tick_entities(platrevamp_client *c)
         e->entity.gender = me->appearance.gender;
         e->entity.version = me->appearance.version;
         e->entity.has_body = me->appearance.has_body;
+        e->entity.has_follower = me->appearance.has_follower;
+        e->entity.follower_gfx = me->appearance.follower_gfx;
         e->entity.gfx = me->appearance.gfx;
         memcpy(e->entity.name, me->appearance.name, sizeof e->entity.name);
     }
@@ -6345,6 +6363,8 @@ int platrevamp_client_entity_by_id(const platrevamp_client *c, u32 id,
         out->entity.gender = s->appearance.gender;
         out->entity.version = s->appearance.version;
         out->entity.has_body = s->appearance.has_body;
+        out->entity.has_follower = s->appearance.has_follower;
+        out->entity.follower_gfx = s->appearance.follower_gfx;
         out->entity.gfx = s->appearance.gfx;
         memcpy(out->entity.name, s->appearance.name, sizeof out->entity.name);
         return 1;
@@ -7853,6 +7873,8 @@ int platrevamp_client_live_entities(const platrevamp_client *c, platrevamp_event
         out[i].entity.gender = evs[i].appearance.gender;
         out[i].entity.version = evs[i].appearance.version;
         out[i].entity.has_body = evs[i].appearance.has_body;
+        out[i].entity.has_follower = evs[i].appearance.has_follower;
+        out[i].entity.follower_gfx = evs[i].appearance.follower_gfx;
         out[i].entity.gfx = evs[i].appearance.gfx;
         memcpy(out[i].entity.name, evs[i].appearance.name,
                sizeof out[i].entity.name);

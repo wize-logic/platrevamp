@@ -10,6 +10,7 @@ import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeInRange
+import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -258,20 +259,75 @@ class WildExpansionTest :
               (species in forbidden) shouldBe false
             }
           }
-          cohort.weight shouldBeGreaterThan 0
+          cohort.rank shouldBeGreaterThan 0
         }
       }
 
-      test("a habitat adds enough to be met and little enough to leave Sinnoh alone") {
-        // The cartridge's own slots sum to 100, so a cohort's total IS its share out of 100 plus
-        // itself. Between a twelfth and a sixth of meetings keeps a route reading as its own.
+      test("every unova encounter is rare, and none is commoner than the cartridge's rarest") {
+        // The owner's call on 2026-09-06. The cartridge's own slots sum to 100, so an appended
+        // slot's weight IS its share out of roughly 105: weight 2 is about one meeting in fifty.
+        // The rarest thing Platinum itself puts in a grass table is weight 1, and nothing appended
+        // may beat weight 2, so a Unova species is always rarer than the map's commonest native.
+        val maps = MapManager()
+        val route201 = map("route_201")
+        val table = landOf("route_201")
+
         for (habitat in WildExpansion.Habitat.entries) {
-          val total = habitat.cohorts.sumOf { it.weight }
+          val total = habitat.cohorts.sumOf { WildExpansion.pickWeightOf(it) }
           withClue("$habitat adds $total") {
-            total shouldBeInRange 10..18
+            total shouldBeInRange 4..6
             habitat.cohorts.size shouldBeInRange 3..5
           }
+          habitat.cohorts.forEach {
+            withClue("$habitat ${it.day}") { WildExpansion.pickWeightOf(it) shouldBeInRange 1..2 }
+          }
         }
+        for (shore in WildExpansion.Shore.entries) {
+          for (method in WATER_METHODS) {
+            val total = shore.cohortsFor(method).sumOf { WildExpansion.pickWeightOf(it) }
+            withClue("$shore $method adds $total") { total shouldBeInRange 0..6 }
+          }
+        }
+
+        // And on a real table: the appended slots are all at or below the natives' rarest tier.
+        val rolled = WildExpansion.rolledSlots(route201, table, morning)
+        val nativeRarest = table.slots.minOf { it.weight }
+        rolled.drop(12).forEach { it.weight shouldBeLessThanOrEqual nativeRarest + 1 }
+        maps.size() shouldBeGreaterThan 0
+      }
+
+      test("making them rare did not also make them the strongest thing on the map") {
+        // The trap this pins: the level band is chosen by matching a cohort's RANK against the
+        // native slots, and the natives put their highest levels on their weight-1 slots. Had the
+        // rank been squashed down with the pick weight, every appended slot would have borrowed
+        // those, so a rare Patrat would also have been the highest-level thing on Route 201.
+        val lostTower = map("route_209_lost_tower_2f")
+        val table = landOf("route_209_lost_tower_2f")
+        val native = table.slotsAt(morning)
+        val appended = WildExpansion.slotsFor(lostTower, table, native, morning)
+
+        val topBand = native.filter { it.weight == native.minOf { s -> s.weight } }
+        val topLevel = topBand.maxOf { it.maxLevel }
+        // The map's own slots do put their highest level on the rarest tier, or this proves
+        // nothing.
+        topLevel shouldBe native.maxOf { it.maxLevel }
+        // The signature family is common WITHIN the cohort, so it must not have taken that band.
+        appended.first().maxLevel shouldBeLessThan topLevel
+      }
+
+      test("route 228 puts an excadrill in the only sandstorm in sinnoh") {
+        // Added on the owner's call 2026-09-06: Sand Rush and Sand Force need a sandstorm, and
+        // this is the one map in Sinnoh that runs one, so without Drilbur here those two abilities
+        // could not be met in a wild fight at all.
+        val route228 = map("route_228")
+        val rolled = WildExpansion.rolledSlots(route228, landOf("route_228"), morning)
+
+        // The band is level 49 upwards and Drilbur becomes Excadrill at 31, so it is the evolved
+        // form that turns up, which is the one that carries Sand Rush.
+        rolled.map { it.speciesId } shouldContain 530
+        rolled.map { it.speciesId } shouldNotContain 529
+        // And it is rare like everything else appended.
+        rolled.first { it.speciesId == 530 }.weight shouldBeLessThanOrEqual 2
       }
 
       test("a ported map keeps its own cartridge's animals") {

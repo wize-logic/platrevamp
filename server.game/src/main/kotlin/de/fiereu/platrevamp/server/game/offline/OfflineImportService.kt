@@ -28,7 +28,7 @@ import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.storage.ImportRecord
 import de.fiereu.platrevamp.server.game.storage.ImportRepository
 import de.fiereu.platrevamp.server.game.storage.LinkStore
-import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
+import de.fiereu.platrevamp.server.game.storage.OfflineItemRepository
 import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
 import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -87,6 +87,7 @@ class OfflineImportService(
     private val legality: OfflineImportLegality,
     private val characters: CharacterStore,
     private val saveBlocks: SaveBlockRepository,
+    private val offlineItems: OfflineItemRepository,
     private val imports: ImportRepository,
     private val budget: GrantBudget,
     private val violations: ViolationLog,
@@ -105,6 +106,7 @@ class OfflineImportService(
       legality: OfflineImportLegality,
       characters: CharacterStore,
       saveBlocks: SaveBlockRepository,
+      offlineItems: OfflineItemRepository,
       imports: ImportRepository,
       budget: GrantBudget,
       violations: ViolationLog,
@@ -119,6 +121,7 @@ class OfflineImportService(
       legality,
       characters,
       saveBlocks,
+      offlineItems,
       imports,
       budget,
       violations,
@@ -130,17 +133,6 @@ class OfflineImportService(
       links,
       sessions,
       LocalDateTime::now)
-
-  /**
-   * The most money one character may bring in through this door in a rolling week.
-   *
-   * The cartridge's own ceiling: every Sinnoh trainer beaten once with the Amulet Coin on, which
-   * the generator reads out of the trainer table. One import can never carry more than a wallet
-   * holds, so this is not about a single save -- it is about the loop of importing a full wallet,
-   * spending it, and importing it again, which nothing else here would stop.
-   */
-  val weeklyMoneyCap: Int
-    get() = cartridge.moneyCap
 
   /** One import per account at a time, which is the whole of the "no two at once" rule. */
   private val landing = ConcurrentHashMap.newKeySet<Int>()
@@ -229,22 +221,54 @@ class OfflineImportService(
     if (refusal != null || result.save == null) {
       val why = refusal?.let { "${it.what}: ${it.why}" } ?: "the save could not be read"
       log.warn { "char=$characterId offered a save this server will not take -- $why" }
-      violations.record(characterId, ViolationLog.Kind.IMPOSSIBLE_MONSTER, "import refused: $why")
+      // A save that is somebody else's game is a different no from a save no playthrough could
+      // have written, and it is the one a moderator wants to see a pattern of: the first is about
+      // whose file this is, the second about what is in it.
+      val kind =
+          if (refusal?.what == OfflineImportLegality.WHOSE_GAME) ViolationLog.Kind.NOT_YOURS
+          else ViolationLog.Kind.IMPOSSIBLE_MONSTER
+      violations.record(characterId, kind, "import refused: $why")
       return ImportOutcome.Refused(why)
     }
 
     val verdicts = result.verdicts.toMutableList()
+    // The same file, already somewhere else here. The door above turns a stranger's save away from
+    // any character that has a game of its own, so what a passed-around file can still reach is
+    // brand-new characters -- and one file landing on several of them is the shape that says it was
+    // passed around. Allowed and written down rather than refused: a player moving their own game
+    // between two of their own characters writes exactly the same two rows, and nothing here can
+    // tell the two apart. The player is told as well as the log, because being told is what makes
+    // it fair.
+    val alsoOn = imports.charactersWithSave(request.saveSha256, characterId, SHARED_SAVE_LOOK)
+    if (alsoOn.isNotEmpty()) {
+      verdicts +=
+          Allowed(
+              "this save file",
+              "it has already been brought online on ${alsoOn.size} other character(s) here")
+      violations.record(
+          characterId,
+          ViolationLog.Kind.NOT_YOURS,
+          "brought in a save file that is already on character(s) ${alsoOn.joinToString()}")
+      log.warn {
+        "char=$characterId imported save ${request.saveSha256.take(12)}, already on" +
+            " ${alsoOn.joinToString()}"
+      }
+    }
     // The badges and the Pokedex the door has just checked, turned into the story keys this server
     // actually keeps them under. It runs here rather than inside the door because a dex key for a
     // species the door dropped would put back what it had taken out.
     val region =
         Region.byWireValue(result.save.position.regionId.toByte())?.name?.lowercase().orEmpty()
     val checked = with(OfflineImportRequests) { result.save.withEarnedKeys(region) }
-    val moneyAfter = capMoneyForTheWeek(characterId, stored.info.money, checked.money, verdicts)
+    // The character keeps the wallet it earned here. The save's is dropped at the door with a
+    // verdict saying so ([OfflineImportLegality.money]) -- money is the one thing an import brings
+    // that no mark can follow, so the two wallets are separate rather than one of them bounded.
+    val moneyAfter = stored.info.money
 
     val now = clock()
     val blocksBefore = saveBlocks.load(characterId)
-    val snapshot = ImportSnapshot.encode(CharacterCopy(stored, blocksBefore.toMap()))
+    val markedBefore = offlineItems.load(characterId)
+    val snapshot = ImportSnapshot.encode(CharacterCopy(stored, blocksBefore.toMap(), markedBefore))
     val monsters = checked.monsters.map { monsterFor(characterId, it, now) }
     val party = monsters.filter { it.container == PokemonContainer.PARTY }
     val box = monsters.filter { it.container != PokemonContainer.PARTY }
@@ -291,6 +315,10 @@ class OfflineImportService(
     // one goes, except the few the door keeps here, whose server copies stand around them.
     val stays = OfflineImportLegality.blocksKeptHere(context.firstImport)
     saveBlocks.replace(characterId, blocksBefore.filterKeys { it in stays } + checked.blocks)
+    // And how much of the bag came out of the file. Every item has a price and a mart pays half of
+    // it, so a bag that crossed unmarked would be the wallet this door just refused, one sale
+    // later.
+    offlineItems.replace(characterId, checked.bag.associate { it.itemId to it.quantity })
     reseat(characterId, checked.position)
 
     log.info {
@@ -348,26 +376,6 @@ class OfflineImportService(
    * exactly as it would have. Only what the import ADDS counts, so a player whose save is poorer
    * than their character pays nothing, and a rolled back import gives its share of the week back.
    */
-  private suspend fun capMoneyForTheWeek(
-      characterId: Long,
-      moneyBefore: Int,
-      wanted: Int,
-      verdicts: MutableList<ImportVerdict>,
-  ): Int {
-    val gain = wanted - moneyBefore
-    if (gain <= 0) return wanted.coerceIn(0, MONEY_MAX)
-    val alreadyThisWeek = imports.moneyImportedSince(characterId, clock().minus(MONEY_WINDOW))
-    val left = (weeklyMoneyCap - alreadyThisWeek).coerceAtLeast(0)
-    if (gain <= left) return wanted
-    val allowed = (moneyBefore + left).coerceAtMost(MONEY_MAX.toLong()).toInt()
-    verdicts +=
-        Clamped(
-            "money",
-            "$wanted",
-            "$allowed, which is all this character may bring in this week ($weeklyMoneyCap)")
-    return allowed
-  }
-
   /**
    * The player's own undo, from the Menu.
    *
@@ -429,6 +437,10 @@ class OfflineImportService(
     // Exactly what the import replaced, and nothing the file brought: the blocks are put back
     // whole, so an id the copy never had is taken away rather than left over from the import.
     saveBlocks.replace(record.characterId, copy.blocks)
+    // The marks go back with the bag they are about. Left as they were, a rollback would hand the
+    // character its old items under the newer import's marks and make things it earned here
+    // unsellable; cleared, it would make a file's items sellable.
+    offlineItems.replace(record.characterId, copy.offlineItems)
     reseat(record.characterId, copy.character.info)
     log.info { "import ${record.id} on char=${record.characterId} rolled back by $by" }
     return UndoOutcome.Restored(record)
@@ -609,13 +621,16 @@ class OfflineImportService(
   }
 
   private companion object {
-    /** The rolling week the money cap is measured over. */
-    val MONEY_WINDOW: Duration = Duration.ofDays(7)
-
     /** How long the player's own undo stays open. A moderator's has no window. */
     val UNDO_WINDOW: Duration = Duration.ofDays(7)
 
     /** Enough history to answer "is this the first" and "what is the newest" in one read. */
     const val HISTORY_READ = 64
+
+    /**
+     * How many other characters holding the same file are worth naming. The question is "has this
+     * been here before", not "how many times", and a handful is enough for a person to act on.
+     */
+    const val SHARED_SAVE_LOOK = 8
   }
 }

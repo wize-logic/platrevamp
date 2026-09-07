@@ -120,6 +120,7 @@ class Gen5Tables(private val dir: File) {
                     moveId = entry.getValue("move").jsonPrimitive.int,
                 )
               },
+          machineMoveIds = obj.getValue("machine_moves").jsonArray.map { it.jsonPrimitive.int },
           evolutions =
               obj.getValue("evolutions").jsonArray.map {
                 val entry = it.jsonObject
@@ -290,6 +291,14 @@ data class Gen5Species(
     val flipSprite: Boolean,
     val offspringSpeciesId: Int,
     val learnset: List<Gen5LevelUpMove>,
+    /**
+     * Every move a machine teaches this species, as move ids and never as machine numbers. Gen 5
+     * renumbered the machines -- its TM01 is Hone Claws where this server's is Focus Punch -- so
+     * the number is the one thing about a machine that does not cross, and the move is what both
+     * sides can be held to. `mmo/tools/gen5_tables.py` reads the bitfield in the species' personal
+     * entry against the machine table in the cartridge's ARM9.
+     */
+    val machineMoveIds: List<Int>,
     val evolutions: List<Gen5Evolution>,
 )
 

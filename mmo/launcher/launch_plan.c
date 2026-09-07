@@ -1276,6 +1276,11 @@ static int push_env(mmo_launch_plan *p, const char *name, const char *value)
     return 0;
 }
 
+/* The offline game's own wallet, as text, or -1 when there is nothing to say.
+ * Defined with the rest of the save folder's readers, below. */
+static int offline_wallet(const mmo_launch_settings *s, const char *port_exe,
+                          char *out, size_t cap);
+
 static int plan_build(const mmo_launch_settings *s, const char *port_exe,
                       const char *view_exe, const char *chan, long pid,
                       const mmo_launch_offline *off,
@@ -1414,8 +1419,31 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
          * file name at all. The game swaps PC_SAVE for this one itself once it
          * knows there is a session behind it, so the name above stays the true
          * statement of what the front door asked for: no player save. */
-        if (exp != NULL && exp->save[0] != '\0')
+        if (exp != NULL && exp->save[0] != '\0') {
+            char wallet[24];
+
             bad |= push_env(p, "PLATREVAMP_EXPORT", exp->save);
+            /*
+             * And the wallet that game is to keep, which is the OFFLINE one.
+             *
+             * The image this session writes is the character as the server
+             * holds it, money included -- and money is the one thing the two
+             * homes do not share. The import door drops the save's wallet
+             * (OfflineImportLegality) so an edited file cannot spend on
+             * somebody else's game; writing the ONLINE wallet out here would
+             * be the same door open the other way, quietly topping the offline
+             * game up out of the online one and leaving it with no economy of
+             * its own.
+             *
+             * Read off the report the offline game wrote of itself, which is
+             * the only reader of a save file this front door has and needs no
+             * parser of its own. Left unsaid where there is nothing to say,
+             * and the game then keeps what it has (offline_wallet below says
+             * when each of the three answers happens).
+             */
+            if (offline_wallet(s, port_exe, wallet, sizeof wallet) == 0)
+                bad |= push_env(p, "PLATREVAMP_EXPORT_MONEY", wallet);
+        }
         /* The other direction: a save the player answered yes to bringing
          * online. The game offers it once it has a character, and the server
          * decides. Stated only when there is one -- an empty name would be a
@@ -2388,6 +2416,57 @@ static void newest_export(const char *dir, char *out, size_t cap)
         snprintf(out, cap, "%s/%s.export", sessions, best);
 }
 
+/*
+ * What the offline game has in its pocket, for a session that is about to write
+ * itself out over that game.
+ *
+ * THREE ANSWERS, and each is a different fact rather than a fallback:
+ *
+ *  - **The report's wallet**, when the offline game has written one. That is
+ *    the money it was last playing with, and it is what the exported image must
+ *    keep so the offline economy survives its own save being replaced.
+ *  - **The cartridge's own opening wallet**, when there is no offline saved
+ *    game here at all. Nothing has been earned offline yet, so the game about
+ *    to be written is that slot's first, and it starts where a new game starts.
+ *  - **Nothing at all**, when a save is there and no report is: the state right
+ *    after an export was adopted and before anybody played it. Its wallet IS
+ *    the last export's, so leaving the session to write its own is the same
+ *    number by another route -- and guessing here would overwrite an offline
+ *    wallet with a made-up one, which is the only way this can do harm.
+ *
+ * 0 with `out` filled, or -1 for the third.
+ */
+static int offline_wallet(const mmo_launch_settings *s, const char *port_exe,
+                          char *out, size_t cap)
+{
+    char dir[MMO_LAUNCH_PATH + 8];
+    char path[MMO_LAUNCH_PATH + 32];
+    u8 *report = NULL;
+    size_t len = 0;
+    s32 money = 0;
+
+    if (out == NULL || cap == 0 || s == NULL)
+        return -1;
+    mmo_launch_save_dir(port_exe, s->slot, dir, sizeof dir);
+    snprintf(path, sizeof path, "%s/" SAVE_NAME ".report", dir);
+    if (mmo_import_report_read(path, &report, &len) == 0) {
+        int ok = mmo_import_report_stamp(report, len, NULL, NULL, &money) == 0;
+
+        free(report);
+        if (ok) {
+            snprintf(out, cap, "%ld", (long)(money < 0 ? 0 : money));
+            return 0;
+        }
+        return -1;
+    }
+    free(report);
+    snprintf(path, sizeof path, "%s/" SAVE_NAME, dir);
+    if (access(path, R_OK) == 0)
+        return -1;
+    snprintf(out, cap, "%d", MMO_LAUNCH_FRESH_MONEY);
+    return 0;
+}
+
 int mmo_launch_import_offer(const char *port_exe, int slot,
                             mmo_launch_import *out)
 {
@@ -2408,7 +2487,7 @@ int mmo_launch_import_offer(const char *port_exe, int slot,
         out->report[0] = '\0';
         return 0;
     }
-    if (mmo_import_report_stamp(report, len, &seconds, NULL) != 0) {
+    if (mmo_import_report_stamp(report, len, &seconds, NULL, NULL) != 0) {
         free(report);
         out->report[0] = '\0';
         return 0;
@@ -3402,7 +3481,7 @@ int mmo_launch_bundle_write(const char *port_exe, int slot, const char *path,
          * makes it say so, and a slot with no report is the ordinary state of
          * one nobody has played offline yet. */
         if (mmo_import_report_read(file, &report, &rlen) == 0) {
-            if (mmo_import_report_stamp(report, rlen, &seconds, NULL) == 0)
+            if (mmo_import_report_stamp(report, rlen, &seconds, NULL, NULL) == 0)
                 played = seconds;
             free(report);
         }
@@ -3640,7 +3719,8 @@ static int bundle_read_locked(const mmo_bundle *b, const char *dir,
     char now[MMO_LAUNCH_TEXT];
     char who[MMO_LAUNCH_TEXT];
     char anchor[MMO_LAUNCH_TEXT];
-    int i, sessions = 0, missing = 0;
+    char replaced[MMO_LAUNCH_TEXT];
+    int i, sessions = 0, missing = 0, had_game;
     FILE *f;
 
     snprintf(live, sizeof live, "%s/" SAVE_NAME, dir);
@@ -3678,6 +3758,29 @@ static int bundle_read_locked(const mmo_bundle *b, const char *dir,
     if (stamp_compact(wall, aside, sizeof aside) != 0) {
         fail(err, errcap, 0, "this host's clock did not read as a date:", wall);
         return -1;
+    }
+
+    /*
+     * WHOSE GAME IS ABOUT TO BE REPLACED, read before it is. There is no box
+     * asking "are you sure": the image being replaced is kept under a stamp a
+     * line below, so the honest arrangement is to do what the player asked and
+     * then tell them exactly what happened and where the other game went. A
+     * player who picked the wrong file learns it from this sentence rather
+     * than from a party that is not theirs.
+     */
+    replaced[0] = '\0';
+    had_game = access(live, R_OK) == 0;
+    if (had_game) {
+        char mark[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
+
+        newest_export(dir, mark, sizeof mark);
+        if (mark[0] != '\0')
+            marker_character(mark, replaced, sizeof replaced);
+        if (replaced[0] == '\0') {
+            snprintf(mark, sizeof mark, "%s/" ELSEWHERE_NAME, dir);
+            if (access(mark, R_OK) == 0)
+                marker_character(mark, replaced, sizeof replaced);
+        }
     }
 
     /* The game being replaced, kept FIRST and under its own stamp, so an
@@ -3762,13 +3865,23 @@ static int bundle_read_locked(const mmo_bundle *b, const char *dir,
 
     if (landed != NULL && landedcap > 0) {
         char note[MMO_LAUNCH_TEXT];
+        char gone[MMO_LAUNCH_TEXT + 64];
 
         note[0] = '\0';
         if (who[0] != '\0')
             snprintf(note, sizeof note, " (%.24s)", who);
+        /* Where the game that was here went, in the same breath. It is under
+         * Restore save, and saying so is the whole of the undo. */
+        gone[0] = '\0';
+        if (replaced[0] != '\0')
+            snprintf(gone, sizeof gone, "; the game it replaced (%.24s) is"
+                     " under Restore save", replaced);
+        else if (had_game)
+            snprintf(gone, sizeof gone, "; the game it replaced is under"
+                     " Restore save");
         snprintf(landed, landedcap,
                  "the saved game%s is this slot now, with %d offline session%s"
-                 " behind it%s%s", note, sessions, sessions == 1 ? "" : "s",
+                 " behind it%s%s%s", note, sessions, sessions == 1 ? "" : "s",
                  bundle_one(b, MMO_BUNDLE_ANCHOR) != NULL
                      ? " and the game it started from named"
                      : "; its play cannot be checked, so what it brings online"
@@ -3776,7 +3889,8 @@ static int bundle_read_locked(const mmo_bundle *b, const char *dir,
                  missing > 0
                      ? " -- and some of that play could not be written down"
                        " here, so less of it can be checked than arrived"
-                     : "");
+                     : "",
+                 gone);
     }
     return 0;
 }

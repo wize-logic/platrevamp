@@ -15,7 +15,6 @@ import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.services.ITEM_ID_BASE
 import de.fiereu.platrevamp.server.game.services.MAX_SAVE_BLOCK_IDS
-import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import de.fiereu.platrevamp.server.game.storage.PC_STORAGE_SIZE
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
@@ -23,7 +22,6 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.collections.shouldNotContain
-import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -151,13 +149,19 @@ class OfflineImportLegalityTest :
         test("a species this server has never heard of takes its monster with it") {
           val result = read(save(listOf(monster(dexId = 9999))))
           checkNotNull(result.save).monsters.shouldBeEmpty()
-          result.verdicts.filterIsInstance<Dropped>().single().why textShouldContain "9999"
+          result.verdicts
+              .filterIsInstance<Dropped>()
+              .single { it.what != "money" }
+              .why textShouldContain "9999"
         }
 
         test("a species the cartridge cannot produce is dropped and named") {
           val result = read(save(listOf(monster(dexId = MEWTWO))))
           checkNotNull(result.save).monsters.shouldBeEmpty()
-          result.verdicts.filterIsInstance<Dropped>().single().why textShouldContain "MEWTWO"
+          result.verdicts
+              .filterIsInstance<Dropped>()
+              .single { it.what != "money" }
+              .why textShouldContain "MEWTWO"
         }
 
         test("the same monster comes home when it left with the character's export") {
@@ -233,7 +237,10 @@ class OfflineImportLegalityTest :
         test("a move the species cannot learn is dropped by name") {
           val result = read(save(listOf(monster(moveIds = listOf(TACKLE, HYDRO_PUMP)))))
           only(result).moves.map { it.moveId } shouldNotContain HYDRO_PUMP
-          result.verdicts.filterIsInstance<Dropped>().single().what textShouldContain "Hydro Pump"
+          result.verdicts
+              .filterIsInstance<Dropped>()
+              .single { it.what != "money" }
+              .what textShouldContain "Hydro Pump"
         }
 
         test("what it learned before it evolved is still its own") {
@@ -277,10 +284,13 @@ class OfflineImportLegalityTest :
           only(read(save(listOf(monster(nickname = ""))))).nickname shouldBe "TURTWIG"
         }
 
-        test("a first import takes the save's trainer id; a later one keeps the server's") {
+        test("a first import takes the save's trainer id; a later one keeps the one it adopted") {
           checkNotNull(read(save(trainerId = 4242)).save).trainerId shouldBe 4242
-          val later = context.copy(firstImport = false, serverTrainerId = 77)
-          checkNotNull(read(save(trainerId = 4242), later).save).trainerId shouldBe 77
+          // The only later import there can be is one that matches: a save carrying any OTHER
+          // trainer id is a different game and the identity row turns it away before this one is
+          // read at all.
+          val later = context.copy(firstImport = false, serverTrainerId = 4242)
+          checkNotNull(read(save(trainerId = 4242), later).save).trainerId shouldBe 4242
         }
       }
 
@@ -289,7 +299,10 @@ class OfflineImportLegalityTest :
           val twice = listOf(monster(pid = 5, slot = 0), monster(pid = 5, slot = 1))
           val result = read(save(twice))
           checkNotNull(result.save).monsters.size shouldBe 1
-          result.verdicts.filterIsInstance<Dropped>().single().why textShouldContain "second copy"
+          result.verdicts
+              .filterIsInstance<Dropped>()
+              .single { it.what != "money" }
+              .why textShouldContain "second copy"
         }
 
         test("a monster that already lives on another character here is dropped") {
@@ -302,7 +315,10 @@ class OfflineImportLegalityTest :
               val result =
                   read(save(listOf(monster(pid = 5))), context.copy(daycarePids = setOf(5)))
               checkNotNull(result.save).monsters.shouldBeEmpty()
-              result.verdicts.filterIsInstance<Dropped>().single().why textShouldContain "day care"
+              result.verdicts
+                  .filterIsInstance<Dropped>()
+                  .single { it.what != "money" }
+                  .why textShouldContain "day care"
             }
       }
 
@@ -310,7 +326,10 @@ class OfflineImportLegalityTest :
         test("an item this server does not have is dropped by name") {
           val result = read(save(bag = listOf(OfflineItem(60000, 1))))
           checkNotNull(result.save).bag.shouldBeEmpty()
-          result.verdicts.filterIsInstance<Dropped>().single().what textShouldContain "60000"
+          result.verdicts
+              .filterIsInstance<Dropped>()
+              .single { it.what != "money" }
+              .what textShouldContain "60000"
         }
 
         test("what an edited file could be spent on does not cross") {
@@ -376,7 +395,10 @@ class OfflineImportLegalityTest :
         test("an item the game has no way of handing out does not cross") {
           val result = read(save(bag = listOf(OfflineItem(AZURE_FLUTE, 1))))
           checkNotNull(result.save).bag.shouldBeEmpty()
-          result.verdicts.filterIsInstance<Dropped>().single().why textShouldContain "hands one out"
+          result.verdicts
+              .filterIsInstance<Dropped>()
+              .single { it.what != "money" }
+              .why textShouldContain "hands one out"
         }
 
         test("an ordinary item crosses with the quantity it had") {
@@ -384,10 +406,25 @@ class OfflineImportLegalityTest :
           checkNotNull(read(save(bag = listOf(stones))).save).bag.single().quantity shouldBe 12
         }
 
-        test("money crosses under the cap a playthrough can reach, and never past the wallet") {
-          val cap = minOf(cartridge.moneyCap, MONEY_MAX)
-          cap shouldBeGreaterThan 0
-          checkNotNull(read(save(money = 99_999_999)).save).money shouldBe cap
+        /*
+         * Money does not cross at all (owner's call, 2026-09-06). It used to cross under a cap --
+         * the most a playthrough could reach -- and the cap was the wrong shape: it was a number
+         * somebody had to defend, and it still let an edited file spend on other people's games,
+         * only slower. A wallet is earned in the world it is spent in.
+         */
+        test("money stays in the offline game, whatever the file says") {
+          checkNotNull(read(save(money = 99_999_999)).save).money shouldBe 0
+          checkNotNull(read(save(money = 1)).save).money shouldBe 0
+          val verdict =
+              read(save(money = 4_242)).verdicts.filterIsInstance<Dropped>().single {
+                it.what == "money"
+              }
+          verdict.why textShouldContain "4242"
+          verdict.why textShouldContain "offline game"
+        }
+
+        test("a save with nothing in its wallet says nothing about money") {
+          read(save(money = 0)).verdicts.none { it.what == "money" } shouldBe true
         }
 
         // A bitfield, not a count: the import writes one story flag per badge and a count
@@ -458,7 +495,9 @@ class OfflineImportLegalityTest :
               setOf(TRAINER_ID_BLOCK)
 
           val later =
-              read(save(blocks = blocks), context.copy(firstImport = false, serverTrainerId = 5))
+              read(
+                  save(blocks = blocks),
+                  context.copy(firstImport = false, serverTrainerId = 0x00010002))
 
           checkNotNull(later.save).blocks.keys.shouldBeEmpty()
           later.verdicts
@@ -536,6 +575,48 @@ class OfflineImportLegalityTest :
         test("two monsters in one slot is refused") {
           val two = listOf(monster(pid = 1, slot = 0), monster(pid = 2, slot = 0))
           checkNotNull(read(save(two)).refusal).what shouldBe "storage"
+        }
+
+        /*
+         * Whose game the file is, which is the one thing the rest of the table does not ask. A save
+         * that is somebody else's finished game would otherwise land its unmarked half -- badges,
+         * story, Pokedex, key items -- on an account that never played it, and badges here open
+         * real map through the field moves.
+         */
+        test("a save played as another trainer is not this character's game") {
+          val ctx = context.copy(serverTrainerId = 0x00010002)
+          val result = read(save(trainerId = 0x0BAD0BAD), ctx)
+          result.save.shouldBeNull()
+          val refusal = checkNotNull(result.refusal)
+          refusal.what shouldBe OfflineImportLegality.WHOSE_GAME
+          refusal.why textShouldContain "a new character"
+        }
+
+        test("the same trainer id is this character coming home") {
+          val ctx = context.copy(serverTrainerId = 0x00010002)
+          read(save(trainerId = 0x00010002), ctx).refusal.shouldBeNull()
+        }
+
+        test("a save holding none of the character's own Pokemon is not its game") {
+          // No trainer id here yet -- a character that has played online and never imported has
+          // none -- so what says the save is its own is the Pokemon the record already holds.
+          val ctx = context.copy(exportedPids = setOf(0x1111, 0x2222))
+          val result = read(save(listOf(monster(pid = 0x9999))), ctx)
+          result.save.shouldBeNull()
+          checkNotNull(result.refusal).what shouldBe OfflineImportLegality.WHOSE_GAME
+        }
+
+        test("one Pokemon in common is enough: it is the same game, played on") {
+          val ctx = context.copy(exportedPids = setOf(0x1111, 0x2222))
+          val kept = listOf(monster(pid = 0x1111), monster(pid = 0x3333, slot = 1))
+          read(save(kept), ctx).refusal.shouldBeNull()
+        }
+
+        test("a character with no game of its own takes it: the offline-first arrival") {
+          // Nothing to test identity against, and nothing that could: this is a player who played
+          // Sinnoh with no server and is coming online for the first time. Allowed, and what it
+          // brings stays marked -- a chain anchored on somebody else's export never verifies.
+          read(save(), context).refusal.shouldBeNull()
         }
 
         test("a refusal lands nothing and leaves the save it was handed exactly as it was") {

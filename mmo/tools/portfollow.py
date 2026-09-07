@@ -46,8 +46,33 @@ it means the day the wire can say "this one is shiny" there is nothing left to
 port. Nothing asks for the shiny band yet: `LoadEntityPacket` carries a dex id
 and no more. `--no-shiny` leaves it out.
 
+AND THE TALK, WHICH IS TWO TABLES AND A MESSAGE BANK. Talking to your follower
+in HeartGold is not code with lines in it; it is a CONDITION TABLE (`a/2/2/0`)
+whose rows say "if the mood is this and the tile is that and the map is this
+one, say reaction N", a REACTION TABLE (`a/2/2/1`) whose rows are up to five
+steps of animation, cry, emote and message, an ANIMATION TABLE (`a/2/2/2`) the
+steps name, a per-species CATEGORY byte (`a/2/3/1`) some rows test, and the
+lines themselves (msg_0265). All five come across unchanged, because the
+behaviour is the table and inventing a row of it would be inventing the
+feature. What is OURS is the interpreter, and it is derived from the game's own
+(`Task_FollowMonInteract`, overlay 2) rather than imagined --
+`mmo/mods/platrevamp/src/platrevamp_follow_talk.c` says so line by line.
+
+AND THE BUBBLE OVER ITS HEAD. A reaction step names one of fourteen emotes and
+this game draws two, so the pictures cross as well: HeartGold's one emote MODEL
+and its fourteen two-frame textures, appended to this game's own field-effect
+archive. What does NOT cross is the motion, because both games already have it
+and it is the same motion -- rise on an initial velocity of six with a gravity
+of two, hold thirty frames, gone (`ov01_02203CB8` and `ov5_021F5F24` are step
+for step the same routine, with the same sound on the same frame). So this game
+plays its own emote and only the sheet is HeartGold's.
+
+`--no-talk` leaves all five out, which is the shape a player who only wants the
+picture gets.
+
     python3 mmo/tools/portfollow.py --rom <heartgold-or-soulsilver.nds> \\
                                     --pkg mmo/mods/followers [--no-shiny]
+                                    [--no-talk]
 """
 
 from __future__ import annotations
@@ -104,6 +129,446 @@ BILLBOARD_MODEL_GENERIC_64x64 = 5
 
 COOK_FNV_OFFSET = 0xCBF29CE484222325
 
+# THE TALK'S FIVE SOURCES, and what each one is checked against. Every count
+# here was read out of a cartridge rather than a header, and a cartridge that
+# disagrees with any of them writes nothing at all -- the same rule the art
+# already follows, for the same reason: a package half full of the right bytes
+# loads and looks like it worked.
+SRC_TALK_COND = "a/2/2/0"      # 236 members: 0 is the world's rows, 1..235 one per map section
+SRC_TALK_REACT = "a/2/2/1"     # 1023 members of 52 bytes: five steps and a tail
+SRC_TALK_ANIM = "a/2/2/2"      # 108 members of 80 bytes: ten frames of eight
+SRC_TALK_SPECIES = "a/2/3/1"   # one member, a category byte per species
+SRC_TALK_MSG = "a/0/2/7"       # the message archive; member 265 is the follower's lines
+HG_TALK_MSG_BANK = 265
+
+# THE EMOTE, and every one of these numbers is read out of the game rather than
+# guessed. `ov01_02203B28` loads the emote renderer's model, and
+# `ov01_02209544` is its fourteen (texture slot, sequence member) pairs -- the
+# textures at members 2..15 and one sequence each at 150..163. The sequences
+# are all identical (four steps, textures 0,1,0,1, one palette), so ONE crosses
+# and not fourteen; this game's own member 170 is a different sequence
+# (0,1,2,3) and cannot stand in.
+SRC_EMOTE = "a/1/0/3"          # HeartGold's field-effect archive, 169 members
+HG_EMOTE_MODEL = 130           # the quad the bubble is drawn on (BMD0)
+HG_EMOTE_TEX_FIRST = 2         # fourteen NSBTX members, one per bubble
+HG_EMOTE_SEQ = 150             # the first of fourteen identical sequences
+HG_EMOTE_COUNT = 14
+HG_EMOTE_TEXTURES_PER = 2      # every bubble is a two-frame flicker
+
+# Where they land. `data/mmodel/fldeff.narc` is the archive the field effect
+# manager opens (`FieldEffectManager.OpenArchive`), it holds 201 members in the
+# built image, and nothing else this repo ships appends to it -- so a follower
+# package may take the end of it without agreeing a cursor with anybody.
+DST_EMOTE = "data/mmodel/fldeff.narc"
+PL_FLDEFF_COUNT = 201
+
+TALK_ROW = 20                  # one condition row
+TALK_WORLD_ROWS = 70           # member 0
+TALK_MAP_ROWS = 30             # every other member
+TALK_MAP_SECTIONS = 235        # and mmo/MAPS' label bank holds the same 235
+TALK_REACT_BYTES = 52
+TALK_REACT_STEPS = 5
+TALK_STEP_BYTES = 8
+TALK_ANIM_BYTES = 80
+TALK_ANIM_FRAMES = 10
+TALK_ANIM_FRAME_BYTES = 8
+TALK_SPECIES_MIN = 493         # HeartGold's own species count; the member is padded past it
+TALK_EMOTE_MAX = 14            # the interpreter's own ceiling on an emote id
+
+# The only three sounds a step ever names, measured across all 1,023 reactions:
+# silence, and the two ways HeartGold asks for the follower's own cry. No sound
+# EFFECT crosses, which is why no sound id has to be translated -- if one ever
+# did, this is the refusal that would say so.
+HG_SEQ_SE_END = 2378
+TALK_SOUND_NONE = 0
+TALK_SOUND_CRY = HG_SEQ_SE_END + 1
+TALK_SOUND_CRY_ALT = HG_SEQ_SE_END + 2
+
+# WHERE THE LINES LAND, AND WHY NOT IN THE MESSAGE ARCHIVE. The obvious place is
+# an appended member of `msgdata/pl_msg.narc`, which is what the engine's own
+# MessageLoader reads and what platrevamp_dialog.c already prints from. It does not
+# work, and the reason is a rule of the loader's rather than a taste: a package's
+# appended members have to be CONTIGUOUS with the built image's, and pc_modfs
+# refuses an "append hole" by name at boot. The archive holds 724, portmap.py
+# appends a ported region's own banks from 724 upward, and a second package
+# claiming a number in that run either collides with those or leaves a hole.
+#
+# So the bank rides in the talk's own archive with the four tables, and the
+# interpreter decrypts it (`talk_line`). That is twenty lines of C against a
+# format this repo already reads in Python, and it costs nothing else: the
+# string it produces goes through the same StringTemplate and the same field
+# message window as every other line this client prints.
+
+# The talk's own archive. `pc_modfs_member_read` serves any claimed path, so
+# these four tables need no engine door of their own; member 0 says where each
+# section starts, so a differently sized cartridge still lands and the mod does
+# no arithmetic it could get wrong.
+# WHICH MAP THE PLAYER IS ON, IN THE SOURCE GAME'S OWN NUMBERS. A condition row
+# names a HeartGold map header, and the per-map tables are indexed by that
+# header's MAP SECTION -- neither of which this game knows. The header is a rule
+# rather than a table (`portmap.region_run`: a ported map answers to
+# 594 + its own source header), so the client can undo it with arithmetic; the
+# section cannot, so it crosses as a table of one byte per source header. It is
+# read out of the decompilation, the way `mmo/MAPS`' own place names are, and
+# not out of the cartridge: `src/data/map_headers.h` is text and this keeps the
+# fill working for anybody with a checkout.
+DST_TALK = "platrevamp/follow_talk.narc"
+TALK_MAGIC = 0x3154464F        # 'OFT1'
+TALK_VERSION = 4
+TALK_HEADER_BYTES = 50
+TALK_HEADER_BASE = 594          # portmap.FIRST_FREE_HEADER, and the same rule
+
+
+def talk_header(cond, react, anim, species, mapsec, msg, head, mode,
+                msg_strings, emote_model, emote_seq, emote_tex,
+                emote_count) -> bytes:
+    """Member 0: the magic, and where each section starts and how long it is.
+
+    The last four are NOT indices into this archive: they are members of
+    `data/mmodel/fldeff.narc`, because the field effect manager opens that one
+    itself and a bubble is registered through the engine's own resource slots.
+    They are here rather than compiled into the client for the same reason
+    every other number in this header is: a package says where it put things.
+    """
+    base = 1
+    parts = []
+    for count in (cond, react, anim, species, mapsec, msg, head, mode):
+        parts.append((base, count))
+        base += count
+    return struct.pack("<IHHH" + "HH" * 8 + "HHHH",
+                       TALK_MAGIC, TALK_VERSION, TALK_HEADER_BASE,
+                       msg_strings,
+                       parts[0][0], parts[0][1],
+                       parts[1][0], parts[1][1],
+                       parts[2][0], parts[2][1],
+                       parts[3][0], parts[3][1],
+                       parts[4][0], parts[4][1],
+                       parts[5][0], parts[5][1],
+                       parts[6][0], parts[6][1],
+                       parts[7][0], parts[7][1],
+                       emote_model, emote_seq, emote_tex, emote_count)
+
+
+def headroom(blob: bytes) -> int:
+    """How many empty rows sit above the Pokemon in its own cell.
+
+    WHY THIS IS MEASURED AND NOT ASSUMED. HeartGold pops the bubble a fixed 32
+    units above the follower's OBJECT, and 32 is the height of a cell rather
+    than the height of what is drawn in one -- so over a Bulbasaur, whose art
+    starts fifteen rows down a thirty-two row cell, the source game's own
+    bubble floats a good half tile clear of its head. Charizard's starts six
+    rows down and Steelix's twenty-eight of sixty-four. One constant cannot be
+    right for all three, and the number that IS right for each is sitting in
+    the art.
+
+    Taken as the MINIMUM across the eight frames, so the bubble clears the
+    tallest pose rather than sinking into it on one facing.
+    """
+    got = nsbtx.read(blob)
+    best = None
+    for _name, (p0, _p1, data) in got["textures"].items():
+        w = 8 << ((p0 >> 20) & 7)
+        h = 8 << ((p0 >> 23) & 7)
+        if ((p0 >> 26) & 7) != 3 or len(data) < w * h // 2:
+            return 0            # not 4bpp: no opinion rather than a wrong one
+        top = h
+        for y in range(h):
+            if any(data[(y * w + x) // 2] for x in range(0, w, 2)):
+                top = y
+                break
+        best = top if best is None else min(best, top)
+    return 0 if best is None else best
+
+
+def emote_sources(image, dest_rom) -> tuple[bytes, bytes, list[bytes], int]:
+    """The bubble's model, its sequence and its fourteen sheets, all checked.
+
+    A texture whose shape is wrong is worse than no bubble: the model binds by
+    INDEX through the sequence, so a member with one texture where the sequence
+    asks for two draws whatever is next to it in the page. Every one of the
+    fourteen is opened and counted.
+    """
+    ms = image.narc_members(SRC_EMOTE)
+    need = max(HG_EMOTE_MODEL, HG_EMOTE_SEQ + HG_EMOTE_COUNT,
+               HG_EMOTE_TEX_FIRST + HG_EMOTE_COUNT)
+    if len(ms) < need:
+        die("%s holds %d members and the emote wants at least %d"
+            % (SRC_EMOTE, len(ms), need))
+
+    model = ms[HG_EMOTE_MODEL]
+    if model[:4] != b"BMD0":
+        die("%s member %d is %r, not the BMD0 the bubble is drawn on"
+            % (SRC_EMOTE, HG_EMOTE_MODEL, model[:4]))
+
+    seq = ms[HG_EMOTE_SEQ]
+    n = struct.unpack_from("<I", seq, 0)[0] if len(seq) >= 4 else 0
+    if len(seq) != 4 + 4 * n or n != 4:
+        die("%s member %d is not a four-step frame sequence (%d steps, %d"
+            " bytes)" % (SRC_EMOTE, HG_EMOTE_SEQ, n, len(seq)))
+    tex_run = list(seq[4 + 2 * n:4 + 3 * n])
+    if tex_run != [0, 1, 0, 1]:
+        die("the bubble's sequence flickers between textures %s and the sheets"
+            " carry two -- the two have to agree" % (tex_run,))
+    for i in range(1, HG_EMOTE_COUNT):
+        if ms[HG_EMOTE_SEQ + i] != seq:
+            die("%s member %d is not the same sequence as member %d; the fill"
+                " carries one because the game's fourteen are identical"
+                % (SRC_EMOTE, HG_EMOTE_SEQ + i, HG_EMOTE_SEQ))
+
+    sheets = []
+    for i in range(HG_EMOTE_COUNT):
+        blob = ms[HG_EMOTE_TEX_FIRST + i]
+        if blob[:4] != b"BTX0":
+            die("%s member %d is %r, not a texture"
+                % (SRC_EMOTE, HG_EMOTE_TEX_FIRST + i, blob[:4]))
+        got = nsbtx.read(blob)
+        if len(got["textures"]) != HG_EMOTE_TEXTURES_PER:
+            die("emote %d (%s member %d) holds %d texture(s) and its sequence"
+                " asks for %d" % (i, SRC_EMOTE, HG_EMOTE_TEX_FIRST + i,
+                                  len(got["textures"]), HG_EMOTE_TEXTURES_PER))
+        if len(got["palettes"]) != 1:
+            die("emote %d holds %d palettes and the sequence selects one"
+                % (i, len(got["palettes"])))
+        sheets.append(blob)
+
+    first = PL_FLDEFF_COUNT
+    if dest_rom is not None:
+        have = len(NitroRom(dest_rom).narc_members(DST_EMOTE))
+        if have != PL_FLDEFF_COUNT:
+            print("portfollow: the destination image holds %d %s members, not"
+                  " %d; appending from %d"
+                  % (have, DST_EMOTE, PL_FLDEFF_COUNT, have))
+        first = have
+    return model, seq, sheets, first
+
+
+# WHERE A FOLLOWER MAY WALK, IN THE SOURCE GAME'S OWN WORDS. HeartGold does not
+# ask "is this indoors": every map header carries a two-bit `followMode` --
+# prevent, height-restrict, allow -- and a Diglett or a Dugtrio is refused in
+# the Bell Tower on top of it (`FollowMon_GetPermissionBySpeciesAndMap`). Both
+# cross as one byte a source header, so a ported map answers the way its own
+# game answers rather than the way we guessed.
+FOLLOW_MODE_PREVENT = 0
+FOLLOW_MODE_HEIGHT_RESTRICT = 1
+FOLLOW_MODE_ALLOW = 2
+FOLLOW_MODE_MASK = 3
+FOLLOW_NO_DIGLETT = 4          # bit 2, ours: the Bell Tower's eleven maps
+FOLLOW_MODE_NONE = 0xFF        # a header with no answer; the client keeps its own
+
+
+def talk_followmodes(hg: Path, headers: int) -> bytes:
+    """One byte a source header: its follow mode, and whether Diglett is out.
+
+    Read out of the decompilation's own header table, the way the map sections
+    beside it are. A header the table does not name reads 0xFF, which the
+    client takes as "no opinion" and answers with its own rule -- which is what
+    every map of THIS game gets, since none of them has the field at all.
+    """
+    import re
+
+    ids = {}
+    for m in re.finditer(r"#define\s+MAP_(\w+)\s+(\d+)",
+                         (hg / "include/constants/maps.h").read_text()):
+        ids.setdefault(m.group(1), int(m.group(2)))
+
+    # The eleven the source refuses a Diglett on, by name rather than by number.
+    bell = {n for n in ids if n.startswith("BELL_TOWER")}
+    if not bell:
+        die("no BELL_TOWER map in %s -- the Diglett rule has nothing to name"
+            % hg)
+
+    text = (hg / "src/data/map_headers.h").read_text()
+    out = {}
+    for m in re.finditer(r"\[MAP_(\w+)\]\s*=\s*\{(.*?)\n\s*\}", text, re.S):
+        name, body = m.group(1), m.group(2)
+        if name not in ids:
+            continue
+        mode = re.search(r"\.followMode\s*=\s*MAP_FOLLOWMODE_(\w+)", body)
+        if mode is None:
+            continue
+        word = mode.group(1)
+        if word == "PREVENT":
+            v = FOLLOW_MODE_PREVENT
+        elif word == "HEIGHT_RESTRICT":
+            v = FOLLOW_MODE_HEIGHT_RESTRICT
+        elif word == "ALLOW":
+            v = FOLLOW_MODE_ALLOW
+        else:
+            die("map %s names follow mode %s, which is not one of the three"
+                % (name, word))
+        if name in bell:
+            v |= FOLLOW_NO_DIGLETT
+        out[ids[name]] = v
+    if not out:
+        die("no map header in %s names a follow mode -- this is not a"
+            " HeartGold checkout" % hg)
+
+    n = max(max(out), headers - 1) + 1
+    return bytes(out.get(i, FOLLOW_MODE_NONE) for i in range(n))
+
+
+def talk_mapsecs(hg: Path, sections: int) -> bytes:
+    """One byte per HeartGold map header: the section it belongs to.
+
+    255 is "no section", which is what a header with no `mapsec` gets and what
+    the client reads as "this map has no lines of its own" -- the world table
+    still answers, which is HeartGold's own behaviour for a section whose table
+    is all zeroes.
+    """
+    import re
+
+    ids = {}
+    for m in re.finditer(r"#define\s+MAP_(\w+)\s+(\d+)",
+                         (hg / "include/constants/maps.h").read_text()):
+        ids.setdefault(m.group(1), int(m.group(2)))
+    secs = {}
+    for m in re.finditer(r"#define\s+MAPSEC_(\w+)\s+(\d+)",
+                         (hg / "include/constants/map_sections.h").read_text()):
+        secs.setdefault(m.group(1), int(m.group(2)))
+
+    text = (hg / "src/data/map_headers.h").read_text()
+    out = {}
+    for m in re.finditer(r"\[MAP_(\w+)\]\s*=\s*\{(.*?)\n\s*\}", text, re.S):
+        name, body = m.group(1), m.group(2)
+        if name not in ids:
+            continue
+        mapsec = re.search(r"\.mapsec\s*=\s*MAPSEC_(\w+)", body)
+        sec = secs.get(mapsec.group(1)) if mapsec else None
+        if sec is None:
+            continue
+        if sec >= sections:
+            die("map %s names section %d and the condition table holds %d"
+                % (name, sec, sections))
+        out[ids[name]] = sec
+    if not out:
+        die("no map header in %s names a section -- this is not a HeartGold"
+            " checkout" % hg)
+    n = max(out) + 1
+    return bytes(out.get(i, 0xFF) for i in range(n))
+
+
+def decode_bank(d: bytes) -> list[list[int]]:
+    """A message bank as lists of charcodes -- portmap.decode_bank's twin.
+
+    This is here to COUNT the lines, not to rewrite them: the bank crosses
+    byte for byte and the engine's own MessageLoader decrypts it on the far
+    side. What the count buys is the refusal below, which catches a reaction
+    naming a line the bank does not hold before the player meets it.
+    """
+    n, seed = struct.unpack_from("<HH", d, 0)
+    out = []
+    for i in range(n):
+        o, ln = struct.unpack_from("<II", d, 4 + i * 8)
+        k = (seed * 765 * (i + 1)) & 0xFFFF
+        kk = k | (k << 16)
+        o, ln = o ^ kk, ln ^ kk
+        if o + ln * 2 > len(d):
+            die("the follower's message bank does not hold its own line %d" % i)
+        out.append([0] * ln)
+    return out
+
+
+def talk_sources(image, msg_banks) -> tuple[list, list, list, list, bytes, int]:
+    """The five tables, each checked against what its own siblings say.
+
+    NOTHING HERE IS TRUSTED FROM A NAME. A condition row's reaction id has to
+    name a reaction the cartridge holds; a reaction's message has to be a line
+    the bank holds; its animation has to be a member of the animation table;
+    its sound has to be one of the three that were measured. Any one of them
+    wrong and the fill writes nothing, because a talk that half works is a bug
+    report about a Pokemon that says nothing on one tile in one town.
+    """
+    cond = image.narc_members(SRC_TALK_COND)
+    react = image.narc_members(SRC_TALK_REACT)
+    anim = image.narc_members(SRC_TALK_ANIM)
+    species = image.narc_members(SRC_TALK_SPECIES)
+
+    if len(cond) != TALK_MAP_SECTIONS + 1:
+        die("%s holds %d members and the talk wants one world table and %d map"
+            " sections" % (SRC_TALK_COND, len(cond), TALK_MAP_SECTIONS))
+    if len(cond[0]) != TALK_WORLD_ROWS * TALK_ROW:
+        die("%s member 0 is %d bytes, not %d rows of %d"
+            % (SRC_TALK_COND, len(cond[0]), TALK_WORLD_ROWS, TALK_ROW))
+    for i, m in enumerate(cond[1:], 1):
+        if len(m) != TALK_MAP_ROWS * TALK_ROW:
+            die("%s member %d is %d bytes, not %d rows of %d"
+                % (SRC_TALK_COND, i, len(m), TALK_MAP_ROWS, TALK_ROW))
+    for i, m in enumerate(react):
+        if len(m) != TALK_REACT_BYTES:
+            die("%s member %d is %d bytes, not %d"
+                % (SRC_TALK_REACT, i, len(m), TALK_REACT_BYTES))
+    for i, m in enumerate(anim):
+        if len(m) != TALK_ANIM_BYTES:
+            die("%s member %d is %d bytes, not %d"
+                % (SRC_TALK_ANIM, i, len(m), TALK_ANIM_BYTES))
+    if len(species) != 1 or len(species[0]) < TALK_SPECIES_MIN:
+        die("%s holds %d member(s) of %d bytes and the talk wants one of at"
+            " least %d" % (SRC_TALK_SPECIES, len(species),
+                           len(species[0]) if species else 0, TALK_SPECIES_MIN))
+
+    if HG_TALK_MSG_BANK >= len(msg_banks):
+        die("%s holds %d message banks and the follower's lines are bank %d"
+            % (SRC_TALK_MSG, len(msg_banks), HG_TALK_MSG_BANK))
+    lines = decode_bank(msg_banks[HG_TALK_MSG_BANK])
+
+    # A row's reaction, a reaction's line, its animation and its sound.
+    named = set()
+    for mi, m in enumerate(cond):
+        for r in range(len(m) // TALK_ROW):
+            word = struct.unpack_from("<H", m, r * TALK_ROW + 0x0A)[0]
+            rid = word >> 6
+            if rid == 0:
+                continue
+            if rid > len(react):
+                die("%s member %d row %d names reaction %d and the cartridge"
+                    " holds %d" % (SRC_TALK_COND, mi, r, rid, len(react)))
+            named.add(rid)
+    if not named:
+        die("%s names no reaction at all -- this is not a follower talk table"
+            % SRC_TALK_COND)
+
+    for i, m in enumerate(react):
+        for s in range(TALK_REACT_STEPS):
+            a, msg, snd = struct.unpack_from("<HHH", m, s * TALK_STEP_BYTES)
+            if a == 0xFFFF:
+                break
+            if a > len(anim):
+                die("reaction %d step %d wants animation %d and the cartridge"
+                    " holds %d" % (i + 1, s, a, len(anim)))
+            if msg > len(lines):
+                die("reaction %d step %d wants line %d and the bank holds %d"
+                    % (i + 1, s, msg, len(lines)))
+            if snd not in (TALK_SOUND_NONE, TALK_SOUND_CRY, TALK_SOUND_CRY_ALT):
+                die("reaction %d step %d plays sound %d, which is neither"
+                    " silence nor the cry -- a sound effect would have to be"
+                    " translated and none was measured" % (i + 1, s, snd))
+            emote = m[s * TALK_STEP_BYTES + 6]
+            if emote > TALK_EMOTE_MAX:
+                die("reaction %d step %d wants emote %d and the interpreter's"
+                    " own ceiling is %d" % (i + 1, s, emote, TALK_EMOTE_MAX))
+        for follow in (struct.unpack_from("<H", m, 44)[0],
+                       struct.unpack_from("<H", m, 46)[0]):
+            if follow > len(react):
+                die("reaction %d answers a question with reaction %d and the"
+                    " cartridge holds %d" % (i + 1, follow, len(react)))
+
+    # An animation ends at a 0xFF frame OR at the tenth, and both happen: the
+    # interpreter checks the index BEFORE the terminator (ov02_0224FFD8), and
+    # member 34 is exactly the case that would have been refused for filling
+    # all ten. What is worth refusing is a facing byte the object cannot be
+    # set to, since that one is written straight onto the map object.
+    for i, m in enumerate(anim):
+        for f in range(TALK_ANIM_FRAMES):
+            face = m[f * TALK_ANIM_FRAME_BYTES]
+            if face == 0xFF:
+                break
+            if face > 4:
+                die("animation %d frame %d faces %d, and a direction is 0"
+                    " (leave it) or 1..4" % (i, f, face))
+
+    return cond, react, anim, species[0], msg_banks[HG_TALK_MSG_BANK], len(lines)
+
+
 
 def die(msg: str) -> None:
     print("portfollow: " + msg, file=sys.stderr)
@@ -157,7 +622,7 @@ def timeline(blob: bytes) -> tuple[int, int]:
     return facings, step * 4
 
 
-def fill(rom: Path, pkg: Path, hg: Path, shiny: bool,
+def fill(rom: Path, pkg: Path, hg: Path, shiny: bool, talk: bool,
          dest_rom: Path | None) -> int:
     sys.path.insert(0, str(gf._engine_pc() or ""))
     try:
@@ -188,6 +653,18 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool,
         die(seq_why)
     facings, frames = timeline(mmodel[seq_member])
 
+    # The talk, read and refused BEFORE anything is staged, so a cartridge that
+    # cannot answer for it costs the art nothing.
+    talk_src = None
+    talk_secs = b""
+    talk_modes = b""
+    emote_src = None
+    if talk:
+        talk_src = talk_sources(image, image.narc_members(SRC_TALK_MSG))
+        talk_secs = talk_mapsecs(hg, TALK_MAP_SECTIONS + 1)
+        talk_modes = talk_followmodes(hg, len(talk_secs))
+        emote_src = emote_sources(image, dest_rom)
+
     # Every member the fill will write, checked before any of it is staged.
     art = []
     for sid in sorted(expansion):
@@ -203,7 +680,7 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool,
         if bool(flag) != (size == 64):
             die("sprite %d (member %d): the art is %dx%d and %s byte 1 says %d"
                 % (sid, member, size, size, gf.SRC_TP_PARAM, flag))
-        art.append((sid, member, size))
+        art.append((sid, member, size, headroom(mmodel[member])))
 
     stage = Path(tempfile.mkdtemp(prefix="portfollow."))
     try:
@@ -214,7 +691,7 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool,
 
         gfx_rows = []
         at = first_member
-        for i, (sid, member, size) in enumerate(art):
+        for i, (sid, member, size, _head) in enumerate(art):
             (narc / str(at)).write_bytes(mmodel[member])
             model = (BILLBOARD_MODEL_GENERIC_64x64 if size == 64
                      else BILLBOARD_MODEL_GENERIC_32x32)
@@ -236,6 +713,37 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool,
             (narc / str(at)).write_bytes(shiny_sequence(mmodel[seq_member]))
             seq_rows.append((SEQ_WALK_SHINY, at, facings, frames))
             at += 1
+
+        if talk_src is not None:
+            cond, react, anim, species, msg, lines = talk_src
+            talk_dir = stage / ".cooked/narc" / DST_TALK
+            talk_dir.mkdir(parents=True, exist_ok=True)
+            emote_model, emote_seq, emote_sheets, emote_first = emote_src
+            # The bubble's own members go in the archive the field effect
+            # manager opens, in one contiguous run: the model, the sequence,
+            # then the fourteen sheets in the source's own order, so an id is
+            # the base plus the emote and nothing has to be looked up.
+            fx = stage / ".cooked/narc" / DST_EMOTE
+            fx.mkdir(parents=True, exist_ok=True)
+            (fx / str(emote_first)).write_bytes(emote_model)
+            (fx / str(emote_first + 1)).write_bytes(emote_seq)
+            for i, sheet in enumerate(emote_sheets):
+                (fx / str(emote_first + 2 + i)).write_bytes(sheet)
+
+            # One byte a sprite, in the band's own order, so the client turns
+            # a graphics id into a number with a subtraction.
+            head_room = bytes(min(h, 255) for _sid, _m, _sz, h in art)
+
+            (talk_dir / "0").write_bytes(
+                talk_header(len(cond), len(react), len(anim), 1, 1, 1, 1, 1,
+                            lines, emote_first, emote_first + 1,
+                            emote_first + 2, len(emote_sheets)))
+            at_talk = 1
+            for section in (cond, react, anim, [species], [talk_secs], [msg],
+                            [head_room], [talk_modes]):
+                for blob in section:
+                    (talk_dir / str(at_talk)).write_bytes(blob)
+                    at_talk += 1
 
         (gen / "billboard_gfx.txt").write_text(
             "".join("%d %d %d %d\n" % row for row in sorted(gfx_rows)))
@@ -266,10 +774,10 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool,
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
-    small = sum(1 for _, _, size in art if size == 32)
+    small = sum(1 for _, _, size, _h in art if size == 32)
     large = len(art) - small
     written = at - first_member
-    payload = sum(len(mmodel[m]) for _, m, _ in art)
+    payload = sum(len(mmodel[m]) for _, m, _, _ in art)
     print("portfollow: %d follower sprites (%d small, %d large) from %s"
           % (len(art), small, large, image.code))
     print("portfollow: mmodel members %d..%d (%d), %.1f MB of art"
@@ -278,6 +786,40 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool,
           % (FOLLOWER_GFX_BASE, FOLLOWER_GFX_BASE + len(gfx_rows) - 1,
              " (the second half is the shiny coat)" if shiny else "",
              SEQ_WALK, facings, frames))
+    if talk_src is not None:
+        cond, react, anim, species, msg, lines = talk_src
+        print("portfollow: talk -- %d condition tables (%d world rows, %d per"
+              " map section), %d reactions, %d animations, %d lines"
+              % (len(cond), TALK_WORLD_ROWS, TALK_MAP_ROWS, len(react),
+                 len(anim), lines))
+        print("portfollow: talk tables and lines at %s (%d members)"
+              % (DST_TALK, 1 + len(cond) + len(react) + len(anim) + 3))
+        print("portfollow: talk map sections for source headers 0..%d,"
+              " which answer here at %d..%d"
+              % (len(talk_secs) - 1, TALK_HEADER_BASE,
+                 TALK_HEADER_BASE + len(talk_secs) - 1))
+        prevent = sum(1 for v in talk_modes
+                      if v != FOLLOW_MODE_NONE
+                      and (v & FOLLOW_MODE_MASK) == FOLLOW_MODE_PREVENT)
+        tall = sum(1 for v in talk_modes
+                   if v != FOLLOW_MODE_NONE
+                   and (v & FOLLOW_MODE_MASK) == FOLLOW_MODE_HEIGHT_RESTRICT)
+        print("portfollow: %d of those maps take no follower at all and %d take"
+              " only the small ones -- the source game's own answer, not ours"
+              % (prevent, tall))
+        emote_model, emote_seq, emote_sheets, emote_first = emote_src
+        print("portfollow: %d emote bubbles at %s members %d..%d (model %d,"
+              " sequence %d)"
+              % (len(emote_sheets), DST_EMOTE, emote_first,
+                 emote_first + 1 + len(emote_sheets), emote_first,
+                 emote_first + 1))
+        heads = [h for _sid, _m, _sz, h in art]
+        print("portfollow: the bubble drops %d..%d units to clear the art,"
+              " %d on average" % (min(heads), max(heads),
+                                  sum(heads) // len(heads)))
+    else:
+        print("portfollow: no talk (--no-talk); the follower walks and says"
+              " nothing")
     print("portfollow: -> %s" % pkg)
     return 0
 
@@ -285,6 +827,7 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool,
 def main(argv: list[str]) -> int:
     rom = pkg = dest_rom = hg = None
     shiny = True
+    talk = True
 
     i = 1
     while i < len(argv):
@@ -299,12 +842,14 @@ def main(argv: list[str]) -> int:
             hg = Path(argv[i + 1]); i += 2
         elif a == "--no-shiny":
             shiny = False; i += 1
+        elif a == "--no-talk":
+            talk = False; i += 1
         else:
             die("unknown argument %r; see the header of this file" % a)
 
     if rom is None or pkg is None:
         die("usage: portfollow.py --rom <nds> --pkg <dir> [--no-shiny] "
-            "[--dest-rom <nds>] [--heartgold <dir>]")
+            "[--no-talk] [--dest-rom <nds>] [--heartgold <dir>]")
     if rom.is_dir():
         die("%s is a directory -- a decompilation checkout is not a source. "
             "Content crosses from a cartridge image the player owns" % rom)
@@ -319,7 +864,7 @@ def main(argv: list[str]) -> int:
         die("need a heartgold checkout for the follower table; pass "
             "--heartgold or set DECOMP_DIR")
 
-    return fill(rom, pkg, hg, shiny, dest_rom)
+    return fill(rom, pkg, hg, shiny, talk, dest_rom)
 
 
 if __name__ == "__main__":

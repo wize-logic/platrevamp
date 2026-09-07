@@ -720,10 +720,18 @@ int mmo_game_read_load_entity(const u8 *body, size_t n, mmo_load_entity *out)
     out->transportation = mmo_get_u8(&r);
     out->entity_state = mmo_get_u8(&r);
 
-    /* The flags byte and its conditional trailer. Only 0x04 (a follower) is ever
-     * set by this server, but the other bits are read so a fuller packet still
-     * decodes to its true end rather than leaving stray bytes the next reader
-     * would misalign on. */
+    /* The flags byte and its conditional trailer. 0x04 (a follower) and 0x20
+     * (what that follower LOOKS like) are the two this server sets, and the
+     * others are read so a fuller packet still decodes to its true end rather
+     * than leaving stray bytes the next reader would misalign on.
+     *
+     * 0x20 IS OURS AND IT GOES LAST ON PURPOSE (mmo/DIVERGENCE.md). Retail's
+     * follower field is a dex id and nothing else, which cannot say which form
+     * a Rotom is in, which coat a female Pikachu wears, or that the thing
+     * walking behind that player is shiny. A bit of our own after every one of
+     * retail's leaves a retail packet decoding byte for byte as it did -- which
+     * is what retail_test.c's own capture checks -- while ours carries three
+     * more bytes on the end. */
     int flags = mmo_get_u8(&r);
     if (flags & 0x01)
         mmo_get_u8(&r);                   /* S8 */
@@ -739,6 +747,11 @@ int mmo_game_read_load_entity(const u8 *body, size_t n, mmo_load_entity *out)
         mmo_get_u8(&r);                   /* S8 */
     if (flags & 0x10)
         mmo_get_utf16_nt(&r, out->name_prefix, sizeof out->name_prefix);
+    if (flags & 0x20) {
+        out->follower_form = mmo_get_u8(&r);
+        out->follower_gender = mmo_get_u8(&r);
+        out->follower_shiny = mmo_get_u8(&r) != 0;
+    }
     return r.err ? -1 : 0;
 }
 

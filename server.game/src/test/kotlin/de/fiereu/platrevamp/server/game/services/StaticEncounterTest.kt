@@ -21,6 +21,7 @@ import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.InMemoryOfflineItemRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.battleService
@@ -90,7 +91,7 @@ class StaticEncounterTest :
                 scriptRunner(store, maps, interest, battles, scripts),
                 trainerSightService(store, maps, interest, battles, scripts),
                 ViolationLog(),
-                ShopService(store, ItemRegistry()),
+                ShopService(store, ItemRegistry(), InMemoryOfflineItemRepository()),
                 ItemRegistry(),
                 statics,
             )
@@ -206,6 +207,70 @@ class StaticEncounterTest :
           fx.npcs.visibleNpcAt(session, region, bank, mapId, site.x, site.y) shouldBe null
           battle.completion.complete(BattleResult.FLED)
           fx.statics.running[charId] shouldBe null
+        }
+      }
+
+      /*
+       * The claim a catch here is answered with, which is how a door on the other side of the
+       * server tells this Pokemon apart from every other one. Everything an import brings except
+       * the monsters crosses unmarked, badges included, so a site opened by an imported badge is
+       * the one road left into the market; the claim is what makes that catch findable.
+       */
+      test("a site's fight claims its species, and a catch keeps the claim for the grant") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (map, site) = site(fx.maps).shouldNotBeNull()
+          val (session, charId) = fx.player(map, site, "Silver")
+          session.attributes[SCRIPT_SCOPE] = backgroundScope
+          val dexId =
+              site.script.removePrefix(StaticEncounterService.MARK).substringBefore(':').toInt()
+
+          fx.press(session)
+          val battle = fx.statics.running[charId].shouldNotBeNull().battle
+          battle.completion.complete(BattleResult.CAUGHT)
+
+          // The ball was thrown on the client's engine; the grant that reports it arrives after
+          // this, names a species and nothing else, and this is what it is matched against.
+          fx.statics.claimStaticCatch(charId, dexId) shouldBe true
+          // Once. A second grant of the same species is a second monster, not this one.
+          fx.statics.claimStaticCatch(charId, dexId) shouldBe false
+        }
+      }
+
+      test("a fight that ended any other way claims nothing") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (map, site) = site(fx.maps).shouldNotBeNull()
+          val (session, charId) = fx.player(map, site, "Kris")
+          session.attributes[SCRIPT_SCOPE] = backgroundScope
+          val dexId =
+              site.script.removePrefix(StaticEncounterService.MARK).substringBefore(':').toInt()
+
+          fx.press(session)
+          val battle = fx.statics.running[charId].shouldNotBeNull().battle
+          battle.completion.complete(BattleResult.FLED)
+
+          // Nothing went into a ball, so nothing caught afterwards is this site's.
+          fx.statics.claimStaticCatch(charId, dexId) shouldBe false
+        }
+      }
+
+      test("a claim is the species' own, and ages out") {
+        runTest {
+          val fx = Fixture(backgroundScope)
+          val (map, site) = site(fx.maps).shouldNotBeNull()
+          val (session, charId) = fx.player(map, site, "Ethan")
+          session.attributes[SCRIPT_SCOPE] = backgroundScope
+          val dexId =
+              site.script.removePrefix(StaticEncounterService.MARK).substringBefore(':').toInt()
+
+          fx.press(session)
+          // The Bidoof caught on the way out is not the legendary.
+          fx.statics.claimStaticCatch(charId, dexId + 1) shouldBe false
+          // And a claim nobody ever spent is not still standing hours later.
+          val late = System.currentTimeMillis() + StaticEncounterService.CLAIM_WINDOW_MS + 1
+          fx.statics.claimStaticCatch(charId, dexId, late) shouldBe false
+          fx.statics.claimStaticCatch(charId, dexId) shouldBe false
         }
       }
 

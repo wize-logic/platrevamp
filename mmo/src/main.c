@@ -5630,7 +5630,7 @@ static int drive_import_save(const platrevamp_config *cfg, const char *report_pa
         return 1;
     }
     sha[0] = '\0';
-    if (mmo_import_report_stamp(report, len, &play_seconds, sha) != 0) {
+    if (mmo_import_report_stamp(report, len, &play_seconds, sha, NULL) != 0) {
         free(report);
         free(chain);
         return 1;

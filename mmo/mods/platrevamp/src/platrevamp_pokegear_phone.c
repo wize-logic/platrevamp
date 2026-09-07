@@ -30,7 +30,7 @@
 #include "constants/graphics.h"
 #include "font.h"
 #include "generated/fade_types.h"
-#include "generated/sdat.h"
+#include "res/sound/pl_sound_data.naix" /* SEQ_*_sseq, the engine's own ids */
 #include "graphics.h"
 #include "gx_layers.h"
 #include "heap.h"
@@ -1107,13 +1107,13 @@ static BOOL call_ring(PhoneCall *c)
         call_line_static(c, c->ring[0], TRUE);
         break;
     case 1:
-        if (Sound_IsEffectPlaying(SEQ_SE_PL_CALL))
+        if (Sound_IsEffectPlaying(SEQ_SE_PL_CALL_sseq))
             return FALSE;
         PokegearApp_PlaySE(PG_SE_RING);
         call_line_static(c, c->ring[1], FALSE);
         break;
     case 2:
-        if (Sound_IsEffectPlaying(SEQ_SE_PL_CALL))
+        if (Sound_IsEffectPlaying(SEQ_SE_PL_CALL_sseq))
             return FALSE;
         c->toneState = 0;
         return TRUE;
@@ -1327,11 +1327,11 @@ static u8 oak_national_rating(u16 caught, u8 gender, u16 *fanfare)
     static const u16 steps[] = { 100, 150, 200, 250, 300, 350, 400, 435, 465, 475, 483 };
     int i;
 
-    *fanfare = SEQ_FANFA4;
+    *fanfare = SEQ_FANFA4_sseq;
     for (i = 0; i < 11; i++)
         if (caught <= steps[i])
             return (u8)(46 + i);
-    *fanfare = SEQ_FANFA6;
+    *fanfare = SEQ_FANFA6_sseq;
     return gender ? 25 : 24;
 }
 

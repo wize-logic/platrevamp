@@ -2076,7 +2076,7 @@ static void check_report_file(void)
     CHECK(mmo_import_report_read(path, &back, &n) == 0 && n == w.len &&
           memcmp(back, w.data, n) == 0,
           "and comes back off it byte for byte");
-    CHECK(mmo_import_report_stamp(back, n, &seconds, sha) == 0 &&
+    CHECK(mmo_import_report_stamp(back, n, &seconds, sha, NULL) == 0 &&
           seconds == 7265 &&
           strcmp(sha, "a6f3595e6375180db81a5f63664d73b661c1c8310450a1468de72"
                       "bde4041bce2") == 0,
@@ -2761,6 +2761,13 @@ static void check_bundle(void)
                   == kept + 1,
               "keeps the game it replaced, so a wrong file is one restore to"
               " undo");
+        /* And says so in the same breath, naming the game that was here.
+         * There is no box asking "are you sure": the sentence plus the kept
+         * image IS the undo, and a player who picked the wrong file learns it
+         * here rather than from a party that is not theirs. */
+        CHECK(strstr(landed, "Restore save") != NULL &&
+                  strstr(landed, "Probe") != NULL,
+              "and tells the player where the game it replaced went");
     }
 
     /* Anything that is not one of ours. Refused before the save is touched:
@@ -2773,6 +2780,91 @@ static void check_bundle(void)
           "a file that is not one of ours is refused by name");
     snprintf(path, sizeof path, "%s/save/slot2/platinum.sav", b);
     CHECK(access(path, R_OK) != 0, "and nothing was written where it would go");
+}
+
+/*
+ * The wallet a session carries out to the offline game, which is the OFFLINE
+ * one and never the online one.
+ *
+ * The import door drops a save's money so an edited file cannot spend on
+ * anybody else's game; this is the same door the other way round, and without
+ * it every "continue offline" would pour the online wallet into the offline
+ * game and leave it with no economy of its own. Three answers, and the third
+ * is the one worth having a test for: silence, where a guess would overwrite
+ * an offline wallet with a made-up number.
+ */
+static void check_export_wallet(void)
+{
+    mmo_launch_settings s;
+    mmo_launch_plan p;
+    mmo_launch_export x;
+    mmo_import_report r;
+    char root[] = "/tmp/platrevamp-wallet-XXXXXX";
+    char err[192];
+    char exe[560];
+    char path[640];
+    const char *v;
+    char *dir;
+
+    printf("a session carries the offline game's own wallet, not its own:\n");
+
+    dir = mkdtemp(root);
+    if (dir == NULL) {
+        CHECK(0, "a temporary install root could be made");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/bin", dir);
+    if (mkdir(path, 0700) != 0) {
+        CHECK(0, "a temporary bin/ could be made");
+        return;
+    }
+    snprintf(exe, sizeof exe, "%s/bin/pokeplatinum", dir);
+    good_settings(&s);
+
+    /* No offline game in this slot at all: the one about to be written is its
+     * first, so it opens a wallet where the cartridge opens one. */
+    CHECK(mmo_launch_plan_build_session(&s, exe, "/b/platrevamp-view", "chan-x",
+                                        4321, 0, NULL, NULL, NULL, &x, &p,
+                                        err, sizeof err) == 0,
+          "a session plan is built for a slot with no offline game");
+    v = env_of(&p, "PLATREVAMP_EXPORT_MONEY");
+    CHECK(v != NULL && atoi(v) == MMO_LAUNCH_FRESH_MONEY,
+          "and the game is told to open the wallet a new game opens");
+
+    /* A save with a report beside it: the report's wallet is what that game
+     * was last playing with, and it is what the image must keep. */
+    memset(&r, 0, sizeof r);
+    r.client_revision = -1;
+    r.play_seconds = 900;
+    r.money = 4242;
+    snprintf(r.sha256, sizeof r.sha256,
+             "3333333333333333333333333333333333333333333333333333333333333333");
+    snprintf(path, sizeof path, "%s/save/platinum.sav", dir);
+    write_file(path, "the offline game");
+    snprintf(path, sizeof path, "%s/save/platinum.sav.report", dir);
+    CHECK(mmo_import_report_write(path, &r) == 0,
+          "the offline game wrote a report of itself");
+    CHECK(mmo_launch_plan_build_session(&s, exe, "/b/platrevamp-view", "chan-x",
+                                        4321, 0, NULL, NULL, NULL, &x, &p,
+                                        err, sizeof err) == 0,
+          "and the next session is planned");
+    v = env_of(&p, "PLATREVAMP_EXPORT_MONEY");
+    CHECK(v != NULL && atoi(v) == 4242,
+          "the offline game keeps the wallet it was playing with");
+
+    /* A save with no report: the state right after an export was adopted and
+     * before anybody played it. Its wallet IS the last export's, so nothing is
+     * said and the session writes what it has -- the same number by another
+     * route, and no guess to overwrite an offline wallet with. */
+    snprintf(path, sizeof path, "%s/save/platinum.sav.report", dir);
+    CHECK(remove(path) == 0, "a save whose report has been taken");
+    CHECK(mmo_launch_plan_build_session(&s, exe, "/b/platrevamp-view", "chan-x",
+                                        4321, 0, NULL, NULL, NULL, &x, &p,
+                                        err, sizeof err) == 0,
+          "is planned too");
+    CHECK(env_of(&p, "PLATREVAMP_EXPORT_MONEY") == NULL,
+          "and nothing is said about the wallet rather than a number invented"
+          " for it");
 }
 
 int launcher_tests_run(void)
@@ -2796,5 +2888,6 @@ int launcher_tests_run(void)
     check_session_plan();
     check_slots();
     check_bundle();
+    check_export_wallet();
     return failures;
 }

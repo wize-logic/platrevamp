@@ -414,6 +414,13 @@ typedef struct {
         int version;   /* dp-sprite selector; no packet carries one yet */
         int has_body;  /* 1 when gfx is an explicit catalog body */
         int gfx;       /* object-event graphics id; meaningful when has_body */
+        /* The Pokemon walking behind this peer: `has_follower` says whether
+         * there is one and `follower_gfx` is the object-event graphics id a
+         * filled package planted for it. Already resolved from the dex id, the
+         * form, the gender and the shiny bit the spawn packet carried, so the
+         * glue seats an object and never has to know what a species is. */
+        int has_follower;
+        int follower_gfx;
         /* The peer's display name as the spawn packet carried it, Latin-1 and
          * NUL-terminated (see platrevamp_entity_appearance). It rides the slot's
          * appearance, so every ENTITY_* event for a live slot carries it, not

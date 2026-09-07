@@ -18,9 +18,12 @@ fun main(args: Array<String>) {
   println("[learnset] parsing from $decompDir and $gen5Dir")
   val learnsets =
       (NdsLearnsetParser(decompDir).parseAll() + gen5Learnsets(gen5Dir)).sortedBy { it.dexId }
-  // Machines, egg moves and tutors come from the DS decomp alone: they are the cartridge this
-  // server hosts, and the committed Gen 5 table carries none of the three.
-  val moveSources = NdsMoveSourceParser(decompDir).parseAll()
+  // Machines, egg moves and tutors for the 493 come from the DS decomp, which is the cartridge
+  // this server hosts. The 156 Black adds get their machines from the committed Gen 5 table, paired
+  // by the move each machine teaches rather than by its number; see gen5MoveSources for why they
+  // get no egg moves and no tutors.
+  val moveSources =
+      (NdsMoveSourceParser(decompDir).parseAll() + gen5MoveSources(gen5Dir)).sortedBy { it.dexId }
   println(
       "[learnset] parsed ${learnsets.size} learnsets and ${moveSources.size} move source lists. " +
           "writing to $outputDir")

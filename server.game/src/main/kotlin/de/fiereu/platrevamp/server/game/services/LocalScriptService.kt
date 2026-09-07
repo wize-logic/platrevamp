@@ -38,10 +38,12 @@ import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
+import de.fiereu.platrevamp.server.game.offline.verify.ReplayVerdict
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.setMapAddress
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.ImportRepository
 import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
 import de.fiereu.platrevamp.server.game.world.UndergroundExit
@@ -149,6 +151,8 @@ constructor(
     private val saveBlockRepository: SaveBlockRepository,
     private val fieldMoveService: FieldMoveService,
     private val battles: BattleRegistry,
+    private val staticEncounters: StaticEncounterService,
+    private val importRecords: ImportRepository,
 ) {
 
   /**
@@ -1125,6 +1129,29 @@ constructor(
     }
     val moves = learnsets.initialMoveset(msg.dexId, msg.level).ifEmpty { listOf(TACKLE_ID) }
     val container = if (msg.container == 0) PokemonContainer.PC else PokemonContainer.PARTY
+    /*
+     * A static site's Pokemon, taken by a character whose story came out of a save file that
+     * nobody has replayed, carries the same mark that file's own monsters do.
+     *
+     * The gap it closes: only the MONSTERS an import brings are marked. Its badges, story flags and
+     * Pokedex cross clean, and badges are read here to decide whether a field move may be used --
+     * so a half-finished save, eight badges and an uncaught Heatran, would have handed its holder a
+     * legendary caught ONLINE, unmarked, and sellable. A finished save cannot do it: its sites are
+     * already spent. This is the one road left, and it is one condition wide.
+     *
+     * The cost is stated rather than hidden: an honest player who came online from their own
+     * offline game pays it too, on this one catch, until the play behind their import is replayed
+     * -- and a verified import is not marked at all, so the honest road out exists and is the same
+     * one the monsters take.
+     */
+    val fromStaticSite = staticEncounters.claimStaticCatch(characterId, msg.dexId)
+    val unearned = fromStaticSite && standsOnUnverifiedImport(characterId)
+    if (unearned) {
+      log.info {
+        "char=$characterId took a static site's dex ${msg.dexId} while standing on an import" +
+            " nobody has replayed; it carries the offline mark"
+      }
+    }
     val granted =
         storyPlayerService.givePokemon(
             session,
@@ -1140,6 +1167,7 @@ constructor(
                 // A name of zero is a report with no capture behind it, and the ordinary wild
                 // roll stands. Anything else is the individual derived above.
                 rolled?.let { StoryPlayerService.Individual(it.seed, it.ivBits, shiny) },
+                offlineOrigin = unearned,
             ))
     if (granted == null) {
       log.warn {
@@ -1150,7 +1178,24 @@ constructor(
       log.info {
         "Character ${state.characterId} was granted dex ${msg.dexId} lv ${msg.level} by a script"
       }
+      // Said at the moment it happens, so the trade window is never where a player finds out.
+      if (unearned) session.send(notice(staticSiteMarkedNotice(granted)))
     }
+  }
+
+  /**
+   * Is this character's story one it brought in from a file, and has nobody replayed the play
+   * behind it?
+   *
+   * The newest import that has not been rolled back is what the character IS: an import replaces
+   * the whole of it at once, so the badges and flags standing today are that file's. A verified one
+   * is honest play this server checked frame by frame ([ReplayVerdict.VERIFIED]), and there is
+   * nothing to hold against it; anything else -- held, refused, never asked about, or a server with
+   * no worker at all -- has not been checked, which is the state every import lands in.
+   */
+  private suspend fun standsOnUnverifiedImport(characterId: Long): Boolean {
+    val newest = importRecords.newestStanding(characterId) ?: return false
+    return newest.replayVerdict != ReplayVerdict.VERIFIED.name
   }
 }
 

@@ -127,22 +127,15 @@ class ImportRepositoryIT :
         version shouldBe ImportSnapshot.VERSION
       }
 
-      test("the week counts what an import added, floors a loss at nothing, and skips an undo") {
-        val id = character(userId = 91)
-        val week = now().minusDays(7)
-        imports.record(row(id, now().minusDays(1), 0, 4000), ByteArray(0))
-        // Poorer than the character was: it added nothing, and must not be counted as a refund.
-        imports.record(row(id, now().minusDays(2), 9000, 1000), ByteArray(0))
-        val undone = row(id, now().minusDays(3), 0, 100_000)
-        imports.record(undone, ByteArray(0))
-        // Older than the window, so outside it entirely.
-        imports.record(row(id, now().minusDays(9), 0, 50_000), ByteArray(0))
+      // Kept when the money window went with the cap it fed: the rollback's own once-only rule was
+      // asserted inside that test, and it is about two moderators reaching for the same import.
+      test("an import is rolled back once, however many people reach for it") {
+        val id = character(userId = 96)
+        val row = row(id, now().minusHours(1), 0, 500)
+        imports.record(row, ByteArray(0))
 
-        imports.moneyImportedSince(id, week) shouldBe 104_000L
-        imports.markRolledBack(undone.id, now(), "a moderator") shouldBe true
-        imports.moneyImportedSince(id, week) shouldBe 4_000L
-        // And only once: a second rollback of the same import is refused.
-        imports.markRolledBack(undone.id, now(), "somebody else") shouldBe false
+        imports.markRolledBack(row.id, now(), "a moderator") shouldBe true
+        imports.markRolledBack(row.id, now(), "somebody else") shouldBe false
       }
 
       test("the seal marks every import that still stands and leaves a rolled back one alone") {
@@ -194,6 +187,5 @@ class ImportRepositoryIT :
         val id = character(userId = 94)
 
         imports.listFor(id, 5).shouldBeEmpty()
-        imports.moneyImportedSince(id, now().minusDays(7)) shouldBe 0L
       }
     })

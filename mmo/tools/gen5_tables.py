@@ -115,6 +115,29 @@ TEXT_MOVE_NAMES = 203
 # the same character GEN5_NEWLINE.
 GEN5_NEWLINE = "\ufffe"
 
+# THE MACHINE TABLE IS IN THE ARM9, not in the item entries. Gen 4 keeps the
+# move a TM teaches on the item itself (res/items/data/tm01.json's teachesMove);
+# Gen 5 does not -- Hone Claws, 468, appears nowhere as a u16 in Black's whole
+# item archive -- and keeps one table of move ids instead.
+#
+# ITS LAYOUT EXPLAINS ITSELF and was not assumed: 101 entries, TM01..TM92, then
+# HM01..HM06, then TM93..TM95. That is Gen 4's own item-id block (TM01..TM92,
+# HM01..HM08) with two HMs dropped and three TMs appended where they fit, which
+# is why the last three are past the HMs rather than beside their siblings.
+#
+# THE PERSONAL ENTRY'S BIT ORDER IS A DIFFERENT ORDER, and the cartridge said so
+# rather than this file assuming it: bits 0..94 are TM01..TM95 and bits 95..100
+# are HM01..HM06, so a machine's bit is its NUMBER and not its place in the
+# table above. Measured by asking, for each of the 100 machines Gen 4 has, which
+# Gen 5 bit column best matches its own over the 493 species both games hold --
+# see machine_bit() and portspecies.check_machines().
+# Where the bitfield sits in the 60-byte entry, and how much of it there is.
+MACHINES_AT, MACHINES_BYTES = 0x28, 13
+
+TM_TABLE_ENTRIES = 101
+TM_COUNT = 95
+HM_COUNT = 6
+
 TEXT_ABILITY_NAMES = 182
 # Beside it, found by sweeping the archive for the members holding 165 entries
 # and reading them: 183 is the descriptions and 285 the upper case names.
@@ -392,6 +415,44 @@ def read_names(rom, member, count, what):
     return block
 
 
+def machine_moves(rom_path):
+    """The 101 moves Black's machines teach, in the ARM9 table's own order.
+
+    Found rather than located by offset: the table is the ONLY run of 101
+    consecutive u16 values in the whole decompressed image that are all valid
+    move ids and all distinct. If a future image has none or has two, that is
+    said out loud instead of a number being trusted.
+    """
+    import porticons  # local: it owns the ARM9 decompressor
+
+    arm9 = porticons.decompressed_arm9(rom_path)
+    found = []
+    for off in range(0, len(arm9) - TM_TABLE_ENTRIES * 2, 2):
+        vals = struct.unpack_from("<%dH" % TM_TABLE_ENTRIES, arm9, off)
+        if all(1 <= v <= LAST_GEN5_MOVE for v in vals) and len(set(vals)) == TM_TABLE_ENTRIES:
+            found.append((off, list(vals)))
+    if not found:
+        die("no run of %d distinct move ids in the ARM9; the machine table is "
+            "not where this reading says it is" % TM_TABLE_ENTRIES)
+    if len(found) > 1:
+        die("%d runs of %d distinct move ids in the ARM9, so the machine table "
+            "cannot be told from a coincidence" % (len(found), TM_TABLE_ENTRIES))
+    return found[0][1]
+
+
+def machine_bit(table_index):
+    """The personal entry's bit for the machine at `table_index` of the table.
+
+    The two orders differ only past TM92, and only because Gen 5 put its three
+    new TMs in the item slots two dropped HMs left behind.
+    """
+    if table_index < TM_COUNT - 3:                  # TM01..TM92
+        return table_index
+    if table_index < TM_COUNT - 3 + HM_COUNT:       # HM01..HM06
+        return table_index + 3
+    return table_index - HM_COUNT                   # TM93..TM95
+
+
 def personal(member):
     """One species' row of a/0/1/6, as the fields this repo has a use for.
 
@@ -426,6 +487,10 @@ def personal(member):
         "body_color": member[33] & 0x3F,
         "flip_sprite": bool(member[33] & 0x40),
         "base_exp_reward": struct.unpack_from("<H", member, 34)[0],
+        # The machine compatibility bitfield: 13 bytes for 104 bits, of which
+        # 101 are spent. Bit n is machine NUMBER n (TM01..TM95 then HM01..HM06),
+        # which is not the order the ARM9's own table is in; see machine_bit.
+        "machines": bytes(member[MACHINES_AT:MACHINES_AT + MACHINES_BYTES]),
     }
 
 
@@ -703,7 +768,7 @@ FLAG_NAME_BY_DECOMP = {
 
 # --------------------------------------------------------------------- emit
 
-def build(rom, engine):
+def build(rom, engine, rom_path):
     """The rows to commit.
 
     Every value that names one of the game's own enums is emitted as the NUMBER
@@ -734,6 +799,14 @@ def build(rom, engine):
     ability_names = read_names(rom, TEXT_ABILITY_NAMES, LAST_GEN5_ABILITY + 1, "ability names")
     ability_descriptions = read_names(rom, TEXT_ABILITY_DESCRIPTIONS,
                                       LAST_GEN5_ABILITY + 1, "ability descriptions")
+    # The machines, which live in the ARM9 rather than on the items the way Gen
+    # 4's do. A species' compatibility is a bit per machine in its personal
+    # entry, numbered by the machine's NUMBER and not by its place in that table
+    # (machine_bit). What is emitted is the MOVES a species can be taught and
+    # never the machine numbers, because the two games number machines
+    # differently from TM01 on -- Hone Claws against Focus Punch -- and a move
+    # id is the one thing that means the same on both sides.
+    machine_table = machine_moves(rom_path)
 
     new_species = range(LAST_GEN4_SPECIES + 1, LAST_GEN5_SPECIES + 1)
     new_moves = range(LAST_GEN4_MOVE + 1, LAST_GEN5_MOVE + 1)
@@ -819,6 +892,13 @@ def build(rom, engine):
             "offspring": root(dex),
             "learnset": [{"level": level, "move": move}
                          for level, move in learnset(learnsets[dex])],
+            # Every move a machine can teach this species, as move ids. The
+            # server pairs them against its own machines by move; the client's
+            # bitfield is written from the same two facts by portspecies.py.
+            "machine_moves": sorted(
+                move for index, move in enumerate(machine_table)
+                if (row["machines"][machine_bit(index) // 8]
+                    >> (machine_bit(index) % 8)) & 1),
             "evolutions": rows,
         })
 
@@ -936,7 +1016,7 @@ def main(argv):
 
     out = Path(args.out) if args.out else REPO / "codegen" / "gen5"
     out.mkdir(parents=True, exist_ok=True)
-    species, moves, hidden, enums, dropped = build(rom, engine)
+    species, moves, hidden, enums, dropped = build(rom, engine, Path(args.rom))
     write_json(out / "species.json", species)
     write_json(out / "moves.json", moves)
     write_json(out / "hidden_abilities.json", hidden)

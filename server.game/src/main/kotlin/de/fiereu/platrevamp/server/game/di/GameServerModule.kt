@@ -34,11 +34,13 @@ import de.fiereu.platrevamp.server.game.storage.JooqExportRepository
 import de.fiereu.platrevamp.server.game.storage.JooqGtlRepository
 import de.fiereu.platrevamp.server.game.storage.JooqImportRepository
 import de.fiereu.platrevamp.server.game.storage.JooqMailRepository
+import de.fiereu.platrevamp.server.game.storage.JooqOfflineItemRepository
 import de.fiereu.platrevamp.server.game.storage.JooqPcRepository
 import de.fiereu.platrevamp.server.game.storage.JooqRequestRepository
 import de.fiereu.platrevamp.server.game.storage.JooqSaveBlockRepository
 import de.fiereu.platrevamp.server.game.storage.JooqViolationRepository
 import de.fiereu.platrevamp.server.game.storage.MailRepository
+import de.fiereu.platrevamp.server.game.storage.OfflineItemRepository
 import de.fiereu.platrevamp.server.game.storage.PcRepository
 import de.fiereu.platrevamp.server.game.storage.RequestRepository
 import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
@@ -107,6 +109,10 @@ object GameServerModule {
   fun saveBlockRepository(impl: JooqSaveBlockRepository): SaveBlockRepository = impl
 
   @Provides @Singleton fun importRepository(impl: JooqImportRepository): ImportRepository = impl
+
+  @Provides
+  @Singleton
+  fun offlineItemRepository(impl: JooqOfflineItemRepository): OfflineItemRepository = impl
 
   @Provides @Singleton fun chainRepository(impl: JooqChainRepository): ChainRepository = impl
 

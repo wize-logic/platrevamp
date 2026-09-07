@@ -13,6 +13,7 @@ import de.fiereu.platrevamp.server.game.script.ScriptRegistry
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
+import de.fiereu.platrevamp.server.game.storage.InMemoryOfflineItemRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
 import de.fiereu.platrevamp.server.game.testsupport.FakeSession
 import de.fiereu.platrevamp.server.game.testsupport.scriptRunner
@@ -55,7 +56,7 @@ class NpcInteractionTest :
             scriptRunner(store, maps, scripts = scripts),
             trainerSightService(store, maps, scripts = scripts),
             ViolationLog(),
-            ShopService(store, ItemRegistry()),
+            ShopService(store, ItemRegistry(), InMemoryOfflineItemRepository()),
             ItemRegistry(),
             staticEncounterService(store, maps),
         )

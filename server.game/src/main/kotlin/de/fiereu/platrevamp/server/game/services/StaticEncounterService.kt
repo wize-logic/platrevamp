@@ -59,10 +59,56 @@ constructor(
       val regionId: Int,
       val bankId: Int,
       val mapId: Int,
+      val dexId: Int,
   )
 
   /** The site fights running, by character; a test reads one to end it. */
   internal val running = ConcurrentHashMap<Long, Running>()
+
+  /**
+   * A site's Pokemon this character is fighting for, held until the grant that reports catching it.
+   *
+   * The catch itself never arrives here: the ball is thrown on the client's engine and the monster
+   * reaches this server as an ordinary grant report ([LocalScriptService]), which names a species
+   * and a level and nothing about where it came from. This is the other half of that sentence, and
+   * it exists so one door can ask whether a catch was one of these -- see [claimStaticCatch].
+   *
+   * Set when the fight is dealt rather than when it ends, because the two arrive in either order:
+   * the grant is the client's word and the instance ending is this server's own, and neither waits
+   * for the other.
+   */
+  internal class Claim(val dexId: Int, val at: Long = System.currentTimeMillis())
+
+  /**
+   * The claims standing, by character. Internal for the same reason [running] is: a test sets one.
+   */
+  internal val claims = ConcurrentHashMap<Long, Claim>()
+
+  /**
+   * Was this character's catch of [dexId] the one from a static site? True once per fight, and then
+   * the claim is spent.
+   *
+   * WHAT IT IS FOR. Everything an import brings except the monsters crosses unmarked -- badges,
+   * story flags, the Pokedex -- and badges open real map here. So a save carrying eight badges and
+   * an uncaught Heatran hands its holder a legendary they can catch ONLINE, where nothing marks it
+   * and the market takes it. A save whose story is finished is no use for that: its sites are spent
+   * and [deal] turns them away. The half-finished one is the whole of the hole, and this is the
+   * question that closes it.
+   *
+   * The species has to match: a claim is spent by the catch it was made for, never by the next
+   * Bidoof. A fight that ended any other way clears it, and one nobody ever finished ages out, so a
+   * claim can only ever mark the catch it belongs to.
+   */
+  fun claimStaticCatch(charId: Long, dexId: Int, now: Long = System.currentTimeMillis()): Boolean {
+    val claim = claims[charId] ?: return false
+    if (now - claim.at > CLAIM_WINDOW_MS) {
+      claims.remove(charId)
+      return false
+    }
+    if (claim.dexId != dexId) return false
+    claims.remove(charId)
+    return true
+  }
 
   /**
    * The press on a static site. Answers whether the npc was one; a site already won by this
@@ -124,8 +170,9 @@ constructor(
     log.info {
       "char=$charId fights the static site on $regionId:$bankId:$mapId: species $dexId level $level"
     }
-    val run = Running(battle, session, npc, regionId, bankId, mapId)
+    val run = Running(battle, session, npc, regionId, bankId, mapId, dexId)
     running[charId] = run
+    claims[charId] = Claim(dexId)
     // A wild fight is fought on the client's engine and the instance here only ever hears RUN
     // at the end of one, so a win arrives as [onWon] before that RUN; a catch is this server's
     // own doing and ends the instance CAUGHT. Both hide the site; anything else leaves it.
@@ -133,6 +180,13 @@ constructor(
       running.remove(charId)
       if (cause != null) return@invokeOnCompletion
       val result = battle.completion.getCompleted()
+      // The claim outlives a catch and dies with anything else. A fight that was won, fled or lost
+      // put no monster in a ball, so nothing after it is a static site's catch.
+      if (result == BattleResult.CAUGHT) {
+        claims[charId] = Claim(run.dexId)
+      } else {
+        claims.remove(charId)
+      }
       if (result == BattleResult.VICTORY || result == BattleResult.CAUGHT) {
         markDone(charId, run, result.name)
       } else {
@@ -170,6 +224,13 @@ constructor(
   }
 
   companion object {
+    /**
+     * How long a claim stands. Generous, because it covers a whole wild fight and the report that
+     * follows it, and bounded because a claim nobody spent must not still be standing when the same
+     * species is caught somewhere else hours later.
+     */
+    const val CLAIM_WINDOW_MS = 30 * 60 * 1000L
+
     /** The codegen's mark on a static site's script: `static:<species>:<level>`. */
     const val MARK = "static:"
 

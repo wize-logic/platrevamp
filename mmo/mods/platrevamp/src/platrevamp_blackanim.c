@@ -18,11 +18,14 @@
  * OBJ sits half a size in from its stored corner, and the lower OBJ index is
  * in front (both measured 2026-08-31, mmo/ASSETS.md).
  *
- * The placement of a face in its 80x80 frame is the bake's rule, recomputed
- * here over the whole loop rather than eight samples of it: a front centred
- * and scaled down only when it does not fit; a back enlarged by one fixed
- * factor and cut at the feet and the sides when it does not (BACK_MAGNIFY,
- * the same number as the tool's).
+ * The placement of a face in its frame is the bake's rule, recomputed here over
+ * the whole loop rather than eight samples of it: the resting keyframe scaled
+ * down only when it does not fit, seated by the species' height byte so the
+ * engine's feet land where the fill put them, and cut at the edges where a
+ * keyframe travels past them (BACK_MAGNIFY is 1.0, the same number as the
+ * tool's). The frame itself comes from the page layout the sprite manager
+ * draws through (platrevamp_spriteframe.c): the cartridge's 80x80, or 128x88 in
+ * a single battle, where a wing that the cartridge's frame cut off fits.
  *
  * Provenance: the bank formats are NitroSystem's (subprojects/NitroSystem in
  * the engine checkout, g2d_Cell_data.h, g2d_Animation_data.h,
@@ -45,7 +48,10 @@
 #define POKEGRA_NARC     "poketool/pokegra/pl_pokegra.narc"
 #define ANIM_STRIDE      12
 #define POKEGRA_STRIDE   6
-#define FRAME            80
+#define FRAME            80          /* the cartridge's frame, and the harness's */
+#define FRAME_MAX_W      128         /* the widest frame a layout draws through */
+#define FRAME_MAX_H      88
+#define HEIGHT_NARC      "poketool/pokegra/height.narc"
 #define ROW_BYTES        80          /* one 160-pixel row of a pair, 4bpp */
 #define HALF_BYTES       40
 #define PAIR_BYTES       6400
@@ -53,7 +59,7 @@
 #define ORIGIN           160
 #define MAP_PITCH        32          /* 2D OBJ mapping: character name = row * 32 + column */
 #define FX32_ONE         4096
-#define BACK_MAGNIFY     1.5f
+#define BACK_MAGNIFY     1.0f       /* no enlargement; see place() */
 #define MAX_PERIOD       4096
 #define BBOX_SAMPLES     128
 #define NODE_RESET       0           /* NNSG2dMCAnimationPlayMode: restart at each multi-cell change */
@@ -108,6 +114,11 @@ struct face {
     int x0, y0, w, h;                /* the loop's bounding box in cartridge coordinates */
     float factor;
     int left, top;
+    int fw, fh;                      /* the frame place() last laid the loop out for */
+    int back;
+    int byte, hasByte;               /* the height byte: blank rows under the resting pose */
+    int seat;                        /* the first frame row under the resting feet */
+    int held;                        /* a partial draw is on and the pose for it is chosen */
     u32 period, t;
     u8 *change;                      /* one byte a tick: the picture can change here */
 };
@@ -115,7 +126,7 @@ struct face {
 static struct face s_face[MAX_MON_SPRITES];
 static u8 s_canvas[CANVAS * CANVAS];
 static u8 s_node[CANVAS * CANVAS];
-static u8 s_frame[FRAME * FRAME];
+static u8 s_frame[FRAME_MAX_W * FRAME_MAX_H];
 
 /* --------------------------------------------------------------- readers */
 
@@ -621,17 +632,37 @@ static void mark_changes(struct face *f)
     }
 }
 
-/* The loop's bounding box over its keyframes, and the placement it earns. */
-static void place(struct face *f, int back)
+/* The loop's bounding box over its keyframes, and the placement it earns in a
+ * frame of fw x fh.
+ *
+ * The union is the registration origin and nothing more: what has to FIT the
+ * frame is the RESTING keyframe. A flap frame is far wider than the pose it
+ * flaps from and shorter with it -- Lugia rests at 96x85 and one of its
+ * keyframes is 140x52 -- so measuring the union, or the widest keyframe, shrank
+ * the pose a battle sits on: Lugia drew at 0.57 and read half size. The loop is
+ * centred horizontally on its resting keyframe; vertically the resting pose is
+ * seated with the species' height byte of blank rows under it, which is what
+ * the engine adds to the sprite's position to bring the feet to the platform
+ * (nudged up only when the pose would not fit above that seat). A keyframe that
+ * travels off the edge is cropped there, which is what this game's own art
+ * does (70 of its 493 backs touch the bottom row). tools/portsprites.py fit()
+ * carries the same rule, and they must agree: the strip it bakes is what every
+ * other reader of the sheet shows. */
+static void place(struct face *f, int back, int fw, int fh)
 {
     u32 marks = 0, step, t, seen = 0;
     int minx = CANVAS, miny = CANVAS, maxx = -1, maxy = -1;
+    int refy = 0, refh = 1, have_ref = 0;
 
+    if (fw < FRAME || fw > FRAME_MAX_W) fw = FRAME;
+    if (fh < FRAME || fh > FRAME_MAX_H) fh = FRAME;
+    f->fw = fw;
+    f->fh = fh;
     for (t = 0; t < f->period; t++)
         marks += f->change ? f->change[t] : 0;
     step = marks > BBOX_SAMPLES ? (marks + BBOX_SAMPLES - 1) / BBOX_SAMPLES : 1;
     for (t = 0; t < f->period; t++) {
-        int x, y;
+        int x, y, kminx = CANVAS, kminy = CANVAS, kmaxx = -1, kmaxy = -1;
 
         if (!(f->change ? f->change[t] : t == 0))
             continue;
@@ -644,43 +675,68 @@ static void place(struct face *f, int back)
             for (x = 0; x < CANVAS; x++) {
                 if (!row[x])
                     continue;
-                if (x < minx) minx = x;
-                if (x > maxx) maxx = x;
-                if (y < miny) miny = y;
-                if (y > maxy) maxy = y;
+                if (x < kminx) kminx = x;
+                if (x > kmaxx) kmaxx = x;
+                if (y < kminy) kminy = y;
+                if (y > kmaxy) kmaxy = y;
             }
+        }
+        if (kmaxx < 0)
+            continue;
+        if (kminx < minx) minx = kminx;
+        if (kmaxx > maxx) maxx = kmaxx;
+        if (kminy < miny) miny = kminy;
+        if (kmaxy > maxy) maxy = kmaxy;
+        if (!have_ref) {
+            have_ref = 1;
+            refy = kminy;
+            refh = kmaxy + 1 - kminy;
         }
     }
     if (maxx < 0) {
         f->x0 = f->y0 = ORIGIN;
         f->w = f->h = 1;
+        refy = f->y0;
     } else {
         f->x0 = minx;
         f->y0 = miny;
         f->w = maxx + 1 - minx;
         f->h = maxy + 1 - miny;
     }
-    /* A front is scaled down only when it does not fit; a back is enlarged up
-     * to BACK_MAGNIFY and never past the frame, the tool's own rule. */
-    f->factor = 1.0f;
-    if (back) {
-        float a = (float)FRAME / f->w, b = (float)FRAME / f->h;
-        float cap = a < b ? a : b;
-
-        f->factor = BACK_MAGNIFY < cap ? BACK_MAGNIFY : cap;
-        if (f->factor < 1.0f)
-            f->factor = 1.0f;
-    }
-    if (f->w * f->factor > FRAME || f->h * f->factor > FRAME) {
-        float a = (float)FRAME / f->w, b = (float)FRAME / f->h;
-
-        f->factor = a < b ? a : b;
-    }
+    /* THE WHOLE LOOP FITS, AND THE BYTE IS THE ROOM BELOW THE FEET (the rule
+     * tools/portsprites.py fit() wrote the byte with; both must agree). The
+     * engine seats a sprite by its height byte and the seat is byte-invariant --
+     * the feet land at (frame bottom - byte) = y + 40 whatever the byte -- so
+     * the byte says how much of the frame lies below the resting feet, and
+     * Black's loops need that room: a keyframe that dips under the resting pose
+     * was cut at the frame's bottom in play and at the feet in every faint.
+     * With the loop's extent scaled to fit the frame and the resting pose
+     * seated `byte` rows up, every keyframe lies inside the frame and nothing
+     * is cropped. A back is no longer magnified. */
     {
-        int fw = (int)floorf(f->w * f->factor + 0.5f), fh = (int)floorf(f->h * f->factor + 0.5f);
+        int refbot = refy + refh, dip = (f->y0 + f->h) - refbot, rise = refy - f->y0;
+        int rbot, fw2, byte;
+        float above = (float)(refh + rise);
 
-        f->top = fh <= FRAME ? (FRAME - fh) / 2 : 0;
-        f->left = (FRAME - fw) / 2;
+        (void)back;
+        f->factor = 1.0f;
+        if (f->w * f->factor > fw)
+            f->factor = (float)fw / f->w;
+        byte = f->hasByte ? f->byte : (int)floorf(dip * f->factor + 0.5f);
+        if (byte < 0) byte = 0;
+        if (byte > fh - 1) byte = fh - 1;
+        if (above > 0.0f && above * f->factor > fh - byte)
+            f->factor = (float)(fh - byte) / above;
+        if (byte > 0 && dip > 0 && dip * f->factor > byte + 0.5f)
+            f->factor = (float)byte / dip;
+        if (!f->hasByte)
+            byte = (int)floorf(dip * f->factor + 0.5f);
+        rbot = (int)floorf((refbot - f->y0) * f->factor + 0.5f);
+        fw2 = (int)floorf(f->w * f->factor + 0.5f);
+        if (fw2 < 1) fw2 = 1;
+        f->top = (fh - byte) - rbot;
+        f->left = (fw - fw2) / 2;
+        f->seat = fh - byte;
     }
 }
 
@@ -713,8 +769,8 @@ static void frame_of(const struct face *f)
                 u8 v = s_canvas[(f->y0 + y) * CANVAS + f->x0 + x];
                 int X = f->left + x, Y = f->top + y;
 
-                if (v && X >= 0 && X < FRAME && Y >= 0 && Y < FRAME)
-                    s_frame[Y * FRAME + X] = v;
+                if (v && X >= 0 && X < f->fw && Y >= 0 && Y < f->fh)
+                    s_frame[Y * f->fw + X] = v;
             }
         }
     } else if (f->factor > 1.0f) {
@@ -725,7 +781,7 @@ static void frame_of(const struct face *f)
             int DY = f->top + Y;
 
             if (sy > f->h - 1) sy = f->h - 1;
-            if (DY < 0 || DY >= FRAME)
+            if (DY < 0 || DY >= f->fh)
                 continue;
             for (X = 0; X < fw; X++) {
                 int sx = (int)(X / f->factor);
@@ -733,11 +789,11 @@ static void frame_of(const struct face *f)
                 u8 v;
 
                 if (sx > f->w - 1) sx = f->w - 1;
-                if (DX < 0 || DX >= FRAME)
+                if (DX < 0 || DX >= f->fw)
                     continue;
                 v = s_canvas[(f->y0 + sy) * CANVAS + f->x0 + sx];
                 if (v)
-                    s_frame[DY * FRAME + DX] = v;
+                    s_frame[DY * f->fw + DX] = v;
             }
         }
     } else {
@@ -773,8 +829,8 @@ static void frame_of(const struct face *f)
                         ab += (float)((c >> 10) & 31) * a;
                     }
                 }
-                if (cover >= 0.5f * inv * inv && DX >= 0 && DX < FRAME && DY >= 0 && DY < FRAME)
-                    s_frame[DY * FRAME + DX] = (u8)nearest_colour(f->pal, ar / cover, ag / cover, ab / cover);
+                if (cover >= 0.5f * inv * inv && DX >= 0 && DX < f->fw && DY >= 0 && DY < f->fh)
+                    s_frame[DY * f->fw + DX] = (u8)nearest_colour(f->pal, ar / cover, ag / cover, ab / cover);
             }
         }
     }
@@ -852,7 +908,18 @@ static int load(struct face *f, int character)
             f->pal[i] = (u16)(rd16(palette + 40 + i * 2) & 0x7FFF);
     }
     mark_changes(f);
-    place(f, !front);
+    f->back = !front;
+    {
+        /* The height byte the fill wrote beside the sheet: blank rows under the
+         * resting pose, the member the engine's own LoadPokemonSpriteYOffset reads
+         * (species * 4 + face + male). It seats the pose in whatever frame this
+         * composes into, so the engine's feet land where the fill put them. */
+        u8 b = 0;
+
+        f->hasByte = pc_modfs_member_read(HEIGHT_NARC, (unsigned)species * 4 + (front ? 2 : 0) + (female ? 0 : 1), &b, 0, 1);
+        f->byte = b;
+    }
+    place(f, f->back, FRAME, FRAME);
     f->t = 0;
     f->loaded = 1;
     return 1;
@@ -861,26 +928,45 @@ static int load(struct face *f, int character)
 /* Lay the picture at the slot's current tick into the first pair of a
  * freshly read sheet, both halves. 1 when done; 0 when the fill has no cells
  * for this member, and the caller plays the baked strip instead. */
-int platrevamp_blackanim_lay(int slot, int character, u8 *raw, u32 bytes)
+int platrevamp_blackanim_lay(int slot, int character, u8 *raw, u32 bytes, int fw, int fh)
 {
     struct face *f;
-    int x, y;
+    int x, y, cx0, cy0;
 
     if (slot < 0 || slot >= MAX_MON_SPRITES || raw == NULL || bytes < PAIR_BYTES)
         return 0;
+    if (fw < FRAME || fw > FRAME_MAX_W) fw = FRAME;
+    if (fh < FRAME || fh > FRAME_MAX_H) fh = FRAME;
     f = &s_face[slot];
     if (f->character != character || !f->loaded) {
         if (!load(f, character))
             return 0;
     }
+    if (f->fw != fw || f->fh != fh)
+        place(f, f->back, fw, fh);
     compose(f, f->t);
     frame_of(f);
+#ifndef PLATREVAMP_BLACKANIM_HARNESS
+    {
+        /* The whole picture, for the page copy of a layout wider than the pair. */
+        extern void platrevamp_spriteframe_composed_set(int slot, const unsigned char *pix, int w, int h);
+
+        platrevamp_spriteframe_composed_set(slot, s_frame, fw, fh);
+    }
+#endif
+    /* The pair keeps an 80x80 picture whatever the frame: the cartridge's own
+     * layout copies it, and the battle's OBJ mirror re-tiles it for the copies
+     * the move animations build. It is the bottom-centre of the frame, so the
+     * pixels a copy shares with the sprite are the same pixels; it is the whole
+     * frame when the frame is the cartridge's. */
+    cx0 = (fw - FRAME) / 2;
+    cy0 = fh - FRAME;
     for (y = 0; y < FRAME; y++) {
         u8 *row = raw + y * ROW_BYTES;
 
         memset(row, 0, ROW_BYTES);
         for (x = 0; x < FRAME; x++) {
-            u8 v = s_frame[y * FRAME + x];
+            u8 v = s_frame[(cy0 + y) * fw + cx0 + x];
 
             if (!v)
                 continue;
@@ -896,9 +982,21 @@ int platrevamp_blackanim_lay(int slot, int character, u8 *raw, u32 bytes)
     return 1;
 }
 
-/* Once a frame, per drawn sprite: the loop's clock. 1 when the picture can
- * have changed and the page wants laying again. */
-int platrevamp_blackanim_tick(int slot)
+/* Whether the pose at f->t reaches under the resting feet. */
+static int dips_below_seat(struct face *f)
+{
+    int x, y;
+
+    compose(f, f->t);
+    frame_of(f);
+    for (y = f->seat; y < f->fh; y++)
+        for (x = 0; x < f->fw; x++)
+            if (s_frame[y * f->fw + x])
+                return 1;
+    return 0;
+}
+
+int platrevamp_blackanim_tick(int slot, int partial)
 {
     struct face *f;
 
@@ -907,6 +1005,23 @@ int platrevamp_blackanim_tick(int slot)
     f = &s_face[slot];
     if (!f->loaded || f->period <= 1)
         return 0;
+    /* A partial draw -- the faint's sink, a reveal -- shows a window of the
+     * frame that ends at the feet. The loop stops for it: on the pose it is
+     * in when that pose lies above the feet, else on the resting pose, since
+     * a keyframe that dips under the feet would be cut at the window's edge
+     * and a fainting mon has stopped moving anyway. Answer 2 asks for the page
+     * to be rebuilt before this draw -- the window is already on, and the
+     * usual reload would show the old pose under it for two frames. */
+    if (partial) {
+        if (f->held)
+            return 0;
+        f->held = 1;
+        if (f->t == 0 || !dips_below_seat(f))
+            return 0;
+        f->t = 0;
+        return 2;
+    }
+    f->held = 0;
     f->t = (f->t + 1) % f->period;
     return f->change ? f->change[f->t] : 0;
 }

@@ -6,22 +6,30 @@ import de.fiereu.platrevamp.common.Pokemon
 import de.fiereu.platrevamp.common.Skin
 import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.EntityStatus
+import de.fiereu.platrevamp.common.enums.MonsterGender
 import de.fiereu.platrevamp.common.enums.SkinSlot
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.net.game.codecs.SkinSet
 import de.fiereu.platrevamp.net.game.packets.LoadEntityPacket
 import de.fiereu.platrevamp.net.game.packets.MapData
+import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
 import de.fiereu.platrevamp.server.game.session.mapCacheKey
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** The three gender ratios that are not a ratio at all, in the cartridge's own numbers. */
+private const val GENDER_RATIO_ALWAYS_MALE = 0
+private const val GENDER_RATIO_ALWAYS_FEMALE = 254
+private const val GENDER_RATIO_GENDERLESS = 255
 
 @Singleton
 class MapLoadService
 @Inject
 constructor(
     private val mapManager: MapManager,
+    private val species: SpeciesRegistry,
 ) {
 
   fun createLoadEntity(
@@ -33,6 +41,7 @@ constructor(
       /** What the entity is riding, so a peer who is already surfing spawns on the water. */
       transportation: Byte = 0,
   ): LoadEntityPacket {
+    val follower = followerOf(party)
     return LoadEntityPacket(
         entityId = info.id,
         gender = info.rivalSex,
@@ -49,9 +58,41 @@ constructor(
         facing = facing,
         transportation = transportation.toInt() and 0xFF,
         status = EntityStatus.NONE,
-        hasFollower = party.isNotEmpty(),
-        followerDexId = (party.firstOrNull()?.dexId ?: 0).toShort(),
+        hasFollower = follower != null,
+        followerDexId = (follower?.dexId ?: 0).toShort(),
+        followerForm = follower?.form ?: 0,
+        followerFemale = follower != null && genderOf(follower) == MonsterGender.FEMALE,
+        followerShiny = follower?.isShiny ?: false,
     )
+  }
+
+  /**
+   * Which party member walks behind the trainer, and it is HeartGold's rule rather than "the first
+   * one": the first that is still standing, or -- when the whole party has fainted -- the first
+   * that is not an egg, so a trainer who has just blacked out still has somebody behind them
+   * (`FollowMon_InitMapObject`). A party of nothing but eggs has nobody.
+   */
+  private fun followerOf(party: List<Pokemon>): Pokemon? {
+    val whole = party.filter { !it.isEgg }
+    return whole.firstOrNull { it.hp > 0 } ?: whole.firstOrNull()
+  }
+
+  /**
+   * The gender the cartridge reads off the personality value. Gen 4's rule: a ratio of 0 is always
+   * male, 254 always female, 255 genderless, and anything else is female when the low byte of the
+   * personality is under the ratio. It is here rather than on [Pokemon] because this is the first
+   * thing on the server that has needed to know -- the client engine derives its own the same way
+   * from the same number, so the two agree without either telling the other.
+   */
+  private fun genderOf(mon: Pokemon): MonsterGender {
+    val ratio = species.get(mon.dexId)?.genderRatio ?: return MonsterGender.MALE
+    return when {
+      ratio == GENDER_RATIO_GENDERLESS -> MonsterGender.GENDERLESS
+      ratio == GENDER_RATIO_ALWAYS_FEMALE -> MonsterGender.FEMALE
+      ratio == GENDER_RATIO_ALWAYS_MALE -> MonsterGender.MALE
+      (mon.seed and 0xFF) < ratio -> MonsterGender.FEMALE
+      else -> MonsterGender.MALE
+    }
   }
 
   /**

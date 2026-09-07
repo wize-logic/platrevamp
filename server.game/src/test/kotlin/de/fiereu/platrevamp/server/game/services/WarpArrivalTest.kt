@@ -9,6 +9,7 @@ import de.fiereu.platrevamp.maps.WarpTile
 import de.fiereu.platrevamp.net.game.packets.EntityLeavePacket
 import de.fiereu.platrevamp.net.game.packets.LoadMapPacket
 import de.fiereu.platrevamp.net.game.packets.RenderScreenPacket
+import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.session.PENDING_MAP_LOAD
 import de.fiereu.platrevamp.server.game.session.SCRIPT_SCOPE
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
@@ -77,7 +78,7 @@ class WarpArrivalTest :
       /** Every service a warp touches, sharing one interest manager. */
       class Fixture(store: CharacterStore) {
         val mapManager = MapManager()
-        val mapLoad = MapLoadService(mapManager)
+        val mapLoad = MapLoadService(mapManager, SpeciesRegistry())
         val presence =
             PresenceService(InterestManager(), PassThroughInterestPolicy(), mapLoad, store)
         val warps = WarpService(mapLoad, mapManager, store, presence)

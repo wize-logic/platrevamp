@@ -52,6 +52,7 @@ import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.storage.GuildStore
 import de.fiereu.platrevamp.server.game.storage.InMemoryMailRepository
+import de.fiereu.platrevamp.server.game.storage.InMemoryOfflineItemRepository
 import de.fiereu.platrevamp.server.game.storage.InMemorySaveBlockRepository
 import de.fiereu.platrevamp.server.game.storage.SocialStore
 import de.fiereu.platrevamp.server.game.world.interest.InterestManager
@@ -72,7 +73,7 @@ fun movementService(
     /** Pass one holding the scripts the walked map's events name, keyed the way it keys them. */
     scripts: ScriptRegistry = ScriptRegistry(emptyMap()),
 ): MovementService {
-  val mapLoad = MapLoadService(mapManager)
+  val mapLoad = MapLoadService(mapManager, SpeciesRegistry())
   val interest = InterestManager()
   @Suppress("NAME_SHADOWING")
   val presence = presence ?: PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
@@ -113,7 +114,10 @@ fun fieldMoveService(
     mapManager: MapManager = MapManager(),
     presence: PresenceService =
         PresenceService(
-            InterestManager(), PassThroughInterestPolicy(), MapLoadService(mapManager), store),
+            InterestManager(),
+            PassThroughInterestPolicy(),
+            MapLoadService(mapManager, SpeciesRegistry()),
+            store),
 ): FieldMoveService =
     FieldMoveService(
         mapManager,
@@ -151,7 +155,7 @@ fun loginService(
     /** Pass one to be able to ask what the service bound while answering. */
     sessions: SessionRegistry = SessionRegistry(),
 ): LoginService {
-  val mapLoad = MapLoadService(mapManager)
+  val mapLoad = MapLoadService(mapManager, SpeciesRegistry())
   val interest = InterestManager()
   val presence = PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
   val story = StoryService(store)
@@ -218,7 +222,7 @@ fun scriptRunner(
       blackoutService(store) { error("this fixture's white out starts no script of its own") }
     },
 ): ScriptRunner {
-  val mapLoad = MapLoadService(mapManager)
+  val mapLoad = MapLoadService(mapManager, SpeciesRegistry())
   val presence = PresenceService(interest, PassThroughInterestPolicy(), mapLoad, store)
   val npcs = NpcService(mapManager, store)
   val story = StoryService(store)
@@ -236,7 +240,7 @@ fun scriptRunner(
       store,
       mapManager,
       MapEntryScripts(scripts, story),
-      ShopService(store, items),
+      ShopService(store, items, InMemoryOfflineItemRepository()),
       FieldMoveService(mapManager, store, presence, ScriptMovementService(mapManager, npcs, store)),
       Provider { blackout() },
   )
@@ -257,9 +261,15 @@ fun safariService(
     mapManager: MapManager = MapManager(),
     presence: PresenceService =
         PresenceService(
-            InterestManager(), PassThroughInterestPolicy(), MapLoadService(mapManager), store),
+            InterestManager(),
+            PassThroughInterestPolicy(),
+            MapLoadService(mapManager, SpeciesRegistry()),
+            store),
 ): SafariService =
-    SafariService(store, ScriptWarpService(mapManager, MapLoadService(mapManager), store, presence))
+    SafariService(
+        store,
+        ScriptWarpService(
+            mapManager, MapLoadService(mapManager, SpeciesRegistry()), store, presence))
 
 fun battleService(
     store: CharacterStore,

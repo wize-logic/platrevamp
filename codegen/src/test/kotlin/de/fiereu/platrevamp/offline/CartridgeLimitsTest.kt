@@ -4,6 +4,7 @@ import de.fiereu.platrevamp.pokemon.MoveSourceRegistry
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeLessThan
@@ -26,12 +27,14 @@ private const val DARKRAI = 491
 private const val SHAYMIN = 492
 private const val ARCEUS = 493
 private const val SNIVY = 495
+private const val TYNAMO = 602
 
 private const val CUT = 15
 private const val LEECH_SEED = 73
 private const val LIGHT_SCREEN = 113
 private const val KNOCK_OFF = 282
 private const val BRICK_BREAK = 280
+private const val EARTHQUAKE = 89
 
 /**
  * The two tables an offline save is measured against, checked against what the cartridge is known
@@ -114,9 +117,25 @@ class MoveSourceRegistryTest :
         bulbasaur.teaches(LEECH_SEED) shouldBe false // its own, but by level
       }
 
-      test("a species from another cartridge has no list rather than an empty one") {
-        // "cannot learn that" and "nothing here knows what it can learn" are different answers.
-        sources.get(SNIVY).shouldBeNull()
+      test("a species from another cartridge is held to the machines that cartridge gives it") {
+        // Until 2026-09-06 this asked for null here, and null was right while nothing knew what a
+        // ported species could be taught. Black's own machine table says now, so a Snivy has a list
+        // like any other species -- and the answer that mattered is that it is not an EMPTY one,
+        // which would have been "it can learn nothing from a machine".
+        val snivy = checkNotNull(sources.get(SNIVY))
+        snivy.machineMoves.shouldNotBeEmpty()
+        snivy.teaches(LIGHT_SCREEN) shouldBe true // TM16 in both games
+        snivy.teaches(CUT) shouldBe true // HM01 in both, and a Grass snake can cut
+        snivy.teaches(EARTHQUAKE) shouldBe false // TM26, and no machine gives it to Snivy
+      }
+
+      test("a species nothing knows about still has no list rather than an empty one") {
+        // "cannot learn that" and "nothing here knows what it can learn" are different answers, and
+        // the second one still has to be sayable. Tynamo is the whole of it: it is the one species
+        // of the 156 that no machine in either game teaches anything, so it gets no row, and an id
+        // past the last species either cartridge names gets none either.
+        sources.get(TYNAMO).shouldBeNull()
+        sources.get(SpeciesRegistry().size() + 1).shouldBeNull()
       }
 
       test("a machine move is a move the species may know, and a machine it lacks is not") {

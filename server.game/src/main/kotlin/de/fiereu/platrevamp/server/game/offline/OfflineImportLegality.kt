@@ -25,7 +25,6 @@ import de.fiereu.platrevamp.server.game.services.ITEM_ID_BASE
 import de.fiereu.platrevamp.server.game.services.KEY_ITEM_IDS
 import de.fiereu.platrevamp.server.game.services.MAX_SAVE_BLOCK_BYTES
 import de.fiereu.platrevamp.server.game.services.MAX_SAVE_BLOCK_IDS
-import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import de.fiereu.platrevamp.server.game.storage.PC_STORAGE_SIZE
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -70,6 +69,9 @@ constructor(
     val structural = refuseStructural(save)
     if (structural != null) return LegalityResult(null, listOf(structural))
 
+    val foreign = refuseForeign(save, context)
+    if (foreign != null) return LegalityResult(null, listOf(foreign))
+
     val kept = mutableListOf<OfflineMonster>()
     val seenPids = mutableSetOf<Int>()
     for (monster in save.monsters) {
@@ -95,6 +97,64 @@ constructor(
         ),
         verdicts + playTime(save.playTimeSeconds) + story(save),
     )
+  }
+
+  /**
+   * Whose game this is, which is the one question the rest of this file does not ask.
+   *
+   * Everything below checks whether a save COULD have been played. None of it checks whether it was
+   * played by the character it is landing on, and a save file is a file: it can be copied, posted,
+   * handed round a chat. Without this row a player could drop somebody else's finished game onto
+   * their own account and keep the half of it that carries no mark -- eight badges, a cleared
+   * story, a filled Pokedex, the key items -- because [OfflineImportService] only ever marks
+   * MONSTERS ([Pokemon.offlineOrigin], migration V19). Badges are not decoration here either: the
+   * server reads them to decide whether a field move may be used, so imported ones open real map.
+   *
+   * The test is identity, and it has two halves because a character can be known to this server in
+   * two different ways:
+   * - **It has imported before**, so it has a trainer id of its own -- the first import's, adopted
+   *   and kept ([trainerId] below). Every save of that game carries the same pair, and a save
+   *   carrying another one was played as somebody else.
+   * - **It holds Pokemon here**, so its own record names them. A save this character was playing
+   *   shares them: "continue offline" writes the file and leaves the record standing, so the two
+   *   are copies of one game. A save that shares not one personality value with the character is
+   *   not a copy of that game.
+   *
+   * A character that is neither -- no imports and no Pokemon -- is a new one, and that is the
+   * offline-first arrival the release exists for: a player who played Sinnoh with no server and is
+   * bringing it online for the first time. Nothing here can tell that from a stranger's file, and
+   * no inspection can, so it is allowed and everything it brings stays marked; what stops it being
+   * a way in is that a chain anchored on somebody else's export can never verify, so the mark never
+   * comes off ([ReplayAdmission]).
+   *
+   * REFUSED WHOLE rather than half-taken, and the message says what to do instead. A save that is
+   * not this character's game is not a save to merge -- there is no field-by-field answer to two
+   * different games -- and the right home for it is a character of its own, where the first import
+   * adopts its trainer id and it starts life as what it is.
+   *
+   * The one false positive is a character that exported, then offline released or traded away every
+   * Pokemon the server still knows about, so the returning save shares none of them. It is rare, it
+   * is recoverable (import onto a new character, or a moderator rolls the record), and it is the
+   * side to be wrong on: the other way round costs somebody else's cleared game on your account.
+   */
+  private fun refuseForeign(save: OfflineSave, context: ImportContext): Refused? {
+    if (context.serverTrainerId != 0) {
+      if (save.trainerId == context.serverTrainerId) return null
+      return Refused(
+          WHOSE_GAME,
+          "the save was played as trainer ${save.trainerId} and this character's own games are" +
+              " trainer ${context.serverTrainerId}'s; a different trainer id is a different game," +
+              " so bring it in on a new character rather than over this one")
+    }
+    if (context.exportedPids.isNotEmpty() &&
+        save.monsters.none { it.pid in context.exportedPids }) {
+      return Refused(
+          WHOSE_GAME,
+          "not one of the ${context.exportedPids.size} Pokemon this character holds is in the" +
+              " save, so this is not the game it was playing; bring it in on a new character" +
+              " rather than over this one")
+    }
+    return null
   }
 
   // ---- the structural rows, the only ones that may turn a save away -------------------------
@@ -306,6 +366,11 @@ constructor(
   /**
    * A brand new online character takes the save's trainer id; one that already exists keeps its
    * own, and the save's monsters keep theirs as data the way a traded monster does.
+   *
+   * The second branch is a belt now rather than a rule: [refuseForeign] turns away a save whose
+   * trainer id is not the one this character adopted, so by the time this runs the two agree and
+   * either answer is the same number. It stays because the id the character keeps should be stated
+   * here, where it is written, rather than inferred from a row three hundred lines up.
    */
   private fun trainerId(
       save: OfflineSave,
@@ -320,8 +385,31 @@ constructor(
         context.serverTrainerId
       }
 
-  private fun money(money: Int, verdicts: MutableList<ImportVerdict>): Int =
-      clamp(money, 0, minOf(cartridge.moneyCap, MONEY_MAX), "money", verdicts)
+  /**
+   * Money does not cross. The character keeps the wallet it earned here and the file keeps the one
+   * it earned there, and the two are never the same wallet.
+   *
+   * WHY THIS IS A WALL AND NOT A CAP (owner's call, 2026-09-06; it was a cap until that day). Money
+   * is the one thing an import brings that no mark can follow. A Pokemon out of a save file is
+   * fenced from the market until somebody replays the play behind it; a coin out of the same file
+   * is a coin, and it buys a monster somebody else earned. Every version of bounding it was a
+   * number somebody had to defend -- a wallet a week, then a wallet a week per account -- and each
+   * one still let an edited file spend on other people's games, just more slowly. Separating the
+   * two wallets does not bound the exposure, it removes it: what a player types into their own save
+   * buys what their own save sells, and nothing else.
+   *
+   * The number is still read and still written down ([ImportRecord]), because what a save claimed
+   * is worth knowing even when nothing acts on it.
+   */
+  private fun money(money: Int, verdicts: MutableList<ImportVerdict>): Int {
+    if (money > 0) {
+      verdicts +=
+          Dropped(
+              "money",
+              "$money stays in the offline game; a wallet is earned in the world it is spent in")
+    }
+    return 0
+  }
 
   /**
    * The bag, with anything the item table does not have dropped by name. A key item or an HM is
@@ -558,6 +646,12 @@ constructor(
   }
 
   companion object {
+    /**
+     * What [refuseForeign] names itself, so the caller can tell an identity refusal from a
+     * structural one and write it down under the right heading.
+     */
+    const val WHOSE_GAME = "whose game this is"
+
     /** The containers a save can put a monster in. Everything else is a server-side holding pen. */
     private val HOMES = setOf(PokemonContainer.PARTY, PokemonContainer.PC)
 
@@ -638,6 +732,13 @@ constructor(
             5137..5148 to "mail is written and carried here, not brought in",
             5149..5212 to "berries are grown, and a berry from a file is a berry nobody grew",
             5328..5419 to "a TM teaches a move, and a move is taught on this side of the door",
+            // A fossil is a Pokemon with a waiting room. Revived here it would be minted online,
+            // unmarked and sellable, out of an item from a file -- the same road the static sites
+            // took, and closed the same way. Everything else with a price still crosses and is
+            // marked instead ([OfflineItemRepository]), because an item a player earned is theirs
+            // to keep and use; what it may not do is turn into money on this side.
+            5099..5105 to "a fossil is revived into a Pokemon, and that happens on this side",
+            5572..5573 to "a fossil is revived into a Pokemon, and that happens on this side",
         )
 
     /**

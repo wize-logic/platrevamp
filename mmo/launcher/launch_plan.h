@@ -435,6 +435,20 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
  */
 #define MMO_LAUNCH_SLOTS     4
 
+/*
+ * What a slot's first offline game starts with in its pocket, which is the
+ * cartridge's own opening wallet (Platinum hands the player 3000 at its new
+ * game, `TrainerInfo` at `sub_020270AC`).
+ *
+ * It is here because the two homes keep SEPARATE wallets. Money does not cross
+ * the import door in either direction: an offline wallet cannot be spent on
+ * somebody else's game, and the online one is not quietly poured into the
+ * offline game each time a session is carried out to it. So a slot that has
+ * never held an offline game does not inherit a wallet -- it opens one, at the
+ * number the cartridge itself opens one at.
+ */
+#define MMO_LAUNCH_FRESH_MONEY 3000
+
 typedef struct {
     char stamp[MMO_LAUNCH_STAMP];   /* this session's name on disk */
     char dir[MMO_LAUNCH_PATH];      /* <install>/save */

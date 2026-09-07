@@ -52,6 +52,16 @@ constructor(
        * request for one. Null where the server is the one rolling it.
        */
       val individual: Individual? = null,
+      /**
+       * Whether what is landing carries the provenance mark ([Pokemon.offlineOrigin]).
+       *
+       * False for everything the game hands out, which is the ordinary case: a monster granted here
+       * was earned here. It is set for a catch this server cannot separate from imported progress
+       * -- a static site taken by a character standing on a save it brought in and nobody has
+       * replayed -- so the fence that keeps a save file's monsters out of the market keeps out what
+       * that file's badges unlocked as well.
+       */
+      val offlineOrigin: Boolean = false,
   )
 
   /**
@@ -94,6 +104,7 @@ constructor(
             caughtRegionId = (stored.info.positionRegionId.toInt() and 0xFF),
             caughtBankId = (stored.info.positionBankId.toInt() and 0xFF),
             caughtMapId = (stored.info.positionMapId.toInt() and 0xFF),
+            offlineOrigin = grant.offlineOrigin,
         )
     // Only tell the client about it once the database has it. Where it sits is the store's answer:
     // it takes the free slot inside the same update that writes the monster, so two grants that

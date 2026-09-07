@@ -99,7 +99,18 @@ ABI := -fno-short-enums -fsigned-char -fPIC -D_FILE_OFFSET_BITS=64
 # What this build calls itself, in every line `abicheck` prints.
 ABI_NAME := android-armeabi-v7a
 
-LDFLAGS := $(ABI) -shared -Wl,-soname,libplatrevamp.so
+# SIXTEEN KILOBYTE PAGES, and this is a load-bearing flag rather than a
+# tidiness one. Android 15 runs on devices whose page size is 16 KB and not
+# the 4 KB every ARM Android had before it; a shared object whose LOAD
+# segments are aligned to 4 KB cannot be mapped on one at all, so the app
+# installs cleanly and then dies in the linker with nothing but the library's
+# name. NDK r27 does NOT do this by default -- `llvm-readelf -l` on a library
+# built without the flag prints 0x1000 -- so it is asked for here and on the
+# fused link below, and `apk` refuses to package a library that came out any
+# other way. It costs padding in the file and nothing at run time.
+PAGEALIGN := -Wl,-z,max-page-size=16384,-z,common-page-size=16384
+
+LDFLAGS := $(ABI) $(PAGEALIGN) -shared -Wl,-soname,libplatrevamp.so
 # bionic folds libm, libpthread and libdl into libc; -lm is accepted and empty.
 LDLIBS  := -lm -llog
 
@@ -338,7 +349,7 @@ EXTRA_FUSED_OBJS := $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) \
                     $(PLANOBJS) $(LIB) \
                     $(FT_ANDROID)/lib/libfreetype.a
 FUSED_NAME := libpokeplatinum.so
-FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio'
+FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio $(PAGEALIGN)'
 # THE ONLY SYMBOL THE PLATFORM LOOKS UP IN THIS LIBRARY. NativeActivity
 # dlsyms it and calls it; everything else in here talks to everything else
 # in here, inside one link, and must stay invisible -- an exported name is a
@@ -373,13 +384,33 @@ ANDROID_DEPS := $(APPOBJS:.o=.d) $(VIEWOBJS:.o=.d) $(FEEDOBJS:.o=.d) \
 # privilege -- the same arrangement as the NDK. No Gradle: there is no Java to
 # compile, so there is nothing for it to do that these three do not.
 SDK        ?= $(HOME)/.local/opt/android-sdk
-SDK_BT     ?= $(SDK)/build-tools/34.0.0
-SDK_JAR    ?= $(SDK)/platforms/android-34/android.jar
+SDK_BT     ?= $(SDK)/build-tools/35.0.0
+SDK_JAR    ?= $(SDK)/platforms/android-35/android.jar
 AAPT2      ?= $(SDK_BT)/aapt2
 ZIPALIGN   ?= $(SDK_BT)/zipalign
 APKSIGNER  ?= $(SDK_BT)/apksigner
 MIN_SDK    ?= 26
-TARGET_SDK ?= 28
+
+# TARGET_SDK IS WHY THE INSTALLER CALLED THIS APP UNSAFE, and it was 28 for
+# years on the theory that raising it was scoped storage's problem to solve
+# first. That reason is gone: the cartridge has come through the system
+# document picker since ddc6229e and no storage permission is asked for at
+# all, which IS the scoped-storage answer.
+#
+# What it cost meanwhile: Play Protect warns whenever an app targets more
+# than two API levels below the device's own, so 28 has been drawing "this
+# app was built for an older version of Android and doesn't have the latest
+# privacy protections" on everything since Android 12, and the wording is
+# read -- correctly -- as the system saying the app is not to be trusted.
+# Google Play has required 35 of every upload since 2026-08-31 besides.
+#
+# 35 AND NOT 36, deliberately. 36 clears the same warning and one more year
+# of it, but it also makes Android ignore an activity's screenOrientation on
+# any screen at least 600dp wide, and this app asks for landscape because
+# every layout in it is built for a wide surface. The RG556 is 429dp so it
+# would hold there today, but taking that risk buys a year that a later bump
+# buys just as well.
+TARGET_SDK ?= 35
 
 APK      := $(BUILD)/platrevamp.apk
 APKSTAGE := $(BUILD)/apk
@@ -582,9 +613,32 @@ $(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
 	    --version-code $(APK_VERSION_CODE) \
 	    --version-name $(APK_VERSION_NAME) --replace-version \
 	    --min-sdk-version $(MIN_SDK) --target-sdk-version $(TARGET_SDK)
-	@cd $(APKSTAGE) && zip -q -r $(APK).unaligned lib
+	@# THE LIBRARY GOES IN STORED, NOT DEFLATED, and that pairs with the
+	@# targetSdk above rather than being a size choice. From API 30
+	@# android:extractNativeLibs defaults to FALSE, so the platform stops
+	@# unpacking a copy into the app's directory and maps the library
+	@# straight out of the package -- which it can only do if the entry is
+	@# uncompressed and starts on a page boundary. Left deflated, the bump
+	@# to 35 would install and then fail to load. `-0` stores it; the
+	@# classes.dex beside it is small and stays compressed.
+	@cd $(APKSTAGE) && zip -q -r -0 $(APK).unaligned lib
 	@cd $(BUILD) && zip -q -j $(APK).unaligned classes.dex
-	@$(ZIPALIGN) -f 4 $(APK).unaligned $(APK).aligned
+	@# -P 16 aligns the stored library on a 16 KB boundary, which is the
+	@# packaging half of PAGEALIGN's linking half. Both are needed and
+	@# neither is enough alone.
+	@$(ZIPALIGN) -f -P 16 4 $(APK).unaligned $(APK).aligned
+	@# AND BOTH HALVES ARE CHECKED, because each fails the same silent way:
+	@# an APK that installs and dies in the linker naming only the library.
+	@a=$$($(NDK_BIN)/llvm-readelf -lW \
+	        $(APKSTAGE)/lib/armeabi-v7a/libpokeplatinum.so \
+	      | awk '/LOAD/ { print $$NF }' | sort -u); \
+	 if [ "$$a" != "0x4000" ]; then \
+	   echo "apk: the library's LOAD segments are aligned $$a, not 0x4000."; \
+	   echo "apk: a 16 KB-page device (Android 15 and later) cannot map it."; \
+	   echo "apk: PAGEALIGN did not reach the fused link."; exit 1; fi
+	@$(ZIPALIGN) -c -P 16 4 $(APK).aligned >/dev/null || { \
+	   echo "apk: the library is not 16 KB-aligned inside the package."; \
+	   exit 1; }
 	@# NO --key-pass, and that is not an omission. apksigner's `file:` reader
 	@# takes ONE LINE PER PASSWORD from the same file in order, so handing it
 	@# the same one-line file twice makes the second read run off the end:

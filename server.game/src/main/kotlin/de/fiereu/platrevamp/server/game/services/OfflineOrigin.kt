@@ -29,6 +29,19 @@ fun List<Pokemon>.partyHoldsOfflineOrigin(): Boolean = any {
 fun refusedForOfflineOrigin(mon: Pokemon): String =
     "${mon.nick()} was brought in from an offline save, so it cannot change hands."
 
+/**
+ * What the player is told at the moment a catch of theirs earns the mark, so the trade window is
+ * never where they find out.
+ *
+ * It says what happened and what lifts it, and it does not accuse: the honest player who came
+ * online from their own offline game reads this too, and for them it is a queue rather than a
+ * verdict.
+ */
+fun staticSiteMarkedNotice(mon: Pokemon): String =
+    "${mon.nick()} was caught with progress brought in from an offline save, so it carries the" +
+        " same mark that save's Pokemon do: it plays and battles, and it cannot change hands" +
+        " until the play behind that save has been checked."
+
 /** What the other player is told before they answer a challenge. */
 fun offlineOriginNotice(trainerName: String): String =
     "$trainerName's team includes Pokemon brought in from an offline save."

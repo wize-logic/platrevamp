@@ -54,7 +54,7 @@ class StoryResetTest :
     FunSpec({
       fun storyCommand(store: CharacterStore): StoryCommand {
         val mapManager = MapManager()
-        val mapLoad = MapLoadService(mapManager)
+        val mapLoad = MapLoadService(mapManager, SpeciesRegistry())
         val interest = InterestManager()
         val species = SpeciesRegistry()
         val moves = MoveRegistry()

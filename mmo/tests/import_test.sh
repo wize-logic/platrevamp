@@ -472,8 +472,54 @@ for i in range(half):
     if int(b[0]) - int(a[0]) != half:
         raise SystemExit("the shiny band is not the normal band plus %d" % half)
 
-print("%d members, %d gfx rows, %d carried, sequences %s and %s"
-      % (len(members), len(gfx), len(carried), seq[0][0], seq[1][0]))
+# THE TALK'S HEADER, AND THE TWO TABLES A FOLLOWER'S RULES COME OUT OF.
+# The follow mode is HeartGold's own two-bit field carried per source header,
+# so what is checked is that it decodes to the three values that field has and
+# nothing else -- a byte outside them would be a header this reader misparsed
+# rather than a map with an opinion we have not seen.
+talk = pkg / ".cooked/narc/platrevamp/follow_talk.narc"
+if talk.is_dir():
+    head = (talk / "0").read_bytes()
+    if len(head) < 50:
+        raise SystemExit("the talk header is %d bytes, not 50" % len(head))
+    magic, version = struct.unpack_from("<IH", head, 0)
+    if magic != 0x3154464F:
+        raise SystemExit("the talk header's magic is %08x" % magic)
+    head_base = struct.unpack_from("<H", head, 34)[0]
+    mode_base = struct.unpack_from("<H", head, 38)[0]
+    room = (talk / str(head_base)).read_bytes()
+    modes = (talk / str(mode_base)).read_bytes()
+
+    if len(room) != len(gfx) // 2:
+        raise SystemExit("%d headroom bytes for %d sprites"
+                         % (len(room), len(gfx) // 2))
+    if max(room) > 64:
+        raise SystemExit("a headroom of %d is taller than any cell" % max(room))
+
+    seen = {}
+    diglett = 0
+    for v in modes:
+        if v == 0xFF:
+            continue
+        if v & 0x04:
+            diglett += 1
+        seen[v & 0x03] = seen.get(v & 0x03, 0) + 1
+    if 3 in seen:
+        raise SystemExit("a follow mode of 3, and the field is two bits of"
+                         " three values")
+    if not (seen.get(0) and seen.get(1) and seen.get(2)):
+        raise SystemExit("the follow modes are %r and all three should occur"
+                         % seen)
+    if diglett != 11:
+        raise SystemExit("%d maps turn a Diglett away and the Bell Tower is 11"
+                         % diglett)
+    print("%d members, %d gfx rows, %d carried, sequences %s and %s;"
+          " talk v%d, %d headroom bytes (0..%d), follow modes %r, %d Bell Tower"
+          % (len(members), len(gfx), len(carried), seq[0][0], seq[1][0],
+             version, len(room), max(room), seen, diglett))
+else:
+    print("%d members, %d gfx rows, %d carried, sequences %s and %s"
+          % (len(members), len(gfx), len(carried), seq[0][0], seq[1][0]))
 PY
     then
         ok "every planted member is the cartridge's own bytes ($(cat "$tmp/folback.log"))"
@@ -482,13 +528,18 @@ PY
         tail -2 "$tmp/folback.log" | sed 's/^/       /'
     fi
 
-    # And the whole thing loads. 568 members and 1,132 cooked rows is a bigger
-    # package than anything else in this repo hands the port.
+    # And the whole thing loads. Nearly two thousand members and 1,132 cooked
+    # rows is a bigger package than anything else in this repo hands the port:
+    # 568 of art, and the rest the talk's five tables and its message bank.
+    # The number is COUNTED off the package rather than typed here, because it
+    # moves whenever the fill grows and a stale constant would only ever fail
+    # for the wrong reason.
     if [ ! -x "$FUSED" ] || [ ! -f "$ROM" ] \
             || [ ! -f "$ENGINE/pc/replays/lab-settle.txt" ]; then
         echo "  SKIP (no fused build, Platinum image or settle replay to load it with)"
     else
         printf 'name SHORT\n' > "$tmp/fol.lab"
+        members=$(find "$tmp/followers/.cooked/narc" -type f | wc -l)
         rc=0
         # Two of them, one from each band: a sequence is only built when a row
         # asks for it, so a lone normal follower would leave the shiny one
@@ -503,13 +554,13 @@ PY
         if [ "$rc" -ne 0 ]; then
             bad "the whole filled package loads (exit $rc)"
             tail -2 "$tmp/folboot.log" | sed 's/^/       /'
-        elif grep -q '568 members' "$tmp/folboot.log" \
+        elif grep -q "$members members" "$tmp/folboot.log" \
                 && grep -q 'cooked billboard sequence 64' "$tmp/folboot.log" \
                 && grep -q 'cooked billboard sequence 65' "$tmp/folboot.log"
         then
-            ok "the fused build loads all 568 members and both sequences"
+            ok "the fused build loads all $members members and both sequences"
         else
-            bad "the fused build loads all 568 members and both sequences"
+            bad "the fused build loads all $members members and both sequences"
             grep -h 'modfs:\|cooked billboard' "$tmp/folboot.log" | head -3 \
                 | sed 's/^/       /'
         fi

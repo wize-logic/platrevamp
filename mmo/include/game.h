@@ -746,6 +746,13 @@ typedef struct {
     int  entity_state;   /* small enum, 0 = none; meaning unestablished */
     int  has_follower;   /* flags & 0x04 */
     int  follower_dex;   /* followerDexId when has_follower, else 0 */
+    /* flags & 0x20, which is OURS: retail's follower is a dex id and cannot
+     * say which of a species' pictures walks behind that player. All three are
+     * 0 on a packet that does not carry them, which is a male, ordinary,
+     * non-shiny follower and the picture retail would have drawn. */
+    int  follower_form;
+    int  follower_gender; /* 0 male, 1 female, as the engine numbers them */
+    int  follower_shiny;
     char name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
     char name_prefix[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)]; /* flags & 0x10; drawn as "[prefix]name" */
 } mmo_load_entity;

@@ -69,12 +69,18 @@ a second still and a second character map over the same cells and animation.
 rest hold the default picture in both gender slots, as Platinum does.
 
 FITTING 96 INTO 80. A Gen 5 frame is composed on a 96x96 canvas and Platinum's
-is 80x80. All of a face's frames share one placement (the union of their
-boxes) so the loop does not jump, and a face whose union is wider or taller
-than 80 is scaled down to fit, uniformly, by area average and then back onto
-the sprite's own sixteen colours. The engine cannot show more than 80x80 of a
-sheet whatever its size (`FRAME_0_REGION` is ten tiles square). Which species
-were scaled, and by how much, is printed with every fill.
+is 80x80. All of a face's frames share one placement (the union of their boxes)
+so the loop does not jump, and the loop is centred on its resting keyframe. What
+must FIT is that resting keyframe, not the union and not the widest keyframe: a
+flap frame is far wider than the pose it flaps from and shorter with it -- Lugia
+rests at 96x85 and one of its eight keyframes is 140x52 -- so measuring anything
+but the resting pose shrank the picture a battle sits on, to 0.57 in that case.
+A wingtip that leaves the frame on two frames of eight is cropped there, as this
+game's own art is. Only a resting pose wider or taller than 80 is scaled, by
+area average and
+then back onto the sprite's own sixteen colours. The engine cannot show more
+than 80x80 of a sheet whatever its size (`FRAME_0_REGION` is ten tiles square).
+Which species were scaled, and by how much, is printed with every fill.
 
 WHERE THE SPRITE STANDS. `height.narc` is one byte per (species, face, gender):
 the number of blank rows under the sprite in its 80x80 frame, which the engine
@@ -161,7 +167,7 @@ FIRST_SPECIES = 1
 KEEP_PLATINUM = {201, 327, 351, 386, 412, 413, 421, 422, 423, 479, 487, 492, 493}
 FEMALE_STILL, FEMALE_CHARMAP = 1, 3      # +10 and +12 for the back half
 MAX_FRAMES = 8                            # retail bakes about six a face
-BACK_MAGNIFY = 1.5                        # a back's fixed enlargement; the plugin's compositor uses the same
+BACK_MAGNIFY = 1.0                        # no enlargement: see fit(); the plugin's compositor uses the same
 MAX_CANDIDATES = 48                       # keyframes composed per face before the eight are chosen
 STRIP_MAGIC = b"MMOA"
 # The engine spends 494 and 495 on SPECIES_EGG and SPECIES_BAD_EGG, so inside it
@@ -171,6 +177,9 @@ STRIP_MAGIC = b"MMOA"
 ENGINE_ID = {494: 650, 495: 651}
 
 FRAME = 80
+# The frame a single battle draws through (mods/platrevamp/src/platrevamp_spriteframe.c).
+# The height byte is chosen for THIS frame, see fit().
+WIDE_W, WIDE_H = 128, 88
 SHEET_W, SHEET_H = 2 * FRAME, FRAME       # one pair of frames; a strip stacks pairs
 SHEET_BYTES = SHEET_W * SHEET_H // 2
 NCGR_HEADER = 0x30
@@ -657,12 +666,21 @@ def fit(frames, colours, magnify=1.0):
     picture put with its feet on the bottom edge instead sat fourteen rows too
     low on every screen that never reads the byte -- the summary, the box.
 
-    `magnify` is for the backs: Black draws a back at twice its size and this
-    game's back art is drawn about 1.4x its front art, so a back is enlarged by
-    one fixed factor -- every species alike, a small one staying small -- and
-    what then does not fit is cropped at the feet, which is how this game's own
-    back art is drawn (70 of its 493 backs touch the bottom row). Fitting the
-    frame instead made every back the same size and read as huge."""
+    WHAT HAS TO FIT IS THE CREATURE, NOT THE GROUND IT COVERS. The union of the
+    loop's boxes is the REGISTRATION origin and nothing else -- it is what keeps
+    the loop from jumping -- so the fit is measured against the largest single
+    keyframe instead. Fitting the union shrank anything whose loop travels:
+    Lugia's eight keyframes span 140 px between them and every one of them fits
+    at 1:1, so it was baked at 0.57 and drew half size. Measured over twenty
+    species this game and Black both draw, the factor that reproduces this
+    game's own picture is 0.99 median -- Black's composed keyframe is already
+    Platinum-sized, and the right default is no scaling at all.
+
+    `magnify` is for the backs, and is now 1.0: the fixed enlargement existed to
+    undo the shrink above, and with the shrink gone it made a flat mon tall
+    (Wailord's back came out 68x47 against this game's 80x25). What does not fit
+    is cropped at the feet, which is how this game's own back art is drawn (70 of
+    its 493 backs touch the bottom row)."""
     boxes = [pic.bbox() for pic, _d in frames if pic.bbox()]
     if not boxes:
         return None
@@ -671,14 +689,32 @@ def fit(frames, colours, magnify=1.0):
     x1 = max(b[2] for b in boxes)
     y1 = max(b[3] for b in boxes)
     w, h = x1 - x0, y1 - y0
-    factor = 1.0
-    if magnify > 1.0:
-        # Up to the fixed factor, never past the frame: a back that 1.5x would
-        # cut at the feet is enlarged only as far as it fits (owner, 2026-08-31,
-        # two of six in a party were cropped and it read as a defect).
-        factor = max(1.0, min(magnify, FRAME / w, FRAME / h))
-    if w * factor > FRAME or h * factor > FRAME:
-        factor = min(FRAME / w, FRAME / h)
+    # THE WHOLE LOOP FITS, AND THE BYTE IS THE ROOM BELOW THE FEET. The engine
+    # seats a sprite by its height byte and the seat is byte-invariant: yCenter
+    # is y + byte and the feet land at (frame bottom - byte), which is y + 40
+    # whatever the byte is. So the byte is free to say how much of the frame
+    # lies BELOW the resting feet, and Black's loops need that room: 28.5% of
+    # faces have a keyframe that dips under the resting pose (a swoop, a bob;
+    # median 3 px, Pidgeotto 19), which a frame seated at the feet cuts off --
+    # in play when the dip is deeper than the byte, and in every faint, whose
+    # window ends exactly at the feet. Fitting only the resting pose and
+    # cropping the travel drew Pidgeotto's flap cut flat at both edges.
+    #
+    # So: scale the loop's whole extent to fit the wide frame a single battle
+    # draws through, bottom-aligned, and the byte is the resting pose's blank
+    # rows below in that placement -- its dip. Nothing is cropped there, and
+    # the feet stay on the platform. This sheet's own 80x80 frame is the
+    # cartridge's layout (doubles, the summary, the box): the same loop and
+    # the same byte, scaled to fit above that seat, which is smaller than the
+    # wide frame allows and is the price the small frame was always charging.
+    ref = boxes[0]
+    rw, rh = ref[2] - ref[0], ref[3] - ref[1]
+    dip, rise = y1 - ref[3], ref[1] - y0
+    s_wide = min(1.0, WIDE_W / w, WIDE_H / h)
+    byte = int(round(dip * s_wide))
+    factor = min(1.0, FRAME / w, (FRAME - byte) / (rh + rise)) if rh + rise else 1.0
+    if byte and dip * factor > byte + 0.5:
+        factor = byte / dip
     placed = []
     for pic, _d in frames:
         if factor == 1.0:
@@ -687,11 +723,11 @@ def fit(frames, colours, magnify=1.0):
             placed.append(enlarged(pic, x0, y0, w, h, factor))
         else:
             placed.append(scaled(pic, x0, y0, w, h, factor, colours))
-    fw, fh = placed[0][1], placed[0][2]
-    # Centred; a picture is never larger than the frame here.
-    top = (FRAME - fh) // 2 if fh <= FRAME else 0
-    left = (FRAME - fw) // 2
-    fh = min(FRAME, fh)
+    # The resting pose's bottom sits `byte` rows above the frame's bottom; the
+    # loop is centred across. Every keyframe then lies inside the frame.
+    rbot = int(round((ref[3] - y0) * factor))
+    top = (FRAME - byte) - rbot
+    left = (FRAME - int(round(w * factor))) // 2
     out = []
     notes = []
     for px, _fw, _fh in placed:
@@ -711,7 +747,7 @@ def fit(frames, colours, magnify=1.0):
     if any(out[0][0][:4]):
         out[0][0][0:4] = bytes(4)
         notes.append("top-left word cleared")
-    return out, FRAME - (top + fh), factor, notes
+    return out, byte, factor, notes
 
 
 def pairs_of(frames):

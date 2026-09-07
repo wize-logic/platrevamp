@@ -6,8 +6,9 @@ package de.fiereu.platrevamp.server.game.offline
  * Three shapes, and only one of them is a wall. A [Clamped] value came into range, a [Dropped] one
  * did not cross at all, an [Allowed] one crossed with nothing to check it against and is written
  * down so a later table can be run over the history -- and none of the three ever touches the file
- * on disk. [Refused] turns the whole import away, and only the structural rows may raise one: a
- * save no honest playthrough could have written.
+ * on disk. [Refused] turns the whole import away, and exactly two rows may raise one: a structural
+ * shape no honest playthrough could have written, and a save that is not this character's game at
+ * all (`OfflineImportLegality.refuseForeign`).
  */
 sealed interface ImportVerdict {
   /** The field, in words a player reads back in the import's own log line. */

@@ -310,7 +310,7 @@ int mmo_import_report_read(const char *path, u8 **out, size_t *n)
 }
 
 int mmo_import_report_stamp(const u8 *report, size_t n,
-                            s32 *play_seconds, char sha256[65])
+                            s32 *play_seconds, char sha256[65], s32 *money)
 {
     mmo_rbuf r;
     size_t body;
@@ -332,7 +332,12 @@ int mmo_import_report_stamp(const u8 *report, size_t n,
     hex[shalen] = '\0';
     (void)mmo_get_s32le(&r); /* client revision */
     (void)mmo_get_s32le(&r); /* trainer id */
-    (void)mmo_get_s32le(&r); /* money */
+    {
+        s32 wallet = mmo_get_s32le(&r);
+
+        if (money != NULL)
+            *money = wallet;
+    }
     (void)mmo_get_s32le(&r); /* badges */
     {
         s32 seconds = mmo_get_s32le(&r);

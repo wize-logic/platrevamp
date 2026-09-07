@@ -24,8 +24,8 @@ import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.Containers
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
-import de.fiereu.platrevamp.server.game.storage.ImportRecord
 import de.fiereu.platrevamp.server.game.storage.InMemoryImportRepository
+import de.fiereu.platrevamp.server.game.storage.InMemoryOfflineItemRepository
 import de.fiereu.platrevamp.server.game.storage.InMemorySaveBlockRepository
 import de.fiereu.platrevamp.server.game.storage.LinkStore
 import de.fiereu.platrevamp.server.game.testsupport.FakeCharacterRepository
@@ -140,6 +140,7 @@ class OfflineImportServiceTest :
         val store = CharacterStore(repository, EntityIdService(), scope)
         val imports = InMemoryImportRepository()
         val blocks = InMemorySaveBlockRepository()
+        val offlineItems = InMemoryOfflineItemRepository()
         val links = LinkStore()
         val budget = GrantBudget()
         val sessions = SessionRegistry()
@@ -161,6 +162,7 @@ class OfflineImportServiceTest :
                     ),
                 characters = store,
                 saveBlocks = blocks,
+                offlineItems = offlineItems,
                 imports = imports,
                 budget = budget,
                 violations = ViolationLog(),
@@ -191,18 +193,66 @@ class OfflineImportServiceTest :
       test("a save replaces the whole character and every monster it brings wears the mark") {
         runTest {
           val (rig, id) = rigWithCharacter(backgroundScope)
+          val started = checkNotNull(rig.store.getCharacter(id)).info.money
 
           val outcome = rig.service.import(request(id, save(money = 12_345)))
 
           outcome.shouldBeInstanceOf<ImportOutcome.Landed>()
           val stored = checkNotNull(rig.store.getCharacter(id))
-          stored.info.money shouldBe 12_345
+          // The whole character except its wallet: money is earned in the world it is spent in.
+          stored.info.money shouldBe started
           stored.info.positionMapId.toInt() shouldBe 86
           stored.pokemon.single().dexId shouldBe TURTWIG
           stored.pokemon.single().offlineOrigin shouldBe true
           stored.items shouldBe mutableMapOf(SUN_STONE to 2)
           stored.storyFlags shouldHold "sinnoh/BADGE_ID_COAL"
           rig.blocks.load(id).keys shouldBe setOf(0xC2)
+        }
+      }
+
+      /*
+       * The identity door, from the service's side: the point is that nothing lands, not just that
+       * a verdict was written. A stranger's finished game landing here would put its unmarked half
+       * -- badges, story, Pokedex, key items -- on an account that never played it.
+       */
+      test("a save that is not this character's game lands nothing at all") {
+        runTest {
+          val (rig, id) = rigWithCharacter(backgroundScope)
+          // The character has a game of its own here: one Pokemon the record knows.
+          rig.service.import(request(id, save(monsters = listOf(monster(0x11111111)))))
+          val before = checkNotNull(rig.store.getCharacter(id))
+
+          // Somebody else's save: a different trainer id, and not one Pokemon in common.
+          val theirs =
+              save(monsters = listOf(monster(0x77777777)), money = 999_999, badges = 0xFF)
+                  .copy(trainerId = 0x0BAD0BAD)
+          val outcome = rig.service.import(request(id, theirs))
+
+          outcome.shouldBeInstanceOf<ImportOutcome.Refused>()
+          outcome.why shouldContain "a new character"
+          val after = checkNotNull(rig.store.getCharacter(id))
+          after.info.money shouldBe before.info.money
+          after.pokemon.single().seed shouldBe before.pokemon.single().seed
+        }
+      }
+
+      test("the same file landing on a second character is allowed and written down") {
+        runTest {
+          val (rig, first) = rigWithCharacter(backgroundScope)
+          val second =
+              rig.store
+                  .createCharacter(2, "Probe${counter++}", CharacterGender.MALE, Region.SINNOH)
+                  .info
+                  .id
+
+          rig.service.import(request(first, save())).shouldBeInstanceOf<ImportOutcome.Landed>()
+          // A brand-new character has nothing to test identity against, which is the offline-first
+          // arrival and the one door a passed-around file can still walk through. So it lands --
+          // and it says, to the player and to the log, that the file has been here before.
+          val outcome = rig.service.import(request(second, save()))
+
+          outcome.shouldBeInstanceOf<ImportOutcome.Landed>()
+          outcome.verdicts.map { it.toString() }.any { it.contains("this save file") } shouldBe true
         }
       }
 
@@ -416,8 +466,10 @@ class OfflineImportServiceTest :
           row.speciesCount shouldBe 1
           row.levelTotal shouldBe 70
           row.levelMax shouldBe 40
+          // Equal now, and both of them the character's own: the save's wallet stays behind, and
+          // what it claimed is in the verdicts rather than in these two columns.
           row.moneyBefore shouldBe started
-          row.moneyAfter shouldBe 12_345
+          row.moneyAfter shouldBe started
           row.badgesBefore shouldBe 0
           row.badgesAfter shouldBe 2
           row.trainerId shouldBe TRAINER_ID
@@ -433,7 +485,8 @@ class OfflineImportServiceTest :
           val before = checkNotNull(rig.store.getCharacter(id)).copy()
 
           rig.service.import(request(id, save(money = 900_000)))
-          checkNotNull(rig.store.getCharacter(id)).info.money shouldBe 900_000
+          // The file's 900,000 stayed in the file; the character kept the 4,000 it had here.
+          checkNotNull(rig.store.getCharacter(id)).info.money shouldBe before.info.money
 
           rig.service.undoLatest(id).shouldBeInstanceOf<UndoOutcome.Restored>()
 
@@ -445,41 +498,56 @@ class OfflineImportServiceTest :
         }
       }
 
-      test("the week's money allowance is a cap on the import, never a door") {
+      /*
+       * Money does not cross, and that is a wall rather than a cap (owner's call, 2026-09-06).
+       *
+       * It was a cap: a wallet a week, then a wallet a week per account. Every version of it was a
+       * number somebody had to defend, and each one still let an edited file spend on other
+       * people's games -- just more slowly. Money is the one thing an import brings that no mark
+       * can follow, so the two wallets are separate instead.
+       */
+      test("the save's money stays in the save, and the character keeps its own") {
         runTest {
           val (rig, id) = rigWithCharacter(backgroundScope)
           val started = checkNotNull(rig.store.getCharacter(id)).info.money
-          // A first import earlier in the same week that used all but a thousand of the allowance.
-          rig.imports.record(
-              ImportRecord(
-                  id = 1L,
-                  characterId = id,
-                  importedAt = clock.minusDays(2),
-                  playTimeSeconds = 0,
-                  saveSha256 = "b".repeat(64),
-                  clientRevision = 7,
-                  trainerId = TRAINER_ID,
-                  partyCount = 0,
-                  boxCount = 0,
-                  speciesCount = 0,
-                  levelTotal = 0,
-                  levelMax = 0,
-                  moneyBefore = 0,
-                  moneyAfter = rig.service.weeklyMoneyCap - 1_000,
-                  badgesBefore = 0,
-                  badgesAfter = 0,
-                  verdicts = emptyList(),
-                  snapshotVersion = 1),
-              ByteArray(0))
 
-          val outcome = rig.service.import(request(id, save(money = 500_000)))
+          val outcome = rig.service.import(request(id, save(money = 999_999)))
 
           outcome.shouldBeInstanceOf<ImportOutcome.Landed>()
-          // It landed. Only the money over the line stayed behind, and it said so.
-          checkNotNull(rig.store.getCharacter(id)).info.money shouldBe started + 1_000
+          checkNotNull(rig.store.getCharacter(id)).info.money shouldBe started
+          // Said out loud: the player is told where their money went, not left to find out.
           outcome.verdicts
               .map { it.toString() }
-              .any { it.startsWith("money: 500000 brought to ${started + 1_000}") } shouldBe true
+              .any { it.startsWith("money dropped:") && it.contains("999999") } shouldBe true
+        }
+      }
+
+      /*
+       * And the bag, which is money with an extra step: every item has a price and a mart pays half
+       * of it. Dropping the items would have been simpler and worse -- an item earned offline is
+       * the player's, and a Life Orb is worth having for what it does -- so they cross carrying a
+       * count of how many came from the file, and a mart will not buy those.
+       */
+      test("what the bag brought is marked, so a mart will not turn it into money") {
+        runTest {
+          val (rig, id) = rigWithCharacter(backgroundScope)
+
+          rig.service.import(request(id, save())).shouldBeInstanceOf<ImportOutcome.Landed>()
+
+          checkNotNull(rig.store.getCharacter(id)).items[SUN_STONE] shouldBe 2
+          rig.offlineItems.load(id)[SUN_STONE] shouldBe 2
+        }
+      }
+
+      test("an undo puts the marks back with the bag they are about") {
+        runTest {
+          val (rig, id) = rigWithCharacter(backgroundScope)
+          rig.service.import(request(id, save())).shouldBeInstanceOf<ImportOutcome.Landed>()
+
+          rig.service.undoLatest(id).shouldBeInstanceOf<UndoOutcome.Restored>()
+
+          // The character is what it was before the file, and so is what it may sell.
+          rig.offlineItems.load(id).isEmpty() shouldBe true
         }
       }
 
