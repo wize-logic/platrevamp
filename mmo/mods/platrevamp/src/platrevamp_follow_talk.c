@@ -1395,6 +1395,28 @@ static void talk_free(Talk *t)
         t->menu = NULL;
     }
     if (t->follower != NULL) {
+        /* GIVE THE MOVEMENT ACTION BACK, or the follower never walks again.
+         *
+         * LocalMapObj_SetAnimationCode -- the only way to turn an object here
+         * -- sets MAP_OBJ_STATUS_4, and that flag is the whole switch in
+         * MapObject_Move: with it set the object runs its movement ACTION and
+         * its movement TYPE is not consulted at all. Nothing in the engine
+         * clears it on the object's behalf; every caller of that setter owns
+         * it and hands it back (MapObject_FinishAnimation is the applymovement
+         * task's own sub_020656AC, and a script's turn is that machinery).
+         * This file called the setter twice -- the face on the press and one
+         * per animation frame -- and handed nothing back, so a talked-to
+         * follower sat on a finished FACE action for the rest of the session
+         * while MOVEMENT_TYPE_FOLLOW_PLAYER never ran again. Measured: the
+         * player walked thirteen tiles and the Pokemon stayed on the tile it
+         * had been spoken to on.
+         *
+         * The force-clear rather than sub_020656AC's checked one, because a
+         * talk can be torn down mid-animation (a warp, a full party menu) and
+         * the checked one leaves the flag set exactly then. It is the engine's
+         * own reset, and player_move.c uses it the same way.
+         */
+        sub_020656DC(t->follower);
         MapObject_SetPauseMovementOff(t->follower);
     }
     /* ReleaseAll. Its pair is taken in platrevamp_follow_talk_try, because the

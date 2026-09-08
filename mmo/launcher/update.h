@@ -60,9 +60,10 @@ int mmo_update_run(const char *url, const char *ca, const char *feed_dir,
  * WHAT THE CHANNEL SAYS IS CURRENT, without fetching anything else.
  *
  * The update above is for an install a front door rewrites file by file. An
- * APK is not one: the package installer owns it, and an app that finds itself
- * behind can only say so and point its player at the download. So this asks
- * the one question still worth asking -- what revision does the operator
+ * APK is not one: the package installer owns it, so an app that finds itself
+ * behind asks this first, and only when the answer is ahead of it fetches
+ * the package (mmo_update_fetch_package below) and hands it to the
+ * installer. This asks the one question -- what revision does the operator
  * publish -- and answers nothing else.
  *
  * Only `main_feed.txt` and its signature are fetched. update_feed.txt is the
@@ -82,6 +83,32 @@ int mmo_update_run(const char *url, const char *ca, const char *feed_dir,
 int mmo_update_latest_revision(const char *url, const char *ca,
                                const mmo_rsa_pubkey *key,
                                int *revision, char *msg, size_t msgcap);
+
+/*
+ * ONE PACKAGE OUT OF THE CHANNEL, PROVEN. The android channel is an install
+ * of one file -- the APK, listed in update_feed.txt with its sha256 and size
+ * like any other -- and the package installer, not this code, is what puts
+ * it in place. So this fetches both documents, verifies both signatures
+ * before parsing either, picks the one entry whose name ends in `suffix`
+ * (".apk"), streams it into `dest`, and holds the bytes to the signed hash
+ * and size. Anything short of that removes `dest` and says why.
+ *
+ * `tick`, when given, hears every arrival as (bytes so far, expected total),
+ * for a progress bar; the caller throttles its own drawing. `*revision` is
+ * what main_feed.txt names and `name` the entry's feed name, both for the
+ * line a player reads. No static state: the app calls this on a worker
+ * thread while its front door keeps drawing.
+ *
+ * Returns 0 with the package at `dest` and a line in `msg`, or -1 with the
+ * reason there.
+ */
+int mmo_update_fetch_package(const char *url, const char *ca,
+                             const mmo_rsa_pubkey *key, const char *suffix,
+                             const char *dest,
+                             void (*tick)(void *ud, long got, long total),
+                             void *ud, int *revision,
+                             char *name, size_t namecap,
+                             char *msg, size_t msgcap);
 
 #ifdef __cplusplus
 }

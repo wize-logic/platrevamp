@@ -321,6 +321,30 @@ else
     echo "       $(tail -1 "$tmp/folhdr.log")"
 fi
 
+# And the tables a FILL needs out of a checkout, which is the half a player's
+# machine cannot do for itself: which source member draws each follower, and
+# the source game's own follow mode and map section per map header. Frozen so
+# the launcher can fill a package from a cartridge alone, and gated here for
+# the same reason as the header above -- nothing about a .gen.h says it is old.
+if [ ! -f "$ROOT/src/follower_fill.gen.h" ]; then
+    bad "src/follower_fill.gen.h is committed beside the code that reads it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to regenerate the follower fill tables)"
+elif [ -z "$hg4" ] || [ ! -d "$hg4" ]; then
+    echo "  SKIP (no heartgold checkout to regenerate the follower fill tables)"
+elif python3 "$ROOT/tools/portfollow.py" --fill-header "$tmp/follower_fill.gen.h" \
+        --heartgold "$hg4" > "$tmp/folfill_hdr.log" 2>&1; then
+    if cmp -s "$tmp/follower_fill.gen.h" "$ROOT/src/follower_fill.gen.h"; then
+        ok "the committed follower fill tables are what their tree generates"
+    else
+        bad "the committed follower fill tables are what their tree generates"
+        echo "       regenerate: python3 mmo/tools/portfollow.py --fill-header"
+    fi
+else
+    bad "tools/portfollow.py --fill-header refused"
+    echo "       $(tail -1 "$tmp/folfill_hdr.log")"
+fi
+
 # THE BAND HAS TWO OWNERS AND THEY HAVE TO AGREE. The porter allocates graphics
 # ids from FOLLOWER_GFX_BASE and the client resolves a species to one with
 # MMO_FOLLOWER_GFX_BASE. They are the same number written in two languages, and
@@ -414,6 +438,156 @@ else
     else
         bad "the porter fills a package"
         tail -2 "$tmp/folfill.log" | sed 's/^/       /'
+    fi
+
+    # THE TWO FILLS ARE HELD TOGETHER, which is the whole argument for
+    # shipping the launcher's C one: a player has no Python and no checkout, so
+    # followcompose.c fills the same package from the same cartridge, and the
+    # only way that stays true is to fill it BOTH ways and require every byte
+    # to match. Same argument soundtrack_test.sh makes about its own pair.
+    if [ ! -x "$BUILD/platrevamp-launch" ]; then
+        echo "  SKIP (no launcher built; make -C mmo launcher)"
+    elif "$BUILD/platrevamp-launch" --compose-followers "$SRC4" \
+            "$tmp/cfollowers" > "$tmp/folc.log" 2>&1; then
+        if diff -r "$tmp/followers/.cooked" "$tmp/cfollowers/.cooked" \
+                > "$tmp/foldiff.log" 2>&1 \
+           && cmp -s "$tmp/followers/mod.toml" "$tmp/cfollowers/mod.toml"; then
+            ok "the launcher's fill is the porter's, byte for byte"
+        else
+            bad "the launcher's fill is the porter's, byte for byte"
+            head -3 "$tmp/foldiff.log" | sed 's/^/       /'
+        fi
+    else
+        bad "the launcher's own follower fill runs"
+        tail -2 "$tmp/folc.log" | sed 's/^/       /'
+    fi
+
+    # THE BASE IS ALLOCATED, NOT A CONSTANT, and this is the check that a
+    # follower package and a ported region can be loaded together at all. Both
+    # append to data/mmodel/mmodel.narc; pc_modfs claims by absolute index and
+    # refuses both a collision and a gap, so the follower fill has to start one
+    # past whatever else is loaded -- and has to go back to the image's own
+    # count when nothing else is. A synthetic sibling claiming 470..658 stands
+    # in for `hgss` here, so the check needs no second cartridge and does not
+    # care whether this machine has a ported region.
+    mkdir -p "$tmp/sib/other/.cooked/narc/data/mmodel/mmodel.narc"
+    i=470
+    while [ "$i" -le 658 ]; do
+        : > "$tmp/sib/other/.cooked/narc/data/mmodel/mmodel.narc/$i"
+        i=$((i + 1))
+    done
+    printf 'id = "other"\n' > "$tmp/sib/other/mod.toml"
+
+    if [ ! -x "$BUILD/platrevamp-launch" ]; then
+        echo "  SKIP (no launcher built; make -C mmo launcher)"
+    else
+        got=$("$BUILD/platrevamp-launch" --follower-base "$tmp/sib" "other")
+        if [ "$got" = "659 201" ]; then
+            ok "the fill allocates past a package that claims 470..658"
+        else
+            bad "the fill allocates past a package that claims 470..658" \
+                "wanted '659 201', got '$got'"
+        fi
+        got=$("$BUILD/platrevamp-launch" --follower-base "$tmp/sib" "nothing")
+        if [ "$got" = "470 201" ]; then
+            ok "and falls back to the image's own count when nothing claims"
+        else
+            bad "and falls back to the image's own count when nothing claims" \
+                "wanted '470 201', got '$got'"
+        fi
+        # The package must not allocate around ITSELF: a refill would walk up
+        # the archive a band at a time and the second one would leave a hole.
+        mkdir -p "$tmp/sib/followers/.cooked/narc/data/mmodel/mmodel.narc"
+        : > "$tmp/sib/followers/.cooked/narc/data/mmodel/mmodel.narc/1037"
+        got=$("$BUILD/platrevamp-launch" --follower-base "$tmp/sib" "other,followers")
+        if [ "$got" = "659 201" ]; then
+            ok "and a refill does not allocate around its own last fill"
+        else
+            bad "and a refill does not allocate around its own last fill" \
+                "wanted '659 201', got '$got'"
+        fi
+    fi
+
+    # A REFILL AT A NEW BASE LEAVES NOTHING OF THE OLD ONE. This is the bug the
+    # allocation created and the one that made the moved base a lie: a fill
+    # writes members by index, so a refill at a different base ADDS a band
+    # rather than replacing one. Measured before the fix: 757 members instead
+    # of 568, the stale 470..658 still claiming the ported region's, and the
+    # stamp saying the collision had been fixed.
+    if [ ! -x "$BUILD/platrevamp-launch" ]; then
+        :
+    elif "$BUILD/platrevamp-launch" --compose-followers "$SRC4" "$tmp/refill" \
+            470 201 > "$tmp/refill1.log" 2>&1 \
+         && "$BUILD/platrevamp-launch" --compose-followers "$SRC4" "$tmp/refill" \
+            659 201 > "$tmp/refill2.log" 2>&1; then
+        d="$tmp/refill/.cooked/narc/data/mmodel/mmodel.narc"
+        n=$(ls "$d" | wc -l)
+        lo=$(ls "$d" | sort -n | head -1)
+        hi=$(ls "$d" | sort -n | tail -1)
+        if [ "$n" = "568" ] && [ "$lo" = "659" ] && [ "$hi" = "1226" ]; then
+            ok "a refill at a new base leaves none of the old one behind"
+        else
+            bad "a refill at a new base leaves none of the old one behind" \
+                "$n members running $lo..$hi, wanted 568 running 659..1226"
+        fi
+        if [ "$(cat "$tmp/refill/composed.txt")" = "v1 566 659 201" ]; then
+            ok "and the stamp names the base it was actually filled at"
+        else
+            bad "and the stamp names the base it was actually filled at" \
+                "$(cat "$tmp/refill/composed.txt")"
+        fi
+    else
+        bad "a package refills over itself"
+        tail -1 "$tmp/refill2.log" | sed 's/^/       /'
+    fi
+
+    # And the two fills still agree AT THE MOVED BASE, which is the half that
+    # says the allocation is the same arithmetic on both sides and not two.
+    if [ ! -x "$BUILD/platrevamp-launch" ]; then
+        :
+    elif python3 "$ROOT/tools/portfollow.py" --rom "$SRC4" \
+            --pkg "$tmp/movedpy" --heartgold "$hg4" --after "$tmp/sib/other" \
+            > "$tmp/folmoved.log" 2>&1 \
+         && "$BUILD/platrevamp-launch" --compose-followers "$SRC4" \
+            "$tmp/movedc" 659 201 > "$tmp/folmovedc.log" 2>&1; then
+        if diff -r "$tmp/movedpy/.cooked" "$tmp/movedc/.cooked" \
+                > "$tmp/movediff.log" 2>&1; then
+            ok "both fills agree at the moved base, byte for byte"
+        else
+            bad "both fills agree at the moved base, byte for byte"
+            head -3 "$tmp/movediff.log" | sed 's/^/       /'
+        fi
+    else
+        bad "both fills run at a moved base"
+        tail -1 "$tmp/folmoved.log" "$tmp/folmovedc.log" | sed 's/^/       /'
+    fi
+
+    # And it is REACHED: filled at Play out of the player's own cartridge and
+    # named in the mods list without anybody typing it, which is the half that
+    # makes it a shipped feature rather than a developer's recipe.
+    if grep -Fq 'followcompose.c' "$ROOT/Makefile" \
+       && grep -Fq 'mmo_followcompose_ensure' "$ROOT/launcher/launcher.c" \
+       && grep -Fq '"followers"' "$ROOT/launcher/launch_plan.c"; then
+        ok "the launcher fills and names the package at Play"
+    else
+        bad "the launcher fills and names the package at Play" \
+            "followcompose is not built in, or start_play no longer asks it"
+    fi
+
+    # AND THE HANDHELD DOES BOTH TOO. Linking the filler is not calling it:
+    # the app linked followcompose.c cleanly for a whole afternoon while its
+    # front door composed only the soundtrack, so an RG556 got no follower and
+    # nothing said so. Both halves are named here because either one alone is
+    # the same silence -- a fill nobody loads, or a name with nothing behind it.
+    if grep -Fq 'followcompose.c' "$ROOT/Makefile.android" \
+       && grep -Fq 'mmo_followcompose_ensure' \
+                "$ROOT/android/src/mmo_frontdoor_launch.c" \
+       && grep -Fq 'fdl_compose_followers' "$ROOT/android/src/mmo_frontdoor.c" \
+       && grep -Fq '"followers"' "$ROOT/android/src/mmo_frontdoor.c"; then
+        ok "and the handheld's front door fills and names it too"
+    else
+        bad "and the handheld's front door fills and names it too" \
+            "the app links the filler without calling it, or never names the package"
     fi
 
     # Every member the tables name is the cartridge's own bytes, and the shiny

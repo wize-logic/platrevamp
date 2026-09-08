@@ -280,7 +280,7 @@ def headroom(blob: bytes) -> int:
     return 0 if best is None else best
 
 
-def emote_sources(image, dest_rom) -> tuple[bytes, bytes, list[bytes], int]:
+def emote_sources(image, dest_rom, after=None) -> tuple[bytes, bytes, list[bytes], int]:
     """The bubble's model, its sequence and its fourteen sheets, all checked.
 
     A texture whose shape is wrong is worse than no bubble: the model binds by
@@ -339,6 +339,8 @@ def emote_sources(image, dest_rom) -> tuple[bytes, bytes, list[bytes], int]:
                   " %d; appending from %d"
                   % (have, DST_EMOTE, PL_FLDEFF_COUNT, have))
         first = have
+    if after:
+        first = base_after(after, DST_EMOTE, first)
     return model, seq, sheets, first
 
 
@@ -622,8 +624,49 @@ def timeline(blob: bytes) -> tuple[int, int]:
     return facings, step * 4
 
 
+def narc_high(pkg: Path, archive: str) -> int:
+    """The highest member index a package claims in one archive, or -1."""
+    d = pkg / ".cooked/narc" / archive
+    high = -1
+    if not d.is_dir():
+        return -1
+    for f in d.iterdir():
+        if f.name.isdigit():
+            high = max(high, int(f.name))
+    return high
+
+
+def base_after(others: list[Path], archive: str, floor: int) -> int:
+    """Where this package's appended members start, beside those others.
+
+    WHY THIS IS NOT A CONSTANT, and it cost a silent 189-member collision to
+    find out. `pc_modfs` claims a member by its ABSOLUTE index and enforces two
+    rules that pull against each other: two packages must not claim the same
+    index (the later wins and the earlier loses its art without a word the
+    player will see), and the claimed indices must run from the built image's
+    own count with NO GAP -- an "append hole" is a boot error by name. So a
+    base that is right alone is wrong beside another package, and a base that
+    is right beside one is a hole without it. `hgss` takes 470..658 for Johto
+    and Kanto's ported people and a follower fill at the same 470 overwrote
+    them; a follower fill hard-coded at 659 would refuse to boot without it.
+
+    One past the highest anybody else claims is the only number that satisfies
+    both, and it is why `--after` names the packages that will be LOADED rather
+    than every directory that happens to exist: counting one the player is not
+    loading leaves the gap it would have filled.
+    """
+    at = floor
+    for other in others:
+        if other.name == "followers":
+            continue
+        high = narc_high(other, archive)
+        if high >= at:
+            at = high + 1
+    return at
+
+
 def fill(rom: Path, pkg: Path, hg: Path, shiny: bool, talk: bool,
-         dest_rom: Path | None) -> int:
+         dest_rom: Path | None, after: list[Path] | None = None) -> int:
     sys.path.insert(0, str(gf._engine_pc() or ""))
     try:
         from modport import NitroRom                            # noqa: E402
@@ -647,6 +690,13 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool, talk: bool,
             print("portfollow: the destination image holds %d mmodel members, "
                   "not %d; appending from %d" % (have, PL_MMODEL_COUNT, have))
         first_member = have
+    if after:
+        moved = base_after(after, DST_MMODEL, first_member)
+        if moved != first_member:
+            print("portfollow: %s starts at %d rather than %d, past %s"
+                  % (DST_MMODEL, moved, first_member,
+                     ", ".join(p.name for p in after)))
+        first_member = moved
 
     seq_member, seq_why = gf._walk_sequence(mmodel)
     if seq_member is None:
@@ -663,7 +713,7 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool, talk: bool,
         talk_src = talk_sources(image, image.narc_members(SRC_TALK_MSG))
         talk_secs = talk_mapsecs(hg, TALK_MAP_SECTIONS + 1)
         talk_modes = talk_followmodes(hg, len(talk_secs))
-        emote_src = emote_sources(image, dest_rom)
+        emote_src = emote_sources(image, dest_rom, after)
 
     # Every member the fill will write, checked before any of it is staged.
     art = []
@@ -824,15 +874,103 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool, talk: bool,
     return 0
 
 
+def fill_header(out: Path, hg: Path) -> int:
+    """The three tables a fill needs that come out of a CHECKOUT, as C.
+
+    WHY THERE IS A SECOND GENERATED HEADER. `follower_index.gen.h` is the
+    arithmetic the running client does at every spawn: species in, graphics id
+    out. None of it says which member of the source cartridge to COPY, and a
+    fill is nothing but copies. Those three answers are read out of the
+    decompilation here (`build`'s member map, and the two map-header readers
+    above), which is fine for a developer with a checkout and no use at all to a
+    player who has neither Python nor one.
+
+    So they are frozen into C the way `soundtables.gen.h` freezes the curated
+    sound tables: the RESEARCH stays in this file and needs a checkout, and the
+    APPLY half compiles the answer in and needs only the player's cartridge.
+    Everything else a fill reads -- the art, the sequences, the five talk
+    tables, the fourteen bubbles -- is already on the cartridge and is copied
+    from it, so this is the whole of what cannot be.
+
+    Indexed the way the fill walks them: the member table by sprite ORDINAL
+    (sprite id minus the first, which is the same order the package appends in
+    and so the same order as the graphics ids), and the two map tables by the
+    source game's own map header id.
+    """
+    rows, expansion, base, lo, hi, _spare = gf.build(hg)
+    members = [gf._member_for(rows, expansion, sid)
+               for sid in sorted(expansion)]
+    modes = talk_followmodes(hg, TALK_MAP_SECTIONS + 1)
+    secs = talk_mapsecs(hg, TALK_MAP_SECTIONS + 1)
+
+    def arr(kind, name, count_macro, vals, per):
+        body = []
+        for i in range(0, len(vals), per):
+            body.append("    " + " ".join("%d," % v for v in vals[i:i + per]))
+        return ["static const %s %s[%s] = {" % (kind, name, count_macro),
+                *body, "};", ""]
+
+    lines = [
+        "/* follower_fill.gen.h -- GENERATED by tools/portfollow.py "
+        "--fill-header; DO NOT EDIT.",
+        " *",
+        " * What a follower fill has to know that is NOT on the cartridge it",
+        " * reads. A player has no decompilation checkout, so the three answers",
+        " * this file carries are frozen here and the fill in the launcher",
+        " * compiles them in; the bytes themselves still come from the",
+        " * player's own Heart Gold or Soul Silver image and are never",
+        " * shipped.",
+        " *",
+        " * kFollowerSrcMember  which mmodel.narc member of the SOURCE image",
+        " *                     draws each follower, in the order a package",
+        " *                     appends them, so member i lands at",
+        " *                     MMO_FOLLOWFILL_DST_FIRST + i and wears",
+        " *                     graphics id MMO_FOLLOWER_GFX_BASE + i.",
+        " * kFollowerMode       the source game's own two-bit follow mode per",
+        " *                     one of its map headers, plus bit 2 for the",
+        " *                     eleven Bell Tower maps a Diglett is turned away",
+        " *                     from. 255 is a header with no answer.",
+        " * kFollowerMapSec     the map section each source header belongs to,",
+        " *                     which is the talk's per-section condition",
+        " *                     table. 255 is a header with no section.",
+        " */",
+        "",
+        "#define MMO_FOLLOWFILL_SPRITES   %d" % len(members),
+        "#define MMO_FOLLOWFILL_HEADERS   %d" % len(modes),
+        "#define MMO_FOLLOWFILL_MAPSECS   %d" % len(secs),
+        "#define MMO_FOLLOWFILL_DST_FIRST %d"
+        "  /* portfollow.py's PL_MMODEL_COUNT */" % PL_MMODEL_COUNT,
+        "#define MMO_FOLLOWFILL_SPRITE_LO %d"
+        "  /* the first follower sprite id on the source */" % lo,
+        "",
+    ]
+    lines += arr("unsigned short", "kFollowerSrcMember",
+                 "MMO_FOLLOWFILL_SPRITES", members, 12)
+    lines += arr("unsigned char", "kFollowerMode",
+                 "MMO_FOLLOWFILL_HEADERS", list(modes), 20)
+    lines += arr("unsigned char", "kFollowerMapSec",
+                 "MMO_FOLLOWFILL_MAPSECS", list(secs), 20)
+    out.write_text("\n".join(lines))
+    print("portfollow: %d source members, %d follow modes, %d map sections"
+          " -> %s" % (len(members), len(modes), len(secs), out))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     rom = pkg = dest_rom = hg = None
     shiny = True
     talk = True
+    header = None
+    after: list[Path] = []
 
     i = 1
     while i < len(argv):
         a = argv[i]
-        if a == "--rom" and i + 1 < len(argv):
+        if a == "--fill-header":
+            header = (Path(argv[i + 1]) if i + 1 < len(argv)
+                      else MMO / "src" / "follower_fill.gen.h")
+            i += 2 if i + 1 < len(argv) else 1
+        elif a == "--rom" and i + 1 < len(argv):
             rom = Path(argv[i + 1]); i += 2
         elif a == "--pkg" and i + 1 < len(argv):
             pkg = Path(argv[i + 1]); i += 2
@@ -840,6 +978,10 @@ def main(argv: list[str]) -> int:
             dest_rom = Path(argv[i + 1]); i += 2
         elif a == "--heartgold" and i + 1 < len(argv):
             hg = Path(argv[i + 1]); i += 2
+        elif a == "--after" and i + 1 < len(argv):
+            # A package this fill has to allocate around, repeatable. Name
+            # exactly the ones that will be LOADED beside it: see base_after.
+            after.append(Path(argv[i + 1])); i += 2
         elif a == "--no-shiny":
             shiny = False; i += 1
         elif a == "--no-talk":
@@ -847,9 +989,21 @@ def main(argv: list[str]) -> int:
         else:
             die("unknown argument %r; see the header of this file" % a)
 
-    if rom is None or pkg is None:
+    if header is None and (rom is None or pkg is None):
         die("usage: portfollow.py --rom <nds> --pkg <dir> [--no-shiny] "
-            "[--no-talk] [--dest-rom <nds>] [--heartgold <dir>]")
+            "[--no-talk] [--dest-rom <nds>] [--heartgold <dir>] "
+            "[--after <pkg-dir>]...\n"
+            "   or: portfollow.py --fill-header [out.h] [--heartgold <dir>]")
+    if header is not None:
+        # The tables only, out of a checkout. No cartridge is read and none is
+        # asked for: this is the half a player's machine cannot do, frozen so
+        # that it does not have to.
+        if hg is None:
+            hg = gf.decomp_dir("pokeheartgold")
+        if hg is None or not hg.is_dir():
+            die("need a heartgold checkout for the fill tables; pass "
+                "--heartgold or set DECOMP_DIR")
+        return fill_header(header, hg)
     if rom.is_dir():
         die("%s is a directory -- a decompilation checkout is not a source. "
             "Content crosses from a cartridge image the player owns" % rom)
@@ -864,7 +1018,7 @@ def main(argv: list[str]) -> int:
         die("need a heartgold checkout for the follower table; pass "
             "--heartgold or set DECOMP_DIR")
 
-    return fill(rom, pkg, hg, shiny, talk, dest_rom)
+    return fill(rom, pkg, hg, shiny, talk, dest_rom, after)
 
 
 if __name__ == "__main__":

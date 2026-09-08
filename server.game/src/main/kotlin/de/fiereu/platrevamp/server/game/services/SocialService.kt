@@ -33,8 +33,11 @@ constructor(
     private val characterStore: CharacterStore,
 ) {
 
-  fun sendFriendList(ctx: SessionContext) {
+  suspend fun sendFriendList(ctx: SessionContext) {
     val state = ctx.attributes[PLAYER_STATE] ?: return
+    // The account's lists are read in here, on the way into the world, because every other path
+    // that reads them cannot wait on a database.
+    socialStore.load(state.userId)
     ctx.send(buildFriendList(state.userId))
   }
 
@@ -49,7 +52,7 @@ constructor(
     }
   }
 
-  fun onAddFriend(event: PacketEvent<AddFriendPacket>) {
+  suspend fun onAddFriend(event: PacketEvent<AddFriendPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val name = event.packet.username
@@ -58,7 +61,7 @@ constructor(
     ctx.send(buildFriendList(state.userId))
   }
 
-  fun onRemoveFriend(event: PacketEvent<RemoveFriendPacket>) {
+  suspend fun onRemoveFriend(event: PacketEvent<RemoveFriendPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val name = event.packet.username
@@ -67,7 +70,7 @@ constructor(
     ctx.send(buildFriendList(state.userId))
   }
 
-  fun onBlockPlayer(event: PacketEvent<BlockPlayerPacket>) {
+  suspend fun onBlockPlayer(event: PacketEvent<BlockPlayerPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val packet = event.packet
@@ -84,7 +87,7 @@ constructor(
         ))
   }
 
-  fun onUnblockPlayer(event: PacketEvent<UnblockPlayerPacket>) {
+  suspend fun onUnblockPlayer(event: PacketEvent<UnblockPlayerPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val name = event.packet.username

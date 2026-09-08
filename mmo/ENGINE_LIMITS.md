@@ -888,8 +888,10 @@ build in this repository:
   is unchanged.
 * The host surface is the stereo ring at the rate the page advertises:
   32,728 Hz, the console's, or 48,000 with cubic interpolation when the
-  engine's `PC_AUDIO_RATE` / `PC_AUDIO_INTERP` ask for it, which the
-  launcher's `sound hd` (the default) does. `launcher.cfg`
+  engine's `PC_AUDIO_RATE` / `PC_AUDIO_INTERP` ask for it, which every
+  session this client starts does -- the engine's default stays the
+  console's, because the oracle and the pins are, and the finer output is
+  not a setting on this side any more. `launcher.cfg`
   already had `audio` on/off. The engine already had
   `Sound_SetPlayerVolume` (0–127) and cartridge ducking uses it.
 

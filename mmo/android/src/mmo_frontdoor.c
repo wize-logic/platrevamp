@@ -43,6 +43,10 @@
 
 #include "mmo_frontdoor_launch.h"
 
+#ifdef __ANDROID__
+#include <android/asset_manager.h>
+#endif
+
 #define FD_USER_MAX 64
 #define FD_PASS_MAX 64
 
@@ -55,7 +59,6 @@ enum { FOCUS_NONE = 0, FOCUS_USER, FOCUS_PASS };
 struct fd_settings {
     char user[FD_USER_MAX];
     int hd3d;          /* 2 sd, 3 hd, 4 ultra; sd, hd or ultra in the file */
-    int sound;         /* 0 ds, 1 hd; ds or hd in the file: the mixer's output */
     int viewport;      /* 0 auto, 1 native */
     int filter;        /* 0 nearest, 1 linear, 2 scale2x */
     int rs;            /* 1..4 */
@@ -134,7 +137,8 @@ struct frontdoor {
     int slot_ok[3];
     char slot_why[3][160];
     int rom_slot;                /* the slot the picker that is up answers for */
-    int first_missing;           /* the slot the big button asks for next */
+    int slots_ready;             /* how many of the three are, for the footer */
+    char warn[120];              /* LOGIN pressed with a cartridge missing */
     int on_carts;                /* the cartridges face owns the glass */
     int on_restore;              /* the restore face does */
     /* One line under the panel: what the last run left, what this press
@@ -157,6 +161,57 @@ struct frontdoor {
 /* ------------------------------------------------------------------ */
 /* Art and small files                                                 */
 /* ------------------------------------------------------------------ */
+
+/*
+ * The package's own copy of the art. The desktop finds bg.png and
+ * wordmark.png beside its program; an app has no beside, so they travel as
+ * assets and the activity hands the manager over before the door opens. A
+ * file under <external>/launcher still wins, which is how a picture is tried
+ * on a device without a rebuild.
+ */
+#ifdef __ANDROID__
+static AAssetManager *fd_assets;
+#endif
+
+void mmo_frontdoor_assets(void *mgr)
+{
+#ifdef __ANDROID__
+    fd_assets = (AAssetManager *)mgr;
+#else
+    (void)mgr;
+#endif
+}
+
+static unsigned char *fd_asset_slurp(const char *name, size_t *len)
+{
+#ifdef __ANDROID__
+    char path[128];
+    AAsset *a;
+    unsigned char *buf;
+    off_t n;
+
+    if (fd_assets == NULL)
+        return NULL;
+    snprintf(path, sizeof path, "launcher/%s", name);
+    a = AAssetManager_open(fd_assets, path, AASSET_MODE_BUFFER);
+    if (a == NULL)
+        return NULL;
+    n = AAsset_getLength(a);
+    buf = n > 0 ? malloc((size_t)n) : NULL;
+    if (buf == NULL || AAsset_read(a, buf, (size_t)n) != n) {
+        free(buf);
+        AAsset_close(a);
+        return NULL;
+    }
+    AAsset_close(a);
+    *len = (size_t)n;
+    return buf;
+#else
+    (void)name;
+    (void)len;
+    return NULL;
+#endif
+}
 
 static unsigned char *fd_slurp(const char *path, size_t *len)
 {
@@ -190,8 +245,13 @@ static SDL_Texture *fd_texture(SDL_Renderer *ren, const char *dir,
     size_t len = 0;
     SDL_Texture *t;
 
-    snprintf(path, sizeof path, "%s/%s", dir, name);
-    buf = fd_slurp(path, &len);
+    buf = NULL;
+    if (dir != NULL) {
+        snprintf(path, sizeof path, "%s/%s", dir, name);
+        buf = fd_slurp(path, &len);
+    }
+    if (buf == NULL)
+        buf = fd_asset_slurp(name, &len);
     if (buf == NULL)
         return NULL;
     rgba = view_ui_png(buf, len, w, h);
@@ -222,7 +282,6 @@ static const char *const fd_layouts[4] = { "smart", "stacked", "wide",
 static const char *const fd_filters[3] = { "nearest", "linear", "scale2x" };
 static const char *const fd_buttons[3] = { "normal", "start-is-x", "l-is-a" };
 static const char *const fd_hd3d[3]    = { "sd", "hd", "ultra" };
-static const char *const fd_sound[2]   = { "ds", "hd" };
 /* AUTO IS THE DEFAULT AND IS NOT A FENCE-SIT: a phone never sends a gamepad
  * keycode and keeps the drawn pad, a handheld with sticks sends one on its
  * first press and drops it. The other two are for the player who wants it
@@ -239,8 +298,6 @@ static void fd_settings_defaults(struct fd_settings *s)
 {
     memset(s, 0, sizeof *s);
     s->hd3d = 2;
-    s->sound = 0;              /* the console's own mixer, the desktop's
-                                  default since the launcher made it so */
     s->touch = 1;              /* auto: the device decides, see fd_touch */
     s->touch_alpha = 100;
     s->touch_size = 100;
@@ -326,8 +383,9 @@ static void fd_settings_load(struct fd_settings *s)
          * of it: the field camera stands at 130 percent in every session. */
         else if (strcmp(line, "hd3d") == 0)
             s->hd3d = fd_hd3d_value(sp + 1);
-        else if (strcmp(line, "sound") == 0)
-            s->sound = fd_name_index(fd_sound, 2, sp + 1, 1);
+        /* sound is read as nothing for the same reason: the mixer runs at
+         * 48,000 with cubic interpolation in every session, and a file
+         * written while it was a row still has to start the door. */
         else if (strcmp(line, "rom") == 0)
             snprintf(s->rom, sizeof s->rom, "%s", sp + 1);
         else if (strcmp(line, "rom-hg") == 0)
@@ -393,7 +451,6 @@ static void fd_settings_save(const struct fd_settings *s)
     if (s->user[0] != '\0')
         fprintf(f, "user %s\n", s->user);
     fprintf(f, "hd3d %s\n", fd_hd3d[s->hd3d - 2]);
-    fprintf(f, "sound %s\n", fd_sound[s->sound]);
     fprintf(f, "viewport %s\n", s->viewport ? "native" : "auto");
     fprintf(f, "filter %s\n", fd_filters[s->filter]);
     fprintf(f, "render-scale %d\n", s->rs);
@@ -635,12 +692,20 @@ static void fd_slots_status(struct frontdoor *d)
             first = slot;
     }
     d->rom_ok = first < 0;
+    d->slots_ready = 0;
+    for (slot = 0; slot < 3; slot++)
+        d->slots_ready += d->slot_ok[slot] ? 1 : 0;
+    /* The count comes first when one is missing: a player who reads "No
+     * Platinum cartridge chosen yet" and finds one has done a third of the
+     * job, and the line should say so before it names the next slot. */
     if (d->rom_ok)
         snprintf(d->rom_why, sizeof d->rom_why,
                  "Platinum, Heart Gold and Black ready");
     else
-        snprintf(d->rom_why, sizeof d->rom_why, "%s", d->slot_why[first]);
-    d->first_missing = first < 0 ? 0 : first;
+        snprintf(d->rom_why, sizeof d->rom_why, "%d of 3 cartridges -- %s",
+                 d->slots_ready, d->slot_why[first]);
+    if (d->rom_ok)
+        d->warn[0] = '\0';
 }
 
 /*
@@ -758,11 +823,13 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     setenv("PLATREVAMP_CAMERA_DISTANCE", "130", 0);
     snprintf(buf, sizeof buf, "%d", s.hd3d);
     setenv("PC_HD3D", buf, 0);
-    /* The mixer's output: hd is 48,000 a second with cubic interpolation
-     * between a channel's samples, which this device's AAudio then plays
-     * as it is; ds is the console's own 32,728 Hz hold, resampled here. */
-    setenv("PC_AUDIO_RATE", s.sound ? "48000" : "0", 0);
-    setenv("PC_AUDIO_INTERP", s.sound ? "cubic" : "none", 0);
+    /* The mixer's output, the same in every session and on every platform:
+     * 48,000 a second with cubic interpolation between a channel's samples,
+     * which is also the rate this device's AAudio opens at, so the sink's
+     * resampler drops out. The console's own 32,728 Hz hold is the engine
+     * oracle's, and was never a row worth offering a player. */
+    setenv("PC_AUDIO_RATE", "48000", 0);
+    setenv("PC_AUDIO_INTERP", "cubic", 0);
     setenv("PC_ASPECT", s.viewport ? "native" : "auto", 0);
     snprintf(buf, sizeof buf, "%d", s.music);
     setenv("PLATREVAMP_MUSIC", buf, 0);
@@ -834,30 +901,67 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
      * makes the same refusal for the same reason. Here it goes to the log,
      * which is the only place an app can say anything at this point.
      */
-    if (s.soundtrack != 0) {
+    {
         const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
-        char root[512], pkg[64], probe[600];
+        char root[512], pkg[64], probe[600], list[192];
         FILE *f;
 
-        snprintf(pkg, sizeof pkg, "sound_%s_%s", fd_track_pkg[s.soundtrack],
-                 fd_track_pkg[s.soundtrack]);
         snprintf(root, sizeof root, "%s/mods", ext != NULL ? ext : ".");
+        list[0] = '\0';
+
         /* A package is a DIRECTORY with a mod.toml in it (mmo/mods/), so the
          * manifest is what proves one is really there -- a bare directory
          * left behind by a half-finished push would otherwise pass. */
-        snprintf(probe, sizeof probe, "%s/%s/mod.toml", root, pkg);
+
+        /* THE FOLLOWER PACKAGE NAMES ITSELF, first, because nobody can type
+         * it: it is filled from the player's own cartridge at the press
+         * (fd_go) rather than shipped, so unlike a soundtrack there is no
+         * setting to read. The desktop plan does the same in plan_build. */
+        snprintf(probe, sizeof probe, "%s/followers/mod.toml", root);
         f = fopen(probe, "rb");
         if (f != NULL) {
             fclose(f);
+            snprintf(list, sizeof list, "followers");
+            fprintf(stderr, "frontdoor: a Pokemon walks behind you"
+                    " (followers)\n");
+        }
+
+        if (s.soundtrack != 0) {
+            snprintf(pkg, sizeof pkg, "sound_%s_%s",
+                     fd_track_pkg[s.soundtrack], fd_track_pkg[s.soundtrack]);
+            snprintf(probe, sizeof probe, "%s/%s/mod.toml", root, pkg);
+            f = fopen(probe, "rb");
+            if (f != NULL) {
+                fclose(f);
+                /* LAST, so its one claim over the sound archive wins, which is
+                 * the order the desktop plan appends it in too. */
+                if (list[0] != '\0')
+                    snprintf(list + strlen(list), sizeof list - strlen(list),
+                             ",%s", pkg);
+                else
+                    snprintf(list, sizeof list, "%s", pkg);
+                fprintf(stderr, "frontdoor: soundtrack %s (%s)\n",
+                        fd_tracks[s.soundtrack], pkg);
+            } else {
+                /* Refused BY NAME when it is not there, which is the whole
+                 * reason this checks rather than just setting the variable.
+                 * The engine's claim walk skips a package it cannot find
+                 * WITHOUT SAYING SO, and the player would get Platinum back
+                 * with no way to tell whether the setting had failed or the
+                 * music simply sounds like that. */
+                fprintf(stderr, "frontdoor: soundtrack %s asked for, but %s/%s"
+                        " is not on this device -- the cartridge's own music"
+                        " plays instead\n",
+                        fd_tracks[s.soundtrack], root, pkg);
+            }
+        }
+
+        /* ONE list, set ONCE. setenv here does not overwrite (the 0), so two
+         * calls would silently keep only the first package and drop the
+         * other. */
+        if (list[0] != '\0') {
             setenv("PC_MODS_DIR", root, 0);
-            setenv("PC_MODS", pkg, 0);
-            fprintf(stderr, "frontdoor: soundtrack %s (%s)\n",
-                    fd_tracks[s.soundtrack], pkg);
-        } else {
-            fprintf(stderr, "frontdoor: soundtrack %s asked for, but %s/%s"
-                    " is not on this device -- the cartridge's own music"
-                    " plays instead\n",
-                    fd_tracks[s.soundtrack], root, pkg);
+            setenv("PC_MODS", list, 0);
         }
     }
 
@@ -1070,6 +1174,9 @@ static void fd_rom_up(struct fd_rom *r)
 struct fd_rects {
     struct platrevamp_rect panel, user_b, pass_b, rem_b, login_b, out_b, exit_b;
     struct platrevamp_rect settings_b, rom_b;
+    /* The updater's own button on the rail; it writes the label
+     * (mmo_update_notice_label), the door only draws it. */
+    struct platrevamp_rect update_b;
     /* The desktop's second row and its two neighbours: PLAY OFFLINE, the
      * restore button beside it, and the take-my-save-online box above. */
     struct platrevamp_rect off_b, restore_b, take_b;
@@ -1093,9 +1200,11 @@ struct fd_vrects {
  * value between < and > at a finger's size, in the order a player meets
  * their effects -- the picture first, the window rows after, sound last. The
  * camera is not a row: it stands at 130 percent everywhere, the desktop's
- * own retirement of the choice (mmo/SETTINGS.md).
+ * own retirement of the choice (mmo/SETTINGS.md). Neither is the mixer's
+ * output, retired the same way on 2026-09-07: every session mixes at 48,000
+ * with cubic interpolation, which is the rate AAudio opens at here anyway.
  */
-#define FD_SROWS 14
+#define FD_SROWS 13
 
 struct fd_srects {
     struct platrevamp_rect panel, row[FD_SROWS], dec[FD_SROWS], inc[FD_SROWS];
@@ -1105,7 +1214,8 @@ struct fd_srects {
 /*
  * THE PITCH IS DERIVED, NOT WRITTEN DOWN. A fixed 34 was fine while there
  * were ten rows -- 52 + 340 + 56 is 448 against a 540-high face -- and stops
- * being fine as rows are added: fourteen of them want 584 and the last four
+ * being fine as rows are added: thirteen of them want 550 on that same face
+ * and the bottom of the panel -- the last row and the Done button with it --
  * would have been drawn past the bottom of the glass, reachable by nothing.
  *
  * So the pitch is whatever fits, down to a floor. The row box and the two
@@ -1195,16 +1305,13 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
     case 5: snprintf(out, cap, "%dx", s->ui_scale); break;
     case 6: snprintf(out, cap, "%d", s->music); break;
     case 7: snprintf(out, cap, "%d", s->sfx); break;
-    /* The mixer's output, the desktop's SOUND row: the console's own rate,
-     * or 48,000 a second with cubic interpolation between samples. */
-    case 8: snprintf(out, cap, "%s", s->sound ? "HD" : "DS"); break;
     /* EXPLICIT, not the default it used to be. The default arm here and in
      * fd_srow_step is the button mode, so a row added without a case of its
      * own does not sit inert -- it silently edits the buttons instead. */
-    case 9: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
-    case 10: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
-    case 11: snprintf(out, cap, "%d%%", s->touch_alpha); break;
-    case 12: snprintf(out, cap, "%d%%", s->touch_size); break;
+    case 8: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
+    case 9: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
+    case 10: snprintf(out, cap, "%d%%", s->touch_alpha); break;
+    case 11: snprintf(out, cap, "%d%%", s->touch_size); break;
     default: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
     }
 }
@@ -1223,12 +1330,11 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
     case 5: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
     case 6: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
     case 7: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
-    case 8: s->sound = !s->sound; break;
-    case 9: s->button = (s->button + dir + 3) % 3; break;
-    case 10: s->touch = (s->touch + dir + 3) % 3; break;
-    case 11: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
+    case 8: s->button = (s->button + dir + 3) % 3; break;
+    case 9: s->touch = (s->touch + dir + 3) % 3; break;
+    case 10: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
              break;
-    case 12: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
+    case 11: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
              break;
     default: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
     }
@@ -1236,7 +1342,7 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
 
 static const char *const fd_srow_label[FD_SROWS] = {
     "3D resolution", "Viewport", "Filter", "Render scale", "Layout",
-    "UI scale (next start)", "Music", "SFX", "Sound mixer", "Button mode",
+    "UI scale (next start)", "Music", "SFX", "Button mode",
     "Touch controls", "Pad opacity", "Pad size", "Soundtrack"
 };
 
@@ -1302,8 +1408,8 @@ static void fd_draw_rom(struct frontdoor *d, int sw, int sh,
                  22, 26, 32, 255);
     view_ui_border(d->ren, R->panel.x, R->panel.y, R->panel.w, R->panel.h,
                    74, 85, 96);
-    snprintf(line, sizeof line, "CHOOSE YOUR %s CARTRIDGE",
-             mmo_launch_cart_name(d->rom_slot));
+    snprintf(line, sizeof line, "CHOOSE YOUR %s CARTRIDGE (%d OF 3)",
+             mmo_launch_cart_name(d->rom_slot), d->rom_slot + 1);
     for (i = 0; line[i] != '\0'; i++)
         if (line[i] >= 'a' && line[i] <= 'z')
             line[i] = (char)(line[i] - 'a' + 'A');
@@ -1365,18 +1471,38 @@ static void fd_draw_rom(struct frontdoor *d, int sw, int sh,
     fd_button(d, &R->cancel_b, "Back");
 }
 
+/*
+ * The picture, covering the window the way the desktop door covers its
+ * own, on every face; the flat launcher ground where the art is not to be
+ * had. Cover, not stretch: crop the art to the window's own shape.
+ */
+static void fd_draw_bg(struct frontdoor *d, int sw, int sh)
+{
+    SDL_SetRenderDrawColor(d->ren, 0x1c, 0x22, 0x28, 255);
+    SDL_RenderClear(d->ren);
+    if (d->bg != NULL) {
+        SDL_Rect dst = { 0, 0, sw, sh };
+        SDL_Rect src;
+        int vw = d->bg_w, vh = d->bg_h;
+
+        if (vw * sh > vh * sw)
+            vw = vh * sw / sh;
+        else
+            vh = vw * sh / sw;
+        src.x = (d->bg_w - vw) / 2;
+        src.y = (d->bg_h - vh) / 2;
+        src.w = vw;
+        src.h = vh;
+        SDL_RenderCopy(d->ren, d->bg, &src, &dst);
+    }
+}
+
 static void fd_draw_settings(struct frontdoor *d, int sw, int sh,
                              const struct fd_srects *S)
 {
     int i;
 
-    SDL_SetRenderDrawColor(d->ren, 0x1c, 0x22, 0x28, 255);
-    SDL_RenderClear(d->ren);
-    if (d->bg != NULL) {
-        SDL_Rect dst = { 0, 0, sw, sh };
-
-        SDL_RenderCopy(d->ren, d->bg, NULL, &dst);
-    }
+    fd_draw_bg(d, sw, sh);
     fd_frame(d, &S->panel, "SETTINGS");
     for (i = 0; i < FD_SROWS; i++) {
         char val[24];
@@ -1442,6 +1568,7 @@ static void fd_layout(struct frontdoor *d, int sw, int sh, int saved,
     o->exit_b = (struct platrevamp_rect){ sw - 208, sh - 34, 200, 26 };
     o->settings_b = (struct platrevamp_rect){ sw - 208, sh - 66, 200, 26 };
     o->rom_b = (struct platrevamp_rect){ sw - 208, sh - 98, 200, 26 };
+    o->update_b = (struct platrevamp_rect){ sw - 208, sh - 130, 200, 26 };
 }
 
 static void fd_clayout(int sw, int sh, struct fd_crects *o)
@@ -1510,13 +1637,7 @@ static void fd_draw_carts(struct frontdoor *d, int sw, int sh,
 {
     int i;
 
-    SDL_SetRenderDrawColor(d->ren, 0x1c, 0x22, 0x28, 255);
-    SDL_RenderClear(d->ren);
-    if (d->bg != NULL) {
-        SDL_Rect dst = { 0, 0, sw, sh };
-
-        SDL_RenderCopy(d->ren, d->bg, NULL, &dst);
-    }
+    fd_draw_bg(d, sw, sh);
     fd_frame(d, &C->panel, "CARTRIDGES");
     for (i = 0; i < 3; i++) {
         fd_text(d, C->panel.x + 16, C->row_y[i] + 2, mmo_launch_cart_name(i),
@@ -1525,7 +1646,9 @@ static void fd_draw_carts(struct frontdoor *d, int sw, int sh,
                 d->slot_ok[i] ? 0x96DE96u : 0xF0B096u);
         fd_button(d, &C->choose[i], "CHOOSE...");
     }
-    fd_text(d, C->panel.x + 16, C->done_b.y + 8,
+    /* Above the DONE row, not beside it: on the same line the sentence ran
+     * under the button. */
+    fd_text(d, C->panel.x + 16, C->done_b.y - 26,
             "Your own backups of all three; Play needs every one.", 0x929AA2u);
     fd_button(d, &C->done_b, "DONE");
     SDL_RenderPresent(d->ren);
@@ -1536,13 +1659,7 @@ static void fd_draw_saves(struct frontdoor *d, int sw, int sh,
 {
     int i;
 
-    SDL_SetRenderDrawColor(d->ren, 0x1c, 0x22, 0x28, 255);
-    SDL_RenderClear(d->ren);
-    if (d->bg != NULL) {
-        SDL_Rect dst = { 0, 0, sw, sh };
-
-        SDL_RenderCopy(d->ren, d->bg, NULL, &dst);
-    }
+    fd_draw_bg(d, sw, sh);
     fd_frame(d, &V->panel, "RESTORE SAVE");
     if (d->nsaves == 0)
         fd_text(d, V->row[0].x, V->row[0].y + 5, "No earlier save is kept yet.",
@@ -1566,27 +1683,7 @@ static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
     char masked[FD_PASS_MAX], line[MMO_TOKEN_NAME + 120];
     size_t i;
 
-    /* The picture, covering the window the way the desktop door covers
-     * its own; the flat launcher ground where the art is not on the
-     * device. */
-    SDL_SetRenderDrawColor(d->ren, 0x1c, 0x22, 0x28, 255);
-    SDL_RenderClear(d->ren);
-    if (d->bg != NULL) {
-        SDL_Rect dst = { 0, 0, sw, sh };
-        SDL_Rect src;
-        /* Cover, not stretch: crop the art to the window's own shape. */
-        int vw = d->bg_w, vh = d->bg_h;
-
-        if (vw * sh > vh * sw)
-            vw = vh * sw / sh;
-        else
-            vh = vw * sh / sw;
-        src.x = (d->bg_w - vw) / 2;
-        src.y = (d->bg_h - vh) / 2;
-        src.w = vw;
-        src.h = vh;
-        SDL_RenderCopy(d->ren, d->bg, &src, &dst);
-    }
+    fd_draw_bg(d, sw, sh);
 
     if (d->focus == FOCUS_NONE) {
         if (d->mark != NULL) {
@@ -1633,21 +1730,15 @@ static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
     fd_text(d, R->rem_b.x + R->rem_b.w + 8, R->rem_b.y + 1,
             "Remember My Name", 0xF2F2F2u);
 
-    /* The desktop's own move: the big button IS the cartridge flow until all
-     * three are ready, so choosing one never means finding the right small
-     * button first, and it names the slot it will ask for. */
-    if (d->rom_ok) {
-        fd_button(d, &R->login_b, "LOGIN");
-    } else {
-        char want[48];
-
-        snprintf(want, sizeof want, "CHOOSE %s...",
-                 mmo_launch_cart_name(d->first_missing));
-        for (i = 0; want[i] != '\0'; i++)
-            if (want[i] >= 'a' && want[i] <= 'z')
-                want[i] = (char)(want[i] - 'a' + 'A');
-        fd_button(d, &R->login_b, want);
-    }
+    /* LOGIN is LOGIN. It used to turn into CHOOSE PLATINUM... while a
+     * cartridge was missing and open a picker when pressed, and a button
+     * named after one game read as one game being the whole price. Now a
+     * press that cannot start says so, here under the button, and the
+     * CARTRIDGES button on the rail is the way in. */
+    fd_button(d, &R->login_b, "LOGIN");
+    if (d->warn[0] != '\0' && !d->rom_ok)
+        fd_text(d, R->panel.x + 20, R->login_b.y + R->login_b.h + 10,
+                d->warn, 0xF0B096u);
 
     /* The offer, in the desktop's words: the offline save is newer than the
      * copy the server was last given, and the box is the player's answer. */
@@ -1686,8 +1777,16 @@ static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
      * Above it, what the last run left behind or what this press is doing. */
     if (d->note[0] != '\0') {
         snprintf(line, sizeof line, "%.100s", d->note);
-        fd_text(d, 12, sh - 48, line, 0x81DDF1u);
+        fd_text(d, 12, sh - (d->rom_ok ? 48 : 68), line, 0x81DDF1u);
     }
+    /* Not one cartridge but three, said outright while any is missing: a
+     * footer that only names the next slot reads as if Platinum alone were
+     * the whole price, and a player finds out otherwise one picker later. */
+    if (!d->rom_ok)
+        fd_text(d, 12, sh - 48,
+                "Play needs your own backups of all three cartridges:"
+                " Platinum, Heart Gold and Black.",
+                0xF2F2F2u);
     fd_text(d, 12, sh - 26, d->rom_why,
             d->rom_ok ? 0x96DE96u : 0xF0B096u);
 
@@ -1705,13 +1804,22 @@ static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
     }
 
     fd_button(d, &R->settings_b, "SETTINGS");
-    fd_button(d, &R->rom_b, "CARTRIDGE");
+    fd_button(d, &R->rom_b, "CARTRIDGES");
     fd_button(d, &R->exit_b, "EXIT");
+    /* CHECK FOR UPDATES, and then whatever the check, the download or the
+     * install is doing: the updater writes the label. A build with no
+     * channel compiled in (every working tree) has no button at all. */
+    if (mmo_update_notice_available()) {
+        char label[48];
+
+        mmo_update_notice_label(label, sizeof label);
+        fd_button(d, &R->update_b, label);
+    }
 
     /* Last, so it sits over the door rather than under it, and only here:
      * the settings and picker faces present themselves and are not handling
-     * its taps. It draws nothing until the channel has answered, and on most
-     * runs it never draws at all. */
+     * its taps. It draws nothing until there is something to answer, and on
+     * most runs it never draws at all. */
     mmo_update_notice_draw(d->ren, &d->gpu, sw, sh);
     SDL_RenderPresent(d->ren);
 }
@@ -1803,6 +1911,7 @@ static int fd_go(struct frontdoor *d)
 {
     char paths[3][512], err[192], probe[600];
     const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
+    int cached = 0;
     FILE *f;
 
     d->note[0] = '\0';
@@ -1837,7 +1946,53 @@ static int fd_go(struct frontdoor *d)
             return -1;
         }
         d->note[0] = '\0';
+        cached = 1;
     }
+
+    /*
+     * AND THE POKEMON THAT WALKS BEHIND THE PLAYER, on its own gate.
+     *
+     * It cannot ride the soundtrack's: that branch runs only when a foreign
+     * soundtrack is chosen, and a player on Platinum's own music -- the
+     * default -- would never reach it, which is exactly how the app came to
+     * link the filler and never call it. The follower package is filled from
+     * Heart Gold whatever the music is set to.
+     *
+     * AND A REFUSAL DOES NOT STOP THE GAME, which is where this parts company
+     * with the soundtrack above. An uncomposed soundtrack is a file the engine
+     * will fail to open; an unfilled follower is a Pokemon that does not
+     * appear, and the client already declines that by name on its own. So this
+     * says why in the log and carries on, the desktop's rule (launcher.c).
+     */
+    snprintf(probe, sizeof probe, "%s/mods/followers/mod.toml",
+             ext != NULL ? ext : ".");
+    f = fopen(probe, "rb");
+    if (f != NULL)
+        fclose(f);
+    if (f == NULL) {
+        char hg[512];
+        const char *from = NULL;
+
+        if (cached) {
+            from = paths[MMO_LAUNCH_CART_HEARTGOLD];
+        } else {
+            fd_progress(d, "Copying your Heart Gold cartridge into the"
+                           " app...");
+            if (fd_slot_cache(&d->set, MMO_LAUNCH_CART_HEARTGOLD, hg,
+                              sizeof hg) == 0)
+                from = hg;
+        }
+        if (from == NULL) {
+            fprintf(stderr, "frontdoor: no Heart Gold cartridge, so nothing"
+                    " walks behind the player; the game starts without one\n");
+        } else if (fdl_compose_followers(from, fd_progress, d, err,
+                                         sizeof err) < 1) {
+            fprintf(stderr, "frontdoor: the follower package was not filled"
+                    " (%s); the game starts without one\n", err);
+        }
+        d->note[0] = '\0';
+    }
+
     if (d->offline)
         return fdl_prepare_offline(d->note, sizeof d->note);
     return fdl_prepare_online(d->take, d->note, sizeof d->note);
@@ -1893,8 +2048,9 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
 
     /* Ask the channel whether this build is behind, on a thread of its own
      * so a slow answer costs the door nothing. The panel appears if and when
-     * one arrives (mmo_update_notice.h); an app cannot patch itself, so the
-     * whole of what it can do is say so and offer the download. */
+     * one arrives (mmo_update_notice.h) and offers the update: the download
+     * is the updater's, the install is the package installer's, and the
+     * rail's CHECK FOR UPDATES button is the same ask by hand. */
     mmo_update_notice_ask();
 
     while (!submitted && !want_exit) {
@@ -1907,6 +2063,8 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
         int saved;
 
         SDL_GetRendererOutputSize(d.ren, &sw, &sh);
+        /* The installer's verdict arrives as a file; this is the read. */
+        mmo_update_notice_tick();
         /* Asked fresh every frame, the way the desktop's rom_status is: a
          * cartridge deleted while this face is up flips the button and the
          * footer the moment it happens, instead of at the next launch. */
@@ -2118,15 +2276,15 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                     d.remember = !d.remember;
                 } else if (fd_hit(&R.login_b, ev.button.x, ev.button.y)) {
                     /* NO CARTRIDGES, NO LOGIN -- the desktop's rule: the
-                     * press that cannot start the game asks for the first
-                     * missing one instead, which is what the button said it
-                     * would do. */
+                     * press that cannot start the game says why, under the
+                     * button, and opens nothing. */
                     if (d.rom_ok) {
                         d.offline = 0;
                         submitted = 1;
                     } else {
                         fd_focus(&d, FOCUS_NONE);
-                        fd_rom_ask(&d, d.first_missing);
+                        snprintf(d.warn, sizeof d.warn, "Choose your three"
+                                 " cartridges first (CARTRIDGES button).");
                     }
                 } else if (fd_hit(&R.off_b, ev.button.x, ev.button.y)) {
                     /* The second row. Every cartridge still, and no account
@@ -2136,7 +2294,8 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                         d.offline = 1;
                         submitted = 1;
                     } else {
-                        fd_rom_ask(&d, d.first_missing);
+                        snprintf(d.warn, sizeof d.warn, "Choose your three"
+                                 " cartridges first (CARTRIDGES button).");
                     }
                 } else if (d.nsaves > 0
                            && fd_hit(&R.restore_b, ev.button.x,
@@ -2157,6 +2316,11 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                     d.on_carts = 1;
                 } else if (fd_hit(&R.exit_b, ev.button.x, ev.button.y)) {
                     want_exit = 1;
+                } else if (mmo_update_notice_available()
+                           && fd_hit(&R.update_b, ev.button.x,
+                                     ev.button.y)) {
+                    fd_focus(&d, FOCUS_NONE);
+                    mmo_update_notice_press();
                 } else {
                     fd_focus(&d, FOCUS_NONE);
                 }
@@ -2186,7 +2350,8 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                             submitted = 1;
                         } else {
                             fd_focus(&d, FOCUS_NONE);
-                            fd_rom_ask(&d, d.first_missing);
+                            snprintf(d.warn, sizeof d.warn, "Choose your three"
+                                 " cartridges first (CARTRIDGES button).");
                         }
                     }
                 } else if (ev.key.keysym.sym == SDLK_ESCAPE) {

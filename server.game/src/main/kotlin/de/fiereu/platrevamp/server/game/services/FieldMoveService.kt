@@ -8,6 +8,7 @@ import de.fiereu.platrevamp.common.enums.TileBehavior
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
 import de.fiereu.platrevamp.maps.NpcDef
+import de.fiereu.platrevamp.maps.generated.sinnoh.SpawnLocations
 import de.fiereu.platrevamp.net.game.packets.EntityTransportationPacket
 import de.fiereu.platrevamp.net.game.packets.StoryFlagUpdatePacket
 import de.fiereu.platrevamp.net.game.packets.TRANSPORTATION_SURFING
@@ -15,6 +16,7 @@ import de.fiereu.platrevamp.server.game.script.Badge
 import de.fiereu.platrevamp.server.game.script.MovementStep
 import de.fiereu.platrevamp.server.game.session.PlayerState
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.StoredCharacter
 import io.github.oshai.kotlinlogging.KotlinLogging
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -26,10 +28,12 @@ private val log = KotlinLogging.logger {}
  *
  * Cut and Rock Smash clear an obstacle object and live in the field-move scripts alone. Surf,
  * Waterfall and Rock Climb move the avatar; Strength leaves a boulder on the map and makes it
- * pushable. The server owns the tile, the party and the badge, so it decides and then *tells* the
- * client. Surf rides as [EntityTransportationPacket]. Strength is the decomp's
- * `FLAG_STRENGTH_ACTIVE` — a visit-scoped flag, not a 0x28 bit (retail has none) — sent as a live
- * [StoryFlagUpdatePacket] and cleared on a map change.
+ * pushable; Fly crosses the region in one step, which is the only one of them the server cannot
+ * watch happen and has to judge after the fact ([flyLanding]). The server owns the tile, the party
+ * and the badge, so it decides and then *tells* the client. Surf rides as
+ * [EntityTransportationPacket]. Strength is the decomp's `FLAG_STRENGTH_ACTIVE` — a visit-scoped
+ * flag, not a 0x28 bit (retail has none) — sent as a live [StoryFlagUpdatePacket] and cleared on a
+ * map change.
  */
 @Singleton
 class FieldMoveService
@@ -168,6 +172,57 @@ constructor(
     }
   }
 
+  /**
+   * The spawn row a reported landing is Fly's, or null when the landing is not one at all.
+   *
+   * Fly is the one scene that crosses the world with no warp tile behind it, so the graph
+   * [de.fiereu.platrevamp.server.game.world.WarpNeighbours] reads cannot say anything about it and the
+   * landing arrives looking exactly like the teleport the audit's `IMPOSSIBLE_POSITION` check
+   * exists to refuse. What bounds it instead is that a Fly can only ever end in one of twenty
+   * places: the cartridge's own spawn table is the destination list, `Location_InitFly` copies the
+   * row's tile out of it verbatim, and the engine faces the player south on arrival. So a landing
+   * is Fly's only if it is a row, tile for tile.
+   *
+   * [header] is the engine's map header id, which is what the client reports and what the table
+   * holds; the wire's bank and map are its two halves.
+   */
+  fun flyLanding(header: Int, x: Int, z: Int): Int? =
+      SpawnLocations.FLY.indexOfFirst { it.mapHeaderId == header && it.x == x && it.z == z }
+          .takeIf { it >= 0 }
+          ?.plus(1)
+
+  /**
+   * Whether [stored] could have flown from where it was standing to the spawn row [flyId], which is
+   * the four things `FieldMoves_CheckFly` and the town map read between them.
+   *
+   * The Cobble Badge and a party member that knows the move are the engine's own gate on offering
+   * Fly at all, and both are the server's already. The map the player was on is the third: a Fly
+   * out of a cave, a gym or the Distortion World is not one the cartridge would have allowed, and
+   * without this the move would be an escape rope from anywhere to anywhere.
+   *
+   * The fourth is the one that reads like save state the server does not hold, and it is not. A
+   * destination is offered only once the player has stood in that town —
+   * `TryUnlockFlyLocationByMap` sets the row's own `FLAG_FIRST_ARRIVAL_*` on entry and
+   * `CheckFlyLocationUnlocked` reads it back — and that flag lives in the engine's `VarsFlags`,
+   * which the client diffs and reports whole (`platrevamp_script.c`) and this server seats back on the
+   * next join. So the visited set is already here, under [VmStoryKeys], written by the same map
+   * entry the cartridge writes it on. Measured 2026-09-07: characters that had walked into
+   * Twinleaf, Sandgem, Jubilife and Canalave held exactly those rows and no others.
+   */
+  fun canFlyTo(stored: StoredCharacter, from: MapDef?, flyId: Int): Boolean {
+    val row = SpawnLocations.flyLocation(flyId) ?: return false
+    val region = Region.byWireValue(stored.info.positionRegionId)?.name?.lowercase() ?: return false
+    if (Badge.COBBLE.keyIn(region) !in stored.storyFlags) return false
+    if (from?.flyAllowed != true) return false
+    if (VmStoryKeys.flag(stored.info.positionRegionId, row.firstArrivalFlagId) !in
+        stored.storyFlags) {
+      return false
+    }
+    return stored.pokemon.any {
+      it.container == PokemonContainer.PARTY && it.moves.any { move -> move.id == MOVE_FLY }
+    }
+  }
+
   private fun setStrength(session: SessionContext, state: PlayerState, active: Boolean) {
     if (state.strengthActive == active) return
     state.strengthActive = active
@@ -264,6 +319,8 @@ constructor(
     const val SINNOH_REGION: Byte = 3
     /** `MOVE_STRENGTH`, the move `FieldMoves_CheckStrength` looks for in the party. */
     const val MOVE_STRENGTH: Short = 70
+    /** `MOVE_FLY`, the move `FieldMoves_CheckFly` looks for in the party. */
+    const val MOVE_FLY: Short = 19
     /**
      * The decomp's `FLAG_STRENGTH_ACTIVE`. Sent live on 0x2A so the fused client can set the engine
      * sysflag; not a persisted story flag.

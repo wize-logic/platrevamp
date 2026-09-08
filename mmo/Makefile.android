@@ -294,13 +294,14 @@ $(APPOBJ)/mmo_frontdoor_launch.o: $(NROOT)/android/src/mmo_frontdoor_launch.c \
 
 # ------------------------------------------------- reading the channel
 #
-# FOUR FILES OF THE DESKTOP FRONT DOOR, FOR THE HALF OF IT THAT READS. The
-# app cannot update itself -- the package installer owns the APK -- so none
-# of the patcher comes over: what these four buy is one signed document
-# fetched and verified (mmo_update_latest_revision), which is how the front
-# door learns a newer build exists and offers its player the download.
-# mmo/FEED.md, "the android channel", says why that is a check and not an
-# update. They are the app's flags, not the viewer's: no SDL, no freetype.
+# FIVE FILES OF THE DESKTOP FRONT DOOR, FOR THE HALF OF IT THAT FETCHES. The
+# app cannot rewrite itself -- the package installer owns the APK -- so the
+# file-by-file patcher never runs here: what these buy is the signed channel
+# read (mmo_update_latest_revision), which is how the front door learns a
+# newer build exists, and the one-file fetch (mmo_update_fetch_package) that
+# brings the new APK down proven against the signed hash for the installer
+# to put in place. mmo/FEED.md, "the android channel", is the account. They
+# are the app's flags, not the viewer's: no SDL, no freetype.
 FEEDSRCS := feed.c feed_verify.c fetch.c update.c tls.c
 FEEDOBJS := $(FEEDSRCS:%.c=$(APPOBJ)/feed/%.o)
 
@@ -312,15 +313,16 @@ $(APPOBJ)/feed/%.o: $(NROOT)/launcher/%.c
 # tls.c compiles the roots in and reads the library's configuration.
 $(APPOBJ)/feed/tls.o: $(ROOTSGEN) $(MBEDTLS_CONF)
 
-# TWO MORE OF THE DESKTOP FRONT DOOR, FOR THE HALF THAT PLAYS. The plan
+# THREE MORE OF THE DESKTOP FRONT DOOR, FOR THE HALF THAT PLAYS. The plan
 # library names the offline save, writes a session down, adopts the image a
 # session leaves on its way out, offers that save back and puts an earlier
-# one back; the composer builds a soundtrack package out of the player's own
-# cartridges. Both are plain C over files, so the device links the desktop's
-# own files rather than a copy that could drift (mmo_frontdoor_launch.c is
-# what points them at the app's directory). The composer's tables live in
-# src/, hence the second include.
-PLANSRCS := launch_plan.c soundcompose.c
+# one back; the sound composer builds a soundtrack package out of the player's
+# own cartridges, and the follower one fills the Pokemon that walks behind them
+# out of the same cartridge. All three are plain C over files, so the device
+# links the desktop's own files rather than a copy that could drift
+# (mmo_frontdoor_launch.c is what points them at the app's directory). Their
+# tables live in src/, hence the second include.
+PLANSRCS := launch_plan.c soundcompose.c followcompose.c
 PLANOBJS := $(PLANSRCS:%.c=$(APPOBJ)/plan/%.o)
 
 $(APPOBJ)/plan/%.o: $(NROOT)/launcher/%.c
@@ -335,8 +337,23 @@ $(APPOBJ)/plan/%.o: $(NROOT)/launcher/%.c
 # versionCode, because there is nothing on a device to read it back out of:
 # the desktop parses revision.txt beside the install and an app has no
 # install. Zero (a working tree with no git) asks nothing at all.
+#
+# THE REVISION IS A DEPENDENCY, NOT JUST A FLAG. -D on the compile line does
+# not make an object rebuild when its value changes, and the feed pin beside
+# it only rewrites itself when the URL or the key moves -- so a commit in
+# between two builds left the notice compiled at the OLD count while the
+# manifest carried the new one (v1185 saying r1184, on the RG556, 09-07). A
+# release in that state is an app that reads its own channel as newer and
+# offers itself as an update on every start. The stamp below holds the
+# number and changes only when the number does.
+APK_REVSTAMP := $(BUILD)/gen/apk_revision.stamp
+$(APK_REVSTAMP): FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(APK_REVISION)' > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv -f $@.new $@; fi
+
 $(APPOBJ)/mmo_update_notice.o: $(NROOT)/android/src/mmo_update_notice.c \
-                               $(FEEDPIN)
+                               $(FEEDPIN) $(APK_REVSTAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(VIEWCFLAGS) -I$(NROOT)/launcher -I$(dir $(FEEDPIN)) \
 	    -DPLATREVAMP_APK_REVISION=$(APK_REVISION) -c -o $@ $<
@@ -543,6 +560,12 @@ apk-live:
 # unstripped one is 48 MB of which 44 are debug info no phone can use and
 # every install has to carry; the armhf kit strips for the same reason.
 APKRES := $(shell find $(APPDIR)/res -type f 2>/dev/null)
+# THE DOOR'S ART, packed as assets. The front door reads bg.png and
+# wordmark.png from <external>/launcher first, which nobody has ever pushed
+# to a device, and then out of the package (mmo_frontdoor_assets); without
+# this the door drew a flat ground and the word PLATREVAMP where the desktop
+# launcher draws the painting and the wordmark.
+LAUNCHART := $(NROOT)/res/launcher/bg.png $(NROOT)/res/launcher/wordmark.png
 
 # ---------------------------------------------------------- the one class
 #
@@ -552,6 +575,8 @@ APKRES := $(shell find $(APPDIR)/res -type f 2>/dev/null)
 # and fed with MANAGE_EXTERNAL_STORAGE, the permission a store listing has to
 # apologise for. One small subclass hears the result and writes it to a file
 # the C side polls; the java/ directory holds it and may never hold more.
+# The package installer is the same shape (a session object, a verdict that
+# arrives as an Intent) and rings the same bell: installApk in that class.
 #
 # -parameters is LOAD-BEARING, not style: javac 21 without it emits the
 # anonymous Runnable with a nameless parameter entry and this d8 dies on it
@@ -569,7 +594,7 @@ $(BUILD)/classes.dex: $(JAVA_SRC)
 	@echo "  DEX     $@"
 
 $(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
-        $(SIGN_DEP) $(APKRES) \
+        $(SIGN_DEP) $(APKRES) $(LAUNCHART) \
         $(BUILD)/classes.dex FORCE
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) fused
 	@# A TRANSLATION UNIT THE COMPILER REFUSED IS NOT A WARNING HERE. The
@@ -598,6 +623,8 @@ $(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
 	@# input only, and the error it gives for a raw png names the file and
 	@# not the reason.
 	@$(AAPT2) compile --dir $(APPDIR)/res -o $(BUILD)/res.zip
+	@rm -rf $(BUILD)/assets && mkdir -p $(BUILD)/assets/launcher
+	@cp $(LAUNCHART) $(BUILD)/assets/launcher/
 	@# THE VERSION A STORE ORDERS UPDATES BY. The manifest carries 1, and a
 	@# store will not take a second upload at the same versionCode -- so a
 	@# hardcoded one means exactly one release, ever. The revision is the
@@ -608,7 +635,7 @@ $(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
 	@# ones.
 	@$(AAPT2) link -o $(APK).unaligned \
 	    --manifest $(APPDIR)/AndroidManifest.xml \
-	    -R $(BUILD)/res.zip --auto-add-overlay \
+	    -R $(BUILD)/res.zip --auto-add-overlay -A $(BUILD)/assets \
 	    -I $(SDK_JAR) \
 	    --version-code $(APK_VERSION_CODE) \
 	    --version-name $(APK_VERSION_NAME) --replace-version \

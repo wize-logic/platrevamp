@@ -4,6 +4,7 @@ import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.GuildPermission
 import de.fiereu.platrevamp.common.enums.GuildRank
+import de.fiereu.platrevamp.net.game.packets.LocalCharacterDeltaPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogEntry
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPacket
 import de.fiereu.platrevamp.net.game.packets.guild.GuildActivityLogPageRequestPacket
@@ -35,12 +36,7 @@ import javax.inject.Singleton
 
 private val log = KotlinLogging.logger {}
 
-/**
- * What founding a team asks the founder to have. It is checked and not taken: [GuildStore] keeps
- * its guilds in memory, so a restart loses the team while the charge would stay on a wallet that is
- * written down, and the founder would be paying again for the same team every time the server came
- * back. The deduction belongs here the moment guilds are persisted.
- */
+/** What founding a team costs the founder. Taken, not just checked: the team outlives them. */
 private const val GUILD_FOUND_COST = 15000
 
 // The entries list is length-prefixed with a single byte, so a page holds at most 255 entries.
@@ -55,19 +51,6 @@ private const val MAX_GUILD_NAME_CHARS = 24
 private const val MAX_GUILD_TAG_CHARS = 8
 private const val MAX_GUILD_MOTD_CHARS = 200
 private const val MAX_RANK_LABEL_CHARS = 16
-
-/**
- * The ranks [Guild.permMasks] carries, in the order it carries them. [GuildRank.BOSS] is absent
- * because the leader is not permissioned: they hold the guild.
- */
-private val PERM_MASK_ORDER =
-    listOf(
-        GuildRank.EXECUTIVE,
-        GuildRank.COMMANDER,
-        GuildRank.OFFICER,
-        GuildRank.MEMBER,
-        GuildRank.GRUNT,
-    )
 
 @Singleton
 class GuildService
@@ -119,7 +102,22 @@ constructor(
       log.info { "Insufficient funds to found a guild (need $GUILD_FOUND_COST)" }
       return
     }
-    val guild = guildStore.createGuild(name, tag, charId, stored.info.name)
+    // Taken before the guild is written, because addMoney is what refuses a wallet that cannot
+    // afford it: the check above is only what lets the refusal be logged as one.
+    if (!characterStore.addMoney(charId, -GUILD_FOUND_COST)) {
+      log.info { "char=$charId could not be charged $GUILD_FOUND_COST to found a guild" }
+      return
+    }
+    val guild =
+        runCatching { guildStore.createGuild(name, tag, charId, stored.info.name) }
+            .getOrElse { failure ->
+              log.error(failure) { "char=$charId was charged for a guild that was not written" }
+              if (!characterStore.addMoney(charId, GUILD_FOUND_COST)) {
+                log.error { "char=$charId lost $GUILD_FOUND_COST, the refund did not persist" }
+              }
+              return
+            }
+    ctx.send(LocalCharacterDeltaPacket(money = characterStore.getCharacter(charId)?.info?.money))
     ctx.send(buildMembership(guild))
     ctx.send(buildMemberSync(guild))
   }
@@ -139,7 +137,7 @@ constructor(
     ctx.send(packet)
   }
 
-  fun onGuildInvite(event: PacketEvent<GuildInvitePacket>) {
+  suspend fun onGuildInvite(event: PacketEvent<GuildInvitePacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
@@ -168,7 +166,7 @@ constructor(
     broadcastMembers(guild)
   }
 
-  fun onRankAssign(event: PacketEvent<GuildMemberRankAssignPacket>) {
+  suspend fun onRankAssign(event: PacketEvent<GuildMemberRankAssignPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
@@ -197,7 +195,7 @@ constructor(
     broadcastMembers(guild)
   }
 
-  fun onKick(event: PacketEvent<GuildMemberKickPacket>) {
+  suspend fun onKick(event: PacketEvent<GuildMemberKickPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
@@ -225,7 +223,7 @@ constructor(
     broadcastMembers(guild)
   }
 
-  fun onLeave(event: PacketEvent<GuildLeavePacket>) {
+  suspend fun onLeave(event: PacketEvent<GuildLeavePacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
@@ -236,7 +234,7 @@ constructor(
     if (guild != null) broadcastMembers(guild)
   }
 
-  fun onDisband(event: PacketEvent<GuildDisbandPacket>) {
+  suspend fun onDisband(event: PacketEvent<GuildDisbandPacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
@@ -258,18 +256,18 @@ constructor(
     }
   }
 
-  fun onMotdUpdate(event: PacketEvent<GuildMotdUpdatePacket>) {
+  suspend fun onMotdUpdate(event: PacketEvent<GuildMotdUpdatePacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
     val (guild, self) = seatOf(charId) ?: return
     if (!may(guild, self, GuildPermission.TEAM_MESSAGES)) return
-    guild.message = event.packet.motdText.take(MAX_GUILD_MOTD_CHARS)
+    guildStore.setMotd(guild, event.packet.motdText.take(MAX_GUILD_MOTD_CHARS))
     log.info { "GuildMotdUpdate char=$charId guild=${guild.id} motd='${guild.message}'" }
     broadcastProfile(guild)
   }
 
-  fun onRankLabelUpdate(event: PacketEvent<GuildRankLabelUpdatePacket>) {
+  suspend fun onRankLabelUpdate(event: PacketEvent<GuildRankLabelUpdatePacket>) {
     val ctx = event.session
     val state = ctx.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
@@ -277,14 +275,14 @@ constructor(
     if (!isLeader(guild, self)) return
     val ordinal = event.packet.rankOrdinal
     if (ordinal !in guild.rankNames.indices) return
-    guild.rankNames[ordinal] = event.packet.rankLabel.take(MAX_RANK_LABEL_CHARS)
+    guildStore.setRankLabel(guild, ordinal, event.packet.rankLabel.take(MAX_RANK_LABEL_CHARS))
     log.info {
       "GuildRankLabelUpdate char=$charId guild=${guild.id} rank=$ordinal label='${event.packet.rankLabel}'"
     }
     broadcastProfile(guild)
   }
 
-  fun onRankPermissionUpdate(event: PacketEvent<GuildRankPermissionUpdatePacket>) {
+  suspend fun onRankPermissionUpdate(event: PacketEvent<GuildRankPermissionUpdatePacket>) {
     val state = event.session.attributes[PLAYER_STATE] ?: return
     val charId = state.characterId ?: return
     val (guild, self) = seatOf(charId) ?: return
@@ -300,21 +298,7 @@ constructor(
             perms
           }
         }
-    guild.permissions.clear()
-    guild.permissions.putAll(sanitized)
-    val order =
-        listOf(
-            GuildRank.EXECUTIVE,
-            GuildRank.COMMANDER,
-            GuildRank.OFFICER,
-            GuildRank.MEMBER,
-            GuildRank.GRUNT,
-        )
-    for (i in order.indices) {
-      val mask =
-          sanitized[order[i]].orEmpty().fold(0) { acc, p -> acc or (1 shl p.ordinal) }.toShort()
-      if (i < guild.permMasks.size) guild.permMasks[i] = mask
-    }
+    guildStore.setPermissions(guild, sanitized)
     log.info { "RankPermUpdate char=$charId perms=$sanitized" }
     broadcastProfile(guild)
   }
@@ -344,9 +328,7 @@ constructor(
    */
   private fun permissionsOf(guild: Guild, rank: GuildRank): Set<GuildPermission> {
     if (rank == GuildRank.BOSS) return GuildPermission.entries.toSet()
-    val index = PERM_MASK_ORDER.indexOf(rank)
-    if (index < 0 || index >= guild.permMasks.size) return emptySet()
-    val mask = guild.permMasks[index].toInt()
+    val mask = guild.maskOf(rank).toInt()
     return GuildPermission.entries.filterTo(mutableSetOf()) { (mask shr it.ordinal) and 1 == 1 }
   }
 

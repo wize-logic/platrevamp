@@ -92,6 +92,15 @@ class MapDef(
     val headbuttTrees: List<HeadbuttTree> = emptyList(),
     /** What a smashed rock may leave behind here, or null where the rubble is only rubble. */
     val rubble: RockSmashRubble? = null,
+    /**
+     * Whether Fly may be used from this map, which is the header's own `isFlyAllowed`.
+     *
+     * The engine asks it before it will open the town map (`FieldMoves_CheckFly`), and this server
+     * asks it again of the landing a client reports: a Fly is the one scene that crosses the world
+     * without a warp behind it, so the map it started on is the only thing left that bounds it.
+     * False for every map outside Sinnoh, which have no such field and are no Fly's origin.
+     */
+    val flyAllowed: Boolean = false,
 ) {
 
   val tiles: List<Tile2D> by lazy { decodeBlockData(blockData, behaviorData) }

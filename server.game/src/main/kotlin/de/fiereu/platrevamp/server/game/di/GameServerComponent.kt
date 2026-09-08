@@ -10,6 +10,7 @@ import de.fiereu.platrevamp.server.game.offline.verify.ReplayRunner
 import de.fiereu.platrevamp.server.game.offline.verify.ReplayWorker
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
+import de.fiereu.platrevamp.server.game.storage.GuildStore
 import javax.inject.Provider
 import javax.inject.Singleton
 
@@ -26,6 +27,8 @@ interface GameServerComponent {
   fun databaseBootstrap(): DatabaseBootstrap
 
   fun characterStore(): CharacterStore
+
+  fun guildStore(): GuildStore
 
   fun replayRunner(): ReplayRunner
 

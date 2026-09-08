@@ -27,23 +27,27 @@ import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
 import de.fiereu.platrevamp.server.game.storage.ExportRepository
 import de.fiereu.platrevamp.server.game.storage.GtlRepository
+import de.fiereu.platrevamp.server.game.storage.GuildRepository
 import de.fiereu.platrevamp.server.game.storage.ImportRepository
 import de.fiereu.platrevamp.server.game.storage.JooqChainRepository
 import de.fiereu.platrevamp.server.game.storage.JooqCharacterRepository
 import de.fiereu.platrevamp.server.game.storage.JooqExportRepository
 import de.fiereu.platrevamp.server.game.storage.JooqGtlRepository
+import de.fiereu.platrevamp.server.game.storage.JooqGuildRepository
 import de.fiereu.platrevamp.server.game.storage.JooqImportRepository
 import de.fiereu.platrevamp.server.game.storage.JooqMailRepository
 import de.fiereu.platrevamp.server.game.storage.JooqOfflineItemRepository
 import de.fiereu.platrevamp.server.game.storage.JooqPcRepository
 import de.fiereu.platrevamp.server.game.storage.JooqRequestRepository
 import de.fiereu.platrevamp.server.game.storage.JooqSaveBlockRepository
+import de.fiereu.platrevamp.server.game.storage.JooqSocialRepository
 import de.fiereu.platrevamp.server.game.storage.JooqViolationRepository
 import de.fiereu.platrevamp.server.game.storage.MailRepository
 import de.fiereu.platrevamp.server.game.storage.OfflineItemRepository
 import de.fiereu.platrevamp.server.game.storage.PcRepository
 import de.fiereu.platrevamp.server.game.storage.RequestRepository
 import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
+import de.fiereu.platrevamp.server.game.storage.SocialRepository
 import de.fiereu.platrevamp.server.game.storage.ViolationRepository
 import de.fiereu.platrevamp.server.game.world.interest.InterestPolicy
 import de.fiereu.platrevamp.server.game.world.interest.PassThroughInterestPolicy
@@ -101,6 +105,10 @@ object GameServerModule {
   @Provides @Singleton fun gtlRepository(impl: JooqGtlRepository): GtlRepository = impl
 
   @Provides @Singleton fun mailRepository(impl: JooqMailRepository): MailRepository = impl
+
+  @Provides @Singleton fun socialRepository(impl: JooqSocialRepository): SocialRepository = impl
+
+  @Provides @Singleton fun guildRepository(impl: JooqGuildRepository): GuildRepository = impl
 
   @Provides @Singleton fun pcRepository(impl: JooqPcRepository): PcRepository = impl
 

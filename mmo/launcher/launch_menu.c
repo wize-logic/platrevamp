@@ -14,7 +14,7 @@ struct launch_row {
 static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "ACCOUNT",      MMO_LAUNCH_ROW_TEXT   },
     { "PASSWORD",     MMO_LAUNCH_ROW_SECRET },
-    { "ROM DIR",      MMO_LAUNCH_ROW_TEXT   },
+    { "CARTRIDGES",   MMO_LAUNCH_ROW_TEXT   },
     { "PACING",       MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
     { "VIEWPORT",     MMO_LAUNCH_ROW_CHOICE },
@@ -156,7 +156,7 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
         return scratch;
     case MMO_LAUNCH_R_ROM:
         return s->rom[0] != '\0' ? s->rom
-                                 : "(folder with your Platinum, Heart Gold and Black backups)";
+                                 : "(none: Platinum, Heart Gold and Black)";
     case MMO_LAUNCH_R_PACE:
         return s->pace == MMO_PACE_UNLIMITED ? "UNLIMITED"
                                              : "CONSOLE RATE (60 FPS)";

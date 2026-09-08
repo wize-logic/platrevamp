@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utime.h>
@@ -229,6 +230,10 @@ static void check_config(void)
      */
     CHECK(strstr(text, "\npass ") == NULL && strncmp(text, "pass ", 5) != 0,
           "the password is not written to the file");
+    /* And the one that stopped being a field: the next save drops the row, so
+     * a file that carried a choice stops carrying it. */
+    CHECK(strstr(text, "\nsound ") == NULL && strncmp(text, "sound ", 6) != 0,
+          "the retired mixer row is not written either");
     mmo_launch_defaults(&b);
     CHECK(mmo_launch_parse(text, &b, err, sizeof err) == 0, "and parse back");
     CHECK(b.pass[0] == '\0', "and does not come back out of one");
@@ -310,11 +315,13 @@ static void check_config(void)
           "pace unlimited turns the pacer off");
     CHECK(mmo_launch_parse("pace fast\n", &b, err, sizeof err) == -1,
           "a pace the port does not have is refused");
+    /* The mixer is not a setting any more. Every value the row ever held
+     * still parses, and none of them do anything: a file written while the
+     * choice existed has to start the front door. */
     CHECK(mmo_launch_parse("sound ds\n", &b, err, sizeof err) == 0 &&
-          b.sound == MMO_SOUND_DS,
-          "sound ds asks for the console's own mixer output");
-    CHECK(mmo_launch_parse("sound loud\n", &b, err, sizeof err) == -1,
-          "a sound mode the mixer does not have is refused");
+          mmo_launch_parse("sound hd\n", &b, err, sizeof err) == 0 &&
+          mmo_launch_parse("sound loud\n", &b, err, sizeof err) == 0,
+          "the retired sound row is read and ignored, whatever it says");
     CHECK(mmo_launch_parse("button-mode swap-xy\n", &b, err, sizeof err) == -1,
           "so is a button mode the game does not have");
     CHECK(mmo_launch_parse("layout wide", &b, err, sizeof err) == 0 &&
@@ -686,23 +693,13 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "0") == 0,
           "PC_PACE=0 is passed when the pacer is turned off");
     v = env_of(&p, "PC_AUDIO_RATE");
-    CHECK(v != NULL && strcmp(v, "0") == 0,
-          "PC_AUDIO_RATE=0 by default: the console's own mixer, STATED so a"
-          " hand-set one cannot win");
-    v = env_of(&p, "PC_AUDIO_INTERP");
-    CHECK(v != NULL && strcmp(v, "none") == 0,
-          "and PC_AUDIO_INTERP=none is the console's hold");
-    s.sound = MMO_SOUND_HD;
-    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
-                                "chan-0", 0, &p, err, sizeof err) == 0,
-          "a plan at hd sound is built");
-    v = env_of(&p, "PC_AUDIO_RATE");
     CHECK(v != NULL && strcmp(v, "48000") == 0,
-          "PC_AUDIO_RATE=48000 for sound hd: the mixer runs at the device's rate");
+          "PC_AUDIO_RATE=48000 in every plan: the mixer runs at the device's"
+          " rate, STATED so a hand-set one cannot put the console's grain"
+          " back");
     v = env_of(&p, "PC_AUDIO_INTERP");
     CHECK(v != NULL && strcmp(v, "cubic") == 0,
           "and PC_AUDIO_INTERP=cubic smooths between a channel's samples");
-    s.sound = MMO_SOUND_DS;
 
     good_settings(&s);
     s.scale = 3; s.render_scale = 2; s.layout = MMO_LAYOUT_WIDE;
@@ -871,6 +868,93 @@ static void check_plan(void)
         v = env_of(&p, "PC_MODS");
         CHECK(v != NULL && strcmp(v, "bodies,hub") == 0,
               "PC_MODS is the package list, not invented");
+
+        /*
+         * THE FOLLOWER PACKAGE NAMES ITSELF, because nobody can type it: it
+         * is filled from the player's own cartridge at Play rather than
+         * shipped (followcompose.c), so the list a player never edits has to
+         * grow one row on its own when the package is there -- and must not
+         * grow it when it is not, or the engine refuses a package that does
+         * not exist.
+         */
+        {
+            char pkgdir[512];
+            char toml[600];
+            FILE *f;
+
+            snprintf(pkgdir, sizeof pkgdir, "%s/followers",
+                     moddir != NULL ? moddir : "/tmp");
+            CHECK(mkdir(pkgdir, 0777) == 0 || errno == EEXIST,
+                  "a follower package folder to find");
+            snprintf(toml, sizeof toml, "%s/mod.toml", pkgdir);
+            f = fopen(toml, "wb");
+            CHECK(f != NULL, "a follower package to find");
+            if (f != NULL) {
+                fputs("id = \"followers\"\n", f);
+                fclose(f);
+            }
+            CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p,
+                                        err, sizeof err) == 0,
+                  "a plan built beside a filled follower package");
+            v = env_of(&p, "PC_MODS");
+            CHECK(v != NULL && strcmp(v, "bodies,hub,followers") == 0,
+                  "the follower package names itself, last and once");
+
+            /* And a config that already says it does not get it twice: a
+             * repeated name loads the package twice and the second pass
+             * re-claims every member the first did. */
+            snprintf(s.mods, sizeof s.mods, "bodies,followers,hub");
+            CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0, &p,
+                                        err, sizeof err) == 0,
+                  "a plan whose config already names the follower package");
+            v = env_of(&p, "PC_MODS");
+            CHECK(v != NULL && strcmp(v, "bodies,followers,hub") == 0,
+                  "a package the config already names is not added again");
+            snprintf(s.mods, sizeof s.mods, "bodies,hub");
+
+            /*
+             * AND AN EMPTY `mods` ROW STILL MEANS loadorder.txt. Naming any
+             * package in PC_MODS stops the engine reading that file at all,
+             * so the moment the follower package started naming itself a
+             * player who keeps a loadorder would have lost every package in
+             * it. The list the launcher builds has to start from the file.
+             */
+            {
+                char lo[600];
+                FILE *g;
+
+                snprintf(lo, sizeof lo, "%s/loadorder.txt",
+                         moddir != NULL ? moddir : "/tmp");
+                g = fopen(lo, "wb");
+                CHECK(g != NULL, "a loadorder to fall back to");
+                if (g != NULL) {
+                    fputs("# a comment\n\nbodies\n  hub  \n", g);
+                    fclose(g);
+                }
+                s.mods[0] = '\0';
+                CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0,
+                                            &p, err, sizeof err) == 0,
+                      "a plan with no mods row and a loadorder beside it");
+                v = env_of(&p, "PC_MODS");
+                CHECK(v != NULL && strcmp(v, "bodies,hub,followers") == 0,
+                      "an empty mods row still means loadorder.txt, plus the "
+                      "package that names itself");
+                unlink(lo);
+
+                /* And with neither, the follower package is still named and
+                 * nothing is invented around it. */
+                CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0,
+                                            &p, err, sizeof err) == 0,
+                      "a plan with no mods row and no loadorder");
+                v = env_of(&p, "PC_MODS");
+                CHECK(v != NULL && strcmp(v, "followers") == 0,
+                      "and with neither, only the package that names itself");
+                snprintf(s.mods, sizeof s.mods, "bodies,hub");
+            }
+
+            unlink(toml);
+            rmdir(pkgdir);
+        }
 
         /*
          * And the rule that made the folder have to exist: an install that
@@ -1195,7 +1279,7 @@ static void check_menu_keys(void)
     m.sel = MMO_LAUNCH_R_ROM;
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER) == MMO_LAUNCH_MENU_PICK_ROM &&
           !m.editing,
-          "enter on ROM DIR opens the file manager, not a typed field");
+          "enter on CARTRIDGES opens the file manager, not a typed field");
 
     m.sel = MMO_LAUNCH_R_USER;
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_ENTER);
@@ -2252,6 +2336,7 @@ static void check_chain(void)
     char path[640];
     char blob[512];
     char line[256];
+    char first[128];
     u8 *bytes = NULL;
     size_t n = 0;
     char *dir;
@@ -2274,20 +2359,34 @@ static void check_chain(void)
               == 0 && blob[0] == '\0',
           "an install nobody has played offline has nothing to gather");
 
-    /* Two sessions, the second after the first. Each writes its own record and
-     * its own recording, which is what the launcher does around a real run. */
+    /* Two sessions, the second after the first. Each writes its own record,
+     * its own recording and the save the game left, which is what the launcher
+     * does around a real run -- and the save matters here, because what a
+     * chain is gathered by is the hashes of those files. */
     CHECK(mmo_launch_offline_open(path, 1, "2026-09-04 09:00:00", &o,
                                   err, sizeof err) == 0 &&
               mmo_launch_offline_begin(&o, 12, err, sizeof err) == 0,
           "a first session is opened and written down");
     write_file(o.record, "0 keys none\n120 keys A\n");
+    write_file(o.save, "the game after one session");
     CHECK(mmo_launch_offline_end(&o, err, sizeof err) == 0,
           "and closed");
+    CHECK(link_line(o.link, 6, first, sizeof first) == 0 &&
+              strncmp(first, "quit-sha256 ", 12) == 0,
+          "and it wrote down the hash of the game it left");
+    memmove(first, first + 12, strlen(first + 12) + 1);
+
     CHECK(mmo_launch_offline_open(path, 1, "2026-09-04 11:00:00", &o,
                                   err, sizeof err) == 0 &&
               mmo_launch_offline_begin(&o, 12, err, sizeof err) == 0,
           "a second one after it");
+    CHECK(link_line(o.link, 3, line, sizeof line) == 0 &&
+              strncmp(line, "boot-sha256 ", 12) == 0 &&
+              strcmp(line + 12, first) == 0,
+          "which booted from what the first one left, and says so: that line"
+          " is the edge the chain is walked along");
     write_file(o.record, "0 keys none\n60 keys UP\n900 keys none\n");
+    write_file(o.save, "the game after two sessions");
     CHECK(mmo_launch_offline_end(&o, err, sizeof err) == 0, "and closed too");
 
     CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err, sizeof err)
@@ -2311,12 +2410,15 @@ static void check_chain(void)
         bytes = NULL;
     }
 
-    /* An export marker: the chain now starts from what the server handed over,
-     * and the sessions before it are somebody else's problem. */
+    /* An export marker naming the file the second session booted from: the
+     * chain now starts from what the server handed over, and the session
+     * before it is somebody else's problem. The hash is the real one, because
+     * that is what the walk matches on -- a marker naming a file nothing in
+     * this folder ever produced anchors nothing. */
     snprintf(path, sizeof path, "%s/save/sessions/20260904-100000.export", dir);
-    write_file(path, "version 1\nrevision 12\nrtc 2026-09-04 10:00:00\n"
-               "export-sha256 "
-               "1111111111111111111111111111111111111111111111111111111111111111\n");
+    snprintf(line, sizeof line, "version 1\nrevision 12\nrtc 2026-09-04"
+             " 10:00:00\nexport-sha256 %s\n", first);
+    write_file(path, line);
     snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
     CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err, sizeof err)
               == 1 && mmo_chain_read(blob, &bytes, &n) == 0,
@@ -2325,8 +2427,7 @@ static void check_chain(void)
         CHECK(bytes[7] == 1 && bytes[8] == 0,
               "only the session played after the export is in it");
         CHECK(bytes[9] == 64 && bytes[10] == 0 &&
-                  memcmp(bytes + 11, "1111111111111111111111111111111111111111"
-                         "111111111111111111111111", 64) == 0,
+                  memcmp(bytes + 11, first, 64) == 0,
               "and it starts from the hash the export was written down with");
         free(bytes);
         bytes = NULL;
@@ -2344,49 +2445,140 @@ static void check_chain(void)
               "a session whose recording is gone goes up all the same, so the"
               " gap is the server's to see rather than the client's to hide");
         free(bytes);
+        bytes = NULL;
     }
 
     /*
-     * And a save put back from an earlier copy. The sessions after a restore
-     * did not start from the image the anchor names, so replaying them cannot
-     * arrive at the save being offered -- evidence for a game the player no
-     * longer has is worse than none, and the refusal says which it was.
+     * THE FORK, which is the shape a player reaches first: play offline, go
+     * back online once and carry that session out too, then bring the offline
+     * run up. The online session's image becomes the offline save and its
+     * export marker is the newest in the folder -- so a chain taken as "the
+     * newest marker and everything stamped after it" gathers nothing at all,
+     * for a run whose records are sitting right there and join up perfectly.
+     */
+    {
+        mmo_launch_export x;
+        mmo_import_report r;
+        char sess[640], mark[640], rept[700], side[700];
+
+        /* The offline run has written a report of itself, which is what the
+         * front door offers the server: a game waiting to go online. */
+        memset(&r, 0, sizeof r);
+        r.client_revision = 12;
+        r.play_seconds = 5000;
+        snprintf(r.sha256, sizeof r.sha256,
+                 "3333333333333333333333333333333333333333333333333333333333333333");
+        snprintf(rept, sizeof rept, "%s/save/platinum.sav.report", dir);
+        CHECK(mmo_import_report_write(rept, &r) == 0,
+              "the offline run has a report of itself beside it, which is the"
+              " box on the front door offering to take it up");
+
+        snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
+        CHECK(mmo_launch_export_open(path, 1, 99, &x, err, sizeof err) == 0,
+              "the player goes back online, and the session names a handoff");
+        write_file(x.save, "the game that session played");
+        write_file(x.mark, "character Probe\nplay-time 4000\n");
+        CHECK(mmo_launch_export_adopt(&x, "2026-09-04 15:00:00", 12, line,
+                                      sizeof line, err, sizeof err) == 1,
+              "and carries it out offline when it ends, which adopts over the"
+              " offline run and writes a second export marker");
+        snprintf(sess, sizeof sess,
+                 "%s/save/sessions/20260904-150000.export", dir);
+        CHECK(access(sess, R_OK) == 0, "the newest marker is that one");
+
+        /* The report went with the image it describes, rather than away. */
+        snprintf(side, sizeof side,
+                 "%s/save/platinum.sav.20260904-150000.report", dir);
+        CHECK(access(rept, F_OK) != 0 && access(side, R_OK) == 0,
+              "and the waiting game's report is kept beside the copy of it,"
+              " not deleted: what Restore save puts back has to be a save the"
+              " front door will still offer");
+        {
+            mmo_launch_import offer;
+
+            CHECK(mmo_launch_import_offer(path, 1, &offer) == 0,
+                  "nothing is offered meanwhile, because the live save is the"
+                  " one the server just handed over");
+        }
+
+        CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err,
+                                       sizeof err) == 0,
+              "and with the session's own game at the live name there is"
+              " nothing to gather: the two copies are the same file");
+
+        /* Restore save puts the offline run back. */
+        snprintf(mark, sizeof mark, "%s/save", dir);
+        CHECK(mmo_launch_offline_restore(mark, "20260904-150000", 
+                                         "2026-09-04 16:00:00",
+                                         err, sizeof err) == 0,
+              "the player puts the offline run back from Restore save");
+        snprintf(path, sizeof path, "%s/save/platinum.sav", dir);
+        CHECK(link_line(path, 0, line, sizeof line) == 0 &&
+                  strcmp(line, "the game after two sessions") == 0,
+              "so the offline run is the live save again");
+        {
+            mmo_launch_import offer;
+
+            snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
+            CHECK(access(rept, R_OK) == 0 &&
+                      mmo_launch_import_offer(path, 1, &offer) == 1 &&
+                      offer.save_seconds == 5000 &&
+                      offer.server_seconds == 4000,
+                  "and the box to carry it up is back with it, in one press:"
+                  " the report came back with the image, so the player does"
+                  " not have to play the restored game before the front door"
+                  " will offer it");
+        }
+        snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
+        CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err,
+                                       sizeof err) == 1 &&
+                  mmo_chain_read(blob, &bytes, &n) == 0,
+              "and its sessions are gathered, which is the whole point: a game"
+              " carried out in between is not a reason to stop checking a run"
+              " whose records reach the file being offered");
+        if (bytes != NULL) {
+            CHECK(bytes[7] == 1 && bytes[8] == 0,
+                  "the session that produced the file is in it");
+            CHECK(bytes[9] == 64 && bytes[10] == 0 &&
+                      memcmp(bytes + 11, first, 64) == 0,
+                  "anchored at the export that run actually booted from,"
+                  " which is the OLDER of the two markers in the folder");
+            free(bytes);
+            bytes = NULL;
+        }
+    }
+
+    /*
+     * And a save the records here do not reach at all. Evidence for a game the
+     * player no longer has is worse than none, so nothing is sent -- the same
+     * answer as before, reached now by asking whether the sessions produce the
+     * file rather than by a marker saying a restore happened.
      */
     {
         char save[512], mark[512];
 
         snprintf(save, sizeof save, "%s/save/platinum.sav", dir);
-        write_file(save, "the game as it stands");
         snprintf(path, sizeof path, "%s/save/platinum.sav.20260904-120000",
                  dir);
-        write_file(path, "the one to go back to");
+        write_file(path, "a game from somewhere else");
         snprintf(mark, sizeof mark, "%s/save", dir);
         CHECK(mmo_launch_offline_restore(mark, "20260904-120000",
-                                         "2026-09-04 13:00:00",
+                                         "2026-09-04 17:00:00",
                                          err, sizeof err) == 0,
-              "an earlier game is put back");
+              "an image nothing here ever produced is put back");
         snprintf(mark, sizeof mark, "%s/save/platinum.sav.restore", dir);
         CHECK(link_line(mark, 2, line, sizeof line) == 0 &&
-                  strcmp(line, "at 20260904-130000") == 0 &&
+                  strcmp(line, "at 20260904-170000") == 0 &&
                   link_line(mark, 3, line, sizeof line) == 0 &&
                   strcmp(line, "image 20260904-120000") == 0,
-              "and says when, and which copy: a restore nobody wrote down is"
-              " one the chain cannot know about");
+              "the restore is still written down, which is what the bundle"
+              " carries to another machine");
         snprintf(path, sizeof path, "%s/bin/pokeplatinum", dir);
         CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err,
                                        sizeof err) == -1 &&
-                  strstr(err, "put back") != NULL,
-              "so the chain is refused rather than sent about a game the"
-              " player no longer has");
-        write_file(mark, "version 1\nrtc 2026-09-04 13:00:00\nat nonsense\n");
-        CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err,
-                                       sizeof err) == -1,
-              "a marker that cannot be read is refused too: it is there, so a"
-              " restore happened, and only WHEN is missing");
-        CHECK(remove(mark) == 0, "the marker goes with the image it is about");
-        CHECK(mmo_launch_chain_collect(path, 1, blob, sizeof blob, err,
-                                       sizeof err) == 1,
-              "and the chain is gathered again once it does");
+                  strstr(err, "not the play that produced it") != NULL,
+              "and the chain is refused, because no session here leaves that"
+              " file");
     }
 }
 

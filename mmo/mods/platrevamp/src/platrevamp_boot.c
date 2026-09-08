@@ -960,6 +960,18 @@ static int g_local_landing_frames;
  * has is newer than the one the server is talking about (apply_local_mount). */
 static int g_landing_mount;
 static int local_is_surfing(void);
+/* And the third order: the engine STARTED its own transition and the server's
+ * answer arrives while it is still in flight. Nothing has landed, so the
+ * confirmation above cannot fire, and the seat reloaded the map the engine
+ * was in the middle of bringing up -- a second fade to black on the far side
+ * of the exit, half the warps of the owner's r1169 log ("re-loading header 411
+ * at (116,886); 0,0 tiles"). field_control.c asks platrevamp_allow_local_warp
+ * before it takes a warp, which is the first moment this side knows the engine
+ * is going; a server warp naming that same header while the intent stands is
+ * the same answer to the same step, and belongs to the transition already
+ * running rather than to a new one. */
+static int g_engine_warp_header = -1;
+static int g_engine_warp_frames;
 /* The seat the engine's own transition is fulfilling. Its landing is not
  * snapped to the server's tile: the transition ends on the door tile and
  * the walk out of the door is a step that follows, so a seat applied the
@@ -1431,6 +1443,10 @@ int platrevamp_allow_local_warp(int header)
 {
     if (platrevamp_local_warps_enabled()) {
         printf("platrevamp: local warp to header %d\n", header);
+        /* The server is answering the step onto this tile at the same time;
+         * from here until the landing, its answer is this warp, not another. */
+        g_engine_warp_header = header;
+        g_engine_warp_frames = LOCAL_LANDING_FRAMES;
         return 1;
     }
     printf("platrevamp: refused local warp to header %d\n", header);
@@ -2094,6 +2110,25 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
     fs = pc_lab_field_system();
     if (fs == NULL || av != fs->playerAvatar)
         return;
+
+    /* PLATREVAMP_MOVE_REPORT=1: the action the engine committed and the state it
+     * came from, once per change. The question this answers is "is the player
+     * actually moving at the speed the state implies" -- a walk is 8 frames a
+     * tile, a run 4, a third-gear bicycle 3 -- and it cannot be read off the
+     * step lines, which say only that a tile was left. */
+    {
+        static int on = -1;
+        static int last_action = -1;
+
+        if (on < 0)
+            on = platrevamp_dev_env("PLATREVAMP_MOVE_REPORT") != NULL;
+        if (on && movementAction != last_action) {
+            last_action = movementAction;
+            printf("platrevamp: move action %d in state %d\n", movementAction,
+                   PlayerAvatar_GetPlayerState(av));
+            fflush(stdout);
+        }
+    }
 
     /* A fight the window is only holding: the server already has the
      * player in battle, so a step or face now would walk a tile the
@@ -3675,6 +3710,9 @@ static void report_local_warp(FieldSystem *fs, int header)
     g_local_landing_header = header;
     g_local_landing_frames = LOCAL_LANDING_FRAMES;
     g_landing_mount = local_is_surfing();
+    /* Landed: the guard above is the one that answers from here. */
+    g_engine_warp_header = -1;
+    g_engine_warp_frames = 0;
     platrevamp_client_send_script_warp(g_client, header, x, z, dir);
     /* The seat must move with us. It still named the last map the SERVER put
      * us on, and PLATREVAMP_EV_SELF_CORRECT re-arms it wholesale — so a scene
@@ -4189,10 +4227,17 @@ static void apply_local_mount(FieldSystem *fs)
         return;
     if (!field_settled(fs))
         return;
-    want = local_is_surfing() ? PLAYER_AVATAR_SURFING : PLAYER_AVATAR_WALKING;
+    /* THIS IS A SURF CORRECTION, NOT A STATE CORRECTION, and the difference is
+     * the bicycle. Asking for WALKING whenever the server says "not surfing"
+     * meant every OTHER state was corrected away too: a bicycle mounted at
+     * frame N was dismounted at N+1 by this, so cycling had never once worked
+     * -- the engine's own mount fired, the sprite changed, and this put it
+     * straight back. Only the surfing-ness is this function's business; a
+     * state that is not surfing and is not meant to be is left where it is. */
     have = PlayerAvatar_GetPlayerState(fs->playerAvatar);
-    if (want == have)
+    if ((have == PLAYER_AVATAR_SURFING) == (local_is_surfing() != 0))
         return;
+    want = local_is_surfing() ? PLAYER_AVATAR_SURFING : PLAYER_AVATAR_WALKING;
     if (g_local_landing_frames > 0 && local_is_surfing() == g_landing_mount)
         return;
     PlayerAvatar_SetTransitionState(fs->playerAvatar,
@@ -4213,17 +4258,30 @@ static void apply_local_body(FieldSystem *fs)
 
     if (!field_has_avatar(fs) || g_client == NULL)
         return;
-    /* A mount owns the sprite while it lasts. Both of these want to be the one
-     * that says what the avatar is drawn from, and a body seated over the surf
-     * sprite is a player walking on the water. The catalog body comes back on
+    /* SURFING IS THE ONLY STATE THAT TAKES THE SPRITE OFF A CHOSEN BODY.
+     *
+     * A mount owns the sprite while it lasts: a body seated over the surf
+     * sprite is a player walking on the water, and the mount's own renderer is
+     * read with no null check on the ride ashore (see apply_local_mount above),
+     * so it is not a thing to be clever about. The catalog body comes back on
      * its own the moment the mount is cleared, because that is a change too.
+     *
+     * Every OTHER state used to bail here as well, which meant the body a
+     * player picked was silently replaced by Lucas or Dawn for the bicycle,
+     * for fishing, for the Poketch and for saving -- the player watched
+     * somebody else do it. The engine implements those states as graphics-id
+     * swaps (Player_GetSpriteFromStateAndGender), so keeping the body means
+     * keeping it against that swap, and the animations the body does not have
+     * are dropped one layer down in Billboard_SetAnimNum rather than read off
+     * the end of a four-entry table. A run becomes the same facing's walk at
+     * the speed the movement action already set; a cast or a hop is simply not
+     * played. So the body stays and the animation is what gives way.
      *
      * The avatar's OWN state, not what the server says the player is riding.
      * The engine's Surf script mounts before the server has heard a thing, so
      * asking the server here put Lucas back over the surf sprite for the whole
-     * ride -- and the state is what every other mount (the bicycle, fishing,
-     * the Poketch) draws from too. */
-    if (PlayerAvatar_GetPlayerState(fs->playerAvatar) != PLAYER_AVATAR_WALKING)
+     * ride. */
+    if (PlayerAvatar_GetPlayerState(fs->playerAvatar) == PLAYER_AVATAR_SURFING)
         return;
     obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
     if (obj == NULL)
@@ -4359,11 +4417,24 @@ static void try_apply_seat(FieldSystem *fs)
 
     if (g_local_landing_frames > 0)
         g_local_landing_frames--;
+    if (g_engine_warp_frames > 0 && --g_engine_warp_frames == 0)
+        g_engine_warp_header = -1;
     if (!g_have_seat || g_seated || !field_has_avatar(fs))
         return;
 
     if ((int)fs->location->mapHeaderID != (int)g_seat.mapHeaderID) {
         if (!field_settled(fs))
+            return;
+        /* The engine announced this very warp and has not landed yet, so its
+         * transition is the one bringing us there and a load started here
+         * would be the second one -- the flash the rule above exists to stop.
+         * The field is not always unsettled yet when the answer lands: the
+         * gate is asked a moment before the task starts, and a seat applied
+         * in that gap loaded the map the engine was about to load anyway.
+         * The intent ages out, so a warp that never happens still falls
+         * through to the load below. */
+        if (g_seat_engine && g_engine_warp_frames > 0
+            && g_engine_warp_header == (int)g_seat.mapHeaderID)
             return;
         if (g_seat_reload) {
             int taken = engine_transition_to_seat(fs);
@@ -5865,6 +5936,17 @@ void platrevamp_mod_frame(void)
                     g_seat_reload = 0;
                     printf("platrevamp: the server's warp confirms the engine's"
                            " landing on header %d\n", g_local_landing_header);
+                } else if (g_engine_warp_frames > 0
+                           && (int)g_seat.mapHeaderID == g_engine_warp_header) {
+                    /* The engine is taking us there as this arrives. Hand the
+                     * seat to that transition (g_seat_engine): its landing
+                     * settles the seat once the walk out of the door is over,
+                     * and nothing is snapped or loaded twice. */
+                    g_seat_reload = 0;
+                    g_seat_engine = 1;
+                    printf("platrevamp: the server's warp is the transition the"
+                           " engine is already running (header %d)\n",
+                           g_engine_warp_header);
                 }
             }
             break;

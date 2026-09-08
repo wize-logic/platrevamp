@@ -63,4 +63,13 @@ int fdl_compose(int track, const char *pt, const char *hg, const char *bw,
                 void (*note)(void *ud, const char *line), void *ud,
                 char *err, size_t errcap);
 
+/* The follower package, filled from the player's own Heart Gold when it is not
+ * already under <root>/mods. 1 when it is there to load, 0 when it is not and
+ * the reason is the player's (no cartridge yet), -1 on a real failure -- and
+ * neither 0 nor -1 stops a game starting, because a missing follower is a
+ * Pokemon that does not appear rather than a file the game fails on. */
+int fdl_compose_followers(const char *hg,
+                          void (*note)(void *ud, const char *line), void *ud,
+                          char *err, size_t errcap);
+
 #endif

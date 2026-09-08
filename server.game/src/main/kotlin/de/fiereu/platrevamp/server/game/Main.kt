@@ -25,6 +25,11 @@ fun main(args: Array<String>) {
   component.databaseBootstrap().migrate()
   val characterStore = component.characterStore()
   characterStore.startPeriodicFlush()
+  // Before the port opens: a guild is asked for by character id from paths that cannot wait on a
+  // database, so every one of them is in memory by the time the first player can join.
+  val guildStore = component.guildStore()
+  runBlocking { guildStore.load() }
+  log.info { "Read ${guildStore.count()} guilds" }
   // Asked for by name before the port opens: a singleton is built on first use, and first use of
   // the replay worker would otherwise be the first player bringing a save online. An operator who
   // configured VERIFY_* badly hears about it here, in the log, at start.

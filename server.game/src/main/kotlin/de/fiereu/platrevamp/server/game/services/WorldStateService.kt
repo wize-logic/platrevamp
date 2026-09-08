@@ -81,7 +81,7 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
             stored.storyFlags,
             stored.storyVars,
             saveBlocks + (WORLD_CLOCK_BLOCK to worldClockBytes()),
-            syntheticFlags = badgeRows(stored),
+            syntheticFlags = badgeRows(stored) + RUNNING_SHOES_ROW,
             syntheticVars = respawnRows(stored)))
 
     val containers =
@@ -105,6 +105,17 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
     ctx.send(RegisteredItemPacket(stored.info.registeredItem.toInt()))
   }
 
+  /**
+   * The running shoes, on for everybody.
+   *
+   * They are engine state in `PlayerData`, outside the `VarsFlags` block, so they ride the seat as
+   * the synthetic row the client knows to put back ([SyntheticRows.RUNNING_SHOES]). Platinum has
+   * Mum give them in the first minute of the story and this world begins after that story, so there
+   * is no state in which a character here should be unable to run: without the row the play path,
+   * which rolls a fresh save every join, made everyone walk everywhere for ever. Sent
+   * unconditionally rather than stored per character for the same reason the world is story-cleared
+   * by default, and because a shoe nobody can lose is not progress worth a row in the database.
+   */
   /**
    * The Sinnoh badges as the synthetic flag rows of the 0xCB seat, so the client's reporter starts
    * from what the server holds and the engine's own `TrainerInfo` is seated from the same list
@@ -167,5 +178,21 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
             if (fullVars) StoryClientState.allVariables(info.positionRegionId, stored.storyVars)
             else StoryClientState.variables(info.positionRegionId, stored.storyVars),
     )
+  }
+
+  companion object {
+    /**
+     * The running shoes, on for everybody.
+     *
+     * They are engine state in `PlayerData`, outside the `VarsFlags` block, so they ride the seat
+     * as the synthetic row the client knows to put back ([SyntheticRows.RUNNING_SHOES]). Platinum
+     * has Mum give them in the first minute of the story and this world begins after that story, so
+     * there is no state in which a character here should be unable to run. Without the row the play
+     * path, which rolls a fresh save at every join, made everyone walk everywhere for ever --
+     * measured 2026-09-07 at 16 frames a tile against running's 8. Sent unconditionally rather than
+     * stored per character, because a shoe nobody can lose is not progress worth a database row.
+     */
+    internal val RUNNING_SHOES_ROW =
+        listOf(ScriptFlagEntry(SyntheticRows.RUNNING_SHOES.toShort(), true))
   }
 }

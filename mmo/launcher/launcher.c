@@ -44,6 +44,7 @@
 #include "launch_gui.h"
 #include "launch_menu.h"
 #include "soundcompose.h"
+#include "followcompose.h"
 #include "launch_plan.h"
 #include "update.h"
 #include "status_channel.h"
@@ -699,7 +700,7 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
     char stamp[MMO_LAUNCH_STAMP];
     char err[192];
     char feed_msg[MMO_FEED_MESSAGE];
-    int rc, adopted;
+    int rc, adopted, aside;
 
     if (mmo_launch_save(cfg_path, &u->set) != 0)
         say(u, 1, "settings not saved to %s", cfg_path);
@@ -722,6 +723,14 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         say(u, 1, "%s", err);
         return -1;
     }
+    /* And the Pokemon that walks behind the player, out of the same
+     * cartridges, kept the same way. A refusal here is SAID and played
+     * through: a missing follower is a Pokemon that does not appear, not a
+     * file the game will fail on, and standing between a player and their own
+     * save file over one is not a trade worth making. */
+    if (mmo_followcompose_ensure(&u->set, port_exe, note_say, u,
+                                 err, sizeof err) < 1 && err[0] != '\0')
+        say(u, 1, "%s", err);
     mmo_launch_install_root(port_exe, root, sizeof root);
     /* What an earlier launch could not adopt and kept instead. Before this
      * session names its own handoff, because the name is the launcher's
@@ -744,6 +753,22 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         return -1;
     }
     rc = play(&plan, u);
+    /*
+     * Was there an offline game still waiting to go online? The adopt below
+     * makes the session just played the offline save, and sets that one aside
+     * under Restore save -- which is the right way round, since the newest
+     * thing the player did is the session. What it must not be is silent: from
+     * the front door the waiting game simply stops being offered, and a player
+     * who is not told that has no reason to look for it under a button named
+     * for something else. Asked BEFORE the adopt, because the adopt is what
+     * moves it, and a save that went online during the session has had its
+     * report retired already and is not offered here either.
+     */
+    {
+        mmo_launch_import waiting;
+
+        aside = mmo_launch_import_offer(port_exe, u->set.slot, &waiting) == 1;
+    }
     adopted = mmo_launch_export_adopt(&exp, NULL,
                                       mmo_feed_installed_revision(root),
                                       stamp, sizeof stamp, err, sizeof err);
@@ -752,9 +777,14 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
     if (mmo_launch_export_settle(&exp, adopted))
         say(u, 1, "the game you just played is still at %s, and nothing has"
                   " been thrown away", exp.save);
-    else if (adopted > 0)
+    else if (adopted > 0) {
         say(u, 0, "your game is saved for offline play; PLAY OFFLINE picks it"
                   " up, and any earlier save is under Restore save");
+        if (aside)
+            say(u, 0, "the offline game you had waiting to go online is the"
+                      " one under Restore save now; put it back and the box"
+                      " to carry it up comes back with it");
+    }
     /* A save the session took online: the game sets the report aside on the
      * server's word and comes back here, because the character it was drawing
      * is the one the save replaced. The box was answered for that save, so it
@@ -801,6 +831,14 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
         say(u, 1, "%s", err);
         return -1;
     }
+    /* And the Pokemon that walks behind the player, out of the same
+     * cartridges, kept the same way. A refusal here is SAID and played
+     * through: a missing follower is a Pokemon that does not appear, not a
+     * file the game will fail on, and standing between a player and their own
+     * save file over one is not a trade worth making. */
+    if (mmo_followcompose_ensure(&u->set, port_exe, note_say, u,
+                                 err, sizeof err) < 1 && err[0] != '\0')
+        say(u, 1, "%s", err);
     mmo_launch_install_root(port_exe, root, sizeof root);
     /* Here too, and here it decides which game is played: a handoff an earlier
      * launch kept is the newest session there is, and the row below opens the
@@ -1205,8 +1243,8 @@ static int update_gate(const mmo_launch_settings *s, const char *argv0,
  * on disk is touched whatever the answer is.
  *
  * The app is who this exists for: an APK is replaced by the package installer
- * or not at all, so a handheld's front door cannot patch itself and instead
- * asks this and points its player at the download. It lives here as well
+ * or not at all, so a handheld's front door asks this first and only then
+ * fetches the package for the installer. It lives here as well
  * because this is where the URL, the key and the install's own revision
  * already resolve -- and because a question a run can drive (`--latest`) is a
  * question a run can hold to.
@@ -1247,6 +1285,40 @@ static int latest_gate(const mmo_launch_settings *s, const char *argv0,
                            "r%d", latest, have);
     else
         snprintf(msg, cap, "this build is current at r%d", have);
+    return 0;
+}
+
+/*
+ * The android channel's package, fetched to `dest` and proven -- the read the
+ * handheld's front door does when it is behind (android/src/mmo_update_notice.c),
+ * driven from a terminal so the suite can hold it. The installer half has no
+ * counterpart here: on a desktop the file is simply left at `dest`.
+ */
+static int fetch_package_gate(const mmo_launch_settings *s, const char *dest,
+                              char *msg, size_t cap)
+{
+    static mmo_rsa_pubkey key;
+    char line[MMO_FEED_MESSAGE], name[MMO_FEED_NAME];
+    const char *url = s->feed_url[0] != '\0' ? s->feed_url
+                                             : PLATREVAMP_PIN_FEED_URL;
+    int latest = 0;
+
+    msg[0] = '\0';
+    if (url[0] == '\0') {
+        snprintf(msg, cap, "no feed-url is configured, so there is no "
+                           "channel to fetch from");
+        return -1;
+    }
+    if (load_feed_key(s, &key, msg, cap) != 0)
+        return -1;
+    if (mmo_update_fetch_package(url,
+                                 s->feed_ca[0] != '\0' ? s->feed_ca : NULL,
+                                 &key, ".apk", dest, NULL, NULL, &latest,
+                                 name, sizeof name, line, sizeof line) != 0) {
+        snprintf(msg, cap, "%s", line);
+        return -1;
+    }
+    snprintf(msg, cap, "%s is r%d and is now at %s", name, latest, dest);
     return 0;
 }
 
@@ -1302,14 +1374,14 @@ static void usage(const char *argv0)
 {
     printf("usage: %s [options]\n"
            "\n"
-           "The front door: account, ROM folder, how the picture is drawn,\n"
+           "The front door: account, cartridges, how the picture is drawn,\n"
            "and Play. The server is not among them -- this client is built\n"
            "for one and dials it, and Play is that session: there is no\n"
            "single-player boot here and no save file to name, because the\n"
            "party and position are the server's. Settings are remembered in\n"
            "a file (--config says which); no cartridge is supplied by this\n"
            "build.\n"
-           "ROM DIR is the folder holding your own backups of three\n"
+           "CARTRIDGES is the folder holding your own backups of three\n"
            "cartridges -- Platinum, Heart Gold and Black, under any file\n"
            "names (SoulSilver and White stand in for the last two) -- or the\n"
            "Platinum file itself with the other two beside it. Play refuses\n"
@@ -1369,6 +1441,10 @@ static void usage(const char *argv0)
            "  --latest       ask the feed-url what revision it publishes,\n"
            "                 say whether this install is behind it, and exit\n"
            "                 without downloading or changing anything\n"
+           "  --fetch-package PATH\n"
+           "                 fetch the .apk the feed-url's channel signs into\n"
+           "                 PATH, prove it, and exit -- the handheld's own\n"
+           "                 update read, from a terminal\n"
            "  --shot PATH    write the menu as a binary PPM and exit, so a\n"
            "                 run with no display can read this program\n"
            "  --port PATH    the game binary (also $PLATREVAMP_PORT)\n"
@@ -1422,6 +1498,7 @@ int main(int argc, char **argv)
     const char *bundle_out = NULL, *bundle_in = NULL;
     int slot_arg = 0;
     int ask_latest = 0, i, rc;
+    const char *fetch_dest = NULL;
     int script_act = MMO_LAUNCH_MENU_NONE;
 
     prefer_x11_on_wsl();
@@ -1489,6 +1566,8 @@ int main(int argc, char **argv)
             do_update = 1;
         } else if (strcmp(a, "--latest") == 0) {
             ask_latest = 1;
+        } else if (strcmp(a, "--fetch-package") == 0 && i + 1 < argc) {
+            fetch_dest = argv[++i];
         } else if (strcmp(a, "--compose-pair") == 0 && i + 6 < argc) {
             /* the compose engine alone, for the test that holds it and the
              * python pipeline together: track font pt hg bw out */
@@ -1503,6 +1582,31 @@ int main(int argc, char **argv)
                 return 1;
             }
             printf("composed %s\n", argv[i + 6]);
+            return 0;
+        } else if (strcmp(a, "--follower-base") == 0 && i + 2 < argc) {
+            /* the allocator alone: mods-root package,list -> the two bases it
+             * would fill at. What the test asserts, and what makes the number
+             * in composed.txt checkable without a cartridge. */
+            printf("%d %d\n",
+                   mmo_followcompose_base(argv[i + 1], argv[i + 2],
+                                          "data/mmodel/mmodel.narc", 470),
+                   mmo_followcompose_base(argv[i + 1], argv[i + 2],
+                                          "data/mmodel/fldeff.narc", 201));
+            return 0;
+        } else if (strcmp(a, "--compose-followers") == 0 && i + 2 < argc) {
+            /* the follower fill alone, for the test that holds it and
+             * tools/portfollow.py together: rom pkg [mmodel-base emote-base] */
+            char cerr[256] = "";
+            int mfirst = i + 3 < argc ? atoi(argv[i + 3]) : 0;
+            int efirst = i + 4 < argc ? atoi(argv[i + 4]) : 0;
+
+            if (mmo_followcompose(argv[i + 1], argv[i + 2], mfirst, efirst,
+                                  cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: follower fill failed: %s\n",
+                        cerr);
+                return 1;
+            }
+            printf("filled %s\n", argv[i + 2]);
             return 0;
         } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
             snprintf(cfg_path, sizeof cfg_path, "%s", argv[++i]);
@@ -1653,6 +1757,12 @@ int main(int argc, char **argv)
 
     if (ask_latest) {
         rc = latest_gate(&u.set, argv[0], feed_msg, sizeof feed_msg);
+        fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", feed_msg);
+        return rc == 0 ? 0 : 1;
+    }
+
+    if (fetch_dest != NULL) {
+        rc = fetch_package_gate(&u.set, fetch_dest, feed_msg, sizeof feed_msg);
         fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n", feed_msg);
         return rc == 0 ? 0 : 1;
     }

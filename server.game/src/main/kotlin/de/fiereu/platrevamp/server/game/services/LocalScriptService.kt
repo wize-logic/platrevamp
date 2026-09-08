@@ -232,8 +232,9 @@ constructor(
       }
       return
     }
-    // Each row is a write to this character's story rows. Nothing on this server reads a vm flag
-    // yet, so the bound is on the cost rather than on what one buys, and it is counted before the
+    // Each row is a write to this character's story rows, and one of them is now load bearing: a
+    // Fly destination is gated on the row the engine sets when the player first stands in a town
+    // (FieldMoveService.canFlyTo). The bound is still on the cost, and it is counted before the
     // first write lands rather than per row, so a refused report writes nothing at all.
     // Blocks are counted with the rows. A block is the widest write in the report by far, up to
     // MAX_SAVE_BLOCK_BYTES of it, and counting only flags and vars meant a report carrying nothing
@@ -387,7 +388,18 @@ constructor(
         dynamic != null &&
             dynamic.regionId == regionId &&
             localMapKey(dynamic.bankId.toInt(), dynamic.mapId.toInt()) == destination
-    if (destination !in reachable && !dynamicAllows) {
+    // Fly is the fifth case and the only one the graph above cannot describe, because it crosses
+    // the world with no warp tile behind it. It is not let through as a shape, though: the landing
+    // has to be one of the cartridge's twenty spawn tiles exactly, from a map the header says Fly
+    // works on, with the badge, the move and the flag that says this player has been there.
+    val flyId = fieldMoveService.flyLanding(msg.mapHeaderId, msg.x.toInt(), msg.y.toInt())
+    val flyAllows =
+        flyId != null &&
+            fieldMoveService.canFlyTo(
+                stored,
+                mapManager.getMap(regionId, cameFrom.positionBankId, cameFrom.positionMapId),
+                flyId)
+    if (destination !in reachable && !dynamicAllows && !flyAllows) {
       violations.record(
           characterId,
           ViolationLog.Kind.IMPOSSIBLE_POSITION,
@@ -405,7 +417,8 @@ constructor(
     if (samePlace) return
 
     log.debug {
-      "Character $characterId walked itself to $regionId:$bank:$map (${msg.x}, ${msg.y})"
+      "Character $characterId ${if (flyAllows) "flew" else "walked"} itself to" +
+          " $regionId:$bank:$map (${msg.x}, ${msg.y})"
     }
     // Descending is the one local warp whose ORIGIN the server has to keep: the way back up lives
     // in a save block the client rebuilds from nothing on its next boot, so a session that ends

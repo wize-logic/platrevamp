@@ -44,12 +44,15 @@ enum { MMO_FIT_ASPECT = 0, MMO_FIT_INTEGER, MMO_FIT_STRETCH, MMO_FIT_N };
  * nothing at all. */
 enum { MMO_PACE_CONSOLE = 0, MMO_PACE_UNLIMITED, MMO_PACE_N };
 
-/* What the game's mixer puts out. hd is 48,000 samples a second with cubic
- * interpolation between a channel's samples (PC_AUDIO_RATE=48000,
- * PC_AUDIO_INTERP=cubic): the stream a device plays as it is, without the
- * console's sample-and-hold grain. ds is the console's own 32,728 Hz hold,
- * the stream every oracle measures. */
-enum { MMO_SOUND_DS = 0, MMO_SOUND_HD, MMO_SOUND_N };
+/* WHAT THE MIXER PUTS OUT IS NOT A SETTING. Every session mixes at 48,000
+ * samples a second with cubic interpolation between a channel's samples
+ * (PC_AUDIO_RATE=48000, PC_AUDIO_INTERP=cubic): the stream a device plays as
+ * it is. The console's own 32,728 Hz sample-and-hold is what the engine's
+ * oracle measures, and its grain -- images sitting around -33 dB above
+ * 16 kHz -- is not something to offer a player; the interpolation takes them
+ * 10 to 15 dB further down and leaves the band the instruments are in alone.
+ * There was a `sound ds|hd` row until 2026-09-07; the key is still read and
+ * ignored so a config written while it existed starts the front door. */
 
 /* Whose music Sinnoh plays. Platinum is the game's own archive; anything
  * else is a composed package (`make -C mmo soundtrack`) built from the
@@ -181,8 +184,6 @@ typedef struct {
     int  discord;
     int  music;                         /* 0..100, default 100; PLATREVAMP_MUSIC */
     int  sfx;                           /* 0..100, default 100; PLATREVAMP_SFX */
-    int  sound;                         /* MMO_SOUND_*, default hd;
-                                         * PC_AUDIO_RATE + PC_AUDIO_INTERP */
     int  soundtrack;                    /* MMO_SOUNDTRACK_*, appends the
                                          * composed package to PC_MODS */
     int  soundfont;                     /* MMO_SOUNDFONT_*, picks which
@@ -227,8 +228,6 @@ const char *mmo_launch_pace_name(int pace);
 const char *mmo_launch_button_mode_name(int mode);
 /* sd or hd for the two resolutions; the number stays out of sight. */
 const char *mmo_launch_hd3d_name(int hd3d);
-/* ds or hd for the mixer's output. */
-const char *mmo_launch_sound_name(int sound);
 
 /*
  * The twelve pad buttons the window binds, indexed 0..MMO_LAUNCH_PADS-1 in
@@ -515,7 +514,10 @@ int mmo_launch_offline_begin(const mmo_launch_offline *o, int revision,
 /*
  * Close it: hash the recording and the image the session left, keep a stamped
  * copy of that image beside the save, and drop the oldest past
- * MMO_LAUNCH_SAVE_KEEP. The save file is released whether or not any of that
+ * MMO_LAUNCH_SAVE_KEEP. What was kept beside the image being put back comes
+ * back with it (the report and the server's answer about it), and the live
+ * pair goes aside with the game it described, so the front door offers the
+ * game that is actually at the name. The save file is released whether or not any of that
  * worked. Nothing here ever writes the save file itself.
  */
 int mmo_launch_offline_end(mmo_launch_offline *o, char *err, size_t errcap);
@@ -542,12 +544,16 @@ int mmo_launch_offline_list(const char *dir,
  * to undo.
  *
  * A restore also writes `<install>/save/platinum.sav.restore`, and writes it
- * BEFORE the save file moves. The chain below is every session played since
- * the save came down from the server, offered as the play that produced it --
- * and a save that was put back from an earlier copy is not what that play
- * produced. The marker is how the chain finds that out; without it the
- * evidence would describe a game the player no longer has, silently. It is
- * cleared by the next export adopt, which replaces the save outright.
+ * BEFORE the save file moves: the record that the game at this name was put
+ * back rather than played to here, which is what a bundle carries to another
+ * machine as the honest answer to where the file came from. It is cleared by
+ * the next export adopt, which replaces the save outright.
+ *
+ * It does NOT gate the chain any more. It did until 2026-09-07, when the chain
+ * was gathered by stamp and a restore made that arithmetic a lie; the chain is
+ * walked by hash now (mmo_launch_chain_collect), so a restored game whose
+ * sessions genuinely reach it is gathered and checked like any other, and one
+ * whose sessions do not is refused whether or not anybody wrote a marker.
  *
  * The save is claimed for the whole of it, the way the offline row and the
  * adopt claim it, and a restore asked for while another launcher is playing
@@ -609,9 +615,13 @@ int mmo_launch_export_open(const char *port_exe, int slot, long pid,
  * can say where it came from. `stamp` takes that name.
  *
  * The replaced image's `.report` and the `.report.landed` beside it go with
- * it: both describe a save that is no longer at that name, and either one
- * outliving it is a wrong answer from mmo_launch_import_offer or
- * mmo_launch_import_landed below.
+ * it, to `<save>.<stamp>.report` and `<save>.<stamp>.report.landed`: both
+ * describe a save that is no longer at the live name, and either one outliving
+ * it is a wrong answer from mmo_launch_import_offer or
+ * mmo_launch_import_landed below. Kept beside the image rather than deleted,
+ * so mmo_launch_offline_restore can hand back a save the front door will
+ * offer -- a game that was waiting to go online is one press away after this
+ * rather than one press and another offline session.
  *
  * The live save is claimed for the whole of it, on the same lock an offline
  * session takes (mmo_launch_offline_open above): replacing a file somebody is
@@ -729,23 +739,35 @@ int mmo_launch_import_landed(const char *report);
  * Gather the session records behind the offline save into one file, and name
  * it in `out`.
  *
- * The chain is every `sessions/<stamp>.link` recorded after the last export
- * this front door adopted, oldest first, each with the input recording its own
- * record names -- the evidence the server replays to decide whether the save
- * being offered is one this play could have produced. With no export at all
- * the chain reaches back to the first session, which is a New Game played
- * offline and is a start the server can check against nothing but its absence.
+ * The chain is the `sessions/<stamp>.link` records that actually produced the
+ * file, oldest first, each with the input recording its own record names --
+ * the evidence the server replays to decide whether the save being offered is
+ * one this play could have produced.
  *
- * 1 when a chain was written, 0 when there is nothing to gather (no offline
- * session since the anchor), -1 with a sentence in `err`. A failure here never
- * stops the save itself going up: evidence is what makes a save CHECKABLE, not
- * what makes it allowed.
+ * WHICH ONES THOSE ARE IS FOLLOWED BY HASH. Every record says the hash it
+ * booted from and the hash it left, so the save on disk is hashed and the
+ * records are walked backwards from it: the session that left this file, the
+ * session that left what THAT booted from, and so on until the trail reaches
+ * an export this front door adopted or the `none` a New Game starts from.
+ * A chain gathered that way joins up by construction, which is what the server
+ * checks it for, and it is right about a folder holding more than one line of
+ * play: a second game carried out since, an image put back from Restore save,
+ * a branch the player abandoned. Taking the newest export and everything
+ * stamped after it -- what this did until 2026-09-07 -- was right only while a
+ * slot held one line of play, and gathered NOTHING for the commonest way out
+ * of that, which is playing offline, going back online once, and then trying
+ * to bring the offline run up.
  *
- * A save put back from an earlier copy since the anchor is one of those
- * failures. The sessions after a restore did not start from the image the
- * chain's anchor names, so replaying them cannot arrive at the save being
- * offered -- and a chain that says it does is worse than no chain at all. The
- * restore marker mmo_launch_offline_restore leaves is what says so.
+ * 1 when a chain was written, 0 when there is nothing to gather (the save is
+ * an export this front door adopted, so the server's copy and this one are the
+ * same thing), -1 with a sentence in `err`. A failure here never stops the
+ * save itself going up: evidence is what makes a save CHECKABLE, not what
+ * makes it allowed.
+ *
+ * The one failure is a save the records here do not reach -- one that arrived
+ * without them, a folder edited by hand, an image restored from a copy that
+ * was never played from here. Evidence for a game the player no longer has is
+ * worse than no evidence, so nothing is sent and the sentence says so.
  */
 int mmo_launch_chain_collect(const char *port_exe, int slot, char *out,
                              size_t outcap, char *err, size_t errcap);
@@ -851,6 +873,12 @@ typedef struct {
  * everything mmo_launch_check refuses, so a caller that only builds plans is
  * still never handed one the window would reject.
  */
+/* Which packages this session loads before the launcher adds its own: the
+ * `mods` row, or loadorder.txt in the mods folder when that row is empty --
+ * the same fallback the engine makes when PC_MODS is unset. */
+void mmo_launch_mods_list(const mmo_launch_settings *s, const char *modroot,
+                          char *out, size_t cap);
+
 int mmo_launch_plan_build(const mmo_launch_settings *s, const char *port_exe,
                           const char *view_exe, const char *chan, long pid,
                           mmo_launch_plan *p, char *err, size_t errcap);

@@ -55,23 +55,28 @@ SVG
 # What this build is called where a person can read it.
 label() {
     case $1 in
-        *-linux-x86_64.*)  printf 'Linux' ;;
-        *-linux-*.*)       printf 'Linux' ;;
-        *-windows-x86.*)   printf 'Windows' ;;
-        *-windows-*.*)     printf 'Windows' ;;
-        *-android-*.apk)   printf 'Android' ;;
-        *)                 printf '%s' "$1" ;;
+        platrevamp-linux.*)    printf 'Linux' ;;
+        platrevamp-windows.*)  printf 'Windows' ;;
+        platrevamp-android.*)  printf 'Android' ;;
+        *)                  printf '%s' "$1" ;;
     esac
 }
 
+# THE NAMES CARRY NO REVISION. publish.sh writes platrevamp-windows.zip,
+# platrevamp-linux.zip and platrevamp-android.apk and overwrites them in place, so a
+# player picks an operating system rather than a number and every link on this
+# page is the same from one release to the next (owner's call, 2026-09-07).
+# VERSION and REVISION appear once, in the footer. The link carries the
+# archive's hash as a query string so a proxy caching the old bytes under the
+# unchanged name is asked for something it has never seen; a browser saves the
+# file under the plain name regardless.
 found=0
 apk=0
 desktop=0
-for f in "$DEST"/platrevamp-"$VERSION"-*; do
+for name in platrevamp-windows.zip platrevamp-linux.zip platrevamp-android.apk; do
+    f="$DEST/$name"
     [ -e "$f" ] || continue
-    name=$(basename "$f")
     case $name in
-        *.sha256) continue;;
         *.apk)    apk=1;;
         *)        desktop=1;;
     esac
@@ -81,12 +86,12 @@ for f in "$DEST"/platrevamp-"$VERSION"-*; do
     # name nothing wrote, so the column stayed empty on every release.
     sha=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)
     size=$(( ( $(stat -c %s "$f" 2>/dev/null || stat -f %z "$f") + 1048575 ) / 1048576 ))
-    href=$(printf '%s' "$name" | esc)
+    href=$(printf '%s?%s' "$name" "$sha" | esc)
     os=$(label "$name" | esc)
     case $name in
-        *-windows-*) mark=$SVG_WINDOWS; slot=win ;;
-        *-linux-*)   mark=$SVG_LINUX;   slot=lin ;;
-        *-android-*) mark=$SVG_ANDROID; slot=dro ;;
+        *-windows.*) mark=$SVG_WINDOWS; slot=win ;;
+        *-linux.*)   mark=$SVG_LINUX;   slot=lin ;;
+        *-android.*) mark=$SVG_ANDROID; slot=dro ;;
         *)           mark='';           slot=oth ;;
     esac
     row="      <a class=\"dl-row\" href=\"$href\">
@@ -106,7 +111,7 @@ for f in "$DEST"/platrevamp-"$VERSION"-*; do
     found=$((found + 1))
 done
 [ "$found" -gt 0 ] || {
-    printf 'downloadpage: no platrevamp-%s-* downloads in %s\n' "$VERSION" "$DEST" >&2
+    printf 'downloadpage: no platrevamp-windows.zip, platrevamp-linux.zip or platrevamp-android.apk in %s\n' "$DEST" >&2
     exit 1
 }
 
@@ -115,14 +120,15 @@ done
 rows="${row_win:-}${row_lin:-}${row_dro:-}${row_oth:-}"
 sums="${sum_win:-}${sum_lin:-}${sum_dro:-}${sum_oth:-}"
 
-# The update promise is the desktop launcher's and nobody else's: an APK is
-# owned by the phone's package installer and cannot replace itself, so a page
-# that told an Android player it stays current would be lying to them.
+# Two update promises, each the truth of its host: the desktop launcher
+# rewrites its install every Play; the app fetches the new APK out of the same
+# signed channel and asks the phone's package installer to put it in place,
+# which is a confirmation the player taps (mmo/FEED.md, "the android channel").
 note=''
 [ "$desktop" = 1 ] && note='Unzip it anywhere and run it. Nothing to set up, and it
 updates itself every time you press Play.'
 [ "$apk" = 1 ] && note="$note"' The Android build installs like any other app and
-does not update itself &mdash; come back here when there is a newer one.'
+offers each newer build from its own front door, one tap to install.'
 
 cat > "$DEST/download.html" <<HTML
 <!doctype html>
@@ -138,9 +144,10 @@ cat > "$DEST/download.html" <<HTML
 <link rel="icon" href="/favicon.ico?v=2" sizes="48x48">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3">
 <meta name="theme-color" content="#73ace2">
-<link rel="stylesheet" href="/style.css?v=4">
+<link rel="stylesheet" href="/style.css?v=9">
 </head>
 <body>
+<div class="sky" aria-hidden="true"><div></div><div></div><div></div></div>
 <header class="bar">
   <a class="brand" href="/"><span class="mark"></span>Pokemon Platinum Online</a>
   <nav>

@@ -225,10 +225,10 @@ constructor(
     onSuspend<ExchangeItemRequestPacket> { event -> shopService.onBuy(event) }
     onSuspend<ShopSellRequestPacket> { event -> shopService.onSell(event) }
 
-    on<AddFriendPacket> { event -> socialService.onAddFriend(event) }
-    on<RemoveFriendPacket> { event -> socialService.onRemoveFriend(event) }
-    on<BlockPlayerPacket> { event -> socialService.onBlockPlayer(event) }
-    on<UnblockPlayerPacket> { event -> socialService.onUnblockPlayer(event) }
+    onSuspend<AddFriendPacket> { event -> socialService.onAddFriend(event) }
+    onSuspend<RemoveFriendPacket> { event -> socialService.onRemoveFriend(event) }
+    onSuspend<BlockPlayerPacket> { event -> socialService.onBlockPlayer(event) }
+    onSuspend<UnblockPlayerPacket> { event -> socialService.onUnblockPlayer(event) }
     on<SendChatCommandPacket> { event -> linkService.onInvite(event) }
     on<LinkKickMemberPacket> { event -> linkService.onKick(event) }
     on<CancelSocialInteractionPacket> { event -> linkService.onLeave(event) }

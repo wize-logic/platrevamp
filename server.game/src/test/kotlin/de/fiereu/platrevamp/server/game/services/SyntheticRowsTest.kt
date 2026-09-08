@@ -32,6 +32,16 @@ class SyntheticRowsTest :
         define("MMO_SCRIPT_FLAG_RUNNING_SHOES") shouldBe SyntheticRows.RUNNING_SHOES
       }
 
+      test("every character is seated with the running shoes, on") {
+        // Engine state outside VarsFlags, and the play path rolls a fresh save at every join, so a
+        // character without this row cannot run -- which is what happened to everybody until it
+        // was sent. It is unconditional on purpose: this world begins after the story that hands
+        // them out. A change that makes it conditional should have to delete this test.
+        val row = WorldStateService.RUNNING_SHOES_ROW.single()
+        row.id.toInt() shouldBe SyntheticRows.RUNNING_SHOES
+        row.on shouldBe true
+      }
+
       test("a badge flag names its badge and nothing else does") {
         SyntheticRows.badgeOf(SyntheticRows.BADGE_BASE) shouldBe Badge.COAL
         SyntheticRows.badgeOf(SyntheticRows.BADGE_BASE + 7) shouldBe Badge.BEACON

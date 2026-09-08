@@ -11,6 +11,7 @@
 #include "mmo_update_notice.h"
 #include "platform.h"
 #include "soundcompose.h"
+#include "followcompose.h"
 
 static char s_root[MMO_LAUNCH_PATH];
 static char s_dir[MMO_LAUNCH_PATH + 8];
@@ -360,4 +361,36 @@ int fdl_compose(int track, const char *pt, const char *hg, const char *bw,
     s.soundtrack = track;
     s.soundfont = MMO_SOUNDFONT_FOLLOW;
     return mmo_soundcompose_ensure(&s, s_exe, note, ud, err, errcap);
+}
+
+/*
+ * The Pokemon that walks behind the player, out of the same Heart Gold the
+ * soundtrack reads, into the same mods folder.
+ *
+ * NO PATH WORK HERE ON PURPOSE. `s_exe` is "<external dir>/bin/pokeplatinum",
+ * so the composer's own mods-root fallback -- the folder beside bin/ -- lands
+ * on <external dir>/mods, which is exactly where this app keeps packages and
+ * where mmo_frontdoor.c looks for them. A second opinion about that path here
+ * is how the two would one day disagree.
+ *
+ * A REFUSAL IS NOT A REFUSAL TO PLAY, the desktop's rule (launcher.c): a
+ * missing follower is a Pokemon that does not appear and the client already
+ * declines it by name, so the caller says the line and starts the game. 1 when
+ * the package is there to load, 0 when it is not and the reason is the
+ * player's, -1 on a real failure.
+ */
+int fdl_compose_followers(const char *hg,
+                          void (*note)(void *ud, const char *line), void *ud,
+                          char *err, size_t errcap)
+{
+    mmo_launch_settings s;
+
+    if (s_root[0] == '\0') {
+        snprintf(err, errcap, "the app has no directory of its own to"
+                 " fill into");
+        return -1;
+    }
+    mmo_launch_defaults(&s);
+    snprintf(s.rom_hg, sizeof s.rom_hg, "%s", hg != NULL ? hg : "");
+    return mmo_followcompose_ensure(&s, s_exe, note, ud, err, errcap);
 }

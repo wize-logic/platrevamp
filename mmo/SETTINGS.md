@@ -232,16 +232,18 @@ would show the Poketch on it; bag, battle
 and the lobby put the second screen in a band of its own. An existing
 `launcher.cfg` is not rewritten when compiled defaults change — delete it
 or edit it. render-scale defaults to 2 and filter to linear. `music` and `sfx` are 0–100 (default 100) and travel as
-`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`. `sound` is **ds** (default) or **hd**: what
-the game's mixer puts out, the Mixer control beside Soundtrack on the Settings
-panel. hd mixes at 48,000 samples a second with cubic
-interpolation between a channel's samples, travelling as `PC_AUDIO_RATE=48000`
-and `PC_AUDIO_INTERP=cubic`, so the window opens its device at that rate and
-plays the stream as it is; ds is the console's own 32,728 Hz sample-and-hold
-(0 and none), the stream the engine's oracle measures, resampled by the
-window. The instruments are still the cartridge's 8-bit and 4-bit waves at 10
-to 16 kHz; hd removes the hold's images above them, it does not add what the
-samples never had. `soundtrack` is platinum (default), heartgold
+`PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`. What the mixer puts out is **not a setting**: every session on every platform
+mixes at 48,000 samples a second with cubic interpolation between a channel's
+samples, stated as `PC_AUDIO_RATE=48000` and `PC_AUDIO_INTERP=cubic`, so the
+window opens its device at that rate and plays the stream as it is. The
+console's own 32,728 Hz sample-and-hold is the stream the engine's oracle
+measures, and its grain (images sitting around -33 dB above 16 kHz, which the
+interpolation takes 10 to 15 dB further down) is nobody's preference; there
+was a `sound ds|hd` row and a Mixer control until 2026-09-07, and the key is
+now read and ignored so a config written while it existed still starts the
+front door. The next save writes the file without the row. The instruments are
+still the cartridge's 8-bit and 4-bit waves at 10 to 16 kHz: the mixer removes
+the hold's images above them, it does not add what the samples never had. `soundtrack` is platinum (default), heartgold
 or blackwhite: whose TRACKS Sinnoh plays, instruments included. `soundfont`
 would pin the INSTRUMENTS away from their own soundtrack and is **held at
 follow**: that pass does not play correctly yet, so the front door has no row
@@ -337,7 +339,7 @@ wrong key fails at the last line of the handshake with everything else right
 the Platinum image or the folder that holds it, with the Heart Gold and
 Black backups beside it under any names (the header code says which is
 which; `rom-hg` / `rom-bw` name them elsewhere), and Play refuses until all
-three are there; the ROM DIR row
+three are there; the CARTRIDGES row
 opens a file manager rather than a typed field. `mods` is the runtime package list (PC_MODS);
 empty (the default) loads none. `mods-dir` is the folder those packages
 live in (PC_MODS_DIR); when unset the front door adopts a mods/ folder next

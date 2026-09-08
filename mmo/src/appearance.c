@@ -9,6 +9,36 @@
 
 #include "appearance.h"
 
+/* WHY FOUR ROWS ARE WITHHELD, and how that was decided rather than guessed.
+ *
+ * These bodies are object-event sprites the engine authored for the water, and
+ * their textures are drawn to a waterline: the swimmers end at the chest and
+ * the tubers are a head and shoulders in an inflatable ring. On a route that
+ * is right, because the rest of them is under the surface. On land the sprite
+ * has no legs, and a player wearing one stands in the street cut in half.
+ *
+ * There is nothing in the engine to derive this from. Swimmers, tubers, the
+ * clown, the hiker and the sailor share one walk controller
+ * (`Unk_ov5_021FAFD8`), one billboard model (`BILLBOARD_MODEL_GENERIC_32x32`),
+ * one frame sequence and an identical flags row; the only difference between a
+ * body that walks and a body that floats is which pixels its texture holds. So
+ * the list is a measurement, not a rule: all 117 rows were seated on pavement
+ * in Jubilife City five at a time and photographed, and these four are the only
+ * ones that do not reach their own shadow (2026-09-07).
+ *
+ * `drawable` is 0 as well as `offered`, and that is the half that matters for
+ * a character who already picked one: an undrawable row falls back to the
+ * gender's trainer model in mmo_appearance_body_gfx, so an existing swimmer
+ * becomes an ordinary trainer at the next login rather than needing the save
+ * rewritten.
+ */
+static const char kCutAtTheWaterline[] =
+    "drawn for swimming: the sprite stops at the waterline, so it has no legs "
+    "to stand on out of the water";
+static const char kSittingInATube[] =
+    "drawn sitting in an inner tube: the sprite stops at the waterline, so it "
+    "floats above the ground out of the water";
+
 static const mmo_appearance catalog[] = {
     {   0, "player_m", 1, 1, NULL },
     {  97, "player_f", 1, 1, NULL },
@@ -54,10 +84,10 @@ static const mmo_appearance catalog[] = {
     {  43, "clown", 1, 1, NULL },
     {  44, "artist", 1, 1, NULL },
     {  45, "jogger", 1, 1, NULL },
-    {  46, "swimmer_m", 1, 1, NULL },
-    {  47, "swimmer_f", 1, 1, NULL },
-    {  48, "tuber_f", 1, 1, NULL },
-    {  49, "tuber_m", 1, 1, NULL },
+    {  46, "swimmer_m", 0, 0, kCutAtTheWaterline },
+    {  47, "swimmer_f", 0, 0, kCutAtTheWaterline },
+    {  48, "tuber_f", 0, 0, kSittingInATube },
+    {  49, "tuber_m", 0, 0, kSittingInATube },
     {  50, "ruin_maniac", 1, 1, NULL },
     {  51, "black_belt", 1, 1, NULL },
     {  52, "camper", 1, 1, NULL },

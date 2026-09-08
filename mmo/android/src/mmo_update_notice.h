@@ -1,16 +1,19 @@
 /*
- * mmo_update_notice.h -- "there is a newer build", on the app's front door.
+ * mmo_update_notice.h -- the app's updater, on its front door.
  *
  * The desktop front door answers an out-of-date install by fetching the
- * channel and rewriting the install file by file. An app cannot: the package
- * installer owns the APK and nothing else may replace it. So the handheld
- * asks the channel one question -- what revision does the operator publish --
- * and if the answer is ahead of this build it says so and offers the one
- * thing that actually updates an app, which is the download page.
+ * channel and rewriting the install file by file. An app cannot rewrite
+ * itself, but it can do what every self-updating Android app does: fetch
+ * the new package out of the same signed channel, prove it against the
+ * signed hash, and hand it to the package installer, which shows the
+ * system's own confirmation and replaces the app. So the handheld asks the
+ * channel what revision the operator publishes, and if the answer is ahead
+ * of this build offers the update, downloads it with a progress bar, and
+ * starts the install.
  *
- * Four calls, because the front door has a face to draw and no interest in
- * any of this: ask once, then each frame put the panel up if it is up, hand
- * it taps first, and draw it last so it sits over the door.
+ * The door's side of it is small: ask once at start, hand it a frame tick,
+ * hand it taps first, draw it last so its panel sits over the door, and put
+ * one button on the rail whose label it writes.
  *
  * ON THE DOOR'S OWN FACE AND NOWHERE ELSE. A sub-screen with an event loop
  * of its own -- settings, the cartridge picker -- must neither draw this nor
@@ -20,6 +23,8 @@
 
 #ifndef PLATREVAMP_UPDATE_NOTICE_H
 #define PLATREVAMP_UPDATE_NOTICE_H
+
+#include <stddef.h>
 
 #include "SDL.h"
 
@@ -45,8 +50,24 @@ void mmo_update_notice_ask(void);
  * record and export anchor the device makes. */
 int mmo_update_notice_revision(void);
 
-/* 1 while the panel should be on the screen: the answer came back, it was
- * ahead of this build, and the player has not answered it yet. */
+/* 1 when this build has a channel to ask and a revision to compare: the
+ * rail button exists. 0 is every working-tree build, and the door draws no
+ * button for it. */
+int mmo_update_notice_available(void);
+
+/* Once a frame, from the door's own loop: hears the installer's verdict
+ * (which arrives as a file) and moves the state on. */
+void mmo_update_notice_tick(void);
+
+/* The rail button's label for the current state -- CHECK FOR UPDATES, and
+ * then what the check, the download or the install is doing. */
+void mmo_update_notice_label(char *out, size_t cap);
+
+/* The rail button pressed: a check when there is nothing else going on, the
+ * panel back when there is. */
+void mmo_update_notice_press(void);
+
+/* 1 while the panel should be on the screen. */
 int mmo_update_notice_up(void);
 
 /* A tap, in the front door's own coordinates. Returns 1 when the panel took
@@ -60,12 +81,23 @@ void mmo_update_notice_draw(SDL_Renderer *ren, struct view_ui_gpu *gpu,
                             int sw, int sh);
 
 /*
- * Hand the player's browser a URL -- the frontend's, because the activity
- * belongs to it and this is an Intent. mmo_android_main.c implements it;
- * anything that links this file without one gets the weak definition below,
- * which reports that it could not. Returns 0 when the intent went out.
+ * The three doors into the framework, all the frontend's, because the
+ * activity belongs to it and each is an Intent or a session.
+ * mmo_android_main.c implements them; anything that links this file without
+ * one gets the weak definitions in the .c, which report that they could not.
  */
+
+/* Hand the player's browser a URL. 0 when the intent went out. */
 int mmo_android_open_url(const char *url);
+
+/* Hand the package installer a downloaded, proven APK. 0 when the ask
+ * reached the activity; the verdict arrives later, below. */
+int mmo_android_install_apk(const char *path);
+
+/* The installer's verdict, if one is waiting: 1 with the line in `out`,
+ * 0 while nothing has been said. Lines: "pending" (the system dialog is
+ * up), "denied" (the permission page opened), "done", "failed <reason>". */
+int mmo_android_install_result(char *out, size_t cap);
 
 #ifdef __cplusplus
 }

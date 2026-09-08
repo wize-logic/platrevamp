@@ -791,6 +791,7 @@ LAUNCHER  ?= $(BUILD)/platrevamp-launch$(EXE)
 LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/launch_plan.c \
              $(ROOT)/launcher/soundcompose.c \
+             $(ROOT)/launcher/followcompose.c \
              $(ROOT)/launcher/launch_menu.c \
              $(ROOT)/launcher/xp_stat_compat.c \
              $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
@@ -808,6 +809,9 @@ LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
              $(ROOT)/include/save_bundle.h \
              $(ROOT)/launcher/soundcompose.h $(ROOT)/src/soundtables.gen.h \
+             $(ROOT)/launcher/followcompose.h \
+             $(ROOT)/src/follower_fill.gen.h \
+             $(ROOT)/src/follower_index.gen.h \
              $(ROOT)/include/cartridge.h $(ROOT)/include/imports.h \
              $(ROOT)/launcher/launch_gui.h \
              $(ROOT)/launcher/feed.h \

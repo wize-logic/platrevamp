@@ -26,8 +26,6 @@ static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "st
 static const char *const pace_names[MMO_PACE_N]     = { "console", "unlimited" };
 /* The two 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. */
 static const char *const hd3d_names[MMO_LAUNCH_HD3D_N] = { "sd", "hd", "ultra" };
-/* The mixer's two outputs, MMO_SOUND_DS and MMO_SOUND_HD. */
-static const char *const sound_names[MMO_SOUND_N] = { "ds", "hd" };
 /* The game's own three, in its own order, spelled the way a config file is. */
 static const char *const button_names[MMO_BUTTON_N] = { "normal", "start-is-x", "l-is-a" };
 static const char *const soundtrack_names[MMO_SOUNDTRACK_N] =
@@ -65,11 +63,6 @@ const char *mmo_launch_hd3d_name(int hd3d)
 {
     return (hd3d >= MMO_LAUNCH_HD3D_MIN && hd3d <= MMO_LAUNCH_HD3D_MAX)
                ? hd3d_names[hd3d - MMO_LAUNCH_HD3D_MIN] : NULL;
-}
-
-const char *mmo_launch_sound_name(int sound)
-{
-    return (sound >= 0 && sound < MMO_SOUND_N) ? sound_names[sound] : NULL;
 }
 
 /*
@@ -232,6 +225,91 @@ static int dir_exists(const char *path)
     return path[0] != '\0' && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+/*
+ * Which packages this session will load, BEFORE the two the launcher adds
+ * itself. The config's `mods` row when there is one; otherwise whatever
+ * loadorder.txt in the mods folder says, because that is what the engine
+ * reads when PC_MODS is unset (pc_modfs_boot).
+ *
+ * THIS EXISTS BECAUSE NAMING ONE PACKAGE SILENCES THAT FILE. The moment the
+ * launcher puts anything in PC_MODS, loadorder.txt stops being consulted at
+ * all -- so a player with an empty `mods` row and a loadorder would have lost
+ * every package in it the day the follower package started naming itself. The
+ * list is also what the follower fill allocates its member base against, and
+ * allocating against the wrong set is an append hole rather than a wrong
+ * picture, so both callers ask here rather than reading the row.
+ */
+void mmo_launch_mods_list(const mmo_launch_settings *s, const char *modroot,
+                          char *out, size_t cap)
+{
+    char path[MMO_LAUNCH_PATH + 32];
+    char line[512];
+    FILE *f;
+    size_t at = 0;
+
+    out[0] = '\0';
+    if (s->mods[0] != '\0') {
+        snprintf(out, cap, "%s", s->mods);
+        return;
+    }
+    if (modroot == NULL || modroot[0] == '\0')
+        return;
+    snprintf(path, sizeof path, "%s%sloadorder.txt", modroot, mmo_plat_sep());
+    f = fopen(path, "r");
+    if (f == NULL)
+        return;
+    while (fgets(line, sizeof line, f) != NULL) {
+        char *hash = strchr(line, '#');
+        char *b, *e;
+
+        if (hash != NULL)
+            *hash = '\0';
+        b = line;
+        while (*b == ' ' || *b == '\t')
+            b++;
+        e = b + strlen(b);
+        while (e > b && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' '
+                         || e[-1] == '\t'))
+            e--;
+        *e = '\0';
+        if (*b == '\0')
+            continue;
+        if (at + strlen(b) + 2 > cap)
+            break;
+        if (at > 0)
+            out[at++] = ',';
+        memcpy(out + at, b, strlen(b));
+        at += strlen(b);
+        out[at] = '\0';
+    }
+    fclose(f);
+}
+
+/* Whether a comma-separated mods list already names this package.
+ *
+ * Whole rows only: `followers` must not be found inside `peer_followers`, and
+ * a developer whose config already says it must not get it twice -- pc_modfs
+ * loads a repeated name twice and the second pass re-claims every member the
+ * first did, which prints a page of "later wins" over a package arguing with
+ * itself. */
+static int mods_list_has(const char *list, const char *want)
+{
+    size_t n = strlen(want);
+    const char *at = list;
+
+    while (*at != '\0') {
+        const char *end = strchr(at, ',');
+        size_t len = end != NULL ? (size_t)(end - at) : strlen(at);
+
+        if (len == n && strncmp(at, want, n) == 0)
+            return 1;
+        if (end == NULL)
+            break;
+        at = end + 1;
+    }
+    return 0;
+}
+
 static int name_index(const char *const *names, int n, const char *v)
 {
     int i;
@@ -264,7 +342,6 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     s->discord      = 1;
     s->music        = 100;
     s->sfx          = 100;
-    s->sound        = MMO_SOUND_DS;
     s->slot         = 1;
 }
 
@@ -563,9 +640,14 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = int_field(&s->music, v, 0, 100, line, key, err, errcap);
         else if (strcmp(key, "sfx") == 0)
             rc = int_field(&s->sfx, v, 0, 100, line, key, err, errcap);
+        /* Read and ignored: the mixer's output is not a setting any more
+         * (launch_plan.h), and a config written while it was one still has to
+         * start the front door. The next save writes the file without the
+         * row. The VALUE is not checked either -- `sound ds` was a legal file
+         * yesterday and refusing it today would strand exactly the players
+         * who had chosen. */
         else if (strcmp(key, "sound") == 0)
-            rc = enum_field(&s->sound, sound_names, MMO_SOUND_N, v, line, key,
-                            err, errcap);
+            rc = 0;
         else if (strcmp(key, "layout") == 0)
             rc = enum_field(&s->layout, layout_names, MMO_LAYOUT_N, v, line, key, err, errcap);
         else if (strcmp(key, "filter") == 0)
@@ -668,7 +750,6 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "discord %d\n", s->discord);
     addf(out, cap, &at, "music %d\n", s->music);
     addf(out, cap, &at, "sfx %d\n", s->sfx);
-    addf(out, cap, &at, "sound %s\n", sound_names[s->sound]);
     addf(out, cap, &at, "soundtrack %s\n", soundtrack_names[s->soundtrack]);
     if (s->rom_hg[0] != '\0')      addf(out, cap, &at, "rom-hg %s\n", s->rom_hg);
     if (s->rom_bw[0] != '\0')      addf(out, cap, &at, "rom-bw %s\n", s->rom_bw);
@@ -1088,7 +1169,6 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         mmo_launch_filter_name(s->filter) == NULL ||
         mmo_launch_fit_name(s->fit) == NULL ||
         mmo_launch_pace_name(s->pace) == NULL ||
-        mmo_launch_sound_name(s->sound) == NULL ||
         mmo_launch_button_mode_name(s->button_mode) == NULL) {
         fail(err, errcap, 0, "a display setting is out of range", NULL);
         return -1;
@@ -1327,9 +1407,66 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
      * to the ROM); without it the engine looks in pc/mods. */
     {
         int mods_dir_live = dir_exists(s->mods_dir);
+        char modroot[MMO_LAUNCH_PATH];
+        char base[MMO_LAUNCH_TEXT + 32];
+        int named_a_package = 0;
 
     if (mods_dir_live)
         bad |= push_env(p, "PC_MODS_DIR", s->mods_dir);
+
+    /* Where this install keeps its packages, resolved once because two of
+     * them are looked for below. With no mods-dir row -- the packaged
+     * install's case -- they live in mods/ beside bin/, the same default the
+     * front door scripts hand the engine, so look where the game we are about
+     * to start actually lives rather than refusing. */
+    if (mods_dir_live) {
+        snprintf(modroot, sizeof modroot, "%s", s->mods_dir);
+    } else {
+        const char *slash = mmo_plat_last_sep(port_exe);
+        char bindir[MMO_LAUNCH_PATH];
+        const char *slash2 = NULL;
+
+        if (slash != NULL) {
+            snprintf(bindir, sizeof bindir, "%.*s",
+                     (int)(slash - port_exe), port_exe);
+            slash2 = mmo_plat_last_sep(bindir);
+        }
+        if (slash2 != NULL)
+            snprintf(modroot, sizeof modroot, "%.*s%smods",
+                     (int)(slash2 - bindir), bindir, mmo_plat_sep());
+        else
+            snprintf(modroot, sizeof modroot, "mods");
+    }
+
+    /* THE FOLLOWER PACKAGE NAMES ITSELF. It is filled from the player's own
+     * cartridge at Play (followcompose.c) rather than shipped, so unlike every
+     * other row in `mods` there is nobody to type it: a player who has handed
+     * us a Heart Gold gets a Pokemon walking behind them, and one who has not
+     * gets the same game without one. Named only when the package is actually
+     * there, and never twice, since a developer's config may already say it.
+     *
+     * NOT refused when it is missing, which is the difference between this and
+     * the soundtrack below. A soundtrack that is not composed is a file the
+     * game will fail to open; a follower that is not filled is a Pokemon that
+     * does not appear, which the client already declines by name on its own. */
+    mmo_launch_mods_list(s, modroot, base, sizeof base);
+    if (!mods_list_has(base, "followers")) {
+        char toml[MMO_LAUNCH_PATH + 32];
+        FILE *probe;
+
+        snprintf(toml, sizeof toml, "%s/followers/mod.toml", modroot);
+        probe = fopen(toml, "rb");
+        if (probe != NULL) {
+            fclose(probe);
+            if (base[0] != '\0')
+                snprintf(base + strlen(base), sizeof base - strlen(base),
+                         ",followers");
+            else
+                snprintf(base, sizeof base, "followers");
+            named_a_package = 1;
+        }
+    }
+
     /* The soundtrack rides the same door: a composed package whose one claim
      * replaces the sound archive. It is appended LAST so its claim wins, and
      * a package that is not composed yet is refused here by name -- the claim
@@ -1344,36 +1481,12 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
 
     if (strack != MMO_SOUNDTRACK_PLATINUM || sfont != MMO_SOUNDTRACK_PLATINUM) {
         char pkgname[40];
-        char modroot[MMO_LAUNCH_PATH];
         char sdat[MMO_LAUNCH_PATH + 96];
-        char list[MMO_LAUNCH_TEXT + 32];
+        char list[MMO_LAUNCH_TEXT + 128];
         FILE *probe;
 
         snprintf(pkgname, sizeof pkgname, "sound_%s_%s",
                  sound_slugs[strack], sound_slugs[sfont]);
-
-        if (mods_dir_live) {
-            snprintf(modroot, sizeof modroot, "%s", s->mods_dir);
-        } else {
-            /* No mods-dir row -- the packaged install's case. Its packages
-             * live in mods/ beside bin/, the same default the front door
-             * scripts hand the engine, so look where the game we are about
-             * to start actually lives rather than refusing. */
-            const char *slash = mmo_plat_last_sep(port_exe);
-            char bindir[MMO_LAUNCH_PATH];
-            const char *slash2 = NULL;
-
-            if (slash != NULL) {
-                snprintf(bindir, sizeof bindir, "%.*s",
-                         (int)(slash - port_exe), port_exe);
-                slash2 = mmo_plat_last_sep(bindir);
-            }
-            if (slash2 != NULL)
-                snprintf(modroot, sizeof modroot, "%.*s%smods",
-                         (int)(slash2 - bindir), bindir, mmo_plat_sep());
-            else
-                snprintf(modroot, sizeof modroot, "mods");
-        }
         snprintf(sdat, sizeof sdat,
                  "%s/%s/replace/data/sound/pl_sound_data.sdat",
                  modroot, pkgname);
@@ -1387,13 +1500,15 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
         fclose(probe);
         if (!mods_dir_live)
             bad |= push_env(p, "PC_MODS_DIR", modroot);
-        if (s->mods[0] != '\0')
-            snprintf(list, sizeof list, "%s,%s", s->mods, pkgname);
+        if (base[0] != '\0')
+            snprintf(list, sizeof list, "%s,%s", base, pkgname);
         else
             snprintf(list, sizeof list, "%s", pkgname);
         bad |= push_env(p, "PC_MODS", list);
-    } else if (s->mods[0] != '\0') {
-        bad |= push_env(p, "PC_MODS", s->mods);
+    } else if (base[0] != '\0') {
+        if (!mods_dir_live && named_a_package)
+            bad |= push_env(p, "PC_MODS_DIR", modroot);
+        bad |= push_env(p, "PC_MODS", base);
     }
     }
     }
@@ -1555,12 +1670,14 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
         bad |= push_env(p, "PLATREVAMP_CAMERA_DISTANCE", buf);
     }
     bad |= push_env(p, "PC_PACE", s->pace == MMO_PACE_UNLIMITED ? "0" : "1");
-    /* The mixer's output, stated either way for the reason above. hd is
-     * 48,000 a second with cubic interpolation between a channel's samples,
-     * the stream a modern device plays as it is; ds is the console's own
-     * 32,728 Hz hold, which the window then resamples. */
-    bad |= push_env(p, "PC_AUDIO_RATE", s->sound == MMO_SOUND_HD ? "48000" : "0");
-    bad |= push_env(p, "PC_AUDIO_INTERP", s->sound == MMO_SOUND_HD ? "cubic" : "none");
+    /* The mixer's output, the same in every session and stated for the reason
+     * above: 48,000 a second with cubic interpolation between a channel's
+     * samples, the stream a device plays as it is. The console's own 32,728 Hz
+     * hold is the oracle's, not a player's -- there is no row for it, and
+     * STATING these two means a hand-set PC_AUDIO_RATE cannot put the grain
+     * back either. */
+    bad |= push_env(p, "PC_AUDIO_RATE", "48000");
+    bad |= push_env(p, "PC_AUDIO_INTERP", "cubic");
 
     /* The window: the channel first, then the display settings. */
     bad |= push_arg(p->view_argv, &p->view_argc, p, view_exe);
@@ -1709,6 +1826,19 @@ void mmo_launch_plan_print(const mmo_launch_plan *p, FILE *out)
  * that name is a wrong answer, not a stale one.
  */
 #define ELSEWHERE_NAME SAVE_NAME ".elsewhere"
+
+/*
+ * What is kept BESIDE an image rather than inside it, and so has to travel
+ * with it whenever the image is set aside or put back.
+ *
+ * The report is what the front door offers the server, and the answer beside
+ * it is the server's word that an earlier one was taken. Both are about one
+ * image; leaving either behind when that image moves is how a save that is
+ * waiting to go online stops being offered by a row that only meant to keep
+ * it (mmo_launch_offline_restore, export_adopt_locked).
+ */
+#define REPORT_EXT ".report"
+#define LANDED_EXT ".report.landed"
 
 /* What the record says it is. It is first in the file so a reader that knows
  * nothing else about the format can still say "not mine" rather than guess:
@@ -2018,6 +2148,64 @@ int mmo_launch_offline_begin(const mmo_launch_offline *o, int revision,
 }
 
 /* Drop every stamped image past the newest `keep`. */
+/*
+ * The pair kept beside an image -- the report the front door offers, and the
+ * server's answer that an earlier one was taken -- moved with the image rather
+ * than left behind.
+ *
+ * [side_keep] sets the LIVE pair aside under `stamp`, which is what a row
+ * replacing the live image wants: the pair describes the file being replaced,
+ * so it goes where that file goes. [side_put] brings a stamped pair back to
+ * the live names, and CLEARS the live names when the image being put back was
+ * kept without one -- the absence is as much a fact about that image as a
+ * report would be, and leaving the old pair standing would offer the server a
+ * game that is no longer at that name.
+ *
+ * side_put copies rather than moves: the stamped image stays on disk after a
+ * restore and can be restored again, so what is kept beside it has to survive
+ * being read.
+ *
+ * Neither may fail the row that calls it. A report that will not move costs
+ * one offer, and the next offline session writes another; refusing a restore
+ * over it would cost the save.
+ */
+static void side_keep(const char *live, const char *stamp)
+{
+    char from[MMO_LAUNCH_PATH + 32];
+    char to[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        const char *ext = (i == 0) ? REPORT_EXT : LANDED_EXT;
+
+        snprintf(from, sizeof from, "%s%s", live, ext);
+        snprintf(to, sizeof to, "%s.%s%s", live, stamp, ext);
+        if (access(from, R_OK) != 0) {
+            remove(to);
+            continue;
+        }
+        if (mmo_plat_rename_over(from, to) != 0 && copy_file(from, to) != 0)
+            continue;
+        remove(from);
+    }
+}
+
+static void side_put(const char *live, const char *stamp)
+{
+    char from[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
+    char to[MMO_LAUNCH_PATH + 32];
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        const char *ext = (i == 0) ? REPORT_EXT : LANDED_EXT;
+
+        snprintf(from, sizeof from, "%s.%s%s", live, stamp, ext);
+        snprintf(to, sizeof to, "%s%s", live, ext);
+        if (access(from, R_OK) != 0 || copy_file(from, to) != 0)
+            remove(to);
+    }
+}
+
 static void prune_images(const char *dir, int keep)
 {
     char stamps[64][MMO_LAUNCH_STAMP];
@@ -2027,6 +2215,15 @@ static void prune_images(const char *dir, int keep)
     n = mmo_launch_offline_list(dir, stamps, (int)(sizeof stamps / sizeof stamps[0]));
     for (i = keep; i < n; i++) {
         snprintf(path, sizeof path, "%s/" SAVE_NAME ".%s", dir, stamps[i]);
+        remove(path);
+        /* And what was kept beside it. A report outliving the image it
+         * describes is a file nothing can ever put back, which is the same
+         * leak the live names get cleared for. */
+        snprintf(path, sizeof path, "%s/" SAVE_NAME ".%s" REPORT_EXT, dir,
+                 stamps[i]);
+        remove(path);
+        snprintf(path, sizeof path, "%s/" SAVE_NAME ".%s" LANDED_EXT, dir,
+                 stamps[i]);
         remove(path);
     }
 }
@@ -2173,15 +2370,21 @@ static int restore_locked(const char *dir, const char *stamp, const char *wall,
                  " replaced:", kept);
             return -1;
         }
+        if (strcmp(kept, from) != 0)
+            side_keep(live, aside);
     }
     /*
      * WRITTEN BEFORE THE SAVE MOVES, and the restore is refused if it will not
-     * write. The other order loses the marker exactly when it matters: a
-     * restore that lands and then cannot say so leaves a save whose chain of
-     * sessions describes a game that was put back, and the server replays that
-     * chain and is told a lie it has no way to catch. A marker standing over a
-     * restore that then failed costs one unchecked import; a restore nobody
-     * wrote down costs the check itself.
+     * write.
+     *
+     * It no longer guards the chain -- mmo_launch_chain_collect walks the
+     * hashes now and cannot be lied to by a folder, whether or not anything
+     * wrote down that a restore happened. What it still is: the record that
+     * this game was put back rather than played to here, which travels in a
+     * bundle and is the honest answer to "where did the file at this name come
+     * from". Kept in front of the move because this row is all three writes or
+     * none of them, and a marker standing over a restore that then failed is a
+     * cheaper wrong answer than a save that moved with nothing saying so.
      */
     snprintf(mark, sizeof mark, "%s.restore", live);
     f = fopen(mark, "wb");
@@ -2203,6 +2406,12 @@ static int restore_locked(const char *dir, const char *stamp, const char *wall,
         fail(err, errcap, 0, "that saved game could not be restored:", from);
         return -1;
     }
+    /* And what was kept beside the image being put back, put back with it: the
+     * report is what makes this save one the front door can offer, and the
+     * answer beside it is what stops it being offered twice. An image that was
+     * kept without one leaves neither, which is right -- the live pair was
+     * moved aside above with the game it described. */
+    side_put(live, stamp);
     /* The note about where the game at this name came from goes with the game
      * it was about. The image being put back is one of this machine's own
      * kept copies, and the marker beside it named another machine. */
@@ -2617,10 +2826,24 @@ static long slurp(const char *path, u8 **out, size_t cap)
 
 /* The stamps of the `sessions/<stamp>.link` records in `dir`, oldest first and
  * only those after `since` (an empty string takes them all). */
-static int session_stamps(const char *dir, const char *since,
-                          char out[][MMO_LAUNCH_STAMP], int max)
+/* One session record, reduced to the two hashes the walk below follows and
+ * the stamp that names it. `boot` is "none" for a session that started from no
+ * file at all; `quit` is "none" for one that left no save, which a crash does
+ * and which no walk can pass through. */
+typedef struct {
+    char stamp[MMO_LAUNCH_STAMP];
+    char boot[65];
+    char quit[65];
+} chain_step;
+
+/* Every `sessions/<stamp>.link` in the folder, newest first. Unreadable
+ * records are carried with their hashes as "none": a record that cannot be
+ * read is one the walk will not pass through, which is the same answer as one
+ * that does not join up, and the sentence the caller writes is the same. */
+static int session_steps(const char *dir, chain_step *out, int max)
 {
     char sessions[MMO_LAUNCH_PATH + 16];
+    char path[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
     DIR *d;
     struct dirent *e;
     int n = 0, i, j;
@@ -2641,44 +2864,165 @@ static int session_stamps(const char *dir, const char *since,
         stamp[dot - e->d_name] = '\0';
         if (!stamp_ok(stamp))
             continue;
-        /* Strictly after the anchor. The export's own stamp is the moment the
-         * two copies were last the same thing, so a session recorded at that
-         * very second is one this chain starts from rather than one it
-         * contains. */
-        if (since[0] != '\0' && strcmp(stamp, since) <= 0)
-            continue;
-        snprintf(out[n], MMO_LAUNCH_STAMP, "%s", stamp);
+        snprintf(out[n].stamp, sizeof out[n].stamp, "%s", stamp);
+        snprintf(path, sizeof path, "%s/%s", sessions, e->d_name);
+        record_text(path, "boot-sha256", out[n].boot, sizeof out[n].boot);
+        record_text(path, "quit-sha256", out[n].quit, sizeof out[n].quit);
+        if (out[n].boot[0] == '\0')
+            snprintf(out[n].boot, sizeof out[n].boot, "none");
+        if (out[n].quit[0] == '\0')
+            snprintf(out[n].quit, sizeof out[n].quit, "none");
         n++;
     }
     closedir(d);
-    /* Oldest first: a chain is walked forward from the anchor, and the stamp
-     * is fixed-width and big-endian by construction so its own order is the
-     * clock's. */
+    /* Newest first. The stamp is fixed-width and big-endian by construction,
+     * so its own order is the clock's. */
     for (i = 1; i < n; i++) {
-        char hold[MMO_LAUNCH_STAMP];
+        chain_step hold = out[i];
 
-        snprintf(hold, sizeof hold, "%s", out[i]);
-        for (j = i; j > 0 && strcmp(out[j - 1], hold) > 0; j--)
-            snprintf(out[j], MMO_LAUNCH_STAMP, "%s", out[j - 1]);
-        snprintf(out[j], MMO_LAUNCH_STAMP, "%s", hold);
+        for (j = i; j > 0 && strcmp(out[j - 1].stamp, hold.stamp) < 0; j--)
+            out[j] = out[j - 1];
+        out[j] = hold;
     }
     return n;
+}
+
+/* 1 when this folder holds an export marker whose image hashed to `hash`. The
+ * markers are the exports THIS front door adopted, so the hash in one is the
+ * hash of a file the server handed over and kept a copy of. */
+static int export_with_hash(const char *dir, const char *hash, char *out,
+                            size_t cap)
+{
+    char sessions[MMO_LAUNCH_PATH + 16];
+    char path[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
+    char mine[MMO_LAUNCH_TEXT];
+    DIR *d;
+    struct dirent *e;
+    int found = 0;
+
+    if (out != NULL && cap > 0)
+        out[0] = '\0';
+    if (hash == NULL || strlen(hash) != 64)
+        return 0;
+    snprintf(sessions, sizeof sessions, "%s/sessions", dir);
+    d = opendir(sessions);
+    if (d == NULL)
+        return 0;
+    while (!found && (e = readdir(d)) != NULL) {
+        const char *dot = strrchr(e->d_name, '.');
+
+        if (dot == NULL || strcmp(dot, ".export") != 0)
+            continue;
+        snprintf(path, sizeof path, "%s/%s", sessions, e->d_name);
+        record_text(path, "export-sha256", mine, sizeof mine);
+        found = strcmp(mine, hash) == 0;
+        if (found && out != NULL && cap > 0)
+            snprintf(out, cap, "%s", path);
+    }
+    closedir(d);
+    return found;
+}
+
+/*
+ * The sessions that actually produced the save being offered, newest first,
+ * and the hash the oldest of them booted from.
+ *
+ * FOLLOWED BY HASH, NOT BY STAMP, since 2026-09-07. The first version of this
+ * took the newest export marker and everything recorded after it, which is the
+ * right answer only while a slot holds one line of play. It is wrong the first
+ * time a player carries a game out twice: play offline, go back online for a
+ * trade and carry that session out too, and the offline run's sessions are now
+ * older than the newest marker, so a stamp window gathers NOTHING and the run
+ * the player is trying to bring online goes up with no evidence at all. Worse,
+ * where it did gather something it did not check that what it gathered joins
+ * up, so the window could hand the server a chain whose first session never
+ * booted from the anchor named above it -- which the server refuses, having
+ * spent the upload.
+ *
+ * Every link records the hash it booted from and the hash it left, and the
+ * server checks precisely those (`ReplayAdmission`: the first boot is the
+ * anchor, each boot is the one before it's quit, the last quit is the file
+ * that was imported). So this walks the same edges backwards from the file on
+ * disk: the session that left it, the one that left what THAT booted from, and
+ * so on until the trail reaches an export this front door adopted or the `none`
+ * a New Game starts from. What it gathers is a chain that joins up by
+ * construction, whatever else has happened in the folder -- another game
+ * carried out in between, an image put back from Restore save, a branch the
+ * player abandoned. The abandoned branch is simply not on the path.
+ *
+ * Each step is required to be strictly older than the one after it, which
+ * makes the walk terminate whatever the folder holds: two records claiming the
+ * same quit hash cannot send it round a loop.
+ *
+ * Returns how many sessions were chosen and fills `anchor` with 64 hex
+ * characters or the word `none`; -1 when the trail runs out before it reaches
+ * either, which is a save whose evidence is not here and is the one case where
+ * nothing is sent.
+ */
+/* The walk runs backwards; a chain is read forwards. */
+static void reverse_stamps(char stamps[][MMO_LAUNCH_STAMP], int n)
+{
+    int i;
+
+    for (i = 0; i < n / 2; i++) {
+        char hold[MMO_LAUNCH_STAMP];
+
+        snprintf(hold, sizeof hold, "%s", stamps[i]);
+        snprintf(stamps[i], MMO_LAUNCH_STAMP, "%s", stamps[n - 1 - i]);
+        snprintf(stamps[n - 1 - i], MMO_LAUNCH_STAMP, "%s", hold);
+    }
+}
+
+static int chain_walk(const char *dir, const char *from, chain_step *steps,
+                      int nsteps, char out[][MMO_LAUNCH_STAMP], int max,
+                      char anchor[65])
+{
+    char cur[65];
+    int n = 0;
+
+    snprintf(cur, sizeof cur, "%s", from);
+    for (;;) {
+        int pick = -1, i;
+
+        if (strcmp(cur, "none") == 0 ||
+            export_with_hash(dir, cur, NULL, 0)) {
+            snprintf(anchor, 65, "%s", cur);
+            return n;
+        }
+        for (i = 0; i < nsteps; i++) {
+            if (strcmp(steps[i].quit, cur) != 0)
+                continue;
+            /* Strictly older than the step it feeds, so the walk always moves
+             * backwards through the folder and cannot revisit a record. */
+            if (n > 0 && strcmp(steps[i].stamp, out[n - 1]) >= 0)
+                continue;
+            /* The newest that qualifies: two sessions that left the same file
+             * are the same evidence, and the nearer one is the shorter walk. */
+            if (pick < 0 || strcmp(steps[i].stamp, steps[pick].stamp) > 0)
+                pick = i;
+        }
+        if (pick < 0 || n >= max)
+            return -1;
+        snprintf(out[n], MMO_LAUNCH_STAMP, "%s", steps[pick].stamp);
+        n++;
+        snprintf(cur, sizeof cur, "%s", steps[pick].boot);
+    }
 }
 
 int mmo_launch_chain_collect(const char *port_exe, int slot, char *out,
                              size_t outcap, char *err, size_t errcap)
 {
     char dir[MMO_LAUNCH_PATH + 8];
-    char anchor[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
-    char since[MMO_LAUNCH_STAMP];
+    char want[65], found[65];
     char path[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
     char tmp[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
     char (*stamps)[MMO_LAUNCH_STAMP];
+    chain_step *steps;
     mmo_chain chain;
     mmo_wbuf w;
     FILE *f;
     size_t wrote;
-    int n, i, bad, rc = -1;
+    int n, nsteps, i, bad, rc = -1;
 
     if (out != NULL && outcap > 0)
         out[0] = '\0';
@@ -2687,73 +3031,54 @@ int mmo_launch_chain_collect(const char *port_exe, int slot, char *out,
     memset(&chain, 0, sizeof chain);
     mmo_launch_save_dir(port_exe, slot, dir, sizeof dir);
 
-    /* Where the chain starts. An export this front door adopted is the last
-     * point the server's copy and this one were the same thing; with no export
-     * at all there is no file to start from, which is a New Game and is what
-     * `none` says. */
-    since[0] = '\0';
-    snprintf(chain.anchor, sizeof chain.anchor, "none");
-    newest_export(dir, anchor, sizeof anchor);
-    if (anchor[0] != '\0') {
-        char hash[MMO_LAUNCH_TEXT];
-        const char *base = strrchr(anchor, '/');
-        const char *dot;
-
-        record_text(anchor, "export-sha256", hash, sizeof hash);
-        /* Exactly a hash or nothing at all. Truncating a longer line into the
-         * field would make up an anchor, and falling back to `none` would
-         * claim a New Game for a character that plainly came from a session --
-         * either is a worse answer than saying the marker cannot be read. */
-        if (strlen(hash) != sizeof chain.anchor - 1) {
-            fail(err, errcap, 0, "the export this save came from was not"
-                 " written down properly, so the play behind it cannot be"
-                 " checked:", anchor);
-            return -1;
-        }
-        snprintf(chain.anchor, sizeof chain.anchor, "%s", hash);
-        base = (base != NULL) ? base + 1 : anchor;
-        dot = strrchr(base, '.');
-        if (dot != NULL && (size_t)(dot - base) < sizeof since) {
-            memcpy(since, base, (size_t)(dot - base));
-            since[dot - base] = '\0';
-        }
-    }
-
     /*
-     * A save that was put back from an earlier copy since the anchor. The
-     * sessions after that restore did not start from the image the anchor
-     * names, so no replay of them arrives at the save being offered -- the
-     * chain would be evidence for a game the player no longer has. Nothing is
-     * sent, and the save goes up unchecked, which is what an import with no
-     * chain beside it already means.
+     * Where the chain starts and which sessions are in it, walked back by hash
+     * from the file that is about to be offered (chain_walk above). The file
+     * itself is the one thing here that is not somebody's word about a file,
+     * so it is what the walk starts from.
      */
-    snprintf(path, sizeof path, "%s/" SAVE_NAME ".restore", dir);
-    if (access(path, F_OK) == 0) {
-        char at[MMO_LAUNCH_TEXT];
+    snprintf(path, sizeof path, "%s/" SAVE_NAME, dir);
+    hash_or_none(path, want);
+    if (strcmp(want, "none") == 0)
+        return 0;   /* no saved game in this slot: nothing to gather */
 
-        record_text(path, "at", at, sizeof at);
-        /* An unreadable marker is refused as well. It is there, so a restore
-         * happened; what cannot be read is only WHEN, and guessing that in
-         * either direction decides this. */
-        if (!stamp_ok(at) || since[0] == '\0' || strcmp(at, since) > 0) {
-            fail(err, errcap, 0, "this saved game was put back from an earlier"
-                 " copy, so the sessions behind it are not the play that"
-                 " produced it; the save still comes online, unchecked", NULL);
-            return -1;
-        }
-    }
-
+    steps = (chain_step *)calloc((size_t)MMO_CHAIN_MAX_LINKS, sizeof *steps);
     stamps = (char (*)[MMO_LAUNCH_STAMP])
         malloc((size_t)MMO_CHAIN_MAX_LINKS * MMO_LAUNCH_STAMP);
-    if (stamps == NULL)
+    if (steps == NULL || stamps == NULL) {
+        free(steps);
+        free(stamps);
         return -1;
-    n = session_stamps(dir, since, stamps, MMO_CHAIN_MAX_LINKS);
-    if (n <= 0) {
-        /* Nothing was played offline since the anchor. Not an error: there is
-         * simply no evidence to offer, and the save stands on its own. */
+    }
+    nsteps = session_steps(dir, steps, MMO_CHAIN_MAX_LINKS);
+    n = chain_walk(dir, want, steps, nsteps, stamps, MMO_CHAIN_MAX_LINKS,
+                   found);
+    free(steps);
+    if (n < 0) {
+        /* The sessions in this folder do not reach the file being offered.
+         * The honest answers for that are a save that came from another
+         * machine without its records, a folder somebody has been in by hand,
+         * or a game put back from a copy that was never played from here --
+         * and for every one of them the same thing is true, which is that the
+         * evidence for THIS file is not here. Nothing is sent and the save
+         * goes up unchecked, which is what an import with no chain beside it
+         * already means. */
+        free(stamps);
+        fail(err, errcap, 0, "the sessions written down beside this saved game"
+             " are not the play that produced it, so there is nothing to check"
+             " it against; the save still comes online, unchecked", NULL);
+        return -1;
+    }
+    if (n == 0) {
+        /* The file IS an export this front door adopted: the server's copy and
+         * this one are the same thing and nothing has been played offline
+         * since. Not an error, and nothing to offer. */
         free(stamps);
         return 0;
     }
+    snprintf(chain.anchor, sizeof chain.anchor, "%s", found);
+    reverse_stamps(stamps, n);
+
     chain.links = (mmo_chain_link *)calloc((size_t)n, sizeof *chain.links);
     if (chain.links == NULL) {
         free(stamps);
@@ -2977,16 +3302,24 @@ static int export_adopt_locked(const mmo_launch_export *x, const char *wall,
              live);
         return -1;
     }
-    /* The report an offline session wrote is about the image that has just
+    /*
+     * The report an offline session wrote is about the image that has just
      * been replaced -- that file's hash and that session's play time, neither
      * of which describes what is now at this name. Left standing it would be
      * offered to the server as this save, which is a game the player no longer
      * has; and the answer beside it would be read as the answer about that
-     * offer. Both go with the image they were written about. */
-    snprintf(stale, sizeof stale, "%s.report", live);
-    remove(stale);
-    snprintf(stale, sizeof stale, "%s.report.landed", live);
-    remove(stale);
+     * offer. Both go with the image they were written about.
+     *
+     * GO WITH IT rather than go away, since 2026-09-07. The image itself is
+     * kept under the stamp above and Restore save puts it back, so deleting
+     * the report made the one row that can undo this adopt hand back a save
+     * the front door would not offer until it had been played offline again
+     * -- for no reason, because the report describes the file being restored
+     * exactly as well after the move as before it. A player who had a game
+     * waiting to go online and then carried a session out gets it back with
+     * one press now, and start_play says so on the way past.
+     */
+    side_keep(live, mine);
     /* And the note that an earlier game was put back, for the same reason: it
      * is about a file that is no longer at this name. Left standing it would
      * refuse the chain behind every session played from here on. */
@@ -3407,9 +3740,10 @@ int mmo_launch_bundle_write(const char *port_exe, int slot, const char *path,
     char live[MMO_LAUNCH_PATH + 24];
     char lock[MMO_LAUNCH_PATH + 24];
     char anchor[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
-    char since[MMO_LAUNCH_STAMP];
+    char want[65], found[65];
     char file[MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
     char (*stamps)[MMO_LAUNCH_STAMP] = NULL;
+    chain_step *steps;
     mmo_plat_lock *held = NULL;
     mmo_bundle b;
     mmo_wbuf w;
@@ -3489,32 +3823,75 @@ int mmo_launch_bundle_write(const char *port_exe, int slot, const char *path,
         free(bytes);
     }
 
-    /* The anchor, and the sessions after it: the evidence for the play behind
-     * this save. Without them the save still travels and still comes online --
-     * it simply stays marked, which is where every import starts. */
-    since[0] = '\0';
-    newest_export(dir, anchor, sizeof anchor);
-    if (anchor[0] != '\0') {
-        char stamp[MMO_LAUNCH_STAMP];
-
-        export_stamp(anchor, stamp, sizeof stamp);
-        len = slurp(anchor, &bytes, MMO_BUNDLE_MAX_BYTES);
-        if (len > 0 && stamp[0] != '\0') {
-            if (bundle_add(&b, &cap, MMO_BUNDLE_ANCHOR, stamp, bytes,
-                           (size_t)len) != 0) {
-                free(bytes);
-                goto done;
-            }
-            snprintf(since, sizeof since, "%s", stamp);
-        } else {
-            free(bytes);
-        }
-    }
+    /*
+     * The anchor, and the sessions that reach this save from it: the evidence
+     * for the play behind the file being carried. Without them the save still
+     * travels and still comes online -- it simply stays marked, which is where
+     * every import starts.
+     *
+     * The same walk the chain uses, for the same reason: the newest export in
+     * the folder is not necessarily the one THIS file descends from, and a
+     * bundle carrying the wrong one takes evidence to the far machine that
+     * cannot be replayed there either.
+     */
+    steps = (chain_step *)calloc((size_t)MMO_CHAIN_MAX_LINKS, sizeof *steps);
     stamps = (char (*)[MMO_LAUNCH_STAMP])
         malloc((size_t)MMO_CHAIN_MAX_LINKS * MMO_LAUNCH_STAMP);
-    if (stamps == NULL)
+    if (steps == NULL || stamps == NULL) {
+        free(steps);
         goto done;
-    n = session_stamps(dir, since, stamps, MMO_CHAIN_MAX_LINKS);
+    }
+    hash_or_none(live, want);
+    n = chain_walk(dir, want, steps, session_steps(dir, steps,
+                                                   MMO_CHAIN_MAX_LINKS),
+                   stamps, MMO_CHAIN_MAX_LINKS, found);
+    free(steps);
+    if (n < 0)
+        n = 0;      /* the save travels without evidence rather than with the
+                     * wrong evidence */
+    else
+        reverse_stamps(stamps, n);
+    /*
+     * TWO markers can matter, and they answer different questions, so both
+     * travel whenever they are not the same file:
+     *
+     *  - the one the walk ended on is where the EVIDENCE starts: the file the
+     *    chain's first session booted from. A chain landing on the far machine
+     *    beside a different marker anchors nothing there.
+     *  - the NEWEST is the last time the server's copy of this character and
+     *    this one were the same thing, which is the play time the far front
+     *    door compares against to decide which side is newer, and where the
+     *    character's name is read from (mmo_launch_import_offer, bundle_note).
+     *
+     * On a slot with one line of play they are one file and this carries it
+     * once. They come apart exactly when a second game has been carried out
+     * since, which is the case this whole walk exists for.
+     */
+    {
+        char marks[2][MMO_LAUNCH_PATH + MMO_LAUNCH_STAMP + 32];
+        int nmarks = 0, m;
+
+        if (n > 0 && export_with_hash(dir, found, anchor, sizeof anchor))
+            snprintf(marks[nmarks++], sizeof marks[0], "%s", anchor);
+        newest_export(dir, anchor, sizeof anchor);
+        if (anchor[0] != '\0' && (nmarks == 0 || strcmp(marks[0], anchor) != 0))
+            snprintf(marks[nmarks++], sizeof marks[0], "%s", anchor);
+        for (m = 0; m < nmarks; m++) {
+            char stamp[MMO_LAUNCH_STAMP];
+
+            export_stamp(marks[m], stamp, sizeof stamp);
+            len = slurp(marks[m], &bytes, MMO_BUNDLE_MAX_BYTES);
+            if (len > 0 && stamp[0] != '\0') {
+                if (bundle_add(&b, &cap, MMO_BUNDLE_ANCHOR, stamp, bytes,
+                               (size_t)len) != 0) {
+                    free(bytes);
+                    goto done;
+                }
+            } else {
+                free(bytes);
+            }
+        }
+    }
     for (i = 0; i < n; i++) {
         snprintf(file, sizeof file, "%s/sessions/%s.link", dir, stamps[i]);
         len = slurp(file, &bytes, MMO_BUNDLE_MAX_BYTES);

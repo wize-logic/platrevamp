@@ -149,11 +149,11 @@ fi
 
 # ------------------------------------------------------- asking, not fetching
 #
-# What the app does instead of updating. An APK cannot rewrite itself, so the
-# handheld front door reads the one signed document that carries the revision
-# and tells its player where the download is; --latest is that read, and the
-# claim is that it answers correctly in both directions, changes nothing on
-# disk, and refuses an unsigned answer like everything else here.
+# The app's first read. An APK cannot rewrite itself, so the handheld front
+# door reads the one signed document that carries the revision before it
+# fetches anything; --latest is that read, and the claim is that it answers
+# correctly in both directions, changes nothing on disk, and refuses an
+# unsigned answer like everything else here.
 if run --latest 2>&1 | grep -q "this build is current at r5"; then
     ok "--latest says an install at the channel's revision is current"
 else
@@ -186,6 +186,71 @@ else
 fi
 truncate -s -1 "$tmp/out/main_feed.txt"             # the operator's document back
 printf '5\n' > "$tmp/root/revision.txt"
+
+# ------------------------------------------------------ the app's own update
+#
+# The android channel is an install of one file, the APK, and the handheld's
+# updater fetches that one file, proves it against the signed inventory, and
+# hands it to the package installer. --fetch-package is the fetch-and-prove
+# half from a terminal (the installer half has no desktop counterpart). The
+# channel is a second one, served from under the first so the same server
+# answers, because the desktop fixture above must keep its own file count.
+mkdir -p "$tmp/pubapk"
+head -c 300000 /dev/urandom > "$tmp/pubapk/platrevamp-r7-android-armeabi-v7a.apk"
+printf '7\n' > "$tmp/pubapk/revision.txt"
+if "$ROOT/feedgen.sh" "$tmp/pubapk" "$tmp/private.pem" "$tmp/out/android" > /dev/null; then
+    ok "feedgen signs the android channel"
+else
+    bad "feedgen signs the android channel"
+fi
+cat > "$tmp/launcher-apk.cfg" <<EOF
+rom $tmp/rom.nds
+feed $tmp/root/feed
+feed-key $tmp/feed-key.pem
+feed-url http://127.0.0.1:$port/android
+EOF
+runapk() { PLATREVAMP_ROOT="$tmp/root" "$LAUNCHER" --config "$tmp/launcher-apk.cfg" "$@"; }
+
+if runapk --fetch-package "$tmp/got.apk" > "$tmp/apk.log" 2>&1 \
+   && grep -q "platrevamp-r7-android-armeabi-v7a.apk is r7" "$tmp/apk.log"; then
+    ok "--fetch-package brings the channel's apk down and names its revision"
+else
+    bad "--fetch-package brings the channel's apk down and names its revision"
+    sed 's/^/       /' "$tmp/apk.log"
+fi
+if cmp -s "$tmp/pubapk/platrevamp-r7-android-armeabi-v7a.apk" "$tmp/got.apk"; then
+    ok "the fetched apk is byte-identical to what was published"
+else
+    bad "the fetched apk is byte-identical to what was published"
+fi
+
+# The same length, so the hash is what refuses it; and nothing may be left
+# at the destination, because the next step would hand that file to an
+# installer.
+head -c 300000 /dev/urandom > "$tmp/out/android/files/platrevamp-r7-android-armeabi-v7a.apk"
+rm -f "$tmp/got.apk"
+if runapk --fetch-package "$tmp/got.apk" > "$tmp/apk-evil.log" 2>&1; then
+    bad "an apk whose bytes are not the signed ones is refused"
+else
+    if grep -q "downloaded wrong" "$tmp/apk-evil.log" && [ ! -f "$tmp/got.apk" ]; then
+        ok "an apk whose bytes are not the signed ones is refused and removed"
+    else
+        bad "an apk whose bytes are not the signed ones is refused and removed"
+        sed 's/^/       /' "$tmp/apk-evil.log"
+    fi
+fi
+
+# A channel with no package in it says so rather than fetching something else.
+if run --fetch-package "$tmp/got.apk" > "$tmp/apk-none.log" 2>&1; then
+    bad "a channel with no apk is refused by name"
+else
+    if grep -q "carries no .apk" "$tmp/apk-none.log"; then
+        ok "a channel with no apk is refused by name"
+    else
+        bad "a channel with no apk is refused by name (wrong reason)"
+        sed 's/^/       /' "$tmp/apk-none.log"
+    fi
+fi
 
 # The gate cannot be held to bin/game (the launch target is the packaged game
 # binary, which this fixture does not stage), so only the update half runs
@@ -448,16 +513,23 @@ fi
 # folder: the .sha256 beside a desktop zip is package.sh's manifest of the
 # unpacked tree, and the page used to read a sidecar under a name nothing
 # wrote, so the column stayed empty on every release.
+# The published names carry no revision -- platrevamp-linux.zip, not
+# platrevamp-v9-linux-x86_64.zip -- so the page's links are the same from one
+# release to the next and a player picks an operating system, not a number.
 mkdir -p "$tmp/dest"
-printf 'a zip\n' > "$tmp/dest/platrevamp-v9-linux-x86_64.zip"
-printf 'a manifest, not the zip hash\n' > "$tmp/dest/platrevamp-v9-linux-x86_64.sha256"
-zipsha=$(sha256sum "$tmp/dest/platrevamp-v9-linux-x86_64.zip" | cut -d' ' -f1)
+printf 'a zip\n' > "$tmp/dest/platrevamp-linux.zip"
+printf 'a stray versioned name from an earlier publish\n' > "$tmp/dest/platrevamp-v8-linux-x86_64.zip"
+zipsha=$(sha256sum "$tmp/dest/platrevamp-linux.zip" | cut -d' ' -f1)
 if "$ROOT/downloadpage.sh" "$tmp/dest" v9 5 > /dev/null; then
     page=$(cat "$tmp/dest/download.html")
     ok "the download page is written from what the publish left in the folder"
     case $page in
-        *platrevamp-v9-linux-x86_64.zip*) ok "and it links the download that is there";;
-        *) bad "and it links the download that is there";;
+        *'href="platrevamp-linux.zip?'"$zipsha"'"'*) ok "and it links the download that is there, by its stable name, hash-busted";;
+        *) bad "and it links the download that is there, by its stable name, hash-busted";;
+    esac
+    case $page in
+        *platrevamp-v8-*) bad "and a versioned name is never offered";;
+        *) ok "and a versioned name is never offered";;
     esac
     case $page in
         *"$zipsha"*) ok "and shows the archive's own hash";;
@@ -475,10 +547,11 @@ if "$ROOT/downloadpage.sh" "$tmp/dest" v9 5 > /dev/null; then
 else
     bad "the download page is written from what the publish left in the folder"
 fi
-if "$ROOT/downloadpage.sh" "$tmp/dest" v10 5 > /dev/null 2>&1; then
-    bad "a version with nothing to download is refused rather than advertised"
+mkdir -p "$tmp/dest-empty"
+if "$ROOT/downloadpage.sh" "$tmp/dest-empty" v10 5 > /dev/null 2>&1; then
+    bad "a folder with nothing to download is refused rather than advertised"
 else
-    ok "a version with nothing to download is refused rather than advertised"
+    ok "a folder with nothing to download is refused rather than advertised"
 fi
 
 exit $fail

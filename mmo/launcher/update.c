@@ -513,3 +513,94 @@ install_feed:
                      : "");
     return 0;
 }
+
+/*
+ * The package the android channel carries, fetched and proven. update.h says
+ * what for; the ordering is docs_fetch's, the same as every other read here.
+ *
+ * The inventory is heap, not stack: the caller is a phone's front door on a
+ * worker thread, and mmo_feed_update is ~190 KB.
+ */
+int mmo_update_fetch_package(const char *url, const char *ca,
+                             const mmo_rsa_pubkey *key, const char *suffix,
+                             const char *dest,
+                             void (*tick)(void *ud, long got, long total),
+                             void *ud, int *revision,
+                             char *name, size_t namecap,
+                             char *msg, size_t msgcap)
+{
+    mmo_feed_update *upd;
+    mmo_feed_main main_feed;
+    struct feed_docs docs;
+    mmo_fetch_origin o;
+    const mmo_feed_file *f = NULL;
+    char esc[3 * MMO_FEED_NAME], fileurl[MMO_FETCH_PATH + sizeof esc + 80];
+    char err[MMO_FETCH_ERR], have[65];
+    size_t sfx = suffix != NULL ? strlen(suffix) : 0;
+    long got;
+    int i, rc = -1;
+
+    if (revision != NULL)
+        *revision = 0;
+    if (name != NULL && namecap > 0)
+        name[0] = '\0';
+    if (msg != NULL && msgcap > 0)
+        msg[0] = '\0';
+    if (mmo_fetch_split(url, &o, err, sizeof err) != 0)
+        return fail(msg, msgcap, "%.400s", err, NULL);
+    o.ca = ca;
+    upd = malloc(sizeof *upd);
+    if (upd == NULL)
+        return fail(msg, msgcap, "out of memory", NULL, NULL);
+    if (docs_fetch(&o, key, &docs, &main_feed, upd, msg, msgcap) != 0) {
+        free(upd);
+        return -1;
+    }
+
+    /* The one entry that is the package. A channel with two would be a
+     * publish this code was not written for, and guessing between them is
+     * how a player installs the wrong one; the first is taken and named. */
+    for (i = 0; i < upd->n; i++) {
+        size_t n = strlen(upd->f[i].name);
+
+        if (sfx == 0 || (n > sfx &&
+                         strcasecmp(upd->f[i].name + n - sfx, suffix) == 0)) {
+            f = &upd->f[i];
+            break;
+        }
+    }
+    if (f == NULL) {
+        fail(msg, msgcap, "the channel carries no %.20s to install",
+             suffix != NULL ? suffix : "file", NULL);
+        goto done;
+    }
+    if (name != NULL && namecap > 0)
+        snprintf(name, namecap, "%s", f->name);
+    if (revision != NULL)
+        *revision = main_feed.revision;
+
+    url_escape(f->name, esc, sizeof esc);
+    snprintf(fileurl, sizeof fileurl, "%s/files/%s?%s", o.base, esc,
+             f->sha256);
+    got = mmo_fetch_file(&o, fileurl, dest, f->size, tick, ud, err,
+                         sizeof err);
+    if (got < 0) {
+        fail(msg, msgcap, "%.200s cannot be fetched: %.250s", f->name, err);
+        goto done;
+    }
+    if (got != f->size || mmo_feed_hash_file(dest, have) != 0 ||
+        strcasecmp(have, f->sha256) != 0) {
+        remove(dest);
+        fail(msg, msgcap, "%.300s downloaded wrong: the bytes are not the "
+                          "ones the feed signed", f->name, NULL);
+        goto done;
+    }
+    if (msg != NULL && msgcap > 0)
+        snprintf(msg, msgcap, "fetched %.300s, r%d, and it is the file the "
+                              "feed signed", f->name, main_feed.revision);
+    rc = 0;
+done:
+    docs_free(&docs);
+    free(upd);
+    return rc;
+}

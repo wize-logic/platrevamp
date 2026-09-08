@@ -2543,6 +2543,12 @@ static int g_audio_reopens;             /* consecutive ones that delivered
 static int g_out_rate;
 static double g_res_pos;
 static int16_t g_res_scratch[4096 * 2];
+/* The device's own underrun count, and the buffer we have grown to answer it
+ * -- see audio_tune() below. Touched only from the data callback, which
+ * AAudio.h promises is never two at once. */
+static int32_t g_audio_xruns;
+static int32_t g_audio_bufsize;
+static int g_audio_grown;
 
 /* How many reopens in a row may deliver no audio at all before the shim
  * stops trying. A route change that works resets this from the data
@@ -2550,6 +2556,52 @@ static int16_t g_res_scratch[4096 * 2];
  * it can be opened -- and answering that with silence and a line in the log
  * beats answering it with a thread every 200 ms for the rest of the run. */
 enum { AUDIO_REOPEN_MAX = 8 };
+
+/*
+ * DYNAMIC BUFFER SIZING, which a LOW_LATENCY stream on a busy device needs
+ * and this shim did not have.
+ *
+ * AAudio opens a low-latency stream with the smallest buffer the device will
+ * take -- one or two bursts, a few milliseconds -- and every callback that
+ * misses its deadline is then an underrun the player hears as a click. This
+ * app is not a music player: an emulator, four worker threads and a GL
+ * compositor share the device with the audio callback, so missing a 4 ms
+ * deadline is ordinary rather than exceptional. The ring above was measured
+ * clean at the same time as the crackle was audible -- `trimmed 0 starved 0
+ * dropped 0` across a whole run -- which is what says the gap is below the
+ * ring and in the stream.
+ *
+ * The cure is the one AAudio is designed for and Oboe's LatencyTuner does:
+ * start at a couple of bursts and grow the buffer by one burst whenever the
+ * device's own underrun counter moves, up to the stream's capacity. It costs
+ * latency only on a device that was going to click without it, and it stops
+ * growing the moment the clicks do -- so a device that never underruns keeps
+ * the low-latency stream it opened with.
+ */
+static void audio_tune(AAudioStream *stream)
+{
+    int32_t xruns = AAudioStream_getXRunCount(stream);
+    int32_t burst, cap, want;
+
+    if (xruns <= g_audio_xruns)
+        return;
+    g_audio_xruns = xruns;
+    burst = AAudioStream_getFramesPerBurst(stream);
+    cap = AAudioStream_getBufferCapacityInFrames(stream);
+    if (burst <= 0 || cap <= 0)
+        return;
+    want = AAudioStream_getBufferSizeInFrames(stream) + burst;
+    if (want > cap)
+        want = cap;
+    if (want == g_audio_bufsize)
+        return;
+    g_audio_bufsize = AAudioStream_setBufferSizeInFrames(stream, want);
+    /* Said once a growth rather than once an underrun: a device that clicks
+     * steadily would otherwise fill the log from the audio thread. */
+    if (++g_audio_grown <= 16)
+        LOGI("audio: %d underrun(s); buffer now %d frames of %d (burst %d)",
+             (int)xruns, (int)g_audio_bufsize, (int)cap, (int)burst);
+}
 
 static aaudio_data_callback_result_t audio_cb(AAudioStream *stream,
                                               void *user, void *data,
@@ -2560,6 +2612,7 @@ static aaudio_data_callback_result_t audio_cb(AAudioStream *stream,
     (void)stream; (void)user;
     if (frames <= 0)
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    audio_tune(stream);
     /* This stream is delivering, so whatever it took to get here worked and
      * the next disconnection starts its own count. */
     g_audio_reopens = 0;
@@ -2650,6 +2703,22 @@ static AAudioStream *audio_stream_open(int freq, int *rate)
     }
     AAudioStreamBuilder_delete(b);
     *rate = AAudioStream_getSampleRate(s);
+    /* Two bursts to begin with -- one is what a device hands back by default
+     * and leaves no room at all for a late callback. audio_tune() grows it
+     * from here if this device still underruns. A fresh stream is a fresh
+     * count, including the one a disconnection reopened. */
+    {
+        int32_t burst = AAudioStream_getFramesPerBurst(s);
+
+        g_audio_xruns = 0;
+        g_audio_grown = 0;
+        g_audio_bufsize = burst > 0
+            ? AAudioStream_setBufferSizeInFrames(s, burst * 2)
+            : AAudioStream_getBufferSizeInFrames(s);
+        LOGI("audio: stream open, buffer %d frames of %d (burst %d)",
+             (int)g_audio_bufsize,
+             (int)AAudioStream_getBufferCapacityInFrames(s), (int)burst);
+    }
     if (AAudioStream_requestStart(s) != AAUDIO_OK) {
         AAudioStream_close(s);
         return NULL;

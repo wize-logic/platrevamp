@@ -283,7 +283,7 @@ static void test_appear_full_list(void)
     mmo_creator_row row;
     int n;
 
-    printf("the appearance step lists the whole catalog, absolutely addressed:\n");
+    printf("the appearance step lists every OFFERED body, absolutely addressed:\n");
     mmo_creator_reset(&c);
     mmo_creator_set_list(&c, NULL);
     mmo_creator_confirm(&c);
@@ -292,7 +292,19 @@ static void test_appear_full_list(void)
     mmo_creator_confirm(&c);
     CHECK(c.step == MMO_CREATOR_APPEAR, "on the appearance step");
     n = mmo_creator_row_count(&c);
-    CHECK(n == mmo_appearance_count(), "every catalog row is a list row");
+    {
+        /* Not the whole catalog: a body the engine drew to a waterline is
+         * withheld (appearance.c), and the creator lists what may be picked. */
+        int offered = 0, i;
+
+        for (i = 0; i < mmo_appearance_count(); i++) {
+            if (mmo_appearance_at(i)->offered)
+                offered++;
+        }
+        CHECK(n == offered, "every offered body is a list row");
+        CHECK(n < mmo_appearance_count(),
+            "and the withheld ones are not, so the list is not the raw catalog");
+    }
     CHECK(mmo_creator_visible_count(&c) == MMO_CREATOR_VISIBLE,
           "the visible window is still eight rows");
     CHECK(mmo_creator_row_at(&c, 0, &row) && row.selected,

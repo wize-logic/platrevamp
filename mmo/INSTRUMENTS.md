@@ -44,9 +44,20 @@ here; the Makefile forwards an override and nothing more.
 
 `portbattle` is the on-demand form of `tests/battle_lab_test.sh`. The lab
 itself is the port's (`--battle KIND ARGS`, `--battle-at N`, `--use-item
-SLOT ITEM`, `--lab`); this tree only drives it. The default fight is
+SLOT ITEM`, `--key-item ITEM`, `--key-item-at N[,N...]`, `--lab`); this
+tree only drives it. The default fight is
 `wild 25 5` at frame 2600. `USE_ITEM=0\ 50` spends a rare candy on the
 lead instead of starting a fight. Artifacts land under `mmo/build/battle-lab/`.
+
+`--key-item` is the one that reaches a KEY item's field effect, which is
+otherwise behind the bag menu and so behind a person: `PC_LAB_KEY_ITEM=450
+PC_LAB_KEY_ITEM_AT=5000,30000` mounts the bicycle and dismounts it again,
+and the same door opens a rod (445/446/447) and the Explorer Kit (428).
+It works inside a live session as well as off a minted save, which is how
+the chosen-body rules are checked against a real server (`DIVERGENCE.md`,
+"what a character looks like"). The bag it adds to is LOCAL: a session's
+bag is seated from the server at every join, so ask the server for the item
+when the round trip is the thing under test.
 
 ## The view, and why there is one
 

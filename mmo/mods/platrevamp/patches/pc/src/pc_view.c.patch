@@ -1,0 +1,25 @@
+--- a/pc/src/pc_view.c
++++ b/pc/src/pc_view.c
+@@ -1125,7 +1125,21 @@
+         if (pace && !turbo_held) {
+             struct timespec now;
+ 
+-            next.tv_nsec += 16666667L;      /* 1/60 s */
++            /*
++             * THE DS's OWN FRAME, NOT A ROUND SIXTIETH. A frame is 560,190
++             * system cycles (pc_os_lite.c hands exactly that to
++             * pc_audio_advance) at 33,513,982 Hz, which is 59.8261 frames a
++             * second and 16,715,113 ns each -- not 60 and not 16,666,667.
++             * Pacing to the round number ran the guest 0.291 per cent fast,
++             * and the place that showed was the SOUND: the mixer makes its
++             * samples per guest cycle, so it produced 48,139.5 of them for
++             * every 48,000 an audio device took, and the reader's governor
++             * ground the surplus away at about 140 frames a second forever.
++             * Measured on the handheld: `trimmed` climbing 140 a second for
++             * the whole of a 92-second run, which is 120 splices a second in
++             * the waveform -- a 60 Hz graininess over every held note.
++             */
++            next.tv_nsec += 16715113L;      /* 560190 / 33513982 s */
+             if (next.tv_nsec >= 1000000000L) {
+                 next.tv_nsec -= 1000000000L;
+                 next.tv_sec += 1;

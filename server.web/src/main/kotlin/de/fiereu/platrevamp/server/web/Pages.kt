@@ -31,9 +31,10 @@ object Pages {
       <meta name="robots" content="noindex, follow">
       <meta name="theme-color" content="#73ace2">
       <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
-      <link rel="stylesheet" href="/style.css?v=3">
+      <link rel="stylesheet" href="/style.css?v=9">
       </head>
       <body>
+      <div class="sky" aria-hidden="true"><div></div><div></div><div></div></div>
       <header class="bar">
         <a class="brand" href="/"><span class="mark"></span>Pokemon Platinum Online</a>
         <nav>

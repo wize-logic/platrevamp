@@ -65,9 +65,6 @@ static const char *const button_opts = "normal;start-is-x;l-is-a";
 /* The launch_plan soundtrack enum, in its order, spelled the way the
  * cartridges are named on the box (mmo/CARTRIDGES' slot names). */
 static const char *const soundtrack_opts = "Platinum;Heart Gold;Black & White";
-/* The mixer's output, launch_plan.c's sound_names in the same order: the
- * console's own rate, or 48 kHz with cubic interpolation between samples. */
-static const char *const mixer_opts = "DS mixer;HD mixer";
 /* The three 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. The
  * multiplier behind each one is the plan's business, not the panel's. */
 static const char *const hd3d_opts   = "SD;HD;ULTRA";
@@ -528,6 +525,10 @@ static void browse_pick(mmo_launch_settings *s, int idx)
  * does not. The words are mmo_launch_check's own, so this line, the browse
  * window and a refused launch never say three different things.
  */
+/* LOGIN was pressed with a cartridge missing; cleared once they are all
+ * there. */
+static int rom_warn;
+
 static int rom_status(const mmo_launch_settings *s, char *out, size_t cap)
 {
     mmo_launch_roms roms;
@@ -535,7 +536,8 @@ static int rom_status(const mmo_launch_settings *s, char *out, size_t cap)
     const char *base;
 
     if (s->rom[0] == '\0') {
-        snprintf(out, cap, "No ROM chosen yet");
+        snprintf(out, cap, "No cartridges chosen yet -- Play needs Platinum,"
+                           " Heart Gold and Black");
         return 0;
     }
     if (mmo_launch_roms_resolve(s, &roms, err, sizeof err) != 0) {
@@ -1164,13 +1166,24 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     /* The name only. The password used to be written beside it as plain text
      * and is not written anywhere now, so the box must not promise otherwise. */
     GuiCheckBox(rem_b, "Remember My Name", remember);
-    /* Nothing can start without a game to start, so the press that would
-     * have failed opens the picker instead: LOGIN with no ROM chosen IS
-     * choosing a ROM, and Enter in the password field does the same. */
-    if (GuiButton(login_b, rom_ok ? "LOGIN" : "CHOOSE ROM..."))
+    /* Nothing can start without a game to start. The press used to open
+     * the file browser, under a button renamed for it; a button that keeps
+     * changing its name is what made the cartridges hard to understand. So
+     * LOGIN stays LOGIN, a press with a cartridge missing says why under
+     * the button and does nothing else, and the footer's own button is the
+     * way to the folder. Enter in the password field does the same. */
+    if (GuiButton(login_b, "LOGIN"))
         submitted = 1;
-    if (submitted && !rom_ok)
-        return rom_browse(s, VIEW_LOGIN);
+    if (submitted && !rom_ok) {
+        submitted = 0;
+        rom_warn = 1;
+    }
+    if (rom_ok)
+        rom_warn = 0;
+    if (rom_warn)
+        text_at(0, "Choose your three cartridges first (button below).",
+                wx + pad, login_b.y + login_b.height + 10.0f, 15.0f,
+                (Color){ 240, 176, 150, 255 });
 
     /*
      * The second row. It asks for no account and reaches no server: the save
@@ -1330,15 +1343,15 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
         float bh = 28.0f;
         float by = (float)sh - bh - 10.0f;
         Vector2 ts = text_dim(0, why, 15.0f);
-        float pill = ts.x + 24.0f + (ok ? 0.0f : 132.0f);
+        float pill = ts.x + 24.0f + (ok ? 0.0f : 172.0f);
 
         DrawRectangleRounded((Rectangle){ 10.0f, by - 4.0f, pill, bh + 8.0f },
                              0.35f, 6, (Color){ 20, 24, 28, 200 });
         text_at(0, why, 22.0f, by + (bh - ts.y) * 0.5f, 15.0f,
                 ok ? (Color){ 150, 222, 150, 255 }
                    : (Color){ 240, 176, 150, 255 });
-        if (!ok && GuiButton((Rectangle){ ts.x + 30.0f, by, 120.0f, bh },
-                             "Choose ROM..."))
+        if (!ok && GuiButton((Rectangle){ ts.x + 30.0f, by, 160.0f, bh },
+                             "Choose cartridges..."))
             browse = 1;
         {
             const char *cr = "Albert Bierstadt, Rocky Mountain Landscape, "
@@ -1365,7 +1378,7 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = 640.0f, wh = 348.0f;
+    float ww = 640.0f, wh = 370.0f;
     float wx, wy, y, lx, fx, fw;
     Rectangle panel;
 
@@ -1393,7 +1406,11 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
      * The cartridges are the retail arrangement: every one a labelled slot
      * of its own. Platinum is the game; the other two feed the soundtrack
      * row below, and each says under its row what was read there -- the
-     * same words Play's compose uses. */
+     * same words Play's compose uses. The line over them says the part a
+     * row of three fields does not: every one is needed before Play. */
+    text_at(0, "Cartridges -- your own backups of all three are needed to play:",
+            lx, y + 4.0f, 15.0f, (Color){ 232, 232, 232, 255 });
+    y += 22;
     label_left((Rectangle){ lx, y, 120, 26 }, "Platinum");
     hint_box((Rectangle){ fx, y, fw - 100, 26 }, s->rom, (int)sizeof s->rom,
              &edit[ED_ROM], "(a folder with " MMO_LAUNCH_ROM_NAME ")");
@@ -1402,8 +1419,17 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     y += 24;
     {
         char why[220];
-        int ok = rom_status(s, why, sizeof why);
+        int ok;
 
+        /* Under its own row the line is about this slot; the heading above
+         * has already said three, and the footer's long form would run out
+         * past the panel's edge here. */
+        if (s->rom[0] == '\0') {
+            snprintf(why, sizeof why, "No Platinum cartridge chosen yet");
+            ok = 0;
+        } else {
+            ok = rom_status(s, why, sizeof why);
+        }
         text_at(0, why, fx + 2.0f, y, 15.0f,
                 ok ? (Color){ 150, 222, 150, 255 }
                    : (Color){ 236, 170, 150, 255 });
@@ -1458,18 +1484,12 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
      * and mmo/SOUNDFONTS. The choice is checked at Play, which refuses by
      * name if the named package has not been composed into the install's
      * mods folder. The instruments follow the tracks: pinning a font away
-     * from its own soundtrack is not finished and has no row here. */
+     * from its own soundtrack is not finished and has no row here, and
+     * neither does the mixer's output -- every session mixes at 48 kHz with
+     * cubic interpolation, the console's grain being nobody's preference. */
     label_left((Rectangle){ lx, y, 120, 26 }, "Soundtrack");
-    {
-        float half = (fw - 12.0f) * 0.5f;
-
-        GuiComboBox((Rectangle){ fx, y, half, 26 }, soundtrack_opts,
-                    &s->soundtrack);
-        /* Beside it, the mixer: until now only the file and the keyboard
-         * face could set it, so the HD output was a row nobody found. */
-        GuiComboBox((Rectangle){ fx + half + 12.0f, y, half, 26 }, mixer_opts,
-                    &s->sound);
-    }
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, soundtrack_opts,
+                &s->soundtrack);
 
     if (GuiButton((Rectangle){ wx + 24.0f, wy + wh - 44.0f, 120, 28 }, "Graphics"))
         return VIEW_GRAPHICS;
@@ -1819,9 +1839,17 @@ static int draw_browse(mmo_launch_settings *s)
     if (wh < 300.0f)
         wh = (float)sh - 16.0f, wy = 8.0f;
     panel = (Rectangle){ wx, wy, ww, wh };
-    draw_frame(panel, "Choose your ROM");
+    draw_frame(panel, "Choose your cartridges");
 
     y = wy + 48.0f;
+
+    /* Three, not one, said before the path: a window titled after a single
+     * ROM had players bringing Platinum alone and learning about the other
+     * two from the refusal. */
+    text_at(0, "Play needs all three cartridges in one folder: Platinum,"
+               " Heart Gold and Black.",
+            wx + 20.0f, y, 15.0f, (Color){ 232, 232, 232, 255 });
+    y += 22.0f;
 
     /* Where it is, in one line that ellipsises from the FRONT: the end of a
      * path is the part that tells a person where they are. */

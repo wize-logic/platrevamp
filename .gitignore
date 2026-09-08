@@ -65,6 +65,11 @@ docker-compose.override.yml
 /mmo/mods/hgss/.cooked/
 /mmo/mods/hgss/port.log
 
+# mmo/mods/followers is written whole by tools/portfollow.py -- mod.toml
+# included -- out of a Heart Gold or Soul Silver image, so unlike the two above
+# it tracks nothing and the whole directory goes.
+/mmo/mods/followers/
+
 # The composed sound packages: one per soundtrack/soundfont pair
 # (sound_<tracks>_<font>, slugs pt/hg/bw), each tracking only its mod.toml.
 # `make -C mmo soundtrack` fills replace/ and the two manifests from the

@@ -396,6 +396,9 @@ extern int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                              char *pass, size_t pcap) __attribute__((weak));
 extern void mmo_frontdoor_apply(char *view_args, size_t cap)
     __attribute__((weak));
+/* The package's asset manager, for the art the door draws (bg.png and the
+ * wordmark travel as assets; nothing else does). */
+extern void mmo_frontdoor_assets(void *mgr) __attribute__((weak));
 
 /* The game's own frame, stopped and started again inside the engine
  * (mmo/mods/platrevamp/src/platrevamp_boot.c). Weak for the same reason as the
@@ -455,6 +458,13 @@ static int find_rom(struct android_app *app)
      * unit with no ANativeActivity of its own to ask. */
     if (dirs[0] != NULL) {
         setenv("PLATREVAMP_EXTERNAL_DIR", dirs[0], 1);
+    }
+    /* And the private one, for what must not be reachable by another app:
+     * a downloaded update waits there between being proved and being
+     * streamed to the installer, and the installer's verdict is written
+     * there by the activity (mmo_update_notice.c). */
+    if (dirs[1] != NULL) {
+        setenv("PLATREVAMP_INTERNAL_DIR", dirs[1], 1);
     }
     /* THE CHOSEN CARTRIDGE FIRST. The front door saves a path the player
      * picked (launcher.cfg's `rom`, the desktop's own key) and hands it down
@@ -660,6 +670,8 @@ static void *viewer_thread(void *arg)
 
             snprintf(art, sizeof art, "%s/launcher",
                      ext != NULL ? ext : "");
+            if (mmo_frontdoor_assets != NULL)
+                mmo_frontdoor_assets(app->activity->assetManager);
             int door = mmo_frontdoor_run(art, fd_user, sizeof fd_user,
                                          fd_pass, sizeof fd_pass);
 
@@ -1811,8 +1823,8 @@ static int32_t on_input(struct android_app *app, AInputEvent *ev)
  *
  * The game writes stereo 16-bit frames into the page at the rate the page
  * says -- the DS's own 32,728 Hz, 33,513,982/1024, or the 48,000 its mixer
- * is asked for through the front door's `sound hd` -- and a reader keeps its
- * own tail, so a reader that stalls costs the game nothing and one that falls
+ * is asked for, which every session now does -- and a reader keeps its own
+ * tail, so a reader that stalls costs the game nothing and one that falls
  * a full ring behind skips itself forward. That is the desktop viewer's
  * arrangement and none of it changes here; what changes is the sink.
  *
@@ -1840,6 +1852,7 @@ static double   g_aa_pos;            /* fractional position between two
                                         input frames, when resampling */
 static uint32_t g_aa_cushion;        /* frames to stay behind the writer */
 static uint64_t g_aa_rebuffers;
+static uint64_t g_aa_trimmed;      /* frames the governor dropped */
 static int16_t  g_aa_prev[2];
 static int      g_aa_have_prev;
 
@@ -1854,21 +1867,51 @@ static int      g_aa_have_prev;
  * cushion is its own bug, which this port has had before.
  *
  * AND IT REBUFFERS. A reader that starves and limps on stays starved: it is
- * still level with the writer next time. Coming up empty resets the tail to
- * the cushion, which is one gap instead of a run of them, and the count says
- * how often that happened.
+ * still level with the writer next time.
+ *
+ * THE REBUFFER USED TO NEED THE RING TO COME UP COMPLETELY EMPTY, and that is
+ * the bug behind "it cuts out, rather often". A callback that gets SOME of
+ * what it asked for has still drained the ring to the writer's own head, so
+ * the cushion is gone and the next callback starves too, and the one after
+ * that: a run of small holes rather than one. Only `got == 0` re-established
+ * the cushion, and a reader one frame short of its burst never reaches that.
+ * So ANY short read rebuffers now, and the rebuffer is a WAIT rather than a
+ * jump backwards -- silence until the writer is a cushion ahead again, which
+ * delays the stream by that much instead of replaying what has been heard.
+ *
+ * AND IT TRIMS, which nothing here did. Producer and device share no clock,
+ * so the backlog walks: down until it starves (the half above), and up
+ * forever otherwise, until platrevamp_view_audio_read finds itself a whole ring
+ * behind and drops a second of sound in one go. The desktop viewer has both
+ * halves (viewer.c's governor); this had neither.
  */
-static void aa_resync(void)
-{
-    uint32_t head = __atomic_load_n(&g_page->audio_head, __ATOMIC_ACQUIRE);
-
-    g_aa_tail = head - (head < g_aa_cushion ? head : g_aa_cushion);
-}
+static int g_aa_priming = 1;    /* silence until the cushion is back */
 
 static unsigned aa_pull(int16_t *dst, unsigned want)
 {
-    uint32_t lost = 0;
+    uint32_t head = __atomic_load_n(&g_page->audio_head, __ATOMIC_ACQUIRE);
+    uint32_t lost = 0, backlog;
     unsigned got;
+
+    if (g_aa_priming) {
+        if (head - g_aa_tail < g_aa_cushion) {
+            memset(dst, 0, (size_t)want * 2 * sizeof(int16_t));
+            g_aa_starved += want;
+            return 0;
+        }
+        g_aa_priming = 0;
+    }
+
+    /* The governor. Four cushions of backlog is latency nobody asked for and
+     * the way to the ring's own capacity; land back on one cushion and say
+     * so. Trimming a whole cushion at once rather than a frame at a time
+     * because this only fires on a real divergence -- the app parked in the
+     * background, a stall -- and not on the ordinary swing. */
+    backlog = head - g_aa_tail;
+    if (backlog > g_aa_cushion * 4u) {
+        g_aa_tail = head - g_aa_cushion;
+        g_aa_trimmed += backlog - g_aa_cushion;
+    }
 
     got = platrevamp_view_audio_read(g_page, &g_aa_tail, dst, want, &lost);
     g_aa_dropped += lost;
@@ -1876,10 +1919,8 @@ static unsigned aa_pull(int16_t *dst, unsigned want)
         g_aa_starved += want - got;
         memset(dst + (size_t)got * 2, 0,
                (size_t)(want - got) * 2 * sizeof(int16_t));
-        if (got == 0) {
-            g_aa_rebuffers++;
-            aa_resync();
-        }
+        g_aa_rebuffers++;
+        g_aa_priming = 1;
     }
     return got;
 }
@@ -2009,7 +2050,10 @@ static void audio_start(void)
     if (g_aa_cushion == 0 || g_aa_cushion > PLATREVAMP_VIEW_AUDIO_FRAMES / 4u) {
         g_aa_cushion = 2048u;
     }
-    aa_resync();
+    /* Start priming rather than level with the writer: the first callback
+     * arrives before the engine has made a cushion's worth of anything. */
+    g_aa_tail = __atomic_load_n(&g_page->audio_head, __ATOMIC_ACQUIRE);
+    g_aa_priming = 1;
     g_aa_pos = 0.0;
     LOGI("sound: %d Hz out, %u Hz in%s, %d-frame burst, %u-frame cushion"
          " (%.0f ms)", g_aa_rate, (unsigned)AA_IN_RATE,
@@ -2023,19 +2067,38 @@ static void audio_start(void)
     }
 }
 
+/*
+ * The ledger, and it has to print WHILE THE GAME IS PLAYING or it answers
+ * nothing. It used to sit below the main loop's `if (viewer_on()) continue;`,
+ * which is every frame of a session, so the one instrument that says whether
+ * the sound is starving was silent for exactly the runs anybody would ask
+ * about. The heartbeat calls it now.
+ *
+ * The backlog is the whole latency between a sound existing and a player
+ * hearing it, and its DRIFT over ten seconds is what says which way producer
+ * and device disagree -- the number to read before touching the cushion.
+ */
 static void audio_report(void)
 {
     static uint64_t last_frames;
+    uint32_t head, backlog;
     int32_t xruns;
 
-    if (g_aa == NULL) {
+    if (g_aa == NULL || g_page == NULL) {
         return;
     }
+    head = __atomic_load_n(&g_page->audio_head, __ATOMIC_ACQUIRE);
+    backlog = head - g_aa_tail;
     xruns = AAudioStream_getXRunCount(g_aa);
-    LOGI("sound: %llu frames out, %llu padded with silence, %llu dropped"
-         " behind, %llu rebuffer(s), %d underrun(s) the device counted",
+    LOGI("sound: %llu frames out, backlog %u (%u ms) of %u cushion%s;"
+         " %llu padded with silence, %llu dropped behind, %llu trimmed,"
+         " %llu rebuffer(s), %d underrun(s) the device counted",
          (unsigned long long)(g_aa_frames - last_frames),
+         (unsigned)backlog,
+         (unsigned)((uint64_t)backlog * 1000u / (AA_IN_RATE ? AA_IN_RATE : 1u)),
+         (unsigned)g_aa_cushion, g_aa_priming ? " (priming)" : "",
          (unsigned long long)g_aa_starved, (unsigned long long)g_aa_dropped,
+         (unsigned long long)g_aa_trimmed,
          (unsigned long long)g_aa_rebuffers, (int)xruns);
     last_frames = g_aa_frames;
 }
@@ -2292,9 +2355,9 @@ int mmo_android_rom_uri_fd(const char *uri)
 }
 
 /*
- * Hand a URL to whatever browses on this device -- the update notice's
- * "get it" button (android/src/mmo_update_notice.c), which is what an app
- * has instead of the desktop's patcher.
+ * Hand a URL to whatever browses on this device -- the update notice's last
+ * resort (android/src/mmo_update_notice.c) when the installer will not take
+ * the package it fetched.
  *
  * FIRE AND FORGET, AND 0 SAYS LESS THAN IT LOOKS: the Java side posts the
  * Intent to the UI thread, so 0 means the ask reached it, not that a page
@@ -2314,6 +2377,54 @@ int mmo_android_open_url(const char *url)
     rc = pick_call("openUrl", "(Ljava/lang/String;)V", &arg, NULL, 'v');
     (*env)->DeleteLocalRef(env, arg.l);
     return rc;
+}
+
+/*
+ * Hand a downloaded, proven APK to the package installer -- the activity's
+ * installApk (PlatRevampActivity.java), which streams it into an installer
+ * session and asks the system to confirm. The verdict comes back to
+ * update.result under the private directory, which mmo_android_install_result
+ * reads. Runs on the notice's worker thread, attached like every JNI call
+ * here. 0 when the ask reached Java.
+ */
+int mmo_android_install_apk(const char *path)
+{
+    jvalue arg;
+    JNIEnv *env = pick_env();
+    int rc;
+
+    if (env == NULL || path == NULL || path[0] == '\0') {
+        return -1;
+    }
+    arg.l = (*env)->NewStringUTF(env, path);
+    rc = pick_call("installApk", "(Ljava/lang/String;)V", &arg, NULL, 'v');
+    (*env)->DeleteLocalRef(env, arg.l);
+    return rc;
+}
+
+/* The installer's verdict, if one has arrived: 1 with the line in `out`
+ * (and the file consumed), 0 while nothing has been said yet. The lines are
+ * the activity's: "pending", "denied", "done", or "failed <reason>". */
+int mmo_android_install_result(char *out, size_t cap)
+{
+    char path[600];
+    const char *dir = getenv("PLATREVAMP_INTERNAL_DIR");
+    FILE *f;
+    size_t n;
+
+    if (dir == NULL) {
+        return 0;
+    }
+    snprintf(path, sizeof path, "%s/update.result", dir);
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        return 0;
+    }
+    n = fread(out, 1, cap - 1, f);
+    fclose(f);
+    remove(path);
+    out[n] = '\0';
+    return 1;
 }
 
 void android_main(struct android_app *app)
@@ -2414,9 +2525,19 @@ void android_main(struct android_app *app)
                 uint32_t seq = p != NULL ? p->seq : 0;
                 double secs = (double)(now - last) / 1e9;
 
+                /* The page's seq bumps TWICE a frame -- odd while the
+                 * writer is in it, even when it is stable -- so the halving
+                 * is what makes this the guest's frame rate rather than
+                 * twice it. Without it the line said 120 fps for a game
+                 * holding a perfectly ordinary 60, which is a number
+                 * somebody reads as a bug and then goes looking for. */
                 LOGI("game: published %.1f fps over %.0f s (viewer %s)",
-                     (double)(seq - last_seq) / secs, secs,
+                     (double)(seq - last_seq) / 2.0 / secs, secs,
                      mmo_sdlshim_active() ? "up" : "starting");
+                /* The sound's own ledger, on the same heartbeat: this branch
+                 * returns to the top of the loop, so the report below the
+                 * present path never ran during a session. */
+                audio_report();
                 last_seq = seq;
                 last = now;
             }

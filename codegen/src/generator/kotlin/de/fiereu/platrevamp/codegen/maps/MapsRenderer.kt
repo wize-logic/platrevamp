@@ -100,6 +100,7 @@ class MapsRenderer(
     File(dir, "SpawnLocations.kt")
         .writeText(
             "package ${region.spawnPackage}\n\n" +
+                "import de.fiereu.platrevamp.common.FlyLocation\n" +
                 "import de.fiereu.platrevamp.common.HealLocation\n\n" +
                 "/**\n" +
                 " * The cartridge's `sSpawnLocations[]`, one row per place a white out can land, in the\n" +
@@ -114,12 +115,15 @@ class MapsRenderer(
                       "x = ${it.heal.x}.toShort(), y = ${it.heal.y}.toShort()),\n"
                 } +
                 END_LIST +
-                "  /** Fly's landing per row: header, x, z. */\n" +
-                "  val FLY: List<Triple<Int, Int, Int>> =\n      listOf(\n" +
+                "  /** Fly's landing per row, by the same id as [ROWS]. */\n" +
+                "  val FLY: List<FlyLocation> =\n      listOf(\n" +
                 region.spawnLocations.joinToString("") {
-                  "          Triple(${it.flyHeader}, ${it.flyX}, ${it.flyZ}),\n"
+                  "          FlyLocation(mapHeaderId = ${it.flyHeader}, x = ${it.flyX}," +
+                      " z = ${it.flyZ}, firstArrivalFlagId = ${it.firstArrivalFlagId}),\n"
                 } +
                 END_LIST +
+                "  /** Where Fly lands for warp id [id], or null for an id off the table. */\n" +
+                "  fun flyLocation(id: Int): FlyLocation? = FLY.getOrNull(id - 1)\n\n" +
                 "  /** Where warp id [id] lands, or null for an id off the table. */\n" +
                 "  fun healLocation(id: Int): HealLocation? = ROWS.getOrNull(id - 1)\n\n" +
                 "  /** The warp id whose row is [location], or null for a location that is no row. */\n" +

@@ -41,6 +41,9 @@ data class ParsedMap(
     // leave behind. Both are a ported map's; every other parser leaves them empty.
     val headbuttTrees: List<ParsedHeadbuttTree> = emptyList(),
     val rubble: ParsedRubble? = null,
+    // The header's own `isFlyAllowed`. False everywhere else: the GBA regions have no such field
+    // and a ported map is not a Sinnoh Fly's origin.
+    val flyAllowed: Boolean = false,
     /**
      * Fully qualified name of the generated [de.fiereu.platrevamp.maps.TerrainPlane] this map is
      * placed on, for the DS regions whose geometry belongs to a shared matrix. Empty for the GBA
@@ -154,7 +157,7 @@ data class ParsedHealLocation(
  * One row of Platinum's `sSpawnLocations[]` (`src/spawn_locations.c`): where a white out lands and
  * where Fly does, in the engine's own 1-based order. [heal] is the black-out half, keyed by the map
  * whose entry sets it; [isWarpPos] is the engine's own test for whether entering that map sets the
- * respawn (`GetMapBlackOutWarpId`).
+ * respawn (`GetMapBlackOutWarpId`); [firstArrivalFlagId] is the flag that opens the Fly half.
  */
 data class ParsedSpawnLocation(
     val id: Int,
@@ -163,6 +166,8 @@ data class ParsedSpawnLocation(
     val flyX: Int,
     val flyZ: Int,
     val isWarpPos: Boolean,
+    /** The row's `FLAG_FIRST_ARRIVAL_*` id: the flag that says the player has stood there. */
+    val firstArrivalFlagId: Int,
 )
 
 data class ParsedFrameScript(

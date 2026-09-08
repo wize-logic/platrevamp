@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.maps
 
+import de.fiereu.platrevamp.common.FlyLocation
 import de.fiereu.platrevamp.common.HealLocation
 import de.fiereu.platrevamp.maps.generated.sinnoh.SpawnLocations
 import io.kotest.core.spec.style.FunSpec
@@ -66,5 +67,26 @@ class HealLocationTest :
         SpawnLocations.idFor(
             HealLocation(regionId = 3, bankId = 1, mapId = 155.toByte(), x = 116, y = 886)) shouldBe
             null
+      }
+
+      // The same table's Fly half. The flag ids are the decomp's own FLAG_FIRST_ARRIVAL_* values
+      // (generated/vars_flags.h: Twinleaf 2480, Jubilife 2487), which is what the client's VM
+      // reports and what the destination is gated on.
+      test("the spawn table's Fly half lands where the cartridge lands one") {
+        SpawnLocations.FLY.size shouldBe SpawnLocations.ROWS.size
+        SpawnLocations.flyLocation(1) shouldBe
+            FlyLocation(mapHeaderId = 411, x = 116, z = 886, firstArrivalFlagId = 2480)
+        SpawnLocations.flyLocation(6) shouldBe
+            FlyLocation(mapHeaderId = 3, x = 180, z = 777, firstArrivalFlagId = 2487)
+        SpawnLocations.flyLocation(0) shouldBe null
+        SpawnLocations.flyLocation(21) shouldBe null
+      }
+
+      test("Fly's origin is the header's own isFlyAllowed") {
+        // Jubilife City (header 3) is .isFlyAllowed = TRUE; its mart (header 4) is not, and
+        // neither is Oreburgh Gate's first floor (header 258, bank 1 map 2).
+        maps.getMap(3, 0, 3).shouldNotBeNull().flyAllowed shouldBe true
+        maps.getMap(3, 0, 4).shouldNotBeNull().flyAllowed shouldBe false
+        maps.getMap(3, 1, 2).shouldNotBeNull().flyAllowed shouldBe false
       }
     })

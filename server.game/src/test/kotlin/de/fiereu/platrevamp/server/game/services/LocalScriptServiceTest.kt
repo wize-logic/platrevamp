@@ -2,8 +2,11 @@ package de.fiereu.platrevamp.server.game.services
 
 import de.fiereu.network.PacketEvent
 import de.fiereu.platrevamp.common.ContestConditions
+import de.fiereu.platrevamp.common.Pokemon
+import de.fiereu.platrevamp.common.PokemonMove
 import de.fiereu.platrevamp.common.enums.CharacterGender
 import de.fiereu.platrevamp.common.enums.Direction
+import de.fiereu.platrevamp.common.enums.EVs
 import de.fiereu.platrevamp.common.enums.IVs
 import de.fiereu.platrevamp.common.enums.PokemonContainer
 import de.fiereu.platrevamp.common.enums.PokemonNature
@@ -38,6 +41,7 @@ import de.fiereu.platrevamp.server.game.battle.ExpCurves
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
 import de.fiereu.platrevamp.server.game.offline.verify.ReplayVerdict
+import de.fiereu.platrevamp.server.game.script.Badge
 import de.fiereu.platrevamp.server.game.session.CLIENT_RUNS_SCRIPTS
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
@@ -1506,4 +1510,98 @@ class LocalScriptServiceTest :
           after.positionY shouldBe before.positionY
         }
       }
+
+      /**
+       * Fly crosses the region in one step with no warp tile behind it, so it arrives looking
+       * exactly like the teleport the reachability check exists to refuse. What lets it through is
+       * the four things the cartridge itself reads: the landing being one of the twenty spawn tiles
+       * tile for tile, the Cobble Badge, a party member that knows the move, and the flag the
+       * engine sets the first time the player stands in that town.
+       */
+      test("a Fly landing is taken for the badge, the move and a town already visited") {
+        runTest {
+          val maps = MapManager()
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          // Standing in Jubilife City (header 3), whose header allows Fly.
+          store.updatePosition(id, 180, 777, 0, 3)
+          val session =
+              FakeSession(characterId = id, regionId = 3, bankId = 0, mapId = 3).also {
+                it.attributes[CLIENT_RUNS_SCRIPTS] = true
+              }
+          val svc = service(store, maps)
+          // Twinleaf Town's fly tile: spawn row 1, header 411 (bank 1 map 155) at (116, 886).
+          val landing = ScriptWarpArrivedPacket(411, 116, 886, Direction.DOWN.ordinal)
+
+          // Nothing in place: this is the teleport the audit refuses.
+          svc.onScriptWarpArrived(PacketEvent(landing, session))
+          store.getCharacter(id)!!.info.positionMapId shouldBe 3.toByte()
+
+          store.addPokemon(id, flier(id))
+          store.setStoryFlag(id, Badge.COBBLE.keyIn("sinnoh"))
+          // Still refused: the player has never stood in Twinleaf, so the town map would not have
+          // offered it. The id is FLAG_FIRST_ARRIVAL_TWINLEAF_TOWN.
+          svc.onScriptWarpArrived(PacketEvent(landing, session))
+          store.getCharacter(id)!!.info.positionMapId shouldBe 3.toByte()
+
+          store.setStoryFlag(id, "sinnoh/vm/flag/2480")
+          svc.onScriptWarpArrived(PacketEvent(landing, session))
+          val after = store.getCharacter(id)!!.info
+          after.positionBankId shouldBe 1.toByte()
+          after.positionMapId shouldBe 155.toByte()
+          after.positionX shouldBe 116.toShort()
+          after.positionY shouldBe 886.toShort()
+        }
+      }
+
+      test("a Fly out of a cave is refused, because the cartridge would not have offered one") {
+        runTest {
+          val maps = MapManager()
+          val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), backgroundScope)
+          val id = store.createCharacter(1, "Lucas", CharacterGender.MALE, Region.SINNOH).info.id
+          // Oreburgh Gate 1F, header 258, whose header says Fly does not work here.
+          checkNotNull(maps.getMap(3, 1, 2)).flyAllowed shouldBe false
+          store.updatePosition(id, 10, 10, 1, 2)
+          store.addPokemon(id, flier(id))
+          store.setStoryFlag(id, Badge.COBBLE.keyIn("sinnoh"))
+          store.setStoryFlag(id, "sinnoh/vm/flag/2480")
+          val session =
+              FakeSession(characterId = id, regionId = 3, bankId = 1, mapId = 2).also {
+                it.attributes[CLIENT_RUNS_SCRIPTS] = true
+              }
+
+          service(store, maps)
+              .onScriptWarpArrived(
+                  PacketEvent(
+                      ScriptWarpArrivedPacket(411, 116, 886, Direction.DOWN.ordinal), session))
+
+          store.getCharacter(id)!!.info.positionMapId shouldBe 2.toByte()
+        }
+      }
     })
+
+/** A party member that knows Fly, which is one of the four things a Fly landing is checked on. */
+private fun flier(ownerId: Long): Pokemon =
+    Pokemon(
+        id = EntityIdService().newMonsterId(),
+        ownerId = ownerId,
+        container = PokemonContainer.PARTY,
+        containerSlot = 0,
+        dexId = 398,
+        seed = 0,
+        ot = "Lucas",
+        nickname = "",
+        level = 30,
+        hp = 60,
+        xp = 0,
+        eVs = EVs(),
+        iVs = IVs(),
+        moves = listOf(PokemonMove(19, 15)),
+        isShiny = false,
+        hasHiddenAbility = false,
+        isAlpha = false,
+        isSecret = false,
+        isFatefulEncounter = false,
+        isRaidEncounter = false,
+        caughtAt = LocalDateTime.now(),
+    )

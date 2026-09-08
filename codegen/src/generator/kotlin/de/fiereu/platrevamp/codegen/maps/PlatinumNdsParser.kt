@@ -1,5 +1,6 @@
 package de.fiereu.platrevamp.codegen.maps
 
+import de.fiereu.platrevamp.codegen.story.FlagVarParser
 import java.io.File
 import java.util.Base64
 import kotlinx.serialization.json.Json
@@ -147,6 +148,14 @@ class PlatinumNdsParser(
               headerIds[healName] ?: error("$healName in ${file.path} is not a map header")
           val flyHeader =
               headerIds[flyName] ?: error("$flyName in ${file.path} is not a map header")
+          // The row's gate. The table names it `FIRST_ARRIVAL_X`; the flag it is checked against is
+          // `FLAG_FIRST_ARRIVAL_X` in the same dump every other flag id here comes from
+          // (`SystemFlag_HandleFirstArrivalToZone` adds the base for the same answer).
+          val arrivalName = m.groupValues[9]
+          val flagName = "FLAG_$arrivalName"
+          val flagId =
+              firstArrivalFlagIds[flagName]
+                  ?: error("$flagName, named by $arrivalName in ${file.path}, is not a known flag")
           ParsedSpawnLocation(
               id = index + 1,
               heal =
@@ -160,7 +169,8 @@ class PlatinumNdsParser(
               flyHeader = flyHeader,
               flyX = num(flyX),
               flyZ = num(flyZ),
-              isWarpPos = num(isWarpPos) != 0)
+              isWarpPos = num(isWarpPos) != 0,
+              firstArrivalFlagId = flagId)
         }
     val parsed = rows.toList()
     require(parsed.isNotEmpty()) { "${file.path} holds no spawn rows this reader recognises" }
@@ -191,6 +201,14 @@ class PlatinumNdsParser(
   }
 
   private fun readHeaderIds(): Map<String, Int> = PlatinumHeaders.ids(rootDir)
+
+  /**
+   * Every flag id in the decomp's own enum dump, read once. The spawn table is the only thing here
+   * that needs one, and it needs twenty of them.
+   */
+  private val firstArrivalFlagIds: Map<String, Int> by lazy {
+    FlagVarParser.ndsFlags(rootDir).associate { it.name to it.numericId }
+  }
 
   private fun readHeaderFields(): Map<String, Map<String, String>> = PlatinumHeaders.fields(rootDir)
 
@@ -591,6 +609,7 @@ class PlatinumNdsParser(
         lighting = "Lighting.REGULAR",
         weather = weatherRef(fields["weather"]),
         mapType = PLATINUM_MAP_TYPES[mapType] ?: "MapType.UNKNOWN_0x00",
+        flyAllowed = fields["isFlyAllowed"] == "TRUE",
         encounterType = "EncounterType.RANDOM",
         connections = emptyList(),
         warps = readWarps(events, tables.headerIds, tables.eventsByHeader),

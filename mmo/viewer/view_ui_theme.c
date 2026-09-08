@@ -280,6 +280,11 @@ unsigned char *view_ui_png(const unsigned char *buf, size_t len,
     size_t at, idat_len = 0, idat_cap = 0, raw_len, got;
     uint32_t iw = 0, ih = 0;
     int bpp = 0, y;
+    /* A palette image's table, expanded on the way out: the launcher's
+     * wallpaper is one (825 KB against 2 MB as truecolour), and the Android
+     * door reads it through here rather than through raylib. */
+    unsigned char pal[256][4];
+    int npal = 0, paletted = 0;
 
     if (buf == NULL || len < 8 + 25 || memcmp(buf, sig, 8) != 0)
         return NULL;
@@ -295,13 +300,34 @@ unsigned char *view_ui_png(const unsigned char *buf, size_t len,
                 goto fail;
             iw = be32(data);
             ih = be32(data + 4);
-            /* 8-bit truecolour, no palette, no interlace: what every sheet
-             * the default theme ships is. Anything else is refused, not
-             * half-read. */
+            /* 8-bit truecolour or 8-bit palette, no interlace: what every
+             * sheet the default theme ships is, plus the wallpaper. Anything
+             * else is refused, not half-read. */
             if (iw < 1 || ih < 1 || iw > 8192 || ih > 8192 || data[8] != 8 ||
-                (data[9] != 2 && data[9] != 6) || data[12] != 0)
+                (data[9] != 2 && data[9] != 6 && data[9] != 3) ||
+                data[12] != 0)
                 goto fail;
-            bpp = data[9] == 6 ? 4 : 3;
+            paletted = data[9] == 3;
+            bpp = data[9] == 6 ? 4 : data[9] == 2 ? 3 : 1;
+        } else if (memcmp(type, "PLTE", 4) == 0) {
+            int i;
+
+            if (clen % 3 != 0 || clen > 256 * 3)
+                goto fail;
+            npal = (int)(clen / 3);
+            for (i = 0; i < npal; i++) {
+                pal[i][0] = data[i * 3];
+                pal[i][1] = data[i * 3 + 1];
+                pal[i][2] = data[i * 3 + 2];
+                pal[i][3] = 255;
+            }
+        } else if (memcmp(type, "tRNS", 4) == 0 && paletted) {
+            int i;
+
+            if ((int)clen > npal)
+                goto fail;
+            for (i = 0; i < (int)clen; i++)
+                pal[i][3] = data[i];
         } else if (memcmp(type, "IDAT", 4) == 0) {
             if (idat_len + clen > idat_cap) {
                 unsigned char *grow;
@@ -319,7 +345,7 @@ unsigned char *view_ui_png(const unsigned char *buf, size_t len,
         }
         at += 12 + clen;
     }
-    if (bpp == 0 || idat_len == 0)
+    if (bpp == 0 || idat_len == 0 || (paletted && npal == 0))
         goto fail;
 
     raw_len = (size_t)ih * ((size_t)iw * (size_t)bpp + 1);
@@ -359,6 +385,12 @@ unsigned char *view_ui_png(const unsigned char *buf, size_t len,
         for (i = 0; i < (int)iw; i++) {
             unsigned char *o = px + ((size_t)y * iw + i) * 4;
 
+            if (paletted) {
+                if (cur[i] >= npal)
+                    goto fail;
+                memcpy(o, pal[cur[i]], 4);
+                continue;
+            }
             o[0] = cur[i * bpp];
             o[1] = cur[i * bpp + 1];
             o[2] = cur[i * bpp + 2];

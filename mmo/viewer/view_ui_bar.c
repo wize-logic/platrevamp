@@ -189,16 +189,34 @@ static void draw_button(SDL_Renderer *ren, struct view_ui_gpu *g,
      * keeping an empty icon gap. The label is retail's pb-dark white on a
      * live button; a disabled one takes pb-tab's grey (fonts.xml #999),
      * which still reads on the disabled art. */
-    if (it->key != 0) {
-        view_ui_text_in(ren, g, r, view_ui_scale(7, g->px), 1, label,
+    key[0] = '\0';
+    if (it->key != 0 && !dis) {
+        int pad = view_ui_scale(7, g->px);
+
+        snprintf(key, sizeof key, "%c", it->key - 'a' + 'A');
+        /*
+         * THE HINT HAS TO EARN ITS PLACE, because the label is drawn against
+         * the opposite edge of the same box and neither one clips the other.
+         * A button wide enough for both prints "B      Bag"; one that is not
+         * printed the letter straight through the first glyph of the word,
+         * which is what the handheld's bar looked like -- "BBag", "NDex",
+         * "MGear" -- once view_ui_bar_place's last pass had shrunk every
+         * button evenly to fit the glass beside the chat box. Three pads,
+         * because there are two edges and a gap between the two words.
+         */
+        if (view_ui_text_width(g, label) + view_ui_text_width(g, key)
+                + 3 * pad > r->w)
+            key[0] = '\0';
+    }
+    if (key[0] != '\0') {
+        int pad = view_ui_scale(7, g->px);
+
+        view_ui_text_in(ren, g, r, pad, 1, label,
                         dis ? 0x999999u : VIEW_UI_COL_TEXT);
-        if (!dis) {
-            snprintf(key, sizeof key, "%c", it->key - 'a' + 'A');
-            /* Clear of the button art's own 4px edge, so the letter sits
-             * on the face rather than on the bevel. */
-            view_ui_text_in(ren, g, r, view_ui_scale(7, g->px), 0, key,
-                            hot ? VIEW_UI_COL_ACCENT : VIEW_UI_COL_DIM);
-        }
+        /* Clear of the button art's own 4px edge, so the letter sits
+         * on the face rather than on the bevel. */
+        view_ui_text_in(ren, g, r, pad, 0, key,
+                        hot ? VIEW_UI_COL_ACCENT : VIEW_UI_COL_DIM);
     } else {
         int tw = view_ui_text_width(g, label);
         int x = r->x + (r->w - tw) / 2;

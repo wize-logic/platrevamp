@@ -149,47 +149,80 @@ into both releases, signs each staged install into its channel through
 server serves as-is), and lays out `DEST/linux`, `DEST/windows`, `DEST/android`, the
 first-install downloads and the public key. Each host bakes `<URL>/linux`,
 `<URL>/windows` or `<URL>/android`, which is exactly where publish.sh puts
-that host's channel — the first two to update against, the third only to read
-(below).
+that host's channel — the first two to update against file by file, the third
+to fetch one package from (below).
 Every file URL carries its own hash as a query string, so a caching proxy
 never serves yesterday's binary under today's feed: a new release asks for a
 name the cache has never seen. The private key is made once with
 `openssl genrsa -out feed_private.pem 3072` and never enters this repository
 or DEST; publish.sh derives the public half itself.
 
-## The android channel says what is current; it does not update anything
+## The android channel is one file, and the app installs it itself
 
 `DEST/android` is written by the same feedgen and carries the same two signed
-documents, and it is deliberately **not** an install the app repairs file by
-file. On Android the package installer owns the APK: an app cannot replace
-its own package, so the download-and-swap loop the desktop launcher runs has
-no counterpart there. **The APK never repairs itself, and nothing in that
-build tries** — there is no inventory fetch, no staging directory and no
-in-place patcher on that host, and an updater added there later would be one
-that cannot work.
+documents. Unlike the other two it is an install of **one file**: the APK,
+listed in `update_feed.txt` with its sha256 and size like any other, beside
+`revision.txt`. On Android the package installer owns the APK, so the
+file-by-file patcher the desktop launcher runs has no counterpart there. What
+an app can do is what every self-updating Android app does: fetch the new
+package, prove it, and ask the installer to put it in place. Since 2026-09-07
+the handheld's front door does exactly that.
 
-What the channel is for is the question that remains real -- *which revision
-is live* -- answered under the operator's signature, in the same layout and
-readable by the same code as the other two. The APK sits at
-`<URL>/android/files/<name>?<sha256>` beside `<URL>/platrevamp-<v>-android-armeabi-v7a.apk`,
-and a new revision is a new install rather than a repair.
+**The read comes first.** The android build bakes `<URL>/android` and the
+same public key, and at start asks `mmo_update_latest_revision`
+(`launcher/update.c`) for `main_feed.txt` and its signature -- those two
+documents and nothing else, verified before parsed -- and compares the
+published revision with its own, compiled in from the same commit count as
+its `versionCode`. A rail button, CHECK FOR UPDATES, is the same ask by hand,
+and answers on its own label ("UP TO DATE (r1181)") so a current build has no
+panel to dismiss.
 
-**A check URL is not an update URL**, and that is why the android build bakes
-`FEED_URL` after all. It compiles in `<URL>/android` and the same public key,
-and does exactly one thing with them: `mmo_update_latest_revision`
-(`launcher/update.c`) fetches `main_feed.txt` and its signature — those two
-documents and nothing else, because `update_feed.txt` is the inventory of an
-install this host does not have and ~100 KB of somebody's data allowance —
-verifies before it parses, and reports the revision. The app compares that
-with its own, compiled in from the same commit count as its `versionCode`,
-and if it is behind raises a panel offering the releases page. The security
-ordering is the one the rest of this page describes; what is missing is only
-the half that writes, and that half is missing on purpose.
+**Then the fetch, only when it is behind.** `mmo_update_fetch_package`
+fetches both documents, verifies both signatures before parsing either, takes
+the one entry whose name ends in `.apk`, streams it into the app's *private*
+directory (`update.apk`, which no other app can write) with a progress bar on
+the panel, and holds the bytes to the signed sha256 and size. Anything short
+of that removes the file and says why. `--fetch-package PATH` on
+`platrevamp-launch` is the same read from a terminal, and `tests/update_test.sh`
+holds it: the fetched file byte-identical to the published one, a payload
+with the wrong bytes refused and removed, a channel with no `.apk` refused by
+name.
 
-`android/src/mmo_update_notice.c` is that panel, `--latest` on
-`platrevamp-launch` is the same read from a terminal, and
-`tests/update_test.sh` holds both directions of the comparison and the
-refusal of an unsigned answer.
+**Then the installer, which is the framework's.** The one Java class streams
+the proven file into a `PackageInstaller` session and commits it with an
+Intent back to the activity; the verdict arrives at `onNewIntent` and is
+written to `update.result` beside the package, which the C side polls once a
+frame (`android/src/mmo_update_notice.c`). The system's own confirmation
+dialog is shown from that verdict, and on the first update Android also opens
+its per-app "install unknown apps" switch (`REQUEST_INSTALL_PACKAGES` in the
+manifest is what makes the switch exist); the install carries on by itself
+when the player comes back with it on. Play Protect may offer a scan in front
+of the confirmation the first time it sees the app. When the player confirms,
+the installer stops the app, replaces it, and leaves the device on its home
+screen: nothing restarts it, and the panel says to open PlatRevamp again.
+Cancelling, a signature that does not match the installed app, or any other
+refusal comes back as one sentence on the panel with a TRY AGAIN.
+
+**The security ordering is the one the rest of this page describes.** The
+signature under the operator's pinned key vouches for the inventory, the
+inventory's sha256 vouches for the package, the package is hashed in the
+app's own private directory, and the bytes handed to the installer are read
+from that same file by the same process. TLS underneath as for the other two
+channels. What Android adds on top is its own: the update must be signed by
+the same certificate as the installed app (`make -f Makefile.android
+releasekey`, and Makefile.android's account of why that key can never be
+lost) and carry a `versionCode` no lower than the installed one, which the
+commit count guarantees.
+
+The APK also sits at `<URL>/platrevamp-android.apk` for a first install from the
+download page. The published names carry no revision (owner's call,
+2026-09-07): a player picks an operating system, and the version is the page's
+footer and the channel's `main_feed.txt`.
+
+Measured end to end on the RG556 on 2026-09-07: a build numbered r1180 against
+a channel publishing r1181, through the permission page, a cancelled
+confirmation and its failure panel, a retry, the Play Protect offer, and the
+replaced app relaunched reporting current against the live channel.
 
 **`revision.txt` is emitted.** `package.sh` writes the commit count
 (`git rev-list --count HEAD`) into the install root, which is what

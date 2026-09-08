@@ -959,6 +959,29 @@ takes 566 ids in one go — 1,132 with the shiny band — would put the whole of
 that growth room inside one package's block. 1024 is clear of it and below 4096,
 where the engine starts giving an id a meaning of its own.
 
+**The MEMBER base is allocated at fill time, and the graphics band is not.**
+The two numbers pull in opposite directions and it is worth saying why. A
+graphics id is this project's to hand out and nothing else competes for 1024,
+so it is a constant. An mmodel MEMBER is not: `pc_modfs` claims one by absolute
+index and refuses both a collision and a gap, and `hgss` already takes 470..658
+for Johto and Kanto's ported people. A follower fill pinned at 470 overwrote
+189 of them, silently enough that the game still booted and Johto's people drew
+as Pokemon; a fill pinned at 659 would refuse to boot wherever `hgss` was not
+loaded, because 470..658 would then be a hole. So the base is one past the
+highest member any package loaded BESIDE this one claims, and the image's own
+count when none of them claims anything -- `--after <pkg-dir>` here,
+`mmo_followcompose_base` in the launcher, and the same arithmetic on both sides
+because `tests/import_test.sh` fills at a moved base both ways and diffs. Only
+the packages actually LOADED count: allocating around one the player does not
+load leaves the gap it would have filled.
+
+**A player never runs this tool.** The fill they get is the launcher's own
+(`mmo/launcher/followcompose.c`), out of the cartridge the front door already
+made them supply, at Play and once. This tool stays the developer's door and
+the oracle the other is held to; what a player's machine cannot do -- the three
+answers that come from a decompilation rather than a cartridge -- is frozen by
+`portfollow.py --fill-header` into `mmo/src/follower_fill.gen.h`.
+
 **The shiny coat crosses now, ahead of any wire that can ask for one.** It is
 the same 566 members read through a second sequence whose per-step palette bytes
 are 1 instead of 0, so it costs 68 bytes and a second band of graphics ids, and

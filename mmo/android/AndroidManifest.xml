@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The Java side of this app is one class of one job: PlatRevampActivity extends
-  NativeActivity only to hear the document picker's answer, which the
-  framework delivers to onActivityResult and NativeActivity swallows.
-  Everything else still arrives in C (the surface, the input queue, the
-  lifecycle) because NativeActivity still loads the library named below and
-  calls ANativeActivity_onCreate in it.
+  The Java side of this app is one class of three small jobs: PlatRevampActivity
+  extends NativeActivity to hear the document picker's answer (which the
+  framework delivers to onActivityResult and NativeActivity swallows), to
+  hide the system bars, and to hand a downloaded update to the package
+  installer and hear its verdict. Everything else still arrives in C (the
+  surface, the input queue, the lifecycle) because NativeActivity still loads
+  the library named below and calls ANativeActivity_onCreate in it.
 
   targetSdkVersion is 35, set in Makefile.android where the reasoning is
   written out. It was 28, held one level below scoped storage while the
@@ -29,6 +30,17 @@
   <uses-feature android:name="android.hardware.gamepad" android:required="false" />
 
   <uses-permission android:name="android.permission.INTERNET" />
+
+  <!--
+    THE UPDATE BUTTON. The front door fetches the new APK out of the signed
+    channel itself and asks the package installer to put it in place; this is
+    the row that lets an app ask that. It is not a runtime prompt: Android
+    opens a per-app settings switch the first time, the player flips it once,
+    and every update after is the installer's own confirmation dialog and
+    nothing else. Without this row canRequestPackageInstalls is false forever
+    and the switch is not even offered.
+  -->
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
   <!--
     NO STORAGE PERMISSION AT ALL, and that is the point of the one Java class

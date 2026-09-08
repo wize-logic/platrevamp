@@ -32,6 +32,7 @@ int appearance_tests_run(void);
 int appearance_tests_run(void)
 {
     mmo_skin_set skins;
+    mmo_skin_set stored;
     const mmo_appearance *hiker;
     int i, offered, drawable, type;
 
@@ -75,9 +76,37 @@ int appearance_tests_run(void)
         if (a->offered && !a->drawable)
             failures++, printf("  FAIL offered row %s is not drawable\n", a->name);
     }
-    CHECK(offered == mmo_appearance_count(),
-        "every walking face is offered: the whole catalog is the wardrobe");
-    CHECK(drawable == mmo_appearance_count(), "every catalog row is drawable");
+    /* The wardrobe is the catalog MINUS the bodies the engine drew to a
+     * waterline. Pinned by name and by count together, so that adding a row
+     * without deciding about it fails here rather than reaching a player: the
+     * count moves and no name explains it. */
+    {
+        static const char *const kWithheld[] = {
+            "swimmer_m", "swimmer_f", "tuber_f", "tuber_m"
+        };
+        const int n = (int)(sizeof kWithheld / sizeof kWithheld[0]);
+        int j;
+
+        for (j = 0; j < n; j++) {
+            const mmo_appearance *a = mmo_appearance_by_name(kWithheld[j]);
+
+            if (a == NULL) {
+                failures++, printf("  FAIL %s left the catalog\n", kWithheld[j]);
+                continue;
+            }
+            if (a->offered)
+                failures++, printf("  FAIL %s is offered again\n", a->name);
+            if (a->drawable)
+                failures++, printf("  FAIL %s is drawable again, so an old "
+                                   "character keeps a legless body\n", a->name);
+            if (a->reason == NULL || a->reason[0] == '\0')
+                failures++, printf("  FAIL %s is greyed with no reason\n", a->name);
+        }
+        CHECK(offered == mmo_appearance_count() - n,
+            "every face that stands on the ground is offered, and only those");
+        CHECK(drawable == mmo_appearance_count() - n,
+            "a withheld body is undrawable too, so an existing one falls back");
+    }
     CHECK(mmo_appearance_at(-1) == NULL &&
               mmo_appearance_at(mmo_appearance_count()) == NULL,
         "walking off either end of the catalog gives no row");
@@ -108,6 +137,36 @@ int appearance_tests_run(void)
         "the body is stored as a forehead type in our range");
     CHECK(mmo_appearance_resolve(0, &skins) == 20,
         "a kept hiker body draws as graphics id 20");
+
+    /* A CHARACTER THAT ALREADY WEARS A WITHHELD BODY. The row cannot be picked
+     * again -- mmo_appearance_body_type refuses an unoffered index, so the slot
+     * is written here the way an old save holds it -- and resolve answers the
+     * gender's trainer instead of a sprite with no legs. That fallback is why
+     * withholding these needs no save rewrite. */
+    {
+        const mmo_appearance *sw = mmo_appearance_by_name("swimmer_f");
+        int k, idx = -1;
+
+        for (k = 0; k < mmo_appearance_count(); k++) {
+            if (mmo_appearance_at(k) == sw) {
+                idx = k;
+                break;
+            }
+        }
+        CHECK(idx >= 0, "swimmer_f keeps a catalog row to be recognised by");
+        CHECK(mmo_appearance_body_type(idx) < 0,
+            "a withheld row has no body type, so it cannot be picked again");
+
+        /* Its own SkinSet: the hiker in `skins` is still under test below. */
+        memset(&stored, 0, sizeof stored);
+        stored.slot[MMO_SKIN_FOREHEAD].present = 1;
+        stored.slot[MMO_SKIN_FOREHEAD].type =
+            (u16)(MMO_APPEAR_BODY_TYPE_BASE + idx);
+        CHECK(mmo_appearance_resolve(0, &stored) == MMO_APPEAR_GFX_PLAYER_M,
+            "a stored swimmer draws as the trainer, not as a legless sprite");
+        CHECK(mmo_appearance_resolve(1, &stored) == MMO_APPEAR_GFX_PLAYER_F,
+            "and as her own gender's trainer, not always the male one");
+    }
     CHECK(mmo_appearance_resolve(1, &skins) == 20,
         "the body wins over gender");
 

@@ -345,19 +345,18 @@ build_host() {  # build_host <host>
         # this file for somebody building by hand, and this run already has
         # it. Passing it through twice is how the two would drift.
         #
-        # THE CHANNEL IS PINNED HERE TO BE READ, NOT TO BE APPLIED. The other
-        # two hosts unpack into a folder their launcher rewrites file by file.
-        # THE APK NEVER REPAIRS ITSELF -- it is replaced by the package
-        # installer or not at all -- and nothing in this build will ever try:
-        # there is no fetch of an inventory, no staging directory and no
-        # in-place patcher on this host, and anyone "finishing" one later is
-        # writing an updater that cannot exist.
-        #
-        # What the app does with the pin is READ the one signed document that
-        # names the current revision (main_feed.txt, which publish.sh writes
-        # for the android channel like any other), compare it with the
-        # revision this APK was built at, and if it is behind, offer its
-        # player the download page. A check URL, not an update URL.
+        # THE CHANNEL IS PINNED HERE FOR THE APP'S OWN UPDATER. The other
+        # two hosts unpack into a folder their launcher rewrites file by file;
+        # an APK is replaced by the package installer or not at all, so
+        # there is no in-place patcher on this host. What the app does with
+        # the pin is read the signed document that names the current revision
+        # (main_feed.txt, which publish.sh writes for the android channel like
+        # any other), compare it with the revision this APK was built at, and
+        # if it is behind fetch the one .apk the channel lists, prove it
+        # against the signed inventory, and hand it to the installer
+        # (mmo/FEED.md, "the android channel"). The update must be signed by
+        # the same key as the installed app: the release key, never the
+        # debug one (Makefile.android, "the release key").
         android) make -C "$ROOT" -f Makefile.android -j"$JOBS" "${pin[@]}" \
                       FEED_URL="$feed_url" FEED_KEY="$feed_key" apk;;
     esac
