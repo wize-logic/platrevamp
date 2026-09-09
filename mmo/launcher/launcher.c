@@ -45,6 +45,7 @@
 #include "launch_menu.h"
 #include "soundcompose.h"
 #include "followcompose.h"
+#include "speciescompose.h"
 #include "launch_plan.h"
 #include "update.h"
 #include "status_channel.h"
@@ -488,6 +489,31 @@ static void watch_sentence(const struct sess_watch *w, char *out, size_t cap)
         snprintf(out, cap, "%s", cap_text);
 }
 
+/*
+ * AND THE WAY OUT, SAID WHERE THE REFUSAL IS.
+ *
+ * A session that never reached the server at all ends on the server's own
+ * words -- "SERVER SAID NO", and under it whatever the connect returned. That
+ * is accurate and it is also the end of the conversation as far as the player
+ * is concerned: nothing in it says there is a button beside the one they
+ * pressed that needs no server. On 2026-09-08 the owner hit exactly this with
+ * nothing listening on the ports and read the whole thing as the build being
+ * broken. So a refusal that never got live points at the other row.
+ *
+ * Only when it never got live: a link that dropped mid-session is a different
+ * sentence with a different answer, and offering offline play to somebody
+ * whose world is still on a server would be offering to leave it.
+ */
+static void say_offline_is_there(struct ui *u, const struct sess_watch *w)
+{
+    if (w->state != PLATREVAMP_ST_FAILED)
+        return;
+    if (w->flags & PLATREVAMP_STATUS_F_WAS_LIVE)
+        return;
+    say(u, 0, "PLAY OFFLINE needs no server -- the save under save/ is the "
+              "game, and it is on this machine");
+}
+
 /* If the page says the session is over, copy the sentence onto the menu.
  * Used both when we notice the transition ourselves and when a child exits
  * after publishing it — the second is how a drop is not reported as
@@ -504,6 +530,7 @@ static int watch_take_over(struct sess_watch *w, const char *chan,
     snprintf(u->conn, sizeof u->conn, "%s", sentence);
     fprintf(stderr, "platrevamp-launch: %s\n", sentence);
     say(u, 1, "%s", sentence);
+    say_offline_is_there(u, w);
     return 1;
 }
 
@@ -638,6 +665,7 @@ static int play(const mmo_launch_plan *p, struct ui *u)
             if (platrevamp_status_over(watch.state, watch.flags)) {
                 dropped = 1;
                 say(u, 1, "%s", sentence);
+                say_offline_is_there(u, &watch);
                 break;
             }
         }
@@ -740,8 +768,8 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
     if (mmo_launch_export_sweep(port_exe, mmo_feed_installed_revision(root),
                                 note_warn, u) > 0)
         say(u, 0, "a game from an earlier session is saved for offline play;"
-                  " PLAY OFFLINE picks it up, and any earlier save is under"
-                  " Restore save");
+                  " PLAY OFFLINE opens it from the character select -- and any"
+                  " earlier save is under Restore save");
     rc = mmo_launch_plan_build_session(&u->set, port_exe, view_exe, NULL,
                                        (long)mmo_plat_pid(),
                                        u->take_save_online,
@@ -778,8 +806,23 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
         say(u, 1, "the game you just played is still at %s, and nothing has"
                   " been thrown away", exp.save);
     else if (adopted > 0) {
-        say(u, 0, "your game is saved for offline play; PLAY OFFLINE picks it"
-                  " up, and any earlier save is under Restore save");
+        /*
+         * THIS SENTENCE USED TO SAY "choose CONTINUE, not NEW GAME", and it
+         * was a caption over the wrong screen. PLAY OFFLINE opened the game's
+         * own title -- NEW GAME and CONTINUE, exactly as the cartridge draws
+         * it -- and nothing on it said the character just exported was behind
+         * one of them; a player who pressed NEW GAME and saved had overwritten
+         * the export (found 2026-09-08, reported as "offline mode isn't
+         * actually offline mode": the row worked perfectly and said nothing).
+         * The owner's answer was the other thing, and it is the better one: a
+         * caption cannot make NEW GAME safe, because the player still meets it
+         * first. Offline opens this game's own character select now, with one
+         * row on it and no way to create or delete, so there is nothing left
+         * to warn about and the sentence just says where the game is.
+         */
+        say(u, 0, "your game is saved for offline play; PLAY OFFLINE opens it"
+                  " from the character select -- and any earlier save is under"
+                  " Restore save");
         if (aside)
             say(u, 0, "the offline game you had waiting to go online is the"
                       " one under Restore save now; put it back and the box"
@@ -877,6 +920,40 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
      * matters. */
     if (mmo_launch_offline_end(&off, err, sizeof err) != 0)
         say(u, 1, "%s", err);
+    /*
+     * AND HOW TO BRING IT BACK, said here because nothing else says it. The
+     * way online is a tick box on the front door that only appears when there
+     * is something to offer, so a player who has never had an offline save has
+     * never seen it, and the owner asked outright how it was done (2026-09-08)
+     * with the box on their own screen. The session that just ended is exactly
+     * the moment the answer is wanted, and it is the moment the offer becomes
+     * true. A front door that declines to guess says why instead, which is the
+     * one thing `unsure` was written for and nothing had ever printed.
+     */
+    {
+        mmo_launch_import back;
+
+        if (mmo_launch_import_offer(port_exe, u->set.slot, &back) == 1)
+            say(u, 0, "to take this game online, tick \"Take your offline"
+                      " save online\" on the front door and press PLAY;"
+                      " nothing here is thrown away either way");
+        else if (back.unsure[0] != '\0')
+            say(u, 1, "%s", back.unsure);
+        else if (back.report[0] != '\0')
+            /*
+             * THE SILENT CASE, WHICH READS AS A MISSING FEATURE. There is a
+             * saved game here and it is not newer than the copy the server was
+             * handed, so there is nothing to offer and the box stays away --
+             * correct, and indistinguishable from the box never existing. The
+             * owner played offline for two minutes, quit without saving, and
+             * asked where the button was (2026-09-08); the answer was that the
+             * file had not moved, which nothing said. It says it now, and it
+             * says the thing that makes the box appear.
+             */
+            say(u, 0, "nothing new to take online: this game has not been"
+                      " saved since the server handed it over. Save it"
+                      " (Menu > Save) and the box to carry it up appears");
+    }
     leave_if_signalled();
     return rc;
 }
@@ -1392,6 +1469,15 @@ static void usage(const char *argv0)
            "                 $XDG_CONFIG_HOME/platrevamp/launcher.cfg)\n"
            "  --print-plan   print the two command lines Play would run, and\n"
            "                 exit; the password is printed as <hidden>\n"
+           "  --check-species BW PT\n"
+           "                 rebuild every species both games have from BW and\n"
+           "                 say how many of them differ from PT at each byte;\n"
+           "                 the oracle the species fill proves itself on\n"
+           "  --compose-anim BW OUT\n"
+           "                 carry the animation loops out of BW into OUT\n"
+           "  --compose-species BW PT OUT\n"
+           "                 fill OUT's species tables from BW, growing PT's\n"
+           "                 own name bank, and exit\n"
            "  --compose-pair T F PT HG BW OUT\n"
            "                 run the sound compose alone (0 platinum, 1\n"
            "                 heartgold, 2 blackwhite; three cartridge paths,\n"
@@ -1592,6 +1678,52 @@ int main(int argc, char **argv)
                                           "data/mmodel/mmodel.narc", 470),
                    mmo_followcompose_base(argv[i + 1], argv[i + 2],
                                           "data/mmodel/fldeff.narc", 201));
+            return 0;
+        } else if (strcmp(a, "--check-species") == 0 && i + 2 < argc) {
+            /* The shared-range oracle alone, for the test that holds this
+             * file's field mapping against the two images: rebuild every
+             * species both games have and say, per byte, how many differ. */
+            char cerr[256] = "";
+            int diff[MMO_SPECIESCOMPOSE_ENTRY];
+            int n = mmo_speciescompose_check(argv[i + 1], argv[i + 2], diff,
+                                             cerr, sizeof cerr);
+            int k;
+
+            if (n < 0) {
+                fprintf(stderr, "platrevamp-launch: species check failed: %s\n",
+                        cerr);
+                return 1;
+            }
+            printf("compared %d\n", n);
+            for (k = 0; k < MMO_SPECIESCOMPOSE_ENTRY; k++) {
+                if (diff[k] != 0)
+                    printf("%d %d\n", k, diff[k]);
+            }
+            return 0;
+        } else if (strcmp(a, "--compose-species") == 0 && i + 3 < argc) {
+            /* The table half of the species fill alone: bw pt pkg. */
+            char cerr[256] = "";
+
+            if (mmo_speciescompose_tables(argv[i + 1], argv[i + 2], argv[i + 3],
+                                          NULL, NULL,
+                                          cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: species fill failed: %s\n",
+                        cerr);
+                return 1;
+            }
+            printf("filled %s\n", argv[i + 3]);
+            return 0;
+        } else if (strcmp(a, "--compose-anim") == 0 && i + 2 < argc) {
+            /* The animation carry alone: bw pkg. */
+            char cerr[256] = "";
+
+            if (mmo_speciescompose_anim(argv[i + 1], argv[i + 2], NULL, NULL,
+                                        cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: animation carry failed: %s\n",
+                        cerr);
+                return 1;
+            }
+            printf("filled %s\n", argv[i + 2]);
             return 0;
         } else if (strcmp(a, "--compose-followers") == 0 && i + 2 < argc) {
             /* the follower fill alone, for the test that holds it and

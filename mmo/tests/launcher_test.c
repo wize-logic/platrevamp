@@ -952,6 +952,74 @@ static void check_plan(void)
                 snprintf(s.mods, sizeof s.mods, "bodies,hub");
             }
 
+            /*
+             * AND A CONTENT PACKAGE ON THE INSTALL NAMES ITSELF. `imports` is
+             * the Gen 5 species and Black's battle art, filled from the
+             * player's own cartridge onto the machine and named by nobody:
+             * before this, a mods folder holding it and a settings file that
+             * did not say so drew Platinum's sprites and refused every species
+             * past 493 without a word. Named before the follower package,
+             * whose member base is allocated against this same list.
+             */
+            {
+                char impdir[512];
+                char imptoml[600];
+                FILE *g;
+
+                snprintf(impdir, sizeof impdir, "%s/imports",
+                         moddir != NULL ? moddir : "/tmp");
+                CHECK(mkdir(impdir, 0777) == 0 || errno == EEXIST,
+                      "a content package folder to find");
+                snprintf(imptoml, sizeof imptoml, "%s/mod.toml", impdir);
+                g = fopen(imptoml, "wb");
+                CHECK(g != NULL, "a content package to find");
+                if (g != NULL) {
+                    fputs("id = \"imports\"\n", g);
+                    fclose(g);
+                }
+                CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0,
+                                            &p, err, sizeof err) == 0,
+                      "a plan built beside a filled content package");
+                v = env_of(&p, "PC_MODS");
+                CHECK(v != NULL && strcmp(v, "bodies,hub,imports,followers")
+                      == 0,
+                      "a content package on the install names itself, before "
+                      "the follower package");
+
+                /* And a config that already says it does not get it twice. */
+                snprintf(s.mods, sizeof s.mods, "imports,bodies");
+                CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0,
+                                            &p, err, sizeof err) == 0,
+                      "a plan whose config already names the content package");
+                v = env_of(&p, "PC_MODS");
+                CHECK(v != NULL && strcmp(v, "imports,bodies,followers") == 0,
+                      "a content package the config names is not added again");
+
+                /* And with no row at all, it is still the reason the game has
+                 * Gen 5 on a machine whose settings file says nothing. */
+                s.mods[0] = '\0';
+                CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0,
+                                            &p, err, sizeof err) == 0,
+                      "a plan with no mods row beside a content package");
+                v = env_of(&p, "PC_MODS");
+                CHECK(v != NULL && strcmp(v, "imports,followers") == 0,
+                      "with no row at all, the content package is still named");
+                snprintf(s.mods, sizeof s.mods, "bodies,hub");
+
+                unlink(imptoml);
+                rmdir(impdir);
+
+                /* And it is gone the moment the package is: a name in
+                 * PC_MODS that no folder answers is a boot the engine
+                 * refuses outright (pc_modfs: unknown package). */
+                CHECK(mmo_launch_plan_build(&s, "/b/port", "/b/view", "c", 0,
+                                            &p, err, sizeof err) == 0,
+                      "a plan built after the content package was removed");
+                v = env_of(&p, "PC_MODS");
+                CHECK(v != NULL && strcmp(v, "bodies,hub,followers") == 0,
+                      "a package that is not there is not named");
+            }
+
             unlink(toml);
             rmdir(pkgdir);
         }

@@ -3,6 +3,7 @@ package de.fiereu.platrevamp.server.game.services
 import de.fiereu.network.PacketEvent
 import de.fiereu.network.SessionContext
 import de.fiereu.platrevamp.common.enums.PokemonContainer
+import de.fiereu.platrevamp.net.game.codecs.SkinSet
 import de.fiereu.platrevamp.net.game.packets.DuelInviteOutcomePacket
 import de.fiereu.platrevamp.net.game.packets.DuelInvitePacket
 import de.fiereu.platrevamp.net.game.packets.InGameChallengeResponsePacket
@@ -300,10 +301,20 @@ constructor(
     // from the same records.
     hostSession.send(
         LinkBattleOpenPacket(
-            battle.id, 0, guest.info.name, guest.info.rivalSex.toInt() and 0xFF, guestParty))
+            battle.id,
+            0,
+            guest.info.name,
+            guest.info.rivalSex.toInt() and 0xFF,
+            guestParty,
+            SkinSet(guest.info.skinRegionSelectionIndex, guest.skins)))
     guestSession.send(
         LinkBattleOpenPacket(
-            battle.id, 1, host.info.name, host.info.rivalSex.toInt() and 0xFF, hostParty))
+            battle.id,
+            1,
+            host.info.name,
+            host.info.rivalSex.toInt() and 0xFF,
+            hostParty,
+            SkinSet(host.info.skinRegionSelectionIndex, host.skins)))
     hostSession.send(notice("Battle with ${guest.info.name}!"))
     guestSession.send(notice("Battle with ${host.info.name}!"))
     log.info {

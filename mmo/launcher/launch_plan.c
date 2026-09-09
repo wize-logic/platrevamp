@@ -225,11 +225,14 @@ static int dir_exists(const char *path)
     return path[0] != '\0' && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+static int mods_list_has(const char *list, const char *want);
+
 /*
  * Which packages this session will load, BEFORE the two the launcher adds
  * itself. The config's `mods` row when there is one; otherwise whatever
  * loadorder.txt in the mods folder says, because that is what the engine
- * reads when PC_MODS is unset (pc_modfs_boot).
+ * reads when PC_MODS is unset (pc_modfs_boot); and then whatever content
+ * package is sitting in the folder that neither of those can name.
  *
  * THIS EXISTS BECAUSE NAMING ONE PACKAGE SILENCES THAT FILE. The moment the
  * launcher puts anything in PC_MODS, loadorder.txt stops being consulted at
@@ -242,47 +245,89 @@ static int dir_exists(const char *path)
 void mmo_launch_mods_list(const mmo_launch_settings *s, const char *modroot,
                           char *out, size_t cap)
 {
+    /* The content package a player can have on the install and can name
+     * nowhere: the game reads it, the settings face has no row for it, and it
+     * is not composed at Play the way the follower package is. `hgss` is
+     * deliberately NOT here -- a world package changes which region a player
+     * can walk into, and that is a choice somebody makes on purpose in the
+     * `mods` row, not one an install makes for them. When this one grows a
+     * composer it will name itself the way `followers` does in plan_build. */
+    static const char *const content[] = { "imports" };
     char path[MMO_LAUNCH_PATH + 32];
     char line[512];
     FILE *f;
     size_t at = 0;
+    int i;
 
     out[0] = '\0';
     if (s->mods[0] != '\0') {
         snprintf(out, cap, "%s", s->mods);
-        return;
-    }
-    if (modroot == NULL || modroot[0] == '\0')
-        return;
-    snprintf(path, sizeof path, "%s%sloadorder.txt", modroot, mmo_plat_sep());
-    f = fopen(path, "r");
-    if (f == NULL)
-        return;
-    while (fgets(line, sizeof line, f) != NULL) {
-        char *hash = strchr(line, '#');
-        char *b, *e;
+        at = strlen(out);
+    } else if (modroot != NULL && modroot[0] != '\0') {
+        snprintf(path, sizeof path, "%s%sloadorder.txt", modroot,
+                 mmo_plat_sep());
+        f = fopen(path, "r");
+        if (f != NULL) {
+            while (fgets(line, sizeof line, f) != NULL) {
+                char *hash = strchr(line, '#');
+                char *b, *e;
 
-        if (hash != NULL)
-            *hash = '\0';
-        b = line;
-        while (*b == ' ' || *b == '\t')
-            b++;
-        e = b + strlen(b);
-        while (e > b && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' '
-                         || e[-1] == '\t'))
-            e--;
-        *e = '\0';
-        if (*b == '\0')
-            continue;
-        if (at + strlen(b) + 2 > cap)
-            break;
-        if (at > 0)
-            out[at++] = ',';
-        memcpy(out + at, b, strlen(b));
-        at += strlen(b);
-        out[at] = '\0';
+                if (hash != NULL)
+                    *hash = '\0';
+                b = line;
+                while (*b == ' ' || *b == '\t')
+                    b++;
+                e = b + strlen(b);
+                while (e > b && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' '
+                                 || e[-1] == '\t'))
+                    e--;
+                *e = '\0';
+                if (*b == '\0')
+                    continue;
+                if (at + strlen(b) + 2 > cap)
+                    break;
+                if (at > 0)
+                    out[at++] = ',';
+                memcpy(out + at, b, strlen(b));
+                at += strlen(b);
+                out[at] = '\0';
+            }
+            fclose(f);
+        }
     }
-    fclose(f);
+
+    /*
+     * AND WHAT IS ON THE INSTALL BUT IN NEITHER OF THOSE. A package the player
+     * put in the mods folder and cannot name is a package the game ignores in
+     * silence: the Gen 5 species and Black's battle art are `imports`, and
+     * before this a fresh install, an install whose folder was wiped, and the
+     * handheld -- which has no mods row at all -- all fell back to Platinum's
+     * own sprites and refused every species past 493 without a word. Named
+     * here rather than in plan_build so that the follower fill, which
+     * allocates its member base against this same list, allocates around it.
+     */
+    if (modroot != NULL && modroot[0] != '\0') {
+        for (i = 0; i < (int)(sizeof content / sizeof content[0]); i++) {
+            char toml[MMO_LAUNCH_PATH + 64];
+            FILE *probe;
+
+            if (mods_list_has(out, content[i]))
+                continue;
+            snprintf(toml, sizeof toml, "%s%s%s%smod.toml", modroot,
+                     mmo_plat_sep(), content[i], mmo_plat_sep());
+            probe = fopen(toml, "rb");
+            if (probe == NULL)
+                continue;
+            fclose(probe);
+            if (at + strlen(content[i]) + 2 > cap)
+                break;
+            if (at > 0)
+                out[at++] = ',';
+            memcpy(out + at, content[i], strlen(content[i]));
+            at += strlen(content[i]);
+            out[at] = '\0';
+        }
+    }
 }
 
 /* Whether a comma-separated mods list already names this package.
@@ -1521,6 +1566,16 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
      * any of it, so the file IS the game, and the clock and the pad are
      * written down beside it. */
     if (off != NULL) {
+        /* WHICH ROW WAS PRESSED, said out loud rather than inferred.
+         *
+         * The game's offline front door -- the character select, with the
+         * saved character on it or NEW GAME where there is none -- belongs to
+         * this row and not to "any boot with no server": a bare boot of the
+         * binary with a save on the chip is how the engine checks and the save
+         * lab measure things, and they want the port's own screens. So the row
+         * names itself, and everything that is not this row is left exactly as
+         * it was. */
+        bad |= push_env(p, "PLATREVAMP_OFFLINE", "1");
         bad |= push_env(p, "PC_SAVE", off->save);
         /* The host's own clock, read once at the press. The port's is a fixed
          * epoch advanced by its frame counter and nothing in it reads the

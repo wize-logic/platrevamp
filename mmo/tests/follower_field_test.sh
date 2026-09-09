@@ -207,6 +207,71 @@ else
     bad "and the rasterizer drew a 32-wide body (widest new quad: $quad)"
 fi
 
+# --- 3b. it is there while the door is still opening ------------------------
+#
+# A Platinum map change is a FieldTask from end to end, and this file's tick
+# only runs on a settled field -- so until 2026-09-08 the follower could not be
+# created until the whole arrival was over, and then appeared underfoot at the
+# player's final tile, invisible until their next step. HeartGold creates it in
+# map SETUP instead, before the arrival animation, which is what makes it walk
+# out of the door with you. The line says which of the two seated it.
+#
+# PC_SWEEP warps the port between maps, so this is real arrivals rather than a
+# walk. What it holds: one follower per map and not one a frame (the arrival
+# cannot ask `seated()` -- under a task the lookup finds nothing -- so a create
+# driven by that lookup would add one every frame of the fade), and no engine
+# assertion from adding an object mid-transition.
+printf '3 0\n33 0\n45 0\n' > "$tmp/sweep.maps"
+rm -f "$tmp/sweep.sav"
+env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 PLATREVAMP_LOCAL_SCRIPTS=0 \
+    PC_MODS_DIR="$MODS_DIR" PC_MODS="$MODS_ID" \
+    PC_ROM="$ROM" PC_SAVE="$tmp/sweep.sav" PC_LAB="$tmp/bulb.lab" \
+    PC_LAB_AT=1800 PC_FRAMES=40000 PC_PACE=0 PC_INPUT="$SETTLE" \
+    PC_SWEEP="$tmp/sweep.maps" PC_SWEEP_OUT="$tmp/sweep.out" \
+    "$FUSED" > "$tmp/sweep.log" 2>&1 || true
+maps=$(grep -c ' clean ' "$tmp/sweep.out" 2>/dev/null || echo 0)
+seats=$(grep -c 'platrevamp: follower gfx .* arriving' "$tmp/sweep.log" || true)
+late=$(grep -c 'platrevamp: follower gfx .* on a settled map' "$tmp/sweep.log" || true)
+asserts=$(grep -c 'assertion failed' "$tmp/sweep.log" || true)
+if [ "$maps" -eq 3 ] && [ "$seats" -eq 4 ] && [ "$late" -eq 0 ]; then
+    ok "a follower is seated while each of three arrivals is still running"
+else
+    bad "a follower is seated while each of three arrivals is still running"
+    echo "       $maps map(s), $seats arriving, $late late" | sed 's/^/ /'
+    grep -h 'platrevamp: follower gfx' "$tmp/sweep.log" | sed 's/^/       /'
+fi
+if [ "$asserts" -eq 0 ]; then
+    ok "and adding one mid-transition asserts nothing"
+else
+    bad "and adding one mid-transition asserts nothing ($asserts assertion(s))"
+fi
+# And it is put BEHIND the player rather than on them. That placement is ours
+# and not the cartridge's -- HeartGold's own is the player's tile, which only
+# looks right there because of arrival machinery this port has no equivalent
+# for -- so what is held here is our rule: one tile back along the way they are
+# facing, every time.
+behind=$(grep -c 'follower gfx .* arriving, behind you' "$tmp/sweep.log" || true)
+ontop=$(grep -c 'follower gfx .* on your tile' "$tmp/sweep.log" || true)
+if [ "$behind" -eq 4 ] && [ "$ontop" -eq 0 ]; then
+    ok "and every one of them is a tile behind the player, never on them"
+else
+    bad "and every one of them is a tile behind the player, never on them"
+    echo "       $behind behind, $ontop on top" | sed 's/^/ /'
+    grep -h 'platrevamp: follower gfx' "$tmp/sweep.log" | sed 's/^/       /'
+fi
+# The tile behind a player who just came through a door IS the door, so some of
+# those land on scenery. It waits there unseen until their first step puts it on
+# open ground, which is the emerge; what it must never be is drawn standing in a
+# wall or inside the trainer.
+hid=$(grep -c 'follower hidden until it has ground to stand on' "$tmp/sweep.log" || true)
+shown=$(grep -c 'follower back on its feet' "$tmp/sweep.log" || true)
+if [ "$hid" -gt 0 ] && [ "$shown" -gt 0 ]; then
+    ok "one that lands on scenery waits unseen, and is drawn once it steps off"
+else
+    bad "one that lands on scenery waits unseen, and is drawn once it steps off"
+    echo "       hidden $hid time(s), shown $shown time(s)" | sed 's/^/ /'
+fi
+
 # --- 4. the height rule -----------------------------------------------------
 #
 # A new game stands in the bedroom, which is indoors, and a Steelix is 64x64.
@@ -275,6 +340,17 @@ fi
 # 1880 is after the walk and before the press; 1930 is while the emote is up
 # (it is created two frames in, rises, then holds thirty). The same script both
 # times, so everything that is not the bubble is identical.
+#
+# THE SECOND FRAME IS MEASURED, NOT REASONED ABOUT, and it moves when anything
+# in front of the field changes how long the boot takes. Measured 2026-09-08 a
+# frame at a time: the window is 1906..2010 on a boot that walks the port's own
+# title, and 1952..2035 on one that goes through the offline character select,
+# whose two fades cost about 45 frames. This boot is the former -- it does not
+# set PLATREVAMP_OFFLINE, so it is not the front door's offline row. Measure the
+# window again rather than nudging the number, because a bubble that stopped
+# being drawn looks exactly the same here as one that moved; and keep PC_FRAMES
+# above the later dump, since the run stops there and a dump past it never
+# happens, which reads as no bubble either.
 emote_at() {
     env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 PLATREVAMP_LABELS=0 \
         PLATREVAMP_LOCAL_SCRIPTS=0 \

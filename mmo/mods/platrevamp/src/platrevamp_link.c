@@ -584,18 +584,31 @@ int platrevamp_link_battle_open(FieldSystem *fs, platrevamp_client *c)
     /* The Trainer record beside each TrainerInfo. Retail fills its own half
      * with FieldBattleDTO_CopyPlayerInfoToTrainerData and receives the other
      * over the link; the fields that matter to a link battle are the name and
-     * the gender-as-trainerType the opposing sprite is picked from. Both
-     * halves are written here, at their net id, because Init wrote ours at
-     * index 0 and index 0 is the *host's*. */
+     * the trainerType the sprite is picked from. Both halves are written here,
+     * at their net id, because Init wrote ours at index 0 and index 0 is the
+     * *host's*.
+     *
+     * The type is a TRAINER CLASS, and it used to be handed the gender, so
+     * every duel was two Lucases or two Dawns whatever body either player had
+     * picked. It is the picked body's own class now -- the one table the
+     * picker and the trainer card read as well (platrevamp_lobby.c) -- so the
+     * person across the field is the person across the battle. Ours goes in
+     * too: the engine takes the back sprite from the class's gender when the
+     * class has none of its own, so a body drawn as a woman throws a woman's
+     * ball, and it is what the other client is drawing us as. */
     {
+        extern int platrevamp_body_trainer_class_or_player(int gfx, int gender);
         int i;
 
         for (i = 0; i < 2; i++) {
             int side = i == 0 ? me : them;
+            int gender = TrainerInfo_Gender(dto->trainerInfo[side]);
+            int gfx = side == me ? platrevamp_client_body_gfx(c)
+                                 : lb->peer_body_gfx;
 
             memset(&dto->trainer[side], 0, sizeof dto->trainer[side]);
             dto->trainer[side].header.trainerType =
-                (u8)TrainerInfo_Gender(dto->trainerInfo[side]);
+                (u8)platrevamp_body_trainer_class_or_player(gfx, gender);
             CharCode_Copy(dto->trainer[side].name,
                           TrainerInfo_Name(dto->trainerInfo[side]));
         }

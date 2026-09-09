@@ -7,7 +7,9 @@ import de.fiereu.bytecodec.U8
 import de.fiereu.bytecodec.Utf16LeNullTerminated
 import de.fiereu.bytecodec.listPrefixed
 import de.fiereu.platrevamp.common.Pokemon
+import de.fiereu.platrevamp.net.game.codecs.DefaultSkinSetCodec
 import de.fiereu.platrevamp.net.game.codecs.PokemonCodec
+import de.fiereu.platrevamp.net.game.codecs.SkinSet
 
 /**
  * Seat a native Platinum link battle between two players.
@@ -34,6 +36,17 @@ data class LinkBattleOpenPacket(
      */
     val peerGender: Int,
     val party: List<Pokemon>,
+    /**
+     * The other player's cosmetic slots, the same set [LoadEntityPacket] carries. The client
+     * resolves them to the body it walks them as, and draws that body's trainer class across the
+     * battle -- so a duel shows the person you saw on the map rather than the game's own player.
+     *
+     * It sits after [party] rather than beside [peerGender], where it belongs, because this field
+     * arrived after the packet shipped: a client built before it stops reading at the end of the
+     * party and plays the duel with the old sprite, where an insert further up would have left it
+     * reading a party out of the middle of a skin block.
+     */
+    val peerSkin: SkinSet = SkinSet(),
 )
 
 object LinkBattleOpenPacketCodec : PacketCodec<LinkBattleOpenPacket>() {
@@ -43,6 +56,7 @@ object LinkBattleOpenPacketCodec : PacketCodec<LinkBattleOpenPacket>() {
     val peerName = field(Utf16LeNullTerminated) { it.peerName }
     val peerGender = field(U8) { it.peerGender }
     val party = field(PokemonCodec.listPrefixed(U8), LinkBattleOpenPacket::party)
-    return LinkBattleOpenPacket(battleId, netId, peerName, peerGender, party)
+    val peerSkin = field(DefaultSkinSetCodec, LinkBattleOpenPacket::peerSkin)
+    return LinkBattleOpenPacket(battleId, netId, peerName, peerGender, party, peerSkin)
   }
 }

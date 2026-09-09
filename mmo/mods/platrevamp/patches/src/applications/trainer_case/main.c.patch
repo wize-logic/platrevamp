@@ -1,5 +1,5 @@
---- a/src/applications/trainer_case/main.c	2026-09-02 12:24:32.929094990 -0400
-+++ b2/src/applications/trainer_case/main.c	2026-09-02 14:39:50.932943799 -0400
+--- a/src/applications/trainer_case/main.c	2026-09-07 21:06:19.679907833 -0400
++++ b2/src/applications/trainer_case/main.c	2026-09-07 21:06:19.701507832 -0400
 @@ -212,7 +212,14 @@
      GXS_SetVisiblePlane(0);
  
@@ -31,7 +31,28 @@
      trainerCaseApp->touchedRectangleIndex = TOUCHSCREEN_INPUT_NONE;
      trainerCaseApp->badgeCaseButtonPushed = FALSE;
      trainerCaseApp->badgeCaseButtonState = BUTTON_STATE_DEFAULT;
-@@ -744,11 +757,28 @@
+@@ -692,7 +705,20 @@
+ 
+     TrainerCase_LoadCasePalette(trainerCaseApp->trainerCase->gameVersion, narc);
+ 
++    /* A body the card has no face of, drawn from its trainer class's own
++     * front into the same box the sixteen stand in
++     * (mods/platrevamp/src/platrevamp_card.c). It is asked only where the card was
++     * going to draw the player, and it answers NULL for the player itself, so
++     * both of the branches below keep every case they had. */
+     if (trainerCaseApp->trainerCase->trainerAppearance == (u8)TRAINER_APPEARANCE_DEFAULT) {
++        extern void *platrevamp_card_portrait(NNSG2dCharacterData **out);
++
++        trainerCaseApp->trainerSprite = platrevamp_card_portrait(&trainerCaseApp->trainerCharacterData);
++    }
++
++    if (trainerCaseApp->trainerSprite != NULL) {
++        trainerCaseApp->trainerScreenDataNSCRBuffer = Graphics_GetScrnDataFromOpenNARC(narc, trainer_appearance_NSCR, FALSE, &trainerCaseApp->trainerScreenData, HEAP_ID_TRAINER_CASE);
++    } else if (trainerCaseApp->trainerCase->trainerAppearance == (u8)TRAINER_APPEARANCE_DEFAULT) {
+         s32 trainerSpriteNarcIndex, trainerScreenDataNarcIndex, trainerPaletteNarcIndex;
+ 
+         switch (trainerCaseApp->trainerCase->gameVersion) {
+@@ -744,11 +770,28 @@
      Graphics_LoadTilesToBgLayerFromOpenNARC(narc, case_top_screen_tiles_NCGR, trainerCaseApp->bgConfig, BG_LAYER_SUB_1, 0, 0, FALSE, HEAP_ID_TRAINER_CASE);
      Graphics_LoadTilemapToBgLayerFromOpenNARC(narc, case_top_screen_NSCR, trainerCaseApp->bgConfig, BG_LAYER_SUB_1, 0, 0, FALSE, HEAP_ID_TRAINER_CASE);
  
@@ -64,7 +85,7 @@
  
      TrainerCase_ConvertSignature1BppTo8Bpp(trainerCaseApp->trainerCase->signature, trainerCaseApp->signature);
  }
-@@ -920,6 +950,23 @@
+@@ -920,6 +963,23 @@
      return FALSE;
  }
  
@@ -88,7 +109,7 @@
  static int TrainerCase_GetPlayerInput(TrainerCaseApp *trainerCaseApp)
  {
      BOOL touchScreenInput = FALSE;
-@@ -931,13 +978,13 @@
+@@ -931,13 +991,13 @@
          trainerCaseApp->polishingEnabled = TRUE;
      }
  

@@ -63,12 +63,27 @@ int fdl_compose(int track, const char *pt, const char *hg, const char *bw,
                 void (*note)(void *ud, const char *line), void *ud,
                 char *err, size_t errcap);
 
-/* The follower package, filled from the player's own Heart Gold when it is not
- * already under <root>/mods. 1 when it is there to load, 0 when it is not and
- * the reason is the player's (no cartridge yet), -1 on a real failure -- and
- * neither 0 nor -1 stops a game starting, because a missing follower is a
- * Pokemon that does not appear rather than a file the game fails on. */
-int fdl_compose_followers(const char *hg,
+/*
+ * The follower package, filled from the player's own Heart Gold when it is not
+ * already under <root>/mods.
+ *
+ * `world` is whether this session also names the `hgss` world package, and it
+ * is not decoration. The follower fill APPENDS to data/mmodel/mmodel.narc and
+ * allocates its base above whatever sibling packages already claim; `hgss`
+ * claims 470..658 of that archive, which is exactly where the follower package
+ * starts when it believes it is alone. So a handheld that turned Johto on got
+ * both packages writing the same members and a log full of "'hgss' and
+ * 'followers' both replace data/mmodel/mmodel.narc/470; later wins". The
+ * desktop never had this because its world package is named in the typed
+ * `mods` row that the base allocation already reads. Said here, so the app
+ * allocates against the same set the desktop does.
+ *
+ * 1 when it is there to load, 0 when it is not and the reason is the player's
+ * (no cartridge yet), -1 on a real failure -- and neither 0 nor -1 stops a
+ * game starting, because a missing follower is a Pokemon that does not appear
+ * rather than a file the game fails on.
+ */
+int fdl_compose_followers(const char *hg, int world,
                           void (*note)(void *ud, const char *line), void *ud,
                           char *err, size_t errcap);
 

@@ -16,6 +16,7 @@
 #include "status_channel.h"
 #include "view_ui.h"
 #include "view_ui_game.h"
+#include "view_ui_skin.h"
 #include "view_ui_theme.h"
 
 static int failures;
@@ -513,11 +514,85 @@ static void test_bar_place(void)
  * Trainer, Pokedex, the Poketch, the two notices and the Menu. The four that
  * would have to ask a server are not drawn, not clickable and have no key,
  * and every property the strip had still holds over what is left. */
+/* The game menu, which offline is where a player goes looking for the one
+ * thing they cannot do without: saving. */
+static void test_menu_offline(void)
+{
+    const struct view_ui_menu_def *d = view_ui_menu_def(VIEW_UI_MENU_GAME);
+    int i, save = -1, cont = -1, inst = -1, quit = -1, party = -1;
+    int ok_on = 1, shown_off = 0;
+
+    printf("the game menu offline:\n");
+    CHECK(d != NULL && d->n > 0, "the menu has rows");
+    if (d == NULL)
+        return;
+    for (i = 0; i < d->n; i++) {
+        if (strcmp(d->item[i].label, "Save") == 0) save = i;
+        else if (strcmp(d->item[i].label, "Continue Offline") == 0) cont = i;
+        else if (strcmp(d->item[i].label, "Instance Info") == 0) inst = i;
+        else if (strcmp(d->item[i].label, "Exit") == 0) quit = i;
+        else if (strcmp(d->item[i].label, "Party") == 0) party = i;
+    }
+    CHECK(save >= 0 && cont >= 0 && inst >= 0 && quit >= 0 && party >= 0,
+          "Save, Party, Continue Offline, Instance Info and Exit are all on it");
+    if (save < 0 || cont < 0 || inst < 0 || quit < 0 || party < 0)
+        return;
+    CHECK(save < party, "Save is the first row, where a player looks");
+
+    view_ui_offline_set(0);
+    for (i = 0; i < d->n; i++)
+        if (i != save && !view_ui_menu_row_shown(VIEW_UI_MENU_GAME, i))
+            ok_on = 0;
+    CHECK(ok_on && !view_ui_menu_row_shown(VIEW_UI_MENU_GAME, save),
+          "online every row but Save is on it, and Save is not");
+
+    view_ui_offline_set(1);
+    CHECK(view_ui_menu_row_shown(VIEW_UI_MENU_GAME, save),
+          "offline Save is there");
+    CHECK(!view_ui_menu_row_shown(VIEW_UI_MENU_GAME, cont),
+          "and Continue Offline is not, because it is the online half of this");
+    CHECK(!view_ui_menu_row_shown(VIEW_UI_MENU_GAME, inst),
+          "nor Instance Info, which is a shard");
+    CHECK(view_ui_menu_row_shown(VIEW_UI_MENU_GAME, party)
+              && view_ui_menu_row_shown(VIEW_UI_MENU_GAME, quit),
+          "the party and the way out stay");
+    for (i = 0; i < d->n; i++)
+        if (view_ui_menu_row_shown(VIEW_UI_MENU_GAME, i))
+            shown_off++;
+    CHECK(shown_off == 4, "four rows offline: Save, Party, Settings, Exit");
+
+    /* A hidden row keeps its index and takes no floor: the popup is as tall as
+     * what is on it, and nothing can click through to a row that is not. */
+    {
+        struct platrevamp_rect canvas = { 0, 0, 1280, 720 };
+        struct platrevamp_rect anchor = { 600, 690, 80, 24 };
+        struct view_ui_menu_layout off, on;
+
+        view_ui_menu_place(&canvas, &anchor, VIEW_UI_MENU_GAME,
+                           measure6, NULL, &off);
+        view_ui_offline_set(0);
+        view_ui_menu_place(&canvas, &anchor, VIEW_UI_MENU_GAME,
+                           measure6, NULL, &on);
+        view_ui_offline_set(1);
+        CHECK(off.n == on.n, "the row ids do not move between the two");
+        CHECK(off.box.h < on.box.h,
+              "and the offline popup is the shorter of the two");
+        CHECK(view_ui_menu_hit(&off, anchor.x + 4,
+                               off.row[cont].y + 1) != cont,
+              "a hidden row cannot be hit");
+        CHECK(off.row[save].h > 0 && off.row[cont].h == 0,
+              "it has no height at all, and the row that is there does");
+    }
+    view_ui_offline_set(0);
+}
+
 static void test_bar_offline(void)
 {
     static const int gone[] = {
         VIEW_UI_BAR_COMMUNITY, VIEW_UI_BAR_PVP,
-        VIEW_UI_BAR_TRADE, VIEW_UI_BAR_MAIL
+        VIEW_UI_BAR_TRADE, VIEW_UI_BAR_MAIL,
+        /* Both of these are only ever a sentence about an account. */
+        VIEW_UI_BAR_INCUBATOR, VIEW_UI_BAR_SHOP
     };
     int i, k, g;
     int ok_shown = 1, ok_inside = 1, ok_order = 1, ok_hit = 1, ok_narrow = 1;
@@ -533,7 +608,7 @@ static void test_bar_offline(void)
     for (g = 0; g < (int)(sizeof gone / sizeof gone[0]); g++)
         if (view_ui_bar_shown(gone[g]))
             ok_shown = 0;
-    CHECK(ok_shown, "Community, PvP, Trade and Mail come off it");
+    CHECK(ok_shown, "Community, PvP, Trade, Mail, Eggs and the Shop come off it");
     ok_shown = view_ui_bar_shown(VIEW_UI_BAR_BAG)
         && view_ui_bar_shown(VIEW_UI_BAR_TRAINER)
         && view_ui_bar_shown(VIEW_UI_BAR_DEX)
@@ -645,7 +720,7 @@ static void test_menu_place(void)
         for (m = VIEW_UI_MENU_NONE + 1; m < VIEW_UI_MENU_N; m++) {
             const struct view_ui_menu_def *d = view_ui_menu_def(m);
             struct view_ui_menu_layout M;
-            int r;
+            int r, first;
 
             view_ui_menu_place(&c, &L.btn[VIEW_UI_BAR_MENU], m, NULL, NULL,
                                &M);
@@ -665,7 +740,15 @@ static void test_menu_place(void)
             }
             if (M.n != d->n)
                 ok_hit = 0;
+            /* Shown rows only. A row the window is not drawing has an empty
+             * rectangle by design, which is neither inside anything nor
+             * hittable, and that is the whole point of it. */
+            first = -1;
             for (r = 0; r < M.n; r++) {
+                if (!view_ui_menu_row_shown(m, r))
+                    continue;
+                if (first < 0)
+                    first = r;
                 if (!rect_inside(&M.row[r], &M.box))
                     ok_inside = 0;
                 if (view_ui_menu_hit(&M, mid_x(&M.row[r]),
@@ -674,7 +757,7 @@ static void test_menu_place(void)
             }
             /* Retail's menupopup has no title band: the first row starts at
              * the popup's own border and nothing above it answers a click. */
-            if (M.n > 0 && M.row[0].y - M.box.y > M.pad)
+            if (first >= 0 && M.row[first].y - M.box.y > M.pad)
                 ok_hit = 0;
         }
     }
@@ -703,14 +786,18 @@ static void test_menu_defs(void)
      * Exit still ends the list and still ends the game, which is the part
      * that has to stay true. Checked by NAME as well as by count, so putting
      * Logout back is caught here rather than silently shifting Exit. Continue
-     * Offline is ours and sits beside Exit, because it ends the session too. */
+     * Offline is ours and sits beside Exit, because it ends the session too.
+     * Save is ours as well and is first: it shows only offline, where it is
+     * the one thing a player cannot do without, so retail's order is what an
+     * online session still meets (test_menu_offline). */
     d = view_ui_menu_def(VIEW_UI_MENU_GAME);
-    ok = d != NULL && d->n == 8 && strcmp(d->item[0].label, "Party") == 0 &&
-         strcmp(d->item[4].label, "Instance Info") == 0 &&
-         strcmp(d->item[6].label, "Continue Offline") == 0 &&
-         d->item[6].act == VIEW_UI_ACT_EXPORT &&
-         strcmp(d->item[7].label, "Exit") == 0 &&
-         d->item[7].act == VIEW_UI_ACT_QUIT;
+    ok = d != NULL && d->n == 9 && strcmp(d->item[0].label, "Save") == 0 &&
+         strcmp(d->item[1].label, "Party") == 0 &&
+         strcmp(d->item[5].label, "Instance Info") == 0 &&
+         strcmp(d->item[7].label, "Continue Offline") == 0 &&
+         d->item[7].act == VIEW_UI_ACT_EXPORT &&
+         strcmp(d->item[8].label, "Exit") == 0 &&
+         d->item[8].act == VIEW_UI_ACT_QUIT;
     CHECK(ok, "Menu is retail's list without Logout, plus the offline row, and"
               " Exit still ends it");
     {
@@ -1218,6 +1305,108 @@ static void test_theme_read(void)
           "and no dir at all is the same answer, not a crash");
 }
 
+static void test_theme_source(void)
+{
+    struct view_ui_th_pair cells[VIEW_UI_TH_CELLS];
+    int id, inside = 1, foot = 1, n, w = 0, h = 0;
+
+    for (id = 0; id < VIEW_UI_TH_N; id++) {
+        int i, sheet, sw = 0, sh = 0;
+
+        n = view_ui_theme_source(id, cells, &w, &h);
+        sheet = view_ui_theme_sheet(id);
+        view_ui_sheet_min(sheet, &sw, &sh);
+        if (n < 1 || w < 1 || h < 1) {
+            foot = 0;
+            continue;
+        }
+        for (i = 0; i < n; i++) {
+            const struct platrevamp_rect *s = &cells[i].src;
+            const struct platrevamp_rect *d = &cells[i].dst;
+
+            if (s->w < 1 || s->h < 1 || s->x < 0 || s->y < 0 ||
+                s->x + s->w > sw || s->y + s->h > sh)
+                inside = 0;
+            if (d->x < 0 || d->y < 0 || d->x + s->w > w || d->y + s->h > h)
+                foot = 0;
+        }
+    }
+    CHECK(inside, "every surface's texels are inside the sheet it is cut from");
+    CHECK(foot, "and every cell sits inside its surface's own footprint");
+    n = view_ui_theme_source(VIEW_UI_TH_PANEL, cells, &w, &h);
+    CHECK(n == 9 && w == 42 && h == 42,
+          "the popup background is the 42x42 nine-patch the table names");
+    n = view_ui_theme_source(VIEW_UI_TH_FRAME, cells, &w, &h);
+    CHECK(n == 12 && w == 23 && h == 40,
+          "and the window chrome is twelve cells over 23x40");
+}
+
+static void test_skin(void)
+{
+    struct view_ui_theme a, b;
+    struct view_ui_th_pair cells[VIEW_UI_TH_CELLS];
+    int i, id, sized = 1, painted = 1, same = 1;
+
+    CHECK(view_ui_skin_make(&a) && a.ready,
+          "the window paints a theme of its own when there is no art to read");
+    for (i = 0; i < VIEW_UI_SHEET_N; i++) {
+        int w = 0, h = 0;
+
+        view_ui_sheet_min(i, &w, &h);
+        if (a.sheet[i].rgba == NULL || a.sheet[i].w != w || a.sheet[i].h != h)
+            sized = 0;
+    }
+    CHECK(sized, "on sheets the size the region table was measured against");
+    /* A cell still at the calloc's zero alpha is a hole, and a hole is a
+     * surface the window would draw as nothing at all. */
+    for (id = 0; id < VIEW_UI_TH_N; id++) {
+        int n = view_ui_theme_source(id, cells, NULL, NULL);
+        int sheet = view_ui_theme_sheet(id), c, hit = 0;
+
+        for (c = 0; c < n; c++) {
+            const struct platrevamp_rect *s = &cells[c].src;
+            int x, y;
+
+            for (y = 0; y < s->h; y++)
+                for (x = 0; x < s->w; x++)
+                    if (a.sheet[sheet].rgba[((size_t)(s->y + y)
+                            * (size_t)a.sheet[sheet].w
+                            + (size_t)(s->x + x)) * 4u + 3u] != 0)
+                        hit = 1;
+        }
+        if (!hit)
+            painted = 0;
+    }
+    CHECK(painted, "and every one of them has art in it, not a hole");
+    CHECK(view_ui_skin_make(&b), "painting the same sheets twice");
+    for (i = 0; i < VIEW_UI_SHEET_N; i++) {
+        int w = 0, h = 0;
+
+        view_ui_sheet_min(i, &w, &h);
+        if (a.sheet[i].rgba == NULL || b.sheet[i].rgba == NULL ||
+            memcmp(a.sheet[i].rgba, b.sheet[i].rgba,
+                   (size_t)w * (size_t)h * 4u) != 0)
+            same = 0;
+    }
+    CHECK(same, "gives the same bytes, so the look is a thing a test can pin");
+    view_ui_theme_free(&a);
+    view_ui_theme_free(&b);
+    {
+        struct view_ui_th_pair in[VIEW_UI_TH_CELLS];
+        struct view_ui_th_pair row[VIEW_UI_TH_CELLS];
+        int ni = view_ui_theme_source(VIEW_UI_TH_INPUT, in, NULL, NULL);
+        int nr = view_ui_theme_source(VIEW_UI_TH_ROW, row, NULL, NULL);
+        int c, agree = ni == nr && ni > 0;
+
+        for (c = 0; c < ni && c < nr; c++)
+            if (in[c].src.x != row[c].src.x || in[c].src.y != row[c].src.y ||
+                in[c].src.w != row[c].src.w || in[c].src.h != row[c].src.h)
+                agree = 0;
+        CHECK(agree, "a table row is cut from the input box's own texels,"
+                     " which is why one painter has to answer for both");
+    }
+}
+
 int view_ui_tests_run(void)
 {
     printf("view ui\n");
@@ -1236,6 +1425,7 @@ int view_ui_tests_run(void)
     test_bar_table();
     test_bar_place();
     test_bar_offline();
+    test_menu_offline();
     test_bar_live();
     test_menu_place();
     test_menu_defs();
@@ -1251,5 +1441,7 @@ int view_ui_tests_run(void)
     test_theme_table();
     test_theme_png();
     test_theme_read();
+    test_theme_source();
+    test_skin();
     return failures;
 }

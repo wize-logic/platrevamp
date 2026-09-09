@@ -29,6 +29,7 @@
 #include "platform.h"
 
 #include "endpoint.h" /* platrevamp_dev_env, for the one-process page */
+#include "vsync_channel.h" /* the window's refreshes, across processes */
 
 #include <dirent.h>
 #include <stdint.h>
@@ -1473,6 +1474,26 @@ long mmo_plat_seconds(void)
     return (long)(n.QuadPart / freq);
 }
 
+long long mmo_plat_mono_ns(void)
+{
+    static LONGLONG freq;
+    LARGE_INTEGER n;
+
+    if (freq == 0) {
+        LARGE_INTEGER f;
+
+        QueryPerformanceFrequency(&f);
+        freq = f.QuadPart != 0 ? f.QuadPart : 1;
+    }
+    QueryPerformanceCounter(&n);
+    /* Whole seconds and remainder rather than the counter times a billion:
+     * the frequency here is typically 10 MHz, and one multiplication of the
+     * raw count overflows a signed 64-bit after about 29 years of uptime.
+     * The split never does. */
+    return (long long)(n.QuadPart / freq) * 1000000000LL
+           + (long long)((n.QuadPart % freq) * 1000000000LL / freq);
+}
+
 /*
  * The ebp chain, walked here rather than by ntdll. RtlCaptureStackBackTrace is
  * the obvious call and it cannot be used: on i386 it starts from the ebp its
@@ -2353,6 +2374,15 @@ long mmo_plat_seconds(void)
     return (long)ts.tv_sec;
 }
 
+long long mmo_plat_mono_ns(void)
+{
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (long long)ts.tv_sec * 1000000000LL + (long long)ts.tv_nsec;
+}
+
 /* One frame deeper than glibc reports, so both hosts agree that frame 0 is
  * whoever called this and not this function itself: RtlCaptureStackBackTrace
  * is asked to skip its own caller, and here the same frame is dropped. */
@@ -2932,6 +2962,528 @@ int mmo_plat_log_path(const char *name, char *out, size_t cap)
         return -1;
     snprintf(out, cap, "%s%s%s", dir, mmo_plat_sep(), name);
     return 0;
+}
+
+/* ------------------------------------------------------------------ vsync
+ *
+ * The display's clock, written by the thread that presents and read by the
+ * thread that paces the game. platform.h says why it exists; this is only how.
+ *
+ * ONE WRITER, MANY READERS, NO LOCK -- the same odd/even seqlock the frame
+ * page uses, and for the same reason: the writer is a present that must not
+ * wait on anybody, and a reader can simply try again. Thirty-two-bit loads and
+ * stores are atomic on every host this builds for, which is what makes the seq
+ * safe to read while the wider fields beside it are not.
+ */
+static struct {
+    volatile uint32_t seq;       /* odd while the fields are being written */
+    long long last_ns;           /* when the most recent refresh landed */
+    long long period_ns;         /* the interval, once it has been measured */
+    uint32_t marks;              /* refreshes seen since the clock last woke */
+} vsync;
+
+/* Believed only between these: a 25 Hz panel and a 250 Hz one are both real,
+ * and anything outside is a gap that did not come from a refresh. */
+#define VSYNC_MIN_NS 4000000LL
+#define VSYNC_MAX_NS 40000000LL
+/* A gap wider than this is the window going away, not a slow frame, so the
+ * clock forgets rather than predicting from a mark that is minutes old. */
+#define VSYNC_STALE_NS 200000000LL
+/* Gaps thrown away before any are believed, and gaps measured after that. The
+ * first is a settling window: a window whose surface has just come back
+ * presents irregularly for about a second, and the second is long enough that
+ * a steady display fills it in one go. */
+#define VSYNC_SETTLE 30u
+#define VSYNC_SEED   64u
+
+/*
+ * The seeding state, which only the marking thread ever touches, so it sits
+ * outside the seqlock above rather than being carried through it.
+ */
+static struct {
+    long long gap[VSYNC_SEED];
+    uint32_t n;                  /* gaps collected in this window */
+    uint32_t settle;             /* gaps thrown away before collecting */
+} vseed;
+
+/*
+ * THE SAME RECORD, ON A PAGE, so that the pacer can read it from another
+ * process. vsync_channel.h says why it is a page of its own rather than a word
+ * in the frame channel. The window owns the writing end and the game the
+ * reading one; where both are in one process (an app) neither is used and the
+ * static above is read directly.
+ */
+static mmo_shm vsync_page = MMO_SHM_INIT;
+static struct platrevamp_vsync_shm *vsync_out;      /* the window's end */
+static char vsync_page_name[160];
+
+static mmo_shm vsync_follow_page = MMO_SHM_INIT;
+static const struct platrevamp_vsync_shm *vsync_in; /* the game's end */
+static unsigned vsync_follow_try;
+
+/*
+ * THE CONSOLE'S OWN FRAME: 560,190 system cycles at 33,513,982 Hz, which is
+ * 59.8261 frames a second. Written out here rather than shared with the pacer
+ * because this file is not the pacer's; if the two ever disagree the lock
+ * simply refuses more often, which is the harmless direction.
+ */
+#define VSYNC_GUEST_FRAME_NS 16715113LL
+/*
+ * HOW FAR A DISPLAY MAY SIT FROM THE CONSOLE'S RATE AND STILL BE PACED
+ * AGAINST, in parts per TEN thousand.
+ *
+ * Locking to the display means running the guest at the display's rate, and a
+ * guest run fast or slow is a game run fast or slow -- the mixer makes its
+ * samples per guest cycle, so the sound goes with it. Nothing downstream can
+ * take that back: draining the extra samples is what makes the pitch sharp,
+ * and not draining them overflows the ring. So THIS NUMBER IS A PITCH BUDGET
+ * and has to be costed in cents, which is what it was not:
+ *
+ *     59.940 Hz  x1   19.0  3.3 cents  locked
+ *     60.000 Hz  x1   29.0  5.0 cents  locked
+ *    119.880 Hz  x2   19.0  3.3 cents  locked
+ *    120.000 Hz  x2   29.0  5.0 cents  locked
+ *    240.000 Hz  x4   29.0  5.0 cents  locked
+ *     60.110 Hz  x1   47.2  8.2 cents  refused
+ *     75.000 Hz  x1  2023          refused (x2 is -2000)
+ *    144.000 Hz  x2  1691          refused (x3 is -1970)
+ *    165.000 Hz  x3   877          refused
+ *
+ * It was five parts per THOUSAND, which is 8.6 cents, and it was written as
+ * though it named "the 60 Hz family". It does not: it admits any panel within
+ * half a per cent, and the owner's monitor measures 60.11 Hz and got in with
+ * four per cent of the margin to spare. The game then ran 0.48% fast, sound
+ * and all, the viewer's ring governor sat pinned at its own half-per-cent
+ * clamp for the whole session swallowing it, and every layer anybody could
+ * measure read clean -- because the ring WAS clean and the game was not.
+ * Measured 2026-09-08 off the owner's own platrevamp-view.log.
+ *
+ * 35 keeps every panel that is really the console's rate, the RG556's 60.000
+ * included, and refuses the ones that are merely near it. The margin above
+ * 60.000 is 6 parts per ten thousand against a measurement good to 1.7, so a
+ * true 60 Hz panel does not fall in and out of lock.
+ *
+ * A refusal is not a failure: the caller keeps the console's own frame, which
+ * is what every run without a window already does. What it costs is the beat
+ * between the two rates -- one repeated picture every few seconds, against a
+ * detune nothing further down the chain can undo.
+ */
+#define VSYNC_LOCK_TOL_PPTT 35
+
+void mmo_plat_vsync_publish(const char *channel)
+{
+    struct platrevamp_vsync_shm *v;
+
+    if (vsync_out != NULL || channel == NULL || channel[0] == '\0') {
+        return;
+    }
+    if (strlen(channel) + sizeof PLATREVAMP_VSYNC_SUFFIX > sizeof vsync_page_name) {
+        return;
+    }
+    snprintf(vsync_page_name, sizeof vsync_page_name, "%s%s", channel,
+             PLATREVAMP_VSYNC_SUFFIX);
+    if (mmo_shm_create(&vsync_page, vsync_page_name, sizeof *v) != 0) {
+        /* A session with no page is a session on the console's own frame,
+         * which is what every one of them was until now. Not worth a line. */
+        vsync_page_name[0] = '\0';
+        return;
+    }
+    v = (struct platrevamp_vsync_shm *)vsync_page.addr;
+    memset(v, 0, sizeof *v);
+    v->version = PLATREVAMP_VSYNC_VERSION;
+    v->writer = (uint32_t)mmo_plat_pid();
+    /* Zeroed and stamped before the magic goes down, so a game attaching in
+     * the middle of this cannot find a magic over a previous session's
+     * timestamps. */
+    __atomic_store_n(&v->magic, PLATREVAMP_VSYNC_MAGIC, __ATOMIC_RELEASE);
+    vsync_out = v;
+}
+
+void mmo_plat_vsync_unpublish(void)
+{
+    if (vsync_out == NULL) {
+        return;
+    }
+    /* The window owns this page: nothing else may be presenting into it, so
+     * it goes away with the window rather than being left for the next game
+     * to pace against a dead one's refreshes. */
+    vsync_out->magic = 0;
+    vsync_out->writer = 0;
+    vsync_out = NULL;
+    mmo_shm_close(&vsync_page);
+    if (vsync_page_name[0] != '\0') mmo_shm_unlink(vsync_page_name);
+    vsync_page_name[0] = '\0';
+}
+
+/* Somebody can read what this process marks: either the pacer is in here too,
+ * or a window has a page open for it. Only used to keep the line the seeder
+ * prints honest. */
+static int vsync_is_read(void)
+{
+    return mmo_shm_is_one_process() || vsync_out != NULL;
+}
+
+/*
+ * THE MIDDLE GAP, NOT THE AVERAGE ONE, and the difference is a bug that got
+ * as far as the device. A mean is dragged by the long gaps a resuming surface
+ * produces: coming back from the home screen the clock measured the panel at
+ * 18.625 ms and announced 53.69 Hz for a display that runs at 60, and the
+ * game paced itself to that until the estimate slowly walked back. A median
+ * is not dragged by them, and the agreement test below refuses a window that
+ * was not steady at all rather than believing its middle.
+ */
+static long long vsync_median(const long long gap[VSYNC_SEED])
+{
+    long long a[VSYNC_SEED];
+    unsigned i, j;
+
+    /* A window's worth and no other count, so the middle of the sorted copy
+     * cannot be asked for outside it. Insertion sort: sixty-four values, once
+     * per seed, on a thread that has just presented a frame. */
+    for (i = 0; i < VSYNC_SEED; i++) {
+        long long x = gap[i];
+
+        for (j = i; j > 0 && a[j - 1] > x; j--)
+            a[j] = a[j - 1];
+        a[j] = x;
+    }
+    return a[VSYNC_SEED / 2];
+}
+
+void mmo_plat_vsync_mark(void)
+{
+    long long now = mmo_plat_mono_ns();
+    long long last = vsync.last_ns;
+    long long period = vsync.period_ns;
+    uint32_t marks = vsync.marks;
+    uint32_t s = vsync.seq;
+
+    if (now <= 0)
+        return;
+    if (last > 0 && now > last && now - last <= VSYNC_STALE_NS) {
+        long long dt = now - last;
+
+        if (period <= 0) {
+            /*
+             * NOTHING IS BELIEVED FROM ONE GAP, and the seed is where both
+             * ways of getting this wrong were found. A single gap put a 5 ms
+             * one from the seconds while the surface was coming up on the
+             * record, and the fold below then read every real 16.7 ms gap as
+             * three refreshes of 5.6 and kept it there: the guest paced
+             * itself to a third of a frame and ran at 150 fps with 150 of 300
+             * frames "late". A subharmonic is a stable answer to a fold, so
+             * it has to be kept out of the seed rather than corrected after.
+             * An AVERAGE of sixty then went the other way on the device --
+             * see vsync_median above for the 53.69 Hz that came back from the
+             * home screen.
+             *
+             * So: throw the settling window away, take the middle gap of the
+             * next sixty-four, and believe it only if three quarters of them
+             * agree with it. A window that was never steady is discarded and
+             * another is measured.
+             */
+            if (dt < VSYNC_MIN_NS || dt > VSYNC_MAX_NS) {
+                /* Not a refresh at all: it says nothing either way. */
+            } else if (vseed.settle < VSYNC_SETTLE) {
+                vseed.settle++;
+            } else if (vseed.n < VSYNC_SEED) {
+                vseed.gap[vseed.n++] = dt;
+            }
+            if (vseed.n >= VSYNC_SEED) {
+                long long med = vsync_median(vseed.gap);
+                unsigned agree = 0, i;
+
+                for (i = 0; i < VSYNC_SEED; i++) {
+                    if (vseed.gap[i] * 4 >= med * 3
+                        && vseed.gap[i] * 4 <= med * 5) {
+                        agree++;
+                    }
+                }
+                if (agree * 4 >= VSYNC_SEED * 3
+                    && med >= VSYNC_MIN_NS && med <= VSYNC_MAX_NS) {
+                    period = med;
+                    /* Say which of the two this is. The old line claimed the
+                     * game was paced on the display in every session that
+                     * printed it, including every desktop one, where nothing
+                     * read the mark at all -- so the one line anybody would
+                     * have grepped for asserted the opposite of the truth. */
+                    fprintf(stderr, "vsync: the display refreshes every"
+                                    " %.3f ms (%.2f Hz)%s\n",
+                            (double)period / 1e6, 1e9 / (double)period,
+                            vsync_is_read() ? "; the game can pace on it"
+                                            : "; nothing can read it");
+                    fflush(stderr);
+                }
+                vseed.n = 0;
+            }
+        } else {
+            /*
+             * A gap is not always one refresh. A present the window was late
+             * for covers two or three, and folding that in whole would drag
+             * the estimate long by exactly how late the window was. So the
+             * gap is divided by the refreshes it plausibly holds and only the
+             * per-refresh figure is folded.
+             */
+            long long k = (dt + period / 2) / period;
+            long long one = k >= 1 ? dt / k : dt;
+
+            if (k >= 1 && k <= 8 && one > period / 2 && one < period * 2)
+                period = (period * 255 + one) / 256;
+        }
+        if (marks < 0xFFFFFFFFu)
+            marks++;
+    } else if (last > 0 && now - last > VSYNC_STALE_NS) {
+        /* Gone and come back: measure the display again from scratch rather
+         * than fold a refresh together with an eternity, and settle first --
+         * the presents either side of a surface coming back are not the
+         * panel's rate and must not be taken for it. */
+        period = 0;
+        vseed.n = 0;
+        vseed.settle = 0;
+        marks = 0;
+    }
+    /*
+     * THE BARRIER IS THE LOCK, and a store-release is the wrong half of one
+     * here. Release orders what came BEFORE the store; what must not move is
+     * the data going out AHEAD of the odd seq that warns a reader off it, and
+     * nothing about a release store prevents that. So a full barrier sits
+     * between them, both ways round -- the same one the frame page's own
+     * seqlock uses in viewer.c, for the same reason.
+     */
+    __atomic_store_n(&vsync.seq, s + 1u, __ATOMIC_RELAXED);
+    __sync_synchronize();
+    vsync.last_ns = now;
+    vsync.period_ns = period;
+    vsync.marks = marks;
+    __sync_synchronize();
+    __atomic_store_n(&vsync.seq, s + 2u, __ATOMIC_RELAXED);
+
+    /* And out to the page, if a window opened one, under its own seqlock and
+     * with the same barriers for the same reason. Everything believed about
+     * this refresh has been decided above, so the page carries the settled
+     * answer rather than a second copy of the deciding. */
+    if (vsync_out != NULL) {
+        struct platrevamp_vsync_shm *v = vsync_out;
+        uint32_t vs = v->seq;
+
+        __atomic_store_n(&v->seq, vs + 1u, __ATOMIC_RELAXED);
+        __sync_synchronize();
+        v->last_lo = (uint32_t)((unsigned long long)now & 0xFFFFFFFFu);
+        v->last_hi = (uint32_t)((unsigned long long)now >> 32);
+        v->period_ns = (period > 0 && period <= 0xFFFFFFFFLL)
+                           ? (uint32_t)period : 0u;
+        v->marks = marks;
+        __sync_synchronize();
+        __atomic_store_n(&v->seq, vs + 2u, __ATOMIC_RELAXED);
+    }
+}
+
+/* One consistent look at whichever record is carrying the display: the
+ * seqlock read, done the same way over the static and over the page. */
+static int vsync_read(volatile uint32_t *seq, long long *last,
+                      long long *period, uint32_t *marks, int from_page)
+{
+    int tries;
+
+    for (tries = 0; tries < 8; tries++) {
+        uint32_t s0 = __atomic_load_n(seq, __ATOMIC_RELAXED), s1;
+
+        if (s0 & 1u)
+            continue;                   /* a mark is being written; try again */
+        __sync_synchronize();
+        if (from_page) {
+            *last = (long long)platrevamp_vsync_join(vsync_in->last_lo,
+                                                  vsync_in->last_hi);
+            *period = (long long)vsync_in->period_ns;
+            *marks = vsync_in->marks;
+        } else {
+            *last = vsync.last_ns;
+            *period = vsync.period_ns;
+            *marks = vsync.marks;
+        }
+        __sync_synchronize();
+        s1 = __atomic_load_n(seq, __ATOMIC_RELAXED);
+        if (s0 == s1)
+            return 1;                   /* nothing landed under us */
+    }
+    return 0;
+}
+
+/*
+ * THE GAME'S END OF THE PAGE. Nothing marks in this process on the desktop --
+ * the window is another program -- so the refreshes arrive on the page that
+ * window made, named after the frame channel it was given. PC_VIEW is that
+ * name, and reading it here is the same way the client's own boot code finds
+ * the typing page.
+ *
+ * Attached lazily and retried slowly, because the window is usually started
+ * after the game and an attach that is going to fail costs a name lookup and
+ * an open every time it is asked.
+ */
+static void vsync_follow_attach(void)
+{
+    const char *chan;
+    char name[160];
+    const struct platrevamp_vsync_shm *v;
+
+    if (vsync_in != NULL || mmo_shm_is_one_process())
+        return;
+    if (vsync_follow_try++ % 60u != 0u)
+        return;
+    chan = getenv("PC_VIEW");
+    if (chan == NULL || chan[0] == '\0')
+        return;
+    if (strlen(chan) + sizeof PLATREVAMP_VSYNC_SUFFIX > sizeof name)
+        return;
+    snprintf(name, sizeof name, "%s%s", chan, PLATREVAMP_VSYNC_SUFFIX);
+    if (mmo_shm_attach(&vsync_follow_page, name, sizeof *v, 0) != 0)
+        return;
+    v = (const struct platrevamp_vsync_shm *)vsync_follow_page.addr;
+    if (v->magic != PLATREVAMP_VSYNC_MAGIC
+        || v->version != PLATREVAMP_VSYNC_VERSION) {
+        mmo_shm_close(&vsync_follow_page);
+        return;
+    }
+    vsync_in = v;
+    /* Said once, because the whole effect of this is invisible: a session
+     * that is paced on the display and one that is not look the same in
+     * every other line either produces. */
+    fprintf(stderr, "vsync: the window's refreshes are on '%s'\n", name);
+    fflush(stderr);
+}
+
+/* Refreshes per guest frame, rounded -- the candidate the band below judges,
+ * and the figure a refusal quotes a speed against. */
+static long long vsync_nearest(long long period)
+{
+    long long n;
+
+    if (period <= 0)
+        return 1;
+    n = (VSYNC_GUEST_FRAME_NS + period / 2) / period;
+    return n < 1 ? 1 : n;
+}
+
+/*
+ * HOW MANY REFRESHES MAKE ONE GUEST FRAME, or 0 when the answer is not close
+ * enough to a whole number to be worth pacing against. See VSYNC_LOCK_TOL_PPTT.
+ */
+static long long vsync_lock_ratio(long long period)
+{
+    long long n, off;
+
+    if (period <= 0)
+        return 0;
+    n = vsync_nearest(period);
+    off = n * period - VSYNC_GUEST_FRAME_NS;
+    if (off < 0)
+        off = -off;
+    if (off * 10000LL > VSYNC_GUEST_FRAME_NS * VSYNC_LOCK_TOL_PPTT)
+        return 0;
+    return n;
+}
+
+int mmo_plat_vsync_next(long long *when_ns, long long *period_ns)
+{
+    /* Only for a display that refreshes faster than the guest runs: the
+     * instant handed back last time, so the wake stays on every nth refresh
+     * instead of walking onto the ones in between. */
+    static long long nth;
+    long long last = 0, period = 0, now, n, locked, rel, j, grid;
+    uint32_t marks = 0;
+
+    if (!vsync_read(&vsync.seq, &last, &period, &marks, 0)) {
+        return 0;
+    }
+    if (period <= 0 || marks == 0) {
+        /* Nothing marks in this process. On the desktop that is not the end
+         * of it: the window has its own, on a page. */
+        vsync_follow_attach();
+        if (vsync_in == NULL
+            || !vsync_read((volatile uint32_t *)&vsync_in->seq, &last,
+                            &period, &marks, 1)) {
+            return 0;
+        }
+    }
+    /* A period at all means the seeding window closed on a believable
+     * average; until then there is nothing to pace against. */
+    if (period < VSYNC_MIN_NS || period > VSYNC_MAX_NS || marks == 0)
+        return 0;
+    now = mmo_plat_mono_ns();
+    if (now <= 0)
+        return 0;
+    /*
+     * Both ends must be reading the same clock for a timestamp off the page
+     * to mean anything -- CLOCK_MONOTONIC in both processes on Linux, and
+     * QueryPerformanceCounter with no epoch subtracted in both on Windows.
+     * A mark that is older than a window going away, or ahead of this
+     * process's own now by as much, is a clock this process does not share
+     * and must not be paced against.
+     */
+    if (now - last > VSYNC_STALE_NS || last - now > VSYNC_STALE_NS)
+        return 0;                       /* nothing is presenting any more */
+    n = vsync_lock_ratio(period);
+    if (n == 0) {
+        /* Once. A player on a 144 Hz monitor gets the console's own frame and
+         * has no other way to find out why the window and the game are not on
+         * the same clock. */
+        static int said;
+
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "vsync: %.2f Hz would run the game %+.2f%% off"
+                            " its own speed, sound and all; keeping the"
+                            " console's %.4f Hz\n",
+                    1e9 / (double)period,
+                    ((double)VSYNC_GUEST_FRAME_NS
+                     / (double)(vsync_nearest(period) * period) - 1.0) * 100.0,
+                    1e9 / (double)VSYNC_GUEST_FRAME_NS);
+            fflush(stderr);
+        }
+        return 0;
+    }
+    locked = n * period;
+    /*
+     * The next refresh strictly after now, counted from the last one that
+     * actually happened rather than from the last deadline -- so the phase is
+     * re-derived from the display every frame and cannot accumulate. The
+     * caller is asked to wake ON a refresh: it then has the whole interval to
+     * make its frame, and publishes before the refresh the window samples at.
+     */
+    rel = now - last;
+    j = rel >= 0 ? rel / period + 1 : 1;
+    grid = last + j * period;
+
+    /*
+     * ...but on a display whose refreshes are worth less than a guest frame
+     * each -- 120 Hz is two, 240 is four -- not every refresh is a place a
+     * frame may start, or the guest would run at the panel's rate. So there
+     * the wake lands on every nth one, which needs the last one remembered.
+     * A remembered instant that is nowhere near now is a clock that changed
+     * hands, and the plain answer above is what to start again from.
+     */
+    if (n > 1) {
+        if (nth <= 0 || nth < now - VSYNC_STALE_NS
+            || nth > now + VSYNC_STALE_NS) {
+            nth = grid;
+        } else {
+            while (nth <= now)
+                nth += locked;
+            /* Snapped back onto the display's own lattice for the same
+             * reason as above: the phase is the display's, not a sum of
+             * intervals this function has added up. */
+            nth = last + ((nth - last) + period / 2) / period * period;
+            if (nth <= now)
+                nth += locked;
+        }
+        grid = nth;
+    }
+
+    if (when_ns != NULL)
+        *when_ns = grid;
+    if (period_ns != NULL)
+        *period_ns = locked;
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */

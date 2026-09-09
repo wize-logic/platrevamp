@@ -140,6 +140,10 @@ void platrevamp_follow_reset(void);
 void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c);
 void platrevamp_script_state_flush(void *fieldSystemVoid, platrevamp_client *c);
 
+/* platrevamp_import.c: the first monster in a save this build has no tables for,
+ * and a sentence naming it and the package it needs. 0 when there is none. */
+int platrevamp_offline_save_unsupported(SaveData *save, char *why, size_t cap);
+
 FS_EXTERN_OVERLAY(game_start);
 
 typedef char platrevamp_boot_charcode_width_check[sizeof(mmo_charcode) == sizeof(charcode_t) ? 1 : -1];
@@ -852,6 +856,131 @@ static int session_configured(void)
     return s != NULL && s[0] != '\0' && s[0] != '0';
 }
 
+/* PLAY OFFLINE's front door is this game's character select, not Platinum's
+ * title (the owner's ask, 2026-09-08: "exactly like the menu from PlatRevamp,
+ * just without 'new character'"). Four reports of "it just boots regular
+ * pokemon platinum" were about that screen and never about the save behind it,
+ * and a caption could not have fixed it: the player still meets NEW GAME
+ * first, and NEW GAME overwrites the character that was just carried out.
+ *
+ * THE FOURTH REPORT WAS A FRESH INSTALL, and the first cut of this had an
+ * exception that swallowed it whole: with no save it stood aside and let the
+ * port's title stand, "because that is where NEW GAME lives". A player who
+ * unzips a build and presses PLAY OFFLINE has no save, so the one screen they
+ * were promised was the one screen they could not reach. There is no exception
+ * now. With a save the row is the character; with none it is NEW GAME, which
+ * is the same row an account with no characters meets online.
+ *
+ * Non-zero once the list below has been seated; the whole of the offline
+ * branch reads it. */
+static int g_offline_lobby;
+
+/* And which of the two the player picked, because they end in different engine
+ * applications: a saved game continues, a new one runs the cartridge's own
+ * opening. */
+static int g_offline_new_game;
+
+/* Whether the front door pressed PLAY OFFLINE.
+ *
+ * The lobby is that ROW's screen, not "any boot with no server". A bare boot of
+ * this binary with a save on the chip is how the engine checks, the save lab
+ * and half the suite measure things, and they want the port's own title with
+ * the port's own timings; the first cut of this took the lobby on every
+ * session-less boot and pushed four unrelated tests out of step. So the front
+ * door says which row it is, the same way it says whether there is a session,
+ * and everything else is left alone. */
+static int offline_row(void)
+{
+    const char *s = getenv("PLATREVAMP_OFFLINE");
+
+    return s != NULL && s[0] != '\0' && s[0] != '0';
+}
+
+/* The list is seated, so leave the title for it without waiting to be asked.
+ *
+ * ONLINE NOBODY PRESSES ANYTHING EITHER: the title is up while the join runs,
+ * and `creator_take_list()` sets the same flag the moment the character list
+ * arrives, so the screen a player meets is the character select and the title
+ * was a loading screen they passed through. Offline the list is known before
+ * the title is even enqueued, so the wait is zero and the press was pure
+ * ceremony -- and it was ceremony in front of the one screen this whole row
+ * exists to show. `platrevamp_title_hold` still answers a press that beats the
+ * fade. */
+static void offline_lobby_taken(void)
+{
+    g_offline_lobby = 1;
+    g_leave_lobby = 1;
+}
+
+/* One row: the character on the chip, or NEW GAME where there is none.
+ *
+ * SaveData_Init does the load (savedata.c: SaveData_LoadCheck then
+ * SaveDataState_Load, dataExists set there), so by the time NitroMain asks for
+ * a boot kind the TrainerInfo is real. OFFLINE.md said the opposite -- that
+ * SaveData_Load runs only in GameStartLoadSave_Init -- and that was the one
+ * measurement this phase owed; it is why the port's own CONTINUE box can draw
+ * a name and a badge count before anything is picked (main_menu.c).
+ *
+ * The row needs a name and a gender and nothing else: an appearance may be
+ * empty (game.h) and the lobby only draws a body on the APPEAR step, which
+ * neither of these two lists ever reaches. */
+static int offline_lobby_seat(SaveData *saveData)
+{
+    mmo_character_list list;
+    TrainerInfo *info = NULL;
+    char why[64];
+
+    if (saveData == NULL || session_configured() || !offline_row())
+        return 0;
+
+    memset(&list, 0, sizeof list);
+    if (SaveData_DataExists(saveData))
+        info = SaveData_GetTrainerInfo(saveData);
+
+    mmo_creator_reset(&g_creator);
+    g_offline_new_game = 0;
+
+    if (info == NULL) {
+        /* Nothing has been played or carried out here yet. One row, NEW GAME,
+         * and A on it runs the cartridge's own opening -- which is where the
+         * name and the gender are asked, so the creator's four steps are not.
+         * This is the same shape an account with no characters meets online:
+         * the list is the screen, and the row past the end is how you get one.
+         */
+        mmo_creator_direct_new(&g_creator, 1);
+        mmo_creator_set_list(&g_creator, &list);
+        offline_lobby_taken();
+        printf("platrevamp: offline character select: nothing saved here, so NEW GAME\n");
+        return 1;
+    }
+
+    list.count = 1;
+    list.held = 1;
+    list.entry[0].id = (s64)TrainerInfo_ID(info);
+    list.entry[0].gender = (int)TrainerInfo_Gender(info);
+    list.entry[0].region = MMO_REGION_SINNOH;
+    mmo_charcode_to_utf8((const mmo_charcode *)TrainerInfo_Name(info),
+                         list.entry[0].name, sizeof list.entry[0].name);
+
+    mmo_creator_fix_list(&g_creator, 1);
+    mmo_creator_set_list(&g_creator, &list);
+    offline_lobby_taken();
+    printf("platrevamp: offline character select: \"%s\" (%s)\n",
+           list.entry[0].name[0] ? list.entry[0].name : "?",
+           list.entry[0].gender == 1 ? "girl" : "boy");
+
+    /* The row is shown either way -- "your character, and here is why it will
+     * not open" is a better screen than an empty one -- but a save naming a
+     * species the loaded packages cannot draw is refused here rather than
+     * crashing later. A refusal on a fixed list is what makes the row
+     * unpickable (creator.c), so this is the whole of the door. */
+    if (platrevamp_offline_save_unsupported(saveData, why, sizeof why) != 0) {
+        printf("platrevamp: this save cannot be opened: %s\n", why);
+        mmo_creator_refuse(&g_creator, why);
+    }
+    return 1;
+}
+
 /* Boot straight into a map, skipping the title and the Rowan intro.
  *
  * Gated on PLATREVAMP_BOOT_WORLD. That is a measurement seam (the save lab
@@ -875,12 +1004,18 @@ int platrevamp_boot_into_world(void *saveDataVoid)
 /* Which application NitroMain should enqueue.
  *
  *   0  the port's own opening (Nintendo / Game Freak / Pokemon), then
- *      its title and Continue / New Game. No session is configured.
+ *      its title and Continue / New Game. Nobody asked for either of the
+ *      front door's two rows, so this is a bare boot of the binary: the
+ *      engine checks, the save lab, and every measurement that wants the
+ *      port's own screens and the port's own timings.
  *   1  PLATREVAMP_BOOT_WORLD: field new-save. The save lab and the fused
  *      checks that need a map.
- *   2  a session is configured: skip the opening logos, sit on our
- *      title, do not offer Continue / New Game. The join runs beside
- *      it; a successful join leaves the title for the server's map.
+ *   2  our title: skip the opening logos, sit on it, do not offer
+ *      Continue / New Game. Two ways in, one per row of the front door.
+ *      PLAY -- the join runs beside the title and a successful join leaves
+ *      it for the server's map. Or PLAY OFFLINE, where the title leads to
+ *      the character select: one row, which is the saved character where
+ *      there is one and NEW GAME where there is not.
  */
 int platrevamp_boot_kind(void *saveDataVoid)
 {
@@ -892,17 +1027,23 @@ int platrevamp_boot_kind(void *saveDataVoid)
         printf("platrevamp: session title\n");
         return 2;
     }
+    if (offline_lobby_seat(saveDataVoid)) {
+        printf("platrevamp: offline title\n");
+        return 2;
+    }
+
     return 0;
 }
 
-/* Replace the title's PRESS START string with the game's name. No-op
- * when no session is configured, so a plain boot stays the port's. */
+/* Replace the title's PRESS START string with the game's name. No-op on a
+ * plain boot -- no session and no offline save -- so the port's own title,
+ * which is where NEW GAME lives, stays the port's. */
 void platrevamp_title_name(void *stringVoid)
 {
     String *s = stringVoid;
     mmo_charcode buf[16];
 
-    if (!session_configured() || s == NULL)
+    if ((!session_configured() && !g_offline_lobby) || s == NULL)
         return;
     mmo_utf8_to_charcode("PLATREVAMP", buf, sizeof buf / sizeof buf[0]);
     String_Clear(s);
@@ -911,11 +1052,42 @@ void platrevamp_title_name(void *stringVoid)
 
 /* Stay on our title: do not walk Continue / New Game, do not clear the
  * save, do not replay the opening. A / Start, the clear-save combo and
- * the opening replay all become the lobby instead. */
-int platrevamp_title_hold(void)
+ * the opening replay all become the lobby instead.
+ *
+ * [exit] is which of the title's three ways off is asking, numbered here and
+ * passed as a literal by the patch (PLATREVAMP_TITLE_* below). In a session all
+ * three are ours, because there is no local save to clear or continue.
+ *
+ * Offline, two of the three are. START MENU is the lobby's. THE OPENING REPLAY
+ * IS HELD TOO, and it is the one that would have kept the whole complaint
+ * alive: the port replays its opening cutscene after 900 idle frames, so a
+ * player who reads the offline title for fifteen seconds watches Nintendo,
+ * GAME FREAK and the Pokemon logo -- which is "it just boots pokemon platinum"
+ * as literally as the sentence can be meant. Our title does not wander off.
+ *
+ * The clear-save combo is the one that passes through. It is the ONLY way back
+ * to a new game once a save exists (the lobby has no create row, by the owner's
+ * ask), it is three buttons held on purpose rather than something anyone hits
+ * by accident, and the port's own confirmation screen guards it.
+ *
+ * The numbers are ours and not `enum TitleScreenNextApp` on purpose. The first
+ * cut passed the enum and compared against 0, which is `NEXT_APP_NONE` and not
+ * the start menu, so offline fell through to the port's main menu and the drive
+ * walked title -> CONTINUE into the field with no lobby line in the log at
+ * all. A caller that knows statically which exit it is should say so. */
+#define PLATREVAMP_TITLE_START_MENU 0
+#define PLATREVAMP_TITLE_CLEAR_SAVE 1
+#define PLATREVAMP_TITLE_REPLAY     2
+
+int platrevamp_title_hold(int exit)
 {
-    if (!session_configured())
-        return 0;
+    if (!session_configured()) {
+        if (!g_offline_lobby || exit == PLATREVAMP_TITLE_CLEAR_SAVE)
+            return 0;
+        if (exit == PLATREVAMP_TITLE_START_MENU)
+            g_leave_lobby = 1;
+        return 1;
+    }
     if (!g_have_seat)
         g_leave_lobby = 1;
     return 1;
@@ -1283,12 +1455,30 @@ void platrevamp_lobby_commit(void)
 
 int platrevamp_lobby_ready_to_field(void)
 {
-    return g_leave_field && g_have_seat;
+    return g_leave_field && (g_have_seat || g_offline_lobby);
 }
 
 void platrevamp_lobby_enter_field(SaveData *save)
 {
-    if (g_have_seat)
+    if (g_offline_lobby) {
+        /* Two templates, and the wrong one on either side is the whole of what
+         * this branch is for. gGameStartLoadSaveAppTemplate is the port's own
+         * CONTINUE and ends in gFieldSystemContinueTemplate; the NEW SAVE the
+         * online seat enqueues would clear the character just picked.
+         * gGameStartRowanIntroAppTemplate is the port's own NEW GAME -- clear,
+         * start location, 3000, then the opening that asks the name -- which is
+         * what the row past the end asked for. */
+        if (g_offline_new_game) {
+            EnqueueApplication(FS_OVERLAY_ID(game_start),
+                               &gGameStartRowanIntroAppTemplate);
+            printf("platrevamp: leaving the lobby for a new offline game\n");
+        } else {
+            EnqueueApplication(FS_OVERLAY_ID(game_start),
+                               &gGameStartLoadSaveAppTemplate);
+            printf("platrevamp: leaving the lobby for the offline save\n");
+        }
+        g_offline_new_game = 0;
+    } else if (g_have_seat)
         seat_and_enter_field(save);
     g_in_lobby = 0;
     g_leave_field = 0;
@@ -1300,10 +1490,13 @@ void platrevamp_lobby_set_active(int on)
 }
 
 /* Hide the Platinum wordmark, the grayscale Pokemon logo, and GAME
- * FREAK Presents. The PRESS START layer carries the name we just set. */
+ * FREAK Presents. The PRESS START layer carries the name we just set.
+ * Offline with a save this is the same front door as the session's and it
+ * says so; offline with none it is the port's title untouched, because that
+ * screen's job there is NEW GAME. */
 int platrevamp_title_present(void)
 {
-    return session_configured();
+    return session_configured() || g_offline_lobby;
 }
 
 /* Whether this build was asked to talk to a server at all. The one predicate
@@ -2882,10 +3075,33 @@ static void creator_sync_osk(void)
 
 static void creator_submit(void)
 {
+    if (g_offline_lobby && mmo_creator_wants_new(&g_creator)) {
+        /* The row past the end, offline: no server to make a character on and
+         * no four steps to walk, because the cartridge's own opening asks the
+         * name and the gender itself. */
+        printf("platrevamp: offline character select: starting a new game\n");
+        s_pending_gfx = -1;
+        g_offline_new_game = 1;
+        g_leave_field = 1;
+        mmo_creator_begin_wait(&g_creator);
+        return;
+    }
     if (mmo_creator_has_pick(&g_creator)) {
         int idx = mmo_creator_pick_index(&g_creator);
-        const mmo_character_list *list = platrevamp_client_characters(g_client);
+        const mmo_character_list *list;
 
+        if (g_offline_lobby) {
+            /* Nobody to ask. The pick IS the answer offline, and what it
+             * opens is the save that is already loaded. */
+            printf("platrevamp: offline character select: continuing \"%s\"\n",
+                   g_creator.list.entry[idx].name[0]
+                       ? g_creator.list.entry[idx].name : "?");
+            s_pending_gfx = -1;
+            g_leave_field = 1;
+            mmo_creator_begin_wait(&g_creator);
+            return;
+        }
+        list = platrevamp_client_characters(g_client);
         printf("platrevamp: character select: picked \"%s\"\n",
                (list && idx >= 0 && idx < list->held)
                    ? list->entry[idx].name : "?");
@@ -4250,13 +4466,21 @@ static void apply_local_mount(FieldSystem *fs)
 
 /* Seat the chosen catalog body on the local avatar. GameStartNewSave
  * builds Lucas/Dawn from gender; a SkinSet type >= 512 names the look
- * picked in the lobby. Safe to call every frame. */
+ * picked in the lobby. Safe to call every frame.
+ *
+ * Offline there is no chosen body to seat and no world state to read one
+ * from: the client object exists but never connected, so its gender is a
+ * zero and platrevamp_client_body_gfx answers Lucas. Measured 2026-09-08 on a
+ * girl's offline save -- "local body gfx 97 -> 0", the player watching Lucas
+ * walk her game. The engine already built the right avatar out of the save's
+ * own TrainerInfo, so with no session this has nothing to add and everything
+ * to break. */
 static void apply_local_body(FieldSystem *fs)
 {
     MapObject *obj;
     int want, have;
 
-    if (!field_has_avatar(fs) || g_client == NULL)
+    if (!field_has_avatar(fs) || g_client == NULL || !session_configured())
         return;
     /* SURFING IS THE ONLY STATE THAT TAKES THE SPRITE OFF A CHOSEN BODY.
      *

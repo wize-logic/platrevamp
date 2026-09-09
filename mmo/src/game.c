@@ -3248,7 +3248,21 @@ int mmo_game_read_link_battle_open(const u8 *body, size_t n,
         if (out->count < cap)
             mons[out->count++] = m;
     }
-    return r.err ? -1 : 0;
+    if (r.err)
+        return -1;
+    /* The opponent's body, appended after the party by a server newer than the
+     * packet. A server without it leaves nothing here and the seat is still
+     * good -- the fight is drawn with the gender's own trainer, which is what
+     * every client did before the field existed. */
+    if (mmo_rbuf_remaining(&r) > 0) {
+        int skins = 0;
+
+        read_skin_set(&r, &out->appearance, &skins, 1);
+        if (r.err)
+            return -1;
+        out->has_appearance = 1;
+    }
+    return 0;
 }
 
 int mmo_game_read_link_battle_data(const u8 *body, size_t n,

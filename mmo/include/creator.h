@@ -64,10 +64,33 @@ typedef struct {
     int               submitted;  /* 1 once A on the body finished the creator */
     int               acting;     /* list index the action menu is about, or -1 */
     int               deleting;   /* 1 once the delete confirmation was taken */
+    int               fixed;      /* the list is all there is: see mmo_creator_fix_list */
+    int               direct_new; /* the create row is one press: see mmo_creator_direct_new */
     char              refused[64]; /* why the last create came back, or empty */
 } mmo_creator;
 
 void mmo_creator_reset(mmo_creator *c);
+
+/* The list is the whole screen: no NEW CHARACTER row, no action menu, and A on
+ * a row is the pick itself. That is the offline front door, where there is one
+ * save per cartridge and nobody to ask for a second one -- making a character
+ * there is the port's own NEW GAME on its own title, and unmaking one is the
+ * launcher's "restore an earlier save". Set it after mmo_creator_reset and
+ * before mmo_creator_set_list; a reset clears it. */
+void mmo_creator_fix_list(mmo_creator *c, int on);
+
+/* The row past the end is a NEW GAME the caller starts itself, not the four
+ * steps of the creator. That is the offline front door with nothing saved yet:
+ * there is no server to make a character on, and the cartridge's own opening
+ * asks the name and the gender already, so the four steps here would be asked
+ * twice and answered once. A confirms it, mmo_creator_wants_new answers, and
+ * the step does not move. Set it after mmo_creator_reset; a reset clears it,
+ * and seating a list clears the answer. */
+void mmo_creator_direct_new(mmo_creator *c, int on);
+
+/* 1 when A was pressed on that row and the caller's own new game is what
+ * happens next. */
+int mmo_creator_wants_new(const mmo_creator *c);
 
 /* Seat the account's list and open the select step. An empty list is a
  * new player's first screen: one row, NEW CHARACTER. A later call (the

@@ -5238,6 +5238,9 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
             snprintf(c->link_battle.peer_name, sizeof c->link_battle.peer_name,
                      "%s", open.peer_name);
             c->link_battle.peer_gender = open.peer_gender ? 1 : 0;
+            c->link_battle.peer_body_gfx =
+                mmo_appearance_resolve(c->link_battle.peer_gender,
+                                       open.has_appearance ? &open.appearance : NULL);
             c->link_battle.party.valid = 1;
             c->link_battle.party.total = open.total;
             for (int i = 0; i < open.count; i++)

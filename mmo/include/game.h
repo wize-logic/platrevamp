@@ -2674,13 +2674,19 @@ void mmo_game_write_duel_response(mmo_wbuf *w, int accepted, const char *text);
 int mmo_game_read_duel_outcome(const u8 *body, size_t n, int *out_packed);
 
 /* LinkBattleOpen (s2c 0xC6): S32LE battle id, U8 net id, the opponent's name,
- * then a U8-counted list of monster records in the same shape a container
- * carries. The party on the wire is the *other* player's; each client already
- * holds its own.
+ * U8 gender, a U8-counted list of monster records in the same shape a
+ * container carries, and last the opponent's cosmetic slots. The party on the
+ * wire is the *other* player's; each client already holds its own.
  *
  * `net_id` is the engine's own network id and it decides which side computes:
  * net id 0 is the battle's server and runs the simulation, net id 1 presents
- * the message stream it emits. */
+ * the message stream it emits.
+ *
+ * The skin block sits AFTER the party, where it does not belong, because it
+ * arrived after the packet shipped: a client built before it stops at the end
+ * of the party and fights with the old sprite, where an insert next to the
+ * gender would have had it read a party out of the middle of a skin block.
+ * `has_appearance` is 0 when the block was not there. */
 typedef struct {
     int  battle_id;
     int  net_id;
@@ -2688,6 +2694,8 @@ typedef struct {
     int  peer_gender; /* 0 male, 1 female: the sprite the other side is drawn as */
     int  total;   /* records on the wire */
     int  count;   /* records stored (<= cap) */
+    int  has_appearance;
+    mmo_skin_set appearance;  /* the opponent's, resolved to a body by the caller */
 } mmo_link_battle_open;
 
 int mmo_game_read_link_battle_open(const u8 *body, size_t n,

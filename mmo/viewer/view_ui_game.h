@@ -175,7 +175,7 @@ enum view_ui_menu_id {
     VIEW_UI_MENU_N
 };
 
-#define VIEW_UI_MENU_ROWS 8
+#define VIEW_UI_MENU_ROWS 9
 
 struct view_ui_menu_def {
     const char *title;
@@ -207,6 +207,13 @@ void view_ui_menu_place(const struct platrevamp_rect *canvas,
 
 /* Which row, or -1. */
 int view_ui_menu_hit(const struct view_ui_menu_layout *L, int x, int y);
+
+/* Whether a row of a popup is on the screen at all, the way view_ui_bar_shown
+ * answers for a button. Offline most of the game menu is about a service that
+ * is not there, and one row of it exists only offline. A hidden row keeps its
+ * index -- the layout gives it an empty rectangle nothing can hit -- so a row
+ * id still names the same item on both sides. */
+int view_ui_menu_row_shown(int id, int row);
 
 /* ------------------------------------------------------------------ */
 /* The frames                                                          */

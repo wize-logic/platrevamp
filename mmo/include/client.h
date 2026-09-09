@@ -1926,6 +1926,12 @@ typedef struct {
     int net_id;                   /* 0 computes the fight, 1 presents it */
     char peer_name[PLATREVAMP_ENTITY_NAME_MAX];
     int peer_gender;              /* 0 male, 1 female */
+    /* The object-event graphics id the opponent walks as, resolved from the
+     * cosmetic slots the seat carries (appearance.h). The engine draws a
+     * battle trainer by class rather than by body, so the client turns this
+     * into one; a server that sends no slots leaves the gender's own trainer
+     * model here, which is what the fight was drawn with before. */
+    int peer_body_gfx;
     platrevamp_party party;          /* the opponent's */
 } platrevamp_link_battle;
 

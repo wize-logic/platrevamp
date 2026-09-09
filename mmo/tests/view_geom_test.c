@@ -493,6 +493,7 @@ static void test_fill(void)
     struct platrevamp_rect panel, guest, d[2];
     int i, inside = 0, ratio = 0, inset = 0, floor_ = 0, ceil_ = 0;
     int band = 0, want_end = 0, world = 0, pen = 0, chrome = 0, tx, ty;
+    int smaller = 0;
 
     for (i = 0; i < (int)(sizeof over / sizeof over[0]); i++) {
         platrevamp_view_fill_panel(over[i].ww, over[i].wh,
@@ -552,6 +553,42 @@ static void test_fill(void)
     CHECK(inset == 0, "fill split: the guest picture is inset 4:3");
     CHECK(floor_ == 0, "fill split: never below 256 columns");
     CHECK(ceil_ == 0, "fill split: never past half the window");
+
+    /*
+     * AND AT THE TOP OF THE RAMP TOO, which is where it was not.
+     *
+     * The loop above asks at SEC_MIN only, and the half-the-window rule held
+     * there because fill_split_rest caps the resting width itself. The
+     * pen-wanted width was clamped to the WHOLE window instead, which is no
+     * cap: eight fifths of something already near half is four fifths. So on
+     * anything narrower than about 1229 columns the band overtook the world
+     * the moment the game asked for the pen -- 560 against 464 at 1024 wide,
+     * 443 against 197 at 640 -- and the touch screen became the big screen.
+     * Asked at both ends now, and asked as the thing a player would say:
+     * the world is the larger of the two, whatever the window and wherever
+     * the ramp is.
+     */
+    ceil_ = 0;
+    smaller = 0;
+    for (i = 0; i < (int)(sizeof split / sizeof split[0]); i++) {
+        int sec;
+
+        for (sec = PLATREVAMP_VIEW_SEC_MIN; sec <= PLATREVAMP_VIEW_SEC_MAX; sec++) {
+            long top, bottom;
+
+            platrevamp_view_fill_split(split[i].ww, split[i].wh, sec, &panel);
+            if (panel.w * 2 > split[i].ww) ceil_++;
+            platrevamp_view_screen_rects(&g, 256, 192, sec,
+                                      split[i].ww, split[i].wh, d);
+            top = (long)d[0].w * d[0].h;
+            bottom = (long)d[1].w * d[1].h;
+            if (top <= bottom) smaller++;
+        }
+    }
+    CHECK(ceil_ == 0,
+          "fill split: never past half the window at any point of the ramp");
+    CHECK(smaller == 0,
+          "fill split: the world is the larger screen at every window and step");
 
     platrevamp_view_fill_split(1600, 900, PLATREVAMP_VIEW_SEC_MAX, &panel);
     want_end = 0;

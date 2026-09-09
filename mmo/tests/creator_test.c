@@ -315,6 +315,97 @@ static void test_appear_full_list(void)
     CHECK(!mmo_creator_row_at(&c, n, &row), "off the end is refused");
 }
 
+/* PLAY OFFLINE's front door: one save per cartridge, so the list IS the
+ * screen. No NEW CHARACTER row to meet before the character, and no action
+ * menu behind the row -- A on it is the pick, because PLAY is the only verb
+ * offline and the launcher owns restore. */
+static void test_fixed_list_is_the_whole_screen(void)
+{
+    mmo_creator c;
+    mmo_character_list list = two_chars();
+    mmo_creator_row row;
+
+    printf("a fixed list has no create row and no action menu:\n");
+    list.count = 1;
+    list.held = 1;
+    mmo_creator_reset(&c);
+    mmo_creator_fix_list(&c, 1);
+    mmo_creator_set_list(&c, &list);
+    CHECK(c.step == MMO_CREATOR_SELECT, "the list opens");
+    CHECK(mmo_creator_row_count(&c) == 1, "one row, and it is the character");
+    CHECK(mmo_creator_row_at(&c, 0, &row) == 1
+              && strstr(row.text, "Lucas") != NULL,
+          "the row is Lucas");
+    CHECK(!mmo_creator_row_at(&c, 1, &row), "there is no NEW CHARACTER after it");
+    CHECK(strstr(mmo_creator_hint(&c), "NEW CHARACTER") == NULL,
+          "and the footer does not offer one");
+    mmo_creator_move(&c, MMO_CREATOR_DOWN);
+    CHECK(c.cursor == 0, "DOWN cannot walk off the only row");
+    CHECK(mmo_creator_confirm(&c) == 1 && c.step == MMO_CREATOR_SELECT,
+          "A does not open the action menu");
+    CHECK(mmo_creator_has_pick(&c) && mmo_creator_pick_index(&c) == 0,
+          "A is the pick itself");
+    CHECK(!mmo_creator_has_delete(&c), "and nothing was offered to delete");
+
+    printf("a refusal on a fixed list is why the row will not open:\n");
+    mmo_creator_reset(&c);
+    mmo_creator_fix_list(&c, 1);
+    mmo_creator_set_list(&c, &list);
+    mmo_creator_refuse(&c, "SPECIES 634 NEEDS THE IMPORTS PACKAGE");
+    CHECK(strcmp(mmo_creator_hint(&c), "SPECIES 634 NEEDS THE IMPORTS PACKAGE") == 0,
+          "the sentence is the hint under the row");
+    CHECK(mmo_creator_confirm(&c) == 0 && !mmo_creator_has_pick(&c),
+          "and A does not pick it");
+    CHECK(strcmp(mmo_creator_hint(&c), "SPECIES 634 NEEDS THE IMPORTS PACKAGE") == 0,
+          "the sentence stays up, because it is still the reason");
+
+    printf("the same list without the flag is the online screen:\n");
+    mmo_creator_reset(&c);
+    mmo_creator_set_list(&c, &list);
+    CHECK(mmo_creator_row_count(&c) == 2, "one character and NEW CHARACTER");
+    CHECK(mmo_creator_confirm(&c) == 1 && c.step == MMO_CREATOR_ACTION,
+          "and A still opens what to do with the row");
+}
+
+/* The other half of that front door: nothing saved here yet. The list is empty,
+ * so the only row is the one past the end -- and offline that row is NEW GAME,
+ * one press, because the cartridge's own opening asks the name and the gender
+ * the four creator steps would ask first. */
+static void test_direct_new_is_one_press(void)
+{
+    mmo_creator c;
+    mmo_creator_row row;
+
+    printf("an empty list offline is one row that starts a new game:\n");
+    mmo_creator_reset(&c);
+    mmo_creator_direct_new(&c, 1);
+    mmo_creator_set_list(&c, NULL);
+    CHECK(mmo_creator_row_count(&c) == 1, "one row");
+    CHECK(mmo_creator_row_at(&c, 0, &row) && strcmp(row.text, "NEW GAME") == 0,
+          "and it says NEW GAME, not NEW CHARACTER");
+    CHECK(strstr(mmo_creator_hint(&c), "NEW GAME") != NULL,
+          "the footer says so too");
+    CHECK(mmo_creator_confirm(&c) == 1, "A takes it");
+    CHECK(c.step == MMO_CREATOR_SELECT,
+          "and the step does not move, so no name screen opens");
+    CHECK(!mmo_creator_needs_entry(&c), "nothing is waiting to be typed");
+    CHECK(mmo_creator_wants_new(&c), "the caller is told to start one");
+    CHECK(!mmo_creator_has_pick(&c) && !mmo_creator_ready(&c),
+          "and it is neither a pick nor a filled-in create");
+    mmo_creator_begin_wait(&c);
+    CHECK(!mmo_creator_wants_new(&c), "the answer is taken once");
+
+    printf("the same empty list online still walks the creator:\n");
+    mmo_creator_reset(&c);
+    mmo_creator_set_list(&c, NULL);
+    CHECK(mmo_creator_row_at(&c, 0, &row)
+              && strcmp(row.text, "NEW CHARACTER") == 0,
+          "the row is NEW CHARACTER");
+    CHECK(mmo_creator_confirm(&c) == 1 && c.step == MMO_CREATOR_NAME,
+          "and A starts the four steps");
+    CHECK(!mmo_creator_wants_new(&c), "nothing asks the caller for a new game");
+}
+
 int creator_tests_run(void)
 {
     failures = 0;
@@ -327,6 +418,8 @@ int creator_tests_run(void)
     test_back_and_name_cap();
     test_girl_default_body();
     test_appear_full_list();
+    test_fixed_list_is_the_whole_screen();
+    test_direct_new_is_one_press();
 
     if (failures)
         printf("creator: %d check(s) FAILED\n", failures);

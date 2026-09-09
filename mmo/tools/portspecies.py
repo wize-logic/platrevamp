@@ -620,8 +620,18 @@ def main(argv):
 
     if args.header:
         out = Path(args.out) if args.out else MMO / "src" / "species_port.gen.h"
-        out.write_text(render_header(read_icon_table()))
-        print("portspecies: wrote %s" % out)
+        machines = None
+        if args.rom:
+            # The pairing wants both sides: the engine's item data for ours,
+            # the cartridge's ARM9 table for theirs. Without a --rom the rest
+            # of the header is still written, so a checkout with no cartridge
+            # in front of it can still regenerate what it can.
+            engine = porticons.engine_dir(args.engine)
+            pairs, unknown = machine_pairs(engine, Path(args.rom))
+            machines = render_machines(pairs, unknown)
+        out.write_text(render_header(read_icon_table(), machines))
+        print("portspecies: wrote %s%s" % (out, "" if machines else
+                                           " (no --rom: no machine pairing)"))
         return 0
     if not args.rom:
         die("need --rom (a Gen 5 NDS image), or --header to write the client's copy")
@@ -758,7 +768,59 @@ def main(argv):
     return 0
 
 
-def render_header(rows):
+def render_machines(pairs, unknown):
+    """The client's copy of the machine pairing, for the C fill.
+
+    THE ONE THING A PLAYER'S MACHINE CANNOT WORK OUT. Which of this game's 100
+    machine bits corresponds to which of the cartridge's is a question about
+    BOTH games: our side is `teachesMove` in the engine's own item data, the
+    cartridge's is a table in its ARM9, and they are matched by the move rather
+    than by the number, which moved. A player has the cartridge and not the
+    decompilation, so the correspondence is frozen here the way
+    follower_fill.gen.h freezes which member draws each follower.
+
+    It is a CORRESPONDENCE and not content: no byte of the cartridge is in it,
+    only which of its bits answers for which of ours. The 25 machines of ours
+    that teach a move the cartridge has no machine for are absent on purpose
+    and read as "no bit", which is what leaves them zero -- listed below so a
+    reader does not go looking for the gap.
+    """
+    out = [
+        "",
+        "/* This game's 100 machine bits against the cartridge's, matched by the",
+        " * move each teaches. -1 is one of ours the cartridge has no machine for,",
+        " * and its bit stays zero in a synthesised entry -- there is nothing on a",
+        " * Black cartridge to read it from. Indexed by OUR bit: TM01..TM92 at",
+        " * 0..91, then HM01..HM08 at 92..99. */",
+        "#define MMO_PORTED_MACHINES       %d" % (G4_TM_COUNT + G4_HM_COUNT),
+        "static const signed char MMO_PORTED_MACHINE_BIT[MMO_PORTED_MACHINES] = {",
+    ]
+    at = dict(pairs)
+    line = "   "
+    for mine in range(G4_TM_COUNT + G4_HM_COUNT):
+        piece = " %d," % at.get(mine, -1)
+        if len(line) + len(piece) > 78:
+            out.append(line)
+            line = "   "
+        line += piece
+    out.append(line)
+    out.append("};")
+    if unknown:
+        out.append("")
+        out.append("/* Ours with no counterpart there, and the move each teaches:")
+        line = " *  "
+        for name, move in unknown:
+            piece = " %s(%d)" % (name, move)
+            if len(line) + len(piece) > 76:
+                out.append(line)
+                line = " *  "
+            line += piece
+        out.append(line + " */")
+    out.append("")
+    return "\n".join(out)
+
+
+def render_header(rows, machines=None):
     """The client's copy of where the fill put things."""
     first, last = LAST_GEN4_SPECIES + 1, LAST_GEN5_SPECIES
     missing = [s for s in range(first, last + 1) if s not in rows]
@@ -800,6 +862,8 @@ def render_header(rows):
     out.append(line)
     out.append("};")
     out.append("")
+    if machines is not None:
+        out.append(machines)
     return "\n".join(out)
 
 

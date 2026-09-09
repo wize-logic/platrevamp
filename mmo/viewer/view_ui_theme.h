@@ -8,8 +8,10 @@
  * (theme.xml main-color #5db1ff, the hover animation's 0x99 white). The art
  * itself is NOT shipped: those PNGs are retail's, so the window reads them out
  * of an extracted retail client the player points it at (--theme, or a
- * `theme/` folder beside the program), and draws its primitive look — the
- * same geometry, flat colours — when there is none. mmo/UI.md says how.
+ * `theme/` folder beside the program). Without one it paints its OWN art into
+ * these same sheets rather than falling back to flat rectangles, which is what
+ * makes a themed window the default on every platform with nothing to install:
+ * view_ui_skin.c. mmo/UI.md says how.
  *
  * SDL-free like the rest of the layout: which texel lands where is arithmetic
  * the -m32 suite holds (tests/view_ui_test.c), including the PNG reader the
@@ -86,6 +88,13 @@ struct view_ui_th_pair {
  * left. Returns the cell count, 0 for an unknown id or an empty dst. */
 int view_ui_theme_cells(int id, const struct platrevamp_rect *dst, int text_px,
                         struct view_ui_th_pair out[VIEW_UI_TH_CELLS]);
+
+/* The same grid read the other way: `out[i].src` is where the cell sits on
+ * the sheet and `out[i].dst` its place in the surface's own footprint, which
+ * comes back in `w`/`h`. What a painter filling a sheet of its own needs
+ * (view_ui_skin.c). Returns the cell count. */
+int view_ui_theme_source(int id, struct view_ui_th_pair out[VIEW_UI_TH_CELLS],
+                         int *w, int *h);
 
 /* ------------------------------------------------------------------ */
 /* The sheets' pixels                                                  */

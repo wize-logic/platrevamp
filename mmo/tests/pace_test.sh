@@ -1,12 +1,26 @@
 #!/bin/sh
 # pace_test.sh — the game ticks once per VBlank; present is decoupled.
 #
-# The console ran at 59.83 Hz. The port's guest audio still does. The host
-# pacer is 1/60 s. The window presents on vsync or a 60.000 Hz clock and
-# repeats the last published frame. This is the check that we did not
-# interpolate those frames, did not drive the game from the display, and
-# that the clock fallback is 16+17+17 ms rather than the 61.22 Hz the
-# "add a millisecond every third frame" comment used to implement.
+# The console ran at 59.83 Hz and the port's guest audio still does. The
+# window presents on vsync, or on a 60.000 Hz clock where the renderer has
+# none, and repeats the last published frame. This is the check that we did
+# not interpolate those frames, and that the clock fallback is 16+17+17 ms
+# rather than the 61.22 Hz the "add a millisecond every third frame" comment
+# used to implement.
+#
+# It used to say we did not drive the game from the display either, and we
+# now do -- on a display whose rate is a whole number of console frames,
+# within half a per cent. The window publishes each refresh
+# (mmo/include/vsync_channel.h) and the pacer wakes on them, which is what
+# stops a picture being shown twice while the next one is never shown at all.
+# A rate that is not one the guest can be run at is refused and the console's
+# own frame is kept, so the fallback this file measures is still the ordinary
+# case and still the one a headless run gets. Which rates lock is a table in
+# view_channel_test.c.
+#
+# The engine-source check below reads the VANILLA pacer in $ENGINE_DIR, which
+# is 1/60 s and is not what this build runs: our own frame period and the
+# display lock are both in mmo/mods/platrevamp/patches/pc/src/pc_view.c.patch.
 #
 # The static half re-reads those clocks and the decision out of
 # ENGINE_LIMITS.md, the engine sources, and the window. The live half
@@ -79,6 +93,13 @@ fi
 
 # A published-frame interpolator would have to hold the previous picture
 # and blend it. Repeating the last frame is the decoupled present.
+#
+# THE WORD IS THE WHOLE CHECK, so the sound path stays clear of it. The ring
+# reader leans linearly between two AUDIO frames to read at a fractional rate,
+# which is the same arithmetic about a different thing; its comment says
+# "leaning" rather than the word here so that this grep keeps meaning the
+# picture. A red here is a picture that has learned to blend, or a sound
+# comment that wandered -- read the line before believing either.
 if grep -Eiq 'interpolat' "$VIEWC" "$GEOM"; then
     bad "the window still has no published-frame interpolator" \
         "viewer sources name interpolation"

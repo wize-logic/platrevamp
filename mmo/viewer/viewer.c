@@ -216,7 +216,13 @@ static void view_audio_log_open(void)
     }
     snprintf(path, sizeof path, "%s%splatrevamp-view.log", dir, mmo_plat_sep());
     audio_log = fopen(path, "w");
-    if (audio_log != NULL) setvbuf(audio_log, NULL, _IOLBF, 0);
+    /* Line buffering is a POSIX promise and mingw's runtime does not keep it:
+     * _IOLBF there means fully buffered, so the whole ledger sat in a 4 KB
+     * buffer and died with the process every time the front door stopped the
+     * window. Two Windows sessions' worth of it were zero bytes when a pitch
+     * report needed reading (2026-09-08). Ask for no buffering at all and
+     * flush besides -- a line a second is not worth a cleverer answer. */
+    if (audio_log != NULL) setvbuf(audio_log, NULL, _IONBF, 0);
 }
 
 static void view_audio_logf(const char *fmt, ...)
@@ -229,6 +235,7 @@ static void view_audio_logf(const char *fmt, ...)
     vfprintf(audio_log, fmt, ap);
     va_end(ap);
     fputc('\n', audio_log);
+    fflush(audio_log);
 }
 
 /*
@@ -239,26 +246,121 @@ static void view_audio_logf(const char *fmt, ...)
  */
 struct view_audio {
     const struct platrevamp_view_shm *v;
-    uint32_t tail;
+    uint32_t tail;             /* the ring frame the read head sits on */
+    uint32_t frac;             /* how far past it, in 1/65536ths of a frame */
+    uint32_t step;             /* ring frames per output frame, 16.16 */
+    /*
+     * ONE RING FRAME PER OUTPUT FRAME IS AN ASSUMPTION, and when it is wrong
+     * every sound in the game is at the wrong pitch. `base` is the honest
+     * ratio -- the rate the game says it mixes at over the rate the device
+     * actually took, 16.16 -- and `step` is that ratio with the governor's
+     * trim riding on it. They are the same number only when the device gave
+     * us exactly what we asked for.
+     *
+     * This is what makes the pitch self-correcting rather than lucky. SDL is
+     * allowed to hand back a rate of its own choosing (the frequency-change
+     * retry in view_audio_open), the game can change its mixer's rate after
+     * the window is up, and neither has to be caught in the act: the ratio is
+     * recomputed from the page every pass, so the pitch follows the game
+     * whatever either end does.
+     */
+    uint32_t base;             /* ring frames per output frame, 16.16 */
+    uint32_t dev_rate;         /* what the device actually opened at */
     uint64_t dropped;
     uint64_t starved;
     uint64_t trimmed;
 };
 
+/* One ring frame per output frame in the step's fixed point, and how far
+ * either side of it the governor below may go. Half a per cent is eight cents
+ * of pitch at the very ends of the range, and the mismatches it has to absorb
+ * are a third of that: wider would buy nothing and could be heard. */
+#define VIEW_STEP_ONE   65536u
+#define VIEW_STEP_SWING   328u          /* 0.5 % */
+/* How far the step may move per pass of the governor, which runs once a
+ * second. A rate that jumps is a pitch that jumps; this walks out a drift of
+ * a third of a per cent in about six seconds, which no ear follows. */
+#define VIEW_STEP_SLEW     32u
+
+static void view_ring_frame(const struct platrevamp_view_shm *v, uint32_t i,
+                            int *l, int *r)
+{
+    uint32_t s = v->audio[i % PLATREVAMP_VIEW_AUDIO_FRAMES];
+
+    *l = (int16_t)(uint16_t)(s & 0xFFFFu);
+    *r = (int16_t)(uint16_t)(s >> 16);
+}
+
+/*
+ * THE RING IS READ AT A RATE, NOT A FRAME AT A TIME, and that is half of the
+ * governor further down.
+ *
+ * The game and the audio device share no clock. The game mixes one frame's
+ * audio per simulated frame, so what it makes in a wall second is its frame
+ * rate times a constant; the device drains its own crystal's idea of 48,000.
+ * The two are never equal, and the difference used to be taken out by DROPPING
+ * whole frames a few at a time -- sixty seams a second in the waveform, heard
+ * as a 60 Hz graininess over every held note and measured as exactly that.
+ *
+ * Reading with a fractional step spends the same difference as a pitch offset
+ * instead. Half a per cent is eight cents; the mismatches actually seen are a
+ * third of that, and no seam is left in the waveform at all. Leaning linearly
+ * between two audio frames is enough because the step is within a few
+ * thousandths of one: this is a sub-sample delay, not a resample, and its
+ * error is under an LSB.
+ *
+ * THE SOUND LEANS BETWEEN FRAMES AND THE PICTURE MAY NOT. tests/pace_test.sh
+ * holds the window to that, by a plain grep of this file -- see the note
+ * there -- so this comment says "leaning" and means it.
+ */
 static void view_audio_cb(void *arg, Uint8 *stream, int len)
 {
     struct view_audio *a = (struct view_audio *)arg;
     unsigned want = (unsigned)len / (2 * sizeof(int16_t));
-    uint32_t lost = 0;
-    unsigned got;
+    int16_t *out = (int16_t *)stream;
+    const struct platrevamp_view_shm *v = a->v;
+    uint32_t head, frac, step;
+    unsigned n = 0;
 
-    got = platrevamp_view_audio_read(a->v, &a->tail, (int16_t *)stream, want,
-                                  &lost);
-    a->dropped += lost;
-    if (got < want) {
-        a->starved += want - got;
-        memset(stream + got * 2 * sizeof(int16_t), 0,
-               (size_t)(want - got) * 2 * sizeof(int16_t));
+    if (v == NULL || v->magic != PLATREVAMP_VIEW_MAGIC
+        || v->version != PLATREVAMP_VIEW_VERSION) {
+        memset(stream, 0, (size_t)len);
+        return;
+    }
+    head = __atomic_load_n(&v->audio_head, __ATOMIC_ACQUIRE);
+    /* A reader a whole ring behind is being handed frames the writer has
+     * already written over. Unsigned throughout, so this stays right across
+     * the 2^32 wrap. */
+    if (head - a->tail > PLATREVAMP_VIEW_AUDIO_FRAMES) {
+        uint32_t lost = (head - a->tail) - PLATREVAMP_VIEW_AUDIO_FRAMES;
+
+        a->dropped += lost;
+        a->tail += lost;
+        a->frac = 0;
+    }
+    frac = a->frac;
+    step = a->step != 0 ? a->step
+                        : (a->base != 0 ? a->base : VIEW_STEP_ONE);
+    /* Two ring frames make one of these: the head sits on the first and leans
+     * towards the second, so the loop stops one short of the writer rather
+     * than leaning on a frame that is not there yet. */
+    while (n < want && head - a->tail >= 2u) {
+        int l0, r0, l1, r1;
+        int w = (int)(frac >> 8);       /* 0..255, the weight on the second */
+
+        view_ring_frame(v, a->tail, &l0, &r0);
+        view_ring_frame(v, a->tail + 1u, &l1, &r1);
+        out[n * 2 + 0] = (int16_t)(l0 + (((l1 - l0) * w) >> 8));
+        out[n * 2 + 1] = (int16_t)(r0 + (((r1 - r0) * w) >> 8));
+        n++;
+        frac += step;
+        a->tail += frac >> 16;
+        frac &= 0xFFFFu;
+    }
+    a->frac = frac;
+    if (n < want) {
+        a->starved += want - n;
+        memset(out + n * 2, 0, (size_t)(want - n) * 2 * sizeof(int16_t));
     }
 }
 
@@ -279,6 +381,29 @@ static uint32_t view_audio_scaled(const struct platrevamp_view_shm *v,
 {
     return (uint32_t)((uint64_t)frames_at_console * view_audio_rate(v)
                       / PLATREVAMP_VIEW_AUDIO_RATE);
+}
+
+/*
+ * The ratio, from whatever the page says now over whatever the device took.
+ * Answers 1.0 while either is unknown, which is the old assumption and the
+ * only safe guess before there is anything better.
+ */
+static void view_audio_rebase(struct view_audio *a)
+{
+    uint32_t page = (a->v != NULL) ? a->v->audio_rate : 0;
+    uint32_t was = a->base;
+
+    if (page == 0 || a->dev_rate == 0) {
+        a->base = VIEW_STEP_ONE;
+    } else {
+        a->base = (uint32_t)(((uint64_t)page << 16) / a->dev_rate);
+    }
+    if (a->base != was && was != 0) {
+        view_audio_logf("rate: the game mixes at %u Hz into a %u Hz device, so "
+                        "%u ring frames per output frame (was %u)",
+                        (unsigned)page, (unsigned)a->dev_rate,
+                        (unsigned)a->base, (unsigned)was);
+    }
 }
 
 /*
@@ -321,10 +446,18 @@ static SDL_AudioDeviceID view_audio_open(struct view_audio *a,
                         "picture still works.\n", SDL_GetError());
         return 0;
     }
+    a->dev_rate = (uint32_t)(have.freq > 0 ? have.freq : want.freq);
+    view_audio_rebase(a);
     fprintf(stderr, "platrevamp-view: audio at %d Hz%s%s\n", have.freq,
             device ? " on " : "", device ? device : "");
-    view_audio_logf("open: want %d Hz have %d Hz, %u-frame device buffer%s%s",
+    /* The ratio at the top, because it is the one number that decides pitch:
+     * 65536 is one ring frame per output frame and anything else is the
+     * window correcting for a device that did not take the game's rate. A
+     * pitch report is answered by this line before anything else is read. */
+    view_audio_logf("open: want %d Hz have %d Hz, %u-frame device buffer, "
+                    "ratio %u/65536%s%s",
                     want.freq, have.freq, (unsigned)have.samples,
+                    (unsigned)a->base,
                     device ? " on " : "", device ? device : "");
     return dev;
 }
@@ -636,9 +769,15 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
                                          * (int)PLATREVAMP_VIEW_HD_MAX * o->rs,
                                        PLATREVAMP_VIEW_H * (int)PLATREVAMP_VIEW_HD_MAX
                                          * o->rs);
-        vw->scaled[i] = malloc((size_t)PLATREVAMP_VIEW_FRAME_WORDS
-                               * o->rs * o->rs * 4);
-        if (vw->tex[i] == NULL || vw->scaled[i] == NULL) {
+        /* Only a real scale needs a buffer of its own. At 1 the upload reads
+         * the seqlock's frame straight out (viewer_present), so this would be
+         * 8.4 MB a screen -- the widest page at the highest scale -- that
+         * nothing can ever read, on a handheld, twice. */
+        vw->scaled[i] = o->rs > 1
+                        ? malloc((size_t)PLATREVAMP_VIEW_FRAME_WORDS
+                                 * o->rs * o->rs * 4)
+                        : NULL;
+        if (vw->tex[i] == NULL || (o->rs > 1 && vw->scaled[i] == NULL)) {
             fprintf(stderr, "platrevamp-view: SDL setup: %s\n", SDL_GetError());
             return -1;
         }
@@ -1069,6 +1208,103 @@ static double view_trace_ms(Uint64 from, Uint64 to)
     return (double)(to - from) * 1000.0 / (double)SDL_GetPerformanceFrequency();
 }
 
+/*
+ * WHAT REACHED THE PANEL, which is the half no engine trace can see. pc-pace
+ * answers "did the game make its frame in time"; a player saying the game
+ * stutters is answering a different question -- "did a new picture arrive on
+ * every refresh". The two come apart whenever the window's clock and the
+ * game's clock are not the same clock, and on a vsynced window they are not:
+ * the panel refreshes on its own crystal and the game paces on CLOCK_MONOTONIC.
+ *
+ * So every present gets a verdict, from the seq of the frame it copied:
+ *
+ *   fresh   exactly one new frame since the last present -- the good answer
+ *   repeat  none; the player is shown the previous picture a second time
+ *   skip    two or more; a frame the game drew was never put on the glass
+ *
+ * A window with nothing to complain about is every present fresh. The RATE is
+ * the diagnosis rather than the count: a steady drip of one repeat every few
+ * seconds is two clocks beating against each other, while a burst of dozens is
+ * the game missing deadlines.
+ *
+ * PLATREVAMP_VIEW_FRAMES=1 prints the tally every five seconds.
+ */
+static struct {
+    int on;                             /* -1 until the environment is read */
+    int seen;                           /* a previous frame is on record */
+    uint32_t last;                      /* seq of the last frame presented */
+    Uint64 t0;                          /* when this window's tally started */
+    unsigned presents, fresh, repeats, skips, lost;
+    unsigned run, worst_run;            /* repeats in a row, and the worst */
+} view_frames = { -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+/*
+ * One present's verdict. `seq` is the frame that went up, or 0 for a present
+ * that could not read one whole and left the previous picture there -- which
+ * is a repeat by any name a player would use for it.
+ */
+static void view_frames_note(uint32_t seq)
+{
+    unsigned advanced;
+
+    if (view_frames.on < 0) {
+        const char *e = getenv("PLATREVAMP_VIEW_FRAMES");
+
+        view_frames.on = e != NULL && e[0] != '\0' && e[0] != '0';
+        view_frames.t0 = SDL_GetTicks64();
+    }
+    if (!view_frames.on) return;
+    view_frames.presents++;
+    if (!view_frames.seen) {
+        /* The first present has nothing to compare against and is neither. */
+        if (seq != 0) {
+            view_frames.seen = 1;
+            view_frames.last = seq;
+        }
+        return;
+    }
+    /* The page's seq bumps TWICE a frame -- odd while the writer is inside
+     * it, even when it is stable -- so the halving is what makes this count
+     * frames rather than twice as many of them. */
+    advanced = (seq == 0) ? 0u : (unsigned)((seq - view_frames.last) / 2u);
+    if (seq != 0) view_frames.last = seq;
+    if (advanced == 1u) {
+        view_frames.fresh++;
+        view_frames.run = 0;
+    } else if (advanced == 0u) {
+        view_frames.repeats++;
+        if (++view_frames.run > view_frames.worst_run)
+            view_frames.worst_run = view_frames.run;
+    } else {
+        view_frames.skips++;
+        view_frames.lost += advanced - 1u;
+        view_frames.run = 0;
+    }
+}
+
+/* The tally, five-secondly, on the same cadence pc-pace prints its own so the
+ * two lines in a log can be read against each other. */
+static void view_frames_report(void)
+{
+    Uint64 now;
+    double secs;
+
+    if (view_frames.on <= 0) return;
+    now = SDL_GetTicks64();
+    if (now - view_frames.t0 < 5000u) return;
+    secs = (double)(now - view_frames.t0) / 1000.0;
+    fprintf(stderr, "view-frames: %u presents in %.2f s (%.1f/s) -- %u fresh,"
+                    " %u repeats, %u skips (%u frames never shown),"
+                    " worst run %u\n",
+            view_frames.presents, secs, (double)view_frames.presents / secs,
+            view_frames.fresh, view_frames.repeats, view_frames.skips,
+            view_frames.lost, view_frames.worst_run);
+    fflush(stderr);
+    view_frames.t0 = now;
+    view_frames.presents = view_frames.fresh = view_frames.repeats = 0;
+    view_frames.skips = view_frames.lost = view_frames.worst_run = 0;
+}
+
 /* One frame: seqlock-copy, upscale, place, present. `frame` is the caller's
  * scratch so every path through this program shares the exact code. */
 static void viewer_present(struct viewer *vw, const struct view_opts *o,
@@ -1077,6 +1313,9 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     Uint64 tt0 = 0, tt1 = 0, tt2 = 0, tt3 = 0, tt4 = 0;
     struct platrevamp_view_geom g = viewer_geom(vw, o);
     struct platrevamp_rect rects[2];
+    /* The two screens as the upload wants them: the scaled buffers when there
+     * is a scale, and the seqlock's own frames when there is not. */
+    const uint32_t *up[2] = { NULL, NULL };
     SDL_Rect dst[2], src0, src1;
     int win_w = 0, win_h = 0, upper = 0, tries, got = 0;
     int sw = PLATREVAMP_VIEW_W, sh = PLATREVAMP_VIEW_H;
@@ -1144,6 +1383,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         viewer_draw_plates(vw, &src0, &dst[0], vw->src_w, vw->src_h, o->rs);
         viewer_blit_guest(vw, o, &src1, &dst[1]);
         viewer_draw_ui(vw, win_w, win_h, rects);
+        view_frames_note(0);
         SDL_RenderPresent(vw->ren);
         return;
     }
@@ -1159,10 +1399,33 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         int big = platrevamp_view_swaps_screens(&g) ? (upper ? 0 : 1)
                                                  : (upper ? 1 : 0);
 
-        platrevamp_view_upscale(frame[big], sw, sh,
-                             vw->scaled[0], vw->mid, o->rs, o->filter);
-        platrevamp_view_upscale(frame[big ^ 1], sw, sh,
-                             vw->scaled[1], vw->mid, o->rs, o->filter);
+        /*
+         * AT SCALE 1 THERE IS NOTHING TO SCALE, and the buffer the seqlock
+         * already filled is the one to upload. platrevamp_view_upscale answers a
+         * scale of 1 with a memcpy whatever the filter says, so calling it
+         * here moved the whole frame a second time to arrive at the bytes we
+         * were already holding. Measured on the RG556 at hd3d 3, where a
+         * screen is 768x576 and there are two of them: 1.30 ms a frame of the
+         * window's own 3.77 ms between two refreshes, and the frame's worst
+         * scene went from 14.61% of presents repeated to 12.90%. A window
+         * that overruns a refresh shows the previous picture twice, so this
+         * was buying repeats with nothing.
+         *
+         * Scale 1 is not a corner either -- the front door picks it for every
+         * filter but scale2x (mmo_frontdoor_apply), because both resolutions
+         * hand over a frame that already carries the engine's own sub-pixels.
+         */
+        if (o->rs > 1) {
+            platrevamp_view_upscale(frame[big], sw, sh,
+                                 vw->scaled[0], vw->mid, o->rs, o->filter);
+            platrevamp_view_upscale(frame[big ^ 1], sw, sh,
+                                 vw->scaled[1], vw->mid, o->rs, o->filter);
+            up[0] = vw->scaled[0];
+            up[1] = vw->scaled[1];
+        } else {
+            up[0] = frame[big];
+            up[1] = frame[big ^ 1];
+        }
     }
     if (view_trace.on) tt2 = SDL_GetPerformanceCounter();
     /* Into the corner of a texture sized for the widest frame; the rest of it
@@ -1170,8 +1433,8 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     {
         SDL_Rect full = { 0, 0, sw * o->rs, sh * o->rs };
 
-        SDL_UpdateTexture(vw->tex[0], &full, vw->scaled[0], sw * o->rs * 4);
-        SDL_UpdateTexture(vw->tex[1], &full, vw->scaled[1], sw * o->rs * 4);
+        SDL_UpdateTexture(vw->tex[0], &full, up[0], sw * o->rs * 4);
+        SDL_UpdateTexture(vw->tex[1], &full, up[1], sw * o->rs * 4);
         view_src_rects(o, sw, sh, &src0, &src1);
     }
     if (view_trace.on) tt3 = SDL_GetPerformanceCounter();
@@ -1244,6 +1507,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     viewer_draw_plates(vw, &src0, &dst[0], sw, sh, o->rs);
     viewer_blit_guest(vw, o, &src1, &dst[1]);
     viewer_draw_ui(vw, win_w, win_h, rects);
+    view_frames_note(s0);
     SDL_RenderPresent(vw->ren);
 
     if (view_trace.on) {
@@ -1380,17 +1644,18 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
             st = viewer_attach(vw, o->name);
             if (st == ATTACH_OK) {
                 fprintf(stderr, "platrevamp-view: attached to '%s'\n", o->name);
-                if (!o->no_audio) {
+                if (!o->no_audio)
                     audio.v = vw->shm;
-                    /* Play from now, not from a ring of stale samples
-                     * published before this window existed. */
-                    audio.tail = vw->shm->audio_head;
-                    adev = view_audio_open(&audio, o->audio_device);
-                }
                 /* The typing page is named after this one and exists for as
                  * long as the window does, so a client that opens a text field
                  * at any point in the session finds somewhere to be typed to. */
                 view_input_open_text(in, o->name);
+                /* And the page the game paces against, for the same span and
+                 * named the same way. Only where this renderer really presents
+                 * on the panel: a window paced by SDL_Delay would be
+                 * publishing its OWN clock, and a game pacing to that is a
+                 * loop chasing itself. platform.h says the rest. */
+                if (vw->vsync) mmo_plat_vsync_publish(o->name);
                 state = VIEW_LIVE;
                 vw->status_changed_ms = SDL_GetTicks64();
             } else if (st == ATTACH_BAD_VERSION) {
@@ -1421,6 +1686,34 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
         }
 
         if (state == VIEW_LIVE) {
+            /*
+             * THE DEVICE OPENS AT THE GAME'S RATE, AND NOT BEFORE IT KNOWS IT.
+             *
+             * `audio_rate` is 0 until the game has published once, and this
+             * used to open the device the moment the page attached and fall
+             * back to the console's 32,728 Hz for that 0. A window that won
+             * that race played the game's 48,000 material through a 32,728
+             * device for the whole session -- low pitched and glitchy -- and
+             * it is opened once and never revisited, so the run never
+             * recovered. Offline always won it, because the game reaches its
+             * title at once while a join takes seconds; that is why it sounded
+             * broken on one row and fine on the other.
+             *
+             * The game states its rate before the first publish now
+             * (platrevamp_mixer.c), so this only has to wait for the first
+             * publish rather than guess what it will say.
+             */
+            if (adev == 0 && !o->no_audio && vw->shm != NULL
+                && vw->shm->audio_rate != 0) {
+                /* Play from now, not from a ring of stale samples published
+                 * before this window existed. */
+                audio.tail = vw->shm->audio_head;
+                audio.frac = 0;
+                /* One ring frame per output frame until the governor has a
+                 * cushion to steer by. */
+                audio.step = audio.base != 0 ? audio.base : VIEW_STEP_ONE;
+                adev = view_audio_open(&audio, o->audio_device);
+            }
             /*
              * Start the sound only once there is a cushion, and re-establish it
              * after a starve. Producer and device run at the same rate by
@@ -1458,37 +1751,116 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                 }
             }
             /*
-             * The governor. The game and the audio device share no clock: the
-             * paced game mixes a shade over 32,728 frames per wall second
-             * (measured +55/s on Windows), the device drains exactly its own
-             * rate, and a stall adds a burst on top. Nothing else ever takes
-             * frames OUT, so the backlog between them only climbs — ~1.7 ms
-             * of new latency a second — until it hits the ring's capacity,
-             * where the read helper pins playback exactly one full ring
-             * (one second) late for the rest of the run. The starve repair
-             * above never fires on the way up; this is the matching half
-             * that works from above. A few frames above the cushion, drop a
-             * frame or a few per pass — a 30 µs seam at most 60 times a
-             * second, beneath hearing. Grossly behind (a debugger, the
-             * pinned state), reland on the cushion in one move and say so
-             * in the log.
+             * The governor, and it steers a RATE now rather than cutting the
+             * waveform. The game and the audio device share no clock: the game
+             * mixes one frame's audio per simulated frame, so what it makes in
+             * a wall second is its frame rate times a constant, and the device
+             * drains its own crystal's idea of the rate. Nothing else takes
+             * frames out, so the backlog between them walks -- one way until
+             * it hits the ring's capacity and playback pins a whole second
+             * late, the other until the ring runs dry and the starve repair
+             * above re-lands it.
+             *
+             * It used to be answered by DROPPING a frame or a few per pass,
+             * which is sixty seams a second in the waveform. Measured on the
+             * handheld once the game was paced on the display: trims climbing
+             * at sixty a second for as long as the game held its rate. So the
+             * cushion's error steers the fractional step the callback reads
+             * at instead -- proportional, slew-limited, and clamped to half a
+             * per cent, which is a pitch offset nothing can hear and no seam
+             * at all. Steady state leaves the backlog a little off target,
+             * which is what proportional control does and costs a few
+             * milliseconds of latency.
+             *
+             * The one cut left is for being grossly behind (a debugger, the
+             * pinned state): half a per cent would take minutes to walk back a
+             * second of backlog, so that one re-lands on the cushion in a
+             * single move and says so in the log.
+             *
+             * AND IT STEERS ONLY WHERE THERE IS SOMETHING TO STEER AGAINST,
+             * which is the half of this that was missing. It was written for
+             * a guest paced on a display: that guest really does produce a
+             * steady fraction of a per cent more audio than the device drains
+             * for as long as the session lasts, and a rate is the only answer
+             * that is not a seam. A guest keeping the CONSOLE'S own frame has
+             * no such offset -- two free-running crystals a few parts per
+             * million apart -- so proportional control on the cushion has
+             * nothing to correct and spends its whole authority hunting the
+             * target. Measured on this machine 2026-09-08, unlocked, over
+             * 23 s: the backlog oscillated 5877..6976 around a 6144 target
+             * and the rate swung +0.500% to -0.215% and back. Half a per cent
+             * of WANDER is a slow vibrato, and it is far easier to hear than
+             * the fixed offset the clamp was sized against.
+             *
+             * So: paced on the display, steer. Keeping the console's frame,
+             * hold the step at the rate the page states and let the gross cut
+             * be the only thing that ever moves it -- which is exactly what
+             * this did before the handheld needed otherwise.
              */
             if (adev != 0 && audio_started) {
                 uint32_t head = __atomic_load_n(&vw->shm->audio_head,
                                                 __ATOMIC_ACQUIRE);
+                /* The cushion to hold, and it is the one playback starts on
+                 * and the starve repair re-lands on: steering towards any
+                 * other number would quietly move the latency between a
+                 * sound existing and a player hearing it. */
+                uint32_t target = view_audio_scaled(vw->shm, 6144u);
                 uint32_t backlog, skip = 0;
+                long err, want_step, step, base;
+                long long refresh = 0, refresh_period = 0;
+                int steering;
+
+                /* The same question the pacer asks, asked of the same marks:
+                 * this window's own, because this window is the one that makes
+                 * them. `vsync` is the condition the page is published under,
+                 * so a window that only looks vsynced is not mistaken for one
+                 * the game is following. ASKED BEFORE THE DEVICE LOCK: the
+                 * miss path in there can open and map a page, and the audio
+                 * callback must not wait behind that. */
+                steering = vw->vsync
+                           && mmo_plat_vsync_next(&refresh, &refresh_period) > 0;
 
                 SDL_LockAudioDevice(adev);
                 backlog = head - audio.tail;
                 if (backlog > view_audio_scaled(vw->shm, 16384u)) {
                     skip = backlog - view_audio_scaled(vw->shm, 6144u);
-                } else if (backlog > view_audio_scaled(vw->shm, 8192u)) {
-                    skip = 1u + (backlog - view_audio_scaled(vw->shm, 8192u))
-                                / 1024u;
-                    if (skip > 8u) skip = 8u;
+                    audio.tail += skip;
+                    audio.trimmed += skip;
+                    backlog -= skip;
                 }
-                audio.tail += skip;
-                audio.trimmed += skip;
+                /* Read faster than the game writes while the cushion is deep,
+                 * slower while it is thin. The divisor sets how hard: a full
+                 * cushion of error asks for five per cent, so the clamp holds
+                 * until the error is down to a tenth of the cushion. */
+                /* The pitch first, the cushion second. The ratio is read
+                 * off the page every pass, so a game that changes its mixer's
+                 * rate mid-session is followed rather than played wrong for
+                 * the rest of the run -- and the governor's trim is a nudge
+                 * either side of THAT rather than either side of 1.0, which
+                 * would be a half-per-cent correction on top of a permanent
+                 * one. */
+                view_audio_rebase(&audio);
+                base = (long)(audio.base != 0 ? audio.base : VIEW_STEP_ONE);
+                if (!steering) {
+                    want_step = base;
+                } else {
+                    err = (long)backlog - (long)target;
+                    want_step = base
+                                + (err * base)
+                                  / ((long)(target != 0 ? target : 1u) * 20L);
+                    if (want_step < base - (long)VIEW_STEP_SWING)
+                        want_step = base - (long)VIEW_STEP_SWING;
+                    if (want_step > base + (long)VIEW_STEP_SWING)
+                        want_step = base + (long)VIEW_STEP_SWING;
+                }
+                step = (long)(audio.step != 0 ? audio.step : (uint32_t)base);
+                if (want_step > step + (long)VIEW_STEP_SLEW)
+                    step += (long)VIEW_STEP_SLEW;
+                else if (want_step < step - (long)VIEW_STEP_SLEW)
+                    step -= (long)VIEW_STEP_SLEW;
+                else
+                    step = want_step;
+                audio.step = (uint32_t)step;
                 SDL_UnlockAudioDevice(adev);
                 if (skip > view_audio_scaled(vw->shm, 6144u))
                     view_audio_logf("reskip: dropped %u frames to reland on "
@@ -1506,11 +1878,12 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                 Uint64 now_ms = SDL_GetTicks64();
                 uint32_t head = __atomic_load_n(&vw->shm->audio_head,
                                                 __ATOMIC_ACQUIRE);
-                uint32_t tail_now;
+                uint32_t tail_now, step_now;
                 uint64_t dropped_now, starved_now, trimmed_now;
 
                 SDL_LockAudioDevice(adev);
                 tail_now = audio.tail;
+                step_now = audio.step != 0 ? audio.step : VIEW_STEP_ONE;
                 dropped_now = audio.dropped;
                 starved_now = audio.starved;
                 trimmed_now = audio.trimmed;
@@ -1526,13 +1899,15 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                     audio_log_next = now_ms + 1000;
                     view_audio_logf("ring: backlog %u frames (%llu ms) "
                                     "dropped %llu starved %llu trimmed %llu "
-                                    "started %d",
+                                    "rate %+.3f%% started %d",
                                     head - tail_now,
                                     (unsigned long long)(head - tail_now)
                                         * 1000u / view_audio_rate(vw->shm),
                                     (unsigned long long)dropped_now,
                                     (unsigned long long)starved_now,
                                     (unsigned long long)trimmed_now,
+                                    ((double)step_now - (double)VIEW_STEP_ONE)
+                                        * 100.0 / (double)VIEW_STEP_ONE,
                                     audio_started);
                 }
             }
@@ -1597,6 +1972,20 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
         } else {
             viewer_present_message(vw, o, &msg);
         }
+
+        /*
+         * THE REFRESH JUST HAPPENED. A vsynced present returns when the panel
+         * has taken the buffer, so this line is the display's own clock read
+         * at the one place in the program that can see it. What reads it is
+         * the game's pacer, and only where the game is in this process (an
+         * app): platform.h says why, and says what happens where it is not.
+         *
+         * Only when the renderer really is vsynced. A window paced by
+         * SDL_Delay would be marking its OWN clock, and a game pacing to that
+         * would be a loop chasing itself rather than the panel.
+         */
+        if (vw->vsync)
+            mmo_plat_vsync_mark();
 
         /*
          * --shot: one picture and out, whichever picture this is. A shot of the
@@ -1673,6 +2062,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
             if (next_tick > now) SDL_Delay((Uint32)(next_tick - now));
             next_tick += platrevamp_view_pace_ms(tick);
         }
+        view_frames_report();
         waited_ms += platrevamp_view_pace_ms(tick);
     }
 
@@ -1706,6 +2096,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
      * missing a second later by the pid check. */
     if (vw->shm != NULL) vw->shm->in_quit = 1;
     view_input_close_text(in);
+    mmo_plat_vsync_unpublish();
     return rc;
 }
 
@@ -1981,10 +2372,16 @@ int main(int argc, char **argv)
         SDL_Quit();
         return 1;
     }
-    /* Retail's art for the UI layer: --theme, then PLATREVAMP_THEME, then a
-     * theme/ folder beside the program. The art is retail's and is not
-     * shipped, so an unpointed window simply keeps its primitive look —
-     * only a named theme that will not load is worth a line on stderr. */
+    /*
+     * The art for the UI layer. Retail's when the player points at an
+     * extracted client (--theme, then PLATREVAMP_THEME, then a theme/ folder
+     * beside the program), and OURS when they do not: view_ui_skin.c paints
+     * the same sheets the region table was measured against, so the themed
+     * look is what every window gets by default on every platform, with
+     * nothing to install and nothing to extract. Called unconditionally for
+     * that reason. Only a NAMED theme that will not load is worth a line on
+     * stderr; having none is the ordinary case now, not a fault.
+     */
     {
         char fallback[1024];
         const char *dir = o.theme;
@@ -2015,8 +2412,7 @@ int main(int argc, char **argv)
             }
             dir = fallback;
         }
-        if (dir[0] != '\0')
-            view_ui_theme_up(&vw.ui_gpu, vw.ren, dir);
+        view_ui_theme_up(&vw.ui_gpu, vw.ren, dir);
     }
     rc = viewer_run(&vw, &o, &in);
     viewer_close_video(&vw);

@@ -125,7 +125,9 @@ static int is_other_trainer(int catalog, int gender)
 
 static int select_rows(const mmo_creator *c)
 {
-    return c->list.held + 1;
+    /* A fixed list has no NEW CHARACTER row to reserve the slot past the end
+     * for, so the rows ARE the characters. */
+    return c->list.held + (c->fixed ? 0 : 1);
 }
 
 static int step_rows(const mmo_creator *c)
@@ -181,6 +183,27 @@ void mmo_creator_reset(mmo_creator *c)
     c->region = mmo_region_default();
     c->appear = gender_trainer_index(0);
     c->submitted = 0;
+}
+
+void mmo_creator_fix_list(mmo_creator *c, int on)
+{
+    if (c)
+        c->fixed = on ? 1 : 0;
+}
+
+void mmo_creator_direct_new(mmo_creator *c, int on)
+{
+    if (c)
+        c->direct_new = on ? 1 : 0;
+}
+
+int mmo_creator_wants_new(const mmo_creator *c)
+{
+    /* Still on the list is the whole point: a direct new game never walks the
+     * name, gender, region and body steps, so the step not having moved is
+     * what says the press was taken. */
+    return c != NULL && c->direct_new && c->creating
+           && c->step == MMO_CREATOR_SELECT;
 }
 
 void mmo_creator_set_list(mmo_creator *c, const mmo_character_list *list)
@@ -270,6 +293,22 @@ int mmo_creator_confirm(mmo_creator *c)
 
     switch (c->step) {
     case MMO_CREATOR_SELECT:
+        if (c->fixed) {
+            /* Nothing on the menu the other branch opens exists here: PLAY is
+             * the only verb, and the row is the pick.
+             *
+             * A refusal is not cleared on the way through, the way it is
+             * below. On a fixed list there is no create for a refusal to be
+             * about: it is the reason this row cannot be opened at all (a save
+             * naming a species the loaded packages cannot draw), so it stays
+             * up and A does nothing. */
+            if (c->refused[0] || c->cursor >= c->list.held)
+                return 0;
+            c->pick = c->cursor;
+            c->acting = -1;
+            c->creating = 0;
+            return 1;
+        }
         c->refused[0] = '\0';
         if (c->cursor < c->list.held) {
             /* Not the pick itself: a character is also the one thing on this
@@ -283,6 +322,12 @@ int mmo_creator_confirm(mmo_creator *c)
         c->pick = -1;
         c->acting = -1;
         c->creating = 1;
+        if (c->direct_new) {
+            /* The caller makes this one. Nothing below is asked, and the step
+             * stays where it is so the screen does not flicker through a
+             * creator nobody is going to finish. */
+            return 1;
+        }
         c->name[0] = '\0';
         c->gender = 0;
         c->region = mmo_region_default();
@@ -414,6 +459,7 @@ void mmo_creator_refuse(mmo_creator *c, const char *why)
         n = sizeof c->refused - 1;
     memcpy(c->refused, why, n);
     c->refused[n] = '\0';
+    c->pick = -1;
     /* The reason is read on the list the refusal put the player back on, and
      * not on the name step: the lobby hands that step straight to the engine's
      * naming screen, which has nowhere to print a sentence of ours. The cursor
@@ -504,6 +550,10 @@ const char *mmo_creator_hint(const mmo_creator *c)
     case MMO_CREATOR_SELECT:
         if (c->refused[0])
             return c->refused;
+        if (c->fixed)
+            return "A TO CHOOSE";
+        if (c->direct_new)
+            return c->list.held ? "A TO CHOOSE   NEW GAME TO START ONE" : "A  NEW GAME";
         return c->list.held ? "A TO CHOOSE   NEW CHARACTER TO CREATE" : "A  NEW CHARACTER";
     case MMO_CREATOR_ACTION:
         return "A TO CHOOSE   B GOES BACK";
@@ -585,7 +635,11 @@ int mmo_creator_row_at(const mmo_creator *c, int idx, mmo_creator_row *out)
                      ch->gender == 1 ? "F" : (ch->gender == 0 ? "M" : "?"),
                      mmo_region_name(ch->region));
         } else {
-            snprintf(out->text, sizeof out->text, "NEW CHARACTER");
+            /* NEW GAME, not NEW CHARACTER, where the caller starts one: offline
+             * that row is the cartridge's own opening and the player knows it
+             * by the cartridge's own name for it. */
+            snprintf(out->text, sizeof out->text, "%s",
+                     c->direct_new ? "NEW GAME" : "NEW CHARACTER");
         }
         return 1;
 

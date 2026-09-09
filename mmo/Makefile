@@ -76,7 +76,12 @@ STD    ?= -std=gnu99 -fms-extensions -fno-strict-aliasing -fwrapv -fcommon
 # -MMD -MP emits a .d beside every object listing the headers it read, so editing
 # a header rebuilds what included it. Without this an edited struct leaves stale
 # objects linked against the new one, and the tests report field-by-field garbage.
-CFLAGS ?= $(ABI) $(OPTFLAGS) $(STD) -MMD -MP -Wall -Wextra -Wno-unused-parameter -I$(ROOT)/include -I$(BUILD)/gen
+# mods/platrevamp/include is on this path for ONE header: blackcompose.h, the
+# Gen 5 sprite composer shared by the plugin that draws a loop live and the
+# fill that bakes one. It has to live where the ENGINE's mod build can see it
+# -- that build gets `<mod>/include` and does not get mmo/include -- so the
+# lib and the launcher reach across to it rather than the mod reaching here.
+CFLAGS ?= $(ABI) $(OPTFLAGS) $(STD) -MMD -MP -Wall -Wextra -Wno-unused-parameter -I$(ROOT)/include -I$(ROOT)/mods/platrevamp/include -I$(BUILD)/gen
 LDFLAGS?= $(ABI) -no-pie
 LDLIBS ?= -lm
 
@@ -165,6 +170,7 @@ TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC)) \
           $(BUILD)/obj/viewer/view_ui.o \
           $(BUILD)/obj/viewer/view_ui_game.o \
           $(BUILD)/obj/viewer/view_ui_theme.o \
+          $(BUILD)/obj/viewer/view_ui_skin.o \
           $(BUILD)/obj/launcher/launch_plan.o $(BUILD)/obj/launcher/launch_menu.o \
           $(BUILD)/obj/launcher/feed.o \
           $(BUILD)/obj/launcher/feed_verify.o
@@ -723,6 +729,20 @@ VIEWER  ?= $(BUILD)/platrevamp-view$(EXE)
 # src/platform.c is the fifth of these and the reason the window has no #ifdef
 # in it: the shared page, the child processes and the two or three directories
 # a program has to be told about are one file (include/platform.h).
+# THE WINDOW'S OWN FACE, COMPILED IN. A font read out of a folder beside the
+# program is a font that can go missing, and this one is half the difference
+# between a finished window and a debug overlay, so it is part of the binary
+# rather than something to install. Noto Sans Medium, SIL Open Font License
+# 1.1 (res/fonts/OFL.txt), which is the family retail draws these same
+# surfaces with. The theme's own face still wins where a player pointed at an
+# extracted client, because that one carries CJK and this one does not.
+NOTOTTF := $(ROOT)/res/fonts/NotoSans-Medium.ttf
+NOTOSRC := $(BUILD)/gen/view_font_noto.c
+
+$(NOTOSRC): $(NOTOTTF) $(ROOT)/tools/bin2c.py
+	@mkdir -p $(dir $@)
+	@python3 $(ROOT)/tools/bin2c.py $(NOTOTTF) $@ view_ui_noto
+
 VIEWSRC := $(ROOT)/viewer/viewer.c $(ROOT)/viewer/view_geom.c \
            $(ROOT)/viewer/view_font.c $(ROOT)/viewer/view_input.c \
            $(ROOT)/viewer/view_status.c $(ROOT)/viewer/view_hud.c \
@@ -732,10 +752,12 @@ VIEWSRC := $(ROOT)/viewer/viewer.c $(ROOT)/viewer/view_geom.c \
            $(ROOT)/viewer/view_ui_wins.c $(ROOT)/viewer/view_ui_party.c \
            $(ROOT)/viewer/view_ui_gtl.c $(ROOT)/viewer/view_ui_mail.c \
            $(ROOT)/viewer/view_ui_theme.c \
+           $(ROOT)/viewer/view_ui_skin.c \
            $(ROOT)/src/charcode.c \
            $(ROOT)/src/deflate.c \
            $(ROOT)/src/devenv.c \
-           $(ROOT)/src/platform.c
+           $(ROOT)/src/platform.c \
+           $(NOTOSRC)
 VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
            $(ROOT)/viewer/view_input.h $(ROOT)/viewer/view_status.h \
            $(ROOT)/viewer/view_hud.h \
@@ -745,8 +767,10 @@ VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
            $(ROOT)/viewer/view_ui_party.h $(ROOT)/viewer/view_ui_gtl.h \
            $(ROOT)/viewer/view_ui_mail.h \
            $(ROOT)/viewer/view_ui_theme.h \
+           $(ROOT)/viewer/view_ui_skin.h \
            $(ROOT)/include/view_channel.h $(ROOT)/include/text_channel.h \
            $(ROOT)/include/status_channel.h $(ROOT)/include/hud_channel.h \
+           $(ROOT)/include/vsync_channel.h \
            $(ROOT)/include/charcode.h $(ROOT)/include/platform.h
 SDL2_CONFIG ?= sdl2-config
 VIEWFLAGS ?= $(VIEWOPT) -std=gnu99 -Wall -Wextra -Wno-unused-parameter \
@@ -790,6 +814,8 @@ $(VIEWER): $(VIEWSRC) $(VIEWHDR) $(PIN)
 LAUNCHER  ?= $(BUILD)/platrevamp-launch$(EXE)
 LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/launch_plan.c \
+             $(ROOT)/launcher/nitrorom.c \
+             $(ROOT)/launcher/speciescompose.c \
              $(ROOT)/launcher/soundcompose.c \
              $(ROOT)/launcher/followcompose.c \
              $(ROOT)/launcher/launch_menu.c \
@@ -802,17 +828,23 @@ LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/src/platform.c \
              $(ROOT)/src/token.c \
              $(ROOT)/src/cartridge.c $(ROOT)/src/imports.c \
+             $(ROOT)/src/charcode.c \
              $(ROOT)/src/offline_import.c $(ROOT)/src/offline_chain.c \
              $(ROOT)/src/save_bundle.c \
              $(ROOT)/src/codec.c \
              $(ROOT)/viewer/view_font.c
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
              $(ROOT)/include/save_bundle.h \
+             $(ROOT)/launcher/nitrorom.h \
+             $(ROOT)/launcher/speciescompose.h \
+             $(ROOT)/src/species_port.gen.h \
+             $(ROOT)/include/species_port.h \
              $(ROOT)/launcher/soundcompose.h $(ROOT)/src/soundtables.gen.h \
              $(ROOT)/launcher/followcompose.h \
              $(ROOT)/src/follower_fill.gen.h \
              $(ROOT)/src/follower_index.gen.h \
              $(ROOT)/include/cartridge.h $(ROOT)/include/imports.h \
+             $(ROOT)/include/charcode.h $(ROOT)/src/charcode_glyphs.gen.h \
              $(ROOT)/launcher/launch_gui.h \
              $(ROOT)/launcher/feed.h \
              $(ROOT)/launcher/fetch.h $(ROOT)/launcher/update.h \

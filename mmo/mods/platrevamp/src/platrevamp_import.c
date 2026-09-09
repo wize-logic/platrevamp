@@ -74,6 +74,9 @@ extern unsigned long long pc_irq_frames(void);
 /* platrevamp_boot.c: whether this run has a server behind it. */
 extern int platrevamp_session_configured(void);
 
+/* platrevamp_species.c: bind the species overlay's live count now. */
+extern void platrevamp_species_bind(void);
+
 /* platrevamp_save_blocks.c: every block this client keeps, whole. */
 extern int platrevamp_save_blocks_all(SaveData *save, mmo_save_block *out, int cap);
 
@@ -139,6 +142,15 @@ static int read_mon(BoxPokemon *bm, Pokemon *mon, int box, int slot,
     species = BoxPokemon_GetValue(bm, MON_DATA_SPECIES, NULL);
     if (species == 0)
         return 0;
+    /* Never hand a species this build has no tables for to the getters below:
+     * MON_DATA_LEVEL alone reads pl_personal past its end and corrupts the
+     * heap. A caller reaching this has skipped
+     * platrevamp_offline_save_unsupported, which is the door for this. */
+    if (!mmo_species_port_live((int)species)) {
+        printf("platrevamp: species %d is not in this build; no report can name it\n",
+               (int)species);
+        return 0;
+    }
 
     memset(out, 0, sizeof *out);
     out->pid = (s32)BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY, NULL);
@@ -246,6 +258,98 @@ static int read_mon(BoxPokemon *bm, Pokemon *mon, int box, int slot,
                               & MMO_MON_STATUS_MASK)
                       : 0;
     return 1;
+}
+
+/* --- a save this build cannot draw --------------------------------------- */
+
+/* Which package a species past this cartridge's own would have arrived in.
+ *
+ * THIS IS A RANGE RULE and it is the part that will age. Everything past the
+ * 493 the cartridge ships is filled by `mods/imports` today, because that is
+ * the only package appending to the five species-indexed archives
+ * (platrevamp_species.c). The day a second one appends, this has to ask the fill
+ * which package served the id rather than answer from the number. */
+static const char *package_for_species(int species)
+{
+    (void)species;
+    return "IMPORTS";
+}
+
+/* The species in one slot this build has no tables for, or 0.
+ *
+ * Both reads are table-free (`monDataBlockA->species` and a compare against
+ * SPECIES_NONE), which is what makes this askable at all: MON_DATA_LEVEL and
+ * MON_DATA_GENDER go through SpeciesData_FromMonSpecies, and that is exactly
+ * what falls over on a species the loaded packages do not carry. */
+static int slot_unsupported(BoxPokemon *bm)
+{
+    u32 species;
+
+    if (bm == NULL || !BoxPokemon_GetValue(bm, MON_DATA_SPECIES_EXISTS, NULL))
+        return 0;
+    species = BoxPokemon_GetValue(bm, MON_DATA_SPECIES, NULL);
+    if (species == 0 || mmo_species_port_live((int)species))
+        return 0;
+    return (int)species;
+}
+
+/*
+ * The first monster in this save this build cannot answer for, party before
+ * boxes; 0 when every one of them can be drawn. `why` takes a sentence naming
+ * the species and the package it needs, short enough for the lobby's hint.
+ *
+ * WHY THIS EXISTS. An MMO character's save is not a plain Platinum save: its
+ * party can name species this cartridge never had, and they are readable only
+ * while the package that supplies them is installed. Opening one without it
+ * used to be `fatal signal 11 (Segmentation fault) at address (nil)` -- the
+ * pl_personal read runs off the end of a 508-member archive, the engine's own
+ * assert says so and carries on, and the heap it corrupted takes the next free
+ * (measured 2026-09-08: SpeciesData_Free -> Heap_Free -> RemoveMBlock, from
+ * the exit reporter's own walk over the party). A package uninstalled, a save
+ * carried to another machine, a client rolled back are all foreseeable, and
+ * the answer to a foreseeable state is a named refusal.
+ *
+ * It refuses; it never repairs. Dropping the monster it cannot draw would be a
+ * client that eats Meloetta, and the file on disk is the player's.
+ */
+int platrevamp_offline_save_unsupported(SaveData *save, char *why, size_t cap)
+{
+    Party *party;
+    PCBoxes *boxes;
+    int bad = 0;
+    int i, count;
+    u32 b, s;
+
+    if (why != NULL && cap > 0)
+        why[0] = '\0';
+    if (save == NULL)
+        return 0;
+    /* This is the earliest anything asks what the packages carry, and the
+     * count is bound on first use -- unbound, every ported species reads as
+     * absent and a filled install would refuse its own save. */
+    platrevamp_species_bind();
+
+    party = SaveData_GetParty(save);
+    if (party != NULL) {
+        count = Party_GetCurrentCount(party);
+        for (i = 0; i < count && bad == 0; i++) {
+            Pokemon *mon = Party_GetPokemonBySlotIndex(party, i);
+
+            if (mon != NULL)
+                bad = slot_unsupported(Pokemon_GetBoxPokemon(mon));
+        }
+    }
+    boxes = SaveData_GetPCBoxes(save);
+    if (bad == 0 && boxes != NULL) {
+        for (b = 0; b < MAX_PC_BOXES && bad == 0; b++) {
+            for (s = 0; s < MAX_MONS_PER_BOX && bad == 0; s++)
+                bad = slot_unsupported(PCBoxes_GetBoxMonAt(boxes, b, s));
+        }
+    }
+    if (bad != 0 && why != NULL && cap > 0)
+        snprintf(why, cap, "SPECIES %d NEEDS THE %s PACKAGE",
+                 bad, package_for_species(bad));
+    return bad;
 }
 
 static int read_party(SaveData *save, mmo_import_mon *out, int cap)
@@ -568,6 +672,19 @@ static void write_report_at_exit(void)
     /* The report's header carries the FILE's hash, and the port defers the
      * file write until the burst settles, so ask for it before reading. */
     pc_card_backup_sync();
+    {
+        char why[64];
+
+        /* A save holding a species this build cannot answer for gets no
+         * report and no end frame: a report missing a monster would offer
+         * the server a character with a hole in it, and this run could not
+         * have read the monster to put in it anyway. The save on disk is
+         * untouched, which is the whole point. */
+        if (platrevamp_offline_save_unsupported(save, why, sizeof why) != 0) {
+            printf("platrevamp: no report for this save: %s\n", why);
+            return;
+        }
+    }
     (void)write_report(save, s_save_path);
     write_end_frame(s_save_path);
 }

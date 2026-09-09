@@ -201,7 +201,20 @@ void platrevamp_view_fill_split(int win_w, int win_h, int sec,
     if (sec > PLATREVAMP_VIEW_SEC_MAX) sec = PLATREVAMP_VIEW_SEC_MAX;
     fill_split_rest(win_w, win_h, &rest);
     want_w = rest.w * 8 / 5;
-    if (want_w > win_w) want_w = win_w;
+    /*
+     * NEVER PAST HALF THE WINDOW, at the top of the ramp as well as at rest.
+     * The resting width is capped at half by fill_split_rest, and this used to
+     * clamp the pen-wanted one to the whole window instead -- which is no cap
+     * at all, because eight fifths of something already near half is four
+     * fifths of the window. On anything narrower than about 1229 columns the
+     * band therefore overtook the world while the game was asking for the pen:
+     * 560 against 464 at 1024 wide, and 443 against 197 at 640, where the
+     * touch screen ends up five times the area of the screen it is a menu for.
+     * The same 46 per cent the overlay uses, so both fill placements answer
+     * the question the same way and the world is always the larger of the two.
+     */
+    if (want_w > win_w * 46 / 100) want_w = win_w * 46 / 100;
+    if (want_w < rest.w) want_w = rest.w;
     t = sec - PLATREVAMP_VIEW_SEC_MIN;
     den = PLATREVAMP_VIEW_SEC_MAX - PLATREVAMP_VIEW_SEC_MIN;
     panel->h = win_h;

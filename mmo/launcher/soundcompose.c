@@ -37,6 +37,7 @@
 
 #include "soundcompose.h"
 #include "soundtables.gen.h"   /* mmo/src, on the launcher include path */
+#include "nitrorom.h"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -57,67 +58,32 @@ enum { K_SEQ, K_SEQARC, K_BANK, K_WAVEARC, K_PLAYER, K_GROUP, K_PLAYER2,
 #define PT_BANK_LO 700
 #define PT_BANK_HI 705
 
-/* ------------------------------------------------------------------ err */
-static jmp_buf sJmp;
-static char *sErr;
-static size_t sErrCap;
+/*
+ * THE SHARED READER, UNDER THIS FILE'S OWN NAMES. nitrorom.c holds the image
+ * walk, the archive split and the refusal path that this file, followcompose.c
+ * and the species fill all need; the short names below are what the bodies
+ * here were written against, and mirror the porter's Python line for line.
+ */
+typedef MmoBlob blob;
+typedef MmoMembers members;
+#define die         mmo_nitro_die
+#define xmalloc     mmo_nitro_alloc
+#define xrealloc    mmo_nitro_grow
+#define rd16        mmo_nitro_rd16
+#define rd32        mmo_nitro_rd32
+#define wr16        mmo_nitro_wr16
+#define wr32        mmo_nitro_wr32
+#define blob_dup    mmo_nitro_dup
+#define read_file   mmo_nitro_read_file
 
-static void die(const char *fmt, ...)
+/* The engine porter's NitroRom, one question of it: the bytes of one file by
+ * its NitroFS path. No hint -- a sound archive that is not there is named by
+ * the label the caller already chose. */
+static blob nds_file(const blob rom, const char *want, const char *label)
 {
-    va_list ap;
-
-    va_start(ap, fmt);
-    if (sErr != NULL && sErrCap > 0)
-        vsnprintf(sErr, sErrCap, fmt, ap);
-    va_end(ap);
-    longjmp(sJmp, 1);
+    return mmo_nitro_file(rom, want, label, NULL);
 }
 
-static void *xmalloc(size_t n)
-{
-    void *p = malloc(n ? n : 1);
-
-    if (p == NULL)
-        die("out of memory (%zu bytes)", n);
-    return p;
-}
-
-static void *xrealloc(void *p, size_t n)
-{
-    void *q = realloc(p, n ? n : 1);
-
-    if (q == NULL)
-        die("out of memory (%zu bytes)", n);
-    return q;
-}
-
-/* ------------------------------------------------------------------ blob */
-typedef struct {
-    u8 *p;
-    u32 len;
-} blob;
-
-static blob blob_dup(const u8 *p, u32 len)
-{
-    blob b;
-
-    b.p = xmalloc(len);
-    if (len)
-        memcpy(b.p, p, len);
-    b.len = len;
-    return b;
-}
-
-static u16 rd16(const u8 *p) { return (u16)(p[0] | (p[1] << 8)); }
-static u32 rd32(const u8 *p)
-{
-    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
-}
-static void wr16(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
-static void wr32(u8 *p, u32 v)
-{
-    p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16); p[3] = (u8)(v >> 24);
-}
 
 typedef struct {
     u8 *p;
@@ -151,98 +117,6 @@ static void buf_zero(buf *b, u32 n)
 
 static void buf_u16(buf *b, u16 v) { u8 t[2]; wr16(t, v); buf_bytes(b, t, 2); }
 static void buf_u32(buf *b, u32 v) { u8 t[4]; wr32(t, v); buf_bytes(b, t, 4); }
-
-static blob read_file(const char *path)
-{
-    FILE *f = fopen(path, "rb");
-    long n;
-    blob b;
-
-    if (f == NULL)
-        die("cannot open %s", path);
-    fseek(f, 0, SEEK_END);
-    n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n < 0)
-        die("cannot size %s", path);
-    b.p = xmalloc((size_t)n);
-    b.len = (u32)n;
-    if (fread(b.p, 1, b.len, f) != b.len)
-        die("cannot read %s", path);
-    fclose(f);
-    return b;
-}
-
-/* ------------------------------------------------------------------ nds */
-/* The engine porter's NitroRom, reduced to one question: the bytes of one
- * file by its NitroFS path. */
-static blob nds_file(const blob rom, const char *want, const char *label)
-{
-    u32 fnt_off, fnt_sz, fat_off;
-    const u8 *fnt, *fat;
-    struct walk { u32 dir; char prefix[192]; } stack[64];
-    int top = 0;
-
-    if (rom.len < 0x160)
-        die("%s is too small to be a cartridge image", label);
-    fnt_off = rd32(rom.p + 0x40);
-    fnt_sz = rd32(rom.p + 0x44);
-    fat_off = rd32(rom.p + 0x48);
-    if (fnt_off + fnt_sz > rom.len || fnt_sz < 8)
-        die("%s has a broken NitroFS table", label);
-    fnt = rom.p + fnt_off;
-    fat = rom.p + fat_off;
-    stack[top].dir = 0xF000;
-    stack[top].prefix[0] = '\0';
-    top++;
-    while (top > 0) {
-        u32 off;
-        u16 first;
-        u32 p;
-        u16 fid;
-        char prefix[192];
-
-        top--;
-        off = rd32(fnt + (stack[top].dir & 0xFFF) * 8);
-        first = rd16(fnt + (stack[top].dir & 0xFFF) * 8 + 4);
-        snprintf(prefix, sizeof prefix, "%s", stack[top].prefix);
-        p = off;
-        fid = first;
-        while (p < fnt_sz && fnt[p] != 0) {
-            u8 flag = fnt[p++];
-            u8 namelen = flag & 0x7F;
-            char name[224];
-
-            if (p + namelen > fnt_sz)
-                die("%s has a broken name table", label);
-            snprintf(name, sizeof name, "%s%.*s", prefix, namelen, fnt + p);
-            p += namelen;
-            if (flag & 0x80) {
-                u16 sub = rd16(fnt + p);
-
-                p += 2;
-                if (top < 64) {
-                    stack[top].dir = sub;
-                    snprintf(stack[top].prefix, sizeof stack[top].prefix,
-                             "%s/", name);
-                    top++;
-                }
-            } else {
-                if (strcmp(name, want) == 0) {
-                    u32 a = rd32(fat + fid * 8);
-                    u32 b = rd32(fat + fid * 8 + 4);
-
-                    if (b > rom.len || a > b)
-                        die("%s: %s is off the end of the image", label, want);
-                    return blob_dup(rom.p + a, b - a);
-                }
-                fid++;
-            }
-        }
-    }
-    die("%s holds no %s", label, want);
-    return (blob){ 0, 0 };
-}
 
 /* ------------------------------------------------------------------ sdat */
 typedef struct {
@@ -2044,11 +1918,11 @@ int mmo_soundcompose(int track, int font, const char *pt_rom,
 {
     static sdat base, fo_font, fo_track;
     const char *font_rom, *track_rom;
+    jmp_buf jb;
 
-    sErr = err;
-    sErrCap = errcap;
-    if (setjmp(sJmp))
+    if (setjmp(jb))
         return -1;
+    mmo_nitro_catch(&jb, err, errcap);
     if (track == 0 && font == 0)
         die("platinum with platinum is the stock archive; nothing to compose");
     font_rom = font == 1 ? hg_rom : font == 2 ? bw_rom : NULL;

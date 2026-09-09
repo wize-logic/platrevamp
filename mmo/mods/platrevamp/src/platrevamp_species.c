@@ -52,6 +52,18 @@ static void bind_once(void)
         count, mmo_species_port_max());
 }
 
+/* Ask now rather than on the first species question.
+ *
+ * The offline front door has to know whether this build can draw the save's
+ * party BEFORE anything reads a species out of it (platrevamp_import.c), and
+ * "before" is the whole point: the first read of a species the packages do not
+ * carry is the one that corrupts the heap. pc_modfs_boot has long since run by
+ * then, so this only moves the question earlier, never asks it differently. */
+void platrevamp_species_bind(void)
+{
+    bind_once();
+}
+
 /* Each of these returns 1 and writes its answer when a fill served the species,
  * and 0 otherwise, which is the engine carrying on into its own arithmetic and
  * its own clamp. None of them substitutes anything. */

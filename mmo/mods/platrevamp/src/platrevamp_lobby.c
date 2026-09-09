@@ -210,6 +210,14 @@ static void Lobby_CycleFocus(Lobby *lobby)
     *slot = sFocusBorder[lobby->cycleIndex++];
 }
 
+/* Which trainer class draws the body a player picked. One table, read by
+ * three pictures that have to agree: the preview beside this list, the
+ * portrait on the trainer card (platrevamp_card.c) and the front the other
+ * player sees across a duel (platrevamp_link.c). Twenty-six of the offered
+ * bodies have no row and can have none: they are people this game draws in
+ * the field and never drew in a fight -- a mother, a receptionist, a baby in
+ * a pram -- so there is no picture of them to put on a card or across a
+ * battle, and the player's own stands in. */
 static const struct {
     int gfx;
     enum TrainerClass cls;
@@ -276,6 +284,8 @@ static const struct {
     { 124, TRAINER_CLASS_GALACTIC_GRUNT_MALE },
     { 125, TRAINER_CLASS_GALACTIC_GRUNT_FEMALE },
     { 175, TRAINER_CLASS_MAID },
+    /* Looker fights as PI, which is his own picture and nobody else's. */
+    { 213, TRAINER_CLASS_PI },
     { 120, TRAINER_CLASS_GALACTIC_BOSS },
     { 121, TRAINER_CLASS_COMMANDER_MARS },
     { 122, TRAINER_CLASS_COMMANDER_SATURN },
@@ -306,14 +316,25 @@ static const struct {
     { 218, TRAINER_CLASS_ARCADE_STAR },
 };
 
-static enum TrainerClass Lobby_ClassForGfx(int gfx, int gender)
+int platrevamp_body_trainer_class(int gfx)
 {
     unsigned i;
 
     for (i = 0; i < NELEMS(sGfxClass); i++) {
         if (sGfxClass[i].gfx == gfx)
-            return sGfxClass[i].cls;
+            return (int)sGfxClass[i].cls;
     }
+    return -1;
+}
+
+/* The same answer with the gender's own trainer standing in, for the two
+ * callers that must draw somebody. */
+int platrevamp_body_trainer_class_or_player(int gfx, int gender)
+{
+    int cls = platrevamp_body_trainer_class(gfx);
+
+    if (cls >= 0)
+        return cls;
     return gender ? TRAINER_CLASS_PLAYER_FEMALE : TRAINER_CLASS_PLAYER_MALE;
 }
 
@@ -345,7 +366,7 @@ static void Lobby_ShowSprite(Lobby *lobby, int gfx, int gender)
     if (gfx == lobby->previewGfx && lobby->trainerSprite != NULL)
         return;
     Lobby_HideSprite(lobby);
-    cls = Lobby_ClassForGfx(gfx, gender);
+    cls = (enum TrainerClass)platrevamp_body_trainer_class_or_player(gfx, gender);
     lobby->trainerSprite = SpriteSystem_NewManagedSpriteTrainer(
         lobby->spriteSys, lobby->spriteMan, lobby->pltt,
         TRAINER_SPRITE_X, TRAINER_SPRITE_Y, cls, FACE_FRONT, 0, lobby->heapID);
@@ -638,13 +659,15 @@ static TextColor Lobby_GenderColor(int gender)
 }
 
 /* Person cards that fit if NEW CHARACTER is reserved at the end. A third
- * person card is 8 rows and would eat the leftover 2-row slot. */
+ * person card is 8 rows and would eat the leftover 2-row slot. A fixed list
+ * (the offline front door) has no such row, so nothing is held back for it. */
 static int Lobby_CharFit(void)
 {
+    int fixed = platrevamp_lobby_creator()->fixed;
     int y = 1, n = 0;
-    int reserved = NEW_CARD_HEIGHT + 2;
+    int reserved = fixed ? 0 : NEW_CARD_HEIGHT + 2;
 
-    while (n < LOBBY_MAX_CARDS - 1) {
+    while (n < LOBBY_MAX_CARDS - (fixed ? 0 : 1)) {
         if (y + CHAR_CARD_HEIGHT + 2 + reserved > 24)
             break;
         y += CHAR_CARD_HEIGHT + 2;
@@ -733,7 +756,7 @@ static void Lobby_PaintSelect(Lobby *lobby)
         n++;
     }
     h = NEW_CARD_HEIGHT;
-    if (n < LOBBY_MAX_CARDS && y + h + 2 <= 24) {
+    if (!c->fixed && n < LOBBY_MAX_CARDS && y + h + 2 <= 24) {
         Window_Add(lobby->bgConfig, &lobby->cards[n], BG_LAYER_MAIN_0,
                    3, (u8)y, OPTION_WINDOW_WIDTH, (u8)h, 1, (u16)tile);
         Window_FillTilemap(&lobby->cards[n], 15);
@@ -960,7 +983,7 @@ static void Lobby_InputSelect(Lobby *lobby)
         Sound_PlayEffect(SE_CONFIRM_sseq_3);
         mmo_creator_confirm(c);
         if (mmo_creator_has_pick(c) || mmo_creator_ready(c)
-            || mmo_creator_has_delete(c))
+            || mmo_creator_has_delete(c) || mmo_creator_wants_new(c))
             platrevamp_lobby_commit();
     }
     (void)lobby;
@@ -986,7 +1009,7 @@ static void Lobby_InputCreate(Lobby *lobby)
         Lobby_SyncMenuCursor(lobby, c);
         mmo_creator_confirm(c);
         if (mmo_creator_has_pick(c) || mmo_creator_ready(c)
-            || mmo_creator_has_delete(c))
+            || mmo_creator_has_delete(c) || mmo_creator_wants_new(c))
             platrevamp_lobby_commit();
         return;
     }
@@ -1005,7 +1028,7 @@ static void Lobby_InputCreate(Lobby *lobby)
     c->cursor = (int)choice;
     mmo_creator_confirm(c);
     if (mmo_creator_has_pick(c) || mmo_creator_ready(c)
-        || mmo_creator_has_delete(c))
+        || mmo_creator_has_delete(c) || mmo_creator_wants_new(c))
         platrevamp_lobby_commit();
 }
 

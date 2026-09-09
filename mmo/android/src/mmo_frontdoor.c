@@ -77,6 +77,20 @@ struct fd_settings {
     int touch_alpha;   /* 0..100 */
     int touch_size;    /* 60..140, percent */
     int soundtrack;    /* 0 platinum, 1 heartgold, 2 blackwhite */
+    /*
+     * Whether this install walks into Johto and Kanto: the `hgss` world
+     * package, named or not named.
+     *
+     * A ROW, because on this device there is nothing else. The desktop leaves
+     * a world package out of the self-naming list on purpose -- which region a
+     * player can walk into is a choice somebody makes rather than one an
+     * install makes for them -- and says that choice with a typed `mods` row.
+     * An app has no typed row and no keyboard worth typing one on, so the
+     * choice had nowhere to live and a package sitting on the device was read
+     * by nothing at all. This is the same decision, taken the way a handheld
+     * can take it.
+     */
+    int world;         /* 0 sinnoh only, 1 johto and kanto as well */
 };
 
 /*
@@ -310,6 +324,7 @@ static void fd_settings_defaults(struct fd_settings *s)
     s->music = 100;
     s->sfx = 100;
     s->button = 0;
+    s->world = 0;              /* Sinnoh only, until somebody says otherwise */
 }
 
 static void fd_cfg_path(char *out, size_t cap)
@@ -416,6 +431,8 @@ static void fd_settings_load(struct fd_settings *s)
             s->sfx = fd_clampi(atoi(sp + 1), 0, 100);
         else if (strcmp(line, "button-mode") == 0)
             s->button = fd_name_index(fd_buttons, 3, sp + 1, 0);
+        else if (strcmp(line, "world") == 0)
+            s->world = strcmp(sp + 1, "hgss") == 0;
     }
     fclose(f);
 }
@@ -455,6 +472,10 @@ static void fd_settings_save(const struct fd_settings *s)
     fprintf(f, "filter %s\n", fd_filters[s->filter]);
     fprintf(f, "render-scale %d\n", s->rs);
     fprintf(f, "layout %s\n", fd_layouts[s->layout]);
+    /* Named rather than on/off, so the row still says WHICH world the day a
+     * second one exists and an older build reading this file gets Sinnoh
+     * rather than a region it cannot draw. */
+    fprintf(f, "world %s\n", s->world ? "hgss" : "sinnoh");
     fprintf(f, "ui-scale %d\n", s->ui_scale);
     fprintf(f, "music %d\n", s->music);
     fprintf(f, "sfx %d\n", s->sfx);
@@ -592,6 +613,37 @@ static int fd_uri_slot_ok(const char *uri, int slot, char *why, size_t cap)
     n = read(fd, hdr, sizeof hdr);
     close(fd);
     return fdl_slot_header(slot, hdr, n > 0 ? (size_t)n : 0, why, cap);
+}
+
+/*
+ * WHERE THE CONTENT PACKAGES LIVE, and it is made so somebody can PUT ONE
+ * THERE.
+ *
+ * The cartridge folder is the app's own external directory precisely because
+ * a person can reach it with a file manager or `adb push` and needs no
+ * permission from anybody to do so (mmo_android_main.c says so about the ROM).
+ * `mods` sits inside it and was, until now, the one thing in there nobody
+ * could write: the composers created it with mkdir's 0755, the storage layer
+ * turned that into group r-x, and every attempt to stage a package into a
+ * device that had ever pressed Play came back `Permission denied` -- while
+ * `ls` plainly showed the folder. The handheld therefore ran with no content
+ * package at all: Platinum's own art, and every species past 493 refused.
+ *
+ * So the folder is made HERE, once, at the same 0770 the system itself gives
+ * the directory above it, and an existing one is widened to match. Same
+ * directory, same owner, same group -- only the bit that says the person
+ * holding the device may put a file in it.
+ */
+static void fd_mods_root(char *out, size_t cap)
+{
+    const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
+
+    snprintf(out, cap, "%s/mods", ext != NULL && ext[0] != '\0' ? ext : ".");
+    if (mkdir(out, 0770) != 0 && errno != EEXIST)
+        return;
+    /* mkdir's mode is masked by the umask and an older build's folder is
+     * already there at 0750, so the mode is said again rather than asked for. */
+    chmod(out, 0770);
 }
 
 /* The folder a Platinum named by path sits in, for the desktop's own
@@ -902,26 +954,105 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
      * which is the only place an app can say anything at this point.
      */
     {
-        const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
         char root[512], pkg[64], probe[600], list[192];
         FILE *f;
 
-        snprintf(root, sizeof root, "%s/mods", ext != NULL ? ext : ".");
+        fd_mods_root(root, sizeof root);
         list[0] = '\0';
 
         /* A package is a DIRECTORY with a mod.toml in it (mmo/mods/), so the
          * manifest is what proves one is really there -- a bare directory
          * left behind by a half-finished push would otherwise pass. */
 
-        /* THE FOLLOWER PACKAGE NAMES ITSELF, first, because nobody can type
-         * it: it is filled from the player's own cartridge at the press
+        /*
+         * A CONTENT PACKAGE NAMES ITSELF, first and for the strongest reason:
+         * THIS APP HAS NO MODS ROW AT ALL. The desktop can at least be told to
+         * load `imports` in the settings file; here the list is whatever these
+         * few lines say, so a package pushed into the app's mods folder was
+         * read by nothing. That is how a device came to draw Platinum's own
+         * battle sprites and refuse every species past 493 in silence -- the
+         * Gen 5 art is `imports`, and nothing named it. A world package
+         * (`hgss`) is left out on purpose, the desktop's rule: which region a
+         * player can walk into is a choice somebody makes, not one an install
+         * makes for them.
+         */
+        {
+            static const char *const content[] = { "imports" };
+            size_t i;
+
+            for (i = 0; i < sizeof content / sizeof content[0]; i++) {
+                snprintf(probe, sizeof probe, "%s/%s/mod.toml", root,
+                         content[i]);
+                f = fopen(probe, "rb");
+                if (f == NULL) {
+                    /* SAID, not skipped. What this package holds is every
+                     * species past 493; without it the game draws Platinum's
+                     * own art and refuses the rest, which looks exactly like
+                     * a client ignoring the cartridges it was handed -- and
+                     * has now been reported that way twice. The line names
+                     * the folder because that is the whole of the fix. */
+                    fprintf(stderr, "frontdoor: no %s package in %s -- the"
+                            " game plays without it, drawing this cartridge's"
+                            " own art and no species past 493\n",
+                            content[i], root);
+                    continue;
+                }
+                fclose(f);
+                if (list[0] != '\0')
+                    snprintf(list + strlen(list), sizeof list - strlen(list),
+                             ",%s", content[i]);
+                else
+                    snprintf(list, sizeof list, "%s", content[i]);
+                fprintf(stderr, "frontdoor: content package %s\n", content[i]);
+            }
+        }
+
+        /*
+         * AND THE WORLD, WHEN THE PLAYER HAS ASKED FOR IT.
+         *
+         * `hgss` is 538 Johto and Kanto maps out of the player's own Heart
+         * Gold, and it is the one package that is not named just for being
+         * present: which region a player can walk into is a choice, and the
+         * desktop makes it say so in the `mods` row. The app's row is the
+         * World setting, and this is where it lands.
+         *
+         * REFUSED BY NAME when the package is not there, the soundtrack's
+         * rule and for the soundtrack's reason: the engine's claim walk skips
+         * a package it cannot find WITHOUT SAYING SO, and a player who asked
+         * for Johto and got Sinnoh has no way to tell whether the setting
+         * failed or the server simply did not send them there.
+         */
+        if (s.world) {
+            snprintf(probe, sizeof probe, "%s/hgss/mod.toml", root);
+            f = fopen(probe, "rb");
+            if (f != NULL) {
+                fclose(f);
+                if (list[0] != '\0')
+                    snprintf(list + strlen(list), sizeof list - strlen(list),
+                             ",hgss");
+                else
+                    snprintf(list, sizeof list, "hgss");
+                fprintf(stderr, "frontdoor: Johto and Kanto (hgss)\n");
+            } else {
+                fprintf(stderr, "frontdoor: Johto and Kanto asked for, but"
+                        " %s/hgss is not on this device -- Sinnoh is the only"
+                        " region this session can walk into\n", root);
+            }
+        }
+
+        /* THE FOLLOWER PACKAGE NAMES ITSELF TOO, because nobody can type it
+         * either: it is filled from the player's own cartridge at the press
          * (fd_go) rather than shipped, so unlike a soundtrack there is no
          * setting to read. The desktop plan does the same in plan_build. */
         snprintf(probe, sizeof probe, "%s/followers/mod.toml", root);
         f = fopen(probe, "rb");
         if (f != NULL) {
             fclose(f);
-            snprintf(list, sizeof list, "followers");
+            if (list[0] != '\0')
+                snprintf(list + strlen(list), sizeof list - strlen(list),
+                         ",followers");
+            else
+                snprintf(list, sizeof list, "followers");
             fprintf(stderr, "frontdoor: a Pokemon walks behind you"
                     " (followers)\n");
         }
@@ -1204,7 +1335,7 @@ struct fd_vrects {
  * output, retired the same way on 2026-09-07: every session mixes at 48,000
  * with cubic interpolation, which is the rate AAudio opens at here anyway.
  */
-#define FD_SROWS 13
+#define FD_SROWS 14
 
 struct fd_srects {
     struct platrevamp_rect panel, row[FD_SROWS], dec[FD_SROWS], inc[FD_SROWS];
@@ -1306,13 +1437,16 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
     case 6: snprintf(out, cap, "%d", s->music); break;
     case 7: snprintf(out, cap, "%d", s->sfx); break;
     /* EXPLICIT, not the default it used to be. The default arm here and in
-     * fd_srow_step is the button mode, so a row added without a case of its
-     * own does not sit inert -- it silently edits the buttons instead. */
+     * fd_srow_step is the LAST row, so a row added without a case of its own
+     * does not sit inert -- it silently edits that one instead. Every row
+     * above the last has its own case for exactly that reason. */
     case 8: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
     case 9: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
     case 10: snprintf(out, cap, "%d%%", s->touch_alpha); break;
     case 11: snprintf(out, cap, "%d%%", s->touch_size); break;
-    default: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
+    case 12: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
+    default: snprintf(out, cap, "%s",
+                      s->world ? "Johto and Kanto" : "Sinnoh only"); break;
     }
 }
 
@@ -1336,14 +1470,15 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
              break;
     case 11: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
              break;
-    default: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
+    case 12: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
+    default: s->world = !s->world; break;
     }
 }
 
 static const char *const fd_srow_label[FD_SROWS] = {
     "3D resolution", "Viewport", "Filter", "Render scale", "Layout",
     "UI scale (next start)", "Music", "SFX", "Button mode",
-    "Touch controls", "Pad opacity", "Pad size", "Soundtrack"
+    "Touch controls", "Pad opacity", "Pad size", "Soundtrack", "World"
 };
 
 static void fd_rom_ask(struct frontdoor *d, int slot)
@@ -1909,14 +2044,14 @@ static void fd_progress(void *ud, const char *line)
  */
 static int fd_go(struct frontdoor *d)
 {
-    char paths[3][512], err[192], probe[600];
-    const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
+    char paths[3][512], err[192], probe[600], root[512];
     int cached = 0;
     FILE *f;
 
     d->note[0] = '\0';
-    snprintf(probe, sizeof probe, "%s/mods/sound_%s_%s/mod.toml",
-             ext != NULL ? ext : ".", fd_track_pkg[d->set.soundtrack],
+    fd_mods_root(root, sizeof root);
+    snprintf(probe, sizeof probe, "%s/sound_%s_%s/mod.toml", root,
+             fd_track_pkg[d->set.soundtrack],
              fd_track_pkg[d->set.soundtrack]);
     f = d->set.soundtrack != 0 ? fopen(probe, "rb") : NULL;
     if (f != NULL)
@@ -1964,29 +2099,41 @@ static int fd_go(struct frontdoor *d)
      * appear, and the client already declines that by name on its own. So this
      * says why in the log and carries on, the desktop's rule (launcher.c).
      */
-    snprintf(probe, sizeof probe, "%s/mods/followers/mod.toml",
-             ext != NULL ? ext : ".");
-    f = fopen(probe, "rb");
-    if (f != NULL)
-        fclose(f);
-    if (f == NULL) {
+    /*
+     * ASKED EVERY PRESS, not only when the folder is empty.
+     *
+     * This used to skip the fill entirely when mods/followers/mod.toml was
+     * there, and that gate defeated the very mechanism underneath it. The
+     * filler stamps the package with the member BASES it allocated
+     * (composed.txt, "v1 566 470 201") precisely so that a player who later
+     * adds a package appending to the same archive gets the followers refilled
+     * around it -- and the app never let it look. Turn the World row on and
+     * `hgss` claims 470..658 of data/mmodel/mmodel.narc while the followers
+     * package still sits at the 470 it chose when it was alone: a hundred and
+     * eighty-nine members claimed twice, "later wins, 'hgss' loses", and the
+     * Pokemon walking behind the player wearing Johto's scenery.
+     *
+     * The cost of asking is a stat and a short read: mmo_followcompose_ensure
+     * returns 1 at once when the stamp still matches, and the cartridge copy
+     * behind fd_slot_cache is itself stamped with the source's uri and size,
+     * so nothing is copied or composed twice. The desktop has always called it
+     * this way (launcher.c); this is the app catching up.
+     */
+    {
         char hg[512];
         const char *from = NULL;
 
         if (cached) {
             from = paths[MMO_LAUNCH_CART_HEARTGOLD];
-        } else {
-            fd_progress(d, "Copying your Heart Gold cartridge into the"
-                           " app...");
-            if (fd_slot_cache(&d->set, MMO_LAUNCH_CART_HEARTGOLD, hg,
-                              sizeof hg) == 0)
-                from = hg;
+        } else if (fd_slot_cache(&d->set, MMO_LAUNCH_CART_HEARTGOLD, hg,
+                                 sizeof hg) == 0) {
+            from = hg;
         }
         if (from == NULL) {
             fprintf(stderr, "frontdoor: no Heart Gold cartridge, so nothing"
                     " walks behind the player; the game starts without one\n");
-        } else if (fdl_compose_followers(from, fd_progress, d, err,
-                                         sizeof err) < 1) {
+        } else if (fdl_compose_followers(from, d->set.world, fd_progress, d,
+                                         err, sizeof err) < 1) {
             fprintf(stderr, "frontdoor: the follower package was not filled"
                     " (%s); the game starts without one\n", err);
         }
@@ -2022,6 +2169,15 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
      * an offline session left open, the image a session wrote on its way
      * out, the report the server took. Each is one sentence on the face. */
     fdl_root(getenv("PLATREVAMP_EXTERNAL_DIR"));
+    /* And the packages folder, before anything asks for it: made at the door
+     * rather than at the first Play so a device somebody wants to put a
+     * package on has somewhere to put it from the moment the app is installed
+     * (fd_mods_root). */
+    {
+        char root[512];
+
+        fd_mods_root(root, sizeof root);
+    }
     fdl_housekeep(d.note, sizeof d.note);
     d.nsaves = fdl_saves(d.saves, MMO_LAUNCH_SAVE_KEEP);
     d.offered = fdl_offer(&d.offer_save, &d.offer_server);

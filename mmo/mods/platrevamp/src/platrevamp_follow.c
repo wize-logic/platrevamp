@@ -74,10 +74,14 @@
 #include "generated/movement_types.h"
 
 #include "field/field_system.h"
+#include "field_system.h"       /* FieldSystem_HasChildProcess */
 
 #include "constants/player_avatar.h"
 #include "map_header.h"
 #include "map_object.h"
+#include "map_object_move.h"          /* MapObject_GetDxFromDir / GetDzFromDir */
+#include "map_tile_behavior.h"        /* TileBehavior_IsDoor / IsWarpEntrance* */
+#include "terrain_collision_manager.h" /* TerrainCollisionManager_CheckCollision */
 #include "party.h"
 #include "player_avatar.h"
 #include "pokemon.h"
@@ -128,9 +132,16 @@ static void no_follower(const char *why)
     fflush(stdout);
 }
 
+/* Whether an arrival has already put one on THIS map. Cleared with the rest of
+ * it when the map goes away, which is what makes it once per map: see
+ * seat_on_arrival below for why the ordinary "is one seated?" question cannot
+ * be asked while the arrival is still running. */
+static int g_arrived;
+
 static void forget(void)
 {
     g_gfx = -1;
+    g_arrived = 0;
 }
 
 /* Our object on this map, by the local id we gave it, or NULL. */
@@ -272,15 +283,61 @@ static int cooked(int gfx, int *large)
 
 /* Show or hide it, once per change of state so a steady bike is one line and
  * not one a frame. */
-static void hide_while_ridden(FieldSystem *fs, MapObject *obj)
+/*
+ * WHILE IT IS STANDING INSIDE THE PLAYER, NOBODY SHOULD SEE IT.
+ *
+ * A follower is created on the player's own tile -- that is the cartridge's
+ * placement and it is not ours to change -- and FOLLOW_PLAYER walks it off on
+ * the player's next step. Until that step it is on the same tile, and a
+ * Pokemon drawn on top of the trainer is the "it moves on top of the player"
+ * the owner reported (2026-09-08). It is worst right after an arrival, where
+ * the wait is however long the player stands still on the new map.
+ *
+ * So the tile decides whether it is drawn, the same way riding does. Nothing
+ * about the follow itself changes: it is where the cartridge puts it, doing
+ * what the cartridge's own movement type does, and simply not painted over the
+ * person it is following.
+ */
+static int nowhere_to_be(FieldSystem *fs, MapObject *obj)
+{
+    MapObject *player = MapObjectMan_GetPlayerMapObject(fs->mapObjMan);
+    int x, z;
+
+    if (player == NULL || obj == NULL) {
+        return 0;
+    }
+    x = MapObject_GetX(obj);
+    z = MapObject_GetZ(obj);
+    /* Inside the trainer, or inside the scenery. The second is the doorway a
+     * warp put it in and any wall a fly or a stair left behind the player: it
+     * is where it belongs to be standing and not where it can be seen
+     * standing, so it waits there until the player's first step walks it onto
+     * open ground. */
+    if (x == MapObject_GetX(player) && z == MapObject_GetZ(player)) {
+        return 1;
+    }
+    return TerrainCollisionManager_CheckCollision(fs, x, z) ? 1 : 0;
+}
+
+/* [tile_too] is off for the one moment it must be: an arrival. The follower is
+ * created on the player's tile by definition, so the tile rule would hide it
+ * for the whole map change -- and the map change is exactly when it should be
+ * seen stepping out of the doorway, under a screen that is fading in anyway.
+ * On a settled map the same tile means it has nowhere to be but inside the
+ * player, and then it is not drawn. */
+static void hide_while_ridden(FieldSystem *fs, MapObject *obj, int tile_too)
 {
     static int hidden = -1;
-    int want = ridden(fs);
+    int riding = ridden(fs);
+    int inside = tile_too && nowhere_to_be(fs, obj);
+    int want = riding || inside;
 
     if (want != hidden) {
         hidden = want;
         printf("platrevamp: follower %s\n",
-               want ? "hidden while you ride" : "back on its feet");
+               riding ? "hidden while you ride"
+                      : (inside ? "hidden until it has ground to stand on"
+                                : "back on its feet"));
         fflush(stdout);
     }
     MapObject_SetHidden(obj, want);
@@ -353,6 +410,135 @@ static int want_gfx(FieldSystem *fs, enum MapHeaderID header)
  */
 void platrevamp_follow_tick(FieldSystem *fs, int field_ready);
 
+/* Put one on the tile the player is standing on and let FOLLOW_PLAYER walk it
+ * off: the move task's first act is to notice the player has moved and step
+ * onto where they were, so a follower that starts underfoot is one that starts
+ * correctly rather than one that has to be placed behind a facing we would have
+ * to guess.
+ *
+ * THIS IS THE CARTRIDGE'S OWN PLACEMENT and it was checked rather than assumed:
+ * HeartGold's map change calls FollowMon_InitMapObject with the player's own
+ * arrival x, y and direction (pokeheartgold `field_warp_tasks.c:287`), which
+ * reaches MapObject_Create at exactly those coordinates with no offset
+ * (`follow_mon.c:1899`). Seating it "behind the player" would be our invention,
+ * not theirs. */
+static MapObject *create_follower(FieldSystem *fs, enum MapHeaderID header,
+                                  int want, const char *how)
+{
+    MapObject *player = MapObjectMan_GetPlayerMapObject(fs->mapObjMan);
+    MapObject *obj;
+    const char *where = "on your tile";
+    int dir, x, z, bx, bz;
+
+    if (player == NULL) {
+        return NULL;
+    }
+    dir = MapObject_GetFacingDir(player);
+    x = MapObject_GetX(player);
+    z = MapObject_GetZ(player);
+
+    /*
+     * ONE TILE BEHIND, WHICH IS OURS AND NOT THE CARTRIDGE'S (owner's call,
+     * 2026-09-08: "it's invented, but not everything can be derived").
+     *
+     * HeartGold puts it on the player's own tile and gets away with it because
+     * of machinery around the arrival that this port has no equivalent for, so
+     * copying the coordinate faithfully copies the wrong half: what a player
+     * sees here is a Pokemon inside them until they take a step. Behind is
+     * where it would have been anyway a moment later, and on a warp it is the
+     * doorway they just came through -- so the invented placement is the one
+     * that matches what the cartridge LOOKS like, which is the thing being
+     * ported.
+     *
+     * ALWAYS BEHIND, and the ground does not get a vote on the PLACEMENT.
+     * Asking terrain collision first was tried and was worse than useless: the
+     * tile behind a player who just came through a door IS the door, which is
+     * blocked, so all three measured arrivals declined and fell back underfoot
+     * -- the exact case this exists for. Whether it is DRAWN there is a
+     * separate question, and hide_while_ridden answers it: on blocked ground
+     * it waits, unseen, for the player's first step to put it on real ground
+     * behind them, which is the doorway emerge. On open ground it is simply
+     * there, behind them, from the first frame.
+     */
+    x -= MapObject_GetDxFromDir(dir);
+    z -= MapObject_GetDzFromDir(dir);
+    where = "behind you";
+
+    obj = MapObjectMan_AddMapObject(fs->mapObjMan, x, z, dir,
+                                    want, MOVEMENT_TYPE_FOLLOW_PLAYER, header);
+    if (obj == NULL) {
+        /* The table is full. A missing follower is a missing sprite; the
+         * engine's own answer to a full table is a NULL it writes through, and
+         * the crowd cull in platrevamp_boot.c is what keeps us away from it. */
+        return NULL;
+    }
+    MapObject_SetLocalID(obj, (u32)PLATREVAMP_FOLLOW_LOCALID);
+    /* The tile rule applies here too now. It was off at creation while the
+     * follower was created ON the player -- hiding it then would have hidden
+     * it for the whole arrival, which is when it should be seen coming through
+     * the door. It is created BEHIND them since, so the only way it is on their
+     * tile at this point is something having gone wrong, and a Pokemon drawn
+     * inside the trainer for even a frame is the thing being fixed. */
+    hide_while_ridden(fs, obj, 1);
+    g_gfx = want;
+    /* WHICH OF THE TWO SEATED IT, because that is the whole of the door
+     * behaviour and a log that does not say cannot be read afterwards. */
+    printf("platrevamp: follower gfx %d at (%d,%d), %s, %s\n", want,
+           MapObject_GetX(obj), MapObject_GetZ(obj), how, where);
+    fflush(stdout);
+    return obj;
+}
+
+/*
+ * THE FOLLOWER HAS TO EXIST WHILE THE DOOR IS STILL OPENING, or it never comes
+ * through one.
+ *
+ * A Platinum map change is a FieldTask from end to end (`field_map_change.c`:
+ * FieldTask_ChangeMap, FieldTransition_StartMapAndFadeInFieldWarp,
+ * FieldTask_FadeInFieldWarp), and the rest of this file only runs on a SETTLED
+ * field -- `fs->task == NULL`. So until this existed the follower could not be
+ * created until the whole arrival was over: it appeared underfoot at the
+ * player's final tile, invisible, and was first seen when the player took
+ * their next step. From the other side of the screen that is a follower that
+ * resets at every door, which is what the owner reported (2026-09-08).
+ *
+ * HeartGold creates it in map SETUP -- before the arrival animation -- so the
+ * object is there for the fade-in and steps onto the doorway as the player
+ * walks out of it. This is that moment, as near as this mod can stand to it.
+ *
+ * ONCE PER MAP, AND NOT BY ASKING WHETHER ONE IS SEATED. Under a task
+ * MapObjMan_LocalMapObjByIndex wants MAP_OBJ_STATUS_0 and finds nothing, so
+ * `seated()` answers NULL for the whole arrival and a lookup-driven create
+ * would add a follower every frame of the fade. `g_arrived` is the answer
+ * instead, cleared by forget() when the map stops running, which is exactly
+ * once per map.
+ *
+ * A CHILD PROCESS IS NOT AN ARRIVAL. An application over the field -- the bag,
+ * a battle -- also leaves the map running with this file's gate shut, and
+ * seating into one would be putting an object on a map somebody else is
+ * drawing over. Only the task-without-an-application case is a warp.
+ */
+static void seat_on_arrival(FieldSystem *fs)
+{
+    enum MapHeaderID header;
+    int want;
+
+    if (g_arrived || FieldSystem_HasChildProcess(fs)) {
+        return;
+    }
+    header = fs->location != NULL ? fs->location->mapHeaderID
+                                  : (enum MapHeaderID)0;
+    want = want_gfx(fs, header);
+    if (want < 0) {
+        return;
+    }
+    /* Whatever happens, this map has had its one attempt: a table that was
+     * full on the arrival frame is not a reason to try again every frame of
+     * the fade, and the settled tick below is the second chance. */
+    g_arrived = 1;
+    (void)create_follower(fs, header, want, "arriving");
+}
+
 void platrevamp_follow_tick(FieldSystem *fs, int field_ready)
 {
     enum MapHeaderID header;
@@ -370,7 +556,12 @@ void platrevamp_follow_tick(FieldSystem *fs, int field_ready)
          * is no longer running its map has really lost ours. */
         if (!FieldSystem_IsRunningFieldMap(fs)) {
             forget();
+            return;
         }
+        /* The map is up and something is still running on it -- on an arrival
+         * that is the warp's own task, and this is the one moment the follower
+         * has to exist for. */
+        seat_on_arrival(fs);
         return;
     }
 
@@ -404,37 +595,14 @@ void platrevamp_follow_tick(FieldSystem *fs, int field_ready)
             fflush(stdout);
             g_gfx = want;
         }
-        hide_while_ridden(fs, obj);
+        hide_while_ridden(fs, obj, 1);
         return;
     }
 
-    /* Nothing seated. Put it on the tile the player is standing on and let
-     * FOLLOW_PLAYER walk it off: the move task's first act is to notice the
-     * player has moved and step onto where they were, so a follower that
-     * starts underfoot is one that starts correctly rather than one that has
-     * to be placed behind a facing we would have to guess. */
-    player = MapObjectMan_GetPlayerMapObject(fs->mapObjMan);
-    if (player == NULL) {
-        return;
-    }
-
-    obj = MapObjectMan_AddMapObject(fs->mapObjMan,
-                                    MapObject_GetX(player),
-                                    MapObject_GetZ(player),
-                                    MapObject_GetFacingDir(player),
-                                    want, MOVEMENT_TYPE_FOLLOW_PLAYER, header);
-    if (obj == NULL) {
-        /* The table is full. A missing follower is a missing sprite; the
-         * engine's own answer to a full table is a NULL it writes through, and
-         * the crowd cull in platrevamp_boot.c is what keeps us away from it. */
-        return;
-    }
-    MapObject_SetLocalID(obj, (u32)PLATREVAMP_FOLLOW_LOCALID);
-    hide_while_ridden(fs, obj);
-    g_gfx = want;
-    printf("platrevamp: follower gfx %d at (%d,%d)\n", want,
-           MapObject_GetX(obj), MapObject_GetZ(obj));
-    fflush(stdout);
+    /* Nothing seated, and the map is settled: an arrival that could not seat
+     * one -- a full table, a party that only became walkable since -- gets its
+     * second chance here. */
+    (void)create_follower(fs, header, want, "on a settled map");
 }
 
 /* Called when the world is left, so a new session does not believe in the last

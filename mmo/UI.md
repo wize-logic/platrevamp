@@ -120,20 +120,34 @@ own SDL-free file) with checks in the suite, its `draw`/`event` in an SDL
 file. A rectangle the pointer must land in is arithmetic the suite holds,
 not a picture somebody eyeballs.
 
-## The art: retail's own, loaded at runtime
+## The art: ours by default, retail's when a player has it
 
-The theme PNGs are retail's and never enter this tree. The window loads
-them from an extracted retail client the player points it at — `--theme
-DIR`, `PLATREVAMP_THEME`, a `theme/` folder beside the program, or `theme` in
-launcher.cfg, where DIR is `data/themes/default`. `view_ui_theme.c` holds
-the ported *numbers*: which sheet each surface is cut from, every cell's
-xywh, the nine-patch splits and the tints (`origin: retail`, gfx.xml /
-gfx_ui.xml), plus the PNG reader (this client's own deflate.h under a
-filter pass) — all SDL-free and held by the suite. It also lends the glyph
-cache retail's face (res/fonts/NotoSansCJK-Medium.ttc). An element calls
-`view_ui_th(...)` first and paints its primitive look only when that
-returns 0, so a run with no theme is the same UI in flat colours — which is
-also what every headless pin sees.
+**The window is themed on every platform with nothing to install.**
+`view_ui_skin.c` paints this client's own art into the same four sheets the
+region table was measured against: the same sizes, the same cells, the same
+nine-patch splits, the same tints, our pixels. `view_ui_theme_up` reads a
+theme off disk if there is one and calls the painter if there is not, so
+nothing below that line can tell the two apart, and an Android package with
+an empty external directory, a fresh download, a headless pin and a
+developer's play.sh all draw the same window.
+
+The theme PNGs are retail's and never enter this tree. A player who has an
+extracted client can still put retail's own pixels over retail's own
+geometry, and that wins where it is given: `--theme DIR`, `PLATREVAMP_THEME`, a
+`theme/` folder beside the program, or `theme` in launcher.cfg, where DIR is
+`data/themes/default`. That path also lends the glyph cache retail's face
+(res/fonts/NotoSansCJK-Medium.ttc); without it the platform's own is used.
+A theme root that is simply absent is silent, because that is the ordinary
+case now. One that is present and will not load still says so on stderr.
+
+`view_ui_theme.c` holds the ported *numbers*: which sheet each surface is cut
+from, every cell's xywh, the nine-patch splits and the tints (`origin:
+retail`, gfx.xml / gfx_ui.xml), plus the PNG reader (this client's own
+deflate.h under a filter pass) and `view_ui_theme_source`, which is the same
+grid read backwards so the painter knows where to put things. All SDL-free
+and held by the suite. An element still calls `view_ui_th(...)` first and
+paints its flat primitives only when that returns 0, which now means only
+when the sheets could not be allocated at all.
 
 ## The palette and the manners
 
@@ -248,11 +262,13 @@ carries the `origin: retail` marker and the derivation; the short version:
 
 Five things are deliberately **not** retail's:
 
-* **The art ships separately.** The theme PNGs stay retail's: the window
-  loads them at runtime from an extracted client (see "The art" above) and
-  draws flat primitives without one. The icon reel is still unused — a
-  button is its label either way, which is what retail's small HUD does by
-  dropping the label and keeping the icon, inverted.
+* **The art is ours; only retail's copy of it ships separately.** The
+  window is themed out of the box on every platform because it paints its
+  own art into retail's measurements (see "The art" above). The theme PNGs
+  themselves stay retail's, loaded at runtime by a player who has an
+  extracted client. The icon reel is still unused: a button is its label
+  either way, which is what retail's small HUD does by dropping the label
+  and keeping the icon, inverted.
 * **The pixels scale.** Retail's UI is fixed-pixel — 630x42 is 630x42 on a
   4K monitor. Every retail number here is written at retail's own 12px font
   size and carried across with `view_ui_scale()`, so the proportions hold

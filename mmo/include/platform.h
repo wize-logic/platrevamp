@@ -470,6 +470,63 @@ unsigned mmo_plat_pid(void);
  */
 long mmo_plat_seconds(void);
 
+/*
+ * The same clock in nanoseconds, for the things a second is far too coarse
+ * for -- a frame is sixteen milliseconds and a display's refresh has to be
+ * predicted to a fraction of one. Same contract and the same reason for
+ * existing as mmo_plat_seconds above: every caller takes differences, and
+ * time() is not libc's in the fused binary.
+ */
+long long mmo_plat_mono_ns(void);
+
+/*
+ * THE DISPLAY'S OWN CLOCK, and the reason it is in the platform layer rather
+ * than in the window is that the two ends are in different files and, on the
+ * desktop, in different PROCESSES.
+ *
+ * A game paced against CLOCK_MONOTONIC and a window presenting on the panel's
+ * vsync are two clocks that will never agree: they are different crystals, so
+ * they run at different rates, and the phase between them walks. What the
+ * player sees when it walks past the moment the window samples the page is a
+ * frame shown twice and then one never shown at all -- the pair that reads as
+ * a stutter. Measured on the RG556 at about two pairs a SECOND, against the
+ * one every 5.75 s the rate difference alone accounts for; the rest is the
+ * publish instant itself moving, because it lands at the end of the frame's
+ * work and the work is 3 ms on a quiet frame and 15 on a busy one.
+ *
+ * The cure is for both ends to keep the SAME clock, which they can do when
+ * they are in one process (an app is): the window marks each refresh here, and
+ * the pacer asks here when the next one is due instead of adding a sixtieth to
+ * its own deadline. It then wakes on a refresh, spends the interval on the
+ * frame, and publishes before the next one -- so the window's next sample
+ * always finds exactly one new frame.
+ *
+ * Where nothing marks (the desktop's separate window process, a headless run,
+ * an app whose surface has gone away), `next` answers 0 and the caller keeps
+ * its own clock. That is the fallback, not a failure.
+ *
+ * `next` also hands back the interval it measured, because a caller pacing
+ * against refreshes needs it to tell a frame that fitted in one from a frame
+ * the display went past while it was still being made.
+ */
+void mmo_plat_vsync_mark(void);
+int mmo_plat_vsync_next(long long *when_ns, long long *period_ns);
+
+/*
+ * ...AND ACROSS TWO PROCESSES, which is the desktop and is where the cure
+ * above was doing nothing at all. The window calls publish() with the frame
+ * channel's name once it has a vsynced renderer; every mark after that is
+ * copied onto a small page of its own (vsync_channel.h) and `next` reads it
+ * there when nothing has marked in its own process. unpublish() takes the page
+ * down with the window, so a game cannot pace itself against the refreshes of
+ * a window that has gone.
+ *
+ * Publishing is harmless where it is not needed: in one process the static
+ * record answers first and the page is never read.
+ */
+void mmo_plat_vsync_publish(const char *channel);
+void mmo_plat_vsync_unpublish(void);
+
 /* 1 while that id still belongs to a live process — how a page's publisher or
  * reader is noticed to have gone away without saying so. */
 int mmo_plat_pid_alive(unsigned pid);

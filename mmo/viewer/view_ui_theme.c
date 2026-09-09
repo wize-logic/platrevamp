@@ -250,6 +250,57 @@ int view_ui_theme_cells(int id, const struct platrevamp_rect *dst, int text_px,
     return n;
 }
 
+/*
+ * The same grid read the other way: where each cell SITS on the sheet, and
+ * how big the surface is at 1:1. view_ui_theme_cells answers "which texels
+ * land on this rect"; this answers "which texels are this surface", which is
+ * what a painter filling a sheet of its own has to know (view_ui_skin.c).
+ *
+ * `out[i].src` is the cell's rect on the sheet and `out[i].dst` its place in
+ * the surface's own w x h footprint, both at source scale, so a copy between
+ * them is one memcpy a row. The footprint advances by the column width even
+ * where the cell samples fewer texels than that (frame-draggable's floor is
+ * the one that does), so the two stay in step with what cells() will cut.
+ */
+int view_ui_theme_source(int id, struct view_ui_th_pair out[VIEW_UI_TH_CELLS],
+                         int *w, int *h)
+{
+    const struct th_def *d;
+    int r, c, n = 0, x, y = 0, tw = 0, th = 0;
+
+    if (id < 0 || id >= VIEW_UI_TH_N || out == NULL)
+        return 0;
+    d = &defs[id];
+    for (c = 0; c < d->ncols; c++)
+        tw += d->cw[c];
+    for (r = 0; r < d->nrows; r++)
+        th += d->rh[r];
+    for (r = 0; r < d->nrows; r++) {
+        x = 0;
+        for (c = 0; c < d->ncols; c++) {
+            struct view_ui_th_pair *p = &out[n];
+            int cw = d->cw[c];
+
+            if (id == VIEW_UI_TH_FRAME && r == 3 && c == 1)
+                cw = 3;
+            p->src.x = d->sx[r][c];
+            p->src.y = d->sy[r][c];
+            p->src.w = cw;
+            p->src.h = d->rh[r];
+            p->dst.x = x;
+            p->dst.y = y;
+            p->dst.w = cw;
+            p->dst.h = d->rh[r];
+            x += d->cw[c];
+            n++;
+        }
+        y += d->rh[r];
+    }
+    if (w != NULL) *w = tw;
+    if (h != NULL) *h = th;
+    return n;
+}
+
 /* ------------------------------------------------------------------ */
 /* PNG                                                                 */
 /* ------------------------------------------------------------------ */
@@ -469,11 +520,26 @@ int view_ui_theme_read(struct view_ui_theme *t, const char *dir)
 
         snprintf(path, sizeof path, "%s/%s", dir, sheets[i].file);
         buf = slurp(path, &len);
+        /*
+         * NOTHING AT THAT PATH IS NOT A FAULT any more, and it is not worth a
+         * line. A window with no theme to read draws the one it paints itself
+         * (view_ui_skin.c), which is the ordinary case wherever nobody has an
+         * extracted client: every Android package, every fresh download, every
+         * headless pin. The handheld names a theme directory on every launch
+         * whether or not one was ever pushed to it, so complaining here would
+         * put a line in the log for a window that came up exactly as intended.
+         * A theme root that IS there and will not load still says so, below,
+         * because that one is a player who meant to have retail's art and has
+         * not got it.
+         */
+        if (buf == NULL && i == 0)
+            return 0;
         px = buf != NULL ? view_ui_png(buf, len, &w, &h) : NULL;
         free(buf);
         if (px == NULL || w < sheets[i].min_w || h < sheets[i].min_h) {
             fprintf(stderr,
-                    "platrevamp-view: theme: %s %s; drawing without art\n", path,
+                    "platrevamp-view: theme: %s %s; drawing the window's own art\n",
+                    path,
                     px == NULL ? "missing or not an 8-bit PNG"
                                : "is not the layout the table was measured on");
             free(px);

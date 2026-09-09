@@ -133,9 +133,12 @@ static void adopt_exports(char *note, size_t cap)
     sink.cap = cap;
     if (mmo_launch_export_sweep(s_exe, mmo_update_notice_revision(),
                                 note_line, &sink) > 0)
+        /* The wording is launcher.c's, and for the reason it gives at
+         * length: the offline row opens this game's own character select
+         * now, so there is no NEW GAME to warn about. */
         note_add(note, cap, "your game is saved for offline play; PLAY"
-                 " OFFLINE picks it up, and any earlier save is under"
-                 " RESTORE SAVE");
+                 " OFFLINE opens it from the character select -- and any"
+                 " earlier save is under RESTORE SAVE");
 }
 
 /* A report the game set aside on the server's word. Said once: the desktop
@@ -379,7 +382,7 @@ int fdl_compose(int track, const char *pt, const char *hg, const char *bw,
  * the package is there to load, 0 when it is not and the reason is the
  * player's, -1 on a real failure.
  */
-int fdl_compose_followers(const char *hg,
+int fdl_compose_followers(const char *hg, int world,
                           void (*note)(void *ud, const char *line), void *ud,
                           char *err, size_t errcap)
 {
@@ -392,5 +395,15 @@ int fdl_compose_followers(const char *hg,
     }
     mmo_launch_defaults(&s);
     snprintf(s.rom_hg, sizeof s.rom_hg, "%s", hg != NULL ? hg : "");
+    /*
+     * THE MODS ROW THE APP DOES NOT HAVE, filled in for the one package that
+     * needs it. mmo_followcompose_ensure allocates the follower base over
+     * mmo_launch_mods_list, which reads this row and then appends the content
+     * packages it finds on the install itself -- so naming `hgss` here is
+     * enough to have the fill allocate above its 470..658 and leaves `imports`
+     * to be found the way it already is.
+     */
+    if (world)
+        snprintf(s.mods, sizeof s.mods, "hgss");
     return mmo_followcompose_ensure(&s, s_exe, note, ud, err, errcap);
 }

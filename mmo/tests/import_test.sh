@@ -235,17 +235,134 @@ else
     tail -4 "$tmp/species.log"
 fi
 
+# THE C FILL'S OWN ORACLE, on the two images and no Python at all.
+#
+# portspecies.py --check above proves the TOOL still decodes this cartridge.
+# This proves the C that will run on a player's machine decodes it the same
+# way, and it is a different claim: the tool is what the tree can regenerate,
+# the C is what a handheld with no Python actually runs. A field mapped to the
+# wrong offset cannot fail on the 156 appended species -- there is nothing to
+# compare them against -- so it is caught here, on the 493 both games have.
+#
+# The five offsets that DO differ are Gen 5 rebalancing rather than a decode
+# fault: base experience across almost the whole dex, and the four held-item
+# bytes. The counts are portspecies.py's own EXPECTED_DIFFS, so the two halves
+# of this project agree on the number as well as on the offset, and a sixth
+# offset appearing is a mapping that drifted.
+if [ ! -x "$BUILD/platrevamp-launch" ]; then
+    echo "  SKIP (no launcher built to run the species oracle)"
+elif [ ! -f "$SRC5" ]; then
+    echo "  SKIP (no Gen 5 cartridge at $SRC5; set PLATREVAMP_GEN5_ROM)"
+elif [ ! -f "$ROM" ]; then
+    echo "  SKIP (no built image at $ROM to hold the shared range against)"
+elif "$BUILD/platrevamp-launch" --check-species "$SRC5" "$ROM" \
+        > "$tmp/cspecies.log" 2>&1; then
+    want="compared 493
+9 477
+12 5
+13 1
+14 8
+15 5"
+    if [ "$(cat "$tmp/cspecies.log")" = "$want" ]; then
+        ok "the C species fill rebuilds all 493 shared species as the tool does"
+    else
+        bad "the C species fill rebuilds all 493 shared species as the tool does"
+        echo "       want: $(echo "$want" | tr '\n' ' ')"
+        echo "       have: $(tr '\n' ' ' < "$tmp/cspecies.log")"
+    fi
+else
+    bad "the C species oracle refused"
+    echo "       $(tail -1 "$tmp/cspecies.log")"
+fi
+
+# AND THE C FILL WRITES WHAT THE TOOL WRITES, byte for byte, into a copy.
+#
+# The oracle above proves the field mapping against the 493 species both games
+# have. This proves the other half: that what actually lands on disk for the
+# 156 it is FOR is what the Python puts there. Filled into a temp directory, so
+# a working tree keeps no cartridge bytes -- the same rule the follower fill's
+# round-trip follows. SKIPs without the tree's own filled package to hold it
+# against, since mods/imports carries no committed payload.
+if [ ! -x "$BUILD/platrevamp-launch" ]; then
+    echo "  SKIP (no launcher built to run the species fill)"
+elif [ ! -f "$SRC5" ]; then
+    echo "  SKIP (no Gen 5 cartridge at $SRC5; set PLATREVAMP_GEN5_ROM)"
+elif [ ! -f "$ROM" ]; then
+    echo "  SKIP (no built image at $ROM to grow the name bank from)"
+elif [ ! -d "$ROOT/mods/imports/narc/poketool/personal/pl_personal.narc" ]; then
+    echo "  SKIP (mods/imports is not filled; nothing to hold the C fill against)"
+elif "$BUILD/platrevamp-launch" --compose-species "$SRC5" "$ROM" \
+        "$tmp/spc" > "$tmp/cfill.log" 2>&1; then
+    same=0
+    for arc in poketool/personal/pl_personal.narc poketool/personal/wotbl.narc \
+               poketool/personal/evo.narc poketool/icongra/pl_poke_icon.narc; do
+        if ! diff -r "$ROOT/mods/imports/narc/$arc" "$tmp/spc/narc/$arc" \
+                > /dev/null 2>&1; then
+            same=1
+            echo "       $arc differs"
+        fi
+    done
+    for bank in 412 413; do
+        if ! cmp -s "$ROOT/mods/imports/narc/msgdata/pl_msg.narc/$bank" \
+                    "$tmp/spc/narc/msgdata/pl_msg.narc/$bank"; then
+            same=1
+            echo "       name bank $bank differs"
+        fi
+    done
+    # The animation carry rides the same door: it is 52 MB of the cartridge's
+    # own bytes with no composition in between, so it either matches or it does
+    # not, and an LZ11 decompressor that drifts would show here first.
+    if "$BUILD/platrevamp-launch" --compose-anim "$SRC5" "$tmp/spc" \
+            >> "$tmp/cfill.log" 2>&1; then
+        if ! diff -r "$ROOT/mods/imports/narc/poketool/pokegra/mmo_anim.narc" \
+                     "$tmp/spc/narc/poketool/pokegra/mmo_anim.narc" \
+                > /dev/null 2>&1; then
+            same=1
+            echo "       mmo_anim.narc differs"
+        fi
+    else
+        same=1
+        echo "       the animation carry refused: $(tail -1 "$tmp/cfill.log")"
+    fi
+    if [ "$same" = 0 ]; then
+        ok "the C species fill writes what the tool writes, every byte"
+    else
+        bad "the C species fill writes what the tool writes, every byte"
+    fi
+else
+    bad "the C species fill refused"
+    echo "       $(tail -1 "$tmp/cfill.log")"
+fi
+
 # And the header the client compiles is what that tool emits. It carries the
 # bases the fill writes at, so a drift here is members written in one place and
-# read from another.
+# read from another -- and, since the machine pairing joined it, which of this
+# game's 100 machine bits answers for which of the cartridge's. That pairing is
+# the one thing a player's machine cannot work out: our side is `teachesMove`
+# in the engine's item data, theirs is a table in the cartridge's ARM9, and the
+# two are matched by the MOVE each teaches because the numbers moved. So the
+# regeneration needs both sides in front of it, and SKIPs rather than failing
+# when it has only one -- a machine with no Black image cannot answer this and
+# should not pretend to.
 if [ ! -f "$ROOT/src/species_port.gen.h" ]; then
     bad "mmo/src/species_port.gen.h is committed beside the fill that writes it"
 elif ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP (no python3 to regenerate the species port header)"
+elif [ ! -f "$SRC5" ]; then
+    echo "  SKIP (no Gen 5 cartridge at $SRC5; set PLATREVAMP_GEN5_ROM)"
 elif python3 "$ROOT/tools/portspecies.py" --header --out "$tmp/species_port.gen.h" \
+        --rom "$SRC5" --engine "$ENGINE" \
         > "$tmp/hdr.log" 2>&1 \
         && cmp -s "$tmp/species_port.gen.h" "$ROOT/src/species_port.gen.h"; then
     ok "the committed species port header is what the fill tool emits"
+    # Every one of this game's machines is accounted for, paired or explicitly
+    # not: the count is the tool's own, so a change in it is a change in what
+    # the two games share and wants saying rather than absorbing.
+    if grep -q 'MMO_PORTED_MACHINES       100' "$ROOT/src/species_port.gen.h"; then
+        ok "and it accounts for all 100 of this game's machines"
+    else
+        bad "and it accounts for all 100 of this game's machines"
+    fi
 else
     bad "the committed species port header is what the fill tool emits"
     echo "       regenerate: python3 mmo/tools/portspecies.py --header"
@@ -588,6 +705,38 @@ else
     else
         bad "and the handheld's front door fills and names it too" \
             "the app links the filler without calling it, or never names the package"
+    fi
+
+    # AND A PACKAGE CAN BE PUT THERE AT ALL, which is a separate claim from
+    # naming one. The app's mods folder used to be created by whichever
+    # composer ran first, through mkdir's 0755, and the device's storage layer
+    # left it group r-x -- so `adb push` and every file manager were refused
+    # while the folder sat plainly in `ls`, and a handheld that had pressed
+    # Play once could never be handed a content package. One folder, made at
+    # the door, at the mode the directory above it already has.
+    if grep -Fq 'fd_mods_root' "$ROOT/android/src/mmo_frontdoor.c" \
+       && grep -Eq 'mkdir\(out, 0770\)|chmod\(out, 0770\)' \
+                "$ROOT/android/src/mmo_frontdoor.c"; then
+        ok "and the handheld's packages folder can be written into"
+    else
+        bad "and the handheld's packages folder can be written into" \
+            "the app makes mods/ at a mode nothing but the app can write"
+    fi
+
+    # AND A WORLD PACKAGE CAN BE ASKED FOR. `hgss` is left out of the
+    # self-naming list on purpose on both platforms -- which region a player
+    # walks into is a choice somebody makes, and the desktop makes it in the
+    # typed `mods` row. The app has no typed row, so the choice had nowhere to
+    # live and a staged `hgss` was read by nothing at all. Both halves again:
+    # a row that stores the answer, and a launch that names the package.
+    if grep -Fq '"World"' "$ROOT/android/src/mmo_frontdoor.c" \
+       && grep -Fq 's->world' "$ROOT/android/src/mmo_frontdoor.c" \
+       && grep -Fq 'hgss/mod.toml' "$ROOT/android/src/mmo_frontdoor.c" \
+       && grep -Fq '"hgss"' "$ROOT/android/src/mmo_frontdoor.c"; then
+        ok "and the handheld can ask for the world package"
+    else
+        bad "and the handheld can ask for the world package" \
+            "the app has no World row, or the row names no package"
     fi
 
     # Every member the tables name is the cartridge's own bytes, and the shiny
@@ -1637,7 +1786,9 @@ elif [ ! -f "$SRC5" ]; then
     echo "  SKIP (no Gen 5 cartridge at $SRC5)"
 elif [ ! -s "$ANIM_NARC/2340" ]; then
     echo "  SKIP (no cell banks in the fill: python3 mmo/tools/portspecies.py --rom <black>)"
-elif ! ${CC:-cc} -O1 -o "$tmp/blackanim_harness" "$ROOT/tests/blackanim_harness.c" -lm > "$tmp/harness.log" 2>&1; then
+elif ! ${CC:-cc} -O1 -I"$ROOT/mods/platrevamp/include" \
+        -o "$tmp/blackanim_harness" "$ROOT/tests/blackanim_harness.c" \
+        "$ROOT/src/blackcompose.c" -lm > "$tmp/harness.log" 2>&1; then
     bad "tests/blackanim_harness.c builds on the host"
     tail -3 "$tmp/harness.log"
 elif python3 "$ROOT/tools/blackanim_diff.py" --rom "$SRC5" --engine "$ENGINE" \

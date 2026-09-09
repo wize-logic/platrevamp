@@ -127,7 +127,26 @@ static const struct view_ui_menu_def menus[VIEW_UI_MENU_N] = {
      * ends the session too, and the two ways of leaving belong together. It is
      * the online half of the offline mode -- the game writes the seated save
      * out and quits, and the front door's PLAY OFFLINE plays it. */
-    { "Menu", 8, {
+    { "Menu", 9, {
+        /*
+         * SAVING, WHICH OFFLINE IS THE ONE THING A PLAYER MUST NOT MISS and
+         * had no button anywhere. The cartridge's save lives on the engine's
+         * own start menu, which the window reaches by the DS X button -- host
+         * `S` (view_input.c) -- and "not everyone will know to press S" is
+         * exactly what the owner said about it (2026-09-08). So the row that
+         * opens that menu is here, first, where a player looks.
+         *
+         * It opens the menu rather than writing the file, because the save IS
+         * that menu's own confirmed dialog: the engine asks, reports what it
+         * wrote, and a silent write from a button would be a different and
+         * worse thing than the cartridge's.
+         *
+         * Offline only. A session's record is the server's and the engine's
+         * card is dropped (PC_SAVE=none), so online this row would open a menu
+         * whose SAVE writes nothing anybody keeps.
+         */
+        { "Save", NULL, 0, VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_START,
+          NULL },
         { "Party", NULL, 0, VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_PARTY,
           NULL },
         { "Settings", NULL, 0, VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_OPTIONS,
@@ -197,7 +216,38 @@ int view_ui_bar_shown(int i)
      * are the engine's own screens and are drawn from the save file; the
      * Poketch is a window preference; the two notices are notices. */
     return i != VIEW_UI_BAR_COMMUNITY && i != VIEW_UI_BAR_PVP
-        && i != VIEW_UI_BAR_TRADE && i != VIEW_UI_BAR_MAIL;
+        && i != VIEW_UI_BAR_TRADE && i != VIEW_UI_BAR_MAIL
+        /* And the two that are only ever a sentence about the service:
+         * "the Egg Incubator has not been unlocked yet" and "gift shop is
+         * not available at this time" are answers about an account, and
+         * there is no account here. A button whose whole behaviour is to
+         * say the server said no is an online button. */
+        && i != VIEW_UI_BAR_INCUBATOR && i != VIEW_UI_BAR_SHOP;
+}
+
+/*
+ * The same question a row at a time. Offline the game menu keeps what the save
+ * file can answer -- the save itself, the party, the settings, and the way out
+ * -- and drops what only a service can: the FAQ and the support form are about
+ * an account, Customization is the server's own appearance, Instance Info is a
+ * shard, and Continue Offline is the ONLINE half of offline mode, which on
+ * this side would be a button offering to do what has already been done.
+ */
+int view_ui_menu_row_shown(int id, int row)
+{
+    const struct view_ui_menu_def *d = view_ui_menu_def(id);
+
+    if (d == NULL || row < 0 || row >= d->n)
+        return 0;
+    if (id != VIEW_UI_MENU_GAME)
+        return 1;
+    if (d->item[row].act == VIEW_UI_ACT_SCREEN
+        && d->item[row].arg == PLATREVAMP_HUD_SCREEN_START)
+        return g_offline;           /* Save: offline is the only side with one */
+    if (!g_offline)
+        return 1;
+    return d->item[row].act == VIEW_UI_ACT_SCREEN
+        || d->item[row].act == VIEW_UI_ACT_QUIT;
 }
 
 /* Whether the bar is up at all.
@@ -451,7 +501,7 @@ void view_ui_menu_place(const struct platrevamp_rect *canvas,
 {
     const struct view_ui_menu_def *d = view_ui_menu_def(id);
     struct platrevamp_rect c;
-    int i, w = 0, h, y;
+    int i, w = 0, h, y, shown = 0;
 
     if (out == NULL)
         return;
@@ -467,16 +517,25 @@ void view_ui_menu_place(const struct platrevamp_rect *canvas,
     out->text_px = view_ui_text_px(c.y + c.h);
     out->pad = view_ui_scale(6, out->text_px);
     out->row_h = view_ui_scale(22, out->text_px);
+    /* `n` stays the whole table so a row id still names the same item, hidden
+     * or not; `shown` is what the popup is actually as tall as. A hidden row
+     * measures nothing either -- a label nobody can read must not be what
+     * decides the width. */
     out->n = d->n;
-
     for (i = 0; i < d->n; i++) {
-        int lw = label_w(measure, ctx, d->item[i].label, out->text_px);
+        int lw;
 
+        if (!view_ui_menu_row_shown(id, i))
+            continue;
+        shown++;
+        lw = label_w(measure, ctx, d->item[i].label, out->text_px);
         if (d->item[i].key != 0)
             lw += view_ui_scale(28, out->text_px);
         if (lw > w)
             w = lw;
     }
+    if (shown < 1)
+        shown = 1;
     w += 2 * out->pad + view_ui_scale(16, out->text_px);
     /* Retail's own floor (init.xml menupopup: button minWidth 80). */
     if (w < view_ui_scale(80, out->text_px))
@@ -492,16 +551,16 @@ void view_ui_menu_place(const struct platrevamp_rect *canvas,
     {
         int avail = c.h - 2 * out->pad;
 
-        if (avail < d->n) {
+        if (avail < shown) {
             out->pad = 0;
             avail = c.h;
         }
-        if (d->n * out->row_h > avail)
-            out->row_h = avail / d->n;
+        if (shown * out->row_h > avail)
+            out->row_h = avail / shown;
         if (out->row_h < 1)
             out->row_h = 1;
     }
-    h = d->n * out->row_h + 2 * out->pad;
+    h = shown * out->row_h + 2 * out->pad;
     if (h > c.h) h = c.h;
 
     /* Above the button that opened it, left edges aligned, then pulled
@@ -537,6 +596,12 @@ void view_ui_menu_place(const struct platrevamp_rect *canvas,
 
     y = out->box.y + out->pad;
     for (i = 0; i < d->n; i++) {
+        if (!view_ui_menu_row_shown(id, i)) {
+            /* An empty rectangle, which nothing can hit and nothing draws:
+             * the row keeps its index and takes no floor. */
+            memset(&out->row[i], 0, sizeof out->row[i]);
+            continue;
+        }
         out->row[i].x = out->box.x + out->pad;
         out->row[i].y = y;
         out->row[i].w = out->box.w - 2 * out->pad;

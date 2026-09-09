@@ -256,8 +256,14 @@ VIEWOBJ  := $(APPOBJ)/viewer
 VIEWSRCS := viewer.c view_geom.c view_font.c view_input.c view_status.c \
             view_hud.c view_ui.c view_ui_draw.c view_ui_chat.c \
             view_ui_game.c view_ui_bar.c view_ui_wins.c view_ui_party.c \
-            view_ui_gtl.c view_ui_mail.c view_ui_theme.c
-VIEWOBJS := $(VIEWSRCS:%.c=$(VIEWOBJ)/%.o) $(APPOBJ)/sdlshim.o \
+            view_ui_gtl.c view_ui_mail.c view_ui_theme.c view_ui_skin.c
+# The window's own face, compiled in for the same reason it is on the desktop
+# (mmo/Makefile): the handheld has no folder a player would put one in, and an
+# app that has to be given a font is an app that comes up without one.
+NOTOTTF  := $(NROOT)/res/fonts/NotoSans-Medium.ttf
+NOTOSRC  := $(BUILD)/gen/view_font_noto.c
+VIEWOBJS := $(VIEWSRCS:%.c=$(VIEWOBJ)/%.o) $(VIEWOBJ)/view_font_noto.o \
+            $(APPOBJ)/sdlshim.o \
             $(APPOBJ)/mmo_frontdoor.o $(APPOBJ)/mmo_frontdoor_launch.o \
             $(APPOBJ)/mmo_update_notice.o
 # The endpoint pin is on the viewer's path since the bar started reading
@@ -273,6 +279,14 @@ $(VIEWOBJ)/viewer.o: EXTRA_VIEWFLAGS := -Dmain=platrevamp_viewer_main
 $(VIEWOBJ)/%.o: $(NROOT)/viewer/%.c $(PIN)
 	@mkdir -p $(dir $@)
 	$(CC) $(VIEWCFLAGS) $(EXTRA_VIEWFLAGS) -c -o $@ $<
+
+$(NOTOSRC): $(NOTOTTF) $(NROOT)/tools/bin2c.py
+	@mkdir -p $(dir $@)
+	@python3 $(NROOT)/tools/bin2c.py $(NOTOTTF) $@ view_ui_noto
+
+$(VIEWOBJ)/view_font_noto.o: $(NOTOSRC)
+	@mkdir -p $(dir $@)
+	$(CC) $(VIEWCFLAGS) -c -o $@ $<
 
 $(APPOBJ)/sdlshim.o: $(NROOT)/android/sdlshim/sdlshim.c
 	@mkdir -p $(dir $@)
@@ -322,7 +336,7 @@ $(APPOBJ)/feed/tls.o: $(ROOTSGEN) $(MBEDTLS_CONF)
 # links the desktop's own files rather than a copy that could drift
 # (mmo_frontdoor_launch.c is what points them at the app's directory). Their
 # tables live in src/, hence the second include.
-PLANSRCS := launch_plan.c soundcompose.c followcompose.c
+PLANSRCS := launch_plan.c nitrorom.c soundcompose.c followcompose.c
 PLANOBJS := $(PLANSRCS:%.c=$(APPOBJ)/plan/%.o)
 
 $(APPOBJ)/plan/%.o: $(NROOT)/launcher/%.c
