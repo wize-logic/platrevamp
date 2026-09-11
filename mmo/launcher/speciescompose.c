@@ -15,15 +15,23 @@
 
 #include "speciescompose.h"
 
+#include "launch_plan.h"
+#include "soundcompose.h"   /* the cartridge slots, asked the same way */
+
 #include "charcode.h"
 #include "nitrorom.h"
 #include "platform.h"
+/* species_port.h BEFORE blackcompose.h: it pulls in mmo/include/mmo.h, which
+ * spells u8..s32 off <stdint.h>, and blackcompose.h stands down when it has.
+ * The other way round the app build warns five times over a typedef that says
+ * the same thing twice. */
 #include "species_port.h"       /* mmo/include: the four ids the engine spends */
+#include "blackcompose.h"
+#include "move_port.gen.h"      /* the frozen donor table, same */
 #include "species_port.gen.h"   /* mmo/src, on the launcher include path */
 
-typedef unsigned char u8;
-typedef unsigned short u16;
-typedef unsigned int u32;
+/* u8, u16 and u32 come from blackcompose.h above (or from mmo.h where the app
+ * build has already declared them); this file used to spell its own. */
 
 /* THE SHARED READER, UNDER THIS FILE'S OWN NAMES -- see nitrorom.h. */
 typedef MmoBlob blob;
@@ -673,6 +681,1675 @@ int mmo_speciescompose_anim(const char *bw_rom, const char *pkg,
     return 0;
 }
 
+
+/* ------------------------------------------------------------------ sheets */
+/*
+ * THE BATTLE ART, assembled rather than carried.
+ *
+ * `mmo_speciescompose_anim` above copies Black's own banks so the plugin can
+ * run a species' loop live. This writes the other half: the sheet every OTHER
+ * reader of a species sees -- the summary screen, the box, a battle on a build
+ * without the plugin -- which in this game is `pl_pokegra`, two 80x80 frames
+ * side by side, plus one byte of `height.narc` saying how much of the frame
+ * lies under the sprite's feet.
+ *
+ * A Gen 5 sprite is not a picture, so there is nothing to copy. It is a
+ * character map, a bank of cells, a cell animation per moving part and a
+ * multi-cell saying where each part sits, and the console composes those every
+ * frame. blackcompose.c does that arithmetic; this chooses WHICH moments of a
+ * loop to keep, lays them out and encodes them.
+ *
+ * EIGHT MOMENTS OF ONE PERIOD, not two. Platinum stores two frames and plays
+ * them once because re-uploading a page cost something on the hardware; Black
+ * never stops animating. So this bakes the picture at every tick the loop can
+ * change, drops a tick that draws what the one before it drew, and keeps at
+ * most eight -- the first always, the rest nearest to even eighths of the
+ * period -- each holding until the next. The first pair IS a Platinum sheet,
+ * so every reader that knows nothing of this shows the resting pose; a trailer
+ * after the pixel data says how many frames there are and how long each holds,
+ * and the plugin steps through them (platrevamp_sprite.c).
+ *
+ * BOTH ARCHIVES OR NEITHER. A package with sheets and no heights seats every
+ * ported sprite at the top of its slot, so the plugin refuses the overlay
+ * unless both have grown in step -- and this writes them together, member by
+ * member, for exactly that reason.
+ *
+ * Mirrors tools/portsprites.py: face_loop, fit, pairs_of, ncgr_member and
+ * check, in that file's own order.
+ */
+#define PT_POKEGRA      "poketool/pokegra/pl_pokegra.narc"
+#define PT_HEIGHT       "poketool/pokegra/height.narc"
+#define DST_POKEGRA     PT_POKEGRA
+#define DST_HEIGHT      PT_HEIGHT
+#define BLK_PAL_NORMAL  18
+#define BLK_PAL_SHINY   19
+#define BLK_FEMALE_STILL 1
+#define POKEGRA_MEMBERS 2964     /* this game's own, and both archives end at 494 */
+#define HEIGHT_MEMBERS  1976
+#define POKEGRA_STRIDE  6
+#define HEIGHT_STRIDE   4
+#define SHEET_FRAME     80       /* BC_FRAME, said again where the bytes are laid out */
+#define SHEET_W         160
+#define SHEET_H         80
+#define SHEET_BYTES     6400     /* SHEET_W * SHEET_H / 2 */
+#define NCGR_HEADER     0x30
+#define PALETTE_BYTES   72
+#define MAX_FRAMES      8        /* retail bakes about six a face */
+#define MAX_CANDIDATES  48       /* keyframes composed before the eight are chosen */
+#define SCRAMBLE_A      1103515245u
+#define SCRAMBLE_C      24691u
+#define SCRAMBLE_SEED   0x1234
+#define STRIP_MAGIC     "MMOA"
+
+/* One composed keyframe, kept only to notice the next one drawing the same
+ * thing. The canvas is 320x320 and a species covers a hundredth of it, so this
+ * holds the box compose() reported and nothing outside it. */
+typedef struct {
+    int minx, miny, maxx, maxy;
+    u8 *px;                      /* (maxx-minx+1) * (maxy-miny+1), row-major */
+} picture;
+
+static int picture_same(const picture *a, const picture *b)
+{
+    u32 n;
+
+    if (a->px == NULL || b->px == NULL)
+        return 0;
+    if (a->minx != b->minx || a->miny != b->miny
+        || a->maxx != b->maxx || a->maxy != b->maxy)
+        return 0;
+    n = (u32)(a->maxx - a->minx + 1) * (u32)(a->maxy - a->miny + 1);
+    return memcmp(a->px, b->px, n) == 0;
+}
+
+/* What compose() just drew, out of the shared canvas and into `out`. */
+static void picture_take(picture *out)
+{
+    int y;
+
+    free(out->px);
+    out->px = NULL;
+    out->minx = mmo_black_minx;
+    out->miny = mmo_black_miny;
+    out->maxx = mmo_black_maxx;
+    out->maxy = mmo_black_maxy;
+    if (out->maxx < out->minx || out->maxy < out->miny) {
+        out->minx = out->miny = 0;
+        out->maxx = out->maxy = -1;
+        return;
+    }
+    {
+        u32 w = (u32)(out->maxx - out->minx + 1);
+        u32 h = (u32)(out->maxy - out->miny + 1);
+
+        out->px = xmalloc((size_t)w * h);
+        for (y = 0; y < (int)h; y++)
+            memcpy(out->px + (size_t)y * w,
+                   mmo_black_canvas + (size_t)(out->miny + y) * CANVAS + out->minx,
+                   w);
+    }
+}
+
+/*
+ * THE SCRAMBLE, which is the engine's own build tool's (tools/nitrogfx/gfx.c
+ * Encode, and tools/rescramble.py which measured which direction this game
+ * uses). Mode 2: the first ciphertext word IS the seed, so the first plaintext
+ * word must be background -- which it is, because the engine could never show
+ * those four pixels and fit() clears them.
+ */
+static void scramble(u8 *p, u32 len, u16 seed)
+{
+    u32 words = len / 2, i;
+    u32 s = seed;
+
+    if (words == 0)
+        return;
+    wr16(p, (u16)s);
+    for (i = 1; i < words; i++) {
+        s = (s * SCRAMBLE_A + SCRAMBLE_C) & 0xFFFFFFFFu;
+        wr16(p + i * 2, (u16)(rd16(p + i * 2) ^ (u16)s));
+    }
+}
+
+static void unscramble(u8 *p, u32 len)
+{
+    u32 words = len / 2, i;
+    u32 s;
+
+    if (words == 0)
+        return;
+    s = rd16(p);
+    for (i = 0; i < words; i++) {
+        wr16(p + i * 2, (u16)(rd16(p + i * 2) ^ (u16)s));
+        s = (s * SCRAMBLE_A + SCRAMBLE_C) & 0xFFFFFFFFu;
+    }
+}
+
+/* Platinum's own sheet container, `pairs` pairs deep with `extra` trailer
+ * bytes counted into both sizes. Held against a member the cartridge ships
+ * before anything is written. */
+static void ncgr_header(u8 *h, int pairs, u32 extra)
+{
+    u32 data = (u32)SHEET_BYTES * pairs;
+
+    memcpy(h, "RGCN", 4);
+    wr16(h + 4, 0xFEFF);
+    wr16(h + 6, 0x0100);
+    mmo_nitro_wr32(h + 8, NCGR_HEADER + data + extra);
+    wr16(h + 12, 0x10);
+    wr16(h + 14, 1);
+    memcpy(h + 16, "RAHC", 4);
+    mmo_nitro_wr32(h + 20, 0x20 + data + extra);
+    wr16(h + 24, (u16)(SHEET_H / 8 * pairs));
+    wr16(h + 26, SHEET_W / 8);
+    mmo_nitro_wr32(h + 28, 3);          /* 4bpp */
+    mmo_nitro_wr32(h + 32, 0);
+    mmo_nitro_wr32(h + 36, 1);          /* linear, not tiled */
+    mmo_nitro_wr32(h + 40, data);
+    mmo_nitro_wr32(h + 44, 0x18);
+}
+
+/* Blank rows under one frame of a decoded sheet -- the height byte's rule,
+ * which is how this game's own bytes were measured. */
+static int blank_below(const u8 *plain, int frame)
+{
+    int row, x;
+
+    for (row = SHEET_FRAME - 1; row >= 0; row--) {
+        u32 base = (u32)row * (SHEET_W / 2);
+
+        for (x = frame * SHEET_FRAME; x < frame * SHEET_FRAME + SHEET_FRAME; x++) {
+            u8 b = plain[base + x / 2];
+
+            if ((x % 2) == 0 ? (b & 0xF) : (b >> 4))
+                return SHEET_FRAME - 1 - row;
+        }
+    }
+    return SHEET_FRAME;
+}
+
+/*
+ * THE LICENCE TO WRITE A SHEET is that this game's own come back through the
+ * same reader and writer unchanged, and that their height bytes are the blank
+ * rows under them. Both are proven on the player's own Platinum before a byte
+ * of theirs is composed -- the same shape of oracle as the name bank's.
+ */
+static void check_sheets(members *pokegra, members *height)
+{
+    int species, k, agree = 0;
+    u8 want[NCGR_HEADER];
+
+    if (pokegra->n != POKEGRA_MEMBERS || height->n != HEIGHT_MEMBERS)
+        die("your Platinum holds %u sprite members and %u height bytes, and "
+            "this fill is built on %d and %d", pokegra->n, height->n,
+            POKEGRA_MEMBERS, HEIGHT_MEMBERS);
+    ncgr_header(want, 1, 0);
+    if (pokegra->m[3].len < NCGR_HEADER
+        || memcmp(pokegra->m[3].p, want, NCGR_HEADER) != 0)
+        die("the sheet container this writes is not the one your Platinum "
+            "ships");
+    for (species = 1; species < MMO_PORTED_FIRST; species++) {
+        for (k = 1; k <= 3; k += 2) {
+            blob m = pokegra->m[species * POKEGRA_STRIDE + k];
+            blob b = height->m[species * HEIGHT_STRIDE + k];
+            u8 *plain;
+            u16 seed;
+
+            if (m.len != NCGR_HEADER + SHEET_BYTES)
+                continue;
+            plain = xmalloc(SHEET_BYTES);
+            memcpy(plain, m.p + NCGR_HEADER, SHEET_BYTES);
+            seed = rd16(plain);
+            unscramble(plain, SHEET_BYTES);
+            {
+                u8 *again = xmalloc(SHEET_BYTES);
+
+                memcpy(again, plain, SHEET_BYTES);
+                scramble(again, SHEET_BYTES, seed);
+                if (memcmp(again, m.p + NCGR_HEADER, SHEET_BYTES) != 0)
+                    die("species %d's sheet does not re-encode to itself, so "
+                        "this cannot be trusted to write one", species);
+                free(again);
+            }
+            if (b.len < 1 || b.p[0] != (u8)blank_below(plain, 0))
+                die("species %d's height byte is %u and its sheet has %d blank "
+                    "rows under it, so the byte this writes would be wrong",
+                    species, b.len ? b.p[0] : 0, blank_below(plain, 0));
+            agree++;
+            free(plain);
+        }
+    }
+    if (agree < 900)
+        die("only %d of your Platinum's own sheets could be held to their "
+            "height bytes", agree);
+}
+
+/* One face's banks out of a species' block, ready to compose. */
+static void face_load(struct face *f, const blob *blk, int half, int female,
+                      int species)
+{
+    blob map, cells, canim, multi, manim;
+    const u8 *pal;
+    int i;
+
+    memset(f, 0, sizeof *f);
+    f->character = -1;
+    map = lz11(blk[half + (female ? BLK_FEMALE_MAP : BLK_CHARMAP)], species);
+    cells = mmo_nitro_dup(blk[half + BLK_CELLS].p, blk[half + BLK_CELLS].len);
+    canim = lz11(blk[half + BLK_CELL_ANIM], species);
+    multi = mmo_nitro_dup(blk[half + BLK_MULTI].p, blk[half + BLK_MULTI].len);
+    manim = lz11(blk[half + BLK_MULTI_ANIM], species);
+    if (!mmo_black_read_charmap(f, map.p, map.len)
+        || !mmo_black_read_cells(f, cells.p, cells.len)
+        || !mmo_black_read_anims(canim.p, canim.len, &f->cseqs, &f->ncseqs,
+                                 &f->cframes, &f->ncframes)
+        || !mmo_black_read_multicells(f, multi.p, multi.len)
+        || !mmo_black_read_anims(manim.p, manim.len, &f->mseqs, &f->nmseqs,
+                                 &f->mframes, &f->nmframes))
+        die("species %d's %s sprite is not one this fill can read",
+            species, half == BLK_FRONT ? "front" : "back");
+    free(map.p);
+    free(cells.p);
+    free(canim.p);
+    free(multi.p);
+    free(manim.p);
+    if (blk[BLK_PAL_NORMAL].len < PALETTE_BYTES)
+        die("species %d has no palette on that cartridge", species);
+    pal = blk[BLK_PAL_NORMAL].p;
+    for (i = 0; i < 16; i++)
+        f->pal[i] = (u16)(rd16(pal + 40 + i * 2) & 0x7FFF);
+    f->back = half == BLK_BACK;
+    mmo_black_marks(f);
+}
+
+static void face_free(struct face *f)
+{
+    free(f->map);
+    free(f->oams);
+    free(f->cells);
+    free(f->cframes);
+    free(f->cseqs);
+    free(f->nodes);
+    free(f->mcs);
+    free(f->mframes);
+    free(f->mseqs);
+    free(f->change);
+    memset(f, 0, sizeof *f);
+}
+
+/*
+ * WHICH MOMENTS OF THE LOOP TO KEEP.
+ *
+ * Every tick the picture can change is a candidate, and composing them is the
+ * whole cost of the bake, so a long period is thinned to MAX_CANDIDATES evenly
+ * first. A candidate that draws exactly what the one before it drew is not a
+ * frame -- it is the same frame held longer -- so it is dropped and the
+ * duration of the one before it covers it. What is left, if it is still more
+ * than eight, is the first (the resting pose, which every reader that knows
+ * nothing of the trailer will show) plus the seven nearest to even eighths of
+ * the period.
+ *
+ * Writes the chosen ticks in order into `out`, which holds MAX_CANDIDATES, and
+ * returns how many. Mirrors tools/portsprites.py face_loop.
+ */
+static u32 choose_ticks(struct face *f, u32 *out)
+{
+    u32 *cand, ncand = 0, n = 0, t, i;
+    picture prev, cur;
+
+    memset(&prev, 0, sizeof prev);
+    memset(&cur, 0, sizeof cur);
+    prev.maxx = cur.maxx = -1;
+
+    for (t = 0; t < f->period; t++)
+        ncand += f->change ? f->change[t] : t == 0;
+    if (ncand == 0) {
+        out[0] = 0;
+        return 1;
+    }
+    cand = xmalloc((size_t)ncand * sizeof *cand);
+    ncand = 0;
+    for (t = 0; t < f->period; t++) {
+        if (f->change ? f->change[t] : t == 0)
+            cand[ncand++] = t;
+    }
+    if (ncand > MAX_CANDIDATES) {
+        u32 *thin = xmalloc((size_t)MAX_CANDIDATES * sizeof *thin);
+        double step = (double)ncand / MAX_CANDIDATES;
+        u32 k = 1;
+
+        thin[0] = cand[0];
+        for (i = 1; i < MAX_CANDIDATES; i++) {
+            u32 at = cand[(u32)(i * step)];
+
+            if (at != thin[k - 1])          /* sorted already, so this is the set */
+                thin[k++] = at;
+        }
+        free(cand);
+        cand = thin;
+        ncand = k;
+    }
+    for (i = 0; i < ncand; i++) {
+        mmo_black_compose(f, cand[i]);
+        picture_take(&cur);
+        if (n > 0 && picture_same(&prev, &cur))
+            continue;
+        out[n++] = cand[i];
+        free(prev.px);
+        prev = cur;
+        memset(&cur, 0, sizeof cur);
+        cur.maxx = -1;
+    }
+    free(prev.px);
+    free(cur.px);
+    free(cand);
+    if (n == 0) {
+        out[0] = 0;
+        return 1;
+    }
+    if (n > MAX_FRAMES) {
+        u32 keep[MAX_FRAMES];
+        u8 taken[MAX_CANDIDATES];
+        u32 k, kept = 1;
+
+        memset(taken, 0, sizeof taken);
+        keep[0] = out[0];
+        taken[0] = 1;
+        for (k = 1; k < MAX_FRAMES; k++) {
+            double target = (double)f->period * k / MAX_FRAMES, bd = 0.0;
+            u32 best = 0;
+            int have = 0;
+
+            for (i = 1; i < n; i++) {
+                double d = (double)out[i] - target;
+
+                if (taken[i])
+                    continue;
+                if (d < 0.0)
+                    d = -d;
+                if (!have || d < bd) {      /* the first minimum wins, as Python's min does */
+                    have = 1;
+                    bd = d;
+                    best = i;
+                }
+            }
+            if (!have)
+                break;
+            taken[best] = 1;
+            keep[kept++] = out[best];
+        }
+        for (i = 0; i + 1 < kept; i++) {    /* back into tick order */
+            u32 j, at = i;
+
+            for (j = i + 1; j < kept; j++) {
+                if (keep[j] < keep[at])
+                    at = j;
+            }
+            if (at != i) {
+                u32 swap = keep[i];
+
+                keep[i] = keep[at];
+                keep[at] = swap;
+            }
+        }
+        for (i = 0; i < kept; i++)
+            out[i] = keep[i];
+        n = kept;
+    }
+    return n;
+}
+
+/*
+ * THE PLACEMENT, and then the frames in it.
+ *
+ * The box is measured over exactly the frames about to be written, because
+ * those are the only ones a reader of this sheet will ever see; the height
+ * byte is the resting pose's dip at the scale the WIDE frame gives it, so the
+ * strip and the live loop -- which is fitted to that same byte out of
+ * height.narc -- seat their feet in the same place. Both are blackcompose.c's
+ * own arithmetic, the live compositor's included.
+ */
+static int bake_face(struct face *f, const u32 *ticks, u32 n, u8 *frames)
+{
+    u32 i;
+
+    mmo_black_box(f, ticks, n);
+    f->hasByte = 0;
+    f->byte = mmo_black_height_byte(f);
+    f->hasByte = 1;
+    mmo_black_fit(f, SHEET_FRAME, SHEET_FRAME);
+    for (i = 0; i < n; i++) {
+        mmo_black_compose(f, ticks[i]);
+        mmo_black_frame(f, frames + (size_t)i * SHEET_FRAME * SHEET_FRAME);
+    }
+    /* Front to back, the first word of a sheet IS the seed and decodes to
+     * background whatever it held: the engine could never show those four
+     * pixels and this game's own sheets never use them. */
+    memset(frames, 0, 4);
+    return f->byte;
+}
+
+/* The frames as one member: pairs of 80x80 stacked, this game's own container
+ * around them, its scramble over that, and the trailer the plugin reads. */
+static blob sheet_member(const u8 *frames, u32 n, const u8 *durations, u16 seed)
+{
+    u32 pairs = (n + 1) / 2, data = SHEET_BYTES * pairs, tail = 0;
+    blob out;
+    u32 k, y, x;
+    u8 *px;
+
+    if (n > 1)
+        tail = (6 + n + 3) & ~3u;
+    out.len = NCGR_HEADER + data + tail;
+    out.p = xmalloc(out.len);
+    memset(out.p, 0, out.len);
+    ncgr_header(out.p, (int)pairs, tail);
+    px = out.p + NCGR_HEADER;
+    for (k = 0; k < n; k++) {
+        u32 left = (k % 2) * SHEET_FRAME, top = (k / 2) * SHEET_FRAME;
+        const u8 *frame = frames + (size_t)k * SHEET_FRAME * SHEET_FRAME;
+
+        for (y = 0; y < SHEET_FRAME; y++) {
+            for (x = 0; x < SHEET_FRAME; x++) {
+                u8 v = frame[y * SHEET_FRAME + x];
+                u32 X = left + x;
+                u32 at = (top + y) * (SHEET_W / 2) + X / 2;
+
+                px[at] |= (u8)((X % 2) == 0 ? (v & 0xF) : (v << 4));
+            }
+        }
+    }
+    if (n % 2) {
+        /* An odd last frame repeats itself on the right, so the engine's own
+         * frame flip shows the same picture rather than an empty one. */
+        u32 top = ((n - 1) / 2) * SHEET_FRAME;
+        const u8 *frame = frames + (size_t)(n - 1) * SHEET_FRAME * SHEET_FRAME;
+
+        for (y = 0; y < SHEET_FRAME; y++) {
+            for (x = 0; x < SHEET_FRAME; x++) {
+                u8 v = frame[y * SHEET_FRAME + x];
+                u32 X = SHEET_FRAME + x;
+                u32 at = (top + y) * (SHEET_W / 2) + X / 2;
+
+                px[at] |= (u8)((X % 2) == 0 ? (v & 0xF) : (v << 4));
+            }
+        }
+    }
+    scramble(px, data, seed);
+    if (tail > 0) {
+        u8 *t = px + data;
+
+        memcpy(t, STRIP_MAGIC, 4);
+        wr16(t + 4, (u16)n);
+        memcpy(t + 6, durations, n);
+    }
+    return out;
+}
+
+int mmo_speciescompose_sheets(const char *bw_rom, const char *pt_rom,
+                              const char *pkg,
+                              void (*note)(void *ud, const char *line),
+                              void *ud, char *err, size_t errcap)
+{
+    blob rom, pt, sprite_arc, pokegra_arc, height_arc;
+    members sprites, pokegra, height;
+    char dgra[1088], dhgt[1088], line[192];
+    int species, baked = 0, scaled = 0;
+    jmp_buf jb;
+
+    if (err != NULL && errcap > 0)
+        err[0] = '\0';
+    if (setjmp(jb) != 0)
+        return -1;
+    mmo_nitro_catch(&jb, err, errcap);
+
+    if (bw_rom == NULL || bw_rom[0] == '\0')
+        die("that fill needs a Black or White cartridge");
+    if (pt_rom == NULL || pt_rom[0] == '\0')
+        die("that fill needs your own Platinum cartridge too: the sheet it "
+            "writes is this game's own, and its writer is proven on yours");
+    if (pkg == NULL || pkg[0] == '\0')
+        die("that fill has no package to write into");
+
+    if (note != NULL)
+        note(ud, "Reading the battle sprites off your cartridge...");
+    rom = read_file(bw_rom);
+    sprite_arc = mmo_nitro_file(rom, SRC_SPRITE, "that file",
+                                "it is not a Black or White cartridge");
+    sprites = narc_members(sprite_arc, SRC_SPRITE);
+    if (sprites.n < (u32)(BLK_SIZE * (MMO_PORTED_LAST + 1)))
+        die("that cartridge's sprite archive holds %u members, and this fill "
+            "needs %d", sprites.n, BLK_SIZE * (MMO_PORTED_LAST + 1));
+
+    pt = read_file(pt_rom);
+    pokegra_arc = mmo_nitro_file(pt, PT_POKEGRA, "that Platinum file",
+                                 "it is not a Platinum cartridge");
+    height_arc = mmo_nitro_file(pt, PT_HEIGHT, "that Platinum file",
+                                "it is not a Platinum cartridge");
+    pokegra = narc_members(pokegra_arc, PT_POKEGRA);
+    height = narc_members(height_arc, PT_HEIGHT);
+    check_sheets(&pokegra, &height);
+
+    narc_dir(dgra, sizeof dgra, pkg, DST_POKEGRA);
+    narc_dir(dhgt, sizeof dhgt, pkg, DST_HEIGHT);
+
+    /*
+     * EVERY SPECIES, not only the 156 a fill appends: Black redrew all 649 and
+     * the owner chose Black's look for this client (2026-08-30), as retail
+     * did. The thirteen this engine draws out of pl_otherpoke and Spinda, whose
+     * spots it paints at Platinum's own coordinates, keep Platinum's art -- so
+     * nothing is written for them at all and the base image answers.
+     */
+    for (species = 1; species <= MMO_PORTED_LAST; species++) {
+        const blob *blk = &sprites.m[BLK_SIZE * species];
+        int engine = engine_species(species);
+        int has_female = blk[BLK_FEMALE_MAP].len > 0;
+        int half, pass;
+
+        if (keeps_platinum(species))
+            continue;
+        for (half = 0; half < 2; half++) {
+            int base = half == 0 ? BLK_BACK : BLK_FRONT;
+            int face = half == 0 ? 0 : 2;
+
+            for (pass = 0; pass < 2; pass++) {
+                int female = pass == 1, gender = female ? 0 : 1;
+                struct face f;
+                u32 ticks[MAX_CANDIDATES], n, i;
+                u8 *frames, durations[MAX_FRAMES];
+                blob member;
+                int byte, g;
+
+                if (female && !has_female)
+                    continue;
+                face_load(&f, blk, base, female, species);
+                n = choose_ticks(&f, ticks);
+                frames = xmalloc((size_t)n * SHEET_FRAME * SHEET_FRAME);
+                byte = bake_face(&f, ticks, n, frames);
+                for (i = 0; i < n; i++) {
+                    u32 next = i + 1 < n ? ticks[i + 1] : f.period;
+                    u32 held = next > ticks[i] ? next - ticks[i] : 1;
+
+                    durations[i] = (u8)(held > 255 ? 255 : held);
+                }
+                if (f.factor < 1.0f)
+                    scaled++;
+                member = sheet_member(frames, n, durations,
+                                      (u16)(SCRAMBLE_SEED + species * 4 + face
+                                            + gender));
+                /* A species with no female sprite holds the default picture in
+                 * both gender slots, as Platinum does. */
+                for (g = female ? 0 : 1; g >= 0; g--) {
+                    write_member(dgra, engine * POKEGRA_STRIDE + face + g,
+                                 member.p, member.len);
+                    {
+                        u8 one = (u8)byte;
+
+                        write_member(dhgt, engine * HEIGHT_STRIDE + face + g,
+                                     &one, 1);
+                    }
+                    if (female || has_female)
+                        break;
+                }
+                free(member.p);
+                free(frames);
+                face_free(&f);
+                baked++;
+            }
+        }
+        write_member(dgra, engine * POKEGRA_STRIDE + 4,
+                     blk[BLK_PAL_NORMAL].p, blk[BLK_PAL_NORMAL].len);
+        write_member(dgra, engine * POKEGRA_STRIDE + 5,
+                     blk[BLK_PAL_SHINY].p, blk[BLK_PAL_SHINY].len);
+        if (note != NULL && species % 64 == 0) {
+            snprintf(line, sizeof line, "Composing the battle sprites: %d of "
+                     "%d species...", species, MMO_PORTED_LAST);
+            note(ud, line);
+        }
+    }
+
+    /*
+     * NO HOLE UNDER THE TWO IDS THE ENGINE SPENDS ON EGGS. Victini and Snivy
+     * live past Genesect inside the engine, so 494 and 495 address nothing --
+     * and an absent member is a read off the end rather than an empty picture.
+     */
+    {
+        int eggs[2], i, k;
+
+        eggs[0] = MMO_PORTED_EGG_ID;
+        eggs[1] = MMO_PORTED_BAD_EGG_ID;
+        for (i = 0; i < 2; i++) {
+            u8 zero = 0;
+
+            for (k = 0; k < POKEGRA_STRIDE; k++)
+                write_member(dgra, eggs[i] * POKEGRA_STRIDE + k, NULL, 0);
+            for (k = 0; k < HEIGHT_STRIDE; k++)
+                write_member(dhgt, eggs[i] * HEIGHT_STRIDE + k, &zero, 1);
+        }
+    }
+
+    if (note != NULL) {
+        snprintf(line, sizeof line, "%d battle sprites composed, %d scaled to "
+                 "fit the frame", baked, scaled);
+        note(ud, line);
+    }
+
+    free(rom.p);
+    free(pt.p);
+    free(sprite_arc.p);
+    free(pokegra_arc.p);
+    free(height_arc.p);
+    free(sprites.m);
+    free(pokegra.m);
+    free(height.m);
+    mmo_nitro_catch(NULL, NULL, 0);
+    return 0;
+}
+
+
+/* ------------------------------------------------------------------- moves */
+/*
+ * THE 92 MOVES A GEN 5 CARTRIDGE ADDS.
+ *
+ * The server's move table reached Black's 559 in August and the client stopped
+ * at Shadow Force, 467, because a move id is an index into six things this game
+ * ships and every one of them ends there: the 16-byte table entry, three
+ * message banks, the animation script and the battle stub. This writes all six,
+ * and like the rest of the fill it is all of them or none.
+ *
+ * WHAT COMES FROM WHERE. The entry is synthesised from Black's own 36-byte row.
+ * Three fields in it are not readable off a Gen 5 move at all, and none of them
+ * is invented here: king's rock is per-move data in Gen 4, so a ported move
+ * takes the majority answer of the moves this game gives its (fallen back)
+ * effect; the two presentation bits describe the ANIMATION, so they follow the
+ * donor whose script the move borrows; contest data has no Gen 5 source and
+ * takes the majority pair for the move's type and class. All three are measured
+ * off the player's OWN Platinum at fill time rather than carried, so a build of
+ * this game with a different table answers for itself. The server reads none of
+ * the three.
+ *
+ * THE EFFECT FALLS BACK WHERE THE ENGINE HAS NOTHING: 64 of the 92 use effects
+ * Gen 5 invented and the client's battle scripts stop at 276, so a damaging one
+ * becomes plain HIT and a status one Splash's do-nothing -- which is what the
+ * server already does with them (mmo/TABLES).
+ *
+ * THE ANIMATION IS BORROWED. A Gen 5 move has no script in this game and its
+ * own cannot be carried, so a Gen 4 move's script bytes are written under the
+ * Gen 5 id -- one cartridge's member under another id, the same act as every
+ * recipe line. Which donor is mmo/MOVE_ANIMS, a repository file a player does
+ * not have, frozen into src/move_port.gen.h the way the machine pairing is.
+ *
+ * Mirrors tools/portmoves.py: entry, Rules, rewrap, grow_used_in_battle, fill.
+ */
+#define SRC_MOVES          "a/0/2/1"
+#define SRC_TEXT_MOVE_NAMES 203
+#define SRC_TEXT_MOVE_DESCS 202
+#define DST_MOVE_TABLE     "poketool/waza/pl_waza_tbl.narc"
+#define DST_MOVE_ANIM      "wazaeffect/we.arc"
+#define DST_MOVE_SEQ       "battle/skill/waza_seq.narc"
+#define BANK_MOVE_DESCS    646
+#define BANK_MOVE_NAMES    647
+#define BANK_MOVE_UPPER    648
+#define BANK_USED_IN_BATTLE  0   /* "{nickname} used\nMOVE!" and its two other forms */
+#define USED_FORMS         3
+
+/* This game's own counts. 471 and 501 are not 468: the table carries three
+ * dummies past Shadow Force and the script archives thirty-three placeholders,
+ * and the engine's MAX_MOVES is 468 either way. The fill writes over them. */
+#define MOVE_TABLE_ROM_MEMBERS 471
+#define MOVE_ANIM_ROM_MEMBERS  501
+#define MOVE_SEQ_ROM_MEMBERS   501
+#define MOVE_BANK_ENTRIES      468
+#define MOVE_ENTRY_BYTES       16
+#define MOVE_CLASS_STATUS      2
+#define MOVE_EFFECTS           512   /* this game's stop at 276; the arrays are its ceiling */
+#define EFFECT_HIT             0
+#define EFFECT_SPLASH          85
+#define LAST_GEN4_EFFECT       276
+#define KINGS_ROCK             0x20
+#define PRESENTATION           0xC0  /* hides HP gauges, hides shadows */
+#define MOVE_TYPES             18
+#define MOVE_CLASSES           3
+#define GEN5_ALWAYS_HITS       101
+#define LINE_CHARS             23    /* the longest line in this game's own 467 descriptions */
+#define LINE_CHARS_LOOSE       25    /* allowed only when it saves a sixth line */
+#define BOX_LINES              5
+#define MOVE_NAME_CHARS        12    /* the longest name this game holds */
+#define MSG_NEWLINE            0xE000
+#define G5_APOSTROPHE          0x2019 /* the typographic one this game's banks use */
+
+/* Gen 5's move row, by the offsets gen5_tables.py proved. A secondary effect's
+ * chance is written in one of three places depending on what it does to the
+ * target and never in more than one, so the chance is the largest of them. */
+#define G5M_TYPE      0
+#define G5M_CATEGORY  2
+#define G5M_POWER     3
+#define G5M_ACCURACY  4
+#define G5M_PP        5
+#define G5M_PRIORITY  6
+#define G5M_CHANCE_A  10
+#define G5M_CHANCE_B  15
+#define G5M_CHANCE_C  27
+#define G5M_EFFECT    16
+#define G5M_RANGE     20
+#define G5M_FLAGS     32
+#define G5M_SIZE      36
+
+/* Gen 5 physical/special/status, in this game's numbering. */
+static const int GEN5_CLASS[3] = { 2, 0, 1 };
+/* Gen 5's range byte to this game's RANGE_* bit, the majority over the shared
+ * 467; the ten that disagree are gen5_tables.RANGE_CHANGED. */
+static const int GEN5_RANGE[14] = {
+    0, 512, 256, 1024, 8, 4, 32, 16, 64, 2, 64, 128, 32, 1
+};
+/* (Gen 5 bit, this game's bit): contact, protect, magic coat, snatch, mirror. */
+static const int FLAG_BITS[5][2] = { { 0, 0 }, { 3, 1 }, { 4, 2 }, { 5, 3 }, { 6, 4 } };
+
+typedef struct {
+    int effect, cls, power, type, accuracy, pp, chance, range, priority, flags;
+    int c_effect, c_type;
+} move;
+
+static void move_unpack(const u8 *m, move *out)
+{
+    out->effect = rd16(m);
+    out->cls = m[2];
+    out->power = m[3];
+    out->type = m[4];
+    out->accuracy = m[5];
+    out->pp = m[6];
+    out->chance = m[7];
+    out->range = rd16(m + 8);
+    out->priority = (signed char)m[10];
+    out->flags = m[11];
+    out->c_effect = m[12];
+    out->c_type = m[13];
+}
+
+static void move_pack(const move *in, u8 *out)
+{
+    memset(out, 0, MOVE_ENTRY_BYTES);
+    wr16(out, (u16)in->effect);
+    out[2] = (u8)in->cls;
+    out[3] = (u8)in->power;
+    out[4] = (u8)in->type;
+    out[5] = (u8)in->accuracy;
+    out[6] = (u8)in->pp;
+    out[7] = (u8)in->chance;
+    wr16(out + 8, (u16)in->range);
+    out[10] = (u8)in->priority;
+    out[11] = (u8)in->flags;
+    out[12] = (u8)in->c_effect;
+    out[13] = (u8)in->c_type;
+}
+
+/* One Gen 5 row, decoded. */
+static void move_gen5(const u8 *m, move *out)
+{
+    int chance = m[G5M_CHANCE_A];
+
+    if (m[G5M_CHANCE_B] > chance)
+        chance = m[G5M_CHANCE_B];
+    if (m[G5M_CHANCE_C] > chance)
+        chance = m[G5M_CHANCE_C];
+    out->type = server_type(m[G5M_TYPE]);
+    out->cls = GEN5_CLASS[m[G5M_CATEGORY] < 3 ? m[G5M_CATEGORY] : 0];
+    out->power = m[G5M_POWER];
+    out->accuracy = m[G5M_ACCURACY] == GEN5_ALWAYS_HITS ? 0 : m[G5M_ACCURACY];
+    out->pp = m[G5M_PP];
+    out->priority = (signed char)m[G5M_PRIORITY];
+    out->chance = chance;
+    out->effect = rd16(m + G5M_EFFECT);
+    out->range = m[G5M_RANGE];
+    out->flags = rd16(m + G5M_FLAGS);
+    out->c_effect = 0;
+    out->c_type = 0;
+}
+
+/*
+ * THE THREE ANSWERS NO GEN 5 ROW CAN GIVE, measured off this game's own table
+ * on the player's own cartridge: king's rock by effect, contest data by type
+ * and class, and the battle stub by effect. Each is the majority answer of the
+ * moves that already share the thing being asked about, and a tie keeps the
+ * lowest move id -- which is what the tool's Counter does with one.
+ */
+typedef struct {
+    move own[MOVE_BANK_ENTRIES];
+    u8 kings[MOVE_EFFECTS];
+    int contest[MOVE_TYPES][MOVE_CLASSES][2];
+    int has_contest[MOVE_TYPES][MOVE_CLASSES];
+    int contest_class[MOVE_CLASSES][2];
+    int stub[MOVE_EFFECTS];          /* the move whose waza_seq member is that effect's */
+    int stub_groups, stub_unanimous;
+} rules;
+
+static void rules_build(rules *r, members *table, members *seq)
+{
+    int m, e, t, c;
+
+    memset(r, 0, sizeof *r);
+    for (m = 1; m <= MMO_PORTED_MOVE_SHARED; m++)
+        move_unpack(table->m[m].p, &r->own[m]);
+
+    /* King's rock: the majority over the moves this game gives that effect. */
+    for (e = 0; e < MOVE_EFFECTS; e++) {
+        int yes = 0, all = 0;
+
+        for (m = 1; m <= MMO_PORTED_MOVE_SHARED; m++) {
+            if (r->own[m].effect != e)
+                continue;
+            all++;
+            yes += (r->own[m].flags & KINGS_ROCK) != 0;
+        }
+        r->kings[e] = (u8)(all > 0 ? (yes * 2 > all) : 2);   /* 2 = nothing to go on */
+    }
+
+    /* Contest data: the commonest pair for a type and class, and for a class
+     * alone where this game has no move of that type and class at all. */
+    for (t = 0; t < MOVE_TYPES; t++) {
+        for (c = 0; c < MOVE_CLASSES; c++) {
+            int best = -1, bestn = 0;
+
+            for (m = 1; m <= MMO_PORTED_MOVE_SHARED; m++) {
+                int n = 0, k;
+
+                if (r->own[m].type != t || r->own[m].cls != c)
+                    continue;
+                for (k = 1; k <= MMO_PORTED_MOVE_SHARED; k++) {
+                    if (r->own[k].type == t && r->own[k].cls == c
+                        && r->own[k].c_effect == r->own[m].c_effect
+                        && r->own[k].c_type == r->own[m].c_type)
+                        n++;
+                }
+                if (n > bestn) {
+                    bestn = n;
+                    best = m;
+                }
+            }
+            if (best >= 0) {
+                r->contest[t][c][0] = r->own[best].c_effect;
+                r->contest[t][c][1] = r->own[best].c_type;
+                r->has_contest[t][c] = 1;
+            }
+        }
+    }
+    for (c = 0; c < MOVE_CLASSES; c++) {
+        int best = -1, bestn = 0;
+
+        for (m = 1; m <= MMO_PORTED_MOVE_SHARED; m++) {
+            int n = 0, k;
+
+            if (r->own[m].cls != c)
+                continue;
+            for (k = 1; k <= MMO_PORTED_MOVE_SHARED; k++) {
+                if (r->own[k].cls == c
+                    && r->own[k].c_effect == r->own[m].c_effect
+                    && r->own[k].c_type == r->own[m].c_type)
+                    n++;
+            }
+            if (n > bestn) {
+                bestn = n;
+                best = m;
+            }
+        }
+        if (best >= 0) {
+            r->contest_class[c][0] = r->own[best].c_effect;
+            r->contest_class[c][1] = r->own[best].c_type;
+        }
+    }
+
+    /* The battle stub: the commonest waza_seq member among the moves sharing
+     * an effect. 61 of the 64 effects two or more moves share have one stub. */
+    for (e = 0; e < MOVE_EFFECTS; e++) {
+        int best = -1, bestn = 0, all = 0, distinct = 0;
+
+        r->stub[e] = -1;
+        for (m = 1; m <= MMO_PORTED_MOVE_SHARED; m++) {
+            int n = 0, k, first = 1;
+
+            if (r->own[m].effect != e)
+                continue;
+            all++;
+            for (k = 1; k <= MMO_PORTED_MOVE_SHARED; k++) {
+                if (r->own[k].effect != e)
+                    continue;
+                if (seq->m[k].len == seq->m[m].len
+                    && memcmp(seq->m[k].p, seq->m[m].p, seq->m[m].len) == 0) {
+                    n++;
+                    if (k < m)
+                        first = 0;
+                }
+            }
+            distinct += first;
+            if (n > bestn) {
+                bestn = n;
+                best = m;
+            }
+        }
+        r->stub[e] = best;
+        if (all > 1) {
+            r->stub_groups++;
+            r->stub_unanimous += distinct == 1;
+        }
+    }
+}
+
+static int rules_kings(const rules *r, int effect, int cls)
+{
+    if (effect >= 0 && effect < MOVE_EFFECTS && r->kings[effect] != 2)
+        return r->kings[effect];
+    return cls != MOVE_CLASS_STATUS;
+}
+
+/* This game's 16-byte entry out of a Gen 5 row, with the three answers above. */
+static void move_entry(const rules *r, const move *g5, int donor_flags, u8 *out)
+{
+    move e = *g5;
+    int i;
+
+    if (e.effect > LAST_GEN4_EFFECT)
+        e.effect = e.cls != MOVE_CLASS_STATUS ? EFFECT_HIT : EFFECT_SPLASH;
+    if (g5->range < 0 || g5->range >= (int)(sizeof GEN5_RANGE / sizeof GEN5_RANGE[0]))
+        die("a move on that cartridge has range byte %d, which this fill has no "
+            "row for", g5->range);
+    e.range = GEN5_RANGE[g5->range];
+    e.flags = 0;
+    for (i = 0; i < 5; i++) {
+        if (g5->flags & (1 << FLAG_BITS[i][0]))
+            e.flags |= 1 << FLAG_BITS[i][1];
+    }
+    if (rules_kings(r, e.effect, e.cls))
+        e.flags |= KINGS_ROCK;
+    e.flags |= donor_flags & PRESENTATION;
+    if (e.type >= 0 && e.type < MOVE_TYPES && e.cls >= 0 && e.cls < MOVE_CLASSES
+        && r->has_contest[e.type][e.cls]) {
+        e.c_effect = r->contest[e.type][e.cls][0];
+        e.c_type = r->contest[e.type][e.cls][1];
+    } else if (e.cls >= 0 && e.cls < MOVE_CLASSES) {
+        e.c_effect = r->contest_class[e.cls][0];
+        e.c_type = r->contest_class[e.cls][1];
+    }
+    move_pack(&e, out);
+}
+
+/*
+ * A GEN 5 STRING, WRAPPED FOR THIS GAME'S BOX.
+ *
+ * Gen 5 wraps a description to two or three lines of 44 and this game's box
+ * takes five of 23, so the cartridge's own line breaks are dropped and the
+ * words re-flowed. A description that still needs a sixth line is tried at 25
+ * -- wider than any line this game ships, narrower than the box -- and if it
+ * still does not fit it is written at 23 anyway and counted, because a
+ * description one line too long is readable and a missing one is not.
+ *
+ * The copy is where the cartridge's spelling becomes this game's: its own
+ * newline is a space, and the plain apostrophe is folded to the typographic
+ * one its banks use.
+ */
+static u32 g5_text_copy(const msg *from, u16 *text, u32 cap)
+{
+    u32 n = 0, i;
+
+    for (i = 0; i + 1 < from->n && n < cap; i++) {
+        u16 ch = from->c[i];
+
+        if (ch == 0)
+            continue;
+        if (ch == MSG_TAG)              /* Gen 5's own newline */
+            ch = ' ';
+        if (ch == '\'')
+            ch = G5_APOSTROPHE;
+        text[n++] = ch;
+    }
+    return n;
+}
+
+/* Greedy, on words: the first word starts a line and a word that would take
+ * the line past `width` starts the next one. `breaks` take the first character
+ * of each line after the first; the count of lines comes back. */
+static u32 g5_wrap(const u16 *text, u32 n, int width, u32 *breaks, u32 bcap)
+{
+    u32 lines = 1, at = 0, i, word_start = 0;
+    int in_word = 0;
+
+    for (i = 0; i <= n; i++) {
+        int space = i == n || text[i] == ' ';
+
+        if (!space) {
+            if (!in_word) {
+                in_word = 1;
+                word_start = i;
+            }
+            continue;
+        }
+        if (!in_word)
+            continue;
+        in_word = 0;
+        if (at == 0) {
+            at = i - word_start;
+        } else if (at + 1 + (i - word_start) <= (u32)width) {
+            at += 1 + (i - word_start);
+        } else {
+            if (lines - 1 < bcap)
+                breaks[lines - 1] = word_start;
+            lines++;
+            at = i - word_start;
+        }
+    }
+    return lines;
+}
+
+/* The wrapped text as one bank entry: each line through the client's own
+ * charmap, this game's newline between them, its terminator at the end. */
+static void g5_encode_lines(const u16 *text, u32 n, const u32 *breaks,
+                            u32 lines, msg *out, int move_id, int upper)
+{
+    mmo_charcode codes[512];
+    u32 at = 0, line, i;
+    u32 written = 0;
+    u8 utf16[512 * 2];
+
+    out->c = xmalloc((size_t)(n + lines + 1) * sizeof *out->c);
+    for (line = 0; line < lines; line++) {
+        u32 from = line == 0 ? 0 : breaks[line - 1];
+        u32 to = line + 1 < lines ? breaks[line] : n;
+        u32 len = 0;
+        mmo_charcode_result r;
+
+        while (to > from && text[to - 1] == ' ')
+            to--;
+        for (i = from; i < to && len < 511; i++) {
+            u16 ch = text[i];
+
+            if (upper && ch >= 'a' && ch <= 'z')
+                ch = (u16)(ch - 'a' + 'A');
+            utf16[len * 2] = (u8)ch;
+            utf16[len * 2 + 1] = (u8)(ch >> 8);
+            len++;
+        }
+        r = mmo_utf16le_to_charcode(utf16, len * 2, codes,
+                                    sizeof codes / sizeof codes[0]);
+        if (r.unmapped != 0)
+            die("move %d uses %zu character(s) this game has no glyph for",
+                move_id, r.unmapped);
+        if (r.truncated)
+            die("move %d's text does not fit this game's bank", move_id);
+        for (i = 0; i < (u32)r.written; i++)
+            out->c[at++] = codes[i];
+        written += (u32)r.written;
+        if (line + 1 < lines)
+            out->c[at++] = MSG_NEWLINE;
+    }
+    out->c[at++] = MSG_TERMINATOR;
+    out->n = at;
+    (void)written;
+}
+
+/* The bank a battle reads at move * 3, whose entries carry the move's NAME
+ * inline. Not growing it printed a blank box for every ported move (seen
+ * 2026-08-31). Each new triple is the last shared move's triple with its name
+ * swapped, so nothing here has an opinion about how this game words it. */
+static void grow_used_in_battle(bank *used, const bank *names)
+{
+    u32 last = (u32)MMO_PORTED_MOVE_SHARED, k, m;
+    u32 head_len[USED_FORMS], tail_at[USED_FORMS];
+    u32 have;
+    msg *grown;
+
+    if (names->n <= last || used->n < (last + 1) * USED_FORMS)
+        die("the attack-message bank holds %u entries and this fill is built on "
+            "at least %u", used->n, (last + 1) * USED_FORMS);
+    have = names->e[last].n > 0 ? names->e[last].n - 1 : 0;
+    for (k = 0; k < USED_FORMS; k++) {
+        const msg *e = &used->e[last * USED_FORMS + k];
+        u32 i, at = 0;
+
+        for (i = 0; i < e->n && e->c[i] != MSG_NEWLINE; i++)
+            ;
+        if (i >= e->n)
+            die("attack message %u carries no line break, so this cannot find "
+                "the move's name in it", last * USED_FORMS + k);
+        at = i + 1;
+        if (at + have > e->n
+            || memcmp(e->c + at, names->e[last].c, have * sizeof *e->c) != 0)
+            die("attack message %u does not carry the name of move %u where "
+                "this fill expects it", last * USED_FORMS + k, last);
+        head_len[k] = at;
+        tail_at[k] = at + have;
+    }
+    grown = xmalloc((size_t)names->n * USED_FORMS * sizeof *grown);
+    for (m = 0; m < (last + 1) * USED_FORMS; m++)
+        grown[m] = used->e[m];
+    for (m = last + 1; m < names->n; m++) {
+        u32 name_len = names->e[m].n > 0 ? names->e[m].n - 1 : 0;
+
+        for (k = 0; k < USED_FORMS; k++) {
+            const msg *e = &used->e[last * USED_FORMS + k];
+            u32 tail = e->n - tail_at[k];
+            msg *to = &grown[m * USED_FORMS + k];
+            u32 at = 0;
+
+            to->n = head_len[k] + name_len + tail;
+            to->c = xmalloc((size_t)to->n * sizeof *to->c);
+            memcpy(to->c, e->c, head_len[k] * sizeof *to->c);
+            at = head_len[k];
+            memcpy(to->c + at, names->e[m].c, name_len * sizeof *to->c);
+            at += name_len;
+            memcpy(to->c + at, e->c + tail_at[k], tail * sizeof *to->c);
+        }
+    }
+    free(used->e);
+    used->e = grown;
+    used->n = names->n * USED_FORMS;
+}
+
+/* A bank rewritten unchanged has to give the same bytes back: the licence to
+ * write a longer one, the same one the species name bank is held to. */
+static void bank_holds(const bank *bk, blob was, int which)
+{
+    blob back = msg_write(bk);
+
+    if (back.len != was.len || memcmp(back.p, was.p, back.len) != 0)
+        die("rewriting your message bank %d unchanged does not give the same "
+            "bytes, so this cannot be trusted to write a longer one", which);
+    free(back.p);
+}
+
+int mmo_speciescompose_moves(const char *bw_rom, const char *pt_rom,
+                             const char *pkg,
+                             void (*note)(void *ud, const char *line),
+                             void *ud, char *err, size_t errcap)
+{
+    blob rom, pt, moves_arc, text_arc, tbl_arc, anim_arc, seq_arc, msg_arc;
+    members g5moves, text, table, anims, seqs, msgs;
+    bank g5names, g5descs, descs, names, upper, used;
+    rules *r;
+    char dtbl[1088], danim[1088], dseq[1088], dmsg[1088], line[192];
+    int m, six = 0;
+    jmp_buf jb;
+
+    if (err != NULL && errcap > 0)
+        err[0] = '\0';
+    if (setjmp(jb) != 0)
+        return -1;
+    mmo_nitro_catch(&jb, err, errcap);
+
+    if (bw_rom == NULL || bw_rom[0] == '\0')
+        die("that fill needs a Black or White cartridge");
+    if (pt_rom == NULL || pt_rom[0] == '\0')
+        die("that fill needs your own Platinum cartridge too: the move table it "
+            "grows, and the three answers no Gen 5 row can give, are read off "
+            "yours");
+    if (pkg == NULL || pkg[0] == '\0')
+        die("that fill has no package to write into");
+
+    if (note != NULL)
+        note(ud, "Reading the moves off your cartridge...");
+    rom = read_file(bw_rom);
+    moves_arc = mmo_nitro_file(rom, SRC_MOVES, "that file",
+                               "it is not a Black or White cartridge");
+    g5moves = narc_members(moves_arc, SRC_MOVES);
+    if ((int)g5moves.n <= MMO_PORTED_MOVE_LAST)
+        die("that cartridge's move table holds %u entries and this fill needs "
+            "%d", g5moves.n, MMO_PORTED_MOVE_LAST + 1);
+    text_arc = mmo_nitro_file(rom, SRC_TEXT, "that file",
+                              "it is not a Black or White cartridge");
+    text = narc_members(text_arc, SRC_TEXT);
+    if (text.n <= SRC_TEXT_MOVE_NAMES)
+        die("that cartridge's text archive has no member %d",
+            SRC_TEXT_MOVE_NAMES);
+    g5names = g5_text(text.m[SRC_TEXT_MOVE_NAMES], "that cartridge's move names");
+    g5descs = g5_text(text.m[SRC_TEXT_MOVE_DESCS],
+                      "that cartridge's move descriptions");
+    if ((int)g5names.n <= MMO_PORTED_MOVE_LAST
+        || (int)g5descs.n <= MMO_PORTED_MOVE_LAST)
+        die("that cartridge names %u moves and describes %u, and this fill "
+            "needs %d of each", g5names.n, g5descs.n, MMO_PORTED_MOVE_LAST + 1);
+
+    pt = read_file(pt_rom);
+    tbl_arc = mmo_nitro_file(pt, DST_MOVE_TABLE, "that Platinum file",
+                             "it is not a Platinum cartridge");
+    anim_arc = mmo_nitro_file(pt, DST_MOVE_ANIM, "that Platinum file",
+                              "it is not a Platinum cartridge");
+    seq_arc = mmo_nitro_file(pt, DST_MOVE_SEQ, "that Platinum file",
+                             "it is not a Platinum cartridge");
+    msg_arc = mmo_nitro_file(pt, DST_MESSAGE, "that Platinum file",
+                             "it is not a Platinum cartridge");
+    table = narc_members(tbl_arc, DST_MOVE_TABLE);
+    anims = narc_members(anim_arc, DST_MOVE_ANIM);
+    seqs = narc_members(seq_arc, DST_MOVE_SEQ);
+    msgs = narc_members(msg_arc, DST_MESSAGE);
+    if (table.n != MOVE_TABLE_ROM_MEMBERS || anims.n != MOVE_ANIM_ROM_MEMBERS
+        || seqs.n != MOVE_SEQ_ROM_MEMBERS)
+        die("your Platinum holds %u move entries, %u animations and %u battle "
+            "stubs, and this fill is built on %d, %d and %d", table.n, anims.n,
+            seqs.n, MOVE_TABLE_ROM_MEMBERS, MOVE_ANIM_ROM_MEMBERS,
+            MOVE_SEQ_ROM_MEMBERS);
+    for (m = 0; m < (int)table.n; m++) {
+        if (table.m[m].len != MOVE_ENTRY_BYTES)
+            die("move %d is %u bytes in your Platinum's table, not %d", m,
+                table.m[m].len, MOVE_ENTRY_BYTES);
+    }
+    if (msgs.n <= BANK_MOVE_UPPER)
+        die("your Platinum's message archive has no bank %d", BANK_MOVE_UPPER);
+
+    r = xmalloc(sizeof *r);
+    rules_build(r, &table, &seqs);
+
+    /*
+     * THE SHARED RANGE IS THE ORACLE, as it is for the species tables: the 467
+     * moves both games have are rebuilt out of Black and held against this
+     * game's own entries, and the fill refuses whole unless they disagree in
+     * exactly the ways Gen 5 is known to have changed them. A count that moves
+     * in either direction is a decode that moved, not a game that did.
+     */
+    {
+        static const struct { const char *name; int want; } expect[] = {
+            { "power", MMO_PORTED_MOVE_DIFF_POWER },
+            { "accuracy", MMO_PORTED_MOVE_DIFF_ACCURACY },
+            { "pp", MMO_PORTED_MOVE_DIFF_PP },
+            { "chance", MMO_PORTED_MOVE_DIFF_CHANCE },
+            { "priority", MMO_PORTED_MOVE_DIFF_PRIORITY },
+            { "effect", MMO_PORTED_MOVE_DIFF_EFFECT },
+            { "range", MMO_PORTED_MOVE_DIFF_RANGE },
+            { "type", MMO_PORTED_MOVE_DIFF_TYPE },
+            { "class", MMO_PORTED_MOVE_DIFF_CLASS },
+            { "contact", MMO_PORTED_MOVE_DIFF_FLAG_CONTACT },
+            { "protect", MMO_PORTED_MOVE_DIFF_FLAG_PROTECT },
+            { "magic coat", MMO_PORTED_MOVE_DIFF_FLAG_MAGIC_COAT },
+            { "snatch", MMO_PORTED_MOVE_DIFF_FLAG_SNATCH },
+            { "mirror move", MMO_PORTED_MOVE_DIFF_FLAG_MIRROR_MOVE }
+        };
+        int got[14];
+        size_t k;
+
+        memset(got, 0, sizeof got);
+        for (m = 1; m <= MMO_PORTED_MOVE_SHARED; m++) {
+            move g5, mine;
+            u8 built[MOVE_ENTRY_BYTES];
+            int i;
+
+            move_gen5(g5moves.m[m].p, &g5);
+            move_entry(r, &g5, r->own[m].flags, built);
+            move_unpack(built, &mine);
+            got[0] += mine.power != r->own[m].power;
+            got[1] += mine.accuracy != r->own[m].accuracy;
+            got[2] += mine.pp != r->own[m].pp;
+            got[3] += mine.chance != r->own[m].chance;
+            got[4] += mine.priority != r->own[m].priority;
+            got[5] += mine.effect != r->own[m].effect;
+            got[6] += mine.range != r->own[m].range;
+            got[7] += mine.type != r->own[m].type;
+            got[8] += mine.cls != r->own[m].cls;
+            for (i = 0; i < 5; i++)
+                got[9 + i] += ((mine.flags ^ r->own[m].flags)
+                               >> FLAG_BITS[i][1]) & 1;
+        }
+        for (k = 0; k < sizeof expect / sizeof expect[0]; k++) {
+            if (got[k] != expect[k].want)
+                die("%s: %d of the moves both games have disagree with your "
+                    "Platinum's table and %d were measured, so this decode has "
+                    "moved; nothing written", expect[k].name, got[k],
+                    expect[k].want);
+        }
+    }
+
+    descs = msg_read(msgs.m[BANK_MOVE_DESCS], "the move description bank");
+    names = msg_read(msgs.m[BANK_MOVE_NAMES], "the move name bank");
+    upper = msg_read(msgs.m[BANK_MOVE_UPPER], "the upper-case move name bank");
+    used = msg_read(msgs.m[BANK_USED_IN_BATTLE], "the attack message bank");
+    if ((int)descs.n != MOVE_BANK_ENTRIES || (int)names.n != MOVE_BANK_ENTRIES
+        || (int)upper.n != MOVE_BANK_ENTRIES)
+        die("your Platinum's move banks hold %u, %u and %u entries and this "
+            "fill is built on %d", descs.n, names.n, upper.n,
+            MOVE_BANK_ENTRIES);
+    bank_holds(&descs, msgs.m[BANK_MOVE_DESCS], BANK_MOVE_DESCS);
+    bank_holds(&names, msgs.m[BANK_MOVE_NAMES], BANK_MOVE_NAMES);
+    bank_holds(&upper, msgs.m[BANK_MOVE_UPPER], BANK_MOVE_UPPER);
+    bank_holds(&used, msgs.m[BANK_USED_IN_BATTLE], BANK_USED_IN_BATTLE);
+
+    snprintf(line, sizeof line, "Writing the %d moves your cartridge adds...",
+             MMO_PORTED_MOVE_LAST + 1 - MMO_PORTED_MOVE_FIRST);
+    if (note != NULL)
+        note(ud, line);
+
+    narc_dir(dtbl, sizeof dtbl, pkg, DST_MOVE_TABLE);
+    narc_dir(danim, sizeof danim, pkg, DST_MOVE_ANIM);
+    narc_dir(dseq, sizeof dseq, pkg, DST_MOVE_SEQ);
+    narc_dir(dmsg, sizeof dmsg, pkg, DST_MESSAGE);
+
+    /* The three banks grow together with the table, so a name and the entry it
+     * names cannot be written by two different runs. */
+    {
+        msg *gdesc = xmalloc((size_t)(MMO_PORTED_MOVE_LAST + 1) * sizeof *gdesc);
+        msg *gname = xmalloc((size_t)(MMO_PORTED_MOVE_LAST + 1) * sizeof *gname);
+        msg *gupper = xmalloc((size_t)(MMO_PORTED_MOVE_LAST + 1) * sizeof *gupper);
+        blob out;
+        u32 i;
+
+        for (i = 0; i < descs.n; i++) {
+            gdesc[i] = descs.e[i];
+            gname[i] = names.e[i];
+            gupper[i] = upper.e[i];
+        }
+        for (m = MMO_PORTED_MOVE_FIRST; m <= MMO_PORTED_MOVE_LAST; m++) {
+            int donor = MMO_PORTED_MOVE_ANIM[m - MMO_PORTED_MOVE_FIRST];
+            u16 buf[512];
+            u32 breaks[64], lines;
+            move g5;
+            u8 built[MOVE_ENTRY_BYTES];
+
+            if (donor < 1 || donor > MMO_PORTED_MOVE_SHARED)
+                die("move %d borrows animation %d, which is not one of this "
+                    "game's own moves", m, donor);
+            move_gen5(g5moves.m[m].p, &g5);
+            move_entry(r, &g5, r->own[donor].flags, built);
+            write_member(dtbl, m, built, MOVE_ENTRY_BYTES);
+            write_member(danim, m, anims.m[donor].p, anims.m[donor].len);
+            {
+                move e;
+                int stub;
+
+                move_unpack(built, &e);
+                stub = r->stub[e.effect];
+                if (stub < 0)
+                    stub = r->stub[EFFECT_HIT];
+                if (stub < 0)
+                    die("this game has no battle stub for effect %d and none "
+                        "for a plain hit either", e.effect);
+                write_member(dseq, m, seqs.m[stub].p, seqs.m[stub].len);
+            }
+
+            {
+                u32 n = g5_text_copy(&g5descs.e[m], buf,
+                                     sizeof buf / sizeof buf[0]);
+                u32 loose_breaks[64], loose;
+
+                lines = g5_wrap(buf, n, LINE_CHARS, breaks,
+                                sizeof breaks / sizeof breaks[0]);
+                if (lines > BOX_LINES) {
+                    loose = g5_wrap(buf, n, LINE_CHARS_LOOSE, loose_breaks,
+                                    sizeof loose_breaks / sizeof loose_breaks[0]);
+                    if (loose <= BOX_LINES) {
+                        memcpy(breaks, loose_breaks, sizeof breaks);
+                        lines = loose;
+                    } else {
+                        six++;
+                    }
+                }
+                g5_encode_lines(buf, n, breaks, lines, &gdesc[m], m, 0);
+            }
+            {
+                u16 nbuf[64];
+                u32 n = g5_text_copy(&g5names.e[m], nbuf,
+                                     sizeof nbuf / sizeof nbuf[0]);
+
+                if (n > (u32)MOVE_NAME_CHARS)
+                    die("move %d is named with %u characters on that cartridge, "
+                        "more than any name this game holds", m, n);
+                g5_encode_lines(nbuf, n, NULL, 1, &gname[m], m, 0);
+                g5_encode_lines(nbuf, n, NULL, 1, &gupper[m], m, 1);
+            }
+        }
+        free(descs.e);
+        free(names.e);
+        free(upper.e);
+        descs.e = gdesc;
+        names.e = gname;
+        upper.e = gupper;
+        descs.n = names.n = upper.n = (u32)MMO_PORTED_MOVE_LAST + 1;
+
+        out = msg_write(&descs);
+        write_member(dmsg, BANK_MOVE_DESCS, out.p, out.len);
+        free(out.p);
+        out = msg_write(&names);
+        write_member(dmsg, BANK_MOVE_NAMES, out.p, out.len);
+        free(out.p);
+        out = msg_write(&upper);
+        write_member(dmsg, BANK_MOVE_UPPER, out.p, out.len);
+        free(out.p);
+        grow_used_in_battle(&used, &names);
+        out = msg_write(&used);
+        write_member(dmsg, BANK_USED_IN_BATTLE, out.p, out.len);
+        free(out.p);
+    }
+
+    if (note != NULL) {
+        snprintf(line, sizeof line, "%d moves written; %d descriptions needed a "
+                 "sixth line", MMO_PORTED_MOVE_LAST + 1 - MMO_PORTED_MOVE_FIRST,
+                 six);
+        note(ud, line);
+    }
+
+    bank_free(&descs);
+    bank_free(&names);
+    bank_free(&upper);
+    bank_free(&used);
+    bank_free(&g5names);
+    bank_free(&g5descs);
+    free(r);
+    free(rom.p);
+    free(pt.p);
+    free(moves_arc.p);
+    free(text_arc.p);
+    free(tbl_arc.p);
+    free(anim_arc.p);
+    free(seq_arc.p);
+    free(msg_arc.p);
+    free(g5moves.m);
+    free(text.m);
+    free(table.m);
+    free(anims.m);
+    free(seqs.m);
+    free(msgs.m);
+    mmo_nitro_catch(NULL, NULL, 0);
+    return 0;
+}
+
+
+/* --------------------------------------------------------------- abilities */
+/*
+ * THE 41 ABILITIES the same cartridge adds, which are three message banks.
+ *
+ * The tables above have written a Gen 5 ability id into every synthesised
+ * species entry since the species port landed, and an ability id is an index
+ * into three banks that end at Bad Dreams, 123 -- so every summary screen, box
+ * panel and battle line that named one was reading past the end of them.
+ *
+ * GEN 5 APPENDED RATHER THAN RENUMBERING, and the 123 abilities both games name
+ * are the whole proof: every one of them comes off the cartridge spelling this
+ * game's own entry character for character. A shift of one slot would break all
+ * 123 at once, which makes this a stronger oracle than a handful of spot checks
+ * -- and it is measured on the player's own two cartridges rather than carried.
+ *
+ * THE UPPER CASE BANK IS A RULE, MEASURED. This game keeps names twice, title
+ * case and upper, and Black keeps the same pair; over the shared range this
+ * game's upper entry is its title one upper-cased, so the fill carries Black's
+ * own upper bank rather than deriving one and hoping.
+ *
+ * Mirrors tools/portabilities.py.
+ */
+#define SRC_TEXT_ABILITY_NAMES  182
+#define SRC_TEXT_ABILITY_DESCS  183
+#define SRC_TEXT_ABILITY_UPPER  285
+#define BANK_ABILITY_NAMES      610
+#define BANK_ABILITY_UPPER      611
+#define BANK_ABILITY_DESCS      612
+#define ABILITY_BANK_ENTRIES    124
+#define ABILITY_FIRST           124
+#define ABILITY_LAST            164
+#define ABILITY_LINE_CHARS      26   /* this game's box, over its own 124 */
+#define ABILITY_BOX_LINES       2
+#define ABILITY_NAME_CHARS      12
+
+int mmo_speciescompose_abilities(const char *bw_rom, const char *pt_rom,
+                                 const char *pkg,
+                                 void (*note)(void *ud, const char *line),
+                                 void *ud, char *err, size_t errcap)
+{
+    blob rom, pt, text_arc, msg_arc;
+    members text, msgs;
+    bank g5names, g5uppers, g5descs, names, upper, descs;
+    char dmsg[1088], line[192];
+    int a, wide = 0;
+    jmp_buf jb;
+
+    if (err != NULL && errcap > 0)
+        err[0] = '\0';
+    if (setjmp(jb) != 0)
+        return -1;
+    mmo_nitro_catch(&jb, err, errcap);
+
+    if (bw_rom == NULL || bw_rom[0] == '\0')
+        die("that fill needs a Black or White cartridge");
+    if (pt_rom == NULL || pt_rom[0] == '\0')
+        die("that fill needs your own Platinum cartridge too: the ability banks "
+            "it grows are this game's own");
+    if (pkg == NULL || pkg[0] == '\0')
+        die("that fill has no package to write into");
+
+    rom = read_file(bw_rom);
+    text_arc = mmo_nitro_file(rom, SRC_TEXT, "that file",
+                              "it is not a Black or White cartridge");
+    text = narc_members(text_arc, SRC_TEXT);
+    if (text.n <= SRC_TEXT_ABILITY_UPPER)
+        die("that cartridge's text archive has no member %d",
+            SRC_TEXT_ABILITY_UPPER);
+    g5names = g5_text(text.m[SRC_TEXT_ABILITY_NAMES],
+                      "that cartridge's ability names");
+    g5uppers = g5_text(text.m[SRC_TEXT_ABILITY_UPPER],
+                       "that cartridge's upper case ability names");
+    g5descs = g5_text(text.m[SRC_TEXT_ABILITY_DESCS],
+                      "that cartridge's ability descriptions");
+    if ((int)g5names.n <= ABILITY_LAST || (int)g5uppers.n <= ABILITY_LAST
+        || (int)g5descs.n <= ABILITY_LAST)
+        die("that cartridge names %u abilities and this fill needs %d",
+            g5names.n, ABILITY_LAST + 1);
+
+    pt = read_file(pt_rom);
+    msg_arc = mmo_nitro_file(pt, DST_MESSAGE, "that Platinum file",
+                             "it is not a Platinum cartridge");
+    msgs = narc_members(msg_arc, DST_MESSAGE);
+    if (msgs.n <= BANK_ABILITY_DESCS)
+        die("your Platinum's message archive has no bank %d",
+            BANK_ABILITY_DESCS);
+    names = msg_read(msgs.m[BANK_ABILITY_NAMES], "the ability name bank");
+    upper = msg_read(msgs.m[BANK_ABILITY_UPPER],
+                     "the upper case ability name bank");
+    descs = msg_read(msgs.m[BANK_ABILITY_DESCS], "the ability description bank");
+    if ((int)names.n != ABILITY_BANK_ENTRIES
+        || (int)upper.n != ABILITY_BANK_ENTRIES
+        || (int)descs.n != ABILITY_BANK_ENTRIES)
+        die("your Platinum's ability banks hold %u, %u and %u entries and this "
+            "fill is built on %d", names.n, upper.n, descs.n,
+            ABILITY_BANK_ENTRIES);
+    bank_holds(&names, msgs.m[BANK_ABILITY_NAMES], BANK_ABILITY_NAMES);
+    bank_holds(&upper, msgs.m[BANK_ABILITY_UPPER], BANK_ABILITY_UPPER);
+    bank_holds(&descs, msgs.m[BANK_ABILITY_DESCS], BANK_ABILITY_DESCS);
+
+    /*
+     * THE NUMBERING, on every id both games have. Black's name is encoded
+     * through this client's own charmap and held against the entry already in
+     * the bank, so one comparison answers two questions: that the two games
+     * number their abilities the same way, and that the charmap this fill will
+     * write the other 41 through is the one this game was written with.
+     */
+    for (a = 1; a < ABILITY_FIRST; a++) {
+        u16 buf[64];
+        u32 n = g5_text_copy(&g5names.e[a], buf, sizeof buf / sizeof buf[0]);
+        msg mine, theirs;
+
+        g5_encode_lines(buf, n, NULL, 1, &mine, a, 0);
+        n = g5_text_copy(&g5uppers.e[a], buf, sizeof buf / sizeof buf[0]);
+        g5_encode_lines(buf, n, NULL, 1, &theirs, a, 0);
+        if (mine.n != names.e[a].n
+            || memcmp(mine.c, names.e[a].c, mine.n * sizeof *mine.c) != 0)
+            die("ability %d is not spelled the same on your two cartridges, so "
+                "they do not number abilities the same way; nothing written", a);
+        /* And this game's upper case entry is that name upper-cased, which is
+         * the rule that lets the fill carry Black's own upper bank. */
+        if (theirs.n != upper.e[a].n
+            || memcmp(theirs.c, upper.e[a].c, theirs.n * sizeof *theirs.c) != 0)
+            die("ability %d's upper case name is not the rule this fill "
+                "carries; nothing written", a);
+        free(mine.c);
+        free(theirs.c);
+    }
+
+    if (note != NULL)
+        note(ud, "Writing the abilities your cartridge adds...");
+    narc_dir(dmsg, sizeof dmsg, pkg, DST_MESSAGE);
+    {
+        u32 count = (u32)(ABILITY_LAST + 1 - ABILITY_FIRST);
+        msg *gname = xmalloc((size_t)(ABILITY_LAST + 1) * sizeof *gname);
+        msg *gupper = xmalloc((size_t)(ABILITY_LAST + 1) * sizeof *gupper);
+        msg *gdesc = xmalloc((size_t)(ABILITY_LAST + 1) * sizeof *gdesc);
+        blob out;
+        u32 i;
+
+        for (i = 0; i < names.n; i++) {
+            gname[i] = names.e[i];
+            gupper[i] = upper.e[i];
+            gdesc[i] = descs.e[i];
+        }
+        for (a = ABILITY_FIRST; a <= ABILITY_LAST; a++) {
+            u16 buf[512];
+            u32 breaks[8], lines, n;
+
+            n = g5_text_copy(&g5names.e[a], buf, sizeof buf / sizeof buf[0]);
+            if (n > (u32)ABILITY_NAME_CHARS)
+                die("ability %d is named with %u characters on that cartridge, "
+                    "more than any name this game holds", a, n);
+            g5_encode_lines(buf, n, NULL, 1, &gname[a], a, 0);
+            n = g5_text_copy(&g5uppers.e[a], buf, sizeof buf / sizeof buf[0]);
+            g5_encode_lines(buf, n, NULL, 1, &gupper[a], a, 0);
+            n = g5_text_copy(&g5descs.e[a], buf, sizeof buf / sizeof buf[0]);
+            lines = g5_wrap(buf, n, ABILITY_LINE_CHARS, breaks,
+                            sizeof breaks / sizeof breaks[0]);
+            if (lines > ABILITY_BOX_LINES)
+                wide++;
+            g5_encode_lines(buf, n, breaks, lines, &gdesc[a], a, 0);
+        }
+        free(names.e);
+        free(upper.e);
+        free(descs.e);
+        names.e = gname;
+        upper.e = gupper;
+        descs.e = gdesc;
+        names.n = upper.n = descs.n = (u32)ABILITY_LAST + 1;
+
+        out = msg_write(&names);
+        write_member(dmsg, BANK_ABILITY_NAMES, out.p, out.len);
+        free(out.p);
+        out = msg_write(&upper);
+        write_member(dmsg, BANK_ABILITY_UPPER, out.p, out.len);
+        free(out.p);
+        out = msg_write(&descs);
+        write_member(dmsg, BANK_ABILITY_DESCS, out.p, out.len);
+        free(out.p);
+        if (note != NULL) {
+            snprintf(line, sizeof line, "%u abilities written; %d descriptions "
+                     "needed a third line", count, wide);
+            note(ud, line);
+        }
+    }
+
+    bank_free(&names);
+    bank_free(&upper);
+    bank_free(&descs);
+    bank_free(&g5names);
+    bank_free(&g5uppers);
+    bank_free(&g5descs);
+    free(rom.p);
+    free(pt.p);
+    free(text_arc.p);
+    free(msg_arc.p);
+    free(text.m);
+    free(msgs.m);
+    mmo_nitro_catch(NULL, NULL, 0);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ oracle */
 /* This game's own species archive, by the path its image keeps it at. */
 #define PT_PERSONAL "poketool/personal/pl_personal.narc"
@@ -1089,4 +2766,186 @@ int mmo_speciescompose_tables(const char *bw_rom, const char *pt_rom,
     free(icons.m);
     mmo_nitro_catch(NULL, NULL, 0);
     return 0;
+}
+
+/* -------------------------------------------------------------- the seam */
+/*
+ * THE PLAY-TIME HALF.
+ *
+ * Everything above is a fill that has to be CALLED, and until this landed
+ * nothing called any of it: the seven archives a species is looked up in are
+ * all of them or none, and a package holding some of them is a Pokemon that
+ * exists in a box and cannot be looked at. With the sheets and the moves in
+ * place the set is closed, so this is the seam -- the same shape as the
+ * soundtrack's and the follower's, and for the same reason. Before it, the
+ * content existed on exactly one machine in the world and every other install
+ * drew Platinum's own art and refused every species past 493.
+ *
+ * IT IS ASKED EVERY PRESS, not only when the folder is empty. The stamp is what
+ * decides, and it names the build that wrote the package: a client whose tables
+ * have moved refills rather than reading a package built against the old ones.
+ * A stamp that matches costs a stat and a short read.
+ *
+ * A REFUSAL IS NOT A REFUSAL TO PLAY, the follower's rule rather than the
+ * soundtrack's. A missing soundtrack is a file the engine will fail to open; a
+ * missing `imports` is Platinum's own art and the species past 493 declined by
+ * name, which the client already does on its own (platrevamp_species.c, and the
+ * offline save that refuses a species it cannot draw). So a player with no
+ * Black cartridge row gets one line saying why and their game.
+ *
+ * THE ORDER IS THE FILL'S OWN. Tables first, because they are what makes a
+ * species EXIST; then the animation banks, the sheets, the moves and the
+ * abilities. The package is named `imports` and is found by
+ * mmo_launch_mods_list the way it always was -- what has changed is that there
+ * is now something to find.
+ */
+#define SPECIESCOMPOSE_STAMP "v1 508 3828 92 41"
+
+static int sc_pkg_dir(const char *path)
+{
+    char probe[MMO_LAUNCH_PATH + 64];
+    FILE *f;
+
+    snprintf(probe, sizeof probe, "%s/mod.toml", path);
+    f = fopen(probe, "rb");
+    if (f == NULL)
+        return 0;
+    fclose(f);
+    return 1;
+}
+
+int mmo_speciescompose_ensure(const mmo_launch_settings *s,
+                              const char *port_exe,
+                              void (*note)(void *ud, const char *line),
+                              void *ud, char *err, size_t errcap)
+{
+    char root[MMO_LAUNCH_PATH];
+    char pkg[MMO_LAUNCH_PATH + 32];
+    char stamp[MMO_LAUNCH_PATH + 64];
+    char bw_file[MMO_LAUNCH_PATH];
+    char pt_file[MMO_LAUNCH_PATH];
+    char mark[MMO_LAUNCH_PATH + 64];
+    char have[128] = "";
+    char why[160];
+    FILE *f;
+
+    if (err != NULL && errcap > 0)
+        err[0] = '\0';
+    mmo_launch_mods_root(s, port_exe, root, sizeof root);
+    snprintf(pkg, sizeof pkg, "%s%s%s", root, mmo_plat_sep(), "imports");
+    snprintf(stamp, sizeof stamp, "%s%s%s", pkg, mmo_plat_sep(),
+             "composed.txt");
+
+    f = fopen(stamp, "rb");
+    if (f != NULL) {
+        size_t n = fread(have, 1, sizeof have - 1, f);
+
+        have[n] = '\0';
+        fclose(f);
+        if (strcmp(have, SPECIESCOMPOSE_STAMP "\n") == 0 && sc_pkg_dir(pkg))
+            return 1;           /* filled by this build */
+    }
+
+    /*
+     * A PACKAGE SOMEBODY ELSE PUT THERE IS LEFT ALONE. `imports` staged by
+     * hand out of a checkout is what every install had until this landed, and
+     * it is byte for byte what this writes -- so a directory with no stamp of
+     * ours in it is somebody's staged copy, not a half-filled one, and
+     * composing over it would spend ten seconds arriving where it already is.
+     *
+     * WHICH IS WHY A FILL LEAVES A MARK WHILE IT RUNS. Without one, a machine
+     * that died between the `mod.toml` and the stamp would come back to a
+     * directory that looks exactly like a staged copy and is half a package;
+     * the marker is removed only after the stamp is down, so an interrupted
+     * fill is always told apart from somebody else's.
+     */
+    snprintf(mark, sizeof mark, "%s%s%s", pkg, mmo_plat_sep(), "composing.txt");
+    f = fopen(mark, "rb");
+    if (f != NULL) {
+        fclose(f);
+    } else if (have[0] == '\0' && sc_pkg_dir(pkg)) {
+        return 1;
+    }
+
+    if (!mmo_sound_slot_status(s, MMO_LAUNCH_CART_BLACK, bw_file,
+                               sizeof bw_file, why, sizeof why)) {
+        snprintf(err, errcap, "the Pokemon a Black or White cartridge adds are "
+                 "read from your own copy of it (%s): choose one on the "
+                 "settings face and they fill themselves next time", why);
+        return 0;
+    }
+    snprintf(pt_file, sizeof pt_file, "%s", s->rom);
+    if (pt_file[0] == '\0') {
+        snprintf(err, errcap, "the species a Black cartridge adds are appended "
+                 "to your own Platinum's tables, and no Platinum is chosen");
+        return 0;
+    }
+
+    /*
+     * SAID AS COMPOSING, and said before the first read rather than after it.
+     * The whole fill reads two cartridges and writes forty megabytes; a face
+     * that goes quiet for that long has been shown something indistinguishable
+     * from an update installing itself, which is exactly the report this
+     * project got about the follower fill on 2026-09-08.
+     */
+    if (note != NULL)
+        note(ud, "composing the Pokemon your other cartridges add, out of your "
+                 "own copies; this happens once...");
+    mkdir_p(pkg);
+    f = fopen(mark, "wb");
+    if (f != NULL) {
+        fputs(SPECIESCOMPOSE_STAMP "\n", f);
+        fclose(f);
+    }
+    if (mmo_speciescompose_tables(bw_file, pt_file, pkg, note, ud, err,
+                                  errcap) != 0
+        || mmo_speciescompose_anim(bw_file, pkg, note, ud, err, errcap) != 0
+        || mmo_speciescompose_sheets(bw_file, pt_file, pkg, note, ud, err,
+                                     errcap) != 0
+        || mmo_speciescompose_moves(bw_file, pt_file, pkg, note, ud, err,
+                                    errcap) != 0
+        || mmo_speciescompose_abilities(bw_file, pt_file, pkg, note, ud, err,
+                                        errcap) != 0)
+        return -1;
+    /* And the cries, which are the same cartridge through the sound archive
+     * rather than the sprite one -- one file beside the members rather than a
+     * member, because the engine plays a ported cry as a raw wave and the SDAT
+     * is a claim two other packages already fight over. */
+    {
+        char cries[MMO_LAUNCH_PATH + 64];
+
+        snprintf(cries, sizeof cries, "%s%s%s", pkg, mmo_plat_sep(),
+                 "cries.bin");
+        if (mmo_soundcompose_cries(bw_file, cries, err, errcap) != 0)
+            return -1;
+    }
+
+    /* The package says what it is, and the stamp goes LAST: a machine that
+     * dies mid-fill comes back with no stamp and fills again, rather than with
+     * a stamp over half a package. */
+    {
+        char path[MMO_LAUNCH_PATH + 64];
+
+        snprintf(path, sizeof path, "%s%s%s", pkg, mmo_plat_sep(), "mod.toml");
+        f = fopen(path, "wb");
+        if (f != NULL) {
+            fputs("id = \"imports\"\n"
+                  "name = \"Imported Cartridge Content\"\n"
+                  "version = \"1.0.0\"\n"
+                  "authors = [\"platrevamp\"]\n"
+                  "requires = []\n"
+                  "load_after = []\n", f);
+            fclose(f);
+        }
+        f = fopen(stamp, "wb");
+        if (f != NULL) {
+            fputs(SPECIESCOMPOSE_STAMP "\n", f);
+            fclose(f);
+        }
+        remove(mark);
+    }
+    if (note != NULL)
+        note(ud, "the Pokemon your cartridges add are ready; they are kept for "
+                 "next time");
+    return 1;
 }

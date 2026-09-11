@@ -46,9 +46,13 @@
 #include <unistd.h>
 
 #include <android_native_app_glue.h>
+#include <dirent.h>
 
 #include "view_channel.h"   /* our own copy of the frame page */
+#include "crypto.h"         /* sha256, for the package digest */
 #include "sdlshim_android.h" /* the desktop viewer, when it is linked in */
+#include "mmo_device.h"      /* the device's own defaults */
+#include "mmo_calibrate.h"   /* what it held last time */
 
 #define TAG "platrevamp"
 /*
@@ -339,6 +343,7 @@ static void *log_pump(void *arg)
             if (used > 0) {
                 __android_log_write(ANDROID_LOG_INFO, "platrevamp.engine", line);
                 log_file_write("engine", line);
+                mmo_calibrate_note_line(line);
             }
             used = 0;
             if (c != '\n') {
@@ -543,6 +548,87 @@ static int find_rom(struct android_app *app)
  * and is forced, because this process is the only reader and the name is not
  * a preference.
  */
+/*
+ * THE PACKAGES THE DEVICE COMPOSED FOR ITSELF, DIGESTED. Nothing outside the
+ * app can read what its composers wrote (the storage layer gives their
+ * folders the app's own group), so a question like "is the soundtrack this
+ * phone composed the same bytes the desktop composes" had no way to be
+ * asked. PLATREVAMP_MODS_DIGEST=1 answers it: after the front door has run
+ * its composers, every file under mods/ is walked and its sha256, size and
+ * path go to mods-digest.txt beside the log, which adb can read. A
+ * development knob; off, nothing here runs.
+ */
+static void mods_digest_walk(const char *root, const char *rel, FILE *out)
+{
+    char path[1024];
+    DIR *d;
+    struct dirent *e;
+
+    snprintf(path, sizeof path, "%s%s%s", root, rel[0] ? "/" : "", rel);
+    d = opendir(path);
+    if (d == NULL) {
+        return;
+    }
+    while ((e = readdir(d)) != NULL) {
+        char sub[1024];
+        struct stat st;
+
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+            continue;
+        }
+        snprintf(sub, sizeof sub, "%s%s%s", rel, rel[0] ? "/" : "", e->d_name);
+        snprintf(path, sizeof path, "%s/%s", root, sub);
+        if (stat(path, &st) != 0) {
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            mods_digest_walk(root, sub, out);
+        } else if (S_ISREG(st.st_mode)) {
+            static unsigned char buf[65536];
+            mmo_sha256_ctx c;
+            u8 dg[MMO_SHA256_DIGEST];
+            FILE *f = fopen(path, "rb");
+            size_t n;
+            int i;
+
+            if (f == NULL) {
+                continue;
+            }
+            mmo_sha256_init(&c);
+            while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+                mmo_sha256_update(&c, buf, n);
+            }
+            fclose(f);
+            mmo_sha256_final(&c, dg);
+            for (i = 0; i < MMO_SHA256_DIGEST; i++) {
+                fprintf(out, "%02x", dg[i]);
+            }
+            fprintf(out, " %lld %s\n", (long long)st.st_size, sub);
+        }
+    }
+    closedir(d);
+}
+
+static void mods_digest(const char *ext)
+{
+    const char *e = getenv("PLATREVAMP_MODS_DIGEST");
+    char root[600], outp[600];
+    FILE *out;
+
+    if (e == NULL || e[0] == '\0' || e[0] == '0' || ext == NULL) {
+        return;
+    }
+    snprintf(root, sizeof root, "%s/mods", ext);
+    snprintf(outp, sizeof outp, "%s/mods-digest.txt", ext);
+    out = fopen(outp, "w");
+    if (out == NULL) {
+        return;
+    }
+    mods_digest_walk(root, "", out);
+    fclose(out);
+    LOGI("mods: digest written to %s", outp);
+}
+
 static void engine_env_file(const char *dir)
 {
     char path[512];
@@ -693,6 +779,7 @@ static void *viewer_thread(void *arg)
             }
         }
     }
+    mods_digest(ext);
     /* The settings become the game's environment and the window's rows, the
      * way the desktop plan pushes them -- after the door, so what was just
      * saved is what applies, and on scripted runs too. platrevamp.env still
@@ -924,11 +1011,31 @@ static void engine_env(struct android_app *app)
      * ride the same file (PLATREVAMP_USER / PLATREVAMP_PASS), or the stored token
      * when neither names a password. */
     setenv("PLATREVAMP_SESSION", "1", 0);
-    /* Four worker threads, not the engine's cpus-minus-two six: measured on
-     * this device at hd3d 2, six and four hold the same frame rate, but six
-     * lands two workers on the little cores and the worst frame goes from
-     * 22 ms to 50 -- the tail is what a player feels. platrevamp.env overrides. */
-    setenv("PC_THREADS", "4", 0);
+    /* The worker pool, sized to the device's BIG cores rather than to the
+     * engine's cpus-minus-two: measured on the RG556 at hd3d 2, six and four
+     * hold the same frame rate, but six lands two workers on the little cores
+     * and the worst frame goes from 22 ms to 50 -- the tail is what a player
+     * feels. Four was a constant here for two weeks and is now what the
+     * rules answer for four big cores of eight (mmo_device_rules.c); a
+     * two-core tablet gets one and a phone with two A76s gets two.
+     * platrevamp.env overrides. */
+    {
+        struct mmo_device_defaults d;
+        char buf[8];
+
+        mmo_device_defaults(&d);
+        snprintf(buf, sizeof buf, "%d", d.threads);
+        setenv("PC_THREADS", buf, 0);
+    }
+    /* The pacer's five-second verdicts, which are what the calibration
+     * reads (mmo_calibrate.c). One line every 300 frames into a log the
+     * app writes anyway. */
+    setenv("PC_TRACE_PACE", "1", 0);
+    /* Whatever decided PC_HD3D -- the door, the file, platrevamp.env -- this
+     * is the level the session is measured at. */
+    if (getenv("PC_HD3D") != NULL) {
+        mmo_calibrate_session_level(atoi(getenv("PC_HD3D")));
+    }
 }
 
 /* The game's own threads, started when the account question is settled: by
@@ -2150,6 +2257,10 @@ static void on_cmd(struct android_app *app, int32_t cmd)
             break;
         }
         probe_guest_map();
+        /* The surface's real size, ahead of the door that lays itself out
+         * on it and the defaults that read the panel's rows. */
+        mmo_device_note_window(ANativeWindow_getWidth(app->window),
+                               ANativeWindow_getHeight(app->window));
         engine_start(app);      /* reads platrevamp.env, starts both threads */
         if (viewer_on()) {
             mmo_sdlshim_set_window(app->window);
@@ -2167,6 +2278,9 @@ static void on_cmd(struct android_app *app, int32_t cmd)
         }
         break;
     case APP_CMD_PAUSE:
+        /* What the session has measured so far, written now: a paused app
+         * is often a killed app a minute later. */
+        mmo_calibrate_flush();
         /* A backgrounded game that keeps playing is a game somebody hears
          * from another app. */
         if (viewer_on()) {
@@ -2443,6 +2557,9 @@ void android_main(struct android_app *app)
      * itself out inside 1003, so ask for it here, before the first frame.
      */
     ANativeActivity_setWindowFlags(app->activity, AWINDOW_FLAG_FULLSCREEN, 0);
+    /* What this device is -- panel, cores, memory -- before anything
+     * defaults on it. The window and the GL driver report themselves later. */
+    mmo_device_probe(app);
     {
         /* The load base, because every address in a stall report or a crash is
          * relative to it and an app's /proc/self/maps is readable by nobody
@@ -2479,6 +2596,7 @@ void android_main(struct android_app *app)
             if (app->destroyRequested != 0) {
                 LOGI("android_main: %u frames, %u presented", frames,
                      presented);
+                mmo_calibrate_flush();
                 audio_stop();
                 egl_down();
                 /* THE ACTIVITY ENDING IS THE GAME ENDING, and the port has

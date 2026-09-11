@@ -447,8 +447,322 @@ static void compose(const struct face *f, u32 t)
 /* Every tick of one period at which the picture can change: each multi-cell
  * frame start, and inside each the keyframes of every node -- a RESET node's
  * from the frame start, a CONTINUE node's from the animation's own start. */
+static void mark_changes(struct face *f)
+{
+    const struct seq *mq;
+    u32 period = 0, start = 0, i;
+
+    f->period = 1;
+    if (f->nmseqs == 0 || f->mseqs[0].n == 0)
+        return;
+    mq = &f->mseqs[0];
+    for (i = 0; i < mq->n; i++)
+        period += f->mframes[mq->first + i].duration;
+    if (period == 0 || period > MAX_PERIOD)
+        period = period ? MAX_PERIOD : 1;
+    f->period = period;
+    f->change = calloc(period, 1);
+    if (f->change == NULL) {
+        f->period = 1;
+        return;
+    }
+    f->change[0] = 1;
+    for (i = 0; i < mq->n; i++) {
+        const struct aframe *mf = &f->mframes[mq->first + i];
+        u32 duration = mf->duration, k;
+
+        if (duration == 0)
+            continue;
+        if (start < period)
+            f->change[start] = 1;
+        if (mf->index < f->nmcs) {
+            const struct mcell *mc = &f->mcs[mf->index];
+
+            for (k = 0; k < mc->n; k++) {
+                const struct node *nd = &f->nodes[mc->first + k];
+                const struct seq *q;
+                u32 total = 0, j, base;
+
+                if (!((nd->attr >> 5) & 1) || nd->seq >= f->ncseqs)
+                    continue;
+                q = &f->cseqs[nd->seq];
+                for (j = 0; j < q->n; j++)
+                    total += f->cframes[q->first + j].duration;
+                if (total == 0)
+                    total = 1;
+                if ((nd->attr & 0xF) == NODE_RESET) {
+                    for (base = 0; base < duration; base += total) {
+                        u32 st = 0;
+
+                        for (j = 0; j < q->n; j++) {
+                            if (base + st < duration && start + base + st < period)
+                                f->change[start + base + st] = 1;
+                            st += f->cframes[q->first + j].duration;
+                        }
+                    }
+                } else {
+                    for (base = (start / total) * total; base < start + duration; base += total) {
+                        u32 st = 0;
+
+                        for (j = 0; j < q->n; j++) {
+                            if (base + st >= start && base + st < start + duration && base + st < period)
+                                f->change[base + st] = 1;
+                            st += f->cframes[q->first + j].duration;
+                        }
+                    }
+                }
+            }
+        }
+        start += duration;
+    }
+}
+
+/*
+ * THE LOOP'S BOX, over whichever keyframes the caller means by the loop.
+ *
+ * The union of the boxes is the REGISTRATION origin and nothing else: it is
+ * what stops the loop jumping between frames. What has to FIT the frame is the
+ * RESTING keyframe, which is the first one and is measured separately below.
+ *
+ * The two callers mean different sets and both are right. The live compositor
+ * draws every tick the picture can change, so it boxes the whole loop, sampled
+ * to BBOX_SAMPLES ticks so a long period does not cost a frame; the fill bakes
+ * eight samples and a reader of the strip will only ever see those, so it
+ * boxes exactly the eight it is about to write. Handing the fill the live box
+ * would place its frames by an extent no frame in them reaches, which is a
+ * picture drawn smaller than the one it was measured for.
+ */
+void mmo_black_box(struct face *f, const u32 *ticks, u32 nticks)
+{
+    u32 marks = 0, step, i, t, seen = 0;
+    int minx = CANVAS, miny = CANVAS, maxx = -1, maxy = -1;
+    int refy = 0, refh = 1, have_ref = 0;
+
+    if (ticks != NULL) {
+        step = 1;
+        marks = nticks;
+    } else {
+        for (t = 0; t < f->period; t++)
+            marks += f->change ? f->change[t] : 0;
+        step = marks > BBOX_SAMPLES ? (marks + BBOX_SAMPLES - 1) / BBOX_SAMPLES : 1;
+    }
+    for (i = 0; i < (ticks != NULL ? nticks : f->period); i++) {
+        int kminx, kminy, kmaxx, kmaxy;
+
+        t = ticks != NULL ? ticks[i] : i;
+        if (ticks == NULL) {
+            if (!(f->change ? f->change[t] : t == 0))
+                continue;
+            if (seen++ % step)
+                continue;
+        }
+        compose(f, t);
+        kminx = s_cminx;
+        kminy = s_cminy;
+        kmaxx = s_cmaxx;
+        kmaxy = s_cmaxy;
+        if (kmaxx < 0)
+            continue;
+        if (kminx < minx) minx = kminx;
+        if (kmaxx > maxx) maxx = kmaxx;
+        if (kminy < miny) miny = kminy;
+        if (kmaxy > maxy) maxy = kmaxy;
+        if (!have_ref) {
+            have_ref = 1;
+            refy = kminy;
+            refh = kmaxy + 1 - kminy;
+        }
+    }
+    if (maxx < 0) {
+        f->x0 = f->y0 = ORIGIN;
+        f->w = f->h = 1;
+        refy = f->y0;
+    } else {
+        f->x0 = minx;
+        f->y0 = miny;
+        f->w = maxx + 1 - minx;
+        f->h = maxy + 1 - miny;
+    }
+    f->refy = refy;
+    f->refh = refh;
+    f->boxed = 1;
+}
+
+/*
+ * THE WHOLE LOOP FITS, AND THE BYTE IS THE ROOM BELOW THE FEET.
+ *
+ * The engine seats a sprite by its height byte and the seat is byte-invariant
+ * -- the feet land at (frame bottom - byte) = y + 40 whatever the byte -- so
+ * the byte says how much of the frame lies below the resting feet, and Black's
+ * loops need that room: a keyframe that dips under the resting pose was cut at
+ * the frame's bottom in play and at the feet in every faint. With the loop's
+ * extent scaled to fit the frame and the resting pose seated `byte` rows up,
+ * every keyframe lies inside the frame and nothing is cropped.
+ *
+ * `hasByte` is the difference between the two callers again: the fill computes
+ * the byte for the WIDE frame a single battle draws through and then fits this
+ * frame around the byte it chose, so that a strip and a live loop seat the
+ * same; the live compositor is handed that byte back out of height.narc.
+ */
+void mmo_black_fit(struct face *f, int fw, int fh)
+{
+    int refbot, dip, rise, rbot, fw2, byte;
+    double above;
+
+    if (fw < BC_FRAME || fw > BC_FRAME_MAX_W) fw = BC_FRAME;
+    if (fh < BC_FRAME || fh > BC_FRAME_MAX_H) fh = BC_FRAME;
+    f->fw = fw;
+    f->fh = fh;
+    refbot = f->refy + f->refh;
+    dip = (f->y0 + f->h) - refbot;
+    rise = f->refy - f->y0;
+    above = (double)(f->refh + rise);
+    f->factor = 1.0;
+    if (f->w * f->factor > fw)
+        f->factor = (double)fw / f->w;
+    byte = f->hasByte ? f->byte : (int)floor(dip * f->factor + 0.5);
+    if (byte < 0) byte = 0;
+    if (byte > fh - 1) byte = fh - 1;
+    if (above > 0.0 && above * f->factor > fh - byte)
+        f->factor = (double)(fh - byte) / above;
+    if (byte > 0 && dip > 0 && dip * f->factor > byte + 0.5)
+        f->factor = (double)byte / dip;
+    if (!f->hasByte)
+        byte = (int)floor(dip * f->factor + 0.5);
+    rbot = (int)floor((refbot - f->y0) * f->factor + 0.5);
+    fw2 = (int)floor(f->w * f->factor + 0.5);
+    if (fw2 < 1) fw2 = 1;
+    f->top = (fh - byte) - rbot;
+    f->left = (fw - fw2) / 2;
+    f->seat = fh - byte;
+    f->byte = byte;
+}
+
+/* The height byte for a loop already boxed: the resting pose's dip, at the
+ * scale the WIDE frame earns it. The fill writes this into height.narc and
+ * every later fit -- this file's live one included -- is seated by it. */
+int mmo_black_height_byte(const struct face *f)
+{
+    int dip = (f->y0 + f->h) - (f->refy + f->refh);
+    double wide = 1.0;
+
+    if (f->w > BC_FRAME_MAX_W)
+        wide = (double)BC_FRAME_MAX_W / f->w;
+    if (f->h > BC_FRAME_MAX_H && (double)BC_FRAME_MAX_H / f->h < wide)
+        wide = (double)BC_FRAME_MAX_H / f->h;
+    if (dip < 0)
+        dip = 0;
+    return (int)floor(dip * wide + 0.5);
+}
+
+void mmo_black_place(struct face *f, int fw, int fh)
+{
+    if (!f->boxed)
+        mmo_black_box(f, NULL, 0);
+    mmo_black_fit(f, fw, fh);
+}
+
+static int nearest_colour(const u16 *pal, double r, double g, double b)
+{
+    int best = 1, i;
+    double bd = 1e9;
+
+    for (i = 1; i < 16; i++) {
+        double cr = (double)(pal[i] & 31), cg = (double)((pal[i] >> 5) & 31), cb = (double)((pal[i] >> 10) & 31);
+        double d = (cr - r) * (cr - r) + (cg - g) * (cg - g) + (cb - b) * (cb - b);
+
+        if (d < bd) {
+            bd = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+/* The canvas as laid out in the face's frame: fw x fh palette indices, zero
+ * where nothing was drawn. Scaled down by area average and back onto the
+ * sprite's own sixteen colours, up by nearest neighbour the way the hardware
+ * doubles a back sprite. */
+void mmo_black_frame(const struct face *f, u8 *out)
+{
+    memset(out, 0, (size_t)f->fw * f->fh);
+    if (f->factor == 1.0) {
+        int x, y;
+
+        for (y = 0; y < f->h; y++) {
+            for (x = 0; x < f->w; x++) {
+                u8 v = s_canvas[(f->y0 + y) * CANVAS + f->x0 + x];
+                int X = f->left + x, Y = f->top + y;
+
+                if (v && X >= 0 && X < f->fw && Y >= 0 && Y < f->fh)
+                    out[Y * f->fw + X] = v;
+            }
+        }
+    } else if (f->factor > 1.0) {
+        int fw = (int)floor(f->w * f->factor + 0.5), fh = (int)floor(f->h * f->factor + 0.5), X, Y;
+
+        for (Y = 0; Y < fh; Y++) {
+            int sy = (int)(Y / f->factor);
+            int DY = f->top + Y;
+
+            if (sy > f->h - 1) sy = f->h - 1;
+            if (DY < 0 || DY >= f->fh)
+                continue;
+            for (X = 0; X < fw; X++) {
+                int sx = (int)(X / f->factor);
+                int DX = f->left + X;
+                u8 v;
+
+                if (sx > f->w - 1) sx = f->w - 1;
+                if (DX < 0 || DX >= f->fw)
+                    continue;
+                v = s_canvas[(f->y0 + sy) * CANVAS + f->x0 + sx];
+                if (v)
+                    out[DY * f->fw + DX] = v;
+            }
+        }
+    } else {
+        int nw = (int)floor(f->w * f->factor + 0.5), nh = (int)floor(f->h * f->factor + 0.5), X, Y;
+        double inv = 1.0 / f->factor;
+
+        if (nw < 1) nw = 1;
+        if (nh < 1) nh = 1;
+        for (Y = 0; Y < nh; Y++) {
+            for (X = 0; X < nw; X++) {
+                double sx0 = X * inv, sx1 = (X + 1) * inv, sy0 = Y * inv, sy1 = (Y + 1) * inv;
+                double cover = 0.0, ar = 0.0, ag = 0.0, ab = 0.0;
+                int yy, xx, DX = f->left + X, DY = f->top + Y;
+
+                for (yy = (int)floor(sy0); yy < (int)ceil(sy1); yy++) {
+                    double wy = (sy1 < yy + 1 ? sy1 : yy + 1) - (sy0 > yy ? sy0 : yy);
+
+                    for (xx = (int)floor(sx0); xx < (int)ceil(sx1); xx++) {
+                        double wx = (sx1 < xx + 1 ? sx1 : xx + 1) - (sx0 > xx ? sx0 : xx);
+                        double a = wx * wy;
+                        u8 v;
+                        u16 c;
+
+                        if (xx >= f->w || yy >= f->h)
+                            continue;
+                        v = s_canvas[(f->y0 + yy) * CANVAS + f->x0 + xx];
+                        if (!v)
+                            continue;
+                        c = f->pal[v];
+                        cover += a;
+                        ar += (double)(c & 31) * a;
+                        ag += (double)((c >> 5) & 31) * a;
+                        ab += (double)((c >> 10) & 31) * a;
+                    }
+                }
+                if (cover >= 0.5 * inv * inv && DX >= 0 && DX < f->fw && DY >= 0 && DY < f->fh)
+                    out[DY * f->fw + DX] = (u8)nearest_colour(f->pal, ar / cover, ag / cover, ab / cover);
+            }
+        }
+    }
+}
 
 /* ------------------------------------------------------------- the names */
+void mmo_black_marks(struct face *f) { mark_changes(f); }
 int mmo_black_read_charmap(struct face *f, const u8 *blob, u32 len)
 { return read_charmap(f, blob, len); }
 int mmo_black_read_cells(struct face *f, const u8 *blob, u32 len)

@@ -960,6 +960,10 @@ typedef struct {
  * which is how the game client applies one. */
 #define PLATREVAMP_STORAGE_MAX 660
 
+/* Slots to a box, which is the box screen's own count and the server's
+ * (PC_BOX_SIZE). The wire never says it: a box is `slot / PLATREVAMP_BOX_SIZE`. */
+#define PLATREVAMP_BOX_SIZE 30
+
 /* The day care's slots, which is what the building holds. */
 #define PLATREVAMP_DAYCARE_MAX 2
 

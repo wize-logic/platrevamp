@@ -172,6 +172,23 @@ fi
 # person editing here changes; the engine checkout is deliberately not
 # checked, because it moves under this tree on its own and a package refused
 # for somebody else's edit would teach people to pass a flag past it.
+# The window's and the front door's lists come out of the Makefile itself
+# (`make -s print-VIEWSRC`), because a copy of them kept here is a copy that
+# goes stale silently and in the direction that hurts -- naming a file the
+# binary is not made of, which is the refusal nothing can act on. Generated
+# files under build/ are dropped: they are make's business and are not what a
+# person edits. An empty answer (no make, or a variable that has been renamed)
+# falls back to the program's own directory rather than to all of src/.
+mksources() {  # mksources <make variable>...
+    local mf=() v
+    [[ "$HOST" == windows ]] && mf=(-f Makefile.win)
+    for v in "$@"; do
+        make -C "$ROOT" "${mf[@]}" -s "print-$v" 2>/dev/null
+    done | tr ' ' '\n' | while read -r f; do
+        [[ -n "$f" && -f "$f" && "$f" != "$ROOT"/build* ]] && printf '%s\n' "$f"
+    done
+}
+
 missing=0
 for spec in "${INPUTS[@]}"; do
     IFS='|' read -r src _dst how <<<"$spec"
@@ -186,10 +203,32 @@ for spec in "${INPUTS[@]}"; do
     # door are this tree's own C and nothing else. A staged LIBRARY -- SDL2
     # from the toolchain, raylib from its own build -- is compiled from none
     # of it and is collected whatever its date.
+    #
+    # EVERYTHING NAMED HERE HAS TO BE SOMETHING MAKE WOULD REBUILD THAT BINARY
+    # FOR, or the two disagree and the release does not go out at all. The
+    # window compiles four files from src/ -- charcode, deflate, devenv,
+    # platform, the ones VIEWSRC names -- and the front door fifteen, so
+    # checking either against the whole of src/ refuses a package for a file it
+    # is not made of, and the refusal cannot be acted on: it says `run make
+    # viewer`, make answers that the viewer is up to date because by its own
+    # dependency graph it is, and there is no third thing to try. That stopped
+    # the r1261 publish on 2026-09-10, on a src/creator.c whose mtime a
+    # checkout had moved and whose contents had not changed.
+    #
+    # So those two are asked about the files the Makefile says they are built
+    # from, name by name (mksources above), and a directory is used only where
+    # every file in it really is a source: the game links the whole of
+    # libplatrevamp.a and loads every mod, so mods/, src/ and include/ are all
+    # its. src/ therefore stays checked -- through the binary that is actually
+    # made of it -- and the same edit still refuses the same package.
     case "$src" in
     *.dll|*.so|*.so.*) continue;;
-    fused/*)  sources=("$ROOT/mods" "$ROOT/include");;
-    *)        sources=("$ROOT/src" "$ROOT/include");;
+    fused/*)          sources=("$ROOT/mods" "$ROOT/src" "$ROOT/include");;
+    *platrevamp-view*)   mapfile -t sources < <(mksources VIEWSRC VIEWHDR)
+                      [[ ${#sources[@]} -gt 0 ]] || sources=("$ROOT/viewer");;
+    *platrevamp-launch*) mapfile -t sources < <(mksources LAUNCHSRC LAUNCHHDR)
+                      [[ ${#sources[@]} -gt 0 ]] || sources=("$ROOT/launcher");;
+    *)                sources=("$ROOT/src" "$ROOT/include");;
     esac
     stale=$(find "${sources[@]}" \
         -type f -newer "$BUILD/$src" -print -quit 2>/dev/null || true)

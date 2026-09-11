@@ -132,7 +132,31 @@ static void pltt_load(PaletteData *pd, NARC *narc, int member, enum HeapID heapI
         return;
     if (size == 0)
         size = pltt->szByte;
-    PaletteData_LoadBuffer(pd, (const u16 *)pltt->pRawData + readPos, buf, pos, (u16)size);
+    /* HEARTGOLD ASKS FOR MORE BYTES THAN SOME MEMBERS HOLD. The configure
+     * page's palettes are 176 colours against a 0x1C0-byte load, the phone's
+     * sub-screen ones 176 against 0x180, one of the shell's 224 against 0xC0
+     * + 0x80 (measured 2026-09-09 over every member the device loads), and
+     * the cartridge's PaletteData_LoadFromOpenNarc copies the whole size
+     * anyway: through the file's PMCP section and on into whatever the heap
+     * holds after it. No tile on those pages names a block that lands in,
+     * so the DS never shows the noise. On this host the same read is a heap
+     * overrun whose colours change from run to run -- the shape of a
+     * palette fault that is right in one screenshot and wrong in the next.
+     * The copy stops at the member; the rest is black, which is what an
+     * unreferenced block looks like. */
+    {
+        static const u16 sBlack[0x100];
+        u32 have = (u32)readPos * 2 < pltt->szByte ? pltt->szByte - (u32)readPos * 2 : 0;
+
+        if (size > have) {
+            if (have > 0)
+                PaletteData_LoadBuffer(pd, (const u16 *)pltt->pRawData + readPos, buf, pos, (u16)have);
+            PaletteData_LoadBuffer(pd, sBlack, buf, (u16)(pos + have / 2),
+                                   (u16)(size - have > sizeof sBlack ? sizeof sBlack : size - have));
+        } else {
+            PaletteData_LoadBuffer(pd, (const u16 *)pltt->pRawData + readPos, buf, pos, (u16)size);
+        }
+    }
     Heap_Free(raw);
 }
 

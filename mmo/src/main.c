@@ -181,14 +181,24 @@ static int usage(const char *argv0)
         "                    sends back\n"
         "  storage --user U --pass W \\\n"
         "          [--deposit PARTY_SLOT | --withdraw PC_SLOT |\n"
-        "           --board PARTY_SLOT | --collect DAYCARE_SLOT] [--to SLOT]\n"
+        "           --board PARTY_SLOT | --collect DAYCARE_SLOT |\n"
+        "           --add SPECIES [--level N] |\n"
+        "           --release PARTY_SLOT | --release-pc PC_SLOT]\n"
+        "          [--to SLOT] [--box N]\n"
         "                    join and report the server-owned party, PC and day\n"
         "                    care; with a move, send it and report the containers\n"
         "                    again once the server has sent them back. --board\n"
         "                    hands a party member over the day care counter and\n"
         "                    --collect takes one back. --to names the destination\n"
         "                    slot (the first free one if left off); a taken one is\n"
-        "                    the swap the box screen draws\n"
+        "                    the swap the box screen draws. --add asks the\n"
+        "                    developer's /party for a monster of that species;\n"
+        "                    --release lets a party member go, --release-pc a\n"
+        "                    stored one. Slots are the wire's, 0-based, over one\n"
+        "                    flat PC; with --box N the PC slots (--to on a\n"
+        "                    deposit, --withdraw, --release-pc) count from 1\n"
+        "                    inside that box instead, and a deposit with no --to\n"
+        "                    takes the first free slot of that box\n"
         "  movelearn --user U --pass W [--slot N]\n"
         "                    join and answer the server's move offer: report the\n"
         "                    four moves the monster is choosing between, drop slot\n"
@@ -2599,14 +2609,60 @@ static int first_free_slot(const platrevamp_client *c, int container)
     return -1;
 }
 
-static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw,
-                         int board, int collect, int to_slot)
+/* The monster sitting on `slot` of a container, or NULL. The PC is sparse, so
+ * a slot is looked up rather than indexed. */
+static const platrevamp_party_mon *mon_at(const platrevamp_client *c, int container,
+                                       int slot)
+{
+    if (container == PLATREVAMP_CONTAINER_PARTY) {
+        const platrevamp_party *p = platrevamp_client_party(c);
+        for (int i = 0; i < p->count; i++)
+            if (p->mon[i].slot == slot)
+                return &p->mon[i];
+        return NULL;
+    }
+    {
+        const platrevamp_storage *s = platrevamp_client_storage(c);
+        for (int i = 0; i < s->count; i++)
+            if (s->mon[i].slot == slot)
+                return &s->mon[i];
+    }
+    return NULL;
+}
+
+/* The first empty slot of box `box` (counted from one, the way the box screen
+ * numbers them). -1 when the box is full. */
+static int first_free_in_box(const platrevamp_client *c, int box)
+{
+    int base = (box - 1) * PLATREVAMP_BOX_SIZE;
+
+    for (int slot = base; slot < base + PLATREVAMP_BOX_SIZE; slot++)
+        if (mon_at(c, PLATREVAMP_CONTAINER_PC, slot) == NULL)
+            return slot;
+    return -1;
+}
+
+/* One storage gesture, as the command line named it. Slots are the wire's
+ * (0-based, the PC one flat list) unless `box` is given, in which case
+ * `to_slot`, `withdraw` and `release_pc` count from one inside that box. */
+typedef struct {
+    int deposit, withdraw, board, collect, to_slot;
+    int box;            /* 1-based, or -1 for "the flat PC" */
+    const char *add;    /* a species for /party, or NULL */
+    int add_level;      /* -1 = the server's default */
+    int release;        /* party slot to let go, or -1 */
+    int release_pc;     /* PC slot to let go, or -1 */
+} storage_move;
+
+static int drive_storage(const platrevamp_config *cfg, const storage_move *m)
 {
     platrevamp_client *c = platrevamp_client_new();
     if (!c) { fprintf(stderr, "error: out of memory\n"); return 1; }
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     int rc = 1, sent = 0, joined = 0;
+    int deposit = m->deposit, withdraw = m->withdraw, board = m->board,
+        collect = m->collect, to_slot = m->to_slot;
     platrevamp_client_start(c, cfg);
 
     for (int f = 0; f < MAX_FRAMES; f++) {
@@ -2632,6 +2688,7 @@ static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw
                  * of the pair has landed. */
                 if (sent && ev.kind == PLATREVAMP_EV_STORAGE) {
                     print_containers(c, "after the move");
+                    rc = 0;
                     goto done;
                 }
                 break;
@@ -2645,6 +2702,54 @@ static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw
         }
 
         if (joined && !sent) {
+            if (m->add != NULL) {
+                /* The developer's /party puts a rolled monster in the party
+                 * and resends every container, so the round trip closes the
+                 * same way a move does. */
+                char line[96];
+
+                if (m->add_level > 0)
+                    snprintf(line, sizeof line, "/party %s %d", m->add,
+                             m->add_level);
+                else
+                    snprintf(line, sizeof line, "/party %s", m->add);
+                printf("saying: %s\n", line);
+                if (platrevamp_client_send_chat(c, line) != 0) {
+                    fprintf(stderr, "error: could not send the line\n");
+                    goto done;
+                }
+                sent = 1;
+                rc = 1;
+                continue;
+            }
+            if (m->release >= 0 || m->release_pc >= 0) {
+                int container = m->release >= 0 ? PLATREVAMP_CONTAINER_PARTY
+                                                : PLATREVAMP_CONTAINER_PC;
+                int slot = m->release >= 0 ? m->release : m->release_pc;
+                const platrevamp_party_mon *mon;
+
+                if (container == PLATREVAMP_CONTAINER_PC && m->box > 0)
+                    slot = (m->box - 1) * PLATREVAMP_BOX_SIZE + slot - 1;
+                mon = mon_at(c, container, slot);
+                if (mon == NULL) {
+                    fprintf(stderr, "error: nothing sits on %s slot %d\n",
+                            container == PLATREVAMP_CONTAINER_PARTY ? "party"
+                                                                 : "pc",
+                            slot);
+                    goto done;
+                }
+                printf("releasing %s slot %d: #%d %s lv%d (id %lld)\n",
+                       container == PLATREVAMP_CONTAINER_PARTY ? "party" : "pc",
+                       slot, mon->dex_id, mon->nickname, mon->level,
+                       (long long)mon->id);
+                if (platrevamp_client_send_pokemon_release(c, mon->id) != 0) {
+                    fprintf(stderr, "error: the client refused that release\n");
+                    goto done;
+                }
+                sent = 1;
+                rc = 1;
+                continue;
+            }
             if (deposit < 0 && withdraw < 0 && board < 0 && collect < 0)
                 goto done;                /* report only */
             int from_c = PLATREVAMP_CONTAINER_PARTY, to_c = PLATREVAMP_CONTAINER_PC;
@@ -2654,6 +2759,8 @@ static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw
                 from_c = PLATREVAMP_CONTAINER_PC;
                 to_c = PLATREVAMP_CONTAINER_PARTY;
                 from_s = withdraw;
+                if (m->box > 0)
+                    from_s = (m->box - 1) * PLATREVAMP_BOX_SIZE + withdraw - 1;
             } else if (board >= 0) {
                 to_c = PLATREVAMP_CONTAINER_DAYCARE;
                 from_s = board;
@@ -2664,8 +2771,16 @@ static int drive_storage(const platrevamp_config *cfg, int deposit, int withdraw
             }
             /* Named or the first free one. Naming a taken slot is the swap the
              * box screen draws, and it is the gesture that once wedged the
-             * server's flusher, so it has to be drivable from here. */
-            int to_s = to_slot >= 0 ? to_slot : first_free_slot(c, to_c);
+             * server's flusher, so it has to be drivable from here. A box
+             * named on a deposit narrows "first free" to that box. */
+            int to_s;
+
+            if (to_c == PLATREVAMP_CONTAINER_PC && m->box > 0)
+                to_s = to_slot >= 0
+                           ? (m->box - 1) * PLATREVAMP_BOX_SIZE + to_slot - 1
+                           : first_free_in_box(c, m->box);
+            else
+                to_s = to_slot >= 0 ? to_slot : first_free_slot(c, to_c);
             if (to_s < 0) {
                 fprintf(stderr, "error: the destination container is full\n");
                 goto done;
@@ -2703,32 +2818,56 @@ static int cmd_storage(int argc, char **argv)
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     parse_opts(argc, argv, &cfg);
 
-    int deposit = -1, withdraw = -1, board = -1, collect = -1, to_slot = -1;
+    storage_move m = { -1, -1, -1, -1, -1, -1, NULL, -1, -1, -1 };
     int named = 0;
     for (int i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
         if (strcmp(argv[i], "--deposit") == 0 && has_next) {
-            deposit = atoi(argv[++i]);
+            m.deposit = atoi(argv[++i]);
             named++;
         } else if (strcmp(argv[i], "--withdraw") == 0 && has_next) {
-            withdraw = atoi(argv[++i]);
+            m.withdraw = atoi(argv[++i]);
             named++;
         } else if (strcmp(argv[i], "--board") == 0 && has_next) {
-            board = atoi(argv[++i]);
+            m.board = atoi(argv[++i]);
             named++;
         } else if (strcmp(argv[i], "--collect") == 0 && has_next) {
-            collect = atoi(argv[++i]);
+            m.collect = atoi(argv[++i]);
             named++;
         } else if (strcmp(argv[i], "--to") == 0 && has_next) {
-            to_slot = atoi(argv[++i]);
+            m.to_slot = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--box") == 0 && has_next) {
+            m.box = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--add") == 0 && has_next) {
+            m.add = argv[++i];
+            named++;
+        } else if (strcmp(argv[i], "--level") == 0 && has_next) {
+            m.add_level = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--release") == 0 && has_next) {
+            m.release = atoi(argv[++i]);
+            named++;
+        } else if (strcmp(argv[i], "--release-pc") == 0 && has_next) {
+            m.release_pc = atoi(argv[++i]);
+            named++;
         }
     }
     if (named > 1) {
-        fprintf(stderr, "error: --deposit, --withdraw, --board and --collect"
-                        " are one move each\n");
+        fprintf(stderr, "error: --deposit, --withdraw, --board, --collect,"
+                        " --add, --release and --release-pc are one move"
+                        " each\n");
         return 1;
     }
-    return drive_storage(&cfg, deposit, withdraw, board, collect, to_slot);
+    if (m.box == 0 || m.box > PLATREVAMP_STORAGE_MAX / PLATREVAMP_BOX_SIZE) {
+        fprintf(stderr, "error: --box counts boxes from 1 to %d\n",
+                PLATREVAMP_STORAGE_MAX / PLATREVAMP_BOX_SIZE);
+        return 1;
+    }
+    /* A release is a statement the game client makes about a box screen it
+     * ran itself, and the server only hears it from a client that says it
+     * runs the field scripts; this one never walks, so saying so is safe. */
+    if (m.release >= 0 || m.release_pc >= 0)
+        cfg.local_scripts = 1;
+    return drive_storage(&cfg, &m);
 }
 
 /* Join as a developer, open a mart via /shop, and optionally buy or sell. */

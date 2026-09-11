@@ -1912,6 +1912,205 @@ static void load_game(sdat *out, const char *path, const char *label)
         label);
 }
 
+/* ------------------------------------------------------------------ cries */
+/*
+ * THE 156 CRIES A GEN 5 CARTRIDGE ADDS, as host PCM.
+ *
+ * Both games shelve a cry at wave-arc index = the species number; Platinum
+ * stops at 493 and Black's run on to 649. The obvious port -- append Black's
+ * bank and arc pairs to the SDAT -- is refused on purpose: the sound archive is
+ * a single-file claim that `hgss` and every composed soundtrack already fight
+ * over, and a third writer would make "whose archive wins" a per-install
+ * accident. A cry does not need the sequencer at all. The engine plays a
+ * recorded Chatot cry as a raw wave through Sound_PlayWaveOut, and that door
+ * takes a buffer from anywhere.
+ *
+ * So each cry's first sample is decoded to PCM16 here and all of them packed
+ * into one file in the imports package, which platrevamp_cries.c reads back:
+ *
+ *     OCRY <u16 count> <u16 pad>
+ *     count * { u16 species, u16 rate, u32 samples, u32 offset, u32 pad }
+ *     PCM16LE data
+ *
+ * It lives in this file rather than beside the species fill because opening a
+ * cartridge's SDAT is what this file does; the species fill calls it as part of
+ * the one package. Mirrors tools/portcries.py.
+ */
+#define CRY_FIRST   494
+#define CRY_LAST    649
+
+/* The NDS/IMA step walk, the arithmetic the hardware decodes with. */
+static const short CRY_STEPS[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41,
+    45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190,
+    209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724,
+    796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132,
+    7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500,
+    20350, 22385, 24623, 27086, 29794, 32767
+};
+static const signed char CRY_INDEX_STEP[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+
+static u32 cry_adpcm(const u8 *p, u32 len, short *out)
+{
+    int sample = (short)rd16(p);
+    int index = rd16(p + 2);
+    u32 at = 0, i;
+
+    if (index > 88)
+        index = 88;
+    for (i = 4; i < len; i++) {
+        int half;
+
+        for (half = 0; half < 2; half++) {
+            int nib = half == 0 ? (p[i] & 0xF) : (p[i] >> 4);
+            int step = CRY_STEPS[index];
+            int diff = step >> 3;
+
+            if (nib & 1)
+                diff += step >> 2;
+            if (nib & 2)
+                diff += step >> 1;
+            if (nib & 4)
+                diff += step;
+            sample = (nib & 8) ? sample - diff : sample + diff;
+            if (sample < -32768)
+                sample = -32768;
+            if (sample > 32767)
+                sample = 32767;
+            index += CRY_INDEX_STEP[nib & 7];
+            if (index < 0)
+                index = 0;
+            if (index > 88)
+                index = 88;
+            if (out != NULL)
+                out[at] = (short)sample;
+            at++;
+        }
+    }
+    return at;
+}
+
+/* One SWAV's samples as PCM16. Returns the count; `out` may be NULL to ask
+ * only how many there would be. */
+static u32 cry_decode(const slice *s, int *rate, short *out, int species)
+{
+    u32 kind, len;
+    const u8 *data;
+
+    if (s->len < 12)
+        die("species %d's cry is %u bytes, too short to have a header",
+            species, s->len);
+    kind = s->p[0];
+    *rate = (int)rd16(s->p + 2);
+    data = s->p + 12;
+    len = s->len - 12;
+    switch (kind) {
+    case 0: {                   /* PCM8, and on the DS it is signed */
+        u32 i;
+
+        if (out != NULL) {
+            for (i = 0; i < len; i++)
+                out[i] = (short)((signed char)data[i] << 8);
+        }
+        return len;
+    }
+    case 1: {                   /* PCM16 already */
+        u32 i, n = len / 2;
+
+        if (out != NULL) {
+            for (i = 0; i < n; i++)
+                out[i] = (short)rd16(data + i * 2);
+        }
+        return n;
+    }
+    case 2:
+        return cry_adpcm(data, len, out);
+    default:
+        die("species %d's cry is sample kind %u, which this has no decoder for",
+            species, kind);
+    }
+    return 0;
+}
+
+int mmo_soundcompose_cries(const char *bw_rom, const char *out_path,
+                           char *err, size_t errcap)
+{
+    static sdat bw;
+    jmp_buf jb;
+    struct { int species, rate; u32 n; short *pcm; } *got;
+    int count = 0, species, i;
+    u32 total = 0, offset;
+    blob out;
+    FILE *f;
+
+    if (err != NULL && errcap > 0)
+        err[0] = '\0';
+    if (setjmp(jb))
+        return -1;
+    mmo_nitro_catch(&jb, err, errcap);
+    if (bw_rom == NULL || bw_rom[0] == '\0')
+        die("the ported cries need a Black or White cartridge");
+
+    load_game(&bw, bw_rom, "the Black cartridge");
+    got = xmalloc((size_t)(CRY_LAST - CRY_FIRST + 1) * sizeof *got);
+    for (species = CRY_FIRST; species <= CRY_LAST; species++) {
+        slice *sl = NULL;
+        int n, rate = 0;
+        u16 arc = wavearc_file(&bw, species);
+
+        if (arc >= bw.nfat || bw.fat[arc].p == NULL)
+            continue;
+        n = swar_split(bw.fat[arc], &sl);
+        if (n <= 0) {
+            free(sl);
+            continue;           /* an empty wave arc; the stand-in answers */
+        }
+        got[count].species = species;
+        got[count].n = cry_decode(&sl[0], &rate, NULL, species);
+        got[count].rate = rate;
+        got[count].pcm = xmalloc((size_t)got[count].n * sizeof(short));
+        cry_decode(&sl[0], &rate, got[count].pcm, species);
+        total += got[count].n;
+        count++;
+        free(sl);
+    }
+    if (count == 0)
+        die("that cartridge holds no cries past species %d", CRY_FIRST - 1);
+
+    out.len = 8 + (u32)count * 16 + total * 2;
+    out.p = xmalloc(out.len);
+    memcpy(out.p, "OCRY", 4);
+    wr16(out.p + 4, (u16)count);
+    wr16(out.p + 6, 0);
+    offset = 8 + (u32)count * 16;
+    for (i = 0; i < count; i++) {
+        u8 *row = out.p + 8 + (u32)i * 16;
+
+        wr16(row, (u16)got[i].species);
+        wr16(row + 2, (u16)got[i].rate);
+        wr32(row + 4, got[i].n);
+        wr32(row + 8, offset);
+        wr32(row + 12, 0);
+        memcpy(out.p + offset, got[i].pcm, (size_t)got[i].n * sizeof(short));
+        offset += got[i].n * 2;
+        free(got[i].pcm);
+    }
+    free(got);
+
+    f = fopen(out_path, "wb");
+    if (f == NULL)
+        die("cannot write %s", out_path);
+    if (fwrite(out.p, 1, out.len, f) != out.len) {
+        fclose(f);
+        die("cannot write %s", out_path);
+    }
+    fclose(f);
+    free(out.p);
+    mmo_nitro_catch(NULL, NULL, 0);
+    return 0;
+}
+
 int mmo_soundcompose(int track, int font, const char *pt_rom,
                      const char *hg_rom, const char *bw_rom,
                      const char *out_path, char *err, size_t errcap)
@@ -1995,31 +2194,6 @@ static int sc_dir_exists(const char *path)
     struct stat st;
 
     return path[0] != '\0' && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-static void mods_root(const mmo_launch_settings *s, const char *port_exe,
-                      char *out, size_t cap)
-{
-    if (sc_dir_exists(s->mods_dir)) {
-        snprintf(out, cap, "%s", s->mods_dir);
-        return;
-    }
-    {
-        const char *slash = mmo_plat_last_sep(port_exe);
-        char bindir[MMO_LAUNCH_PATH];
-        const char *slash2 = NULL;
-
-        if (slash != NULL) {
-            snprintf(bindir, sizeof bindir, "%.*s",
-                     (int)(slash - port_exe), port_exe);
-            slash2 = mmo_plat_last_sep(bindir);
-        }
-        if (slash2 != NULL)
-            snprintf(out, cap, "%.*s%smods",
-                     (int)(slash2 - bindir), bindir, mmo_plat_sep());
-        else
-            snprintf(out, cap, "mods");
-    }
 }
 
 /* the folder the Platinum cartridge sits in */
@@ -2195,7 +2369,7 @@ int mmo_soundcompose_ensure(const mmo_launch_settings *s, const char *port_exe,
 
     if (!mmo_sound_pair(s, &track, &font))
         return 0;
-    mods_root(s, port_exe, root, sizeof root);
+    mmo_launch_mods_root(s, port_exe, root, sizeof root);
     snprintf(pkg, sizeof pkg, "%s%ssound_%s_%s", root, mmo_plat_sep(),
              SLOT_SLUG[track], SLOT_SLUG[font]);
     snprintf(path, sizeof path, "%s%sreplace%sdata%ssound%spl_sound_data.sdat",

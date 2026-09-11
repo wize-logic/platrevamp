@@ -184,6 +184,24 @@ int platrevamp_billboard_row(int gfx_id, int *model, int *seq,
 }
 
 /*
+ * The engine graphics id whose rows a cooked id wears -- renderer row, walk
+ * controller, per-body info -- with only the texture its own, or -1. A
+ * composed player look is one: a HeartGold hero sheet laid out frame for
+ * frame like Platinum's player, so it is "like OBJ_EVENT_GFX_PLAYER_M" and
+ * walks, runs, rides and casts with the player's own controllers. Asked by
+ * three engine lookups (ov5_021ECE40.c, ov5_021ECC20.c, map_object.c) before
+ * they clone the youngster.
+ */
+int platrevamp_billboard_like(int gfx_id)
+{
+    struct pc_modfs_billboard row;
+
+    if (!pc_modfs_billboard(gfx_id, &row))
+        return -1;
+    return row.like;
+}
+
+/*
  * The mmodel member holding a cooked frame sequence, or -1.
  *
  * The engine's own sequence table stops at 22 and is sentinel-scanned, so an

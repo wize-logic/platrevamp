@@ -246,13 +246,17 @@ void mmo_launch_mods_list(const mmo_launch_settings *s, const char *modroot,
                           char *out, size_t cap)
 {
     /* The content package a player can have on the install and can name
-     * nowhere: the game reads it, the settings face has no row for it, and it
-     * is not composed at Play the way the follower package is. `hgss` is
-     * deliberately NOT here -- a world package changes which region a player
-     * can walk into, and that is a choice somebody makes on purpose in the
-     * `mods` row, not one an install makes for them. When this one grows a
-     * composer it will name itself the way `followers` does in plan_build. */
-    static const char *const content[] = { "imports" };
+     * nowhere: the game reads it and the settings face has no row for it. It
+     * is composed at Play now, out of the player's own Black and Platinum
+     * (mmo_speciescompose_ensure), so this names what that fill just wrote as
+     * well as what somebody staged by hand -- the two are byte for byte the
+     * same package. `looks` is the four player trainers composed the same
+     * way out of all three cartridges (lookcompose.c). `hgss` is
+     * deliberately NOT here: a world package changes
+     * which region a player can walk into, and that is a choice somebody makes
+     * on purpose in the `mods` row or on the app's World row, not one an
+     * install makes for them. */
+    static const char *const content[] = { "imports", "looks" };
     char path[MMO_LAUNCH_PATH + 32];
     char line[512];
     FILE *f;
@@ -1915,6 +1919,34 @@ void mmo_launch_plan_print(const mmo_launch_plan *p, FILE *out)
 static void save_lock_path(const char *dir, char *out, size_t cap)
 {
     snprintf(out, cap, "%s/" SAVE_NAME ".lock", dir);
+}
+
+void mmo_launch_mods_root(const mmo_launch_settings *s, const char *port_exe,
+                          char *out, size_t cap)
+{
+    struct stat st;
+
+    if (s->mods_dir[0] != '\0' && stat(s->mods_dir, &st) == 0
+        && S_ISDIR(st.st_mode)) {
+        snprintf(out, cap, "%s", s->mods_dir);
+        return;
+    }
+    {
+        const char *slash = mmo_plat_last_sep(port_exe);
+        char bindir[MMO_LAUNCH_PATH];
+        const char *slash2 = NULL;
+
+        if (slash != NULL) {
+            snprintf(bindir, sizeof bindir, "%.*s",
+                     (int)(slash - port_exe), port_exe);
+            slash2 = mmo_plat_last_sep(bindir);
+        }
+        if (slash2 != NULL)
+            snprintf(out, cap, "%.*s%smods",
+                     (int)(slash2 - bindir), bindir, mmo_plat_sep());
+        else
+            snprintf(out, cap, "mods");
+    }
 }
 
 void mmo_launch_install_root(const char *port_exe, char *out, size_t cap)

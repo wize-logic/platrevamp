@@ -130,7 +130,7 @@
  * no arithmetic it could get wrong. */
 #define TALK_PATH        "platrevamp/follow_talk.narc"
 #define TALK_MAGIC       0x3154464FU     /* 'OFT1' */
-#define TALK_VERSION     4
+#define TALK_VERSION     5
 
 #define TALK_ROW         20              /* one condition row */
 #define TALK_REACT_BYTES 52
@@ -162,10 +162,10 @@ typedef struct {
     u16 species_base, species_count;
     u16 mapsec_base, mapsec_count;
     u16 msg_base, msg_count;
-    /* One byte a follower sprite: how many empty rows sit above the Pokemon in
-     * its own cell, which is how far its bubble has to come down to sit on its
-     * head rather than on the top of a cell it does not fill. */
-    u16 head_base, head_count;
+    /* Four bytes a follower sprite: HeartGold's own tp_param record for it
+     * (a/1/4/1), of which the follower's step code reads byte 1 (large) and
+     * byte 2 (the walk-dip class), FollowMon_SetObjectParams' second slot. */
+    u16 tp_base, tp_count;
     /* One byte a SOURCE header: bits 0-1 are HeartGold's own two-bit
      * `followMode` (prevent / height-restrict / allow) and bit 2 is the Bell
      * Tower's refusal of a Diglett. 0xFF is a header the table does not name,
@@ -176,6 +176,10 @@ typedef struct {
      * the archive the field effect manager opens for itself. platrevamp_emote.c
      * is what registers them. */
     u16 emote_model, emote_seq, emote_tex, emote_count;
+    /* The ball the follower goes into and comes out of: also members of
+     * fldeff.narc, HeartGold's a/1/0/3 129 (the ball), 104 (the flash) and
+     * 164 (the flash's animation), as ov01_0220329C loads them. */
+    u16 ball_model, flash_model, flash_anim;
 } TalkPackage;
 
 static TalkPackage g_pkg;
@@ -196,7 +200,7 @@ static u32 rd32(const u8 *p)
  * and the first headless drive of the walk already cost an afternoon to that. */
 static const TalkPackage *talk_package(void)
 {
-    u8 head[50];
+    u8 head[56];
 
     if (g_pkg.ok) {
         return &g_pkg;
@@ -236,14 +240,17 @@ static const TalkPackage *talk_package(void)
     g_pkg.mapsec_count = rd16(head + 28);
     g_pkg.msg_base = rd16(head + 30);
     g_pkg.msg_count = rd16(head + 32);
-    g_pkg.head_base = rd16(head + 34);
-    g_pkg.head_count = rd16(head + 36);
+    g_pkg.tp_base = rd16(head + 34);
+    g_pkg.tp_count = rd16(head + 36);
     g_pkg.mode_base = rd16(head + 38);
     g_pkg.mode_count = rd16(head + 40);
     g_pkg.emote_model = rd16(head + 42);
     g_pkg.emote_seq = rd16(head + 44);
     g_pkg.emote_tex = rd16(head + 46);
     g_pkg.emote_count = rd16(head + 48);
+    g_pkg.ball_model = rd16(head + 50);
+    g_pkg.flash_model = rd16(head + 52);
+    g_pkg.flash_anim = rd16(head + 54);
     g_pkg.ok = 1;
     printf("platrevamp: follower talk -- %u condition tables, %u reactions,"
            " %u animations, %u lines, %u emote bubbles\n",
@@ -306,30 +313,46 @@ int platrevamp_follow_talk_map_mode(enum MapHeaderID header)
     return v == 0xFF ? -1 : (int)v;
 }
 
-/* How far the bubble comes down for the follower wearing `gfx`, in the same
- * units the effect raises it by. 0 for anything that is not a follower, which
- * leaves this game's own emote over a person exactly where it was. */
-int platrevamp_follow_talk_headroom(int gfx);
+/* HeartGold's tp_param record for the follower wearing `gfx`, four bytes as
+ * the cartridge keeps them (FollowMon_GetSizeParamBySpecies reads byte 1 of
+ * the same record). 0 for anything that is not a follower, or a package
+ * filled before the record was carried. */
+int platrevamp_follow_talk_tp_param(int gfx, unsigned char out[4]);
 
-int platrevamp_follow_talk_headroom(int gfx)
+int platrevamp_follow_talk_tp_param(int gfx, unsigned char out[4])
 {
     const TalkPackage *pkg = talk_package();
     int sprites = mmo_follower_gfx_count() / 2;
     int at = gfx - mmo_follower_gfx_base();
-    u8 v = 0;
 
-    if (pkg == NULL || pkg->head_count == 0 || sprites <= 0) {
+    if (pkg == NULL || pkg->tp_count == 0 || sprites <= 0) {
         return 0;
     }
     if (at < 0 || at >= sprites * 2) {
         return 0;
     }
-    /* The shiny band is the same art, so it is the same number. */
+    /* The shiny band is the same Pokemon, so it is the same record. */
     at %= sprites;
-    if (!pc_modfs_member_read(TALK_PATH, pkg->head_base, &v, (unsigned)at, 1)) {
+    if (!pc_modfs_member_read(TALK_PATH, pkg->tp_base, out, (unsigned)at * 4, 4)) {
         return 0;
     }
-    return v;
+    return 1;
+}
+
+/* Where the package put the ball's own members, for platrevamp_follow_fx.c. */
+int platrevamp_follow_talk_ball_members(int *ball, int *flash, int *flash_anim);
+
+int platrevamp_follow_talk_ball_members(int *ball, int *flash, int *flash_anim)
+{
+    const TalkPackage *pkg = talk_package();
+
+    if (pkg == NULL || pkg->ball_model == 0) {
+        return 0;
+    }
+    *ball = pkg->ball_model;
+    *flash = pkg->flash_model;
+    *flash_anim = pkg->flash_anim;
+    return 1;
 }
 
 int platrevamp_follow_talk_emote_members(struct platrevamp_emote_members *out)

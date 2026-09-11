@@ -454,7 +454,7 @@ else
                 PC_INPUT="$tmp/front.in" \
                 "$FUSED" > "$tmp/gen5.log" 2>&1 || brc=$?
             if [ "$brc" -eq 0 ] \
-                    && grep -q 'this save cannot be opened: SPECIES 634 NEEDS THE IMPORTS PACKAGE' \
+                    && grep -q 'this save cannot be opened: SPECIES 634 NEEDS YOUR BLACK CARTRIDGE' \
                         "$tmp/gen5.log" \
                     && ! grep -q 'leaving the lobby for the offline save' "$tmp/gen5.log"; then
                 ok "a save naming a species no package supplies is refused by name"

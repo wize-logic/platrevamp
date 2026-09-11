@@ -42,10 +42,16 @@
 #include "view_ui_theme.h"
 
 #include "mmo_frontdoor_launch.h"
+#include "mmo_device_rules.h"
 
 #ifdef __ANDROID__
 #include <android/asset_manager.h>
 #endif
+
+/* The device's own defaults (mmo_device.c), weak so this file still links
+ * into a build that has no probe: then the constants below stand. */
+void mmo_device_defaults(struct mmo_device_defaults *out)
+    __attribute__((weak));
 
 #define FD_USER_MAX 64
 #define FD_PASS_MAX 64
@@ -295,7 +301,9 @@ static const char *const fd_layouts[4] = { "smart", "stacked", "wide",
                                            "fill" };
 static const char *const fd_filters[3] = { "nearest", "linear", "scale2x" };
 static const char *const fd_buttons[3] = { "normal", "start-is-x", "l-is-a" };
-static const char *const fd_hd3d[3]    = { "sd", "hd", "ultra" };
+/* 1 is AUTO, the device's own answer (mmo_device_rules.c) capped by what it
+ * measured last time (mmo_calibrate.c); 2..4 are the player's own. */
+static const char *const fd_hd3d[4]    = { "auto", "sd", "hd", "ultra" };
 /* AUTO IS THE DEFAULT AND IS NOT A FENCE-SIT: a phone never sends a gamepad
  * keycode and keeps the drawn pad, a handheld with sticks sends one on its
  * first press and drops it. The other two are for the player who wants it
@@ -311,7 +319,7 @@ static const char *const fd_track_pkg[3] = { "pt", "hg", "bw" };
 static void fd_settings_defaults(struct fd_settings *s)
 {
     memset(s, 0, sizeof *s);
-    s->hd3d = 2;
+    s->hd3d = 1;               /* auto: the device decides, see fd_hd3d */
     s->touch = 1;              /* auto: the device decides, see fd_touch */
     s->touch_alpha = 100;
     s->touch_size = 100;
@@ -325,6 +333,37 @@ static void fd_settings_defaults(struct fd_settings *s)
     s->sfx = 100;
     s->button = 0;
     s->world = 0;              /* Sinnoh only, until somebody says otherwise */
+    /* THE TWO ROWS THAT ARE THE DEVICE'S TO DEFAULT. hd3d 2 and ui-scale 2
+     * above are the RG556's measured answers and stood for every device;
+     * now the panel's rows and density and the cores' count and class set
+     * them (mmo_device_rules.c says how, and tests/device_test.c holds the
+     * known devices to it). A row in launcher.cfg still wins: this is the
+     * value a file without the row gets, and the file is written with it. */
+    if (mmo_device_defaults != NULL) {
+        struct mmo_device_defaults d;
+
+        mmo_device_defaults(&d);
+        s->ui_scale = d.ui_scale < 1 ? 1 : d.ui_scale > 4 ? 4 : d.ui_scale;
+    }
+}
+
+/* What AUTO means right now: the rules' answer for this device, capped by
+ * what it measured in earlier sessions. Asked when the row is shown and
+ * when it is applied, never stored, so the file keeps saying `auto` and a
+ * later session with better evidence answers differently. */
+static int fd_hd3d_auto(void)
+{
+    struct mmo_device_defaults d;
+
+    if (mmo_device_defaults == NULL)
+        return 2;
+    mmo_device_defaults(&d);
+    return d.hd3d < 2 ? 2 : d.hd3d > 4 ? 4 : d.hd3d;
+}
+
+static int fd_hd3d_resolved(const struct fd_settings *s)
+{
+    return s->hd3d <= 1 ? fd_hd3d_auto() : s->hd3d;
 }
 
 static void fd_cfg_path(char *out, size_t cap)
@@ -367,11 +406,12 @@ static int fd_hd3d_value(const char *v)
 {
     int n;
 
+    if (strcmp(v, "auto") == 0) return 1;
     if (strcmp(v, "sd") == 0) return 2;
     if (strcmp(v, "hd") == 0) return 3;
     if (strcmp(v, "ultra") == 0) return 4;
     n = atoi(v);
-    return n <= 1 ? 2 : n >= 4 ? 4 : n;
+    return n <= 1 ? 1 : n >= 4 ? 4 : n;
 }
 
 static void fd_settings_load(struct fd_settings *s)
@@ -467,7 +507,7 @@ static void fd_settings_save(const struct fd_settings *s)
     fprintf(f, "# platrevamp settings; delete this file for defaults\n");
     if (s->user[0] != '\0')
         fprintf(f, "user %s\n", s->user);
-    fprintf(f, "hd3d %s\n", fd_hd3d[s->hd3d - 2]);
+    fprintf(f, "hd3d %s\n", fd_hd3d[fd_clampi(s->hd3d, 1, 4) - 1]);
     fprintf(f, "viewport %s\n", s->viewport ? "native" : "auto");
     fprintf(f, "filter %s\n", fd_filters[s->filter]);
     fprintf(f, "render-scale %d\n", s->rs);
@@ -873,7 +913,7 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     /* Fixed at 130 the way the desktop plan fixes it (mmo/SETTINGS.md): a
      * choice here went wrong twice on the desktop, and the device follows. */
     setenv("PLATREVAMP_CAMERA_DISTANCE", "130", 0);
-    snprintf(buf, sizeof buf, "%d", s.hd3d);
+    snprintf(buf, sizeof buf, "%d", fd_hd3d_resolved(&s));
     setenv("PC_HD3D", buf, 0);
     /* The mixer's output, the same in every session and on every platform:
      * 48,000 a second with cubic interpolation between a channel's samples,
@@ -1427,8 +1467,16 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
                           size_t cap)
 {
     switch (i) {
-    case 0: snprintf(out, cap, "%s", s->hd3d >= 4 ? "ULTRA"
-                                     : s->hd3d >= 3 ? "HD" : "SD"); break;
+    case 0: {
+        int v = fd_hd3d_resolved(s);
+        const char *name = v >= 4 ? "ULTRA" : v >= 3 ? "HD" : "SD";
+
+        if (s->hd3d <= 1)
+            snprintf(out, cap, "AUTO (%s)", name);
+        else
+            snprintf(out, cap, "%s", name);
+        break;
+    }
     case 1: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
     case 2: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
     case 3: snprintf(out, cap, "%dx", s->rs); break;
@@ -1456,7 +1504,7 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
     /* Up to the port's own 4x, the desktop's ultra: the port drops pictures
      * rather than pacing when a device cannot keep up, so the row is the
      * player's to try. */
-    case 0: s->hd3d = fd_clampi(s->hd3d + dir, 2, 4); break;
+    case 0: s->hd3d = fd_clampi(s->hd3d + dir, 1, 4); break;
     case 1: s->viewport = !s->viewport; break;
     case 2: s->filter = (s->filter + dir + 3) % 3; break;
     case 3: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
@@ -2140,6 +2188,44 @@ static int fd_go(struct frontdoor *d)
         d->note[0] = '\0';
     }
 
+    /*
+     * AND THE POKEMON THE OTHER TWO CARTRIDGES ADD, on a gate of its own for
+     * the same reason the follower has one: it is filled whatever the music is
+     * set to, and the door has already made the player choose all three
+     * cartridges, so both images this needs are in hand.
+     *
+     * ASKED EVERY PRESS, and the stamp answers in a stat when the package is
+     * already this build's. A package somebody staged by hand is left exactly
+     * where it is -- see the ensure -- so this cannot spend a device's four
+     * minutes arriving where it already was.
+     */
+    {
+        char pt[512], bw[512];
+        const char *from_pt = NULL, *from_bw = NULL;
+
+        if (cached) {
+            from_pt = paths[MMO_LAUNCH_CART_PLATINUM];
+            from_bw = paths[MMO_LAUNCH_CART_BLACK];
+        } else {
+            if (fd_slot_cache(&d->set, MMO_LAUNCH_CART_PLATINUM, pt,
+                              sizeof pt) == 0)
+                from_pt = pt;
+            if (fd_slot_cache(&d->set, MMO_LAUNCH_CART_BLACK, bw,
+                              sizeof bw) == 0)
+                from_bw = bw;
+        }
+        if (from_pt == NULL || from_bw == NULL) {
+            fprintf(stderr, "frontdoor: no %s cartridge, so the Pokemon it adds"
+                    " are not filled; the game starts on Platinum's own\n",
+                    from_bw == NULL ? "Black or White" : "Platinum");
+        } else if (fdl_compose_species(from_pt, from_bw, d->set.world,
+                                       fd_progress, d, err, sizeof err) < 1) {
+            fprintf(stderr, "frontdoor: the imported species were not filled"
+                    " (%s); the game starts on Platinum's own\n", err);
+        }
+        d->note[0] = '\0';
+    }
+
     if (d->offline)
         return fdl_prepare_offline(d->note, sizeof d->note);
     return fdl_prepare_online(d->take, d->note, sizeof d->note);
@@ -2185,6 +2271,18 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
     d.ren = SDL_CreateRenderer(win, -1, 0);
     if (d.ren == NULL)
         return 0;               /* no screen to ask on: token or env decide */
+    /* Read again, now that the renderer has named the GL driver: a software
+     * rasteriser caps the device's hd3d default, and the first read above
+     * ran before there was a context to ask. Only a file without the row is
+     * affected, which is a first run, and nothing on the face has happened
+     * yet. The ui-scale that read chose stays: the renderer is already
+     * built on it. */
+    {
+        int scale = d.set.ui_scale;
+
+        fd_settings_load(&d.set);
+        d.set.ui_scale = scale;
+    }
     view_ui_gpu_init(&d.gpu);
     if (!view_ui_font_ready(&d.gpu, d.ren, 16))
         fprintf(stderr, "front door: no face to draw text with\n");

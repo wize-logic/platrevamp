@@ -94,7 +94,7 @@
               android:showWhenLocked="true"
               android:turnScreenOn="true"
               android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode">
-      <!-- The .so this loads: lib/armeabi-v7a/libpokeplatinum.so, which is
+      <!-- The .so this loads: lib/<abi>/libpokeplatinum.so (armeabi-v7a on a device, x86 on the emulator), which is
            the engine, this client and the code beside this file, fused. -->
       <meta-data android:name="android.app.lib_name" android:value="pokeplatinum" />
       <intent-filter>

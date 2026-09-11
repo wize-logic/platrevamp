@@ -24,14 +24,29 @@
  * net id and four parties cannot infer it the way two can. The server stamps
  * the sender on every frame it relays, so this file never has to believe one.
  *
- * LOOPBACK IS NOT PART OF THIS PIPE, WHICH IS THE OTHER DIFFERENCE. A link
- * battle queues its own sends back to itself, because on a DS a system receives
- * its own broadcast and the computing half's messages reach its own scene that
- * way. A contest does not work like that: every handler in its table writes
- * into a per-contestant slot indexed by the SENDER, and the engine fills its own
- * slot directly before it sends. Looping a send back would overwrite this
- * client's own contestant with itself a frame later. So the relay is strictly
- * outbound and the server does not echo.
+ * LOOPBACK IS PART OF THIS PIPE, THE SAME WAY IT IS PART OF A LINK BATTLE'S,
+ * AND FOR ONCE THE HANDLERS SAY SO OUTRIGHT. On a DS a system receives its own
+ * broadcast, and the contest's fourteen handlers are written around that in two
+ * ways that cannot be worked around from outside them. Every one of them
+ * increments `Contest.unk_568`, and the comm task's own state machine steps only
+ * when `unk_568 >= connectionCount` (contest.c, states 3, 7, 11, 15 and 19) --
+ * so a client that never hears itself counts one short for ever. And four of
+ * them fill a per-seat slot indexed by the NET ID rather than by anything in the
+ * payload -- `ov6_022489E4` (the seed and leader exchange, which then reads all
+ * `connectionCount` entries to pick the leader), `ov17_02252CEC`, `sub_02095C98`
+ * -- and nothing anywhere fills this client's own. The engine does not
+ * pre-fill: `ov6_02248A64`, `ov6_02248AF0` and `sub_02095B5C` send and do
+ * nothing else.
+ *
+ * This was measured rather than reasoned about, twice on 2026-09-10: with the
+ * relay strictly outbound, two seats reached `Contest_SetUpLinkContest` and both
+ * sat in its comm task for as long as they were given, which is a hang with no
+ * error in it on either side. Feeding a send back locally, at the queue, is what
+ * the DS does and what platrevamp_link.c already does for a duel; the server still
+ * does not echo, because a round trip would only add latency to a frame this
+ * client already has. Writing a slot with what is already in it is idempotent,
+ * so the earlier worry about overwriting our own contestant does not arise --
+ * the bytes are the ones we just sent.
  *
  * TWO OR THREE PLAYERS ARE AS GOOD AS FOUR. `Contest_SetUpLinkContest` sets
  * `npcCount = CONTEST_NUM_PARTICIPANTS - connectionCount`, so the engine fills
@@ -40,6 +55,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "constants/heap.h"
@@ -56,6 +72,7 @@
 
 #include "../../../include/charcode.h"
 #include "../../../include/client.h"
+#include "../../../include/endpoint.h"
 
 /* communication_system.c: the engine's own delivery into the command table
  * registered for whatever scene is up. */
@@ -66,6 +83,18 @@ extern int CommCmd_PacketSizeOf(int cmd);
  * save -- this player's own TrainerInfo, which the engine asks for by net id
  * like any other seat's. */
 extern FieldSystem *pc_lab_field_system(void);
+
+/* platrevamp_heap.c: HEAP_ID_COMMUNICATION, which the radio would have made and
+ * nothing here does. `Contest_SetUpLinkContest` registers the contest's own
+ * command table through `CommCmd_Init`, which allocates its manager from that
+ * heap the first time it is asked -- so without one every seat died on the
+ * frame the group was set up, inside the SDK's expanded heap and nowhere near
+ * the contest. The size is the one comm_manager.c uses for the field's own link
+ * modes. */
+extern int platrevamp_comm_heap_take(u32 size);
+extern void platrevamp_comm_heap_put(void);
+
+#define CONTEST_COMM_HEAP 0x7080
 
 #define PACKET_SIZE_VARIABLE (-1)
 
@@ -105,6 +134,25 @@ static int s_asked;                 /* the queue request is out, seat not yet in
  * table is up. Until then a delivery waits in the queue. */
 static int s_table_up;
 static int s_asked_frames;          /* frames the lobby's script has been waiting */
+
+/* PLATREVAMP_CONTEST_TRACE=1: one line per command out, per command in and per
+ * barrier. A contest that stops has nothing to say for itself otherwise -- both
+ * seats simply sit there -- and which command was last exchanged is the whole
+ * answer. Off by default; a running contest sends a few hundred of these. */
+static int trace_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *v = platrevamp_dev_env("PLATREVAMP_CONTEST_TRACE");
+        on = (v != NULL && v[0] != '\0' && v[0] != '0');
+    }
+    return on;
+}
+
+/* Below, beside the rest of the receiving half; declared here because a send
+ * feeds itself back through it. */
+static void contest_queue(int from, const u8 *frame, int len);
 
 /* How long the door waits before giving up on the queue. The lobby holds a
  * short group for twenty seconds before starting with whoever it has, so this
@@ -221,11 +269,20 @@ int platrevamp_contest_send(int cmd, const void *data, int size)
     frame[0] = (u8)cmd;
     if (size > 0 && data != NULL)
         memcpy(frame + 1, data, (size_t)size);
-    /* No loopback: every handler in the contest's table writes into the slot
-     * of the seat that SENT, and the engine has already filled its own. */
     if (platrevamp_client_contest_send(s_client, MMO_CONTEST_KIND_DATA, frame,
-                                    size + 1) != 0)
+                                    size + 1) != 0) {
+        printf("platrevamp: contest — command %d (%d bytes) would not send\n",
+               cmd, size);
         return 0;
+    }
+    if (trace_on())
+        printf("platrevamp: contest trace — out cmd %d, %d byte(s)\n", cmd, size);
+    /* And back to ourselves, because a console hears its own broadcast and the
+     * handlers count on it -- see the head of this file. Queued rather than
+     * dispatched here: the pump takes the queue's length before it delivers, so
+     * this lands on the NEXT frame, which is where the radio would have put it
+     * and where a handler that sends from inside a handler expects it. */
+    contest_queue(s_seat, frame, size + 1);
     return 1;
 }
 
@@ -281,6 +338,8 @@ int platrevamp_contest_sync_start(int syncNo)
     if (!s_pipe)
         return 0;
     s_table_up = 1;
+    if (trace_on())
+        printf("platrevamp: contest trace — barrier %d armed\n", syncNo);
     sync_mark(s_seat, syncNo);
     tag = (u8)syncNo;
     if (s_client != NULL)
@@ -386,6 +445,9 @@ int platrevamp_contest_link_open(void)
     if (s_pipe)
         return 1;
 
+    if (!platrevamp_comm_heap_take(CONTEST_COMM_HEAP))
+        return 0;
+
     platrevamp_contest_link_reset();
     s_seat = ct->seat;
     s_humans = ct->humans;
@@ -410,6 +472,7 @@ void platrevamp_contest_link_close(void)
     if (s_client != NULL)
         platrevamp_client_contest_leave(s_client);
     platrevamp_contest_link_reset();
+    platrevamp_comm_heap_put();
 }
 
 /* The contest is over, called from the lobby's own teardown command
@@ -527,6 +590,9 @@ void platrevamp_contest_link_pump(void)
 
         s_q_head = (s_q_head + 1) % CONTEST_Q;
         s_q_count--;
+        if (trace_on())
+            printf("platrevamp: contest trace — in cmd %d from seat %d, %d"
+                   " byte(s)\n", m.cmd, m.from, m.len);
         CommCmd_Callback(m.from, m.cmd, m.len, m.data);
         if (!s_pipe)
             return; /* a handler tore the contest down under us */

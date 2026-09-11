@@ -701,6 +701,21 @@ static void connect_game_server(platrevamp_client *c)
     picked = mmo_handoff_pick_host(&c->nodes, login_host, game_host,
                                    sizeof game_host, why, sizeof why);
     platrevamp_endpoint_forget(login_host, sizeof login_host);
+    /* The development seam beside PLATREVAMP_GAMEPORT: a build from this tree
+     * dials the game server named here instead of the advertised one, and a
+     * release reads it as unset (endpoint.h's rule: it changes where the
+     * program goes). For a handheld on the end of an `adb reverse`, whose
+     * localhost is the only address that reaches this machine, while the
+     * login server goes on advertising the address every other client
+     * wants. */
+    {
+        const char *gh = platrevamp_dev_env("PLATREVAMP_GAMEHOST");
+
+        if (gh != NULL && gh[0] != '\0' && strlen(gh) < sizeof game_host) {
+            snprintf(game_host, sizeof game_host, "%s", gh);
+            picked = 0;
+        }
+    }
     if (picked != 0) {
         fail(c, why[0] ? why : "handoff: no game-server address");
         return;

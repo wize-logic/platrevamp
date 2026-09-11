@@ -163,4 +163,8 @@ int mmo_creator_get_row(const mmo_creator *c, int vis, mmo_creator_row *out);
 int mmo_creator_row_count(const mmo_creator *c);
 int mmo_creator_row_at(const mmo_creator *c, int idx, mmo_creator_row *out);
 
+/* The walking graphics id of look row `idx` on the look step, or -1 off it:
+ * what a preview beside the list draws. */
+int mmo_creator_appear_gfx_at(const mmo_creator *c, int idx);
+
 #endif /* PLATREVAMP_CREATOR_H */

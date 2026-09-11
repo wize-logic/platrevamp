@@ -155,6 +155,17 @@ HG_EMOTE_SEQ = 150             # the first of fourteen identical sequences
 HG_EMOTE_COUNT = 14
 HG_EMOTE_TEXTURES_PER = 2      # every bubble is a two-frame flicker
 
+# THE BALL the follower is recalled into and comes out of, read out of the
+# effect that draws it (`ov01_0220329C`, asm/overlay_01_022031C0.s): the ball
+# is member 129 (a BMD0), the flash member 104 (a BMD0) and the flash's
+# animation member 164 (a BTA0). They go in the same archive as the bubble,
+# right after its fourteen sheets.
+HG_BALL_MODEL = 129
+HG_FLASH_MODEL = 104
+HG_FLASH_ANIM = 164
+HG_BALL_MEMBERS = ((HG_BALL_MODEL, b"BMD0"), (HG_FLASH_MODEL, b"BMD0"),
+                   (HG_FLASH_ANIM, b"BTA0"))
+
 # Where they land. `data/mmodel/fldeff.narc` is the archive the field effect
 # manager opens (`FieldEffectManager.OpenArchive`), it holds 201 members in the
 # built image, and nothing else this repo ships appends to it -- so a follower
@@ -214,17 +225,17 @@ TALK_SOUND_CRY_ALT = HG_SEQ_SE_END + 2
 # fill working for anybody with a checkout.
 DST_TALK = "platrevamp/follow_talk.narc"
 TALK_MAGIC = 0x3154464F        # 'OFT1'
-TALK_VERSION = 4
-TALK_HEADER_BYTES = 50
+TALK_VERSION = 5
+TALK_HEADER_BYTES = 56
 TALK_HEADER_BASE = 594          # portmap.FIRST_FREE_HEADER, and the same rule
 
 
-def talk_header(cond, react, anim, species, mapsec, msg, head, mode,
+def talk_header(cond, react, anim, species, mapsec, msg, tp, mode,
                 msg_strings, emote_model, emote_seq, emote_tex,
-                emote_count) -> bytes:
+                emote_count, ball_model, flash_model, flash_anim) -> bytes:
     """Member 0: the magic, and where each section starts and how long it is.
 
-    The last four are NOT indices into this archive: they are members of
+    The last seven are NOT indices into this archive: they are members of
     `data/mmodel/fldeff.narc`, because the field effect manager opens that one
     itself and a bubble is registered through the engine's own resource slots.
     They are here rather than compiled into the client for the same reason
@@ -232,10 +243,10 @@ def talk_header(cond, react, anim, species, mapsec, msg, head, mode,
     """
     base = 1
     parts = []
-    for count in (cond, react, anim, species, mapsec, msg, head, mode):
+    for count in (cond, react, anim, species, mapsec, msg, tp, mode):
         parts.append((base, count))
         base += count
-    return struct.pack("<IHHH" + "HH" * 8 + "HHHH",
+    return struct.pack("<IHHH" + "HH" * 8 + "HHHH" + "HHH",
                        TALK_MAGIC, TALK_VERSION, TALK_HEADER_BASE,
                        msg_strings,
                        parts[0][0], parts[0][1],
@@ -246,42 +257,13 @@ def talk_header(cond, react, anim, species, mapsec, msg, head, mode,
                        parts[5][0], parts[5][1],
                        parts[6][0], parts[6][1],
                        parts[7][0], parts[7][1],
-                       emote_model, emote_seq, emote_tex, emote_count)
+                       emote_model, emote_seq, emote_tex, emote_count,
+                       ball_model, flash_model, flash_anim)
 
 
-def headroom(blob: bytes) -> int:
-    """How many empty rows sit above the Pokemon in its own cell.
-
-    WHY THIS IS MEASURED AND NOT ASSUMED. HeartGold pops the bubble a fixed 32
-    units above the follower's OBJECT, and 32 is the height of a cell rather
-    than the height of what is drawn in one -- so over a Bulbasaur, whose art
-    starts fifteen rows down a thirty-two row cell, the source game's own
-    bubble floats a good half tile clear of its head. Charizard's starts six
-    rows down and Steelix's twenty-eight of sixty-four. One constant cannot be
-    right for all three, and the number that IS right for each is sitting in
-    the art.
-
-    Taken as the MINIMUM across the eight frames, so the bubble clears the
-    tallest pose rather than sinking into it on one facing.
-    """
-    got = nsbtx.read(blob)
-    best = None
-    for _name, (p0, _p1, data) in got["textures"].items():
-        w = 8 << ((p0 >> 20) & 7)
-        h = 8 << ((p0 >> 23) & 7)
-        if ((p0 >> 26) & 7) != 3 or len(data) < w * h // 2:
-            return 0            # not 4bpp: no opinion rather than a wrong one
-        top = h
-        for y in range(h):
-            if any(data[(y * w + x) // 2] for x in range(0, w, 2)):
-                top = y
-                break
-        best = top if best is None else min(best, top)
-    return 0 if best is None else best
-
-
-def emote_sources(image, dest_rom, after=None) -> tuple[bytes, bytes, list[bytes], int]:
-    """The bubble's model, its sequence and its fourteen sheets, all checked.
+def emote_sources(image, dest_rom, after=None) -> tuple[bytes, bytes, list[bytes], int, list[bytes]]:
+    """The bubble's model, its sequence and its fourteen sheets, all checked;
+    and the ball's three members behind them.
 
     A texture whose shape is wrong is worse than no bubble: the model binds by
     INDEX through the sequence, so a member with one texture where the sequence
@@ -290,7 +272,8 @@ def emote_sources(image, dest_rom, after=None) -> tuple[bytes, bytes, list[bytes
     """
     ms = image.narc_members(SRC_EMOTE)
     need = max(HG_EMOTE_MODEL, HG_EMOTE_SEQ + HG_EMOTE_COUNT,
-               HG_EMOTE_TEX_FIRST + HG_EMOTE_COUNT)
+               HG_EMOTE_TEX_FIRST + HG_EMOTE_COUNT,
+               *(m + 1 for m, _ in HG_BALL_MEMBERS))
     if len(ms) < need:
         die("%s holds %d members and the emote wants at least %d"
             % (SRC_EMOTE, len(ms), need))
@@ -331,6 +314,14 @@ def emote_sources(image, dest_rom, after=None) -> tuple[bytes, bytes, list[bytes
                 % (i, len(got["palettes"])))
         sheets.append(blob)
 
+    ball = []
+    for member, magic in HG_BALL_MEMBERS:
+        blob = ms[member]
+        if blob[:4] != magic:
+            die("%s member %d is %r, not the %s the ball effect draws with"
+                % (SRC_EMOTE, member, blob[:4], magic.decode()))
+        ball.append(blob)
+
     first = PL_FLDEFF_COUNT
     if dest_rom is not None:
         have = len(NitroRom(dest_rom).narc_members(DST_EMOTE))
@@ -341,7 +332,7 @@ def emote_sources(image, dest_rom, after=None) -> tuple[bytes, bytes, list[bytes
         first = have
     if after:
         first = base_after(after, DST_EMOTE, first)
-    return model, seq, sheets, first
+    return model, seq, sheets, first, ball
 
 
 # WHERE A FOLLOWER MAY WALK, IN THE SOURCE GAME'S OWN WORDS. HeartGold does not
@@ -730,7 +721,7 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool, talk: bool,
         if bool(flag) != (size == 64):
             die("sprite %d (member %d): the art is %dx%d and %s byte 1 says %d"
                 % (sid, member, size, size, gf.SRC_TP_PARAM, flag))
-        art.append((sid, member, size, headroom(mmodel[member])))
+        art.append((sid, member, size, bytes(tp[sid - lo][:4]).ljust(4, b"\0")))
 
     stage = Path(tempfile.mkdtemp(prefix="portfollow."))
     try:
@@ -741,7 +732,7 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool, talk: bool,
 
         gfx_rows = []
         at = first_member
-        for i, (sid, member, size, _head) in enumerate(art):
+        for i, (sid, member, size, _tp) in enumerate(art):
             (narc / str(at)).write_bytes(mmodel[member])
             model = (BILLBOARD_MODEL_GENERIC_64x64 if size == 64
                      else BILLBOARD_MODEL_GENERIC_32x32)
@@ -768,29 +759,34 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool, talk: bool,
             cond, react, anim, species, msg, lines = talk_src
             talk_dir = stage / ".cooked/narc" / DST_TALK
             talk_dir.mkdir(parents=True, exist_ok=True)
-            emote_model, emote_seq, emote_sheets, emote_first = emote_src
+            emote_model, emote_seq, emote_sheets, emote_first, ball = emote_src
             # The bubble's own members go in the archive the field effect
             # manager opens, in one contiguous run: the model, the sequence,
             # then the fourteen sheets in the source's own order, so an id is
-            # the base plus the emote and nothing has to be looked up.
+            # the base plus the emote and nothing has to be looked up. The
+            # ball's three follow the sheets.
             fx = stage / ".cooked/narc" / DST_EMOTE
             fx.mkdir(parents=True, exist_ok=True)
             (fx / str(emote_first)).write_bytes(emote_model)
             (fx / str(emote_first + 1)).write_bytes(emote_seq)
             for i, sheet in enumerate(emote_sheets):
                 (fx / str(emote_first + 2 + i)).write_bytes(sheet)
+            ball_first = emote_first + 2 + len(emote_sheets)
+            for i, blob in enumerate(ball):
+                (fx / str(ball_first + i)).write_bytes(blob)
 
-            # One byte a sprite, in the band's own order, so the client turns
-            # a graphics id into a number with a subtraction.
-            head_room = bytes(min(h, 255) for _sid, _m, _sz, h in art)
+            # Four bytes a sprite, in the band's own order, so the client
+            # turns a graphics id into a record with a subtraction.
+            tp_rows = b"".join(t for _sid, _m, _sz, t in art)
 
             (talk_dir / "0").write_bytes(
                 talk_header(len(cond), len(react), len(anim), 1, 1, 1, 1, 1,
                             lines, emote_first, emote_first + 1,
-                            emote_first + 2, len(emote_sheets)))
+                            emote_first + 2, len(emote_sheets),
+                            ball_first, ball_first + 1, ball_first + 2))
             at_talk = 1
             for section in (cond, react, anim, [species], [talk_secs], [msg],
-                            [head_room], [talk_modes]):
+                            [tp_rows], [talk_modes]):
                 for blob in section:
                     (talk_dir / str(at_talk)).write_bytes(blob)
                     at_talk += 1
@@ -857,16 +853,17 @@ def fill(rom: Path, pkg: Path, hg: Path, shiny: bool, talk: bool,
         print("portfollow: %d of those maps take no follower at all and %d take"
               " only the small ones -- the source game's own answer, not ours"
               % (prevent, tall))
-        emote_model, emote_seq, emote_sheets, emote_first = emote_src
+        emote_model, emote_seq, emote_sheets, emote_first, ball = emote_src
         print("portfollow: %d emote bubbles at %s members %d..%d (model %d,"
               " sequence %d)"
               % (len(emote_sheets), DST_EMOTE, emote_first,
                  emote_first + 1 + len(emote_sheets), emote_first,
                  emote_first + 1))
-        heads = [h for _sid, _m, _sz, h in art]
-        print("portfollow: the bubble drops %d..%d units to clear the art,"
-              " %d on average" % (min(heads), max(heads),
-                                  sum(heads) // len(heads)))
+        large = sum(1 for _sid, _m, _sz, t in art if t[1])
+        dips = sorted(set(t[2] for _sid, _m, _sz, t in art))
+        print("portfollow: tp_param carried for %d sprites, %d large, walk-dip"
+              " classes %s; the ball is %s members %d..%d"
+              % (len(art), large, dips, DST_EMOTE, ball_first, ball_first + 2))
     else:
         print("portfollow: no talk (--no-talk); the follower walks and says"
               " nothing")

@@ -470,6 +470,19 @@ typedef struct {
 void mmo_launch_install_root(const char *port_exe, char *out, size_t cap);
 
 /*
+ * The folder packages live in: the settings' own row when it names a directory
+ * that exists, and otherwise the `mods` beside the game program's `bin/`.
+ *
+ * Three composers ask this -- the soundtrack, the follower and the species fill
+ * -- and each carried its own copy of it until the third was written. They must
+ * agree: a composer that writes into one folder while the launch plan names
+ * another produces a package the game never loads, which is a fill that appears
+ * to do nothing.
+ */
+void mmo_launch_mods_root(const mmo_launch_settings *s, const char *port_exe,
+                          char *out, size_t cap);
+
+/*
  * Where one slot's saved game lives, given the install root: `<root>/save` for
  * slot 1 and `<root>/save/slot<n>` for the rest. A slot outside 1..SLOTS is
  * clamped rather than refused -- a config file naming a slot this build does

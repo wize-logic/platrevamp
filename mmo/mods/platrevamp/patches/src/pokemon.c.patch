@@ -110,7 +110,26 @@
  }
  
  static void Pokemon_EncryptData(void *data, u32 bytes, u32 seed)
-@@ -5131,7 +5168,7 @@
+@@ -5065,6 +5102,18 @@
+ // Mapping to Back Sprites order. Returns player if not otherwise defined
+ int SpriteSystem_TrainerClassBackSpriteIndex(enum TrainerClass trainerClass)
+ {
++    /* platrevamp: a class the packages appended with a back of its own -- a
++     * composed player look -- names its picture past the engine's eleven
++     * (mods/platrevamp/src/platrevamp_look.c). */
++    {
++        extern int platrevamp_trainer_back_index(int trainerClass);
++        int appended = platrevamp_trainer_back_index((int)trainerClass);
++
++        if (appended >= 0) {
++            return appended;
++        }
++    }
++
+     switch (trainerClass) {
+     case TRAINER_CLASS_PLAYER_MALE:
+     case TRAINER_CLASS_PLAYER_FEMALE:
+@@ -5131,7 +5180,7 @@
      int face = Pokemon_Face(clientType);
  
      SpeciesSpriteData data;
@@ -119,7 +138,7 @@
      MI_CpuCopy8(data.faceAnims[face].frames, frames, sizeof(SpriteAnimFrame) * MAX_ANIMATION_FRAMES);
  }
  
-@@ -5140,7 +5177,7 @@
+@@ -5140,7 +5189,7 @@
      int faceType = (face == FACE_FRONT) ? 0 : 1;
  
      SpeciesSpriteData spriteData;
@@ -128,7 +147,7 @@
  
      PokemonAnimTemplate animTemplate;
      animTemplate.animation = spriteData.faceAnims[faceType].animation;
-@@ -5155,7 +5192,7 @@
+@@ -5155,7 +5204,7 @@
      int face = Pokemon_Face(clientType);
  
      SpeciesSpriteData data;
@@ -137,7 +156,7 @@
  
      *cryDelay = data.faceAnims[face].cryDelay;
  }
-@@ -5164,7 +5201,7 @@
+@@ -5164,7 +5213,7 @@
  {
      SpeciesSpriteData data;
  
@@ -146,7 +165,7 @@
      *yOffset = data.yOffset;
  }
  
-@@ -5172,7 +5209,7 @@
+@@ -5172,7 +5221,7 @@
  {
      SpeciesSpriteData data;
  
@@ -155,7 +174,7 @@
      *xOffsetShadow = data.xOffsetShadow;
  }
  
-@@ -5180,7 +5217,7 @@
+@@ -5180,7 +5229,7 @@
  {
      SpeciesSpriteData data;
  

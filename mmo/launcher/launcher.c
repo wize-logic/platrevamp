@@ -45,6 +45,7 @@
 #include "launch_menu.h"
 #include "soundcompose.h"
 #include "followcompose.h"
+#include "lookcompose.h"
 #include "speciescompose.h"
 #include "launch_plan.h"
 #include "update.h"
@@ -759,6 +760,25 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
     if (mmo_followcompose_ensure(&u->set, port_exe, note_say, u,
                                  err, sizeof err) < 1 && err[0] != '\0')
         say(u, 1, "%s", err);
+    /*
+     * And the Pokemon a Black or White cartridge adds -- their tables, their
+     * battle art, their moves and their abilities -- out of the player's own
+     * two cartridges, kept the same way. Refused like the follower and for the
+     * same reason: without the package the client draws Platinum's own art and
+     * declines every species past 493 by name, which is a smaller thing than a
+     * locked door.
+     */
+    if (mmo_speciescompose_ensure(&u->set, port_exe, note_say, u,
+                                  err, sizeof err) < 1 && err[0] != '\0')
+        say(u, 1, "%s", err);
+    /* And the four trainers the creator offers past Platinum's own two --
+     * HeartGold's and Black's boy and girl -- out of all three cartridges,
+     * kept the same way. Last, because its bases are allocated past every
+     * other package's claims. Refused like the others: a look no package
+     * serves draws as the gender's Platinum trainer. */
+    if (mmo_lookcompose_ensure(&u->set, port_exe, note_say, u,
+                               err, sizeof err) < 1 && err[0] != '\0')
+        say(u, 1, "%s", err);
     mmo_launch_install_root(port_exe, root, sizeof root);
     /* What an earlier launch could not adopt and kept instead. Before this
      * session names its own handoff, because the name is the launcher's
@@ -881,6 +901,25 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
      * save file over one is not a trade worth making. */
     if (mmo_followcompose_ensure(&u->set, port_exe, note_say, u,
                                  err, sizeof err) < 1 && err[0] != '\0')
+        say(u, 1, "%s", err);
+    /*
+     * And the Pokemon a Black or White cartridge adds -- their tables, their
+     * battle art, their moves and their abilities -- out of the player's own
+     * two cartridges, kept the same way. Refused like the follower and for the
+     * same reason: without the package the client draws Platinum's own art and
+     * declines every species past 493 by name, which is a smaller thing than a
+     * locked door.
+     */
+    if (mmo_speciescompose_ensure(&u->set, port_exe, note_say, u,
+                                  err, sizeof err) < 1 && err[0] != '\0')
+        say(u, 1, "%s", err);
+    /* And the four trainers the creator offers past Platinum's own two --
+     * HeartGold's and Black's boy and girl -- out of all three cartridges,
+     * kept the same way. Last, because its bases are allocated past every
+     * other package's claims. Refused like the others: a look no package
+     * serves draws as the gender's Platinum trainer. */
+    if (mmo_lookcompose_ensure(&u->set, port_exe, note_say, u,
+                               err, sizeof err) < 1 && err[0] != '\0')
         say(u, 1, "%s", err);
     mmo_launch_install_root(port_exe, root, sizeof root);
     /* Here too, and here it decides which game is played: a handoff an earlier
@@ -1473,11 +1512,22 @@ static void usage(const char *argv0)
            "                 rebuild every species both games have from BW and\n"
            "                 say how many of them differ from PT at each byte;\n"
            "                 the oracle the species fill proves itself on\n"
-           "  --compose-anim BW OUT\n"
-           "                 carry the animation loops out of BW into OUT\n"
            "  --compose-species BW PT OUT\n"
            "                 fill OUT's species tables from BW, growing PT's\n"
            "                 own name bank, and exit\n"
+           "  --compose-anim BW OUT\n"
+           "                 carry the animation loops out of BW into OUT\n"
+           "  --compose-sheets BW PT OUT\n"
+           "                 bake BW's battle sprites into OUT's sheets and\n"
+           "                 height bytes, proven on PT's own first\n"
+           "  --compose-moves BW PT OUT\n"
+           "                 write the 92 moves BW adds into OUT\n"
+           "  --compose-abilities BW PT OUT\n"
+           "                 write the 41 abilities BW adds into OUT\n"
+           "  --compose-cries BW OUT.bin\n"
+           "                 decode BW's ported cries into one pack\n"
+           "  --fill-imports the whole of the above through the seam Play\n"
+           "                 uses, into the install's mods folder\n"
            "  --compose-pair T F PT HG BW OUT\n"
            "                 run the sound compose alone (0 platinum, 1\n"
            "                 heartgold, 2 blackwhite; three cartridge paths,\n"
@@ -1579,6 +1629,7 @@ int main(int argc, char **argv)
     struct ui u;
     char feed_msg[MMO_FEED_MESSAGE];
     int print_plan = 0, play_now = 0, check_feed = 0, do_update = 0;
+    int fill_imports = 0;
     int play_offline = 0, list_saves = 0;
     const char *restore_stamp = NULL;
     const char *bundle_out = NULL, *bundle_in = NULL;
@@ -1626,6 +1677,8 @@ int main(int argc, char **argv)
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             usage(argv[0]);
             return 0;
+        } else if (strcmp(a, "--fill-imports") == 0) {
+            fill_imports = 1;
         } else if (strcmp(a, "--print-plan") == 0) {
             print_plan = 1;
         } else if (strcmp(a, "--play") == 0) {
@@ -1713,6 +1766,55 @@ int main(int argc, char **argv)
             }
             printf("filled %s\n", argv[i + 3]);
             return 0;
+        } else if (strcmp(a, "--compose-sheets") == 0 && i + 3 < argc) {
+            /* The battle art alone: bw pt pkg. */
+            char cerr[256] = "";
+
+            if (mmo_speciescompose_sheets(argv[i + 1], argv[i + 2], argv[i + 3],
+                                          NULL, NULL,
+                                          cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: sprite fill failed: %s\n",
+                        cerr);
+                return 1;
+            }
+            printf("filled %s\n", argv[i + 3]);
+            return 0;
+        } else if (strcmp(a, "--compose-cries") == 0 && i + 2 < argc) {
+            /* The ported cries alone: bw out.bin. */
+            char cerr[256] = "";
+
+            if (mmo_soundcompose_cries(argv[i + 1], argv[i + 2],
+                                       cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: cry pack failed: %s\n", cerr);
+                return 1;
+            }
+            printf("wrote %s\n", argv[i + 2]);
+            return 0;
+        } else if (strcmp(a, "--compose-abilities") == 0 && i + 3 < argc) {
+            /* The 41 abilities alone: bw pt pkg. */
+            char cerr[256] = "";
+
+            if (mmo_speciescompose_abilities(argv[i + 1], argv[i + 2],
+                                             argv[i + 3], NULL, NULL,
+                                             cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: ability fill failed: %s\n",
+                        cerr);
+                return 1;
+            }
+            printf("filled %s\n", argv[i + 3]);
+            return 0;
+        } else if (strcmp(a, "--compose-moves") == 0 && i + 3 < argc) {
+            /* The 92 moves alone: bw pt pkg. */
+            char cerr[256] = "";
+
+            if (mmo_speciescompose_moves(argv[i + 1], argv[i + 2], argv[i + 3],
+                                         NULL, NULL,
+                                         cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: move fill failed: %s\n", cerr);
+                return 1;
+            }
+            printf("filled %s\n", argv[i + 3]);
+            return 0;
         } else if (strcmp(a, "--compose-anim") == 0 && i + 2 < argc) {
             /* The animation carry alone: bw pkg. */
             char cerr[256] = "";
@@ -1724,6 +1826,23 @@ int main(int argc, char **argv)
                 return 1;
             }
             printf("filled %s\n", argv[i + 2]);
+            return 0;
+        } else if (strcmp(a, "--compose-looks") == 0 && i + 4 < argc) {
+            /* the look fill alone, for the test that holds it and
+             * tools/portlooks.py together:
+             * hg bw pt pkg [mmodel-base class-base back-base [DIR:pkg,pkg]] */
+            char cerr[256] = "";
+            int mfirst = i + 5 < argc ? atoi(argv[i + 5]) : 0;
+            int cfirst = i + 6 < argc ? atoi(argv[i + 6]) : 0;
+            int bfirst = i + 7 < argc ? atoi(argv[i + 7]) : 0;
+            const char *others = i + 8 < argc ? argv[i + 8] : NULL;
+
+            if (mmo_lookcompose(argv[i + 1], argv[i + 2], argv[i + 3], argv[i + 4],
+                                mfirst, cfirst, bfirst, others, cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: look fill failed: %s\n", cerr);
+                return 1;
+            }
+            printf("composed %s\n", argv[i + 4]);
             return 0;
         } else if (strcmp(a, "--compose-followers") == 0 && i + 2 < argc) {
             /* the follower fill alone, for the test that holds it and
@@ -2001,6 +2120,23 @@ int main(int argc, char **argv)
         printf("platrevamp-launch: slot %d is at %s; copy it to the other"
                " machine and bring it in there\n", u.set.slot, bundle_out);
         return 0;
+    }
+
+    /* The whole species fill, through the seam Play uses -- the stamp, the mods
+     * folder and the cartridge slots included -- so a test can drive exactly
+     * what a player's press does rather than the five doors underneath it. */
+    if (fill_imports) {
+        char ferr[256] = "";
+        int rc2 = mmo_speciescompose_ensure(&u.set, port_exe, note_say, &u,
+                                            ferr, sizeof ferr);
+
+        if (rc2 < 0) {
+            fprintf(stderr, "platrevamp-launch: %s\n", ferr);
+            return 1;
+        }
+        printf("%s\n", rc2 == 1 ? "imports: ready"
+                                 : (ferr[0] != '\0' ? ferr : "imports: not filled"));
+        return rc2 == 1 ? 0 : 2;
     }
 
     if (bundle_in != NULL) {

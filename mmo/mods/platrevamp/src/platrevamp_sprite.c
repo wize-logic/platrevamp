@@ -196,6 +196,8 @@ static void strip_decrypt(u8 *data, u32 bytes)
 /* Called where the sprite manager would decrypt a freshly read sheet. Answers 1
  * having decrypted a strip and laid its current frame into both halves of the
  * first pair; 0 for a plain sheet, which the engine then decrypts itself. */
+extern int platrevamp_contest_scene_up(void);   /* platrevamp_contest.c */
+
 int platrevamp_sprite_strip_prepare(int slot, int character, void *charDataV, u8 *raw, void *man)
 {
     NNSG2dCharacterData *cd = charDataV;
@@ -209,6 +211,14 @@ int platrevamp_sprite_strip_prepare(int slot, int character, void *charDataV, u8
     if (slot < 0 || slot >= MAX_MON_SPRITES || cd == NULL || raw == NULL)
         return 0;
     st = &s_strip[slot];
+    /* A contest draws the cartridge's own sheets (platrevamp_contest.c): the bytes
+     * in `raw` are the ROM's, and the compositor -- which never looks at them
+     * and would lay Black's loop regardless -- has to stay out. */
+    if (platrevamp_contest_scene_up()) {
+        platrevamp_spriteframe_composed_set(slot, NULL, 0, 0);
+        st->frames = 0;
+        return 0;
+    }
     /* The loop composed live out of the cartridge's own cells beats a baked
      * sample of it; the strip is what plays when the fill has no cells. */
     /* It composes into the frame of the layout this manager draws through

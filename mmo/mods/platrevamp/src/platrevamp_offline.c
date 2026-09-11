@@ -29,14 +29,20 @@
 
 #include "field/field_system.h"
 
+#include "constants/species.h"
+
 #include "field_overworld_state.h"
 #include "field_system.h"
 #include "journal.h"
 #include "location.h"
+#include "party.h"
 #include "play_time.h"
 #include "player_avatar.h"
+#include "pokedex.h"
+#include "pokemon.h"
 #include "save_player.h"
 #include "savedata.h"
+#include "system_vars.h"
 #include "trainer_info.h"
 #include "system_flags.h"
 #include "applications/poketch/poketch_system.h"
@@ -164,6 +170,55 @@ static void drop_pending_special_location(SaveData *save)
         SystemFlag_ClearCommunicationClubAccessible(varsFlags);
 }
 
+/*
+ * THE START MENU'S PARTY AND POKEDEX ROWS, WHICH A SEATED STORY NEVER EARNED.
+ *
+ * Offline the engine's own start menu is the only way to the party and the
+ * Pokedex, and it hides those two rows until the story has handed them over:
+ * `SystemVars_GetPlayerStarter` is SPECIES_NONE until the lake scene and
+ * `Pokedex_IsObtained` is false until Rowan's lab (start_menu.c). Online
+ * neither is asked -- the window's bar carries both screens -- so a character
+ * whose Pokemon came any other way than the lake (a gift, a trade, the
+ * developer's /party) reaches the offline row with a party and a menu that
+ * cannot show it. Measured 2026-09-09 on a headless export: BAG, the card,
+ * SAVE, OPTIONS, EXIT, and a Bidoof nobody could open.
+ *
+ * A cartridge never writes this state: a party without a starter does not
+ * happen there. So the export says what the story would have said, and no
+ * more than that -- the lead is the starter when there is a lead and no
+ * starter yet, and the dex is obtained when there is a party to fill it. A
+ * save with no Pokemon is left exactly as it is, because that one IS a state
+ * the cartridge writes, and NEW GAME's menu is right for it.
+ */
+static void unlock_menu_rows(SaveData *save)
+{
+    Party *party = SaveData_GetParty(save);
+    VarsFlags *varsFlags = SaveData_GetVarsFlags(save);
+    Pokedex *dex = SaveData_GetPokedex(save);
+    Pokemon *lead;
+
+    if (party == NULL || Party_GetCurrentCount(party) <= 0)
+        return;
+    if (varsFlags != NULL
+        && SystemVars_GetPlayerStarter(varsFlags) == SPECIES_NONE) {
+        lead = Party_GetPokemonBySlotIndex(party, 0);
+        if (lead != NULL) {
+            u16 species = (u16)Pokemon_GetValue(lead, MON_DATA_SPECIES, NULL);
+
+            if (species != SPECIES_NONE) {
+                SystemVars_SetPlayerStarter(varsFlags, species);
+                printf("platrevamp: the offline copy names species %d as the"
+                       " starter, so the menu shows the party\n", species);
+            }
+        }
+    }
+    if (dex != NULL && !Pokedex_IsObtained(dex)) {
+        Pokedex_ObtainPokedex(dex);
+        printf("platrevamp: the offline copy has the Pokedex, so the menu shows"
+               " it\n");
+    }
+}
+
 /* Not zero when the file is there and holds something. The chip is written
  * through a temporary and renamed, so a name that exists holds a whole image;
  * this is the check that the write happened at all. */
@@ -220,6 +275,7 @@ static int export_now(const char *character)
     fs->location->faceDirection = PlayerAvatar_GetFacingDir(fs->playerAvatar);
     stamp_journal(fs->saveData, (int)fs->location->mapHeaderID);
     drop_pending_special_location(fs->saveData);
+    unlock_menu_rows(fs->saveData);
 
     /*
      * THE WALLET THIS IMAGE KEEPS IS THE OFFLINE GAME'S, NOT THIS SESSION'S.

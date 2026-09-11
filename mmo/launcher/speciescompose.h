@@ -38,6 +38,8 @@
 
 #include <stddef.h>
 
+#include "launch_plan.h"
+
 /*
  * The five archives a species is looked up in: what it IS (pl_personal), what
  * it learns (wotbl), what it becomes (evo), what it looks like in a box
@@ -103,6 +105,67 @@ int mmo_speciescompose_anim(const char *bw_rom, const char *pkg,
                             void (*note)(void *ud, const char *line),
                             void *ud, char *err, size_t errcap);
 
+/*
+ * THE BATTLE ART, which is assembled rather than carried.
+ *
+ * `pl_pokegra` is two 80x80 frames side by side and `height.narc` one byte
+ * saying how much of the frame lies under the sprite's feet. A Gen 5 sprite is
+ * neither: it is a character map, a bank of cells, a cell animation per moving
+ * part and a multi-cell saying where each part sits, which the console
+ * composes every frame. So this composes eight moments of one period, lays
+ * them out in this game's own sheet -- the first pair IS a Platinum sheet, so
+ * the summary screen and the box show the resting pose unchanged -- and writes
+ * a trailer the plugin steps through (mods/platrevamp/src/platrevamp_sprite.c).
+ *
+ * The composing and the placement are blackcompose.h's, shared with the live
+ * compositor so a baked strip and the loop drawn over it cannot be measured
+ * differently. `pt_rom` is the player's own Platinum: its sheets are the
+ * oracle for the writer -- every one of them re-encodes to itself and seats on
+ * its own height byte -- before a byte of theirs is composed.
+ *
+ * BOTH ARCHIVES OR NEITHER: a package with sheets and no heights would put
+ * every ported sprite at the top of its slot.
+ *
+ * 0, or -1 with the reason.
+ */
+int mmo_speciescompose_sheets(const char *bw_rom, const char *pt_rom,
+                              const char *pkg,
+                              void (*note)(void *ud, const char *line),
+                              void *ud, char *err, size_t errcap);
+
+/*
+ * THE 92 MOVES the same cartridge adds, which are six archives and not one: the
+ * 16-byte table entry, three message banks, the animation script and the battle
+ * stub a move id indexes. All of them or none.
+ *
+ * The entry is synthesised from Black's own row. The three fields no Gen 5 row
+ * carries -- king's rock, the two presentation bits and the contest pair -- are
+ * measured off the player's OWN Platinum at fill time, from the moves that
+ * already share the effect, the animation donor and the type and class. The
+ * animation is a Gen 4 move's script written under the Gen 5 id, and which
+ * donor is mmo/MOVE_ANIMS, frozen into src/move_port.gen.h because a player has
+ * no checkout to read it from.
+ *
+ * The shared range is the oracle here too: the 467 moves both games have are
+ * rebuilt out of Black and must disagree with this game's own table in exactly
+ * the ways Gen 5 is known to have changed them, or nothing is written.
+ *
+ * 0, or -1 with the reason.
+ */
+int mmo_speciescompose_moves(const char *bw_rom, const char *pt_rom,
+                             const char *pkg,
+                             void (*note)(void *ud, const char *line),
+                             void *ud, char *err, size_t errcap);
+
+/* THE 41 ABILITIES the same cartridge adds: three message banks, and the same
+ * shape of oracle as the rest -- the 123 both games name must come off the
+ * cartridge spelling this game's own entry character for character, which is
+ * the whole claim that Gen 5 appended rather than renumbered. 0, or -1. */
+int mmo_speciescompose_abilities(const char *bw_rom, const char *pt_rom,
+                                 const char *pkg,
+                                 void (*note)(void *ud, const char *line),
+                                 void *ud, char *err, size_t errcap);
+
 /* A Gen 4 species entry is 44 bytes; `diff` below is one count per offset. */
 #define MMO_SPECIESCOMPOSE_ENTRY 44
 
@@ -126,5 +189,20 @@ int mmo_speciescompose_anim(const char *bw_rom, const char *pkg,
  */
 int mmo_speciescompose_check(const char *bw_rom, const char *pt_rom,
                              int *diff, char *err, size_t errcap);
+
+/*
+ * The Play-time half: the `imports` package exists under the install's mods
+ * folder with this build's stamp, or is filled right here from the player's own
+ * Black and Platinum. A missing cartridge is a refusal that says so and nothing
+ * else -- the game starts on Platinum's own art, which is what every install
+ * did before this existed.
+ *
+ * 1 when the package is there to be loaded, 0 when it is not and the reason is
+ * the player's to fix, -1 on a real failure.
+ */
+int mmo_speciescompose_ensure(const mmo_launch_settings *s,
+                              const char *port_exe,
+                              void (*note)(void *ud, const char *line),
+                              void *ud, char *err, size_t errcap);
 
 #endif

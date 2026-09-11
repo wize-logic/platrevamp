@@ -310,3 +310,61 @@ int platrevamp_heap_report_enabled(void)
 
     return on;
 }
+
+/* ---- the communication heap -------------------------------------------- *
+ *
+ * HEAP_ID_COMMUNICATION is made by the radio coming up (comm_manager.c makes it
+ * at 0xF000 for wireless and 0x7080 for the field's own link modes) and this
+ * client never brings a radio up: its group is a server. But the engine code
+ * those modes run is unchanged, and three features go through the engine's own
+ * command dispatcher -- the trade table, the Underground and the link contest
+ * -- whose manager `CommCmd_Init` allocates from that heap the first time it is
+ * asked. With no heap there is no allocation, and the failure is not a refusal:
+ * `Heap_Alloc` asserts and hands back NULL, `CommCmd_Init` writes through it and
+ * the process dies with a fatal signal inside the SDK's expanded heap. That is
+ * what a link contest did on every seat, on the frame `Contest_SetUpLinkContest`
+ * registered the contest's own sixteen-entry table (measured 2026-09-10).
+ *
+ * Counted rather than made once per feature, because two of them can be up in
+ * one session and each had its own answer: the trade table made one and kept it
+ * for the process, the Underground made and destroyed one per descent, and a
+ * contest made none. A second `Heap_CreateAtEnd` on a live id asserts and
+ * returns FALSE, so whichever ran second lost.
+ *
+ * The dispatcher's manager is freed on the last put, before the heap goes. It
+ * is a static inside the engine (`sCommCmdManager`) that is only allocated when
+ * it is NULL, so a heap destroyed out from under it leaves every later
+ * `CommCmd_Init` writing into memory APPLICATION has handed to somebody else.
+ */
+
+/* unk_02032798.c: the command dispatcher's own teardown, which is the only
+ * thing that puts `sCommCmdManager` back to NULL. */
+extern void sub_020327E0(void);
+
+static int s_comm_heap_users;
+
+int platrevamp_comm_heap_take(u32 size)
+{
+    if (s_comm_heap_users > 0) {
+        s_comm_heap_users++;
+        return 1;
+    }
+    if (!Heap_CreateAtEnd(HEAP_ID_APPLICATION, HEAP_ID_COMMUNICATION, size)) {
+        printf("platrevamp: no room for the communication heap (%#x wanted,"
+               " APPLICATION had %#x)\n", (unsigned)size,
+               (unsigned)HeapExp_FndGetTotalFreeSize(HEAP_ID_APPLICATION));
+        return 0;
+    }
+    s_comm_heap_users = 1;
+    return 1;
+}
+
+void platrevamp_comm_heap_put(void)
+{
+    if (s_comm_heap_users <= 0)
+        return;
+    if (--s_comm_heap_users > 0)
+        return;
+    sub_020327E0();
+    Heap_Destroy(HEAP_ID_COMMUNICATION);
+}

@@ -46,6 +46,10 @@
 
 #include "view_font.h"   /* the 5x7: OSK key labels with no FreeType */
 
+/* mmo_device.c, the app's own; declared here rather than through its header
+ * because the shim's include path is the viewer's, not the app's. */
+void mmo_device_note_gl(const char *renderer);
+
 #define TAG "platrevamp.sdl"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
@@ -614,6 +618,9 @@ SDL_Renderer *SDL_CreateRenderer(SDL_Window *win, int index, Uint32 flags)
      * libGLES_mali on every dead session (the game ends one with exit(1)). */
     atexit(shim_exit_sync);
     LOGI("renderer: up, %s", (const char *)glGetString(GL_RENDERER));
+    /* The driver's name is a fact about the device the defaults read
+     * (mmo_device.c): a software rasteriser caps the 3D scale. */
+    mmo_device_note_gl((const char *)glGetString(GL_RENDERER));
     return &g_ren_obj;
 }
 
@@ -2555,6 +2562,159 @@ static int g_audio_grown;
  * callback, so this is only ever reached by a stream that dies as fast as
  * it can be opened -- and answering that with silence and a line in the log
  * beats answering it with a thread every 200 ms for the rest of the run. */
+/*
+ * THE TAP, for a session under measurement: every byte this stream hands
+ * the device, and when each callback ran. PLATREVAMP_AUDIO_TAP=<prefix> writes
+ * <prefix>.pcm (16-bit stereo at the device's rate, exactly what AAudio was
+ * given, the silence of a paused callback included) and <prefix>.txt, one
+ * line a callback: monotonic ns, frames, the device's own underrun count,
+ * and whether the game was paused or in the background. The callback only
+ * copies into a ring; a thread of its own does the writing, so the tap
+ * cannot be the stall it is there to catch. Off unless the variable is set,
+ * and costs one memcpy of a burst when it is.
+ */
+enum { TAP_RING = 8u << 20, TAP_EVENTS = 8192 };
+struct tap_event { int64_t ns; int32_t frames; int32_t xruns; int32_t paused;
+                   uint32_t step, tail, frac; };
+/* The viewer's reader state, for the event line: weak, so a shim linked
+ * without the viewer still builds. */
+extern volatile uint32_t platrevamp_view_audio_step __attribute__((weak));
+extern volatile uint32_t platrevamp_view_audio_tail __attribute__((weak));
+extern volatile uint32_t platrevamp_view_audio_frac __attribute__((weak));
+static uint8_t *g_tap_ring;
+static struct tap_event *g_tap_events;
+static uint32_t g_tap_w;                 /* bytes the callback appended */
+static uint32_t g_tap_ev_w;              /* events the callback recorded */
+static uint32_t g_tap_lost;
+static FILE *g_tap_pcm, *g_tap_txt;
+static pthread_t g_tap_thread;
+static int g_tap_stop;
+static int g_tap_on;
+
+static void tap_note(AAudioStream *stream, const void *data, int32_t frames,
+                     int paused)
+{
+    uint32_t w, n, off, first, ew;
+    struct timespec ts;
+    struct tap_event *ev;
+
+    if (!g_tap_on || frames <= 0)
+        return;
+    n = (uint32_t)frames * 4u;
+    w = g_tap_w;
+    off = w % TAP_RING;
+    first = TAP_RING - off < n ? TAP_RING - off : n;
+    memcpy(g_tap_ring + off, data, first);
+    if (first < n)
+        memcpy(g_tap_ring, (const uint8_t *)data + first, n - first);
+    __atomic_store_n(&g_tap_w, w + n, __ATOMIC_RELEASE);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ew = g_tap_ev_w;
+    ev = &g_tap_events[ew % TAP_EVENTS];
+    ev->ns = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    ev->frames = frames;
+    ev->xruns = AAudioStream_getXRunCount(stream);
+    ev->paused = paused;
+    ev->step = &platrevamp_view_audio_step != NULL ? platrevamp_view_audio_step : 0;
+    ev->tail = &platrevamp_view_audio_tail != NULL ? platrevamp_view_audio_tail : 0;
+    ev->frac = &platrevamp_view_audio_frac != NULL ? platrevamp_view_audio_frac : 0;
+    __atomic_store_n(&g_tap_ev_w, ew + 1, __ATOMIC_RELEASE);
+}
+
+static void *tap_writer(void *arg)
+{
+    uint32_t r = 0, er = 0;
+
+    (void)arg;
+    for (;;) {
+        uint32_t w = __atomic_load_n(&g_tap_w, __ATOMIC_ACQUIRE);
+        uint32_t ew = __atomic_load_n(&g_tap_ev_w, __ATOMIC_ACQUIRE);
+        int stop = __atomic_load_n(&g_tap_stop, __ATOMIC_ACQUIRE);
+
+        if (w - r > TAP_RING) {
+            g_tap_lost += (w - r) - TAP_RING;
+            r = w - TAP_RING;
+        }
+        while (r != w) {
+            uint32_t off = r % TAP_RING;
+            uint32_t n = w - r;
+
+            if (n > TAP_RING - off)
+                n = TAP_RING - off;
+            fwrite(g_tap_ring + off, 1, n, g_tap_pcm);
+            r += n;
+        }
+        if (ew - er > TAP_EVENTS)
+            er = ew - TAP_EVENTS;
+        while (er != ew) {
+            const struct tap_event *ev = &g_tap_events[er % TAP_EVENTS];
+
+            fprintf(g_tap_txt, "%lld %d %d %d %u %u %u\n", (long long)ev->ns,
+                    (int)ev->frames, (int)ev->xruns, (int)ev->paused,
+                    (unsigned)ev->step, (unsigned)ev->tail, (unsigned)ev->frac);
+            er++;
+        }
+        fflush(g_tap_pcm);
+        fflush(g_tap_txt);
+        if (stop)
+            break;
+        usleep(100000);
+    }
+    return NULL;
+}
+
+static void tap_open(int rate)
+{
+    const char *prefix = getenv("PLATREVAMP_AUDIO_TAP");
+    char path[1024];
+
+    if (prefix == NULL || prefix[0] == '\0' || g_tap_on)
+        return;
+    g_tap_ring = malloc(TAP_RING);
+    g_tap_events = calloc(TAP_EVENTS, sizeof *g_tap_events);
+    snprintf(path, sizeof path, "%s.pcm", prefix);
+    g_tap_pcm = fopen(path, "wb");
+    snprintf(path, sizeof path, "%s.txt", prefix);
+    g_tap_txt = fopen(path, "w");
+    if (g_tap_ring == NULL || g_tap_events == NULL || g_tap_pcm == NULL
+        || g_tap_txt == NULL) {
+        LOGE("audio: tap %s could not be opened", prefix);
+        free(g_tap_ring); free(g_tap_events);
+        if (g_tap_pcm) fclose(g_tap_pcm);
+        if (g_tap_txt) fclose(g_tap_txt);
+        g_tap_ring = NULL; g_tap_events = NULL;
+        g_tap_pcm = NULL; g_tap_txt = NULL;
+        return;
+    }
+    fprintf(g_tap_txt, "# rate %d ns frames xruns paused step tail frac\n", rate);
+    g_tap_w = 0; g_tap_ev_w = 0; g_tap_lost = 0; g_tap_stop = 0;
+    if (pthread_create(&g_tap_thread, NULL, tap_writer, NULL) != 0) {
+        LOGE("audio: tap has no writer thread");
+        fclose(g_tap_pcm); fclose(g_tap_txt);
+        free(g_tap_ring); free(g_tap_events);
+        g_tap_ring = NULL; g_tap_events = NULL;
+        g_tap_pcm = NULL; g_tap_txt = NULL;
+        return;
+    }
+    __atomic_store_n(&g_tap_on, 1, __ATOMIC_RELEASE);
+    LOGI("audio: tap on, %s.pcm at %d Hz", prefix, rate);
+}
+
+static void tap_close(void)
+{
+    if (!g_tap_on)
+        return;
+    __atomic_store_n(&g_tap_on, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_tap_stop, 1, __ATOMIC_RELEASE);
+    pthread_join(g_tap_thread, NULL);
+    fclose(g_tap_pcm); fclose(g_tap_txt);
+    free(g_tap_ring); free(g_tap_events);
+    g_tap_ring = NULL; g_tap_events = NULL;
+    g_tap_pcm = NULL; g_tap_txt = NULL;
+    LOGI("audio: tap off, %u bytes appended, %u lost to the writer",
+         (unsigned)g_tap_w, (unsigned)g_tap_lost);
+}
+
 enum { AUDIO_REOPEN_MAX = 8 };
 
 /*
@@ -2620,6 +2780,7 @@ static aaudio_data_callback_result_t audio_cb(AAudioStream *stream,
     if (g_audio_paused || g_background || g_spec.callback == NULL) {
         memset(data, 0, (size_t)frames * 4);
         pthread_mutex_unlock(&g_audio_lock);
+        tap_note(stream, data, frames, 1);
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }
     if (g_out_rate == g_spec.freq) {
@@ -2655,6 +2816,7 @@ static aaudio_data_callback_result_t audio_cb(AAudioStream *stream,
         g_res_pos = pos - (double)(unsigned)pos;
     }
     pthread_mutex_unlock(&g_audio_lock);
+    tap_note(stream, out, frames, 0);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
@@ -2703,17 +2865,22 @@ static AAudioStream *audio_stream_open(int freq, int *rate)
     }
     AAudioStreamBuilder_delete(b);
     *rate = AAudioStream_getSampleRate(s);
-    /* Two bursts to begin with -- one is what a device hands back by default
-     * and leaves no room at all for a late callback. audio_tune() grows it
-     * from here if this device still underruns. A fresh stream is a fresh
-     * count, including the one a disconnection reopened. */
+    /* Four bursts to begin with -- one is what a device hands back by
+     * default and leaves no room at all for a late callback, and two was
+     * measured on the RG556 (2026-09-10, the tap) with callbacks arriving
+     * up to 10.6 ms after a 10 ms burst: the whole buffer, nothing spare.
+     * Forty milliseconds sits under a cushion the game already holds at
+     * two hundred, so it costs nothing a player can hear, and audio_tune()
+     * still grows it from here if this device underruns anyway. A fresh
+     * stream is a fresh count, including the one a disconnection
+     * reopened. */
     {
         int32_t burst = AAudioStream_getFramesPerBurst(s);
 
         g_audio_xruns = 0;
         g_audio_grown = 0;
         g_audio_bufsize = burst > 0
-            ? AAudioStream_setBufferSizeInFrames(s, burst * 2)
+            ? AAudioStream_setBufferSizeInFrames(s, burst * 4)
             : AAudioStream_getBufferSizeInFrames(s);
         LOGI("audio: stream open, buffer %d frames of %d (burst %d)",
              (int)g_audio_bufsize,
@@ -2821,6 +2988,7 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(const char *device, int iscapture,
     g_out_rate = rate;
     g_audio_open = 1;
     pthread_mutex_unlock(&g_audio_lock);
+    tap_open(rate);
     if (obtained != NULL) {
         *obtained = *want;
         /* The resampler above keeps the callback at want->freq whatever the
@@ -2847,6 +3015,7 @@ void SDL_CloseAudioDevice(SDL_AudioDeviceID dev)
         AAudioStream_requestStop(s);
         AAudioStream_close(s);
     }
+    tap_close();
 }
 
 void SDL_PauseAudioDevice(SDL_AudioDeviceID dev, int pause_on)

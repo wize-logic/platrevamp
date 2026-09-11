@@ -455,6 +455,46 @@ void *platrevamp_card_portrait(NNSG2dCharacterData **out)
     int mult, i;
     int boxes = 0, left = 0, top = 0, right = 0, bottom = 0, dx = 0, dy = 0;
 
+    /* A composed look carries the card face its own game drew -- HeartGold's
+     * picture of Ethan or Lyra, Black's front of Hilbert or Hilda -- as
+     * sixteen colours and the face box's 110 tiles (platrevamp_look.c), so
+     * nothing is rebuilt from a front here. */
+    if (out != NULL) {
+        extern int platrevamp_look_card_face(int look, unsigned short *colours,
+                                          unsigned char *tiles, unsigned tilesLen);
+        extern int platrevamp_look_local(void);
+        int look = platrevamp_look_local();
+        u16 colours[16];
+
+        portrait = look >= 0 ? Heap_Alloc(HEAP_ID_TRAINER_CASE, sizeof(card_portrait)) : NULL;
+        if (portrait != NULL) {
+            memset(portrait, 0, sizeof *portrait);
+            if (platrevamp_look_card_face(look, colours, portrait->pixels,
+                                       sizeof portrait->pixels)) {
+                u32 k;
+
+                for (k = 0; k < sizeof portrait->pixels; k++) {
+                    if (portrait->pixels[k] != 0)
+                        portrait->pixels[k] = (u8)(PLTT_OFFSET(PORTRAIT_COLOURS) / sizeof(u16)
+                                                   + (portrait->pixels[k] & 0xF));
+                }
+                portrait->head.H = PORTRAIT_TILES_H;
+                portrait->head.W = PORTRAIT_TILES_W;
+                portrait->head.pixelFmt = GX_TEXFMT_PLTT256;
+                portrait->head.mappingType = GX_OBJVRAMMODE_CHAR_2D;
+                portrait->head.characterFmt = NNS_G2D_CHARACTER_FMT_CHAR;
+                portrait->head.szByte = sizeof portrait->pixels;
+                portrait->head.pRawData = portrait->pixels;
+                DC_FlushRange(colours, sizeof colours);
+                GXS_LoadBGPltt(colours, PLTT_OFFSET(PORTRAIT_COLOURS), sizeof colours);
+                *out = &portrait->head;
+                return portrait;
+            }
+            Heap_Free(portrait);
+            portrait = NULL;
+        }
+    }
+
     if (cls < 0 || out == NULL)
         return NULL;
     SpriteSystem_SetTrainerClassGraphicsIndex((enum TrainerClass)cls,

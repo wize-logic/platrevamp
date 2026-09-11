@@ -94,7 +94,7 @@ extern int platrevamp_underground_enter(FieldSystem *fs, FieldTask *caller);
 extern int platrevamp_underground_leave(FieldSystem *fs, FieldTask *caller);
 extern int platrevamp_underground_active(void);
 extern int platrevamp_contest_start(FieldSystem *fs, FieldTask *caller, int rank,
-                                 int type, int competition, int slot);
+                                 int type, int competition, int slot, int link);
 extern int platrevamp_contest_party_count(FieldSystem *fs);
 
 #define DEBUG_HEAP        HEAP_ID_FIELD2
@@ -1047,7 +1047,7 @@ static BOOL debug_task(FieldTask *task)
             widgets_free(d);
             if (platrevamp_contest_start(fs, task, d->rank, d->type,
                                       COMPETITIONS[d->comp].competition,
-                                      d->slot)) {
+                                      d->slot, 0)) {
                 printf("platrevamp: debug contest %s, %s rank, %s, slot %d\n",
                        COMPETITIONS[d->comp].label, RANKS[d->rank],
                        TYPES[d->type], d->slot + 1);

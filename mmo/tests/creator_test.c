@@ -277,13 +277,30 @@ static void test_girl_default_body(void)
 
 /* The list widget owns its own scrolling and asks for any row by absolute
  * index; the appearance step is the long one and offers the whole catalog. */
+/* The i-th catalog row of one gender, the way the creator lists them. */
+static int offered_row_of_gender(int gender, int want)
+{
+    int i, seen = 0;
+
+    for (i = 0; i < mmo_appearance_count(); i++) {
+        const mmo_appearance *a = mmo_appearance_at(i);
+
+        if (!a->offered || a->gender != gender)
+            continue;
+        if (seen == want)
+            return i;
+        seen++;
+    }
+    return -1;
+}
+
 static void test_appear_full_list(void)
 {
     mmo_creator c;
     mmo_creator_row row;
     int n;
 
-    printf("the appearance step lists every OFFERED body, absolutely addressed:\n");
+    printf("the appearance step lists the chosen gender's looks, absolutely addressed:\n");
     mmo_creator_reset(&c);
     mmo_creator_set_list(&c, NULL);
     mmo_creator_confirm(&c);
@@ -293,20 +310,29 @@ static void test_appear_full_list(void)
     CHECK(c.step == MMO_CREATOR_APPEAR, "on the appearance step");
     n = mmo_creator_row_count(&c);
     {
-        /* Not the whole catalog: a body the engine drew to a waterline is
-         * withheld (appearance.c), and the creator lists what may be picked. */
+        /* Not the whole catalog: the gender was chosen a step ago, so the
+         * list is that gender's rows -- one look a game -- and the other
+         * gender's are not on it. */
         int offered = 0, i;
 
         for (i = 0; i < mmo_appearance_count(); i++) {
-            if (mmo_appearance_at(i)->offered)
+            const mmo_appearance *a = mmo_appearance_at(i);
+
+            if (a->offered && a->gender == c.gender)
                 offered++;
         }
-        CHECK(n == offered, "every offered body is a list row");
+        CHECK(n == offered, "every offered look of the gender is a list row");
         CHECK(n < mmo_appearance_count(),
-            "and the withheld ones are not, so the list is not the raw catalog");
+            "and the other gender's are not, so the list is not the raw catalog");
+        CHECK(n == 3, "three games, one boy each");
+        for (i = 0; i < n; i++)
+            CHECK(mmo_creator_appear_gfx_at(&c, i)
+                      == mmo_appearance_at(offered_row_of_gender(c.gender, i))->gfx,
+                  "the row's preview gfx is that row's walking sheet");
+        CHECK(mmo_creator_appear_gfx_at(&c, n) < 0, "and off the end there is none");
     }
-    CHECK(mmo_creator_visible_count(&c) == MMO_CREATOR_VISIBLE,
-          "the visible window is still eight rows");
+    CHECK(mmo_creator_visible_count(&c) == n && n < MMO_CREATOR_VISIBLE,
+          "three rows fit the window without scrolling");
     CHECK(mmo_creator_row_at(&c, 0, &row) && row.selected,
           "row 0 is the cursor's");
     CHECK(mmo_creator_row_at(&c, n - 1, &row) && !row.selected
@@ -351,12 +377,12 @@ static void test_fixed_list_is_the_whole_screen(void)
     mmo_creator_reset(&c);
     mmo_creator_fix_list(&c, 1);
     mmo_creator_set_list(&c, &list);
-    mmo_creator_refuse(&c, "SPECIES 634 NEEDS THE IMPORTS PACKAGE");
-    CHECK(strcmp(mmo_creator_hint(&c), "SPECIES 634 NEEDS THE IMPORTS PACKAGE") == 0,
+    mmo_creator_refuse(&c, "SPECIES 634 NEEDS YOUR BLACK CARTRIDGE");
+    CHECK(strcmp(mmo_creator_hint(&c), "SPECIES 634 NEEDS YOUR BLACK CARTRIDGE") == 0,
           "the sentence is the hint under the row");
     CHECK(mmo_creator_confirm(&c) == 0 && !mmo_creator_has_pick(&c),
           "and A does not pick it");
-    CHECK(strcmp(mmo_creator_hint(&c), "SPECIES 634 NEEDS THE IMPORTS PACKAGE") == 0,
+    CHECK(strcmp(mmo_creator_hint(&c), "SPECIES 634 NEEDS YOUR BLACK CARTRIDGE") == 0,
           "the sentence stays up, because it is still the reason");
 
     printf("the same list without the flag is the online screen:\n");

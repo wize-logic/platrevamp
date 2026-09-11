@@ -67,7 +67,29 @@ NDK_BIN  ?= $(NDK)/toolchains/llvm/prebuilt/$(NDK_HOST)/bin
 # 26 is the highest of the three, so 26 it is, and it costs nothing a device
 # in this plan can feel.
 ANDROID_API ?= 26
+
+# WHICH ABI. armeabi-v7a is the device build and the default; x86 is the
+# same sources for the Android emulator, which is qemu with KVM on this host
+# and runs an x86 image at native speed. Every emulator configuration in
+# android/emu.sh -- screen, density, cores, memory, driver -- runs the x86
+# build, which is how the per-device defaults (android/src/mmo_device_rules.c)
+# are held to a table of devices that are not on this desk. One ABI per
+# invocation; each has its own build directory and its own FreeType
+# (android/freetype.sh), and the APK carries exactly one lib/<abi>.
+ANDROID_ABI ?= armeabi-v7a
+ifeq ($(ANDROID_ABI),armeabi-v7a)
 ANDROID_ARCH ?= armv7a-linux-androideabi
+ABI_NAME     := android-armeabi-v7a
+ABI_SUFFIX   :=
+ELF_MACHINE  := ARM
+else ifeq ($(ANDROID_ABI),x86)
+ANDROID_ARCH ?= i686-linux-android
+ABI_NAME     := android-x86
+ABI_SUFFIX   := -x86
+ELF_MACHINE  := Intel 80386
+else
+$(error ANDROID_ABI must be armeabi-v7a or x86, not '$(ANDROID_ABI)')
+endif
 
 CC := $(NDK_BIN)/$(ANDROID_ARCH)$(ANDROID_API)-clang
 AR := $(NDK_BIN)/llvm-ar
@@ -78,7 +100,7 @@ ifeq ($(shell command -v $(CC) 2>/dev/null),)
 $(error no $(CC); unpack the NDK under $(NDK), or set NDK to where it is)
 endif
 
-BUILD ?= $(NROOT)/build/android$(if $(filter 1,$(RELEASE)),-release)
+BUILD ?= $(NROOT)/build/android$(ABI_SUFFIX)$(if $(filter 1,$(RELEASE)),-release)
 
 # A .so, so TARGET is not an executable name and the link is -shared. The
 # archive keeps the base file's name and is what an app's own entry point
@@ -94,10 +116,11 @@ TARGET := $(BUILD)/libplatrevamp.so
 # the host's file interface, it appears in no DS structure, and a 32-bit off_t
 # is a trap waiting on a filesystem with large inodes. bionic honours it from
 # API 24 and this build asks for 26.
+#
+# The same four on x86, where the first two are already the compiler's
+# defaults and cost nothing to state: the point of the list is that the
+# client and the engine agree on it, and abicheck reads both.
 ABI := -fno-short-enums -fsigned-char -fPIC -D_FILE_OFFSET_BITS=64
-
-# What this build calls itself, in every line `abicheck` prints.
-ABI_NAME := android-armeabi-v7a
 
 # SIXTEEN KILOBYTE PAGES, and this is a load-bearing flag rather than a
 # tidiness one. Android 15 runs on devices whose page size is 16 KB and not
@@ -123,7 +146,15 @@ SDL2_CONFIG := android-sdl2-config
 # the engine tree's to write, the way pc/Makefile.arm was -- so `fused` here
 # fails at the missing makefile and `abicheck` says so out loud rather than
 # skipping.
+#
+# On x86 the engine's file is driven through android/engine-x86.mk, which
+# includes it and takes out the three ARM-only lines (the header there says
+# which); the engine checkout is not written.
+ifeq ($(ANDROID_ABI),x86)
+ENGINE_MAKEFILE = $(NROOT)/android/engine-x86.mk
+else
 ENGINE_MAKEFILE = $(ENGINE)/pc/Makefile.android
+endif
 
 # mbedTLS for the device (mmo/Makefile, MBEDTLS_*): the launcher's TLS, built
 # with the app's own ABI flags so its objects and tls.o agree on every struct.
@@ -157,16 +188,19 @@ androidabi: $(TARGET)
 	@ec=0; \
 	 h="$$($(READELF) -h $(TARGET))"; \
 	 case "$$h" in *"ELF32"*) ;; *) echo "androidabi: NOT 32-bit"; ec=1;; esac; \
-	 case "$$h" in *"Machine:"*"ARM"*) ;; \
-	   *) echo "androidabi: not an ARM machine"; ec=1;; esac; \
+	 case "$$h" in *"Machine:"*"$(ELF_MACHINE)"*) ;; \
+	   *) echo "androidabi: not a $(ELF_MACHINE) machine"; ec=1;; esac; \
 	 case "$$h" in *"DYN ("*) ;; \
 	   *) echo "androidabi: not a shared object -- an app cannot load it"; ec=1;; esac; \
-	 e=`$(READELF) -A $(TARGET) 2>/dev/null | \
-	    awk '/ABI_enum_size/ { f = 1 } f && /Description:/ { print $$2; exit }'`; \
-	 case "$$e" in Int32) ;; \
-	   *) echo "androidabi: enums are '$${e:-unstated}', not Int32 -- -fno-short-enums did not reach the link"; ec=1;; esac; \
-	 v=`$(READELF) -A $(TARGET) 2>/dev/null | \
-	    awk '/ABI_VFP_args/ { f = 1 } f && /Description:/ { print $$2; exit }'`; \
+	 v=; \
+	 if [ "$(ANDROID_ABI)" = armeabi-v7a ]; then \
+	   e=`$(READELF) -A $(TARGET) 2>/dev/null | \
+	      awk '/ABI_enum_size/ { f = 1 } f && /Description:/ { print $$2; exit }'`; \
+	   case "$$e" in Int32) ;; \
+	     *) echo "androidabi: enums are '$${e:-unstated}', not Int32 -- -fno-short-enums did not reach the link"; ec=1;; esac; \
+	   v=`$(READELF) -A $(TARGET) 2>/dev/null | \
+	      awk '/ABI_VFP_args/ { f = 1 } f && /Description:/ { print $$2; exit }'`; \
+	 fi; \
 	 if $(READELF) --dyn-syms $(TARGET) | grep -q ' JNI_OnLoad$$'; then \
 	   echo "androidabi: this object exports JNI_OnLoad -- something Java-shaped got in"; ec=1; fi; \
 	 j=`find $(NROOT) \( -name build -o -name 'build-*' \) -prune -o \
@@ -175,8 +209,12 @@ androidabi: $(TARGET)
 	   echo "androidabi: the java in this tree is not the one doorbell:"; \
 	   printf '%s\n' "$$j" | sed 's/^/androidabi:      /'; ec=1; fi; \
 	 if [ $$ec -eq 0 ]; then \
-	   echo "androidabi: ok -- ELF32 ARM shared object, 4-byte enums, one java file"; \
-	   echo "androidabi:      float ABI $${v:-base AAPCS (softfp)} -- armeabi-v7a, not armhf"; \
+	   echo "androidabi: ok -- ELF32 $(ELF_MACHINE) shared object, 4-byte enums, one java file"; \
+	   if [ "$(ANDROID_ABI)" = armeabi-v7a ]; then \
+	     echo "androidabi:      float ABI $${v:-base AAPCS (softfp)} -- armeabi-v7a, not armhf"; \
+	   else \
+	     echo "androidabi:      $(ANDROID_ABI): the ELF build's own layout, for the emulator"; \
+	   fi; \
 	 fi; \
 	 exit $$ec
 
@@ -220,7 +258,9 @@ bionic:
 APPDIR   := $(NROOT)/android
 APPGLUE  := $(NDK)/sources/android/native_app_glue
 APPOBJ   := $(BUILD)/android
-APPOBJS  := $(APPOBJ)/mmo_android_main.o $(APPOBJ)/android_native_app_glue.o
+APPOBJS  := $(APPOBJ)/mmo_android_main.o $(APPOBJ)/android_native_app_glue.o \
+            $(APPOBJ)/mmo_device.o $(APPOBJ)/mmo_device_rules.o \
+            $(APPOBJ)/mmo_calibrate.o
 #
 # -MMD -MP, FOR THE REASON THE ELF MAKEFILE GIVES AND THIS FILE USED NOT TO.
 # Without them a header edit rebuilds only the .c files that changed, and the
@@ -250,7 +290,7 @@ APPCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -MMD -MP -I$(APPGLUE) \
 #
 # FreeType is the one dependency the NDK does not ship: a static armeabi-v7a
 # build unpacked under a prefix, the same arrangement as the NDK itself.
-FT_ANDROID ?= $(HOME)/.local/opt/freetype-android
+FT_ANDROID ?= $(HOME)/.local/opt/freetype-android$(ABI_SUFFIX)
 
 VIEWOBJ  := $(APPOBJ)/viewer
 VIEWSRCS := viewer.c view_geom.c view_font.c view_input.c view_status.c \
@@ -276,9 +316,23 @@ VIEWCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -MMD -MP \
 
 $(VIEWOBJ)/viewer.o: EXTRA_VIEWFLAGS := -Dmain=platrevamp_viewer_main
 
-$(VIEWOBJ)/%.o: $(NROOT)/viewer/%.c $(PIN)
+$(VIEWOBJ)/%.o: $(NROOT)/viewer/%.c $(PIN) | ftcheck
 	@mkdir -p $(dir $@)
 	$(CC) $(VIEWCFLAGS) $(EXTRA_VIEWFLAGS) -c -o $@ $<
+
+# THE ONE DEPENDENCY WITH NO PACKAGE, AND IT IS PER-ABI. Without it the build
+# dies in the first viewer translation unit as `'ft2build.h' file not found`,
+# which names neither the library that is missing nor the ABI it is missing
+# for -- and the x86 build added on a6c07445 met exactly that, on a machine
+# whose ~/.local/opt had held a FreeType since August: the armeabi-v7a one,
+# and only that one. Order-only, so it is asked before a viewer object is
+# compiled and never rebuilds one.
+.PHONY: ftcheck
+ftcheck:
+	@[ -f $(FT_ANDROID)/lib/libfreetype.a ] || { \
+	   echo "no FreeType for $(ANDROID_ABI) under $(FT_ANDROID)"; \
+	   echo "  build it: $(NROOT)/android/freetype.sh $(ANDROID_ABI)"; \
+	   exit 1; }
 
 $(NOTOSRC): $(NOTOTTF) $(NROOT)/tools/bin2c.py
 	@mkdir -p $(dir $@)
@@ -336,12 +390,21 @@ $(APPOBJ)/feed/tls.o: $(ROOTSGEN) $(MBEDTLS_CONF)
 # links the desktop's own files rather than a copy that could drift
 # (mmo_frontdoor_launch.c is what points them at the app's directory). Their
 # tables live in src/, hence the second include.
-PLANSRCS := launch_plan.c nitrorom.c soundcompose.c followcompose.c
+PLANSRCS := launch_plan.c nitrorom.c soundcompose.c followcompose.c \
+            speciescompose.c
 PLANOBJS := $(PLANSRCS:%.c=$(APPOBJ)/plan/%.o)
 
 $(APPOBJ)/plan/%.o: $(NROOT)/launcher/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(APPCFLAGS) -I$(NROOT)/launcher -I$(NROOT)/src -c -o $@ $<
+	$(CC) $(APPCFLAGS) -I$(NROOT)/launcher -I$(NROOT)/src \
+	    -I$(NROOT)/mods/platrevamp/include -c -o $@ $<
+
+# The species fill composes a Gen 5 battle sprite, which is the plugin's own
+# arithmetic (blackcompose.h) rather than a second copy of it -- but the object
+# is NOT built here: src/ is globbed into libplatrevamp.a, which this app already
+# links, so compiling it again put every mmo_black_* symbol in twice and the
+# APK would not link. The desktop launcher names its sources one by one and
+# does have to add it (mmo/Makefile).
 
 # The notice speaks both languages -- the viewer's primitives to draw the
 # panel, the launcher's headers to ask the question -- so it takes the
@@ -387,6 +450,11 @@ FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio $(PAGEALIGN)'
 # name bionic itself might bind to, and the engine has thousands that
 # collide with a C library's (see the engine makefile's EXPORTS).
 FUSEDVARS += EXPORTS=ANativeActivity_onCreate
+# The x86 wrapper needs to know where the engine is; after the include,
+# because the base file assigns FUSEDVARS with = and would drop an earlier +=.
+ifeq ($(ANDROID_ABI),x86)
+FUSEDVARS += PLATREVAMP_ENGINE=$(ENGINE)
+endif
 
 $(APPOBJ)/%.o: $(APPDIR)/src/%.c
 	@mkdir -p $(dir $@)
@@ -627,8 +695,8 @@ $(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
 	@# divide-by-zero wrapper dropped by an EXTRA_OBJS override.
 	@$(MAKE) -s -f $(ENGINE_MAKEFILE) BUILD=$(FUSED) $(FUSEDVARS) nound
 	@rm -rf $(APKSTAGE)
-	@mkdir -p $(APKSTAGE)/lib/armeabi-v7a
-	@$(NDK_BIN)/llvm-strip -o $(APKSTAGE)/lib/armeabi-v7a/libpokeplatinum.so \
+	@mkdir -p $(APKSTAGE)/lib/$(ANDROID_ABI)
+	@$(NDK_BIN)/llvm-strip -o $(APKSTAGE)/lib/$(ANDROID_ABI)/libpokeplatinum.so \
 	    $(FUSED)/libpokeplatinum.so
 	@# THE RESOURCES, which this APK had none of until it had an icon. aapt2
 	@# is two passes by design: compile turns the res tree into its own
@@ -671,7 +739,7 @@ $(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
 	@# AND BOTH HALVES ARE CHECKED, because each fails the same silent way:
 	@# an APK that installs and dies in the linker naming only the library.
 	@a=$$($(NDK_BIN)/llvm-readelf -lW \
-	        $(APKSTAGE)/lib/armeabi-v7a/libpokeplatinum.so \
+	        $(APKSTAGE)/lib/$(ANDROID_ABI)/libpokeplatinum.so \
 	      | awk '/LOAD/ { print $$NF }' | sort -u); \
 	 if [ "$$a" != "0x4000" ]; then \
 	   echo "apk: the library's LOAD segments are aligned $$a, not 0x4000."; \

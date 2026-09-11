@@ -268,11 +268,31 @@ static int read_mon(BoxPokemon *bm, Pokemon *mon, int box, int slot,
  * 493 the cartridge ships is filled by `mods/imports` today, because that is
  * the only package appending to the five species-indexed archives
  * (platrevamp_species.c). The day a second one appends, this has to ask the fill
- * which package served the id rather than answer from the number. */
-static const char *package_for_species(int species)
+ * which cartridge served the id rather than answer from the number.
+ *
+ * IT NAMES THE CARTRIDGE, NOT THE PACKAGE, and that is the whole of the answer
+ * to "what is an offline save". A save carrying a ported species stays exactly
+ * what it was -- the cartridge's own image, with nothing of ours inside it, so
+ * that any revision reads it -- and the requirement is spoken by the reader
+ * rather than written into the file. That is only an answer because a player
+ * can now ACT on it: until the fill landed in the client the package existed on
+ * one machine in the world and "you need the IMPORTS package" named a thing
+ * nobody could obtain, so the sentence was true and useless. It is composed
+ * from the player's own cartridge at the next Play now, in ten seconds, which
+ * turns it into a row on the settings face.
+ *
+ * The two alternatives, and why not: an EXPORT that refuses without the package
+ * would refuse to hand a player their own game over a client-side state that
+ * fixes itself at the next press -- and since the server keeps giving out these
+ * species, one of them in the party would mean a character that can never go
+ * offline at all. A save that stopped claiming to be a plain Platinum image
+ * would have to carry a manifest of ours inside the one file deliberately kept
+ * free of it, and every reader of one would have to learn the new shape to say
+ * the same sentence this says. */
+static const char *cartridge_for_species(int species)
 {
     (void)species;
-    return "IMPORTS";
+    return "BLACK";
 }
 
 /* The species in one slot this build has no tables for, or 0.
@@ -296,7 +316,8 @@ static int slot_unsupported(BoxPokemon *bm)
 /*
  * The first monster in this save this build cannot answer for, party before
  * boxes; 0 when every one of them can be drawn. `why` takes a sentence naming
- * the species and the package it needs, short enough for the lobby's hint.
+ * the species and the cartridge it is read out of, short enough for the
+ * lobby's hint.
  *
  * WHY THIS EXISTS. An MMO character's save is not a plain Platinum save: its
  * party can name species this cartridge never had, and they are readable only
@@ -347,8 +368,8 @@ int platrevamp_offline_save_unsupported(SaveData *save, char *why, size_t cap)
         }
     }
     if (bad != 0 && why != NULL && cap > 0)
-        snprintf(why, cap, "SPECIES %d NEEDS THE %s PACKAGE",
-                 bad, package_for_species(bad));
+        snprintf(why, cap, "SPECIES %d NEEDS YOUR %s CARTRIDGE",
+                 bad, cartridge_for_species(bad));
     return bad;
 }
 

@@ -334,6 +334,88 @@ else
     echo "       $(tail -1 "$tmp/cfill.log")"
 fi
 
+# AND THE WHOLE PACKAGE, THROUGH THE SEAM A PLAY PRESS USES.
+#
+# The four doors above are the tables and the carried banks; these are the rest
+# of the fill -- the battle sheets and their height bytes, the 92 moves, the 41
+# abilities and the cries -- and they are driven through `--fill-imports`, which
+# is `mmo_speciescompose_ensure`, which is what Play and the app's front door
+# call. Driving the five compose doors one by one would leave the seam itself
+# untested, and the seam is where a fill that works still reaches nobody: the
+# follower package spent a week naming a base it never allocated for exactly
+# that reason.
+#
+# The oracle is the tree's own filled package, made by the Python tools, and the
+# claim is every byte of it. SKIPs without it, since mods/imports carries no
+# committed payload.
+if [ ! -x "$BUILD/platrevamp-launch" ]; then
+    echo "  SKIP (no launcher built to run the fill)"
+elif [ ! -f "$SRC5" ]; then
+    echo "  SKIP (no Gen 5 cartridge at $SRC5; set PLATREVAMP_GEN5_ROM)"
+elif [ ! -f "$ROM" ]; then
+    echo "  SKIP (no built image at $ROM for the fill to append to)"
+elif [ ! -d "$ROOT/mods/imports/narc/poketool/pokegra/pl_pokegra.narc" ]; then
+    echo "  SKIP (mods/imports is not filled; nothing to hold the fill against)"
+else
+    mkdir -p "$tmp/inst/bin" "$tmp/inst/mods"
+    : > "$tmp/inst/bin/pokeplatinum"
+    printf 'rom %s\nrom-bw %s\nmods-dir %s\n' \
+        "$ROM" "$SRC5" "$tmp/inst/mods" > "$tmp/inst/launcher.cfg"
+    if PLATREVAMP_ROOT="$tmp/inst" "$BUILD/platrevamp-launch" \
+            --config "$tmp/inst/launcher.cfg" --fill-imports \
+            > "$tmp/fillseam.log" 2>&1; then
+        made="$tmp/inst/mods/imports"
+        bad_arc=0
+        for arc in poketool/pokegra/pl_pokegra.narc poketool/pokegra/height.narc \
+                   poketool/waza/pl_waza_tbl.narc wazaeffect/we.arc \
+                   battle/skill/waza_seq.narc; do
+            if ! diff -r "$ROOT/mods/imports/narc/$arc" "$made/narc/$arc" \
+                    > /dev/null 2>&1; then
+                bad_arc=1
+                echo "       $arc differs"
+            fi
+        done
+        # The banks the moves and the abilities grow, and the cry pack, which
+        # comes off the same cartridge through the sound archive instead.
+        for bank in 0 646 647 648 610 611 612; do
+            if ! cmp -s "$ROOT/mods/imports/narc/msgdata/pl_msg.narc/$bank" \
+                        "$made/narc/msgdata/pl_msg.narc/$bank"; then
+                bad_arc=1
+                echo "       message bank $bank differs"
+            fi
+        done
+        if ! cmp -s "$ROOT/mods/imports/cries.bin" "$made/cries.bin"; then
+            bad_arc=1
+            echo "       cries.bin differs"
+        fi
+        if [ "$bad_arc" = 0 ]; then
+            ok "the fill writes the whole package the tools write, every byte"
+        else
+            bad "the fill writes the whole package the tools write, every byte"
+        fi
+
+        # AND IT IS ASKED EVERY PRESS AND ANSWERS FROM THE STAMP. A gate on the
+        # folder existing is what let `followers` and `hgss` claim the same 189
+        # members; a gate on the stamp refills when the build moves and costs a
+        # stat when it has not. The second press must not rewrite a byte.
+        sleep 1
+        touch "$tmp/inst/mark"
+        if PLATREVAMP_ROOT="$tmp/inst" "$BUILD/platrevamp-launch" \
+                --config "$tmp/inst/launcher.cfg" --fill-imports \
+                >> "$tmp/fillseam.log" 2>&1 \
+           && [ -z "$(find "$made" -newer "$tmp/inst/mark" -print -quit)" ]; then
+            ok "a second press reads the stamp and rewrites nothing"
+        else
+            bad "a second press reads the stamp and rewrites nothing"
+            echo "       $(tail -2 "$tmp/fillseam.log")"
+        fi
+        rm -rf "$tmp/inst/mods"
+    else
+        bad "the fill refused at the seam"
+        echo "       $(tail -1 "$tmp/fillseam.log")"
+    fi
+fi
+
 # And the header the client compiles is what that tool emits. It carries the
 # bases the fill writes at, so a drift here is members written in one place and
 # read from another -- and, since the machine pairing joined it, which of this
@@ -362,6 +444,21 @@ elif python3 "$ROOT/tools/portspecies.py" --header --out "$tmp/species_port.gen.
         ok "and it accounts for all 100 of this game's machines"
     else
         bad "and it accounts for all 100 of this game's machines"
+    fi
+    # The move fill freezes one of its own, and it needs no cartridge at all:
+    # mmo/MOVE_ANIMS is a repository file saying which Gen 4 animation each
+    # ported move borrows, and the fill on a player's machine has no checkout to
+    # read it from. Held here beside the species one for the same reason.
+    if [ ! -f "$ROOT/src/move_port.gen.h" ]; then
+        bad "mmo/src/move_port.gen.h is committed beside the fill that writes it"
+    elif python3 "$ROOT/tools/portmoves.py" --header \
+            --out "$tmp/move_port.gen.h" >> "$tmp/hdr.log" 2>&1 \
+            && cmp -s "$tmp/move_port.gen.h" "$ROOT/src/move_port.gen.h"; then
+        ok "the committed move port header is what its tool emits"
+    else
+        bad "the committed move port header is what its tool emits"
+        echo "       regenerate: python3 mmo/tools/portmoves.py --header"
+        tail -2 "$tmp/hdr.log"
     fi
 else
     bad "the committed species port header is what the fill tool emits"
@@ -647,7 +744,7 @@ else
             bad "a refill at a new base leaves none of the old one behind" \
                 "$n members running $lo..$hi, wanted 568 running 659..1226"
         fi
-        if [ "$(cat "$tmp/refill/composed.txt")" = "v1 566 659 201" ]; then
+        if [ "$(cat "$tmp/refill/composed.txt")" = "v2 566 659 201" ]; then
             ok "and the stamp names the base it was actually filled at"
         else
             bad "and the stamp names the base it was actually filled at" \
@@ -803,21 +900,32 @@ for i in range(half):
 talk = pkg / ".cooked/narc/platrevamp/follow_talk.narc"
 if talk.is_dir():
     head = (talk / "0").read_bytes()
-    if len(head) < 50:
-        raise SystemExit("the talk header is %d bytes, not 50" % len(head))
+    if len(head) < 56:
+        raise SystemExit("the talk header is %d bytes, not 56" % len(head))
     magic, version = struct.unpack_from("<IH", head, 0)
     if magic != 0x3154464F:
         raise SystemExit("the talk header's magic is %08x" % magic)
-    head_base = struct.unpack_from("<H", head, 34)[0]
+    tp_base = struct.unpack_from("<H", head, 34)[0]
     mode_base = struct.unpack_from("<H", head, 38)[0]
-    room = (talk / str(head_base)).read_bytes()
+    ball = struct.unpack_from("<HHH", head, 50)
+    tp = (talk / str(tp_base)).read_bytes()
     modes = (talk / str(mode_base)).read_bytes()
 
-    if len(room) != len(gfx) // 2:
-        raise SystemExit("%d headroom bytes for %d sprites"
-                         % (len(room), len(gfx) // 2))
-    if max(room) > 64:
-        raise SystemExit("a headroom of %d is taller than any cell" % max(room))
+    # HeartGold's tp_param, four bytes a sprite: byte 1 is the size flag and
+    # byte 2 the walk-dip class, both read by the follower's own step code.
+    if len(tp) != 4 * (len(gfx) // 2):
+        raise SystemExit("%d tp_param bytes for %d sprites"
+                         % (len(tp), len(gfx) // 2))
+    large = sum(1 for i in range(0, len(tp), 4) if tp[i + 1])
+    if large != 31:
+        raise SystemExit("%d large followers by tp_param, and HeartGold has 31"
+                         % large)
+    fx = pkg / ".cooked/narc/data/mmodel/fldeff.narc"
+    for member, magic4 in zip(ball, (b"BMD0", b"BMD0", b"BTA0")):
+        got = (fx / str(member)).read_bytes()[:4]
+        if got != magic4:
+            raise SystemExit("ball effect member %d is %r, not %r"
+                             % (member, got, magic4))
 
     seen = {}
     diglett = 0
@@ -837,9 +945,9 @@ if talk.is_dir():
         raise SystemExit("%d maps turn a Diglett away and the Bell Tower is 11"
                          % diglett)
     print("%d members, %d gfx rows, %d carried, sequences %s and %s;"
-          " talk v%d, %d headroom bytes (0..%d), follow modes %r, %d Bell Tower"
+          " talk v%d, %d tp_param bytes (%d large), follow modes %r, %d Bell Tower"
           % (len(members), len(gfx), len(carried), seq[0][0], seq[1][0],
-             version, len(room), max(room), seen, diglett))
+             version, len(tp), large, seen, diglett))
 else:
     print("%d members, %d gfx rows, %d carried, sequences %s and %s"
           % (len(members), len(gfx), len(carried), seq[0][0], seq[1][0]))
@@ -1238,6 +1346,89 @@ else
     else
         bad "and the palette crossed byte for byte, because it is not scrambled"
     fi
+fi
+
+# --- the four player looks -----------------------------------------------
+#
+# The creator offers six trainers, and four of them -- HeartGold's and Black's
+# boy and girl -- are composed at Play out of the player's own three cartridges
+# (tools/portlooks.py; launcher/lookcompose.c is the same tool in C). The two
+# fills are held together byte for byte, the way the follower's and the
+# species' are, because a player has no Python and no checkout and the C one
+# is what ships.
+echo "the four player looks (portlooks.py against lookcompose.c):"
+if [ ! -f "$SRC4" ]; then
+    echo "  SKIP (no Heart Gold or Soul Silver cartridge at $SRC4; set PLATREVAMP_GEN4_ROM)"
+elif [ ! -f "$SRC5" ]; then
+    echo "  SKIP (no Gen 5 cartridge at $SRC5; set PLATREVAMP_GEN5_ROM)"
+elif [ ! -f "$ROM" ]; then
+    echo "  SKIP (no Platinum at $ROM)"
+elif python3 "$ROOT/tools/portlooks.py" --hg "$SRC4" --bw "$SRC5" --pt "$ROM" \
+        --pkg "$tmp/looks" > "$tmp/looks.log" 2>&1; then
+    ok "the porter fills a package ($(sed -n '1s/portlooks: //p' "$tmp/looks.log"))"
+    n=$(find "$tmp/looks/.cooked/narc" -type f | wc -l)
+    if [ "$n" -eq 71 ]; then
+        ok "thirty sheets, four fronts, four backs and the class-name bank: 71 members"
+    else
+        bad "thirty sheets, four fronts, four backs and the class-name bank: 71 members (got $n)"
+    fi
+    if [ "$(wc -l < "$tmp/looks/.cooked/generated/player_looks.txt")" -eq 4 ] \
+       && grep -q '^0 105 11 0 ' "$tmp/looks/.cooked/generated/player_looks.txt" \
+       && grep -q '^3 108 14 -1 ' "$tmp/looks/.cooked/generated/player_looks.txt" \
+       && grep -q '^768 470 -1 -1 0$' "$tmp/looks/.cooked/generated/billboard_gfx.txt" \
+       && grep -q '^816 494 -1 -1 97$' "$tmp/looks/.cooked/generated/billboard_gfx.txt"; then
+        ok "the looks name their classes and backs, and every sheet its Platinum like"
+    else
+        bad "the looks name their classes and backs, and every sheet its Platinum like"
+    fi
+    if [ ! -x "$BUILD/platrevamp-launch" ]; then
+        echo "  SKIP (no launcher built; make -C mmo launcher)"
+    elif "$BUILD/platrevamp-launch" --compose-looks "$SRC4" "$SRC5" "$ROM" \
+            "$tmp/clooks" > "$tmp/clooks.log" 2>&1; then
+        if diff -r "$tmp/looks/.cooked" "$tmp/clooks/.cooked" > "$tmp/lookdiff.log" 2>&1 \
+           && cmp -s "$tmp/looks/mod.toml" "$tmp/clooks/mod.toml" \
+           && cmp -s "$tmp/looks/composed.txt" "$tmp/clooks/composed.txt"; then
+            ok "the launcher's fill is the porter's, byte for byte"
+        else
+            bad "the launcher's fill is the porter's, byte for byte"
+            head -3 "$tmp/lookdiff.log" | sed 's/^/       /'
+        fi
+        # A refill at other bases leaves nothing of the first: the members are
+        # written by index, so this is what makes a moved base true. The class
+        # base stays at 105 here because the name bank it grows has to be
+        # exactly that long, and only a loaded world package makes it longer.
+        if "$BUILD/platrevamp-launch" --compose-looks "$SRC4" "$SRC5" "$ROM" \
+                "$tmp/clooks" 500 105 20 > "$tmp/clooks2.log" 2>&1 \
+           && [ "$(find "$tmp/clooks/.cooked/narc" -type f | wc -l)" -eq 71 ] \
+           && [ -f "$tmp/clooks/.cooked/narc/data/mmodel/mmodel.narc/500" ] \
+           && [ ! -f "$tmp/clooks/.cooked/narc/data/mmodel/mmodel.narc/470" ] \
+           && [ -f "$tmp/clooks/.cooked/narc/poketool/trgra/trbgra.narc/100" ] \
+           && [ ! -f "$tmp/clooks/.cooked/narc/poketool/trgra/trbgra.narc/55" ] \
+           && grep -q '^v1 500 105 20$' "$tmp/clooks/composed.txt"; then
+            ok "a refill at new bases replaces the package rather than adding a band"
+        else
+            bad "a refill at new bases replaces the package rather than adding a band"
+            tail -2 "$tmp/clooks2.log" | sed 's/^/       /'
+        fi
+    else
+        bad "the launcher's own look fill runs"
+        tail -2 "$tmp/clooks.log" | sed 's/^/       /'
+    fi
+    # And the fused client claims the package whole: thirty sheets past the
+    # image's 470, four classes past 105, four backs past 11, one bank.
+    if [ ! -x "$FUSED" ]; then
+        echo "  SKIP (no fused client)"
+    elif env PC_ROM="$ROM" PC_SAVE="$tmp/looks.sav" PC_FRAMES=120 PC_PACE=0 \
+            PC_MODS_DIR="$tmp" PC_MODS=looks "$FUSED" > "$tmp/looksboot.log" 2>&1 \
+         && grep -q 'modfs: 0 files, 71 members, order=\[looks\]' "$tmp/looksboot.log"; then
+        ok "the fused client claims all 71 members with no hole"
+    else
+        bad "the fused client claims all 71 members with no hole"
+        grep -E 'modfs|hole|die' "$tmp/looksboot.log" | head -3 | sed 's/^/       /'
+    fi
+else
+    bad "the porter fills a package"
+    tail -2 "$tmp/looks.log" | sed 's/^/       /'
 fi
 
 # --- the driver's own door ------------------------------------------------

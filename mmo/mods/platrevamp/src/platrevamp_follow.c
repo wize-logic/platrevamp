@@ -1,70 +1,51 @@
 /*
- * platrevamp_follow.c -- the Pokemon that walks on the tile you just left.
+ * platrevamp_follow.c -- the Pokemon that walks behind you: HeartGold's own.
  *
- * This is HeartGold's `FollowMon_InitMapObject` with three things changed and
- * everything else left alone, because the behaviour is worth porting exactly
- * and the differences are all in what this game is rather than in what a
- * follower does.
+ * This is pokeheartgold's src/follow_mon.c, routine for routine, on this
+ * engine's map objects. Nothing about where the follower is put, when it is
+ * shown, how it is hidden on a bike or turned away by a map is decided here;
+ * every one of those is the cartridge's line, and where this game's API has a
+ * different name for the same bit the name is the only thing that changed.
  *
- * WHAT IS THE SAME. Which party member follows you: the first that is not
- * fainted, or the first non-egg if the whole party is. What it looks like:
- * species, form, gender and shiny, read off the engine's own Pokemon exactly as
- * HeartGold reads them. How it moves: `MOVEMENT_TYPE_FOLLOW_PLAYER`, which
- * Platinum already implements in C (`src/unk_02069BE0.c`) and which this client
- * already walks the story partner with -- its move task watches the player's
- * PREVIOUS tile and steps there at the player's own speed, which is the whole
- * behaviour and none of it is ours.
+ * WHAT THE OTHER FILES ARE. The movement -- the follower is DRIVEN by the
+ * player's steps rather than watching them -- is platrevamp_follow_move.c, from
+ * asm/unk_020658D4.s. The ball it goes into and comes out of is
+ * platrevamp_follow_fx.c, from asm/overlay_01_022031C0.s. The talk is
+ * platrevamp_follow_talk.c. This file is the object: who follows, what it looks
+ * like, whether this map takes it, and the two entry points the map change
+ * calls (FollowMon_InitMapObject on a new map, FollowMon_ChangeMon on a field
+ * put back after a battle or a menu).
  *
- * WHAT IS DIFFERENT, AND WHY:
+ * WHAT IS THIS GAME'S AND NOT THE CARTRIDGE'S, all of it in mmo/DIVERGENCE.md:
  *
  *   the picture     HeartGold's sprite id is one of its own; here a follower is
- *                   an APPENDED graphics id out of a filled content package.
- *                   `mmo_follower_gfx` does that arithmetic (src/follower.c) and
- *                   `pc_modfs_billboard` is how we ask whether the package
- *                   actually planted it. A player who has not filled a package
- *                   gets no follower and one line saying so, rather than a
- *                   graphics id the engine has never heard of.
+ *                   an appended graphics id out of a filled content package
+ *                   (src/follower.c does FollowMon_GetSpriteID's arithmetic).
+ *                   A player who has not filled a package gets no follower and
+ *                   one line saying so.
  *
- *   where it may    HeartGold asks `MapHeader_GetFollowMode`, a two-bit field on
- *   walk            every one of its map headers: prevent, height-restrict,
- *                   allow. A PORTED map answers with that byte, carried out of
- *                   the player's own cartridge beside the map sections
- *                   (tools/portfollow.py), so those maps get the source game's
- *                   answer and not a guess -- 42 of them take no follower at
- *                   all and 320 take only the small ones, which no predicate of
- *                   ours was going to arrive at. THIS game's own maps have no
- *                   such field for one to be ported into, so they keep the rule
- *                   in mmo/DIVERGENCE.md: outdoors always, indoors unless the
- *                   follower is one of the 31 large ones, never in the union
- *                   room. The large/small question is answered by the billboard
- *                   model the porter cooked rather than by a table of our own.
+ *   a map of THIS   HeartGold's rule is a two-bit field on every one of its map
+ *   game            headers, and a ported map answers with that byte. Platinum's
+ *                   headers have no such field; those maps answer with the rule
+ *                   HeartGold's 540 headers describe (platrevamp_follow_talk_map_mode
+ *                   and platinum_follow_mode below).
  *
- *   a bike, and     HeartGold HIDES the follower while the player is cycling or
- *   the water       surfing rather than putting it away: `FollowMon_InitMapObject`
- *                   calls `sub_0206A054` for both states, which sets the map
- *                   object's own hidden flag. It is the same object throughout,
- *                   so getting off the bike shows it again where it already
- *                   was. This does the same with this game's own
- *                   `MapObject_SetHidden`, off the same two player states --
- *                   both games number them the same way, walking 0, cycling 1,
- *                   surfing 2.
+ *   the party is    HeartGold re-reads the lead when the party menu closes
+ *   the server's    (followMon.unk15). Here the lead can change with no menu
+ *                   at all, so the settled tick asks once a frame whether the
+ *                   lead is still the Pokemon that was seated, and runs
+ *                   FollowMon_ChangeMon's own re-homing when it is not.
  *
- *   how long it     HeartGold keeps its follower across a map change with
- *   lives           `SetObjectFlagIsPersistent`. Our warp tears the object
- *                   table down (`MapObjectMan_DeleteAll`, SETTLED §101), so the
- *                   follower is RE-SEATED on every settled map rather than
- *                   persisted, and the seat is a local id we look up rather
- *                   than a pointer we hold -- a held pointer is the leak and
- *                   the double-free the crowd path already learned about.
- *
- * THE UNDERGROUND NEEDS NO CHECK. It is its own application and not a field
- * map, so a tick gated on a running field map never runs there at all.
- *
- * WHY THE CALLER SUPPLIES `field_ready`. There is exactly one definition of
- * "the field is settled enough to touch its object table" in this build and it
- * lives in platrevamp_boot.c beside the peer and npc paths. A second copy here
- * would drift, and the drift would look like a follower that appears one frame
- * early on some maps and not others.
+ * origin: decomp | pokeheartgold src/follow_mon.c: FollowMon_InitMapObject,
+ * FollowMon_ChangeMon, FollowMon_CreateMapObject, FollowMon_IsActive,
+ * FollowMon_IsVisible, FollowMon_GetPermission,
+ * FollowMon_GetPermissionBySpeciesAndMap, FollowMon_DiglettPermissionCheck,
+ * FollowMon_SetObjectParams, FollowMon_SetObjectShiny, FollowMon_SetObjectForm,
+ * sub_02069DC8..sub_02069ED4 (the param-2 bit field), sub_0206A040,
+ * sub_0206A054; src/save_follow_mon.c; src/field_warp_tasks.c:271 (a warp
+ * clears the inhibit); asm/overlay_01_022053EC.s ov01_02205424/ov01_022059AC
+ * (the re-evaluation), ov01_02205584/ov01_022055B0/ov01_022055DC (the three
+ * tp_param readers).
  */
 
 #include <stdio.h>
@@ -74,14 +55,13 @@
 #include "generated/movement_types.h"
 
 #include "field/field_system.h"
-#include "field_system.h"       /* FieldSystem_HasChildProcess */
+#include "field_system.h"
 
+#include "constants/map_object.h"
 #include "constants/player_avatar.h"
 #include "map_header.h"
 #include "map_object.h"
-#include "map_object_move.h"          /* MapObject_GetDxFromDir / GetDzFromDir */
-#include "map_tile_behavior.h"        /* TileBehavior_IsDoor / IsWarpEntrance* */
-#include "terrain_collision_manager.h" /* TerrainCollisionManager_CheckCollision */
+#include "map_object_move.h"
 #include "party.h"
 #include "player_avatar.h"
 #include "pokemon.h"
@@ -91,35 +71,24 @@
 
 #include "../../../include/follower.h"
 #include "../../../include/species_port.h"
+#include "platrevamp_follow_internal.h"
 
-/* platrevamp_follow_talk.c. The mood the talk keeps belongs to the lead this file
- * seats, so its lifetime is this file's: it decays a field frame at a time and
- * a world we left keeps none of it. */
+/* platrevamp_follow_talk.c. The mood belongs to the lead this file seats and
+ * decays one step a field frame (FieldSystem_UnkSub108_MoveMoodTowardsNeutral). */
 void platrevamp_follow_talk_step(void);
 void platrevamp_follow_talk_reset(void);
+int platrevamp_follow_talk_map_mode(enum MapHeaderID header);
+int platrevamp_follow_talk_tp_param(int gfx, unsigned char out[4]);
 
-/* The local-id band. 0x100 is the remote-avatar band and 0x200 the npc one
- * (platrevamp_boot.c); this is the third, and it holds exactly one object, so the
- * band is a single number rather than a base and a slot. */
-#define PLATREVAMP_FOLLOW_LOCALID 0x300
+static platrevamp_follow_mon g_follow;
 
-/* enum BillboardModel. A cooked follower row names one of these two, and which
- * one IS the answer to "is this one of the big ones" -- so the height rule
- * reads the package rather than a size table of our own. */
-#define BILLBOARD_MODEL_GENERIC_64x64 5
+platrevamp_follow_mon *platrevamp_follow_state(void)
+{
+    return &g_follow;
+}
 
-/* What is on the map right now, so a change of party or of map is a change of
- * one number rather than a re-derivation. -1 is "nothing seated". */
-static int g_gfx = -1;
-
-/* WHY THERE IS NO FOLLOWER, SAID ONCE PER REASON.
- *
- * Declining quietly is indistinguishable from not running at all, which cost an
- * afternoon: the first headless drive of this printed nothing and the tick
- * turned out never to be reaching a settled field, which no amount of staring
- * at the seating code would have shown. Every arm that returns "nobody" names
- * itself, and the pointer compare keeps a steady state to one line rather than
- * one a frame. */
+/* WHY THERE IS NO FOLLOWER, SAID ONCE PER REASON. Declining quietly is
+ * indistinguishable from not running at all, which cost an afternoon once. */
 static const char *g_said;
 
 static void no_follower(const char *why)
@@ -132,486 +101,717 @@ static void no_follower(const char *why)
     fflush(stdout);
 }
 
-/* Whether an arrival has already put one on THIS map. Cleared with the rest of
- * it when the map goes away, which is what makes it once per map: see
- * seat_on_arrival below for why the ordinary "is one seated?" question cannot
- * be asked while the arrival is still running. */
-static int g_arrived;
-
-static void forget(void)
-{
-    g_gfx = -1;
-    g_arrived = 0;
-}
-
-/* Our object on this map, by the local id we gave it, or NULL. */
-static MapObject *seated(FieldSystem *fs)
-{
-    return MapObjMan_LocalMapObjByIndex(fs->mapObjMan, PLATREVAMP_FOLLOW_LOCALID);
-}
-
-/* The same answer, for platrevamp_follow_talk.c. It lives here because the local
- * id is this file's -- a second copy of 0x300 next door is how the talk would
- * one day start answering for somebody else's object. */
-MapObject *platrevamp_follow_object(FieldSystem *fs);
-
+/* FollowMon_GetMapObject. HeartGold keeps the pointer; this game's object
+ * table is torn down by the map change, so the object is found by the id
+ * FollowMon_CreateMapObject gave it rather than held. */
 MapObject *platrevamp_follow_object(FieldSystem *fs)
 {
     if (fs == NULL || fs->mapObjMan == NULL) {
         return NULL;
     }
-    return seated(fs);
+    return MapObjMan_LocalMapObjByIndex(fs->mapObjMan, PLATREVAMP_FOLLOW_ID);
 }
 
-/* The party member that follows you.
- *
- * HeartGold's rule exactly: the first one still standing, or -- when the whole
- * party is fainted -- the first that is not an egg, so a blacked-out trainer
- * still has somebody behind them. An all-egg party has nobody, which HeartGold
- * reaches by asserting and this returns NULL for.
- */
-static Pokemon *follower_of(Party *party)
+/* ------------------------------------------------------------------ *
+ *  The param-2 bit field: sub_02069DC8 .. sub_02069ED4
+ * ------------------------------------------------------------------ */
+
+static int bits_get(MapObject *obj)
+{
+    return MapObject_GetDataAt(obj, FOLLOW_PARAM_BITS);
+}
+
+static void bits_set(MapObject *obj, int v)
+{
+    MapObject_SetDataAt(obj, v, FOLLOW_PARAM_BITS);
+}
+
+/* FollowMon_SetObjectShiny: bit 0. */
+static void shiny_set(MapObject *obj, int on)
+{
+    int v = (u32)(bits_get(obj) >> 1) << 1;
+
+    if (on) {
+        v |= 1;
+    }
+    bits_set(obj, v);
+}
+
+/* sub_02069DEC: bit 1, "hidden by the follow logic and waiting to be shown". */
+void platrevamp_follow_bit1_set(MapObject *obj, int on)
+{
+    int v = bits_get(obj);
+    int b0 = v & 1;
+    u32 rest = (u32)v >> 2;
+
+    v = (int)(rest << 2);
+    v |= (on ? 1 : 0) << 1;
+    v |= b0;
+    bits_set(obj, v);
+}
+
+int platrevamp_follow_bit1_get(MapObject *obj)
+{
+    return (bits_get(obj) >> 1) & 1;
+}
+
+/* sub_02069E28: bits 8-9, the facing remembered across a ledge jump. */
+void platrevamp_follow_pending_set(MapObject *obj, int dir)
+{
+    int v = bits_get(obj);
+    u16 high = (u16)((u16)(v >> 10) << 10);
+
+    v = (u8)v;
+    v |= high | ((dir & 3) << 8);
+    bits_set(obj, v);
+}
+
+int platrevamp_follow_pending_get(MapObject *obj)
+{
+    return (bits_get(obj) >> 8) & 3;
+}
+
+/* sub_02069E50: bits 10-15, the action a catch-up step repeats. */
+void platrevamp_follow_stored_anim_set(MapObject *obj, int a)
+{
+    int v = bits_get(obj);
+    u32 low = (u32)v & 0x3FF;
+
+    if (a > 23) {
+        printf("platrevamp: follower stored action %d is past the 23 the field holds\n", a);
+        fflush(stdout);
+    }
+    v = (int)((a << 10) | (u8)low);
+    bits_set(obj, v);
+}
+
+int platrevamp_follow_stored_anim_get(MapObject *obj)
+{
+    return (bits_get(obj) >> 10) & 0x3F;
+}
+
+/* sub_02069E84: bit 2, "come out of the ball when next shown". */
+void platrevamp_follow_wants_ball_set(MapObject *obj, int on)
+{
+    int v = bits_get(obj);
+    int a = v & 3;
+    u32 b = (u32)v >> 3;
+
+    v = (int)((b << 3) | ((on ? 1 : 0) << 2));
+    v |= a;
+    bits_set(obj, v);
+}
+
+int platrevamp_follow_wants_ball_get(MapObject *obj)
+{
+    return (bits_get(obj) >> 2) & 1;
+}
+
+/* sub_0206A040: this game's HIDE bit is HeartGold's "VISIBLE" flag (bit 9 in
+ * both), and flag 19 rides with it. */
+void platrevamp_follow_set_hidden_flags(MapObject *obj, int on)
+{
+    MapObject_SetHidden(obj, on ? 1 : 0);
+    sub_02062DB4(obj, on ? 1 : 0);
+}
+
+/* sub_02069DC8. */
+void platrevamp_follow_hide(MapObject *obj, int on)
+{
+    platrevamp_follow_set_hidden_flags(obj, on);
+    platrevamp_follow_bit1_set(obj, on ? 1 : 0);
+}
+
+/* sub_0206A054: hidden, and NOT waiting to be shown by the follow logic. */
+void platrevamp_follow_hide_quiet(FieldSystem *fs)
+{
+    MapObject *obj = platrevamp_follow_object(fs);
+
+    if (obj == NULL) {
+        return;
+    }
+    platrevamp_follow_hide(obj, 1);
+    platrevamp_follow_bit1_set(obj, 0);
+}
+
+/* ov01_022055DC / ov01_022055B0 / ov01_02205584: the three fields of
+ * tp_param that ride in data slot 1, read only off the follower itself. */
+int platrevamp_follow_is_large(MapObject *obj)
+{
+    if (MapObject_GetLocalID(obj) != PLATREVAMP_FOLLOW_ID) {
+        return 0;
+    }
+    return ((u16)MapObject_GetDataAt(obj, FOLLOW_PARAM_TP) >> 8) & 0xF;
+}
+
+int platrevamp_follow_dip_class(MapObject *obj)
+{
+    if (MapObject_GetLocalID(obj) != PLATREVAMP_FOLLOW_ID) {
+        return 0;
+    }
+    return (u8)MapObject_GetDataAt(obj, FOLLOW_PARAM_TP) & 0xF;
+}
+
+int platrevamp_follow_no_dip(MapObject *obj)
+{
+    if (MapObject_GetLocalID(obj) != PLATREVAMP_FOLLOW_ID) {
+        return 0;
+    }
+    return ((u8)MapObject_GetDataAt(obj, FOLLOW_PARAM_TP) >> 4) & 0xF;
+}
+
+int platrevamp_follow_species_of(MapObject *obj)
+{
+    return MapObject_GetDataAt(obj, FOLLOW_PARAM_SPECIES);
+}
+
+/* ------------------------------------------------------------------ *
+ *  Who follows, and what it looks like
+ * ------------------------------------------------------------------ */
+
+/* CountAlivePokemon, GetFirstAliveMonInParty, GetFirstNonEggInParty. */
+static int party_alive(Party *party)
 {
     int n = Party_GetCurrentCount(party);
-    int i;
-    Pokemon *first_alive = NULL;
-    Pokemon *first_whole = NULL;
+    int i, alive = 0;
 
     for (i = 0; i < n; i++) {
         Pokemon *mon = Party_GetPokemonBySlotIndex(party, i);
 
-        if (mon == NULL || Pokemon_GetValue(mon, MON_DATA_IS_EGG, NULL)) {
-            continue;
-        }
-        if (first_whole == NULL) {
-            first_whole = mon;
-        }
-        if (first_alive == NULL
+        if (mon != NULL && !Pokemon_GetValue(mon, MON_DATA_IS_EGG, NULL)
             && Pokemon_GetValue(mon, MON_DATA_HP, NULL) > 0) {
-            first_alive = mon;
+            alive++;
         }
     }
-    return first_alive != NULL ? first_alive : first_whole;
+    return alive;
 }
 
-/* HeartGold's own two-bit follow mode, in its own numbers. Bit 2 is ours: the
- * eleven Bell Tower maps a Diglett or a Dugtrio is turned away from, which the
- * source keeps as a switch on map ids rather than in the header. */
+static Pokemon *party_first_alive(Party *party)
+{
+    int n = Party_GetCurrentCount(party);
+    int i;
+
+    for (i = 0; i < n; i++) {
+        Pokemon *mon = Party_GetPokemonBySlotIndex(party, i);
+
+        if (mon != NULL && !Pokemon_GetValue(mon, MON_DATA_IS_EGG, NULL)
+            && Pokemon_GetValue(mon, MON_DATA_HP, NULL) > 0) {
+            return mon;
+        }
+    }
+    return NULL;
+}
+
+static Pokemon *party_first_non_egg(Party *party)
+{
+    int n = Party_GetCurrentCount(party);
+    int i;
+
+    for (i = 0; i < n; i++) {
+        Pokemon *mon = Party_GetPokemonBySlotIndex(party, i);
+
+        if (mon != NULL && !Pokemon_GetValue(mon, MON_DATA_IS_EGG, NULL)) {
+            return mon;
+        }
+    }
+    return NULL;
+}
+
+static Party *party_of(FieldSystem *fs)
+{
+    if (fs->saveData == NULL) {
+        return NULL;
+    }
+    return SaveData_GetParty(fs->saveData);
+}
+
+/* Which graphics id draws this Pokemon, in this game's own band. -1 says the
+ * table or the package has nothing for it, and says why. */
+static int gfx_for(Pokemon *mon, int *species_out, int *form_out,
+                   int *gender_out, int *shiny_out)
+{
+    int species = mmo_species_port_wire_id((int)Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL));
+    int form = (int)Pokemon_GetValue(mon, MON_DATA_FORM, NULL);
+    int gender = (int)Pokemon_GetValue(mon, MON_DATA_GENDER, NULL);
+    int shiny = Pokemon_IsShiny(mon) ? 1 : 0;
+    int gfx = mmo_follower_gfx(species, form, gender, shiny);
+    struct pc_modfs_billboard row;
+
+    *species_out = species;
+    *form_out = form;
+    *gender_out = gender;
+    *shiny_out = shiny;
+    if (gfx < 0) {
+        no_follower("this species has no follower in the table");
+        return -1;
+    }
+    if (!pc_modfs_billboard(gfx, &row)) {
+        no_follower("no package carries this one; fill one with"
+                    " tools/portfollow.py");
+        return -1;
+    }
+    return gfx;
+}
+
+/* FollowMon_GetSizeParamBySpecies: tp_param byte 1 of the species' FIRST
+ * sprite (the source indexes by SpeciesToOverworldModelIndexOffset, not by
+ * the form's own sprite), read out of the carried table. */
+static int size_param_by_species(int species)
+{
+    int gfx = mmo_follower_gfx(species, 0, 0, 0);
+    unsigned char tp[4];
+
+    if (gfx < 0 || !platrevamp_follow_talk_tp_param(gfx, tp)) {
+        return 0;
+    }
+    return tp[1];
+}
+
+/* FollowMon_DiglettPermissionCheck. The eleven Bell Tower maps ride as bit 2
+ * of the carried follow-mode byte (tools/portfollow.py), so the switch on map
+ * ids is one bit test here. */
 #define FOLLOW_MODE_PREVENT         0
 #define FOLLOW_MODE_HEIGHT_RESTRICT 1
 #define FOLLOW_MODE_ALLOW           2
 #define FOLLOW_MODE_MASK            3
 #define FOLLOW_NO_DIGLETT           4
 
-/* platrevamp_follow_talk.c: the byte a ported map's own game carries, or -1 for a
- * map that has no opinion -- which is every map of this game's. */
-int platrevamp_follow_talk_map_mode(enum MapHeaderID header);
+/* A map of THIS game has no followMode byte. HeartGold's 540 headers say what
+ * the rule is (tabulated 2026-09-10, src/data/map_headers.h): every route and
+ * town ALLOW, every cave ALLOW unless it is a building that happens to be
+ * typed cave, every interior HEIGHT_RESTRICT, and PREVENT for the rooms where
+ * nobody walks -- the Union Room, the Wi-Fi rooms, the Battle Tower and the
+ * Frontier facilities, the Hall of Fame, the Global Terminal. That rule,
+ * applied to this game's map types and this game's names for those rooms. */
+static int platinum_follow_mode(enum MapHeaderID header)
+{
+    if (MapHeader_IsUnionRoom(header)) {
+        return FOLLOW_MODE_PREVENT;
+    }
+    switch ((int)header) {
+    case MAP_HEADER_COMMUNICATION_CLUB_COLOSSEUM_2P:
+    case MAP_HEADER_COMMUNICATION_CLUB_COLOSSEUM_4P:
+    case MAP_HEADER_BATTLE_TOWER:
+    case MAP_HEADER_BATTLE_TOWER_ELEVATOR:
+    case MAP_HEADER_BATTLE_TOWER_CORRIDOR:
+    case MAP_HEADER_BATTLE_TOWER_CORRIDOR_MULTI:
+    case MAP_HEADER_BATTLE_TOWER_BATTLE_ROOM:
+    case MAP_HEADER_BATTLE_TOWER_MULTI_BATTLE_ROOM:
+    case MAP_HEADER_POKEMON_LEAGUE_HALL_OF_FAME:
+    case MAP_HEADER_GLOBAL_TERMINAL_1F:
+        return FOLLOW_MODE_PREVENT;
+    default:
+        break;
+    }
+    if (MapHeader_IsOutdoors(header) || MapHeader_IsCave(header)) {
+        return FOLLOW_MODE_ALLOW;
+    }
+    return FOLLOW_MODE_HEIGHT_RESTRICT;
+}
 
-/* Whether this map takes this follower.
- *
- * A PORTED map is asked in its own game's words. Everything else keeps the rule
- * that is ours, and it is deliberately readable in one screen: a map either
- * takes a follower or it does not, and the only thing size changes is whether a
- * Steelix fits in a room. */
-static int allowed_here(enum MapHeaderID header, int large, int species,
-                        const char **why)
+static int follow_mode_of(enum MapHeaderID header)
 {
     int mode = platrevamp_follow_talk_map_mode(header);
 
-    if (mode >= 0) {
-        /* Diglett and Dugtrio, refused in the Bell Tower and nowhere else.
-         * Their national numbers, because that is what mmo/FOLLOWERS is
-         * indexed by and what the wire carries. */
-        if ((mode & FOLLOW_NO_DIGLETT) && (species == 50 || species == 51)) {
-            *why = "the Bell Tower turns a Diglett away";
-            return 0;
-        }
-        switch (mode & FOLLOW_MODE_MASK) {
-        case FOLLOW_MODE_PREVENT:
-            *why = "this map takes none (its own game says so)";
-            return 0;
-        case FOLLOW_MODE_HEIGHT_RESTRICT:
-            if (large) {
-                *why = "too big for this map (its own game says so)";
-                return 0;
-            }
-            return 1;
-        default:
-            return 1;
-        }
-    }
-
-    if (MapHeader_IsUnionRoom(header)) {
-        *why = "this map takes none";
-        return 0;
-    }
-    if (large && !MapHeader_IsOutdoors(header)) {
-        *why = "too big for this map";
-        return 0;
-    }
-    return 1;
+    return mode >= 0 ? mode : platinum_follow_mode(header);
 }
 
-/* HeartGold hides the follower on a bike and on the water rather than putting
- * it away (`FollowMon_InitMapObject`'s CYCLING and SURFING arms, both of which
- * reach `sub_0206A054`). The object stays, so stepping off shows it again
- * exactly where it was standing. */
-static int ridden(FieldSystem *fs)
+/* FollowMon_GetPermissionBySpeciesAndMap. */
+int platrevamp_follow_permission_for(int species, int header)
 {
-    int state;
+    int mode = follow_mode_of((enum MapHeaderID)header);
 
-    if (fs->playerAvatar == NULL) {
+    if ((species == 50 || species == 51) && (mode & FOLLOW_NO_DIGLETT)) {
         return 0;
     }
-    state = PlayerAvatar_GetPlayerState(fs->playerAvatar);
-    return state == PLAYER_AVATAR_CYCLING || state == PLAYER_AVATAR_SURFING;
-}
-
-/* Whether the package planted this graphics id, and whether it is a big one.
- * Both answers come from the cooked row, so a package that carries only some
- * of the set is handled by the same door that carries all of it. */
-static int cooked(int gfx, int *large)
-{
-    struct pc_modfs_billboard row;
-
-    if (!pc_modfs_billboard(gfx, &row)) {
+    switch (mode & FOLLOW_MODE_MASK) {
+    case FOLLOW_MODE_PREVENT:
         return 0;
-    }
-    *large = (row.model == BILLBOARD_MODEL_GENERIC_64x64);
-    return 1;
-}
-
-/* Show or hide it, once per change of state so a steady bike is one line and
- * not one a frame. */
-/*
- * WHILE IT IS STANDING INSIDE THE PLAYER, NOBODY SHOULD SEE IT.
- *
- * A follower is created on the player's own tile -- that is the cartridge's
- * placement and it is not ours to change -- and FOLLOW_PLAYER walks it off on
- * the player's next step. Until that step it is on the same tile, and a
- * Pokemon drawn on top of the trainer is the "it moves on top of the player"
- * the owner reported (2026-09-08). It is worst right after an arrival, where
- * the wait is however long the player stands still on the new map.
- *
- * So the tile decides whether it is drawn, the same way riding does. Nothing
- * about the follow itself changes: it is where the cartridge puts it, doing
- * what the cartridge's own movement type does, and simply not painted over the
- * person it is following.
- */
-static int nowhere_to_be(FieldSystem *fs, MapObject *obj)
-{
-    MapObject *player = MapObjectMan_GetPlayerMapObject(fs->mapObjMan);
-    int x, z;
-
-    if (player == NULL || obj == NULL) {
-        return 0;
-    }
-    x = MapObject_GetX(obj);
-    z = MapObject_GetZ(obj);
-    /* Inside the trainer, or inside the scenery. The second is the doorway a
-     * warp put it in and any wall a fly or a stair left behind the player: it
-     * is where it belongs to be standing and not where it can be seen
-     * standing, so it waits there until the player's first step walks it onto
-     * open ground. */
-    if (x == MapObject_GetX(player) && z == MapObject_GetZ(player)) {
+    case FOLLOW_MODE_HEIGHT_RESTRICT:
+        return size_param_by_species(species) ? 0 : 1;
+    case FOLLOW_MODE_ALLOW:
+    default:
         return 1;
     }
-    return TerrainCollisionManager_CheckCollision(fs, x, z) ? 1 : 0;
 }
 
-/* [tile_too] is off for the one moment it must be: an arrival. The follower is
- * created on the player's tile by definition, so the tile rule would hide it
- * for the whole map change -- and the map change is exactly when it should be
- * seen stepping out of the doorway, under a screen that is fading in anyway.
- * On a settled map the same tile means it has nowhere to be but inside the
- * player, and then it is not drawn. */
-static void hide_while_ridden(FieldSystem *fs, MapObject *obj, int tile_too)
+/* FollowMon_GetPermission: on the map the save block remembers, which is the
+ * map being LEFT while a warp is in flight. */
+int platrevamp_follow_permission(FieldSystem *fs)
 {
-    static int hidden = -1;
-    int riding = ridden(fs);
-    int inside = tile_too && nowhere_to_be(fs, obj);
-    int want = riding || inside;
+    MapObject *obj = platrevamp_follow_object(fs);
 
-    if (want != hidden) {
-        hidden = want;
-        printf("platrevamp: follower %s\n",
-               riding ? "hidden while you ride"
-                      : (inside ? "hidden until it has ground to stand on"
-                                : "back on its feet"));
-        fflush(stdout);
+    if (obj == NULL) {
+        return 0;
     }
-    MapObject_SetHidden(obj, want);
+    return platrevamp_follow_permission_for(platrevamp_follow_species_of(obj),
+                                         g_follow.saved_map);
 }
 
-/* What should be walking behind the player this frame, or -1 for nothing. */
-static int want_gfx(FieldSystem *fs, enum MapHeaderID header)
+/* FollowMon_IsActive. */
+int platrevamp_follow_is_active(FieldSystem *fs)
 {
     Party *party;
-    Pokemon *mon;
-    int species, form, gender, shiny, gfx, large = 0;
 
-    if (fs->saveData == NULL) {
-        no_follower("no save");
-        return -1;
+    if (!g_follow.active || platrevamp_follow_object(fs) == NULL) {
+        return 0;
     }
-    party = SaveData_GetParty(fs->saveData);
-    if (party == NULL) {
-        no_follower("no party");
-        return -1;
-    }
-    mon = follower_of(party);
-    if (mon == NULL) {
-        /* Keyed on the COUNT rather than said once: "empty" that never changes
-         * and "empty" that a server is about to fill look identical otherwise,
-         * and which of the two it is was the whole question the first time this
-         * was driven headless. */
-        static int said_count = -1;
-        int have = Party_GetCurrentCount(party);
-
-        if (have != said_count) {
-            said_count = have;
-            printf("platrevamp: no follower (party holds %d, none of it can"
-                   " walk)\n", have);
-            fflush(stdout);
-        }
-        return -1;
-    }
-
-    species = mmo_species_port_wire_id((int)Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL));
-    form = (int)Pokemon_GetValue(mon, MON_DATA_FORM, NULL);
-    gender = (int)Pokemon_GetValue(mon, MON_DATA_GENDER, NULL);
-    shiny = Pokemon_IsShiny(mon) ? 1 : 0;
-
-    gfx = mmo_follower_gfx(species, form, gender, shiny);
-    if (gfx < 0) {
-        no_follower("this species has no follower in the table");
-        return -1;
-    }
-    if (!cooked(gfx, &large)) {
-        no_follower("no package carries this one; fill one with"
-                    " tools/portfollow.py");
-        return -1;
-    }
-    {
-        const char *why = "this map takes none";
-
-        if (!allowed_here(header, large, species, &why)) {
-            no_follower(why);
-            return -1;
-        }
-    }
-    g_said = NULL;
-    return gfx;
+    party = party_of(fs);
+    return party != NULL && party_alive(party) != 0;
 }
 
-/*
- * One settled frame. `field_ready` is the caller's own settled test, so this
- * file does not keep a second opinion about when the object table is safe.
- */
-void platrevamp_follow_tick(FieldSystem *fs, int field_ready);
-
-/* Put one on the tile the player is standing on and let FOLLOW_PLAYER walk it
- * off: the move task's first act is to notice the player has moved and step
- * onto where they were, so a follower that starts underfoot is one that starts
- * correctly rather than one that has to be placed behind a facing we would have
- * to guess.
- *
- * THIS IS THE CARTRIDGE'S OWN PLACEMENT and it was checked rather than assumed:
- * HeartGold's map change calls FollowMon_InitMapObject with the player's own
- * arrival x, y and direction (pokeheartgold `field_warp_tasks.c:287`), which
- * reaches MapObject_Create at exactly those coordinates with no offset
- * (`follow_mon.c:1899`). Seating it "behind the player" would be our invention,
- * not theirs. */
-static MapObject *create_follower(FieldSystem *fs, enum MapHeaderID header,
-                                  int want, const char *how)
+/* FollowMon_IsVisible: active and the hidden flag CLEAR. */
+int platrevamp_follow_is_visible(FieldSystem *fs)
 {
-    MapObject *player = MapObjectMan_GetPlayerMapObject(fs->mapObjMan);
     MapObject *obj;
-    const char *where = "on your tile";
-    int dir, x, z, bx, bz;
 
-    if (player == NULL) {
-        return NULL;
+    if (!platrevamp_follow_is_active(fs)) {
+        return 0;
     }
-    dir = MapObject_GetFacingDir(player);
-    x = MapObject_GetX(player);
-    z = MapObject_GetZ(player);
+    obj = platrevamp_follow_object(fs);
+    return obj != NULL && !MapObject_IsHidden(obj);
+}
 
-    /*
-     * ONE TILE BEHIND, WHICH IS OURS AND NOT THE CARTRIDGE'S (owner's call,
-     * 2026-09-08: "it's invented, but not everything can be derived").
-     *
-     * HeartGold puts it on the player's own tile and gets away with it because
-     * of machinery around the arrival that this port has no equivalent for, so
-     * copying the coordinate faithfully copies the wrong half: what a player
-     * sees here is a Pokemon inside them until they take a step. Behind is
-     * where it would have been anyway a moment later, and on a warp it is the
-     * doorway they just came through -- so the invented placement is the one
-     * that matches what the cartridge LOOKS like, which is the thing being
-     * ported.
-     *
-     * ALWAYS BEHIND, and the ground does not get a vote on the PLACEMENT.
-     * Asking terrain collision first was tried and was worse than useless: the
-     * tile behind a player who just came through a door IS the door, which is
-     * blocked, so all three measured arrivals declined and fell back underfoot
-     * -- the exact case this exists for. Whether it is DRAWN there is a
-     * separate question, and hide_while_ridden answers it: on blocked ground
-     * it waits, unseen, for the player's first step to put it on real ground
-     * behind them, which is the doorway emerge. On open ground it is simply
-     * there, behind them, from the first frame.
-     */
-    x -= MapObject_GetDxFromDir(dir);
-    z -= MapObject_GetDzFromDir(dir);
-    where = "behind you";
+/* FollowMon_SetObjectParams. tp_param's four bytes cross with the art, so
+ * data slot 1 carries exactly what FollowMon_SetObjectForm wrote. */
+static void set_object_params(MapObject *obj, int gfx, int species, int shiny)
+{
+    unsigned char tp[4] = { 0, 0, 0, 0 };
 
-    obj = MapObjectMan_AddMapObject(fs->mapObjMan, x, z, dir,
-                                    want, MOVEMENT_TYPE_FOLLOW_PLAYER, header);
+    shiny_set(obj, shiny);
+    if (!platrevamp_follow_talk_tp_param(gfx, tp)) {
+        static int said;
+
+        if (!said) {
+            said = 1;
+            printf("platrevamp: no tp_param for follower gfx %d (an older package);"
+                   " every follower is treated as small\n", gfx);
+            fflush(stdout);
+        }
+    }
+    MapObject_SetDataAt(obj, (tp[1] << 8) | tp[2], FOLLOW_PARAM_TP);
+    MapObject_SetDataAt(obj, species, FOLLOW_PARAM_SPECIES);
+}
+
+/* FieldSystem_SetFollowerPokeParam. */
+static void remember(int species, int form, int shiny, int gender, u32 personality)
+{
+    g_follow.species = species;
+    g_follow.shiny = shiny;
+    g_follow.form = form;
+    g_follow.gender = gender;
+    g_follow.personality = personality;
+}
+
+/* FollowMon_Clear. */
+static void clear_state(void)
+{
+    g_follow.active = 0;
+    g_follow.refuse_pending = 0;
+    g_follow.arm_anim = 0;
+    g_follow.arm_x = 0;
+    g_follow.arm_z = 0;
+    g_follow.arm_state = 0;
+}
+
+/* FollowMon_CreateMapObject: on the player's own tile, hidden, with the
+ * driven movement type and the id every script finds it by. */
+static MapObject *create_map_object(FieldSystem *fs, int gfx, int species,
+                                    int shiny, int dir, int x, int z)
+{
+    enum MapHeaderID header = fs->location != NULL ? fs->location->mapHeaderID
+                                                   : (enum MapHeaderID)0;
+    MapObject *obj = MapObjectMan_AddMapObject(fs->mapObjMan, x, z, dir, gfx,
+                                               MOVEMENT_TYPE_FOLLOW_PLAYER, header);
+
     if (obj == NULL) {
-        /* The table is full. A missing follower is a missing sprite; the
-         * engine's own answer to a full table is a NULL it writes through, and
-         * the crowd cull in platrevamp_boot.c is what keeps us away from it. */
+        /* The source asserts; a full table here is a missing sprite and the
+         * crowd cull in platrevamp_boot.c is what keeps us away from it. */
+        printf("platrevamp: the object table has no seat for the follower\n");
+        fflush(stdout);
         return NULL;
     }
-    MapObject_SetLocalID(obj, (u32)PLATREVAMP_FOLLOW_LOCALID);
-    /* The tile rule applies here too now. It was off at creation while the
-     * follower was created ON the player -- hiding it then would have hidden
-     * it for the whole arrival, which is when it should be seen coming through
-     * the door. It is created BEHIND them since, so the only way it is on their
-     * tile at this point is something having gone wrong, and a Pokemon drawn
-     * inside the trainer for even a frame is the thing being fixed. */
-    hide_while_ridden(fs, obj, 1);
-    g_gfx = want;
-    /* WHICH OF THE TWO SEATED IT, because that is the whole of the door
-     * behaviour and a log that does not say cannot be read afterwards. */
-    printf("platrevamp: follower gfx %d at (%d,%d), %s, %s\n", want,
-           MapObject_GetX(obj), MapObject_GetZ(obj), how, where);
-    fflush(stdout);
+    MapObject_SetLocalID(obj, PLATREVAMP_FOLLOW_ID);
+    MapObject_SetTrainerType(obj, 0);
+    MapObject_SetFlag(obj, 0);
+    /* std_following_mon: the A press is taken in C before any script
+     * (platrevamp_follow_talk_try), so the object carries no script id here. */
+    MapObject_SetScript(obj, 0);
+    MapObject_SetDataAt(obj, 0, FOLLOW_PARAM_BITS);
+    set_object_params(obj, gfx, species, shiny);
+    MapObject_SetMovementRangeX(obj, -1);
+    MapObject_SetMovementRangeZ(obj, -1);
+    MapObject_SetStatusFlagOn(obj, MAP_OBJ_STATUS_13);
+    MapObject_SetFlagIsPersistent(obj, TRUE);
+    MapObject_SetStatusFlagOff(obj, MAP_OBJ_STATUS_PAUSE_ANIMATION | MAP_OBJ_STATUS_LOCK_DIR);
+    MapObject_SetDynamicHeightCalculationEnabled(obj, 1);
+    platrevamp_follow_hide(obj, 1);
+    platrevamp_follow_move_bind(obj, FOLLOW_TYPE_DRIVEN);
     return obj;
 }
 
-/*
- * THE FOLLOWER HAS TO EXIST WHILE THE DOOR IS STILL OPENING, or it never comes
- * through one.
- *
- * A Platinum map change is a FieldTask from end to end (`field_map_change.c`:
- * FieldTask_ChangeMap, FieldTransition_StartMapAndFadeInFieldWarp,
- * FieldTask_FadeInFieldWarp), and the rest of this file only runs on a SETTLED
- * field -- `fs->task == NULL`. So until this existed the follower could not be
- * created until the whole arrival was over: it appeared underfoot at the
- * player's final tile, invisible, and was first seen when the player took
- * their next step. From the other side of the screen that is a follower that
- * resets at every door, which is what the owner reported (2026-09-08).
- *
- * HeartGold creates it in map SETUP -- before the arrival animation -- so the
- * object is there for the fade-in and steps onto the doorway as the player
- * walks out of it. This is that moment, as near as this mod can stand to it.
- *
- * ONCE PER MAP, AND NOT BY ASKING WHETHER ONE IS SEATED. Under a task
- * MapObjMan_LocalMapObjByIndex wants MAP_OBJ_STATUS_0 and finds nothing, so
- * `seated()` answers NULL for the whole arrival and a lookup-driven create
- * would add a follower every frame of the fade. `g_arrived` is the answer
- * instead, cleared by forget() when the map stops running, which is exactly
- * once per map.
- *
- * A CHILD PROCESS IS NOT AN ARRIVAL. An application over the field -- the bag,
- * a battle -- also leaves the map running with this file's gate shut, and
- * seating into one would be putting an object on a map somebody else is
- * drawing over. Only the task-without-an-application case is a warp.
- */
-static void seat_on_arrival(FieldSystem *fs)
-{
-    enum MapHeaderID header;
-    int want;
+/* FollowMon_InitMapObject. Called where the source calls it: as the map's
+ * objects are created, before the zone's own people, with the player's
+ * arrival tile and facing. */
+void platrevamp_follow_init_map_object_at(FieldSystem *fs, int x, int z, int dir,
+                                       int header);
 
-    if (g_arrived || FieldSystem_HasChildProcess(fs)) {
+void platrevamp_follow_init_map_object(FieldSystem *fs)
+{
+    if (fs == NULL || fs->location == NULL) {
         return;
     }
-    header = fs->location != NULL ? fs->location->mapHeaderID
-                                  : (enum MapHeaderID)0;
-    want = want_gfx(fs, header);
-    if (want < 0) {
-        return;
-    }
-    /* Whatever happens, this map has had its one attempt: a table that was
-     * full on the arrival frame is not a reason to try again every frame of
-     * the fade, and the settled tick below is the second chance. */
-    g_arrived = 1;
-    (void)create_follower(fs, header, want, "arriving");
+    platrevamp_follow_init_map_object_at(fs, fs->location->x, fs->location->z,
+                                      fs->location->faceDirection,
+                                      fs->location->mapHeaderID);
 }
 
-void platrevamp_follow_tick(FieldSystem *fs, int field_ready)
+void platrevamp_follow_init_map_object_at(FieldSystem *fs, int x, int z, int dir,
+                                       int header)
 {
-    enum MapHeaderID header;
+    Party *party;
+    Pokemon *mon;
+    int species, form, gender, shiny, gfx, state;
     MapObject *obj;
-    MapObject *player;
-    int want;
 
+    clear_state();
+    g_follow.unused2 = 0;
     if (fs == NULL || fs->mapObjMan == NULL) {
-        forget();
         return;
     }
-    if (!field_ready) {
-        /* The map going away is what ends a seat, not a dialog box: a message
-         * is a field task and the objects come back after it. Only a field that
-         * is no longer running its map has really lost ours. */
-        if (!FieldSystem_IsRunningFieldMap(fs)) {
-            forget();
+    party = party_of(fs);
+    if (party == NULL || Party_GetCurrentCount(party) == 0) {
+        no_follower("party holds 0");
+        return;
+    }
+    mon = party_alive(party) == 0 ? party_first_non_egg(party)
+                                  : party_first_alive(party);
+    if (mon == NULL) {
+        no_follower("the party holds nothing that can walk");
+        return;
+    }
+    gfx = gfx_for(mon, &species, &form, &gender, &shiny);
+    if (gfx < 0) {
+        return;
+    }
+    if (!platrevamp_follow_permission_for(species, header)) {
+        no_follower("this map takes none (its game's followMode)");
+        return;
+    }
+    obj = create_map_object(fs, gfx, species, shiny, dir, x, z);
+    if (obj == NULL) {
+        return;
+    }
+    g_follow.active = 1;
+    remember(species, form, shiny, gender, Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL));
+    g_said = NULL;
+    printf("platrevamp: follower gfx %d seated at (%d,%d), hidden, on the player\n",
+           gfx, x, z);
+    fflush(stdout);
+
+    state = fs->playerAvatar != NULL ? PlayerAvatar_GetPlayerState(fs->playerAvatar)
+                                     : PLAYER_AVATAR_WALKING;
+    if (state == PLAYER_AVATAR_CYCLING || state == PLAYER_AVATAR_SURFING) {
+        g_follow.unused2 = 2;
+        platrevamp_follow_hide_quiet(fs);
+        platrevamp_follow_switch_type(fs, FOLLOW_TYPE_LOCKSTEP);
+    } else {
+        g_follow.unused2 = 1;
+    }
+    if (g_follow.inhibit) {
+        platrevamp_follow_hide_quiet(fs);
+    }
+}
+
+/* FollowMon_ChangeMon: a field put back with its objects (after a battle,
+ * a menu, an application) keeps the follower object and re-homes the lead
+ * onto it. The source reads the first ALIVE member here, with no egg
+ * fallback; so does this. */
+void platrevamp_follow_change_mon(FieldSystem *fs)
+{
+    Party *party;
+    Pokemon *mon;
+    MapObject *obj;
+    int species, form, gender, shiny, gfx, header, state;
+
+    clear_state();
+    if (fs == NULL || fs->mapObjMan == NULL || fs->location == NULL) {
+        return;
+    }
+    party = party_of(fs);
+    if (party == NULL || Party_GetCurrentCount(party) == 0) {
+        no_follower("party holds 0");
+        return;
+    }
+    mon = party_first_alive(party);
+    if (mon == NULL) {
+        no_follower("the party holds nothing that can walk");
+        return;
+    }
+    header = fs->location->mapHeaderID;
+    gfx = gfx_for(mon, &species, &form, &gender, &shiny);
+    obj = platrevamp_follow_object(fs);
+    if (gfx >= 0 && platrevamp_follow_permission_for(species, header)) {
+        if (obj == NULL) {
+            g_follow.refuse_pending = 1;
             return;
         }
-        /* The map is up and something is still running on it -- on an arrival
-         * that is the warp's own task, and this is the one moment the follower
-         * has to exist for. */
-        seat_on_arrival(fs);
+        g_follow.active = 1;
+        remember(species, form, shiny, gender, Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL));
+        set_object_params(obj, gfx, species, shiny);
+        if ((int)MapObject_GetGraphicsID(obj) != gfx) {
+            MapObject_SetGraphicsID(obj, (u32)gfx);
+        }
+        /* The restore rebinds every object's movement from the engine's own
+         * table; this puts the source's follow back on it. */
+        platrevamp_follow_move_bind(obj, platrevamp_follow_type());
+        state = fs->playerAvatar != NULL ? PlayerAvatar_GetPlayerState(fs->playerAvatar)
+                                         : PLAYER_AVATAR_WALKING;
+        if (state == PLAYER_AVATAR_CYCLING || state == PLAYER_AVATAR_SURFING) {
+            g_follow.unused2 = 2;
+            platrevamp_follow_set_hidden_flags(obj, 1);
+        } else {
+            g_follow.unused2 = 1;
+        }
+        if (platrevamp_follow_bit1_get(obj)) {
+            platrevamp_follow_set_hidden_flags(obj, 1);
+        }
+        if (g_follow.inhibit) {
+            platrevamp_follow_hide_quiet(fs);
+        }
+        sub_02062D80(obj, 0);
+    } else if (obj != NULL) {
+        if (gfx >= 0) {
+            remember(species, form, shiny, gender, Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL));
+            set_object_params(obj, gfx, species, shiny);
+            if ((int)MapObject_GetGraphicsID(obj) != gfx) {
+                MapObject_SetGraphicsID(obj, (u32)gfx);
+            }
+        }
+        platrevamp_follow_move_bind(obj, platrevamp_follow_type());
+        g_follow.active = 1;
+        g_follow.refuse_pending = 1;
+    }
+}
+
+/* ov01_022059AC: the re-evaluation the source runs when its party menu
+ * closes (ov01_02205424 asks for it). No follower and a lead that may walk
+ * -> FollowMon_InitMapObject; one that the map now refuses -> gone. */
+static void reevaluate(FieldSystem *fs)
+{
+    MapObject *obj = platrevamp_follow_object(fs);
+
+    if (!g_follow.refuse_pending) {
         return;
     }
+    if (!g_follow.active || obj == NULL) {
+        PlayerAvatar *av = fs->playerAvatar;
 
-    /* FieldSystem_UnkSub108_MoveMoodTowardsNeutral, which the source runs off
-     * its own field control once a frame. */
-    platrevamp_follow_talk_step();
+        if (av != NULL && fs->location != NULL) {
+            platrevamp_follow_init_map_object_at(fs, PlayerAvatar_GetXPos(av),
+                                              PlayerAvatar_GetZPos(av),
+                                              PlayerAvatar_GetFacingDir(av),
+                                              fs->location->mapHeaderID);
+        }
+    } else if (!platrevamp_follow_permission_for(platrevamp_follow_species_of(obj),
+                                              fs->location->mapHeaderID)) {
+        printf("platrevamp: follower put away (this map turns it away)\n");
+        fflush(stdout);
+        MapObject_Delete(obj);
+        g_follow.active = 0;
+    }
+    g_follow.refuse_pending = 0;
+}
 
-    header = fs->location != NULL ? fs->location->mapHeaderID
-                                  : (enum MapHeaderID)0;
-    want = want_gfx(fs, header);
-    obj = seated(fs);
+/* THE LEAD CAN CHANGE WITHOUT A MENU HERE. The party is the server's, and a
+ * trade, a box move or a faint the server settled reaches this client as new
+ * party bytes and nothing else. HeartGold has no such path, so it asks only
+ * when its own menu closes; this asks once a settled frame whether the lead
+ * is still the seated one, and when it is not runs the source's own two
+ * answers: ChangeMon re-homes an existing object, and a party that has
+ * nobody seated is FollowMon_InitMapObject's question. */
+static void notice_party(FieldSystem *fs)
+{
+    Party *party = party_of(fs);
+    Pokemon *mon;
+    MapObject *obj = platrevamp_follow_object(fs);
 
-    if (want < 0) {
+    if (party == NULL) {
+        return;
+    }
+    mon = party_alive(party) == 0 ? party_first_non_egg(party) : party_first_alive(party);
+    if (mon == NULL) {
         if (obj != NULL) {
-            printf("platrevamp: follower put away\n");
+            printf("platrevamp: follower put away (the party holds nothing that can walk)\n");
             fflush(stdout);
             MapObject_Delete(obj);
         }
-        forget();
+        g_follow.active = 0;
         return;
     }
-
-    if (obj != NULL) {
-        /* A lead that changed is a different picture on the same object, which
-         * is what HeartGold's FollowMon_ChangeMon does rather than respawning:
-         * a respawn would put the follower back on the player's tile and lose
-         * the step it was in the middle of. */
-        if (g_gfx != want) {
-            MapObject_SetGraphicsID(obj, (u32)want);
-            printf("platrevamp: follower gfx %d -> %d\n", g_gfx, want);
-            fflush(stdout);
-            g_gfx = want;
+    if (obj == NULL) {
+        if (!g_follow.active) {
+            g_follow.refuse_pending = 1;
         }
-        hide_while_ridden(fs, obj, 1);
         return;
     }
-
-    /* Nothing seated, and the map is settled: an arrival that could not seat
-     * one -- a full table, a party that only became walkable since -- gets its
-     * second chance here. */
-    (void)create_follower(fs, header, want, "on a settled map");
+    if (mmo_species_port_wire_id((int)Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL)) != g_follow.species) {
+        platrevamp_follow_change_mon(fs);
+    } else if (Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL) != g_follow.personality
+               || (int)Pokemon_GetValue(mon, MON_DATA_FORM, NULL) != g_follow.form
+               || (Pokemon_IsShiny(mon) ? 1 : 0) != g_follow.shiny) {
+        platrevamp_follow_change_mon(fs);
+    }
 }
 
-/* Called when the world is left, so a new session does not believe in the last
- * one's follower. */
+/* Save_FollowMon_SetInhibitFlagState, from ScrCmd_SetFollowMonInhibitState.
+ * A warp clears it (field_warp_tasks.c:271). */
+void platrevamp_follow_set_inhibit(FieldSystem *fs, int on);
+void platrevamp_follow_set_inhibit(FieldSystem *fs, int on)
+{
+    (void)fs;
+    g_follow.inhibit = on ? 1 : 0;
+}
+
+void platrevamp_follow_warp_clears_inhibit(void);
+void platrevamp_follow_warp_clears_inhibit(void)
+{
+    g_follow.inhibit = 0;
+}
+
+/* Save_FollowMon_SetMapID. */
+void platrevamp_follow_save_map(int header);
+void platrevamp_follow_save_map(int header)
+{
+    g_follow.saved_map = header;
+}
+
+/* One settled frame. `field_ready` is the caller's own settled test. The
+ * source runs the mood decay off its field control; this does the same. */
+void platrevamp_follow_tick(FieldSystem *fs, int field_ready);
+
+void platrevamp_follow_tick(FieldSystem *fs, int field_ready)
+{
+    if (fs == NULL || fs->mapObjMan == NULL) {
+        return;
+    }
+    if (!field_ready) {
+        return;
+    }
+    platrevamp_follow_talk_step();
+    notice_party(fs);
+    reevaluate(fs);
+}
+
+/* Called when the world is left, so a new session does not believe in the
+ * last one's follower. */
 void platrevamp_follow_reset(void);
 
 void platrevamp_follow_reset(void)
 {
-    forget();
+    memset(&g_follow, 0, sizeof g_follow);
     g_said = NULL;
+    platrevamp_follow_move_forget();
+    platrevamp_follow_fx_forget();
     platrevamp_follow_talk_reset();
 }

@@ -21,7 +21,7 @@ cartridge goes there.
       platrevamp.env                one KEY=VALUE a line; every PC_* knob
       platrevamp.log                the frontend's log
       platrevamp-view.log           the window's, including the audio ring
-      mods/                      content packages
+      mods/                      content packages, most of them composed here
       save/                      the offline save, its sessions and reports
 
 Saves and the token live in `internalDataPath`, which `adb` cannot read on a
@@ -66,33 +66,236 @@ A content package is a directory under `files/mods` with a `mod.toml` in it.
 Three kinds reach a device by three different routes, and the difference is
 worth holding on to:
 
-* **Composed at Play, from the player's own cartridge.** The soundtrack
-  (`sound_XX_YY`) and the follower package (`followers`) are built on the
-  device the first time they are needed and kept. Both are asked EVERY press
-  rather than only when the folder is empty: each stamps what it made, and the
-  stamp is what lets a package be refilled when something around it changes.
-  Gating on the folder existing defeats that, which is how `followers` and
-  `hgss` came to claim the same 189 members of `mmodel.narc`.
-* **Named if present.** `imports` is the Gen 5 species content. Nothing on
-  the device can produce it yet (see below), so it is named when it is there
-  and its absence is said in the log rather than passed over in silence.
+* **Composed at Play, from the player's own cartridges.** The soundtrack
+  (`sound_XX_YY`), the follower package (`followers`) and `imports` are built
+  on the device the first time they are needed and kept. Each is asked EVERY
+  press rather than only when the folder is empty: each stamps what it made,
+  and the stamp is what lets a package be refilled when something around it
+  changes. Gating on the folder existing defeats that, which is how
+  `followers` and `hgss` came to claim the same 189 members of `mmodel.narc`.
+  `imports` is the whole of the Gen 5 content, 141 MB of it, and it takes ten
+  seconds on the RG556 (measured 2026-09-09, below).
 * **Chosen.** `hgss` is Johto and Kanto, 538 maps out of the player's Heart
   Gold. A world package changes which region a player can walk into, so it is
   a choice somebody makes rather than one an install makes for them. The
   desktop makes that choice in a typed `mods` row; the app has the World row
-  on the settings face, since a handheld has no keyboard to type one on.
+  on the settings face, since a handheld has no keyboard to type one on. It is
+  also the only package still staged by hand.
 
-Staging a package by hand, which is the only route for `imports` today:
+Staging a package by hand, which is the route for `hgss` and for anything a
+run wants to put in front of the app before the fill writes it:
 
-    tar -cf mods.tar -C mmo/mods imports hgss     # one tar, not a directory push
+    tar -cf mods.tar -C mmo/mods hgss             # one tar, not a directory push
     adb push mods.tar /data/local/tmp
     adb shell "cd <files>/mods && tar -xf /data/local/tmp/mods.tar"
-    adb shell "chmod -R a+rX <files>/mods/imports <files>/mods/hgss"
+    adb shell "chmod -R a+rX <files>/mods/hgss"
 
 183 MB pushes in about two seconds and unpacks in seven. A 22,000 file
 directory push takes far longer. `chmod` the PACKAGES, not `mods/` itself:
 shell is not its creator and cannot change its mode, which is correct and
 does not matter.
+
+A staged `imports` is LEFT ALONE by the fill: a package directory with no
+stamp of ours in it is somebody's staged copy, and the two are byte for byte
+the same package, so composing over it would spend ten seconds arriving where
+it already was.
+
+## The Gen 5 fill, and what holds it
+
+The whole of it is C now, and a press of Play composes it. The state, every row
+of it a package archive:
+
+| what | where | held against |
+| --- | --- | --- |
+| the shared cartridge reader | `launcher/nitrorom.c` | both older composers use it |
+| species, learnsets, evolutions, icons | `launcher/speciescompose.c` | `tools/portspecies.py` |
+| the two name banks | same | same |
+| the animation loops, 7824 members | same | same |
+| the sheets: `pl_pokegra` and `height` | same | `tools/portsprites.py` |
+| the 92 moves: table, text, animation, stub | same | `tools/portmoves.py` |
+| the 41 abilities: three banks | same | `tools/portabilities.py` |
+| the cries | `launcher/soundcompose.c` | `tools/portcries.py` |
+| the seam | `mmo_speciescompose_ensure` | `tests/import_test.sh` |
+
+**Every byte of it is the tools' own answer.** A package composed by the client
+and the package the Python writes are identical over all 15,113 members and
+`cries.bin` -- on this desktop and on the RG556, which is a different
+architecture running a different compiler's floating point. What the fill adds
+to a tree that has the tools is nothing at all; what it adds to every other
+machine in the world is the content.
+
+The composing and the PLACEMENT are shared with the plugin that draws the same
+loop live (`src/blackcompose.c`): the change map, the loop's box, the fit into a
+frame and the height byte are one body called by both, so a baked strip and the
+loop drawn over it cannot be measured differently. Moving the placement there
+is also what made the byte-identity possible, and it cost one real change:
+`struct face.factor` is a double, because two of a sprite's sixteen colours can
+sit 0.0004 apart in 25 from an averaged pixel and in float the bake and the tool
+chose differently on 332 pixels of four faces.
+
+The seam is `mmo_speciescompose_ensure`, beside the soundtrack's and the
+follower's in `launcher.c` and in the app's `fd_go`. It is asked every press and
+answers from a stamp in 3 ms when the package is already this build's; a
+refusal is said and played through, because a missing `imports` is Platinum's
+own art and a species declined by name rather than a file the engine will fail
+to open. `platrevamp-launch --fill-imports` drives exactly what a press drives.
+
+Two archives in the tree's own `imports` come from Heart Gold rather than Black
+and are NOT composed: `trgra` (five members) and `item_icon` (two). They are not
+a gap. They are the five lines of `mods/imports/port.recipe`, a demonstration of
+the recipe door from 2026-08-21 -- three Johto starters wearing the Sinnoh
+starters' numbers (since overwritten by the sprite fill), an Apricorn icon on
+the Cherish Ball and Falkner standing where a Youngster does. Absent, the base
+game's own icon and trainer picture answer, which is what should happen.
+
+## What the fill costs a device
+
+Measured on the RG556 on 2026-09-09, armeabi-v7a, cartridges read off
+`/sdcard`, package written to `/data/local/tmp`:
+
+| step | seconds |
+| --- | --- |
+| tables, names, icons, evolutions | 0.90 |
+| the animation loops, 52 MB carried | 0.49 |
+| the battle sheets, 1464 faces baked | 8.19 |
+| the 92 moves | 0.27 |
+| the 41 abilities | 0.25 |
+| the cries | 0.20 |
+| **total** | **10.30** |
+
+Six seconds of that on this desktop. It was the open question phase 3 was not
+allowed to be called done without: the Python bake is about ten seconds a
+SPECIES, so a C bake that scaled the same way would have been a fill nobody
+could sit through and would have needed a progress bar of its own. It does not.
+The lines it already prints, one every 64 species, are the whole of what the
+wait needs -- and the second press does not compose at all.
+
+## A save that names a ported species
+
+Opening an exported offline save WITHOUT `imports` present used to crash: the
+party holds Gen 5 species and the species lookup ran off the end of a
+508-member `pl_personal` rather than refusing. Two separate things were behind
+that one signal, and both are answered now.
+
+1. The client refuses a species it has no art for, by name, the way it already
+   declines an unfilled follower (`e8d47f0b`, and the walk asks before anything
+   reads a level or a gender).
+2. **An offline save IS the cartridge's own image, with nothing of ours inside
+   it, and the requirement is spoken by the READER.** It stays a plain Platinum
+   save that any revision can open; a save whose party names a ported species
+   is refused at the character select with the CARTRIDGE named, not the
+   package: `SPECIES 634 NEEDS YOUR BLACK CARTRIDGE`.
+
+   That only became an answer when the fill landed. "You need the IMPORTS
+   package" named a thing that existed on one machine in the world, so the
+   sentence was true and useless; the package is composed from the player's own
+   cartridge at the next Play now, so the same refusal names a row on the
+   settings face and a ten-second wait.
+
+   The two alternatives and their cost, since both were live questions. An
+   EXPORT that refused without the package would refuse to hand a player their
+   own game over a client-side state that fixes itself at the next press -- and
+   the server keeps giving out these species, so one in the party would mean a
+   character that can never go offline at all. A save that stopped claiming to
+   be a plain Platinum image would carry a manifest of ours inside the one file
+   deliberately kept free of it, and every reader of one would have to learn the
+   new shape to say the sentence the reader already says.
+
+## One size does not fit all: the defaults a device earns
+
+The app used to carry the RG556's answers as constants -- four render
+threads, UI scale 2, SD, the big layout -- each measured on that device and
+wrong on the next. `android/src/mmo_device_rules.c` turns them into a
+function of what the device says about itself, and `android/src/mmo_device.c`
+is the probe that asks: the panel's pixels and density (the configuration,
+then the window), the cores and each one's ceiling (`cpuinfo_max_freq`, which
+is what tells an A76 from an A55), the memory and `ro.config.low_ram`, and the
+GL driver's name through a 1x1 pbuffer before any window exists. The log
+prints two `device:` lines at start -- the facts and the defaults with the
+rule that set each -- and `tests/device_test.c` holds a table of known
+devices to the rules on the desktop.
+
+| default | rule | the RG556 |
+| --- | --- | --- |
+| `PC_THREADS` | the big cores, never more than cpus minus two, 1..8; topology unreadable: cpus minus two capped at four | 4 |
+| `hd3d` | never sharper than the glass (rows / 192, 2..4), and HD only with four or more workers and a hardware GL | HD |
+| `ui-scale` | round(dpi / 180), 1..4, stepped down while the window would have under 320 logical rows | 2 |
+
+Every one of these is a DEFAULT: `platrevamp.env` and a row in `launcher.cfg`
+both win over it, and the file written at the first Play carries the value
+the device earned, so a player's later choice is never overwritten by a
+rule. `ULTRA` is never a default; it is a row on the face for a player who
+has measured their own device. A device that reports nothing gets exactly
+the old constants.
+
+**And what the device actually held, kept between sessions.** The rules
+say what a device should hold from its specs; `android/src/mmo_calibrate.c`
+counts what it did. The engine already prints a verdict every 300 frames
+(`pc-pace: ... (N of 300 frames late, K pictures skipped)`) and a line when
+the dynamic 3D step-down drops a scale, and both pass through the app's log
+pump on their way to logcat, so they are read there and nothing in the
+engine changes. A session long enough to be evidence (a minute of paced
+frames past the boot) is folded into `calibration` beside `launcher.cfg`:
+
+| the session was | which means | the cap |
+| --- | --- | --- |
+| bad: 3% late, or 2% of pictures skipped, or a step-down more than once a minute | this device cannot hold that level | one below the level it ran at, never below SD |
+| clean: under 0.5% late, under 0.2% skipped, no step-downs, twice in a row | it has room | one up, never above the rules' answer |
+| anything else | an ordinary session | unchanged, and the clean streak resets |
+
+The fold always starts from the file as loaded, so the flush on pause, at
+the end and once a minute (a killed app has no end) counts a session once.
+The hd3d row on the face now reads `AUTO (HD)`: `auto` is the file's value
+and the answer is resolved at each Play from the rules and the cap, so the
+file never freezes a level. SD, HD and ULTRA are still the player's to pick,
+and a forced ULTRA that dropped pictures still teaches AUTO. The log says
+`calibration: hd3d 3 for 312 s, 8 of 18000 late ... -- clean (cap 3, rule 3)`
+at every flush. `tests/device_test.c` pins the fold.
+
+**The measurements the rules stand on** are the RG556's, in the notes on the
+worker pool (eight workers on eight cores starved the surface thread; six
+put two on the little cores and doubled the worst frame; four held) and on
+the HD envelope (HD holds 60 through 48,993 presents of real play, and the
+title demo, which cannot, is what `PC_HD3D_DYNAMIC` steps down for). The
+other rows of the table are reasoned from those, which is why they are
+pinned in a test rather than trusted.
+
+## The emulator, which is qemu
+
+`android/emu.sh` runs the app on the Android emulator -- Google's qemu, with
+KVM on this host -- as each of the device classes in `android/emu.conf`: a
+720p phone with two big cores, a current 1080p phone, a 1440p flagship, a
+cheap tablet, a 4:3 tablet, the RG556's own panel and a one-core box, each
+with its own panel, density, core count, memory and GL driver. It needs the
+x86 build of the app:
+
+    ./mmo/android/freetype.sh x86                        # once
+    make -f mmo/Makefile.android ANDROID_ABI=x86 apk     # build/android-x86/platrevamp.apk
+    ./mmo/android/emu.sh check
+    ./mmo/android/emu.sh sweep                           # every row of emu.conf
+    ./mmo/android/emu.sh run phone-720 90                # one, for 90 s
+
+`ANDROID_ABI=x86` is the same sources through the NDK's i686 compiler, with
+the engine driven through `android/engine-x86.mk`, which includes the engine's
+own Android makefile and takes out the three ARM-only lines (its header says
+which); the engine checkout is not written. The one engine source change it
+needed -- the i386 fiber switch typed for clang's tail call -- rides as a mod
+patch (`mods/platrevamp/patches/pc/src/pc_os_context.c.patch`).
+
+A run boots a fresh AVD with the row's hardware, installs the APK, pushes
+the cartridge, writes an `platrevamp.env` that skips the front door
+(`PLATREVAMP_SESSION=0`) and turns the traces on, runs the title demo for a
+fixed window, and reads back the `device:` decision, the engine's `pc-pace`
+blocks and the window's `view-frames` tally, plus a screenshot, into
+`build/emu/<name>/`. The sweep's rows go to `build/emu/sweep.tsv`.
+
+**What it measures and what it does not.** A vCPU is one of this machine's
+cores, faster than any phone's, so a frame time here says nothing about a
+device. What each row does say: what the app decided on that panel and core
+count, whether the layout fits the glass, whether a one- or two-core box
+still paces, and how the software GL compares with the host's. The RG556 is
+the only real number and stays in its own notes; the emulator is for the
+devices that are not on this desk.
 
 ## What is deferred
 
@@ -100,67 +303,12 @@ None of the following is broken. Each is work that has not been done, written
 down here so the next run starts from what is true rather than rediscovering
 it.
 
-### The Gen 5 fill, phases 3 to 5
-
-The state, and every row of it is a package archive:
-
-| what | where | done |
-| --- | --- | --- |
-| the shared cartridge reader | `launcher/nitrorom.c` | yes |
-| species, learnsets, evolutions, icons | `launcher/speciescompose.c` | yes |
-| the two name banks | same | yes |
-| the animation loops, 7824 members | same | yes |
-| the shared sprite composer | `src/blackcompose.c` | yes |
-| **the sheets: `pl_pokegra` and `height`** | | **no** |
-| **the 92 moves: table, text, animation, stub** | | **no** |
-| **the seam: an `_ensure` beside the other two** | | **no** |
-
-Everything marked done comes out byte-identical to `tools/portspecies.py` on
-the same two cartridges, and is held two ways: the appended members match the
-tool's, and the shared range (every species BOTH games have) rebuilds from
-the cartridge and matches this game's own archive at the tool's own counts.
-
-**Nothing calls any of it yet, on purpose.** Seven archives are read for a
-species the client is asked to draw, and a package holding some of them is a
-Pokemon that exists in a box and cannot be looked at. The seam is last.
-
-What the sheets need, and why the composer was split first: a Gen 5 sprite is
-a character map, a bank of cells, a cell animation per moving part and a
-multi-cell saying where each part sits. `src/blackcompose.c` composes one and
-is shared with the plugin that draws the same loop live, so the fill inherits
-an oracle instead of needing a new one. What remains is the fill's own half:
-choosing eight keyframes out of a period, fitting them to the frame, seating
-each by its height byte, and encoding the strip.
-
-Two archives in the package come from Heart Gold rather than Black and go
-through the recipe porter instead: `trgra` (five members) and `item_icon`
-(two). `cries.bin` is a third door again (`tools/portcries.py`).
-
-### A save that needs a package to be readable
-
-Opening an exported offline save WITHOUT `imports` present crashes: the party
-holds Gen 5 species and the species lookup dereferences null rather than
-refusing. Two separate things are behind that one signal:
-
-1. The client should refuse a species it has no art for, by name, the way it
-   already declines an unfilled follower. That is a defect on its own terms
-   and the fix does not depend on anything below.
-2. An offline save has been described as the cartridge's own image with
-   nothing of ours inside, so that any revision reads it. That is not true of
-   a save carrying ported species: it needs a runtime package to be READABLE
-   and not merely to look right. Whether the answer is that exports refuse
-   without the package, or that offline saves stop claiming to be plain
-   Platinum images, is a decision about what an offline save IS.
-
-### Not yet measured
-
-* **The full suite has not been run** against the current tree.
-  `tests/play_test.sh` and `tests/contest_test.sh` sign in as `test` and
-  `admin`, the server allows one session an account, and `test` is the
-  owner's own, so running it while somebody is playing evicts them and reads
-  from their end as a server fault. Run it when the servers are free.
 * **`hgss` on a device has never been walked into.** It loads and the member
   collision behind it is fixed, and that is the whole of what is known.
+* **Nobody has yet SEEN a ported species on the handheld.** The fill is held to
+  the tools byte for byte and the device composes the same bytes as this desk,
+  which says the package is right; it does not say the app draws it. That is a
+  human test and a run does not tick one.
 * **The panel's refresh rate is per session, not per device.** The RG556
   reports 59.97, 60.01 and 59.92 Hz across three boots with nothing changed
   but a restart. All three lock, so nothing here is at risk, but a device

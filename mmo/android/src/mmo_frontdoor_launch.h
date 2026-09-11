@@ -83,6 +83,13 @@ int fdl_compose(int track, const char *pt, const char *hg, const char *bw,
  * game starting, because a missing follower is a Pokemon that does not appear
  * rather than a file the game fails on.
  */
+/* The species, moves and abilities a Black or White cartridge adds, filled
+ * from the player's own Platinum and Black into the app's mods folder. Same
+ * answers as fdl_compose_followers. */
+int fdl_compose_species(const char *pt, const char *bw, int world,
+                        void (*note)(void *ud, const char *line), void *ud,
+                        char *err, size_t errcap);
+
 int fdl_compose_followers(const char *hg, int world,
                           void (*note)(void *ud, const char *line), void *ud,
                           char *err, size_t errcap);

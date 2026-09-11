@@ -85,7 +85,6 @@ struct platrevamp_emote_members {
 };
 
 int platrevamp_follow_talk_emote_members(struct platrevamp_emote_members *out);
-int platrevamp_follow_talk_headroom(int gfx);
 
 /* Which bubble is registered at the slots right now, and how many live effects
  * are holding it. -1 is "nothing registered". */
@@ -94,7 +93,6 @@ static int g_held;
 static int g_said_missing;
 
 int platrevamp_emote_resource(int emote);
-int platrevamp_emote_drop(int emote, void *mapObjectVoid);
 void platrevamp_emote_acquire(FieldEffectManager *fieldEffMan, int emote);
 void platrevamp_emote_release(FieldEffectManager *fieldEffMan, int emote);
 void *platrevamp_emote_show(void *mapObjectVoid, int emote);
@@ -157,35 +155,6 @@ static int register_at(FieldEffectManager *mgr, int emote)
 int platrevamp_emote_resource(int emote)
 {
     return (g_at == emote) ? EMOTE_RESOURCE : -1;
-}
-
-/* HOW FAR THE BUBBLE COMES DOWN, and this is the one number that is OURS
- * rather than the source game's.
- *
- * Both games raise the bubble a flat 32 units above the object, and 32 is the
- * height of a CELL rather than of what is drawn in one. A person fills their
- * cell, so 32 puts the tail on their head and the constant reads right -- which
- * is why it is a constant. A Pokemon does not: HeartGold's own Bulbasaur starts
- * fifteen rows down a thirty-two row cell, Charizard six, Steelix twenty-eight
- * of sixty-four. The source game lives with that and its bubble floats half a
- * tile clear of a short Pokemon's head.
- *
- * We do not, because the number that fixes it is sitting in the art and the
- * porter already opens every sheet to check its shape (tools/portfollow.py,
- * `headroom`): the empty rows above the Pokemon, the smallest across its eight
- * frames so the tallest pose still clears. One byte a sprite. Written down in
- * mmo/DIVERGENCE.md, because it is a departure from what the source draws even
- * though it is the source's own art that says by how much.
- *
- * 0 for this game's own two bubbles over a person, which are untouched. */
-int platrevamp_emote_drop(int emote, void *mapObjectVoid)
-{
-    MapObject *obj = mapObjectVoid;
-
-    if (emote < EMOTE_FIRST || obj == NULL) {
-        return 0;
-    }
-    return platrevamp_follow_talk_headroom((int)MapObject_GetGraphicsID(obj));
 }
 
 void platrevamp_emote_acquire(FieldEffectManager *fieldEffMan, int emote)

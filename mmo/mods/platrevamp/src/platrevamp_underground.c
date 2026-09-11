@@ -1926,6 +1926,12 @@ static void resources_down(void)
     UndergroundMan_FreeAllResources();
     ug_queue_clear();
     Heap_Destroy(HEAP_ID_UNDERGROUND);
+    /* Before the heap it was allocated from. `CommCmd_Init` only allocates its
+     * manager when the static holding it is NULL, so a comm heap destroyed
+     * without this leaves every later caller -- a trade table, a link contest,
+     * the next descent -- writing through a pointer into memory APPLICATION has
+     * since handed to somebody else. */
+    sub_020327E0();
     Heap_Destroy(HEAP_ID_COMMUNICATION);
     printf("platrevamp: underground — resources down\n");
 }

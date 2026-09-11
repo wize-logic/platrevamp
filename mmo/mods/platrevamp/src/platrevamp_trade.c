@@ -42,6 +42,10 @@
 #include "../../../include/client.h"
 #include "../../../include/game.h"
 
+/* platrevamp_heap.c: HEAP_ID_COMMUNICATION, shared with the link contest,
+ * which wants the same heap for the same dispatcher. */
+extern int platrevamp_comm_heap_take(u32 size);
+
 extern int platrevamp_hud_windowed(void);
 extern FieldSystem *pc_lab_field_system(void);
 extern void CommCmd_Callback(int netId, int cmd, int size, void *data);
@@ -404,12 +408,14 @@ static void pipe_open(void)
      * heap, which this port never creates. Made once and kept: the
      * dispatcher's manager is a static that would dangle across a heap
      * destruction, and 0x7080 bytes once per process is the cheap answer
-     * (the boot's own size, comm_manager.c). */
+     * (the boot's own size, comm_manager.c). Taken through platrevamp_heap.c
+     * rather than made here, because a link contest wants the same heap and a
+     * second Heap_CreateAtEnd on a live id asserts and fails -- whichever of
+     * the two ran second used to lose. */
     static int s_comm_heap;
 
     if (!s_comm_heap) {
-        Heap_CreateAtEnd(HEAP_ID_APPLICATION, HEAP_ID_COMMUNICATION, 0x7080);
-        s_comm_heap = 1;
+        s_comm_heap = platrevamp_comm_heap_take(0x7080);
     }
 
     s_net_id = tr->role ? 1 : 0;

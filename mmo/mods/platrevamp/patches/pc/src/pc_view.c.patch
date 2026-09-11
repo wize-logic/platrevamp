@@ -289,7 +289,25 @@
  void pc_view_set_aspect(int width)
  {
      view_aspect_mode = width;
-@@ -1123,19 +1382,110 @@
+@@ -1098,6 +1357,17 @@
+         /* What dropping a picture would save, from the last frame that drew
+          * one -- see where the skip is decided. */
+         static unsigned long long picture_ns, render_mark;
++        /* Refreshes the display went past with no frame of the game behind
++         * them, and the frames made back -- CATCHING UP, below. */
++        static long long debt;
++        static unsigned caught;
++        static int catching;
++        /* The display's grid, counted: the refresh the lock began on and
++         * the frames run since, so the debt is exact and not a rounding of
++         * each frame's own overrun -- see CATCHING UP. */
++        static long long slot0;
++        static long long slots_run;
++        static int was_on_display;
+ 
+         if (pace < 0) {
+             const char *env = getenv("PC_PACE");
+@@ -1123,19 +1393,202 @@
          }
  
          if (pace && !turbo_held) {
@@ -329,6 +347,12 @@
 +            long long prev = (long long)next.tv_sec * 1000000000LL
 +                             + (long long)next.tv_nsec;
 +            int on_display = mmo_plat_vsync_next(&refresh, &refresh_period);
++            /* Whether the frame that just ended was one of the made-up ones,
++             * so the scale loop below does not read its empty budget as a
++             * scene with room. */
++            int made_up = catching;
++
++            catching = 0;
 +
 +            /*
 +             * THE DS's OWN FRAME, NOT A ROUND SIXTIETH. A frame is 560,190
@@ -400,22 +424,130 @@
 +                    until = 0;
 +                    next = now;
 +                }
++
++                /*
++                 * CATCHING UP. A refresh the display went past is a frame of
++                 * game time not made, and until now nothing ever made it:
++                 * starting the next frame at once stops the loss growing,
++                 * and then the next refresh is the deadline again, so the
++                 * game runs on a frame behind the display for every refresh
++                 * it missed -- for good, because the display's grid has no
++                 * memory of it. The sound is where that shows. The mixer
++                 * makes one frame of audio per frame, so every missed
++                 * refresh is sixteen milliseconds taken out of the window's
++                 * cushion and never put back. Measured on the RG556's title
++                 * demo (2026-09-10): ten missed refreshes in five seconds
++                 * took a 198 ms cushion to 22, and the window's reader then
++                 * spent eighteen seconds at its full half a per cent flat
++                 * putting it back. A heavier scene, or a second one before
++                 * the refill, empties the ring and the sound stops until it
++                 * is primed again, which a player reports as cutting out.
++                 *
++                 * So the missed refreshes are a debt, and the debt is paid
++                 * in frames without pictures: while any is owed the next
++                 * frame starts now and draws nothing, a few milliseconds
++                 * against the sixteen a drawn one takes, and the game is
++                 * back on the display's grid within a refresh or two. The
++                 * pictures it skips are pictures the panel was already
++                 * repeating; the audio those frames make is exactly the
++                 * audio the ring was short of. Every emulator does this and
++                 * calls it frame skip.
++                 *
++                 * Capped. A debt past half a second is a stall the player
++                 * has already sat through -- an app coming back from the
++                 * home screen, a debugger -- and sprinting thirty frames of
++                 * game past them is not the answer to that; it is dropped
++                 * and the grid is picked up from here, which is what the
++                 * clamp on `missed` above already does for a single frame
++                 * that long. Nothing is owed off a display: the guest keeps
++                 * the console's own frame there and re-anchors as it always
++                 * did.
++                 */
++                /*
++                 * THE DEBT IS COUNTED ON THE GRID, NOT SUMMED FROM `missed`.
++                 * `missed` rounds each frame's own overrun to whole refreshes
++                 * against a deadline that "late means run" has just moved off
++                 * the grid, and the fractions it drops add up: measured on
++                 * the RG556 (2026-09-11), a heavy five seconds with 55 late
++                 * frames made 42 up and left about two owed, the cushion sat
++                 * 30 ms low for ten seconds and the governor answered with a
++                 * pitch glide. So the debt is the number of refreshes the
++                 * display has shown since the lock began minus the number of
++                 * frames the game has run since -- two integers that cannot
++                 * drift -- and a lock that comes or goes starts the count
++                 * over.
++                 */
++                if (on_display && refresh_period > 0) {
++                    if (!was_on_display) {
++                        slot0 = refresh;
++                        slots_run = 0;
++                    } else {
++                        slots_run++;
++                    }
++                    debt = (refresh - slot0 + refresh_period / 2)
++                           / refresh_period - slots_run;
++                    if (debt < 0) {
++                        /* Ahead of the grid (a frame ran before its refresh
++                         * moved): nothing owed, and the count keeps up. */
++                        debt = 0;
++                        slot0 = refresh;
++                        slots_run = 0;
++                    }
++                    if (debt > 30) {
++                        debt = 0;
++                        slot0 = refresh;
++                        slots_run = 0;
++                    }
++                } else {
++                    debt = 0;
++                }
++                was_on_display = on_display;
++                if (debt > 0) {
++                    caught++;
++                    catching = 1;
++                    until = 0;
++                    next = now;
++                    view_skip_next = 1;
++                    pc_gpu3d_soft_skip_next();
++                }
  
                  /* The period that just ended, split. Taken here because
                   * everything but the sleep has happened by now, and the
-@@ -1204,9 +1554,9 @@
+@@ -1204,9 +1657,30 @@
                      }
                  }
  
 -                if (ahead < -100000000LL) {
-+                if (!on_display && ahead < -100000000LL) {
-                     next = now;         /* fell behind: re-anchor, no sprint */
+-                    next = now;         /* fell behind: re-anchor, no sprint */
 -                } else if (ahead > 0) {
++                /*
++                 * OFF A DISPLAY THE SAME DEBT IS IMPLICIT: `next` walks one
++                 * console frame per frame whatever the clock says, so a
++                 * frame that fell behind is followed by frames that do not
++                 * sleep until the clock is caught -- the sprint the note
++                 * below refused beyond a hundred milliseconds. That was the
++                 * wrong place to give up. Measured on the RG556 (2026-09-11)
++                 * at a session's start, before the display had been
++                 * measured well enough to pace on: a join blocked the guest
++                 * for 175 ms, the re-anchor threw those frames away, and the
++                 * map load that followed found 25 ms of cushion instead of
++                 * 200 and cut the sound twice in its first second. So the
++                 * limit is the same half second as the display's, and past
++                 * two frames behind the sprint draws no pictures either --
++                 * the panel was showing the last one anyway.
++                 */
++                if (!on_display && ahead < -500000000LL) {
++                    next = now;         /* half a second behind: re-anchor */
++                } else if (!on_display && ahead < -2LL * 16715113LL) {
++                    caught++;
++                    catching = 1;
++                    view_skip_next = 1;
++                    pc_gpu3d_soft_skip_next();
 +                } else if (until > 0) {
                      /* Relative sleep rather than TIMER_ABSTIME: mingw's
                       * winpthreads has nanosleep but not clock_nanosleep.
                       *
-@@ -1220,8 +1570,8 @@
+@@ -1220,8 +1694,8 @@
                       * and the waitable timer that answers it. The `slip`
                       * column below is what that measurement looks like from
                       * in here, so it cannot go unnoticed a third time. */
@@ -426,7 +558,7 @@
                      view_sleep(&rem);
                  }
  
-@@ -1300,7 +1650,10 @@
+@@ -1300,7 +1774,10 @@
                   * fault of their own, and those were being skipped too.
                   *
                   * So the picture has to be a real part of why the frame went
@@ -438,7 +570,7 @@
                   * cannot afford --hd3d 4 is over by a few milliseconds with
                   * fifteen of rasterize behind it and still skips, which is
                   * the case this was built for.
-@@ -1308,8 +1661,8 @@
+@@ -1308,8 +1785,8 @@
                  if (view_hd_s > 1) {
                      static unsigned run;
  
@@ -449,15 +581,39 @@
                          run++;
                          skipped++;
                          view_skip_next = 1;
-@@ -1319,6 +1672,11 @@
+@@ -1319,6 +1796,14 @@
                      }
                  }
  
 +                /* The same verdict, asked about the scene rather than about
 +                 * this frame: a picture that keeps being the reason wants a
-+                 * smaller picture, not another repeat of the last one. */
-+                view_hd_adapt(ahead, picture_ns);
++                 * smaller picture, not another repeat of the last one. A
++                 * made-up frame drew nothing and says nothing about either. */
++                if (!made_up) {
++                    view_hd_adapt(ahead, picture_ns);
++                }
 +
                  /*
                   * A HIGHER INTERNAL RESOLUTION THAN THE MACHINE CAN HOLD IS
                   * THE ONE WAY THIS SETTING FAILS SILENTLY, so it says so.
+@@ -1361,6 +1846,11 @@
+                                             " %u pictures skipped)\n",
+                                     dt > 0.0 ? since / dt : 0.0, dt,
+                                     late, paced ? paced : since, skipped);
++                            if (caught != 0) {
++                                fprintf(stderr, "pc-pace:   %u missed"
++                                                " refreshes made up without"
++                                                " a picture\n", caught);
++                            }
+                             fprintf(stderr, "pc-pace:   every frame  work"
+                                             " %.2f (max %.2f)  publish %.2f"
+                                             " (max %.2f)  slip %.2f (max"
+@@ -1432,7 +1922,7 @@
+                                 view_hd_s, paced, late, skipped,
+                                 view_hd_s - 1);
+                     }
+-                    paced = late = skipped = 0;
++                    paced = late = skipped = caught = 0;
+                 }
+             }
+         }

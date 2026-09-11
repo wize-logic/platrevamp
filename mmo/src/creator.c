@@ -2,8 +2,9 @@
  *
  * origin: retail | mmo_creator_title — screen titles and the NEW CHARACTER
  * row are 31914 strings 1049, 1050, 1053, 1055–1057 and 1060
- * (strings_en.xml). Gender values stay 0/1; the engine sprite catalog
- * is still the look step, not retail's twelve garment slots. */
+ * (strings_en.xml). Gender values stay 0/1; the look step lists the
+ * catalog's rows of that gender (appearance.h), not retail's twelve garment
+ * slots. */
 
 #include "creator.h"
 
@@ -56,43 +57,45 @@ static int offered_region_index_of(int id)
     return 0;
 }
 
-static int offered_appear_count(void)
+/* The look step lists the rows of the gender already chosen: three boys or
+ * three girls, one a game. The other gender's rows exist and are not on the
+ * list, because the gender is the wire's field and a look has to agree with
+ * it -- the card, the battle back and the fallback body all read gender. */
+static int appear_listed(const mmo_appearance *a, int gender)
+{
+    return a != NULL && a->offered && a->gender == (gender & 1);
+}
+
+static int offered_appear_count(const mmo_creator *c)
 {
     int n = 0, i, total = mmo_appearance_count();
 
-    for (i = 0; i < total; i++) {
-        const mmo_appearance *a = mmo_appearance_at(i);
-
-        if (a && a->offered)
+    for (i = 0; i < total; i++)
+        if (appear_listed(mmo_appearance_at(i), c->gender))
             n++;
-    }
     return n;
 }
 
-static int offered_appear_at(int want)
+static int offered_appear_at(const mmo_creator *c, int want)
 {
     int seen = 0, i, total = mmo_appearance_count();
 
     for (i = 0; i < total; i++) {
-        const mmo_appearance *a = mmo_appearance_at(i);
-
-        if (!a || !a->offered)
+        if (!appear_listed(mmo_appearance_at(i), c->gender))
             continue;
         if (seen == want)
             return i;
         seen++;
     }
-    return 0;
+    return -1;
 }
 
-static int offered_appear_index_of(int catalog)
+static int offered_appear_index_of(const mmo_creator *c, int catalog)
 {
     int seen = 0, i, total = mmo_appearance_count();
 
     for (i = 0; i < total; i++) {
-        const mmo_appearance *a = mmo_appearance_at(i);
-
-        if (!a || !a->offered)
+        if (!appear_listed(mmo_appearance_at(i), c->gender))
             continue;
         if (i == catalog)
             return seen;
@@ -101,6 +104,7 @@ static int offered_appear_index_of(int catalog)
     return 0;
 }
 
+/* The gender's own Platinum trainer: the row a fresh creator starts on. */
 static int gender_trainer_index(int gender)
 {
     int gfx = mmo_appearance_gender_gfx(gender);
@@ -115,12 +119,12 @@ static int gender_trainer_index(int gender)
     return 0;
 }
 
-static int is_other_trainer(int catalog, int gender)
+/* A look of the other gender cannot stay picked across a gender change. */
+static int is_other_gender(int catalog, int gender)
 {
     const mmo_appearance *a = mmo_appearance_at(catalog);
-    int other = mmo_appearance_gender_gfx(gender ^ 1);
 
-    return a != NULL && a->gfx == other;
+    return a != NULL && a->gender != (gender & 1);
 }
 
 static int select_rows(const mmo_creator *c)
@@ -142,7 +146,7 @@ static int step_rows(const mmo_creator *c)
     case MMO_CREATOR_REGION:
         return offered_region_count();
     case MMO_CREATOR_APPEAR:
-        return offered_appear_count();
+        return offered_appear_count(c);
     default:
         return 0;
     }
@@ -273,7 +277,7 @@ void mmo_creator_move(mmo_creator *c, mmo_creator_dir dir)
             || dir == MMO_CREATOR_UP || dir == MMO_CREATOR_DOWN)
             c->cursor ^= 1;
         c->gender = c->cursor & 1;
-        if (is_other_trainer(c->appear, c->gender))
+        if (is_other_gender(c->appear, c->gender))
             c->appear = gender_trainer_index(c->gender);
         return;
     }
@@ -367,7 +371,7 @@ int mmo_creator_confirm(mmo_creator *c)
 
     case MMO_CREATOR_GENDER:
         c->gender = c->cursor & 1;
-        if (is_other_trainer(c->appear, c->gender))
+        if (is_other_gender(c->appear, c->gender))
             c->appear = gender_trainer_index(c->gender);
         set_step(c, MMO_CREATOR_REGION, offered_region_index_of(c->region));
         return 1;
@@ -377,11 +381,13 @@ int mmo_creator_confirm(mmo_creator *c)
         if (!r || !r->selectable)
             return 0;
         c->region = r->id;
-        set_step(c, MMO_CREATOR_APPEAR, offered_appear_index_of(c->appear));
+        set_step(c, MMO_CREATOR_APPEAR, offered_appear_index_of(c, c->appear));
         return 1;
 
     case MMO_CREATOR_APPEAR:
-        c->appear = offered_appear_at(c->cursor);
+        if (offered_appear_at(c, c->cursor) < 0)
+            return 0;
+        c->appear = offered_appear_at(c, c->cursor);
         c->submitted = 1;
         return 1;
 
@@ -595,17 +601,6 @@ int mmo_creator_visible_count(const mmo_creator *c)
     return left;
 }
 
-static void pretty_name(const char *in, char *out, size_t cap)
-{
-    size_t i;
-
-    if (cap == 0)
-        return;
-    for (i = 0; in[i] != '\0' && i + 1 < cap; i++)
-        out[i] = (in[i] == '_') ? ' ' : in[i];
-    out[i] = '\0';
-}
-
 int mmo_creator_row_count(const mmo_creator *c)
 {
     if (!c || c->step == MMO_CREATOR_NAME || c->step == MMO_CREATOR_WAIT
@@ -619,7 +614,6 @@ int mmo_creator_row_at(const mmo_creator *c, int idx, mmo_creator_row *out)
     const mmo_region *r;
     const mmo_appearance *a;
     const mmo_character *ch;
-    char look[24];
 
     if (!c || !out || idx < 0 || idx >= mmo_creator_row_count(c))
         return 0;
@@ -677,16 +671,25 @@ int mmo_creator_row_at(const mmo_creator *c, int idx, mmo_creator_row *out)
         return 1;
 
     case MMO_CREATOR_APPEAR:
-        a = mmo_appearance_at(offered_appear_at(idx));
+        a = mmo_appearance_at(offered_appear_at(c, idx));
         if (!a)
             return 0;
-        pretty_name(a->name, look, sizeof look);
-        snprintf(out->text, sizeof out->text, "%s", look);
+        snprintf(out->text, sizeof out->text, "%s", a->label);
         return 1;
 
     default:
         return 0;
     }
+}
+
+int mmo_creator_appear_gfx_at(const mmo_creator *c, int idx)
+{
+    const mmo_appearance *a;
+
+    if (!c || c->step != MMO_CREATOR_APPEAR)
+        return -1;
+    a = mmo_appearance_at(offered_appear_at(c, idx));
+    return a != NULL ? a->gfx : -1;
 }
 
 int mmo_creator_get_row(const mmo_creator *c, int vis, mmo_creator_row *out)

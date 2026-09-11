@@ -824,6 +824,32 @@ table** either. So the movement type crosses unchanged, and unlike a shared
 macro name this rests on a number one end names and the other end's data
 confirms.
 
+### Movement actions: 113 against 154, and the eight past the shared set
+
+An `ApplyMovement` block is a list of `(action, count)` halfword pairs closed
+by 254, in both games, and the actions inside it are their own table: the
+source dispatches 113 (`gMovementCmdTable`, asm/unk_data_020FCBD8.s) and this
+game 154 (`gMovementActionFuncs`, src/unk_020EDBAC.c). Both trees name them
+in a `movement.inc`, and `tools/gen_scripts.py` pairs them by macro name into
+`mmo/MOVEACT`: **105 pair, 0 through 104, and every pair is the same number
+on both sides.** Two of those are paired by hand with their bodies read
+(`NurseJoyBow` is `PokecenterNurseBow`: anim group 9, eight frames, turn
+south; the emote at 103 is one routine with each game's own picture at index
+1), and a counting name (`MoveAction_105`) is vetoed the way `ScrCmd_258` is
+for commands, because that is exactly where the numbering stops agreeing:
+**the source's 105..112 are the legendary beasts' leaps** out of Burned
+Tower, Route 42, Cianwood and Vermilion, two arcing hops each, up to five
+tiles in fifteen frames, with the jump sound, and this game's 105..116 are
+one-tile stair slides. `tools/portscript.py` lowers each leap to the jumps
+this game has, tile for tile and facing the way the source faces at the end
+of the hop (`JumpFar` is two tiles in sixteen frames, `JumpNearFast` one in
+eight), so the beat runs long and the landing is exact; an action off the
+source's own table refuses the whole entry. Measured over both regions after
+the fold: the 745 blocks that reach the package use 0..104 only, so nothing
+shipped moved: the scenes with the leaps all sit behind story flags
+`mmo/STORYEND` says are set. `tests/fold_probe.py` folds one block of each
+kind and holds the table to every row under the source's count.
+
 ### People — the art rides along, and two things have to agree first
 
 The two games number their overworld cast differently, so a `spriteId` cannot

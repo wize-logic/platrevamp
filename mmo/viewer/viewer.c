@@ -30,6 +30,7 @@
 
 #include <errno.h>
 #include <stdarg.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -266,6 +267,11 @@ struct view_audio {
      */
     uint32_t base;             /* ring frames per output frame, 16.16 */
     uint32_t dev_rate;         /* what the device actually opened at */
+    const int16_t *sinc;       /* (VIEW_SINC_PHASES + 1) x VIEW_SINC_TAPS, Q14 */
+    long integral;             /* the governor's learned rate difference,
+                                * 16.16 either side of base */
+    long backlog_avg;          /* the backlog the governor steers by: a
+                                * four-second average, 0 until started */
     uint64_t dropped;
     uint64_t starved;
     uint64_t trimmed;
@@ -278,9 +284,16 @@ struct view_audio {
 #define VIEW_STEP_ONE   65536u
 #define VIEW_STEP_SWING   328u          /* 0.5 % */
 /* How far the step may move per pass of the governor, which runs once a
- * second. A rate that jumps is a pitch that jumps; this walks out a drift of
- * a third of a per cent in about six seconds, which no ear follows. */
+ * second -- and it has to actually run once a second for this to mean what
+ * it says. It ran every frame until 2026-09-10, so the walk below was
+ * sixty times faster than written: measured on the RG556, the rate went
+ * from +0.29% to the -0.50% clamp inside a second of a stall, an eight-cent
+ * bend the ear reads as the music sagging. A rate that jumps is a pitch
+ * that jumps; at one pass a second this walks out a drift of a third of a
+ * per cent in about six seconds, which no ear follows, and a stall is the
+ * pacer's to make up (it does, now), not this reader's. */
 #define VIEW_STEP_SLEW     32u
+#define VIEW_GOVERNOR_MS 1000u
 
 static void view_ring_frame(const struct platrevamp_view_shm *v, uint32_t i,
                             int *l, int *r)
@@ -304,15 +317,131 @@ static void view_ring_frame(const struct platrevamp_view_shm *v, uint32_t i,
  *
  * Reading with a fractional step spends the same difference as a pitch offset
  * instead. Half a per cent is eight cents; the mismatches actually seen are a
- * third of that, and no seam is left in the waveform at all. Leaning linearly
- * between two audio frames is enough because the step is within a few
- * thousandths of one: this is a sub-sample delay, not a resample, and its
- * error is under an LSB.
+ * third of that, and no seam is left in the waveform at all.
+ *
+ * HOW THE FRAME BETWEEN TWO FRAMES IS MADE MATTERS, and leaning linearly
+ * between the two neighbours -- what this did until 2026-09-11 -- was
+ * reasoned to be a sub-sample delay with an error under an LSB. It is not.
+ * A lean at fraction a reads a sinusoid at cos(pi f a / fs) of its height:
+ * at the midpoint that is -0.7 dB at 6 kHz, -2 dB at 10 kHz and -5 dB at
+ * 15 kHz. At a step of one and a fraction that never moves that is a fixed
+ * treble shade nobody hears. At the handheld's +0.29 per cent the fraction
+ * sweeps the whole way round 140 times a second, so every bright note
+ * carried a 140 Hz tremolo of the treble, sidebands 140 Hz either side of
+ * each partial -- a fine grain over sustained notes, on the one platform
+ * that is display-locked and on none that is not. Which is what the owner
+ * had been reporting.
+ *
+ * So each output frame is a windowed sinc over sixteen ring frames
+ * (view_audio_sinc_build): flat to a hundredth of a decibel through 18 kHz
+ * at every phase, and at phase zero the taps are exactly one and fifteen
+ * zeros, so a device that took the game's rate still gets the ring's own
+ * samples bit for bit. The table holds 128 phases and the taps are leaned
+ * between the two nearest for the fraction's last nine bits, because a
+ * phase snapped to a 128th of a frame is a delay error of up to four
+ * thousandths of a frame, sawing at the sweep's harmonics and putting a
+ * spur forty decibels under every treble partial; leaned, it is under
+ * seventy. Thirty-two multiplies a channel a frame is nothing an audio
+ * thread notices.
  *
  * THE SOUND LEANS BETWEEN FRAMES AND THE PICTURE MAY NOT. tests/pace_test.sh
  * holds the window to that, by a plain grep of this file -- see the note
  * there -- so this comment says "leaning" and means it.
  */
+/* The step the callback last read the ring at and the ring frame it will
+ * read next, for a tap in the same process (the handheld's shim records
+ * them beside every burst) so a session's delivered stream can be
+ * reproduced from the mixer's dump and compared, sample for sample. */
+volatile uint32_t platrevamp_view_audio_step;
+volatile uint32_t platrevamp_view_audio_tail;
+volatile uint32_t platrevamp_view_audio_frac;
+
+#define VIEW_SINC_TAPS   16
+#define VIEW_SINC_PHASES 128
+#define VIEW_SINC_BEFORE 7              /* frames behind the read head */
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/* Bessel I0 by its series, enough for a Kaiser window. */
+static double view_bessel_i0(double x)
+{
+    double sum = 1.0, term = 1.0, hx = x / 2.0;
+    int k;
+
+    for (k = 1; k < 40; k++) {
+        term *= (hx / k) * (hx / k);
+        sum += term;
+        if (term < sum * 1e-12) break;
+    }
+    return sum;
+}
+
+/*
+ * The table: sinc at the phase, under a Kaiser window (beta 6), each phase
+ * scaled to sum to one so a constant passes as itself. Cutoff at the
+ * Nyquist rate exactly, which is what makes phase zero the identity. Built
+ * once when the device opens; 4 KB. Q14, because the identity's centre tap
+ * is one and a Q15 one in sixteen bits is 32768, which is -32768: the first
+ * build of this negated every frame at phase zero, a full-scale seam 140
+ * times a second (measured 2026-09-11, 5,504 jumps in two minutes of the
+ * title). Fourteen bits of fraction is still four times the resolution of
+ * the samples.
+ */
+static int16_t *view_audio_sinc_build(void)
+{
+    /* One row past the last phase: phase 128 is phase 0 one frame on, so
+     * the lean between phases 127 and 128 has a row to lean towards. */
+    int16_t *tab = malloc(sizeof(int16_t) * (VIEW_SINC_PHASES + 1)
+                          * VIEW_SINC_TAPS);
+    const double beta = 6.0, half = VIEW_SINC_TAPS / 2.0;
+    double i0b;
+    int p, k;
+
+    if (tab == NULL) return NULL;
+    i0b = view_bessel_i0(beta);
+    for (p = 0; p <= VIEW_SINC_PHASES; p++) {
+        double h[VIEW_SINC_TAPS], sum = 0.0;
+        double a = (double)p / VIEW_SINC_PHASES;
+        long acc = 0;
+
+        for (k = 0; k < VIEW_SINC_TAPS; k++) {
+            double x = (double)(k - VIEW_SINC_BEFORE) - a;
+            double r = x / half, w, sn;
+
+            w = r * r < 1.0 ? view_bessel_i0(beta * sqrt(1.0 - r * r)) / i0b
+                            : 0.0;
+            sn = x == 0.0 ? 1.0 : sin(M_PI * x) / (M_PI * x);
+            h[k] = sn * w;
+            sum += h[k];
+        }
+        for (k = 0; k < VIEW_SINC_TAPS; k++) {
+            long q = (long)floor(h[k] / sum * 16384.0 + 0.5);
+
+            tab[p * VIEW_SINC_TAPS + k] = (int16_t)q;
+            acc += q;
+        }
+        /* Rounding left the phase a unit or two off unity: the centre tap
+         * takes the difference, so every phase sums to exactly 16384 and a
+         * constant input is a constant output at every phase. */
+        tab[p * VIEW_SINC_TAPS + VIEW_SINC_BEFORE] += (int16_t)(16384 - acc);
+    }
+    /* The one property everything above rests on, checked rather than
+     * trusted: phase zero is one and fifteen zeros. */
+    for (k = 0; k < VIEW_SINC_TAPS; k++) {
+        int16_t want = k == VIEW_SINC_BEFORE ? 16384 : 0;
+
+        if (tab[k] != want) {
+            view_audio_logf("sinc: phase 0 tap %d is %d, not %d -- the table"
+                            " is wrong and the plain lean is used", k,
+                            (int)tab[k], (int)want);
+            free(tab);
+            return NULL;
+        }
+    }
+    return tab;
+}
+
 static void view_audio_cb(void *arg, Uint8 *stream, int len)
 {
     struct view_audio *a = (struct view_audio *)arg;
@@ -341,17 +470,44 @@ static void view_audio_cb(void *arg, Uint8 *stream, int len)
     frac = a->frac;
     step = a->step != 0 ? a->step
                         : (a->base != 0 ? a->base : VIEW_STEP_ONE);
-    /* Two ring frames make one of these: the head sits on the first and leans
-     * towards the second, so the loop stops one short of the writer rather
-     * than leaning on a frame that is not there yet. */
-    while (n < want && head - a->tail >= 2u) {
-        int l0, r0, l1, r1;
-        int w = (int)(frac >> 8);       /* 0..255, the weight on the second */
+    platrevamp_view_audio_step = step;
+    platrevamp_view_audio_tail = a->tail;
+    platrevamp_view_audio_frac = frac;
+    /* Sixteen ring frames make one of these, seven behind the head and
+     * eight from it on, so the loop stops eight short of the writer rather
+     * than leaning on a frame that is not there yet. The seven behind were
+     * played already and the writer is a cushion away from reaching them. */
+    while (n < want && head - a->tail >= (uint32_t)(VIEW_SINC_TAPS - VIEW_SINC_BEFORE) + 1u) {
+        if (a->sinc != NULL) {
+            const int16_t *h0 = a->sinc
+                + (frac >> (16 - 7)) * VIEW_SINC_TAPS;   /* 128 phases */
+            const int16_t *h1 = h0 + VIEW_SINC_TAPS;     /* the next one */
+            int32_t rem = (int32_t)(frac & 0x1FFu);      /* the last 9 bits */
+            int32_t sl = 0, sr = 0;
+            int l, r, k;
 
-        view_ring_frame(v, a->tail, &l0, &r0);
-        view_ring_frame(v, a->tail + 1u, &l1, &r1);
-        out[n * 2 + 0] = (int16_t)(l0 + (((l1 - l0) * w) >> 8));
-        out[n * 2 + 1] = (int16_t)(r0 + (((r1 - r0) * w) >> 8));
+            for (k = 0; k < VIEW_SINC_TAPS; k++) {
+                int32_t h = h0[k] + ((((int32_t)h1[k] - h0[k]) * rem) >> 9);
+
+                view_ring_frame(v, a->tail + (uint32_t)k - VIEW_SINC_BEFORE,
+                                &l, &r);
+                sl += h * l;
+                sr += h * r;
+            }
+            sl = (sl + 8192) >> 14;
+            sr = (sr + 8192) >> 14;
+            out[n * 2 + 0] = (int16_t)(sl > 32767 ? 32767 : sl < -32768 ? -32768 : sl);
+            out[n * 2 + 1] = (int16_t)(sr > 32767 ? 32767 : sr < -32768 ? -32768 : sr);
+        } else {
+            /* No table (the malloc failed): the plain lean, as before. */
+            int l0, r0, l1, r1;
+            int w = (int)(frac >> 8);
+
+            view_ring_frame(v, a->tail, &l0, &r0);
+            view_ring_frame(v, a->tail + 1u, &l1, &r1);
+            out[n * 2 + 0] = (int16_t)(l0 + (((l1 - l0) * w) >> 8));
+            out[n * 2 + 1] = (int16_t)(r0 + (((r1 - r0) * w) >> 8));
+        }
         n++;
         frac += step;
         a->tail += frac >> 16;
@@ -447,6 +603,8 @@ static SDL_AudioDeviceID view_audio_open(struct view_audio *a,
         return 0;
     }
     a->dev_rate = (uint32_t)(have.freq > 0 ? have.freq : want.freq);
+    if (a->sinc == NULL)
+        a->sinc = view_audio_sinc_build();
     view_audio_rebase(a);
     fprintf(stderr, "platrevamp-view: audio at %d Hz%s%s\n", have.freq,
             device ? " on " : "", device ? device : "");
@@ -1564,6 +1722,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
     enum view_state state = VIEW_WAITING;
     int audio_started = 0, running = 1, stalled = 0, rc = 0, focus_shown = -1;
     uint64_t starved_seen = 0;
+    Uint64 governor_next = 0;       /* the governor's next pass, in ticks */
     uint32_t last_seq = 0;
     unsigned tick = 0, waited_ms = 0, shot_frames = 0;
     Uint64 next_tick = 0, t0 = SDL_GetTicks64();
@@ -1733,6 +1892,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                     starved_seen = starved_now;
                     SDL_PauseAudioDevice(adev, 1);
                     audio_started = 0;
+                    audio.backlog_avg = 0;
                     view_audio_logf("starve: paused, %llu frames padded so far",
                                     (unsigned long long)starved_now);
                 }
@@ -1797,7 +1957,8 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
              * be the only thing that ever moves it -- which is exactly what
              * this did before the handheld needed otherwise.
              */
-            if (adev != 0 && audio_started) {
+            if (adev != 0 && audio_started
+                && SDL_GetTicks64() >= governor_next) {
                 uint32_t head = __atomic_load_n(&vw->shm->audio_head,
                                                 __ATOMIC_ACQUIRE);
                 /* The cushion to hold, and it is the one playback starts on
@@ -1819,6 +1980,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                  * callback must not wait behind that. */
                 steering = vw->vsync
                            && mmo_plat_vsync_next(&refresh, &refresh_period) > 0;
+                governor_next = SDL_GetTicks64() + VIEW_GOVERNOR_MS;
 
                 SDL_LockAudioDevice(adev);
                 backlog = head - audio.tail;
@@ -1829,9 +1991,29 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                     backlog -= skip;
                 }
                 /* Read faster than the game writes while the cushion is deep,
-                 * slower while it is thin. The divisor sets how hard: a full
-                 * cushion of error asks for five per cent, so the clamp holds
-                 * until the error is down to a tenth of the cushion. */
+                 * slower while it is thin. TWO TERMS, because the two things
+                 * this corrects have different shapes. The standing rate
+                 * difference -- a display-locked guest making a third of a
+                 * per cent more audio than the device drains, for the whole
+                 * session -- is learned by the integral, slowly: a cushion's
+                 * worth of error moves it a twentieth of a per cent a second,
+                 * so it settles in a minute and then holds the pitch where
+                 * the rates actually meet, with the backlog on its target.
+                 * The proportional term is for what is left: a burst of
+                 * made-up frames after a stall, a sample taken a frame early.
+                 * It was one part in twenty, which asked for the whole half
+                 * per cent over a fifth of a cushion, and measured on the
+                 * RG556 (2026-09-10) it followed every 500-frame ripple with
+                 * a quarter of a per cent of pitch, a slow four-cent glide
+                 * that never settled. One part in a hundred of a four-second
+                 * average asks a few hundredths of a per cent for the same
+                 * ripple -- under a cent -- and the integral carries the
+                 * standing part. Its gain is small on purpose: at one part
+                 * in eight hundred the loop, with the average's lag in it,
+                 * overshot to the clamp at start and then swung the rate a
+                 * sixth of a per cent either way for the rest of the session
+                 * (measured 2026-09-11); at one in two thousand it settles in
+                 * about twenty seconds with nothing to hear. */
                 /* The pitch first, the cushion second. The ratio is read
                  * off the page every pass, so a game that changes its mixer's
                  * rate mid-session is followed rather than played wrong for
@@ -1844,10 +2026,36 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                 if (!steering) {
                     want_step = base;
                 } else {
-                    err = (long)backlog - (long)target;
-                    want_step = base
-                                + (err * base)
-                                  / ((long)(target != 0 ? target : 1u) * 20L);
+                    long tgt = (long)(target != 0 ? target : 1u);
+
+                    /* THE BACKLOG IS STEERED BY ITS AVERAGE, not by the
+                     * sample. The writer lands a whole frame's audio at a
+                     * time and a made-up frame lands two, so any one reading
+                     * is off by up to a frame or two of ring depending on
+                     * where the writer was; steering the pitch by that is
+                     * steering it by noise. Four seconds of averaging takes
+                     * the noise out and leaves what is real -- a cushion
+                     * that is actually walking -- with a delay no ear can
+                     * connect to anything. NOT seeded from the display's
+                     * measured period: that seed read 59.68 Hz for a 60.00
+                     * panel on 2026-09-11 and started the integral a third
+                     * of a per cent the wrong way, forty seconds pinned at
+                     * the clamp. The period estimate is for pacing, where
+                     * the marks themselves keep it honest; here only the
+                     * backlog can. */
+                    if (audio.backlog_avg <= 0)
+                        audio.backlog_avg = (long)backlog;
+                    else
+                        audio.backlog_avg += ((long)backlog
+                                              - audio.backlog_avg) / 4;
+                    err = audio.backlog_avg - (long)target;
+                    audio.integral += (err * base) / (tgt * 2000L);
+                    if (audio.integral > (long)VIEW_STEP_SWING)
+                        audio.integral = (long)VIEW_STEP_SWING;
+                    if (audio.integral < -(long)VIEW_STEP_SWING)
+                        audio.integral = -(long)VIEW_STEP_SWING;
+                    want_step = base + audio.integral
+                                + (err * base) / (tgt * 100L);
                     if (want_step < base - (long)VIEW_STEP_SWING)
                         want_step = base - (long)VIEW_STEP_SWING;
                     if (want_step > base + (long)VIEW_STEP_SWING)

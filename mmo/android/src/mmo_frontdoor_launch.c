@@ -12,6 +12,7 @@
 #include "platform.h"
 #include "soundcompose.h"
 #include "followcompose.h"
+#include "speciescompose.h"
 
 static char s_root[MMO_LAUNCH_PATH];
 static char s_dir[MMO_LAUNCH_PATH + 8];
@@ -364,6 +365,40 @@ int fdl_compose(int track, const char *pt, const char *hg, const char *bw,
     s.soundtrack = track;
     s.soundfont = MMO_SOUNDFONT_FOLLOW;
     return mmo_soundcompose_ensure(&s, s_exe, note, ud, err, errcap);
+}
+
+/*
+ * AND THE POKEMON A BLACK CARTRIDGE ADDS, out of the two the door already made
+ * the player choose, into the same mods folder.
+ *
+ * The app is where this matters most. A desktop install could at least be
+ * handed `mods/imports` out of a checkout by somebody who had one; a device
+ * never could -- the folder the app makes for packages was not even writable
+ * from adb until 2026-09-08 -- so every handheld that has ever run this drew
+ * Platinum's own art and refused every species past 493. The owner reported it
+ * twice as the client ignoring their cartridges, which is exactly what it looks
+ * like from the outside.
+ *
+ * A refusal is not a refusal to play, the desktop's rule: 1 when the package is
+ * there to load, 0 when the reason is the player's, -1 on a real failure.
+ */
+int fdl_compose_species(const char *pt, const char *bw, int world,
+                        void (*note)(void *ud, const char *line), void *ud,
+                        char *err, size_t errcap)
+{
+    mmo_launch_settings s;
+
+    if (s_root[0] == '\0') {
+        snprintf(err, errcap, "the app has no directory of its own to"
+                 " fill into");
+        return -1;
+    }
+    mmo_launch_defaults(&s);
+    snprintf(s.rom, sizeof s.rom, "%s", pt != NULL ? pt : "");
+    snprintf(s.rom_bw, sizeof s.rom_bw, "%s", bw != NULL ? bw : "");
+    if (world)
+        snprintf(s.mods, sizeof s.mods, "hgss");
+    return mmo_speciescompose_ensure(&s, s_exe, note, ud, err, errcap);
 }
 
 /*

@@ -244,6 +244,11 @@ extern void platrevamp_trade_pump(FieldSystem *fs);
  * so the field is never settled while one is running, and the
  * traffic that runs it has to keep moving through all of that. */
 extern void platrevamp_contest_link_pump(void);
+/* The headless link-contest station: asks for a group, runs the contest the
+ * seat starts, and holds the pen the acting round wants. Off unless
+ * PLATREVAMP_LAB_CONTEST_LINK names one. mmo/mods/platrevamp/src/platrevamp_contest_lab.c */
+extern void platrevamp_contest_lab_attach(platrevamp_client *c);
+extern void platrevamp_contest_lab_frame(FieldSystem *fs, int settled);
 extern void platrevamp_trade_tick(void);
 extern void platrevamp_gtl_attach(platrevamp_client *c);
 extern void platrevamp_gtl_mark_pending(void);
@@ -270,6 +275,9 @@ extern void platrevamp_apricorn_attach(platrevamp_client *c);          /* platre
 extern void platrevamp_apricorn_tick(FieldSystem *fs);
 extern void platrevamp_fieldmove_attach(platrevamp_client *c);         /* platrevamp_fieldmove.c */
 extern void platrevamp_card_attach(platrevamp_client *c);              /* platrevamp_card.c */
+extern void platrevamp_look_attach(platrevamp_client *c);              /* platrevamp_look.c */
+extern int platrevamp_look_body_gfx(int gfx, int gender);           /* platrevamp_look.c */
+extern int platrevamp_look_state_gfx(int look, int playerState);    /* platrevamp_look.c */
 extern void platrevamp_fieldmove_tick(FieldSystem *fs);
 extern int platrevamp_encounter_field_busy(const FieldSystem *fs);  /* platrevamp_encounter.c */
 extern void platrevamp_encounter_defer(int foe_species, int foe_level);
@@ -295,6 +303,9 @@ extern int platrevamp_offline_export_tick(platrevamp_client *c);
 /* platrevamp_import.c: a save read on the way out, and one offered on the way in.
  * Answers 1 on the frame the session should end on a save the server took. */
 extern int platrevamp_import_tick(platrevamp_client *c);
+/* platrevamp_playtime.c: the play-time clock, wound from the host's clock
+ * because the port fires no timer for the engine's own counter. */
+extern void platrevamp_playtime_tick(void);
 
 /* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
  * client's copy of that arithmetic to be checked against. Off unless asked for,
@@ -829,6 +840,7 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
     platrevamp_union_attach(g_client);
     platrevamp_trade_attach(g_client);
     platrevamp_contest_link_attach(g_client);
+    platrevamp_contest_lab_attach(g_client);
     platrevamp_gtl_attach(g_client);
     platrevamp_player_attach(g_client);
     platrevamp_widget_attach(g_client);
@@ -839,6 +851,7 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
     platrevamp_apricorn_attach(g_client);
     platrevamp_fieldmove_attach(g_client);
     platrevamp_card_attach(g_client);
+    platrevamp_look_attach(g_client);
 }
 
 /* A session is wanted when PLATREVAMP_SESSION says so. That is the play path:
@@ -2257,7 +2270,10 @@ static int warp_bump(PlayerAvatar *av, int dir)
     return TileBehavior_IsDoor(behavior) == TRUE;
 }
 
-/* Catalog bodies have no run cycle. Keep the run speed, use walk frames. */
+/* A body that is not a player's sheet has no run cycle (a person's is four
+ * walks): keep the run speed, use walk frames. The player's own two and a
+ * composed look -- a hero sheet laid out like the player's, with its run
+ * -- keep the run. */
 int platrevamp_remap_movement(void *playerAvatar, int movementAction)
 {
     PlayerAvatar *av = playerAvatar;
@@ -2270,7 +2286,8 @@ int platrevamp_remap_movement(void *playerAvatar, int movementAction)
     if (obj == NULL)
         return movementAction;
     gfx = (int)MapObject_GetGraphicsID(obj);
-    if (gfx == MMO_APPEAR_GFX_PLAYER_M || gfx == MMO_APPEAR_GFX_PLAYER_F)
+    if (gfx == MMO_APPEAR_GFX_PLAYER_M || gfx == MMO_APPEAR_GFX_PLAYER_F
+        || mmo_appearance_look_of_gfx(gfx) >= 0)
         return movementAction;
     if (movementAction >= MOVEMENT_ACTION_RUN_NORTH
         && movementAction <= MOVEMENT_ACTION_RUN_EAST)
@@ -2303,6 +2320,15 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
     fs = pc_lab_field_system();
     if (fs == NULL || av != fs->playerAvatar)
         return;
+
+    /* HeartGold's follower does not watch the player: the player's own step
+     * code hands it the action and the tile to step onto (sub_0205D4B4 ->
+     * ov01_02205990). This is that hand-off, once the engine has committed
+     * the action (mods/platrevamp/src/platrevamp_follow_move.c). */
+    {
+        extern void platrevamp_follow_player_moved(FieldSystem *fs, MapObject *player, int action);
+        platrevamp_follow_player_moved(fs, (MapObject *)mapObj, movementAction);
+    }
 
     /* PLATREVAMP_MOVE_REPORT=1: the action the engine committed and the state it
      * came from, once per change. The question this answers is "is the player
@@ -4514,6 +4540,19 @@ static void apply_local_body(FieldSystem *fs)
     if (want == mmo_appearance_gender_gfx(s_player_gender >= 0 ? s_player_gender : 0)
         && s_pending_gfx >= 0)
         want = s_pending_gfx;
+    /* A composed look has a sheet a state (platrevamp_look.c), and the engine
+     * picks it itself through the patched Player_GetSpriteFromStateAndGender
+     * on every transition; what is seated here is the walk, and only while
+     * the avatar is walking, so a ride or a cast keeps the sheet the engine
+     * just chose. A look no package serves is the gender's trainer. */
+    if (mmo_appearance_look_of_gfx(want) >= 0) {
+        int look = mmo_appearance_look_of_gfx(want);
+        int state = PlayerAvatar_GetPlayerState(fs->playerAvatar);
+
+        want = platrevamp_look_state_gfx(look, state);
+        if (want < 0)
+            want = mmo_appearance_gender_gfx(s_player_gender >= 0 ? s_player_gender : 0);
+    }
     have = (int)MapObject_GetGraphicsID(obj);
     if (want == have)
         return;
@@ -5243,12 +5282,20 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         {
             MapObject *obj = PlayerAvatar_GetMapObject(av);
             u32 before = MapObject_GetGraphicsID(obj);
-            int want = ev->entity.has_body ? ev->entity.gfx : -1;
+            /* Always seated, body or not: PlayerAvatar_New asked the patched
+             * Player_GetSpriteFromStateAndGender, which answers the LOCAL
+             * look for the local gender, so a peer of our gender with no
+             * body of their own was built wearing our look. Their own walk
+             * -- a look the package serves, or the gender's trainer -- is
+             * what goes on. */
+            int want = ev->entity.has_body
+                           ? platrevamp_look_body_gfx(ev->entity.gfx, ev->entity.gender)
+                           : mmo_appearance_gender_gfx(ev->entity.gender);
             const char *fg = platrevamp_dev_env("PLATREVAMP_FAKE_GFX");
 
             /* PLATREVAMP_FAKE_GFX=N applies one id to the whole crowd; a
              * comma-list cycles. A body on the event wins. */
-            if (want < 0 && fg != NULL && fg[0] != '\0') {
+            if (!ev->entity.has_body && fg != NULL && fg[0] != '\0') {
                 int n = 0, pick = slot;
                 const char *p = fg;
 
@@ -5739,6 +5786,7 @@ void platrevamp_mod_frame(void)
      * report of what the player has is exactly what an offline run owes. Online
      * it answers once, on a save the server took: the window is drawing the
      * character that save replaced, and the join is what reads the new one. */
+    platrevamp_playtime_tick();
     if (platrevamp_import_tick(g_client))
         leave_session("your save is this character now; back to the launcher,"
                       " and Play carries on as it", LEAVE_SUPERSEDED);
@@ -6691,6 +6739,10 @@ void platrevamp_mod_frame(void)
      * thing to a server that has nothing to say about it, which is what made it
      * untestable without one. */
     platrevamp_follow_tick(fs, field_settled(fs));
+    {
+        extern void platrevamp_follow_move_tick(FieldSystem *fs);
+        platrevamp_follow_move_tick(fs);
+    }
 
     if (fs != NULL && fs->saveData != NULL
         && FieldSystem_IsRunningFieldMap(fs)) {
@@ -6702,6 +6754,11 @@ void platrevamp_mod_frame(void)
      * asked for closing again, and while one is up the field is not. */
     platrevamp_apps_pump(fs);
     platrevamp_contest_link_pump();
+    /* Beside the relay and outside the settled gate for the same reason: the
+     * station holds the pen while the contest's own application is up, which is
+     * exactly when the field is not settled. It reads `settled` itself, for the
+     * one frame it needs one -- the frame it asks for a group. */
+    platrevamp_contest_lab_frame(fs, settled);
     /* WHY THE FIELD IS BUSY, which is the question behind every screen that
      * never opened. `settled` is four conditions and the log only ever showed
      * the verdict; this shows which one is holding, and only when it changes.

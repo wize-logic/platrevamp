@@ -210,121 +210,26 @@ static void Lobby_CycleFocus(Lobby *lobby)
     *slot = sFocusBorder[lobby->cycleIndex++];
 }
 
-/* Which trainer class draws the body a player picked. One table, read by
+/* Which trainer class draws the body a player picked. One answer, read by
  * three pictures that have to agree: the preview beside this list, the
  * portrait on the trainer card (platrevamp_card.c) and the front the other
- * player sees across a duel (platrevamp_link.c). Twenty-six of the offered
- * bodies have no row and can have none: they are people this game draws in
- * the field and never drew in a fight -- a mother, a receptionist, a baby in
- * a pram -- so there is no picture of them to put on a card or across a
- * battle, and the player's own stands in. */
-static const struct {
-    int gfx;
-    enum TrainerClass cls;
-} sGfxClass[] = {
-    { 0, TRAINER_CLASS_PLAYER_MALE },
-    { 97, TRAINER_CLASS_PLAYER_FEMALE },
-    { 1, TRAINER_CLASS_NINJA_BOY },
-    { 2, TRAINER_CLASS_TWINS },
-    { 3, TRAINER_CLASS_SCHOOL_KID_MALE },
-    { 4, TRAINER_CLASS_YOUNGSTER },
-    { 5, TRAINER_CLASS_BUG_CATCHER },
-    { 6, TRAINER_CLASS_LASS },
-    { 7, TRAINER_CLASS_BATTLE_GIRL },
-    { 8, TRAINER_CLASS_SCHOOL_KID_FEMALE },
-    { 9, TRAINER_CLASS_BREEDER_MALE },
-    { 10, TRAINER_CLASS_GUITARIST },
-    { 11, TRAINER_CLASS_ACE_TRAINER_MALE },
-    { 12, TRAINER_CLASS_BREEDER_FEMALE },
-    { 13, TRAINER_CLASS_BEAUTY },
-    { 14, TRAINER_CLASS_ACE_TRAINER_FEMALE },
-    { 15, TRAINER_CLASS_POKEFAN_MALE },
-    { 16, TRAINER_CLASS_POKEFAN_FEMALE },
-    { 17, TRAINER_CLASS_VETERAN },
-    { 18, TRAINER_CLASS_VETERAN },
-    { 19, TRAINER_CLASS_COLLECTOR },
-    { 20, TRAINER_CLASS_HIKER },
-    { 22, TRAINER_CLASS_REPORTER },
-    { 23, TRAINER_CLASS_CAMERAMAN },
-    { 29, TRAINER_CLASS_SCIENTIST },
-    { 30, TRAINER_CLASS_SCIENTIST },
-    { 31, TRAINER_CLASS_ROUGHNECK },
-    { 32, TRAINER_CLASS_SKIER_MALE },
-    { 33, TRAINER_CLASS_SKIER_FEMALE },
-    { 34, TRAINER_CLASS_POLICEMAN },
-    { 35, TRAINER_CLASS_IDOL },
-    { 36, TRAINER_CLASS_GENTLEMAN },
-    { 37, TRAINER_CLASS_SOCIALITE },
-    { 38, TRAINER_CLASS_CYCLIST_MALE },
-    { 39, TRAINER_CLASS_CYCLIST_FEMALE },
-    { 40, TRAINER_CLASS_WORKER },
-    { 41, TRAINER_CLASS_RANCHER },
-    { 42, TRAINER_CLASS_COWGIRL },
-    { 43, TRAINER_CLASS_CLOWN },
-    { 44, TRAINER_CLASS_ARTIST },
-    { 45, TRAINER_CLASS_JOGGER },
-    { 46, TRAINER_CLASS_SWIMMER_MALE },
-    { 47, TRAINER_CLASS_SWIMMER_FEMALE },
-    { 48, TRAINER_CLASS_TUBER_FEMALE },
-    { 49, TRAINER_CLASS_TUBER_MALE },
-    { 50, TRAINER_CLASS_RUIN_MANIAC },
-    { 51, TRAINER_CLASS_BLACK_BELT },
-    { 52, TRAINER_CLASS_CAMPER },
-    { 53, TRAINER_CLASS_PICNICKER },
-    { 54, TRAINER_CLASS_FISHERMAN },
-    { 55, TRAINER_CLASS_PARASOL_LADY },
-    { 56, TRAINER_CLASS_SAILOR },
-    { 59, TRAINER_CLASS_WAITER },
-    { 60, TRAINER_CLASS_WAITRESS },
-    { 62, TRAINER_CLASS_RICH_BOY },
-    { 63, TRAINER_CLASS_LADY },
-    { 68, TRAINER_CLASS_ACE_TRAINER_SNOW_MALE },
-    { 69, TRAINER_CLASS_ACE_TRAINER_SNOW_FEMALE },
-    { 70, TRAINER_CLASS_PSYCHIC_MALE },
-    { 124, TRAINER_CLASS_GALACTIC_GRUNT_MALE },
-    { 125, TRAINER_CLASS_GALACTIC_GRUNT_FEMALE },
-    { 175, TRAINER_CLASS_MAID },
-    /* Looker fights as PI, which is his own picture and nobody else's. */
-    { 213, TRAINER_CLASS_PI },
-    { 120, TRAINER_CLASS_GALACTIC_BOSS },
-    { 121, TRAINER_CLASS_COMMANDER_MARS },
-    { 122, TRAINER_CLASS_COMMANDER_SATURN },
-    { 123, TRAINER_CLASS_COMMANDER_JUPITER },
-    { 134, TRAINER_CLASS_ELITE_FOUR_AARON },
-    { 135, TRAINER_CLASS_ELITE_FOUR_BERTHA },
-    { 136, TRAINER_CLASS_ELITE_FOUR_FLINT },
-    { 137, TRAINER_CLASS_ELITE_FOUR_LUCIAN },
-    { 126, TRAINER_CLASS_LEADER_ROARK },
-    { 127, TRAINER_CLASS_LEADER_GARDENIA },
-    { 128, TRAINER_CLASS_LEADER_WAKE },
-    { 129, TRAINER_CLASS_LEADER_MAYLENE },
-    { 130, TRAINER_CLASS_LEADER_FANTINA },
-    { 131, TRAINER_CLASS_LEADER_CANDICE },
-    { 132, TRAINER_CLASS_LEADER_BYRON },
-    { 133, TRAINER_CLASS_LEADER_VOLKNER },
-    { 138, TRAINER_CLASS_CHAMPION_CYNTHIA },
-    { 141, TRAINER_CLASS_TRAINER_CHERYL },
-    { 142, TRAINER_CLASS_TRAINER_RILEY },
-    { 143, TRAINER_CLASS_TRAINER_MARLEY },
-    { 144, TRAINER_CLASS_TRAINER_BUCK },
-    { 145, TRAINER_CLASS_TRAINER_MIRA },
-    { 148, TRAINER_CLASS_RIVAL },
-    { 169, TRAINER_CLASS_TOWER_TYCOON },
-    { 215, TRAINER_CLASS_FACTORY_HEAD },
-    { 216, TRAINER_CLASS_HALL_MATRON },
-    { 217, TRAINER_CLASS_CASTLE_VALET },
-    { 218, TRAINER_CLASS_ARCADE_STAR },
-};
-
+ * player sees across a duel (platrevamp_link.c). Platinum's two bodies are the
+ * engine's own player classes; a composed look's class is the one its
+ * package appended (platrevamp_look.c), and -1 when that package is not loaded,
+ * so the caller stands the gender's own player in. */
 int platrevamp_body_trainer_class(int gfx)
 {
-    unsigned i;
+    extern int platrevamp_look_front_class(int look);
+    int look;
 
-    for (i = 0; i < NELEMS(sGfxClass); i++) {
-        if (sGfxClass[i].gfx == gfx)
-            return (int)sGfxClass[i].cls;
-    }
-    return -1;
+    if (gfx == MMO_APPEAR_GFX_PLAYER_M)
+        return TRAINER_CLASS_PLAYER_MALE;
+    if (gfx == MMO_APPEAR_GFX_PLAYER_F)
+        return TRAINER_CLASS_PLAYER_FEMALE;
+    look = mmo_appearance_look_of_gfx(gfx);
+    if (look < 0)
+        return -1;
+    return platrevamp_look_front_class(look);
 }
 
 /* The same answer with the gender's own trainer standing in, for the two
@@ -389,29 +294,13 @@ static void Lobby_PrintPair(Window *window, enum HeapID heap,
     String_Free(vs);
 }
 
-static int Lobby_GfxAtAppearCursor(const mmo_creator *c)
-{
-    int seen = 0, i, total = mmo_appearance_count();
-
-    for (i = 0; i < total; i++) {
-        const mmo_appearance *a = mmo_appearance_at(i);
-
-        if (a == NULL || !a->offered)
-            continue;
-        if (seen == c->cursor)
-            return a->gfx;
-        seen++;
-    }
-    return -1;
-}
-
 static void Lobby_SyncPreview(Lobby *lobby)
 {
     mmo_creator *c = platrevamp_lobby_creator();
     int gfx = -1;
 
     if (c->step == MMO_CREATOR_APPEAR)
-        gfx = Lobby_GfxAtAppearCursor(c);
+        gfx = mmo_creator_appear_gfx_at(c, c->cursor);
     lobby->pendingGfx = gfx;
     lobby->pendingGender = c->gender;
 }

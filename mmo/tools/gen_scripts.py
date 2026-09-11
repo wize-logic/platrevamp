@@ -170,7 +170,52 @@ HAND_CLASSES = {"ShowPerson": "local", "ScrCmd_374": "local",
                 "PartyMonIsMine": "story,story",
                 "MovePersonFacing": "local,value,value,value,value",
                 "BufferPartyMonNick": "value,story",
-                "Random": "story,story"}
+                "Random": "story,story",
+                # HeartGold's movement-type command: a local object id and
+                # the type, read in that body (ScriptGetVar, ScriptReadHalfword)
+                # and in this game's SetMovementType. The source's sixteen
+                # uses set the follower (253) to one of its own gaits, which
+                # this game's patched command hands to the follower's own
+                # (mods/platrevamp/src/platrevamp_follow_move.c), or a person to a
+                # type both games number the same way.
+                "ScrCmd_109": "local,value",
+                # The follower's own commands (PLATREVAMP_ROWS below), each
+                # operand read in HeartGold's body: an immediate is a value,
+                # a var the answer lands in is `story`.
+                "ScrCmd_599": "plain", "ScrCmd_600": "plain",
+                "FollowMonFacePlayer": "plain",
+                "ToggleFollowingPokemonMovement": "value",
+                "WaitFollowingPokemonMovement": "plain",
+                "FollowingPokemonMovement": "value",
+                "ScrCmd_605": "value,value", "ScrCmd_606": "plain",
+                "ScrCmd_607": "plain", "ScrCmd_608": "plain",
+                "ScrCmd_609": "plain", "ScrCmd_729": "story",
+                "ScrCmd_730": "story", "SetFollowMonInhibitState": "value",
+                "ScrCmd_596": "story", "ScrCmd_597": "plain",
+                "ScrCmd_598": "value", "FollowerPokeIsEventTrigger": "value,story,story",
+                "GetFollowPokePartyIndex": "story"}
+
+# HEARTGOLD'S FOLLOWER COMMANDS, and the opcodes of this game they ride on.
+# This game has no follower commands to pair them with, so they are carried
+# on opcodes it never used: its table lists twenty `ScrCmd_Unused_*` slots
+# whose bodies no script of this game reaches (4..0x10, 0x13, 0x17..0x19,
+# 0x6A and 0x6E), and no HeartGold script uses those numbers either -- so a
+# ported script's opcode is unambiguous. Not 0x2A: that "unused" body is
+# SetOrCopyVar's, and the fold emits it. The client patches each slot's body
+# to the follower's own routine (patches/src/scrcmd.c.patch), and the WIDTHS
+# written for the row are HeartGold's, because that is what the ported bytes
+# carry and what the patched body reads. A slot this game later fills is
+# refused here rather than shared.
+PLATREVAMP_ROWS = {
+    "ScrCmd_599": 0x04, "ScrCmd_600": 0x05, "FollowMonFacePlayer": 0x06,
+    "ToggleFollowingPokemonMovement": 0x07,
+    "WaitFollowingPokemonMovement": 0x08, "FollowingPokemonMovement": 0x09,
+    "ScrCmd_605": 0x0A, "ScrCmd_606": 0x0B, "ScrCmd_607": 0x0C,
+    "ScrCmd_608": 0x0D, "ScrCmd_609": 0x0E, "ScrCmd_729": 0x0F,
+    "ScrCmd_730": 0x10, "SetFollowMonInhibitState": 0x13,
+    "ScrCmd_596": 0x17, "ScrCmd_597": 0x18, "ScrCmd_598": 0x19,
+    "FollowerPokeIsEventTrigger": 0x6E, "GetFollowPokePartyIndex": 0x6A,
+}
 
 # What this game's own macro calls an operand -> what a port may do with it.
 #
@@ -294,6 +339,49 @@ def pl_commands(pl: Path) -> dict[str, tuple[int, list[int]]]:
     return out
 
 
+# The movement-action tables' own lengths, measured rather than assumed:
+# HeartGold's `gMovementCmdTable` is one .word per action and this game's
+# `gMovementActionFuncs` one row per action. HeartGold's stops at 112 and this
+# game's at 153, and the eight the source has past 104 are its own: its
+# `MoveAction_105..112` are the legendary beasts' leaps and this game's
+# `MoveAction_105..116` are one-tile stair slides (src/unk_020655F4.c,
+# sub_02066824), so a counting name is vetoed here the way ScrCmd_258 is above.
+# tools/portscript.py lowers those eight itself (MOVE_LOWER).
+HG_MOVE_TABLE = "asm/unk_data_020FCBD8.s"
+PL_MOVE_TABLE = "src/unk_020EDBAC.c"
+NUMBERED_MOVE = re.compile(r"^MoveAction_\d+$")
+
+# The two names the trees chose differently for one body, each read in both
+# games before it earned its line. HeartGold's NurseJoyBow and this game's
+# PokecenterNurseBow both set anim group 9, hold eight frames and turn south
+# (pokeheartgold asm/unk_020632B0.s MapObjectMovementCmd100_Step0/1 against
+# src/unk_020655F4.c MovementAction_PokecenterNurseBow_Step0/1). The emote at
+# 103 is the same routine either side with the other game's picture at index 1
+# (a question mark there, a double exclamation here), and no HeartGold map
+# script issues it.
+HAND_MOVE_PAIRS = {"NurseJoyBow": "PokecenterNurseBow",
+                   "EmoteQuestionMark": "EmoteDoubleExclamationMark"}
+
+
+def move_tables(hg: Path, pl: Path) -> tuple[int, int]:
+    """How many actions each game's dispatch table has."""
+    src = (hg / HG_MOVE_TABLE).read_text()
+    at = src.index("\ngMovementCmdTable:")
+    n_hg = 0
+    for line in src[at + 1:].splitlines()[1:]:
+        if not re.match(r"^\s*\.word\s+gMovementCmdSteps_", line):
+            break
+        n_hg += 1
+    body = (pl / PL_MOVE_TABLE).read_text()
+    body = body.split("gMovementActionFuncs[MAX_MOVEMENT_ACTION]", 1)[1]
+    body = body.split("};", 1)[0]
+    n_pl = len(re.findall(r"^\s*\[MOVEMENT_ACTION_\w+\]\s*=", body, re.M))
+    if n_hg == 0 or n_pl == 0:
+        die("a movement action table moved (%s, %s)"
+            % (hg / HG_MOVE_TABLE, pl / PL_MOVE_TABLE))
+    return n_hg, n_pl
+
+
 def move_pairs(hg: Path, pl: Path) -> list[tuple[int, int, str]]:
     """Movement action pairs, by the shared macro name."""
     def consts(path: Path) -> dict[str, int]:
@@ -304,18 +392,33 @@ def move_pairs(hg: Path, pl: Path) -> list[tuple[int, int, str]]:
         return out
 
     def macro_codes(path: Path, names: dict[str, int]) -> dict[str, int]:
+        # HeartGold's macros spell most of their codes as the bare number
+        # (`.short 4`) and only a few through constants/movements.h; a reader
+        # that took only the named ones paired 18 of 112 and let the rest
+        # through on the assumption that the numbering agreed.
         out = {}
         for m in re.finditer(r"^\s*\.macro\s+(\w+)[^\n]*\n\s*\.short\s+(\w+)",
                              path.read_text(), re.M):
-            code = names.get(m.group(2))
+            word = m.group(2)
+            code = names.get(word)
+            if code is None and word.isdigit():
+                code = int(word)
             if code is not None:
                 out.setdefault(m.group(1), code)
         return out
 
+    n_hg, _n_pl = move_tables(hg, pl)
     hg_codes = macro_codes(hg / HG_MOVES, consts(hg / HG_MOVE_CONSTS))
     pl_codes = macro_codes(pl / PL_MOVES, consts(pl / PL_MOVE_CONSTS))
-    return sorted((hg_codes[n], pl_codes[n], n)
-                  for n in hg_codes.keys() & pl_codes.keys())
+    pairs = {n: n for n in hg_codes.keys() & pl_codes.keys()
+             if not NUMBERED_MOVE.match(n)}
+    for h, p in HAND_MOVE_PAIRS.items():
+        if h in hg_codes and p in pl_codes:
+            pairs[h] = p
+    # A macro past the source's own table (EmoteExclamation2 at 153) is a
+    # name with no row behind it in its own game and does not cross.
+    return sorted((hg_codes[n], pl_codes[p], n)
+                  for n, p in pairs.items() if hg_codes[n] < n_hg)
 
 
 def main(argv: list[str]) -> int:
@@ -419,6 +522,26 @@ def main(argv: list[str]) -> int:
         pair[o] = p
         bodies.append(o)
 
+    ours = []
+    hg_by_name = {r[0]: o for o, r in enumerate(hg_rows) if r is not None}
+    for name, p in PLATREVAMP_ROWS.items():
+        o = hg_by_name.get(name)
+        if o is None:
+            die("PLATREVAMP_ROWS names %s, which the source's macros do not" % name)
+        prow = pl_rows[p] if p < len(pl_rows) else None
+        if prow is None or not prow[0].startswith("ScrCmd_Unused_"):
+            die("opcode %d is %s, not one this game leaves unused; %s needs "
+                "another slot" % (p, prow[0] if prow else "empty", name))
+        if name not in HAND_CLASSES:
+            die("%s has no class in HAND_CLASSES" % name)
+        # The alignment paired the source's own unused command at the same
+        # number with it; that pairing was `foreign` and carried nothing.
+        for other, q in list(pair.items()):
+            if q == p:
+                del pair[other]
+        pair[o] = p
+        ours.append(o)
+
     def operand_class(pl_row, hg_row) -> str:
         """What a port may do with each of this command's operands, in order.
 
@@ -478,6 +601,15 @@ def main(argv: list[str]) -> int:
         lines.append("# HAND_ROWS), with every operand width agreeing: %s"
                      % ", ".join("%s -> %s" % (hg_rows[o][0], HAND_ROWS[hg_rows[o][0]])
                                  for o in bodies))
+    if ours:
+        lines.append("#")
+        lines.append("# And %d of the source's follower commands, carried on"
+                     % len(ours))
+        lines.append("# opcodes this game never used (tools/gen_scripts.py")
+        lines.append("# PLATREVAMP_ROWS); the widths are the source's, and the")
+        lines.append("# client's patched body reads them: %s"
+                     % ", ".join("%s -> %d" % (hg_rows[o][0], pair[o])
+                                 for o in ours))
     lines += [
         "#",
         "# THE OPERAND CLASS says what a port may do with the numbers, and a",
@@ -509,7 +641,8 @@ def main(argv: list[str]) -> int:
         widths = ",".join(str(w) for w in h[1]) or "-"
         lines.append("hg  %4d %4d  %-9s %-22s %-34s %s"
                      % (o, pair[o], widths,
-                        HAND_CLASSES.get(h[0], operand_class(p, h)), h[0], p[0]))
+                        HAND_CLASSES.get(h[0], operand_class(p, h)), h[0],
+                        "platrevamp:" + p[0] if o in ours else p[0]))
         kept += 1
     unpaired = 0
     for o, r in enumerate(hg_rows):
@@ -533,15 +666,20 @@ def main(argv: list[str]) -> int:
     moves = move_pairs(hg, pl)
     if not moves:
         die("no movement action pairs; a macro file or constants header moved")
+    n_hg_moves, n_pl_moves = move_tables(hg, pl)
     mv = [
         "# MOVEACT -- GENERATED by tools/gen_scripts.py; DO NOT EDIT.",
         "#",
         "# A HeartGold movement action -> this game's, paired on the macro",
-        "# name both trees chose for it. tools/portscript.py rewrites every",
-        "# ApplyMovement block it carries through this table; an action with",
-        "# no row is played as a delay of the same beat instead.",
+        "# name both trees chose for it (two spelt differently are paired by",
+        "# hand, bodies read). tools/portscript.py rewrites every ApplyMovement",
+        "# block it carries through this table; the source's own actions past",
+        "# the last row are lowered there (MOVE_LOWER), and a block naming an",
+        "# action neither knows refuses its whole entry.",
         "#",
-        "# Rows: mv <hg> <pl> <name>",
+        "# Rows: tables <hg count> <pl count>; mv <hg> <pl> <name>",
+        "",
+        "tables %d %d" % (n_hg_moves, n_pl_moves),
         "",
     ]
     for h, pnum, name in moves:

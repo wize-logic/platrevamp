@@ -1085,10 +1085,14 @@ same "runs kept with nothing confirming them" "$unconfirmed" "0"
 # does not carry is decided at port time and the un-taken side never lands, and
 # `tests/fold_probe.py` is that claim as one script. A variable nothing has set
 # reads zero, so `1` is greater, the equal-branch is not taken, and what comes
-# out is the first message and only it.
+# out is the first message and only it. The same probe folds three
+# ApplyMovement blocks through mmo/MOVEACT: a paired action keeps its number,
+# a leap past the table lands as this game's jumps, and an action the source's
+# own table lacks refuses the entry, and holds the table to every row under
+# the source's count.
 if command -v python3 >/dev/null 2>&1; then
-    same "a branch on a story that has not happened folds to" \
-         "$(python3 "$ROOT/tests/fold_probe.py" "$ROOT" 2>&1)" "folded [4]"
+    same "a branch on a story that has not happened folds to, and the movement clamp" \
+         "$(python3 "$ROOT/tests/fold_probe.py" "$ROOT" 2>&1)" "folded [4] moves ok"
 else
     ok "the fold left unchecked (no python3)"
 fi

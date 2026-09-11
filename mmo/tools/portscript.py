@@ -60,44 +60,110 @@ SCRIPT_TABLE_END = 0xFD13
 MOVEMENT_END = 254
 MOVEMENT_RECORD = 4          # a u16 action and a u16 count, in both games
 
-# The movement actions inside a carried block. The two games NUMBER the
-# shared set identically -- every name mmo/MOVEACT pairs lands on itself --
-# and HeartGold appends its own past this game's end (MAX_MOVEMENT_ACTION,
-# generated/movement_actions.h). An appended action would be read against a
-# table 154 long and assert in the draw, so it plays as a delay of the same
-# beat instead: the nurse's bow becomes a pause, and the scene lives.
-MOVE_MAX_PL = 154
+# The movement actions inside a carried block. mmo/MOVEACT pairs the two
+# games' actions by macro name, bodies read where the names differ, and its
+# `tables` row is each game's own count: the source dispatches 113
+# (gMovementCmdTable) and this game 154 (gMovementActionFuncs). The 105 the
+# source has in common with this game NUMBER identically, which is a
+# measurement and not a premise: the reader used to pair 18 by name and let
+# the rest through on the assumption, and the eight past 104 broke it: the
+# source's 105..112 are the legendary beasts' leaps out of Burned Tower,
+# Route 42, Cianwood and Vermilion, and this game's 105..116 are one-tile
+# stair slides that the same numbers would have played instead.
 MOVE_DELAY = 63              # MOVEMENT_ACTION_DELAY_8
 
-# Nothing demotes any more: the draw itself clamps an anim group a cooked
-# billboard cannot wear to standing (ov5_021EB1A0.c.patch), so a native
-# sprite bows and gives while a cooked one stands through the beat.
-MOVE_DEMOTE: set = set()
 
-
-def _move_pairs() -> dict[int, int]:
-    out: dict[int, int] = {}
+def _move_table() -> tuple[dict[int, int], int, int]:
+    pairs: dict[int, int] = {}
+    n_hg = n_pl = 0
     path = Path(__file__).resolve().parent.parent / "MOVEACT"
     if path.is_file():
         for line in path.read_text().splitlines():
             m = re.match(r"^mv\s+(\d+)\s+(\d+)\s", line)
             if m:
-                out[int(m.group(1))] = int(m.group(2))
+                pairs[int(m.group(1))] = int(m.group(2))
+            m = re.match(r"^tables\s+(\d+)\s+(\d+)", line)
+            if m:
+                n_hg, n_pl = int(m.group(1)), int(m.group(2))
+    return pairs, n_hg, n_pl
+
+
+_MOVES, MOVE_MAX_HG, MOVE_MAX_PL = _move_table()
+
+# THE LEAPS, as this game's own jumps. Each of the source's eight is two hops
+# (pokeheartgold asm/unk_020632B0.s, MapObjectMovementCmd105..112_Step0/2
+# through sub_020632B0: a signed tile offset per axis, a facing, a frame count
+# and anim group 3, with SEQ_SE_DP_DANSA on take-off), and 109's table reuses
+# 107's steps. This game has no arc that covers five tiles in fifteen frames,
+# so a hop lands tile for tile on the jumps it does have: JumpFar is two tiles
+# in sixteen frames and JumpNearFast one in eight, both on anim group 3 with
+# the same take-off sound (src/unk_020655F4.c, MovementAction_InitJump). The
+# axis the source faces during the hop goes last, so the object lands facing
+# the way its script expects, and the beat runs long: 105 takes 72 frames
+# here against 27 there. Deriving the source's own arc (its sine-height hop
+# and its terrain re-seat, ~270 lines of thumb) would make the beat exact
+# and was left: it needs a dispatcher patch for a ninth-and-up table, and no
+# scene that folds today reaches these; every one sits behind a story flag
+# mmo/STORYEND says is set. JumpFarther (three tiles) is not used: its anim
+# group is 10 and a person's draw table stops at 8 (ov5_021EB1A0.c.patch
+# stands such a pose still).
+#
+# A hop is (east tiles, south tiles, facing axis) with north and west negative.
+_JUMP_FAR = {"N": 56, "S": 57, "W": 58, "E": 59}
+_JUMP_NEAR = {"N": 52, "S": 53, "W": 54, "E": 55}
+
+
+def _axis(n: int, pos: str, neg: str) -> list[tuple[int, int]]:
+    if n == 0:
+        return []
+    d = pos if n > 0 else neg
+    n = abs(n)
+    out = []
+    if n // 2:
+        out.append((_JUMP_FAR[d], n // 2))
+    if n % 2:
+        out.append((_JUMP_NEAR[d], 1))
     return out
 
 
-_MOVES = _move_pairs()
+def _hops(*hops: tuple[int, int, str]) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for dx, dz, face in hops:
+        x = _axis(dx, "E", "W")
+        z = _axis(dz, "S", "N")
+        out += (z + x) if face in "EW" else (x + z)
+    return out
 
 
-def port_movement(blk: bytes, player: bool = False) -> bytes:
+MOVE_LOWER: dict[int, list[tuple[int, int]]] = {
+    105: _hops((0, 5, "S"), (4, 0, "E")),
+    106: _hops((2, 0, "E"), (-1, 5, "S")),
+    107: _hops((3, -1, "E"), (0, 4, "S")),
+    108: _hops((2, 5, "S"), (0, 5, "S")),
+    109: _hops((3, -1, "E"), (0, 4, "S")),
+    110: _hops((2, 4, "S"), (0, 5, "S")),
+    111: _hops((0, 2, "S"), (2, 0, "E")),
+    112: _hops((4, 0, "E"), (4, 0, "E")),
+}
+
+
+def port_movement(blk: bytes) -> bytes | None:
+    """A carried block in this game's actions, or None when the source names
+    an action its own table does not have; a block off the end of a
+    113-entry table is corruption, not a beat to keep."""
     out = bytearray()
     for off in range(0, len(blk), MOVEMENT_RECORD):
         act, count = struct.unpack_from("<HH", blk, off)
-        if act != MOVEMENT_END:
-            act = _MOVES.get(act, act if act < MOVE_MAX_PL else MOVE_DELAY)
-            if act in MOVE_DEMOTE and not player:
-                act = MOVE_DELAY
-        out += struct.pack("<HH", act, count)
+        if act == MOVEMENT_END:
+            out += struct.pack("<HH", act, count)
+        elif act in _MOVES:
+            out += struct.pack("<HH", _MOVES[act], count)
+        elif act in MOVE_LOWER:
+            for _ in range(count):
+                for a, c in MOVE_LOWER[act]:
+                    out += struct.pack("<HH", a, c)
+        else:
+            return None
     return bytes(out)
 
 # How far a fold may run before it is called a loop. The longest Johto script
@@ -229,10 +295,6 @@ ANSWERS = {
     # Whether anything in the party carries Pokerus; the party is the
     # server's and the answer feeds one extra nurse line.
     "PartyHasPokerus",
-    # Whether a Pokemon is walking behind the player (FollowMon_IsActive
-    # into a var). Nobody follows a visitor here, so the answer is no, and
-    # the 25 scripts that ask take the branch a player walking alone would.
-    "ScrCmd_729",
     # A flag whose number sits in a var (CheckFlagVar) is still a flag of a
     # story that never ran: clear. A Pokeathlon record (ScrCmd_724), a
     # fashion accessory owned (ScrCmd_255, the Goldenrod tunnel shop) and a
@@ -256,12 +318,12 @@ PRESENTATION = {
     "SetAvatarBits", "UpdateAvatarState",
     "TouchscreenMenuHide", "TouchscreenMenuShow",
     "ShowSaveStats", "ScrCmd_436",
-    # A scene's two follower brackets: 609 parks the walking Pokemon behind
-    # the player, 606 lets it go (FollowMon_* in both bodies, and nothing
-    # else). Nobody follows a visitor here.
-    "ScrCmd_599", "ScrCmd_609", "ScrCmd_606", "StopBGM", "FadeOutBGM",
-    "ToggleFollowingPokemonMovement", "WaitFollowingPokemonMovement",
-    "FollowingPokemonMovement", "MenuInit", "MenuItemAdd", "PlayCry",
+    # The follower's own commands are not here: a Pokemon walks behind the
+    # player on a ported map as it does on its own cartridge, and every one
+    # of HeartGold's twenty follower commands is carried on an opcode this
+    # game never used (mmo/SCRCMD, gen_scripts.PLATREVAMP_ROWS).
+    "StopBGM", "FadeOutBGM",
+    "MenuInit", "MenuItemAdd", "PlayCry",
     "EncounterMusic",
     # Reads a var and throws it away; the retail debugger's leftover.
     "DebugWatch",
@@ -1008,7 +1070,11 @@ class Fold:
                     blk = movement_block(self.member, at)
                     if blk is None:
                         return [], "%s points at data with no end" % cmd.hg_name
-                    blocks.append((i, port_movement(blk, ops[0] == 255)))
+                    ported = port_movement(blk)
+                    if ported is None:
+                        return [], ("%s carries a movement action past the "
+                                    "source's own table" % cmd.hg_name)
+                    blocks.append((i, ported))
             out.append((cmd, ops, blocks or None))
             pc = after
         return [], "longer than the %d-step cap" % STEP_CAP

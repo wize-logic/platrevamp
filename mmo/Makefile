@@ -85,6 +85,58 @@ CFLAGS ?= $(ABI) $(OPTFLAGS) $(STD) -MMD -MP -Wall -Wextra -Wno-unused-parameter
 LDFLAGS?= $(ABI) -no-pie
 LDLIBS ?= -lm
 
+# ------------------------------------------- the toolchain's own system headers
+#
+# ASKED AT PARSE TIME, BECAUSE THE ANSWER IS NOT A CLIENT BUG AND MUST NOT
+# ARRIVE AS ONE. Every object here is built for a guest ABI the host compiler
+# reaches by a second set of headers, and when those are missing gcc does not
+# say so: it drops the directory from its search path and carries on, so the
+# first translation unit that includes <errno.h> dies with
+#
+#     /usr/include/linux/errno.h:1:10: fatal error: asm/errno.h: No such file
+#
+# several hundred lines into a build log, naming a header nobody in this
+# repository wrote. Two releases died there on 2026-09-10: `apt install
+# gcc-arm-linux-gnueabihf` took gcc-multilib out as a conflict, and
+# gcc-multilib's ONE file is the symlink /usr/include/asm that made -m32 find
+# the kernel headers at all. It then sat latent for a day behind a warm build
+# tree -- the publish that followed recompiled nothing and went out fine, and
+# the next one, which had sources to rebuild, did not. So the probe is one TU
+# on the real CC and the real ABI, and it runs before make builds anything.
+#
+# $(ABI) is whatever the including makefile set, so this asks mingw and the ARM
+# cross about their own headers rather than about i386's.
+#
+# -include on an empty TU rather than a here-string, because make strips a
+# comment from the middle of a $(shell ...) like any other: a probe written as
+# printf '#include <errno.h>' is silently truncated at the #, runs nothing and
+# passes on every host.
+HOSTPROBE_GOALS := $(if $(MAKECMDGOALS),\
+                     $(filter-out clean status cflags where print-%,$(MAKECMDGOALS)),all)
+ifneq ($(strip $(HOSTPROBE_GOALS)),)
+HOSTPROBE := $(shell $(CC) $(ABI) -E -include errno.h -x c /dev/null -o /dev/null 2>&1 \
+                     | grep -m1 'fatal error')
+ifneq ($(strip $(HOSTPROBE)),)
+$(info )
+$(info ======================================================================)
+$(info  hostcheck: $(CC) $(ABI) cannot compile <errno.h> on this machine, so)
+$(info  nothing here can be built. This is the toolchain, not the tree:)
+$(info    $(HOSTPROBE))
+ifneq ($(filter -m32,$(ABI)),)
+$(info  A -m32 build wants the 32-bit kernel headers, which Ubuntu ships as a)
+$(info  separate architecture:)
+$(info    sudo apt-get install -y linux-libc-dev:i386)
+$(info  Do NOT reinstall gcc-multilib to fix it -- apt takes the arm cross)
+$(info  compiler back out, and mmo/Makefile.arm needs that.)
+else
+$(info  That is this toolchain's own sysroot, not the tree: install or repair)
+$(info  the cross compiler named above before building again.)
+endif
+$(info ======================================================================)
+$(error hostcheck: the toolchain cannot compile a system header)
+endif
+endif
+
 # ---------------------------------------------------------------- the server
 #
 # The one address every copy of this client dials. It is not a setting: there
@@ -141,7 +193,9 @@ OBJS   := $(LIBOBJS) $(BUILD)/obj/main.o
 # VIEWDRIVE rule below.
 # tests/blackanim_harness.c has a main of its own -- a host tool over the
 # compositor, built by hand -- and linked in here it collides with tests/main.c.
-TESTSRC:= $(filter-out $(ROOT)/tests/view_drive.c $(ROOT)/tests/blackanim_harness.c,$(wildcard $(ROOT)/tests/*.c))
+# tests/hud_push.c is the same shape: a main of its own, built by the HUDPUSH
+# rule below for offline_test.sh to press the in-game menu with.
+TESTSRC:= $(filter-out $(ROOT)/tests/view_drive.c $(ROOT)/tests/blackanim_harness.c $(ROOT)/tests/hud_push.c,$(wildcard $(ROOT)/tests/*.c))
 # viewer/view_geom.c is the window's geometry, and it is SDL-free on purpose so
 # the -m32 suite can hold it to the properties a picture must not lose. It is
 # compiled twice — here for the tests, and natively for the window itself.
@@ -173,8 +227,18 @@ TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC)) \
           $(BUILD)/obj/viewer/view_ui_skin.o \
           $(BUILD)/obj/launcher/launch_plan.o $(BUILD)/obj/launcher/launch_menu.o \
           $(BUILD)/obj/launcher/feed.o \
-          $(BUILD)/obj/launcher/feed_verify.o
+          $(BUILD)/obj/launcher/feed_verify.o \
+          $(BUILD)/obj/android/mmo_device_rules.o
 DEPS   := $(OBJS:.o=.d) $(TESTOBJ:.o=.d)
+
+# WHAT ONE OF THIS FILE'S VARIABLES HOLDS, for a script that has to agree with
+# this file rather than keep a second copy of it: `make -s print-LAUNCHSRC`.
+# mmo/package.sh reads the window's and the front door's source lists this way,
+# so a file added to a program here is a file its staleness check knows about
+# and there is no list to remember to update twice -- the two disagreeing is
+# what stopped a release on 2026-09-10. Builds nothing.
+print-%:
+	@printf '%s\n' '$($*)'
 
 .PHONY: all lib status cflags clean test abicheck fused enginecheck patchcheck viewcheck \
         world worldcheck where \
@@ -226,7 +290,17 @@ TESTFLAGS := -DMMO_REPO_ROOT='"$(ROOT)/.."' -I$(ROOT)/src
 
 $(BUILD)/obj/tests/%.o: $(ROOT)/tests/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(TESTFLAGS) -I$(ROOT)/viewer -I$(ROOT)/launcher -c -o $@ $<
+	$(CC) $(CFLAGS) $(TESTFLAGS) -I$(ROOT)/viewer -I$(ROOT)/launcher \
+	    -I$(ROOT)/android/src -c -o $@ $<
+
+# android/src/mmo_device_rules.c is the handheld's per-device defaults as
+# arithmetic -- panel, cores and driver in, thread count and scales out --
+# with no Android header in it, so the suite holds the table of known devices
+# to it here. The probe that fills the facts in is Android-only and stays in
+# Makefile.android.
+$(BUILD)/obj/android/%.o: $(ROOT)/android/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/obj/viewer/%.o: $(ROOT)/viewer/%.c
 	@mkdir -p $(dir $@)
@@ -481,6 +555,14 @@ status:
 # works. Never pointed at the shared 7777 — those characters sit in
 # different regions and a pair there is a map mismatch, not a play path.
 #
+# offline_test.sh is the play path's other half: one character carried out to
+# a save file and back, five times over. Each round boots a session, presses
+# Continue Offline through the HUD page (platrevamp-hudpush is that press with no
+# window), plays the image with no server -- character select, a walk read off
+# the step lines, SAVE from the menu -- and offers the report back through the
+# import door, expecting the same species on the same slots. It SKIPs on the
+# same terms as play_test.sh, plus a fused build and a ROM.
+#
 # playthrough_test.sh is the thirty-seventh and is the story without a
 # person. One developer character against the same scratch game: rival,
 # starter, first wild, each gym, each HM wall, the five rooms, the Hall
@@ -652,6 +734,7 @@ test: $(TESTBIN) $(TARGET)
 	@$(ROOT)/tests/battle_seam_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/boot_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/play_test.sh $(ROOT) $(BUILD)
+	@$(ROOT)/tests/offline_test.sh $(ROOT) $(BUILD) $(ENGINE)
 	@$(ROOT)/tests/contest_test.sh $(ROOT) $(BUILD)
 	@$(ROOT)/tests/playthrough_test.sh $(ROOT) $(BUILD)
 	@$(ROOT)/tests/datacheck_test.sh $(ROOT) $(ENGINE)
@@ -771,7 +854,8 @@ VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
            $(ROOT)/include/view_channel.h $(ROOT)/include/text_channel.h \
            $(ROOT)/include/status_channel.h $(ROOT)/include/hud_channel.h \
            $(ROOT)/include/vsync_channel.h \
-           $(ROOT)/include/charcode.h $(ROOT)/include/platform.h
+           $(ROOT)/include/charcode.h $(ROOT)/include/platform.h \
+           $(ROOT)/include/deflate.h
 SDL2_CONFIG ?= sdl2-config
 VIEWFLAGS ?= $(VIEWOPT) -std=gnu99 -Wall -Wextra -Wno-unused-parameter \
              -I$(ROOT)/include -I$(ROOT)/viewer -I$(ROOT)/src
@@ -816,8 +900,10 @@ LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/launch_plan.c \
              $(ROOT)/launcher/nitrorom.c \
              $(ROOT)/launcher/speciescompose.c \
+             $(ROOT)/src/blackcompose.c \
              $(ROOT)/launcher/soundcompose.c \
              $(ROOT)/launcher/followcompose.c \
+             $(ROOT)/launcher/lookcompose.c \
              $(ROOT)/launcher/launch_menu.c \
              $(ROOT)/launcher/xp_stat_compat.c \
              $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
@@ -837,10 +923,12 @@ LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
              $(ROOT)/include/save_bundle.h \
              $(ROOT)/launcher/nitrorom.h \
              $(ROOT)/launcher/speciescompose.h \
+             $(ROOT)/mods/platrevamp/include/blackcompose.h \
              $(ROOT)/src/species_port.gen.h \
              $(ROOT)/include/species_port.h \
              $(ROOT)/launcher/soundcompose.h $(ROOT)/src/soundtables.gen.h \
              $(ROOT)/launcher/followcompose.h \
+             $(ROOT)/launcher/lookcompose.h $(ROOT)/include/appearance.h \
              $(ROOT)/src/follower_fill.gen.h \
              $(ROOT)/src/follower_index.gen.h \
              $(ROOT)/include/cartridge.h $(ROOT)/include/imports.h \
@@ -971,6 +1059,7 @@ $(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR) $(PIN) $(FEEDPIN) $(ROOTSGEN) $(MBEDTLS_L
 	@mkdir -p $(BUILD)
 	$(CC) $(VIEWFLAGS) -I$(ROOT)/launcher -I$(ROOT)/third_party \
 	    -I$(ROOT)/src -I$(dir $(FEEDPIN)) -I$(BUILD)/gen \
+	    -I$(ROOT)/mods/platrevamp/include \
 	    $(RAYLIB_CFLAGS) $(MBEDTLS_CFLAGS) -o $@ \
 	    $(LAUNCHSRC) $(MBEDTLS_LIB) $(LAUNCHLINK)
 	@echo "launcher: ok ($(LAUNCHER))"
@@ -1022,6 +1111,17 @@ $(VIEWDRIVE): $(VIEWDRIVESRC) $(VIEWHDR) $(PIN)
 	@mkdir -p $(BUILD)
 	$(CC) $(VIEWFLAGS) $(SDL_CFLAGS) -I$(BUILD)/gen -o $@ $(VIEWDRIVESRC) \
 	    $(SDL_LIBS) -lm
+
+# One HUD command into a running fused client's page: the press behind
+# offline_test.sh's Continue Offline. -m32 like the game, because the page is
+# that binary's struct; no SDL, no client library.
+HUDPUSH := $(BUILD)/platrevamp-hudpush
+
+$(HUDPUSH): $(ROOT)/tests/hud_push.c $(ROOT)/include/hud_channel.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+
+test: $(HUDPUSH)
 
 # Where SDL2 is installed, `make test` builds these three and viewer_test.sh
 # drives them; where it is not, that script says SKIP. Declared here rather than

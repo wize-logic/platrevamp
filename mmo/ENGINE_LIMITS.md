@@ -460,12 +460,31 @@ that come from the group being bigger than two. A barrier passes when *every*
 seated player has announced it rather than when the other one has. And a
 delivered command carries its sender, because `CommCmd_Callback` takes a net id
 and four parties cannot infer one the way two can — the server stamps it on
-every frame it relays. There is also no loopback, which the other two pipes
-have: every handler in the contest's table writes into the slot of the seat that
-*sent*, and the engine fills its own before it sends, so echoing a send back
-would overwrite this client's own contestant with itself a frame later.
+every frame it relays. Loopback is the same as the other two pipes' and is not
+optional: **corrected 2026-09-10**, after a headless two-seat drive found that
+this file's original "the relay is strictly outbound" left both seats sitting in
+`Contest_SetUpLinkContest`'s comm task for ever, with no error on either side.
+Every one of the fourteen handlers increments `Contest.unk_568` and the comm
+task steps only when `unk_568 >= connectionCount` (`contest.c`, states 3, 7, 11,
+15, 19), so a client that never hears itself counts one short; and
+`ov6_022489E4`, `ov17_02252CEC` and `sub_02095C98` fill a per-seat slot indexed
+by the *net id* with nothing filling this client's own. The sends
+(`ov6_02248A64`, `ov6_02248AF0`, `sub_02095B5C`) do not pre-fill anything. The
+loop is local, at the queue, so the server still does not echo.
 `mods/platrevamp/src/platrevamp_contest_link.c`, four engine patches, and
 `server.game/.../ContestService.kt`.
+
+**A link contest needs `HEAP_ID_COMMUNICATION`, which no radio makes here**
+(found the same day, and it killed every seat before the paragraph above could
+be reached). `Contest_SetUpLinkContest` registers the contest's command table
+through `CommCmd_Init`, which allocates its manager from that heap; with no heap
+`Heap_Alloc` asserts, returns NULL and the write through it is a fatal signal
+inside the SDK's expanded heap. The trade table made one and kept it, the
+Underground made and destroyed one per descent, and the contest made none — so
+whichever of the first two ran second also lost, a second `Heap_CreateAtEnd` on
+a live id being an assertion. It is one counted owner now
+(`mods/platrevamp/src/platrevamp_heap.c`), and the last put frees the dispatcher's
+manager before the heap goes, which the Underground never did.
 
 **The surface, measured 2026-08-26 rather than guessed from the mode name.**
 `src/unk_02095AF0.c:47` registers the contest's own sixteen-entry command table
@@ -479,6 +498,34 @@ ceiling on one: `sub_02095B04` asserts it and reassembles into
 `Contest_SetUpLinkContest` sets `npcCount = CONTEST_NUM_PARTICIPANTS -
 connectionCount` and the engine fills the rest — so a queue need not wait for a
 fourth.
+
+**The stage draws the cartridge's own sprites, whatever package is loaded**
+(2026-09-10). Overlay 17 seats a contestant at a fixed position plus the
+species' height byte, and the seats recede 32 rows per contestant
+(`ov17_022413D8.c:501`), chosen for the cartridge's art -- small and centred in
+its 80x80 cell. A Black loop from the Gen 5 fill is fitted to the whole cell, so
+at the back seat it was cut off by the top of the screen (owner's report;
+verified by A/B on one character). Rather than re-seat a screen the cartridge
+laid out, `Contest_Init` masks the fill's claims on `pl_pokegra.narc` and
+`height.narc` for the members the ROM has (494 species: 2964 and 1976), and
+`Contest_Free` lifts it -- `pc_modfs_set_claim_mask`, one predicate in the mod's
+own `pc_modfs.c` patch, consulted in the single lookup every member read goes
+through, so every NARC hook takes its ROM branch without knowing. The live
+compositor stays out of those sheets for the same span. A Gen 5 contestant keeps
+the fill, since past that index the ROM has nothing.
+
+**A Gen 5 Pokemon cannot finish a contest, and could not before tonight either**
+(found 2026-09-10 while proving the mask leaves the fill alone past species
+493). The acting round's portrait is not the Platinum sprite: `ov22_02259098.c`
+builds it with `Pokemon_BuildSpriteTemplateDP` and seats it by
+`Pokemon_DPSpriteYOffset` -- the Diamond/Pearl archive and the DP height table,
+which Platinum ships beside its own because the contest was written against DP
+art. The Gen 5 fill claims `pl_pokegra.narc` and `height.narc` only, so for
+species 501 both reads index past the ROM's tables, the engine asserts three
+times and the heap trap stops the run. The visual and dance rounds draw the
+contestant from `pl_pokegra` and are fine. Filling the DP pair from the same
+composed frames is the fix; it belongs to portsprites.py and the live composer,
+not to the contest.
 
 **A link contest awards no ribbon**, which reorders what depends on what.
 `Contest_EndContest`'s ribbon branch is under `isLinkContest == FALSE`; the link

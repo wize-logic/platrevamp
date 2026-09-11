@@ -35,7 +35,11 @@ typedef short mmo_bc_s16;
 typedef unsigned int mmo_bc_u32;
 typedef int mmo_bc_s32;
 
-#ifndef PLATREVAMP_BLACKANIM_TYPES
+/* The short names, unless something already spelled them. The plugin defines
+ * PLATREVAMP_BLACKANIM_TYPES and mmo/include/mmo.h (MMO_H) declares the same five
+ * off <stdint.h>; the app build has both this header and that one on its path,
+ * and a second typedef of the same type is a warning on the NDK's clang. */
+#if !defined(PLATREVAMP_BLACKANIM_TYPES) && !defined(MMO_H)
 #define PLATREVAMP_BLACKANIM_TYPES
 typedef mmo_bc_u8 u8;
 typedef mmo_bc_u16 u16;
@@ -52,6 +56,12 @@ typedef mmo_bc_s32 s32;
 #define MAX_PERIOD  4096
 #define BBOX_SAMPLES 128
 #define NODE_RESET  0      /* NNSG2dMCAnimationPlayMode: restart at each change */
+/* The cartridge's own frame, and the widest a layout draws through (a single
+ * battle's, platrevamp_spriteframe.c). The fill measures the height byte against
+ * the wide one and bakes into the small one; see mmo_black_fit. */
+#define BC_FRAME       80
+#define BC_FRAME_MAX_W 128
+#define BC_FRAME_MAX_H 88
 
 struct oam {
     s16 x, y;
@@ -101,7 +111,14 @@ struct face {
     struct seq *mseqs;  u32 nmseqs;
     u16 pal[16];
     int x0, y0, w, h;                /* the loop's bounding box in cartridge coordinates */
-    float factor;
+    double factor;                   /* DOUBLE, and the fill is why: two of a sprite's
+                                      * sixteen colours can sit all but exactly the same
+                                      * distance from an averaged pixel (Ivysaur's back
+                                      * has a pair 0.0004 apart in 25), and in float the
+                                      * bake and tools/portsprites.py chose differently
+                                      * on 332 pixels of four faces. The tool's answer is
+                                      * the oracle for this whole fill, so the arithmetic
+                                      * under it is the tool's too. */
     int left, top;
     int fw, fh;                      /* the frame place() last laid the loop out for */
     int back;
@@ -131,5 +148,30 @@ int mmo_black_read_multicells(struct face *f, const u8 *blob, u32 len);
 
 /* The picture at tick `t`, into mmo_black_canvas. */
 void mmo_black_compose(const struct face *f, u32 t);
+
+/*
+ * AND THE PLACEMENT, which is the other half both callers share.
+ *
+ * It was the plugin's alone while the fill was Python, and the two halves of
+ * one rule living in two languages is how the strip in the package and the
+ * loop drawn over it came to be measured differently in the first place. The
+ * fill is C now, so the rule is one body:
+ *
+ *   marks   every tick of one period at which the picture can change
+ *   box     the loop's extent over the keyframes the CALLER means by the loop
+ *   fit     that extent into a frame, seated on the height byte
+ *   frame   the composed canvas laid out in that placement
+ *
+ * `place` is box-then-fit for a caller that means the whole loop.
+ */
+void mmo_black_marks(struct face *f);
+void mmo_black_box(struct face *f, const u32 *ticks, u32 nticks);
+void mmo_black_fit(struct face *f, int fw, int fh);
+void mmo_black_place(struct face *f, int fw, int fh);
+void mmo_black_frame(const struct face *f, u8 *out);
+
+/* The height byte a boxed loop earns: the resting pose's dip at the scale the
+ * wide frame gives it. What the fill writes into height.narc. */
+int mmo_black_height_byte(const struct face *f);
 
 #endif

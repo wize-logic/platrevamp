@@ -8,7 +8,7 @@
  
  #ifndef S_ISDIR
  #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
-@@ -81,18 +82,49 @@
+@@ -81,18 +82,50 @@
  static int sNMembers;
  static int sCapMembers;
  
@@ -38,6 +38,7 @@
      int nsbtx;
 +    int model; /* -1: the youngster's */
 +    int seq;   /* -1: the youngster's */
++    int like;  /* -1: none; else the engine id whose rows this one wears */
  };
  
 +/* Kept sorted by gfx after boot (sort_gfx), because this is read on the
@@ -60,12 +61,12 @@
  static int sExtraProps[PC_MODFS_MAX_PROPS];
  static int sNExtraProps;
  
-@@ -822,15 +854,28 @@
+@@ -822,15 +855,30 @@
      }
      while (fgets(line, sizeof line, f) != NULL) {
          char *hash = strchr(line, '#');
 -        int gfx, nsbtx;
-+        int gfx, nsbtx, model, seq;
++        int gfx, nsbtx, model, seq, like;
 +        int got;
          int i;
  
@@ -75,10 +76,12 @@
 -        if (sscanf(line, "%d %d", &gfx, &nsbtx) != 2) {
 +        /* Two columns is the row every package written before the renderer
 +         * columns existed carries, and it still means what it meant: clone the
-+         * youngster and use this texture. */
++         * youngster and use this texture. A fifth names an engine id whose
++         * every row this one wears (a composed player look). */
 +        model = -1;
 +        seq = -1;
-+        got = sscanf(line, "%d %d %d %d", &gfx, &nsbtx, &model, &seq);
++        like = -1;
++        got = sscanf(line, "%d %d %d %d %d", &gfx, &nsbtx, &model, &seq, &like);
 +        if (got < 2) {
              continue;
          }
@@ -91,12 +94,13 @@
          if (gfx < 0 || nsbtx < 0 || nsbtx >= 65535) {
              fclose(f);
              die("bad billboard row in %s: %d %d", pk->dir, gfx, nsbtx);
-@@ -838,23 +883,118 @@
+@@ -838,23 +886,120 @@
          for (i = 0; i < sNGfx; i++) {
              if (sGfx[i].gfx == gfx) {
                  sGfx[i].nsbtx = nsbtx;
 +                sGfx[i].model = model;
 +                sGfx[i].seq = seq;
++                sGfx[i].like = like;
                  break;
              }
          }
@@ -111,6 +115,7 @@
              sGfx[sNGfx].nsbtx = nsbtx;
 +            sGfx[sNGfx].model = model;
 +            sGfx[sNGfx].seq = seq;
++            sGfx[sNGfx].like = like;
              sNGfx++;
          }
      }
@@ -211,7 +216,7 @@
  static void load_extra_props(const struct pkg *pk)
  {
      char path[PC_MODFS_PATH];
-@@ -900,6 +1040,45 @@
+@@ -900,6 +1045,45 @@
      fclose(f);
  }
  
@@ -257,7 +262,7 @@
  static void load_cooked_maps(const struct pkg *pk)
  {
      char path[PC_MODFS_PATH];
-@@ -1170,6 +1349,10 @@
+@@ -1170,6 +1354,10 @@
      return -1;
  }
  
@@ -268,7 +273,7 @@
  void pc_modfs_boot(void)
  {
      const char *mods_dir;
-@@ -1186,6 +1369,7 @@
+@@ -1186,6 +1374,7 @@
      sNFiles = 0;
      sNMembers = 0;
      sNGfx = 0;
@@ -276,7 +281,7 @@
  
      mods_dir = getenv("PC_MODS_DIR");
      if (mods_dir == NULL || mods_dir[0] == '\0') {
-@@ -1280,13 +1464,21 @@
+@@ -1280,13 +1469,21 @@
      for (i = 0; i < sNPkgs; i++) {
          scan_pkg_files(&sPkgs[i]);
          load_billboard_gfx(&sPkgs[i]);
@@ -298,7 +303,7 @@
      fprintf(stderr, "modfs: %d files, %d members, order=[", sNFiles, sNMembers);
      for (i = 0; i < sNPkgs; i++) {
          if (i > 0) {
-@@ -1323,28 +1515,160 @@
+@@ -1323,28 +1520,185 @@
      return NULL;
  }
  
@@ -351,6 +356,28 @@
 + */
 +static int *sOrder;             /* rows, sorted by (path, member) */
 +static int sOrderMembers = -1;  /* sNMembers when sOrder was built */
++
++/*
++ * A caller's say over which member claims apply. NULL, the default, is the
++ * overlay as it always was: every claim wins. When set, a member the function
++ * answers 1 for is read from the cartridge as if nothing had claimed it. This
++ * is how one scene borrows the cartridge's own sheets while a package holds
++ * them everywhere else -- the contest stage, whose seats were laid out for the
++ * cartridge's art and cut a Gen 5 fill off at the top of the screen
++ * (mods/platrevamp/src/platrevamp_contest.c).
++ *
++ * Consulted in the one lookup every member stat and read goes through, so a
++ * masked member takes the ROM branch of every NARC hook in pc/patches without
++ * those hooks knowing. Whole-file claims are not masked; nothing wants that.
++ * The mask is handed the normalised path: no rom: prefix, no leading slash,
++ * forward slashes.
++ */
++static int (*sClaimMask)(const char *nitro_path, unsigned index);
++
++void pc_modfs_set_claim_mask(int (*mask)(const char *nitro_path, unsigned index))
++{
++    sClaimMask = mask;
++}
 +
 +static int order_cmp(const void *a, const void *b)
 +{
@@ -450,11 +477,14 @@
 -            memcpy(sHostRet, sMembers[i].host, strlen(sMembers[i].host) + 1);
 -            return sHostRet;
 -        }
-+    at = member_index_lower(key, index);
-+    if (at >= sNMembers) {
++    if (sClaimMask != NULL && sClaimMask(key, index)) {
 +        return NULL;
      }
 -    return NULL;
++    at = member_index_lower(key, index);
++    if (at >= sNMembers) {
++        return NULL;
++    }
 +    m = &sMembers[sOrder[at]];
 +    if (m->index != index || strcmp(m->nitro, key) != 0) {
 +        return NULL;
@@ -472,7 +502,7 @@
  }
  
  int pc_modfs_member_stat(const char *nitro_path, unsigned index, unsigned *out_size)
-@@ -1560,6 +1884,7 @@
+@@ -1560,6 +1914,7 @@
      unsigned highest = 0;
      int have = 0;
      int i;
@@ -480,7 +510,7 @@
      unsigned idx;
  
      if (nitro_path == NULL || nitro_path[0] == '\0') {
-@@ -1576,13 +1901,11 @@
+@@ -1576,13 +1931,11 @@
              return sCountCache[i].answer;
          }
      }
@@ -499,7 +529,7 @@
      }
      if (!have || highest < rom_count) {
          /* The common case -- a narc no package appends to -- caches too, or
-@@ -1606,28 +1929,21 @@
+@@ -1606,28 +1959,21 @@
           * the run has a hole. Duplicate rows for one index cannot occur --
           * claim_member refuses them when the packages load. */
          unsigned span = highest - rom_count + 1u;
@@ -538,7 +568,7 @@
              }
          }
      }
-@@ -1643,14 +1959,41 @@
+@@ -1643,14 +1989,42 @@
  
  int pc_modfs_billboard_nsbtx(int gfx_id)
  {
@@ -558,6 +588,7 @@
 +        out->nsbtx = row->nsbtx;
 +        out->model = row->model;
 +        out->seq = row->seq;
++        out->like = row->like;
 +    }
 +    return 1;
 +}
@@ -584,7 +615,7 @@
  }
  
  int pc_modfs_extra_prop(int index)
-@@ -1663,18 +2006,17 @@
+@@ -1663,18 +2037,17 @@
  
  int pc_modfs_map_header(int id, struct pc_modfs_map_header *out)
  {
@@ -609,7 +640,7 @@
  }
  
  static void maybe_probe_map(void)
-@@ -1790,8 +2132,35 @@
+@@ -1790,8 +2163,35 @@
   *   unless a later scan finds a same-TU caller.
   */
  

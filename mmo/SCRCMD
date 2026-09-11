@@ -22,6 +22,11 @@
 # And 22 pair(s) read in both bodies (tools/gen_scripts.py
 # HAND_ROWS), with every operand width agreeing: SubMoneyImmediate -> RemoveMoney, HasEnoughMoneyImmediate -> CheckMoney, ShowMoneyBox -> ShowMoney, HideMoneyBox -> HideMoney, UpdateMoneyBox -> UpdateMoneyDisplay, GiveItem -> AddItem, TakeItem -> RemoveItem, HasItem -> CheckItem, ItemIsTMOrHM -> IsItemTMHM, RestoreOverworld -> ReturnToField, BufferPartyMonNick -> BufferPartyMonNickname, WhiteOut -> BlackOutFromBattle, CheckBattleWon -> CheckWonBattle, CheckBadge -> CheckBadgeAcquired, MovePersonFacing -> SetPosition, PartySelectUI -> SelectMoveTutorPokemon, GetPartySelection -> GetSelectedPartySlot, PartyMonIsMine -> CheckIsPartyMonOutsider, SubMoneyVar -> RemoveMoney2, ScrCmd_374 -> HideObject, MakeObjectVisible -> ShowObject, Random -> GetRandom
 #
+# And 19 of the source's follower commands, carried on
+# opcodes this game never used (tools/gen_scripts.py
+# PLATREVAMP_ROWS); the widths are the source's, and the
+# client's patched body reads them: ScrCmd_599 -> 4, ScrCmd_600 -> 5, FollowMonFacePlayer -> 6, ToggleFollowingPokemonMovement -> 7, WaitFollowingPokemonMovement -> 8, FollowingPokemonMovement -> 9, ScrCmd_605 -> 10, ScrCmd_606 -> 11, ScrCmd_607 -> 12, ScrCmd_608 -> 13, ScrCmd_609 -> 14, ScrCmd_729 -> 15, ScrCmd_730 -> 16, SetFollowMonInhibitState -> 19, ScrCmd_596 -> 23, ScrCmd_597 -> 24, ScrCmd_598 -> 25, FollowerPokeIsEventTrigger -> 110, GetFollowPokePartyIndex -> 106
+#
 # THE OPERAND CLASS says what a port may do with the numbers, and a
 # command with a `foreign` one is in no ported script: `local` is a
 # map object this port keeps the id of, `message` an id into the map's
@@ -46,28 +51,11 @@ hg     0    0  -         plain                  Noop                            
 hg     1    1  -         plain                  Dummy                              Dummy
 hg     2    2  -         plain                  End                                End
 hg     3    3  2,2       value,story            Wait                               WaitTime
-hg     4    4  1,1       foreign                LoadByte                           ScrCmd_Unused_004
-hg     5    5  1,4       foreign                LoadWord                           ScrCmd_Unused_005
-hg     6    6  1,4       foreign                LoadByteFromAddr                   ScrCmd_Unused_006
-hg     7    7  4,1       foreign                WriteByteToAddr                    ScrCmd_Unused_007
-hg     8    8  4,1       foreign                SetPtrByte                         ScrCmd_Unused_008
-hg     9    9  1,1       foreign                CopyLocal                          ScrCmd_Unused_009
-hg    10   10  4,4       foreign                CopyByte                           ScrCmd_Unused_00A
-hg    11   11  1,1       foreign                CompareLocalToLocal                ScrCmd_Unused_00B
-hg    12   12  1,1       foreign                CompareLocalToValue                ScrCmd_Unused_00C
-hg    13   13  1,4       foreign                CompareLocalToAddr                 ScrCmd_Unused_00D
-hg    14   14  4,1       foreign                CompareAddrToLocal                 ScrCmd_Unused_00E
-hg    15   15  4,1       foreign                CompareAddrToValue                 ScrCmd_Unused_00F
-hg    16   16  4,4       foreign                CompareAddrToAddr                  ScrCmd_Unused_010
 hg    17   17  2,2       story,value            CompareVarToValue                  CompareVarToValue
 hg    18   18  2,2       foreign                CompareVarToVar                    CompareVarToVar
-hg    19   19  2         foreign                RunScript                          ScrCmd_Unused_013
 hg    20   20  2         foreign                CallStd                            CallCommonScript
 hg    21   21  -         plain                  RestartCurrentScript               ReturnCommonScript
 hg    22   22  4         jump                   GoTo                               GoTo
-hg    23   23  1,4       foreign                ObjectGoTo                         ScrCmd_Unused_017
-hg    24   24  1,4       foreign                BGGoTo                             ScrCmd_Unused_018
-hg    25   25  1,4       foreign                DirectionGoTo                      ScrCmd_Unused_019
 hg    26   26  4         jump                   Call                               Call
 hg    27   27  -         plain                  Return                             Return
 hg    28   28  1,4       value,jump             GoToIf                             GoToIf
@@ -145,10 +133,9 @@ hg   102  102  2,2       foreign                ScrCmd_102                      
 hg   103  103  -         plain                  ScrCmd_103                         RestoreCamera
 hg   104  104  -         plain                  FacePlayer                         FacePlayer
 hg   105  105  2,2       foreign                GetPlayerCoords                    GetPlayerMapPos
-hg   106  106  2,2,2     foreign                GetPersonCoords                    ScrCmd_Unused_06A
 hg   107  107  2,2,2     foreign                ScrCmd_107                         MoveCamera
 hg   108  108  2,1       local,story            ScrCmd_108                         SetObjectFlagIsPersistent
-hg   109  109  2,2       foreign                ScrCmd_109                         SetMovementType
+hg   109  109  2,2       local,value            ScrCmd_109                         SetMovementType
 hg   111  112  4         value                  SubMoneyImmediate                  RemoveMoney
 hg   112  113  2,4       story,value            HasEnoughMoneyImmediate            CheckMoney
 hg   113  114  2,2       value,value            ShowMoneyBox                       ShowMoney
@@ -220,6 +207,20 @@ hg   482  562  1,2       foreign                BufferRibbonName                
 hg   495  582  2         foreign                GetGameVersion                     GetGameVersion
 hg   557  666  2,2       foreign                CheckBattlePoints                  CheckBattlePoints
 hg   581  692  -         plain                  LockLastTalked                     LockLastTalked
+hg   596   23  2         story                  ScrCmd_596                         platrevamp:ScrCmd_Unused_017
+hg   597   24  -         plain                  ScrCmd_597                         platrevamp:ScrCmd_Unused_018
+hg   598   25  2         value                  ScrCmd_598                         platrevamp:ScrCmd_Unused_019
+hg   599    4  -         plain                  ScrCmd_599                         platrevamp:ScrCmd_Unused_004
+hg   600    5  -         plain                  ScrCmd_600                         platrevamp:ScrCmd_Unused_005
+hg   601    6  -         plain                  FollowMonFacePlayer                platrevamp:ScrCmd_Unused_006
+hg   602    7  2         value                  ToggleFollowingPokemonMovement     platrevamp:ScrCmd_Unused_007
+hg   603    8  -         plain                  WaitFollowingPokemonMovement       platrevamp:ScrCmd_Unused_008
+hg   604    9  2         value                  FollowingPokemonMovement           platrevamp:ScrCmd_Unused_009
+hg   605   10  1,1       value,value            ScrCmd_605                         platrevamp:ScrCmd_Unused_00A
+hg   606   11  -         plain                  ScrCmd_606                         platrevamp:ScrCmd_Unused_00B
+hg   607   12  -         plain                  ScrCmd_607                         platrevamp:ScrCmd_Unused_00C
+hg   608   13  -         plain                  ScrCmd_608                         platrevamp:ScrCmd_Unused_00D
+hg   609   14  -         plain                  ScrCmd_609                         platrevamp:ScrCmd_Unused_00E
 hg   658  751  1,2       foreign                BufferStatName                     BufferStatName
 hg   660  755  1,2       foreign                BufferTrainerName                  BufferTrainerName
 hg   668  765  1,2       value,value            BufferTypeName                     BufferTypeName
@@ -227,12 +228,35 @@ hg   669  766  2,2       foreign                GetItemQuantity                 
 hg   671  768  -         plain                  SetFavoriteMon                     SetFavoriteMon
 hg   672  769  2,2,2     foreign                GetFavoriteMon                     GetFavoriteMon
 hg   676  149  2,2       foreign                GetPartyMonForm                    GetPartyMonForm
+hg   698  110  1,2,2     value,story,story      FollowerPokeIsEventTrigger         platrevamp:ScrCmd_Unused_06E
 hg   703  819  2         foreign                SetPlayerVolume                    SetPlayerVolume
+hg   727  106  2         story                  GetFollowPokePartyIndex            platrevamp:ScrCmd_Unused_06A
+hg   729   15  2         story                  ScrCmd_729                         platrevamp:ScrCmd_Unused_00F
+hg   730   16  2         story                  ScrCmd_730                         platrevamp:ScrCmd_Unused_010
+hg   783   19  1         value                  SetFollowMonInhibitState           platrevamp:ScrCmd_Unused_013
 hg   827  773  2,2       foreign                GetPartyMonForm2                   GetPartyMonForm2
 hg   844  829  1,2       value,value            BufferItemNamePlural               BufferItemNamePlural
+hg     4    -  1,1       foreign,value          LoadByte                           -
+hg     5    -  1,4       foreign,value          LoadWord                           -
+hg     6    -  1,4       foreign,foreign        LoadByteFromAddr                   -
+hg     7    -  4,1       foreign,foreign        WriteByteToAddr                    -
+hg     8    -  4,1       foreign,value          SetPtrByte                         -
+hg     9    -  1,1       foreign,foreign        CopyLocal                          -
+hg    10    -  4,4       foreign,foreign        CopyByte                           -
+hg    11    -  1,1       foreign,foreign        CompareLocalToLocal                -
+hg    12    -  1,1       foreign,value          CompareLocalToValue                -
+hg    13    -  1,4       foreign,foreign        CompareLocalToAddr                 -
+hg    14    -  4,1       foreign,foreign        CompareAddrToLocal                 -
+hg    15    -  4,1       foreign,value          CompareAddrToValue                 -
+hg    16    -  4,4       foreign,foreign        CompareAddrToAddr                  -
+hg    19    -  2         foreign                RunScript                          -
+hg    23    -  1,4       foreign,jump           ObjectGoTo                         -
+hg    24    -  1,4       foreign,jump           BGGoTo                             -
+hg    25    -  1,4       foreign,jump           DirectionGoTo                      -
 hg    33    -  2         story                  SetFlagVar                         -
 hg    34    -  2         story                  ClearFlagVar                       -
 hg    35    -  2,2       foreign,foreign        CheckFlagVar                       -
+hg   106    -  2,2,2     foreign,foreign,foreign GetPersonCoords                    -
 hg   110    -  4         foreign                AddMoney                           -
 hg   116    -  1,2,2     foreign,foreign,foreign ScrCmd_116                         -
 hg   117    -  -         plain                  ScrCmd_117                         -
@@ -648,20 +672,6 @@ hg   592    -  2         foreign                ScrCmd_592                      
 hg   593    -  -         plain                  ShowSaveStats                      -
 hg   594    -  -         plain                  HideSaveStats                      -
 hg   595    -  1         foreign                ScrCmd_595                         -
-hg   596    -  2         foreign                ScrCmd_596                         -
-hg   597    -  -         plain                  ScrCmd_597                         -
-hg   598    -  2         foreign                ScrCmd_598                         -
-hg   599    -  -         plain                  ScrCmd_599                         -
-hg   600    -  -         plain                  ScrCmd_600                         -
-hg   601    -  -         plain                  FollowMonFacePlayer                -
-hg   602    -  2         story                  ToggleFollowingPokemonMovement     -
-hg   603    -  -         plain                  WaitFollowingPokemonMovement       -
-hg   604    -  2         foreign                FollowingPokemonMovement           -
-hg   605    -  1,1       foreign,foreign        ScrCmd_605                         -
-hg   606    -  -         plain                  ScrCmd_606                         -
-hg   607    -  -         plain                  ScrCmd_607                         -
-hg   608    -  -         plain                  ScrCmd_608                         -
-hg   609    -  -         plain                  ScrCmd_609                         -
 hg   610    -  2         foreign                ScrCmd_610                         -
 hg   611    -  1,1,2,2,2,2,2 foreign,foreign,foreign,foreign,foreign,foreign,foreign Pokeathlon                         -
 hg   612    -  2         foreign                GetNPCTradeUnusedFlag              -
@@ -743,7 +753,6 @@ hg   694    -  2         foreign                BattleHallGetTotalStreak        
 hg   695    -  2         foreign                ScrCmd_695                         -
 hg   696    -  2         foreign                ScrCmd_696                         -
 hg   697    -  2         foreign                ScrCmd_697                         -
-hg   698    -  1,2,2     foreign,foreign,foreign FollowerPokeIsEventTrigger         -
 hg   699    -  -         plain                  ScrCmd_699                         -
 hg   700    -  -         plain                  ScrCmd_700                         -
 hg   701    -  2,2       foreign,foreign        MonHasItem                         -
@@ -771,10 +780,7 @@ hg   723    -  1,1,2,2,2 foreign,foreign,foreign,foreign,foreign ScrCmd_723     
 hg   724    -  2,2       foreign,foreign        ScrCmd_724                         -
 hg   725    -  1,2       foreign,foreign        ScrCmd_725                         -
 hg   726    -  -         plain                  ProcessSoundplate                  -
-hg   727    -  2         foreign                GetFollowPokePartyIndex            -
 hg   728    -  1,1       foreign,foreign        ScrCmd_728                         -
-hg   729    -  2         foreign                ScrCmd_729                         -
-hg   730    -  2         foreign                ScrCmd_730                         -
 hg   731    -  -         plain                  ScrCmd_731                         -
 hg   732    -  1         foreign                ScrCmd_732                         -
 hg   733    -  1,2       foreign,foreign        ScrCmd_733                         -
@@ -827,7 +833,6 @@ hg   779    -  2,2       foreign,foreign        RadioMusicIsPlaying             
 hg   780    -  1,1       foreign,foreign        CasinoGame                         -
 hg   781    -  2         foreign                KenyaCheckPartyOrMailbox           -
 hg   782    -  -         plain                  MartSell                           -
-hg   783    -  1         foreign                SetFollowMonInhibitState           -
 hg   784    -  1,1       foreign,foreign        ScriptOverlayCmd                   -
 hg   785    -  1,2       foreign,foreign        BugContestAction                   -
 hg   786    -  1         foreign                BufferBugContestWinner             -

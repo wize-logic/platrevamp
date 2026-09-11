@@ -1,6 +1,33 @@
---- a/src/overlay005/ov5_021D431C.c	2026-09-01 02:12:43.691550029 -0400
-+++ b/src/overlay005/ov5_021D431C.c	2026-09-01 02:12:53.307509926 -0400
-@@ -463,8 +463,15 @@
+--- a/src/overlay005/ov5_021D431C.c
++++ b/src/overlay005/ov5_021D431C.c
+@@ -171,6 +171,12 @@
+     case 3:
+         v0 = PlayerAvatar_GetMapObject(fieldSystem->playerAvatar);
+         LocalMapObj_SetAnimationCode(v0, MOVEMENT_ACTION_WALK_NORMAL_NORTH);
++        /* platrevamp: the follower steps into the door behind the player
++         * (HeartGold's door entry, ov01_021E9160). */
++        {
++            extern void platrevamp_follow_door_step(FieldSystem *fs, int action);
++            platrevamp_follow_door_step(fieldSystem, MOVEMENT_ACTION_WALK_NORMAL_NORTH);
++        }
+         (param1->unk_00)++;
+         break;
+     case 4:
+@@ -349,6 +355,13 @@
+ 
+         if (LocalMapObj_CheckAnimationFinished(v0) == 1) {
+             sub_020656AC(v0);
++            /* platrevamp: out of the door, the follower is under the player
++             * facing south, hidden until the next step (HeartGold's
++             * ov01_021E9410). */
++            {
++                extern void platrevamp_follow_stepped_out(FieldSystem *fs, int dir);
++                platrevamp_follow_stepped_out(fieldSystem, 1);
++            }
+ 
+             {
+                 int v13;
+@@ -463,8 +476,15 @@
      }
  }
  
@@ -17,3 +44,42 @@
      if (doorModelID == veilstone_dpt_store_door_nsbmd) {
          return DOOR_SOUND_EFFECT_TYPE_VEILSTONE_DPT_STORE_CHIME;
      }
+@@ -912,6 +932,12 @@
+ 
+         if (LocalMapObj_CheckAnimationFinished(v0) == 1) {
+             sub_020656AC(v0);
++            /* platrevamp: off the stairs, the follower is under the player
++             * again, hidden until the next step (HeartGold's ov01_021E9AA8). */
++            {
++                extern void platrevamp_follow_stepped_out(FieldSystem *fs, int dir);
++                platrevamp_follow_stepped_out(fieldSystem, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
++            }
+             (v2->unk_00)++;
+         }
+         break;
+@@ -1059,6 +1085,12 @@
+ 
+         if (LocalMapObj_CheckAnimationFinished(v0) == 1) {
+             sub_020656AC(v0);
++            /* platrevamp: off the stairs, the follower is under the player
++             * again, hidden until the next step (HeartGold's ov01_021E9AA8). */
++            {
++                extern void platrevamp_follow_stepped_out(FieldSystem *fs, int dir);
++                platrevamp_follow_stepped_out(fieldSystem, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
++            }
+             (v2->unk_00)++;
+         }
+         break;
+@@ -1112,6 +1144,12 @@
+ 
+         if (LocalMapObj_CheckAnimationFinished(v0) == 1) {
+             sub_020656AC(v0);
++            /* platrevamp: off the stairs, the follower is under the player
++             * again, hidden until the next step (HeartGold's ov01_021E9AA8). */
++            {
++                extern void platrevamp_follow_stepped_out(FieldSystem *fs, int dir);
++                platrevamp_follow_stepped_out(fieldSystem, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
++            }
+             (v2->unk_00)++;
+         }
+         break;

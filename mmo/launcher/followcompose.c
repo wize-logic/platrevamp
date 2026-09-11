@@ -85,6 +85,11 @@ typedef uint64_t u64;
 #define HG_EMOTE_SEQ      150
 #define HG_EMOTE_COUNT     14
 #define HG_EMOTE_TEXTURES_PER 2
+/* The ball the follower is recalled into (portfollow.HG_BALL_MEMBERS). */
+#define HG_BALL_MODEL     129
+#define HG_FLASH_MODEL    104
+#define HG_FLASH_ANIM     164
+#define HG_BALL_COUNT       3
 
 /* ----------------------------------------------------------- destination */
 #define DST_MMODEL "data/mmodel/mmodel.narc"
@@ -99,7 +104,7 @@ typedef uint64_t u64;
 #define COOK_FNV_OFFSET 0xCBF29CE484222325ULL
 
 #define TALK_MAGIC        0x3154464FU   /* 'OFT1' */
-#define TALK_VERSION      4
+#define TALK_VERSION      5
 #define TALK_HEADER_BASE  594
 #define TALK_ROW          20
 #define TALK_WORLD_ROWS   70
@@ -127,7 +132,7 @@ typedef uint64_t u64;
  * rather than trusted, the way soundcompose stamps its tables' hash: the
  * version moves whenever what is WRITTEN changes, so a player who updates
  * gets the new package without knowing there was one. */
-#define FOLLOWCOMPOSE_STAMP "v1 566"
+#define FOLLOWCOMPOSE_STAMP "v2 566"
 
 /*
  * THE SHARED READER, UNDER THIS FILE'S OWN NAMES. nitrorom.c holds the image
@@ -351,51 +356,6 @@ static int art_shape(blob b, const char **why)
         return 0;
     }
     return size;
-}
-
-/*
- * portfollow.headroom: how many empty rows sit above the Pokemon in its cell.
- *
- * Both games raise the emote bubble a flat 32 units, which is the height of a
- * CELL rather than of what is drawn in one, so over a short Pokemon the source
- * game's own bubble floats half a tile clear of its head. This is how far it
- * comes back down, and it is the MINIMUM across the eight frames so the tallest
- * pose still clears.
- */
-static int headroom(blob b)
-{
-    tex_set set;
-    int i, best = -1;
-
-    if (!tex_read(b, &set))
-        return 0;
-    for (i = 0; i < set.ntex; i++) {
-        u32 param = set.tex[i].param;
-        int w = 8 << ((param >> 20) & 7);
-        int h = 8 << ((param >> 23) & 7);
-        int y, top = h;
-
-        if ((int)((param >> 26) & 7) != FOLLOWER_FORMAT
-            || set.tex[i].len < (u32)(w * h / 2))
-            return 0;           /* not 4bpp: no opinion rather than a wrong one */
-        for (y = 0; y < h; y++) {
-            int x, any = 0;
-
-            for (x = 0; x < w; x += 2) {
-                if (set.tex[i].data[(y * w + x) / 2]) {
-                    any = 1;
-                    break;
-                }
-            }
-            if (any) {
-                top = y;
-                break;
-            }
-        }
-        if (best < 0 || top < best)
-            best = top;
-    }
-    return best < 0 ? 0 : best;
 }
 
 /*
@@ -671,6 +631,8 @@ static void emote_check(members fx)
         need = (u32)HG_EMOTE_SEQ + HG_EMOTE_COUNT;
     if (need < HG_EMOTE_MODEL)
         need = HG_EMOTE_MODEL;
+    if (need < HG_FLASH_ANIM + 1)
+        need = HG_FLASH_ANIM + 1;
     if (fx.n < need)
         die("%s holds %u members and the emote wants at least %u", SRC_EMOTE,
             fx.n, need);
@@ -716,6 +678,18 @@ static void emote_check(members fx)
             die("emote %u holds %d palettes and the sequence selects one",
                 i, set.npal);
     }
+    if (fx.m[HG_BALL_MODEL].len < 4
+        || memcmp(fx.m[HG_BALL_MODEL].p, "BMD0", 4) != 0)
+        die("%s member %d is not the BMD0 the ball is drawn on", SRC_EMOTE,
+            HG_BALL_MODEL);
+    if (fx.m[HG_FLASH_MODEL].len < 4
+        || memcmp(fx.m[HG_FLASH_MODEL].p, "BMD0", 4) != 0)
+        die("%s member %d is not the BMD0 the ball's flash is drawn on",
+            SRC_EMOTE, HG_FLASH_MODEL);
+    if (fx.m[HG_FLASH_ANIM].len < 4
+        || memcmp(fx.m[HG_FLASH_ANIM].p, "BTA0", 4) != 0)
+        die("%s member %d is not the BTA0 the ball's flash plays", SRC_EMOTE,
+            HG_FLASH_ANIM);
 }
 
 /* ----------------------------------------------------------------- write */
@@ -846,7 +820,7 @@ static void write_text(const char *dir, const char *name, const char *s)
  * itself and a bubble is registered through the engine's own resource slots.
  */
 static void talk_header(u8 *out, const u32 *counts, u32 msg_strings,
-                        u32 emote_first, u32 emote_count)
+                        u32 emote_first, u32 emote_count, u32 ball_first)
 {
     u32 base = 1;
     int i;
@@ -864,6 +838,9 @@ static void talk_header(u8 *out, const u32 *counts, u32 msg_strings,
     wr16(out + 44, (u16)(emote_first + 1));
     wr16(out + 46, (u16)(emote_first + 2));
     wr16(out + 48, (u16)emote_count);
+    wr16(out + 50, (u16)ball_first);
+    wr16(out + 52, (u16)(ball_first + 1));
+    wr16(out + 54, (u16)(ball_first + 2));
 }
 
 /* ------------------------------------------------------------- allocate */
@@ -947,7 +924,11 @@ int mmo_followcompose_base(const char *root, const char *others,
         char pkg[1024];
         int high;
 
-        if (len > 0 && !(len == 9 && strncmp(at, "followers", 9) == 0)) {
+        /* Two rows are skipped: this package's own, and `looks`, which is
+         * allocated AFTER this one against its claims -- reading it here
+         * would have the two chase each other's bases on every Play. */
+        if (len > 0 && !(len == 9 && strncmp(at, "followers", 9) == 0)
+            && !(len == 5 && strncmp(at, "looks", 5) == 0)) {
             snprintf(pkg, sizeof pkg, "%s%s%.*s", root, mmo_plat_sep(),
                      (int)len, at);
             high = narc_high(pkg, archive);
@@ -979,7 +960,7 @@ int mmo_followcompose(const char *rom_path, const char *pkg,
      * reads them after the jump -- the refusal returns straight away -- but
      * the compiler cannot know that. */
     u8 * volatile sizes = NULL;
-    u8 * volatile heads = NULL;
+    u8 * volatile tps = NULL;
     char * volatile gfx_txt = NULL;
     volatile size_t gfx_cap = 0, gfx_len = 0;
     jmp_buf jb;
@@ -1038,11 +1019,11 @@ int mmo_followcompose(const char *rom_path, const char *pkg,
      * cartridge's tp_param size byte -- and a cartridge where the two disagree
      * is refused rather than guessed at. */
     sizes = xmalloc(MMO_FOLLOWFILL_SPRITES);
-    heads = xmalloc(MMO_FOLLOWFILL_SPRITES);
+    tps = xmalloc(MMO_FOLLOWFILL_SPRITES * 4);
     for (i = 0; i < MMO_FOLLOWFILL_SPRITES; i++) {
         u32 member = kFollowerSrcMember[i];
         const char *why = "";
-        int size, h;
+        int size, k;
 
         if (member >= mmodel.n)
             die("follower %u wants %s member %u and the image has %u",
@@ -1059,8 +1040,11 @@ int mmo_followcompose(const char *rom_path, const char *pkg,
                 tp.m[i].p[1]);
         sizes[i] = (u8)(size == 64 ? BILLBOARD_MODEL_GENERIC_64x64
                                    : BILLBOARD_MODEL_GENERIC_32x32);
-        h = headroom(mmodel.m[member]);
-        heads[i] = (u8)(h > 255 ? 255 : h);
+        /* The record itself crosses, four bytes as the cartridge keeps it
+         * (a/1/4/1); the client reads bytes 1 and 2 the way its own game's
+         * FollowMon_SetObjectParams does. */
+        for (k = 0; k < 4; k++)
+            tps[i * 4 + k] = (u32)k < tp.m[i].len ? tp.m[i].p[k] : 0;
     }
 
     /* Staged beside the package's own cooked directory and swapped in at the
@@ -1138,10 +1122,14 @@ int mmo_followcompose(const char *rom_path, const char *pkg,
     write_member(fxdir, emote_first + 1, fx.m[HG_EMOTE_SEQ]);
     for (i = 0; i < HG_EMOTE_COUNT; i++)
         write_member(fxdir, emote_first + 2 + i, fx.m[HG_EMOTE_TEX_FIRST + i]);
+    /* And the ball's three behind the sheets, in the header's own order. */
+    write_member(fxdir, emote_first + 2 + HG_EMOTE_COUNT, fx.m[HG_BALL_MODEL]);
+    write_member(fxdir, emote_first + 3 + HG_EMOTE_COUNT, fx.m[HG_FLASH_MODEL]);
+    write_member(fxdir, emote_first + 4 + HG_EMOTE_COUNT, fx.m[HG_FLASH_ANIM]);
 
     mkdir_narc(talkdir, sizeof talkdir, cooked, "narc/" DST_TALK);
     {
-        u8 head[50];
+        u8 head[56];
         u32 counts[8];
         u32 talk_at = 1;
 
@@ -1151,9 +1139,10 @@ int mmo_followcompose(const char *rom_path, const char *pkg,
         counts[3] = 1;                       /* the species category byte */
         counts[4] = 1;                       /* the map-section table */
         counts[5] = 1;                       /* the message bank */
-        counts[6] = 1;                       /* one headroom byte a sprite */
+        counts[6] = 1;                       /* four tp_param bytes a sprite */
         counts[7] = 1;                       /* the follow modes */
-        talk_header(head, counts, lines, emote_first, HG_EMOTE_COUNT);
+        talk_header(head, counts, lines, emote_first, HG_EMOTE_COUNT,
+                    emote_first + 2 + HG_EMOTE_COUNT);
         write_bytes(talkdir, "0", head, sizeof head);
 
         for (i = 0; i < cond.n; i++)
@@ -1174,8 +1163,8 @@ int mmo_followcompose(const char *rom_path, const char *pkg,
         {
             blob b;
 
-            b.p = heads;
-            b.len = MMO_FOLLOWFILL_SPRITES;
+            b.p = tps;
+            b.len = MMO_FOLLOWFILL_SPRITES * 4;
             write_member(talkdir, talk_at++, b);
         }
         {
@@ -1225,7 +1214,7 @@ int mmo_followcompose(const char *rom_path, const char *pkg,
     write_text(pkg, "composed.txt", line);
 
     free(sizes);
-    free(heads);
+    free(tps);
     free(gfx_txt);
     free(rom.p);
     return 0;
@@ -1260,37 +1249,6 @@ static int fc_dir_exists(const char *path)
  * loaded a full one, and the two numbers would be a collision or a hole rather
  * than a disagreement anybody could see.
  */
-static int fc_dir_is(const char *path)
-{
-    struct stat st;
-
-    return path[0] != '\0' && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-static void fc_mods_root(const mmo_launch_settings *s, const char *port_exe,
-                         char *out, size_t cap)
-{
-    if (fc_dir_is(s->mods_dir)) {
-        snprintf(out, cap, "%s", s->mods_dir);
-        return;
-    }
-    {
-        const char *slash = mmo_plat_last_sep(port_exe);
-        char bindir[MMO_LAUNCH_PATH];
-        const char *slash2 = NULL;
-
-        if (slash != NULL) {
-            snprintf(bindir, sizeof bindir, "%.*s",
-                     (int)(slash - port_exe), port_exe);
-            slash2 = mmo_plat_last_sep(bindir);
-        }
-        if (slash2 != NULL)
-            snprintf(out, cap, "%.*s%smods",
-                     (int)(slash2 - bindir), bindir, mmo_plat_sep());
-        else
-            snprintf(out, cap, "mods");
-    }
-}
 
 int mmo_followcompose_pkg(const mmo_launch_settings *s, const char *port_exe,
                           char *name, size_t namecap)
@@ -1299,7 +1257,7 @@ int mmo_followcompose_pkg(const mmo_launch_settings *s, const char *port_exe,
     char pkg[MMO_LAUNCH_PATH + 32];
 
     snprintf(name, namecap, "followers");
-    fc_mods_root(s, port_exe, root, sizeof root);
+    mmo_launch_mods_root(s, port_exe, root, sizeof root);
     path_join(pkg, sizeof pkg, root, "followers");
     return fc_dir_exists(pkg);
 }
@@ -1333,7 +1291,7 @@ int mmo_followcompose_ensure(const mmo_launch_settings *s,
 
     if (err != NULL && errcap > 0)
         err[0] = '\0';
-    fc_mods_root(s, port_exe, root, sizeof root);
+    mmo_launch_mods_root(s, port_exe, root, sizeof root);
     path_join(pkg, sizeof pkg, root, "followers");
     path_join(stamp, sizeof stamp, pkg, "composed.txt");
 
