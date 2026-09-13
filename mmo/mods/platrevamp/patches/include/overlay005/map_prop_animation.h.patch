@@ -31,7 +31,7 @@
  typedef struct MapPropAnimation {
      NNSG3dAnmObj *animationObj;
      BOOL loaded;
-@@ -27,6 +42,12 @@
+@@ -27,6 +42,13 @@
      BOOL looping;
      BOOL reversed;
      int pastoriaGymButtonGroup;
@@ -41,10 +41,11 @@
 +    NNSG3dAnmObj *clones[MAP_PROP_ANIMATION_CLONES];
 +    NNSG3dRenderObj *cloneOwner[MAP_PROP_ANIMATION_CLONES];
 +    int cloneCount;
++    int cloneSpentSaid;            /* the spent line, once a slot */
  } MapPropAnimation;
  
  typedef struct BicycleSlopeAnimation {
-@@ -78,6 +99,22 @@
+@@ -78,6 +100,22 @@
  void MapPropAnimationManager_UnloadAnimation(MapPropAnimation *animation, MapPropAnimationManager *manager);
  void MapPropAnimationManager_RemoveAnimationFromRenderObj(MapPropAnimationManager *manager, NNSG3dRenderObj *mapPropRenderObj, const int mapPropModelID, const int mapPropAnimIndex);
  void MapPropAnimationManager_Free(MapPropAnimationManager *manager);

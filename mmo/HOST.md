@@ -62,6 +62,17 @@ already taken. Give them the name and the password. The login address
 SERVER_HOST=192.0.2.10 SERVER_LOGIN_PORT=2106 mmo/dist.sh
 ```
 
+If somebody loses a password, or you have reason to think one got out,
+replace it rather than deleting the account. This also signs that account out
+everywhere, which is the point of it:
+
+```bash
+./gradlew :server.login:run --args="set-password NAME PASSWORD"
+```
+
+Both this and `create-user` take `-` in place of the password and read it from
+standard input, which keeps it out of `ps` and out of your shell history.
+
 A second login on the same machine, when 2106 is already occupied:
 
 ```bash

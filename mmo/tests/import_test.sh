@@ -720,6 +720,38 @@ else
             bad "and a refill does not allocate around its own last fill" \
                 "wanted '659 201', got '$got'"
         fi
+
+        # A looks package that has already been filled at 1038..1067, so the
+        # two assertions below are about a row that is really there: an absent
+        # directory claims nothing and would pass either way.
+        mkdir -p "$tmp/sib/looks/.cooked/narc/data/mmodel/mmodel.narc"
+        : > "$tmp/sib/looks/.cooked/narc/data/mmodel/mmodel.narc/1067"
+
+        # THE TWO COMPOSED PACKAGES ARE ALLOCATED IN AN ORDER, and the looks
+        # fill is the one that comes second: it has to count the follower
+        # fill's claims. Skipping a `looks` row for BOTH callers -- right for
+        # the follower fill, which must not chase a base that moves when it
+        # moves -- handed the looks fill the follower fill's own base. Both
+        # then claimed mmodel 470..499, the later load won every one of them,
+        # and the field died on the first billboard whose sequence asked the
+        # substituted body for a texture it does not carry, for every player
+        # who had given us a Heart Gold.
+        got=$("$BUILD/platrevamp-launch" --follower-base "$tmp/sib" "other,followers,looks" looks)
+        if [ "$got" = "1038 201" ]; then
+            ok "the looks fill allocates past the follower fill, not onto it"
+        else
+            bad "the looks fill allocates past the follower fill, not onto it" \
+                "wanted '1038 201', got '$got'"
+        fi
+        # And the order holds from the other side: the follower fill's answer
+        # does not move when a looks package is sitting there.
+        got=$("$BUILD/platrevamp-launch" --follower-base "$tmp/sib" "other,followers,looks" followers)
+        if [ "$got" = "659 201" ]; then
+            ok "and the follower fill still does not chase the looks fill"
+        else
+            bad "and the follower fill still does not chase the looks fill" \
+                "wanted '659 201', got '$got'"
+        fi
     fi
 
     # A REFILL AT A NEW BASE LEAVES NOTHING OF THE OLD ONE. This is the bug the
@@ -1989,6 +2021,52 @@ elif python3 "$ROOT/tools/blackanim_diff.py" --rom "$SRC5" --engine "$ENGINE" \
 else
     bad "the plugin's live compositor draws what the tool's compose() draws"
     tail -4 "$tmp/animdiff.log"
+fi
+
+# WHICH ARCHIVE A MEMBER NUMBER BELONGS TO. The compositor above is handed the
+# sprite template's member number and reads it pl_pokegra's way -- six to the
+# species, back female, back male, front female, front male. pl_otherpoke does
+# not count like that: the thirteen multi-form species and the two eggs each
+# have a base and a stride of their own, so the SAME number names a different
+# species there. Nothing in the number says which archive it came from, and for
+# a year nothing asked: a Plant Cloak Burmy facing the player is otherpoke
+# member 73, which in pokegra's counting is species 12 slot 1, and it drew
+# Butterfree's BACK. 104 of the 158 (species, form, face) combinations those
+# fifteen have were some other species, eggs and Arceus included.
+#
+# The fill writes neither loops nor strips into pl_otherpoke -- those species
+# keep Platinum's own art (tools/portsprites.py KEEP_PLATINUM) -- so the whole
+# of it must be untouched by the fill being mounted. That is what this asks:
+# the sprite lab draws every form and face of all fifteen through the real
+# manager and digests the page, once with the fill and once without, and the
+# two runs must agree byte for byte. A digest that moves when the fill is
+# mounted is the compositor back inside an archive it cannot read.
+OTHERPOKE_SPECIES=201,351,386,412,413,421,422,423,479,487,492,493,494,495
+if [ ! -x "$FUSED" ] || [ ! -f "$ROM" ]; then
+    echo "  SKIP (no fused build or no ROM to draw pl_otherpoke through)"
+elif [ ! -s "$ANIM_NARC/2340" ]; then
+    # Without the fill there is nothing to be confused BY: the two runs would
+    # agree because neither mounted anything, which is a pass that proves
+    # nothing. Say so rather than bank it.
+    echo "  SKIP (no fill to mount: python3 mmo/tools/portspecies.py --rom <black>)"
+else
+    for _w in on off; do
+        [ "$_w" = on ] && _m="PC_MODS_DIR=$ROOT/mods PC_MODS=imports" || _m=""
+        # shellcheck disable=SC2086
+        env $_m PC_ROM="$ROM" PC_SAVE="$tmp/other-$_w.sav" PC_FRAMES=4 PC_PACE=0 \
+            PC_LAB_SPRITE="$OTHERPOKE_SPECIES" PC_LAB_SPRITE_AT=1 \
+            "$FUSED" > "$tmp/other-$_w.log" 2>&1 || true
+        grep -E "^pc_lab: sprite species=" "$tmp/other-$_w.log" > "$tmp/other-$_w.txt" || true
+    done
+    if [ ! -s "$tmp/other-on.txt" ]; then
+        bad "the sprite lab drew pl_otherpoke"
+        tail -3 "$tmp/other-on.log"
+    elif cmp -s "$tmp/other-on.txt" "$tmp/other-off.txt"; then
+        ok "every pl_otherpoke page is the cartridge's own, fill mounted or not"
+    else
+        bad "every pl_otherpoke page is the cartridge's own, fill mounted or not"
+        diff "$tmp/other-off.txt" "$tmp/other-on.txt" | head -6
+    fi
 fi
 
 if [ "$fail" -ne 0 ]; then

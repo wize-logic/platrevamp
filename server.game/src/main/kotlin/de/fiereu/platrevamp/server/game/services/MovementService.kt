@@ -49,18 +49,35 @@ constructor(
    * nothing above the socket asked how *often* a step arrived, and the pipeline's flood limiter
    * sits at a few hundred frames a second.
    *
-   * The ceiling is set against the engine's own movement actions, not against the rough animation
-   * constants `ScriptMovementService` walks a cutscene at. In `MovementAction_InitWalk` a tile is
-   * eight frames walking (7.5 a second), four running, surfing or sliding on ice (15), and two on
-   * the bike's top gear or a fast ice slide (30). Twelve a second, the first number here, was half
-   * again the walking pace and a third of the bike's: a Cycling Road ride spent the burst in two
-   * seconds and every third step after that was dropped, snapped back and written down as a cheat.
-   * Thirty-two leaves the fastest honest pace a margin and still sits far under the frame limiter.
-   * The burst is a second and a bit of it, so a connection that goes quiet and then delivers a
-   * handful at once is not refused. Past that the step is dropped and the client is snapped back to
-   * the tile the server has, which is the same correction a desync gets.
+   * **The ceiling is the console's frame rate, and it has to be.** A step is reported when the
+   * engine commits a movement action (`PlayerAvatar_SetMovement`, which `PlayerAvatar_MoveMain`
+   * reaches only once the previous action has ended), so an honest client cannot report more than
+   * one step per frame however fast it is going. Sixty a second is therefore a ceiling nothing
+   * played on a paced client can touch, and it still holds a scripted walker to twice the fastest
+   * the game itself moves anyone.
+   *
+   * Anything lower is a number set against one of the engine's speeds, and the engine has several:
+   * `MovementAction_InitWalk` spends eight frames on a walked tile (7.5 a second), four running,
+   * surfing or sliding on ice (15), two on the bike's top gear, a fast ice slide and the forced
+   * descent of the Cycling Road (30), and one on the fastest action of all. Twelve a second, the
+   * first number here, refused every third step of a bike ride. Thirty-two, the second, cleared the
+   * bike by six percent, which is not a margin: a ride sat at 94% of the ceiling for as long as it
+   * lasted, and anything systematic on top of that (a guest paced a fraction sharp against a panel,
+   * a forced-movement tile, a host that runs a hair over sixty) spent the burst and then refused a
+   * step every few seconds for the rest of the ride.
+   *
+   * That refusal is not a cheap one. The client is answered with a position correction, and a
+   * correction is a teleport: it re-seats the avatar, and one that lands mid-step has wedged the
+   * land streamer before now. The faster the player is going the likelier a correction is to land
+   * mid-step, so a ceiling set close to the bike's own speed does its worst damage exactly where it
+   * is most likely to be wrong. Refusing an honest step costs far more than letting an impossible
+   * one through, and the ceiling is set accordingly.
+   *
+   * The burst is two seconds of it, so a connection that goes quiet and then delivers a handful at
+   * once is not refused. Past that the step is dropped and the client is snapped back to the tile
+   * the server has, which is the same correction a desync gets.
    */
-  private val pace = PaceLimit(burst = 40.0, perSecond = 32.0)
+  private val pace = PaceLimit(burst = STEP_BURST, perSecond = STEPS_PER_SECOND)
 
   /** One step. The client sends the tile it left and the direction, the server derives the rest. */
   fun onMovement(event: PacketEvent<MovementPacket>) {
@@ -80,15 +97,14 @@ constructor(
     val fromX = stored.info.positionX.toInt()
     val fromY = stored.info.positionY.toInt()
 
-    // A step the game could not have taken this soon. Refused rather than delayed, and counted:
-    // one is a connection catching up, a stream of them is a client walking at a speed no
-    // animation runs at.
+    // A step the game could not have taken this soon: more than one in a console frame, which is
+    // more often than the engine can commit an action. Refused rather than delayed, and counted.
     if (!pace.allow(charId)) {
       violations.record(
           charId,
           ViolationLog.Kind.IMPOSSIBLE_PACE,
-          "is taking tiles faster than the game walks; the step was dropped")
-      sendPositionReset(ctx, charId, currentMap, fromX, fromY, state.facingDirection)
+          "is taking tiles faster than the engine can commit them; the step was dropped")
+      correct(Reason.PACE, ctx, charId, Seat(currentMap, fromX, fromY, state.facingDirection))
       return
     }
 
@@ -100,14 +116,17 @@ constructor(
       state.justWarped -> return
       // A script owns the player, like the decomp's lockall.
       state.inDialog -> {
-        sendPositionReset(ctx, charId, currentMap, fromX, fromY, state.facingDirection)
+        correct(Reason.DIALOG, ctx, charId, Seat(currentMap, fromX, fromY, state.facingDirection))
         return
       }
       !atServerTile -> {
-        log.debug {
-          "DESYNC: char=$charId claims (${msg.x}, ${msg.y}), server has ($fromX, $fromY), resetting"
-        }
-        sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
+        correct(
+            Reason.DESYNC,
+            ctx,
+            charId,
+            Seat(currentMap, fromX, fromY, msg.direction),
+            "the client stepped from (${msg.x}, ${msg.y})",
+        )
         return
       }
     }
@@ -142,7 +161,13 @@ constructor(
             mapManager.getMap(currentMap.regionId, it.targetBank.toByte(), it.targetMap.toByte())
           }
       if (connection == null || targetMap == null) {
-        sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
+        correct(
+            Reason.EDGE,
+            ctx,
+            charId,
+            Seat(currentMap, fromX, fromY, msg.direction),
+            "no connection carries a step to ($toX, $toY)",
+        )
         return
       }
       val entryX =
@@ -165,8 +190,13 @@ constructor(
       if (entryX !in 0 until targetMap.width ||
           entryY !in 0 until targetMap.height ||
           !isWalkable(targetMap, entryX, entryY, state, msg.direction)) {
-        log.debug { "EDGE: char=$charId refused at ($entryX, $entryY) on the far map" }
-        sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
+        correct(
+            Reason.EDGE,
+            ctx,
+            charId,
+            Seat(currentMap, fromX, fromY, msg.direction),
+            "($entryX, $entryY) on the far map is not somewhere to land",
+        )
         return
       }
       edgeTransition(ctx, charId, currentMap.regionId, connection, entryX.toByte(), entryY.toByte())
@@ -189,7 +219,7 @@ constructor(
     }
 
     if (fieldMoveService.tryPushBoulder(ctx, state, currentMap, toX, toY, msg.direction)) {
-      sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
+      correct(Reason.BOULDER, ctx, charId, Seat(currentMap, fromX, fromY, msg.direction))
       return
     }
 
@@ -202,8 +232,13 @@ constructor(
     if (clientOwned) {
       log.debug { "UNMODELLED SURFACE: char=$charId stepping to ($toX, $toY) on its own word" }
     } else if (!isWalkable(currentMap, toX, toY, state, msg.direction)) {
-      log.debug { "WALL: char=$charId blocked at ($toX, $toY)" }
-      sendPositionReset(ctx, charId, currentMap, fromX, fromY, msg.direction)
+      correct(
+          Reason.WALL,
+          ctx,
+          charId,
+          Seat(currentMap, fromX, fromY, msg.direction),
+          "($toX, $toY) is not a tile this server can be stood on",
+      )
       return
     }
 
@@ -279,6 +314,48 @@ constructor(
     return target
   }
 
+  /**
+   * Why a step was put back, for anyone reading a live server's log.
+   *
+   * Every one of these used to be a `log.debug`, which a live server does not print, so a player
+   * saying "it keeps clamping me" could not be answered: six different refusals all look the same
+   * from the outside and only the pace one left a trace. None of them is ordinary play either. The
+   * client reports a step the engine has already committed ([WALL] and [EDGE] therefore mean the
+   * two halves disagree about the map, not that somebody walked into a wall), and the rest are a
+   * script holding the player, a tile the server does not have them on, or a rock.
+   */
+  private enum class Reason {
+    PACE,
+    DIALOG,
+    DESYNC,
+    EDGE,
+    BOULDER,
+    WALL,
+  }
+
+  /** Where a correction puts the client back, which is always the position the server holds. */
+  private data class Seat(val map: MapDef, val x: Int, val y: Int, val direction: Direction)
+
+  /**
+   * Refuse a step and put the client back on the tile the server has.
+   *
+   * A correction is a teleport on the far end, so each one is said out loud with the reason it
+   * happened and where it landed.
+   */
+  private fun correct(
+      reason: Reason,
+      ctx: SessionContext,
+      charId: Long,
+      seat: Seat,
+      detail: String? = null,
+  ) {
+    log.info {
+      "$reason: char=$charId put back on (${seat.x}, ${seat.y}) facing ${seat.direction}" +
+          if (detail == null) "" else "; $detail"
+    }
+    sendPositionReset(ctx, charId, seat.map, seat.x, seat.y, seat.direction)
+  }
+
   /** Snap the client back to the position the server considers authoritative. */
   private fun sendPositionReset(
       ctx: SessionContext,
@@ -336,13 +413,17 @@ constructor(
               stored.info.positionBankId,
               stored.info.positionMapId,
           ) ?: return
-      sendPositionReset(
+      correct(
+          Reason.DIALOG,
           ctx,
           charId,
-          map,
-          stored.info.positionX.toInt(),
-          stored.info.positionY.toInt(),
-          state.facingDirection,
+          Seat(
+              map,
+              stored.info.positionX.toInt(),
+              stored.info.positionY.toInt(),
+              state.facingDirection,
+          ),
+          "a face turn arrived while a script held the player",
       )
       return
     }
@@ -433,5 +514,21 @@ constructor(
     if (state != null) mapScriptService.onMapEnter(ctx, state, map)
 
     log.info { "Player $charId edge-transitioned to bank=$targetBank map=$targetMap" }
+  }
+
+  internal companion object {
+    /**
+     * Steps a second nothing honest can beat.
+     *
+     * The engine commits at most one movement action a console frame, and a step is reported when
+     * it commits one, so sixty is the rate a client running flat out on a paced host reports at if
+     * every single frame took a whole tile. The fastest the game actually moves anyone is half of
+     * that (the bike's top gear, a fast ice slide, the Cycling Road's forced descent), so this
+     * leaves the fastest honest ride the whole of its own speed again in headroom.
+     */
+    const val STEPS_PER_SECOND = 60.0
+
+    /** Two seconds of [STEPS_PER_SECOND], for a connection that goes quiet and then catches up. */
+    const val STEP_BURST = 120.0
   }
 }

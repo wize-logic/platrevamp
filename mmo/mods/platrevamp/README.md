@@ -132,7 +132,7 @@ as a source patch, so pay it for pointer-heavy signatures and not for
 
 | file | the call | what it moves |
 |---|---|---|
-| `src/main.c` | `platrevamp_mod_frame()`, `platrevamp_boot_kind()`, `platrevamp_mixer_apply()` | the per-frame client pump, which application a session boot enqueues, and the music/sfx scale after SoundSystem_Init |
+| `src/main.c` | `platrevamp_mod_frame()`, `platrevamp_boot_kind()`, `platrevamp_mixer_apply()`, `platrevamp_field_tex_apply()` | the per-frame client pump, which application a session boot enqueues, the music/sfx scale after SoundSystem_Init, and the field's texture pool and banks asked of the port before the first map |
 | `src/sound.c` | `platrevamp_mix_player_volume()` | music and sfx 0–100 compose with cartridge ducking on the eight sequence players |
 | `src/applications/title_screen.c` | `platrevamp_title_name()`, `_hold()`, `_present()`, `_leave()`, `_exit()` | the name on the title, that Continue / New Game is not the play path, and that the title leaves for character select (or the field, on a named join) |
 | `src/player_move.c` | `platrevamp_player_set_movement()` | a committed tile step or turn goes up; the pad does not |
@@ -492,12 +492,14 @@ The field-object subsystem is built once per map, in
 `ov5_021ECC20(mapObjMan, 32, preloadCount + 3, ids, throttle)`
 (`fieldmap.c`), with these pools:
 
-- **32 texture slots** (`TextureResourceManager_New(32, …)`), split into
+- **32 texture slots** on the console, **64 in this client**
+  (`TextureResourceManager_New(n, …)`, `n` from the port's `PC_FIELD_TEX_SLOTS`,
+  which `platrevamp_field_tex_apply` asks for at boot), split into
   `preloadCount + 3` reserved for the map's own preloaded graphics and
-  `32 − (preloadCount + 3)` free for everything loaded on demand. `preloadCount`
-  is per-map data, 0…24 (`MAX_MAP_OBJECTS_TO_PRELOAD`), so the room left for
-  *new distinct appearances* ranges from **29 down to as few as 5** depending on
-  how much the map preloads.
+  `n − (preloadCount + 3)` free for everything loaded on demand. `preloadCount`
+  is per-map data, 0…24 (`MAX_MAP_OBJECTS_TO_PRELOAD`), so at the console's 32
+  the room left for *new distinct appearances* ranged from **29 down to as few
+  as 5**; at 64 it is 61 down to 37.
 - **8 model-shape slots and 8 frame-sequence slots** (4 reserved / 4 free each).
   Keyed by shape, not by object — every upright human avatar shares one model and
   one walk sequence — so these do not bind for a crowd of ordinary players, but a
@@ -506,14 +508,46 @@ The field-object subsystem is built once per map, in
   (`MapObjectMan_New(fieldSystem, 64, 5)`, `field_map_change.c`), matching the
   object cap.
 
-**The texture slots are not the binder, and this section said they were.**
-That was read out of the source and never put on a map. Measured — synthetic
-crowds spawned through the real glue on real maps, 6.7.2 — a crowd costs the
-texture pool *nothing*: it is keyed by graphics id (`ov5_021ED334` returns early
-when the id is resident) and every remote player wears one of the engine's two
-trainer models, so a crowd of sixty costs two slots. The paragraph above is still
-right about *distinct appearances*, which is a cosmetics question (17.5) and not
-a crowd question.
+**The texture slots are not the binder for a crowd, and were exactly the binder
+for six looks.** Measured — synthetic crowds spawned through the real glue on
+real maps, 6.7.2 — a crowd costs the texture pool *nothing*: it is keyed by
+graphics id (`ov5_021ED334` returns early when the id is resident), and while
+every remote player wore one of the engine's two trainer models a crowd of sixty
+cost two slots. The six-look catalog (`include/appearance.h`, 2026-09-09) ended
+that: six players in six looks cost six, and on a map that preloads 24 the
+engine's 32 left three, so three of them stood outside the Jubilife Pokemon
+Center as shadows with no picture (2026-09-11).
+
+**Why the count could not simply be raised, and where the fix lives.** The
+engine keeps the pool's id table inline in its billboard manager,
+`int unk_60[32]` (`include/overlay005/struct_ov5_021ED0A4.h`), and
+`ov5_021ED7D0` clears exactly 32 of it whatever count went to
+`TextureResourceManager_New` — so every pool above 32 walked the reserved and
+free searches over the `BillboardList *` behind that array and crashed on the
+next map load, and this client's old `PLATREVAMP_TEXTURE_SLOTS` door promised up
+to 256 of what the struct could not hold. Growing the array in place is the
+rejected fix: the struct is embedded in `MapObjectManager`, which five
+translation units size, and neither the port's `pc/patches` nor a mod header
+patch can change a header for all of them at once. The fix is the port's
+(engine commit `ecaed17085`, `pc/src/pc_field_tex.c`): the table lives
+host-side, bound to its manager by pointer, sized by `PC_FIELD_TEX_SLOTS`
+(4…128, the console's 32 by default), and the two accessors are pointed at it
+by the port's own patch on `ov5_021ECE40.c`. This client asks for 64.
+
+**And the count was the smaller half.** With the pool at 64 and 35 slots free
+on Jubilife, the same three players still stood as shadows. A look's walk
+sheet is **12,288 bytes** of texture VRAM; the field's 3D textures — the
+city's buildings and ground and every sprite sheet — share VRAM banks A and B,
+256 KB, out of a linked-list allocator that frees only on a map change; and
+`TexRes_AllocVRam` never looked at the keys it got back, so a sheet the banks
+had no room for was written into the resident table with the error key and
+drew nothing. Measured with the port's ledger (`PC_TRACE_TEX=1`): Jubilife's
+own textures take ~111 KB, three 12 KB sheets fit and the fourth found no
+room. Bank D is unassigned by the field's plan (its captures go into C), so
+`PC_FIELD_TEX_BANKS=3` puts the field's textures on A, B and D — 384 KB — and
+all six sheets load with 100,992 bytes to spare. This client asks for three
+banks at boot; the port reports a sheet that found no room once per id in
+every build (`pc-tex:` on stderr), which the base game never did.
 
 **Two pools do bind, and one of them was not on this list at all.** The map
 object table (64) is shared with the map's own NPCs, and the busiest map in the

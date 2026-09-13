@@ -276,7 +276,14 @@ APPOBJS  := $(APPOBJ)/mmo_android_main.o $(APPOBJ)/android_native_app_glue.o \
 # broker or the mailbox read a garbage rectangle and a garbage row count and
 # took the game down on the spot. The desktop build never saw it, because
 # mmo/Makefile has had these two flags all along.
-APPCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -MMD -MP -I$(APPGLUE) \
+#
+# VIEWOPT AND NOT `OPT`, which is the engine's knob name (pc/Makefile) and is
+# defined nowhere on this side: every object built with these flags and with
+# VIEWCFLAGS below -- the app glue, the shim, the front door and the whole
+# window -- was compiled with no -O at all, on the device with the least to
+# spare. VIEWOPT is what mmo/Makefile picks per build and what Makefile.win
+# uses for the same objects.
+APPCFLAGS := $(ABI) $(VIEWOPT) -std=gnu99 -Wall -MMD -MP -I$(APPGLUE) \
              -I$(NROOT)/include -I$(NROOT)/android/sdlshim
 
 # ---------------------------------------------------- the desktop viewer
@@ -309,7 +316,7 @@ VIEWOBJS := $(VIEWSRCS:%.c=$(VIEWOBJ)/%.o) $(VIEWOBJ)/view_font_noto.o \
 # The endpoint pin is on the viewer's path since the bar started reading
 # DEV_FEATURES out of it (view_ui_game.h); this build's gen/ holds one pin
 # of each kind and nothing else, so the directory is safe to name here.
-VIEWCFLAGS := $(ABI) $(OPT) -std=gnu99 -Wall -MMD -MP \
+VIEWCFLAGS := $(ABI) $(VIEWOPT) -std=gnu99 -Wall -MMD -MP \
               -I$(NROOT)/android/sdlshim -I$(NROOT)/include \
               -I$(NROOT)/viewer -I$(FT_ANDROID)/include/freetype2 \
               -I$(dir $(PIN))
@@ -511,6 +518,65 @@ MIN_SDK    ?= 26
 # buys just as well.
 TARGET_SDK ?= 35
 
+# ------------------------------------------------------- name and icon
+#
+# THE TWO THINGS A REBRANDED BUILD HAS TO CHANGE, and until these knobs they
+# were a literal in the manifest and fifteen tracked PNGs:
+#
+#   make -f Makefile.android APK_LABEL='Kanto Online' APK_ICON=~/kanto.png apk
+#
+# tools/apkbrand.py stages a copy of android/res under $(BUILD)/gen/res,
+# writes the label into it as a string resource and regenerates the icon at
+# every density, and aapt2 compiles the staged tree. Nothing here writes a
+# tracked file, so building with a knob set either way leaves the tree clean.
+#
+# APK_ICON IS ONE SQUARE IMAGE and the script cuts it three ways, because an
+# adaptive icon is a background layer and a foreground layer and only the
+# middle two thirds of either survives a launcher's mask. The reasoning is
+# written out at the top of the script; the short version is that handing over
+# one logo should not get its corners bitten off by a round mask.
+#
+# NO LEADING # ON THE COLOUR. A `#` starts a comment in a makefile, so
+# `APK_ICON_BG ?= #FFFFFF` would silently set it EMPTY and every icon would
+# come out on a transparent ground. The script takes it with or without. A
+# path to an image works here too.
+#
+# THE DEFAULTS ARE THE SHIPPED BRAND, not the bare engine's, and that is
+# deliberate. dist.sh builds the published APK through this makefile without
+# passing either knob, so a default of PlatRevamp plus the committed art would
+# mean the only way to ship the real name and the real icon was for one
+# script to remember to say so -- and a hand build, an emulator run and the
+# published app would then be three different-looking apps. The name and the
+# mark live here instead, once, and the knobs above still override them for
+# anybody cutting a differently branded build.
+#
+# THE ICON IS THE SITE'S FAVICON, by path rather than by a copy under
+# android/res. web/public/icon-512.png is the same bytes the site serves
+# inside favicon.svg (which is that PNG wrapped in an <image> element), so
+# pointing at it is what keeps the app's icon and the site's tab icon the
+# same mark: redrawing the favicon redraws the app. A copy would go stale the
+# first time the site's did not. The committed android/res/mipmap art stays
+# as the tree's own fallback -- apkbrand overwrites it in the staged copy and
+# never touches the tracked files -- and if the path here ever goes missing
+# the script stops the build and names it rather than quietly shipping the
+# old mark under the new name.
+#
+# WHITE, NOT THE MARK'S OWN GROUND. The favicon is a dark rounded square with
+# the band cut out of it, drawn to sit on a page; an adaptive icon puts the
+# foreground inside the middle two thirds and the launcher masks the rest, so
+# the ground is what fills the corners a mask keeps. White is the ask and it
+# is also the one that leaves the dark mark readable on any wallpaper.
+#
+# THE APPLICATION ID IS NOT HERE, on purpose: org.platrevamp.handheld is the
+# identity Android files the save directory under and the one the installer
+# and the update channel match against, so renaming it makes a build that
+# installs BESIDE the old one and can never receive an update meant for it.
+# That is a distribution decision, not a branding one; aapt2's
+# --rename-manifest-package is the flag for anyone taking it deliberately.
+APK_LABEL   ?= Platinum Online
+APK_ICON    ?= $(NROOT)/../web/public/icon-512.png
+APK_ICON_BG ?= FFFFFF
+
 APK      := $(BUILD)/platrevamp.apk
 APKSTAGE := $(BUILD)/apk
 KEYSTORE := $(BUILD)/debug.keystore
@@ -559,6 +625,26 @@ APK_VERSION_NAME ?= r$(APK_VERSION_CODE)
 # untouched the APK still installs over the one already on the device --
 # a downgrade would not, and uninstalling to test takes the save with it.
 APK_REVISION ?= $(APK_VERSION_CODE)
+
+# THE ONE THING A PROFILER NEEDS AND NO ENV KNOB CAN GIVE IT. simpleperf and
+# strace both attach with ptrace, and ptrace on an app is refused outright
+# unless the package is debuggable -- so on an ordinary build every
+# syscall-level and every sampled answer about the app is unavailable, and a
+# question about where a frame went has to be answered from the engine's own
+# counters alone. android:debuggable is a manifest attribute rather than
+# anything a running app can decide, and aapt2 writes it for us, so nothing
+# tracked changes: APK_DEBUGGABLE=1 adds --debug-mode to the link.
+#
+#   make -f Makefile.android APK_DEBUGGABLE=1 apk
+#
+# Off by default, and never set by dist.sh: a debuggable package lets any
+# other app on the device read this one's files.
+APK_DEBUGGABLE ?= 0
+ifeq ($(APK_DEBUGGABLE),1)
+AAPT2_LINK_EXTRA := --debug-mode
+else
+AAPT2_LINK_EXTRA :=
+endif
 
 RELEASE_KEYSTORE  ?= $(HOME)/.config/platrevamp/platrevamp-release.jks
 RELEASE_KEY_ALIAS ?= platrevamp
@@ -628,15 +714,50 @@ apk: $(APK)
 # a release, and read from dist.sh so the address never lives in two files.
 # A plain `apk` keeps dialing this WSL's own servers, which no device can
 # reach from outside, so the playable build is this one.
+#
+# AND PINNED TO THE CHANNEL, FOR THE SAME REASON THE SERVER IS. This target
+# pinned the server and not the feed from the day it was written, and the
+# updater arriving later did not change it, so every APK that has ever gone
+# on a handheld through dev.sh carried PLATREVAMP_PIN_FEED_URL "". That build
+# cannot check for updates and does not say so: mmo_update_notice_available()
+# answers no, the rail draws no CHECK FOR UPDATES button at all, and the ask
+# at start returns on "no channel is compiled into this build". The whole
+# updater was dark on the one build anybody actually runs, while releases --
+# which dist.sh does pin -- checked correctly. Measured 2026-09-11, on the
+# published r1284 against this tree's own platrevamp.apk.
+#
+# The revision a working tree builds at is normally AHEAD of what the channel
+# publishes, so the usual answer here is UP TO DATE and no panel. Behind, it
+# offers the release, which installs over this one because both are signed
+# with the release key whenever ~/.config/platrevamp has it (see "the release
+# key" above); with only the debug key the check still answers and the
+# install is what the system refuses.
+#
+# No key file, no pin: FEED_KEY naming a path that does not exist is compiled
+# in as though the PATH were the key, and the app then fails at runtime with
+# "This build's channel key is unusable" rather than at the build that caused
+# it. Saying so here and building without the channel is the legible answer.
 apk-live:
-	@host=$$(sh -c '. /dev/null; grep -o "RELEASE_HOST=.*" $(NROOT)/dist.sh | head -1 | sed "s/.*:-\([^}]*\)}.*/\1/"'); \
-	 key=$$(grep -o 'RELEASE_ROOT_KEY=.*' $(NROOT)/dist.sh | head -1 | sed 's/.*:-\([^}]*\)}.*/\1/'); \
+	@host=$$(sh -c '. /dev/null; grep -o "^RELEASE_HOST=.*" $(NROOT)/dist.sh | head -1 | sed "s/.*{[A-Za-z_]*:\{0,1\}-\([^}]*\)}.*/\1/"'); \
+	 key=$$(grep -o '^RELEASE_ROOT_KEY=.*' $(NROOT)/dist.sh | head -1 | sed 's/.*{[A-Za-z_]*:\{0,1\}-\([^}]*\)}.*/\1/'); \
 	 if [ -z "$$host" ] || [ -z "$$key" ]; then \
 	   echo "apk-live: cannot read RELEASE_HOST / RELEASE_ROOT_KEY from dist.sh"; exit 1; fi; \
+	 feed=$$(grep -o '^RELEASE_FEED_URL=.*' $(NROOT)/dist.sh | head -1 | sed 's/.*{[A-Za-z_]*:\{0,1\}-\([^}]*\)}.*/\1/'); \
+	 feedkey=$(NROOT)/feed-key.pem; \
+	 if [ -z "$$feed" ]; then \
+	   echo "apk-live: dist.sh names no RELEASE_FEED_URL, so this build cannot check for updates"; \
+	 elif [ ! -f "$$feedkey" ]; then \
+	   echo "apk-live: no $$feedkey, so this build cannot check for updates"; \
+	   feed=; \
+	 else \
+	   feed=$$feed/android; \
+	   echo "apk-live: channel $$feed"; \
+	 fi; \
 	 echo "apk-live: pinning $$host"; \
 	 $(MAKE) -f $(firstword $(MAKEFILE_LIST)) \
 	   SERVER_HOST=$$host SERVER_LOGIN_PORT=2106 SERVER_GAME_PORT=7777 \
-	   SERVER_ROOT_KEY=$$key apk
+	   SERVER_ROOT_KEY=$$key \
+	   FEED_URL="$$feed" FEED_KEY="$${feed:+$$feedkey}" apk
 
 # The fused library is the payload and it is stripped on the way in. The
 # unstripped one is 48 MB of which 44 are debug info no phone can use and
@@ -659,6 +780,10 @@ LAUNCHART := $(NROOT)/res/launcher/bg.png $(NROOT)/res/launcher/wordmark.png
 # the C side polls; the java/ directory holds it and may never hold more.
 # The package installer is the same shape (a session object, a verdict that
 # arrives as an Intent) and rings the same bell: installApk in that class.
+# So is the system keyboard, which types into an InputConnection nothing in
+# the NDK can supply: the class holds the view that answers for one and
+# writes what is typed down a pipe the C side reads (ANDROID.md, "The
+# keyboard is the system's").
 #
 # -parameters is LOAD-BEARING, not style: javac 21 without it emits the
 # anonymous Runnable with a nameless parameter entry and this d8 dies on it
@@ -704,7 +829,15 @@ $(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
 	@# pointing link at the directory does not work -- link takes compiled
 	@# input only, and the error it gives for a raw png names the file and
 	@# not the reason.
-	@$(AAPT2) compile --dir $(APPDIR)/res -o $(BUILD)/res.zip
+	@# THE NAME AND THE ICON, staged first. aapt2 never sees android/res
+	@# directly any more: it sees a copy under the build tree that carries
+	@# APK_LABEL as a string resource and, if APK_ICON was given, a
+	@# regenerated icon at every density. Unset, both leave the copy equal to
+	@# the committed tree.
+	@python3 $(NROOT)/tools/apkbrand.py --res $(APPDIR)/res \
+	    --out $(BUILD)/gen/res --label '$(APK_LABEL)' \
+	    --icon '$(APK_ICON)' --icon-bg '$(APK_ICON_BG)'
+	@$(AAPT2) compile --dir $(BUILD)/gen/res -o $(BUILD)/res.zip
 	@rm -rf $(BUILD)/assets && mkdir -p $(BUILD)/assets/launcher
 	@cp $(LAUNCHART) $(BUILD)/assets/launcher/
 	@# THE VERSION A STORE ORDERS UPDATES BY. The manifest carries 1, and a
@@ -721,7 +854,8 @@ $(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
 	    -I $(SDK_JAR) \
 	    --version-code $(APK_VERSION_CODE) \
 	    --version-name $(APK_VERSION_NAME) --replace-version \
-	    --min-sdk-version $(MIN_SDK) --target-sdk-version $(TARGET_SDK)
+	    --min-sdk-version $(MIN_SDK) --target-sdk-version $(TARGET_SDK) \
+	    $(AAPT2_LINK_EXTRA)
 	@# THE LIBRARY GOES IN STORED, NOT DEFLATED, and that pairs with the
 	@# targetSdk above rather than being a size choice. From API 30
 	@# android:extractNativeLibs defaults to FALSE, so the platform stops

@@ -198,7 +198,7 @@ static void strip_decrypt(u8 *data, u32 bytes)
  * first pair; 0 for a plain sheet, which the engine then decrypts itself. */
 extern int platrevamp_contest_scene_up(void);   /* platrevamp_contest.c */
 
-int platrevamp_sprite_strip_prepare(int slot, int character, void *charDataV, u8 *raw, void *man)
+int platrevamp_sprite_strip_prepare(int slot, int narcID, int character, void *charDataV, u8 *raw, void *man)
 {
     NNSG2dCharacterData *cd = charDataV;
     struct strip_state *st;
@@ -211,6 +211,20 @@ int platrevamp_sprite_strip_prepare(int slot, int character, void *charDataV, u8
     if (slot < 0 || slot >= MAX_MON_SPRITES || cd == NULL || raw == NULL)
         return 0;
     st = &s_strip[slot];
+    /* Both readers below number a member pl_pokegra's way, six to the species.
+     * pl_otherpoke does not count like that at all: the thirteen multi-form
+     * species and the two eggs each have their own base, so a member of it read
+     * as a pokegra member names some other species entirely -- Burmy's front is
+     * member 73, which in pokegra's counting is species 12 slot 1, and drew
+     * Butterfree's BACK over a Burmy facing the player. A fill writes neither
+     * loops nor strips into that archive anyway (tools/portsprites.py keeps
+     * Platinum's art for exactly those species), so every archive but
+     * pl_pokegra keeps the cartridge's own sheet. */
+    if (narcID != NARC_INDEX_POKETOOL__POKEGRA__PL_POKEGRA) {
+        platrevamp_spriteframe_composed_set(slot, NULL, 0, 0);
+        st->frames = 0;
+        return 0;
+    }
     /* A contest draws the cartridge's own sheets (platrevamp_contest.c): the bytes
      * in `raw` are the ROM's, and the compositor -- which never looks at them
      * and would lay Black's loop regardless -- has to stay out. */

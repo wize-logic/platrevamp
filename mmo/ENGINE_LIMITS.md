@@ -67,7 +67,7 @@ pool that actually binds.
 |---|---|---|---|
 | map object table | 64 | `MapObjectMan_New(fieldSystem, 64, 5)` — **two sites**, `src/field_map_change.c:343` and `:364`, a fresh map and a reloaded one | one slot per body, shared with the map's own NPCs — the busiest map authors **51** (`res/field/events/events_union_room.json`, of 534 event files) |
 | overworld animation managers | 80 | `int v0 = 80`, `src/overlay005/fieldmap.c:806`, passed to `FieldEffectManager_InitAnimManagerList` at `:812` | one per *animating* object, shared with field effects |
-| texture pool | 32 | `ov5_021ECC20(…, 32, preload + 3, …)`, `src/overlay005/fieldmap.c:844` | one per distinct appearance: two trainer models if nobody picked a body, one more for each different catalog sprite |
+| texture pool | 32 | `ov5_021ECC20(…, 32, preload + 3, …)`, `src/overlay005/fieldmap.c:844`; its id table is `int unk_60[32]` in `struct_ov5_021ED0A4.h`, cleared to a literal 32 in `ov5_021ED7D0` | one per distinct appearance: two trainer models if nobody picked a look, one more for each of the six looks on the map |
 | billboard queues | follow the object table | `ov5_021EDDAC`/`ov5_021EE320`, `src/overlay005/ov5_021ECE40.c` | 236 bytes of `HEAP_ID_FIELD1` per object-table slot |
 
 **80 is not the engine's own ceiling on animation managers.** The same block
@@ -77,8 +77,17 @@ than 80 is something the base game already does on one of its own maps.
 
 **What this build does about it.** `mmo/mods/platrevamp/src/platrevamp_crowd.c` holds
 all three capacities, each overridable per run: **object table 80, animation
-managers 88, texture pool 32** — the last left at the engine's own number,
-because a crowd costs it two slots however large it is. **Twelve remote players
+managers 88, texture pool 64** — the last asked of the port since 2026-09-11
+(`PC_FIELD_TEX_SLOTS`, set in `platrevamp_field_tex_apply`), when six players in
+the six looks cost it six slots on a map that had three to spare. It could not
+be raised in this client at all: the engine's id table behind it is a 32-entry
+array inside the billboard manager, so the port now keeps the table host-side
+(engine commit `ecaed17085`, `pc/src/pc_field_tex.c`). And the count was the
+smaller half — texture VRAM was the wall: a look's walk sheet is 12,288 bytes,
+the field's 256 KB (banks A and B) held ~111 KB of Jubilife's own textures and
+three sheets, and the fourth found no room in silence. `PC_FIELD_TEX_BANKS=3`,
+also asked for at boot, adds bank D (384 KB; the field's plan never assigned
+it), and the port says so now when a sheet does not fit. **Twelve remote players
 walk a map with no pool running out**, where the old entry published eight for a
 reason that was not true. Both
 pools had to move together: at 88 objects with the animation list left alone the

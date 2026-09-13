@@ -43,6 +43,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "pc_field_tex.h" /* the field's texture pool, the engine's knobs */
+
 #include "../../../include/endpoint.h"
 #include "../../../include/platform.h"
 
@@ -63,9 +65,21 @@
  * object table at 88 and the animation list left at 80 the busiest maps died
  * outright, and with the animation list at 108 and the table left at 64 a crowd
  * pushed the map's own NPCs out of the table. Split, twelve remote players walk
- * a map with nothing running out. The texture pool stays at 32 because a crowd
- * costs it nothing: it is keyed by graphics id and every remote player wears one
- * of two trainer models.
+ * a map with nothing running out.
+ *
+ * The texture pool moved to the engine on 2026-09-11 (pc_field_tex.h in the
+ * port): PC_FIELD_TEX_SLOTS sizes it and PC_FIELD_TEX_BANKS gives the field's
+ * 3D textures VRAM bank D beside A and B. This client asks for 64 slots and
+ * three banks at boot (platrevamp_field_tex_apply). Why both: the pool is keyed
+ * by graphics id, and until the six-look catalog (include/appearance.h) every
+ * remote player wore one of two trainer models, so a crowd cost it two slots.
+ * Six players in six looks cost it six, and the count was the smaller half of
+ * the problem -- a look's walk sheet is 12,288 bytes of texture VRAM, the
+ * city's own textures take ~111 KB of the field's 256 KB, and outside the
+ * Jubilife Pokemon Center three of six players stood as shadows with no
+ * picture because the fourth sheet found no room. With bank D (384 KB) all six
+ * load and ~100 KB stays free. The engine says so now when a sheet does not
+ * fit; it used to pass in silence.
  *
  * Each can be moved for one run with the environment variable beside it, and
  * each accepts values BELOW the engine's own, which is the only way to reach a
@@ -73,7 +87,8 @@
  * trap is loud, and a value that low in a real run is loud rather than silent,
  * which is the whole point of the traps. */
 #define PLATREVAMP_MAP_OBJECTS_DEFAULT 80
-#define PLATREVAMP_TEXTURE_SLOTS_DEFAULT 32
+/* The texture pool is the engine's now (pc_field_tex.h): PC_FIELD_TEX_SLOTS,
+ * which platrevamp_field_tex_apply sets to 64 unless a run says otherwise. */
 #define PLATREVAMP_OVERWORLD_ANIMS_DEFAULT 88
 
 /* A failed engine assertion is reported and counted; PLATREVAMP_ASSERT=fatal stops
@@ -139,16 +154,23 @@ int platrevamp_map_object_capacity(void)
  * id, not by object: a crowd wearing one of two trainer models costs two slots
  * however many people are standing in it (ov5_021ED334 returns early when the
  * id is already loaded). The engine reserves preloadCount + 3 of these for the
- * map's own preloads, so the free-for-anyone half is what is left. */
+ * map's own preloads, so the free-for-anyone half is what is left. The number
+ * is the engine's knob, PC_FIELD_TEX_SLOTS. */
 int platrevamp_texture_slot_capacity(void)
 {
-    static int cached;
+    return pc_field_tex_slots();
+}
 
-    if (cached == 0) {
-        cached = env_int("PLATREVAMP_TEXTURE_SLOTS", PLATREVAMP_TEXTURE_SLOTS_DEFAULT, 4, 256);
-    }
-
-    return cached;
+/* What this client asks the engine's field for, before the first map: 64
+ * texture slots and three VRAM banks. Set only where a run has not said
+ * otherwise, so PC_FIELD_TEX_SLOTS=4 in tests/crowd_test.sh still starves the
+ * pool and a player's own environment still wins. Called from NitroMain
+ * beside platrevamp_mixer_apply (patches/src/main.c.patch), the same hook the
+ * mixer's rate is asked for from. */
+void platrevamp_field_tex_apply(void)
+{
+    mmo_plat_setenv("PC_FIELD_TEX_SLOTS", "64", 0);
+    mmo_plat_setenv("PC_FIELD_TEX_BANKS", "3", 0);
 }
 
 /* How many overworld animation managers a map may have running. Every map object
@@ -222,9 +244,9 @@ void platrevamp_texture_pool_full(int id)
     fprintf(stderr,
             "platrevamp: the overworld texture pool is full -- %d slots, all taken,"
             " and graphics id %d wanted one more.\n"
-            "platrevamp: raise PLATREVAMP_TEXTURE_SLOTS (or the default in"
-            " mods/platrevamp/src/platrevamp_crowd.c) or draw fewer distinct"
-            " appearances at once.\n",
+            "platrevamp: raise PC_FIELD_TEX_SLOTS (up to 128; this client asks for 64"
+            " in platrevamp_field_tex_apply) or draw fewer distinct appearances at"
+            " once.\n",
             platrevamp_texture_slot_capacity(), id);
     fflush(stderr);
     stop();

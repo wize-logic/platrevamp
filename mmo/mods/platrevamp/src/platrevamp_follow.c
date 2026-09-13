@@ -34,7 +34,12 @@
  *   the server's    (followMon.unk15). Here the lead can change with no menu
  *                   at all, so the settled tick asks once a frame whether the
  *                   lead is still the Pokemon that was seated, and runs
- *                   FollowMon_ChangeMon's own re-homing when it is not.
+ *                   FollowMon_ChangeMon's own re-homing when it is not. That
+ *                   re-homing therefore runs with the map drawing, which the
+ *                   source's never does: the picture is changed through the
+ *                   engine's live path (set_gfx below), and a lead this build
+ *                   has no follower for takes the object off the map instead
+ *                   of leaving it standing where it was.
  *
  * origin: decomp | pokeheartgold src/follow_mon.c: FollowMon_InitMapObject,
  * FollowMon_ChangeMon, FollowMon_CreateMapObject, FollowMon_IsActive,
@@ -493,6 +498,28 @@ static void set_object_params(MapObject *obj, int gfx, int species, int shiny)
     MapObject_SetDataAt(obj, species, FOLLOW_PARAM_SPECIES);
 }
 
+/* THE PICTURE, CHANGED ON A MAP THAT IS ALREADY DRAWING ONE. HeartGold only
+ * ever re-homes the follower with the map objects' draw down -- a battle there
+ * rebuilds them -- so the source's plain sprite-id write is all it needs, and
+ * the field restore below is that same moment. Here the lead also changes with
+ * the map up, and then the id on its own changes nothing anybody can see: the
+ * species that was loaded keeps drawing, so the Pokemon that just fainted goes
+ * on walking behind the player. sub_02061AD4 takes the loaded draw down first
+ * and builds the new one, which is what every other live graphics change in
+ * this build uses (platrevamp_boot.c's body and appearance seats); with no draw
+ * yet it falls through to the same plain write the source does. */
+static void set_gfx(MapObject *obj, int gfx)
+{
+    if ((int)MapObject_GetGraphicsID(obj) == gfx) {
+        return;
+    }
+    if (sub_02062DFC(obj)) {
+        sub_02061AD4(obj, gfx);
+    } else {
+        MapObject_SetGraphicsID(obj, (u32)gfx);
+    }
+}
+
 /* FieldSystem_SetFollowerPokeParam. */
 static void remember(int species, int form, int shiny, int gender, u32 personality)
 {
@@ -651,7 +678,23 @@ void platrevamp_follow_change_mon(FieldSystem *fs)
     header = fs->location->mapHeaderID;
     gfx = gfx_for(mon, &species, &form, &gender, &shiny);
     obj = platrevamp_follow_object(fs);
-    if (gfx >= 0 && platrevamp_follow_permission_for(species, header)) {
+    /* A LEAD NOTHING CAN DRAW PUTS THE FOLLOWER AWAY. HeartGold's sprite id
+     * never fails -- a species it does not know answers Bulbasaur -- so the
+     * source has no such case; here a species past its table, which is every
+     * Gen 5 member of a server party, has no follower at all and gfx_for has
+     * already said so. The object has to GO. Leaving it standing left the tick
+     * asking the same question every settled frame, and the clear_state at the
+     * top of this wipes the step the player just armed each time round, so the
+     * Pokemon that was there froze on its tile and never walked again: which is
+     * what a lead fainting onto an undrawable second member looked like. */
+    if (gfx < 0) {
+        if (obj != NULL) {
+            MapObject_Delete(obj);
+        }
+        g_follow.active = 0;
+        return;
+    }
+    if (platrevamp_follow_permission_for(species, header)) {
         if (obj == NULL) {
             g_follow.refuse_pending = 1;
             return;
@@ -659,9 +702,7 @@ void platrevamp_follow_change_mon(FieldSystem *fs)
         g_follow.active = 1;
         remember(species, form, shiny, gender, Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL));
         set_object_params(obj, gfx, species, shiny);
-        if ((int)MapObject_GetGraphicsID(obj) != gfx) {
-            MapObject_SetGraphicsID(obj, (u32)gfx);
-        }
+        set_gfx(obj, gfx);
         /* The restore rebinds every object's movement from the engine's own
          * table; this puts the source's follow back on it. */
         platrevamp_follow_move_bind(obj, platrevamp_follow_type());
@@ -681,13 +722,9 @@ void platrevamp_follow_change_mon(FieldSystem *fs)
         }
         sub_02062D80(obj, 0);
     } else if (obj != NULL) {
-        if (gfx >= 0) {
-            remember(species, form, shiny, gender, Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL));
-            set_object_params(obj, gfx, species, shiny);
-            if ((int)MapObject_GetGraphicsID(obj) != gfx) {
-                MapObject_SetGraphicsID(obj, (u32)gfx);
-            }
-        }
+        remember(species, form, shiny, gender, Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL));
+        set_object_params(obj, gfx, species, shiny);
+        set_gfx(obj, gfx);
         platrevamp_follow_move_bind(obj, platrevamp_follow_type());
         g_follow.active = 1;
         g_follow.refuse_pending = 1;

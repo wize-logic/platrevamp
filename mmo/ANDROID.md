@@ -260,6 +260,141 @@ title demo, which cannot, is what `PC_HD3D_DYNAMIC` steps down for). The
 other rows of the table are reasoned from those, which is why they are
 pinned in a test rather than trusted.
 
+## The keyboard is the system's
+
+A text field on the desktop is typed on a real keyboard; on a handheld the
+glass is the only keyboard there is, and the app used to draw one of its own
+over the right half of the screen. It draws none now. When a field opens
+(`SDL_StartTextInput`, from the chat line, the search box, the mail composer,
+the character creator or the front door's name and password) the shim asks
+the activity to raise the device's own input method, and what is typed on it
+arrives in the game as the same `SDL_TEXTINPUT` and `SDL_KEYDOWN` events a
+desktop keyboard makes. Nothing above the shim knows the difference.
+
+**Why there is Java in it.** An input method types into an `InputConnection`,
+an object the framework asks the focused view for, and the NDK has no way to
+supply one. Without it an IME falls back to key events, which carry a keycode
+and lose everything else: a word swiped, a suggestion taken, any character
+that is not a key on a US layout. So `PlatRevampActivity` holds a view whose
+only job is to have focus and answer `onCreateInputConnection`, which makes
+the keyboard the fourth job of the one Java class, and the same shape as the
+other three: a framework object with no C entry point.
+
+**What crosses to C is bytes down a pipe**, not a JNI callback. The C side
+makes the pipe at start, hands the write end over (`imeAttach`) and reads the
+other end on the looper it already runs, so a keystroke wakes the glue thread
+the way an input event does and there is no `RegisterNatives`, no
+`JNI_OnLoad` and no thread the C side did not have. The stream is UTF-8 text
+with a few control bytes for the edits a character stream cannot say
+(backspace, delete, the SEND key, the caret keys) and one record for the rows
+of glass the keyboard covers; the values are written out in
+`PlatRevampActivity.java` and `sdlshim.c`, "The keyboard".
+
+**The connection keeps a mirror of the line.** The keyboard reads what is
+before the caret to correct a word it committed, so the connection holds its
+own copy (the `Editable` the base class edits) and sends every edit as the
+difference against what C was last told: delete this many, insert these. An
+edit that reaches the end of the line is anchored with END rather than
+counted from the last caret, so a field that quietly capped the line, or was
+typed into by the pen as well, still deletes the character the player sees.
+The mirror is emptied every time a field opens: the name box and the
+password box open one after the other and must not carry the name across.
+
+**The window lays itself out above the keyboard.** The keyboard takes the
+bottom of the glass, which is where the chat line composes, so while it is up
+the output size the viewer reads is the glass above it, and the viewer lays
+itself out again the way it does for a desktop window being resized. The
+surface itself is never resized (`SOFT_INPUT_ADJUST_NOTHING`, set in
+`onCreate` after `super` because `NativeActivity` sets its own mode over the
+manifest's, and `STATE_ALWAYS_HIDDEN` for the same reason: with a focused
+editor view and `STATE_UNSPECIFIED` the framework raised the keyboard on its
+own the first time a dialog closed over the door).
+
+**Two things the player can do with it.** Back puts the keyboard away and
+leaves the field open with its half-typed line; the next finger on the glass
+asks for it back, and still goes where it was going. The SEND key is the
+line being sent, which on the front door moves from the name to the
+password and then submits.
+
+Measured on the RG556 (Android 14, the AOSP keyboard) on 2026-09-11: the door
+slides to the top-left, `hello`, a backspace, a space and `w` land as
+`hell w`, SEND moves to the password, three masked characters, SEND submits
+and the keyboard leaves with the layout restored. The keyboard covers 609 of
+the 1080 rows on that panel.
+
+## The name and the icon
+
+The app is **Platinum Online** and its icon is the site's favicon on white.
+Both are set as defaults in `mmo/Makefile.android`, so every APK carries them
+-- a hand build, an emulator run and the one `mmo/dist.sh` hands to
+`publish.sh` are the same app with the same name and the same mark. Neither
+`dist.sh` nor `publish.sh` passes a brand of its own; there is nothing for
+either to remember.
+
+Both are still build knobs, and nothing about rebranding a build requires
+editing a tracked file:
+
+    make -f mmo/Makefile.android APK_LABEL='Kanto Online' apk
+    make -f mmo/Makefile.android APK_ICON=~/art/kanto.png apk
+    make -f mmo/Makefile.android APK_LABEL='Kanto Online' \
+         APK_ICON=~/art/kanto.png APK_ICON_BG=2E7D32 apk
+
+`APK_LABEL` is the name a launcher writes under the icon and the name the
+installer says it is about to install. It defaults to `Platinum Online`. The
+manifest carries `@string/app_name` in both places rather than a literal,
+which is the change that made the knob possible at all;
+`mmo/android/res/values/strings.xml` holds the same name, but only as what
+this tree would say if it were ever compiled without the makefile -- the
+staged copy always wins.
+
+`APK_ICON` is ONE square image and the packaging cuts it three ways, which is
+the part worth knowing before handing one over. Since API 26 -- this app's
+minimum, so every device it ships to -- a launcher draws an **adaptive** icon:
+a background layer and a foreground layer, each 108dp square, masked to
+whatever shape that launcher likes and animated against each other. Only the
+middle two thirds of the square is guaranteed to survive the mask. So the art
+is scaled into that safe zone rather than dropped in whole (a round mask would
+otherwise bite its corners off), the ground behind it comes from
+`APK_ICON_BG`, and the legacy `ic_launcher.png` is rewritten too for the share
+sheets and tools that still read it. Aspect ratio is kept: a wide logo is
+centred, never stretched.
+
+`APK_ICON` defaults to `web/public/icon-512.png`, which is the site's favicon
+and not a copy of it: `web/public/favicon.svg` is that exact PNG wrapped in an
+`<image>` element, so redrawing the site's mark redraws the app's. The
+committed `mmo/android/res/mipmap*` art stays in the tree as its own fallback
+and is what a build that sets `APK_ICON=` empty packages.
+
+`APK_ICON_BG` takes a colour or a path to an image. **Write the colour with no
+leading `#`**: a `#` starts a comment in a makefile, so `APK_ICON_BG=#2E7D32`
+sets it EMPTY and every icon comes out on a transparent ground. On the command
+line either spelling works if it is quoted. The default is `FFFFFF`: the
+favicon is a dark rounded square drawn to sit on a page, and white is what
+keeps it readable in the corners a launcher's mask leaves showing, on any
+wallpaper.
+
+**How it works, and why it is staged rather than overlaid.** aapt2 no longer
+compiles `mmo/android/res` directly. `mmo/tools/apkbrand.py` copies that tree
+to `build/android/gen/res`, writes the label into the copy and regenerates the
+icon at all five densities, and aapt2 compiles the copy. Nothing it does
+touches a tracked file, whichever way the knobs are set. An aapt2 overlay (`-R` twice) would have been
+fewer moving parts, but overlay precedence is per resource and per qualifier,
+so an override supplying one density leaves the other four and the adaptive
+XML on the old art: a rebranded icon on one device and the original on the
+next. A staged tree cannot do that.
+
+**What these do not rename.** The application id stays `org.platrevamp.handheld`
+and there is deliberately no knob for it. It is not a display name: it is the
+identity Android files the app's data directory under, the identity the
+package installer matches an update against, and the identity the update
+channel in `FEED.md` hands a new APK to. Change it and the build installs
+BESIDE the old one and can never receive an update meant for it, which is a
+decision about distribution rather than branding; aapt2's
+`--rename-manifest-package` is the one flag for anyone taking it on purpose.
+The wordmark the front door draws is a third thing again --
+`mmo/res/launcher/wordmark.png`, packaged as an asset -- and so is the release
+filename, which `dist.sh` builds out of the revision.
+
 ## The emulator, which is qemu
 
 `android/emu.sh` runs the app on the Android emulator -- Google's qemu, with
@@ -305,6 +440,10 @@ it.
 
 * **`hgss` on a device has never been walked into.** It loads and the member
   collision behind it is fixed, and that is the whole of what is known.
+* **The system keyboard has been typed on, but not in the game.** The front
+  door's fields took a line, a backspace, a space and two SENDs from it over
+  adb (above); a chat line in the world, with the chat box moved up above
+  the keys, is the human test.
 * **Nobody has yet SEEN a ported species on the handheld.** The fill is held to
   the tools byte for byte and the device composes the same bytes as this desk,
   which says the package is right; it does not say the app draws it. That is a

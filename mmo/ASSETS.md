@@ -1268,6 +1268,23 @@ coordinates. Black's form blocks sit at 650..713 (Unown's 27 at 652..678 and
 Deoxys' three at 682..684 identify themselves by palette) and are the next
 mapping.
 
+**A member number does not say which archive it came from, found 2026-09-12.**
+Keeping Platinum's art for those thirteen is not enough on its own, because the
+compositor is handed the sprite template's member number and nothing else, and
+it reads every number `pl_pokegra`'s way -- six to the species, back female,
+back male, front female, front male. `pl_otherpoke` has no stride at all, so
+the same number names a different species there: a Plant Cloak Burmy facing the
+player is member 73, which in `pl_pokegra`'s counting is species 12 slot 1, and
+it drew Butterfree's BACK. 104 of the 158 (species, form, face) combinations
+those fifteen slots have were some other Pokemon, eggs and Arceus among them;
+the rest landed on a slot 4 or 5, which the compositor reads as a palette and
+refuses, and drew correctly -- which is why Burmy's trash cloak looked right
+beside a plant cloak that did not. The template's `narcID` rides along with the
+member now and anything but `pl_pokegra` keeps the cartridge's own sheet. The
+gate is measured rather than reasoned: the sprite lab draws every form and face
+of all fifteen through the real manager with the fill mounted and without it,
+and `tests/import_test.sh` holds the two digests to each other.
+
 **A double-size OBJ is stored half a size out, seen 2026-08-31.** The first
 look at a battle out of that fill had Chimchar's head a head's width up and
 left of its body and Turtwig's shell in three pieces, and the bake reproduced

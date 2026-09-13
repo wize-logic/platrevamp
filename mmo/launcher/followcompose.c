@@ -47,6 +47,7 @@
 #include <dirent.h>
 #include <setjmp.h>
 #include <sys/stat.h>
+#include <unistd.h>     /* rmdir: remove() does not drop a directory on Windows */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -769,7 +770,18 @@ static void rm_dir_r(const char *path)
             rm_dir_r(child);        /* a directory, or a file we cannot drop */
     }
     closedir(d);
-    remove(path);
+    /* REMOVE() DOES NOT DROP A DIRECTORY ON WINDOWS. The C library there sends
+     * it to DeleteFile, which refuses one, so this walk used to delete every
+     * file in the tree and leave the whole skeleton of empty directories
+     * standing -- and the rename below it, which is the package's one atomic
+     * publish, then failed against a destination that still existed. What the
+     * player got was a package with no files in it and a game that exits
+     * before it draws, because pc_modfs reads the empty tree as a stale cook.
+     * Only a SECOND fill could hit it: the first has no .cooked to replace.
+     * Found on Windows 2026-09-11; lookcompose's own copy of this walk has
+     * always ended in rmdir, which is why only the follower package broke. */
+    if (remove(path) != 0)
+        rmdir(path);
 }
 
 static void rm_tree(const char *path)
@@ -868,6 +880,18 @@ static void talk_header(u8 *out, const u32 *counts, u32 msg_strings,
  * present. Counting a package the player is not loading would leave the gap it
  * would have filled, and a hole refuses to boot where a collision merely draws
  * the wrong Pokemon.
+ *
+ * AND ONLY THE ROWS THE ASKING PACKAGE IS BEHIND. Both composed packages
+ * allocate through this one function, and it used to skip `looks` for both of
+ * them -- right for the follower fill, which goes first and must not chase a
+ * base that moves when it moves, and wrong for the looks fill, which goes
+ * second and was handed the follower fill's own base as a result. The two
+ * then claimed 470..499 each, `looks` lost every one of them to the later
+ * load, and the field died on the first billboard whose sequence asked the
+ * substituted body for a texture it does not carry (a NULL in
+ * UpdateModelTextureAddresses, on every map, for every player who had given
+ * us a Heart Gold). So `self` says who is asking: its own row goes, and
+ * `looks` goes only when the follower fill is the one asking.
  */
 static int narc_high(const char *pkg, const char *archive)
 {
@@ -907,28 +931,44 @@ static int narc_high(const char *pkg, const char *archive)
     return high;
 }
 
+/* Whether this row of the list is that package, whole row only. */
+static int row_is(const char *at, size_t len, const char *name)
+{
+    return len == strlen(name) && strncmp(at, name, len) == 0;
+}
+
 /*
  * The base for one archive, over a comma-separated list of sibling packages.
  * `floor` is what the built image itself holds, which is where an append
- * starts when nothing else has claimed anything.
+ * starts when nothing else has claimed anything. `self` is the package being
+ * allocated, which decides which rows are skipped (see above).
  */
 int mmo_followcompose_base(const char *root, const char *others,
-                           const char *archive, int floor_count)
+                           const char *archive, int floor_count,
+                           const char *self)
 {
     const char *at = others;
     int base = floor_count;
+
+    if (self == NULL)
+        self = "followers";
 
     while (at != NULL && *at != '\0') {
         const char *end = strchr(at, ',');
         size_t len = end != NULL ? (size_t)(end - at) : strlen(at);
         char pkg[1024];
         int high;
+        int skip;
 
-        /* Two rows are skipped: this package's own, and `looks`, which is
-         * allocated AFTER this one against its claims -- reading it here
-         * would have the two chase each other's bases on every Play. */
-        if (len > 0 && !(len == 9 && strncmp(at, "followers", 9) == 0)
-            && !(len == 5 && strncmp(at, "looks", 5) == 0)) {
+        /* This package's own row always, and `looks` when the follower fill
+         * is asking, because that one is allocated AFTER it against its
+         * claims -- reading it here would have the two chase each other's
+         * bases on every Play. The looks fill counts `followers` precisely
+         * because it is the one that comes second. */
+        skip = row_is(at, len, self)
+               || (row_is(at, len, "looks") && strcmp(self, "followers") == 0);
+
+        if (len > 0 && !skip) {
             snprintf(pkg, sizeof pkg, "%s%s%.*s", root, mmo_plat_sep(),
                      (int)len, at);
             high = narc_high(pkg, archive);
@@ -1304,9 +1344,11 @@ int mmo_followcompose_ensure(const mmo_launch_settings *s,
      * and an append hole is a boot that dies rather than a wrong picture. */
     mmo_launch_mods_list(s, root, others, sizeof others);
     mmodel_first = mmo_followcompose_base(root, others,
-                                          "data/mmodel/mmodel.narc", 470);
+                                          "data/mmodel/mmodel.narc", 470,
+                                          "followers");
     emote_at = mmo_followcompose_base(root, others,
-                                      "data/mmodel/fldeff.narc", 201);
+                                      "data/mmodel/fldeff.narc", 201,
+                                      "followers");
 
     /* THE BASE IS IN THE STAMP, so a player who adds a package that appends
      * to the same archive gets the follower package refilled around it rather

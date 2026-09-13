@@ -904,6 +904,24 @@ def load_walls(path: Path) -> dict[str, tuple[set[int], set[int]]]:
     return out
 
 
+# A member's TEX0 carries the character's name as the artist spelt it, and
+# three spell it too tersely for the rules in palette_agrees to see: `lug01`
+# for Lugia's object, `pip_n`, and `rbanzaiheroine` contracted to RBANZAIINE.
+# Each is paired by hand on a THIRD oracle rather than by loosening the rule,
+# because the rule is the only thing stopping a port drawing the wrong person.
+# That oracle is inside the cartridge and independent of mmo/SPRITES:
+# HeartGold's own sprite table (asm/overlay_01_sprite_data.s) sends each of
+# these sprites to exactly the member mmo/SPRITES names, so two answers agree
+# already and only the spelling of the palette is short. Sprite LUG_OBJ01 is
+# the one that costs something: it is Lugia, standing in its own cave, and
+# without this row nobody is drawn there at all.
+HAND_PALETTES = {
+    "lug_obj01": "lug01",
+    "mono_pip": "pip_n",
+    "rbanzaiine": "rbanzaiheroine",
+}
+
+
 def palette_agrees(name: str, pal: str) -> bool:
     """Whether an mmodel member's own palette name is the sprite mmo/SPRITES says.
 
@@ -917,15 +935,17 @@ def palette_agrees(name: str, pal: str) -> bool:
         <name>_N       a sprite that is the Nth costume of one member, whose
                        palette is the member's own name (`HERO_2` -> `hero`)
 
-    Everything left over is a real disagreement, and over the whole game there
-    are three of them outside the follower set -- MONO_PIP, RBANZAIINE and
-    LUG_OBJ01, whose members are named for something else entirely. The
+    Three members outside the follower set spell the character's name too
+    differently for any of those rules, and all three are hand-paired in
+    HAND_PALETTES above on a THIRD oracle rather than waved through. The
     follower Pokemon are a fourth case and not a disagreement: all 572 of them
     call their palette `tsure_poke0`, because a follower's coat is chosen at
     runtime rather than baked into the member, and none of them is a person a
     map places (tools/portfollow.py carries that set, by its own oracle).
     """
     a, b = pal.lower(), name.lower()
+    if HAND_PALETTES.get(b) == a:
+        return True
     # A static follower's member is the species' follower sheet, and every
     # follower sheet calls its palette tsure_poke0 (mmo/SPRITES says why).
     if b.startswith("follower_mon_") and a in ("tsure_poke0", "tsure_poke1"):

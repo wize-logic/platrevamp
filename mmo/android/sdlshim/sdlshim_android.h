@@ -11,6 +11,7 @@
 #define PLATREVAMP_SDLSHIM_ANDROID_H
 
 #include <android/native_window.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,6 +74,17 @@ void mmo_sdlshim_axis(float lx, float ly);
 
 /* A keyboard key by SDL scancode (adb / a developer's keyboard). */
 void mmo_sdlshim_scancode(int scancode, int down);
+
+/*
+ * WHAT THE SYSTEM KEYBOARD TYPED, as the bytes the activity wrote down its
+ * pipe and the frontend read off its looper: UTF-8 text with a few control
+ * bytes for the edits and one record for the rows the keyboard covers (the
+ * values are in PlatRevampActivity.java and sdlshim.c, "The keyboard"). The
+ * shim turns them into the viewer's events and lays the window out above
+ * the keyboard; the shim asks for the keyboard through the frontend's
+ * mmo_android_ime_show.
+ */
+void mmo_sdlshim_ime_bytes(const unsigned char *bytes, size_t n);
 
 /* App went to / came back from the background: silence and resume AAudio. */
 void mmo_sdlshim_background(int paused);

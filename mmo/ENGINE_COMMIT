@@ -101,4 +101,57 @@
 # hides _WIN32 from exactly the TUs that use it. The first true cold
 # Windows fused links, debug and release, closed on this machine with
 # pc_sleep_ns inside; engine suite 34/34.
-2d23b1136c065424e80c268f1f1124f7f14e60cb
+# Verified 2026-09-11: pincheck read at 3 of 256 paths moved, patchcheck
+# every hunk on exact context (6 at an offset, none on fuzz), fused builds
+# and links with no SKIP, the five fused checks (crowd, heap, name, label,
+# ceiling) green, the whole client suite green, abicheck green. This bump
+# crosses 59 commits, of which three touch the surface and all three are
+# pc_modfs, pc_polydump and pc_win_clock. Two are ours moving upstream: the
+# member lookup is a binary search over sorted claims instead of a walk over
+# every claim in the session (with the append-hole scan off its quadratic and
+# a redundant stat gone), and the pacer says which of the three Windows waits
+# it got. The third is the engine's own earlier narc-count cache, which sits
+# one call above the lookup this bump fixed. Five PlatRevamp patches are DELETED
+# by the same change because the port now carries them: bg_window's affine
+# tilemap index, sndarc opening by path, the i386 context-save signature, the
+# clip-space poly dump and the pacer line. mmo/mods/platrevamp/patches/pc/src/
+# pc_modfs.c.patch is regenerated against the new base and holds only the
+# billboard renderer columns, the cooked sequence table and the claim mask.
+# Verified 2026-09-11, afternoon (the second bump that day): pincheck read
+# at 3 of 285 paths moved, patchcheck every hunk on exact context, fused
+# builds and links with no SKIP, the five fused checks (crowd, heap, name,
+# label, ceiling) green, abicheck green, and the engine's own suite 34/34 on
+# the commit. This bump crosses TWO commits: a one-line archive note, and the
+# field's texture pool moving to the port (pc/src/pc_field_tex.c, four
+# pc/patches) -- the three paths that moved are the three patched sources,
+# fieldmap.c, ov5_021ECE40.c and resource_collection.c. PC_FIELD_TEX_SLOTS
+# sizes the pool (its id table was a 32-entry array cleared to a literal 32,
+# so no pool past 32 had ever survived a map load), PC_FIELD_TEX_BANKS=3
+# puts the field's 3D textures on VRAM banks A, B and D (six players in six
+# looks are six 12,288-byte sheets, and a city left room for three), and a
+# sheet that finds no room is reported instead of drawing as a shadow. This
+# client asks for 64 and 3 at boot (platrevamp_field_tex_apply); the mod
+# patches that carried the count and the table are regenerated without them.
+# Verified 2026-09-12: pincheck read at 1 of 285 paths moved, patchcheck every
+# hunk on exact context (5 at an offset, none on fuzz), fused builds and links,
+# the five fused checks (crowd, heap, name, label, ceiling) green, abicheck
+# green. This bump crosses SEVEN commits. Three are the 3DS pilot's and reach
+# nothing the Linux or Android client compiles. One is the SPU latch: the
+# channel bits are published after the mix as well as in it, so a one-shot that
+# ends mid-frame is reaped instead of replaying its envelope as a spurious
+# keyon (3,045 of them in twelve fights before, 0 after, and the owner's ear
+# confirmed it on the RG556). The other three are the sprite-swap flicker: the
+# player was drawn with no texture for exactly one frame at every graphics
+# change he makes, because the game queues that texture during its frame's
+# work and its transfer step runs only every second vblank here, after the
+# list that needs it has already been latched. `--picture frame-end` takes the
+# picture a boundary later, which fixes it, and is OFF by default because
+# label_test caught the price: the 3D list is then a boundary older than the
+# 2D composited over it, and a name label came away from the player it labels
+# by (1,3) pixels. So the pinned engine behaves exactly as the last pin did
+# unless that switch is set, and the flicker is the client's to fix properly
+# when the port delivers vblanks on emulated time. The engine's own suite is
+# 33/34 on this commit, the one failure being a mirror comment-length
+# complaint about 3ds/Makefile that predates all of it.
+# The eighteenth bump's note, kept for the record:
+abf2ca25e4340cab81f66c86524bed00a0aff58d

@@ -86,7 +86,10 @@ makes a bare IP request work.
 - 3 to 32 characters, letters digits underscore hyphen, stored lowercase.
 - 8 to 128 character password, typed twice, and it may not contain the account
   name.
-- Five accounts an hour per address.
+- Five accounts an hour per address, twenty requests an hour per address
+  whether or not they were accounts, and 120 accounts an hour across everybody.
 
-The password is stored as unsalted SHA-1, because that is what the client
-sends and what the server compares. Both the front page and the form say so.
+The password never reaches the database in the shape the client sent it. What
+arrives is a SHA-1, and the login server stores PBKDF2 over that with a salt of
+its own, so the row is not the credential. The root [README](../README.md) has
+the detail.

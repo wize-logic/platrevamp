@@ -1,5 +1,5 @@
---- a/src/overlay005/map_prop.c	2026-09-02 22:37:50.948417082 -0400
-+++ b/src/overlay005/map_prop.c	2026-09-02 22:38:55.400987516 -0400
+--- a/src/overlay005/map_prop.c
++++ b/src/overlay005/map_prop.c
 @@ -37,6 +37,15 @@
  
  void MapPropManager_Free(MapPropManager *mapPropManager)
@@ -28,3 +28,22 @@
      mapPropManager->loadedProps[index].modelID = 0;
      mapPropManager->loadedProps[index].loaded = FALSE;
      mapPropManager->loadedProps[index].hidden = FALSE;
+@@ -236,6 +250,18 @@
+ {
+     NNSG3dResFileHeader **modelFile = AreaDataManager_GetMapPropModelFile(modelID, areaDataManager);
+ 
++    /* platrevamp: whatever animation clone this render object held before is
++     * given back before the object is re-initialised, whichever path dropped
++     * it. MapPropManager_Free and _ClearOne release; MapPropManager_Init --
++     * which land_data.c calls on every reloaded chunk -- only clears `loaded`,
++     * so the clone stayed in its slot's table keyed by this very address, and
++     * clone_for() then refused the next prop placed here as "already holding
++     * one": no animation object at all, the model in its rest pose. That was
++     * the Jubilife fountain freezing after a walk and never while standing
++     * still (2026-09-12). Releasing here catches every reuse of the address,
++     * including paths nobody has found yet. */
++    MapPropAnimationManager_ReleaseRenderObj(renderObj);
++
+     *model = NNS_G3dGetMdlByIdx(NNS_G3dGetMdlSet(*modelFile), 0);
+     NNS_G3dRenderObjInit(renderObj, *model);
+ }

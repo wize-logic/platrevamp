@@ -75,11 +75,27 @@ static NNSG3dAnmObj *clone_for(MapPropAnimation *animation, NNSG3dRenderObj *ren
 
     for (i = 0; i < animation->cloneCount; i++) {
         if (animation->cloneOwner[i] == renderObj) {
+            /* A second add for a live render object -- after map_prop.c's
+             * release-before-init this is the only way here, and a placement
+             * refused on this branch is worth a line. */
+            printf("platrevamp: prop animation archive %d: render object already"
+                   " holds a clone; not added again\n",
+                   (int)animation->animeArchiveID);
             return NULL;
         }
     }
 
     if (animation->cloneCount >= MAP_PROP_ANIMATION_CLONES) {
+        /* Said once a slot: a placement that stands still because its slot
+         * ran out of clones is invisible in every other log line, and on
+         * 2026-09-12 it took an evening to tell a frozen fountain from a
+         * frozen anything else. */
+        if (!animation->cloneSpentSaid) {
+            animation->cloneSpentSaid = 1;
+            printf("platrevamp: prop animation archive %d: all %d clones in"
+                   " use; a placement stands still\n",
+                   (int)animation->animeArchiveID, MAP_PROP_ANIMATION_CLONES);
+        }
         return NULL;
     }
 

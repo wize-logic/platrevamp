@@ -6,8 +6,9 @@
  * the saved sign-in), then forks the game. An app has no second program and
  * does not fork, so the same face runs HERE, on the viewer's thread, drawn
  * with the viewer's own primitives over the SDL shim -- which also means the
- * shim's on-screen keyboard is the way a name gets typed. Only the LOGIC of
- * the desktop door is mirrored; launch_gui.c's raylib drawing is not ported.
+ * system keyboard the shim raises is the way a name gets typed. Only the
+ * LOGIC of the desktop door is mirrored; launch_gui.c's raylib drawing is not
+ * ported.
  *
  * WHAT IT DECIDES, and it is exactly what the desktop door decides: which
  * account the session is for. It performs no login itself -- the client
@@ -1724,7 +1725,8 @@ static void fd_layout(struct frontdoor *d, int sw, int sh, int saved,
         ww = sw - 40;
     col_w = (ww - pad * 2 - gap) / 2;
     if (d->focus != FOCUS_NONE) {
-        /* The keyboard owns the bottom-right; the frame yields to it. */
+        /* The keyboard owns the bottom of the glass; the frame yields to
+         * it, and the window is already laid out in the rows above it. */
         wx = 16;
         wy = 30;
     } else {

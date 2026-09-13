@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 #
-# pull-engines.sh — both decompilation checkouts this product is built out of,
+# pull-engines.sh — the decompilation checkouts this product is built out of,
 # brought up to date in one command.
 #
-#   ./pull-engines.sh              # fetch and fast-forward both, cloning either
+#   ./pull-engines.sh              # fetch and fast-forward each, cloning any
 #                                  # one that is not there yet
 #   ./pull-engines.sh --status     # say where they stand and change nothing
 #   ./pull-engines.sh --pin        # ...and leave the engine on mmo/ENGINE_COMMIT,
 #                                  # which is what a release build wants
 #
-# THE TWO TREES, and why a machine that only builds still needs them:
+# THE THREE TREES, and why a machine that only builds still needs them:
 #
 #   pokeplatinum    the engine the client fuses with. mmo/Makefile's ENGINE
 #                   points here and the fused build compiles its sources, so
@@ -17,8 +17,16 @@
 #   pokeheartgold   where Johto and Kanto come from. The server generates those
 #                   maps and their walkable surface out of this decompilation at
 #                   build time (codegen/build.gradle.kts).
+#   pokeblack       where Gen 5 comes from. tools/portspecies.py, portsprites.py
+#                   and portmoves.py read it for the 156 species, their art and
+#                   the 92 moves, and codegen reads it for the server's tables,
+#                   so it is as load-bearing as the other two for anything that
+#                   ships a filled package.
 #
-# Both live under $DECOMP_DIR (default ~/decomp), which
+# Each tree has its own working branch, named in TREES below: the first two are
+# on `recomp`, pokeblack is on `native-toolchain`.
+#
+# All live under $DECOMP_DIR (default ~/decomp), which
 # is where mmo/tools/decomp_dir.sh and codegen look for a maintained checkout.
 # Put them anywhere else and every consumer needs telling; put them there and
 # nothing needs configuring at all.
@@ -27,7 +35,7 @@
 # `origin` is pret -- upstream, months behind our port, and NEVER what you want
 # here -- while the branch this project builds is kept on the private
 # wize-logic/pokediamond repository as `other/<game>-recomp`. So a plain
-# `git pull` in either tree quietly asks the wrong remote and reports success.
+# `git pull` in any of them quietly asks the wrong remote and reports success.
 # This asks the right one by URL rather than by remote name, so it does not
 # matter what the remote is called in a given checkout.
 #
@@ -41,7 +49,12 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DECOMP_DIR="${DECOMP_DIR:-$HOME/decomp}"
 BACKUP_URL="https://github.com/wize-logic/pokediamond"
-TREES=(pokeplatinum pokeheartgold)
+# name : the branch on the backup remote : the working branch in the checkout
+TREES=(
+    "pokeplatinum:other/pokeplatinum-recomp:recomp"
+    "pokeheartgold:other/pokeheartgold-recomp:recomp"
+    "pokeblack:other/pokeblack-recomp:native-toolchain"
+)
 
 STATUS=0
 PIN=0
@@ -57,9 +70,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-say()  { printf '\033[1mpull-engines:\033[0m %s\n' "$1"; }
-warn() { printf '\033[33mpull-engines:\033[0m %s\n' "$1" >&2; }
-bad()  { printf '\033[31mpull-engines:\033[0m %s\n' "$1" >&2; }
+say()  { printf '\033[1mpull-engines:\033[0m %s\n' "$*"; }
+warn() { printf '\033[33mpull-engines:\033[0m %s\n' "$*" >&2; }
+bad()  { printf '\033[31mpull-engines:\033[0m %s\n' "$*" >&2; }
 
 command -v git > /dev/null || { bad "no git"; exit 1; }
 
@@ -72,9 +85,9 @@ pin=$(grep -vE '^[[:space:]]*(#|$)' "$ROOT/mmo/ENGINE_COMMIT" 2>/dev/null \
 trouble=0
 moved=0
 
-for name in "${TREES[@]}"; do
+for row in "${TREES[@]}"; do
+    IFS=: read -r name branch local_branch <<< "$row"
     dir="$DECOMP_DIR/$name"
-    branch="other/$name-recomp"
 
     # ------------------------------------------------------------- not there yet
     if [[ ! -e "$dir/.git" ]]; then
@@ -93,12 +106,12 @@ for name in "${TREES[@]}"; do
             trouble=1
             continue
         fi
-        # The working branch is `recomp` in every checkout of these trees, and
-        # it tracks the backup branch so that a later plain `git pull` in the
+        # The working branch is the one TREES names for this tree, and it
+        # tracks the backup branch so that a later plain `git pull` in the
         # tree asks the remote this script would have asked.
-        git -C "$dir" checkout -q -B recomp "backup/$branch" \
+        git -C "$dir" checkout -q -B "$local_branch" "backup/$branch" \
             && git -C "$dir" branch -q -D "$branch" 2>/dev/null
-        git -C "$dir" branch -q --set-upstream-to "backup/$branch" recomp
+        git -C "$dir" branch -q --set-upstream-to "backup/$branch" "$local_branch"
         say "$name: at $(git -C "$dir" rev-parse --short HEAD)"
         moved=1
         continue
@@ -111,8 +124,39 @@ for name in "${TREES[@]}"; do
     remote=$(git -C "$dir" remote -v \
                  | awk '$2 ~ /wize-logic\/pokediamond/ && $3 == "(fetch)" { print $1; exit }')
     if [[ -z "$remote" ]]; then
+        # Not a configuration slip on its own: it means this tree's work exists
+        # on this machine and nowhere else. pokeblack was in exactly this state
+        # when it was added here, with only pokemodding/pokeblack configured and
+        # its working branch on no remote at all.
         bad "$name: no remote pointing at $BACKUP_URL in $dir"
-        bad "  (origin there is pret, which is not where this project's work is)"
+        bad "  its origin is $(git -C "$dir" remote get-url origin 2>/dev/null || echo 'not set')," \
+            "which is upstream, not where this project's work is"
+        bad "  this tree is NOT backed up. To start:"
+        bad "    git -C $dir remote add backup $BACKUP_URL"
+        bad "    git -C $dir push backup $local_branch:$branch"
+        trouble=1
+        continue
+    fi
+
+    # ------------------------------------------------- is the branch there yet
+    # Told apart from a broken fetch, because the two want different actions:
+    # a missing backup branch means nobody has pushed this tree's work yet.
+    if ! git -C "$dir" ls-remote --exit-code --heads "$remote" "$branch" > /dev/null 2>&1; then
+        bad "$name: $remote has no $branch, so this tree is NOT backed up"
+        bad "    git -C $dir push $remote $local_branch:$branch"
+        trouble=1
+        continue
+    fi
+
+    # ------------------------------------------------------- not on a branch
+    # Which is what --pin leaves behind, and the one case the fast-forward
+    # below would get quietly wrong: `git merge --ff-only` on a detached HEAD
+    # succeeds and moves the detached HEAD, so the tree ends up current, the
+    # working branch is still where it was, and this script prints the same
+    # success line either way. Refuse, and say how to get back.
+    if ! git -C "$dir" symbolic-ref -q HEAD > /dev/null; then
+        warn "$name: HEAD is detached at $(git -C "$dir" rev-parse --short HEAD)," \
+             "left alone (git -C $dir checkout $local_branch)"
         trouble=1
         continue
     fi

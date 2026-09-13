@@ -216,6 +216,19 @@ static void view_audio_log_open(void)
         dir = resolved;
     }
     snprintf(path, sizeof path, "%s%splatrevamp-view.log", dir, mmo_plat_sep());
+    /* The previous run's ledger is kept as .1, the way the game's own log
+     * keeps platrevamp.log.1: a session that ended badly is the one whose
+     * ledger is wanted, and it used to be the one this fopen destroyed --
+     * three runs' worth of it on 2026-09-12, at the three resolutions the
+     * question was about. Windows will not rename over a file, so the old
+     * .1 goes first; neither call's failure matters. */
+    {
+        char prev[sizeof path + 4];
+
+        snprintf(prev, sizeof prev, "%s.1", path);
+        remove(prev);
+        rename(path, prev);
+    }
     audio_log = fopen(path, "w");
     /* Line buffering is a POSIX promise and mingw's runtime does not keep it:
      * _IOLBF there means fully buffered, so the whole ledger sat in a 4 KB
@@ -2081,8 +2094,8 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
              * sound existing and a player hearing it, minus one device buffer.
              */
             if (adev != 0) {
-                static Uint64 audio_log_next;
-                static uint64_t dropped_seen;
+                static Uint64 audio_log_next, audio_say_next;
+                static uint64_t dropped_seen, dropped_said, starved_said;
                 Uint64 now_ms = SDL_GetTicks64();
                 uint32_t head = __atomic_load_n(&vw->shm->audio_head,
                                                 __ATOMIC_ACQUIRE);
@@ -2117,6 +2130,31 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                                     ((double)step_now - (double)VIEW_STEP_ONE)
                                         * 100.0 / (double)VIEW_STEP_ONE,
                                     audio_started);
+                    /* The same figures to stderr every ten seconds, and at
+                     * once whenever a frame was padded or dropped since the
+                     * last time. On the handheld stderr is logcat, and a
+                     * capture taken beside the engine's pc-pace blocks
+                     * otherwise says nothing about what the player heard:
+                     * the file above lives where adb cannot always reach it
+                     * and is rotated by the next run. Ten seconds, because
+                     * the engine already says something every five. */
+                    if (now_ms >= audio_say_next
+                        || starved_now != starved_said
+                        || dropped_now != dropped_said) {
+                        audio_say_next = now_ms + 10000;
+                        starved_said = starved_now;
+                        dropped_said = dropped_now;
+                        fprintf(stderr, "platrevamp-view: ring backlog %llu ms,"
+                                        " dropped %llu, starved %llu,"
+                                        " trimmed %llu, rate %+.3f%%\n",
+                                (unsigned long long)(head - tail_now)
+                                    * 1000u / view_audio_rate(vw->shm),
+                                (unsigned long long)dropped_now,
+                                (unsigned long long)starved_now,
+                                (unsigned long long)trimmed_now,
+                                ((double)step_now - (double)VIEW_STEP_ONE)
+                                    * 100.0 / (double)VIEW_STEP_ONE);
+                    }
                 }
             }
 
@@ -2276,11 +2314,14 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
 
     if (adev != 0) {
         SDL_CloseAudioDevice(adev);
-        if (audio.dropped || audio.starved)
-            fprintf(stderr, "platrevamp-view: audio dropped %llu, starved %llu "
-                            "frames over the session\n",
-                    (unsigned long long)audio.dropped,
-                    (unsigned long long)audio.starved);
+        /* Said whether or not anything went wrong: a clean session's zeros
+         * are the evidence a report wants, and a line that only appears on
+         * failure reads as silence either way. (An app the OS kills never
+         * gets here; the ten-second mirror above is what a capture has.) */
+        fprintf(stderr, "platrevamp-view: audio dropped %llu, starved %llu "
+                        "frames over the session\n",
+                (unsigned long long)audio.dropped,
+                (unsigned long long)audio.starved);
     }
     if (vw->torn != 0)
         fprintf(stderr, "platrevamp-view: %llu of %llu frames could not be read "

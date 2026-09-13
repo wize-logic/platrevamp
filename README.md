@@ -74,7 +74,7 @@ root. It is **gitignored**, never commit it. Use the tracked
 ```bash
 cp .env.example .env          # then edit the values
 docker compose up -d          # start all docker containers
-./gradlew runAll              # build and run the servers
+./start-server.sh             # build and run the servers
 ```
 
 For local-only tweaks to the container setup, create a
@@ -113,8 +113,66 @@ but only while the user table is still empty. It never touches an account that
 already exists, so changing either value later does nothing and is not a way to
 reset a password. Leave both unset and no account is created.
 
-The password is stored as unsalted SHA-1, because that is what the client sends
-and the server only ever compares what arrives.
+The client hashes the password before it sends it, so what arrives is a SHA-1.
+That is not what gets stored. The row holds PBKDF2-HMAC-SHA256 over it, 600,000
+iterations against a random salt of its own, written as
+`pbkdf2-sha256$<iterations>$<salt>$<key>`, so reading the user table yields
+nothing that can be replayed as a login.
+
+The stored string carries its own iteration count, so the cost can be raised
+later and every row written before that still verifies. An account signing in
+against an older or cheaper row has it rewritten at the current cost, and a
+startup sweep rewrites any row still unsalted that nobody signs into.
+
+### Changing a password
+
+An account that already exists can be given a new one:
+
+```bash
+./gradlew :server.login:run --args="set-password NAME PASSWORD"
+```
+
+It revokes that account's remembered logins at the same time, because each of
+those is proof of the password being replaced.
+
+A password given on the command line is visible in `ps` while the command runs
+and stays in the shell history afterwards, which is a poor place for one that
+was just chosen to replace a password that got out. Write `-` instead and it is
+read from standard input:
+
+```bash
+printf '%s' "$NEW_PASSWORD" | server.login set-password alice -
+```
+
+`create-user` takes `-` the same way.
+
+This is the only remediation there is for a credential that got out, and it is
+worth knowing when to reach for it. Any copy of the user table taken before the
+column was salted holds the same value the wire carries, so it can still be
+signed in with no matter how the live table is stored today. If such a backup
+exists, destroy it, and rotate the accounts that were in it.
+
+### What this does not protect against
+
+Worth stating plainly, because the storage above does not cover it. The client
+hashes the password and the server authenticates whoever presents that hash, so
+the value on the wire is equivalent to the password itself. Hashing the table
+protects the table; it does not change what the protocol accepts.
+
+In practice that value is hard to come by. It crosses the wire inside an
+ECDH session cipher, and the handshake that sets the session up is signed by a
+root key the client pins, over the ephemeral point, the checksum size and the
+client's own timestamp, so it cannot be downgraded or replayed from a recorded
+session by anything short of the root private key.
+
+What remains is a copy of the user table from before the column was salted.
+Those rows are the wire value, so they can still be signed in with. Rotate the
+accounts in any such backup and destroy it.
+
+Closing the gap properly means the server never seeing a replayable value at
+all, which is a password-authenticated key exchange rather than a hash on the
+wire. That changes the client, the protocol and every stored row at once, so it
+is a deliberate decision rather than a patch, and it is not made here.
 
 ### Server key
 
