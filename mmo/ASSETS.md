@@ -1268,6 +1268,29 @@ coordinates. Black's form blocks sit at 650..713 (Unown's 27 at 652..678 and
 Deoxys' three at 682..684 identify themselves by palette) and are the next
 mapping.
 
+**A tick is a sixtieth of a second, and this game's frame is two of them,
+measured 2026-09-13.** The durations in these banks are NitroSystem's own
+units. Over all 649 species the modal cell animation frame holds for 6 ticks
+(173,399 of 367,331 frames), a tenth of a second at sixty and a fifth at
+thirty, and about one frame in fifty holds for 1 or 2, which can mean nothing
+at all at thirty. Every application that draws one of these waits two vblanks
+a tick: `PC_FIELD_HZ=60` marks the counter for the FIELD application alone
+(`pc/src/pc_tick.c`), so a battle, a summary screen, a box, an evolution and a
+hatch all keep the console's thirty -- measured as a new 3D list on 150 of
+every 300 frames from a fight's first frame to its last, with the overworld
+behind it running at sixty. The plugin advanced one tick per drawn frame, so
+every Gen 5 sprite played at half Black's rate, and half is not merely slow:
+it is the rate the cartridge keeps for a battler whose HP bar has gone red, so
+every sprite in the game wore the hurt one's pace. A step is the vblanks that
+actually passed since that slot last advanced (`platrevamp_blackanim_step`),
+clamped so a hitch or a load cannot teleport the loop, and the halving is back
+where Black has it: on the battlers `SysTask_UpdateRedHPSound` finds in the
+red, by the same `HealthBar_Color(cur, max, 8 * 6)` test that starts the
+alarm, published to the compositor every frame and cleared when the fight
+ends. The baked strip spends the same step, because a fill counted its holds
+in the same ticks out of the same banks. Measured in a wild fight: 2.00 ticks
+a drawn frame with nothing in the red, 1.00 with the mask on.
+
 **A member number does not say which archive it came from, found 2026-09-12.**
 Keeping Platinum's art for those thirteen is not enough on its own, because the
 compositor is handed the sprite template's member number and nothing else, and

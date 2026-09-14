@@ -138,6 +138,8 @@
 #define TALK_STEP_BYTES  8
 #define TALK_ANIM_BYTES  80
 #define TALK_ANIM_FRAMES 10
+
+extern int platrevamp_tick_counts(void); /* platrevamp_boot.c */
 #define TALK_ANIM_FRAME  8
 
 /* The candidate order, and it is HeartGold's own (ov02_0224EF94): the world
@@ -1399,7 +1401,9 @@ static int talk_anim_frame(Talk *t, u16 sound, int species, int form)
             }
         }
     }
-    t->anim_tick++;
+    /* The frame timings are the cartridge's, in its own ticks (platrevamp_boot.c). */
+    if (platrevamp_tick_counts())
+        t->anim_tick++;
     if (t->anim_tick >= frame[1]) {
         t->anim_tick = 0;
         t->anim_frame++;

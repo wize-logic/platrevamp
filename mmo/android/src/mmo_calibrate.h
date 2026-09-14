@@ -24,6 +24,17 @@ void mmo_calibrate_session_level(int hd3d);
  * the log pump's thread. */
 void mmo_calibrate_note_line(const char *line);
 
+/* The app went to the background (1) or came back (0). A backgrounded
+ * session keeps running -- it owes the server its side of the conversation
+ * -- but Android moves it to the little cores and takes its window, so its
+ * verdicts say nothing about what the device holds in play: they are not
+ * counted, and neither is the block that straddles the return. */
+void mmo_calibrate_pause(int on);
+
+/* What the file says the last measured session asked for and mostly ran
+ * at, for the face. 0 when there is no such session. */
+int mmo_calibrate_last(int *level, int *ran);
+
 /* Fold what has been counted so far into the file. Idempotent within a
  * session: the fold always starts from the file as it was loaded. Called
  * when the app pauses or ends, and every minute from the pump. */

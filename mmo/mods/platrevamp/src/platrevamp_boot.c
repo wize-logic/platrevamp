@@ -5881,6 +5881,18 @@ void platrevamp_mod_pause(int on)
     g_host_paused = on ? 1 : 0;
 }
 
+/* Whether something that merely counts ticks may advance this frame. The
+ * engine's PC_FIELD_HZ=60 ticks the overworld once a vblank and answers here
+ * on every second tick (pc/src/pc_tick.c); at 30, and on a build whose engine
+ * has no such answer, every frame counts. Bound weakly so the mod links
+ * against either. */
+extern int pc_tick_counts(void) __attribute__((weak));
+
+int platrevamp_tick_counts(void)
+{
+    return pc_tick_counts == NULL || pc_tick_counts();
+}
+
 /* Called once per frame from the engine's main loop, beside CommSys_Update.
  * platrevamp_client_pump does exactly one poll(timeout=0) and a bounded frame
  * decode: a dead or silent server costs this frame a single non-blocking system

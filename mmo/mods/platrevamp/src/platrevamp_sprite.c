@@ -285,14 +285,22 @@ int platrevamp_sprite_strip_prepare(int slot, int narcID, int character, void *c
 int platrevamp_sprite_strip_tick(int slot, int partial)
 {
     struct strip_state *st;
-    int step;
-    extern int platrevamp_blackanim_tick(int slot, int partial);
+    int step, answer;
+    extern int platrevamp_blackanim_step(int slot);
+    extern int platrevamp_blackanim_tick(int slot, int partial, int step);
 
     if (slot < 0 || slot >= MAX_MON_SPRITES)
         return 0;
-    step = platrevamp_blackanim_tick(slot, partial);
-    if (step)
-        return step;
+    /* Black's ticks are sixtieths of a second and every application that draws
+     * one of these waits two vblanks a tick, so a drawn frame is worth more
+     * than one tick; the compositor counts how many and halves them for a
+     * battler in the red (platrevamp_blackanim.c, "the loop's clock"). The holds
+     * a fill baked into the strip's trailer are the same ticks out of the same
+     * banks, so the strip spends the same step. */
+    step = platrevamp_blackanim_step(slot);
+    answer = platrevamp_blackanim_tick(slot, partial, step);
+    if (answer)
+        return answer;
     st = &s_strip[slot];
     if (st->frames < 2)
         return 0;
@@ -305,10 +313,14 @@ int platrevamp_sprite_strip_tick(int slot, int partial)
         }
         return 0;
     }
-    if (--st->ticks > 0)
+    if (step <= 0 || (st->ticks -= step) > 0)
         return 0;
-    st->frame = (st->frame + 1) % st->frames;
-    st->ticks = st->hold[st->frame] ? st->hold[st->frame] : 1;
+    /* The overshoot is kept: a step wider than what is left on a frame spends
+     * the rest of it on the next, so a short hold cannot stretch to a frame. */
+    while (st->ticks <= 0) {
+        st->frame = (st->frame + 1) % st->frames;
+        st->ticks += st->hold[st->frame] ? st->hold[st->frame] : 1;
+    }
     return 1;
 }
 

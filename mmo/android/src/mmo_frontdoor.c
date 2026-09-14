@@ -53,6 +53,9 @@
  * into a build that has no probe: then the constants below stand. */
 void mmo_device_defaults(struct mmo_device_defaults *out)
     __attribute__((weak));
+/* What the last measured session asked for and mostly ran at
+ * (mmo_calibrate.c), weak for the same reason. */
+int mmo_calibrate_last(int *level, int *ran) __attribute__((weak));
 
 #define FD_USER_MAX 64
 #define FD_PASS_MAX 64
@@ -365,6 +368,51 @@ static int fd_hd3d_auto(void)
 static int fd_hd3d_resolved(const struct fd_settings *s)
 {
     return s->hd3d <= 1 ? fd_hd3d_auto() : s->hd3d;
+}
+
+static const char *fd_hd3d_name(int v)
+{
+    return v >= 4 ? "ULTRA" : v >= 3 ? "HD" : "SD";
+}
+
+/*
+ * THE ROW SAYS WHAT WILL RUN, NOT ONLY WHAT WAS ASKED. Three things can
+ * come between the two, and the face used to show none of them: platrevamp.env
+ * wins over every row (mmo_frontdoor_apply sets with no overwrite), the
+ * calibration caps AUTO to what the device was measured to hold, and the
+ * engine's own scaler steps a session down for a scene it cannot draw --
+ * so an RG556 with `hd3d ultra` in the file played at SD all evening while
+ * the row went on saying ULTRA (2026-09-12). Each case names itself here,
+ * in the order it takes effect.
+ */
+static void fd_hd3d_caption(const struct fd_settings *s, char *out, size_t cap)
+{
+    int v = fd_hd3d_resolved(s);
+    const char *env = getenv("PC_HD3D");
+    int last = 0, ran = 0, measured = 0;
+
+    if (env != NULL && env[0] >= '1' && env[0] <= '4') {
+        snprintf(out, cap, "%s (env)", fd_hd3d_name(atoi(env)));
+        return;
+    }
+    if (s->hd3d <= 1) {
+        struct mmo_device_defaults d;
+
+        if (mmo_device_defaults != NULL) {
+            mmo_device_defaults(&d);
+            measured = strstr(d.why, "measured cap") != NULL;
+        }
+        snprintf(out, cap, measured ? "AUTO (%s, measured)" : "AUTO (%s)",
+                 fd_hd3d_name(v));
+        return;
+    }
+    if (mmo_calibrate_last != NULL && mmo_calibrate_last(&last, &ran)
+        && last == v && ran >= 2 && ran < v) {
+        snprintf(out, cap, "%s (ran at %s)", fd_hd3d_name(v),
+                 fd_hd3d_name(ran));
+        return;
+    }
+    snprintf(out, cap, "%s", fd_hd3d_name(v));
 }
 
 static void fd_cfg_path(char *out, size_t cap)
@@ -1455,7 +1503,11 @@ static void fd_slayout(int sw, int sh, struct fd_srects *o)
         int ry = wy + 46 + i * pitch;
 
         o->row[i] = (struct platrevamp_rect){ wx + 16, ry, ww - 32, rowh };
-        o->dec[i] = (struct platrevamp_rect){ wx + ww - 16 - 176, ry + 1, step,
+        /* 224 between the steppers, not 176: the 3D row's caption grew
+         * to "AUTO (SD, measured)", which the old cell clipped at ui 2.
+         * The longest label, "UI scale (next start)", still ends well
+         * short of the down stepper. */
+        o->dec[i] = (struct platrevamp_rect){ wx + ww - 16 - 224, ry + 1, step,
                                            step };
         o->inc[i] = (struct platrevamp_rect){ wx + ww - 16 - step, ry + 1, step,
                                            step };
@@ -1468,16 +1520,7 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
                           size_t cap)
 {
     switch (i) {
-    case 0: {
-        int v = fd_hd3d_resolved(s);
-        const char *name = v >= 4 ? "ULTRA" : v >= 3 ? "HD" : "SD";
-
-        if (s->hd3d <= 1)
-            snprintf(out, cap, "AUTO (%s)", name);
-        else
-            snprintf(out, cap, "%s", name);
-        break;
-    }
+    case 0: fd_hd3d_caption(s, out, cap); break;
     case 1: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
     case 2: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
     case 3: snprintf(out, cap, "%dx", s->rs); break;

@@ -186,11 +186,11 @@ the play behind it and can still be checked there. `--slot N`,
 `--export-save FILE` and `--import-save FILE` are the same three without the
 window.
 
-`launcher.cfg`, 39 keys, nine of them retired and read as nothing, named
+`launcher.cfg`, 41 keys, nine of them retired and read as nothing, named
 at the end of this section — unknown key refused rather than dropped:
 `user`, `rom`, `rom-hg`, `rom-bw`, `slot`,
 `audio-device`, `feed`, `feed-key`, `feed-url`, `feed-ca`, `scale`, `viewport`, `camera-distance`,
-`render-scale`, `hd3d`, `pace`, `layout`,
+`render-scale`, `hd3d`, `pace`, `field-hz`, `light`, `layout`,
 `filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `sound`, `soundtrack`,
 `soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`. The `feed` rows are the update
 inventory: the directory of signed documents, the public key they verify
@@ -226,7 +226,24 @@ writes the name. The port itself rasterizes to 4, and since the rasterizer
 stopped smearing wide frames there the front door offers it as **ultra**
 (PC_HD3D=4); a machine that cannot hold its frames at 4 drops pictures rather
 than pacing, so the row is the player's to try. pace is console (default) or unlimited
-(PC_PACE, the port's pacer). layout is fill (default), smart, stacked or
+(PC_PACE, the port's pacer). field-hz is 60 (default) or 30 (PC_FIELD_HZ):
+the console's overworld ticks thirty times a second, its loop waiting two
+vblanks a tick, so a 60 Hz panel shows every field picture twice; 60 ticks
+the field once a vblank, each step halved and every counter gated so nothing
+plays faster, while battles, menus and the title keep their 30. The engine's
+own default stays 30, the console's, so the diff instrument keeps its oracle;
+the front door states 60. light is full (default), soft or vanilla
+(PC_GPU3D_LIGHT): how the gl producer lights the 3D layer, the DS's own
+per-vertex light, per pixel from the game's material and lights, or that plus
+the sun's shadow from a 2048-square depth map. The sun rides the game's
+clock, which is the server's world clock in a session: up in the east at six,
+south and high at noon, down in the west at eighteen, then the moon on the
+same arc with a fainter shadow, the shadow fading out through dawn and dusk
+so its direction never jumps (the game's own lights are a headlight and the
+SDK's defaults at every hour, so the sun is the port's; PC_GPU3D_SUN fixes
+one). It reaches the picture wherever the gl producer
+draws, the handheld's keep mode above all; the desktop's software rasterizer
+draws vanilla whatever the row says. layout is fill (default), smart, stacked or
 wide. In every layout the second screen draws as nothing while the game
 would show the Poketch on it; bag, battle
 and the lobby put the second screen in a band of its own. An existing

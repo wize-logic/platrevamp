@@ -777,7 +777,20 @@ static void handle_login_response(platrevamp_client *c, const u8 *body, size_t b
                     "sign in again.");
             return;
         }
-        mmo_login_explain_refusal(state, why, sizeof why);
+        if (state == MMO_LOGIN_INVALID_PASSWORD) {
+            /* Name the server and say the link was fine: "not accepted"
+             * alone read as a refused connection, and sent the owner
+             * looking at which server the device was pointed at
+             * (2026-09-13). */
+            char host[PLATREVAMP_ENDPOINT_HOST_MAX];
+
+            platrevamp_endpoint_host(host, sizeof host);
+            snprintf(why, sizeof why, "wrong account name or password for "
+                     "%s. The connection was fine; that server does not "
+                     "know this sign-in.", host);
+        } else {
+            mmo_login_explain_refusal(state, why, sizeof why);
+        }
         fail(c, why);
         return;
     }

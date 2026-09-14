@@ -319,7 +319,7 @@ VIEWOBJS := $(VIEWSRCS:%.c=$(VIEWOBJ)/%.o) $(VIEWOBJ)/view_font_noto.o \
 VIEWCFLAGS := $(ABI) $(VIEWOPT) -std=gnu99 -Wall -MMD -MP \
               -I$(NROOT)/android/sdlshim -I$(NROOT)/include \
               -I$(NROOT)/viewer -I$(FT_ANDROID)/include/freetype2 \
-              -I$(dir $(PIN))
+              -I$(dir $(PIN)) -I$(ENGINE)/pc/include
 
 $(VIEWOBJ)/viewer.o: EXTRA_VIEWFLAGS := -Dmain=platrevamp_viewer_main
 

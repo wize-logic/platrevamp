@@ -50,6 +50,9 @@ struct mmo_calibration {
     int cap;                   /* highest hd3d this device has held, 0 none */
     int good_runs;             /* clean sessions in a row at the cap */
     int level;                 /* the last measured session's hd3d */
+    int ran;                   /* ...the hd3d it spent most of its time at,
+                                * after the engine's own step-downs; equal
+                                * to level when nothing stepped, 0 unknown */
     unsigned seconds;          /* ...and how long it ran */
     unsigned paced, late, skipped, drops;   /* its counts */
 };
@@ -63,10 +66,12 @@ enum mmo_cal_verdict {
     MMO_CAL_HELD               /* neither: an ordinary session */
 };
 
-/* Fold one session into `c`. `level` is the hd3d it ran at, `rule` the
- * rules' own answer for the device (the ceiling a raise may reach). */
+/* Fold one session into `c`. `level` is the hd3d it was asked for, `ran`
+ * the one it spent most of the session at (the engine steps down for a
+ * scene it cannot draw), `rule` the rules' own answer for the device (the
+ * ceiling a raise may reach). */
 enum mmo_cal_verdict mmo_device_calibrate(struct mmo_calibration *c,
-                                          int level, unsigned paced,
+                                          int level, int ran, unsigned paced,
                                           unsigned late, unsigned skipped,
                                           unsigned drops, unsigned seconds,
                                           int rule);

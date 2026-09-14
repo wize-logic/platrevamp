@@ -180,8 +180,9 @@ int mmo_login_explain_refusal(int state, char *buf, size_t n)
         return -1;
     switch (state) {
     case MMO_LOGIN_INVALID_PASSWORD:
-        why = "that name or password was not accepted. "
-              "Ask the person running this server for an account.";
+        why = "wrong account name or password. The connection was fine; "
+              "ask the person running this server for an account if you "
+              "have none.";
         break;
     case MMO_LOGIN_ALREADY_LOGGED_IN:
         why = "that account is already signed in.";

@@ -32,6 +32,18 @@ ROOT=${1:?usage: camera_test.sh <mmo-root> [build-dir] [engine-dir]}
 BUILD=${2:-}
 ENGINE=${3:-}
 
+
+# THE PAGE'S VERSION IS THE HEADER'S TO STATE. It was a literal here, and an
+# engine bump that appends a block to the page moves it -- 1007 to 1008 for the
+# kept-3D block -- which stopped this check reading a page it understands
+# perfectly well. Read it from the one place that defines it.
+VIEW_VERSION=$(sed -n 's/^#define PLATREVAMP_VIEW_VERSION *\([0-9][0-9]*\)u\{0,1\}.*/\1/p' \
+    "$ROOT/include/view_channel.h")
+if [ -z "$VIEW_VERSION" ]; then
+    echo "camera: SKIP (no PLATREVAMP_VIEW_VERSION in include/view_channel.h)"
+    exit 0
+fi
+
 LIMITS="$ROOT/ENGINE_LIMITS.md"
 PATCHDIR="$ROOT/mods/platrevamp/patches/src/overlay005"
 
@@ -211,10 +223,11 @@ else
 fi
 
 if [ -f "/dev/shm/$VIEW" ]; then
-    if out=$(python3 - "/dev/shm/$VIEW" <<'PY'
+    if out=$(python3 - "/dev/shm/$VIEW" "$VIEW_VERSION" <<'PY'
 import struct, sys
 
 path = sys.argv[1]
+want_ver = int(sys.argv[2])
 VIEW_HDR = 4 * 10
 WIDE_MAX, HD_MAX, H, W = 684, 4, 192, 256
 VIEW_PLANE = WIDE_MAX * HD_MAX * H * HD_MAX * 4
@@ -222,7 +235,7 @@ VIEW_PLANE = WIDE_MAX * HD_MAX * H * HD_MAX * 4
 buf = open(path, "rb").read()
 magic, ver, _pub, seq, frame, _hi, _up, width, height, _tw = struct.unpack_from(
     "<10I", buf)
-if magic != 0x50504C56 or ver != 1007:
+if magic != 0x50504C56 or ver != want_ver:
     print("bad-page magic=%08x ver=%d" % (magic, ver))
     sys.exit(1)
 if width != 340 or height != 192:

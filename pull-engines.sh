@@ -44,6 +44,12 @@
 # remote has never seen is left alone and named. Engine work in progress is the
 # owner's, and a script that "helpfully" rebased or reset it would be the last
 # thing that ever ran here.
+#
+# THE ONE MOVE IT MAKES BESIDES A FAST-FORWARD: an engine that --pin left
+# parked (a clean, detached HEAD on a commit the remote branch already has)
+# is put back on its working branch first, so a plain run after a pinned
+# release build still ends at the latest. A detached HEAD that carries
+# anything else is left alone and named.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -148,19 +154,6 @@ for row in "${TREES[@]}"; do
         continue
     fi
 
-    # ------------------------------------------------------- not on a branch
-    # Which is what --pin leaves behind, and the one case the fast-forward
-    # below would get quietly wrong: `git merge --ff-only` on a detached HEAD
-    # succeeds and moves the detached HEAD, so the tree ends up current, the
-    # working branch is still where it was, and this script prints the same
-    # success line either way. Refuse, and say how to get back.
-    if ! git -C "$dir" symbolic-ref -q HEAD > /dev/null; then
-        warn "$name: HEAD is detached at $(git -C "$dir" rev-parse --short HEAD)," \
-             "left alone (git -C $dir checkout $local_branch)"
-        trouble=1
-        continue
-    fi
-
     head_before=$(git -C "$dir" rev-parse HEAD)
     dirty=$(git -C "$dir" status --porcelain --untracked-files=no)
 
@@ -168,6 +161,48 @@ for row in "${TREES[@]}"; do
         bad "$name: fetch from $remote failed"
         trouble=1
         continue
+    fi
+
+    # ------------------------------------------------------- not on a branch
+    # Which is what --pin leaves behind, and the one case the fast-forward
+    # below would get quietly wrong: `git merge --ff-only` on a detached HEAD
+    # succeeds and moves the detached HEAD, so the tree ends up current, the
+    # working branch is still where it was, and this script prints the same
+    # success line either way. So a parked engine goes BACK ON ITS BRANCH
+    # first, and only when that loses nothing: the tree is clean and the
+    # parked commit is already on the remote branch (a pin always is). A
+    # detached HEAD carrying commits the remote has never seen is somebody's
+    # work in progress and is left exactly where it is.
+    if ! git -C "$dir" symbolic-ref -q HEAD > /dev/null; then
+        parked=$(git -C "$dir" rev-parse --short HEAD)
+        want=$(git -C "$dir" rev-parse FETCH_HEAD)
+        if [[ -n "$dirty" ]]; then
+            warn "$name: HEAD is detached at $parked with uncommitted changes," \
+                 "left alone (commit or stash them, then git -C $dir checkout $local_branch)"
+            trouble=1
+            continue
+        fi
+        if ! git -C "$dir" merge-base --is-ancestor "$head_before" "$want"; then
+            warn "$name: HEAD is detached at $parked with commit(s) $branch does not" \
+                 "have, left alone (git -C $dir checkout -b <name> to keep them)"
+            trouble=1
+            continue
+        fi
+        if [[ "$STATUS" -eq 1 ]]; then
+            say "$name: parked at $parked (detached); a plain run puts it back on $local_branch"
+        elif git -C "$dir" show-ref -q --verify "refs/heads/$local_branch"; then
+            if ! git -C "$dir" checkout -q "$local_branch"; then
+                bad "$name: could not check out $local_branch"
+                trouble=1
+                continue
+            fi
+            say "$name: was parked at $parked (detached); back on $local_branch"
+        else
+            git -C "$dir" checkout -q -b "$local_branch" "$want" \
+                && git -C "$dir" branch -q --set-upstream-to "$remote/$branch" "$local_branch" 2>/dev/null
+            say "$name: was parked at $parked (detached); $local_branch made at the tip"
+        fi
+        head_before=$(git -C "$dir" rev-parse HEAD)
     fi
     want=$(git -C "$dir" rev-parse FETCH_HEAD)
 

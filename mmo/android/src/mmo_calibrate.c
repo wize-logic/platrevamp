@@ -43,6 +43,13 @@ static unsigned g_blocks;                  /* pc-pace blocks seen, boot included
 static unsigned g_paced, g_late, g_skipped, g_drops;
 static double g_seconds;
 static unsigned g_last_flush_block;
+static int g_paused;                       /* the app is in the background */
+static unsigned g_skip_blocks;             /* blocks to drop after a return */
+/* The level the engine is drawing at right now -- its scaler says when it
+ * moves -- and the seconds spent at each, so the session can say which one
+ * it mostly ran at rather than only which one it asked for. */
+static int g_run_level;
+static double g_level_secs[5];
 
 static void cal_path(char *out, size_t cap)
 {
@@ -73,6 +80,8 @@ void mmo_calibrate_load(void)
     cal_path(path, sizeof path);
     f = path[0] != '\0' ? fopen(path, "r") : NULL;
     if (f != NULL) {
+        int has_ran = 0;
+
         while (fgets(line, sizeof line, f) != NULL) {
             char key[32];
             long v;
@@ -83,6 +92,7 @@ void mmo_calibrate_load(void)
             if (strcmp(key, "cap") == 0) g_base.cap = (int)v;
             else if (strcmp(key, "good") == 0) g_base.good_runs = (int)v;
             else if (strcmp(key, "level") == 0) g_base.level = (int)v;
+            else if (strcmp(key, "ran") == 0) { g_base.ran = (int)v; has_ran = 1; }
             else if (strcmp(key, "seconds") == 0) g_base.seconds = (unsigned)v;
             else if (strcmp(key, "paced") == 0) g_base.paced = (unsigned)v;
             else if (strcmp(key, "late") == 0) g_base.late = (unsigned)v;
@@ -90,13 +100,22 @@ void mmo_calibrate_load(void)
             else if (strcmp(key, "drops") == 0) g_base.drops = (unsigned)v;
         }
         fclose(f);
+        /* A file with no `ran` line was written by the store that counted
+         * background sessions -- the owner's device learned "cap 2" from
+         * 28 minutes on the little cores with the screen off -- so its cap
+         * is not evidence. Start over rather than carry it. */
+        if (!has_ran) {
+            LOGI("calibration: %s predates the pause rule -- starting over",
+                 path);
+            memset(&g_base, 0, sizeof g_base);
+        }
         if (g_base.cap < 2 || g_base.cap > 4) {
             g_base.cap = 0;
         }
-        LOGI("calibration: %s -- cap %d, last session hd3d %d for %u s"
-             " (%u of %u late, %u skipped, %u step-downs)",
-             path, g_base.cap, g_base.level, g_base.seconds, g_base.late,
-             g_base.paced, g_base.skipped, g_base.drops);
+        LOGI("calibration: %s -- cap %d, last session hd3d %d (ran at %d)"
+             " for %u s (%u of %u late, %u skipped, %u step-downs)",
+             path, g_base.cap, g_base.level, g_base.ran, g_base.seconds,
+             g_base.late, g_base.paced, g_base.skipped, g_base.drops);
     } else {
         LOGI("calibration: none yet%s%s", path[0] ? " at " : "", path);
     }
@@ -126,8 +145,58 @@ void mmo_calibrate_session_level(int hd3d)
     mmo_device_decide(&f, &d);
     pthread_mutex_lock(&g_lock);
     g_level = hd3d;
+    g_run_level = hd3d;
     g_rule = d.hd3d;
     pthread_mutex_unlock(&g_lock);
+}
+
+int mmo_calibrate_last(int *level, int *ran)
+{
+    int have;
+
+    mmo_calibrate_load();
+    pthread_mutex_lock(&g_lock);
+    have = g_base.level >= 2;
+    if (level != NULL) *level = g_base.level;
+    if (ran != NULL) *ran = g_base.ran >= 1 ? g_base.ran : g_base.level;
+    pthread_mutex_unlock(&g_lock);
+    return have;
+}
+
+void mmo_calibrate_pause(int on)
+{
+    pthread_mutex_lock(&g_lock);
+    g_paused = on ? 1 : 0;
+    if (!on) {
+        g_skip_blocks = 1;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* The engine's scaler announces every move it makes; the level it names is
+ * the one the frames after it are drawn at. Four spellings, all its. */
+static int scaler_level(const char *line)
+{
+    static const struct { const char *head; const char *fmt; } moves[] = {
+        { "pc-pace: the 3D layer cannot hold this scene",
+          "pc-pace: the 3D layer cannot hold this scene -- internal"
+          " resolution now %dx" },
+        { "pc-pace: room again",
+          "pc-pace: room again -- internal resolution back to %dx" },
+        { "pc-pace: trying", "pc-pace: trying %dx again" },
+        { "pc-pace: ", "pc-pace: %*dx does not hold here -- back to %dx" },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof moves / sizeof moves[0]; i++) {
+        int v;
+
+        if (strncmp(line, moves[i].head, strlen(moves[i].head)) == 0
+            && sscanf(line, moves[i].fmt, &v) == 1 && v >= 1 && v <= 4) {
+            return v;
+        }
+    }
+    return 0;
 }
 
 void mmo_calibrate_note_line(const char *line)
@@ -143,20 +212,44 @@ void mmo_calibrate_note_line(const char *line)
     if (sscanf(line, "pc-pace: %lf fps over %lfs (%u of %u frames late,"
                      " %u pictures skipped)",
                &fps, &secs, &late, &paced, &skipped) == 5) {
+        /* A backgrounded session's blocks, and the one that straddles the
+         * return, are the little cores' and not the device's: measured
+         * 2026-09-13, a session clean at 2x went to 296 of 300 late the
+         * moment the screen went off and taught the file "cap 2". */
+        if (g_paused) {
+            pthread_mutex_unlock(&g_lock);
+            return;
+        }
+        if (g_skip_blocks > 0) {
+            g_skip_blocks--;
+            pthread_mutex_unlock(&g_lock);
+            return;
+        }
         g_blocks++;
         if (g_blocks > 2) {
             g_paced += paced;
             g_late += late;
             g_skipped += skipped;
             g_seconds += secs;
+            if (g_run_level >= 1 && g_run_level <= 4) {
+                g_level_secs[g_run_level] += secs;
+            }
         }
         /* Once a minute, because a killed app never reaches its end. */
         if (g_blocks - g_last_flush_block >= 12) {
             g_last_flush_block = g_blocks;
             flush = 1;
         }
-    } else if (strncmp(line, "pc-pace: the 3D layer cannot hold", 33) == 0) {
-        if (g_blocks > 2) {
+    } else if (strncmp(line, "pc-pace: ", 9) == 0) {
+        int lv = scaler_level(line);
+
+        if (lv != 0) {
+            g_run_level = lv;
+        }
+        /* A step-down is the scene getting heavier; a try that failed is
+         * not (the scaler prints it differently), and neither is a try. */
+        if (strncmp(line, "pc-pace: the 3D layer cannot hold", 33) == 0
+            && g_blocks > 2 && !g_paused) {
             g_drops++;
         }
     }
@@ -176,7 +269,7 @@ void mmo_calibrate_flush(void)
     enum mmo_cal_verdict v;
     char path[560];
     FILE *f;
-    int level, rule;
+    int level, ran, rule, i;
     unsigned paced, late, skipped, drops, seconds;
 
     mmo_calibrate_load();
@@ -185,13 +278,21 @@ void mmo_calibrate_flush(void)
     level = g_level; rule = g_rule;
     paced = g_paced; late = g_late; skipped = g_skipped; drops = g_drops;
     seconds = (unsigned)g_seconds;
+    /* The level with the most seconds; the asked one on a tie, and when
+     * nothing was ever counted at any. */
+    ran = level;
+    for (i = 4; i >= 1; i--) {
+        if (g_level_secs[i] > g_level_secs[ran]) {
+            ran = i;
+        }
+    }
     pthread_mutex_unlock(&g_lock);
 
     if (level < 2 || paced == 0) {
         return;
     }
-    v = mmo_device_calibrate(&c, level, paced, late, skipped, drops, seconds,
-                             rule);
+    v = mmo_device_calibrate(&c, level, ran, paced, late, skipped, drops,
+                             seconds, rule);
     if (v == MMO_CAL_TOO_SHORT) {
         return;
     }
@@ -200,12 +301,13 @@ void mmo_calibrate_flush(void)
         return;
     }
     fprintf(f, "# what this device held; read by mmo_calibrate.c\n");
-    fprintf(f, "cap %d\ngood %d\nlevel %d\nseconds %u\npaced %u\nlate %u\n"
-               "skipped %u\ndrops %u\n",
-            c.cap, c.good_runs, c.level, c.seconds, c.paced, c.late,
+    fprintf(f, "cap %d\ngood %d\nlevel %d\nran %d\nseconds %u\npaced %u\n"
+               "late %u\nskipped %u\ndrops %u\n",
+            c.cap, c.good_runs, c.level, c.ran, c.seconds, c.paced, c.late,
             c.skipped, c.drops);
     fclose(f);
-    LOGI("calibration: hd3d %d for %u s, %u of %u late, %u skipped,"
-         " %u step-downs -- %s (cap %d, rule %d)",
-         level, seconds, late, paced, skipped, drops, words[v], c.cap, rule);
+    LOGI("calibration: hd3d %d (ran at %d) for %u s, %u of %u late,"
+         " %u skipped, %u step-downs -- %s (cap %d, rule %d)",
+         level, c.ran, seconds, late, paced, skipped, drops, words[v], c.cap,
+         rule);
 }

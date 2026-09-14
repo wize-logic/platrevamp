@@ -3041,6 +3041,7 @@ static unsigned vsync_follow_try;
  *
  *     59.940 Hz  x1   19.0  3.3 cents  locked
  *     60.000 Hz  x1   29.0  5.0 cents  locked
+ *     60.040 Hz  x1   35.7  6.2 cents  locked   (the RG556's panel, measured)
  *    119.880 Hz  x2   19.0  3.3 cents  locked
  *    120.000 Hz  x2   29.0  5.0 cents  locked
  *    240.000 Hz  x4   29.0  5.0 cents  locked
@@ -3058,17 +3059,22 @@ static unsigned vsync_follow_try;
  * measure read clean -- because the ring WAS clean and the game was not.
  * Measured 2026-09-08 off the owner's own platrevamp-view.log.
  *
- * 35 keeps every panel that is really the console's rate, the RG556's 60.000
- * included, and refuses the ones that are merely near it. The margin above
- * 60.000 is 6 parts per ten thousand against a measurement good to 1.7, so a
- * true 60 Hz panel does not fall in and out of lock.
+ * 40 keeps every panel that is really the console's rate and refuses the
+ * ones that are merely near it. It was 35, written for the RG556 as a 60.000
+ * Hz panel; the device measures 60.02 to 60.04 Hz run after run (2026-09-13,
+ * four sessions), which is 35.7 parts per ten thousand, so the handheld the
+ * lock exists for was refused by less than one part and ran the console's
+ * frame under a 60.04 Hz panel: one repeated picture every five seconds,
+ * which the owner saw as a sixty that was not solid. 40 admits it with 4
+ * parts of margin against a measurement good to 1.7, costs 6.2 cents there,
+ * and still refuses 60.11 at 8.2.
  *
  * A refusal is not a failure: the caller keeps the console's own frame, which
  * is what every run without a window already does. What it costs is the beat
  * between the two rates -- one repeated picture every few seconds, against a
  * detune nothing further down the chain can undo.
  */
-#define VSYNC_LOCK_TOL_PPTT 35
+#define VSYNC_LOCK_TOL_PPTT 40
 
 void mmo_plat_vsync_publish(const char *channel)
 {

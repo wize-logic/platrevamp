@@ -16,6 +16,8 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "PASSWORD",     MMO_LAUNCH_ROW_SECRET },
     { "CARTRIDGES",   MMO_LAUNCH_ROW_TEXT   },
     { "PACING",       MMO_LAUNCH_ROW_CHOICE },
+    { "OVERWORLD",    MMO_LAUNCH_ROW_CHOICE },
+    { "LIGHTING",     MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
     { "VIEWPORT",     MMO_LAUNCH_ROW_CHOICE },
     { "LAYOUT",       MMO_LAUNCH_ROW_CHOICE },
@@ -80,6 +82,12 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
     switch (r) {
     case MMO_LAUNCH_R_PACE:
         s->pace = wrap(s->pace, MMO_PACE_N, dir);
+        break;
+    case MMO_LAUNCH_R_FIELD_HZ:
+        s->field_hz = wrap(s->field_hz, MMO_FIELD_HZ_N, dir);
+        break;
+    case MMO_LAUNCH_R_LIGHT:
+        s->light = wrap(s->light, MMO_LIGHT_N, dir);
         break;
     case MMO_LAUNCH_R_SCALE:
         s->scale = wrap(s->scale, MMO_LAUNCH_SCALE_MAX + 1, dir);
@@ -160,6 +168,11 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     case MMO_LAUNCH_R_PACE:
         return s->pace == MMO_PACE_UNLIMITED ? "UNLIMITED"
                                              : "CONSOLE RATE (60 FPS)";
+    case MMO_LAUNCH_R_FIELD_HZ:
+        return s->field_hz == MMO_FIELD_HZ_60 ? "60 FPS" : "30 FPS (CONSOLE)";
+    case MMO_LAUNCH_R_LIGHT:
+        return s->light == MMO_LIGHT_FULL ? "PER PIXEL + SHADOWS"
+             : s->light == MMO_LIGHT_SOFT ? "PER PIXEL" : "DS (VANILLA)";
     case MMO_LAUNCH_R_SCALE:
         if (s->scale == MMO_LAUNCH_SCALE_AUTO) return "AUTO";
         snprintf(scratch, cap, "%dX", s->scale);

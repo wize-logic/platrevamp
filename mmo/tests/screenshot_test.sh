@@ -29,6 +29,18 @@ ROOT=${1:?usage: screenshot_test.sh <mmo-root> [build-dir] [engine-dir]}
 BUILD=${2:-}
 ENGINE=${3:-}
 
+
+# THE PAGE'S VERSION IS THE HEADER'S TO STATE. It was a literal here, and an
+# engine bump that appends a block to the page moves it -- 1007 to 1008 for the
+# kept-3D block -- which stopped this check reading a page it understands
+# perfectly well. Read it from the one place that defines it.
+VIEW_VERSION=$(sed -n 's/^#define PLATREVAMP_VIEW_VERSION *\([0-9][0-9]*\)u\{0,1\}.*/\1/p' \
+    "$ROOT/include/view_channel.h")
+if [ -z "$VIEW_VERSION" ]; then
+    echo "screenshot: SKIP (no PLATREVAMP_VIEW_VERSION in include/view_channel.h)"
+    exit 0
+fi
+
 LIMITS="$ROOT/ENGINE_LIMITS.md"
 
 for f in "$LIMITS"; do
@@ -120,10 +132,11 @@ trap 'rm -rf "$tmp"; rm -f /dev/shm/$VIEW_A /dev/shm/$VIEW_S /dev/shm/$VIEW_F /d
 #   ok <label> <w>x<h> frame=<n> A margin=<m> panel=<p> <sha> B ...
 # then one HASH A/B line, and exits 1 on a bad page.
 hash_page() { # SHM LABEL
-    python3 - "$1" "$2" <<'PY'
+    python3 - "$1" "$2" "$VIEW_VERSION" <<'PY'
 import hashlib, struct, sys
 
 path, label = sys.argv[1], sys.argv[2]
+want_ver = int(sys.argv[3])
 VIEW_HDR = 4 * 10
 WIDE_MAX, HD_MAX, H, W = 684, 4, 192, 256
 VIEW_PLANE = WIDE_MAX * HD_MAX * H * HD_MAX * 4
@@ -131,7 +144,7 @@ VIEW_PLANE = WIDE_MAX * HD_MAX * H * HD_MAX * 4
 buf = open(path, "rb").read()
 magic, ver, _pub, seq, frame, _hi, _up, width, height, _tw = struct.unpack_from(
     "<10I", buf)
-if magic != 0x50504C56 or ver != 1007:
+if magic != 0x50504C56 or ver != want_ver:
     print("bad-page magic=%08x ver=%d" % (magic, ver))
     sys.exit(1)
 if width != 340 or height != 192:

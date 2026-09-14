@@ -376,8 +376,11 @@ static void test_refusal_sentence(void)
 
     n = mmo_login_explain_refusal(MMO_LOGIN_INVALID_PASSWORD, why, sizeof why);
     CHECK(n > 0 && n < MESSAGE_ROOM, "INVALID_PASSWORD fits in the session message");
-    CHECK(strstr(why, "not accepted") != NULL && strstr(why, "account") != NULL,
-          "INVALID_PASSWORD names the miss and how to get an account");
+    CHECK(strstr(why, "wrong account name or password") != NULL
+          && strstr(why, "connection was fine") != NULL
+          && strstr(why, "account") != NULL,
+          "INVALID_PASSWORD names the miss, clears the link, and says how to"
+          " get an account");
 
     n = mmo_login_explain_refusal(MMO_LOGIN_ALREADY_LOGGED_IN, why, sizeof why);
     CHECK(n > 0 && n < MESSAGE_ROOM && strstr(why, "already signed in") != NULL,

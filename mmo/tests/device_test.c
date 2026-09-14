@@ -159,11 +159,11 @@ int device_tests_run(void)
 
         memset(&c, 0, sizeof c);
         /* A short session teaches nothing. */
-        v = mmo_device_calibrate(&c, 3, 900, 200, 0, 0, 15, 3);
+        v = mmo_device_calibrate(&c, 3, 3, 900, 200, 0, 0, 15, 3);
         CHECK(v == MMO_CAL_TOO_SHORT && c.cap == 0,
               "fifteen seconds is not evidence");
         /* HD at 14% late, the title demo before the step-down: cap to SD. */
-        v = mmo_device_calibrate(&c, 3, 4500, 648, 0, 0, 75, 3);
+        v = mmo_device_calibrate(&c, 3, 3, 4500, 648, 0, 0, 75, 3);
         CHECK(v == MMO_CAL_BAD && c.cap == 2, "14% late at HD caps to SD");
         /* Applied through the rules: the RG556 now answers SD. */
         f.cal_cap = c.cap;
@@ -171,34 +171,43 @@ int device_tests_run(void)
         CHECK(d.hd3d == 2 && strstr(d.why, "measured cap") != NULL,
               "the cap takes the RG556's HD default to SD");
         /* Two clean sessions at SD earn HD back; one does not. */
-        v = mmo_device_calibrate(&c, 2, 18000, 10, 0, 0, 300, 3);
+        v = mmo_device_calibrate(&c, 2, 2, 18000, 10, 0, 0, 300, 3);
         CHECK(v == MMO_CAL_CLEAN && c.cap == 2 && c.good_runs == 1,
               "one clean session at the cap counts, and holds");
-        v = mmo_device_calibrate(&c, 2, 18000, 12, 0, 0, 300, 3);
+        v = mmo_device_calibrate(&c, 2, 2, 18000, 12, 0, 0, 300, 3);
         CHECK(v == MMO_CAL_RAISED && c.cap == 3 && c.good_runs == 0,
               "the second clean session raises the cap to HD");
         /* Never above the rule. */
-        v = mmo_device_calibrate(&c, 3, 18000, 0, 0, 0, 300, 3);
-        v = mmo_device_calibrate(&c, 3, 18000, 0, 0, 0, 300, 3);
+        v = mmo_device_calibrate(&c, 3, 3, 18000, 0, 0, 0, 300, 3);
+        v = mmo_device_calibrate(&c, 3, 3, 18000, 0, 0, 0, 300, 3);
         CHECK(c.cap == 3, "clean sessions at the rule's level do not raise past it");
         /* An ordinary session in between resets the streak. */
         c.cap = 2; c.good_runs = 1;
-        v = mmo_device_calibrate(&c, 2, 18000, 200, 0, 0, 300, 3);
+        v = mmo_device_calibrate(&c, 2, 2, 18000, 200, 0, 0, 300, 3);
         CHECK(v == MMO_CAL_HELD && c.good_runs == 0 && c.cap == 2,
               "1.1% late is neither bad nor clean, and resets the streak");
         /* Step-downs alone make a session bad. */
         c.cap = 0;
-        v = mmo_device_calibrate(&c, 3, 18000, 20, 0, 8, 300, 3);
+        v = mmo_device_calibrate(&c, 3, 3, 18000, 20, 0, 8, 300, 3);
         CHECK(v == MMO_CAL_BAD && c.cap == 2,
               "eight step-downs in five minutes cap HD to SD");
         /* A forced ULTRA that skipped pictures measures ULTRA for AUTO. */
         c.cap = 0;
-        v = mmo_device_calibrate(&c, 4, 18000, 100, 900, 0, 300, 3);
+        v = mmo_device_calibrate(&c, 4, 4, 18000, 100, 900, 0, 300, 3);
         CHECK(v == MMO_CAL_BAD && c.cap == 3,
               "5% skipped at a forced ULTRA caps AUTO at HD");
         /* A bad session never takes the cap below SD. */
-        v = mmo_device_calibrate(&c, 2, 18000, 3000, 0, 0, 300, 3);
+        v = mmo_device_calibrate(&c, 2, 2, 18000, 3000, 0, 0, 300, 3);
         CHECK(c.cap == 2, "SD is the floor");
+        /* What a session ran at is kept beside what it asked for: an ULTRA
+         * the engine stepped to SD for most of the session records SD, and
+         * a nonsense answer falls back to the asked level. */
+        v = mmo_device_calibrate(&c, 4, 2, 18000, 10, 0, 0, 300, 3);
+        CHECK(c.level == 4 && c.ran == 2, "an ULTRA session that ran at SD says so");
+        v = mmo_device_calibrate(&c, 3, 0, 18000, 10, 0, 0, 300, 3);
+        CHECK(c.level == 3 && c.ran == 3, "no step-down record means it ran as asked");
+        v = mmo_device_calibrate(&c, 3, 5, 18000, 10, 0, 0, 300, 3);
+        CHECK(c.ran == 3, "a level above the asked one is not believed");
     }
 
     printf("software gl:\n");

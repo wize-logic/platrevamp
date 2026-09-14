@@ -256,7 +256,7 @@ void mmo_device_decide(const struct mmo_device_facts *f,
  * so for AUTO; the explicit row is theirs and stays.
  */
 enum mmo_cal_verdict mmo_device_calibrate(struct mmo_calibration *c,
-                                          int level, unsigned paced,
+                                          int level, int ran, unsigned paced,
                                           unsigned late, unsigned skipped,
                                           unsigned drops, unsigned seconds,
                                           int rule)
@@ -273,6 +273,7 @@ enum mmo_cal_verdict mmo_device_calibrate(struct mmo_calibration *c,
     clean = late_ppt < 5 && skip_ppt < 2 && drops == 0;
 
     c->level = level;
+    c->ran = ran >= 1 && ran <= level ? ran : level;
     c->seconds = seconds;
     c->paced = paced;
     c->late = late;

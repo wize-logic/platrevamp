@@ -175,6 +175,14 @@ static void check_defaults(void)
           strcmp(mmo_launch_pace_name(s.pace), "console") == 0 &&
           mmo_launch_pace_name(MMO_PACE_N) == NULL,
           "frame pacing at the console's rate, as the port starts");
+    CHECK(s.field_hz == MMO_FIELD_HZ_60 &&
+          strcmp(mmo_launch_field_hz_name(s.field_hz), "60") == 0 &&
+          mmo_launch_field_hz_name(MMO_FIELD_HZ_N) == NULL,
+          "the overworld once a vblank, the front door's own default");
+    CHECK(s.light == MMO_LIGHT_FULL &&
+          strcmp(mmo_launch_light_name(s.light), "full") == 0 &&
+          mmo_launch_light_name(MMO_LIGHT_N) == NULL,
+          "the sun's shadow wherever the gl producer draws");
     CHECK(s.audio == 1, "sound on");
     CHECK(s.music == 100 && s.sfx == 100, "music and sfx at full scale");
     CHECK(s.rom[0] == '\0', "nothing is chosen for the player: no ROM");
@@ -211,6 +219,8 @@ static void check_config(void)
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
     a.hd3d = 3;
     a.pace = MMO_PACE_UNLIMITED;
+    a.field_hz = MMO_FIELD_HZ_30;
+    a.light = MMO_LIGHT_SOFT;
     snprintf(a.viewport, sizeof a.viewport, "16:9");
     a.fullscreen = 1; a.audio = 0;
     a.discord = 0;
@@ -315,6 +325,16 @@ static void check_config(void)
           "pace unlimited turns the pacer off");
     CHECK(mmo_launch_parse("pace fast\n", &b, err, sizeof err) == -1,
           "a pace the port does not have is refused");
+    CHECK(mmo_launch_parse("field-hz 30\n", &b, err, sizeof err) == 0 &&
+          b.field_hz == MMO_FIELD_HZ_30,
+          "field-hz 30 puts the overworld back on the console's two waits");
+    CHECK(mmo_launch_parse("field-hz 45\n", &b, err, sizeof err) == -1,
+          "a rate the port does not have is refused");
+    CHECK(mmo_launch_parse("light vanilla\n", &b, err, sizeof err) == 0 &&
+          b.light == MMO_LIGHT_VANILLA,
+          "light vanilla is the DS's own picture");
+    CHECK(mmo_launch_parse("light raytraced\n", &b, err, sizeof err) == -1,
+          "a lighting the producer does not have is refused");
     /* The mixer is not a setting any more. Every value the row ever held
      * still parses, and none of them do anything: a file written while the
      * choice existed has to start the front door. */
@@ -692,6 +712,21 @@ static void check_plan(void)
     v = env_of(&p, "PC_PACE");
     CHECK(v != NULL && strcmp(v, "0") == 0,
           "PC_PACE=0 is passed when the pacer is turned off");
+    v = env_of(&p, "PC_FIELD_HZ");
+    CHECK(v != NULL && strcmp(v, "60") == 0,
+          "PC_FIELD_HZ=60 is STATED by default, so a leftover in the"
+          " environment cannot outvote the row");
+    v = env_of(&p, "PC_GPU3D_LIGHT");
+    CHECK(v != NULL && strcmp(v, "full") == 0,
+          "PC_GPU3D_LIGHT=full is stated by default, for the same reason");
+    s.field_hz = MMO_FIELD_HZ_30;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "a plan with the overworld at thirty is built");
+    v = env_of(&p, "PC_FIELD_HZ");
+    CHECK(v != NULL && strcmp(v, "30") == 0,
+          "PC_FIELD_HZ=30 is passed when the row asks for the console's");
+    s.field_hz = MMO_FIELD_HZ_60;
     v = env_of(&p, "PC_AUDIO_RATE");
     CHECK(v != NULL && strcmp(v, "48000") == 0,
           "PC_AUDIO_RATE=48000 in every plan: the mixer runs at the device's"
@@ -1295,6 +1330,28 @@ static void check_menu_keys(void)
           "right on PACING turns the pacer off");
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT);
     CHECK(s.pace == MMO_PACE_CONSOLE, "and again wraps back");
+
+    m.sel = MMO_LAUNCH_R_FIELD_HZ;
+    CHECK(s.field_hz == MMO_FIELD_HZ_60 &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_FIELD_HZ, scratch,
+                                       sizeof scratch),
+                 "60 FPS") == 0,
+          "the overworld starts at sixty");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          s.field_hz == MMO_FIELD_HZ_30,
+          "right on OVERWORLD wraps to the console's thirty");
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT);
+    CHECK(s.field_hz == MMO_FIELD_HZ_60, "and again back to sixty");
+
+    m.sel = MMO_LAUNCH_R_LIGHT;
+    CHECK(s.light == MMO_LIGHT_FULL &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_LIGHT, scratch,
+                                       sizeof scratch),
+                 "PER PIXEL + SHADOWS") == 0,
+          "lighting starts at per pixel with shadows");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
+          s.light == MMO_LIGHT_VANILLA,
+          "right on LIGHTING wraps to the DS's own");
 
     m.sel = MMO_LAUNCH_R_VIEWPORT;
     CHECK(strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_VIEWPORT, scratch,

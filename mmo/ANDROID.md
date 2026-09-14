@@ -245,12 +245,28 @@ frames past the boot) is folded into `calibration` beside `launcher.cfg`:
 
 The fold always starts from the file as loaded, so the flush on pause, at
 the end and once a minute (a killed app has no end) counts a session once.
-The hd3d row on the face now reads `AUTO (HD)`: `auto` is the file's value
-and the answer is resolved at each Play from the rules and the cap, so the
-file never freezes a level. SD, HD and ULTRA are still the player's to pick,
-and a forced ULTRA that dropped pictures still teaches AUTO. The log says
-`calibration: hd3d 3 for 312 s, 8 of 18000 late ... -- clean (cap 3, rule 3)`
-at every flush. `tests/device_test.c` pins the fold.
+Nothing between the pause and the resume counts, nor the block that
+straddles the return: a backgrounded session keeps running on purpose (it
+owes the server its side of the conversation) but Android moves it to the
+little cores and takes its window, and 28 minutes of that once taught a
+device "cap 2" with the screen off. A file with no `ran` line was written
+before that rule and is discarded on load.
+
+The file also keeps `ran`, the level the session spent most of its time at
+after the engine's own step-downs, beside `level`, the one it asked for --
+the store follows the scaler's four lines (`internal resolution now`, `room
+again`, `trying`, `does not hold here`) and credits each five-second block
+to the level in force. The hd3d row on the face reads what will run, in the
+order the causes take effect: `SD (env)` when `platrevamp.env` names `PC_HD3D`
+(it wins over every row); `AUTO (SD, measured)` when the cap took the rules'
+level down, otherwise `AUTO (HD)`; `ULTRA (ran at SD)` when the last session
+asked for this row and mostly ran below it; the plain level otherwise.
+`auto` is the file's value and the answer is resolved at each Play from the
+rules and the cap, so the file never freezes a level. SD, HD and ULTRA are
+still the player's to pick, and a forced ULTRA that dropped pictures still
+teaches AUTO. The log says `calibration: hd3d 4 (ran at 2) for 312 s, 8 of
+18000 late ... -- held (cap 0, rule 3)` at every flush. `tests/device_test.c`
+pins the fold.
 
 **The measurements the rules stand on** are the RG556's, in the notes on the
 worker pool (eight workers on eight cores starved the surface thread; six
@@ -259,6 +275,34 @@ the HD envelope (HD holds 60 through 48,993 presents of real play, and the
 title demo, which cannot, is what `PC_HD3D_DYNAMIC` steps down for). The
 other rows of the table are reasoned from those, which is why they are
 pinned in a test rather than trusted.
+
+## The 3D layer stays on the GPU
+
+The port's GPU producer (`PC_GPU3D=gl`) used to draw the 3D layer into a
+framebuffer and read it back into the rasterizer's rows so that nothing
+downstream knew which renderer had answered -- and on this device that
+readback was the frame: 21 ms at ULTRA with the CPU idle. The app now asks
+the engine to keep its frames instead (the engine's `pc_gpu3d_gl.h` keep
+mode): the producer draws into a ring of three textures, exports each as an
+EGLImage, and fences every frame; the 2D engine composes the picture with
+the 3D layer absent and writes down, per native pixel, what its blend unit
+would have needed; the page (version 1008) carries that block natively
+instead of a picture replicated S times; and the window's shim
+(`android/sdlshim/sdlshim.c`) binds the slot's image, waits on the engine's
+fence, draws the engine's own combine shader (`pc_gpu3d_combine.h`, the DS
+blend unit in integer GLSL) at the grid into a texture of its own, and shows
+that where the viewer draws the game. The shader is proved against the CPU
+compose byte for byte on the desktop (`PC_GPU3D_KEEP_CHECK`).
+
+Measured on the RG556 at `hd3d ultra` with the scaler off, five and a half
+minutes running round Jubilife: 60.0 fps on the glass in every ten-second
+window after the join, 12 late frames of 19,800, no picture skipped, where
+the soft rasterizer at SD gave 4.4% late and the readback path at HD lost
+half its frames. The app turns this on when the shim's combine program
+compiles on the display (`hd3d: the combine runs here` in the log) and
+`PC_GPU3D=soft` in platrevamp.env turns it off. Frames the game captures with
+DISPCAPCNT (a fade's first frame, the encounter slice) and frames the
+producer refuses still take the readback path, one frame at a time.
 
 ## The keyboard is the system's
 

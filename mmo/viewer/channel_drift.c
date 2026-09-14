@@ -193,6 +193,17 @@ int main(void)
     CMP_OFF(audio_rate);
     CMP_OFF(audio_head);
     CMP_OFF(audio);
+    CMP_OFF(hd3d_mode);
+    CMP_OFF(hd3d_slot);
+    CMP_OFF(hd3d_w);
+    CMP_OFF(hd3d_h);
+    CMP_OFF(hd3d_serial);
+    CMP_OFF(hd3d_mb);
+    CMP_OFF(hd3d_u1);
+    CMP_OFF(hd3d_u2);
+    CMP_OFF(hd3d_st);
+    CMP_OFF(hd3d_bl);
+    CMP_OFF(hd3d_ofs);
 
     cmp_aspect();
     cmp_audio_read();

@@ -93,6 +93,24 @@ void mmo_sdlshim_background(int paused);
  * the viewer owns the screen and the fallback path must stay away. */
 int mmo_sdlshim_active(void);
 
+/*
+ * THE 3D LAYER ON THE GPU (the engine's pc_gpu3d_gl.h keep mode). The
+ * engine draws the 3D layer into a texture it keeps and publishes the rest
+ * of the picture natively with what its blend unit would have needed; this
+ * shim binds that texture through an EGLImage, waits on the engine's fence,
+ * runs the engine's own combine shader (pc_gpu3d_combine.h) at the grid, and
+ * draws the result where the viewer draws the game. The frontend asks
+ * _ready() once the renderer is up -- the program compiled, the image and
+ * sync entry points resolved -- and only then asks the engine to keep, so a
+ * device that cannot present this way runs the readback path as before.
+ * The viewer hands each kept frame over with _frame() (view_hd3d.h) after
+ * uploading the native composite; the shim gives the slot back to the
+ * engine with a fence after the swap.
+ */
+struct view_hd3d_frame;
+int mmo_sdlshim_hd3d_ready(void);
+int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f);
+
 /* Ask the viewer loop to end (SDL_QUIT), for the app's exit hook. */
 void mmo_sdlshim_push_quit(void);
 

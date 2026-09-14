@@ -1,14 +1,25 @@
 --- a/pc/src/pc_view.c
 +++ b/pc/src/pc_view.c
-@@ -109,6 +109,7 @@
+@@ -19,7 +19,9 @@
+ #include "pc_video.h"
+ #include "pc_gpu2d.h"
+ #include "pc_gpu3d.h"
++#include "pc_gpu3d_gl.h"
+ #include "pc_gpu3d_soft.h"
++#include "pc_hblank.h"
+ #include "pc_workers.h"
+ 
+ #include <errno.h>
+@@ -109,6 +111,8 @@
  static int view_wide_debug;         /* PC_WIDE_DEBUG: report the gate     */
  static int view_wide_w;             /* the width in force: 0 = native    */
  static int view_hd_s = 1;           /* internal resolution: 1..HD_MAX    */
 +static int view_hd_want = 1;        /* ...and the one the run asked for   */
++static unsigned view_hd_held;       /* pictures held across a scale change */
  
  static void view_apply_width(int w)
  {
-@@ -127,11 +128,14 @@
+@@ -127,11 +131,14 @@
  }
  
  /*
@@ -27,7 +38,7 @@
  {
      view_hd_s = (scale >= 2 && scale <= (int)PC_VIEW_HD_MAX) ? scale : 1;
      pc_gpu3d_set_hd(view_hd_s);
-@@ -142,6 +146,261 @@
+@@ -142,6 +149,333 @@
      pc_gpu2d_set_hd(view_hd_s);
  }
  
@@ -79,10 +90,10 @@
 + * never arrives.
 + *
 + * Asymmetric on purpose. Down in a quarter of a second, so a scene that
-+ * turns heavy costs a few pictures and not a hundred; up only after four
-+ * clean seconds, so a scene sitting near the line does not oscillate
-+ * between two sharpnesses, which would be more visible than either. Never
-+ * above what the run asked for, and never in a run that asked for native --
++ * turns heavy costs a few pictures and not a hundred; up only by a timed
++ * try that backs off when it fails (view_hd_adapt), so a scene sitting near
++ * the line does not oscillate between two sharpnesses, which would be more
++ * visible than either. Never above what the run asked for, and never in a run that asked for native --
 + * at scale 1 this is not compiled out, it simply never does anything, which
 + * keeps every byte-exact gate looking at the same code it always did.
 + *
@@ -109,7 +120,6 @@
 + */
 +#define VIEW_HD_MISS_W   4u             /* a picture-caused miss weighs this */
 +#define VIEW_HD_DROP_AT  24u            /* ...and this much of it drops a scale */
-+#define VIEW_HD_CLEAR_N  240u           /* four clean seconds put one back */
 +
 +/*
 + * DID THIS FRAME COST A PICTURE? One question, asked in one place, because
@@ -175,121 +185,314 @@
 +}
 +
 +/*
-+ * WOULD THE SCALE ABOVE STILL FIT? ASK BEFORE GOING BACK UP TO IT.
++ * ROOM AGAIN IS MEASURED, NOT PREDICTED.
 + *
-+ * "Four clean seconds put one back" is a rule about the scale being drawn
-+ * NOW, and that is not the question being asked. A scene has room at 1x
-+ * precisely BECAUSE it is at 1x, and the scene likeliest to have room at 1x
-+ * is the one just dropped out of 2x for missing its frames. So the counter
-+ * fills, the scale goes up, the misses start again, six of them put it back
-+ * down, and the loop's two halves spend the session undoing each other.
++ * The first step-up rule waited for a clean stretch -- four seconds with a
++ * third of the frame spare on every one of them -- and then asked an
++ * estimate whether the scale above would fit: the worst picture in the
++ * stretch times ((2s+1)/s^2), plus five milliseconds, against the least
++ * slack in it. Both halves were chosen to stop the loop pumping between
++ * two scales, and they did; they also stopped it going back up at all.
++ * Measured on the RG556 in Jubilife (2026-09-12): an ULTRA session and an
++ * HD session both stepped to 2x within three seconds of the world drawing
++ * and neither stepped back in 165 s, because at 2x the mean slack is
++ * 4.8 ms and a stretch that needs 5 ms on every one of 240 frames keeps
++ * resetting. `hd3d ultra` delivered SD for the whole session, in the town
++ * that needs SD and on the routes that do not.
 + *
-+ * Measured here on the Jubilife station at --hd3d 4, 684 columns, one render
-+ * thread, over two minutes: twenty drops against seventeen recoveries,
-+ * settling on nothing. A player watching that sees the 3D layer's sharpness
-+ * pump up and down all the way through a scene, which is what the counters'
-+ * asymmetry (down in a quarter of a second, up after four clean ones) was
-+ * chosen to prevent. It cannot: the asymmetry sets that oscillation's PERIOD
-+ * and nothing in the loop tests the thing that decides whether it happens.
++ * So the scale above is TRIED instead. Below the asked scale, once enough
++ * frames with a third of the frame spare have gone by, the loop steps up
++ * and watches a two-second window. Three picture-caused misses inside it
++ * end the try and the next one waits twice as long, up to two minutes; a
++ * window that passes keeps the scale and, if there is another above, tries
++ * that one after the base wait. A scene the machine cannot draw at the
++ * scale above costs three repeated pictures every couple of minutes; a
++ * scene it can draw gets its sharpness back within ten seconds of the
++ * player walking into it, which the estimate never allowed.
 + *
-+ * WHAT THE SCALE ABOVE WOULD COST, since the scale is a multiplier on each
-+ * axis: at s+1 the rasterizer covers ((s+1)/s)^2 of the pixels it covers at
-+ * s, so the picture costs that much more -- ((2s+1)/s^2) MORE, in the form
-+ * this needs. Cost does not follow pixel count exactly, because setup, the
-+ * edge walk and the per-polygon work go as the first power or as none;
-+ * measured on this station with the pacer OFF, so that no skipped frame
-+ * dilutes the mean, the 3D span went 11.42 ms a frame at 2x to 22.02 at 3x,
-+ * which is 1.93x where the pixels alone say 2.25x. The estimate is therefore
-+ * about a sixth high, and high is the safe direction here: it is a margin,
-+ * in a loop that has just been shown to move too readily.
++ * A failed try is not a step-down. The step-down line below is what the
++ * app's calibration counts as "this scene got heavier", and a try that
++ * failed says nothing of the kind -- the scene is what it was; the scale
++ * above it is what did not fit -- so it prints its own line.
 + *
-+ * Estimating from the CURRENT picture rather than remembering what the scale
-+ * above cost last time is deliberate. A remembered cost is the cost of the
-+ * scene that failed, and by the time the loop wants to go back up the player
-+ * has usually walked somewhere else -- so one heavy town would hold the
-+ * picture soft for the whole of the light cave after it.
++ * A TRY IS JUDGED ON WHAT REACHES THE GLASS, and it can fail late.
++ * Measured on the RG556 running round Jubilife at `hd3d ultra`
++ * (2026-09-13): at 3x the town's frames run a fraction of a millisecond
++ * over, which is not "the picture is the bill" -- the skip below never
++ * fires and the picture-caused counter never moves -- but every one of
++ * them misses its refresh, and the panel showed 30 frames a second for
++ * three minutes while the guest kept sixty. So a try, and the half minute
++ * after a pass, count LATE frames: three inside any two-second window end
++ * it, with the backoff and the line below. The step-down rule for the
++ * scale the run is already at keeps its picture-caused counter, because
++ * there the question is a different one: not "is the scale above worth
++ * it" but "is this scale still affordable".
 + *
-+ * Both of this scale's terms are taken over the WHOLE clean stretch and not
-+ * off its last frame -- the worst picture in it and the least slack -- so one
-+ * quiet moment in a heavy scene cannot let the loop out. They may come from
-+ * different frames, which pairs a worst with a least and errs toward staying
-+ * put; on the frame that decides it they are the same frame. And the room
-+ * left over has to be the same third of a frame that the branch below calls
-+ * comfortable, so the scale that lands is one the scene has room in rather
-+ * than one it can only just make.
++ * The half minute is because a two-second window passed four times in
++ * five minutes while the runner stood at a wall, and the streets took the
++ * scale back ten to thirty seconds later; the base wait then let it try
++ * again, and the sharpness pumped between HD and SD every half minute.
++ * The wait only returns to its base once a scale has held that long.
 + */
-+static int view_hd_step_up_fits(long long least_ahead,
-+                                unsigned long long worst_picture)
-+{
-+    unsigned long long s = (unsigned long long)view_hd_s;
-+    unsigned long long extra;
++#define VIEW_HD_TRY_WAIT    (8u * 60u)     /* frames with room before a try  */
++#define VIEW_HD_TRY_MAX     (120u * 60u)   /* the longest wait after failures */
++#define VIEW_HD_TRY_WINDOW  (2u * 60u)     /* a try is judged over this many  */
++#define VIEW_HD_TRY_LATE    3u             /* late frames in a window that end it */
++#define VIEW_HD_TRY_HOLD    (30u * 60u)    /* the half minute after a pass in */
++                                           /* which a failure is the try's     */
 +
-+    if (s < 1ull || least_ahead <= 0) {
-+        return 0;
++/* An app in the background keeps its session alive on the little cores
++ * with no window, and every frame there is late for reasons that are not
++ * the picture's; the scaler must not learn from them. The app says when
++ * (pc_view_hd_hold), and a held scaler neither drops nor tries. */
++static int view_hd_away;
++
++void pc_view_hd_hold(int on)
++{
++    if (view_hd_away == (on ? 1 : 0)) {
++        return;
 +    }
-+    extra = worst_picture * (2ull * s + 1ull) / (s * s);
-+    return (unsigned long long)least_ahead >= extra + 5000000ull;
++    view_hd_away = on ? 1 : 0;
++    fprintf(stderr, "pc-pace: the scale %s (%dx, asked %dx)\n",
++            on ? "is held while the app is away" : "may move again",
++            view_hd_s, view_hd_want);
++    fflush(stderr);
 +}
 +
 +static void view_hd_adapt(long long ahead, unsigned long long picture_ns)
 +{
-+    static unsigned over, under;
-+    /* The clean stretch's own worst case, which is what the step up is
-+     * tested against; both go whenever the stretch does. */
-+    static unsigned long long worst_picture;
-+    static long long least_ahead;
++    static unsigned over;
++    static unsigned wait = VIEW_HD_TRY_WAIT;     /* between tries, in frames */
++    static unsigned until_try = VIEW_HD_TRY_WAIT; /* frames with room to go   */
++    static unsigned trying;                       /* frames left in a window  */
++    static unsigned holding;                      /* frames since a pass      */
++    static unsigned late_w, win_f;                /* the judging window       */
 +
 +    if (view_hd_want <= 1 || !view_hd_dynamic()) {
 +        return;
++    }
++    if (trying != 0u || holding != 0u) {
++        if (ahead < 0) {
++            late_w++;
++        }
++        if (late_w >= VIEW_HD_TRY_LATE) {
++            /* The try failed: in its window, or in the half minute after
++             * a pass. Back down, and wait longer before the next. */
++            trying = 0;
++            holding = 0;
++            over = 0;
++            late_w = 0;
++            win_f = 0;
++            wait = wait * 2u > VIEW_HD_TRY_MAX ? VIEW_HD_TRY_MAX : wait * 2u;
++            until_try = wait;
++            view_hd_apply(view_hd_s - 1);
++            fprintf(stderr, "pc-pace: %dx does not hold here -- back to %dx"
++                            " (asked %dx), next try in %u s\n",
++                    view_hd_s + 1, view_hd_s, view_hd_want, wait / 60u);
++            fflush(stderr);
++            return;
++        }
++        if (++win_f >= VIEW_HD_TRY_WINDOW) {
++            win_f = 0;
++            late_w = 0;
++        }
++        if (holding != 0u && --holding == 0u) {
++            /* Half a minute at the scale a try reached: it holds, and the
++             * next try (if there is a scale above) starts from the base
++             * wait. */
++            wait = VIEW_HD_TRY_WAIT;
++            until_try = wait;
++        }
 +    }
 +    if (view_picture_is_the_bill(ahead, picture_ns)) {
 +        /* Late, the picture is a real part of why, and it cost one. A frame
 +         * that went over by less than that is the pacer carrying a little
 +         * debt, not a scene the machine cannot draw -- and lowering the
 +         * scale for it would trade sharpness away for nothing. */
-+        under = 0;
-+        worst_picture = 0ull;
-+        least_ahead = 0;
 +        over += VIEW_HD_MISS_W;
-+        if (over >= VIEW_HD_DROP_AT && view_hd_s > 1) {
-+            view_hd_apply(view_hd_s - 1);
++        if (trying == 0u && holding == 0u && over >= VIEW_HD_DROP_AT
++            && view_hd_s > 1) {
 +            over = 0;
++            wait = VIEW_HD_TRY_WAIT;
++            until_try = wait;
++            view_hd_apply(view_hd_s - 1);
 +            fprintf(stderr, "pc-pace: the 3D layer cannot hold this scene --"
 +                            " internal resolution now %dx (asked %dx)\n",
 +                    view_hd_s, view_hd_want);
 +            fflush(stderr);
 +        }
-+    } else if (ahead > 5000000LL) {
-+        /* A third of the frame to spare. */
-+        if (over > 0u) over--;
-+        if (picture_ns > worst_picture) worst_picture = picture_ns;
-+        if (least_ahead == 0 || ahead < least_ahead) least_ahead = ahead;
-+        if (++under >= VIEW_HD_CLEAR_N && view_hd_s < view_hd_want
-+            && view_hd_step_up_fits(least_ahead, worst_picture)) {
-+            view_hd_apply(view_hd_s + 1);
-+            under = 0;
-+            /* Measured at the scale just left behind, so worth nothing at
-+             * the one just arrived at. */
-+            worst_picture = 0ull;
-+            least_ahead = 0;
-+            fprintf(stderr, "pc-pace: room again -- internal resolution back"
-+                            " to %dx (asked %dx)\n",
-+                    view_hd_s, view_hd_want);
-+            fflush(stderr);
-+        }
-+    } else {
-+        /* Neither late nor comfortable: it counts for the recovery, which
-+         * wants a clean stretch, and against nothing. */
-+        under = 0;
-+        worst_picture = 0ull;
-+        least_ahead = 0;
++        return;
 +    }
++    if (ahead <= 5000000LL) {
++        /* Neither late nor comfortable: a try's window still runs, and
++         * nothing else moves. */
++        if (trying != 0u && --trying == 0u) {
++            goto passed;
++        }
++        return;
++    }
++    /* A third of the frame to spare. */
++    if (over > 0u) over--;
++    if (trying != 0u) {
++        if (--trying == 0u) {
++            goto passed;
++        }
++        return;
++    }
++    if (view_hd_s >= view_hd_want) {
++        return;
++    }
++    if (until_try > 0u) {
++        until_try--;
++        return;
++    }
++    view_hd_apply(view_hd_s + 1);
++    trying = VIEW_HD_TRY_WINDOW;
++    over = 0;
++    late_w = 0;
++    win_f = 0;
++    fprintf(stderr, "pc-pace: trying %dx again (asked %dx)\n", view_hd_s,
++            view_hd_want);
++    fflush(stderr);
++    return;
++
++passed:
++    /* The window passed: the scale above holds this scene, so far. The
++     * wait stays where the failures left it until the half minute is up. */
++    holding = VIEW_HD_TRY_HOLD;
++    until_try = wait;
++    over = 0;
++    late_w = 0;
++    win_f = 0;
++    fprintf(stderr, "pc-pace: room again -- internal resolution back to %dx"
++                    " (asked %dx)\n", view_hd_s, view_hd_want);
++    fflush(stderr);
 +}
 +
  void pc_view_set_aspect(int width)
  {
      view_aspect_mode = width;
-@@ -1098,6 +1357,17 @@
+@@ -911,17 +1245,28 @@
+ 
+ static void view_publish_frame(uint64_t frame)
+ {
++    /*
++     * THE 3D LAYER ON THE GPU (pc_gpu3d_gl.h keep mode). For a frame the
++     * producer kept, the rows are empty and the S-times compose has nothing
++     * to compose: the page carries the native picture with the 3D layer
++     * absent, the slot the texture lives in, and the 2D engine's recording
++     * of what the blend unit would have needed, and the presenter in this
++     * process does the rest in a shader. Per frame, because a captured or
++     * refused frame is in the rows and takes the paths below as before.
++     */
++    const int kept = pc_gpu3d_gl_kept();
++
+     {
+         const uint32_t pw = (uint32_t)(view_wide_w != 0 ? view_wide_w
+                                                         : PC_VIEW_W);
+ 
+         /* HD composes from the native wide frame, so it needs one even at
+          * 256 columns -- where it is two memcpys' worth of work and only
+-         * happens when HD is on at all. */
+-        if (view_wide_w != 0 || view_hd_s > 1) {
++         * happens when HD is on at all. A kept frame publishes it. */
++        if (view_wide_w != 0 || view_hd_s > 1 || kept >= 0) {
+             view_compose_wide(pw);
+         }
+-        if (view_hd_s > 1) {
++        if (view_hd_s > 1 && kept < 0) {
+             view_compose_hd(pw, (uint32_t)view_hd_s);
+             if (view_digest_on()) {
+                 view_digest_compose(pw * (uint32_t)view_hd_s,
+@@ -934,7 +1279,35 @@
+     view_map->seq++;                    /* odd: writer busy */
+     __sync_synchronize();
+ 
+-    if (view_hd_s > 1) {
++    view_map->hd3d_mode = 0;
++    if (kept >= 0) {
++        const uint32_t pw = (uint32_t)(view_wide_w != 0 ? view_wide_w
++                                                        : PC_VIEW_W);
++
++        view_copy_stream(view_map->pix[0], view_wide_buf[0],
++               (size_t)pw * PC_VIEW_H * sizeof view_wide_buf[0][0]);
++        view_copy_stream(view_map->pix[1], view_wide_buf[1],
++               (size_t)pw * PC_VIEW_H * sizeof view_wide_buf[1][0]);
++        view_map->width = pw;
++        view_map->height = PC_VIEW_H;
++        view_map->hd3d_slot = (uint32_t)kept;
++        view_map->hd3d_w = (uint32_t)pc_gpu3d_gl_grid_w();
++        view_map->hd3d_h = (uint32_t)pc_gpu3d_gl_grid_h();
++        view_map->hd3d_mb = *(volatile uint16_t *)0x0400006Cu;
++        {
++            int line;
++
++            for (line = 0; line < PC_VIEW_H; line++) {
++                view_map->hd3d_ofs[line] = pc_hblank_bg_ofs(0, 0, line)
++                                           & 0x1FFu;
++            }
++        }
++        if (pc_gpu2d_hd3d_export(view_map->hd3d_u1, view_map->hd3d_u2,
++                                 (uint8_t *)view_map->hd3d_st,
++                                 view_map->hd3d_bl)) {
++            view_map->hd3d_mode = 1;
++        }
++    } else if (view_hd_s > 1) {
+         const uint32_t pw = (uint32_t)(view_wide_w != 0 ? view_wide_w
+                                                         : PC_VIEW_W);
+         const size_t n = (size_t)pw * view_hd_s * PC_VIEW_H * view_hd_s;
+@@ -977,6 +1350,21 @@
+     __sync_synchronize();
+     view_map->seq++;                    /* even: stable */
+     PC_BENCH_END(PC_BENCH_PUBLISH, bench_t);
++
++    /* The keep check (pc_gpu3d_gl.h): under it the rows were landed as
++     * well, so the S-times compose is the oracle, and the presenter's
++     * shader is drawn against it from the very block just published. */
++    if (kept >= 0 && view_hd_s > 1 && pc_gpu3d_gl_kept_landed()) {
++        const uint32_t pw = (uint32_t)(view_wide_w != 0 ? view_wide_w
++                                                        : PC_VIEW_W);
++
++        view_compose_hd(pw, (uint32_t)view_hd_s);
++        pc_gpu3d_gl_combine_check(view_map->pix[0], pw, view_map->hd3d_u1,
++                                  view_map->hd3d_u2,
++                                  (const uint8_t *)view_map->hd3d_st,
++                                  view_map->hd3d_bl, view_map->hd3d_ofs,
++                                  view_map->hd3d_mb, view_hd_buf[0]);
++    }
+ }
+ 
+ /*
+@@ -1048,6 +1436,28 @@
+         return;
+     }
+ 
++    /*
++     * THE LIST BEHIND THIS PICTURE WAS PROJECTED FOR ANOTHER GRID. A scale
++     * change (view_hd_adapt) lands between two frames, and the next frame's
++     * list is projected at the new one -- unless the game ran that frame
++     * without requesting a swap, which it does at the title's fades and a
++     * map load, exactly where the scaler is busiest. The vblank then
++     * re-rendered the list it had: coordinates masked and a viewport
++     * scaled for the old grid, drawn into the new one. That is the single
++     * wrong-sized, clipped frame the owner saw at every step (RG556,
++     * 2026-09-12), and the geometry engine now says which scale its list
++     * was projected at, so the picture is held until a list for this grid
++     * arrives. Nothing before the first swap, when there is no list.
++     */
++    {
++        int list_hd = pc_gpu3d_render_hd();
++
++        if (list_hd != 0 && list_hd != view_hd_s) {
++            skip = 1;
++            view_hd_held++;
++        }
++    }
++
+     /* Taken every frame, not only when traced: the pacer's skip decides on
+      * the publish cost below, and a decision may not depend on whether a
+      * diagnostic was asked for. */
+@@ -1098,6 +1508,17 @@
          /* What dropping a picture would save, from the last frame that drew
           * one -- see where the skip is decided. */
          static unsigned long long picture_ns, render_mark;
@@ -307,7 +510,7 @@
  
          if (pace < 0) {
              const char *env = getenv("PC_PACE");
-@@ -1123,19 +1393,202 @@
+@@ -1123,19 +1544,202 @@
          }
  
          if (pace && !turbo_held) {
@@ -513,7 +716,7 @@
  
                  /* The period that just ended, split. Taken here because
                   * everything but the sleep has happened by now, and the
-@@ -1204,9 +1657,30 @@
+@@ -1204,9 +1808,30 @@
                      }
                  }
  
@@ -547,7 +750,7 @@
                      /* Relative sleep rather than TIMER_ABSTIME: mingw's
                       * winpthreads has nanosleep but not clock_nanosleep.
                       *
-@@ -1220,8 +1694,8 @@
+@@ -1220,8 +1845,8 @@
                       * and the waitable timer that answers it. The `slip`
                       * column below is what that measurement looks like from
                       * in here, so it cannot go unnoticed a third time. */
@@ -558,7 +761,7 @@
                      view_sleep(&rem);
                  }
  
-@@ -1300,7 +1774,10 @@
+@@ -1300,7 +1925,10 @@
                   * fault of their own, and those were being skipped too.
                   *
                   * So the picture has to be a real part of why the frame went
@@ -570,7 +773,7 @@
                   * cannot afford --hd3d 4 is over by a few milliseconds with
                   * fifteen of rasterize behind it and still skips, which is
                   * the case this was built for.
-@@ -1308,8 +1785,8 @@
+@@ -1308,8 +1936,8 @@
                  if (view_hd_s > 1) {
                      static unsigned run;
  
@@ -581,7 +784,7 @@
                          run++;
                          skipped++;
                          view_skip_next = 1;
-@@ -1319,6 +1796,14 @@
+@@ -1319,6 +1947,14 @@
                      }
                  }
  
@@ -589,14 +792,14 @@
 +                 * this frame: a picture that keeps being the reason wants a
 +                 * smaller picture, not another repeat of the last one. A
 +                 * made-up frame drew nothing and says nothing about either. */
-+                if (!made_up) {
++                if (!made_up && !view_hd_away) {
 +                    view_hd_adapt(ahead, picture_ns);
 +                }
 +
                  /*
                   * A HIGHER INTERNAL RESOLUTION THAN THE MACHINE CAN HOLD IS
                   * THE ONE WAY THIS SETTING FAILS SILENTLY, so it says so.
-@@ -1361,6 +1846,11 @@
+@@ -1361,6 +1997,16 @@
                                              " %u pictures skipped)\n",
                                      dt > 0.0 ? since / dt : 0.0, dt,
                                      late, paced ? paced : since, skipped);
@@ -605,15 +808,21 @@
 +                                                " refreshes made up without"
 +                                                " a picture\n", caught);
 +                            }
++                            if (view_hd_held != 0) {
++                                fprintf(stderr, "pc-pace:   %u pictures held"
++                                                " across a scale change\n",
++                                        view_hd_held);
++                            }
                              fprintf(stderr, "pc-pace:   every frame  work"
                                              " %.2f (max %.2f)  publish %.2f"
                                              " (max %.2f)  slip %.2f (max"
-@@ -1432,7 +1922,7 @@
+@@ -1432,7 +2078,8 @@
                                  view_hd_s, paced, late, skipped,
                                  view_hd_s - 1);
                      }
 -                    paced = late = skipped = 0;
 +                    paced = late = skipped = caught = 0;
++                    view_hd_held = 0;
                  }
              }
          }

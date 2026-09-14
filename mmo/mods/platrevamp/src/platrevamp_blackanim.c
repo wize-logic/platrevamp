@@ -41,6 +41,7 @@
 
 #ifndef PLATREVAMP_BLACKANIM_HARNESS
 #include "pokemon_sprite.h"
+#include "system.h"
 
 #include "pc_modfs.h"
 #endif
@@ -132,6 +133,92 @@ static u8 *member(unsigned index, u32 *out_size)
 #define mark_changes  mmo_black_marks
 #define place         mmo_black_place
 #define frame_of(f)   mmo_black_frame((f), s_frame)
+
+/* --------------------------------------------------------- the loop's clock
+ *
+ * BLACK'S TICK IS A SIXTIETH OF A SECOND AND A BATTLE HERE RUNS AT THIRTY.
+ * The durations in these banks are NitroSystem's own units. Over all 649
+ * species the modal cell animation frame holds for 6 ticks (173,399 of
+ * 367,331 frames), which is a tenth of a second at sixty and a fifth at
+ * thirty, and about one frame in fifty holds for 1 or 2, which can mean
+ * nothing at all at thirty. This game's loop waits for two vblanks a tick
+ * (src/main.c) everywhere the sprite manager draws: PC_FIELD_HZ=60 marks
+ * the counter for the FIELD application alone, and a battle, a summary
+ * screen, a box, an evolution and a hatch are each an application of their
+ * own, so all of them keep the console's thirty. Advancing one tick per
+ * drawn frame, as this did, played every Gen 5 sprite at half Black's rate
+ * -- which is not merely slow, it is the rate the cartridge keeps for a
+ * battler whose HP bar has gone red, so every sprite in the game wore the
+ * hurt one's pace.
+ *
+ * So a step is the vblanks that actually passed since this slot last
+ * advanced -- two in a battle, one if a battle ever ticks once a vblank,
+ * more across a hitch, and never so many that a load teleports the loop --
+ * and the halving goes back where Black has it, on the battlers the fight
+ * names below. Measured 2026-09-13: a wild fight under PC_FIELD_HZ=60
+ * handed the geometry engine a new list on 150 of every 300 frames from
+ * its first frame to its last, while the overworld behind it ran at sixty.
+ */
+#define MAX_STEP 4 /* a hitch or a load must not teleport the loop */
+
+static struct pace {
+    u32 vblank; /* the count this slot last advanced on */
+    u32 carry;  /* the odd vblank a halved step leaves behind */
+} s_pace[MAX_MON_SPRITES];
+
+static unsigned s_lowhp; /* the battlers in the red, by sprite slot */
+
+#ifdef PLATREVAMP_BLACKANIM_HARNESS
+static u32 vblank_count(void) { return 0; }
+#else
+static u32 vblank_count(void) { return gSystem.vblankCounter; }
+#endif
+
+/* WHICH BATTLERS ARE IN THE RED, said by the fight every frame out of the
+ * same test its HP alarm uses -- HealthBar_Color(cur, max, 8 * 6) == RED,
+ * in SysTask_UpdateRedHPSound (patches/src/battle/battle_main.c.patch), so
+ * a mon starts moving like a hurt one on the frame the beeping starts. A
+ * sprite slot IS the battler index in a fight: BattleDisplay_NewPokemonSprite
+ * hands `battler` to PokemonSpriteManager_CreateSpriteAtIndex as the index
+ * it creates at. Nothing else calls this, so the mask is 0 everywhere else
+ * and the summary screen, the box, an evolution and a hatch all draw at
+ * Black's own rate. */
+void platrevamp_blackanim_low_hp(unsigned mask)
+{
+    s_lowhp = mask;
+}
+
+/* How many of Black's ticks this slot has coming, the pace moved on. Spent
+ * once per drawn frame -- by the loop below when the compositor holds the
+ * slot, by the baked strip when it does not (platrevamp_sprite.c) -- so the two
+ * play at one rate. */
+int platrevamp_blackanim_step(int slot)
+{
+    struct pace *p;
+    u32 now = vblank_count();
+    u32 step;
+
+    if (slot < 0 || slot >= MAX_MON_SPRITES)
+        return 1;
+    p = &s_pace[slot];
+    step = now - p->vblank;
+    p->vblank = now;
+    if (step < 1) {
+        step = 1;
+    }
+    if (step > MAX_STEP) {
+        step = MAX_STEP;
+    }
+    if (s_lowhp & (1u << slot)) {
+        /* Half of Black's rate, the odd vblank kept for the next frame. */
+        step += p->carry;
+        p->carry = step & 1u;
+        step >>= 1;
+    } else {
+        p->carry = 0;
+    }
+    return (int)step;
+}
 
 /* ------------------------------------------------------------ the slots */
 
@@ -239,6 +326,8 @@ int platrevamp_blackanim_lay(int slot, int character, u8 *raw, u32 bytes, int fw
     if (f->character != character || !f->loaded) {
         if (!load(f, character))
             return 0;
+        s_pace[slot].vblank = vblank_count();
+        s_pace[slot].carry = 0;
     }
     if (f->fw != fw || f->fh != fh)
         place(f, fw, fh);
@@ -294,7 +383,7 @@ static int dips_below_seat(struct face *f)
     return 0;
 }
 
-int platrevamp_blackanim_tick(int slot, int partial)
+int platrevamp_blackanim_tick(int slot, int partial, int step)
 {
     struct face *f;
 
@@ -320,6 +409,18 @@ int platrevamp_blackanim_tick(int slot, int partial)
         return 2;
     }
     f->held = 0;
-    f->t = (f->t + 1) % f->period;
-    return f->change ? f->change[f->t] : 0;
+    /* A step can pass over a tick the picture changes on, so the page is
+     * asked for when ANY tick crossed is a marked one: landing past a mark
+     * still draws a picture the page does not hold. */
+    {
+        int changed = 0;
+
+        while (step-- > 0) {
+            f->t = (f->t + 1) % f->period;
+            if (f->change != NULL && f->change[f->t]) {
+                changed = 1;
+            }
+        }
+        return changed;
+    }
 }

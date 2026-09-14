@@ -50,6 +50,8 @@
 
 #define HEAL_BALLS_MAX 6
 #define HEAL_BALL_FRAMES 12
+
+extern int platrevamp_tick_counts(void); /* platrevamp_boot.c */
 #define HEAL_TAG_BALL 0x10
 #define HEAL_TAG_MACHINE 0x20
 
@@ -183,7 +185,10 @@ static BOOL healanim_task(FieldTask *task)
         a->ticks = 0;
         break;
     case 2:
-        if (++a->ticks < HEAL_BALL_FRAMES)
+        /* The pace is the cartridge's, in its own ticks (platrevamp_boot.c). */
+        if (platrevamp_tick_counts())
+            a->ticks++;
+        if (a->ticks < HEAL_BALL_FRAMES)
             return FALSE;
         a->ball++;
         if (a->ball < a->count) {

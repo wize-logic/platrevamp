@@ -39,6 +39,7 @@
 
 #include "platform.h"
 #include "view_channel.h"
+#include "view_hd3d.h"
 #include "view_font.h"
 #include "view_geom.h"
 #include "view_hud.h"
@@ -1478,9 +1479,22 @@ static void view_frames_report(void)
 
 /* One frame: seqlock-copy, upscale, place, present. `frame` is the caller's
  * scratch so every path through this program shares the exact code. */
+/* The presenter that combines the kept 3D layer on the GPU, when this
+ * window is one (the Android shim); absent, and so NULL, on the desktop. */
+extern int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f)
+    __attribute__((weak));
+
 static void viewer_present(struct viewer *vw, const struct view_opts *o,
                            uint32_t frame[2][PLATREVAMP_VIEW_FRAME_WORDS])
 {
+    /* The kept 3D layer's block (view_hd3d.h), the viewer's own copy. */
+    static uint32_t hd3d_u1[PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_W];
+    static uint32_t hd3d_u2[PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_W];
+    static uint32_t hd3d_st[PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_W / 4];
+    static uint32_t hd3d_bl[PLATREVAMP_VIEW_H * 4];
+    static uint32_t hd3d_ofs[PLATREVAMP_VIEW_H];
+    static struct view_hd3d_frame hd3d;
+    int hd3d_on = 0;
     Uint64 tt0 = 0, tt1 = 0, tt2 = 0, tt3 = 0, tt4 = 0;
     struct platrevamp_view_geom g = viewer_geom(vw, o);
     struct platrevamp_rect rects[2];
@@ -1525,6 +1539,22 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         memcpy(frame[0], (const void *)vw->shm->pix[0], (size_t)sw * sh * 4);
         memcpy(frame[1], (const void *)vw->shm->pix[1], (size_t)sw * sh * 4);
         upper = (int)vw->shm->upper_engine;
+        /* The kept 3D layer's block, when the game's own process presents
+         * it (view_hd3d.h): copied under the same lock as the pixels it
+         * belongs to. Never set on a page read from another process. */
+        hd3d_on = mmo_sdlshim_hd3d_frame != NULL && vw->shm->hd3d_mode == 1u;
+        if (hd3d_on) {
+            hd3d.slot = vw->shm->hd3d_slot;
+            hd3d.w = vw->shm->hd3d_w;
+            hd3d.h = vw->shm->hd3d_h;
+            hd3d.serial = vw->shm->hd3d_serial;
+            hd3d.mb = vw->shm->hd3d_mb;
+            memcpy(hd3d_u1, vw->shm->hd3d_u1, sizeof hd3d_u1);
+            memcpy(hd3d_u2, vw->shm->hd3d_u2, sizeof hd3d_u2);
+            memcpy(hd3d_st, vw->shm->hd3d_st, sizeof hd3d_st);
+            memcpy(hd3d_bl, vw->shm->hd3d_bl, sizeof hd3d_bl);
+            memcpy(hd3d_ofs, vw->shm->hd3d_ofs, sizeof hd3d_ofs);
+        }
         __sync_synchronize();
         s1 = vw->shm->seq;
         if (s0 == s1) { got = 1; break; }
@@ -1607,6 +1637,22 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         SDL_UpdateTexture(vw->tex[0], &full, up[0], sw * o->rs * 4);
         SDL_UpdateTexture(vw->tex[1], &full, up[1], sw * o->rs * 4);
         view_src_rects(o, sw, sh, &src0, &src1);
+        /* The 3D layer is on the GPU: the presenter combines it with the
+         * native composite just uploaded -- engine A's screen, wherever
+         * that screen went. */
+        if (hd3d_on && o->rs == 1) {
+            int big = platrevamp_view_swaps_screens(&g) ? (upper ? 0 : 1)
+                                                     : (upper ? 1 : 0);
+
+            hd3d.tex = vw->tex[big == 0 ? 0 : 1];
+            hd3d.pw = (unsigned)sw;
+            hd3d.u1 = hd3d_u1;
+            hd3d.u2 = hd3d_u2;
+            hd3d.st = (const uint8_t *)hd3d_st;
+            hd3d.bl = hd3d_bl;
+            hd3d.ofs = hd3d_ofs;
+            mmo_sdlshim_hd3d_frame(&hd3d);
+        }
     }
     if (view_trace.on) tt3 = SDL_GetPerformanceCounter();
 

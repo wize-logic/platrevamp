@@ -41,3 +41,62 @@
  
      BattleSystem_CreateHealthboxes(battleSys);
      BattleMain_InitParticleSystem();
+@@ -767,6 +786,13 @@
+     Font_Free(FONT_SUBSCREEN);
+     SysTask_Done(battleSys->taskDrawSprites);
+     SysTask_Done(battleSys->taskUpdateRedHPSound);
++    /* platrevamp: the fight is over, so nothing is in the red -- a summary screen
++     * opened on the hurt mon draws it at Black's own rate. */
++    {
++        extern void platrevamp_blackanim_low_hp(unsigned mask);
++
++        platrevamp_blackanim_low_hp(0);
++    }
+     DisableTouchPad();
+ 
+     FreeG3DPipelineBuffers(battleSys->pipelineBuffers);
+@@ -1531,17 +1557,15 @@
+     int maxBattlers = BattleSystem_GetMaxBattlers(battleSys);
+     int flags = 0;
+     int redHPSoundFlag = BattleSystem_GetRedHPSoundFlag(battleSys);
++    /* platrevamp: a Gen 5 sprite plays its loop at half Black's rate while its
++     * battler is in the red, which is the cartridge's own hurt animation
++     * (mods/platrevamp/src/platrevamp_blackanim.c, "the loop's clock"). The test is
++     * the one this task already makes for the alarm, so the pace and the
++     * beeping start on the same frame. */
++    extern void platrevamp_blackanim_low_hp(unsigned mask);
+ 
+     if (BattleSystem_GetBattleType(battleSys) & (BATTLE_TYPE_SAFARI | BATTLE_TYPE_PAL_PARK)) {
+-        return;
+-    }
+-
+-    if (redHPSoundFlag & 2) {
+-        if (redHPSoundFlag & 1) {
+-            Sound_StopEffect(SEQ_SE_DP_HINSI_sseq, 0);
+-            BattleSystem_SetRedHPSoundFlag(battleSys, 2);
+-        }
+-
++        platrevamp_blackanim_low_hp(0); /* platrevamp: no HP bars to read here */
+         return;
+     }
+ 
+@@ -1560,6 +1584,19 @@
+         }
+     }
+ 
++    platrevamp_blackanim_low_hp((unsigned)flags); /* platrevamp: the loop's pace */
++
++    /* platrevamp: the alarm being held off is not the sprites being held off, so
++     * this return moved below the walk above rather than above it. */
++    if (redHPSoundFlag & 2) {
++        if (redHPSoundFlag & 1) {
++            Sound_StopEffect(SEQ_SE_DP_HINSI_sseq, 0);
++            BattleSystem_SetRedHPSoundFlag(battleSys, 2);
++        }
++
++        return;
++    }
++
+     if (flags && BattleSystem_GetRedHPSoundFlag(battleSys) == FALSE) {
+         Sound_PlayEffect(SEQ_SE_DP_HINSI_sseq);
+         BattleSystem_SetRedHPSoundFlag(battleSys, 1);

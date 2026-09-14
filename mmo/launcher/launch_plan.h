@@ -44,6 +44,22 @@ enum { MMO_FIT_ASPECT = 0, MMO_FIT_INTEGER, MMO_FIT_STRETCH, MMO_FIT_N };
  * nothing at all. */
 enum { MMO_PACE_CONSOLE = 0, MMO_PACE_UNLIMITED, MMO_PACE_N };
 
+/* How often the overworld ticks. The console's loop waits two vblanks a tick
+ * in the field, so a 60 Hz panel shows every field picture twice; 60 makes
+ * the port tick the field once a vblank with steps halved and counters gated
+ * so nothing plays faster (PC_FIELD_HZ). Battles, menus and the title stay
+ * at 30 either way. 60 is the front door's default; the engine's own stays
+ * 30, the console's, and the diff instrument's oracle. */
+enum { MMO_FIELD_HZ_30 = 0, MMO_FIELD_HZ_60, MMO_FIELD_HZ_N };
+
+/* How the gl producer lights the 3D layer (PC_GPU3D_LIGHT): the DS's own
+ * per-vertex light, per pixel from the game's material and lights, or that
+ * plus the sun's shadow. It reaches the picture wherever the gl producer
+ * draws it -- the handheld's keep mode, or a desktop run asked for gl -- and
+ * the software rasterizer, the desktop's default, draws vanilla whatever the
+ * row says. */
+enum { MMO_LIGHT_VANILLA = 0, MMO_LIGHT_SOFT, MMO_LIGHT_FULL, MMO_LIGHT_N };
+
 /* WHAT THE MIXER PUTS OUT IS NOT A SETTING. Every session mixes at 48,000
  * samples a second with cubic interpolation between a channel's samples
  * (PC_AUDIO_RATE=48000, PC_AUDIO_INTERP=cubic): the stream a device plays as
@@ -172,6 +188,8 @@ typedef struct {
     int  hd3d;                          /* MMO_LAUNCH_HD3D_MIN..MAX, PC_HD3D;
                                          * written to the file as sd or hd */
     int  pace;                          /* MMO_PACE_*, unlimited = PC_PACE=0 */
+    int  field_hz;                      /* MMO_FIELD_HZ_*, PC_FIELD_HZ */
+    int  light;                         /* MMO_LIGHT_*, PC_GPU3D_LIGHT */
     int  layout;
     int  filter;
     int  fit;
@@ -225,6 +243,8 @@ const char *mmo_launch_layout_name(int layout);
 const char *mmo_launch_filter_name(int filter);
 const char *mmo_launch_fit_name(int fit);
 const char *mmo_launch_pace_name(int pace);
+const char *mmo_launch_field_hz_name(int field_hz);
+const char *mmo_launch_light_name(int light);
 const char *mmo_launch_button_mode_name(int mode);
 /* sd or hd for the two resolutions; the number stays out of sight. */
 const char *mmo_launch_hd3d_name(int hd3d);

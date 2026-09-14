@@ -69,6 +69,10 @@ static const char *const soundtrack_opts = "Platinum;Heart Gold;Black & White";
  * multiplier behind each one is the plan's business, not the panel's. */
 static const char *const hd3d_opts   = "SD;HD;ULTRA";
 static const char *const pace_opts   = "console rate (60 fps);unlimited";
+/* The overworld's tick rate: the console's 30, or once a vblank. */
+static const char *const field_hz_opts = "30 fps (console);60 fps";
+/* The launch_plan light enum, in its order. */
+static const char *const light_opts = "DS (vanilla);per pixel;per pixel + shadows";
 static const char *const scale_opts  = "auto;1x;2x;3x;4x;5x;6x;7x;8x";
 static const char *const viewport_names[] = {
     "auto", "native", "16:9", "16:10", "4:3"
@@ -1517,7 +1521,7 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = 560.0f, wh = 456.0f;
+    float ww = 560.0f, wh = 520.0f;
     float wx, wy, y, lx, fx, fw, half;
     int rs, hd;
     Rectangle panel;
@@ -1585,6 +1589,12 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     y += 32;
     label_left((Rectangle){ lx, y, 140, 26 }, "Frame pacing");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, pace_opts, &s->pace);
+    y += 32;
+    label_left((Rectangle){ lx, y, 140, 26 }, "Overworld rate");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, field_hz_opts, &s->field_hz);
+    y += 32;
+    label_left((Rectangle){ lx, y, 140, 26 }, "Lighting");
+    GuiComboBox((Rectangle){ fx, y, fw, 26 }, light_opts, &s->light);
     y += 32;
 
     label_left((Rectangle){ lx, y, 140, 26 }, "Layout");

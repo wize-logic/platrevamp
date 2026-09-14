@@ -52,6 +52,11 @@
 #include "view_channel.h"   /* our own copy of the frame page */
 #include "crypto.h"         /* sha256, for the package digest */
 #include "sdlshim_android.h" /* the desktop viewer, when it is linked in */
+
+/* The engine's keep mode (pc_gpu3d_gl.h, pc_gpu2d.h), weak so a build
+ * without the producer still links: then the readback path stands. */
+extern int pc_gpu3d_gl_keep(int on) __attribute__((weak));
+extern void pc_gpu2d_hd3d_record(int on) __attribute__((weak));
 #include "mmo_device.h"      /* the device's own defaults */
 #include "mmo_calibrate.h"   /* what it held last time */
 
@@ -410,6 +415,10 @@ extern void mmo_frontdoor_assets(void *mgr) __attribute__((weak));
  * (mmo/mods/platrevamp/src/platrevamp_boot.c). Weak for the same reason as the
  * rest: an APK built without the mod objects still runs the surface. */
 extern void platrevamp_mod_pause(int on) __attribute__((weak));
+/* The dynamic scaler's hold (the pc_view.c patch): a backgrounded session
+ * runs on the little cores with no window, and its late frames are not the
+ * picture's to answer for. Weak for the same reason as the pause. */
+extern void pc_view_hd_hold(int on) __attribute__((weak));
 
 static void engine_go(struct android_app *app);
 static void engine_env(struct android_app *app);
@@ -998,6 +1007,12 @@ static void engine_env(struct android_app *app)
     /* Paced by the game's own clock, not by this thread's swap: the two are
      * separate on purpose, so a dropped picture never slows the game down. */
     setenv("PC_PACE", "1", 0);
+    /* The overworld once a vblank, as the desktop's front door defaults;
+     * platrevamp.env can still say 30 (PC_FIELD_HZ, pc/src/pc_tick.c). */
+    setenv("PC_FIELD_HZ", "60", 0);
+    /* The sun's shadow, as the desktop's front door defaults; platrevamp.env
+     * can still say soft or vanilla (PC_GPU3D_LIGHT, pc/src/pc_gpu3d_gl.c). */
+    setenv("PC_GPU3D_LIGHT", "full", 0);
     /* THE CHANNEL IS PART OF THIS OR THE FIX WAS HALF A FIX. The first split
      * moved only the rom and the save here, and a cartridge supplied through
      * the door then booted an engine with PC_VIEW unset: not hung, RUNNING,
@@ -1053,6 +1068,21 @@ static void engine_go(struct android_app *app)
         return;
     }
     engine_env(app);
+    /*
+     * THE 3D LAYER STAYS ON THE GPU when the window can combine it
+     * (sdlshim_android.h, the engine's pc_gpu3d_gl.h keep mode): the
+     * producer is asked for before the engine's first frame, and only when
+     * the shim's combine program compiled on this display -- a device that
+     * cannot present this way gets the readback path it had. platrevamp.env's
+     * PC_GPU3D still wins, so soft can be asked for by hand.
+     */
+    if (viewer_on() && pc_gpu3d_gl_keep != NULL
+        && pc_gpu2d_hd3d_record != NULL && mmo_sdlshim_hd3d_ready()) {
+        pc_gpu3d_gl_keep(1);
+        pc_gpu2d_hd3d_record(1);
+        setenv("PC_GPU3D", "gl", 0);
+        LOGI("engine: the 3D layer stays on the GPU (keep mode)");
+    }
     g_engine_started = 1;
     if (pthread_create(&g_engine, NULL, engine_thread, app) != 0) {
         LOGE("engine: pthread_create failed");
@@ -2280,8 +2310,15 @@ static void on_cmd(struct android_app *app, int32_t cmd)
         break;
     case APP_CMD_PAUSE:
         /* What the session has measured so far, written now: a paused app
-         * is often a killed app a minute later. */
+         * is often a killed app a minute later. Nothing after this counts
+         * until the app is back: a session that keeps running in the
+         * background runs on the little cores with no window, and its
+         * verdicts taught the file a cap the device never earned. */
         mmo_calibrate_flush();
+        mmo_calibrate_pause(1);
+        if (pc_view_hd_hold != NULL) {
+            pc_view_hd_hold(1);
+        }
         /* A backgrounded game that keeps playing is a game somebody hears
          * from another app. */
         if (viewer_on()) {
@@ -2292,6 +2329,10 @@ static void on_cmd(struct android_app *app, int32_t cmd)
         engine_pause(1);
         break;
     case APP_CMD_RESUME:
+        mmo_calibrate_pause(0);
+        if (pc_view_hd_hold != NULL) {
+            pc_view_hd_hold(0);
+        }
         engine_pause(0);
         if (viewer_on()) {
             mmo_sdlshim_background(0);

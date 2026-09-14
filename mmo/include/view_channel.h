@@ -55,11 +55,12 @@ extern "C" {
  * number means rechecking the struct against the publisher's, and `make
  * viewcheck` is what turns a silent drift into a loud one.
  *
- * 1007 is the engine's page 7 with WIDE_MAX raised by this build's own header
- * patch (mods/platrevamp/patches/pc/include/pc_view.h.patch); a vanilla 7 page
- * has smaller pixel arrays and is refused on sight rather than read skewed.
+ * 1008 is the engine's page 7 with WIDE_MAX raised by this build's own header
+ * patch (mods/platrevamp/patches/pc/include/pc_view.h.patch) and the kept-3D
+ * block appended; a vanilla 7 page has smaller pixel arrays and is refused on
+ * sight rather than read skewed, and a 1007 reader would miss the block.
  */
-#define PLATREVAMP_VIEW_VERSION 1007u
+#define PLATREVAMP_VIEW_VERSION 1008u
 
 /* One DS screen, natively. */
 #define PLATREVAMP_VIEW_W 256
@@ -179,6 +180,28 @@ struct platrevamp_view_shm {
     volatile uint32_t audio_rate;
     volatile uint32_t audio_head;                  /* stereo frames written */
     uint32_t audio[PLATREVAMP_VIEW_AUDIO_FRAMES];     /* left in the low half  */
+
+    /* THE 3D LAYER ON THE GPU. When `hd3d_mode` is 1 the picture in pix[] is
+     * the native composite at width x height with the 3D layer absent, and
+     * a presenter in the game's own process combines it with the texture the
+     * engine kept (the slot, the grid it holds, and what the 2D engine
+     * recorded for the blend unit: the two layers under the 3D per native
+     * pixel, a status byte per pixel four to a word, the four blend
+     * registers per line and BG0's horizontal scroll per line, which the
+     * presenter applies when it samples the texture; `hd3d_mb` is engine A's
+     * master brightness). A viewer in another process never sees mode 1.
+     * Appended after the ring so every offset above is what 1007 had. */
+    volatile uint32_t hd3d_mode;
+    volatile uint32_t hd3d_slot;
+    volatile uint32_t hd3d_w;
+    volatile uint32_t hd3d_h;
+    volatile uint32_t hd3d_serial;
+    volatile uint32_t hd3d_mb;
+    uint32_t hd3d_u1[PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_W];
+    uint32_t hd3d_u2[PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_W];
+    uint32_t hd3d_st[PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_W / 4];
+    uint32_t hd3d_bl[PLATREVAMP_VIEW_H * 4];
+    uint32_t hd3d_ofs[PLATREVAMP_VIEW_H];
 };
 
 /*

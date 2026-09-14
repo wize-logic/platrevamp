@@ -154,4 +154,146 @@
 # 33/34 on this commit, the one failure being a mirror comment-length
 # complaint about 3ds/Makefile that predates all of it.
 # The eighteenth bump's note, kept for the record:
-abf2ca25e4340cab81f66c86524bed00a0aff58d
+# Verified 2026-09-13: pincheck, patchcheck every hunk on exact context
+# (5 at an offset, none on fuzz), fused builds and links with no SKIP, the
+# five fused checks (crowd, heap, name, label, ceiling) green, abicheck
+# green, the whole desktop unit suite green, and the engine's own suite
+# 33/34 on the commit (the one failure the same 3ds/Makefile mirror
+# comment-length complaint as the last bump; `mods` timed out under load
+# in the full run and passes alone). This bump crosses THREE commits. Two
+# are the gl producer's: it follows the render grid when the viewer widens
+# it, and reports its refusals as they happen -- neither reaches anything
+# the Linux client compiles. The third adds pc_gpu3d_render_hd(): the
+# geometry engine records the resolution scale a polygon list was
+# projected at when the list is swapped in. The client's pc_view.c patch
+# reads it to hold the picture across a runtime scale change until the
+# game swaps in a list for the new grid -- the single wrong-sized frame the
+# dynamic scaler showed at the title and a map load. pc/hw/pc_gpu3d.c and
+# pc/include/pc_gpu3d.h join the surface because a mod source now depends
+# on that symbol.
+# The nineteenth bump's note, kept for the record:
+# Verified 2026-09-13, afternoon (the second bump that day): pincheck,
+# patchcheck every hunk on exact context, fused builds and links with no
+# SKIP, the five fused checks (crowd, heap, name, label, ceiling) green,
+# abicheck green, viewpage and viewcheck green at page 1008, the desktop
+# unit suite green, and the engine's own suite 33/34 on the commit (the
+# same 3ds/Makefile mirror complaint as before). This bump crosses ONE
+# commit, the gl producer's keep mode: pc_gpu3d_gl_keep() lets a presenter
+# in the same process take the 3D layer as an EGLImage-backed texture with
+# a fence per frame instead of a readback into the rows, the rasterizer
+# hands out an empty line for such a frame, pc_gpu2d_hd3d_record/_export
+# hand the presenter what the blend unit would have needed, and
+# pc_gpu3d_combine.h is that blend unit as a shader -- one source, which
+# the client's Android shim compiles and the engine's own check
+# (PC_GPU3D_KEEP_CHECK) proves against the CPU compose byte for byte. The
+# client's pc_view.c patch publishes a kept frame natively on page 1008,
+# whose kept-3D block this bump's header patch appends. Measured on the
+# RG556 at ULTRA with the scaler off: 60.0 fps on the glass for five and a
+# half minutes running round Jubilife, 12 late of 19,800, none skipped.
+# The twentieth bump's note, kept for the record:
+# Verified 2026-09-13, evening (the third bump that day): pincheck,
+# patchcheck every hunk on exact context, fused builds and links with no
+# SKIP, abicheck green, viewpage and viewcheck green at page 1008, the
+# keep check 0 differing over 900 frames at 2x, and the engine's own
+# suite on the commit (see the session note). This bump crosses ONE
+# commit, the gl producer's picture: a W-buffer frame's depth is WNear / W
+# instead of raw 1/W (a whole model sat in sixteen codes of the buffer and
+# the title model's face chose per pixel), alpha leaves the shader as
+# (a + 1) / 32 so the blend unit weighs a translucent pixel the DS's way
+# (every shadow in the town was two steps light; gl_a5() and the combine
+# shader's texel3d() decode it, which is why pc_gpu3d_combine.h moved),
+# every edge goes out again as a one-pixel band placed by the oracle's own
+# slope arithmetic (the DS fills the pixel an edge crosses, so its
+# silhouettes are a pixel fatter and its outlines sit on that pixel), and
+# edge marking is one full-screen pass over a polygon-ID plane and a depth
+# texture instead of eight passes of the scene -- the context is GLES3 for
+# it. The diff instrument dumps the polygon list and the oracle's depth and
+# attribute planes beside its pictures now. Nothing the Linux client
+# compiles changed; the Android shim recompiles the combine shader.
+# The twenty-first bump's note, kept for the record:
+# Verified 2026-09-13, night (the fourth bump that day): pincheck, patchcheck
+# every hunk on exact context, fused builds and links, viewpage and viewcheck
+# green at page 1008, and the engine's own suite on the commit. This bump
+# crosses ONE commit, fifty lines: pc_gpu3d_gl_acquire_slot(), so the
+# Android shim combines a page with the kept 3D slot that page NAMES rather
+# than the producer's latest. The latest was a map one frame ahead of the
+# sprites whenever the engine published before the window's read -- a
+# judder in every run across Jubilife at a frame count the pace and the
+# compositor both called perfect (4,029 refreshes, none dropped).
+# The twenty-second bump's note, kept for the record:
+# Verified 2026-09-13, night (the fifth bump that day): pincheck, patchcheck,
+# fused builds and links, viewpage green, the engine's own suite on the
+# commit. ONE commit, a field: pc_gpu3d_gl_kept.frame, the producer's count
+# of the frame a kept slot holds, so the Android shim can tally whether the
+# 3D it combined stepped one frame per present beside the page -- the
+# instrument for the judder the named-slot bump was meant to fix and the
+# owner could not see a difference from.
+# The twenty-third bump's note, kept for the record:
+# Verified 2026-09-13, night (the sixth bump that day): pincheck, patchcheck,
+# fused builds and links, viewpage green, the engine's own suite 33/34 on
+# the commit before it (the same 3ds/Makefile mirror complaint). ONE commit,
+# a diagnostic line in pc_gpu3d.c: every 300 rendered frames, how many had a
+# new 3D list, said only when not all did. It is what settled the owner's
+# "still not a stable 60fps" on the RG556 after every frame counter -- the
+# pace, the window's fresh/repeat tally, SurfaceFlinger's own timestats --
+# read perfect: Platinum's field hands the geometry engine a new list on
+# 150 of every 300 frames. The game's main loop waits for two vblanks per
+# frame in the field (src/main.c), so the overworld is thirty frames a
+# second by design and every refresh shows each picture twice.
+# The twenty-fourth bump's note, kept for the record:
+# The twenty-fifth bump's note, kept for the record:
+# Verified 2026-09-13, late night (the seventh bump that day): pincheck,
+# patchcheck every hunk on exact context (6 at an offset, none on fuzz),
+# fused builds and links, and the engine's own suite 33/34 on the commit
+# (the same 3ds/Makefile mirror complaint; determinism, the corpus and the
+# melonDS diff all green, so the default path is untouched). This bump
+# crosses ONE commit, PC_FIELD_HZ: the overworld ticks once a vblank at 60
+# (pc/src/pc_tick.c marks gSystem.frameCounter at the top of each field
+# tick, so src/main.c takes one wait instead of two), with a step's
+# distance halved and its ticks doubled, and what merely counts (fades,
+# the sound tick, billboard frames, a printer, a scripted wait) gated to
+# every second tick. Measured headless in Jubilife: a walked tile is 16
+# frames at both rates, and the 3D list is new on 300 of 300 frames at 60
+# against 150 at 30. Off by default; the launcher's field-hz row sets it.
+# The twenty-sixth bump's note, kept for the record:
+# Verified 2026-09-13, late night (the eighth bump that day): pincheck,
+# patchcheck every hunk on exact context (8 at an offset, none on fuzz),
+# fused builds and links, and the engine's own suite 33/34 on the commit
+# (the same 3ds/Makefile mirror complaint; determinism, corpus and the
+# melonDS diff green). This bump crosses ONE commit, the rest of the field
+# at PC_FIELD_HZ=60: field tasks, effects, weather, prop and texture
+# animations, idle movement types and the map-name popup run on every
+# second tick, the encounter effect holds the field at the console's two
+# waits, people and berry sprites halve their own advance (the billboard-
+# wide half of the last bump comes out), and a press is re-derived on a
+# counting tick against the level two vblanks ago so a gated task never
+# misses one. Seven corpus stations rerun at 60 pass every assert but the
+# pinned digest; rod-super, hm-cut and daily-idle even land on it.
+# The twenty-seventh bump's note, kept for the record:
+# Verified 2026-09-14, small hours (the ninth bump of the day before):
+# pincheck, patchcheck every hunk on exact context, fused builds and links,
+# and the engine's own suite on the commit (33/34 plus win_frames, which
+# failed on a busy test exe in the parallel run and passes alone;
+# determinism, corpus and the melonDS diff green; cli at 116 inputs). This
+# bump crosses ONE commit, lighting in the gl producer: PC_GPU3D_LIGHT=
+# soft lights every lit polygon per pixel from the game's own material
+# and lights, full adds a 2048-square sun shadow map with alpha-tested
+# casters, and the geometry engine keeps each vertex's view position and
+# normal and each polygon's material and lights for it (appended fields;
+# the rasterizer never reads them). The game's lights are a headlight and
+# the SDK's defaults at every hour, so the sun is PC_GPU3D_SUN. Vanilla,
+# the engine's default, draws exactly as before; the launcher's light row
+# and the Android app ask for full.
+# The twenty-eighth bump's note, kept for the record:
+# Verified 2026-09-14, small hours: pincheck, patchcheck every hunk on
+# exact context, fused builds and links, and the engine's own suite on the
+# commit (33/34, the mirror complaint; determinism, corpus, cli and
+# patch_headers green). ONE commit: the gl producer's sun rides the game's
+# clock (east at six, south and high at noon, west at eighteen, the moon by
+# night with a fainter shadow, fading through dawn and dusk), read through a
+# new pc/patches accessor on src/rtc.c that answers the cache without the
+# assert; the mod's world clock fills that cache, so a session's shadows
+# follow the server's hour. The shadow bias floor rose to 0.006 of the
+# range for the view position's reconstruction from the DS's integer screen
+# position. Nothing the software rasterizer draws changed.
+7929e2530f06de9670c9f1398c8c429cba4c12f8

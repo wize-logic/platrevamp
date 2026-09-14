@@ -1209,8 +1209,18 @@ enginecheck:
 	 if [ "$$pin" = "$$head" ]; then \
 	   echo "enginecheck: ok (engine at pinned `echo $$pin | cut -c1-10`)"; \
 	 elif [ $$st -eq 0 ]; then \
-	   echo "enginecheck: engine is `git -C $(ENGINE) rev-list --count $$pin..$$head 2>/dev/null` commit(s) past the pin"; \
-	   echo "  and none of them reached this build's surface -- context, not an action."; \
+	   ahead=`git -C $(ENGINE) rev-list --count $$pin..$$head 2>/dev/null`; \
+	   behind=`git -C $(ENGINE) rev-list --count $$head..$$pin 2>/dev/null`; \
+	   if [ -z "$$ahead" ]; then \
+	     echo "enginecheck: the pinned commit is not in this engine checkout at all"; \
+	     echo "  (it has never fetched it; pull-engines.sh brings it up)."; \
+	   elif [ "$$ahead" -gt 0 ]; then \
+	     echo "enginecheck: engine is $$ahead commit(s) past the pin"; \
+	     echo "  and none of them reached this build's surface -- context, not an action."; \
+	   else \
+	     echo "enginecheck: engine is $$behind commit(s) BEHIND the pin -- a parked or older checkout"; \
+	     echo "  (pull-engines.sh brings it up; none of them reached this build's surface)."; \
+	   fi; \
 	 else \
 	   echo "======================================================================"; \
 	   echo " enginecheck: DRIFT -- the engine moved under the fused build, and it"; \

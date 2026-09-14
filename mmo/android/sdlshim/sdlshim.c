@@ -33,6 +33,11 @@
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2ext.h>
+#include "view_hd3d.h"
+#include "pc_gpu3d_gl.h"
+#include "pc_gpu3d_combine.h"
 #include <aaudio/AAudio.h>
 #include <android/log.h>
 #include <errno.h>
@@ -1026,6 +1031,270 @@ int SDL_RenderDrawRect(SDL_Renderer *ren, const SDL_Rect *rect)
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* The 3D layer on the GPU                                             */
+/* ------------------------------------------------------------------ */
+
+/* GLES3 enums the combine's inputs need; the entry points are ES2's. */
+#ifndef GL_RGBA8UI
+#define GL_RGBA8UI        0x8D7C
+#define GL_RGBA32UI       0x8D70
+#define GL_RGBA_INTEGER   0x8D99
+#define GL_R8UI           0x8232
+#define GL_R32UI          0x8236
+#define GL_RED_INTEGER    0x8D94
+#endif
+
+static int g_hd_state = -1;              /* -1 unasked, 0 refused, 1 ready */
+static GLuint g_hd_prog, g_hd_fbo, g_hd_out, g_hd_in[5], g_hd_slot_tex[3];
+static void *g_hd_slot_img[3];
+static unsigned g_hd_slot_serial[3];
+static int g_hd_out_w, g_hd_out_h;
+static unsigned g_hd_pw;                 /* the native columns it stands for */
+static GLint g_hd_u[10];
+static const SDL_Texture *g_hd_for;      /* the texture the picture stands in for */
+static int g_hd_show;                    /* a combined picture awaits its draw   */
+static int g_hd_held = -1;               /* the slot to give back after the swap */
+static PFNEGLCREATESYNCKHRPROC p_eglCreateSyncKHR;
+static PFNEGLDESTROYSYNCKHRPROC p_eglDestroySyncKHR;
+static PFNEGLWAITSYNCKHRPROC p_eglWaitSyncKHR;
+static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC p_glEGLImageTargetTexture2DOES;
+static void (*p_glUniform1ui)(GLint, GLuint);
+
+static void hd_tex_params(void)
+{
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+int mmo_sdlshim_hd3d_ready(void)
+{
+    static const char *const names[] = { "u_pix", "u_u1", "u_u2", "u_st",
+                                         "u_bl", "u_ofs", "u_tex", "u_mb",
+                                         "u_pw", "u_rs" };
+    const char *exts;
+    GLint ok = 0;
+    int i;
+
+    if (g_hd_state >= 0)
+        return g_hd_state;
+    g_hd_state = 0;
+    /* Asked before the window took the renderer up -- a scripted run, or a
+     * saved sign-in, skips the door that would have -- so take it up now;
+     * the viewer proper gets this same renderer afterwards. */
+    if (!gl_ready() && SDL_CreateRenderer(NULL, -1, 0) == NULL) {
+        LOGI("hd3d: no renderer; the readback path");
+        return 0;
+    }
+    exts = eglQueryString(g_dpy, EGL_EXTENSIONS);
+    if (exts == NULL || strstr(exts, "EGL_KHR_image_base") == NULL
+        || strstr(exts, "EGL_KHR_fence_sync") == NULL
+        || strstr(exts, "EGL_KHR_wait_sync") == NULL) {
+        LOGI("hd3d: the display lacks the image or sync extensions; the"
+             " readback path");
+        return 0;
+    }
+    p_eglCreateSyncKHR = (PFNEGLCREATESYNCKHRPROC)
+        eglGetProcAddress("eglCreateSyncKHR");
+    p_eglDestroySyncKHR = (PFNEGLDESTROYSYNCKHRPROC)
+        eglGetProcAddress("eglDestroySyncKHR");
+    p_eglWaitSyncKHR = (PFNEGLWAITSYNCKHRPROC)
+        eglGetProcAddress("eglWaitSyncKHR");
+    p_glEGLImageTargetTexture2DOES = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)
+        eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    p_glUniform1ui = (void (*)(GLint, GLuint))eglGetProcAddress("glUniform1ui");
+    if (p_eglCreateSyncKHR == NULL || p_eglDestroySyncKHR == NULL
+        || p_eglWaitSyncKHR == NULL || p_glEGLImageTargetTexture2DOES == NULL
+        || p_glUniform1ui == NULL) {
+        LOGI("hd3d: the image or sync entry points are missing; the readback"
+             " path");
+        return 0;
+    }
+    g_hd_prog = glCreateProgram();
+    glAttachShader(g_hd_prog, compile(GL_VERTEX_SHADER, pc_gpu3d_combine_vs));
+    glAttachShader(g_hd_prog, compile(GL_FRAGMENT_SHADER, pc_gpu3d_combine_fs));
+    glBindAttribLocation(g_hd_prog, 0, "a_pos");
+    glBindAttribLocation(g_hd_prog, 1, "a_uv");
+    glLinkProgram(g_hd_prog);
+    glGetProgramiv(g_hd_prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[256];
+
+        glGetProgramInfoLog(g_hd_prog, sizeof log, NULL, log);
+        LOGE("hd3d: the combine program did not link: %s", log);
+        return 0;
+    }
+    for (i = 0; i < 10; i++)
+        g_hd_u[i] = glGetUniformLocation(g_hd_prog, names[i]);
+    glGenTextures(5, g_hd_in);
+    glGenTextures(3, g_hd_slot_tex);
+    glGenTextures(1, &g_hd_out);
+    glGenFramebuffers(1, &g_hd_fbo);
+    g_hd_state = 1;
+    LOGI("hd3d: the combine runs here; the engine may keep its frames");
+    return 1;
+}
+
+static void hd_upload(int unit, GLuint tex, GLint ifmt, int w, int h,
+                      GLenum fmt, GLenum type, const void *data)
+{
+    glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, ifmt, w, h, 0, fmt, type, data);
+    hd_tex_params();
+}
+
+int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f)
+{
+    static const GLfloat quad[] = { -1.f, -1.f, 0.f, 0.f,  1.f, -1.f, 1.f, 0.f,
+                                    -1.f,  1.f, 0.f, 1.f,  1.f,  1.f, 1.f, 1.f };
+    struct pc_gpu3d_gl_kept k;
+    unsigned rs;
+
+    g_hd_show = 0;
+    if (g_hd_state != 1 || f == NULL || f->tex == NULL || !gl_ready()
+        || f->pw == 0)
+        return 0;
+    if (g_hd_held >= 0) {
+        /* A frame the viewer never drew: give the slot back, no fence. */
+        pc_gpu3d_gl_release(g_hd_held, NULL);
+        g_hd_held = -1;
+    }
+    /* The page's own slot first: the frame these 2D planes were composed
+     * with. The latest is a map a frame ahead of the sprites whenever the
+     * engine published before this read. */
+    {
+        /* WHICH 3D WENT UP WITH WHICH PAGE, tallied every 300 frames: the
+         * page's own slot or the latest, and how the kept frame stepped
+         * from the last present -- one is the map moving with the sprites,
+         * anything else is the judder this measures. */
+        static unsigned named, latest, step[4], last_frame;
+        int by_name = pc_gpu3d_gl_acquire_slot((int)f->slot, f->serial, &k);
+
+        if (!by_name && !pc_gpu3d_gl_acquire(&k))
+            return 0;
+        if (by_name) named++; else latest++;
+        if (last_frame != 0) {
+            unsigned d = k.frame - last_frame;
+
+            step[d < 3u ? d : 3u]++;
+        }
+        last_frame = k.frame;
+        if (named + latest >= 300u) {
+            LOGI("hd3d: 300 frames -- page's slot %u, latest %u; kept frame"
+                 " stepped +0 %u, +1 %u, +2 %u, more %u",
+                 named, latest, step[0], step[1], step[2], step[3]);
+            named = latest = 0;
+            step[0] = step[1] = step[2] = step[3] = 0;
+        }
+    }
+    g_hd_held = k.slot;
+    if (k.w <= 0 || k.h <= 0 || k.slot < 0 || k.slot >= 3) {
+        return 0;
+    }
+    rs = (unsigned)k.w / f->pw;
+    if (rs < 1u)
+        rs = 1u;
+
+    /* The engine's draw goes first, on the GPU's own clock. */
+    if (k.fence != NULL)
+        p_eglWaitSyncKHR(g_dpy, (EGLSyncKHR)k.fence, 0);
+
+    /* The slot's texture, bound to its image once per image. */
+    glActiveTexture(GL_TEXTURE0 + 6);
+    glBindTexture(GL_TEXTURE_2D, g_hd_slot_tex[k.slot]);
+    if (g_hd_slot_img[k.slot] != k.image || g_hd_slot_serial[k.slot] != k.serial) {
+        p_glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, (GLeglImageOES)k.image);
+        hd_tex_params();
+        g_hd_slot_img[k.slot] = k.image;
+        g_hd_slot_serial[k.slot] = k.serial;
+    }
+
+    /* The combined picture's own texture, at the grid. */
+    if (g_hd_out_w != k.w || g_hd_out_h != k.h) {
+        GLint filter = g_hint_linear ? GL_LINEAR : GL_NEAREST;
+
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g_hd_out);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, k.w, k.h, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_hd_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, g_hd_out, 0);
+        g_hd_out_w = k.w;
+        g_hd_out_h = k.h;
+    }
+
+    /* The recording, as the page carries it. */
+    hd_upload(1, g_hd_in[0], GL_RGBA8UI, 256, 192, GL_RGBA_INTEGER,
+              GL_UNSIGNED_BYTE, f->u1);
+    hd_upload(2, g_hd_in[1], GL_RGBA8UI, 256, 192, GL_RGBA_INTEGER,
+              GL_UNSIGNED_BYTE, f->u2);
+    hd_upload(3, g_hd_in[2], GL_R8UI, 256, 192, GL_RED_INTEGER,
+              GL_UNSIGNED_BYTE, f->st);
+    hd_upload(4, g_hd_in[3], GL_RGBA32UI, 192, 1, GL_RGBA_INTEGER,
+              GL_UNSIGNED_INT, f->bl);
+    hd_upload(5, g_hd_in[4], GL_R32UI, 192, 1, GL_RED_INTEGER, GL_UNSIGNED_INT,
+              f->ofs);
+    /* The native composite is already in the viewer's texture, at its
+     * corner, which is where the shader fetches it. */
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, f->tex->id);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, g_hd_fbo);
+    glViewport(0, 0, k.w, k.h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    g_blend_on = -1;
+    glUseProgram(g_hd_prog);
+    glUniform1i(g_hd_u[0], 0);
+    glUniform1i(g_hd_u[1], 1);
+    glUniform1i(g_hd_u[2], 2);
+    glUniform1i(g_hd_u[3], 3);
+    glUniform1i(g_hd_u[4], 4);
+    glUniform1i(g_hd_u[5], 5);
+    glUniform1i(g_hd_u[6], 6);
+    p_glUniform1ui(g_hd_u[7], f->mb);
+    p_glUniform1ui(g_hd_u[8], f->pw);
+    p_glUniform1ui(g_hd_u[9], rs);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), quad);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat),
+                          quad + 2);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    /* Back to the window and the viewer's program. */
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, g_dev_w, g_dev_h);
+    glUseProgram(g_prog);
+    glActiveTexture(GL_TEXTURE0);
+    g_hd_for = f->tex;
+    g_hd_pw = f->pw;
+    g_hd_show = 1;
+    return 1;
+}
+
+/* After the swap: the slot goes back with a fence behind everything this
+ * context drew, so the engine's next draw into it waits for the panel. */
+static void hd_release_after_swap(void)
+{
+    EGLSyncKHR fence;
+
+    if (g_hd_held < 0)
+        return;
+    fence = p_eglCreateSyncKHR(g_dpy, EGL_SYNC_FENCE_KHR, NULL);
+    glFlush();
+    pc_gpu3d_gl_release(g_hd_held, (void *)fence);
+    g_hd_held = -1;
+}
+
 int SDL_RenderCopy(SDL_Renderer *ren, SDL_Texture *tex, const SDL_Rect *src,
                    const SDL_Rect *dst)
 {
@@ -1035,6 +1304,38 @@ int SDL_RenderCopy(SDL_Renderer *ren, SDL_Texture *tex, const SDL_Rect *src,
     (void)ren;
     if (tex == NULL || !gl_ready())
         return -1;
+    if (g_hd_show && tex == g_hd_for) {
+        /* The combined picture stands in. It spans exactly the native
+         * composite, which sits at the corner of the viewer's texture, so a
+         * source rect given in that texture's pixels maps by the
+         * composite's own size: pw columns by 192 rows. */
+        g_hd_show = 0;
+        if (src != NULL && g_hd_pw != 0) {
+            u0 = (float)src->x / (float)g_hd_pw;
+            u1 = (float)(src->x + src->w) / (float)g_hd_pw;
+            v0 = (float)src->y / 192.0f;
+            v1 = (float)(src->y + src->h) / 192.0f;
+        }
+        if (dst != NULL) {
+            d = *dst;
+        } else {
+            d.x = 0;
+            d.y = 0;
+            d.w = g_dev_w / g_scale;
+            d.h = out_h() / g_scale;
+        }
+        glUseProgram(g_prog);
+        glUniform2f(g_u_screen, (float)g_dev_w, (float)g_dev_h);
+        glUniform1i(g_u_mode, 0);
+        glUniform4f(g_u_color, tex->cr / 255.0f, tex->cg / 255.0f,
+                    tex->cb / 255.0f, tex->ca / 255.0f);
+        want_blend(tex->blend == SDL_BLENDMODE_BLEND);
+        apply_clip();
+        glBindTexture(GL_TEXTURE_2D, g_hd_out);
+        quad((float)d.x * g_scale, (float)d.y * g_scale, (float)d.w * g_scale,
+             (float)d.h * g_scale, u0, v0, u1, v1);
+        return 0;
+    }
     if (src != NULL) {
         u0 = (float)src->x / (float)tex->w;
         v0 = (float)src->y / (float)tex->h;
@@ -2026,6 +2327,7 @@ void SDL_RenderPresent(SDL_Renderer *ren)
         surface_down_locked();
         pthread_mutex_unlock(&g_lock);
     }
+    hd_release_after_swap();
 
     /* The frame boundary: levels have now been sampled once, so deferred
      * releases may land and held levels age. */

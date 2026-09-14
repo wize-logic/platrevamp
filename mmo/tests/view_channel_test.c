@@ -41,7 +41,7 @@ static int failures;
 
 static void test_layout_is_abi_invariant(void)
 {
-    CHECK(sizeof(struct platrevamp_view_shm) == 16941144u, "page is 16941144 bytes");
+    CHECK(sizeof(struct platrevamp_view_shm) == 17387376u, "page is 17387376 bytes");
 
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(publisher) == 8,
         "header words sit at 0, 4, 8");
@@ -72,8 +72,8 @@ static void test_layout_is_abi_invariant(void)
 static void test_pinned_constants(void)
 {
     CHECK(PLATREVAMP_VIEW_MAGIC == 0x50504C56u, "magic is 'PPLV'");
-    CHECK(PLATREVAMP_VIEW_VERSION == 1007u,
-        "channel version is pinned at 1007: engine page 7, wider arrays");
+    CHECK(PLATREVAMP_VIEW_VERSION == 1008u,
+        "channel version is pinned at 1008: engine page 7, wider arrays, the kept-3D block");
     CHECK(PLATREVAMP_VIEW_FRAME_WORDS == 2101248u,
         "a screen is the widest frame at the highest internal resolution");
     CHECK(PLATREVAMP_VIEW_AUDIO_RATE == 32728u,

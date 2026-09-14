@@ -24,6 +24,8 @@ static const char *const layout_names[MMO_LAYOUT_N] = {
 static const char *const filter_names[MMO_FILTER_N] = { "nearest", "linear", "scale2x" };
 static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "stretch" };
 static const char *const pace_names[MMO_PACE_N]     = { "console", "unlimited" };
+static const char *const field_hz_names[MMO_FIELD_HZ_N] = { "30", "60" };
+static const char *const light_names[MMO_LIGHT_N] = { "vanilla", "soft", "full" };
 /* The two 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. */
 static const char *const hd3d_names[MMO_LAUNCH_HD3D_N] = { "sd", "hd", "ultra" };
 /* The game's own three, in its own order, spelled the way a config file is. */
@@ -52,6 +54,16 @@ const char *mmo_launch_fit_name(int fit)
 const char *mmo_launch_pace_name(int pace)
 {
     return (pace >= 0 && pace < MMO_PACE_N) ? pace_names[pace] : NULL;
+}
+
+const char *mmo_launch_field_hz_name(int field_hz)
+{
+    return (field_hz >= 0 && field_hz < MMO_FIELD_HZ_N) ? field_hz_names[field_hz] : NULL;
+}
+
+const char *mmo_launch_light_name(int light)
+{
+    return (light >= 0 && light < MMO_LIGHT_N) ? light_names[light] : NULL;
 }
 
 const char *mmo_launch_button_mode_name(int mode)
@@ -382,6 +394,11 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     snprintf(s->viewport, sizeof s->viewport, "auto");
     /* Fixed, not chosen: see the constants in launch_plan.h. */
     s->camera       = MMO_LAUNCH_CAMERA;
+    /* The overworld once a vblank (owner, 2026-09-13); the console's 30
+     * stays the engine's own default and the diff instrument's oracle. */
+    s->field_hz     = MMO_FIELD_HZ_60;
+    /* The sun's shadow wherever the gl producer draws (owner, 2026-09-13). */
+    s->light        = MMO_LIGHT_FULL;
     s->render_scale = 2;
     s->hd3d         = MMO_LAUNCH_HD3D_MIN;
     s->layout       = MMO_LAYOUT_FILL;
@@ -705,6 +722,10 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = enum_field(&s->fit, fit_names, MMO_FIT_N, v, line, key, err, errcap);
         else if (strcmp(key, "pace") == 0)
             rc = enum_field(&s->pace, pace_names, MMO_PACE_N, v, line, key, err, errcap);
+        else if (strcmp(key, "field-hz") == 0)
+            rc = enum_field(&s->field_hz, field_hz_names, MMO_FIELD_HZ_N, v, line, key, err, errcap);
+        else if (strcmp(key, "light") == 0)
+            rc = enum_field(&s->light, light_names, MMO_LIGHT_N, v, line, key, err, errcap);
         else if (strcmp(key, "button-mode") == 0)
             rc = enum_field(&s->button_mode, button_names, MMO_BUTTON_N, v, line,
                             key, err, errcap);
@@ -793,6 +814,8 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "filter %s\n", filter_names[s->filter]);
     addf(out, cap, &at, "fit %s\n", fit_names[s->fit]);
     addf(out, cap, &at, "pace %s\n", pace_names[s->pace]);
+    addf(out, cap, &at, "field-hz %s\n", field_hz_names[s->field_hz]);
+    addf(out, cap, &at, "light %s\n", light_names[s->light]);
     addf(out, cap, &at, "button-mode %s\n", button_names[s->button_mode]);
     addf(out, cap, &at, "fullscreen %d\n", s->fullscreen);
     addf(out, cap, &at, "audio %d\n", s->audio);
@@ -1218,6 +1241,8 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         mmo_launch_filter_name(s->filter) == NULL ||
         mmo_launch_fit_name(s->fit) == NULL ||
         mmo_launch_pace_name(s->pace) == NULL ||
+        mmo_launch_field_hz_name(s->field_hz) == NULL ||
+        mmo_launch_light_name(s->light) == NULL ||
         mmo_launch_button_mode_name(s->button_mode) == NULL) {
         fail(err, errcap, 0, "a display setting is out of range", NULL);
         return -1;
@@ -1729,6 +1754,10 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
         bad |= push_env(p, "PLATREVAMP_CAMERA_DISTANCE", buf);
     }
     bad |= push_env(p, "PC_PACE", s->pace == MMO_PACE_UNLIMITED ? "0" : "1");
+    /* Stated either way, so a PC_FIELD_HZ left in the environment cannot
+     * outvote the row. */
+    bad |= push_env(p, "PC_FIELD_HZ", field_hz_names[s->field_hz]);
+    bad |= push_env(p, "PC_GPU3D_LIGHT", light_names[s->light]);
     /* The mixer's output, the same in every session and stated for the reason
      * above: 48,000 a second with cubic interpolation between a channel's
      * samples, the stream a device plays as it is. The console's own 32,728 Hz
